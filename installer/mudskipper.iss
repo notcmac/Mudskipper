@@ -58,6 +58,9 @@ SetupIconFile=..\apps\mudskipper\assets\mudskipper.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 DisableWelcomePage=no
+; The folder can be chosen on a first install (2026-12-18, the user: "the setup doesnt allow u
+; to change directory"); an update stays where it is (ShouldSkipPage).
+DisableDirPage=no
 InfoBeforeFile=notice.txt
 OutputDir={#OutDir}
 OutputBaseFilename=Mudskipper-{#AppVersion}-Setup
@@ -145,5 +148,63 @@ begin
        (Pos(Lowercase(ExpandConstant('{commonpf32}')), Dir) = 1) then
       Result := SuppressibleMsgBox('Program Files needs administrator rights, so the launcher could not update itself there.' + #13#10#13#10 +
         'Install there anyway?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+  end;
+end;
+
+{ Run again where Mudskipper is already installed (2026-12-18, the user: "if you re run the
+  setup what happens after is already installed"): setup says so, updates it in its own folder
+  (or repairs it, the same version), and keeps saves and settings, which live elsewhere. }
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7C3A-4F7D-4B8E-9A1E-2D5C8F0A3B71}_is1';
+
+function Installed: Boolean;
+begin
+  Result := WizardForm.PrevAppDir <> '';
+end;
+
+function InstalledVersion: String;
+begin
+  if not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', Result) then
+    Result := '';
+end;
+
+procedure InitializeWizard;
+var
+  Old, NewVer: String;
+begin
+  if not Installed then
+    exit;
+  Old := InstalledVersion;
+  NewVer := '{#AppVersion}';
+  if Old = NewVer then
+  begin
+    WizardForm.WelcomeLabel1.Caption := 'Repair Mudskipper';
+    WizardForm.WelcomeLabel2.Caption := 'Mudskipper ' + NewVer + ' is already installed in:' + #13#10 + WizardForm.PrevAppDir + #13#10#13#10 +
+      'Setup puts its files back in that folder. Your saves, mods and settings are kept.' + #13#10#13#10 +
+      'To move Mudskipper to another folder, uninstall it first (Settings > Apps), then run setup again.';
+  end
+  else
+  begin
+    WizardForm.WelcomeLabel1.Caption := 'Update Mudskipper';
+    if Old <> '' then
+      Old := ' ' + Old;
+    WizardForm.WelcomeLabel2.Caption := 'Mudskipper' + Old + ' is installed in:' + #13#10 + WizardForm.PrevAppDir + #13#10#13#10 +
+      'Setup updates it to ' + NewVer + ' in that folder. Your saves, mods and settings are kept.' + #13#10#13#10 +
+      'To move Mudskipper to another folder, uninstall it first (Settings > Apps), then run setup again.';
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  { An update or a repair stays in the folder it is in. }
+  Result := (PageID = wpSelectDir) and Installed;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and Installed then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Mudskipper is up to date';
+    WizardForm.FinishedLabel.Caption := 'Mudskipper {#AppVersion} is ready, with your saves and settings as they were.';
   end;
 end;
