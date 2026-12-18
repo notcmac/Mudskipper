@@ -369,6 +369,13 @@ pub(crate) struct Shader {
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
+    // cmac-key:added-begin
+    /// 2026-12-18. The shader resource views read by register, each a root descriptor
+    /// table of one view of the host's ([`Shader::table_srv_handle`]): the register in
+    /// `lower::promote::PROMOTED_TABLE_SPACE`, the DXIL shape, the second word of the
+    /// handle's properties (component type and count), and the handle.
+    pub table_srvs: Vec<(u8, u8, u32, V)>,
+    // cmac-key:added-end
     pub flags: u64,
     /// Every UAV heap handle is rasterizer ordered (`by_hash::ORDERED_VIEWS`).
     pub ordered_views: bool,
@@ -384,6 +391,12 @@ pub(crate) struct Shader {
     lds: Option<V>,
     main: V,
     pub entry: usize,
+    // cmac-key:added-begin
+    /// 2026-12-18. A mesh program's counts where the lowering sent thread 0's through group
+    /// memory (`lower.rs` `emit_mesh_alloc`): what `CMAC_MESH_FOLD` needs to make them
+    /// before its loop instead (`bitcode::opt::mesh_fold`).
+    pub mesh_broadcast: Option<super::bitcode::opt::mesh_fold::Broadcast>,
+    // cmac-key:added-end
 }
 
 impl Shader {
@@ -454,6 +467,9 @@ impl Shader {
             },
             pixel,
             depth_candidate: false,
+            // cmac-key:added-begin
+            mesh_broadcast: None,
+            // cmac-key:added-end
             inputs: Vec::new(),
             outputs: Vec::new(),
             prims: Vec::new(),
@@ -465,6 +481,9 @@ impl Shader {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            // cmac-key:added-begin
+            table_srvs: Vec::new(),
+            // cmac-key:added-end
             flags: 0,
             ordered_views: false,
             coherent_views: false,
@@ -501,6 +520,15 @@ impl Shader {
         self.flags |= flags::WAVE_OPS;
         Ok(())
     }
+
+    // cmac-key:added-begin
+    /// 2026-12-18. `CMAC_MESH_FOLD` took the group memory out of the module (it held a mesh
+    /// program's counts alone, `bitcode::opt::mesh_fold`): none is declared.
+    pub(super) fn drop_lds(&mut self) {
+        self.lds = None;
+        self.lds_dwords = 0;
+    }
+    // cmac-key:added-end
 
     /// The thread-group shared memory: `[lds_dwords x i32]` in address
     /// space 3.
@@ -700,6 +728,92 @@ impl Shader {
         self.root_srvs.push((slot, h));
         h
     }
+
+    // cmac-key:added-begin
+    /// 2026-12-18. The handle of the texture or typed buffer `t<reg>` in
+    /// `lower::promote::PROMOTED_TABLE_SPACE`, a root descriptor table of one view of the
+    /// host's, annotated with `props`; made in the entry block, once. None where the
+    /// register was made with other properties: one register declares one class.
+    ///
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, its `table_srv_handle`
+    /// (after @frizzynero's Whiskey v0.1.1); vodka fixes the properties in its plan, here
+    /// the first use of the register does.
+    pub fn table_srv_handle(&mut self, reg: u8, props: (u32, u32)) -> Option<V> {
+        if let Some(&(_, shape, props1, h)) = self.table_srvs.iter().find(|r| r.0 == reg) {
+            return ((u32::from(shape), props1) == props).then_some(h);
+        }
+        let shape = u8::try_from(props.0).ok()?;
+        let r = self.m.i32(u32::from(reg));
+        let bind = [r, r, self.m.i32(super::PROMOTED_TABLE_SPACE), self.m.i8(0)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        let h = self.annotate(block, h, props.0, props.1);
+        self.table_srvs.push((reg, shape, props.1, h));
+        Some(h)
+    }
+
+    /// 2026-12-18. The resource records of [`Self::table_srvs`], after the root views' in
+    /// the module's list of shader resource views, and their bindings for the container
+    /// (vodka's, in its `finish`): identifier, variable, name, space, register, range,
+    /// shape, sample count, and the element type (tag 0).
+    fn table_srv_nodes(&mut self, list: &mut Vec<Option<Md>>, bindings: &mut Vec<Binding>, empty: Md) {
+        let space = super::PROMOTED_TABLE_SPACE;
+        for (reg, shape, props1, _) in self.table_srvs.clone() {
+            let (comp, count) = (props1 & 0xFF, props1 >> 8 & 0xFF);
+            // (4 and 5: signed and unsigned 32-bit integers; 9: 32-bit floats.)
+            let integer = matches!(comp, 4 | 5);
+            let elem = if integer { self.t.i32 } else { self.t.f32 };
+            let held = if count > 1 { self.m.vector(count, elem) } else { elem };
+            let class = match shape {
+                1 => "Texture1D",
+                2 => "Texture2D",
+                4 => "Texture3D",
+                5 => "TextureCube",
+                6 => "Texture1DArray",
+                7 => "Texture2DArray",
+                _ => "Buffer",
+            };
+            let of = if integer { "uint" } else { "float" };
+            let name = if count > 1 {
+                format!("class.{class}<vector<{of}, {count}> >")
+            } else {
+                format!("class.{class}<{of}>")
+            };
+            let ty = self.m.named_struct(&name, vec![held]);
+            let p = self.m.ptr(ty);
+            let u = self.m.undef(p);
+            let value = |s: &mut Self, v: u32| {
+                let c = s.m.i32(v);
+                Some(s.m.md_value(c))
+            };
+            let extra = vec![value(self, 0), value(self, comp)];
+            let extra = Some(self.m.md_node(extra));
+            let ops = vec![
+                value(self, list.len() as u32),
+                Some(self.m.md_value(u)),
+                Some(empty),
+                value(self, space),
+                value(self, u32::from(reg)),
+                value(self, 1),
+                value(self, u32::from(shape)),
+                value(self, 0),
+                extra,
+            ];
+            list.push(Some(self.m.md_node(ops)));
+            // (PSV resource type 3: a typed shader resource view.)
+            bindings.push(Binding { kind: 3, space, register: u32::from(reg), dxil_kind: u32::from(shape) });
+        }
+    }
+    // cmac-key:added-end
 
     /// The handle of the host ray-tracing structure `t<slot>` in [`ROOT_CBV_SPACE`]
     /// (`crate::emit::sites::SLOT_RTAS`), made in the entry block.
@@ -964,6 +1078,10 @@ impl Shader {
         // vodka's comment names and its list leaves out (2026-12-10).
         let fast_fp = super::shader_opt() & super::FAST_FP != 0;
         self.m.fast_fp = fast_fp;
+        // cmac-key:added-begin
+        // (2026-12-18: `CMAC_F16_HOST`, the half part of `FAST_FP` alone.)
+        self.m.half_host = super::half_host();
+        // cmac-key:added-end
         self.m.strict_outputs = self
             .outputs
             .iter()
@@ -981,6 +1099,11 @@ impl Shader {
             && self.root_uavs.is_empty() && self.cmp_samplers == 0
             && !self.outputs.is_empty() && self.outputs.iter().all(|e| e.kind == 16 && e.row.is_some());
         self.m.allow_fmad_contract = fast_fp || color;
+        // cmac-key:added-begin
+        // (2026-12-18: `CMAC_MESH_FOLD`, before the clean-up, which then takes what the fold
+        // left dead; nothing unless the switch is on and the program is one it takes.)
+        self.fold_mesh();
+        // cmac-key:added-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -1022,6 +1145,9 @@ impl Shader {
             || !self.root_cbvs.is_empty()
             || !self.root_srvs.is_empty()
             || !self.root_uavs.is_empty()
+            // cmac-key:added-begin
+            || !self.table_srvs.is_empty()
+            // cmac-key:added-end
         {
             let empty = self.m.md_str("");
             let mut cbvs = None;
@@ -1114,8 +1240,20 @@ impl Shader {
                         dxil_kind: shape,
                     });
                 }
+                // cmac-key:added-begin
+                self.table_srv_nodes(&mut list, &mut bindings, empty);
+                // cmac-key:added-end
                 srvs = Some(self.m.md_node(list));
             }
+            // cmac-key:added-begin
+            // (2026-12-18: the views read by register, where they are the stage's only shader
+            // resource views.)
+            if self.root_srvs.is_empty() && !self.table_srvs.is_empty() {
+                let mut list = Vec::new();
+                self.table_srv_nodes(&mut list, &mut bindings, empty);
+                srvs = Some(self.m.md_node(list));
+            }
+            // cmac-key:added-end
             let mut uavs = None;
             if !self.root_uavs.is_empty() {
                 let ty = self

@@ -2086,6 +2086,58 @@ pub(crate) fn staged_record(handle: u64) -> Option<Record> {
     (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
 }
 
+/// 2026-12-18. [`staged_record`] of a record's 32 bytes read before, in place of a handle to
+/// read them at (`CMAC_STAND_SNAPSHOT`, `crate::draw`'s `StandSnap`): the same answer from
+/// the same words.
+pub(crate) fn staged_record_in(record: &[u64; 4]) -> Option<Record> {
+    let w = |n: usize| (record[n / 2] >> (32 * (n % 2))) as u32;
+    let (tag, i, generation) = (w(0), w(1), w(2));
+    (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [w(3), w(4), w(5), w(6), w(7)] })
+}
+
+/// 2026-12-18. [`view`] of a record's 32 bytes read before (as [`staged_record_in`]): the
+/// view they name, if one is (and its resource is alive now).
+pub(crate) fn view_in(record: &[u64; 4]) -> Option<View> {
+    let (tag, i, generation) = (record[0] as u32, (record[0] >> 32) as u32, record[1] as u32);
+    if tag != VIEW_TAG {
+        return None;
+    }
+    view_at(i, generation)
+}
+
+// 2026-12-18. A record read whole and asked later names what the record at its handle names.
+#[test]
+fn a_record_read_before_names_what_the_record_at_its_handle_names() {
+    #[repr(align(32))]
+    struct Slot([u64; 4]);
+    let whole = |handle: u64| {
+        let w = read_record::<8>(handle);
+        std::array::from_fn::<u64, 4, _>(|n| u64::from(w[2 * n]) | u64::from(w[2 * n + 1]) << 32)
+    };
+    // A constant view the title made: a view, and no staged record.
+    let slot = Slot([0; 4]);
+    let handle = std::ptr::from_ref(&slot) as u64;
+    create_cbv(std::ptr::null_mut(), &[0x1234_5000, 0x1, 256, 0], handle);
+    let read = whole(handle);
+    assert_eq!(read, unsafe { (handle as *const [u64; 4]).read() });
+    assert!(matches!(view(handle), Some(View::Constant(0x1_1234_5000, 256))));
+    assert!(matches!(view_in(&read), Some(View::Constant(0x1_1234_5000, 256))));
+    assert!(staged_record(handle).is_none() && staged_record_in(&read).is_none());
+    // Words of a view that is no constant view: the same record either way.
+    let slot = Slot([u64::from(VIEW_TAG) | 7 << 32, 3 | 0xaaaa_bbbb << 32, 0x1111_2222_3333_4444, 0x5555_6666_7777_8888]);
+    let handle = std::ptr::from_ref(&slot) as u64;
+    let read = whole(handle);
+    assert_eq!(read, slot.0);
+    let (at, of) = (staged_record(handle).expect("a record"), staged_record_in(&read).expect("a record"));
+    assert_eq!((at.i, at.generation, at.carried), (of.i, of.generation, of.carried));
+    assert_eq!((of.i, of.generation, of.carried), (7, 3, [0xaaaa_bbbb, 0x3333_4444, 0x1111_2222, 0x7777_8888, 0x5555_6666]));
+    // No record of ours: none either way.
+    let slot = Slot([u64::from(VIEW_TAG ^ 1) | 2 << 32, 3, 4, 5]);
+    let handle = std::ptr::from_ref(&slot) as u64;
+    assert!(view(handle).is_none() && view_in(&whole(handle)).is_none());
+    assert!(staged_record(handle).is_none() && staged_record_in(&whole(handle)).is_none());
+}
+
 /// A description of `N` words, if the title passes one.
 fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
     // SAFETY: the title passes a description or null.

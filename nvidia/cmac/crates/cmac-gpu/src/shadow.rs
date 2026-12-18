@@ -2689,6 +2689,8 @@ impl Shadow {
     /// and what the title declared (diagnostics, `crate::askwhy`).
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = cmac_tracy::zone_fine!("mirror: refresh asked");
+        // (`CMAC_THIN_HITCH_MS`, a measurement: this part of a slow call, 2026-12-18.)
+        let _timed = crate::thinhitch::part(crate::thinhitch::Part::Refresh);
         // (the placement mover's mark: vodka 64253c8, 2026-12-10)
         self.place.asked(ask.who());
         // The layer's card buffer: only held.
@@ -4997,6 +4999,10 @@ pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
+    /// Where in `copy` the bytes go: 0, but for a buffer object's upload cut
+    /// to what changed (`CMAC_OBJECT_SPANS`, [`owned_upload_span`]), whose
+    /// `tail` is 0 (2026-12-18).
+    pub(crate) at: u64,
     pub(crate) len: u64,
     /// Bytes of `copy` past `len` the caller fills with zeros in the same
     /// submission (`Host::zeros`): the tail of a copy that was not made
@@ -5091,6 +5097,12 @@ fn first_sends(
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    // `CMAC_OBJECT_SPANS` (off unless set): a buffer object's upload at a
+    // lock's close is cut to the bytes that differ from its last upload
+    // ([`owned_upload_span`], 2026-12-18).
+    if matches!(why, Upload::Written) && object_spans() && shadow.uploaded.is_some() && owned_upload_span(shadow) {
+        return;
+    }
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -5112,6 +5124,257 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// `CMAC_OBJECT_SPANS=1` (off unless set, read once; never in a diagnostics
+/// build, whose check hashes whole objects): a buffer object's upload at
+/// the close of a write lock carries only the bytes from the first to the
+/// last that differ from what its copy was last sent, and nothing when none
+/// does ([`owned_upload_span`]). Ours, 2026-12-18.
+fn object_spans() -> bool {
+    #[cfg(feature = "diagnostics")]
+    {
+        false
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| cmac_core::switch::on("CMAC_OBJECT_SPANS"))
+    }
+}
+
+/// With [`object_spans`]: per uploaded copy (by its address, the copy held
+/// weakly so that the address names it while the entry is kept), the bytes
+/// its copy on the card holds once the uploads queued have run; and a
+/// buffer to read the next ones into.
+#[derive(Default)]
+struct ObjectLast {
+    last: std::collections::HashMap<usize, (std::sync::Weak<Shadow>, Vec<u8>)>,
+    scratch: Vec<u8>,
+    /// Entries added, for the sweep of those whose copy is gone.
+    added: u64,
+}
+
+/// Taken inside [`OWNED_SENDS`] only, never the other way round.
+static OBJECT_LAST: Mutex<Option<ObjectLast>> = Mutex::new(None);
+
+fn object_last() -> std::sync::MutexGuard<'static, Option<ObjectLast>> {
+    OBJECT_LAST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// With [`object_spans`], since the last line: uploads asked at a close;
+/// their objects' bytes; the bytes that went up; uploads that sent nothing.
+static OBJECT_SPANS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Behind the copy queue's line, with [`object_spans`].
+pub(crate) fn object_spans_line(frames: f64) {
+    if !object_spans() {
+        return;
+    }
+    let c = OBJECT_SPANS.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);
+    let kept = object_last().as_ref().map_or((0, 0), |s| (s.last.len(), s.last.values().map(|(_, v)| v.len()).sum::<usize>()));
+    tracing::info!(
+        "buffer objects' uploads cut to what changed (CMAC_OBJECT_SPANS), per frame over {frames:.0} frames: {:.1} closes of \
+         {:.2} MB of objects, {:.2} MB sent, {:.1} closes with nothing changed and nothing sent; bytes kept in the PC's \
+         memory to compare with: {:.1} MB of {} copies",
+        c[0],
+        c[1] / 1e6,
+        c[2] / 1e6,
+        c[3],
+        kept.1 as f64 / 1e6,
+        kept.0,
+    );
+}
+
+/// The bytes of `now` from the first to the last that differ from
+/// `before`'s (of one length), as `[from, to)`; none if none differs.
+fn changed_span(before: &[u8], now: &[u8]) -> Option<(usize, usize)> {
+    const STEP: usize = 4096;
+    debug_assert_eq!(before.len(), now.len());
+    let n = now.len().min(before.len());
+    let mut lo = 0;
+    while lo < n {
+        let end = (lo + STEP).min(n);
+        if before[lo..end] != now[lo..end] {
+            break;
+        }
+        lo = end;
+    }
+    if lo >= n {
+        return None;
+    }
+    lo += before[lo..n].iter().zip(&now[lo..n]).position(|(a, b)| a != b)?;
+    // The byte at `lo` differs, so the walk back stops at it or before.
+    let mut hi = n;
+    loop {
+        let start = hi.saturating_sub(STEP).max(lo);
+        if before[start..hi] != now[start..hi] {
+            let last = before[start..hi].iter().zip(&now[start..hi]).rposition(|(a, b)| a != b)?;
+            return Some((lo, start + last + 1));
+        }
+        if start == lo {
+            // (Not reached: the byte at `lo` differs.)
+            return Some((lo, n));
+        }
+        hi = start;
+    }
+}
+
+/// [`owned_upload`] of a buffer object's copy at a write lock's close, with
+/// [`object_spans`]: title memory's bytes are read beside, held against the
+/// bytes its copy was last sent, and only `[first, last]` of those that
+/// differ go up, to their place in the copy; nothing when none differs. The
+/// first close of a copy sends it whole and keeps the bytes. False where
+/// this way is not taken (the caller sends the object whole, which lets the
+/// kept bytes go, [`owned_upload_held`]): the object left the class, its
+/// copy's tail is not yet zeroed, or title memory could not be read.
+///
+/// Why the card holds the same bytes as with whole uploads. A buffer
+/// object's copy is written by nothing but these uploads while the object
+/// is in its class (`crate::bufobj`: it leaves at a shader write declared,
+/// a copy into it or a write of the layer's, and is then sent whole); every
+/// upload of it is queued under [`OWNED_SENDS`], in the order they go to
+/// the card, and in that same section the kept bytes are set to what was
+/// sent (here) or let go (a whole upload). So the kept bytes are what the
+/// copy holds once the uploads queued before have run, and a byte left out
+/// here is a byte the whole upload would have written with the value it
+/// has. A submission's lists see an upload exactly when they did before:
+/// uploads are taken ahead of the next submission in the order queued.
+fn owned_upload_span(shadow: &Arc<Shadow>) -> bool {
+    let len = shadow.len as usize;
+    let Some(object) = &shadow.uploaded else { return false };
+    if len == 0 || (shadow.unzeroed && !shadow.tail_zeroed.load(Ordering::Relaxed)) {
+        return false;
+    }
+    let key = Arc::as_ptr(shadow) as usize;
+    let mut made: Option<crate::staging::Made> = None;
+    loop {
+        let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+        // Asked under the lock: a whole upload after it left is queued
+        // behind whatever is queued here.
+        if !object.in_class() {
+            drop(sends);
+            drop(made);
+            return false;
+        }
+        let mut guard = object_last();
+        let state = guard.get_or_insert_with(ObjectLast::default);
+        let mut now = std::mem::take(&mut state.scratch);
+        now.resize(len, 0);
+        if !crate::host::read_title(shadow.start as *const u8, &mut now) {
+            state.scratch = now;
+            drop(guard);
+            drop(sends);
+            drop(made);
+            return false;
+        }
+        let span = match state.last.get(&key) {
+            Some((of, before)) if std::ptr::eq(of.as_ptr(), Arc::as_ptr(shadow)) && before.len() == len => {
+                changed_span(before, &now)
+            }
+            _ => Some((0, len)),
+        };
+        let Some((from, to)) = span else {
+            state.scratch = now;
+            drop(guard);
+            drop(sends);
+            drop(made);
+            OBJECT_SPANS[0].fetch_add(1, Ordering::Relaxed);
+            OBJECT_SPANS[1].fetch_add(len as u64, Ordering::Relaxed);
+            OBJECT_SPANS[3].fetch_add(1, Ordering::Relaxed);
+            return true;
+        };
+        match sends.staging.cut_from((to - from) as u64, &mut made) {
+            Ok(crate::staging::Piece { buffer: upload, offset, data, arena }) => {
+                // SAFETY: the upload memory's mapping, `to - from` bytes at
+                // least, apart from `now`.
+                unsafe { std::ptr::copy_nonoverlapping(now.as_ptr().add(from), data, to - from) };
+                crate::bufobj::sent(object, crate::bufobj::Sent::Close, &now[from..to]);
+                let old = state.last.insert(key, (Arc::downgrade(shadow), now));
+                match old {
+                    Some((_, bytes)) => state.scratch = bytes,
+                    None => {
+                        state.added += 1;
+                        // The bytes of copies that are gone, now and then.
+                        if state.added.is_multiple_of(64) {
+                            state.last.retain(|_, (of, _)| of.strong_count() != 0);
+                        }
+                    }
+                }
+                drop(guard);
+                sends.sends.push(OwnedSend {
+                    copy: shadow.clone(),
+                    upload,
+                    offset,
+                    at: from as u64,
+                    len: (to - from) as u64,
+                    tail: 0,
+                    arena,
+                });
+                OWNED_WAITING.store(true, Ordering::Release);
+                drop(sends);
+                drop(made);
+                OBJECT_SPANS[0].fetch_add(1, Ordering::Relaxed);
+                OBJECT_SPANS[1].fetch_add(len as u64, Ordering::Relaxed);
+                OBJECT_SPANS[2].fetch_add((to - from) as u64, Ordering::Relaxed);
+                return true;
+            }
+            Err(want) => {
+                state.scratch = now;
+                drop(guard);
+                drop(sends);
+                drop(made.take());
+                match want.make() {
+                    Some(m) => made = Some(m),
+                    None => {
+                        // Nothing went up and nothing kept changed: the kept
+                        // bytes are still what the copy holds.
+                        no_upload(shadow);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_changed_span_runs_from_the_first_differing_byte_to_the_last() {
+    // 2026-12-18.
+    let reference = |a: &[u8], b: &[u8]| {
+        let first = a.iter().zip(b).position(|(x, y)| x != y)?;
+        let last = a.iter().zip(b).rposition(|(x, y)| x != y)?;
+        Some((first, last + 1))
+    };
+    assert_eq!(changed_span(&[], &[]), None);
+    assert_eq!(changed_span(&[1, 2, 3], &[1, 2, 3]), None);
+    assert_eq!(changed_span(&[1, 2, 3], &[1, 9, 3]), Some((1, 2)));
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..400 {
+        let n = (next() % 20_000) as usize;
+        let a: Vec<u8> = (0..n).map(|i| i as u8).collect();
+        let mut b = a.clone();
+        for _ in 0..next() % 4 {
+            if n != 0 {
+                let at = (next() % n as u64) as usize;
+                b[at] ^= 1 + (next() % 255) as u8;
+            }
+        }
+        assert_eq!(changed_span(&a, &b), reference(&a, &b), "{n} bytes");
+        // The span carries every difference: `a` with it laid over is `b`.
+        if let Some((from, to)) = changed_span(&a, &b) {
+            let mut card = a.clone();
+            card[from..to].copy_from_slice(&b[from..to]);
+            assert_eq!(card, b);
         }
     }
 }
@@ -5197,6 +5460,15 @@ fn owned_upload_held(
     let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
     // SAFETY: the upload memory's mapping, `len` bytes at least.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len as usize) };
+    // `CMAC_OBJECT_SPANS`: this upload goes whole and keeps no bytes, so
+    // what [`owned_upload_span`] kept of the copy is let go in the section
+    // of [`OWNED_SENDS`] that queues it (2026-12-18).
+    if shadow.uploaded.is_some()
+        && object_spans()
+        && let Some(state) = object_last().as_mut()
+    {
+        state.last.remove(&(Arc::as_ptr(shadow) as usize));
+    }
     match &shadow.uploaded {
         Some(object) => {
             let why = match why {
@@ -5216,7 +5488,18 @@ fn owned_upload_held(
             }
             #[cfg(not(feature = "diagnostics"))]
             {
-                if !crate::host::read_title(shadow.start as *const u8, into) {
+                // `CMAC_SAME_COUNT` (a measurement, `crate::sameness`): the
+                // bytes are read beside first, hashed there (the upload
+                // memory is write-combined) and go up from there, the same
+                // bytes as without it (2026-12-18).
+                if crate::sameness::on() {
+                    let mut beside = vec![0u8; len as usize];
+                    if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                        beside.fill(0);
+                    }
+                    into.copy_from_slice(&beside);
+                    crate::sameness::owned(shadow, true, &beside);
+                } else if !crate::host::read_title(shadow.start as *const u8, into) {
                     into.fill(0);
                 }
                 crate::bufobj::sent(object, why, into);
@@ -5232,6 +5515,15 @@ fn owned_upload_held(
                 }
                 into.copy_from_slice(&beside);
                 crate::copyback::readbacks::sent_up(rb, &beside);
+            } else if crate::sameness::on() {
+                // `CMAC_SAME_COUNT` (a measurement, `crate::sameness`): read
+                // beside and hashed there, the same bytes go up (2026-12-18).
+                let mut beside = vec![0u8; len as usize];
+                if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                    beside.fill(0);
+                }
+                into.copy_from_slice(&beside);
+                crate::sameness::owned(shadow, false, &beside);
             } else if !crate::host::read_title(shadow.start as *const u8, into) {
                 // A page not readable reads as zeros.
                 into.fill(0);
@@ -5247,7 +5539,7 @@ fn owned_upload_held(
     // copy's first use.
     let first = shadow.unzeroed && !shadow.tail_zeroed.swap(true, Ordering::Relaxed);
     let tail = if first { unfilled_tail(shadow.host_shape().0, len) } else { 0 };
-    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, len, tail, arena });
+    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: 0, len, tail, arena });
     OWNED_WAITING.store(true, Ordering::Release);
 }
 

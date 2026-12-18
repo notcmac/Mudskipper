@@ -2488,6 +2488,8 @@ fn host_texture(
     if desc.dimension == BUFFER {
         return None;
     }
+    // (`CMAC_THIN_HITCH_MS`, a measurement: this part of a slow call, 2026-12-18.)
+    let _timed = crate::thinhitch::part(crate::thinhitch::Part::Texture);
     let host = crate::host::host()?;
     let d = host_desc(desc);
     const TARGET: u32 = 1;

@@ -33,6 +33,12 @@ mod halves;
 /// `v_perm_b32` and `v_movrels_b32` lowering, a child module likewise.
 #[path = "lower/perm.rs"]
 mod perm;
+// cmac-key:added-begin
+/// 2026-12-17. Table constant views bound as root constant buffer views
+/// (`CMAC_PROMOTE_BINDINGS`, off unless set; from vodka 0.7.2), a child module likewise.
+#[path = "lower/promote.rs"]
+pub(super) mod promote;
+// cmac-key:added-end
 
 type Why = &'static str;
 
@@ -309,6 +315,10 @@ pub(crate) struct Lowered {
     /// `CMAC_F16_NATIVE` active: the 16-bit float narrowings, by producing operation.
     /// (From vodka b766927, after GIMZZY; 2026-12-10.)
     pub f16_sites: super::f16native::Sites,
+    // cmac-key:added-begin
+    /// See [`super::HostShader::promoted`] (2026-12-17).
+    pub promoted: super::Promoted,
+    // cmac-key:added-end
 }
 
 pub(crate) struct Parts<'a> {
@@ -356,6 +366,12 @@ enum Stop {
 }
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
+    // cmac-key:added-begin
+    // 2026-12-17. With promoted bindings a stage is held to its share of the root signature.
+    if let Some(done) = promote::guarded(parts) {
+        return done;
+    }
+    // cmac-key:added-end
     let _zone = cmac_tracy::zone!("shader: lower");
     let fixed = Fixed::new(parts);
     let exact = lower_with_ieee(parts, &fixed, &fixed.ieee);
@@ -1028,6 +1044,27 @@ struct Lower<'a> {
     slot_entries: std::collections::BTreeSet<(u8, u32)>,
     /// [`Self::places_read_as_halves`], found before the code is lowered.
     halves_only: std::collections::BTreeSet<(u8, u32)>,
+    // cmac-key:added-begin
+    /// The table places whose constant view is a root constant buffer view, and its
+    /// register ([`Self::plan_promoted_cbvs`]), found before the code is lowered (2026-12-17).
+    promoted_cbvs: BTreeMap<(u8, u32), u8>,
+    /// By a promoted constant view's register, the rows its bytes begin past where its root
+    /// view is bound, and those rows in bytes, as loaded in the entry block
+    /// ([`Self::promoted_rows`]; 2026-12-18, `CMAC_PROMOTE_CBV_ROWS`).
+    promoted_rows: BTreeMap<u8, (V, V)>,
+    /// The table places whose texture or typed buffer is read by register, a root descriptor
+    /// table of one view of the host's: the register and the DXIL shape
+    /// ([`Self::plan_promoted_tables`]; 2026-12-18, `CMAC_PROMOTE_TABLE_SRVS`).
+    promoted_tables: BTreeMap<(u8, u32), (u8, u8)>,
+    /// The table places whose buffer view the code reads as a raw root view, with the
+    /// register and the end of its reads ([`Self::plan_promoted_srvs`]; 2026-12-18,
+    /// `CMAC_PROMOTE_ROOT_SRVS`), and the shift of each taken so far.
+    promoted_srvs: BTreeMap<(u8, u32), (u8, u32)>,
+    promoted_srv_shifts: BTreeMap<u8, V>,
+    /// 2026-12-18. The host's zero in bytes of rows, once a promoted constant view's load
+    /// took it (`promote.rs` `promoted_zero`).
+    promoted_zero_bytes: Option<V>,
+    // cmac-key:added-end
     samplers: Vec<[u32; 4]>,
     descriptors: &'a HashMap<(Site, bool), &'a Source>,
     scalar: &'a HashMap<Site, Address>,
@@ -5432,6 +5469,14 @@ fn user_zero_wanted(stage: HwStage) -> bool {
     user_zero_for(host_nvidia(), stage)
 }
 
+// cmac-key:added-begin
+/// 2026-12-18. [`user_zero_wanted`] for a pixel stage, for the quad mask stage the pipeline
+/// of a title without one gets (`super::quad_mask_ps`, `CMAC_STALE_ROW_FIXES`).
+pub(super) fn user_zero_wanted_ps() -> bool {
+    user_zero_wanted(HwStage::Ps)
+}
+// cmac-key:added-end
+
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`) or not.
 fn user_zero_for(nvidia: bool, stage: HwStage) -> bool {
     nvidia && stage != HwStage::Cs
@@ -6312,6 +6357,14 @@ impl<'a> Lower<'a> {
             constant_reads: BTreeMap::new(),
             slot_entries: Default::default(),
             halves_only: Default::default(),
+            // cmac-key:added-begin
+            promoted_cbvs: BTreeMap::new(),
+            promoted_rows: BTreeMap::new(),
+            promoted_tables: BTreeMap::new(),
+            promoted_srvs: BTreeMap::new(),
+            promoted_srv_shifts: BTreeMap::new(),
+            promoted_zero_bytes: None,
+            // cmac-key:added-end
             samplers: Vec::new(),
             descriptors: &fixed.descriptors,
             scalar: &fixed.scalar,
@@ -7030,6 +7083,11 @@ impl<'a> Lower<'a> {
             return Err(unsupported(0, IEEE_WAVE));
         }
         self.halves_only = self.places_read_as_halves();
+        // cmac-key:added-begin
+        self.promoted_cbvs = self.plan_promoted_cbvs();
+        self.promoted_srvs = self.plan_promoted_srvs();
+        self.promoted_tables = self.plan_promoted_tables();
+        // cmac-key:added-end
         let order = crate::ir::reverse_postorder(&p.blocks);
         for (n, &b) in order.iter().enumerate() {
             self.rpo[b] = n;
@@ -7239,6 +7297,9 @@ impl<'a> Lower<'a> {
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
+        // cmac-key:added-begin
+        let table_views: Vec<u8> = self.s.table_srvs.iter().map(|r| r.0).collect();
+        // cmac-key:added-end
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
         #[cfg(all(test, windows))]
@@ -7276,6 +7337,10 @@ impl<'a> Lower<'a> {
             }
             self.s.finish()
         };
+        // cmac-key:added-begin
+        let promoted =
+            promote::lowered(&self.promoted_cbvs, &root_cbvs, &self.promoted_tables, &table_views, &self.promoted_srvs, &root_srvs);
+        // cmac-key:added-end
         Ok(Lowered {
             #[cfg(all(test, windows))]
             blocks_and_phis,
@@ -7301,6 +7366,9 @@ impl<'a> Lower<'a> {
             user_data,
             samplers: self.samplers,
             f16_sites: std::mem::take(&mut self.f16_sites),
+            // cmac-key:added-begin
+            promoted,
+            // cmac-key:added-end
         })
     }
 
@@ -8788,6 +8856,14 @@ impl<'a> Lower<'a> {
     /// instead (99b03b8, as at v0.5.2): not exact, the host's conversion rounds as it likes
     /// and not toward zero where the program asks (2026-12-10).
     fn f16_bits(&mut self, f: V, rtz: bool, kind: &str, exact: bool) -> V {
+        // cmac-key:added-begin
+        // 2026-12-18. `CMAC_F16_HOST` (off unless set): vodka's one operation below without
+        // the rest of `FAST_FP` (skuza-oss/vodka, GPL-3.0-or-later, 99b03b8). Not exact: the
+        // host rounds as it likes, whatever the program's mode.
+        if super::half_host() {
+            return self.s.op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
+        }
+        // cmac-key:added-end
         if fast_fp() {
             return self.s.op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
         }
@@ -9355,6 +9431,26 @@ impl<'a> Lower<'a> {
         {
             return m;
         }
+        // cmac-key:added-begin
+        // 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7
+        // (`legacy_mul`): with `FAST_MUL_LEGACY`, where exactly one factor may be an infinity
+        // or a NaN and the program tests no float class, only the other one's zero can meet
+        // them (`0 * infinity`): one compare of that factor and a select, none where it is a
+        // constant other than zero, in place of the tests of both. As inexact as the plain
+        // product above in the sign of a zero, and exact in `0 * infinity`.
+        if super::shader_opt() & super::FAST_MUL_LEGACY != 0 && !self.has_class_check {
+            let (a_may, b_may) = (self.s.m.may_be_non_finite(a, 3), self.s.m.may_be_non_finite(b, 3));
+            if a_may != b_may {
+                let finite = if a_may { b } else { a };
+                if self.s.m.float_k(finite).is_some_and(|k| k.is_finite() && k != 0.0) {
+                    return m;
+                }
+                let zero = self.s.m.f32(0);
+                let is_zero = self.s.m.cmp(c, pred::OEQ, finite, zero);
+                return self.s.m.select(c, is_zero, zero, m);
+            }
+        }
+        // cmac-key:added-end
         // `CMAC_LEGACY_MUL=data` (`super::legacy_mul_data`, from Mudskipper):
         // the plain product where neither factor can be an infinity or no
         // number, or one is a constant other than 0 (a zero may then have the
@@ -9389,6 +9485,42 @@ impl<'a> Lower<'a> {
         if nonzero_a && nonzero_b {
             return m;
         }
+        // cmac-key:added-begin
+        // 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
+        // `CLASS_CONE_MUL` (`CMAC_CLASS_CONE_MUL`, on with `FAST_MUL_LEGACY` unless `0`): in a
+        // program that tests a float class, a product whose factors pass the test of the
+        // fast product above is made exact as below and noted; the clean-up takes the plain
+        // product for it where no class test, NaN test or strict output can read it
+        // (`bitcode::opt`'s `relax_class_products`). The exact forms are the two below.
+        if self.has_class_check
+            && super::shader_opt() & super::FAST_MUL_LEGACY != 0
+            && super::class_cone_mul()
+            && !self.s.m.may_be_non_finite(a, 3)
+            && !self.s.m.may_be_non_finite(b, 3)
+        {
+            let zero = self.s.m.f32(0);
+            let asked = match (host_float_bits() & 2 != 0, nonzero_a, nonzero_b) {
+                (true, true, _) => Some(b),
+                (true, _, true) => Some(a),
+                _ => None,
+            };
+            let r = if let Some(asked) = asked {
+                let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
+                self.s.m.select(c, z, zero, m)
+            } else {
+                let az = self.s.m.cmp(c, pred::OEQ, a, zero);
+                let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
+                let z = self.s.m.bin(c, Bin::Or, az, bz);
+                let r = self.s.m.select(c, z, zero, m);
+                if data && let V::Inst(i) = r {
+                    self.s.m.legacy.insert(i);
+                }
+                r
+            };
+            self.s.m.note_class_product(r);
+            return r;
+        }
+        // cmac-key:added-end
         // NVIDIA host float fast-path (default ON on NVIDIA): with one never-zero
         // factor, only the other one's compare is left. Finite factors are not enough
         // to drop a compare: `-3 * 0` is -0 where the legacy product is +0.
@@ -10887,6 +11019,11 @@ impl<'a> Lower<'a> {
             let lv = self.s.m.load(c2, p0);
             let p1 = self.s.m.element(c2, lds, k1);
             let lp = self.s.m.load(c2, p1);
+            // cmac-key:added-begin
+            // (2026-12-18: noted for `CMAC_MESH_FOLD`, which makes these counts before its loop.)
+            self.s.mesh_broadcast =
+                Some(super::bitcode::opt::mesh_fold::Broadcast { values: [out_v, out_p], loads: [lv, lp] });
+            // cmac-key:added-end
             (lv, lp)
         } else {
             (out_v, out_p)
@@ -12992,6 +13129,17 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // cmac-key:added-begin
+        // 2026-12-18. A buffer view of a table bound as a raw root view
+        // (`CMAC_PROMOTE_ROOT_SRVS`): read at the host address of its bytes.
+        // Every read of such a view comes here (the host leaves its entry
+        // out of the table's list); the planner took it only where each is
+        // at an offset fixed in the code.
+        if let Some(reg) = self.promoted_srv_reg(src) {
+            self.promoted_raw_smem(inst, reg, code, count, addr);
+            return Ok(());
+        }
+        // cmac-key:added-end
         if matches!(kind, Some(u) if u.kind == ResourceType::Srv) {
             // The console's range check gives zero for the bytes past the
             // title's view; the whole-heap form of a table entry
@@ -13035,6 +13183,13 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
+        // cmac-key:added-begin
+        // 2026-12-17. A promoted table constant view: the host's root constant buffer view.
+        if let Some(reg) = self.promoted_cbv_reg(src) {
+            self.promoted_smem(inst, src, reg, code, count, constant, addr);
+            return Ok(());
+        }
+        // cmac-key:added-end
         // A table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
         if let Some((h, at)) = self.table_constants(src)? {
@@ -13777,6 +13932,12 @@ impl<'a> Lower<'a> {
     ) -> Result<V, Why> {
         match src {
             Source::Loaded { load, first } => {
+                // cmac-key:added-begin
+                // (2026-12-18: a texture or typed buffer read by register, `promote`.)
+                if !sampler && let Some(h) = self.promoted_table_handle(src, props) {
+                    return Ok(h);
+                }
+                // cmac-key:added-end
                 let key = (self.cur, *load, *first, sampler, props);
                 if let Some(&h) = self.handles.get(&key) {
                     return Ok(h);
@@ -17614,6 +17775,10 @@ impl<'a> Lower<'a> {
                     self.as_int(x)
                 };
                 let mask = self.src(inst, 1)?;
+                // cmac-key:added-begin
+                // (2026-12-18: what the test reads, for `relax_class_products`; vodka 0.7.7.)
+                self.s.m.note_class_input(x);
+                // cmac-key:added-end
                 emit_float_class(&mut self.s, c, x, mask, f16, native)
             }
             "f32" | "f16" => {
@@ -19239,6 +19404,13 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
+            // cmac-key:added-begin
+            // 2026-12-17. A promoted table constant view: the host's root constant buffer view.
+            if let Some(b_reg) = self.promoted_cbv_reg(src) {
+                self.promoted_buffer(inst, src, b_reg, reg, byte, count, guard);
+                return Ok(());
+            }
+            // cmac-key:added-end
             // A table's constant view: its bytes where they lie
             // ([`Self::table_constants`]).
             let placed = self.table_constants(src)?;

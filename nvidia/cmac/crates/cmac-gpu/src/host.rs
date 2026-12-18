@@ -3107,6 +3107,8 @@ fn presents_landed(last: u64) {
             break;
         }
         p.flying.pop_front();
+        // (`CMAC_FRAME_TRACE`, a measurement: its landing's line, 2026-12-18.)
+        crate::frametrace::landed(flown);
         let us = since.elapsed().as_micros() as u64;
         p.land = (p.land.0 + 1, p.land.1 + us, p.land.2.max(us));
     }
@@ -3120,7 +3122,14 @@ fn presents_ahead_line() {
         return;
     }
     let n = p.presents as f64;
-    tracing::debug!(
+    // (With `CMAC_CARD_TIMES` an INFO line, for a release build's log: how far the title's frames
+    // run ahead of the card, 2026-12-18.)
+    macro_rules! ahead_say {
+        ($($t:tt)*) => {
+            if crate::cardzones::times() { tracing::info!($($t)*) } else { tracing::debug!($($t)*) }
+        };
+    }
+    ahead_say!(
         "presents sent ahead: {} since the last line; earlier presents the card had not finished at each: {:.2} on \
          average, {} at most; the swap chain's Present call {:.2} ms on average, {:.1} ms the longest; from that call \
          to the present's flight landing {:.1} ms on average, {:.1} ms the longest ({} landed)",
@@ -3453,6 +3462,13 @@ fn hitch_threshold_us_of(value: Option<&str>) -> u64 {
     value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(65).saturating_mul(1000)
 }
 
+/// Host submissions started and not yet landed, now (two loads; for the
+/// frame trace, `crate::frametrace`, 2026-12-18).
+fn submissions_flying() -> u64 {
+    let finished = FINISHED.load(Ordering::Relaxed);
+    STARTED.load(Ordering::Relaxed).saturating_sub(finished)
+}
+
 /// At a present at `now` after one at `before`: the counters since are
 /// taken, and said at warn if the interval reached the threshold, outside the
 /// menu's hold (vodka 360e65a, 2026-12-11).
@@ -3466,11 +3482,24 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     // 2026-12-17. Read the history before advancing the present counter.
     crate::prep_timeline::present(interval, crate::rev5::frame());
     crate::rev5::present(interval);
+    // `CMAC_THIN_HITCH_MS` (a measurement, `crate::thinhitch`; nothing unless
+    // set): the frame's sums of list translation, said if it waited long
+    // (2026-12-18).
+    crate::thinhitch::present(interval);
     let thresh = hitch_threshold_us();
     if thresh == 0 {
+        // `CMAC_FRAME_TRACE` (a measurement, `crate::frametrace`): the
+        // present's line, its sums 0 with the hitch line off (2026-12-18).
+        if crate::frametrace::on() {
+            crate::frametrace::present(now, interval, &[0; 10], submissions_flying());
+        }
         return;
     }
     let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    // `CMAC_FRAME_TRACE` (a measurement): the present's line (2026-12-18).
+    if crate::frametrace::on() {
+        crate::frametrace::present(now, interval, &h_us, submissions_flying());
+    }
     let drawn_now = crate::draw::drawn();
     let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
     let Some(before) = before else { return };
@@ -3697,6 +3726,35 @@ pub(crate) fn heap_early() {
     }
 }
 
+/// `CMAC_FEED_EARLY_LIVE=1` (off unless set, read once; ours, 2026-12-18):
+/// the fed heap's copies also go to the copy queue early while earlier
+/// submissions are still on the card. Without it they go early only when the
+/// card has finished everything sent ([`Host::try_feed_early`]), which in a
+/// scene the card limits is almost never (one run: skipped 710 times a frame
+/// for that), so every graphics submission is put behind a copy-queue fence
+/// the copies have not reached.
+///
+/// What it changes: when a copy runs, not which bytes it carries or the order
+/// of copies. Without it the same copies go to the copy queue with the next
+/// submission, which is also sent while earlier submissions run: the copy
+/// queue is ordered against the submissions sent after it
+/// ([`Host::behind_copies`]), never against those sent before. So a copy can
+/// land up to one submission's preparing earlier, in both cases while lists
+/// of earlier submissions may still read the heap; a list sees other bytes
+/// only where the title rewrote bytes that a list it had already submitted
+/// still reads, which the console's card, reading title memory when it runs,
+/// would show the same way.
+fn feed_early_live() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on("CMAC_FEED_EARLY_LIVE");
+        if on {
+            tracing::info!("the fed graphics heap: copies sent early while earlier submissions run too (CMAC_FEED_EARLY_LIVE)");
+        }
+        on
+    })
+}
+
 impl Host {
     fn try_feed_early(
         &self,
@@ -3709,7 +3767,7 @@ impl Host {
         // The copy queue waiting for graphics here can form a cycle. Leave
         // writes staged until normal submission if any older reader is live.
         let prior = started();
-        if prior > finished() {
+        if prior > finished() && !feed_early_live() {
             EARLY_FEED_SKIPS.with(|c| c.live.fetch_add(1, Ordering::Relaxed));
             return;
         }
@@ -10017,7 +10075,14 @@ fn late_line(frames: f64) {
         return;
     }
     let s: Vec<f64> = LATE_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-    tracing::debug!(
+    // (With `CMAC_CARD_TIMES` INFO lines, for a release build's log: what the submitting threads
+    // waited for the card for, by reason, 2026-12-18.)
+    macro_rules! late_say {
+        ($($t:tt)*) => {
+            if crate::cardzones::times() { tracing::info!($($t)*) } else { tracing::debug!($($t)*) }
+        };
+    }
+    late_say!(
         "submissions sent ahead per frame: {:.1} in {:.1} settles, {:.1} ms waiting for the card in them; \
          settled for: a synchronous submission or present {:.1}, a wait for a memory value {:.1}, \
          title memory changed under shader writes {:.1}, title memory read {:.1} (by a buffer copy {:.1}, a fill of upload memory {:.1}, \
@@ -10058,7 +10123,7 @@ fn late_line(frames: f64) {
     }
     {
         let w: Vec<f64> = LATE_WAITED.iter().map(|w| w.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames).collect();
-        tracing::debug!(
+        late_say!(
             "of the waiting for the card in settles, per frame, by what settled: a synchronous submission or present {:.1} ms, \
              a wait for a memory value {:.1}, title memory changed under shader writes {:.1}, \
              title memory read {:.1}, a step of ours {:.1}, lists in the air {:.1}, a blocking fence wait {:.1}, \
@@ -10796,7 +10861,8 @@ impl Host {
                     to: &send.copy.buffer,
                     from: &send.upload,
                     offset: send.offset,
-                    at: 0,
+                    // (0 but for `CMAC_OBJECT_SPANS`, 2026-12-18.)
+                    at: send.at,
                     len: send.len,
                 });
                 // (A copy has a tail to fill only where there are zeros.)
@@ -10923,7 +10989,8 @@ impl Host {
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
                     offset: send.offset,
-                    at: 0,
+                    // (0 but for `CMAC_OBJECT_SPANS`, 2026-12-18.)
+                    at: send.at,
                     len: send.len,
                 });
                 // (A copy has a tail to fill only where there are zeros.)
@@ -19076,6 +19143,8 @@ impl Meter {
         crate::placedrt::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
+        // (`CMAC_OBJECT_SPANS`: what its cut sent, 2026-12-18.)
+        crate::shadow::object_spans_line(frames);
         presents_ahead_line();
         crate::shadow::back_line(frames);
         {
@@ -19196,6 +19265,7 @@ impl Meter {
                 );
             }
             crate::made::log(line_frames);
+            crate::pipeline::read_back_line();
             crate::allocators::log(line_frames);
             {
                 let why = [0, 1, 2, 3, 4].map(|i| {
@@ -22506,6 +22576,9 @@ impl Host {
             // for them, and under frame generation a frame is counted
             // before its present is made at all. What follows the swap
             // chain is the count of presents ([`presented`]).
+            // (`CMAC_FRAME_TRACE`, a measurement: what the present's line
+            // says of its flight, 2026-12-18.)
+            crate::frametrace::presenting(flown, air);
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));

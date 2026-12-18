@@ -205,6 +205,42 @@ impl Host {
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             });
         }
+        // 2026-12-18. The views a stage reads by register (`Promoted::table_srvs` and
+        // `table_uavs`): a descriptor table of one view each after the root views, by stage,
+        // shader resource views first, then register, as `cmac-gpu` lays them out.
+        let ranges: Vec<(D3D12_DESCRIPTOR_RANGE1, D3D12_SHADER_VISIBILITY)> = stages
+            .iter()
+            .flat_map(|&(s, vis)| {
+                // (2026-12-18, `CMAC_PROMOTE_BUNDLE`: then the bundle's one table, its
+                // registers from the lowest of its views to the highest.)
+                let own = |v: &&(u8, u8, u32, u8)| v.3 & super::PROMOTED_BUNDLED == 0;
+                let srvs = s.promoted.table_srvs.iter().filter(own).map(|v| (v.0, 1, D3D12_DESCRIPTOR_RANGE_TYPE_SRV));
+                let uavs = s.promoted.table_uavs.iter().filter(own).map(|v| (v.0, 1, D3D12_DESCRIPTOR_RANGE_TYPE_UAV));
+                let bundled = || s.promoted.table_srvs.iter().filter(|v| v.3 & super::PROMOTED_BUNDLED != 0).map(|v| v.0);
+                let bundle = bundled().min().zip(bundled().max()).map(|(low, high)| (low, u32::from(high - low) + 1, D3D12_DESCRIPTOR_RANGE_TYPE_SRV));
+                srvs.chain(uavs).chain(bundle).map(move |(register, views, kind)| {
+                    let range = D3D12_DESCRIPTOR_RANGE1 {
+                        RangeType: kind,
+                        NumDescriptors: views,
+                        BaseShaderRegister: u32::from(register),
+                        RegisterSpace: super::PROMOTED_TABLE_SPACE,
+                        Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                        OffsetInDescriptorsFromTableStart: 0,
+                    };
+                    (range, vis)
+                })
+            })
+            .collect();
+        // (The vector is whole: the parameters point at its ranges.)
+        for (range, vis) in &ranges {
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: range },
+                },
+                ShaderVisibility: *vis,
+            });
+        }
         let mut samplers = Vec::new();
         for &(s, vis) in stages {
             for (n, d) in s.static_samplers.iter().enumerate() {
@@ -613,6 +649,7 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        promoted: Default::default(),
     }
 }
 

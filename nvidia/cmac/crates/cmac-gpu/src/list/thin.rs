@@ -748,6 +748,20 @@ impl Recording {
     /// `whole`, until it is done); translates it here if no thread of ours
     /// has taken it.
     fn wait(self: &Arc<Self>, whole: bool) {
+        // (`CMAC_THIN_HITCH_MS`, a measurement: this caller's wait, 2026-12-18.)
+        if crate::thinhitch::on() {
+            let since = std::time::Instant::now();
+            self.wait_untimed(whole);
+            let us = since.elapsed().as_micros() as u64;
+            if us >= 50 {
+                crate::thinhitch::external_waited(us);
+            }
+            return;
+        }
+        self.wait_untimed(whole);
+    }
+
+    fn wait_untimed(self: &Arc<Self>, whole: bool) {
         let target = self.handed.load(Acquire);
         loop {
             let finished = if whole { self.done() } else { self.translated.load(Acquire) >= target };
@@ -1224,6 +1238,12 @@ fn worker_lookahead_respects_demand_fifo_and_has_a_fairness_limit() {
 
 fn start() {
     let n = threads();
+    // (`CMAC_THIN_HITCH_MS`, a measurement: the names its lines say, 2026-12-18.)
+    if crate::thinhitch::on() {
+        crate::thinhitch::names(call_names());
+    }
+    // (`CMAC_CONTAINER_INDEX`: its index made ahead of play, 2026-12-18.)
+    crate::pipeline::container_index_early();
     // Rev 9, 2026-12-16: decide before starting any worker. Only one
     // scheduler can select work, even if the earlier profile is inherited.
     let required_first = demand::start();
@@ -1478,6 +1498,18 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     // 2026-12-15: sample the same pending set before any list is promoted.
     // Neither shadow scoring nor worker hints ever reorder the output slots.
     let mut batch = None;
+    // `CMAC_THIN_HITCH_MS` (a measurement, `crate::thinhitch`; none unless
+    // set): what this wait is made of (2026-12-18).
+    let mut hitch = (!pending.is_empty() && crate::thinhitch::on()).then(|| {
+        let (at_us, watched) = crate::thinhitch::submission_begins();
+        let s = crate::thinhitch::Submission {
+            at_us,
+            lists: lists.len() as u32,
+            pending: pending.len() as u32,
+            ..Default::default()
+        };
+        (s, watched)
+    });
     if !pending.is_empty() {
         batch = finisher::Batch::begin();
         if let Some(sample) = &mut batch
@@ -1516,7 +1548,12 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             WORK.notify_one();
         }
         if let Some(rec) = first_claimed {
+            let since = hitch.is_some().then(std::time::Instant::now);
             rec.run_guarded();
+            if let (Some((s, _)), Some(since)) = (&mut hitch, since) {
+                s.inline_us += since.elapsed().as_micros() as u64;
+                s.inline_lists += 1;
+            }
         }
         // Drain all remaining incomplete recordings: prefer stealing any
         // queued item in this batch over sleeping on an in-flight item.
@@ -1554,7 +1591,12 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
                 None
             };
             if let Some(rec) = claimed {
+                let since = hitch.is_some().then(std::time::Instant::now);
                 rec.run_guarded();
+                if let (Some((s, _)), Some(since)) = (&mut hitch, since) {
+                    s.inline_us += since.elapsed().as_micros() as u64;
+                    s.inline_lists += 1;
+                }
                 continue;
             }
             check_ready = !trial;
@@ -1569,8 +1611,18 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
                     .then(std::time::Instant::now);
                 // 2026-12-16: the trial wakes on CLOSE, with the same
                 // bounded five-millisecond fallback as vodka v0.7.5.
-                if !target.wait_for_change(inner, true, if trial { 5 } else { 1 }) {
+                let asleep = hitch.is_some().then(std::time::Instant::now);
+                let woken = target.wait_for_change(inner, true, if trial { 5 } else { 1 });
+                if !woken {
                     check_ready = true;
+                }
+                if let (Some((s, _)), Some(asleep)) = (&mut hitch, asleep) {
+                    s.asleep_us += asleep.elapsed().as_micros() as u64;
+                    s.sleeps += 1;
+                    if !woken {
+                        s.timeouts += 1;
+                        s.done_at_timeout += u32::from(target.done());
+                    }
                 }
                 if let Some(sleep) = sleep {
                     let us = sleep.elapsed().as_micros() as u64;
@@ -1615,6 +1667,10 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     }
     crate::rev4::submission(elapsed);
     crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, elapsed);
+    if let Some((mut s, watched)) = hitch {
+        s.waited_us = elapsed;
+        crate::thinhitch::submission_ends(watched, s);
+    }
     out
 }
 
@@ -1680,6 +1736,55 @@ impl Drop for Rewriting {
         REWRITING.set(false);
         LOCKED.set(0);
         HELD.with_borrow_mut(Vec::clear);
+        // (`CMAC_THIN_HITCH_MS`, a measurement: how long the rewrite kept its tables, 2026-12-18.)
+        if crate::thinhitch::on() {
+            crate::thinhitch::rewrite_ended();
+        }
+        if let Some(previous) = WRITER_WAS.take() {
+            writer_priority_set(windows::Win32::System::Threading::THREAD_PRIORITY(previous));
+        }
+    }
+}
+
+thread_local! {
+    /// This thread's priority before a rewrite raised it ([`writer_raised`]).
+    static WRITER_WAS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// `CMAC_THIN_WRITER_PRIORITY=1` (off unless set, read once; 2026-12-18):
+/// a title thread rewriting a persistent table runs above normal from its
+/// first table lock to the rewrite's end, then at what it had. The threads
+/// that translate run above normal by default (`CMAC_THIN_PRIORITY`), and
+/// every draw of the table stands at the lock the rewriting thread holds:
+/// if that thread, at normal priority, loses its processor to them or to
+/// anything else, they all wait for it to be scheduled again. From vodka
+/// v0.7.7 (skuza-oss/vodka, GPL-3.0-or-later), list/thin.rs `elevate_writer`
+/// and `set_rewrite_priority`, which does this whenever its translating
+/// threads may be raised. Scheduling only: no call, order or byte differs.
+fn writer_priority() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rev3::enabled("CMAC_THIN_WRITER_PRIORITY");
+        if on {
+            tracing::info!("deferred lists: a thread rewriting a persistent table runs above normal meanwhile (CMAC_THIN_WRITER_PRIORITY)");
+        }
+        on
+    })
+}
+
+fn writer_priority_set(level: windows::Win32::System::Threading::THREAD_PRIORITY) -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: the calling thread's own pseudo handle; nothing escapes the call.
+    unsafe { SetThreadPriority(GetCurrentThread(), level) }.is_ok()
+}
+
+/// Raises this thread for the rewrite it begins, keeping what it had.
+fn writer_raised() {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: a query of the calling thread; a failure reads as i32::MAX, above any level.
+    let before = unsafe { GetThreadPriority(GetCurrentThread()) };
+    if before < THREAD_PRIORITY_ABOVE_NORMAL.0 && writer_priority_set(THREAD_PRIORITY_ABOVE_NORMAL) {
+        WRITER_WAS.set(Some(before));
     }
 }
 
@@ -1700,9 +1805,17 @@ pub(crate) fn table_writing(i: u32) {
     if !REWRITING.get() || LOCKED.get() >> table & 1 != 0 {
         return;
     }
+    if LOCKED.get() == 0 && writer_priority() {
+        writer_raised();
+    }
+    // (`CMAC_THIN_HITCH_MS`, a measurement: the wait for the locks, 2026-12-18.)
+    let timed = crate::thinhitch::on().then(std::time::Instant::now);
     HELD.with_borrow_mut(|held| {
         held.extend(LOCKS[table][..lanes()].iter().map(|s| s.0.write().unwrap_or_else(|e| e.into_inner())));
     });
+    if let Some(since) = timed {
+        crate::thinhitch::rewrite_locked(since);
+    }
     LOCKED.set(LOCKED.get() | 1 << table);
 }
 
@@ -1713,6 +1826,13 @@ pub(crate) fn reading(i: u32) -> Option<std::sync::RwLockReadGuard<'static, ()>>
         return None;
     }
     let lane = SHARD.get().min(lanes() - 1);
+    // (`CMAC_THIN_HITCH_MS`, a measurement: the wait for the lock, 2026-12-18.)
+    if crate::thinhitch::on() {
+        let since = std::time::Instant::now();
+        let guard = LOCKS[i as usize % TABLES][lane].0.read().unwrap_or_else(|e| e.into_inner());
+        crate::thinhitch::table_waited(since);
+        return Some(guard);
+    }
     Some(LOCKS[i as usize % TABLES][lane].0.read().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -1768,6 +1888,8 @@ macro_rules! plain {
         #[allow(clippy::upper_case_acronyms, non_camel_case_types)]
         #[repr(u64)]
         enum Plain { $($op),* , END }
+        /// Their names, by number (the thin hitch measurement's lines, 2026-12-18).
+        const PLAIN_NAMES: &[&str] = &[$(stringify!($op)),*];
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
             let f = front(this);
             $(Word::retain($a, f);)*
@@ -2305,11 +2427,18 @@ extern "system" fn copy_texture_region_x(
 fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = abandoned.load(Acquire);
+    // `CMAC_THIN_HITCH_MS` (a measurement, `crate::thinhitch`; none unless
+    // set): each call's time by kind, and the chunk's by thread and list
+    // (2026-12-18).
+    let mut timed = crate::thinhitch::on().then(crate::thinhitch::Chunk::begin);
     while i < stream.len() {
         let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
         let w = &stream[i + 1..(i + 1 + len).min(stream.len())];
         i += 1 + len;
         calls += 1;
+        if let Some(timed) = &mut timed {
+            timed.op(op);
+        }
         if calls % 64 == 0 {
             skip = abandoned.load(Acquire);
         }
@@ -2421,7 +2550,51 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
             _ => {}
         }
     }
+    if let Some(timed) = timed {
+        timed.end(SHARD.get(), list as usize);
+    }
     (calls, closed)
+}
+
+/// The kinds of call by their number in a stream, for the thin hitch
+/// measurement's lines (`CMAC_THIN_HITCH_MS`, 2026-12-18).
+fn call_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = PLAIN_NAMES.to_vec();
+    names.extend([
+        "RESET",
+        "CLOSE",
+        "UPLOAD",
+        "BARRIER",
+        "BARRIER_GROUPS",
+        "VIEWPORTS",
+        "SCISSORS",
+        "BLEND_FACTOR",
+        "HEAPS",
+        "COMPUTE_CONSTANTS",
+        "GRAPHICS_CONSTANTS",
+        "INDEX_BUFFER",
+        "VERTEX_BUFFERS",
+        "TARGETS",
+        "CLEAR_RTV",
+        "CLEAR_DSV",
+        "COPY_TEXTURE",
+        "TABLE",
+        "ROOT_VIEW",
+    ]);
+    names
+}
+
+#[test]
+fn the_calls_names_stand_at_their_numbers() {
+    // 2026-12-18.
+    let names = call_names();
+    assert_eq!(names[Plain::DRAW_INDEXED as usize], "DRAW_INDEXED");
+    assert_eq!(names[Plain::SYNC_WAIT as usize], "SYNC_WAIT");
+    assert_eq!(names[RESET as usize], "RESET");
+    assert_eq!(names[TABLE as usize], "TABLE");
+    assert_eq!(names[ROOT_VIEW as usize], "ROOT_VIEW");
+    assert_eq!(names.len(), ROOT_VIEW as usize + 1);
+    assert!(names.len() <= crate::thinhitch::OPS);
 }
 
 /// The table of a list whose calls are written down: that of the others

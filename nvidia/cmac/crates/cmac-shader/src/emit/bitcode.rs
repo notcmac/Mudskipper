@@ -97,6 +97,11 @@ enum TypeDef {
     Struct(Option<String>, Vec<Ty>),
     Array(u32, Ty),
     Func(Ty, Vec<Ty>),
+    // cmac-key:added-begin
+    /// 2026-12-18. Count and element: what the class of a texture or typed buffer declared
+    /// by register holds (`Shader::table_srv_handle`; as vodka's writer has it).
+    Vector(u32, Ty),
+    // cmac-key:added-end
 }
 
 /// A value: a global variable, a function, a module constant, or an
@@ -322,6 +327,23 @@ pub(crate) struct Module {
     // (2026-12-10: set by the lowering's quad reads, [`Module::mark_whole_quad`], and read
     // by `opt`'s `fold_quad_derivatives`, so no longer dead code)
     pub(crate) whole_quad: std::collections::HashSet<usize>,
+    // cmac-key:added-begin
+    /// 2026-12-18. `CMAC_F16_HOST` (`emit::half_host`, off unless set): the 16-bit float
+    /// results are narrowed by the host's own conversion, and the clean-up takes a half
+    /// widened again as the f32 it was narrowed from, as with [`Module::fast_fp`], whose
+    /// other shortcuts stay off. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 99b03b8,
+    /// the half part of its `FAST_FP` alone.
+    pub(crate) half_host: bool,
+    /// 2026-12-18. Legacy products made in their exact form (`0 x anything = 0`) only because
+    /// the program tests a float class somewhere, though their factors pass the test of the
+    /// fast product: the select of each ([`Self::note_class_product`]; `opt`'s
+    /// `relax_class_products` takes the plain product where no test can read it). From
+    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its `CLASS_CONE_MUL`.
+    pub(crate) class_products: Vec<u32>,
+    /// The values the program's float class tests read ([`Self::note_class_input`]): a test
+    /// of the bits is integer code, which the strict set's seeds do not see.
+    pub(crate) class_inputs: Vec<V>,
+    // cmac-key:added-end
 }
 
 impl Module {
@@ -388,6 +410,11 @@ impl Module {
     pub fn array(&mut self, n: u32, of: Ty) -> Ty {
         self.ty(TypeDef::Array(n, of))
     }
+    // cmac-key:added-begin
+    pub fn vector(&mut self, n: u32, of: Ty) -> Ty {
+        self.ty(TypeDef::Vector(n, of))
+    }
+    // cmac-key:added-end
     pub fn named_struct(&mut self, name: &str, fields: Vec<Ty>) -> Ty {
         self.ty(TypeDef::Struct(Some(name.into()), fields))
     }
@@ -1842,6 +1869,14 @@ impl Module {
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c3fd1d4 and f9586a2, as at v0.5.2
     /// (2026-12-10).
     pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+        // cmac-key:added-begin
+        // 2026-12-18. With `FAST_FP` on: the cone first and the local guards after it
+        // ([`Self::strict_fp_split`], vodka 0.7.7's). Without it (the `COLOR_MAD` contraction
+        // alone reads this then) the set is the one it was.
+        if self.fast_fp {
+            return self.strict_fp_split();
+        }
+        // cmac-key:added-end
         let mut strict = vec![false; self.insts.len()];
         let mut work: Vec<u32> = Vec::new();
         let mark = |v: V, strict: &mut [bool], work: &mut Vec<u32>| {
@@ -1915,6 +1950,140 @@ impl Module {
         }
         strict
     }
+    // cmac-key:added-begin
+    /// 2026-12-18. [`Self::strict_fp_insts`] as vodka has it since 0.7.x (skuza-oss/vodka,
+    /// GPL-3.0-or-later; `strict_fp_insts` and `strict_fp_cone` as at v0.7.7, the split
+    /// adapted there from Arkenoz's vodka PR #1141, 1dad346e): the backward cones of the
+    /// strict outputs and of the NaN and infinity tests are walked first, and only then are
+    /// the local guards set (a float division, and an add, subtract or multiply of what may
+    /// be no finite number). The walk uses the strict mark as its visited mark, so with the
+    /// guards set first, as the form of v0.5.2 above does, it stopped at a division and
+    /// left everything that feeds it with fast-maths flags: a position or depth behind a
+    /// divide was not exact. Taken with `FAST_FP` on only; the keys say so
+    /// (`emit::fast_fp_key`).
+    fn strict_fp_split(&self) -> Vec<bool> {
+        let mut strict = vec![false; self.insts.len()];
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |v: V, strict: &mut [bool], work: &mut Vec<u32>| {
+            if let V::Inst(idx) = v
+                && !strict[idx as usize]
+            {
+                strict[idx as usize] = true;
+                work.push(idx);
+            }
+        };
+        let mut has_stores = false;
+        for blk in &self.blocks {
+            for &i in &blk.body {
+                match &self.insts[i as usize].op {
+                    Op::Store(..) => has_stores = true,
+                    Op::Cmp(p, a, b) if matches!(*p, pred::ORD | pred::UNO) => {
+                        mark(*a, &mut strict, &mut work);
+                        mark(*b, &mut strict, &mut work);
+                    }
+                    Op::Call(f, args) => {
+                        let name = self.funcs[*f as usize].name.as_str();
+                        if !self.strict_outputs.is_empty()
+                            && (name.starts_with("dx.op.storeOutput.") || name.starts_with("dx.op.storeVertexOutput."))
+                            && let Some(&sig_v) = args.get(1)
+                            && let Some(sig_id) = self.int_value(sig_v)
+                            && u32::try_from(sig_id).ok().is_some_and(|id| self.strict_outputs.contains(&id))
+                            && let Some(&val) = args.get(4)
+                        {
+                            mark(val, &mut strict, &mut work);
+                        } else if name.starts_with("dx.op.isSpecialFloat.")
+                            && let Some(&val) = args.get(1)
+                        {
+                            mark(val, &mut strict, &mut work);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut seeded_lds = false;
+        while let Some(i) = work.pop() {
+            if matches!(self.insts[i as usize].op, Op::Load(..)) && has_stores && !seeded_lds {
+                seeded_lds = true;
+                for blk in &self.blocks {
+                    for &s in &blk.body {
+                        if let Op::Store(_, val) = self.insts[s as usize].op {
+                            mark(val, &mut strict, &mut work);
+                        }
+                    }
+                }
+            }
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                mark(v, &mut strict, &mut work);
+            });
+        }
+        // Outside the cones too an expected infinity stays one (`1 / 0`, `log2(0) * k`).
+        for blk in &self.blocks {
+            for &i in &blk.body {
+                let inst = &self.insts[i as usize];
+                if strict[i as usize] || !matches!(self.types[inst.ty.0 as usize], TypeDef::Float) {
+                    continue;
+                }
+                strict[i as usize] = match &inst.op {
+                    Op::Bin(Bin::SDiv, _, _) => true,
+                    Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b) => {
+                        self.may_be_non_finite(*a, 2) || self.may_be_non_finite(*b, 2)
+                    }
+                    _ => false,
+                };
+            }
+        }
+        strict
+    }
+
+    /// 2026-12-18. `select` is the select of an exact legacy product whose factors pass the
+    /// test of the fast product, made exact only for a float class test elsewhere in the
+    /// program (vodka 0.7.7's `note_class_product`).
+    pub fn note_class_product(&mut self, select: V) {
+        if let V::Inst(i) = select {
+            self.class_products.push(i);
+        }
+    }
+
+    /// 2026-12-18. `v` is read by a float class test of the program (vodka 0.7.7's).
+    pub fn note_class_input(&mut self, v: V) {
+        self.class_inputs.push(v);
+    }
+
+    /// 2026-12-18. Marks in `cone` every instruction `seeds` are computed from, through
+    /// joins, and through the program's stores once a load is among them, as the strict
+    /// set follows its seeds (vodka 0.7.7's `backward_cone`).
+    pub(super) fn backward_cone(&self, seeds: &[V], cone: &mut [bool]) {
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |v: V, cone: &mut [bool], work: &mut Vec<u32>| {
+            if let V::Inst(idx) = v
+                && !cone[idx as usize]
+            {
+                cone[idx as usize] = true;
+                work.push(idx);
+            }
+        };
+        for &v in seeds {
+            mark(v, cone, &mut work);
+        }
+        let mut seeded_stores = false;
+        while let Some(i) = work.pop() {
+            if matches!(self.insts[i as usize].op, Op::Load(..)) && !seeded_stores {
+                seeded_stores = true;
+                for blk in &self.blocks {
+                    for &s in &blk.body {
+                        if let Op::Store(_, val) = self.insts[s as usize].op {
+                            mark(val, cone, &mut work);
+                        }
+                    }
+                }
+            }
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                mark(v, cone, &mut work);
+            });
+        }
+    }
+    // cmac-key:added-end
     pub fn atomic(&mut self, block: usize, op: Rmw, ptr: V, value: V) -> V {
         let ty = self.type_of(value);
         self.push(block, ty, Op::AtomicRmw(op, ptr, value))
@@ -2220,6 +2389,9 @@ impl Module {
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
                 TypeDef::Array(n, e) => w.record(11, &[u64::from(*n), u64::from(e.0)]),
+                // cmac-key:added-begin
+                TypeDef::Vector(n, e) => w.record(12, &[u64::from(*n), u64::from(e.0)]),
+                // cmac-key:added-end
                 TypeDef::Struct(name, fields) => {
                     r.clear();
                     r.push(0);
@@ -2946,3 +3118,78 @@ mod tests {
         assert!(bytes.starts_with(b"BC\xC0\xDE"));
     }
 }
+
+// cmac-key:added-begin
+/// 2026-12-18. vodka 0.7.7's tests of its strict set (skuza-oss/vodka, GPL-3.0-or-later,
+/// `bitcode.rs`; after Arkenoz's vodka PR #1141), with `FAST_FP` on as the split needs here,
+/// and ours of the set as it stays without it.
+#[cfg(test)]
+mod strict_split_tests {
+    use super::*;
+
+    fn is_strict(strict: &[bool], value: V) -> bool {
+        let V::Inst(i) = value else { unreachable!() };
+        strict[i as usize]
+    }
+
+    #[test]
+    fn strict_fp_traces_denominator_through_division() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let [a, x, y] = std::array::from_fn(|_| m.load(b, ptr));
+        let one = m.f32(1.0f32.to_bits());
+        let product = m.bin(b, Bin::Mul, a, x);
+        let denominator = m.bin(b, Bin::Add, product, y);
+        let reciprocal = m.bin(b, Bin::SDiv, one, denominator);
+        m.cmp(b, pred::UNO, reciprocal, one);
+
+        // As it was (and is without `FAST_FP`): the walk stops at the division.
+        let old = m.strict_fp_insts();
+        assert!(is_strict(&old, reciprocal));
+        assert!(!is_strict(&old, denominator) && !is_strict(&old, product));
+
+        m.fast_fp = true;
+        let strict = m.strict_fp_insts();
+        assert!(is_strict(&strict, reciprocal));
+        assert!(is_strict(&strict, denominator));
+        assert!(is_strict(&strict, product));
+    }
+
+    #[test]
+    fn strict_fp_traces_both_inputs_of_guarded_output_consumers() {
+        for op in [Bin::Add, Bin::Sub, Bin::Mul] {
+            let mut s = crate::emit::shader::Shader::new(false);
+            let b = s.entry;
+            let f32t = s.t.f32;
+            let ptr = s.m.global("in", f32t, 3);
+            let [x, y] = std::array::from_fn(|_| s.m.load(b, ptr));
+            let one = s.m.f32(1.0f32.to_bits());
+            let denominator = s.m.bin(b, Bin::Add, x, one);
+            let reciprocal = s.m.bin(b, Bin::SDiv, one, denominator);
+            let scale = s.m.bin(b, Bin::Mul, x, y);
+            let output = s.m.bin(b, op, reciprocal, scale);
+            let zero = s.m.i32(0);
+            let col = s.m.i8(0);
+            let void = s.t.void;
+            s.op(b, "storeOutput.f32", Attr::NoUnwind, void, 5, &[zero, zero, col, output]);
+            s.m.fast_fp = true;
+            s.m.strict_outputs = vec![0];
+
+            let strict = s.m.strict_fp_insts();
+            assert!(is_strict(&strict, output));
+            assert!(is_strict(&strict, denominator));
+            assert!(is_strict(&strict, scale));
+
+            // Ordinary shading keeps the local guards without making their inputs strict.
+            s.m.strict_outputs = vec![];
+            let local = s.m.strict_fp_insts();
+            assert!(is_strict(&local, reciprocal));
+            assert!(is_strict(&local, output));
+            assert!(!is_strict(&local, denominator));
+            assert!(!is_strict(&local, scale));
+        }
+    }
+}
+// cmac-key:added-end

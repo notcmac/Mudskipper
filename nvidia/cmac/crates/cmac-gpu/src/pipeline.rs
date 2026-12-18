@@ -202,6 +202,78 @@ pub(super) fn shed_dxil_enabled() -> bool {
     *ON.get_or_init(|| shed_dxil_enabled_from(std::env::var("CMAC_SHED_DXIL").ok().as_deref()))
 }
 
+/// `CMAC_CONTAINER_INDEX` (off unless `1`, read once; 2026-12-18): a
+/// container read back from `created-shaders.bin` ([`Shader::with_container`]
+/// once its bytes were let go) is found through the file's index, one seek
+/// and one container hashed (`created::indexed_shader_bytes`, as with
+/// `CMAC_SHED_DXIL=1` but without letting any host code go), where the scan
+/// reads the file from its start and hashes every container before it. The
+/// same bytes either way (each answer is checked against its hash, and the
+/// scan answers where the index cannot).
+///
+/// Why: the light programs' role (`crate::light::scrub_after`,
+/// `after_dispatch`) asks for the container at each compute pipeline's first
+/// dispatch, on the thread that translates the list. A run measured 14 to
+/// 47 ms after such dispatches (`CMAC_THIN_HITCH_MS`), the thread in
+/// BLAKE3, with a file of 197 MB.
+///
+/// The index is made on a thread of its own when the switch is first read
+/// ([`container_index_early`] reads it at the start).
+pub(crate) fn container_index() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("CMAC_CONTAINER_INDEX").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("shader containers: read back through the index of their file (CMAC_CONTAINER_INDEX)");
+            if let Err(error) = std::thread::Builder::new().name("cmac-container-index".into()).spawn(created::index_shaders) {
+                tracing::warn!(%error, "shader containers: no thread for the index; the first read back makes it");
+            }
+        }
+        on
+    })
+}
+
+/// Reads [`container_index`] at the start, so that its index is made before
+/// play asks for a container.
+pub(crate) fn container_index_early() {
+    let _ = container_index();
+}
+
+/// Containers read back from disk since the last periodic line
+/// ([`read_back_line`]): how many, their nanoseconds, the longest.
+static READ_BACK: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// A container's read back from disk, begun at `since`, has ended (a
+/// measurement, 2026-12-18).
+fn read_back(since: std::time::Instant) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let ns = since.elapsed().as_nanos() as u64;
+    READ_BACK[0].fetch_add(1, Relaxed);
+    READ_BACK[1].fetch_add(ns, Relaxed);
+    READ_BACK[2].fetch_max(ns, Relaxed);
+    crate::thinhitch::container_read(ns);
+}
+
+/// The periodic line of [`READ_BACK`]: INFO with `CMAC_CARD_TIMES`, said
+/// only when a container was read back.
+pub(crate) fn read_back_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [n, ns, longest] = [0, 1, 2].map(|i| READ_BACK[i].swap(0, Relaxed));
+    if n == 0 {
+        return;
+    }
+    let (ms, longest) = (ns as f64 / 1e6, longest as f64 / 1e6);
+    if crate::cardzones::times() {
+        tracing::info!(
+            "shader containers read back from disk since the last line: {n} taking {ms:.2} ms, the longest {longest:.2} \
+             ms (through the file's index: {})",
+            shed_dxil_enabled() || container_index()
+        );
+    } else {
+        tracing::debug!("shader containers read back from disk since the last line: {n} taking {ms:.2} ms, the longest {longest:.2} ms");
+    }
+}
+
 /// Set once [`shed_dxil`] ran: a pipeline made later lets its stages' code
 /// go again when it is made (`host::HostPipeline`'s creation).
 static WARMUP_SHED_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -487,8 +559,13 @@ impl Shader {
                 return Some(f(bytes));
             }
         }
-        let reloaded = created::load_shader_bytes(&self.hash)?;
-        Some(f(&reloaded))
+        // (Timed: a measurement, 2026-12-18.)
+        let since = std::time::Instant::now();
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Container);
+        let reloaded = created::load_shader_bytes(&self.hash);
+        drop(timed);
+        read_back(since);
+        Some(f(&reloaded?))
     }
 
     fn load_container_vec(&self) -> Option<Vec<u8>> {
@@ -498,7 +575,13 @@ impl Shader {
                 return Some(bytes.clone());
             }
         }
-        created::load_shader_bytes(&self.hash)
+        // (Timed: a measurement, 2026-12-18.)
+        let since = std::time::Instant::now();
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Container);
+        let reloaded = created::load_shader_bytes(&self.hash);
+        drop(timed);
+        read_back(since);
+        reloaded
     }
 
     /// Marks this shader as persisted on disk in `created-shaders.bin` and
@@ -1996,6 +2079,8 @@ mod key_and_container_tests {
             lds_meetings: [0; 2],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            // (2026-12-17: `HostShader::promoted`, none here.)
+            promoted: Default::default(),
         };
         let mut t = Translated {
             host,

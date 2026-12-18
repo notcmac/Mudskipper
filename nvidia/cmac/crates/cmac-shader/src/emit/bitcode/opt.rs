@@ -72,6 +72,10 @@ use crate::emit::shader::{
 };
 
 mod legacy;
+// cmac-key:added-begin
+// (2026-12-18: `CMAC_MESH_FOLD`, a later switch's source of its own.)
+pub(in crate::emit) mod mesh_fold;
+// cmac-key:added-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
@@ -736,6 +740,13 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
+        // cmac-key:added-begin
+        // (2026-12-18: first, as in vodka 0.7.7; nothing unless the lowering noted a product,
+        // which it does with `FAST_MUL_LEGACY` named alone.)
+        if passes & DEAD != 0 {
+            self.relax_class_products();
+        }
+        // cmac-key:added-end
         // (2026-12-10: made for every set of passes, and again wherever a pass has added a
         // function: the passes ported from vodka make calls of their own.)
         let mut effects = self.effects();
@@ -3287,6 +3298,17 @@ impl Module {
             return self.replace_with_umin(i, x, 64, changed);
         }
         let v = V::Inst(i);
+        // cmac-key:added-begin
+        // 2026-12-18. `CMAC_F16_HOST` (`Module::half_host`): the fold below without the rest
+        // of `FAST_FP`. A half widened straight after its narrowing is the f32 it was
+        // narrowed from: the value keeps the f32's bits where the console's had 11.
+        if self.half_host
+            && !self.fast_fp
+            && let Some(bits) = self.unary_arg(v, "dx.op.legacyF16ToF32", 131)
+        {
+            return self.widened_half_source(bits);
+        }
+        // cmac-key:added-end
         if self.fast_fp
             && let Some(bits) = self.unary_arg(v, "dx.op.legacyF16ToF32", 131)
         {
@@ -6115,6 +6137,54 @@ impl Module {
             }
         }
     }
+
+    // cmac-key:added-begin
+    /// 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
+    /// `CLASS_CONE_MUL` (`relax_class_products`): in a program that tests a float class, an
+    /// exact legacy product whose factors pass the test of the fast product
+    /// (`Module::class_products`) stays exact only where a class test, an ordered or
+    /// unordered compare, or a strict output can read it (their backward cones); elsewhere
+    /// its select gives way to the plain product, as in a program without a test. Returns
+    /// whether a product changed.
+    pub(crate) fn relax_class_products(&mut self) -> bool {
+        if self.class_products.is_empty() {
+            return false;
+        }
+        let noted = std::mem::take(&mut self.class_products);
+        let mut strict = self.strict_fp_insts();
+        let inputs = self.class_inputs.clone();
+        self.backward_cone(&inputs, &mut strict);
+        let mut repl = vec![None; self.insts.len()];
+        let mut changed = false;
+        for i in noted {
+            if strict[i as usize] {
+                continue;
+            }
+            let Op::Select(_, zero, product) = self.insts[i as usize].op else {
+                continue;
+            };
+            let V::Inst(p) = product else {
+                continue;
+            };
+            if self.float_k(zero).map(f32::to_bits) != Some(0)
+                || !matches!(self.insts[p as usize].op, Op::Bin(Bin::Mul, _, _))
+            {
+                continue;
+            }
+            repl[i as usize] = Some(product);
+            // (ours: `CMAC_LEGACY_MUL=data`'s clean-up no longer looks at it)
+            self.legacy.remove(&i);
+            changed = true;
+        }
+        if changed {
+            for blk in &mut self.blocks {
+                blk.body.retain(|&i| repl[i as usize].is_none());
+            }
+            self.rewrite_values(&repl);
+        }
+        changed
+    }
+    // cmac-key:added-end
 
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, larpcity/larp #3145 as vodka
     // holds it, unchanged: [`SELECTS`] (2026-12-10).
@@ -20125,3 +20195,75 @@ mod set_b_tests {
         assert!(taken > 1000);
     }
 }
+
+// cmac-key:added-begin
+/// 2026-12-18. `relax_class_products` (vodka 0.7.7's `CLASS_CONE_MUL`): a noted exact legacy
+/// product gives way to the plain product unless a float class test, a NaN test or a strict
+/// output can read it. Ours: vodka has no test of it.
+#[cfg(test)]
+mod class_cone_tests {
+    use super::*;
+
+    /// `select(a == 0 || b == 0, 0, a * b)`, noted; the select and the product.
+    fn exact(m: &mut Module, b: usize, x: V, y: V) -> (V, V) {
+        let zero = m.f32(0);
+        let product = m.bin(b, Bin::Mul, x, y);
+        let xz = m.cmp(b, pred::OEQ, x, zero);
+        let yz = m.cmp(b, pred::OEQ, y, zero);
+        let either = m.bin(b, Bin::Or, xz, yz);
+        let select = m.select(b, either, zero, product);
+        m.note_class_product(select);
+        (select, product)
+    }
+
+    fn operands(m: &Module, v: V) -> Vec<V> {
+        let V::Inst(i) = v else { unreachable!() };
+        let mut out = Vec::new();
+        for_each_operand(&m.insts[i as usize].op, |v| out.push(v));
+        out
+    }
+
+    #[test]
+    fn a_noted_product_stays_exact_only_where_a_test_can_read_it() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let [x, y, z, w] = std::array::from_fn(|_| m.load(b, ptr));
+        // Read by a class test, by a NaN test, and by neither.
+        let (tested, _) = exact(&mut m, b, x, y);
+        let (ordered, _) = exact(&mut m, b, y, z);
+        let (free, free_product) = exact(&mut m, b, z, w);
+        let i32t = m.int(32);
+        let bits = m.cast(b, Cast::Bitcast, tested, i32t);
+        m.note_class_input(bits);
+        m.cmp(b, pred::UNO, ordered, ordered);
+        let sum = m.bin(b, Bin::Add, tested, ordered);
+        let all = m.bin(b, Bin::Add, sum, free);
+
+        assert!(m.relax_class_products());
+        assert_eq!(operands(&m, sum), [tested, ordered], "what a test reads keeps its select");
+        assert_eq!(operands(&m, all), [sum, free_product], "the product no test reads is the plain one");
+        let V::Inst(gone) = free else { unreachable!() };
+        assert!(!m.blocks[b].body.contains(&gone));
+        assert!(m.class_products.is_empty());
+        assert!(!m.relax_class_products(), "nothing is noted any more");
+    }
+
+    #[test]
+    fn nothing_changes_where_nothing_was_noted() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let [x, y] = std::array::from_fn(|_| m.load(b, ptr));
+        let zero = m.f32(0);
+        let product = m.bin(b, Bin::Mul, x, y);
+        let xz = m.cmp(b, pred::OEQ, x, zero);
+        let select = m.select(b, xz, zero, product);
+        let sum = m.bin(b, Bin::Add, select, x);
+        assert!(!m.relax_class_products());
+        assert_eq!(operands(&m, sum), [select, x]);
+    }
+}
+// cmac-key:added-end

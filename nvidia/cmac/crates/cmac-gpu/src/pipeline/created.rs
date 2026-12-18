@@ -1000,7 +1000,8 @@ pub(super) fn index_shaders() {
 }
 
 pub(super) fn load_shader_bytes_in(dir: &Path, target: u64) -> Option<Vec<u8>> {
-    load_shader_bytes_with(dir, target, super::shed_dxil_enabled())
+    // (Through the index too with `CMAC_CONTAINER_INDEX=1`, 2026-12-18: `super::container_index`.)
+    load_shader_bytes_with(dir, target, super::shed_dxil_enabled() || super::container_index())
 }
 
 /// [`load_shader_bytes_in`], through the index first if `indexed`.

@@ -2317,6 +2317,53 @@ impl HostHeap {
         crate::shows::wrote(self.cpu(index), None, "null");
     }
 
+    /// 2026-12-18. Copies the views at the slots `sources` of this heap into the slots from
+    /// `first` on, one after another (`CMAC_PROMOTE_BUNDLE`, `crate::draw`'s `promoted`):
+    /// slots in a row of the sources as one copy. The slots written are dynamic slots their
+    /// taker holds; they hold no host resource of their own, the sources' slots do. False
+    /// (nothing copied) with no host device or a slot past the heap.
+    ///
+    /// **Outside D3D12's rules as it is** (2026-12-18): the sources are slots of this
+    /// shader-visible heap, whose descriptors an application may write and not read (the
+    /// debug layer's `COPY_DESCRIPTORS_WRITE_ONLY_DESCRIPTOR`). Its one caller is the bind of a
+    /// bundle, which runs only with `CMAC_PROMOTE_BUNDLE` set, a trial; before that switch is
+    /// offered the sources must come from a second heap that is not shader-visible, written
+    /// beside every staged, single and null slot (`nvidia/cmac-port-notes.md`).
+    ///
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its `copy_bundle`.
+    pub(crate) fn copy_views(&self, first: u32, sources: &[u32]) -> bool {
+        let end = self.dynamic_base + self.dynamic;
+        let Some(host) = host() else {
+            return false;
+        };
+        if self.sampler
+            || first < self.dynamic_base
+            || first as usize + sources.len() > end as usize
+            || sources.iter().any(|&s| s >= self.dynamic_base + self.dynamic + STAGED)
+        {
+            return false;
+        }
+        let mut k = 0;
+        while k < sources.len() {
+            let mut n = 1;
+            while k + n < sources.len() && sources[k + n] == sources[k] + n as u32 {
+                n += 1;
+            }
+            // SAFETY: slots of this live heap, the written ones held by the caller's list and
+            // apart from the read ones (dynamic slots it has just taken).
+            unsafe {
+                host.device.CopyDescriptorsSimple(
+                    n as u32,
+                    self.cpu(first + k as u32),
+                    self.cpu(sources[k]),
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                );
+            }
+            k += n;
+        }
+        true
+    }
+
     /// The shader-visible handle of slot `index`.
     pub(crate) fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         D3D12_GPU_DESCRIPTOR_HANDLE {

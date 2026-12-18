@@ -712,7 +712,25 @@ pub(crate) const EARLY_BYTES: u64 = 512 << 10;
 
 /// Whether the queued copies are [`EARLY_BYTES`] or more.
 fn early_due(queued: u64) -> bool {
-    queued >= EARLY_BYTES
+    queued >= early_bytes()
+}
+
+/// [`EARLY_BYTES`], or `CMAC_FEED_EARLY_KB` kibibytes where that is set to a
+/// number from 64 to 65536 (read once; ours, 2026-12-18): with
+/// `CMAC_FEED_EARLY_LIVE` each early send is a list on the copy queue and a
+/// fence signal made under the submission lock by a title thread, so fewer
+/// and larger sends may be the better trade.
+fn early_bytes() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        match std::env::var("CMAC_FEED_EARLY_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            Some(kb) if (64..=65536).contains(&kb) => {
+                tracing::info!("the fed graphics heap: copies sent early from {kb} KiB queued (CMAC_FEED_EARLY_KB)");
+                kb << 10
+            }
+            _ => EARLY_BYTES,
+        }
+    })
 }
 
 pub(crate) fn try_early(bytes: u64, send: impl FnOnce()) {
@@ -2218,6 +2236,12 @@ pub fn written(address: usize, len: usize, event: Event) {
     if stop != 0 && (address >= stop || end <= start) {
         return;
     }
+    // `CMAC_SAME_COUNT` (a measurement, `crate::sameness`): what of the
+    // range is as it was last announced. Nothing below changes with it; the
+    // card's own ranges are not left out of its count (2026-12-18).
+    if stop != 0 && crate::sameness::on() {
+        crate::sameness::heap(start, stop - start, address.max(start), end.min(stop), event as usize);
+    }
     if written_sharded(address, end, event) {
         return;
     }
@@ -3256,7 +3280,16 @@ pub(crate) fn line(frames: f64) {
         Event::Layer,
     ]
     .map(e);
-    tracing::debug!(
+    // With `CMAC_CARD_TIMES` an INFO line, as the copy queue's is
+    // (`crate::host::copy_line`): a release build's log stops at INFO, and
+    // this is the line that says which announcements the megabytes are of
+    // (2026-12-18).
+    macro_rules! feed_say {
+        ($($t:tt)*) => {
+            if crate::cardzones::times() { tracing::info!($($t)*) } else { tracing::debug!($($t)*) }
+        };
+    }
+    feed_say!(
         "the fed graphics heap per frame: copies queued (MB) at cache write-backs {:.1} ({:.2}), the frame heaps' flip \
          {:.1} ({:.2}), transient releases {:.1} ({:.2}), transient kicks {:.1} ({:.2}), retired transient pages still held at an \
          enqueue {:.1} ({:.2}), the material constants {:.1} \
@@ -3289,6 +3322,7 @@ pub(crate) fn line(frames: f64) {
         n(c[HELD_US]),
         n(c[FAULTED]),
     );
+    crate::sameness::line(frames);
     lie_line(frames);
 }
 

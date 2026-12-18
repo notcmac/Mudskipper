@@ -455,6 +455,139 @@ pub(crate) struct Stage {
     pub(crate) fallback: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
+    /// 2026-12-17. Its promoted constant views (`CMAC_PROMOTE_BINDINGS`,
+    /// `cmac_shader::emit::Promoted::cbvs`): the title's table root
+    /// parameter, the entry in that table, and our root parameter, a root
+    /// constant buffer view the bind points at the bytes of the table's
+    /// view (`crate::draw`'s `promoted`). Empty unless the switch is set.
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, after
+    /// @frizzynero's Whiskey v0.1.1.
+    /// 2026-12-18. Last, the view's number among the stage's rows
+    /// (`cmac_shader::emit::USER_PROMOTED_ROWS`: four bits at `4 * (n % 8)`
+    /// of rows word `n / 8`) where the stage's code adds them
+    /// (`CMAC_PROMOTE_CBV_ROWS`), else `0xFF`: only such a view may be bound
+    /// below its bytes. In the order of their tables and entries, so the
+    /// bind reads a table's records together.
+    pub(crate) promoted_cbvs: Vec<(u8, u32, u32, u8)>,
+    /// 2026-12-18. Its views bound as root descriptor tables of one view
+    /// each (`cmac_shader::emit::Promoted::table_srvs` and `table_uavs`,
+    /// registers in `PROMOTED_TABLE_SPACE`): the title's table root
+    /// parameter, the entry in that table, our root parameter, and for a
+    /// raw buffer view its place in the stage's shifts dword
+    /// (`USER_PROMOTED_SHIFTS`; 0xFF for the others). The bind points each
+    /// table at the slot the stage's list has for the entry
+    /// (`crate::draw`'s `promoted`). From vodka (skuza-oss/vodka,
+    /// GPL-3.0-or-later) 0.7.2, its tier-3 table views.
+    pub(crate) promoted_tables: Vec<(u8, u32, u32, u8)>,
+    /// 2026-12-18. Its views that share one root descriptor table
+    /// (`CMAC_PROMOTE_BUNDLE`, [`PromotedBundle`]); none unless the switch
+    /// is set and the stage reads more views than it has DWORDs for.
+    pub(crate) promoted_bundle: Option<PromotedBundle>,
+    /// 2026-12-18. Its buffer views of tables bound as raw root views
+    /// (`CMAC_PROMOTE_ROOT_SRVS`, `cmac_shader::emit::Promoted::srvs`): the
+    /// title's table root parameter, the entry in that table, our root
+    /// parameter (a root shader resource view), the end in bytes of the
+    /// code's reads of the view, and the view's place in the stage's shifts
+    /// dword (`USER_PROMOTED_SHIFTS`). The bind points each at the bytes its
+    /// table's entry names in their host copy (`crate::draw`'s `promoted`);
+    /// the stage's lists have no entry for them. Empty unless the switch is
+    /// set. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
+    /// promoted root shader resource views, after @frizzynero's Whiskey
+    /// v0.1.1.
+    pub(crate) promoted_srvs: Vec<(u8, u32, u32, u32, u8)>,
+    /// 2026-12-18. The stage runs the promoted form of its program's
+    /// replacement (`crate::shader_replace::PromotedForm`,
+    /// `CMAC_PROMOTE_REPLACED`), whose bindings the two fields above then
+    /// are; and the user-data dword that form reads its raw views' shifts
+    /// from, which no entry of the translation's user data names.
+    pub(crate) promoted_form: Option<&'static crate::shader_replace::PromotedForm>,
+    pub(crate) promoted_shifts: Option<u32>,
+    /// 2026-12-17. The stage runs its program's unpromoted form ([`Lean`]):
+    /// the pipeline's root signature had no room for the promoted one.
+    pub(crate) lean: Option<Arc<Lean>>,
+}
+
+/// 2026-12-17. The unpromoted form of a program in a run that promotes
+/// bindings (`crate::shader_cache::host_shader_unpromoted`), for the stages
+/// of a pipeline whose root parameters pass the root signature's 64 DWORDs
+/// with promoted ones: a stage is held to its share of them when it is
+/// translated (`cmac_shader::emit::stage_root_cap`), but its partner may
+/// have been past its own share before anything was promoted. Made at the
+/// first such pipeline and kept for the run, with its host code (nothing
+/// lets it go). From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2 and
+/// 0.7.3, its "lean" stages.
+pub(crate) struct Lean {
+    pub(crate) translated: Translated,
+    dxil: Arc<[u8]>,
+}
+
+/// [`Lean`] of `shader` (its quad mask variant's with `quad`), made once.
+/// None if it does not translate so, which is said.
+fn lean_of(shader: &Arc<Shader>, quad: bool) -> Option<Arc<Lean>> {
+    type Made = std::collections::HashMap<(String, &'static str, bool), Option<Arc<Lean>>>;
+    static MADE: OnceLock<std::sync::Mutex<Made>> = OnceLock::new();
+    let made = MADE.get_or_init(Default::default);
+    let key = (shader.hash.clone(), shader.stage, quad);
+    if let Some(lean) = made.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return lean.clone();
+    }
+    // (Outside the lock: a translation takes a while, and two threads that
+    // make the same one make the same thing.)
+    let lean = (|| {
+        let container = shader.load_container_vec()?;
+        let done = super::catch_translation(shader.stage, &shader.hash, quad, || {
+            use cmac_shader::{Container, FourCC};
+            crate::descriptor::host::probe_view_limit();
+            let c = Container::parse(&container).map_err(|e| e.to_string())?;
+            let programs = match c.part(FourCC::DXIL) {
+                Some(part) => cmac_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
+            let mut host = crate::shader_cache::host_shader_unpromoted(&container, quad)?;
+            let dxil: Arc<[u8]> = Arc::from(std::mem::take(&mut host.dxil));
+            Ok(Lean { translated: super::native_half(host, programs), dxil })
+        });
+        match done {
+            Ok(lean) => {
+                crate::halves::translated(&shader.hash, shader.stage, &lean.translated.host);
+                tracing::debug!(
+                    stage = shader.stage,
+                    hash = %shader.hash,
+                    quad,
+                    "promoted bindings: this program's unpromoted form is used where a pipeline has no room for more"
+                );
+                Some(Arc::new(lean))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    stage = shader.stage,
+                    hash = %shader.hash,
+                    quad,
+                    %error,
+                    "promoted bindings: the unpromoted form does not translate, its pipeline over the root signature's size is refused"
+                );
+                None
+            }
+        }
+    })();
+    made.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(lean).clone()
+}
+
+/// Whether a pipeline whose root parameters cost `dwords` is made again
+/// from its stages' unpromoted forms: past the root signature's size, not
+/// already made so, and with something promoted to give up.
+fn goes_lean(dwords: u32, lean: bool, promoted: impl IntoIterator<Item = bool>) -> bool {
+    !lean && dwords > cmac_shader::emit::ROOT_SIGNATURE_DWORDS && promoted.into_iter().any(|p| p)
+}
+
+#[cfg(test)]
+#[test]
+fn a_pipeline_past_the_root_signature_goes_lean_once_and_only_with_promotions() {
+    assert!(goes_lean(65, false, [false, true]));
+    assert!(!goes_lean(64, false, [true, true]), "it fits");
+    assert!(!goes_lean(70, true, [true]), "never a second time");
+    assert!(!goes_lean(70, false, [false, false]), "nothing promoted: as it was before");
+    assert!(!goes_lean(70, false, []));
 }
 
 /// What a bind of a stage reads of its program alone, laid out once when
@@ -526,7 +659,21 @@ impl Plan {
                 .find(|u| u.root == RootType::Other(sites::USER_RTAS + k as u32))
                 .map(|u| (u.slot, u.dword));
         }
-        let table_used: Vec<_> = t.used.iter().filter(|u| u.root == RootType::Table).copied().collect();
+        // (2026-12-17: but for its promoted constant views, `Stage::promoted_cbvs`,
+        // which it reads through root views: its lists need no entry for them.)
+        // (2026-12-18: nor for the buffer views it reads as raw root views,
+        // `Stage::promoted_srvs`.)
+        let promoted = |u: &cmac_shader::UsedResource| {
+            (u.kind == cmac_shader::ResourceType::Cbv
+                && host.promoted.cbvs.iter().any(|p| p.1 == u.slot && p.2 == u.table_offset_dwords / 8))
+                || (u.kind == cmac_shader::ResourceType::Srv
+                    && host.promoted.srvs.iter().any(|p| p.1 == u.slot && p.2 == u.table_offset_dwords / 8))
+        };
+        let table_used: Vec<_> = t.used.iter().filter(|u| u.root == RootType::Table && !promoted(u)).copied().collect();
+        // (2026-12-18: a view bound as a table of one view stays an entry of
+        // its list, which is where the bind finds its slot: a view of its
+        // own there, never bytes named by their place.)
+        let promoted_views = || host.promoted.table_srvs.iter().chain(&host.promoted.table_uavs);
         let mut slots: Vec<u8> = host
             .user_data
             .iter()
@@ -566,12 +713,19 @@ impl Plan {
                     half_dwords,
                     slot_bits: {
                         let mut bits = Vec::new();
-                        for v in host.slot_views.iter().filter(|v| v.0 == slot && v.1 != cmac_shader::emit::EVERY_ENTRY) {
-                            let at = v.1 as usize / 64;
+                        let own = promoted_views().filter(|p| p.1 == slot).map(|p| p.2);
+                        for entry in host
+                            .slot_views
+                            .iter()
+                            .filter(|v| v.0 == slot && v.1 != cmac_shader::emit::EVERY_ENTRY)
+                            .map(|v| v.1)
+                            .chain(own)
+                        {
+                            let at = entry as usize / 64;
                             if bits.len() <= at {
                                 bits.resize(at + 1, 0u64);
                             }
-                            bits[at] |= 1 << (v.1 % 64);
+                            bits[at] |= 1 << (entry % 64);
                         }
                         bits
                     },
@@ -587,7 +741,7 @@ impl Plan {
             })
             .collect();
         Plan {
-            lists: host.root_srvs.contains(&SLOT_TABLES),
+            lists: host.root_srvs.contains(&SLOT_TABLES) || promoted_views().next().is_some(),
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
             biased,
@@ -605,6 +759,10 @@ impl Plan {
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
+        // (2026-12-17: the unpromoted form where the pipeline was made from it.)
+        if let Some(lean) = &self.lean {
+            return &lean.translated;
+        }
         // (The translation without its replacement where the pipeline was
         // made from it: vodka 490597c, 2026-12-10.)
         if self.quad {
@@ -768,6 +926,66 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
     None
 }
 
+/// 2026-12-18. `CMAC_LIGHT_ROLE_AT_MAKE` (off unless `1`): what the light estimate and the
+/// green speck scrub follow of a compute program (`crate::light::seen`, names in its
+/// container) is found where its host pipeline is made, from the container while the shader
+/// still holds it, and not at the pipeline's first dispatch. There the container has mostly
+/// been let go (it is, once the shader is on disk and translated), so it was read back from
+/// the file of created shaders on the translating thread: 14 to 50 ms measured, a hitch at
+/// each compute pipeline's first dispatch. The answer is the same one: `seen` reads nothing
+/// but the container's bytes. A shader that no longer holds its container here (translated
+/// before by another pipeline, or by a preparation ahead of this) is left to the first
+/// dispatch, as before. Host only; no key changes.
+fn light_role_at_make(compute: Option<&Shader>) -> std::sync::OnceLock<crate::light::Seen> {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static MADE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    let role = std::sync::OnceLock::new();
+    let Some(cs) = compute else { return role };
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var("CMAC_LIGHT_ROLE_AT_MAKE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("host pipeline: a compute program's light role is found where its pipeline is made (CMAC_LIGHT_ROLE_AT_MAKE)");
+        }
+        on
+    });
+    if !on {
+        return role;
+    }
+    let found = light_role_of(cs.container_guard().as_deref());
+    let which = usize::from(found.is_none());
+    if let Some(seen) = found {
+        let _ = role.set(seen);
+    }
+    let made = MADE[which].fetch_add(1, Relaxed) + 1;
+    let all = made + MADE[1 - which].load(Relaxed);
+    if all.is_power_of_two() {
+        tracing::info!(
+            found_at_make = MADE[0].load(Relaxed),
+            left_to_the_first_dispatch = MADE[1].load(Relaxed),
+            "host pipeline: compute pipelines made so far, by where their light role is found (CMAC_LIGHT_ROLE_AT_MAKE)"
+        );
+    }
+    role
+}
+
+/// The light role of a compute program whose container is `held`: `None` where the shader
+/// holds none any more (nothing is read back here).
+fn light_role_of(held: Option<&[u8]>) -> Option<crate::light::Seen> {
+    held.map(crate::light::seen)
+}
+
+#[cfg(test)]
+#[test]
+fn a_compute_programs_light_role_at_make_is_what_its_container_says_and_nothing_without_one() {
+    // No container held: left to the first dispatch.
+    assert_eq!(light_role_of(None), None);
+    // A container held: what `light::seen` says of it, whatever that is (here, no role).
+    let container = b"no name the light estimate follows";
+    assert_eq!(light_role_of(Some(container)), Some(crate::light::seen(container)));
+    assert_eq!(light_role_of(Some(container)), Some(None));
+}
+
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader. With `quad`, the quad mask
@@ -781,6 +999,13 @@ impl HostPipeline {
     /// pipeline with a replacement in it ([`replace_fallback`]; from vodka
     /// (skuza-oss/vodka, GPL-3.0-or-later) 490597c, ported 2026-12-10).
     fn build(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool, fallback: bool) -> Option<HostPipeline> {
+        Self::build_as(shaders, g, quad, fallback, false)
+    }
+
+    /// [`HostPipeline::build`]; with `lean`, from the unpromoted forms of
+    /// the stages that have promoted bindings ([`Lean`], 2026-12-17): the
+    /// root parameters with them passed the root signature's size.
+    fn build_as(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool, fallback: bool, lean: bool) -> Option<HostPipeline> {
         let _zone = cmac_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
@@ -809,6 +1034,9 @@ impl HostPipeline {
             (true, None, Some(first)) => Some(super::quad_mask_stage(first)?),
             _ => None,
         };
+        // 2026-12-18, `CMAC_LIGHT_ROLE_AT_MAKE`: a compute program's light role from its
+        // container while that is still held, before anything here translates it.
+        let light_role = light_role_at_make(compute.map(|cs| &**cs));
         // Each stage, and whether it runs its program's quad mask variant.
         let stages = if let Some(cs) = compute {
             vec![(cs, D3D12_SHADER_VISIBILITY_ALL, false)]
@@ -838,6 +1066,24 @@ impl HostPipeline {
         for &(s, _, quad) in &stages {
             translation(s, quad)?;
         }
+        // 2026-12-17. With `lean`, the unpromoted form of each stage that
+        // has promoted bindings, in place of its translation from here on.
+        let mut leans: Vec<Option<Arc<Lean>>> = Vec::with_capacity(stages.len());
+        for &(s, _, quad) in &stages {
+            leans.push(if lean && !translation(s, quad)?.host.promoted.is_empty() {
+                Some(lean_of(s, quad)?)
+            } else {
+                None
+            });
+        }
+        let mut chosen: Vec<&Translated> = Vec::with_capacity(stages.len());
+        for (&(s, _, quad), lean) in stages.iter().zip(&leans) {
+            chosen.push(match lean {
+                Some(lean) => &lean.translated,
+                None => translation(s, quad)?,
+            });
+        }
+        let translation = |k: usize, _: &Arc<Shader>, _: bool| Some(chosen[k]);
         let host = host()?;
         // The adapter does not change for the process: ask DXGI once, not
         // once per pipeline.
@@ -859,15 +1105,34 @@ impl HostPipeline {
         let user_data = if constants_first(is_amd) {
             let wanted = stages
                 .iter()
-                .map(|&(shader, visibility, quad)| Some((translation(shader, quad)?.host.user_data_dwords(), visibility)))
+                .enumerate()
+                .map(|(k, &(shader, visibility, quad))| Some((translation(k, shader, quad)?.host.user_data_dwords(), visibility)))
                 .collect::<Option<Vec<_>>>()?;
             hoist_user_data(&mut params, &wanted)
         } else {
             vec![None; stages.len()]
         };
         for (k, &(shader, visibility, quad)) in stages.iter().enumerate() {
-            let translated = translation(shader, quad)?;
+            let translated = translation(k, shader, quad)?;
             let t = &translated.host;
+            // 2026-12-17. The stage's promoted constant views, as their
+            // root parameters are laid out below.
+            let mut promoted_cbvs = Vec::new();
+            // (2026-12-18: and its raw root views of tables' buffers.)
+            let mut promoted_srvs = Vec::new();
+            // 2026-12-18. A compute replacement's promoted form, where the
+            // folder has one and it fits this stage (`CMAC_PROMOTE_REPLACED`):
+            // its bindings are laid out in place of the translation's
+            // promoted ones (a replaced program's translation has none). Not
+            // where the pipeline is made from translations or lean.
+            let form = if compute.is_some() && !fallback && !lean && translated.replaced && crate::shader_replace::promote_replaced() {
+                shader
+                    .dxil_bytes_for(quad, fallback)
+                    .and_then(|bytes| crate::shader_replace::promoted_form(&shader.hash, t, &bytes))
+            } else {
+                None
+            };
+            let promoted = form.map_or(&t.promoted, |form| &form.promoted);
             // This stage runs the translation in place of its replacement
             // (vodka 490597c, 2026-12-10).
             let stage_fallback = fallback && !quad && shader.translated().is_some_and(|t| t.replaced);
@@ -886,6 +1151,13 @@ impl HostPipeline {
                 quad,
                 fallback: stage_fallback,
                 plan: Plan::of(translated),
+                promoted_cbvs: Vec::new(),
+                promoted_tables: Vec::new(),
+                promoted_bundle: None,
+                promoted_srvs: Vec::new(),
+                promoted_form: form,
+                promoted_shifts: form.and_then(|form| form.shifts),
+                lean: leans[k].clone(),
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 && stage.user_data.is_none() {
@@ -955,7 +1227,47 @@ impl HostPipeline {
                         });
                         continue;
                     }
-                    out.push((slot, params.len() as u32));
+                    // 2026-12-17. A promoted constant view (`b128` on) is
+                    // bound from its table's entry, not from a root view of
+                    // the title's: a root constant buffer view like those,
+                    // its data volatile as theirs is.
+                    let promoted = t.promoted.cbvs.iter().find(|p| kind == D3D12_ROOT_PARAMETER_TYPE_CBV && p.0 == slot);
+                    // 2026-12-18. And a raw root view of a table's buffer
+                    // (`t160` on, `CMAC_PROMOTE_ROOT_SRVS`): a root shader
+                    // resource view like the title's own, bound from its
+                    // table's entry.
+                    let raw = t.promoted.srvs.iter().find(|p| kind == D3D12_ROOT_PARAMETER_TYPE_SRV && p.0 == slot);
+                    if let Some(&(register, table, entry, end)) = raw
+                        && let Some(place) = register.checked_sub(cmac_shader::emit::PROMOTED_SRV_BASE)
+                        && usize::from(place) < cmac_shader::emit::PROMOTED_SRVS_MOST
+                    {
+                        promoted_srvs.push((table, entry, params.len() as u32, end, place));
+                        params.push(D3D12_ROOT_PARAMETER1 {
+                            ParameterType: kind,
+                            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                                Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                                    ShaderRegister: u32::from(slot),
+                                    RegisterSpace: ROOT_CBV_SPACE,
+                                    Flags: root_descriptor_flags(kind, slot),
+                                },
+                            },
+                            ShaderVisibility: visibility,
+                        });
+                        continue;
+                    }
+                    match promoted {
+                        Some(&(register, table, entry)) => {
+                            // (2026-12-18: its rows, where the translation asks for their word.)
+                            let n = register - cmac_shader::emit::PROMOTED_CBV_BASE;
+                            let rows = t.user_data.iter().any(|u| {
+                                u.root == cmac_shader::RootType::Other(cmac_shader::emit::USER_PROMOTED_ROWS)
+                                    && u.dword == u32::from(n / 8)
+                            });
+                            let n = if rows && usize::from(n / 8) < crate::draw::PROMOTED_ROWS_WORDS { n } else { 0xFF };
+                            promoted_cbvs.push((table, entry, params.len() as u32, n));
+                        }
+                        None => out.push((slot, params.len() as u32)),
+                    }
                     params.push(D3D12_ROOT_PARAMETER1 {
                         ParameterType: kind,
                         Anonymous: D3D12_ROOT_PARAMETER1_0 {
@@ -969,6 +1281,14 @@ impl HostPipeline {
                     });
                 }
             }
+            // 2026-12-18. The stage's views bound as tables of one view, and
+            // the constant views of a replacement's promoted form (which no
+            // register of the translation's root views names).
+            let (form_cbvs, tables, bundle) = promoted_params(promoted, form.is_some(), visibility, &mut params, &mut ranges);
+            promoted_cbvs.extend(form_cbvs.into_iter().map(|(table, entry, param)| (table, entry, param, 0xFF)));
+            promoted_cbvs.sort_unstable();
+            stage.promoted_tables = tables;
+            stage.promoted_bundle = bundle;
             places.extend(super::samplers::places(&host.device, &t.static_samplers));
             for (n, s) in t.static_samplers.iter().enumerate() {
                 // (Sharpened as `CMAC_ANISO` and `CMAC_MIP_BIAS` ask: `crate::sampler::Sharpen`.)
@@ -990,7 +1310,25 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
+            stage.promoted_cbvs = promoted_cbvs;
+            // (In the order of their tables and entries, as the constant views.)
+            promoted_srvs.sort_unstable();
+            stage.promoted_srvs = promoted_srvs;
             bound.push(stage);
+        }
+        // 2026-12-17. Past the root signature's 64 DWORDs with promoted
+        // bindings: once more from the unpromoted forms of the stages that
+        // have them, which is the pipeline as it is made without the switch.
+        // (vodka 0.7.2; its 0.7.7 gives up one stage at a time, #2810.)
+        // (2026-12-18: or without a replacement's promoted form.)
+        let promotes = |s: &Stage| !s.translated().host.promoted.is_empty() || s.promoted_form.is_some();
+        if goes_lean(root_cost(&params).0, lean, bound.iter().map(promotes)) {
+            tracing::debug!(
+                ?shaders,
+                dwords = root_cost(&params).0,
+                "host root signature: no room for the promoted bindings, made from the unpromoted forms"
+            );
+            return Self::build_as(shaders, g, quad, fallback, true);
         }
         // NVIDIA: this pipeline's blob only where its static samplers have
         // the places they had when it was compiled (`super::static_samplers`).
@@ -1033,8 +1371,15 @@ impl HostPipeline {
         // cannot be had makes no pipeline, as one that does not translate.
         // (With `fallback`, a replaced program's own translation, as `translation`: the merge with
         // vodka 490597c, 2026-12-10.)
-        let dxils: Vec<Option<Arc<[u8]>>> =
-            stages.iter().map(|&(s, _, quad)| s.dxil_bytes_for(quad, fallback)).collect();
+        // (2026-12-17: a lean stage's code is its unpromoted form's.)
+        let dxils: Vec<Option<Arc<[u8]>>> = stages
+            .iter()
+            .zip(&leans)
+            .map(|(&(s, _, quad), lean)| match lean {
+                Some(lean) => Some(lean.dxil.clone()),
+                None => s.dxil_bytes_for(quad, fallback),
+            })
+            .collect();
         if dxils.iter().any(Option::is_none) {
             tracing::warn!(?shaders, "host pipeline: a stage's host code is not to be had");
             return None;
@@ -1088,7 +1433,42 @@ impl HostPipeline {
             };
             // 2026-12-15: a refused optional variant retries the existing
             // replacement before the normal pure-translation fallback.
-            let made = if crate::rev7::gi()
+            // 2026-12-18. A replacement's promoted form first, where the
+            // stage was laid out for one: refused, its bindings are left
+            // unbound and the replacement runs as it is, as without the switch.
+            let promoted_made = if let [stage] = bound.as_mut_slice()
+                && let Some(form) = stage.promoted_form
+            {
+                match make(&form.bytes) {
+                    Ok(pso) => {
+                        tracing::info!(
+                            hash = %stage.shader.hash,
+                            constants = stage.promoted_cbvs.len(),
+                            tables = stage.promoted_tables.len(),
+                            "promoted bindings: a replacement's promoted form is active"
+                        );
+                        Some(pso)
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            hash = %stage.shader.hash,
+                            "promoted bindings: a replacement's promoted form was refused, the replacement runs as it is"
+                        );
+                        stage.promoted_form = None;
+                        stage.promoted_shifts = None;
+                        stage.promoted_cbvs.clear();
+                        stage.promoted_tables.clear();
+                        stage.promoted_bundle = None;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let made = if let Some(pso) = promoted_made {
+                Ok(pso)
+            } else if crate::rev7::gi()
                 && !fallback
                 && let [stage] = bound.as_mut_slice()
                 && stage.translated().replaced
@@ -1148,7 +1528,8 @@ impl HostPipeline {
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
-            light_role: std::sync::OnceLock::new(),
+            // (2026-12-18: or here already, with `CMAC_LIGHT_ROLE_AT_MAKE`.)
+            light_role,
             });
         }
         let Some(g) = g else {
@@ -1177,7 +1558,13 @@ impl HostPipeline {
             // 2026-12-16. Link only an oversized ordinary pair. The generated
             // quad-mask stage has no source. Hash precisely the bytes used on
             // each attempt and preserve warm-up's deliberate on-disk skip.
-            let paired = if !is_amd && quad_stage.is_none() && cmac_shader::emit::rev9_mesh_enabled() {
+            // (2026-12-17: nor a pair with a lean stage, which is linked
+            // from the stages' own translations, not their unpromoted forms.)
+            let paired = if !is_amd
+                && quad_stage.is_none()
+                && cmac_shader::emit::rev9_mesh_enabled()
+                && leans.iter().all(Option::is_none)
+            {
                 linked::pair(&stages, dxil(0), dxils.get(1).and_then(Option::as_deref), fallback)
             } else {
                 None
@@ -1744,6 +2131,253 @@ fn root_descriptor_flags(
             D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
         }
         _ => D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+    }
+}
+
+/// 2026-12-18. Pushes the root parameters of a stage's promoted views
+/// (`cmac_shader::emit::Promoted`) onto `params`: with `constants`, a root
+/// constant buffer view for each constant view (a replacement's promoted
+/// form: those of a translation are among its root views already); a root
+/// descriptor table of one view for each table view, its range the one
+/// register in the promoted tables' space, volatile as the tables of the
+/// title's root unordered-access views are. Returns where a bind finds
+/// each: `Stage::promoted_cbvs` and `Stage::promoted_tables`, the raw views
+/// numbered for the shifts dword in the order `Promoted` has them.
+/// (2026-12-18, `CMAC_PROMOTE_BUNDLE`: last, one table for the views of the
+/// stage's bundle, its range their registers from the lowest to the highest:
+/// [`PromotedBundle`].)
+// Boxed so each range keeps its address while the vector grows: the parameters point at them.
+#[allow(clippy::vec_box, clippy::type_complexity)]
+fn promoted_params(
+    promoted: &cmac_shader::emit::Promoted,
+    constants: bool,
+    visibility: D3D12_SHADER_VISIBILITY,
+    params: &mut Vec<D3D12_ROOT_PARAMETER1>,
+    ranges: &mut Vec<Box<D3D12_DESCRIPTOR_RANGE1>>,
+) -> (Vec<(u8, u32, u32)>, Vec<(u8, u32, u32, u8)>, Option<PromotedBundle>) {
+    let bundled = |shape: u8| shape & cmac_shader::emit::PROMOTED_BUNDLED != 0;
+    let mut cbvs = Vec::new();
+    for &(register, table, entry) in promoted.cbvs.iter().filter(|_| constants) {
+        cbvs.push((table, entry, params.len() as u32));
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                    ShaderRegister: u32::from(register),
+                    RegisterSpace: ROOT_CBV_SPACE,
+                    Flags: root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_CBV, register),
+                },
+            },
+            ShaderVisibility: visibility,
+        });
+    }
+    let mut tables = Vec::new();
+    let mut raw_views = 0u8;
+    for (views, uav) in [(&promoted.table_srvs, false), (&promoted.table_uavs, true)] {
+        for &(register, table, entry, shape) in views {
+            // (The bundle's views have their one table below.)
+            if !uav && bundled(shape) {
+                continue;
+            }
+            ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+                RangeType: if uav { D3D12_DESCRIPTOR_RANGE_TYPE_UAV } else { D3D12_DESCRIPTOR_RANGE_TYPE_SRV },
+                NumDescriptors: 1,
+                BaseShaderRegister: u32::from(register),
+                RegisterSpace: cmac_shader::emit::PROMOTED_TABLE_SPACE,
+                Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                OffsetInDescriptorsFromTableStart: 0,
+            }));
+            // (The box does not move when the vector grows.)
+            let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last().expect("pushed just now");
+            let shift = if shape == cmac_shader::emit::PROMOTED_SHAPE_RAW && raw_views < 16 {
+                raw_views += 1;
+                raw_views - 1
+            } else {
+                0xFF
+            };
+            tables.push((table, entry, params.len() as u32, shift));
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: range },
+                },
+                ShaderVisibility: visibility,
+            });
+        }
+    }
+    let registers = || promoted.table_srvs.iter().filter(|v| bundled(v.3)).map(|v| v.0);
+    let bundle = registers().min().zip(registers().max()).map(|(low, high)| {
+        ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: u32::from(high - low) + 1,
+            BaseShaderRegister: u32::from(low),
+            RegisterSpace: cmac_shader::emit::PROMOTED_TABLE_SPACE,
+            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+            OffsetInDescriptorsFromTableStart: 0,
+        }));
+        // (The box does not move when the vector grows.)
+        let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last().expect("pushed just now");
+        let views = promoted
+            .table_srvs
+            .iter()
+            .filter(|v| bundled(v.3))
+            .map(|&(register, table, entry, _)| (table, entry, register - low))
+            .collect();
+        let bundle = PromotedBundle { param: params.len() as u32, count: high - low + 1, views };
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: range },
+            },
+            ShaderVisibility: visibility,
+        });
+        bundle
+    });
+    (cbvs, tables, bundle)
+}
+
+/// 2026-12-18. A stage's bundle (`CMAC_PROMOTE_BUNDLE`; the views of
+/// `cmac_shader::emit::Promoted::table_srvs` with
+/// `cmac_shader::emit::PROMOTED_BUNDLED` in their shape): one root descriptor
+/// table of `count` shader resource views in registers in a row. The bind
+/// points it at a run of view slots that holds, at each view's place in the
+/// row, a copy of the view the stage's list has for its entry
+/// (`crate::draw`'s `promoted`). From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) as at v0.7.7, its `BundlePlan`, after @frizzynero's
+/// Whiskey v0.1.1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PromotedBundle {
+    /// Our root parameter.
+    pub(crate) param: u32,
+    /// The views of the table: its registers, with those between them that no
+    /// view of the stage has (the null view's).
+    pub(crate) count: u8,
+    /// Each view: the title's table root parameter, the entry in that table,
+    /// and its place in the row.
+    pub(crate) views: Vec<(u8, u32, u8)>,
+}
+
+// 2026-12-18. The views of a stage's bundle have one table between them, after the tables
+// of one view: its range their registers from the lowest to the highest, each view at its
+// register's place in the row; a DWORD for all of them. With no view of a bundle there is
+// none.
+#[cfg(test)]
+#[test]
+fn a_bundles_views_share_one_table_after_the_tables_of_one_view() {
+    let b = cmac_shader::emit::PROMOTED_BUNDLED;
+    let promoted = cmac_shader::emit::Promoted {
+        table_srvs: vec![(0, 1, 5, 2), (1, 1, 2, 2 | b), (2, 0, 7, 4 | b), (4, 1, 9, 2 | b)],
+        ..Default::default()
+    };
+    let (mut params, mut ranges) = (Vec::new(), Vec::new());
+    let (cbvs, tables, bundle) = promoted_params(&promoted, false, D3D12_SHADER_VISIBILITY_PIXEL, &mut params, &mut ranges);
+    assert!(cbvs.is_empty());
+    assert_eq!(tables, [(1, 5, 0, 0xFF)]);
+    let bundle = bundle.expect("a bundle");
+    assert_eq!((bundle.param, bundle.count), (1, 4));
+    assert_eq!(bundle.views, [(1, 2, 0), (0, 7, 1), (1, 9, 3)]);
+    assert_eq!(params.len(), 2);
+    assert_eq!(root_cost(&params).0, 2);
+    assert_eq!(root_cost(&params).0, cmac_shader::emit::table_view_dwords(&promoted));
+    let range = &ranges[1];
+    assert_eq!(range.RangeType, D3D12_DESCRIPTOR_RANGE_TYPE_SRV);
+    assert_eq!((range.NumDescriptors, range.BaseShaderRegister), (4, 1));
+    assert_eq!(range.RegisterSpace, cmac_shader::emit::PROMOTED_TABLE_SPACE);
+
+    let plain = cmac_shader::emit::Promoted { table_srvs: vec![(0, 1, 5, 2), (1, 1, 2, 2)], ..Default::default() };
+    let (mut params, mut ranges) = (Vec::new(), Vec::new());
+    let (_, tables, bundle) = promoted_params(&plain, false, D3D12_SHADER_VISIBILITY_PIXEL, &mut params, &mut ranges);
+    assert_eq!((tables.len(), bundle, params.len()), (2, None, 2));
+}
+
+// 2026-12-18. The host's own word on the layout: each built promoted form makes a compute
+// pipeline under a root signature of the parameters a GI stage has (eight dwords of user
+// data, the lists' table, the shifts' root view, two immediate samplers) with those
+// [`promoted_params`] lays out for the form's declaration, within 64 DWORDs; and makes none
+// without them, so the test would notice a form that binds nothing promoted.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's promoted forms and a D3D12 device that runs a wave of 32"]
+fn the_promoted_forms_make_pipelines_under_the_root_parameters_laid_out_for_them() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+    let mut device: Option<ID3D12Device> = None;
+    // SAFETY: a plain device creation on the default adapter.
+    unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("a D3D12 device");
+    let device = device.expect("a D3D12 device");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace/promoted");
+    let all = D3D12_SHADER_VISIBILITY_ALL;
+    let volatile = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+    let samplers: Vec<D3D12_STATIC_SAMPLER_DESC> = (0..2)
+        .map(|n| D3D12_STATIC_SAMPLER_DESC {
+            Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+            MaxLOD: f32::MAX,
+            ShaderRegister: n,
+            RegisterSpace: SAMPLER_SPACE,
+            ShaderVisibility: all,
+            ..Default::default()
+        })
+        .collect();
+    for hash in ["34fb51b8a0312e82", "2dc364df5d3278b8", "940c2635dc1312f4"] {
+        let form = crate::shader_replace::promoted_form_at(&dir.join(format!("{hash}.compute.dxil"))).expect("a promoted form");
+        let lists = Box::new(D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: u32::from(cmac_shader::emit::SLOT_TABLES),
+            RegisterSpace: ROOT_CBV_SPACE,
+            Flags: volatile,
+            OffsetInDescriptorsFromTableStart: 0,
+        });
+        let mut params = vec![
+            user_data_param(8, all),
+            D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: &*lists },
+                },
+                ShaderVisibility: all,
+            },
+            D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: u32::from(cmac_shader::emit::SLOT_SHIFTS),
+                        RegisterSpace: ROOT_CBV_SPACE,
+                        Flags: root_descriptor_flags(D3D12_ROOT_PARAMETER_TYPE_SRV, cmac_shader::emit::SLOT_SHIFTS),
+                    },
+                },
+                ShaderVisibility: all,
+            },
+        ];
+        let own = params.len();
+        let mut ranges = Vec::new();
+        let (constants, tables, bundle) = promoted_params(&form.promoted, true, all, &mut params, &mut ranges);
+        assert_eq!(bundle, None, "{hash}: a form declares a table for each of its views");
+        assert_eq!(constants.len(), form.promoted.cbvs.len());
+        assert_eq!(tables.len(), form.promoted.table_srvs.len() + form.promoted.table_uavs.len());
+        assert_eq!(params.len(), own + constants.len() + tables.len());
+        // The raw views are numbered from 0 in their order, the others have no shift.
+        let shifts: Vec<u8> = tables.iter().map(|t| t.3).filter(|&s| s != 0xFF).collect();
+        assert_eq!(shifts, (0..shifts.len() as u8).collect::<Vec<_>>());
+        let dwords = root_cost(&params).0;
+        assert!(dwords <= cmac_shader::emit::ROOT_SIGNATURE_DWORDS, "{hash}: {dwords} DWORDs");
+        let make = |params: &[D3D12_ROOT_PARAMETER1]| {
+            let (root, _) = root_signature(&device, params, &samplers, true, D3D12_ROOT_SIGNATURE_FLAG_NONE)?;
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                // SAFETY: a borrowed pointer the description never releases.
+                pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: form.bytes.as_ptr().cast(), BytecodeLength: form.bytes.len() },
+                ..Default::default()
+            };
+            // SAFETY: the description points at live data.
+            unsafe { device.CreateComputePipelineState::<ID3D12PipelineState>(&desc) }
+        };
+        make(&params).unwrap_or_else(|e| panic!("{hash}: the promoted form's pipeline was refused: {e}"));
+        assert!(make(&params[..own]).is_err(), "{hash}: a pipeline without the promoted parameters");
+        println!("{hash}: {} constant views, {} table views, {dwords} DWORDs", constants.len(), tables.len());
     }
 }
 

@@ -182,6 +182,9 @@ struct File {
     /// Same program compiled with its diagnostic counters (`CMAC_RT_COUNTS`,
     /// `rt-counts/`): read, and used in its place, by a diagnostics build only.
     counted: Option<Box<File>>,
+    /// 2026-12-18. Its promoted form (`promoted/`, [`PromotedForm`]): read only with
+    /// `CMAC_PROMOTE_REPLACED`. The same for both heap sizes (it reads no view by its slot).
+    promoted: Option<std::sync::Arc<PromotedForm>>,
 }
 
 // 2026-12-15: the two GI replacements have spare b0 lanes. The v0.7.5
@@ -522,10 +525,20 @@ pub(crate) fn identity() -> [u8; 32] {
     if local_light_march_retired() {
         hash.update(b"local-light-march-retired");
     }
+    // (2026-12-18: and the replacement retired with `CMAC_STALE_ROW_FIXES`, likewise only when
+    // asked.)
+    if literal_row_retired() {
+        hash.update(b"literal-row-replacement-retired");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
         hash.update(gi_dirs()[0].as_bytes());
+    }
+    // 2026-12-18. And the replacements' promoted forms, only when asked for: the identity of
+    // a run without `CMAC_PROMOTE_REPLACED` stays what it was.
+    if promote_replaced() {
+        hash.update(b"promoted-replacements-v1");
     }
     // 2026-12-17. Separate the trial's warm manifest even when all
     // replacement files are identical. Preserve the existing default key.
@@ -589,6 +602,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain(["rev8-tiles", "rev8-tiles/heap-2097152"].into_iter().filter(|_| crate::rev8::tiles()))
     // 2026-12-16. The opt-in shadow binaries belong to their own manifest.
     .chain(["rev9-shadows", "rev9-shadows/heap-2097152"].into_iter().filter(|_| crate::rev9::shadows()))
+    // 2026-12-18. The promoted forms and their declarations, only with `CMAC_PROMOTE_REPLACED`.
+    .chain([PROMOTED_DIR].into_iter().filter(|_| promote_replaced()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -640,6 +655,11 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     // From vodka a3afc7a, v0.6.1: the local-light march retired, only when
     // `CMAC_RETIRE_LOCAL_LIGHT_MARCH` asks (see `LOCAL_LIGHT_MARCH`; off by default, 2026-12-12).
     if retired_for(hash, stage, local_light_march_retired()) {
+        return None;
+    }
+    // 2026-12-18. From vodka pull request #3920: the pixel replacement that reads user data
+    // at a row it names, retired only when `CMAC_STALE_ROW_FIXES` asks (see `LITERAL_ROW`).
+    if literal_row_retired_for(hash, stage, literal_row_retired()) {
         return None;
     }
     let hash = ReplacementHash::parse(hash)?;
@@ -724,6 +744,53 @@ fn retire_asked(value: Option<&str>) -> bool {
 /// compute program only, by the whole hash, as vodka's `retired` matches whole names (2026-12-12).
 fn retired_for(hash: &str, stage: &str, retire: bool) -> bool {
     retire && stage == "compute" && hash.eq_ignore_ascii_case(LOCAL_LIGHT_MARCH)
+}
+
+/// 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) pull request #3920 (Franco Soto
+/// Alva; open when this was taken, head 48c7a1b): the hand-written replacement of this pixel
+/// program (`shaders/replace/c3f65a5eb6b8cbb3.pixel.hlsl`, the one that sorts items into the
+/// depth slices of a grid) reads the addresses of its two tables from user data at a row it
+/// names (`ud[2]`), which NVIDIA drivers can answer with stale values
+/// (`cmac_shader::emit::USER_ZERO`); the translation adds the host's zero to that row. vodka
+/// retires the replacement so the translation runs. Here that waits behind
+/// `CMAC_STALE_ROW_FIXES` (`cmac_shader::emit::stale_row_fixes_enabled`), off by default: it
+/// puts another program in a pipeline. The shader file stays.
+const LITERAL_ROW: &str = "c3f65a5eb6b8cbb3";
+
+/// Whether `CMAC_STALE_ROW_FIXES` retires [`LITERAL_ROW`] (said once).
+fn literal_row_retired() -> bool {
+    static SAID: OnceLock<bool> = OnceLock::new();
+    *SAID.get_or_init(|| {
+        let on = cmac_shader::emit::stale_row_fixes_enabled();
+        if on {
+            tracing::info!(
+                hash = LITERAL_ROW,
+                "shader replacements: the pixel replacement that reads user data at a named row is retired, the \
+                 title's own program runs; the quad mask stage adds the host's zero on NVIDIA \
+                 (CMAC_STALE_ROW_FIXES, vodka pull request 3920)"
+            );
+        }
+        on
+    })
+}
+
+/// Whether program `hash` of `stage` is the retired [`LITERAL_ROW`] with `retire` asked: its
+/// pixel program only, by the whole hash.
+fn literal_row_retired_for(hash: &str, stage: &str, retire: bool) -> bool {
+    retire && stage == "pixel" && hash.eq_ignore_ascii_case(LITERAL_ROW)
+}
+
+// 2026-12-18. `CMAC_STALE_ROW_FIXES` retires one replacement: that pixel program's, and only
+// when asked.
+#[cfg(test)]
+#[test]
+fn the_literal_row_replacement_is_retired_only_when_asked_and_only_that_pixel_program() {
+    assert!(literal_row_retired_for("c3f65a5eb6b8cbb3", "pixel", true));
+    assert!(literal_row_retired_for("C3F65A5EB6B8CBB3", "pixel", true));
+    assert!(!literal_row_retired_for("c3f65a5eb6b8cbb3", "pixel", false));
+    assert!(!literal_row_retired_for("c3f65a5eb6b8cbb3", "compute", true));
+    assert!(!literal_row_retired_for("c3f65a5eb6b8cbb", "pixel", true));
+    assert!(!literal_row_retired_for(LOCAL_LIGHT_MARCH, "pixel", true));
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -1138,6 +1205,15 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
                 );
             }
         }
+        // 2026-12-18. The promoted form of a compute replacement, with its declaration, only
+        // with `CMAC_PROMOTE_REPLACED` (one form for both heap sizes).
+        if promote_replaced() && *stage == "compute" {
+            let form = load_promoted(&dir.join(PROMOTED_DIR).join(&fname), refused).map(std::sync::Arc::new);
+            if let Some(wide) = file.wide.as_deref_mut() {
+                wide.promoted.clone_from(&form);
+            }
+            file.promoted = form;
+        }
         // The counters only a diagnostics build reads (`crate::rt`, positions):
         // a plain build leaves the folder alone.
         if cfg!(feature = "diagnostics")
@@ -1368,6 +1444,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         atlas: None,
         tiles: None,
         counted: None,
+        promoted: None,
     };
     Ok(((hash, stage), file))
 }
@@ -1641,6 +1718,343 @@ pub(crate) fn gi_variant(
     }
 }
 
+/// 2026-12-18. The folder of the replacements' promoted forms.
+const PROMOTED_DIR: &str = "promoted";
+
+/// 2026-12-18. `CMAC_PROMOTE_REPLACED` (off unless `1`, `on`, `true` or `yes`): a compute
+/// replacement that has a promoted form in `promoted/` runs that form.
+pub(crate) fn promote_replaced() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = retire_asked(std::env::var("CMAC_PROMOTE_REPLACED").ok().as_deref());
+        if on {
+            tracing::info!(
+                "shader replacements: the promoted forms in promoted/ are used where a replacement has one \
+                 (CMAC_PROMOTE_REPLACED)"
+            );
+        }
+        on
+    })
+}
+
+/// 2026-12-18. The promoted form of a replacement: the same program compiled to read views
+/// of the title's tables through root parameters of the host's own (root constant buffer
+/// views `b128` on in space 1, tables of one view at `t<n>` and `u<n>` in space 2) where the
+/// replacement beside it reads the tables' lists and the view heap, with the file that
+/// declares which entry of which table each register reads (`<hash>.<stage>.promoted`).
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2 to 0.7.7, its replacements' `.cbvs`,
+/// `.srvs`, `.tsrvs` and `.tuavs` sidecars, after @frizzynero's Whiskey v0.1.1. One file
+/// here, and no root shader resource views: vodka's are views of tables like the others.
+pub(crate) struct PromotedForm {
+    path: PathBuf,
+    /// The container, its digest right.
+    pub(crate) bytes: Vec<u8>,
+    bindings: Vec<Binding>,
+    /// What the form's file declares.
+    pub(crate) promoted: cmac_shader::emit::Promoted,
+    /// The user-data dword it reads its raw views' shifts from
+    /// (`cmac_shader::emit::USER_PROMOTED_SHIFTS`), if it declares one.
+    pub(crate) shifts: Option<u32>,
+}
+
+/// What a `.promoted` file declares, one per line (`#` begins a comment), numbers decimal:
+/// - `cbv <register> <table root parameter> <entry>`: the constant buffer `b<register>
+///   space1`, from 128 up, is the constant view at that entry of that table;
+/// - `srv <register> <table root parameter> <entry> <tex2d|buf|raw>`: `t<register> space2`
+///   is the view there, a 2D texture, a typed buffer or a raw buffer;
+/// - `uav <register> <table root parameter> <entry> <tex2d|buf|raw>`: `u<register> space2`;
+/// - `shifts <dword>`: the user-data dword of the raw views' shifts, two bits each in the
+///   order of the file's raw `srv` lines, then its raw `uav` lines.
+///
+/// Each register once, in rising order within its kind.
+fn promoted_declared(text: &str) -> Result<(cmac_shader::emit::Promoted, Option<u32>), String> {
+    use cmac_shader::emit::{PROMOTED_CBV_BASE, PROMOTED_SHAPE_RAW};
+    let mut promoted = cmac_shader::emit::Promoted::default();
+    let mut shifts = None;
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let bad = |what: &str| format!("line {}: {what}", n + 1);
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let number = |word: &str| word.parse::<u32>().map_err(|_| bad("a number that is not decimal"));
+        let small = |word: &str| number(word).and_then(|v| u8::try_from(v).map_err(|_| bad("a register or root parameter past 255")));
+        match words.as_slice() {
+            ["shifts", dword] => {
+                if shifts.replace(number(dword)?).is_some() {
+                    return Err(bad("the shifts dword declared twice"));
+                }
+            }
+            ["cbv", register, table, entry] => {
+                let register = small(register)?;
+                if register < PROMOTED_CBV_BASE || promoted.cbvs.last().is_some_and(|last| last.0 >= register) {
+                    return Err(bad("a constant buffer register below 128, or not above the one before"));
+                }
+                promoted.cbvs.push((register, small(table)?, number(entry)?));
+            }
+            [kind @ ("srv" | "uav"), register, table, entry, shape] => {
+                let shape = match *shape {
+                    "tex2d" => 2,
+                    "buf" => 10,
+                    "raw" => PROMOTED_SHAPE_RAW,
+                    _ => return Err(bad("a shape that is not tex2d, buf or raw")),
+                };
+                let views = if *kind == "uav" { &mut promoted.table_uavs } else { &mut promoted.table_srvs };
+                let register = small(register)?;
+                if views.last().is_some_and(|last| last.0 >= register) {
+                    return Err(bad("a register not above the one before"));
+                }
+                views.push((register, small(table)?, number(entry)?, shape));
+            }
+            _ => {
+                return Err(bad(
+                    "not `cbv <register> <table> <entry>`, `srv|uav <register> <table> <entry> <tex2d|buf|raw>` or \
+                     `shifts <dword>`",
+                ));
+            }
+        }
+    }
+    let raw = promoted.table_srvs.iter().chain(&promoted.table_uavs).filter(|v| v.3 == PROMOTED_SHAPE_RAW).count();
+    if promoted.is_empty() {
+        return Err("it declares no binding".to_owned());
+    }
+    if raw > 16 || (raw > 0 && shifts.is_none()) {
+        return Err(format!("{raw} raw views: at most 16, and with a `shifts` line"));
+    }
+    Ok((promoted, shifts))
+}
+
+/// The promoted form at `path` (`promoted/<hash>.<stage>.dxil`) with the declaration beside
+/// it. None without the container; refused, with a line, if either does not read or they do
+/// not agree: every register the container binds in the promoted views' spaces is declared
+/// with its kind. A declared register the container does not bind is left out (the compiler
+/// drops what the code does not read), but for a raw view, whose place among the shifts
+/// stays.
+fn load_promoted(path: &Path, refused: &mut u64) -> Option<PromotedForm> {
+    use cmac_shader::emit::{PROMOTED_CBV_BASE, PROMOTED_SHAPE_RAW, PROMOTED_TABLE_SPACE};
+    if !path.is_file() {
+        return None;
+    }
+    let made = (|| {
+        let (_, file) = load(path)?;
+        if file.digest_set {
+            return Err("its digest is not right (compiled without validation)".to_owned());
+        }
+        let declaration = path.with_extension("promoted");
+        let text = std::fs::read_to_string(&declaration).map_err(|e| format!("{}: {e}", declaration.display()))?;
+        let (mut promoted, shifts) = promoted_declared(&text).map_err(|why| format!("{}: {why}", declaration.display()))?;
+        let binds = |kinds: std::ops::RangeInclusive<u32>, space: u32, register: u8| {
+            file.bindings.iter().any(|b| {
+                kinds.contains(&b.kind) && !b.structure && b.space == space && (b.lower..=b.upper).contains(&u32::from(register))
+            })
+        };
+        for b in &file.bindings {
+            let declared = |register: u32| {
+                let register = u8::try_from(register).ok();
+                match (b.kind, b.space) {
+                    (2, ROOT_CBV_SPACE) if b.lower >= u32::from(PROMOTED_CBV_BASE) => {
+                        promoted.cbvs.iter().any(|p| Some(p.0) == register)
+                    }
+                    (3..=5, PROMOTED_TABLE_SPACE) => promoted
+                        .table_srvs
+                        .iter()
+                        .any(|p| Some(p.0) == register && (b.kind == 4) == (p.3 == PROMOTED_SHAPE_RAW)),
+                    (6..=7, PROMOTED_TABLE_SPACE) => promoted
+                        .table_uavs
+                        .iter()
+                        .any(|p| Some(p.0) == register && (b.kind == 7) == (p.3 == PROMOTED_SHAPE_RAW)),
+                    (_, PROMOTED_TABLE_SPACE) => false,
+                    // (The rest is the replacement's own interface: `promoted_form`.)
+                    _ => true,
+                }
+            };
+            if b.upper < b.lower || b.upper - b.lower >= 256 || !(b.lower..=b.upper).all(declared) {
+                return Err(format!("it binds {b}, which {} does not declare so", declaration.display()));
+            }
+        }
+        promoted.cbvs.retain(|p| binds(2..=2, ROOT_CBV_SPACE, p.0));
+        promoted.table_srvs.retain(|p| p.3 == PROMOTED_SHAPE_RAW || binds(3..=5, PROMOTED_TABLE_SPACE, p.0));
+        promoted.table_uavs.retain(|p| p.3 == PROMOTED_SHAPE_RAW || binds(6..=7, PROMOTED_TABLE_SPACE, p.0));
+        Ok(PromotedForm { path: path.to_owned(), bytes: file.bytes, bindings: file.bindings, promoted, shifts })
+    })();
+    match made {
+        Ok(form) => Some(form),
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %path.display(), "promoted shader replacement refused: {why}; the replacement runs as it is");
+            None
+        }
+    }
+}
+
+/// 2026-12-18. The promoted form to run in place of compute program `hash`'s replacement, whose
+/// code `current` the pipeline has and whose interface is `host` (`CMAC_PROMOTE_REPLACED`).
+/// None, with a line where one is installed and not usable, unless: the replacement is the
+/// folder's ordinary one for the heap in use, without structure views or an interface file
+/// of its own; the stage reads its tables through lists (the bind finds each view's slot
+/// there); every table the form names is one of the stage's; its shifts dword is one the
+/// stage's user data has and no other entry uses; and the host declares the rest of what the
+/// form binds, as for any replacement.
+pub(crate) fn promoted_form(hash: &str, host: &HostShader, current: &[u8]) -> Option<&'static PromotedForm> {
+    if !promote_replaced() {
+        return None;
+    }
+    let base = file(hash, "compute")?;
+    let form = base.promoted.as_deref()?;
+    let why = if device_refusal(uses_native_16bit_bytes(&form.bytes), crate::host::native_16bit_ops()).is_some() {
+        Some("it uses native 16-bit types the host device lacks".to_owned())
+    } else {
+        promoted_refusal(base, form, host, current)
+    };
+    match why {
+        None => Some(form),
+        Some(why) => {
+            REFUSED.fetch_add(1, Relaxed);
+            tracing::warn!(hash, file = %form.path.display(), "promoted shader replacement not used: {why}; the replacement runs as it is");
+            None
+        }
+    }
+}
+
+/// Why `form` cannot run in place of the replacement `base` whose code `current` a stage with
+/// the interface `host` has ([`promoted_form`]); None if it can.
+fn promoted_refusal(base: &File, form: &PromotedForm, host: &HostShader, current: &[u8]) -> Option<String> {
+    let tabled = |slot: u8| host.user_data.iter().any(|u| u.root == RootType::Table && u.slot == slot);
+    let promoted = &form.promoted;
+    if host.stage != HwStage::Cs || !base.views.is_empty() || base.interface.is_some() || base.bytes != current {
+        Some("the replacement in use is not the folder's ordinary one".to_owned())
+    } else if !host.root_srvs.contains(&SLOT_TABLES) {
+        Some("the stage reads no table list".to_owned())
+    } else if let Some(slot) = (promoted.cbvs.iter().map(|p| p.1))
+        .chain(promoted.table_srvs.iter().chain(&promoted.table_uavs).map(|p| p.1))
+        .find(|&slot| !tabled(slot))
+    {
+        Some(format!("root parameter {slot} is no table of the stage's"))
+    } else if form.shifts.is_some_and(|d| d >= host.user_data_dwords() || host.user_data.iter().any(|u| u.index == d)) {
+        Some("its shifts dword is not a free dword of the stage's user data".to_owned())
+    } else {
+        form.bindings
+            .iter()
+            .filter(|b| {
+                b.space != cmac_shader::emit::PROMOTED_TABLE_SPACE
+                    && !(b.kind == 2 && b.space == ROOT_CBV_SPACE && b.lower >= u32::from(cmac_shader::emit::PROMOTED_CBV_BASE))
+            })
+            .find(|b| !(b.lower..=b.upper).all(|r| declared(host, b, r)))
+            .map(|b| format!("it binds {b}, which the host does not declare for this program"))
+    }
+}
+
+/// The promoted form at `path` with its declaration, for the tests that create its pipeline
+/// (`pipeline::host`).
+#[cfg(test)]
+pub(crate) fn promoted_form_at(path: &Path) -> Option<PromotedForm> {
+    load_promoted(path, &mut 0)
+}
+/// Whether the container `bytes` uses native 16-bit types ([`uses_native_16bit`]).
+fn uses_native_16bit_bytes(bytes: &[u8]) -> bool {
+    Container::parse(bytes).is_ok_and(|c| uses_native_16bit(&c))
+}
+
+#[cfg(test)]
+#[test]
+fn a_promoted_declaration_reads_as_written_and_a_wrong_one_is_refused() {
+    let (promoted, shifts) = promoted_declared(
+        "# a comment\ncbv 128 1 28\ncbv 129 0 123 # the tile constants\nsrv 0 0 86 tex2d\nsrv 1 1 1 buf\nsrv 2 0 35 raw\n\
+         uav 0 1 16 tex2d\nshifts 7\n",
+    )
+    .unwrap();
+    assert_eq!(promoted.cbvs, [(128, 1, 28), (129, 0, 123)]);
+    assert_eq!(promoted.table_srvs, [(0, 0, 86, 2), (1, 1, 1, 10), (2, 0, 35, 11)]);
+    assert_eq!(promoted.table_uavs, [(0, 1, 16, 2)]);
+    assert_eq!(shifts, Some(7));
+    for wrong in [
+        "",
+        "cbv 127 1 28",
+        "cbv 128 1 28\ncbv 128 0 1",
+        "srv 1 0 1 tex2d\nsrv 0 0 2 tex2d",
+        "srv 0 0 1 cube",
+        "srv 0 0 1 raw",
+        "srv 0 0 1 tex2d\nshifts 7\nshifts 7",
+        "srv 0 300 1 tex2d",
+        "table 0 0 1",
+    ] {
+        assert!(promoted_declared(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+// 2026-12-18. The build's promoted forms against the interface the three GI programs'
+// translations have (two tables at user-data dwords 4 and 5, the group base at 6 for the two
+// probe passes, eight dwords, two immediate samplers), as `gi_slots_installed_pairs_pass_the_runtime_guard`
+// has it: read with their declarations, fit, and refused for each thing that would not.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements and their promoted forms"]
+fn promoted_forms_installed_fit_the_gi_programs() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let sampler = StaticSampler::from_words([0; 4]);
+    for (hash, group_base, constants, views, stores, raw) in [
+        ("34fb51b8a0312e82", false, 4, 23, 11, 3),
+        ("2dc364df5d3278b8", true, 3, 22, 6, 6),
+        ("940c2635dc1312f4", true, 3, 28, 6, 7),
+    ] {
+        let name = format!("{hash}.compute.dxil");
+        let (_, base) = load(&dir.join(&name)).unwrap();
+        let mut refused = 0;
+        let form = load_promoted(&dir.join(PROMOTED_DIR).join(&name), &mut refused).expect("a promoted form");
+        assert_eq!(refused, 0);
+        let p = &form.promoted;
+        assert_eq!((p.cbvs.len(), form.shifts), (constants, Some(7)), "{hash}");
+        // A register the code does not read may be left out, never a raw view.
+        assert!(p.table_srvs.len() <= views && p.table_uavs.len() <= stores, "{hash}");
+        let raw_views = p.table_srvs.iter().filter(|v| v.3 == cmac_shader::emit::PROMOTED_SHAPE_RAW).count();
+        assert_eq!(raw_views, raw, "{hash}");
+        assert_ne!(form.bytes, base.bytes);
+        let mut user_data = vec![
+            UserData { slot: 0, index: 4, root: RootType::Table, dword: 0 },
+            UserData { slot: 1, index: 5, root: RootType::Table, dword: 0 },
+        ];
+        if group_base {
+            user_data.push(UserData { slot: 0, index: 6, root: RootType::Other(USER_GROUP_BASE), dword: 0 });
+        }
+        let mut host = HostShader {
+            stage: HwStage::Cs,
+            dxil: base.bytes.clone(),
+            user_data,
+            samplers: Vec::new(),
+            static_samplers: vec![sampler; 2],
+            root_cbvs: Vec::new(),
+            root_srvs: vec![SLOT_TABLES, SLOT_SHIFTS],
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0, 0],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+            promoted: Default::default(),
+        };
+        assert_eq!(host.user_data_dwords(), 8);
+        assert_eq!(promoted_refusal(&base, &form, &host, &base.bytes), None, "{hash}");
+        // The root parameters it adds, with the stage's own (eight dwords of user data, the
+        // lists' table, the shifts' root view), fit a root signature.
+        let dwords = 8 + 1 + 2 + p.root_dwords();
+        assert!(dwords <= cmac_shader::emit::ROOT_SIGNATURE_DWORDS, "{hash}: {dwords} DWORDs");
+        // Not on another code than the folder's replacement, without lists, with its shifts
+        // dword taken, or without one of its tables.
+        assert!(promoted_refusal(&base, &form, &host, &form.bytes).is_some());
+        host.root_srvs.retain(|&s| s != SLOT_TABLES);
+        assert!(promoted_refusal(&base, &form, &host, &base.bytes).is_some());
+        host.root_srvs.push(SLOT_TABLES);
+        host.user_data.push(UserData { slot: 0, index: 7, root: RootType::Constants, dword: 0 });
+        assert!(promoted_refusal(&base, &form, &host, &base.bytes).is_some());
+        host.user_data.pop();
+        host.user_data.retain(|u| u.slot != 1);
+        assert!(promoted_refusal(&base, &form, &host, &base.bytes).is_some());
+    }
+}
+
 // 2026-12-17. Test the larp-more-better performance hypothesis one
 // compute family at a time. This is a local allowlist, not a bulk bypass.
 // RT entries must also pass the translated structure contract below.
@@ -1684,6 +2098,30 @@ fn can_keep_translation(family: &str, hash: &str, file: &File, host: &HostShader
                         && u.slot == v.slot && u.dword == v.dword
                 })
         })
+}
+
+/// 2026-12-17. Whether compute program `hash` is of the trial in force (`CMAC_TRIAL_TRANSLATE`):
+/// one whose translation may run in place of its replacement ([`trial_keeps`]).
+pub(crate) fn trial_names(hash: &str) -> bool {
+    translation_trial().is_some_and(|(_, programs)| programs.contains(&hash))
+}
+
+/// 2026-12-17. Whether [`apply`] leaves `host`, the translation of compute program `hash`, in
+/// place of the replacement the folder has for it: the tests it makes for the trial in force,
+/// for `crate::shader_cache` to know before it which form of the translation to give it. With
+/// promoted bindings (`CMAC_PROMOTE_BINDINGS`) a program with a replacement is translated
+/// unpromoted, as the replacement is written; one the trial runs as translated has its
+/// promoted form, as any program without a replacement.
+pub(crate) fn trial_keeps(hash: &str, host: &HostShader) -> bool {
+    let Some(base) = entry(hash, "compute") else {
+        return false;
+    };
+    let Some((family, programs)) = translation_trial() else {
+        return false;
+    };
+    cmac_shader::emit::host_nvidia()
+        && programs.contains(&hash)
+        && pick_heap_variant(base).is_some_and(|file| can_keep_translation(family, hash, file, host))
 }
 
 // 2026-12-17. Validate that an experiment neither selects another
@@ -2015,6 +2453,8 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        // (2026-12-17: an interface made from the console layout promotes nothing.)
+        promoted: Default::default(),
     };
     for p in &native.layout {
         match p.root {
@@ -2270,6 +2710,7 @@ mod tests {
             interface: None,
             wide: wide.then(|| Box::new(bare())),
             gi: None,
+            promoted: None,
             od: None,
             atlas: atlas.map(|atlas_wide| {
                 let mut a = bare();
@@ -2291,6 +2732,7 @@ mod tests {
                 interface: None,
                 wide: None,
                 gi: None,
+            promoted: None,
                 od: None,
                 atlas: None,
                 tiles: None,

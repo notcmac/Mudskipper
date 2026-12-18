@@ -208,7 +208,8 @@ fn shader_inputs(dir: &Path, newest: &mut Option<SystemTime>) {
         let Some(kind) = path.extension().and_then(|e| e.to_str()) else {
             continue;
         };
-        if !matches!(kind, "hlsl" | "hlsli" | "h" | "views" | "interface") {
+        // (2026-12-18: and the `.promoted` declarations of `shaders/promoted`.)
+        if !matches!(kind, "hlsl" | "hlsli" | "h" | "views" | "interface" | "promoted") {
             continue;
         }
         println!("cargo:rerun-if-changed={}", path.display());
@@ -568,6 +569,43 @@ fn replacements() {
         let to = dir.join("25ebc92075b62822.vertex.dxil");
         if !modified(&to).is_some_and(|made| Some(made) >= modified(&tiles) && Some(made) >= include) {
             jobs.push((&tiles, to, "vs_6_6", size, "-O3", mode));
+        }
+    }
+    // 2026-12-18. The promoted forms of replacements (`shaders/promoted`, from vodka,
+    // skuza-oss/vodka, GPL-3.0-or-later, 0.7.7): each `<hash>.<stage>.hlsl` compiled into
+    // `promoted/`, with the `<hash>.<stage>.promoted` beside it that declares its bindings.
+    // In a folder of their own, which the layer reads only with `CMAC_PROMOTE_REPLACED`
+    // (`cmac-gpu` `shader_replace`): the replacements' own outputs are what they were.
+    let promoted_out = out.join("promoted");
+    let mut promoted_sources = source_files(&shaders.join("promoted")).unwrap_or_default();
+    promoted_sources.sort();
+    for path in &promoted_sources {
+        let (Some(name), Some(kind)) =
+            (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
+        else {
+            continue;
+        };
+        if !matches!(kind, "hlsl" | "promoted") {
+            continue;
+        }
+        let Some(profile) = profile(name) else {
+            failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
+            continue;
+        };
+        std::fs::create_dir_all(&promoted_out).unwrap_or_else(|e| panic!("{}: {e}", promoted_out.display()));
+        let from = modified(path);
+        if kind == "promoted" {
+            let to = promoted_out.join(format!("{name}.promoted"));
+            if modified(&to) < from
+                && let Err(e) = std::fs::copy(path, &to)
+            {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+            continue;
+        }
+        let to = promoted_out.join(format!("{name}.dxil"));
+        if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+            jobs.push((path.as_path(), to, profile, None, "-O3", None));
         }
     }
     if !jobs.is_empty() {

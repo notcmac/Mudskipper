@@ -328,6 +328,25 @@ const RUNTIME_ONLY_UP8: [&str; 6] = [
 /// textures aged in time (`CMAC_PLACED_AGE_IN_TIME`). Memory only, never a pipeline's description; listed so that
 /// trying one keeps the manifest (before, it threw it away and the next start prepared every pipeline again).
 const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECES", "CMAC_PLACED_AGE_IN_TIME"];
+/// Nor do the host's measurements and upload cuts of 2026-12-18 (ours): the count of bytes sent to the copy
+/// queue again unchanged (`CMAC_SAME_COUNT`, `crate::sameness`), the per-present trace and its file
+/// (`CMAC_FRAME_TRACE`, `crate::frametrace`), a buffer object's upload cut to what changed
+/// (`CMAC_OBJECT_SPANS`, `crate::shadow`), the report of a frame that waited for list translation
+/// (`CMAC_THIN_HITCH_MS`, `CMAC_THIN_HITCH_STACKS`, `crate::thinhitch`) and when the fed heap's copies go
+/// early (`CMAC_FEED_EARLY_LIVE`, `CMAC_FEED_EARLY_KB`, `crate::host::heap_early`). What goes to the copy
+/// queue, when, and what is logged, never a pipeline's description; listed so that a timing run with one set
+/// keeps the manifest.
+const RUNTIME_ONLY_HOST18: [&str; 9] = [
+    "CMAC_CONTAINER_INDEX",
+    "CMAC_THIN_WRITER_PRIORITY",
+    "CMAC_SAME_COUNT",
+    "CMAC_FRAME_TRACE",
+    "CMAC_OBJECT_SPANS",
+    "CMAC_THIN_HITCH_MS",
+    "CMAC_THIN_HITCH_STACKS",
+    "CMAC_FEED_EARLY_LIVE",
+    "CMAC_FEED_EARLY_KB",
+];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -898,6 +917,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_UP8.contains(&key.as_str())
         // (Kelvaroq's round-8 findings, 2026-12-12.)
         && !RUNTIME_ONLY_KEL8.contains(&key.as_str())
+        // (The host's measurements and upload cuts, 2026-12-18.)
+        && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1253,6 +1274,8 @@ mod tests {
             .chain(RUNTIME_ONLY_ROUND8_PRS)
             .chain(RUNTIME_ONLY_UP8)
             .chain(RUNTIME_ONLY_KEL8)
+            // (2026-12-18.)
+            .chain(RUNTIME_ONLY_HOST18)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

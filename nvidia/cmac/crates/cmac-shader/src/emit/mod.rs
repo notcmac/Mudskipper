@@ -159,6 +159,75 @@ pub use lower::{
 };
 // (From vodka b766927: the host's wave size, for its optimiser's lane folds; 2026-12-10.)
 pub use lower::host_max_wave;
+// cmac-key:added-begin
+// (2026-12-17: promoted bindings, `CMAC_PROMOTE_BINDINGS`; from vodka 0.7.2.)
+pub use lower::promote::{
+    PROMOTED_CBV_BASE, PROMOTED_SHAPE_RAW, PROMOTED_TABLE_SPACE, ROOT_SIGNATURE_DWORDS, USER_PROMOTED_ROWS, USER_PROMOTED_SHIFTS,
+    promote_bindings_enabled, promote_bindings_switch, promote_rows_enabled, root_dwords_of, stage_root_cap, with_promotion,
+    with_rows, with_table_views, promote_room_enabled, with_room, BUNDLE_MOST, PROMOTED_BUNDLED, promote_bundle_enabled, table_view_dwords, with_bundle,
+    PROMOTED_SRV_BASE, PROMOTED_SRVS_MOST, promote_root_srvs_enabled, with_root_srvs,
+};
+
+thread_local! {
+    /// This thread's translations narrow to 16-bit floats by the host's conversion (or do
+    /// not) whatever `CMAC_F16_HOST` says: the tests ([`with_half_host`]).
+    static FORCED_HALF_HOST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// 2026-12-18. `CMAC_F16_HOST` (off unless set, and not `0`, `off`, `false` or `no`; a later
+/// switch and a gate of them, `crate::LATER_GATES`, so translations made with it have keys
+/// of their own): the console's 16-bit float results are narrowed by the host's one
+/// operation `legacyF32ToF16` in place of the exact sequence of `CMAC_F16_NATIVE` (19 to 24
+/// operations), and a half widened straight after its narrowing is the f32 it was narrowed
+/// from (`bitcode::opt`). The half part of vodka's `FAST_FP` (skuza-oss/vodka,
+/// GPL-3.0-or-later, 99b03b8, on for every card there) without its fast-maths flags, its
+/// multiply-add, its max, min, median and sine. Not exact: the host rounds as it likes
+/// whatever mode the program set, a NaN's payload is the host's, and a value that is not
+/// narrowed between two operations keeps the bits a half would have lost.
+pub fn half_host() -> bool {
+    FORCED_HALF_HOST.get().unwrap_or_else(|| {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::later_gate_on("CMAC_F16_HOST"))
+    })
+}
+
+/// 2026-12-18. Runs `f` with this thread's translations narrowing to 16-bit floats by the
+/// host's conversion (`on`) or not, whatever `CMAC_F16_HOST` says.
+pub fn with_half_host<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&FORCED_HALF_HOST, Some(on), f)
+}
+
+/// 2026-12-18. What the translations' keys take in beside [`shader_opt`] while it names
+/// `FAST_FP` or `FAST_MUL_LEGACY` (both off unless named): the form of the two as they are
+/// since this date, vodka 0.7.7's strict set (`bitcode::Module::strict_fp_split`) and its
+/// one compare for a legacy product with one factor that may not be finite
+/// (`lower::Lower::legacy_mul`). A translation made with either bit before has another key,
+/// and with neither named the keys are the ones they were.
+pub fn fast_fp_key() -> Option<&'static str> {
+    if shader_opt() & (FAST_FP | FAST_MUL_LEGACY) == 0 {
+        return None;
+    }
+    Some(if class_cone_mul() {
+        "fast floats 3: strict cone split, one-compare legacy product, class cone"
+    } else {
+        "fast floats 3: strict cone split, one-compare legacy product"
+    })
+}
+
+/// 2026-12-18. `CMAC_CLASS_CONE_MUL` (on unless `0`, `off`, `false` or `no`; nothing without
+/// `FAST_MUL_LEGACY`, which is off unless `CMAC_SHADER_OPT` names it): vodka's
+/// `CLASS_CONE_MUL` (skuza-oss/vodka, GPL-3.0-or-later, as at v0.7.7; a bit of its
+/// `LARP_SHADER_OPT`, 16384, which is another bit's here). In a program that tests a float
+/// class the fast legacy product is taken where no class test, NaN test or strict output can
+/// read it. Part of [`fast_fp_key`].
+pub fn class_cone_mul() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("CMAC_CLASS_CONE_MUL") {
+        Ok(value) => crate::later_value_on(Some(&value)),
+        Err(_) => true,
+    })
+}
+// cmac-key:added-end
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -594,7 +663,56 @@ pub struct HostShader {
     /// lie in place of a view ([`BYTES_IN_HEAP`]): the program makes only
     /// raw handles of it, which take the dword either way, or none.
     pub slot_views: Vec<(u8, u32)>,
+    // cmac-key:added-begin
+    /// The bindings of its tables that are root parameters of the host's instead ([`Promoted`];
+    /// `CMAC_PROMOTE_BINDINGS`, 2026-12-17): none unless the switch is set.
+    pub promoted: Promoted,
+    // cmac-key:added-end
 }
+
+// cmac-key:added-begin
+/// 2026-12-17. A stage's promoted bindings: what its code reads through root parameters of the
+/// host's own where the console program reads a descriptor table (`lower::promote`; from vodka,
+/// skuza-oss/vodka, GPL-3.0-or-later, 0.7.2, after @frizzynero's Whiskey v0.1.1). Empty for every
+/// translation made without `CMAC_PROMOTE_BINDINGS`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Promoted {
+    /// Constant views of tables bound as root constant buffer views: the register `b<n>` in
+    /// [`ROOT_CBV_SPACE`] (also in [`HostShader::root_cbvs`], from
+    /// [`PROMOTED_CBV_BASE`] up), the table's root parameter, and the entry in the table (its
+    /// dword over 8). By register.
+    pub cbvs: Vec<(u8, u8, u32)>,
+    /// Shader resource views of tables bound as root descriptor tables of one view each: the
+    /// register `t<n>` in [`PROMOTED_TABLE_SPACE`], the table's root parameter, the entry in
+    /// the table, and the DXIL shape the code reads it as (2 a 2D texture, 11 a raw buffer;
+    /// the host does not use it). The entry stays one the stage's table plan names, so the
+    /// host makes its view as for a read through the list and binds the table at that view's
+    /// slot. By register. (2026-12-18: a replacement's declaration gives them, and the
+    /// translation the textures and typed buffers of `CMAC_PROMOTE_TABLE_SRVS`.)
+    pub table_srvs: Vec<(u8, u8, u32, u8)>,
+    /// The same for unordered-access views, `u<n>` in [`PROMOTED_TABLE_SPACE`].
+    pub table_uavs: Vec<(u8, u8, u32, u8)>,
+    /// 2026-12-18, `CMAC_PROMOTE_ROOT_SRVS`. Buffer views of tables bound as raw root views:
+    /// the register `t<n>` in [`ROOT_CBV_SPACE`] (also in [`HostShader::root_srvs`], from
+    /// [`PROMOTED_SRV_BASE`] up), the table's root parameter, the entry in the table, and the
+    /// end in bytes of the code's reads of the view, all at offsets fixed in the code: the
+    /// host binds zeros where the title's view is shorter. By register.
+    pub srvs: Vec<(u8, u8, u32, u32)>,
+}
+
+impl Promoted {
+    /// No binding is promoted: the translation is the one made without the switch.
+    pub fn is_empty(&self) -> bool {
+        self.cbvs.is_empty() && self.table_srvs.is_empty() && self.table_uavs.is_empty() && self.srvs.is_empty()
+    }
+
+    /// The DWORDs of root parameters the promoted bindings take: two a root constant buffer
+    /// view, one a table of one view (2026-12-18: and one the bundle, [`PROMOTED_BUNDLED`]).
+    pub fn root_dwords(&self) -> u32 {
+        (self.cbvs.len() + self.srvs.len()) as u32 * 2 + table_view_dwords(self)
+    }
+}
+// cmac-key:added-end
 
 /// The entry of [`HostShader::slot_views`] that stands for every entry of
 /// its table.
@@ -766,6 +884,12 @@ pub fn link_pixel(original: &[u8], quad: bool) -> Result<HostShader, ShaderError
 /// translation's container, at the same row of its signature), kills the pixels
 /// whose bit of the [`USER_QUAD_MASK`] dword is clear and writes no target.
 pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
+    // cmac-key:added-begin
+    // 2026-12-18. `CMAC_STALE_ROW_FIXES`: with the host's zero in its row, where wanted.
+    if stale_row_fixes_enabled() && lower::user_zero_wanted_ps() {
+        return quad_mask_ps_zeroed(first);
+    }
+    // cmac-key:added-end
     let c = Container::parse(first)?;
     let outputs = match c.part(FourCC::OSG1) {
         Some(part) => signature(part.data)?,
@@ -802,8 +926,171 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
         lds_meetings: [0; 2],
+        // cmac-key:added-begin
+        promoted: Promoted::default(),
+        // cmac-key:added-end
     })
 }
+
+// cmac-key:added-begin
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`stale_row_fixes_enabled`], whatever the environment says.
+    pub(crate) static TEST_STALE_ROW_FIXES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// 2026-12-18. `CMAC_STALE_ROW_FIXES` (off unless `1`, `on`, `true` or `yes`): the two reads of
+/// user data at a row the code names that were left in a graphics stage get the fix the
+/// translation's own reads have (`USER_ZERO`: NVIDIA drivers return stale values for some
+/// such reads; a row the driver cannot know when it compiles the program reads right). The
+/// pixel stage made for a pipeline without one ([`quad_mask_ps`]) reads its mask at row 0
+/// plus the host's zero on an NVIDIA host; and the hand-written replacement of pixel program
+/// c3f65a5eb6b8cbb3, which reads its two tables at row 2, is retired, so that the title's own
+/// program as translated (which adds the zero) runs (`cmac-gpu` `shader_replace.rs`).
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) pull request #3920 (Franco Soto Alva; open
+/// when this was taken, head 48c7a1b). Off by default here: both change what a pipeline is made
+/// of (another pixel stage for depth-only pipelines with a quad mask; a translation in
+/// place of a replacement), so they wait behind a switch as every change of this kind does.
+/// The shader cache's keys do not change: neither stage is one of its entries' own.
+pub fn stale_row_fixes_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_STALE_ROW_FIXES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("CMAC_STALE_ROW_FIXES").is_ok_and(|v| {
+            let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
+            matches!(v.as_str(), "1" | "on" | "true" | "yes")
+        })
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`mesh_fold_enabled`], whatever the environment and the host.
+    pub(crate) static TEST_MESH_FOLD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// 2026-12-18. `CMAC_MESH_FOLD` (a later switch, `crate::LATER_GATES`: off unless set and not
+/// `0`, `off`, `false` or `no`), on a host whose widest wave is 32 lanes: a triangle mesh
+/// program of 64, 96 or 128 threads whose lanes never interact is declared with 32 threads
+/// and loops over its body (`bitcode::opt::mesh_fold`, after DropItLikeItsHot
+/// v1.5-playtest-rc3's `LARP_MESH_FOLD`, from larp-more-better v0.4.1, both
+/// GPL-3.0-or-later). On, the keys of every translation change (`crate::later_key`).
+pub fn mesh_fold_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_MESH_FOLD.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::later_gate_on("CMAC_MESH_FOLD")) && host_uses_wave32()
+}
+
+/// What `CMAC_MESH_FOLD` came to in this process so far: the mesh programs folded, those of
+/// them whose passes stop at the meshlet's counts, those whose counts thread 0 had sent
+/// through group memory, and each reason a program of 64, 96 or 128 threads was left as it
+/// was, with its count.
+pub fn mesh_fold_so_far() -> ([u64; 3], Vec<(&'static str, u64)>) {
+    bitcode::opt::mesh_fold::so_far()
+}
+
+/// [`quad_mask_ps`] with the host's zero added to the row of its mask (`USER_ZERO`, user-data
+/// dword 1): the mask is read at row 0 plus that dword, itself read at the row the code
+/// names, as the translation's `user_at` reads the zero (`CMAC_STALE_ROW_FIXES`).
+fn quad_mask_ps_zeroed(first: &[u8]) -> Result<HostShader, ShaderError> {
+    let c = Container::parse(first)?;
+    let outputs = match c.part(FourCC::OSG1) {
+        Some(part) => signature(part.data)?,
+        None => Vec::new(),
+    };
+    let mut position = outputs
+        .into_iter()
+        .find(|e| e.kind == 3)
+        .ok_or(ShaderError::Malformed("a first stage that writes no position"))?;
+    position.interp = 4;
+    position.usage = 0;
+    let mut s = shader::Shader::new(true);
+    s.inputs = vec![position];
+    let b = s.entry;
+    let h = s.user_data_handle();
+    s.user_data = 2;
+    let row = s.m.i32(0);
+    let r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    let zero = s.m.extract(b, r, 1);
+    let row = s.m.bin(b, bitcode::Bin::Add, row, zero);
+    let r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    let mask = s.m.extract(b, r, 0);
+    s.kill_by_quad_mask(b, 0, mask);
+    s.m.terminate(b, bitcode::Term::Ret);
+    Ok(HostShader {
+        stage: HwStage::Ps,
+        dxil: s.finish(),
+        user_data: vec![
+            UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 },
+            UserData { index: 1, slot: 0, root: RootType::Other(shader::USER_ZERO), dword: 0 },
+        ],
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: Vec::new(),
+        root_uavs: Vec::new(),
+        root_indexed_views: Vec::new(),
+        half_views: Vec::new(),
+        half_accesses: 0,
+        constant_reads: Vec::new(),
+        slot_views: Vec::new(),
+        lds_meetings: [0; 2],
+        promoted: Promoted::default(),
+    })
+}
+
+// 2026-12-18. `CMAC_STALE_ROW_FIXES`: the quad mask stage of a pipeline without a pixel stage
+// is the one it was with the switch off or on a host that is not NVIDIA's, and reads its mask
+// at a row with the host's zero (user-data dword 1) with the switch on an NVIDIA host.
+#[cfg(test)]
+#[test]
+fn the_quad_mask_stage_reads_its_mask_at_a_row_with_the_hosts_zero_only_where_asked_and_wanted() {
+    // A container whose one part, `OSG1`, writes SV_Position (float4) at row 0 (vodka #3920's).
+    let mut part: Vec<u8> = [1u32, 8, 0, 40, 0, 1, 3, 0, 0xf, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    part.extend(b"SV_Position\0");
+    let mut first = b"DXBC".to_vec();
+    first.extend([0; 16]);
+    for v in [1, 44 + part.len() as u32, 1, 36] {
+        first.extend(v.to_le_bytes());
+    }
+    first.extend(b"OSG1");
+    first.extend((part.len() as u32).to_le_bytes());
+    first.extend(part);
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_STALE_ROW_FIXES.set(None);
+            lower::TEST_HOST_NVIDIA.set(None);
+        }
+    }
+    let _reset = Reset;
+    let made = |fixes: bool, nvidia: bool| {
+        TEST_STALE_ROW_FIXES.set(Some(fixes));
+        lower::TEST_HOST_NVIDIA.set(Some(nvidia));
+        quad_mask_ps(&first).expect("a quad mask stage")
+    };
+    let plain = made(false, true);
+    assert_eq!(made(false, false), plain);
+    assert_eq!(made(true, false), plain, "not NVIDIA's: as it was");
+    let zeroed = made(true, true);
+    let dwords = |h: &HostShader| h.user_data.iter().map(|u| (u.index, u.root)).collect::<Vec<_>>();
+    let (mask, zero) = (RootType::Other(USER_QUAD_MASK), RootType::Other(shader::USER_ZERO));
+    assert_eq!(dwords(&plain), [(0, mask)]);
+    assert_eq!(dwords(&zeroed), [(0, mask), (1, zero)]);
+    assert_ne!(zeroed.dxil, plain.dxil);
+    assert_eq!(HostShader { dxil: Vec::new(), user_data: Vec::new(), ..zeroed.clone() }, HostShader { dxil: Vec::new(), user_data: Vec::new(), ..plain.clone() });
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        v.validate(&mut zeroed.dxil.clone()).expect("DXIL validation failed");
+    }
+}
+// cmac-key:added-end
 
 /// The program of `c` that [`translate`] translates: its vertex, pixel, compute or mesh
 /// program.
@@ -1950,6 +2237,9 @@ fn emit_program(
         lds_meetings: l.lds_meetings,
         constant_reads: l.constant_reads,
         slot_views: l.slot_views,
+        // cmac-key:added-begin
+        promoted: l.promoted,
+        // cmac-key:added-end
     };
     Ok((shader, wave_size))
 }

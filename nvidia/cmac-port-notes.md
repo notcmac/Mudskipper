@@ -5822,3 +5822,949 @@ All five and `CMAC_ALIAS_SHARE` are runtime-only in the warm manifest. None has 
 - The game and the built executables were not run.
 - `crates/cmac-formats/src/bcpack-tables.bin` (git-ignored, needed to build) was copied from this worktree's own
   AMD copy, the same bytes (SHA-256 checked); it is not added.
+
+## 2026-12-17: vodka 0.7.2's promoted bindings, the constant views (`CMAC_PROMOTE_BINDINGS`)
+
+The first of vodka's 0.7.2 "GPU and shader performance" items brought into the CMAC Engine (`nvidia/cmac`), in the
+main checkout on `feature/nvidia-rev3` at 02d0170, nothing committed. vodka (skuza-oss/vodka, GPL-3.0-or-later)
+made them in one squashed commit, 60e4ffd (2026-12-14, v0.7.2), so nothing could be merged commit by commit: the
+feature was read at vodka v0.7.7 (6a4f304) and written again for this tree's translator and layer, which differ
+from vodka's in the places it touches. vodka's promoted bindings follow @frizzynero's Whiskey v0.1.1
+(nerofrizzy/Whiskey); the isolation of the two sun-tile programs that must stay unpromoted is vodka 0.7.3's, found
+by @PandaChanMan. Every code change carries a dated comment that names vodka and the release.
+
+Why: at one save spot and the same draw count, almost every translated pass took 1.4 to 2.3 times as long on the
+card here as on vodka 0.7.5, and vodka 0.7.7 with `LARP_PROMOTE_BINDINGS=0` lost 1.9 ms of graphics queue time a
+frame (19.13 ms against 17.25 ms; the coordinator's runs, 2026-12-17).
+
+### Taken
+
+- Promoted constant views in the translator (`cmac-shader`, new `emit/lower/promote.rs`, hooks in
+  `emit/lower.rs`): a table's constant view at a fixed place, which the translation reads through the stage's
+  table list in `t252` and a raw buffer view, is read instead through a root constant buffer view of the stage's
+  own, `b128` on in the root views' space, with `cbufferLoadLegacy`. The plan is vodka's: only places every use
+  of which is a constant view read at a fixed place below 64 KiB (the 64 KiB test is ours); the places read most
+  first, at most 14 in a compute stage, 8 in a pixel stage and 3 in a vertex or mesh stage; a stage's share of
+  the root signature's 64 DWORDs (compute 64, pixel 36, vertex and mesh 28) caps how many, and a stage past its
+  share is lowered again with fewer, then with none (`CMAC_ROOT_BUDGET_GUARD`). Never promoted: the two sun-tile
+  compute programs 2f03a2df10503cef and 9991e29feaa26e3e (vodka 0.7.3 and 0.7.6), and the three GI programs whose
+  spare constants this tree's replacements own. `HostShader::promoted` says which register reads which table
+  entry.
+- The layer (`cmac-gpu`): `pipeline/host.rs` lays a promoted view out as a root constant buffer view and keeps
+  it apart from the title's root views (`Stage::promoted_cbvs`), leaves promoted entries out of the stage's table
+  plan, and makes a pipeline whose root parameters pass 64 DWORDs once more from its stages' unpromoted forms
+  (`Lean`, vodka's "lean" stages). New `draw/promoted.rs` points each promoted view at the bytes its table entry
+  names at every bind, from the sources the unpromoted read has (`table_constants`, now with the heap view
+  optional) and zeros for a null view.
+- Shader cache (`shader_cache.rs`): an entry carries its promoted bindings behind everything else and only when
+  it has some, so an entry without them is the bytes it was. A program with a replacement shader keeps its
+  unpromoted form in an entry of its own (`shader-unpromoted.dxil`), as the replacement is written against it;
+  a program the trial in force runs as translated (`CMAC_TRIAL_TRANSLATE`) has the promoted form.
+
+### The cache key (the owner's rule: with the switch off nothing a player keeps is invalidated)
+
+The translator's key hashes the code of every translator source, so code added for a switch that is off would
+still have changed every key. New here (`cmac-shader` `lib.rs`): code added for a later switch stands between the
+whole-line comments `// cmac-key:added-begin` and `// cmac-key:added-end`; with no later switch on, a source is
+hashed without those lines (`baseline_code_of`), new sources are in `later_sources()` and new switches in
+`LATER_SWITCHES`, neither in the lists the key is made from; with `CMAC_PROMOTE_BINDINGS` on, the whole code, the
+later sources and the later switches' values are hashed too, so every translation has another key and old and new
+entries never mix. Existing lines of a keyed source are never changed for a later switch, only lines added.
+`tests/key_baseline.rs` pins the BLAKE3 of the baseline code of each keyed source and of the list as a whole to
+what a clean export of 02d0170 gives (`tests/key_baseline/pinned.in`).
+
+### New switches
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_PROMOTE_BINDINGS` | off (vodka: on) | Promoted constant views. On, every translation is made again under a key of its own. |
+| `CMAC_PROMOTE_CBVS` | all (as vodka) | With the first: the stages it promotes in (`all`, `cs`, `ps`, `hashes`, `0`). |
+| `CMAC_ROOT_BUDGET_GUARD` | on (as vodka) | With the first: a stage past its share of the root signature is lowered again with fewer. |
+
+Lines for the three, and for the two variables of the baseline test, are in `docs/parity-classes.txt`;
+`docs/parity-matrix.md` was written again by `cargo xtask switches --parity`.
+
+### Left out for now
+
+- vodka's promoted shader resource views, table views and samplers (`LARP_PROMOTE_SRVS`, `_TABLE_SRVS`,
+  `_TABLE_UAVS`, `_SAMPLERS`).
+- The `.cbvs`/`.srvs`/`.tsrvs`/`.tuavs` sidecars of vodka's replacement shaders: a replaced program stays
+  unpromoted here.
+- vodka's per-list cache of scratch copies by address (and its 0.7.3, 0.7.4 and 0.7.6 fixes): every bind asks
+  for its bytes again; a constant view off 256 bytes in fed memory costs a scratch copy at each bind.
+- vodka 0.7.7's one-stage-at-a-time lean fallback (#2810): every promoted stage of a pipeline past 64 DWORDs goes
+  unpromoted together.
+
+## 2026-12-18: promoted table views in the layer, and the promoted forms of the three GI replacements (`CMAC_PROMOTE_REPLACED`)
+
+The second step of the 2026-12-17 section, same checkout, nothing committed. From vodka (skuza-oss/vodka,
+GPL-3.0-or-later) 0.7.2 to 0.7.7 (read at 6a4f304): its "tier 3" promoted bindings, a texture or buffer view of a
+table bound as a root descriptor table of one view, and the sidecars that give its own replacement shaders the
+same bindings. vodka's promoted bindings follow @frizzynero's Whiskey v0.1.1 (nerofrizzy/Whiskey).
+
+Why: the two GI compute programs the coordinator named run in 0.280 ms and 0.298 ms here against 0.165 ms and
+0.193 ms on vodka 0.7.7 with its bindings promoted, and 0.261 ms and 0.277 ms without (the coordinator's runs,
+2026-12-17): vodka's gain there is all in these bindings.
+
+### Taken
+
+- Table views in the layer (`cmac-gpu`). `cmac_shader::emit::Promoted` has `table_srvs` and `table_uavs` beside
+  its constant views: register in the new space 2 (`PROMOTED_TABLE_SPACE`, vodka's `PROMOTED_TABLE_SRV_SPACE`),
+  table root parameter, entry and shape. `pipeline/host.rs` lays each out as a root descriptor table of one view
+  (`Stage::promoted_tables`), and new code in `draw/promoted.rs` points it at every bind at the host slot the
+  stage's list has for the entry (`bind_promoted_tables`). This is where the port departs from vodka: vodka makes
+  a slot of its own for each promoted view at the bind and builds no list for it; here the entry stays in the
+  stage's table plan and its list, so its view is made, kept alive and kept right by the code that does so for a
+  read through the list, and the bind only reads the list's word. What the card saves is the same (no load of the
+  list, no view picked from the heap by a computed index); what the processor saves on vodka by skipping the list
+  is not saved here. A raw buffer view's shift goes into a user-data dword (`USER_PROMOTED_SHIFTS`, two bits a
+  view, vodka's `USER_PROMOTED_SRV_SHIFTS`). The shader cache's entry writes the new lists (`PRM2`).
+- The promoted forms of replacements (`shader_replace.rs`): with `CMAC_PROMOTE_REPLACED`, a compute replacement
+  that has `promoted/<hash>.compute.dxil` and `<hash>.compute.promoted` in the replacement folder runs that
+  form. The declaration is one file where vodka has four (`.cbvs`, `.srvs`, `.tsrvs`, `.tuavs`):
+  `cbv|srv|uav <register> <table root parameter> <entry> [tex2d|buf|raw]` and `shifts <user-data dword>`. The
+  form is refused, and the replacement runs as it is, unless every register its container binds in the promoted
+  spaces is declared with its kind, the replacement in the pipeline is the folder's ordinary one, the stage reads
+  lists, the tables named are the stage's, and the shifts dword is free. `pipeline/host.rs` lays the form's
+  bindings out, creates the pipeline from its code and falls back to the replacement if the host refuses it or
+  the root signature has no room; the GI slot variant (`CMAC_REV7=gi`) is not used for a stage that runs a
+  promoted form.
+- Three sources, `nvidia/cmac/shaders/promoted/`: the temporal GI pass 34fb51b8a0312e82, the probe pass
+  2dc364df5d3278b8 and the translucent probe pass 940c2635dc1312f4, as vodka 0.7.7 ships them, with one change:
+  vodka's root shader resource views for raw buffers (`t128..` in space 1, its `.srvs`) are views of tables like
+  its other raw buffers (the next `t` registers in space 2), their shifts after the others' in `ud[1].w`. The
+  layer has no root shader resource view tier. The build compiles them into `target/shader-replace/promoted/`
+  and copies the declarations there (`apps/cmac/build.rs`).
+
+### What stays the same with the switches off
+
+`CMAC_PROMOTE_REPLACED` unset: the `promoted/` folder is not read and is no part of the replacement folder's
+identity, no stage has a promoted form, and the replacements' own sources and outputs are untouched (the new
+sources are in a folder of their own). The translator's baseline key is unchanged: the additions to keyed sources
+stand between the `cmac-key:added` marks (`tests/key_baseline.rs`). With `CMAC_PROMOTE_REPLACED` set, the
+replacement identity that names warm pipeline manifests changes, and a pipeline of a promoted form has another
+root signature and other code, so another cached pipeline.
+
+### New switch
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_PROMOTE_REPLACED` | off | A compute replacement with a promoted form runs it. Independent of `CMAC_PROMOTE_BINDINGS`. |
+
+A line for it is in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+### Left out for now
+
+- The translator's side of the table views (vodka's `plan_promoted_table_srvs`): no translation has any yet, so
+  only the three promoted forms use the layer's new code.
+- vodka's root shader resource views, bundles of several promoted views behind one table, promoted samplers, and
+  the promoted form of f0c91b4d2578f5bf (vodka has sidecars for it too).
+
+## 2026-12-18: a list keeps where its promoted constant views read (the processor's side of `CMAC_PROMOTE_BINDINGS`)
+
+Same checkout, nothing committed. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2 to 0.7.7 (read at
+6a4f304): its cache of a list's promoted constant views by address (`cbv_gpu_cache`, `prepare_cbv_cache`,
+`cached_cbv` in `larp-gpu`'s `draw.rs`), with what its 0.7.3, 0.7.4 and 0.7.6 settled about it. vodka's promoted
+bindings follow @frizzynero's Whiskey v0.1.1 (nerofrizzy/Whiskey).
+
+Why: the coordinator's first timed runs of the constant views (2026-12-18, the standing spot, about 6,100 draws a
+frame) gave the card back about 2.7 ms a frame (graphics queue 20.95 ms to 18.19 ms) and cost the processor:
+preparing a frame 3.3 ms to 4.75 ms, of it the copies at submission 0.10 ms to 0.96 ms (1.3 MB a frame), the
+translation workers' time 1.6 ms to 3.2 ms a frame, and the submitting thread's wait for the card down to
+0.42 ms, so the processor's work per bind now costs frames. The first port asked for every view's bytes again at
+every bind and copied a view off 256 bytes into the list's scratch memory each time.
+
+### Taken
+
+- `draw/promoted.rs`, `Kept`: a draw state keeps, for its list, the host GPU address each range of bytes (title
+  address, size) was bound at, and a later promoted view of the same bytes in the list is pointed there with
+  nothing asked, copied or counted again. Kept are bytes of the fed heap bound where they lie, and bytes copied
+  into the list's scratch memory when the list is submitted or closed (every such copy of one range in a list is
+  made at the same moment, so a second would hold the same bytes). Not kept, as in vodka since its fixes: what is
+  read or copied on the card in the list's order, and a piece's system copy read at the bind.
+- What the answers stand under. vodka's scope is its list, the list's refreshes, its count of changes and an
+  epoch it moves at every draw or dispatch that may write buffers. Here: the list and its refreshes
+  (`HostList::refresh_key`, emptied by a title copy), the count of changes of the host copies
+  (`descriptor::stage::seq`) and the frame, as the layer's memo of host copies and its recorded input buffers
+  stand; and everything is forgotten at the bind after one that may write buffers on the card (a dispatch, a
+  stage that stores), when the list's tables are done and when the state is cleared. vodka's opt-in reuse across
+  such writes (`LARP_CBV_SCRATCH_REUSE`) is not taken.
+- The bind's own cost. Bytes of the fed heap on 256 bytes are bound from the feed's one copy with no count taken
+  of the copy or of its buffer (two counts every recording thread moved at every bind); the address of a scratch
+  copy is the one the list gave, not asked of the buffer again; and the counts the log line reads are the draw
+  state's own until its list changes (the first port moved a shared counter at every bind).
+- The log line `promoted bindings: constant views bound as root views so far` now comes every 2^24 binds and
+  adds, of the views bound at their bytes: `kept` (found in what the list kept), `in_place` (fed heap, where they
+  lie), `copied` and `copied_bytes` (scratch copies). What is left of `bound` was read on the card.
+
+### What stays the same
+
+No switch of its own: it is part of `CMAC_PROMOTE_BINDINGS`, and with that unset no stage has a promoted
+constant view, nothing is kept and no translation, cache key or pipeline key moves (the one line that runs at
+every bind then swaps a flag). With it set, the translations and the pipelines are those of the first port: the
+shader cache and the pipelines made for it are used as they are. The bytes a view reads are those the first port
+bound for it, from the same source at the same moment.
+
+- The bind reads a table's records together: a stage's promoted constant views are kept in the order of their
+  tables (`Stage::promoted_cbvs`), and the table's root value, its heap, what describes it and the hold on a
+  persistent table against its rewriting (`list::table_reading`) are taken once for a table's views, not once
+  for each.
+
+### Bytes off 256 bytes bound where they lie (`CMAC_PROMOTE_CBV_ROWS`, ours)
+
+Not in vodka, which copies a promoted constant view's bytes into the list's scratch memory when they do not lie
+on 256 bytes of a buffer (a root constant buffer view begins on 256 bytes). The title's constants mostly lie in
+its graphics heap, fed in the card's memory, on 16 bytes: about one in sixteen is on 256. With what a list
+keeps, each such range is still copied once a list at the list's submission, on the submitting thread.
+
+- The translator (`emit/lower/promote.rs`): with the switch, every load from a promoted constant view adds the
+  rows of 16 bytes the host gives for the view, four bits a view in user-data words of the new kind
+  `USER_PROMOTED_ROWS` (0x10d), read once in the entry block. A load at a fixed offset becomes
+  `cbufferLoadLegacy(view, rows + row)`; one at a computed offset adds the rows' bytes to its address.
+- The layer (`draw/promoted.rs`): for a stage whose translation asks for the rows word, bytes of the fed heap
+  that lie on 16 bytes are bound at the 256 bytes below them in the fed heap's buffer, the rows between set in
+  the stage's rows word, where the view still ends within 64 KiB and within the buffer. The card then reads the
+  same bytes the unpromoted read finds through the heap view, with no copy and no fill step. Other bytes are
+  bound as before with rows 0. A list keeps such an answer for stages that add rows only.
+- With the switch off (the default) the translations with `CMAC_PROMOTE_BINDINGS` are byte for byte those
+  without the new code (checked over the archive, below), and no stage asks for a rows word, so nothing is
+  bound below its bytes.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_PROMOTE_CBV_ROWS` | off | With `CMAC_PROMOTE_BINDINGS`: promoted constant views' loads add host-given rows; fed bytes off 256 bytes are bound where they lie. Changes the translations (a shader cache of its own, new pipelines). |
+
+It is a later switch (`cmac_shader::LATER_SWITCHES`): hashed into the keys only while `CMAC_PROMOTE_BINDINGS` is
+on. A line for it is in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+To be measured before it is believed: whether a row the card adds to each constant load costs the card time
+(the promoted read's gain was measured with fixed rows).
+
+### Left out for now
+
+- vodka's cache of a whole stage's promoted arguments (`LARP_PROMOTED_STAGE_CACHE`).
+- The promoted forms of replacements (`CMAC_PROMOTE_REPLACED`) add no rows: their constant views off 256 bytes
+  are copied once a list.
+
+## 2026-12-18: vodka's table views in the translator, textures and typed buffers (`CMAC_PROMOTE_TABLE_SRVS`)
+
+Same checkout, nothing committed. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2 as read at 0.7.7
+(6a4f304): its third tier of promoted bindings, the table views (`LARP_PROMOTE_TABLE_SRVS`,
+`plan_promoted_table_srvs`, `table_srv_candidates`, `promoted_table_srv_info`, the hook in `handle`,
+`table_srv_handle` and its resource records in `larp-shader`'s `emit/lower.rs` and `emit/shader.rs`). vodka's
+promoted bindings follow @frizzynero's Whiskey v0.1.1 (nerofrizzy/Whiskey).
+
+Why: after the constant views, a pixel program that samples a dozen textures of a table still reads, for each
+and in every block that uses it, the word the stage's list has for the entry (a raw buffer load through `t252`)
+and makes its handle from the view heap at that index. The layer's side was there since the promoted forms of
+the GI replacements (above): a root descriptor table of one view for each such view, pointed at the slot the
+list has for the entry.
+
+### Taken
+
+- The plan (`emit/lower/promote.rs`, `plan_promoted_tables`): the table places a texture or a typed buffer is
+  read at, loaded at a fixed place of a table outside the waterfall loops, as a shader resource view; the most
+  read first; vodka's shares of the root signature after the promoted constant views (20, 12 and 6 views of 58,
+  34 and 24 DWORDs for a compute, a pixel, a vertex or mesh stage), one DWORD a view. A place read as two
+  shapes is left out. Registers `t0` on in the promoted tables' space (2).
+- The handle (`emit/shader.rs`, `table_srv_handle`; the hook at the head of `Lower::handle`): a use of a planned
+  place whose shape is the planned one takes `createHandleFromBinding` of the register, made once in the entry
+  block and annotated as the use's handle was; the module's resource list and the container's bindings name the
+  view with its class (`Texture2D<vector<float, 4> >` and the like, a vector type added to the bitcode writer).
+- `HostShader::promoted.table_srvs` names the views whose handle was made; the layer lays out their root tables
+  and binds them as it does a promoted form's (`pipeline/host.rs` `promoted_params`,
+  `draw/promoted.rs` `bind_promoted_tables`), and keeps their entries in the table's list.
+- The root budget guard counts the tables: a stage past its share is lowered again with less, then with none.
+
+### Where it differs from vodka
+
+- Off unless `CMAC_PROMOTE_TABLE_SRVS` is set (vodka: on unless `0`), and nothing without
+  `CMAC_PROMOTE_BINDINGS`. Values as vodka's switch without `raw` and `tex`: `1` or `all`, `cs`, `ps`, or the
+  hashes of programs.
+- No raw buffers. A raw view of a table here is often bytes the list names by their place in the fed heap's
+  view, with no view of their own; a table of one view would need one made at every new address.
+- The table's list stays. vodka takes a place only when every use of it can be read by register and rules a
+  place out for one use that cannot; here such a use reads the view through the list as before, so other uses
+  do not rule a place out, and a use whose handle is of another shape or component type than the register's
+  takes the list too. The component type is the first handle's asked for the register, not looked for in the
+  plan.
+- No joined tables (`LARP_JOINED_TABLES`), no table samplers (`LARP_PROMOTE_SAMPLERS`), no unordered-access
+  views from the translator.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_PROMOTE_TABLE_SRVS` | off | With `CMAC_PROMOTE_BINDINGS`: textures and typed buffers at fixed places of tables are read by register, each a root descriptor table of one view. Changes the translations (a shader cache of its own, new pipelines). |
+
+It is a later switch (`cmac_shader::LATER_SWITCHES`): hashed into the keys only while `CMAC_PROMOTE_BINDINGS` is
+on. A line for it is in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+With the switch unset the planner returns nothing and no translation changes: the baseline key test stands
+(`tests/key_baseline.rs`), and the offline translation of the archive is compared below.
+
+## 2026-12-18: the host's half conversion alone (`CMAC_F16_HOST`), and vodka 0.7.7's strict set and legacy product for the fast float bits
+
+From vodka (skuza-oss/vodka, GPL-3.0-or-later): 99b03b8 (the half part of its `FAST_FP`), and, as they stand at
+v0.7.7, `strict_fp_insts` / `strict_fp_cone` (`larp-shader` `emit/bitcode.rs`; the split adapted there from
+Arkenoz's vodka PR #1141, 1dad346e) and the one-compare form of `legacy_mul` (`emit/lower.rs`).
+
+### Why
+
+Offline, the same four programs translated by this tree and compared by their operations: a pixel program that
+computes in 16-bit floats came out several times larger here. Two settings of the measured profile explain it,
+both chosen for exactness: `CMAC_SHADER_OPT=rev9` leaves `FAST_FP` and `FAST_MUL_LEGACY` out, and
+`CMAC_LEGACY_MUL=off` tests both factors of every legacy product. With `FAST_FP` vodka narrows a 16-bit result by
+one host operation and, in its clean-up, takes a half that is widened straight after its narrowing as the f32 it
+was narrowed from; here each narrowing is the exact sequence of `CMAC_F16_NATIVE` (19 to 24 operations) and the
+value is widened again by another.
+
+What the fast bits change on an RTX card, by this crate's own on-card tests run with
+`CMAC_SHADER_OPT=0xffffffff` (11 of them fail, as they should): the card's conversion rounds toward zero where
+the console rounds to nearest, gives 65504 where the console's overflow is an infinity, and makes every NaN
+`0x7fff`; a median of three with a NaN among them is another input than the console's; a fast legacy product
+gives -0 for a finite factor times 0 and a NaN for 0 times an infinity read from memory.
+
+### Taken
+
+- **`CMAC_F16_HOST`** (off unless set; `emit/mod.rs` `half_host`, `emit/lower.rs` `f16_bits`,
+  `emit/bitcode/opt.rs`, `Module::half_host`): the host's `legacyF32ToF16` at every narrowing and the fold of a
+  narrowing widened again, and nothing else of `FAST_FP`: no fast-maths flags, no multiply-add, the exact
+  maximum, minimum, median, sine and legacy product. vodka has no switch for this part alone. Not exact: the host
+  rounds as it likes whatever mode the program set (toward zero on NVIDIA and WARP), a NaN's sign and payload are
+  the host's, and a value that is not narrowed between two operations keeps the bits a half would have lost and
+  stays finite past 65504.
+- **The strict set** (`emit/bitcode.rs`, `Module::strict_fp_split`, taken by `strict_fp_insts` while the module
+  is written with fast maths): the cones of the strict outputs and of the NaN and infinity tests are walked
+  first, the local guards (a float division; an add, subtract or multiply of what may be no finite number) are
+  set after. The form of v0.5.2 set the guards first, and the walk, which takes a set mark as "seen", stopped at
+  a division: what feeds a division in front of a position, a depth or a NaN test was written with fast-maths
+  flags. Without `FAST_FP` the set is the one it was (only the `COLOR_MAD` contraction reads it then).
+- **The legacy product** (`emit/lower.rs`, `legacy_mul`): with `FAST_MUL_LEGACY`, where exactly one factor may
+  be an infinity or a NaN and the program tests no float class, one compare of the other factor against zero and
+  a select (none where it is a constant other than zero), in place of the tests of both factors.
+
+### Where it differs from vodka
+
+- All of it is off unless asked: `CMAC_F16_HOST` is a later switch and a gate of them
+  (`cmac_shader::LATER_GATES`), and `FAST_FP` / `FAST_MUL_LEGACY` are off unless `CMAC_SHADER_OPT` names them
+  (vodka: on for every card but Radeons outside its list).
+- vodka's later `may_be_non_finite` (an exponential, a logarithm and a reciprocal square root proven finite by
+  bounds) is not taken: ours counts every one of them as possibly not finite, which keeps more operations strict.
+- vodka's `CLASS_CONE_MUL` (the host's product where a program tests float classes but no test reads the
+  product; a pass over the module) was not taken with this section; it is taken in the next one.
+
+### Keys
+
+- `CMAC_F16_HOST` set: every key is another (`later_key`), as with `CMAC_PROMOTE_BINDINGS`.
+- `CMAC_SHADER_OPT` naming `FAST_FP` or `FAST_MUL_LEGACY`: the keys take in the form of the two
+  (`emit::fast_fp_key`, hashed by `cmac-gpu` `shader_cache.rs`), so a translation made with either bit by an
+  earlier build is not served. With neither named and no later switch set the keys are the ones they were
+  (`tests/key_baseline.rs`).
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_F16_HOST` | off | The console's 16-bit float results are narrowed by the host's one conversion operation, and a half widened straight after its narrowing is the f32 it was narrowed from. Not exact. Changes the translations (a shader cache of its own, one pipeline rebuild). |
+
+A line for it is in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+## 2026-12-18: vodka 0.7.7's class-cone product (`CMAC_CLASS_CONE_MUL`), measured room for promoted views (`CMAC_PROMOTE_ROOM`), and bundled table views (`CMAC_PROMOTE_BUNDLE`)
+
+Source: vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7: `larp-shader` `emit/bitcode/opt.rs`
+(`relax_class_products`), `emit/lower.rs` (the bundle's plan), `larp-gpu` `pipeline/host.rs` (`BundlePlan`),
+`draw.rs` (`promoted_bundle_slot`, `finish_bundle`, `FlatBundleCache`, `bundle_run`), `descriptor/host.rs`
+(`copy_bundle`). vodka's promoted bindings and their bundles came after @frizzynero's Whiskey v0.1.1; its strict
+set after Arkenoz's vodka PR #1141. Only the source was read; the measurements named below are offline
+translations.
+
+### Why
+
+At one save spot and draw count the passes CMAC translates ran 1.4 to 2.3 times slower on the card than vodka's.
+Counted offline on fourteen of the heaviest programs, two things were left after the earlier sections: with the
+fast float bits a program that tests a float class anywhere kept the exact legacy product everywhere (vodka
+relaxes those no test can see), and a stage with more views than DWORDs of the root signature kept reading the
+rest through the heap (vodka gives them one table between them). A third was ours alone: the planners' estimate
+of a stage's fixed DWORDs left a mesh stage with 20 DWORDs of user data no table at all, though four or five
+DWORDs were free.
+
+### Taken
+
+- **`CMAC_CLASS_CONE_MUL`** (on unless `0`/`off`/`false`/`no`; it acts only with `FAST_MUL_LEGACY` named in
+  `CMAC_SHADER_OPT`, which is off by default; `emit/lower.rs` `legacy_mul`, `emit/bitcode.rs`
+  `note_class_product` / `note_class_input` / `backward_cone`, `emit/bitcode/opt.rs` `relax_class_products`): in
+  a program that tests a float class, a legacy product whose factors pass the fast product's test is written in
+  its exact form and noted; before the clean-up, each noted product that is neither in the strict set nor in the
+  backward cone of what a class test reads is replaced by the plain product. The others stay exact.
+- **`CMAC_PROMOTE_ROOM`** (off unless set; `emit/lower/promote.rs` `guarded`, `measure`, `measured_cap`): where
+  a planner left a candidate out for want of room by its estimate, the stage is lowered a second time with the
+  room counted from what the first lowering declared (its user data, its root views, its tables), and the second
+  form is taken where it holds more views and is within the stage's cap as the host declares it. Ours, not
+  vodka's: vodka's estimate is another and its mesh stages have the room.
+- **`CMAC_PROMOTE_BUNDLE`** (off unless set; needs `CMAC_PROMOTE_BINDINGS` and `CMAC_PROMOTE_TABLE_SRVS`):
+  - Translator (`emit/lower/promote.rs` `plan_promoted_tables`, `PROMOTED_BUNDLED`, `BUNDLE_MOST`,
+    `table_view_dwords`): where a stage reads more textures and typed buffers at fixed places of tables than it
+    has DWORDs for, the most read keep a table each, all but the last DWORD, and that one is the table of up to 48
+    others, registers in a row. The code is the same as with a table each (each view is read by its register);
+    the mark is a bit in the view's shape byte in `Promoted::table_srvs`, so the cache's record of a
+    translation has the form it had.
+  - Root signature (`cmac-gpu` `pipeline/host.rs` `promoted_params`, `PromotedBundle`): one descriptor table
+    whose range is the bundle's registers from the lowest to the highest.
+  - Bind (`draw/promoted.rs` `bind_promoted_bundle`, `Bundles`; `descriptor/host.rs` `copy_views`): the table
+    is pointed at a run of the list's dynamic view slots that holds, at each register's place, a copy of the
+    view the stage's list names for the entry, and the null view between. A list keeps its runs by the heap and
+    the slots copied, in order, and gives them back with its other dynamic slots.
+
+### Where it differs from vodka
+
+- All three are opt-in or act only under an opt-in bit (vodka: on by default).
+- The runs' cache is the list's own and is never invalidated: a slot a live list named shows the same view until
+  the list ends (`descriptor/stage.rs`), a list's single slots are written once, and the null slot does not
+  change, so a copy equals its source for as long as the list can bind it. vodka keys runs by the table's
+  records as well (`BundleRecordCache`, `LARP_BUNDLE_RECORD_CACHE`) and has sub-ranges and runs of whole tables
+  (`LARP_BUNDLE_SUBRANGES`, `LARP_BUNDLE_RUNS`); none of those is taken.
+- vodka copies from a processor-side copy of the heap (its `shadow`); CMAC has none, so `copy_views` reads the
+  shader-visible heap's slots. **That is outside D3D12's rules** (corrected 2026-12-18; this line said "allowed"):
+  see "The condition for offering `CMAC_PROMOTE_BUNDLE`" below.
+- `CMAC_PROMOTE_BUNDLE_FRESH=1` is ours: no run is kept, every bind copies. A check for a stale run; no key
+  changes with it.
+- Raw buffers are not in a bundle and not root views yet (vodka binds a mesh stage's raw tables as root views).
+- With no free run of slots the draw or dispatch is dropped with one warning, as vodka's.
+
+### Keys
+
+- `CMAC_PROMOTE_ROOM` and `CMAC_PROMOTE_BUNDLE` are later switches (`cmac_shader::LATER_SWITCHES`): hashed, with
+  `emit/lower/promote.rs`, only while a gate (`CMAC_PROMOTE_BINDINGS`, `CMAC_F16_HOST`) is set. With no gate set
+  the keys are the ones they were (`tests/key_baseline.rs`).
+- `emit::fast_fp_key` names the class cone, so a translation made with `FAST_FP` or `FAST_MUL_LEGACY` by an
+  earlier build, or with `CMAC_CLASS_CONE_MUL=0`, is not served for one made with it.
+
+### What a run shows
+
+Log lines (info): `promoted bindings: bundles of views bound as one root table so far` with `bound`,
+`from_cache`, `built`, `views_copied`, `null_views`, `no_free_run`, `uncached`; warnings `draw: dropped, no free
+run of view slots for its stage's bundle of promoted views` and `promoted bindings: a bundled view's list has no
+slot for it, it reads the null view`.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_CLASS_CONE_MUL` | on (acts only with `FAST_MUL_LEGACY` in `CMAC_SHADER_OPT`) | A legacy product no float-class test can see is the host's plain product, in programs that test a float class. Not exact, as `FAST_MUL_LEGACY`. |
+| `CMAC_PROMOTE_ROOM` | off | A stage whose planners left views out by their estimate is lowered again with its measured room. Changes the translations of those stages. |
+| `CMAC_PROMOTE_BUNDLE` | off | The views past a stage's DWORDs share one root descriptor table, filled by copies at the bind. Changes the translations of those stages. **A trial only: not to be offered until its copies read a heap that is not shader-visible (the condition below).** |
+| `CMAC_PROMOTE_BUNDLE_FRESH` | off | Check for the bundle: no run of copied views is kept. |
+
+Lines for the four are in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+### The condition for offering `CMAC_PROMOTE_BUNDLE` (2026-12-18, after its first runs on the rig)
+
+**`CMAC_PROMOTE_BUNDLE` is not to be offered to players, nor set in a build that ships, as it is.** The bind
+fills a bundle's run with `ID3D12Device::CopyDescriptorsSimple` whose source slots are in the shader-visible view
+heap (`cmac-gpu` `descriptor/host.rs` `HostHeap::copy_views`). D3D12 gives an application's descriptors in a
+shader-visible heap to be written, not read: the debug layer has a message for a copy out of one
+(`D3D12_MESSAGE_ID_COPY_DESCRIPTORS_WRITE_ONLY_DESCRIPTOR`). It ran on the rig's NVIDIA driver (72 million views
+copied over two runs, 61.4 and 61.6 fps against 60.8 to 60.9 without it), and a third run with the bundle on and
+the card timers on ended in an abort inside the NVIDIA driver after 182 s. That abort's stack, read afterwards,
+is not in a descriptor copy: the driver failed directly under `SetPipelineState` of a compute dispatch
+(`draw.rs` `bind_variant`), before any promoted bind of that dispatch had run, so the copy is not shown to be its
+cause; its cause was still open when this was written (`CMAC_LAST_PIPELINE`, below, was made to name the
+pipeline of the next one). A driver is free to fail on such a copy either way.
+
+The form that may be offered is vodka's: a second view heap that is **not** shader-visible, written beside every
+slot a list can name (each staged slot where `descriptor/stage.rs` makes its view, each single slot where
+`make_held`, `raw_at` and `make_null_for` write it, and the null slot), and `copy_views` reading its sources from
+that heap. The runs' cache, their life with the list's dynamic slots and the translator's side need no change.
+Until that is written and has had its own runs on a card, the switch is a trial only. What was read and found to
+hold as it is: the run's slots are released only where the list's single slots are; a slot a live list named is
+not rewritten before the list ends, so no thread writes a slot the copy reads; and with no free run of slots the
+draw is dropped and counted, nothing is overwritten.
+
+With `CMAC_PROMOTE_BUNDLE` unset none of this code runs: no translation carries a bundled view (`PROMOTED_BUNDLED`
+is set only by `plan_promoted_tables` under `promote_bundle_enabled`, and a translation cached with the switch
+set has another key), so no stage has a `PromotedBundle`, `bind_promoted_bundle` is not called, no slot is taken
+for a run and `copy_views`, whose only caller that is, copies nothing.
+
+### Checks (2026-12-18, builds 6 and 7; offline, no engine run)
+
+- `cargo test --locked -p cmac-shader -j 3 -- --test-threads 3`: lib 430 passed, 0 failed, 7 ignored; every
+  integration test ok (`tests/key_baseline.rs` among them). `cargo test --locked -p cmac-gpu -j 3`: 1378 passed,
+  0 failed, 68 ignored. `cargo clippy --locked -p cmac-shader -p cmac-gpu -p cmac --all-targets -- -D warnings`:
+  exit 0. `cargo xtask switches --parity`: exit 0; `cargo test --locked -p xtask`: 18 passed.
+- The title's whole shader archive translated offline (`cmac.exe translate <archive> --list`, every emitted shader
+  dumped): with no new switch set, build 6 and build 7 each give 25,694 files byte-identical to the dump of the
+  build before this work (differ 0, missing 0).
+- The same with `--validate`: profile C on build 6 (bindings, rows, table views, every bit of `CMAC_SHADER_OPT`,
+  `CMAC_LEGACY_MUL=data`) and bindings + rows + table views + `CMAC_PROMOTE_ROOM` + `CMAC_PROMOTE_BUNDLE` on build
+  7 each validate the same 25,623 programs as the dump with no switch, with the same validator errors (the
+  programs whose vertex plus primitive output is over the limit, as before this work). Room and bundle change
+  8,508 of the 25,696 files against bindings + rows + table views alone.
+- Fourteen of the heaviest programs, heap handles left in the code (base | bindings+rows+tables | + room |
+  + bundle | vodka 0.7.7): pixel 48e74d16 65 | 54 | 43 | 21 | 10; pixel 6318f669 68 | 17 | 13 | 4 | 0; mesh
+  9b330a4c 57 | 57 | 46 | 32 | 50; compute 776d835d 94 | 27 | 27 | 16 | 3. What is left is raw buffers and, in
+  compute, writable textures.
+- New tests: `views_past_the_stages_dwords_share_one_table_only_with_the_switch_on` and
+  `a_view_the_estimate_left_no_room_for_is_promoted_from_the_measured_room` (`emit/buffer_tests.rs`, the first on
+  the card), `class_cone_tests` (`emit/bitcode/opt.rs`), `a_bundles_views_share_one_table_after_the_tables_of_one_view`
+  (`pipeline/host.rs`), `a_bundles_run_is_found_again_only_for_the_same_slots_of_the_same_heap_in_their_order`
+  (`draw/promoted.rs`). Not covered by a test: the bind of a bundle on a device (the copy into the list's
+  dynamic slots and their life); its first run on the measuring rig is its first execution.
+
+## 2026-12-18: the processor's side of the table views (`CMAC_STANDING_FAST_BYTES`, `CMAC_PROMOTE_KEEP_PAST_CHANGES`)
+
+Ours, found by reading after the rig measured 0.3 ms more preparing a frame with the promoted bindings on. vodka's
+own answer to the same cost is its `PromotedStageCache` (`larp-gpu` `draw.rs`, `LARP_PROMOTED_STAGE_CACHE`), which
+is not taken yet.
+
+- **Counts** (no switch; inside `CMAC_PROMOTE_TABLE_SRVS` and `CMAC_PROMOTE_BINDINGS` code, nothing bound
+  differently): the binds of table views were counted on three counters shared by every recording thread, at
+  every view of every bind; they are the state's own now (`draw/promoted.rs` `Kept::tables`, `tell_tables`). The
+  constant views' counts were added to the shared ones whenever any host copy had changed between two binds,
+  which is nearly every bind; now when the list or frame is another and every 4,096 binds (`TOLD_EVERY`).
+- **One look a table** (no switch): `bind_promoted_tables` finds a table's list once for a run of views, not
+  once a view (`listed_words`).
+- **`CMAC_STANDING_FAST_BYTES`** (off unless `1`; `draw.rs` `standing_fast_bytes`, `reads_a_slot_by_bytes`): the
+  standing-list fast path (`CMAC_STANDING_FAST`, vodka 6ccc959) was refused for any stage whose program takes
+  some entries as slots alone, at any table with an entry named by its bytes' place; every stage with a promoted
+  table view is such a stage. With the switch it is refused only where the stage reads such an entry, which is
+  where the full path makes a view.
+- **`CMAC_PROMOTE_KEEP_PAST_CHANGES`** (off unless `1`; `draw/promoted.rs` `keep_past_changes`, `Kept::moved`,
+  `meets`): a list's kept answers (where a promoted constant view's bytes read) were all dropped whenever any
+  host copy changed anywhere (`descriptor::stage::seq`, some 15,000 changes a frame); on the rig 36% of the
+  constant-view binds were answered from them. With the switch only the answers whose bytes meet a changed span
+  are dropped (`descriptor::stage::changes_in`; all of them past 32 changes between two binds or where the log
+  no longer has them). Still dropped as before: after a bind that may write buffers on the card, and when the
+  list, its refreshes or the frame are others.
+- The line `promoted bindings: constant views bound as root views so far` says three more counts:
+  `dropped_after_write`, `dropped_other_list`, `dropped_by_change` (kept answers dropped, by cause).
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_STANDING_FAST_BYTES` | off | A standing list is placed as it is also for a stage that takes entries as slots alone, where it reads none of them by bytes' place. Host only, no key change. |
+| `CMAC_PROMOTE_KEEP_PAST_CHANGES` | off | Kept answers of promoted constant views outlive changes of host copies that do not meet their bytes. Host only, no key change. |
+
+Lines for both are in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+### Checks (build 8)
+
+- `cargo clippy --locked -p cmac-shader -p cmac-gpu -p cmac --all-targets -- -D warnings`: exit 0.
+  `cargo test --locked -p cmac-gpu -j 3 -- --test-threads 3`: 1380 passed, 0 failed, 68 ignored (new:
+  `a_stage_reads_a_slot_by_bytes_only_at_an_entry_it_takes_as_a_slot_and_reads`,
+  `a_change_meets_an_answer_only_where_their_bytes_overlap`). `cargo xtask switches --parity`: exit 0.
+- Not covered by a test: either switch on a device. Neither changes a translation.
+
+## 2026-12-18: vodka 0.7.7's promoted root shader resource views, fixed offsets only (`CMAC_PROMOTE_ROOT_SRVS`), and a note of the pipeline being set (`CMAC_LAST_PIPELINE`)
+
+From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7: its promoted root shader resource views
+(`LARP_PROMOTE_SRVS`, `promoted_srv_reg`, `USER_PROMOTED_SRV_SHIFTS` with the packing of `LARP_PACKED_SHIFTS`,
+`promoted_srv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's Whiskey v0.1.1. Narrower than vodka's on
+purpose.
+
+### Why
+
+After bindings, rows, table views, room and the bundle, the heap handles left in the heaviest programs were
+mostly raw buffers read through a table's list (a read of the list, an index into the view heap, then the load).
+A buffer view cannot be a table view here without a view of its own at the bind (its list entry may be bytes
+named by their place in the fed heap's view), and views made at the bind were ruled out. A root view needs no
+view: it is an address.
+
+### Taken
+
+- **Translator** (`cmac-shader` `emit/lower/promote.rs`: `promote_root_srvs_enabled`, `plan_promoted_srvs`,
+  `srv_candidates`, `promoted_srv_reg`, `promoted_srv_shift`, `promoted_raw_smem`; the hook in `emit/lower.rs`
+  `smem`, in a marked block; `Promoted::srvs` in `emit/mod.rs`). A table place is a candidate where every use of
+  its descriptor is a scalar buffer load (`s_buffer_load_dword[xN]`) at an offset fixed in the code, of a view
+  the stage's layout names a shader resource view, loaded at a fixed place of a table outside the waterfall
+  loops, with the reads ending within 64 KiB. Each taken one is `t<160 + n>` in the root views' register space,
+  a root shader resource view (two DWORDs), and its loads are raw loads through it at the code's offset plus the
+  view's shift: two bits of the stage's `USER_PROMOTED_SHIFTS` dword, in units of 4 bytes, read once in the
+  entry block. `Promoted::srvs` carries, for the host, the table's root parameter, the entry and the end of the
+  code's reads.
+- **The planner gives way to table views.** A raw root view takes two DWORDs and a table view one, so raw views
+  get only what is left of the stage's share after its promoted constant views and after one DWORD for every
+  view that can be read by register (up to that planner's most): 6, 5 and 2 at most for compute, pixel and
+  vertex or mesh stages, 16 a stage in any case (the shifts dword). With `CMAC_PROMOTE_ROOM` the room is the
+  measured one. Under the root budget guard a stage past its cap is lowered again with less, as before.
+- **Host** (`cmac-gpu` `pipeline/host.rs`: `Stage::promoted_srvs`, the root parameter beside the title's own
+  root views, and `Plan::of`, which leaves the entry out of the table's list as it does a promoted constant
+  view's; `draw/promoted.rs` `bind_promoted_srvs`, `read_promoted_views`, `promoted_srv`; `draw.rs` calls it
+  before the user data is filled). At a bind the entry's record gives the view; its bytes are found in the host
+  copy the view's slot would be made on (`descriptor::host::buffer_copy`), brought up to date for the list only
+  as far as the code reads, and the root view is set at the 16 bytes at or below the first byte, the rest going
+  into the shifts dword. No view is made, no slot taken, no descriptor copied.
+- **A list keeps where such a view's bytes are** (`Kept::raws`), dropped exactly where the constant views' kept
+  answers are; not kept for a buffer object's copy, whose every use is asked.
+- **The cache entry** (`shader_cache.rs`): a block `PRS1` after `PRM2`, only where a translation has such views.
+
+### Where it differs from vodka
+
+- Off unless set (vodka: on). Only reads at offsets fixed in the code (vodka also takes reads at computed
+  offsets and vector loads): a root view has no end, and with fixed offsets the host knows the last byte read.
+- **A view shorter than the code's reads.** The console reads zeros past a view's end. Here: where the host copy
+  reaches as far as the reads do, the view is bound all the same and the reads past it read what follows it in
+  the copy (as the list's form of bytes named by their place already does for such reads), counted
+  (`view_shorter_than_reads`) and warned once; where the copy ends before the reads, the root view is the buffer
+  of zeros (64 KiB), counted (`copy_shorter_than_reads`) and warned once. No read leaves a host buffer.
+- On the 14 sample programs vodka's own raw root views leave it with more heap handles than it has without them
+  (with `LARP_PROMOTE_SRVS=0`: 47 fewer instructions and 21 fewer handles), because its planner puts those
+  buffers in tables when root views are off. Here they cannot go in tables, and they never take a table view's
+  DWORD, so the comparison does not carry over; the numbers below are this tree's.
+
+### Keys
+
+`CMAC_PROMOTE_ROOT_SRVS` is a later switch (`cmac_shader::LATER_SWITCHES`): hashed, with `emit/lower/promote.rs`,
+only while a gate is set. With no gate set the keys are the ones they were (`tests/key_baseline.rs`); with
+promotion on and this switch unset the translations are the ones they were (checked on the archive, below).
+
+### What a run shows
+
+Log line (info): `promoted bindings: buffer views bound as raw root views so far` with `bound`, `at_bytes`,
+`kept`, `view_shorter_than_reads`, `null`, `other_views`, `missed`, `copy_shorter_than_reads`, at each doubling of
+the binds from 65,536. Warnings, each once: `promoted bindings: a raw root view's buffer view is shorter than the
+code's reads, which read on in its host copy`; `... a raw root view's host copy ends before the code's reads, it
+reads zeros`; `... a raw root view's bytes could not be had, it reads zeros`; `... a table entry read as a raw
+root view holds no buffer view, it reads zeros`; `draw: dropped, no buffer of zeros for its stage's raw root view
+that reads nothing`. A fault of this switch would look like: a stage reading zeros or shifted fields from one
+buffer (wrong lights or materials on one pass), not a missing texture.
+
+### `CMAC_LAST_PIPELINE` (ours, a diagnostic)
+
+A run on the rig ended in an abort inside the NVIDIA driver, in `SetPipelineState` of a compute dispatch
+(`draw.rs` `bind_variant`), with nothing in the log to name the pipeline: a fast-fail runs no handler of the
+process. With `CMAC_LAST_PIPELINE=<file>` each recording thread notes the pipeline it is about to set in a line
+of its own in that file, before the host call, and marks the line when the call is back (`draw.rs` `last_set`).
+The file is mapped (64 lines of 256 bytes), so a note is a copy into memory and is the file's even when the
+process is ended at once. After such an abort, the line that still reads `SETTING` with the faulting thread's
+name is the pipeline. Off unless set; nothing is bound differently.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_PROMOTE_ROOT_SRVS` | off | With `CMAC_PROMOTE_BINDINGS`: buffer views of tables read only at fixed offsets are raw root views at the host address of their bytes. Changes the translations of those stages. Supported without `CMAC_PROMOTE_ROOM` and without `CMAC_PROMOTE_BUNDLE`. |
+| `CMAC_LAST_PIPELINE` | off | A file's path: each recording thread notes there the pipeline it is setting. Host only, no key change. |
+
+Lines for both are in `docs/parity-classes.txt`; `docs/parity-matrix.md` was written again.
+
+### Not taken yet: vodka's promoted stage cache (`LARP_PROMOTED_STAGE_CACHE`), for whoever goes on
+
+vodka keeps, for each recording state, what a stage's promoted bindings resolved to (`PromotedStageCache` in
+`larp-gpu`'s `draw.rs`: 64 sets of 2 ways keyed by the stage, the pipeline and a snapshot of up to 4 tables; up to
+24 root arguments an entry) and sets them again without resolving any, where nothing they rest on moved. It was
+read against this tree on 2026-12-18 and not ported, for these reasons, which are also the work:
+
+- Its safety is a set of counters compared at each use (`PromotedStageEpoch`: the list, the list's refresh
+  epoch, an indirect-arguments epoch, a staging sequence, staged views moved, staged views published, texture
+  writes, buffer objects emptied, a live-table serial, the heap) and a flag from each resolve that its answer is
+  steady. This tree has the list's refresh epoch (`host.rs` `refresh_epoch`), staged views moved
+  (`descriptor::stage::moved`), a persistent table's writes (`tablefill::writes`), texture writes
+  (`HostList::texture_writes`) and buffer objects emptied (`draw.rs` `objects_emptied`); it has no published
+  counter, no indirect epoch, no staging sequence and no live serial, and its resolves give no steady flag. Each
+  missing one has to be found or shown not to be needed here before an entry may be replayed; a wrong replay is
+  a stale address or a view of another texture, with no error.
+- What it would save here differs from vodka. Table views here are bound from the stage's lists
+  (`bind_promoted_tables` reads the words `table_lists` made), not resolved one by one, and constant views and
+  raw root views already keep their answers for the list (`promoted::Kept`). What is left for a stage cache to
+  save is the reading of the tables' records and the calls that set the arguments, which `sent` already drops
+  where the value is the one set. Its gain should be measured (the time under `draw: bind (pipeline, roots,
+  tables)` with `CMAC_PROMOTE_BINDINGS` on) before it is written.
+- A switch for it would be host only (no key change): `CMAC_PROMOTED_STAGE_CACHE`, off by default.
+
+Also read and not taken: vodka's `PlaceSlab` and `BundleRecordCache` (the second only matters with the bundle).
+
+## 2026-12-18: kept answers in the fed heap outlive binds that may write (`CMAC_PROMOTE_KEEP_PAST_WRITES`), and a bind's parts timed (`CMAC_PROMOTE_TIMES`)
+
+Ours, on top of the list's kept answers for promoted constant views (after vodka's `cbv_gpu_cache`).
+
+### Why
+
+The rig's counters for runs with promoted bindings (the street and the balcony spots, 168 million binds of
+promoted constant views each): about half the binds were answered from what the list kept, and 44 to 50 million
+kept answers were dropped after a bind that may write buffers on the card (`dropped_after_write`), against 2
+million dropped by changes of host copies before `CMAC_PROMOTE_KEEP_PAST_CHANGES` and a few thousand with it.
+Nine in ten of the answers found again were bytes of the fed heap bound where they lie (`in_place`, `below`).
+
+### What
+
+vodka drops every cached constant view at each dispatch and each draw that writes buffers (its indirect epoch),
+and does not cache an answer in the fed heap at all: it works the address out at every bind. Here such an answer
+is kept, and with this switch it is not dropped by a writing bind (`draw/promoted.rs` `Kept::lying`,
+`keep_past_writes`). It is an address that is the same for the run: the fed heap's copy and its card buffer are
+made once and never let go, what shaders write of the fed heap stays in that buffer, and the card reads the bytes
+there at its draw in the list's order. Looking it up again would only ask the list to hold the copy, which the
+list does until it is reset. The answers copied into the list's scratch memory (a copy of title memory made when
+the list is submitted) are dropped by a writing bind as before: after a write on the card the bytes may have to
+be read on the card instead. vodka revalidates those behind `LARP_CBV_SCRATCH_REUSE`, off by default; not taken.
+The answers still go where the list, its refreshes or the frame are others, and by changes of host copies as
+before.
+
+Host only: no translation and no key changes. What a run shows: in the line `promoted bindings: constant views
+bound as root views so far`, `kept` rises and `in_place` and `below` fall by about what `dropped_after_write`
+falls. A fault of this switch would look like a pass reading stale constants (a light or a matrix of an earlier
+draw) after a compute pass; none is expected, since the address bound is the one a look-up would give.
+
+### `CMAC_PROMOTE_TIMES` (a diagnostic)
+
+One bind in 256 on each recording thread is timed, whole and by its parts (`draw/promoted.rs` `times`, the
+guards in `draw.rs` `bind_variant`): the stage's lists of its tables' views, its views bound as tables of one
+view, its promoted constant views, its bundle and raw root views. Line (info), every 16,384 timed binds:
+`promoted bindings: nanoseconds a bind, of the last binds timed` with `whole`, `lists`, `table_views`,
+`constant_views`, `bundle_and_raw_views`. Made to size a memo of a stage's promoted arguments before writing it.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_PROMOTE_KEEP_PAST_WRITES` | off | Kept answers in the fed heap are not dropped after a bind that may write buffers. Host only. |
+| `CMAC_PROMOTE_TIMES` | off | Times one bind in 256 and says the averages. Host only. |
+
+## 2026-12-18: two fixes for stale user-data reads on NVIDIA, from vodka's open pull requests #3894 and #3920
+
+Both are about one fault: on NVIDIA drivers a read of a stage's user data (root constants) at a row the code
+names can return a stale value in the stages of a graphics pipeline. The translation's own reads avoid it by
+adding a dword the host keeps at 0 to the row (`USER_ZERO`), so the driver cannot know the row when it compiles
+the program; LarpCity #2811 found it and it has been in this tree since. Each pull request closes reads that
+were left without the zero. Source: skuza-oss/vodka, GPL-3.0-or-later, read from local clones of the pull
+requests' heads; nothing of theirs was built or run.
+
+### #3894 (subbon, after shiroaki193's #3213; head 5493e68): promoted constant views read at a named row
+
+With `CMAC_PROMOTE_BINDINGS` a constant view that moved to a root parameter is read by `cbufferLoadLegacy` at a
+row the code names, the same shape as the fault. vodka adds the host's zero to that row in the stages that want
+it. Here (`emit/lower/promote.rs` `promoted_zero`, `promoted_past`; the field `promoted_zero_bytes` in
+`lower.rs`): where `CMAC_PROMOTE_CBV_ROWS` is on, every promoted read already adds a value the host sets (the
+row nibble of `USER_PROMOTED_ROWS`), so nothing changes, and profiles A and C translate to the same bytes as
+before (checked offline against build 9's dumps). Where the rows switch is off, a promoted read in a vertex,
+pixel or mesh stage on an NVIDIA host now adds the zero (rows for `cbufferLoadLegacy`, the zero times 16 for
+byte offsets); compute stages and other hosts read as before. No new switch: it is part of
+`CMAC_PROMOTE_BINDINGS`, and `promote.rs` is hashed into the keys only while a promotion switch is on, so a run
+without promotion keeps its keys and every promoted profile gets new ones with this build. Test:
+`a_promoted_constant_view_reads_at_a_row_with_the_hosts_zero_where_the_stage_wants_it` (`emit/buffer_tests.rs`).
+Not seen on a device: the fault itself was never reproduced here; the port follows upstream's reading.
+
+### #3920 (Franco Soto Alva; head 48c7a1b): the quad mask stage and one hand-written replacement (`CMAC_STALE_ROW_FIXES`)
+
+Two more reads at a named row in graphics stages:
+
+- The pixel stage made for a pipeline that has none (depth or stencil only) with a quad mask
+  (`emit/mod.rs` `quad_mask_ps`) reads its mask at row 0. With the switch, on an NVIDIA host, it reads the zero
+  at row 0 (user-data dword 1, `USER_ZERO`) and the mask at row 0 plus that (`quad_mask_ps_zeroed`).
+- The hand-written replacement of pixel program c3f65a5eb6b8cbb3 (`shaders/replace/c3f65a5eb6b8cbb3.pixel.hlsl`)
+  reads the addresses of its two tables at row 2 (`ud[2]`). With the switch the replacement is retired
+  (`cmac-gpu` `shader_replace.rs` `LITERAL_ROW`) and the title's own program runs as translated, which adds the
+  zero. The file stays.
+
+Upstream applies both always. Here they wait behind `CMAC_STALE_ROW_FIXES` (off unless `1`, `on`, `true`,
+`yes`), because each puts another program into pipelines: the first changes the code and the root signature of
+depth-only pipelines with a quad mask, the second swaps a replacement that was written to be cheaper than the
+translation for the translation (the replacement's header says the translation carries a loop guard and reads
+three table words again in each copy; its cost on the card is not measured here). Keys: no shader cache key
+changes (the quad mask stage is no cache entry, and a retired replacement leaves the program's translation,
+whose entry is its own); the replacement folder's identity, which the warm pipeline manifest carries, changes
+only with the switch on, and a pipeline's saved blob is named by its code, so entries of the two settings never
+mix. Pictures: none expected to change where the driver answered right; where it answered stale, the quad mask
+would have killed the wrong pixels of a depth-only draw, and the replaced program would have sorted items into
+the cells of the wrong tables. Neither was seen here. Tests:
+`the_quad_mask_stage_reads_its_mask_at_a_row_with_the_hosts_zero_only_where_asked_and_wanted` (`emit/mod.rs`),
+`the_literal_row_replacement_is_retired_only_when_asked_and_only_that_pixel_program` (`shader_replace.rs`).
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_STALE_ROW_FIXES` | off | NVIDIA host: the quad mask stage adds the host's zero to its row; the replacement of pixel program c3f65a5eb6b8cbb3 is retired for its translation. |
+
+## 2026-12-18: a persistent table's records read into a snapshot, its rewrite lock let go before the work (`CMAC_STAND_SNAPSHOT`)
+
+From vodka v0.7.7 (skuza-oss/vodka, GPL-3.0-or-later), `crates/larp-gpu/src/draw.rs`: `fn stand` (it takes the
+table's read guard together with the write count, captures the records, then drops the guard: "No driver calls,
+staging, residency waits or scratch uploads under the rewrite lock") and `TableSnapshot::capture`. The lock itself
+is larpcity/larp #3863 (happyrain01, Jonas G. Morsch), in this tree since 2026-12-10. Read from source and ported
+by hand; found by the host agent's reading of both trees after hitches of 45 to 107 ms when driving, where the
+submitting thread waited for translation.
+
+What was wrong: `State::stage_lists` took the lock of a persistent table (`crate::list::table_reading`) before
+its standing check and held it to the end of that table's turn, so across `State::stand`, which makes host views,
+waits for residency and uploads the list's words for a table seen for the first time, and across the views made
+after it (twins, views by bytes' place). A title thread rewriting a global table takes that table's lock for each
+translating thread in turn and keeps those it has, so one slow bind kept the rewriting thread waiting and, behind
+it, every other draw of that table.
+
+With the switch (`draw.rs` `stand_snapshot`, `StandSnap`):
+
+- `stage_lists` takes the lock where it did. A standing list placed as it is (`CMAC_STANDING_FAST`) has its check
+  under it and lets it go at once, as before.
+- Otherwise the hold goes to `stand`, which under it reads the write count, the layout (`tablefill::entries`) and
+  the records the bind may read, each whole and once (`descriptor::read_record`): every entry's where the list is
+  built or taken again (a staged slot may have moved); for a standing list those of the entries the stage reads,
+  and only if something is owed, a count moved or the list has entries named by their bytes' place; and the
+  records at the stage's half places. Then the hold ends.
+- All below reads the snapshot: `list_entry`, `bytes_word`, `read_entry`, `view_entry`, `half_twins` take the
+  record's place as before, which is now the snapshot's copy (a handle with bit 63 set, `SNAPPED`), and find its
+  record and view through `descriptor::staged_record_in` and `view_in`, which parse the same words the handle's
+  readers parse.
+
+Exactness: the words a list gets are those of the same records; only where the lock ends differs. Without the
+switch a record was read again at each use (up to three times), all under the lock; with it once. vodka's sparse
+capture is narrower than ours for a standing list (it also leaves out entries whose work cannot be owed); ours
+takes every entry the stage reads, a few dozen at most.
+
+A rewrite that lands after the snapshot: the bind finishes with the list of the table as it was, which is what
+it would have made had it run a moment earlier, and keeps the write count read under the same hold as the
+records (`Built::writes`, as before and as vodka pairs them). The rewrite bumps the count while it holds every
+translating thread's lock of the table, so the next bind of that table waits for the rewrite's end, finds
+another count and builds the list anew. A view the snapshot names that has ended since is found ended by its
+generation (`descriptor::view_at`, `stage::take`) and reads the null slot, as at any bind; the title releases
+nothing a list not yet submitted reads, and a submission waits for its translation. Nothing was found that a
+late write can do here and not in vodka. Two differences remain, both on the careful side: the standing-fast
+check still takes the lock (vodka reads the count unlocked there), and the counts a list stands under are read
+before any record (vodka samples its scope after the snapshot). Diagnostics builds read one record at its handle
+after the hold for a compare (`constcheck::read_past`); release builds do not.
+
+Host only: no translation, no shader cache key, no pipeline key. Tests:
+`a_binds_snapshot_holds_the_records_it_took_and_no_others` (`draw.rs`),
+`a_record_read_before_names_what_the_record_at_its_handle_names` (`descriptor.rs`). Not run on a device here.
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_STAND_SNAPSHOT` | off | A persistent table's bind reads its records under the rewrite lock into a snapshot and works from it with the lock let go. Host only. |
+
+## 2026-12-18: a slow draw or dispatch said with its time by part (`CMAC_DISPATCH_TIMES`)
+
+Ours, no upstream code. The rig's hitch reports named single translated calls of 10 to 280 ms on
+one recording thread, nearly always a compute dispatch, and the table rewrite lock was not it
+(0 to 1.6 ms a hitched frame). Nothing said what in such a call took the time.
+
+With `CMAC_DISPATCH_TIMES=1` (over 5 ms; another number: over that many milliseconds) every
+draw, mesh dispatch, dispatch and indirect execution's preparation is timed on its recording
+thread, and one that took longer logs one line, "slow call: a draw or dispatch took long on its
+recording thread, milliseconds by part", with the pipeline's name (its shaders' hashes), the
+frame, and the time of each part:
+
+| part | what it is |
+| --- | --- |
+| `before` | from the call's start to its bind |
+| `heaps` | the list's state set again, the descriptor heaps, the root signature |
+| `pipeline_set` | `SetPipelineState` and the list's hold of the pipeline |
+| `lists` | the stages' lists of their tables' views, sampler tables |
+| `memory` | title memory by address made ready (`State::memory_ready`, `memory::ready`) |
+| `promoted` | the promoted bindings |
+| `roots` | user data and the other root arguments |
+| `heap_views` | the pass over the view heap's buffer views and their shifts |
+| `root_uavs` | the root views a stage writes through |
+| `inputs` | a draw's vertex and index buffers and its targets |
+| `call` | after the bind up to and with the host call |
+| `after` | after the host call (the light stand-in, the scrub) |
+
+Host only: nothing is bound differently and no key changes. With the switch set a call reads
+the clock some twenty times, a few milliseconds a frame over the recording threads at 20,000
+calls, so it is for a run that looks for the cause, not for a timed one. At most 4,000 lines a
+run. The host call of an indirect execution is its caller's and is not in the time. Test:
+`a_timed_calls_parts_are_the_times_between_its_marks_and_add_up_to_it` (`draw.rs`).
+
+## 2026-12-18: mesh programs of 64, 96 or 128 threads folded to 32 that loop (`CMAC_MESH_FOLD`)
+
+After DropItLikeItsHot v1.5-playtest-rc3 (`LARP_MESH_FOLD`, its
+`crates/larp-shader/src/emit/bitcode/opt/mesh_fold.rs`, GPL-3.0-or-later), which ported it from
+larp-more-better v0.4.1 (github.com/larp-more-better/larp-more-better, GPL-3.0-or-later; its
+`W14-MESH-WORKGROUP-FOLD` and `LARP_E3_MESH_FOLD_DYN`, of the LarpCeption authors' "Epoch-3"
+line). Read from DropItLikeItsHot's source at that tag and written by hand onto this tree's
+`bitcode::opt` helpers; nothing was built from either project.
+
+What it does. On a host whose widest wave is 32 lanes, a triangle mesh program declared with
+64, 96 or 128 threads in one row, whose lanes never interact, is declared with 32 threads and
+loops 2 to 4 times over what was its body: lane `n` of pass `k` does what thread `n + 32k`
+did. Where every output write's index is the thread's own, only as many passes run as the
+meshlet's counts need (`(min(max(vertices, primitives), threads) + 31) >> 5`), none for a
+culled meshlet. The card then schedules a quarter of the threads for a meshlet of up to 32
+vertices and primitives.
+
+What is taken as upstream has it: the checks (`Module::fold_scan`), the loop
+(`Module::fold_loop`), the trip count. What is ours: the counts. Upstream's counts come from
+vodka's `LARP_MESH_EXACT`, each lane handing its own values to the count call, and its fold
+refuses counts that depend on the thread's index. This tree's count plan (upstream LarpCity
+#5460, `lower.rs` `emit_mesh_alloc`) either proves the counts the same in every thread or
+sends thread 0's through two dwords of group memory behind a barrier. The second form is what
+the title's instanced meshlets have: of the ten mesh programs its frames spend most card time
+on, eight (89a62261, df4b2c77, adc5c689, ff2afa5e, 903776ba, f4fa58d1, fe660f2d, 9b330a4c)
+use it, and upstream's fold would refuse all eight twice over (group memory; counts tainted
+by the thread index). So this fold makes the counts once before the loop, by a copy of the
+code before the count call in which the thread's index is the constant 0
+(`Module::fold_at_thread0`): what thread 0 computed, in every lane alike, with no group
+memory and no barrier, and the declaration of the group memory leaves the module. Upstream's
+`v2` form and its move of shared reads before the loop (`mesh_fold/hoist.rs`) are not taken.
+
+What "exact by its own checks" rests on. Checked for every program, else it is left as it was
+(the module is put back whole): 64, 96 or 128 threads in one row, triangles; no group memory
+but the count plan's two dwords, named by nothing but that plan's two stores, one barrier and
+two loads in the one shape the lowering makes; no other store, atomic or barrier; no discard
+and no write but the mesh outputs'; no quad operation, and no wave operation but
+`waveReadLaneFirst`; no `threadId`, and of `threadIdInGroup` only x; exactly one count call;
+no return and no output write before the counts are made; the counts not made in a loop; and
+afterwards that every value is defined where it is read and every phi names its
+predecessors (`Module::fold_formed`). Not checked, assumed, as upstream assumes it: that the
+host puts threads `32k .. 32k + 31` of a group in one wave in that order, so that a first-lane
+read in pass `k` reads what it read in the group's wave `k` and thread 0 is the first lane of
+its wave; and that a group of 32 threads is one wave of 32. And one reading of the programs
+themselves: a lane whose index is at or past both counts writes nothing that is kept, so a
+pass of such lanes can be left out. Nothing here has run on a card: the first picture check
+is the rig's.
+
+Keys. A later switch and a later source (`LATER_SWITCHES`, `LATER_GATES`, `later_sources`):
+off, no key and no byte of any translation changes; on, every translation's key changes.
+`CMAC_MESH_FOLD=say` is on as `1` is (with a key of its own) and writes a line a mesh program
+to the error stream, for an offline translation. In a run, `shader_cache.rs` logs "mesh fold:
+mesh programs of 64, 96 or 128 threads translated in this run so far" with the folded, the
+ones by counts, the ones with thread 0's counts, and each refusal's reason and count.
+
+Tests: three on made-up modules in `mesh_fold.rs` (uniform counts; thread 0's counts, with no
+group memory or barrier left and the count the copy with index 0; refusals that leave the
+module as it was), and the title-shaped mesh program of `buffer_tests.rs`
+`m1_mesh_alloc_oob_phase_b_and_lds_broadcast` folded in both forms and passed through the DXIL
+validator, with the same bytes as before once the switch is off again.
+
+| switch | default | what it does |
+| --- | --- | --- |
+| `CMAC_MESH_FOLD` | off | set and not `0`/`off`/`false`/`no`, on a host of 32-lane waves: mesh programs the checks pass are folded; `say`: on, and a line a program to the error stream |
+
+## 2026-12-18: a compute program's light role found where its pipeline is made (`CMAC_LIGHT_ROLE_AT_MAKE`)
+
+Ours. Measured on the rig by the host side: after each compute pipeline's first dispatch,
+`light::scrub_after` (the green speck scrub, which the launcher turns on) asked for the
+program's role once (`HostPipeline::light_role`), which reads names in the program's container;
+the container had been let go, so it was read back from the file of created shaders on the
+translating thread, 14 to 50 ms a time. With `CMAC_LIGHT_ROLE_AT_MAKE=1`,
+`pipeline/host.rs` `build_as` takes the role from the container before anything there
+translates the stage, if the shader still holds it, and the pipeline is made with its answer.
+The same answer: `light::seen` reads nothing but the container's bytes. A shader that holds
+no container at that point (it is let go once the shader is on disk and translated: a second
+build of the same pipeline, or a preparation that translated ahead) is left to the first
+dispatch as before, where the host side's container index (`CMAC_CONTAINER_INDEX`) answers.
+The waits came in groups on the rig (33.0, 33.5, 32.6, 33.0 ms): several lists wait on the
+one pipeline's `OnceLock` while one of them scans. The switch logs how many
+compute pipelines had their role at the make and how many were left. Host only, no key.
+Test: `a_compute_programs_light_role_at_make_is_what_its_container_says_and_nothing_without_one`.
+
+## 2026-12-18: the heap pass against vodka 0.7.7's, read side by side (nothing ported)
+
+Read at tag v0.7.7 (`crates/larp-gpu/src/draw.rs` `heap_buffers`, `run_heap_pass`,
+`HeapPassGate`; `descriptor/host.rs`; `host.rs`), GPL-3.0-or-later. The pass has the same
+shape in both: once a frame, on the translating thread of the first list that binds a program
+picking buffers from the view heap by index; no cap and no spreading of the slots looked at;
+the same fall-back to every slot at a heap's first pass and when a change log lost entries;
+logs of 262,144 entries in both; host copies made on the calling thread in both. Differences:
+
+1. vodka's pass never names its own slots for the next pass (`descriptor/host.rs`
+   `queue_buffer_change` skips `By::HeapPass`; credited there to iceboerg00/larp-amd
+   9fc9808c). Here the same fix is `CMAC_HEAP_PASS_OWN_SLOTS` (from larpcity/larp #2839),
+   off by default. Measured on the rig with it off: a pass over every slot at world entry
+   (232 ms, 86,807 views) and the next frame's pass over 82,650 of them again (40 ms).
+   With it on, two pairs of runs: the pass after the whole walk 8.5 and 8.3 ms over 300 to
+   400 views, against 39.7 and 39.6 ms; the whole walk itself stays 232 to 299 ms.
+   vodka's change set is also a lock-free bit set; ours a mutex over a hash set.
+2. The gate. vodka: `HeapPassGate::turn` with `LARP_HEAP_PASS_DEFER_WAIT` (on by default)
+   takes the pass's lock with `try_lock`; a list that finds a pass running does not wait, it
+   notes the pass owed and settles in `settle_before_close` (waits for it, or runs it, before
+   the list closes). Ours (`HeapPass::begin`): a list of the same frame returns at once and
+   never settles (what it reads of such buffers may be a pass old, a shortcut the file
+   names); a list of the next frame claims its frame and then waits on the lock while the
+   earlier pass runs. Design for a port, not written: keep the claim; replace the wait by
+   `try_lock`; on failure leave the claim undone (so a later list of that frame can run the
+   pass) or note it owed in the state, and settle where the list is closed. The settle needs
+   a call at list close, in files outside this work's set, and it removes a wait only when a
+   pass crosses a frame's end, which is the world-entry pass and not a cost in play.
+3. The refresh step. vodka queues every span's refresh under one hold of the list's deferred
+   lock (`HostList::defer_refresh_batch`, `DeferredRefreshBatch`), with a filter for copies
+   held lately; ours asks span by span. Ours skips an unwatched copy already refreshed this
+   frame (`Shadow::whole_due`), which vodka's does not have.
+4. vodka's copy lookup can fail and be tried again (`UploadUnavailable`: a first upload
+   refused is not kept as a null view); ours cannot.

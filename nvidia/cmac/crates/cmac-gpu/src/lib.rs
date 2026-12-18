@@ -207,6 +207,12 @@ pub mod smallcpu;
 mod memory;
 mod shadow;
 mod safecopy;
+// 2026-12-18. `CMAC_SAME_COUNT`: bytes sent to the copy queue again unchanged (a measurement).
+mod sameness;
+// 2026-12-18. `CMAC_FRAME_TRACE`: a line per present to a file (a measurement).
+mod frametrace;
+// 2026-12-18. `CMAC_THIN_HITCH_MS`: what list translation did in a frame that waited for it (a measurement).
+mod thinhitch;
 mod staging;
 #[cfg(feature = "diagnostics")]
 mod nullviews;

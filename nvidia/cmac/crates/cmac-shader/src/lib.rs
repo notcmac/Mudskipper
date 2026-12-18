@@ -158,6 +158,14 @@ pub fn scoped_sources() -> &'static [&'static str] {
 /// change what the translator makes; code does, and a line of code with a comment after it is kept whole,
 /// so its comment still counts. Changing this function changes every key once.
 pub fn code_of(source: &str) -> String {
+    // cmac-key:added-begin
+    // 2026-12-17. With every later switch off the keys hash the code as it was before the first of
+    // them ([`baseline_code_of`]): the code added for them does not run, and what the translator
+    // makes is what it made, so the translations a player keeps stay theirs.
+    if !later_on() {
+        return baseline_code_of(source);
+    }
+    // cmac-key:added-end
     let mut code = String::with_capacity(source.len());
     for line in source.lines() {
         let line = line.trim_end();
@@ -169,6 +177,203 @@ pub fn code_of(source: &str) -> String {
     }
     code
 }
+
+// cmac-key:added-begin
+// 2026-12-17. The later switches: ports from vodka 0.7.2 and after (skuza-oss/vodka,
+// GPL-3.0-or-later; the direct root bindings after @frizzynero's Whiskey v0.1.1) that change what
+// the translator makes, each off unless set. The owner's rule is that a new engine switch stays
+// opt-in until two warm drives back it, and that a player's kept translations are not made again
+// for code that does not run. So, unlike [`SWITCHES`] (whose names are hashed set or not, and
+// whose code is hashed with the rest), what belongs to a later switch is kept out of the keys
+// until one is on:
+//
+// - its code in a keyed source lies between a `// cmac-key:added-begin` line and a
+//   `// cmac-key:added-end` line, as this does, and [`baseline_code_of`] leaves those lines out;
+// - its own source files are in [`later_sources`], not in [`sources`];
+// - its name is in [`LATER_SWITCHES`], not in [`SWITCHES`].
+//
+// With one of [`LATER_GATES`] on, the keys hash every line ([`code_of`]) and [`later_key`]:
+// a translation made with a later switch never shares a key with one made without.
+// `tests/key_baseline.rs` holds the digests of the keyed code as it was (02d0170).
+
+/// The first and last line (trimmed) around code added for a later switch in a keyed source.
+pub const KEY_ADDED: [&str; 2] = ["// cmac-key:added-begin", "// cmac-key:added-end"];
+
+/// [`code_of`] of `source` as it was before the first later switch: without the lines between
+/// the [`KEY_ADDED`] lines.
+pub fn baseline_code_of(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut added = false;
+    for line in source.lines() {
+        let line = line.trim_end();
+        let text = line.trim_start();
+        if text == KEY_ADDED[0] {
+            added = true;
+        } else if text == KEY_ADDED[1] {
+            added = false;
+        }
+        if added || line.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        code.push_str(line);
+        code.push('\n');
+    }
+    code
+}
+
+/// The later switches a translation reads (`CMAC_...`), hashed into the keys only while one of
+/// [`LATER_GATES`] is on ([`later_key`]).
+pub const LATER_SWITCHES: &[&str] = &[
+    // Table constant views bound as root constant buffer views (`emit::promote`): the gate.
+    "CMAC_PROMOTE_BINDINGS",
+    // Which stages' constant views: all (unset), `cs`, `ps`, `0`, or program hashes.
+    "CMAC_PROMOTE_CBVS",
+    // `0`: a stage past its share of the root signature is not lowered again without them.
+    "CMAC_ROOT_BUDGET_GUARD",
+    // 2026-12-18. A promoted constant view's loads add the rows the host says its bytes begin
+    // past 256 bytes, so the host binds bytes off 256 bytes where they lie.
+    "CMAC_PROMOTE_CBV_ROWS",
+    // 2026-12-18. Which stages' textures and typed buffers of tables are read by register, as
+    // root descriptor tables of one view: none (unset), `1`, `cs`, `ps`, or program hashes.
+    "CMAC_PROMOTE_TABLE_SRVS",
+    // 2026-12-18. A stage whose planners left a candidate out for want of room is lowered
+    // again with the room counted from what the first lowering came out with.
+    "CMAC_PROMOTE_ROOM",
+    // 2026-12-18. The views that find no table of their own share one, a run of view slots
+    // the host fills with copies of them.
+    "CMAC_PROMOTE_BUNDLE",
+    "CMAC_PROMOTE_ROOT_SRVS",
+    // 2026-12-18. The 16-bit float results narrowed by the host's own conversion
+    // (`emit::half_host`): a gate of its own, nothing to do with promoted bindings.
+    "CMAC_F16_HOST",
+    // 2026-12-18. A mesh program of 64, 96 or 128 threads whose lanes never interact declares
+    // 32 and loops over its body (`emit::bitcode::opt::mesh_fold`): a gate of its own.
+    "CMAC_MESH_FOLD",
+];
+
+/// The later switches that turn a later feature on; the others of [`LATER_SWITCHES`] only shape
+/// one. On: set, and not empty, `0`, `off`, `false` or `no`.
+pub const LATER_GATES: &[&str] = &["CMAC_PROMOTE_BINDINGS", "CMAC_F16_HOST", "CMAC_MESH_FOLD"];
+
+/// Whether a later switch's value turns it on.
+pub fn later_value_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        !(v.is_empty()
+            || v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no"))
+    })
+}
+
+/// Whether the later switch `name` is on in this process's environment.
+pub fn later_gate_on(name: &str) -> bool {
+    later_value_on(std::env::var(name).ok().as_deref())
+}
+
+/// Whether any of [`LATER_GATES`] is on: read once, as the keys are made once.
+pub fn later_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| LATER_GATES.iter().any(|name| later_gate_on(name)))
+}
+
+/// The source files that belong to later switches alone: hashed by [`later_key`].
+pub fn later_sources() -> &'static [&'static str] {
+    &[include_str!("emit/lower/promote.rs"), include_str!("emit/bitcode/opt/mesh_fold.rs")]
+}
+
+/// What the keys take in beside the sources and [`SWITCHES`] while a later switch is on: every
+/// later switch as set, and the later sources' code. `None` with all of them off: the keys are
+/// then the ones they were.
+pub fn later_key() -> Option<[u8; 32]> {
+    later_key_for(later_on(), |name| std::env::var_os(name).map(|v| v.as_encoded_bytes().to_vec()))
+}
+
+/// [`later_key`] for the gates on or not and the switches as `value` gives them.
+pub fn later_key_for(on: bool, value: impl Fn(&str) -> Option<Vec<u8>>) -> Option<[u8; 32]> {
+    if !on {
+        return None;
+    }
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac later switches 1");
+    for name in LATER_SWITCHES {
+        hash.update(&(name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        match value(name) {
+            Some(value) => {
+                hash.update(&[1]);
+                hash.update(&(value.len() as u64).to_le_bytes());
+                hash.update(&value);
+            }
+            None => {
+                hash.update(&[0]);
+            }
+        }
+    }
+    for source in later_sources() {
+        let code = full_code_of(source);
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    Some(*hash.finalize().as_bytes())
+}
+
+/// Every line of code of `source`, the added ones too, whatever is switched on.
+fn full_code_of(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    for line in source.lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.trim_start().starts_with("//") {
+            continue;
+        }
+        code.push_str(line);
+        code.push('\n');
+    }
+    code
+}
+
+#[cfg(test)]
+#[test]
+fn code_added_for_a_later_switch_is_not_in_the_baseline_code() {
+    let before = "fn f() -> u32 {\n    1\n}\n";
+    let begin = KEY_ADDED[0];
+    let end = KEY_ADDED[1];
+    let after = format!("fn f() -> u32 {{\n    {begin}\n    if later() {{\n        return 2;\n    }}\n    {end}\n    1\n}}\n{begin}\nfn later() -> bool {{ false }}\n{end}\n");
+    assert_eq!(baseline_code_of(before), baseline_code_of(&after));
+    assert_eq!(baseline_code_of(before), "fn f() -> u32 {\n    1\n}\n");
+    assert_ne!(full_code_of(before), full_code_of(&after), "with a later switch on the added code is keyed");
+    // A marker with code on its line is a line of code, not a marker.
+    let inline = format!("fn f() -> u32 {{\n    let s = \"{begin}\";\n    1\n}}\n");
+    assert!(baseline_code_of(&inline).contains("let s"));
+    assert!(baseline_code_of(&inline).ends_with("    1\n}\n"));
+}
+
+#[cfg(test)]
+#[test]
+fn the_later_key_is_there_only_with_a_gate_on_and_moves_with_every_later_switch() {
+    let unset = |_: &str| None;
+    assert_eq!(later_key_for(false, unset), None);
+    assert_eq!(later_key_for(false, |_| Some(b"1".to_vec())), None);
+    let on = later_key_for(true, |n| (n == "CMAC_PROMOTE_BINDINGS").then(|| b"1".to_vec())).unwrap();
+    for name in LATER_SWITCHES.iter().filter(|n| **n != "CMAC_PROMOTE_BINDINGS") {
+        let with = later_key_for(true, |n| (n == "CMAC_PROMOTE_BINDINGS" || n == *name).then(|| b"1".to_vec())).unwrap();
+        assert_ne!(on, with, "{name}");
+    }
+    assert!(later_value_on(Some("1")) && later_value_on(Some("on")));
+    for off in ["", "0", "off", "OFF", "false", "no", " 0 "] {
+        assert!(!later_value_on(Some(off)), "{off:?}");
+    }
+    assert!(!later_value_on(None));
+    // No later switch is one the keys always hash, and every gate is a later switch.
+    for name in LATER_SWITCHES {
+        assert!(!SWITCHES.contains(name), "{name}");
+    }
+    for name in LATER_GATES {
+        assert!(LATER_SWITCHES.contains(name), "{name}");
+    }
+}
+// cmac-key:added-end
 
 #[cfg(test)]
 #[test]
