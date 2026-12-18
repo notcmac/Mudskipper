@@ -46,6 +46,10 @@ uint table_word_at(uint table_dw_base, uint entry_byte_off)
     return t_tables.Load(table_dw_base + (entry_byte_off >> 3u));
 }
 
+// 2026-12-15: temporal GI reuses the same six bind-time words as sampling,
+// with its own main CBV and motion vector slot. Keep all history reads.
+#include "gi_slots.hlsli"
+
 ByteAddressBuffer open_cbv_word(uint w, out uint base_off)
 {
     bool hi = (w >> 31u) != 0u;
@@ -130,7 +134,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 1. Load main CBV and screen-bounds early-out.
     uint cbMainBase;
-    ByteAddressBuffer cbMain = open_cbv_word(table_word_at(t1Base, 896u), cbMainBase);
+    ByteAddressBuffer cbMain = open_cbv_word(GI_MAIN(t1Base, 896u), cbMainBase);
     float4 screenParams = asfloat(cbMain.Load4(min(cbMainBase + 16u, RAW_MAX_OFFSET)));
     float2 maxCoord = screenParams.xy - 1.0f;
     if ((pixF.x > maxCoord.x) | (pixF.y > maxCoord.y))
@@ -146,17 +150,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
     ByteAddressBuffer camBuf = open_raw_word(table_word_at(t1Base, 0u), camBase);
 
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
-    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
+    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(GI_DEPTH(t0Base, 2752u), NULL_VIEW_SLOT)];
     float depth = depthTex.Load(int3(pix, 0)).x;
     bool doClear = (depth == 0.0f);
     if (!doClear)
     {
         uint cbTileBase;
-        ByteAddressBuffer cbTile = open_cbv_word(table_word_at(t0Base, 3936u), cbTileBase);
+        ByteAddressBuffer cbTile = open_cbv_word(GI_TILE(t0Base, 3936u), cbTileBase);
         uint2 tileEnable = cbTile.Load2(min(cbTileBase + 2520u, RAW_MAX_OFFSET)); // +2512 .zw
         if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
         {
-            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
+            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(GI_MASK(t0Base, 1792u), NULL_VIEW_SLOT)];
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
         }
     }
@@ -203,8 +207,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     Texture2D<float4> gbufNormTex  = ResourceDescriptorHeap[min(tab1_032.y, NULL_VIEW_SLOT)];
     Texture2D<float4> gbufRoughTex = ResourceDescriptorHeap[min(tab1_128.z, NULL_VIEW_SLOT)];
     Texture2D<float4> curDiffTex   = ResourceDescriptorHeap[min(tab1_384.w, NULL_VIEW_SLOT)];
-    Texture2D<float4> gbufMatTex   = ResourceDescriptorHeap[min(table_word_at(t0Base, 1856u), NULL_VIEW_SLOT)];
-    Texture2D<float4> mvTex        = ResourceDescriptorHeap[min(table_word_at(t0Base, 2080u), NULL_VIEW_SLOT)];
+    Texture2D<float4> gbufMatTex   = ResourceDescriptorHeap[min(GI_MATERIAL(t0Base, 1856u), NULL_VIEW_SLOT)];
+    Texture2D<float4> mvTex        = ResourceDescriptorHeap[min(GI_AUX(t0Base, 2080u), NULL_VIEW_SLOT)];
 
     uint expBase;
     ByteAddressBuffer expBuf = open_raw_word(table_word_at(t0Base, 736u), expBase);
@@ -277,8 +281,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
         Texture2D<float4> prevMetaTex  = ResourceDescriptorHeap[min(tab1_128.x, NULL_VIEW_SLOT)];
 
         float4 gPrevDepth = abs(prevDepthTex.GatherRed(s0, gatherUV));
+#ifndef CMAC_GI_SLOTS_V2
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
+#endif
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
 
         // Reproject current position through previous view-projection to gauge parallax speed.
@@ -329,8 +335,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float4 disocc = select(tapClass == surfaceClass, saturate(relDz * depthRejScale), 1.0f);
         float accNormalConf = 0.0f;
 
+#ifdef CMAC_GI_SLOTS_V2
+        // 2026-12-15: this pass enables normal rejection per dispatch.
+        // Skip both previous-normal gathers when all taps ignore normals.
+        [branch]
+#endif
         if (normalRejParam > 0.0f)
         {
+#ifdef CMAC_GI_SLOTS_V2
+            float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
+            float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
+#endif
             float4 ex = mad(gPrevNormX, 2.0f, -1.0f);
             float4 ey = mad(gPrevNormY, 2.0f, -1.0f);
             float4 nz = 1.0f - abs(ex) - abs(ey);

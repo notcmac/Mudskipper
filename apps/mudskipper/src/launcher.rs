@@ -9,6 +9,9 @@ mod backup;
 mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
+// 2026-12-17. Ready Check opens the local installer for optional components.
+mod addons;
+mod components;
 /// The Console page's lines (2026-12-10, the launcher rework).
 mod console;
 /// A failed run's likely cause in plain words, from its exit code and the
@@ -25,6 +28,8 @@ mod legacy;
 mod memory;
 /// The PC Checks page's checks of this PC (2026-12-10, the launcher rework).
 mod pcchecks;
+// 2026-12-17. Optional local Discord presence only while Play is active.
+mod presence;
 /// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
 mod recommend;
@@ -932,6 +937,8 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    // Play without mods, from Play settings: this start alone (2026-12-18).
+    let c = if jobs.contains(&Job::Play) { window::for_this_start(c) } else { c };
     // The saves choice is this Play's alone (2026-12-12, `saves`): turned off
     // for the next as this one starts; this one keeps it in `c`.
     if jobs.contains(&Job::Play) && (c.fresh_game || c.import_save) {
@@ -950,6 +957,10 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     // (`MUD_WARM_FOLD`: Translate and Warm (used) in one process.)
     let fold = foldable(&jobs) && warm_fold(&c);
     std::thread::spawn(move || {
+        // VISE's kit in place before either engine starts it (2026-12-18).
+        if jobs.contains(&Job::Play) {
+            window::library::vise_ready();
+        }
         let (mut code, mut last) = (0u32, Job::Play);
         let mut prep_idx = 0usize;
         // Warm (used) ran in the Translate process just before.
@@ -1080,6 +1091,11 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm
     // Mudskipper(1), merged 2026-12-06): cmac's engine plays (`cmac`), and
     // Mudskipper's shader and pipeline jobs, which cmac does not read, are
     // passed over. Mudskipper where cmac's files are not found.
+    // 2026-12-17. End presence on every Play exit, including a failed start.
+    let _presence = if job == Job::Play {
+        presence::set_enabled(presence::wanted(c));
+        presence::playing()
+    } else { None };
     if cmac::chosen(c) {
         match cmac::find(&here) {
             Ok(engine) if job == Job::Play => {
@@ -1817,6 +1833,8 @@ fn choose_language() {
 
 /// Shows the launcher until it is closed.
 pub(crate) fn run() -> Result<()> {
+    // 2026-12-17. This local kit must never replace itself with a public build.
+    update::set_trial_override(option_env!("MUD_COMPONENTS_HASH").is_some() || std::env::var_os("MUD_NV_TRIAL").is_some());
     // The CMAC Engine's files and saved names under its own name, once, before anything reads them
     // (2026-12-12: the user asked for the engine's old name gone everywhere, its local data too).
     if let Ok(home) = home() {

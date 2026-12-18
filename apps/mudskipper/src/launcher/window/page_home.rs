@@ -38,11 +38,14 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK};
 
 use super::super::choices::Choices;
-use super::kit::{BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, TEAL, Ui, with_alpha};
+use super::kit::{AMBER, BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, TEAL, Ui, with_alpha};
 
 // The numbers of the page's clickable places (`click` gets them back).
 /// Browse for the game, and "Change" once it is chosen.
 const BROWSE: u32 = 1;
+/// The updater's button (2026-12-18): Check for updates, Install, Retry or
+/// Restart now, as the updater stands.
+const UPDATE: u32 = 2;
 // (2, "Change" on the "Next run" card, went with the card to the left panel
 // on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
 // the line of state, went with that line, 2026-12-11; 10 and 11, the engine
@@ -74,6 +77,14 @@ const TAG_H: i32 = 20;
 /// never moves when the theme is turned on or off.
 const CREDIT_ABOVE: i32 = 6;
 const CREDIT_H: i32 = 18;
+/// The launcher's updater under the credit (2026-12-18, the launcher revamp,
+/// from vodka's updater card): the room above it and its height.
+const UPDATE_ABOVE: i32 = 14;
+const UPDATE_H: i32 = 36;
+/// The engine's version on the NVIDIA engine's tag (2026-12-18, the owner:
+/// "NVIDIA engine · 2.0", without the trial's mode; 2.0 since 2026-12-18,
+/// the owner: "let's go 2.0").
+const NV_VERSION: &str = "2.0";
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
@@ -97,6 +108,47 @@ struct View {
     /// its maker is credited under the hero while it is (2026-12-12 late
     /// evening, [`CREDIT_H`]).
     theme: bool,
+    /// The launcher's updater, as it stands (2026-12-18).
+    update: Updater,
+    /// The last session, beside the game's row (2026-12-18, `super::session`).
+    session: Option<super::session::Session>,
+}
+
+/// Where the launcher's own update stands, for the updater under the hero
+/// (2026-12-18; super::super::update).
+#[derive(Clone, Debug, PartialEq)]
+enum Updater {
+    /// Updates are off (update::LIVE): the version alone.
+    Off,
+    Idle,
+    Checking,
+    UpToDate,
+    Newer(String),
+    /// The version, bytes so far and in all.
+    Downloading(String, u64, u64),
+    Ready(String),
+    CheckFailed,
+    InstallFailed,
+}
+
+impl Updater {
+    /// As the updater module has it now. Safe in `draw`.
+    fn now() -> Updater {
+        use super::super::update::{self, Seen};
+        if !update::LIVE {
+            return Updater::Off;
+        }
+        match update::seen() {
+            Seen::NotYet => Updater::Idle,
+            Seen::Checking => Updater::Checking,
+            Seen::UpToDate => Updater::UpToDate,
+            Seen::Newer(_) if update::install_failed() => Updater::InstallFailed,
+            Seen::Newer(release) => Updater::Newer(release.version),
+            Seen::Failed => Updater::CheckFailed,
+            Seen::Downloading => update::progress().map_or(Updater::Downloading(String::new(), 0, 0), |(v, done, total)| Updater::Downloading(v, done, total)),
+            Seen::Ready(version) => Updater::Ready(version),
+        }
+    }
 }
 
 impl View {
@@ -105,10 +157,29 @@ impl View {
     fn of(c: &Choices) -> View {
         View {
             engine_tag: super::engine_tag(c),
-            version: super::version(),
+            // 2026-12-17. Keep the requested comparison visible even if
+            // the stored frame cap and generation settings differ.
+            // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
+            // or frame cap in it; Mudskipper's own engine keeps its version.)
+            version: if super::super::cmac::chosen(c) { NV_VERSION } else { super::version() },
             game: super::game_chosen(c).then(|| c.exe.clone()),
             theme: c.theme_tune,
+            update: Updater::now(),
+            session: super::session::last(),
         }
+        .sampled()
+    }
+
+    /// The window's pictures show a last session (no log is read in tests).
+    #[cfg(test)]
+    fn sampled(self) -> View {
+        let session = super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, low: Some(40.0) };
+        View { session: self.session.or(Some(session)), ..self }
+    }
+
+    #[cfg(not(test))]
+    fn sampled(self) -> View {
+        self
     }
 }
 
@@ -125,6 +196,8 @@ struct Stack {
     tag: i32,
     /// The opening theme's credit's top (2026-12-12 late evening).
     credit: i32,
+    /// The updater's top (2026-12-18).
+    update: i32,
     /// Where the column ends.
     end: i32,
 }
@@ -136,7 +209,7 @@ struct Stack {
 /// choice, with CMAC for AMD, the same day.)
 fn stack(top: i32, room: i32) -> Stack {
     // (The opening theme's credit under the tag since 2026-12-12 late evening.)
-    let words = NAME_ABOVE + NAME_H + TAG_H + CREDIT_ABOVE + CREDIT_H;
+    let words = NAME_ABOVE + NAME_H + TAG_H + CREDIT_ABOVE + CREDIT_H + UPDATE_ABOVE + UPDATE_H;
     let band = LOGO_TO - LOGO_FROM;
     let side = (((room - 2 * EDGE - words) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
     let seen = (side as f32 * band).round() as i32;
@@ -145,7 +218,8 @@ fn stack(top: i32, room: i32) -> Stack {
     let name = from + seen + NAME_ABOVE;
     let tag = name + NAME_H;
     let credit = tag + TAG_H + CREDIT_ABOVE;
-    Stack { side, seen, top: from, name, tag, credit, end: from + all }
+    let update = credit + CREDIT_H + UPDATE_ABOVE;
+    Stack { side, seen, top: from, name, tag, credit, update, end: from + all }
 }
 
 /// Where everything on the page stands (2026-12-11): the hero's column in
@@ -209,11 +283,57 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
 /// the left panel, 2026-12-11.)
 fn paint(ui: &mut Ui, area: Rect, v: &View) {
     let w = area[2] - 2 * PAGE_PAD;
-    let row_h = step_height(ui, w, v.game.is_some());
+    // (Beside the last session's card, two lines high, 2026-12-18.)
+    let with_session = v.game.is_some() && v.session.is_some();
+    let row_h = if with_session { SESSION_H } else { step_height(ui, w, v.game.is_some()) };
     let l = layout(area, row_h);
 
     hero(ui, l.x, l.column_w, &l.stack, v);
-    step(ui, l.row, v);
+    updater(ui, l.x + l.column_w / 2, l.stack.update, &v.update);
+    match (&v.session, with_session) {
+        (Some(session), true) => {
+            let [x, y, w, h] = l.row;
+            let session_w = (w * 9 / 20).min(SESSION_W);
+            step(ui, [x, y, w - session_w - 12, h], v);
+            last_session(ui, [x + w - session_w, y, session_w, h], session);
+        }
+        _ => step(ui, l.row, v),
+    }
+}
+
+/// The last session's card's height and its widest (2026-12-18).
+const SESSION_H: i32 = 64;
+const SESSION_W: i32 = 440;
+
+/// The last session (2026-12-18, `super::session`): when it began, then how
+/// long it ran, its average frame rate and its slowest 5%, as the engine
+/// logged them.
+fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session) {
+    use mudskipper_core::i18n::format as tf;
+    let [x, y, w, h] = at;
+    ui.c.round_argb(at, RADIUS, 0x08ffffff);
+    ui.c.stroke_round_argb(at, RADIUS, 1.0, 0x14ffffff);
+    ui.icon(Icon::Clock, [x + 16, y, 22, h], 14, ROSE);
+    let (left, room) = (x + 50, w - 50 - 16);
+    let title = t("launcher.home.session.title");
+    let title_w = ui.c.text_width(title, 13, 600);
+    line(ui, title, [left, y + 11, title_w + 2, 20], 13, 600, SUBTEXT, LINE);
+    line(ui, &s.began, [left + title_w + 10, y + 12, room - title_w - 10, 20], 12, 400, FAINT, LINE);
+    let minutes = s.seconds / 60;
+    let played = if minutes >= 60 { tf("launcher.home.session.hours", &[&(minutes / 60), &(minutes % 60)]) } else { tf("launcher.home.session.minutes", &[&minutes.max(1)]) };
+    let mut parts = vec![played, tf("launcher.home.session.average", &[&format!("{:.0}", s.average)])];
+    if let Some(low) = s.low {
+        parts.push(tf("launcher.home.session.low", &[&format!("{low:.0}")]));
+    }
+    // (Where a language's line is longer than the card, the slowest 5% is
+    // left out rather than cut.)
+    let mut stats = parts.join("  \u{b7}  ");
+    while parts.len() > 2 && ui.c.text_width(&stats, 13, 400) > room {
+        parts.pop();
+        stats = parts.join("  \u{b7}  ");
+    }
+    let stats_w = ui.c.text_width(&stats, 13, 400);
+    line(ui, &stats, [left, y + 33, stats_w.min(room) + 2, 20], 13, 400, INK, LINE);
 }
 
 /// The hero, in the middle of the column from `x`, `w` wide: the logo over
@@ -275,6 +395,55 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
         let from = cx - (label_w + 5 + by_w) / 2;
         line(ui, label, [from, s.credit, label_w + 2, CREDIT_H], 12, 400, DIM, LINE);
         line(ui, &by, [from + label_w + 5, s.credit, by_w + 2, CREDIT_H], 12, 600, SUBTEXT, LINE);
+    }
+}
+
+/// The launcher's updater, centred on `cx` from `y` (2026-12-18, the launcher
+/// revamp; from vodka's (skuza-oss/vodka, GPL-3.0-or-later) updater card,
+/// `launcher/src/updates.ts`): a quiet pill with where the update stands and
+/// its one button. The version running and Check for updates; checking; up
+/// to date with Check again; a newer one with Install; downloading with its
+/// bar; ready with Restart now; a failed check or install with Retry.
+fn updater(ui: &mut Ui, cx: i32, y: i32, u: &Updater) {
+    use mudskipper_core::i18n::format as tf;
+    let running = tf("launcher.home.update.running", &[&super::version()]);
+    let (icon, tint, text, button): (Option<Icon>, u32, String, Option<(Button, bool)>) = match u {
+        Updater::Off => (None, DIM, running, None),
+        Updater::Idle => (Some(Icon::Sync), DIM, running, Some((Button::link(t("launcher.home.update.check")), false))),
+        Updater::Checking => (Some(Icon::Sync), DIM, t("launcher.home.update.checking").to_owned(), None),
+        Updater::UpToDate => (Some(Icon::Check), TEAL, format!("{running}  \u{b7}  {}", t("launcher.home.update.up_to_date")), Some((Button::link(t("launcher.home.update.again")), false))),
+        Updater::Newer(v) => (Some(Icon::Down), ROSE, tf("launcher.home.update.newer", &[v]), Some((Button::primary(t("launcher.home.update.install")), true))),
+        Updater::Downloading(v, done, total) => {
+            let mb = |b: &u64| (b >> 20).to_string();
+            (Some(Icon::Down), ROSE, tf("launcher.home.update.downloading", &[v, &mb(done), &mb(total)]), None)
+        }
+        Updater::Ready(v) => (Some(Icon::Check), TEAL, tf("launcher.home.update.ready", &[v]), Some((Button::primary(t("launcher.home.update.restart")), true))),
+        Updater::CheckFailed => (Some(Icon::Warning), AMBER, t("launcher.home.update.failed").to_owned(), Some((Button::link(t("launcher.home.update.retry")), false))),
+        Updater::InstallFailed => (Some(Icon::Warning), AMBER, t("launcher.home.update.install_failed").to_owned(), Some((Button::secondary(t("launcher.home.update.retry")), true))),
+    };
+    let text_w = ui.c.text_width(&text, 13, 600);
+    let icon_w = if icon.is_some() { 24 } else { 0 };
+    // (A button with a ground of its own stands 4 in from the pill's end; a
+    // link as far in as the text.)
+    let (button_w, end) = button.as_ref().map_or((0, 14), |(b, filled)| (ui.button_w(b), if *filled { 4 } else { 14 }));
+    let downloading = matches!(u, Updater::Downloading(..));
+    let w = (14 + icon_w + text_w + if button_w > 0 { 16 + button_w } else { 0 } + end).max(if downloading { 328 } else { 0 });
+    let at = [cx - w / 2, y, w, UPDATE_H];
+    ui.c.round_argb(at, UPDATE_H / 2, 0x0cffffff);
+    ui.c.stroke_round_argb(at, UPDATE_H / 2, 1.0, 0x1cffffff);
+    let mut x = at[0] + 14;
+    let text_y = if downloading { y - 4 } else { y };
+    if let Some(icon) = icon {
+        ui.icon(icon, [x, text_y, 16, UPDATE_H], 12, tint);
+        x += icon_w;
+    }
+    line(ui, &text, [x, text_y - 1, text_w + 2, UPDATE_H], 13, 600, if tint == DIM { SUBTEXT } else { INK }, LINE);
+    if let Updater::Downloading(_, done, total) = u {
+        let ratio = (*total > 0).then(|| (*done as f32 / *total as f32).clamp(0.0, 1.0));
+        ui.progress([at[0] + 14, y + UPDATE_H - 11, w - 28, 4], ratio, false);
+    }
+    if let Some((b, _)) = button {
+        ui.button([at[0] + w - end - button_w, y + 4, button_w, UPDATE_H - 8], &b, UPDATE);
     }
 }
 
@@ -378,8 +547,10 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     let _ = c;
     // (SETTINGS, the card's "Change", is the left panel's since 2026-12-11:
     // Browse is the page's one place.)
-    if id == BROWSE {
-        super::browse(window);
+    match id {
+        BROWSE => super::browse(window),
+        UPDATE => super::update_pressed(window),
+        _ => {}
     }
 }
 
@@ -585,8 +756,25 @@ mod tests {
         for (card, maker) in [("nv", Maker::NvidiaRtx), ("amd", Maker::Amd), ("other", Maker::Other)] {
             all.push((format!("{card}-ready"), view(maker, true)));
             all.push((format!("{card}-choose"), view(maker, false)));
+            // The last session beside the game (2026-12-18).
+            let session = super::super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, low: Some(40.0) };
+            all.push((format!("{card}-session"), View { session: Some(session), ..view(maker, true) }));
             // (The Series S's own state, the longest "Next run", went with
             // the card to the left panel, 2026-12-11.)
+        }
+        // The updater in each of its states (2026-12-18).
+        for (name, update) in [
+            ("idle", Updater::Idle),
+            ("checking", Updater::Checking),
+            ("up-to-date", Updater::UpToDate),
+            ("newer", Updater::Newer("2.0.0".into())),
+            ("downloading", Updater::Downloading("2.0.0".into(), 31 << 20, 74 << 20)),
+            ("ready", Updater::Ready("2.0.0".into())),
+            ("check-failed", Updater::CheckFailed),
+            ("install-failed", Updater::InstallFailed),
+            ("off", Updater::Off),
+        ] {
+            all.push((format!("update-{name}"), View { update, ..view(Maker::NvidiaRtx, true) }));
         }
         all
     }
@@ -633,7 +821,7 @@ mod tests {
         // The lines follow each other, none over another.
         for s in [roomy.stack, layout(AREA, 80).stack, stack(0, 400)] {
             // (The opening theme's credit under the tag, 2026-12-12 late evening.)
-            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + TAG_H <= s.credit && s.credit + CREDIT_H <= s.end, "{s:?}");
+            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + TAG_H <= s.credit && s.credit + CREDIT_H <= s.update && s.update + UPDATE_H <= s.end, "{s:?}");
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
         assert_eq!(stack(0, 100).side, LOGO_LEAST, "never smaller than its least");
@@ -664,7 +852,8 @@ mod tests {
         // No card has an engine to choose since 2026-12-11 (CMAC for AMD
         // removed), and "Next run" with its way to Settings is the left
         // panel's since the same day: Home's only place is Browse.
-        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE)));
+        // (And the updater's button since 2026-12-18.)
+        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE)));
         for n in 0..=3 {
             sample(n);
             let (tables, _) = picture(&format!("home-sample-{n}"), None, AREA, Of::Choices(&amd));

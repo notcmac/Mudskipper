@@ -83,6 +83,11 @@ pub(crate) struct Record {
 
 impl Record {
     pub(crate) fn new(stream: bool) -> Record {
+        // Rev 6, 2026-12-15. All but four of 81,062 stream records fit
+        // 768 bytes in the current catalog. Larger streams still grow.
+        if stream && crate::rev5::states() {
+            return Record { shaders: Vec::with_capacity(2 * 9), count: 0, state: Some(Vec::with_capacity(768)) };
+        }
         Record { shaders: Vec::new(), count: 0, state: stream.then(Vec::new) }
     }
 
@@ -101,14 +106,35 @@ impl Record {
     /// # Safety
     /// `at` points at a whole subobject of type `kind`, `size` bytes long.
     pub(crate) unsafe fn subobject(&mut self, kind: u32, at: *const u8, size: usize) {
+        // Rev 6, 2026-12-15. Write each accepted field once. The existing
+        // serializer and the trial use the same normalized input names.
+        // SAFETY: the caller keeps the whole subobject alive for this call.
+        unsafe { self.append_subobject(kind, at, size, crate::rev5::states()) };
+    }
+
+    /// 2026-12-15. Direct mode fills the length after writing the payload
+    /// instead of allocating an intermediate vector per subobject.
+    /// # Safety
+    /// Same valid subobject and input layout pointers as subobject().
+    unsafe fn append_subobject(&mut self, kind: u32, at: *const u8, size: usize, direct: bool) {
         let Some(state) = &mut self.state else { return };
-        let mut data = Vec::new();
+        let start = state.len();
+        let mut temporary = Vec::new();
+        let data = if direct {
+            state.extend_from_slice(&kind.to_le_bytes());
+            state.extend_from_slice(&0u32.to_le_bytes());
+            &mut *state
+        } else {
+            &mut temporary
+        };
         if kind == INPUT_LAYOUT {
             // SAFETY: an input layout's description lies at +8; its
             // elements and their names are the title's, alive for the call.
             unsafe {
                 let layout = at.add(8).cast::<D3D12_INPUT_LAYOUT_DESC>().read_unaligned();
                 if layout.pInputElementDescs.is_null() {
+                    // 2026-12-15. An ignored layout must leave no partial header.
+                    state.truncate(start);
                     return;
                 }
                 let elements = std::slice::from_raw_parts(layout.pInputElementDescs, layout.NumElements as usize);
@@ -133,9 +159,14 @@ impl Record {
             // SAFETY: the caller's subobject; its data begins at +4.
             data.extend_from_slice(unsafe { std::slice::from_raw_parts(at.add(4), size.saturating_sub(4)) });
         }
-        state.extend_from_slice(&kind.to_le_bytes());
-        state.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        state.extend_from_slice(&data);
+        if direct {
+            let len = (state.len() - start - 8) as u32;
+            state[start + 4..start + 8].copy_from_slice(&len.to_le_bytes());
+        } else {
+            state.extend_from_slice(&kind.to_le_bytes());
+            state.extend_from_slice(&(temporary.len() as u32).to_le_bytes());
+            state.extend_from_slice(&temporary);
+        }
     }
 
     fn body(&self) -> Vec<u8> {
@@ -153,6 +184,9 @@ impl Record {
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Noted {
+    // 2026-12-15: vodka PR #2874 (2ba0378, GPL-3.0-or-later). Share the
+    // validated catalog, so warm draws need no second copy of each body.
+    indexed: Option<Arc<HashSet<PipelineKey>>>,
     keys: HashSet<PipelineKey>,
     fresh: Vec<(PipelineKey, Vec<u8>)>,
     shaders: HashSet<String>,
@@ -166,9 +200,13 @@ pub(super) struct Noted {
 impl Noted {
     pub(super) fn note(&mut self, key: PipelineKey, record: &Record, shaders: &[Arc<Shader>]) {
         if self.keys.insert(key) {
-            self.fresh.push((key, record.body()));
+            if !self.indexed.as_ref().is_some_and(|keys| keys.contains(&key)) {
+                self.fresh.push((key, record.body()));
+            }
+            // The shader store may need repairs even for a known description.
             for shader in shaders {
-                if self.shaders.insert(shader.hash.clone()) {
+                if !self.shaders.contains(&shader.hash) {
+                    self.shaders.insert(shader.hash.clone());
                     self.fresh_shaders.push(Arc::clone(shader));
                 }
             }
@@ -235,7 +273,10 @@ pub(crate) fn waiting() -> bool {
 /// graphics pipelines draws asked for.
 #[cfg_attr(test, derive(PartialEq, Debug))]
 pub(super) struct Disk {
-    keys: HashSet<PipelineKey>,
+    // 2026-12-15: appended keys are already unique for the process in Noted.
+    // Count only completed appends, so the shared index stays immutable.
+    keys: Arc<HashSet<PipelineKey>>,
+    appended: usize,
     whole: u64,
     shaders: HashSet<String>,
     shaders_whole: u64,
@@ -328,7 +369,8 @@ impl Disk {
         drop(catalog);
         let (shaders, shaders_whole) = shader_index(&dir.join(SHADERS_FILE))?;
         Ok(Self {
-            keys,
+            keys: Arc::new(keys),
+            appended: 0,
             whole,
             shaders,
             shaders_whole,
@@ -408,7 +450,8 @@ impl Disk {
         // is a clippy finding here.)
         let ListedRead { keys, whole, shaders, shaders_whole, fingerprints, .. } = read;
         Ok(Self {
-            keys,
+            keys: Arc::new(keys),
+            appended: 0,
             whole,
             shaders,
             shaders_whole,
@@ -598,6 +641,14 @@ fn save_to(
             }
         },
     };
+    // 2026-12-15: CMAC rechecks a seed's fingerprints on first save.
+    // Never publish the seed earlier. Race arrivals still go through the
+    // normal filter below, and a failed append can retry its original body.
+    if let Some(batch) = noted.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        && batch.indexed.is_none()
+    {
+        batch.indexed = Some(Arc::clone(&disk.keys));
+    }
     let (new_shaders, already_stored): (Vec<_>, Vec<_>) =
         fresh_shaders.into_iter().partition(|s| !disk.shaders.contains(&s.hash));
     let new: Vec<_> = fresh.into_iter().filter(|(key, _)| !disk.keys.contains(key)).collect();
@@ -628,7 +679,8 @@ fn save_to(
         }
     }
     let count = new.len();
-    disk.keys.extend(new.into_iter().map(|(key, _)| key));
+    disk.appended += count;
+    drop(new);
     if !new_quads.is_empty() {
         match append_quads(&dir.join(QUADS_FILE), &new_quads) {
             Ok(()) => disk.quads.extend(new_quads),
@@ -645,7 +697,7 @@ fn save_to(
         }
         disk.drawn.extend(new_drawn);
     }
-    Some(Ok((count, disk.keys.len())))
+    Some(Ok((count, disk.keys.len() + disk.appended)))
 }
 
 fn append_quads(path: &Path, keys: &[PipelineKey]) -> io::Result<()> {
@@ -948,7 +1000,8 @@ pub(super) fn index_shaders() {
 }
 
 pub(super) fn load_shader_bytes_in(dir: &Path, target: u64) -> Option<Vec<u8>> {
-    load_shader_bytes_with(dir, target, super::shed_dxil_enabled())
+    // (Through the index too with `CMAC_CONTAINER_INDEX=1`, 2026-12-18: `super::container_index`.)
+    load_shader_bytes_with(dir, target, super::shed_dxil_enabled() || super::container_index())
 }
 
 /// [`load_shader_bytes_in`], through the index first if `indexed`.
@@ -1067,6 +1120,17 @@ impl<'a> ListedShaders<'a> {
             s
         });
         Some(shader.clone())
+    }
+
+    /// Rev 6, 2026-12-15. Keep exactly the requested shader slots. Most
+    /// catalog entries have just one or two stages. Preserve first resolution
+    /// order, including a missing container partway through a recipe.
+    fn resolve_exact(&mut self, stages: &[(&'static str, u64)]) -> Option<Vec<Arc<Shader>>> {
+        let mut shaders = Vec::with_capacity(stages.len());
+        for &(stage, hash) in stages {
+            shaders.push(self.resolve(stage, hash)?);
+        }
+        Some(shaders)
     }
 
     #[cfg(test)]
@@ -1393,9 +1457,15 @@ pub(crate) fn read_listed(
     let list_fingerprint = catalog_fingerprint(&list_catalog);
     let mut states = GraphicsStates::default();
     let (mut keys, mut without_shader) = (HashSet::new(), 0);
+    // 2026-12-15. The optional replay path avoids a spare allocation tail
+    // on every warmed record, including ones whose disk blob is skipped.
+    let exact = crate::rev5::warmup();
     let whole = visit_listed(list_catalog.bytes(), |listed| {
-        let shaders: Option<Vec<Arc<Shader>>> =
-            listed.shaders().iter().map(|&(stage, hash)| stored.resolve(stage, hash)).collect();
+        let shaders = if exact {
+            stored.resolve_exact(listed.shaders())
+        } else {
+            listed.shaders().iter().map(|&(stage, hash)| stored.resolve(stage, hash)).collect()
+        };
         let (graphics, described) = listed.graphics_cached(&mut states);
         let Some(shaders) = shaders else {
             keys.insert(listed.key_with(described));
@@ -2031,6 +2101,25 @@ mod tests {
         for _ in 0..2 { assert!(Arc::ptr_eq(&live, &stored.resolve_hex("pixel", &live.hash).unwrap())); }
     }
 
+    /// Rev 6, 2026-12-15. Exact-sized replay preserves order, references
+    /// and the missing-shader fallback even for unusual stage counts.
+    #[test]
+    fn exact_replay_preserves_stage_order_and_missing_records() {
+        let (file, bodies) = synthetic_store(5);
+        let (mut stored, _) = ListedShaders::new(&file);
+        let stage = |i: usize| ("pixel", short_hash(blake3::hash(&bodies[i])));
+        let ids = [stage(2), stage(1), stage(4), stage(3), stage(2)];
+        for length in 0..=ids.len() {
+            let shaders = stored.resolve_exact(&ids[..length]).unwrap();
+            assert_eq!(shaders.len(), length);
+            for (s, &(name, hash)) in shaders.iter().zip(&ids) {
+                assert!(Arc::ptr_eq(s, &stored.resolve(name, hash).unwrap()));
+            }
+        }
+        let absent = ("vertex", short_hash(blake3::hash(b"absent from exact replay")));
+        assert!(stored.resolve_exact(&[stage(1), absent, stage(2)]).is_none());
+    }
+
     #[test]
     fn drawn_pipeline_keys_save_deduplicate_and_reload() {
         let dir = std::env::temp_dir().join(format!(
@@ -2156,6 +2245,23 @@ mod tests {
             assert!(expected.read(9, mask_sub.as_ptr()));
         }
         assert_ne!(expected.describe(), default_desc, "describe cache must invalidate on mutation");
+
+        // Rev 6, 2026-12-15. Check byte-for-byte compatibility across
+        // a scalar, an ignored null layout, a valid layout and a repeated mask.
+        let serialized = |direct| {
+            let mut record = Record::new(true);
+            let empty = [0u64; 3];
+            // SAFETY: the two fixed arrays cover the fields read and the
+            // live layout above owns the element and semantic name.
+            unsafe {
+                record.append_subobject(9, mask_sub.as_ptr(), 8, direct);
+                record.append_subobject(INPUT_LAYOUT, empty.as_ptr().cast(), 24, direct);
+                record.append_subobject(INPUT_LAYOUT, layout_sub.as_ptr().cast(), 24, direct);
+                record.append_subobject(9, mask_sub.as_ptr(), 8, direct);
+            }
+            record.body()
+        };
+        assert_eq!(serialized(true), serialized(false));
 
         // Record two recipes with the same graphics state bytes and one with a different mask.
         let mut rec_a = Record::new(true);
@@ -2453,6 +2559,38 @@ mod seed_tests {
         }
     }
 
+    // 2026-12-15: a validated key skips only its body. A missing shader
+    // still reaches the store, and a distinct late key still gets a record.
+    #[test]
+    fn validated_catalog_keeps_missing_shader_repairs() {
+        let dir = temp_dir("validated-body");
+        let body = body(&[(1, 1)], false);
+        std::fs::write(dir.join(FILE), file_of(TAG, &[&body], None)).unwrap();
+        let mut disk = Some(Disk::read(&dir).unwrap());
+        let known = *disk.as_ref().unwrap().keys.iter().next().unwrap();
+        let noted = Mutex::new(Some(Noted { fresh: vec![(known, body)], ..Noted::default() }));
+        assert!(matches!(save_in_dir(&dir, &mut disk, &noted), Some(Ok((0, 1)))));
+        let shader = super::super::shader("pixel", b"repair this container");
+        let mut record = Record::new(false);
+        record.shader(&shader);
+        {
+            let mut slot = noted.lock().unwrap();
+            let batch = slot.as_mut().unwrap();
+            batch.note(known, &record, std::slice::from_ref(&shader));
+            assert!(batch.fresh.is_empty());
+            assert_eq!(batch.fresh_shaders.len(), 1);
+            let late = PipelineKey([0xa3; 16]);
+            for _ in 0..2 {
+                batch.note(late, &record, std::slice::from_ref(&shader));
+            }
+            assert_eq!(batch.fresh.len(), 1);
+            assert_eq!(batch.fresh_shaders.len(), 1);
+        }
+        assert!(matches!(save_in_dir(&dir, &mut disk, &noted), Some(Ok((1, 2)))));
+        assert!(Disk::read(&dir).unwrap().shaders.contains(&shader.hash));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Another cmac instance sharing the cache folder appends between this
     /// one's start (the seed) and its first save: the save keeps those
     /// records, as one that read the files itself would.
@@ -2478,7 +2616,7 @@ mod seed_tests {
             assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), file_of(TAG, &after, None), "{grown}");
             let disk = disk.unwrap();
             assert!(disk.seed.is_none(), "{grown}: checked once");
-            assert_eq!(disk.keys.len(), after.len(), "{grown}");
+            assert_eq!(disk.keys.len() + disk.appended, after.len(), "{grown}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

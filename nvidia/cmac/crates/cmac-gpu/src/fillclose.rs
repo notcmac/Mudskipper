@@ -15,8 +15,23 @@
 //! recording context before it closes the list (the premise; the check
 //! below counts it).
 
-#[cfg(feature = "diagnostics")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+// Rev 7, 2026-12-15. Share the exact (destination, source, length) tuple
+// between whole-list validation and the bounded retry at a list's close.
+type Fill = (usize, usize, usize);
+
+#[cfg(not(feature = "diagnostics"))]
+static RETRY_FILLS: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(feature = "diagnostics"))]
+static GROUPED_FILLS: AtomicU64 = AtomicU64::new(0);
+
+/// Rev 7, 2026-12-15. Report how many fills avoided per-fill validation
+/// after their whole-list span was refused. Only trace runs add counts.
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn take_groups() -> (u64, u64) {
+    (RETRY_FILLS.swap(0, Relaxed), GROUPED_FILLS.swap(0, Relaxed))
+}
 
 /// Since the last report: fills done at a close and their bytes, their
 /// microseconds summed over threads, the closes that did any; fills left
@@ -52,7 +67,7 @@ fn add(i: usize, n: u64) {
 /// and where they are kept.
 #[derive(Default)]
 pub(crate) struct AtClose {
-    fills: Vec<(usize, usize, usize)>,
+    fills: Vec<Fill>,
     #[cfg(feature = "diagnostics")]
     kept: Vec<u8>,
     /// (source, bytes, offset in `kept`).
@@ -119,50 +134,46 @@ impl AtClose {
         }
         #[cfg(not(feature = "diagnostics"))]
         {
-            let _ = closed;
             // Batch the global lock checks (OWNED, COMMITTED, SPANS, VIEWS) once
             // across the bounding source span instead of acquiring 5 global locks
             // per 256 B–4 KB fill across all recording threads.
+            // Rev 7, 2026-12-15. Both paths use the same guard, copy only
+            // the named bytes and release it before the kernel fallback.
+            let known = |(dst, src, len): Fill| {
+                len == 0 || crate::safecopy::copy_known(src as *const u8, dst as *mut u8, len)
+            };
+            let mapped = |(dst, src, len): Fill| {
+                crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+            };
             let mut failed: Vec<usize> = Vec::new();
-            let batched = if let Some((min_src, span)) = source_bounds(&self.fills) {
-                if !crate::regions::touches_taken(min_src, span) {
-                    if crate::regions::in_committed_heap(min_src, span) {
-                        for (i, &(dst, src, len)) in self.fills.iter().enumerate() {
-                            if len > 0 && !crate::safecopy::copy_known(src as *const u8, dst as *mut u8, len) {
-                                failed.push(i);
-                            }
-                        }
-                        true
-                    } else if let Some(_held) = crate::watch::title_memory_reading_now(min_src, span) {
-                        if crate::titleviews::shown(min_src, span) {
-                            for (i, &(dst, src, len)) in self.fills.iter().enumerate() {
-                                if len > 0 && !crate::safecopy::copy_known(src as *const u8, dst as *mut u8, len) {
-                                    failed.push(i);
-                                }
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
+            let batched = if let Some(_guard) = source_guard(&self.fills) {
+                for (i, &fill) in self.fills.iter().enumerate() {
+                    if !known(fill) {
+                        failed.push(i);
                     }
-                } else {
-                    false
+                }
+                true
+            } else {
+                false
+            };
+            // `_guard` (title_memory_reading_now) is dropped above before any
+            // `copy_mapped` fallback, preserving watch.rs's non-reentrant rule.
+            if batched {
+                for i in failed {
+                    mapped(self.fills[i]);
+                }
+            } else if closed && self.fills.len() >= 8 && crate::rev7::cpu() {
+                // Rev 7, 2026-12-15. One unmapped gap can reject an entire
+                // list. Retry consecutive groups only here. A list without
+                // a close keeps the original submission-time behavior.
+                let grouped = retry_groups(&self.fills, source_guard, known, mapped);
+                if crate::rev5::trace() {
+                    RETRY_FILLS.fetch_add(self.fills.len() as u64, Relaxed);
+                    GROUPED_FILLS.fetch_add(grouped as u64, Relaxed);
                 }
             } else {
-                true
-            };
-            // `_held` (title_memory_reading_now) is dropped above before any
-            // `copy_mapped` fallback, preserving watch.rs's non-reentrant rule.
-            if !batched {
-                for &(dst, src, len) in &self.fills {
-                    crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
-                }
-            } else if !failed.is_empty() {
-                for i in failed {
-                    let (dst, src, len) = self.fills[i];
-                    crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+                for &fill in &self.fills {
+                    mapped(fill);
                 }
             }
         }
@@ -252,14 +263,63 @@ pub(crate) fn line(frames: f64) {
     );
 }
 
+/// Rev 7, 2026-12-15. The read guard for a mapped range must live
+/// through every copy it protects. Committed heaps stay mapped for the run.
+#[cfg(not(feature = "diagnostics"))]
+enum SourceRead {
+    Stable,
+    Mapped { _guard: crate::watch::Reading },
+}
+
+#[cfg(not(feature = "diagnostics"))]
+fn source_guard(fills: &[Fill]) -> Option<SourceRead> {
+    let Some((src, len)) = source_bounds(fills) else {
+        return fills.iter().all(|&(_, _, n)| n == 0).then_some(SourceRead::Stable);
+    };
+    // Rev 7, 2026-12-15. A saturated end cannot prove the whole range
+    // is readable. Leave any such source to the ordinary guarded copy.
+    if len == usize::MAX - src || crate::regions::touches_taken(src, len) {
+        return None;
+    }
+    if crate::regions::in_committed_heap(src, len) {
+        return Some(SourceRead::Stable);
+    }
+    let guard = crate::watch::title_memory_reading_now(src, len)?;
+    crate::titleviews::shown(src, len).then_some(SourceRead::Mapped { _guard: guard })
+}
+
+/// Rev 7, 2026-12-15. One retry per group of 4–16, with no sorting,
+/// allocation or recursion. On a fault, drop the guard before retrying
+/// the entire failing fill and the rest of that group in source order.
+#[cfg(any(test, not(feature = "diagnostics")))]
+fn retry_groups<G>(
+    fills: &[Fill],
+    mut guard: impl FnMut(&[Fill]) -> Option<G>,
+    mut known: impl FnMut(Fill) -> bool,
+    mut mapped: impl FnMut(Fill),
+) -> usize {
+    let width = fills.len().div_ceil(2).clamp(4, 16);
+    let mut grouped = 0;
+    for group in fills.chunks(width) {
+        let copied = if group.len() >= 4 && let Some(_guard) = guard(group) {
+            group.iter().position(|&fill| !known(fill)).unwrap_or(group.len())
+        } else {
+            0
+        };
+        grouped += copied;
+        for &fill in &group[copied..] {
+            mapped(fill);
+        }
+    }
+    grouped
+}
+
 /// The span of title memory the sources of `fills` (`(dst, src, len)`)
 /// lie in: its start and length, from the first byte of the lowest to the
 /// end of the highest, empty fills left out. None when every fill is
-/// empty. The batched checks at the close look at it once for all the
-/// fills: a span that touches what they refuse (gaps included) sends every
-/// fill the per-fill way, as before.
+/// empty. Rev 7, 2026-12-15. Gaps count in both whole and subgroup checks.
 #[cfg_attr(feature = "diagnostics", allow(dead_code))]
-fn source_bounds(fills: &[(usize, usize, usize)]) -> Option<(usize, usize)> {
+fn source_bounds(fills: &[Fill]) -> Option<(usize, usize)> {
     let mut min_src = usize::MAX;
     let mut max_end = 0usize;
     for &(_, src, len) in fills {
@@ -273,7 +333,92 @@ fn source_bounds(fills: &[(usize, usize, usize)]) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod source_bounds_tests {
-    use super::source_bounds;
+    use super::{Fill, retry_groups, source_bounds};
+
+    /// Rev 7, 2026-12-15. An overflowing range must not qualify as an
+    /// empty or fully covered source, even in a one-element subgroup.
+    #[cfg(not(feature = "diagnostics"))]
+    #[test]
+    fn fill_guard_rejects_truncated_ranges_before_reading() {
+        assert!(super::source_guard(&[(1, usize::MAX - 4, 16)]).is_none());
+        assert!(super::source_guard(&[(1, usize::MAX, 1)]).is_none());
+        assert!(super::source_guard(&[(1, usize::MAX, 0)]).is_some());
+    }
+
+    /// Rev 7, 2026-12-15. Simulate a missing middle span and a partially
+    /// failed copy in the following group. Check release before fallback,
+    /// no reordering, and no retry of a successful copy.
+    #[test]
+    fn fill_retry_drops_mapping_guard_before_fallback_and_keeps_order() {
+        use std::cell::{Cell, RefCell};
+        struct Guard<'a>(&'a Cell<bool>);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                assert!(self.0.replace(false));
+            }
+        }
+        let held = Cell::new(false);
+        let events = RefCell::new(Vec::new());
+        let mut probes = Vec::new();
+        let fills: Vec<Fill> = (0..51).map(|i| (i, (51 - i) * 32, 16)).collect();
+        let done = retry_groups(
+            &fills,
+            |group| {
+                assert!(!held.get());
+                probes.push((group[0].0, group.len()));
+                if group[0].0 == 16 {
+                    return None;
+                }
+                held.set(true);
+                Some(Guard(&held))
+            },
+            |(i, _, _)| {
+                assert!(held.get());
+                events.borrow_mut().push((i, true));
+                i != 37
+            },
+            |(i, _, _)| {
+                assert!(!held.get());
+                events.borrow_mut().push((i, false));
+            },
+        );
+        assert_eq!(done, 21);
+        assert_eq!(probes, [(0, 16), (16, 16), (32, 16)]);
+        let expected: Vec<_> = (0..16).map(|i| (i, true))
+            .chain((16..32).map(|i| (i, false)))
+            .chain((32..=37).map(|i| (i, true)))
+            .chain((37..51).map(|i| (i, false)))
+            .collect();
+        assert_eq!(events.into_inner(), expected);
+        assert!(!held.get());
+    }
+
+    /// Rev 7, 2026-12-15. A gap between two legal runs must not force a
+    /// read of the gap or a per-fill retry of either group.
+    #[test]
+    fn fill_retry_validates_each_consecutive_span_once() {
+        let fills: Vec<Fill> = (0..8)
+            .map(|i| (i, if i < 4 { 64 * i } else { 4096 + 64 * (i - 4) }, 64))
+            .collect();
+        assert_eq!(source_bounds(&fills), Some((0, 4352)));
+        let mut spans = Vec::new();
+        let mut copied = Vec::new();
+        let done = retry_groups(
+            &fills,
+            |group| {
+                spans.push(source_bounds(group));
+                Some(())
+            },
+            |fill| {
+                copied.push(fill);
+                true
+            },
+            |_| panic!("unexpected fallback"),
+        );
+        assert_eq!(spans, [Some((0, 256)), Some((4096, 256))]);
+        assert_eq!(done, 8);
+        assert_eq!(copied, fills);
+    }
 
     #[test]
     fn the_span_runs_from_the_lowest_source_to_the_highest_end() {

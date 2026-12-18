@@ -28,17 +28,6 @@ pub use title_pump::asked as title_pump_asked;
 mod title_settings;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod title_cheats;
-/// What makes the F11 mod menu's entries work: larp's mod menu engine
-/// ported (2026-12-11, the user's request to bring larp's menus "and all
-/// that jazz" to Mudskipper's AMD build), called in from the title's
-/// settings update condition.
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub mod mod_cheats;
-/// The vehicles' own names for the F11 mod menu, from the game's text
-/// (2026-12-12, the to-do list: "their names should be there instead of car 1
-/// helicopter 1 etc"; the CMAC Engine's module to the letter).
-#[cfg(all(windows, target_arch = "x86_64"))]
-mod vehicle_names;
 /// What the title's settings update calls first when the overlay's menu may
 /// change its quality levels (`mudskipper_loader::settings_hook`).
 #[cfg(windows)]
@@ -118,6 +107,11 @@ pub mod mapmouse;
 pub mod mousehook;
 #[cfg(windows)]
 pub mod vehicle;
+// F1's field of view and screen effects rows, from the NVIDIA engine (2026-12-18).
+pub mod fov;
+pub mod screenfx;
+// F1's weather and rain fixes, from the NVIDIA engine (2026-12-18).
+pub mod weather;
 pub mod modules;
 mod registry;
 pub mod runtime;

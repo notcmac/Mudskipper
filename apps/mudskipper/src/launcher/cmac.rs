@@ -55,11 +55,17 @@ use windows_sys::Win32::Foundation::HWND;
 // (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11.)
 use super::choices::{Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
+// 2026-12-17. Ready Check may translate in advance. Play joins that pass
+// before changing settings, importing saves or starting another engine.
+mod preparation;
+pub(super) use preparation::{prepare_early, request_reprepare, stop_preparing};
+
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
 /// agility.rs`), and its replacement shaders' folder.
 pub(super) struct Cmac {
-    exe: PathBuf,
+    // 2026-12-17. The Mods page derives its paths from the resolved engine.
+    pub(super) exe: PathBuf,
     shaders: PathBuf,
     // (Its `official_amd`, LarpCity's official AMD release, went with CMAC for
     // AMD on 2026-12-11: the user, "for amd, remove cmac+ ...".)
@@ -324,6 +330,388 @@ pub(super) fn passed(c: &Choices) -> Vec<String> {
         .collect()
 }
 
+// 2026-12-15: build every Rev 4 trial on the same Rev 3 mix. Hold the
+// presented-frame controls constant. Keep profilers out of the scored runs.
+fn rev4_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let (wake, adaptive, rt, fit) = match mode {
+        "r4-control" | "r4-reference-work" => (false, false, false, false),
+        "r4-wake" => (true, false, false, false),
+        "r4-adapt" => (false, true, false, false),
+        "r4-rt" => (false, false, true, false),
+        "r4-fit" => (false, false, false, true),
+        "r4-cpu" => (true, true, false, false),
+        "r4-no-rt-change" => (true, true, false, true),
+        "r4-all" | "r4-60" | "r4-work" | "r4-dual" | "r4-one" | "r4-cache" => (true, true, true, true),
+        _ => return None,
+    };
+    // 2026-12-15: the official 60 FPS comparison changes only the cap.
+    let mut trial = vec![
+        ("CMAC_FRAME_RATE", if mode == "r4-60" { "60" } else { "uncapped" }),
+        ("CMAC_FRAME_GENERATION", "off"),
+        ("CMAC_REFLEX", "on"),
+        ("CMAC_VSYNC", "0"),
+        ("CMAC_PERF_OVERLAY", "0"),
+        ("CMAC_THIN_PRIORITY", "demand"),
+        ("CMAC_THIN_LARGEST", "1"),
+        ("CMAC_DESCRIPTOR_PARK", "1"),
+        ("CMAC_DETILE_DRAIN", if fit { "fit" } else { "drain" }),
+    ];
+    for (enabled, key) in [
+        (wake, "CMAC_THIN_EARLY_WAKE"),
+        (adaptive, "CMAC_ADAPTIVE_SUBMIT"),
+        (rt, "CMAC_RT_SCOPED"),
+        (matches!(mode, "r4-reference-work" | "r4-work" | "r4-dual" | "r4-one"), "CMAC_TRACE_WORK"),
+        (matches!(mode, "r4-dual" | "r4-one"), "CMAC_CARD_TIMES"),
+        (mode == "r4-one", "CMAC_ONE_QUEUE"),
+        (mode == "r4-cache", "CMAC_TRACE_PIPELINES"),
+    ] {
+        if enabled {
+            trial.push((key, "1"));
+        }
+    }
+    Some(trial)
+}
+
+// 2026-12-15: always start from the confirmed control. A trial lasts one
+// process. Keep the CPU and sampled GPU recorders out of all scored pairs.
+fn rev5_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    const CANDIDATE: &str = "guard,priority,pso,stream,index,bindings,packets,ranges,sweep,chain";
+    let features = match mode {
+        "r5-control" | "r5-40-control" | "r5-keys" => "",
+        "r5-all" | "r5-60" | "r5-40" => CANDIDATE,
+        "r5-reference" => "guard,pso,stream,index,bindings,packets,ranges,sweep,chain",
+        "r5-lean" => "index,bindings,packets,ranges,sweep",
+        "r5-priority" => "priority",
+        "r5-pso" => "pso",
+        "r5-stream" => "stream",
+        "r5-index" => "index",
+        "r5-draw" => "bindings",
+        "r5-shadow" => "trace,predict",
+        "r5-work" => "guard,priority,pso,stream,index,bindings,packets,ranges,sweep,chain,trace,predict",
+        "r5-card-control" => "sample",
+        "r5-card" => "guard,priority,pso,stream,index,bindings,packets,ranges,sweep,chain,sample",
+        "r5-markers" => "trace,markers",
+        "r5-guard" => "guard",
+        "r5-order" => "guard,order",
+        "r5-split" => "guard,split",
+        "r5-chain" => "chain",
+        "r5-packets" => "packets",
+        "r5-ranges" => "ranges",
+        "r5-sweep" => "sweep",
+        _ => return None,
+    };
+    let mut trial = rev4_trial("r4-control")?;
+    if let Some(rate) = match mode {
+        "r5-60" => Some("60"),
+        "r5-40" | "r5-40-control" => Some("40"),
+        _ => None,
+    } {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE")?.1 = rate;
+    }
+    if !features.is_empty() {
+        trial.push(("CMAC_REV5", features));
+    }
+    if matches!(mode, "r5-work" | "r5-shadow" | "r5-markers") {
+        trial.push(("CMAC_TRACE_WORK", "1"));
+    }
+    if mode == "r5-keys" {
+        trial.push(("CMAC_TRACE_PIPELINES", "1"));
+    }
+    Some(trial)
+}
+
+// 2026-12-15: build on Rev 5 option 24 without learned worker priority.
+// Only the two diagnostic paths that request driver data read that data.
+// Native DLSS Performance pairs compare pictures separately from the score.
+fn rev6_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let mut trial = rev5_trial("r5-reference")?;
+    macro_rules! reference {
+        ($extra:literal) => {
+            concat!("guard,pso,stream,index,bindings,packets,ranges,sweep,chain", $extra)
+        };
+    }
+    macro_rules! full {
+        ($extra:literal) => {
+            concat!(reference!(",samplers,recording,states,warmup,streaming,gaps,sizes"), $extra)
+        };
+    }
+    let features = match mode {
+        "r6-reference" => return Some(trial),
+        "r6-all" | "r6-60" | "r6-perf-k" | "r6-perf-m" => full!(",boundaries,pad"),
+        "r6-cpu" => reference!(",samplers,recording,states,warmup,pad"),
+        "r6-rt" => reference!(",gaps,sizes,pad"),
+        "r6-stream" => reference!(",streaming,pad"),
+        "r6-upload" => full!(",boundaries,pad,upload"),
+        "r6-native" => full!(",pad"),
+        "r6-sl" => full!(",pad,slmarkers"),
+        "r6-work" => full!(",boundaries,pad,trace,markers,driver"),
+        "r6-gpu" => full!(",boundaries,pad,sample"),
+        "r6-sl-work" => full!(",pad,slmarkers,trace,driver"),
+        "r6-pad" => reference!(",pad"),
+        _ => return None,
+    };
+    trial.iter_mut().find(|(k, _)| *k == "CMAC_REV5")?.1 = features;
+    if mode == "r6-60" {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    if matches!(mode, "r6-sl" | "r6-sl-work") {
+        trial.extend([("CMAC_FG_BACKEND", "streamline"), ("CMAC_SL_BUFFERS", "2")]);
+    }
+    if matches!(mode, "r6-work" | "r6-sl-work") {
+        trial.push(("CMAC_TRACE_WORK", "1"));
+    }
+    // 2026-12-15: full card timing suppresses the sparse recorder. Keep
+    // only the sample token in the dedicated GPU mode.
+    if matches!(mode, "r6-perf-k" | "r6-perf-m") {
+        trial.push(("CMAC_UPSCALER_SCALE", "performance"));
+        if mode == "r6-perf-m" {
+            trial.push(("CMAC_DLSS_PRESET", "M"));
+        }
+    }
+    Some(trial)
+}
+
+// 2026-12-15: the common benchmark preset is applied before the mode's overrides.
+const TRIAL_PRESET: &str = "K";
+
+// 2026-12-15: keep option 24 timing and the working Rev 6 controller.
+// Only a requested local trial selects these PSOs and CPU/streaming paths.
+// A single measured drive is enough to start. Extra modes isolate regressions.
+fn rev7_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    const FULL: &str = "gi,tiles,stream,cpu,early";
+    let (base, features) = match mode {
+        "r7-all" | "r7-60" => ("r6-native", FULL),
+        "r7-sl" => ("r6-sl", FULL),
+        "r7-boundaries" => ("r6-all", FULL),
+        "r7-render" => ("r6-pad", "gi,tiles"),
+        "r7-host" => ("r6-native", "stream,cpu,early"),
+        "r7-steady" => ("r6-native", "gi,tiles,stream,cpu"),
+        "r7-work" | "r7-gpu" => ("r6-native", FULL),
+        _ => return None,
+    };
+    let mut trial = rev6_trial(base)?;
+    trial.push(("CMAC_REV7", features));
+    if mode == "r7-60" {
+        trial.iter_mut().find(|(key, _)| *key == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    if matches!(mode, "r7-work" | "r7-gpu") {
+        // Keep the measured timing and swap chain intact in both probes.
+        let control = trial.iter_mut().find(|(key, _)| *key == "CMAC_REV5")?;
+        macro_rules! debug_features {
+            ($extra:literal) => {
+                concat!("guard,pso,stream,index,bindings,packets,ranges,sweep,chain,",
+                    "samplers,recording,states,warmup,streaming,gaps,sizes,pad,", $extra)
+            };
+        }
+        control.1 = if mode == "r7-work" { debug_features!("trace,driver") } else { debug_features!("sample") };
+        if mode == "r7-work" { trial.push(("CMAC_TRACE_WORK", "1")); }
+    }
+    Some(trial)
+}
+
+// 2026-12-15. Owner's public reference is the official 60 FPS executable.
+// Match its Quality K input, sharpening and cap. Label the two lower
+// internal resolutions as separate experiments, never as reference scores.
+fn rev8_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    const FULL: &str = "tiles,compute,overlap,phases";
+    let (parent, features, scale) = match mode {
+        "r8-official" => ("r7-60", FULL, "quality"),
+        "r8-open" => ("r7-all", FULL, "quality"),
+        "r8-balanced" => ("r7-all", FULL, "balanced"),
+        "r8-performance" => ("r7-all", FULL, "performance"),
+        "r8-safe" => ("r7-60", "tiles,compute,overlap", "quality"),
+        "r8-sl" => ("r7-sl", FULL, "quality"),
+        "r8-work" => ("r7-work", FULL, "quality"),
+        "r8-gpu" => ("r7-gpu", FULL, "quality"),
+        _ => return None,
+    };
+    let mut trial = rev7_trial(parent)?;
+    if mode == "r8-sl" {
+        trial.iter_mut().find(|(key, _)| *key == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    trial.extend([
+        ("CMAC_REV8", features),
+        ("CMAC_SHADER_OPT", "rev8"),
+        ("CMAC_UPSCALER_SCALE", scale),
+        ("CMAC_SHARPENING", "0.2"),
+    ]);
+    Some(trial)
+}
+
+// 2026-12-16. The owner compares uncapped rendered FPS with the
+// unmodified public reference at 60. Keep the saved cap, scaling, frame
+// generation and ordinary launches unchanged. The primary trial requests
+// the same two-buffer Streamline path as the reference. The Rev 8 paired
+// draw is isolated because it lost time on some filtered materials.
+fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let (parent, shader) = match mode {
+        "r9-open" | "r9-pair" | "r9-60" => ("r7-sl", "rev9"),
+        "r9-strict" => ("r7-sl", "rev9-strict"),
+        "r9-native" => ("r7-all", "rev9"),
+        "r9-safe" => ("r7-all", "rev8"),
+        _ => return None,
+    };
+    let mut trial = rev7_trial(parent)?;
+    if mode == "r9-60" {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    let paired = mode == "r9-pair";
+    if !paired {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_REV7")?.1 = "gi,stream,cpu,early";
+    }
+    let features = if paired { "tiles,compute,overlap,phases" }
+        else if mode == "r9-safe" { "compute,overlap" }
+        else { "compute,overlap,phases" };
+    trial.extend([
+        ("CMAC_REV8", features),
+        ("CMAC_REV9", if mode == "r9-safe" { "demand,lead" } else { "demand,shadows,lead" }),
+        ("CMAC_SHADER_OPT", shader),
+        // 2026-12-16. Keep zero times a non-finite value correct in the
+        // accelerated trial too. An explicit setting wins over the speed pack.
+        ("CMAC_LEGACY_MUL", "off"),
+        ("CMAC_UPSCALER_SCALE", "quality"),
+        ("CMAC_SHARPENING", "0.2"),
+    ]);
+    if mode != "r9-safe" {
+        trial.push(("CMAC_REV9_DEPTH", "1"));
+        // 2026-12-16. Link oversized mesh outputs against their actual consumer.
+        trial.push(("CMAC_REV9_MESH", "1"));
+    }
+    Some(trial)
+}
+
+// 2026-12-15: short-lived RTX benchmark choices. Only known names cross
+// the clean child environment. Keep the menu, saved choices and other
+// engines alone. K matches the reference run and Extra still wins.
+mod trial16;
+// 2026-12-18. Settings > Experimental and two Advanced start options.
+pub(super) mod experimental;
+
+/// 2026-12-18. The NVIDIA mode an RTX Play uses when none is named: build
+/// 13d's promoted candidate (`trial16`), the owner's play build on this
+/// branch. `MUD_NV_TRIAL` names another, from the environment (the trial
+/// selector) or Extra settings; `MUD_NV_TRIAL=off` is the ordinary launch
+/// with the saved settings alone, as before this default.
+pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
+
+/// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
+/// ordinary launch.
+pub(super) fn trial_mode(c: &Choices) -> Option<String> {
+    let typed = super::choices::extra(&c.extra).remove("MUD_NV_TRIAL");
+    trial_mode_of(std::env::var("MUD_NV_TRIAL").ok().as_deref(), typed.as_deref())
+}
+
+/// 2026-12-18. The switches a player sets in Settings and in the F1 menu:
+/// the frame cap, frame generation, Reflex, the upscaler and its quality,
+/// sharpening, vsync, the DLSS preset and the performance panel. The
+/// default mode leaves these to the player's choices; a mode named in
+/// `MUD_NV_TRIAL` (a benchmark, `r16-best`) still pins them.
+const PLAYER_SWITCHES: [&str; 10] = [
+    "CMAC_FRAME_RATE",
+    "CMAC_FRAME_GENERATION",
+    "CMAC_FRAME_GENERATOR",
+    "CMAC_REFLEX",
+    "CMAC_UPSCALER",
+    "CMAC_UPSCALER_SCALE",
+    "CMAC_SHARPENING",
+    "CMAC_VSYNC",
+    "CMAC_DLSS_PRESET",
+    "CMAC_PERF_OVERLAY",
+];
+
+/// Whether the next run's mode was named (the environment or Extra), so
+/// that it pins the player's switches too ([`PLAYER_SWITCHES`]).
+fn trial_named(c: &Choices) -> bool {
+    let typed = super::choices::extra(&c.extra).remove("MUD_NV_TRIAL");
+    std::env::var("MUD_NV_TRIAL").ok().or(typed).is_some_and(|v| !v.trim().is_empty())
+}
+
+/// 2026-12-18. Whether the next RTX Play pins the frame cap, frame
+/// generation, Reflex and the upscaler (a named benchmark mode); the
+/// default mode takes the player's Settings for them.
+pub(super) fn trial_pins(c: &Choices) -> bool {
+    trial_label(c).is_some() && trial_named(c)
+}
+
+fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
+    let named = env.or(typed).map(str::trim).filter(|v| !v.is_empty());
+    match named {
+        None => Some(DEFAULT_TRIAL.to_owned()),
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "none" | "ordinary") => None,
+        Some(v) => Some(v.to_owned()),
+    }
+}
+
+// 2026-12-17. The selector only overrides a single RTX Play. The
+// active label must not follow the user into an ordinary launch.
+pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
+    if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
+    match trial_mode(c)?.as_str() {
+        // (2026-12-18: unnamed, the frame cap is the player's own.)
+        "r16-promoted" if !trial_named(c) => Some("2.0  /  13d Promoted"),
+        "r16-promoted" => Some("2.0  /  13d Promoted  ·  uncapped"),
+        "r16-best" => Some("2.0  /  3 Combined  ·  uncapped"),
+        "r16-control" => Some("2.0  /  1 Control  ·  uncapped"),
+        "r16-queue" => Some("2.0  /  2 Queue  ·  uncapped"),
+        "r16-trace" => Some("2.0  /  9 Diagnostics"),
+        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some("2.0  /  RTX trial  ·  uncapped"),
+        _ => None,
+    }
+}
+
+// 2026-12-17. Restrict additional 1.6 selector modes to the same hardware gate.
+fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'static str)>> {
+    if maker != Maker::NvidiaRtx {
+        return None;
+    }
+    let mode = mode?;
+    // 2026-12-15. Only this process inherits the selected local comparison.
+    // 2026-12-16. Only explicitly named local choices on RTX.
+    if mode.starts_with("r16-") { return trial16::profile(mode); }
+    if mode.starts_with("r9-") {
+        return rev9_trial(mode);
+    }
+    if mode.starts_with("r8-") {
+        return rev8_trial(mode);
+    }
+    // 2026-12-15: local Rev 7 trials only, after validating the adapter.
+    if mode.starts_with("r7-") {
+        return rev7_trial(mode);
+    }
+    // 2026-12-15: Rev 6 stays local and RTX-only.
+    if mode.starts_with("r6-") {
+        return rev6_trial(mode);
+    }
+    if mode.starts_with("r5-") {
+        return rev5_trial(mode);
+    }
+    if mode.starts_with("r4-") {
+        return rev4_trial(mode);
+    }
+    let previous: &[(&str, &str)] = match mode {
+        "control" => &[],
+        "normal" => &[("CMAC_THIN_PRIORITY", "normal-unthrottled")],
+        "demand" => &[("CMAC_THIN_PRIORITY", "demand")],
+        "largest" => &[("CMAC_THIN_LARGEST", "1")],
+        "park" => &[("CMAC_DESCRIPTOR_PARK", "1")],
+        "frame" => &[("CMAC_DETILE_DRAIN", "frame")],
+        "drain" => &[("CMAC_DETILE_DRAIN", "drain")],
+        "storage" => &[("CMAC_DSTORAGE_PRIORITY", "below")],
+        "bounded" => &[("CMAC_PIPELINE_BLOB_QUEUE_MB", "256")],
+        "work" => &[("CMAC_TRACE_WORK", "1")],
+        "card" => &[("CMAC_CARD_TIMES", "1")],
+        "cache" => &[("CMAC_TRACE_PIPELINES", "1")],
+        "combined" => &[
+            ("CMAC_THIN_PRIORITY", "demand"),
+            ("CMAC_THIN_LARGEST", "1"),
+            ("CMAC_DESCRIPTOR_PARK", "1"),
+            ("CMAC_DETILE_DRAIN", "drain"),
+        ],
+        _ => return None,
+    };
+    Some(previous.to_vec())
+}
+
 fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<String, String>, Vec<String>, Vec<ForMenu>) {
     let mut env = BTreeMap::new();
     let mut said = Vec::new();
@@ -557,7 +945,49 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // textures". A friend's RTX 3060 Ti of 8 GB showed every texture flat;
     // the protection's 2 GB texture level pool and its 5 GB of the card
     // counted on held the textures down. Typed in Extra, they still go.)
+    // 2026-12-15: keep per-run comparisons out of the stored Extra field.
+    // 2026-12-18. With none named, the default mode ([`trial_mode`]).
+    // 2026-12-18. The default mode keeps its engine switches (promoted
+    // bindings, translator, REV9, the scrub) and leaves the player's own
+    // ([`PLAYER_SWITCHES`]) to Settings and the F1 menu, which no longer
+    // greys them out; a named mode pins them as a benchmark should.
+    if let Some(trial) = nv_trial(c.maker, trial_mode(c).as_deref()) {
+        let pins = trial_named(c);
+        if pins {
+            set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
+        }
+        for (name, value) in trial {
+            if pins || !PLAYER_SWITCHES.contains(&name) {
+                set(name, value.to_owned(), "NVIDIA benchmark trial");
+            }
+        }
+    }
+    // 2026-12-18. The title's settings chosen in Settings > Experimental
+    // (`ini.<key>=<value>`) go to cmac's settings file, after the ray
+    // tracing levels so that a choice made there wins; the stream and card
+    // budgets of Settings > Advanced (`start.<key>=<value>`) to its menu
+    // file, which `cmac run` reads before the title starts.
+    for (key, value) in experimental::chosen(&c.extra) {
+        menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Experimental", file: MenuFile::Settings });
+    }
+    for (key, value) in experimental::starts(&c.extra) {
+        menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Advanced", file: MenuFile::Menu });
+    }
     for (k, v) in typed(&c.extra) {
+        // 2026-12-17. This picture choice has no engine environment binding.
+        // Use the ordinary menu handoff so later F1 changes survive. The
+        // first launch without an ini is handled when CMAC creates it.
+        if k == "CMAC_MOTION_BLUR" {
+            let value = match v.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" => "off",
+                "1" | "on" => "on",
+                "default" => "default",
+                _ => continue,
+            };
+            menu.push(ForMenu { key: "motion_blur", value: value.to_owned(), switch: "CMAC_MOTION_BLUR",
+                switch_value: value.to_owned(), why: "motion blur chosen in the launcher", file: MenuFile::Settings });
+            continue;
+        }
         set(&k, v, "typed in the launcher");
     }
     // A switch typed in the launcher wins, as before.
@@ -803,23 +1233,6 @@ fn set_ini(text: &str, key: &str, value: &str) -> String {
     }
     lines.join("\r\n") + "\r\n"
 }
-
-// ---- Recommended settings for lower-end PCs (2026-12-11) ----------------
-//
-// The PC Checks page's "Recommended settings for lower-end PCs"
-// (`super::recommend`) asks cmac's own `recommend --json` for the proposal
-// of cmac's table (cmac's, built from the LarpCity community's
-// settings-by-spec reports: `nvidia/cmac/docs/recommended-settings.md`), so
-// it is exactly cmac's logic. What the launcher itself writes at every
-// start is given to it as `--now`; what the player applies goes into the
-// launcher's own choices where the launcher owns the setting, and into
-// cmac's files where cmac's own apply would put it.
-
-/// The keys cmac's table proposes that the launcher's own choices write at
-/// every start ([`cmac_env`]'s `ForMenu`): the next start has the
-/// launcher's value for them, so it is their value now (2026-12-11). The
-/// console is the launcher's too (`--console series-s`, [`command`]).
-pub(super) const RECOMMEND_OWN: [&str; 3] = ["resolution", "upscaler_mode", "frame_generation"];
 
 /// Each title's `settings.ini` in cmac's data folder `own\data` (the files
 /// [`hand_to_menu`] writes; 2026-12-11).
@@ -1072,131 +1485,6 @@ fn store_for(c: &Choices) -> Option<mudskipper_menu::store::Store> {
     on.then(mudskipper_menu::store::Store::in_user_dir).flatten()
 }
 
-/// The `--now` pairs for cmac's `recommend` where cmac plays with the
-/// choices `c` (2026-12-11): each of [`RECOMMEND_OWN`] as the next start
-/// will have it. A key the launcher wrote last time with the same value is
-/// left out: [`hand_to_menu`] leaves it as the game's F1 menu has it, and
-/// cmac reads that from its file itself. With no upscaling chosen no mode
-/// is used ("off"); the console is Series S where the launcher names it.
-pub(super) fn recommend_now(c: &Choices, home: &Path) -> Vec<(String, String)> {
-    let none = PathBuf::new();
-    let cmac = Cmac { exe: none.clone(), shaders: none.clone() };
-    let (_, _, menu) = cmac_env(c, &cmac, home, &none);
-    let own = home.join("cmac");
-    let has_files = !title_settings(&own).is_empty();
-    let last = written_last(&own);
-    let mut now = Vec::new();
-    for key in RECOMMEND_OWN {
-        match menu.iter().find(|m| m.key == key) {
-            Some(m) if has_files && last.get(key) == Some(&m.value) => {}
-            Some(m) => now.push((key.to_owned(), m.value.clone())),
-            None if key == "upscaler_mode" && c.fsr == 0 => now.push((key.to_owned(), "off".to_owned())),
-            None => {}
-        }
-    }
-    if c.series_s {
-        now.push(("console".to_owned(), "series-s".to_owned()));
-    }
-    now
-}
-
-/// Cmac's `recommend --json` for the choices `c` with `now` (2026-12-11): as
-/// [`command`] starts cmac (this PC's environment without Mudskipper's or
-/// cmac's switches, no console window), with cmac's own data folder, so it
-/// reads the same `settings.ini` a launcher run plays with, and the game's
-/// executable, so it finds the title's. It reads and prints; nothing is
-/// written (no `--apply`).
-pub(super) fn recommend_command(cmac: &Cmac, c: &Choices, home: &Path, now: &[(String, String)]) -> Command {
-    let own = home.join("cmac");
-    let mut cmd = Command::new(&cmac.exe);
-    cmd.args(["recommend", "--json"]);
-    for (key, value) in now {
-        cmd.arg("--now").arg(format!("{key}={value}"));
-    }
-    let game = c.exe.trim();
-    if !game.is_empty() {
-        cmd.arg(game);
-    }
-    cmd.env_clear();
-    for (k, v) in std::env::vars_os() {
-        let upper = k.to_string_lossy().to_ascii_uppercase();
-        // (The engine's `CMAC_` names, and since 2026-12-12 those under its old
-        // prefix (`super::legacy`), which it would otherwise take over the launcher's own.)
-        if !(upper.starts_with("CMAC_") || super::legacy::switch(&upper).is_some() || upper.starts_with("MUD_") || mudskipper_core::names::is_old(&upper)) {
-            cmd.env(k, v);
-        }
-    }
-    cmd.env("CMAC_DATA_DIR", own.join("data"));
-    cmd.env("CMAC_CACHE_DIR", own.join("cache"));
-    if store_for(c).is_some() {
-        cmd.env(STORE_SWITCH, "1");
-    }
-    if own.is_dir() {
-        cmd.current_dir(&own);
-    }
-    cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
-    cmd
-}
-
-/// Forgets what the launcher wrote last for `keys` ([`MENU_MARK`]), so the
-/// next start writes the launcher's choice for each into cmac's files even
-/// where it is the same as before (2026-12-11: a recommended setting applied
-/// to the launcher's choices also puts right a value the game's F1 menu had
-/// changed). Nothing to do where nothing was written yet.
-pub(super) fn forget_written(home: &Path, keys: &[&str]) -> std::io::Result<()> {
-    let mark = home.join("cmac").join(MENU_MARK);
-    let Ok(text) = std::fs::read_to_string(&mark) else { return Ok(()) };
-    let kept: String = text
-        .lines()
-        .filter(|l| !l.split_once('=').is_some_and(|(k, _)| keys.contains(&k.trim())))
-        .map(|l| format!("{l}\r\n"))
-        .collect();
-    std::fs::write(&mark, kept)
-}
-
-/// Writes recommended lines the launcher does not own into cmac's files, as
-/// cmac's own `recommend --apply` does (2026-12-11): `(menu, key, value)`,
-/// `menu` for its menu's file (`menu_style.ini`, where `default` takes the
-/// line out) and else `settings.ini`. Into each title's files under cmac's
-/// data folder, or the one settings store where cmac keeps them there; no
-/// title folder is made (the first start copies the saves into a new one,
-/// [`seed_saves`]). The number written; why not, where a file could not be.
-pub(super) fn write_recommended(c: &Choices, home: &Path, lines: &[(bool, String, String)]) -> std::result::Result<usize, String> {
-    let files = title_settings(&home.join("cmac"));
-    let store = store_for(c);
-    let mut n = 0;
-    for (menu, key, value) in lines {
-        let file = if *menu { MenuFile::Menu } else { MenuFile::Settings };
-        let edit = |text: &str| match (file, value.as_str()) {
-            (MenuFile::Menu, "default") => without_key(text, key),
-            (MenuFile::Menu, v) => Some(set_line(text, key, v)),
-            (MenuFile::Settings, v) => Some(set_ini(text, key, v)),
-        };
-        if let Some(store) = &store {
-            use mudskipper_menu::store::{CMAC, CMAC_MENU};
-            let ns = if *menu { CMAC_MENU } else { CMAC };
-            let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(file.name())).collect();
-            if let Some(new) = edit(&store.read_or_take(ns, &old)) {
-                store.write(ns, &new).map_err(|e| format!("{}: {e}", store.path().display()))?;
-            }
-            n += 1;
-            continue;
-        }
-        if files.is_empty() {
-            continue;
-        }
-        for settings in &files {
-            let path = settings.with_file_name(file.name());
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if let Some(new) = edit(&text) {
-                std::fs::write(&path, new).map_err(|e| format!("{}: {e}", path.display()))?;
-            }
-        }
-        n += 1;
-    }
-    Ok(n)
-}
-
 /// Copies Mudskipper's saves and the title's local storage into cmac's data
 /// folder for each title cmac has none of yet, so a first cmac start goes on
 /// from Mudskipper's progress. Mudskipper's files are only read. What was
@@ -1243,6 +1531,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
 /// Plays the game with cmac for the choices `c`, its output in `log_path`;
 /// cmac's exit code.
 pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
+    if !preparation::wait_for_ready(c) {
+        return Ok(super::CANCELLED_CODE);
+    }
     // (LarpCity's official AMD release, `play_amd`, went with CMAC for AMD on
     // 2026-12-11.)
     let own = home.join("cmac");
@@ -1320,10 +1611,27 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
             writeln!(out, "play compile   {name}={value}: the rest is made beside the game, its controls not held")?;
         }
     }
-    super::window::status(window, "The game ...");
+    // 2026-12-17. Lazy creation applies only to actual play. A full pass
+    // must still record and build the complete known pipeline set.
+    if c.lazy_pipelines {
+        env.entry("CMAC_LAZY_PIPELINES".to_owned()).or_insert_with(|| "1".to_owned());
+    }
+    super::window::status(window, "Starting the game ...");
+    // 2026-12-17. Bridge the final cache acknowledgement to actual spawn.
+    super::window::progress(window, Some(super::Progress {
+        step: 1, steps: 1, title: "Starting the game".to_owned(), done: 0, total: 0,
+        detail: "Loading your selected graphics profile".to_owned(),
+    }));
     let mut cmd = command(cmac, c, game, &own, &env);
+    // 2026-12-17. Resolve the menu beside this launcher, outside the engine cache.
+    // (2026-12-18: or the kit this launcher carries, `launcher::start`.)
+    if let Some(dir) = crate::mods::vise_dir() {
+        cmd.env("CMAC_VISE_DIR", dir);
+    }
     cmd.stdout(out.try_clone()?).stderr(out);
-    let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+    let spawned = cmd.spawn();
+    super::window::progress(window, None);
+    let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
     // Open while the game runs, closed when it ends: the same as on
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
     // (With cmac's process, for the fish's glow, 2026-12-12.)
@@ -1336,8 +1644,17 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
 /// environment, none of Mudskipper's switches or cmac's from the shell, then
 /// the run's.
 fn command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>) -> Command {
+    engine_command(cmac, c, game, own, env, true)
+}
+
+// 2026-12-17. Use the same switch filtering, working directory and console
+// for offline translation. Never pass --execute or title arguments to it.
+fn engine_command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>, execute: bool) -> Command {
     let mut cmd = Command::new(&cmac.exe);
-    cmd.arg("run").arg(game).arg("--execute");
+    cmd.arg("run").arg(game);
+    if execute {
+        cmd.arg("--execute");
+    }
     if c.series_s {
         cmd.args(["--console", "series-s"]);
     }
@@ -1352,7 +1669,7 @@ fn command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     // friend's RTX 4060 sat at that screen waiting for a press ("he cant even
     // launch"), so the launcher now says to press X, A or Enter there
     // (`launcher.status.press_start`).
-    if super::choices::skip_intro(c) {
+    if execute && super::choices::skip_intro(c) {
         cmd.args(["--", "-skipToIIS"]);
     }
     cmd.env_clear();
@@ -1363,7 +1680,9 @@ fn command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
             cmd.env(k, v);
         }
     }
-    cmd.envs(env);
+    // 2026-12-17. Neither inherited nor typed menu paths belong in
+    // preparation. Play alone resolves the menu beside this launcher.
+    cmd.envs(env).env_remove("CMAC_VISE_DIR");
     cmd.current_dir(own);
     cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
     cmd
@@ -1546,8 +1865,9 @@ fn preload(
     window: HWND,
 ) -> Result<bool> {
     use std::sync::atomic::Ordering;
+    let force = preparation::force();
     let named = c.settings(false).get("MUD_CMAC_PRELOAD").cloned().or_else(|| std::env::var("MUD_CMAC_PRELOAD").ok());
-    if named.is_some_and(|v| v.trim() == "0") {
+    if !force && named.is_some_and(|v| v.trim() == "0") {
         writeln!(out, "preload        left out (MUD_CMAC_PRELOAD=0): pipelines are made beside the game")?;
         MADE_IN_GAME.store(true, Ordering::Release);
         return Ok(true);
@@ -1560,14 +1880,33 @@ fn preload(
         MADE_IN_GAME.store(true, Ordering::Release);
         return Ok(true);
     }
+    // 2026-12-17. Revalidate the chosen profile after Ready Check. When a
+    // shader job fails, keep every valid cache entry and allow the ordinary
+    // pipeline path to recover. Fast intentionally leaves PSOs to loading.
+    let offline = c.maker == Maker::NvidiaRtx;
+    if offline {
+        match preparation::shaders(cmac, c, own, env, window, force) {
+            Ok(true) => writeln!(out, "preload        shader pass ready for this graphics profile")?,
+            Ok(false) if super::PLAY_NOW.swap(false, Ordering::AcqRel) => {
+                MADE_IN_GAME.store(true, Ordering::Release);
+                return Ok(true);
+            }
+            Ok(false) => return Ok(false),
+            Err(error) => writeln!(out, "preload        shader pass incomplete ({error:#}), missing entries remain for the pipeline compiler")?,
+        }
+        if c.prepare_mode == 2 {
+            writeln!(out, "preload        Fast selected, pipelines will be made at load")?;
+            return Ok(true);
+        }
+    }
     let pipelines = own.join("cache").join("pipelines");
     std::fs::create_dir_all(&pipelines)?;
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
-    let mark_path = pipelines.join(PRELOAD_MARK);
+    let mark_path = pipelines.join(format!("{}-{}",preparation::stamp(c,true),preparation::effects(c,own)));
     let blobs = || blob_count(&pipelines);
     let now = Mark::now(cmac, c.maker, listed(), blobs());
     let done = std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t));
-    if done.as_ref().is_some_and(|done| done.covers(&now)) {
+    if !force && done.as_ref().is_some_and(|done| done.covers(&now)) {
         writeln!(out, "preload        made before for this CMAC and driver: none to make")?;
         return Ok(true);
     }
@@ -1612,7 +1951,10 @@ fn preload(
     // (2026-12-11, the user's note: "need a decent eta for time to do that for
     // both amd and nvidia"; `super::compile::Eta`).
     let mut eta = super::compile::Eta::default();
+    let mut stage_eta = super::compile::StageEta::new(own, false, 0);
     let passes_began = std::time::Instant::now();
+    let mut discovery = false;
+    let mut attempted = false;
     for pass in 1..=PRELOAD_PASSES {
         let before = blobs();
         let began = std::time::Instant::now();
@@ -1626,14 +1968,18 @@ fn preload(
                  launcher stops it) ..."
             ),
         );
-        // (CMAC for AMD's passes went with it on 2026-12-11.)
-        let mut cmd = command(cmac, c, game, own, env);
+        // 2026-12-17. Try the engine's actual recipe path first, including
+        // a custom pipeline directory. Only an explicit no-list response
+        // permits a single hidden title pass. Memory retries stay headless.
+        let stage = if discovery { "discovery" } else if c.prepare_mode == 1 { "balanced" } else { "full" };
+        let mut cmd = engine_command(cmac, c, game, own, env, !offline || discovery);
+        if offline {
+            cmd.env("CMAC_PRELOAD_STAGE", stage);
+            writeln!(out, "preload        stage={stage} pass={pass} title_discovery={discovery}")?;
+        }
         cmd.env("CMAC_PRELOAD", "1").stdout(log.try_clone()?).stderr(log.try_clone()?);
-        // Every processor for the compiles (2026-12-06): with a list the
-        // title does not start in a pass (cmac's `preload_before_title`), so
-        // nothing else needs them; cmac's own default is three quarters.
-        if !env.contains_key("CMAC_PRELOAD_THREADS") {
-            cmd.env("CMAC_PRELOAD_THREADS", "max");
+        if !["CMAC_PRELOAD_THREADS", "CMAC_PRELOAD_CPU", "CMAC_PIPELINE_WORKERS"].iter().any(|key| env.contains_key(*key)) {
+            cmd.env("CMAC_PRELOAD_THREADS", if offline { "adaptive" } else { "max" });
         }
         // No bound on the pipeline blob writer's queue while the launcher prepares
         // them (2026-12-11): the user's preload of 89,700 pipelines on 2026-12-11 had
@@ -1645,17 +1991,42 @@ fn preload(
             cmd.env("CMAC_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+        let mut changed = began;
+        let mut last_bytes = from;
+        super::window::progress(window, Some(super::Progress {
+            step: 2, steps: 3, done: 0, total: 0, title: "Building pipelines".to_owned(),
+            detail: if discovery { "Discovering the game's first pipeline recipes" } else { "Checking saved pipeline recipes for this graphics profile" }.to_owned(),
+        }));
         let mut stopped_at = None;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break Some(status);
             }
+            // 2026-12-17. A hidden startup that cannot advance (focus,
+            // missing runtime, modal dialog) must not trap Play indefinitely.
+            if discovery {
+                let bytes = log.metadata().map_or(last_bytes, |m| m.len());
+                if bytes != last_bytes {
+                    changed = std::time::Instant::now();
+                    last_bytes = bytes;
+                } else if changed.elapsed().as_secs() >= 180 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    writeln!(out, "preload        no progress from hidden discovery, continuing at the loading screen")?;
+                    return Ok(true);
+                }
+            }
             // The count cmac prints (`PROGRESS preload <made> <of>`) in the
             // launcher's bar: how many of the PC's listed pipelines are
             // ready (2026-12-06, "it shows you ... how many are available").
-            if let Some(p) =
-                preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs(), &mut eta, passes_began.elapsed().as_secs_f64())
+            // 2026-12-17. A long discovery log is read in full only once at
+            // completion. Progress needs the most recent complete record.
+            let tail = log.metadata().map_or(from, |m| m.len().saturating_sub(32768).max(from));
+            let recent = said_since(&log_path, tail);
+            if let Some(mut p) =
+                preload_progress(&recent, pass, began.elapsed().as_secs(), &mut eta, passes_began.elapsed().as_secs_f64())
             {
+                preparation::pipeline_banner(&recent, passes_began.elapsed().as_secs_f64(), &mut stage_eta, &mut p);
                 // PLAY NOW is offered while what is left fits in the game's
                 // own process (2026-12-06, `fits`).
                 let left = p.total.saturating_sub(p.done) as u64;
@@ -1702,6 +2073,16 @@ fn preload(
         // window opening again each time: "when you exit it relaunches the
         // game and recompiles the pipelines again ... don't do this".
         let said = said_since(&log_path, from);
+        if offline && said.lines().any(|line| line.trim() == "PROGRESS discover") {
+            if attempted {
+                writeln!(out, "preload        discovery did not produce usable recipes, leaving preparation to the loading screen")?;
+                return Ok(true);
+            }
+            discovery = true;
+            attempted = true;
+            continue;
+        }
+        discovery = false;
         let finished = said.contains("pipelines: preload done");
         let closed = !finished && said.contains("(window closed)");
         let done = finished && status.is_some_and(|s| s.success());
@@ -1714,6 +2095,12 @@ fn preload(
         };
         writeln!(out, "preload        pass {pass}: {made} pipelines made in {:.0} s; {how}", began.elapsed().as_secs_f64())?;
         if done {
+            let elapsed = passes_began.elapsed().as_secs_f64();
+            if let Some(mut p) = preload_progress(&said,pass,began.elapsed().as_secs(),&mut eta,elapsed) {
+                preparation::pipeline_banner(&said,elapsed,&mut stage_eta,&mut p);
+                stage_eta.finish();
+            }
+            writeln!(out,"pipeline time  predicted at 10% {:?} s, actual {elapsed:.2} s", stage_eta.predicted)?;
             std::fs::write(&mark_path, Mark::now(cmac, c.maker, listed(), blobs()).text())?;
             return Ok(true);
         }
@@ -1762,7 +2149,9 @@ impl Drop for PassRate {
 pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
     // (In cmac's own folder, [`Cmac::own`]; CMAC for AMD's count, 2026-12-11,
     // went with it the same day. `c` is kept for the callers.)
-    let _ = c;
+    if c.maker == Maker::NvidiaRtx && c.prepare_mode == 2 {
+        return 0;
+    }
     let pipelines = cmac.own(home).join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     if listed == 0 {
@@ -1770,7 +2159,8 @@ pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
     }
     let blobs = blob_count(&pipelines);
     let now = Mark::now(cmac, c.maker, listed, blobs);
-    let done = std::fs::read_to_string(pipelines.join(PRELOAD_MARK)).ok().and_then(|t| Mark::parse(&t));
+    let name = format!("{}-{}", preparation::stamp(c,true), preparation::effects(c,&cmac.own(home)));
+    let done = std::fs::read_to_string(pipelines.join(name)).ok().and_then(|t| Mark::parse(&t));
     if done.is_some_and(|done| done.covers(&now)) {
         return 0;
     }
@@ -1809,6 +2199,9 @@ pub(super) fn cache_health(cmac: &Cmac, c: &Choices, home: &Path) -> super::Cach
 /// nothing": cmac's run passed them over). The same preload passes Play runs
 /// first ([`preload`]), with the same switches and settings as a start.
 pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
+    if !preparation::wait_for_ready(c) {
+        return Ok(super::CANCELLED_CODE);
+    }
     // (CMAC for AMD's passes went with it on 2026-12-11.)
     let own = home.join("cmac");
     std::fs::create_dir_all(own.join("cache"))?;
@@ -2141,6 +2534,8 @@ fn files_under(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     entries
         .filter_map(Result::ok)
+        // 2026-12-17. The shortcut file is not a translated shader.
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(PRELOAD_MARK))
         .map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { files_under(&e.path()) } else { 1 })
         .sum()
 }
@@ -2222,6 +2617,267 @@ pub(super) fn not_found(why: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-18. Unnamed, an RTX Play gets build 13d's promoted candidate;
+    /// a named mode (environment first, then Extra) wins, and `off` is the
+    /// ordinary launch.
+    #[test]
+    fn the_promoted_candidate_is_the_default_and_others_stay_selectable() {
+        assert_eq!(trial_mode_of(None, None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(Some(" "), None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(None, Some("r16-best")).as_deref(), Some("r16-best"));
+        assert_eq!(trial_mode_of(Some("r16-control"), Some("r16-best")).as_deref(), Some("r16-control"));
+        for off in ["off", "OFF", "0", "none", "ordinary"] {
+            assert_eq!(trial_mode_of(None, Some(off)), None, "{off}");
+        }
+        assert!(nv_trial(Maker::NvidiaRtx, Some(DEFAULT_TRIAL)).is_some());
+        assert!(nv_trial(Maker::Amd, Some(DEFAULT_TRIAL)).is_none());
+        // What Play hands cmac (where no mode is named in this test's own environment).
+        if std::env::var_os("MUD_NV_TRIAL").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let shaders = dir.path().join("cmac-engine").join("0123456789abcdef").join("shader-replace");
+            let cmac = Cmac { exe: shaders.with_file_name("cmac.exe"), shaders: shaders.clone() };
+            let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            assert_eq!(trial_mode(&c).as_deref(), Some(DEFAULT_TRIAL));
+            let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
+            let get = |k: &str| env.get(k).map(String::as_str);
+            assert_eq!(get("CMAC_SHADER_REPLACE"), Some(shaders.to_str().unwrap()));
+            assert_eq!(get("CMAC_SHADER_TRANSLATOR"), Some("vodka077"));
+            assert_eq!(get("CMAC_PROMOTE_REPLACED"), Some("1"));
+            assert_eq!(get("CMAC_SHADER_OPT"), Some("0xffffffff"));
+            assert_eq!(get("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB"), Some("1"));
+            // 2026-12-18. The default mode leaves the player's switches to
+            // Settings: none in the environment, each handed to the F1 menu,
+            // whose rows stay live.
+            for k in PLAYER_SWITCHES {
+                assert_eq!(get(k), None, "{k}");
+            }
+            for k in ["CMAC_FRAME_RATE", "CMAC_REFLEX", "CMAC_UPSCALER", "CMAC_UPSCALER_SCALE", "CMAC_SHARPENING", "CMAC_FRAME_GENERATION"] {
+                assert!(menu.iter().any(|m| m.switch == k), "{k}");
+            }
+            assert!(!trial_pins(&c));
+            // A named mode pins them, as a benchmark should.
+            let named = Choices { extra: "MUD_NV_TRIAL=r16-best".into(), ..c.clone() };
+            let (env, _, menu) = cmac_env(&named, &cmac, dir.path(), &dir.path().join("fsr"));
+            assert_eq!(env.get("CMAC_DLSS_PRESET").map(String::as_str), Some("K"));
+            assert_eq!(env.get("CMAC_FRAME_RATE").map(String::as_str), Some("uncapped"));
+            assert!(!menu.iter().any(|m| m.switch == "CMAC_FRAME_RATE" || m.switch == "CMAC_REFLEX"));
+            // `off` in Extra: the ordinary launch, none of the trial's switches.
+            let ordinary = Choices { extra: "MUD_NV_TRIAL=off".into(), ..c };
+            let (env, _, _) = cmac_env(&ordinary, &cmac, dir.path(), &dir.path().join("fsr"));
+            assert!(!env.contains_key("CMAC_SHADER_TRANSLATOR") && !env.contains_key("CMAC_DLSS_PRESET"));
+        }
+    }
+
+    // 2026-12-15. The score cannot inherit an alternate scale or a trace.
+    // 2026-12-16. Keep the main capture uncapped with the original
+    // output quality. Isolate the control, fallback and optional reruns.
+    #[test]
+    fn rev9_scores_uncapped_and_keeps_a_separate_control() {
+        for mode in ["r9-open", "r9-pair", "r9-strict", "r9-native", "r9-safe", "r9-60"] {
+            let trial = nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            let get = |key| trial.iter().find(|(k, _)| *k == key).unwrap().1;
+            for (i, (key, _)) in trial.iter().enumerate() {
+                assert!(trial[..i].iter().all(|(other, _)| key != other));
+            }
+            assert_eq!(get("CMAC_FRAME_RATE"), if mode == "r9-60" { "60" } else { "uncapped" });
+            assert_eq!(get("CMAC_FRAME_GENERATION"), "off");
+            assert_eq!(get("CMAC_REFLEX"), "on");
+            assert_eq!(get("CMAC_UPSCALER_SCALE"), "quality");
+            assert_eq!(get("CMAC_SHARPENING"), "0.2");
+            assert_eq!(get("CMAC_SHADER_OPT"), match mode {
+                "r9-strict" => "rev9-strict",
+                "r9-safe" => "rev8",
+                _ => "rev9",
+            });
+            assert_eq!(get("CMAC_REV7").contains("tiles"), mode == "r9-pair");
+            assert_eq!(get("CMAC_REV8").contains("tiles"), mode == "r9-pair");
+            assert_eq!(get("CMAC_REV8").contains("phases"), mode != "r9-safe");
+            assert_eq!(get("CMAC_REV9").contains("shadows"), mode != "r9-safe");
+            assert_eq!(trial.contains(&("CMAC_REV9_DEPTH", "1")), mode != "r9-safe");
+            assert_eq!(trial.contains(&("CMAC_REV9_MESH", "1")), mode != "r9-safe");
+            assert_eq!(get("CMAC_LEGACY_MUL"), "off");
+            let sl = !matches!(mode, "r9-native" | "r9-safe");
+            assert_eq!(trial.contains(&("CMAC_FG_BACKEND", "streamline")), sl);
+            assert_eq!(trial.contains(&("CMAC_SL_BUFFERS", "2")), sl);
+            assert_eq!(get("CMAC_REV5").split(',').any(|s| s == "slmarkers"), sl);
+            assert!(!get("CMAC_REV5").split(',').any(|k| matches!(k, "sample" | "driver" | "trace")));
+        }
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r9-unknown")).is_none());
+        assert!(!nv_trial(Maker::NvidiaRtx, Some("r8-open")).unwrap().iter()
+            .any(|(k, _)| k.starts_with("CMAC_REV9")));
+    }
+
+    #[test]
+    fn rev8_primary_matches_stock_and_separates_uncapped_and_smaller_inputs() {
+        for mode in ["r8-official", "r8-open", "r8-balanced", "r8-performance",
+                     "r8-safe", "r8-sl", "r8-work", "r8-gpu"] {
+            let trial = nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            let cap = if matches!(mode, "r8-official" | "r8-safe" | "r8-sl") { "60" } else { "uncapped" };
+            let scale = match mode {
+                "r8-balanced" => "balanced",
+                "r8-performance" => "performance",
+                _ => "quality",
+            };
+            for pair in [
+                ("CMAC_FRAME_RATE", cap), ("CMAC_UPSCALER_SCALE", scale), ("CMAC_SHARPENING", "0.2"),
+                ("CMAC_FRAME_GENERATION", "off"), ("CMAC_REFLEX", "on"), ("CMAC_SHADER_OPT", "rev8"),
+                ("CMAC_REV7", "gi,tiles,stream,cpu,early"),
+            ] {
+                assert!(trial.contains(&pair), "{mode} missing {pair:?}");
+            }
+            for (i, (k, _)) in trial.iter().enumerate() {
+                assert!(trial[..i].iter().all(|(other, _)| k != other));
+            }
+            let flags = |key| trial.iter().find(|(k,_)| *k == key).unwrap().1;
+            assert_eq!(flags("CMAC_REV8").contains("phases"), mode != "r8-safe");
+            assert!(flags("CMAC_REV5").split(',').any(|s| s == "pad"));
+            assert_eq!(flags("CMAC_REV5").split(',').any(|s| s == "sample"), mode == "r8-gpu");
+            assert_eq!(flags("CMAC_REV5").split(',').any(|s| s == "trace"), mode == "r8-work");
+            assert_eq!(trial.contains(&("CMAC_SL_BUFFERS","2")), mode == "r8-sl");
+        }
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r8-other")).is_none());
+        assert!(!nv_trial(Maker::NvidiaRtx, Some("r7-all")).unwrap().iter()
+            .any(|(k,_)| *k == "CMAC_REV8" || *k == "CMAC_SHADER_OPT"));
+    }
+
+    // 2026-12-15: prove the scored route preserves picture, input and clocks.
+    #[test]
+    fn rev7_never_profiles_the_scored_drive_or_replaces_the_control() {
+        let get = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        let mut full = get("r6-native");
+        full.push(("CMAC_REV7", "gi,tiles,stream,cpu,early"));
+        assert_eq!(get("r7-all"), full);
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r7-typo")).is_none());
+        for mode in ["r7-all","r7-60","r7-sl","r7-boundaries","r7-render","r7-host","r7-steady","r7-work","r7-gpu"] {
+            let trial = get(mode);
+            assert!(trial.contains(&("CMAC_FRAME_RATE", if mode == "r7-60" { "60" } else { "uncapped" })));
+            assert!(trial.contains(&("CMAC_REFLEX", "on")));
+            assert!(trial.contains(&("CMAC_FRAME_GENERATION", "off")));
+            // 2026-12-15: the mode inherits the shared preset, never overrides it.
+            assert_eq!(trial.iter().find(|(k,_)| *k == "CMAC_DLSS_PRESET").map_or(TRIAL_PRESET, |x| x.1), "K");
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            assert!(!trial.iter().any(|(k,_)| *k == "CMAC_UPSCALER_SCALE"));
+            let flags = trial.iter().find(|(k,_)| *k == "CMAC_REV5").unwrap().1;
+            let has = |f| flags.split(',').any(|s| s == f);
+            assert!(has("pad") && has("stream") && !has("priority"));
+            assert_eq!(has("boundaries"), mode == "r7-boundaries");
+            assert_eq!(has("trace") && has("driver"), mode == "r7-work");
+            assert_eq!(has("sample"), mode == "r7-gpu");
+            assert_eq!(trial.contains(&("CMAC_SL_BUFFERS","2")), mode == "r7-sl");
+        }
+    }
+
+    // 2026-12-15: preserve control and timing settings across all scored
+    // options and keep profiling and changed resolution off the main route.
+    #[test]
+    fn rev6_extends_24_and_isolates_picture_and_driver_experiments() {
+        let trial = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        let value = |mode| trial(mode).into_iter().find(|(k, _)| *k == "CMAC_REV5").unwrap().1;
+        assert_eq!(trial("r6-reference"), trial("r5-reference"));
+        assert_eq!(value("r6-all"), format!("{},samplers,recording,states,warmup,streaming,gaps,sizes,boundaries,pad", value("r5-reference")));
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r6-bad")).is_none());
+        for mode in ["r6-all", "r6-cpu", "r6-rt", "r6-stream", "r6-upload", "r6-native", "r6-sl", "r6-work", "r6-gpu", "r6-sl-work", "r6-perf-k", "r6-perf-m", "r6-60", "r6-pad", "r6-reference"] {
+            let got = trial(mode);
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            assert!(got.contains(&("CMAC_FRAME_GENERATION", "off")));
+            assert!(got.contains(&("CMAC_REFLEX", "on")));
+            assert!(got.contains(&("CMAC_FRAME_RATE", if mode == "r6-60" { "60" } else { "uncapped" })));
+            assert!(!value(mode).split(',').any(|s| s == "priority"));
+            let trace = matches!(mode, "r6-work" | "r6-sl-work");
+            assert_eq!(got.contains(&("CMAC_TRACE_WORK", "1")), trace);
+            assert_eq!(value(mode).split(',').any(|s| s == "driver"), trace);
+            assert!(!got.contains(&("CMAC_CARD_TIMES", "1")));
+            assert_eq!(value(mode).split(',').any(|s| s == "sample"), mode == "r6-gpu");
+            assert_eq!(got.contains(&("CMAC_SL_BUFFERS", "2")), matches!(mode, "r6-sl" | "r6-sl-work"));
+            assert_eq!(got.contains(&("CMAC_UPSCALER_SCALE", "performance")), matches!(mode, "r6-perf-k" | "r6-perf-m"));
+            assert_eq!(got.contains(&("CMAC_DLSS_PRESET", "M")), mode == "r6-perf-m");
+        }
+    }
+
+    // 2026-12-15: every score uses one baseline, including the limited trials.
+    #[test]
+    fn rev5_profiles_preserve_the_control_and_never_trace_a_score() {
+        let trial = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        assert_eq!(trial("r5-control"), trial("r4-control"));
+        assert!(nv_trial(Maker::Amd, Some("r5-all")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r5-typo")).is_none());
+        let candidate = trial("r5-all");
+        let value = |mode| trial(mode).into_iter().find(|(k, _)| *k == "CMAC_REV5").unwrap().1;
+        for key in ["trace", "predict", "sample", "markers", "order", "split"] {
+            assert!(!value("r5-all").split(',').any(|k| k == key));
+        }
+        assert_eq!(value("r5-work"), format!("{},trace,predict", value("r5-all")));
+        assert_eq!(value("r5-card"), format!("{},sample", value("r5-all")));
+        assert_eq!(value("r5-reference"), value("r5-all").replace(",priority", ""));
+        for (mode, rate) in [("r5-40", "40"), ("r5-60", "60")] {
+            let mut capped = trial(mode);
+            let cap = capped.iter_mut().find(|(key, _)| *key == "CMAC_FRAME_RATE").unwrap();
+            assert_eq!(cap.1, rate);
+            cap.1 = "uncapped";
+            assert_eq!(capped, candidate);
+        }
+        for mode in ["r5-control", "r5-all", "r5-lean", "r5-order", "r5-split", "r5-guard", "r5-reference"] {
+            let s = trial(mode);
+            assert!(s.contains(&("CMAC_FRAME_GENERATION", "off")));
+            assert!(s.contains(&("CMAC_FRAME_RATE", "uncapped")));
+            assert!(!s.iter().any(|(k, _)| k.starts_with("CMAC_TRACE") || *k == "CMAC_CARD_TIMES"));
+        }
+    }
+
+    // 2026-12-15: catch drift between the control, individual changes and the mix.
+    #[test]
+    fn rev4_isolates_each_experiment_and_keeps_profilers_out_of_scores() {
+        let trial = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        let base = trial("r4-control");
+        let all = trial("r4-all");
+        assert!(nv_trial(Maker::Amd, Some("r4-all")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r4-typo")).is_none());
+        assert!(base.contains(&("CMAC_PERF_OVERLAY", "0")));
+        assert!(base.contains(&("CMAC_FRAME_GENERATION", "off")));
+        assert!(base.contains(&("CMAC_FRAME_RATE", "uncapped")));
+        for mode in ["r4-wake", "r4-adapt", "r4-rt", "r4-fit"] {
+            let one = trial(mode);
+            let changed: Vec<_> = one.iter().filter(|v| !base.contains(v)).collect();
+            assert_eq!(changed.len(), 1);
+            assert!(all.contains(changed[0]));
+        }
+        for mode in ["r4-control", "r4-all", "r4-wake", "r4-adapt", "r4-rt", "r4-fit", "r4-cpu", "r4-no-rt-change"] {
+            let settings = trial(mode);
+            assert_eq!(settings.len(), settings.iter().copied().collect::<BTreeMap<_, _>>().len());
+            assert!(!settings.iter().any(|(k, _)| k.starts_with("CMAC_TRACE_") || matches!(*k, "CMAC_CARD_TIMES" | "CMAC_ONE_QUEUE")));
+        }
+        let mut capped = trial("r4-60");
+        let rate = capped.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE").unwrap();
+        assert_eq!(rate.1, "60");
+        rate.1 = "uncapped";
+        assert_eq!(capped, all);
+        let mut dual = trial("r4-dual");
+        dual.push(("CMAC_ONE_QUEUE", "1"));
+        assert_eq!(dual, trial("r4-one"));
+        for mode in ["r4-work", "r4-reference-work", "r4-cache"] {
+            assert!(trial(mode).iter().any(|(k, _)| k.starts_with("CMAC_TRACE_")));
+        }
+    }
+
+    // 2026-12-15: a misspelt or absent trial must leave every default alone.
+    #[test]
+    fn nv_trial_is_scoped_to_explicit_rtx_experiments() {
+        assert!(nv_trial(Maker::Amd, Some("combined")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, None).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("demand;other")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("control")).unwrap().is_empty());
+        for mode in ["normal", "demand", "largest", "park", "frame", "drain", "storage", "bounded", "work", "card", "cache"] {
+            assert_eq!(nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap().len(), 1);
+        }
+        let combined = nv_trial(Maker::NvidiaRtx, Some("combined")).unwrap();
+        assert_eq!(combined.len(), 4);
+        for mode in ["demand", "largest", "park", "drain"] {
+            assert!(combined.contains(&nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap()[0]));
+        }
+    }
 
     /// cmac's `nv-profile` text read for the shader heap, and the size asked
     /// for by card (2026-12-08: an RTX 5080's run removed at the driver's 512).
@@ -2522,7 +3178,7 @@ mod tests {
         }
         assert_eq!(to_compile(&cmac, &c, home.path()), 990);
         let mark = Mark::now(&cmac, c.maker, LISTED_EACH * 1000, 10);
-        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        std::fs::write(pipelines.join(format!("{}-",preparation::stamp(&c, true))), mark.text()).unwrap();
         assert_eq!(to_compile(&cmac, &c, home.path()), 0, "covered by finished passes");
     }
 
@@ -2549,7 +3205,7 @@ mod tests {
         let CacheHealth::NeedsWork(left) = cache_health(&cmac, &c, home.path()) else { panic!("pipelines left to make") };
         assert_eq!((left.used_total, left.used_missing, left.shaders_count), (100, 99, 1));
         let mark = Mark::now(&cmac, c.maker, LISTED_EACH * 100, 1);
-        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        std::fs::write(pipelines.join(format!("{}-",preparation::stamp(&c, true))), mark.text()).unwrap();
         let CacheHealth::Warm(all) = cache_health(&cmac, &c, home.path()) else { panic!("all made") };
         assert_eq!((all.used_total, all.used_missing), (100, 0));
     }
@@ -2564,7 +3220,8 @@ mod tests {
         let title = own.join("data").join("T");
         std::fs::create_dir_all(&title).unwrap();
         let settings = title.join("settings.ini");
-        let mut c = Choices { maker: Maker::NvidiaRtx, cap: "16.667".into(), ..Choices::default() };
+        // (The ordinary launch: the default NVIDIA mode fixes the cap itself, 2026-12-18.)
+        let mut c = Choices { maker: Maker::NvidiaRtx, cap: "16.667".into(), extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         // Nothing written by the launcher yet: its own cap stands.
         std::fs::write(&settings, "[picture]\r\nframe_rate = 120\r\n").unwrap();
         assert!(!follow_menu(&mut c, home.path()));
@@ -2612,7 +3269,16 @@ mod tests {
         let title = own.join("data").join("T");
         std::fs::create_dir_all(&title).unwrap();
         let settings = title.join("settings.ini");
-        let mut c = Choices { maker: Maker::NvidiaRtx, fsr: 1, framegen: true, framegen_times: 2, reflex: 1, ..Choices::default() };
+        // (The ordinary launch, as above, 2026-12-18.)
+        let mut c = Choices {
+            maker: Maker::NvidiaRtx,
+            fsr: 1,
+            framegen: true,
+            framegen_times: 2,
+            reflex: 1,
+            extra: "MUD_NV_TRIAL=off".into(),
+            ..Choices::default()
+        };
         std::fs::write(own.join(MENU_MARK), "frame_generation = 2x\r\nupscaler_mode = quality\r\nreflex = on\r\n").unwrap();
         std::fs::write(&settings, "[picture]\r\nframe_generation = off\r\nupscaler_mode = balanced\r\nreflex = boost\r\n").unwrap();
         assert!(follow_menu(&mut c, home.path()));
@@ -2799,8 +3465,8 @@ mod tests {
             assert_eq!(value("reflex"), Some("off"), "{maker:?}");
             assert!(!env.contains_key("CMAC_DLSS_PATH"), "{maker:?}");
         }
-        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        c.extra.clear();
+        // (The ordinary launch: the default NVIDIA mode sets Reflex itself, 2026-12-18.)
+        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");

@@ -40,6 +40,8 @@ mod scopezoom;
 mod script;
 mod sdl;
 mod stats;
+// 2026-12-18: physical stick controls are shared with the live F1 settings.
+pub(crate) mod sticks;
 #[cfg(any(windows, test))]
 mod touchpad;
 
@@ -479,6 +481,11 @@ const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28
 trait Source: Send {
     /// The pad in host slot `slot`, `None` when the slot is empty.
     fn pad(&mut self, slot: usize) -> Option<PadState>;
+    /// 2026-12-18: a script can own either stick of slot zero independently.
+    /// Keep synthetic input exact even if its value happens to match the pad.
+    fn scripted_sticks(&self) -> [bool; 2] {
+        [false; 2]
+    }
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
     /// What sets a pad's motor speeds on the host (slot; low frequency,
@@ -668,13 +675,6 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
-    // The mod menu's key (F11 unless changed in F1 > Controls; 2026-12-09).
-    // F8 can be picked there: cmac's own F8 (the vehicle camera's
-    // auto-center, `mouse`) then leaves it to the mod menu.
-    let (mod_key, mod_pad) = menu::mod_menu_keys();
-    if mod_key != 0 && keys.iter().any(|k| k.virtual_key == mod_key) {
-        held |= menu::MOD_MENU;
-    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
@@ -684,16 +684,6 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
             || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
-        }
-        // The mod menu's chord, as chosen in F1 > Controls (2026-12-09): RB
-        // and the d-pad's left by default, a pair games seldom press together.
-        if let Some(chord) = mod_pad {
-            const CHORDS: [u32; 4] = [RIGHT_SHOULDER | LEFT, RIGHT_SHOULDER | RIGHT, LEFT_SHOULDER | LEFT, LEFT_SHOULDER | RIGHT];
-            if let Some(&bits) = CHORDS.get(chord)
-                && pad.buttons & bits == bits
-            {
-                held |= menu::MOD_MENU;
-            }
         }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // The left stick as a d-pad.
@@ -1219,7 +1209,8 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
-        let (pads, keys) = {
+        // 2026-12-18: capture script ownership with the same sample as its axes.
+        let (mut pads, keys, scripted) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -1235,7 +1226,7 @@ impl Hub {
             let typed = Instant::now();
             let keys = source.keys();
             stats::poll_host(wait, typed.elapsed());
-            (pads, keys)
+            (pads, keys, source.scripted_sticks())
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
@@ -1266,6 +1257,9 @@ impl Hub {
         // Teleport to waypoint (2026-12-09, the user: "it says no waypoint set").
         if !blocked {
             map_marks(&pads);
+            // 2026-12-18: F1, host activity and map navigation use full travel.
+            // Shape gameplay before the keyboard and mouse are merged.
+            sticks::apply(&mut pads, scripted, crate::mousehook::pad_gameplay);
         }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
@@ -2274,7 +2268,8 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
-    fn focused() -> bool {
+    // 2026-12-15: also guard physical pad feedback while the title loses focus.
+    pub(super) fn focused() -> bool {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {

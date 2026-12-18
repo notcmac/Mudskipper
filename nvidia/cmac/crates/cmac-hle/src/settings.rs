@@ -22,8 +22,6 @@ mod extra;
 mod file;
 mod look;
 mod menu;
-// The mod menu's side panel, F11 or RB + d-pad left (2026-12-09).
-mod modmenu;
 mod perftab;
 pub mod recommend;
 mod share;
@@ -37,14 +35,12 @@ use cmac_game::hooks::SettingsManager;
 use cmac_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, MOD_MENU, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
 pub(crate) use menu::reshow;
 // Clicks and the wheel on the open F1 menu, from the window's hook (2026-12-09).
 pub(crate) use menu::{menu_click, menu_wheel};
-// The mod menu's opening key and pad chord, for the input's poll (2026-12-09).
-pub(crate) use modmenu::opening_keys as mod_menu_keys;
 #[cfg(test)]
 pub(crate) use menu::{SWALLOW_MAX, Swallow};
 
@@ -437,7 +433,9 @@ fn env_with(
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // 2026-12-18: keep the canonical controller choices when reloading settings.
+        Target::StickSensitivity(_) | Target::StickCurve(_)
+        | Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // Also the switch's numbers, which upstream's documented variable
         // takes: 0 off, 1 on (AMD Anti-Lag 2, 2026-12-10).
         Target::AntiLag2 => match text.trim() {
@@ -471,6 +469,9 @@ fn env_with(
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        // 2026-12-18: F1 owns both live choices. No launcher variable
+        // locks either row or changes the existing defaults.
+        Target::RainFix | Target::PerfAlerts => None,
         Target::NvapiCvv
         | Target::Hdr
         | Target::HdrOutput
@@ -569,8 +570,14 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
+        // 2026-12-18: live pad response from vodka 0.7.7 (vodka 6a4f304,
+        // GPL-3.0-or-later). F1 reset and file defaults both restore raw input.
+        Target::StickSensitivity(stick) => crate::modules::gameinput::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => crate::modules::gameinput::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
+        Target::RainFix => crate::weather::rain::set(value == Some(1.0)),
+        Target::PerfAlerts => cmac_gpu::overlay::alerts::set(value),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -608,6 +615,9 @@ fn display_choice(target: Target, text: &str) -> String {
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
         "uncapped" => Some("menu.choice.uncapped"),
+        // 2026-12-18: localise F1 curve names without translating file values.
+        "linear" => Some("menu.choice.linear"),
+        "quadratic" => Some("menu.choice.quadratic"),
         "low" => Some("menu.choice.low"),
         "medium" => Some("menu.choice.medium"),
         "high" => Some("menu.choice.high"),
@@ -626,6 +636,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        "always" => Some("menu.choice.always"),
         // The upscaler's and frame generator's choices showed as typed
         // ("dlss", "mvfg"): names now, the same in every language, and the
         // layer's own generator as what it is (master plan UI-0, 2026-12-07).
@@ -656,11 +667,21 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening => cmac_gpu::sharpen::status(),
         Target::Exposure => cmac_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
+        // 2026-12-18: unknown builds retain full travel and keep the player's preferences.
+        Target::StickSensitivity(_) | Target::StickCurve(_) => {
+            if crate::mousehook::pad_screens_supported() {
+                String::new()
+            } else {
+                cmac_core::i18n::lookup("status.stick_unsupported").unwrap_or("Stick settings saved. Unsupported game version.").to_owned()
+            }
+        }
         Target::FrameGenerator => cmac_gpu::dlssfg::status(),
         Target::TextureDetail => cmac_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => cmac_gpu::nvapi::status(),
         Target::Hdr => cmac_gpu::hdr::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::RainFix => crate::weather::rain::status(),
+        Target::PerfAlerts => String::new(),
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
@@ -720,6 +741,11 @@ fn ns_of(path: &Path) -> &'static str {
 fn read_text(path: &Path) -> std::io::Result<String> {
     let Some(s) = store() else { return read_file_text(path) };
     let ns = ns_of(path);
+    // 2026-12-17. Ready Check and recipe replay are read-only. Only a
+    // foreground Play may migrate legacy files into the shared store.
+    if std::env::var("CMAC_PRELOAD_STAGE").is_ok_and(|stage| matches!(stage.as_str(), "shaders" | "full" | "balanced")) {
+        return s.read(ns).map_or_else(|| read_file_text(path), Ok);
+    }
     let text = s.read_or_take(ns, &[path.to_owned()]);
     if text.is_empty() && s.read(ns).is_none() {
         return Err(std::io::ErrorKind::NotFound.into());
@@ -939,48 +965,22 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
         .is_none_or(|v| v >= 0.5)
 }
 
-pub fn load(path: PathBuf) {
-    // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
-    cmac_gpu::on_alt_enter(keep_display_mode);
-    // From the store's `[cmac]` part with CMAC_SETTINGS_STORE=1 (2026-12-07,
-    // plan UI-2), else the file as before.
-    let text = match read_text(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let text = file::default_text();
-            FRESH.store(true, Ordering::Relaxed);
-            match save(&path, &text) {
-                Ok(()) => println!(
-                    "settings       {} written with its defaults",
-                    path.display()
-                ),
-                Err(e) => tracing::warn!(
-                    "settings: {} not written ({e}), the defaults are used",
-                    path.display()
-                ),
-            }
-            text
-        }
-        Err(e) => {
-            tracing::warn!(
-                "settings: {} not read ({e}), the defaults are used",
-                path.display()
-            );
-            String::new()
-        }
-    };
-    // Read lossily: a menu change saves the file as UTF-8, and such a byte
-    // stays U+FFFD from then on, so say where it is while it can be fixed.
-    for (i, line) in text.lines().enumerate() {
-        if line.contains('\u{FFFD}') {
-            tracing::warn!(
-                "settings: {} line {}: a byte that is not text in UTF-8 or UTF-16, read as U+FFFD (a change in the menu saves it that way)",
-                path.display(),
-                i + 1
-            );
+// 2026-12-17. Share the entire menu, environment and preset precedence
+// with Play. Offline work only applies translation choices. In particular
+// an absent settings file stays absent until the player starts the title.
+// Based on vodka 0.7.7 shader preparation (GPL-3.0-or-later).
+pub fn prepare_shaders(path: &Path) {
+    let text = read_text(path).unwrap_or_else(|_| file::default_text());
+    let file = file::File::parse(&text);
+    for mut o in startup_options(path, &file) {
+        if matches!(o.def.target, Target::ScreenEffect(_)) {
+            o.running = o.wanted;
+            ours(o.def.target, o.written());
         }
     }
-    let file = file::File::parse(&text);
+}
+
+fn startup_options(path: &Path, file: &file::File) -> Vec<Opt> {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -995,7 +995,7 @@ pub fn load(path: PathBuf) {
         .collect();
     // The typed frame-rate cap, kept in the menu's own file (2026-12-12,
     // `menu::set_typed_cap`): over the cap's choice from the first apply.
-    if let Some(cap) = menu_values(&path).get(menu::TYPED_CAP_KEY).and_then(|v| menu::typed_cap_of(v))
+    if let Some(cap) = menu_values(path).get(menu::TYPED_CAP_KEY).and_then(|v| menu::typed_cap_of(v))
         && let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate")
     {
         o.typed = Some(f64::from(cap));
@@ -1046,6 +1046,62 @@ pub fn load(path: PathBuf) {
             }
         }
     }
+    opts
+}
+
+pub fn load(path: PathBuf) {
+    // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
+    cmac_gpu::on_alt_enter(keep_display_mode);
+    // From the store's `[cmac]` part with CMAC_SETTINGS_STORE=1 (2026-12-07,
+    // plan UI-2), else the file as before.
+    let text = match read_text(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 2026-12-17. Before the launcher has a title settings path,
+            // seed this F1 preference once. Existing ini files always win.
+            let mut text = file::default_text();
+            if let Ok(value) = std::env::var("CMAC_MOTION_BLUR")
+                && matches!(value.as_str(), "on" | "off")
+                && let Some(s) = SETTINGS.iter().find(|s| s.key == "motion_blur")
+            {
+                let mut first = file::File::parse(&text);
+                first.set(s.key, &value, s.page);
+                text = first.text();
+            }
+            FRESH.store(true, Ordering::Relaxed);
+            match save(&path, &text) {
+                Ok(()) => println!(
+                    "settings       {} written with its defaults",
+                    path.display()
+                ),
+                Err(e) => tracing::warn!(
+                    "settings: {} not written ({e}), the defaults are used",
+                    path.display()
+                ),
+            }
+            text
+        }
+        Err(e) => {
+            tracing::warn!(
+                "settings: {} not read ({e}), the defaults are used",
+                path.display()
+            );
+            String::new()
+        }
+    };
+    // Read lossily: a menu change saves the file as UTF-8, and such a byte
+    // stays U+FFFD from then on, so say where it is while it can be fixed.
+    for (i, line) in text.lines().enumerate() {
+        if line.contains('\u{FFFD}') {
+            tracing::warn!(
+                "settings: {} line {}: a byte that is not text in UTF-8 or UTF-16, read as U+FFFD (a change in the menu saves it that way)",
+                path.display(),
+                i + 1
+            );
+        }
+    }
+    let file = file::File::parse(&text);
+    let mut opts = startup_options(&path, &file);
     for o in &mut opts {
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
@@ -1356,6 +1412,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
+            | Target::PerfAlerts
             | Target::NvapiCvv
             | Target::Hdr
             | Target::FirstPerson
@@ -1363,6 +1421,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            // 2026-12-18: pad settings are independent of the title's graphics block.
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
@@ -1419,6 +1480,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
+            | Target::PerfAlerts
             | Target::NvapiCvv
             | Target::Hdr
             | Target::FirstPerson
@@ -1426,6 +1489,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            // 2026-12-18: never write stick prefs into the graphics settings block.
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
@@ -1925,6 +1991,54 @@ mod tests {
         // (Upstream #3401's tests, 2026-12-11.)
         env_with,
     };
+
+    // 2026-12-18: these opt-in choices are live and owned by the layer.
+    // In particular "auto" must stay distinct from the off-by-default mode.
+    #[test]
+    fn rain_and_performance_alerts_round_trip_as_live_opt_ins() {
+        for (key, value, number) in [("rain_fix", "on", 1.0), ("perf_alerts", "auto", 1.0), ("perf_alerts", "always", 2.0)] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(def.when, cmac_game::settings::When::Now);
+            assert!(!def.target.in_block());
+            assert_eq!(def.target.layer_default(), Some("off"));
+            assert_eq!(def.env, None);
+            assert_eq!(parse(def, "default"), Some(None));
+            let mut file = file::File::parse("");
+            file.set(key, value, def.page);
+            let saved = file::File::parse(&file.text());
+            let path = std::env::temp_dir().join("cmac-rain-alert-test").join("settings.ini");
+            let opts = super::startup_options(&path, &saved);
+            let option = opts.iter().find(|o| o.def.key == key).unwrap();
+            assert_eq!(option.def.choices[option.wanted.unwrap()].value, number);
+        }
+    }
+
+    // 2026-12-18: verify F1's saved choices survive startup as independent
+    // axis values, with the original settings file spelling even in translation.
+    #[test]
+    fn stick_preferences_round_trip_through_the_settings_file() {
+        let rows = [
+            ("left_stick_sensitivity", "25%", 0.25),
+            ("left_stick_curve", "linear", 0.0),
+            ("right_stick_sensitivity", "175%", 1.75),
+            ("right_stick_curve", "quadratic", 1.0),
+        ];
+        let mut file = file::File::parse("[picture]\nleft_stick_sensitivity = 100%\n");
+        for (key, text, _) in rows {
+            let setting = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            file.set(key, text, setting.page);
+        }
+        let reloaded = file::File::parse(&file.text());
+        let path = std::env::temp_dir().join(format!("cmac-stick-test-{}", std::process::id())).join("settings.ini");
+        let opts = super::startup_options(&path, &reloaded);
+        for (key, text, expected) in rows {
+            let o = opts.iter().find(|o| o.def.key == key).unwrap();
+            let pick = o.def.choices[o.wanted.unwrap()];
+            assert_eq!(pick.text, text);
+            assert_eq!(pick.value, expected);
+            assert_eq!(parse(o.def, "default"), Some(None));
+        }
+    }
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {

@@ -128,22 +128,93 @@ pub(crate) fn times() -> bool {
     *ON.get_or_init(|| cmac_core::switch::on("CMAC_CARD_TIMES"))
 }
 
+// 2026-12-15: sample whole recordings, not every Nth draw. A timestamp
+// pair can then never charge intervening unsampled work to another pipeline.
+// A detached list owns its heap until it lands. Skip duplicate executions
+// that write the same timestamp slots, and reject partial captures.
+const SKIP_SAMPLE: u64 = 2; // real mark keys are odd, reset is zero
+static OBSERVED: AtomicU64 = AtomicU64::new(0);
+static RECORDED: AtomicU64 = AtomicU64::new(0);
+static LANDED: AtomicU64 = AtomicU64::new(0);
+static REPEATED: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub(crate) fn sparse() -> bool {
+    crate::rev5::sample() && !times() && !cmac_tracy::ON
+}
+
+fn chosen(id: u64, frame: u64) -> bool {
+    // A permutation's high bits spread sequential list IDs. Rotate the bin
+    // with frame number to avoid locking onto one position in a fixed scene.
+    id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60 == (frame & 15)
+}
+
+#[test]
+fn sampling_rotates_and_avoids_a_fixed_list_period() {
+    for id in [0, 1, 32, 1 << 40, u64::MAX] {
+        assert_eq!((0..16).filter(|&frame| chosen(id, frame)).count(), 1);
+    }
+    for stride in [1, 16, 97, 128] {
+        let n = (0..4096).filter(|&frame| chosen(frame * stride, frame)).count();
+        assert!((200..320).contains(&n));
+    }
+}
+
+// Report only raw sampled time, including per-program totals for programs
+// identified in the last stress run. There is no extrapolation to frame time.
+fn sample_report() {
+    tracing::info!(
+        frame = crate::rev5::frame(),
+        eligible = OBSERVED.swap(0, Ordering::Relaxed),
+        selected = RECORDED.swap(0, Ordering::Relaxed),
+        landed = LANDED.swap(0, Ordering::Relaxed),
+        repeated = REPEATED.swap(0, Ordering::Relaxed),
+        overflow = FULL.swap(0, Ordering::Relaxed),
+        "rev5 sampled GPU recordings, separate recording and retirement windows"
+    );
+    for queue in 0..2 {
+        let Some(sums) = take_sums(queue) else { continue };
+        let Some((_, hz)) = crate::host::host_if_initialized().and_then(|h| h.queue_clock(queue)).filter(|&(_, hz)| hz != 0) else {
+            continue;
+        };
+        let micros = |ticks: u64| ticks as f64 * 1e6 / hz as f64;
+        for program in ["3b8e20bfbc47af72", "2af15279e972b948", "87df99711607dd60"] {
+            let mut total = Sum::default();
+            for (_, s) in sums.marks.iter().filter(|(k, _)| k.contains(program)) {
+                total.stretches += s.stretches;
+                total.ticks += s.ticks;
+                total.longest = total.longest.max(s.longest);
+            }
+            if total.stretches != 0 {
+                tracing::info!(queue, program, stretches = total.stretches, us = micros(total.ticks),
+                    longest_us = micros(total.longest), "rev5 sampled program groups");
+            }
+        }
+        let mut top: Vec<_> = sums.marks.into_iter().collect();
+        top.sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.ticks));
+        for (group, s) in top.into_iter().take(12) {
+            tracing::info!(queue, group, stretches = s.stretches, us = micros(s.ticks), longest_us = micros(s.longest),
+                "rev5 sampled GPU work");
+        }
+    }
+}
+
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 pub fn on() -> bool {
-    cmac_tracy::ON || times()
+    cmac_tracy::ON || times() || sparse()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times()
+    times() || sparse()
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if times() { 4095 } else { 255 }
+    if times() { 4095 } else if sparse() { 1023 } else { 255 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -288,6 +359,21 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     if !on() {
         return;
     }
+    // 2026-12-15: freeze selection at the first mark through close or discard.
+    if sparse() {
+        match list.zones.key.load(Ordering::Relaxed) {
+            SKIP_SAMPLE => return,
+            0 => {
+                OBSERVED.fetch_add(1, Ordering::Relaxed);
+                if !chosen(list.id(), crate::rev5::frame()) {
+                    list.zones.key.store(SKIP_SAMPLE, Ordering::Relaxed);
+                    return;
+                }
+                RECORDED.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
@@ -312,7 +398,7 @@ fn marked(
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = times() || cmac_tracy::connected();
+        m.on = times() || sparse() || cmac_tracy::connected();
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
@@ -322,6 +408,10 @@ fn marked(
         return;
     }
     if m.marks.len() == limit() {
+        if sparse() {
+            // No close query or resolve for a partial recording.
+            m.on = false;
+        }
         FULL.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -337,6 +427,9 @@ fn marked(
 /// timestamp, and all of them into the list's buffer.
 pub(crate) fn close(list: &HostList) {
     if !on() {
+        return;
+    }
+    if sparse() && list.zones.key.load(Ordering::Relaxed) == SKIP_SAMPLE {
         return;
     }
     close_on(&list.list, &list.zones);
@@ -747,7 +840,14 @@ pub(crate) fn landed(queue: usize, list: &HostList, sent: Sending) {
     if !on() {
         return;
     }
+    if sparse() && list.zones.key.load(Ordering::Relaxed) == SKIP_SAMPLE {
+        return;
+    }
     landed_on(queue, &list.zones, sent);
+}
+
+pub(crate) fn repeated() {
+    REPEATED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Whether `a` and `b` are under the same render phase. Compared by the
@@ -767,6 +867,11 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
+    if sparse() {
+        LANDED.fetch_add(1, Ordering::Relaxed);
+        sum(queue, &m.marks, t);
+        return;
+    }
     if times() {
         sum(queue, &m.marks, t);
         // The list's end: its close, or behind the read-back a close that
@@ -879,6 +984,10 @@ fn take_sums(queue: usize) -> Option<QueueSums> {
 /// The name of the time on a queue between its lists ([`between`]).
 const BETWEEN: &str = "between lists";
 
+/// The name of the present's copy as its list's last mark (`crate::host`, where the copy is
+/// recorded under it): the stretch behind it holds the swap chain's present ([`Gaps`]).
+const PRESENT_COPY: &str = "layer: the present's copy";
+
 /// A list landed on a host queue: its first and last timestamp, how it was
 /// sent, and the name of its last mark.
 struct Span {
@@ -923,6 +1032,11 @@ struct Gaps {
     /// By the same waits: how long a submission had been sent when the
     /// list ahead of it ended, of those sent before that.
     sent_lead: [Sum; 8],
+    /// Of `sent_behind`, the stretches that follow the present's copy ([`PRESENT_COPY`]): the
+    /// swap chain's present stands between the two lists there, whatever wait the next
+    /// submission was put behind (2026-12-18: the whole of what a wait for the copy queue
+    /// seemed to cost was this one stretch a frame).
+    sent_present: [Sum; 8],
     /// Before a submission's first list, when it was sent not read.
     unknown: Sum,
     /// `inside` and `sent`, by the last kind of work before the stretch.
@@ -977,6 +1091,9 @@ fn between(queue: usize, late: u64) -> Gaps {
                 if lead < late {
                     gaps.sent_late[behind].add(s.start - cut);
                 }
+                if &*spans.last == PRESENT_COPY {
+                    gaps.sent_present[behind].add(s.start - cut);
+                }
                 s.start - cut
             };
             if had > 0 {
@@ -1005,6 +1122,10 @@ fn between(queue: usize, late: u64) -> Gaps {
 /// summed over all pipelines by the program of their last stage, the
 /// heaviest thirty.
 pub(crate) fn report() {
+    if sparse() {
+        sample_report();
+        return;
+    }
     if !times() {
         return;
     }
@@ -1017,6 +1138,7 @@ pub(crate) fn report() {
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
     let mut phases_all: Vec<(f64, f64, f64, String)> = Vec::new();
+    let mut classes = [ClassSum::default(); CLASSES.len()];
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
@@ -1043,6 +1165,12 @@ pub(crate) fn report() {
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
             }
         }
+        // 2026-12-18. And by class over all kinds of both queues (the line after the
+        // costs): the heaviest forty are a quarter of the queue's time.
+        for (name, s) in &sums {
+            classes[class_of(name)].add(ms(s.ticks) / frames, s.stretches as f64 / frames);
+        }
+        classes[CLASSES.len() - 1].add(ms(gaps.all.ticks) / frames, gaps.all.stretches as f64 / frames);
         all.extend(
             sums.into_iter()
                 .map(|(name, s)| (ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), format!("{name}{tag}"))),
@@ -1059,10 +1187,14 @@ pub(crate) fn report() {
         for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
             if s.stretches > 0 {
                 let (late, lead) = (gaps.sent_late[behind], gaps.sent_lead[behind]);
+                // The stretch behind the present apart, and what one of the others takes.
+                let present = gaps.sent_present[behind];
+                let others = s.stretches.saturating_sub(present.stretches);
                 stood.push(format!(
                     "{}{tag} {:.3} ms in {:.1} stretches, of them {:.3} ms in {:.1} before a submission sent under \
                      {SENT_LATE_MS} ms before the list ahead of it ended or after; {:.1} were sent before that, by {:.2} \
-                     ms on average and {:.2} at most",
+                     ms on average and {:.2} at most; of all of them {:.3} ms in {:.1} followed the present's copy (the \
+                     present stands there), the other {:.1} took {:.1} microseconds each",
                     behind_name(behind as u8),
                     ms(s.ticks) / frames,
                     s.stretches as f64 / frames,
@@ -1071,6 +1203,10 @@ pub(crate) fn report() {
                     lead.stretches as f64 / frames,
                     ms(lead.ticks) / lead.stretches.max(1) as f64,
                     ms(lead.longest),
+                    ms(present.ticks) / frames,
+                    present.stretches as f64 / frames,
+                    others as f64 / frames,
+                    ms(s.ticks.saturating_sub(present.ticks)) * 1e3 / others.max(1) as f64,
                 ));
             }
             gap(s, format!("{BETWEEN}: a submission sent and not begun, {}{tag}", behind_name(behind as u8)));
@@ -1089,6 +1225,9 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
+    // below says the heaviest forty.
+    kinds_filed(frames, &all);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Costs {
         frames,
         queues: [queues[0].0, queues[1].0],
@@ -1118,6 +1257,14 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     ));
+    // 2026-12-18. The same time by class, over every kind and not the heaviest forty: where
+    // two engines' queues differ below the forty, this says in which class. A line of its
+    // own, so that what reads the costs line reads what it did.
+    tracing::info!(
+        "the card's time by class over all kinds (CMAC_CARD_TIMES), per frame over {frames:.0} frames as ms a frame \
+         (kinds, stretches a frame, microseconds a stretch): {}",
+        classes_said(&classes)
+    );
     // 2026-12-11 (round 3 upstream sync): upstream #3000 (Juliano Laranjeira,
     // f7a5e70d) adds the render-phase line after the costs; this tree sends the
     // costs line through logged (F2 recordings), the phase line is upstream's.
@@ -1143,6 +1290,106 @@ pub(crate) fn report() {
             stood.join("; ")
         ));
     }
+}
+
+/// 2026-12-18. The classes [`report`]'s second line sums every kind into, by the kind's
+/// name ([`class_of`]); the last is the time between lists, which is in no queue's sum.
+const CLASSES: [&str; 7] = [
+    "draws with a mesh stage",
+    "draws without one",
+    "compute",
+    "layer",
+    "list start",
+    "other",
+    "between lists (not in the queues' sums)",
+];
+
+/// One class's sums a frame: milliseconds, kinds and stretches.
+#[derive(Clone, Copy, Default)]
+struct ClassSum {
+    ms: f64,
+    kinds: u32,
+    stretches: f64,
+}
+
+impl ClassSum {
+    fn add(&mut self, ms: f64, stretches: f64) {
+        *self = ClassSum { ms: self.ms + ms, kinds: self.kinds + 1, stretches: self.stretches + stretches };
+    }
+}
+
+/// The class ([`CLASSES`]) of a kind of work by its name: a pipeline's by [`pipeline`]
+/// (draws by [`DRAWS`], a compute pipeline's programs each `compute <hash>` with or without a
+/// name before it), the layer's own by "layer: ", [`START`], and whatever else there is.
+fn class_of(name: &str) -> usize {
+    if name == "draws" || name.starts_with(DRAWS) {
+        usize::from(!name.contains("mesh "))
+    } else if name == "dispatches" || name.starts_with("compute ") || name.contains(" compute ") {
+        2
+    } else if name.starts_with("layer: ") {
+        3
+    } else if name == START {
+        4
+    } else {
+        5
+    }
+}
+
+/// [`report`]'s line of the classes: each with its milliseconds a frame, then its kinds, its
+/// stretches a frame and the microseconds of one stretch.
+fn classes_said(classes: &[ClassSum; CLASSES.len()]) -> String {
+    let said: Vec<String> = CLASSES
+        .iter()
+        .zip(classes)
+        .map(|(name, c)| {
+            format!("{name} {:.3} ({}, {:.1}, {:.2})", c.ms, c.kinds, c.stretches, c.ms * 1e3 / c.stretches.max(1e-9))
+        })
+        .collect();
+    said.join("; ")
+}
+
+/// 2026-12-18. `CMAC_CARD_TIMES_FILE=<path>`, with `CMAC_CARD_TIMES`: every kind of work of
+/// each report as a line of the file ([`kind_line`]), where the log's line has the heaviest
+/// forty. The file is added to, never emptied: a run names its own. A measurement's output
+/// only; nothing else reads it and nothing changes with it.
+fn kinds_filed(frames: f64, all: &[(f64, f64, f64, String)]) {
+    use std::io::Write;
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    static REPORTS: AtomicU64 = AtomicU64::new(0);
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("CMAC_CARD_TIMES_FILE").filter(|p| !p.is_empty())?;
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(file) => {
+                tracing::info!("the card's time by what ran: every kind of each report goes to the file CMAC_CARD_TIMES_FILE names");
+                Some(Mutex::new(file))
+            }
+            Err(e) => {
+                tracing::warn!("CMAC_CARD_TIMES_FILE: the file cannot be opened ({e}), nothing is written");
+                None
+            }
+        }
+    });
+    let Some(file) = file else {
+        return;
+    };
+    let report = REPORTS.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut text = String::with_capacity(all.len() * 96);
+    for (ms, stretches, longest, name) in all {
+        text.push_str(&kind_line(report, frames, name, *ms, *stretches, *longest));
+    }
+    if let Err(e) = file.lock().unwrap_or_else(|e| e.into_inner()).write_all(text.as_bytes()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!("CMAC_CARD_TIMES_FILE: a report could not be written ({e})"));
+    }
+}
+
+/// One kind of work of one report as [`kinds_filed`] writes it, tab between the fields: the
+/// report's number in the run (from 1), the frames it is over, the kind's class ([`CLASSES`]),
+/// its name as the log has it (a pipeline's programs by their hashes), its milliseconds a
+/// frame, its stretches a frame, its longest stretch in milliseconds.
+fn kind_line(report: u64, frames: f64, name: &str, ms: f64, stretches: f64, longest: f64) -> String {
+    let class = if name.starts_with(BETWEEN) { CLASSES[CLASSES.len() - 1] } else { CLASSES[class_of(name)] };
+    format!("{report}\t{frames:.0}\t{class}\t{name}\t{ms:.6}\t{stretches:.3}\t{longest:.4}\n")
 }
 
 /// The kinds of work the performance page shows ([`last_costs`]).
@@ -1205,7 +1452,7 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
             .collect()
     });
     match names.get(hash) {
-        Some(name) if times() => Cow::Owned(format!("{name} [{stage} {hash}]")),
+        Some(name) if times() || sparse() => Cow::Owned(format!("{name} [{stage} {hash}]")),
         Some(name) => Cow::Owned(name.clone()),
         None => Cow::Owned(format!("{stage} {hash}")),
     }
@@ -1213,7 +1460,7 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
 
 #[cfg(test)]
 mod name_tests {
-    use super::{AFTER_UPSCALER, START};
+    use super::{AFTER_UPSCALER, CLASSES, ClassSum, START, class_of, classes_said};
     use crate::ffx::Library;
 
     /// The card's time is summed by a mark's name: two kinds of work under
@@ -1240,6 +1487,52 @@ mod name_tests {
             "layer: frame generation's copy of the colour without the interface",
         ];
         assert_eq!(names, wanted);
+    }
+
+    /// 2026-12-18. Every kind of work falls in one class by its name, and the line says each
+    /// class's time, kinds, stretches and time a stretch.
+    // 2026-12-18, `CMAC_CARD_TIMES_FILE`: a kind's line names its class and keeps its name whole.
+    #[test]
+    fn a_kind_of_work_is_written_as_one_line_with_its_class() {
+        use super::{BETWEEN, kind_line};
+        assert_eq!(
+            kind_line(3, 265.0, "compute 3b471c122be79b3e", 0.118, 21.0, 0.037),
+            "3\t265\tcompute\tcompute 3b471c122be79b3e\t0.118000\t21.000\t0.0370\n"
+        );
+        let draws = kind_line(1, 60.0, "draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", 0.402, 15.0, 0.485);
+        assert_eq!(draws.split('\t').nth(2), Some(CLASSES[0]));
+        assert_eq!(draws.split('\t').nth(3), Some("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7"));
+        // The time between lists is in no queue's sum, and says so here too.
+        let between = kind_line(1, 60.0, &format!("{BETWEEN}: lists of one submission"), 1.0, 2.0, 3.0);
+        assert_eq!(between.split('\t').nth(2), Some(CLASSES[CLASSES.len() - 1]));
+        assert_eq!(between.matches('\n').count(), 1);
+    }
+
+    #[test]
+    fn every_kind_of_work_is_summed_into_its_class() {
+        let kinds = [
+            ("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", 0),
+            ("draws: a name mesh 89a622617919c92a + pixel 6539386abadf88c7", 0),
+            ("draws: vertex 7affbd5bbaa830f3 + pixel 6318f669e4f17d65", 1),
+            ("draws: vertex 7affbd5bbaa830f3", 1),
+            ("draws", 1),
+            ("compute 34fb51b8a0312e82", 2),
+            ("a name compute 34fb51b8a0312e82", 2),
+            ("dispatches", 2),
+            ("layer: DLSS upscaling", 3),
+            (START, 4),
+            (AFTER_UPSCALER, 5),
+        ];
+        let mut classes = [ClassSum::default(); CLASSES.len()];
+        for (name, class) in kinds {
+            assert_eq!(class_of(name), class, "{name}");
+            classes[class].add(0.5, 2.0);
+        }
+        classes[CLASSES.len() - 1].add(2.0, 100.0);
+        let said = classes_said(&classes);
+        assert!(said.starts_with("draws with a mesh stage 1.000 (2, 4.0, 250.00); draws without one 1.500 (3, 6.0, 250.00); "), "{said}");
+        assert!(said.contains("; compute 1.500 (3, 6.0, 250.00); layer 0.500 (1, 2.0, 250.00); list start 0.500 (1, 2.0, 250.00); "), "{said}");
+        assert!(said.ends_with("; other 0.500 (1, 2.0, 250.00); between lists (not in the queues' sums) 2.000 (1, 100.0, 20.00)"), "{said}");
     }
 }
 

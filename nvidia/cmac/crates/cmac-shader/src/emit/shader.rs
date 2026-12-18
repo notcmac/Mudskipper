@@ -308,10 +308,47 @@ pub fn view_title_limit() -> u32 {
     TITLE_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// 2026-12-16. Extend the early-depth recovery in skuza-oss/vodka v0.7.5
+// (GPL-3.0-or-later) with the native pixel stage's own eligibility. Allow
+// only Z_ORDER and ALPHA_TO_MASK_DISABLE. Depth-only shadows, kill, mask,
+// stencil, special execution modes and unknown control bits stay as emitted.
+pub(super) fn depth_candidate(control: u32, colors: u32, quad_mask: bool) -> bool {
+    const ORDINARY: u32 = (3 << 4) | (1 << 11);
+    !quad_mask && colors != 0 && control & !ORDINARY == 0
+}
+
+// 2026-12-16. Opt in on NVIDIA only. Both this setting and the adapter
+// choice are in the shader cache key. No environment reads per draw.
+fn recover_depth() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    super::lower::host_nvidia()
+        && *ENABLED.get_or_init(|| std::env::var("CMAC_REV9_DEPTH").as_deref() == Ok("1"))
+}
+
+// 2026-12-16. Three recorded pixel programs declare a spare .w beside
+// .xyz in one register (or the reverse). DXIL requires a single mode across
+// the register. Only an unread ordinary input may take the flat mode of
+// the live lanes. Never reinterpret a read, system value or mixed live row.
+fn match_unused_flat_inputs(inputs: &mut [SigElement]) {
+    for i in 0..inputs.len() {
+        let unused = &inputs[i];
+        if unused.kind != 0 || unused.row.is_none() || unused.usage != 0 || unused.interp != 2 {
+            continue;
+        }
+        let mut live = inputs.iter().filter(|v| v.row == unused.row && v.usage != 0);
+        let flat = |v: &SigElement| v.kind == 0 && v.interp == 1;
+        if live.next().is_some_and(flat) && live.all(flat) {
+            inputs[i].interp = 1;
+        }
+    }
+}
+
 pub(crate) struct Shader {
     pub m: Module,
     pub t: Types,
     pub pixel: bool,
+    // 2026-12-16. Synthetic pixel stages lack a native control word and stay out.
+    pub depth_candidate: bool,
     pub inputs: Vec<SigElement>,
     pub outputs: Vec<SigElement>,
     /// A mesh shader's per-primitive outputs.
@@ -332,6 +369,13 @@ pub(crate) struct Shader {
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
+    // cmac-key:added-begin
+    /// 2026-12-18. The shader resource views read by register, each a root descriptor
+    /// table of one view of the host's ([`Shader::table_srv_handle`]): the register in
+    /// `lower::promote::PROMOTED_TABLE_SPACE`, the DXIL shape, the second word of the
+    /// handle's properties (component type and count), and the handle.
+    pub table_srvs: Vec<(u8, u8, u32, V)>,
+    // cmac-key:added-end
     pub flags: u64,
     /// Every UAV heap handle is rasterizer ordered (`by_hash::ORDERED_VIEWS`).
     pub ordered_views: bool,
@@ -347,6 +391,12 @@ pub(crate) struct Shader {
     lds: Option<V>,
     main: V,
     pub entry: usize,
+    // cmac-key:added-begin
+    /// 2026-12-18. A mesh program's counts where the lowering sent thread 0's through group
+    /// memory (`lower.rs` `emit_mesh_alloc`): what `CMAC_MESH_FOLD` needs to make them
+    /// before its loop instead (`bitcode::opt::mesh_fold`).
+    pub mesh_broadcast: Option<super::bitcode::opt::mesh_fold::Broadcast>,
+    // cmac-key:added-end
 }
 
 impl Shader {
@@ -416,6 +466,10 @@ impl Shader {
                 res_ret_i32,
             },
             pixel,
+            depth_candidate: false,
+            // cmac-key:added-begin
+            mesh_broadcast: None,
+            // cmac-key:added-end
             inputs: Vec::new(),
             outputs: Vec::new(),
             prims: Vec::new(),
@@ -427,6 +481,9 @@ impl Shader {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            // cmac-key:added-begin
+            table_srvs: Vec::new(),
+            // cmac-key:added-end
             flags: 0,
             ordered_views: false,
             coherent_views: false,
@@ -463,6 +520,15 @@ impl Shader {
         self.flags |= flags::WAVE_OPS;
         Ok(())
     }
+
+    // cmac-key:added-begin
+    /// 2026-12-18. `CMAC_MESH_FOLD` took the group memory out of the module (it held a mesh
+    /// program's counts alone, `bitcode::opt::mesh_fold`): none is declared.
+    pub(super) fn drop_lds(&mut self) {
+        self.lds = None;
+        self.lds_dwords = 0;
+    }
+    // cmac-key:added-end
 
     /// The thread-group shared memory: `[lds_dwords x i32]` in address
     /// space 3.
@@ -662,6 +728,92 @@ impl Shader {
         self.root_srvs.push((slot, h));
         h
     }
+
+    // cmac-key:added-begin
+    /// 2026-12-18. The handle of the texture or typed buffer `t<reg>` in
+    /// `lower::promote::PROMOTED_TABLE_SPACE`, a root descriptor table of one view of the
+    /// host's, annotated with `props`; made in the entry block, once. None where the
+    /// register was made with other properties: one register declares one class.
+    ///
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.2, its `table_srv_handle`
+    /// (after @frizzynero's Whiskey v0.1.1); vodka fixes the properties in its plan, here
+    /// the first use of the register does.
+    pub fn table_srv_handle(&mut self, reg: u8, props: (u32, u32)) -> Option<V> {
+        if let Some(&(_, shape, props1, h)) = self.table_srvs.iter().find(|r| r.0 == reg) {
+            return ((u32::from(shape), props1) == props).then_some(h);
+        }
+        let shape = u8::try_from(props.0).ok()?;
+        let r = self.m.i32(u32::from(reg));
+        let bind = [r, r, self.m.i32(super::PROMOTED_TABLE_SPACE), self.m.i8(0)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        let h = self.annotate(block, h, props.0, props.1);
+        self.table_srvs.push((reg, shape, props.1, h));
+        Some(h)
+    }
+
+    /// 2026-12-18. The resource records of [`Self::table_srvs`], after the root views' in
+    /// the module's list of shader resource views, and their bindings for the container
+    /// (vodka's, in its `finish`): identifier, variable, name, space, register, range,
+    /// shape, sample count, and the element type (tag 0).
+    fn table_srv_nodes(&mut self, list: &mut Vec<Option<Md>>, bindings: &mut Vec<Binding>, empty: Md) {
+        let space = super::PROMOTED_TABLE_SPACE;
+        for (reg, shape, props1, _) in self.table_srvs.clone() {
+            let (comp, count) = (props1 & 0xFF, props1 >> 8 & 0xFF);
+            // (4 and 5: signed and unsigned 32-bit integers; 9: 32-bit floats.)
+            let integer = matches!(comp, 4 | 5);
+            let elem = if integer { self.t.i32 } else { self.t.f32 };
+            let held = if count > 1 { self.m.vector(count, elem) } else { elem };
+            let class = match shape {
+                1 => "Texture1D",
+                2 => "Texture2D",
+                4 => "Texture3D",
+                5 => "TextureCube",
+                6 => "Texture1DArray",
+                7 => "Texture2DArray",
+                _ => "Buffer",
+            };
+            let of = if integer { "uint" } else { "float" };
+            let name = if count > 1 {
+                format!("class.{class}<vector<{of}, {count}> >")
+            } else {
+                format!("class.{class}<{of}>")
+            };
+            let ty = self.m.named_struct(&name, vec![held]);
+            let p = self.m.ptr(ty);
+            let u = self.m.undef(p);
+            let value = |s: &mut Self, v: u32| {
+                let c = s.m.i32(v);
+                Some(s.m.md_value(c))
+            };
+            let extra = vec![value(self, 0), value(self, comp)];
+            let extra = Some(self.m.md_node(extra));
+            let ops = vec![
+                value(self, list.len() as u32),
+                Some(self.m.md_value(u)),
+                Some(empty),
+                value(self, space),
+                value(self, u32::from(reg)),
+                value(self, 1),
+                value(self, u32::from(shape)),
+                value(self, 0),
+                extra,
+            ];
+            list.push(Some(self.m.md_node(ops)));
+            // (PSV resource type 3: a typed shader resource view.)
+            bindings.push(Binding { kind: 3, space, register: u32::from(reg), dxil_kind: u32::from(shape) });
+        }
+    }
+    // cmac-key:added-end
 
     /// The handle of the host ray-tracing structure `t<slot>` in [`ROOT_CBV_SPACE`]
     /// (`crate::emit::sites::SLOT_RTAS`), made in the entry block.
@@ -910,6 +1062,10 @@ impl Shader {
 
     /// The finished container.
     pub fn finish(mut self) -> Vec<u8> {
+        // 2026-12-16. Final usage is known before encoding any metadata.
+        if self.pixel && super::rev9_mesh_enabled() {
+            match_unused_flat_inputs(&mut self.inputs);
+        }
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // The clean-up, before anything is declared about the code: a
@@ -922,6 +1078,10 @@ impl Shader {
         // vodka's comment names and its list leaves out (2026-12-10).
         let fast_fp = super::shader_opt() & super::FAST_FP != 0;
         self.m.fast_fp = fast_fp;
+        // cmac-key:added-begin
+        // (2026-12-18: `CMAC_F16_HOST`, the half part of `FAST_FP` alone.)
+        self.m.half_host = super::half_host();
+        // cmac-key:added-end
         self.m.strict_outputs = self
             .outputs
             .iter()
@@ -929,7 +1089,21 @@ impl Shader {
             .filter(|(_, el)| matches!(el.kind, 3..=7 | 17..=19))
             .map(|(id, _)| id as u32)
             .collect();
-        self.m.allow_fmad_contract = fast_fp;
+        // 2026-12-16. At most one rounding difference feeding color
+        // directly. Do not mark the module fast, change texture addresses,
+        // alter half conversion, or affect geometry or shadow programs.
+        let color = super::shader_opt() & super::COLOR_MAD != 0
+            && super::host_nvidia() && self.pixel && self.depth_candidate
+            && self.flags & (flags::ROVS | flags::RAYTRACING_TIER_1_1) == 0
+            && !self.ordered_views && !self.coherent_views
+            && self.root_uavs.is_empty() && self.cmp_samplers == 0
+            && !self.outputs.is_empty() && self.outputs.iter().all(|e| e.kind == 16 && e.row.is_some());
+        self.m.allow_fmad_contract = fast_fp || color;
+        // cmac-key:added-begin
+        // (2026-12-18: `CMAC_MESH_FOLD`, before the clean-up, which then takes what the fold
+        // left dead; nothing unless the switch is on and the program is one it takes.)
+        self.fold_mesh();
+        // cmac-key:added-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -952,6 +1126,11 @@ impl Shader {
             if used.wave_ops {
                 self.flags |= flags::WAVE_OPS;
             }
+            // 2026-12-16. Only optimized code can prove the last discard or
+            // side effect gone. Never remove an explicit native depth flag.
+            if self.depth_candidate && recover_depth() && self.can_recover_early_depth(&used) {
+                self.flags |= flags::EARLY_DEPTH;
+            }
         }
         #[cfg(test)]
         LISTING.with(|l| l.replace(self.m.listing()));
@@ -966,6 +1145,9 @@ impl Shader {
             || !self.root_cbvs.is_empty()
             || !self.root_srvs.is_empty()
             || !self.root_uavs.is_empty()
+            // cmac-key:added-begin
+            || !self.table_srvs.is_empty()
+            // cmac-key:added-end
         {
             let empty = self.m.md_str("");
             let mut cbvs = None;
@@ -1058,8 +1240,20 @@ impl Shader {
                         dxil_kind: shape,
                     });
                 }
+                // cmac-key:added-begin
+                self.table_srv_nodes(&mut list, &mut bindings, empty);
+                // cmac-key:added-end
                 srvs = Some(self.m.md_node(list));
             }
+            // cmac-key:added-begin
+            // (2026-12-18: the views read by register, where they are the stage's only shader
+            // resource views.)
+            if self.root_srvs.is_empty() && !self.table_srvs.is_empty() {
+                let mut list = Vec::new();
+                self.table_srv_nodes(&mut list, &mut bindings, empty);
+                srvs = Some(self.m.md_node(list));
+            }
+            // cmac-key:added-end
             let mut uavs = None;
             if !self.root_uavs.is_empty() {
                 let ty = self
@@ -1346,6 +1540,26 @@ impl Shader {
         container::build(&parts)
     }
 
+    // 2026-12-16. Based on skuza-oss/vodka v0.7.5 Shader::can_recover_early_depth
+    // (GPL-3.0-or-later). Require actual color exports and keep sample-frequency,
+    // helper, shadow, derivative, ordered and UAV paths on their native behavior.
+    fn can_recover_early_depth(&self, used: &super::bitcode::opt::Usage) -> bool {
+        self.pixel
+            && self.depth_candidate
+            && self.flags & (flags::EARLY_DEPTH | flags::ROVS | flags::RAYTRACING_TIER_1_1) == 0
+            && !self.ordered_views
+            && !self.coherent_views
+            && self.root_uavs.is_empty()
+            && self.cmp_samplers == 0
+            && !used.wave_ops
+            && !used.atomic64
+            && !used.typed_uav_loads
+            && !self.inputs.iter().any(|e| matches!(e.kind, 12 | 14 | 15) || e.interp >= 6)
+            && !self.outputs.is_empty()
+            && self.outputs.iter().all(|e| e.kind == 16 && e.row.is_some())
+            && self.m.color_only_for_early_depth()
+    }
+
     /// The user-data buffer's annotation carries its size, known only now.
     fn fix_user_data_size(&mut self, size: u32) {
         let old = [self.m.i32(13), self.m.i32(u32::MAX)];
@@ -1400,6 +1614,117 @@ impl Shader {
 mod tests {
     use super::*;
     use crate::emit::lower::{heap_first_lane_for, with_lane_pairs};
+
+    // 2026-12-16. Exercise the Rev 9 proof without changing process-wide
+    // adapter settings or environment variables underneath other test threads.
+    fn depth_pixel() -> Shader {
+        let mut s = Shader::new(true);
+        s.depth_candidate = depth_candidate(0, 0xf, false);
+        s.outputs.push(SigElement {
+            name: "SV_Target".into(), index: 0, kind: 16, comp: 9, interp: 0,
+            row: Some(0), col: 0, cols: 4, usage: 1, half: false,
+        });
+        let zero = s.m.i32(0);
+        let col = s.m.i8(0);
+        let value = s.m.f32(0);
+        s.op(s.entry, "storeOutput.f32", Attr::NoUnwind, s.t.void, 5, &[zero, zero, col, value]);
+        s.m.terminate(s.entry, crate::emit::bitcode::Term::Ret);
+        s
+    }
+
+    // 2026-12-16. Verify both column orders and leave unrelated and
+    // conflicting registers exactly as supplied by the program.
+    #[test]
+    fn rev9_flat_packing_only_changes_unused_lanes() {
+        let part = |row, col, cols, usage, interp| SigElement {
+            name: "TEXCOORD".into(), index: row, kind: 0, comp: 9, interp,
+            row: Some(row), col, cols, usage, half: false,
+        };
+        let mut inputs = [
+            part(5, 3, 1, 0, 2), part(5, 0, 3, 4, 1),
+            part(2, 0, 3, 0, 2), part(2, 3, 1, 1, 1),
+            part(3, 0, 1, 0, 2), part(4, 0, 1, 1, 1),
+            part(7, 0, 1, 1, 1), part(7, 1, 1, 1, 2), part(7, 2, 1, 0, 2),
+            part(5, 2, 1, 0, 2),
+        ];
+        inputs[9].kind = 3;
+        let mut expected = inputs.clone();
+        expected[0].interp = 1;
+        expected[2].interp = 1;
+        match_unused_flat_inputs(&mut inputs);
+        assert_eq!(inputs, expected);
+    }
+
+    fn eligible(s: &Shader) -> bool {
+        s.can_recover_early_depth(&s.m.usage())
+    }
+
+    #[test]
+    fn rev9_depth_excludes_native_exports_masked_quads_and_depth_only_passes() {
+        assert!(depth_candidate(0x830, 1, false));
+        assert!(!depth_candidate(0, 0, false));
+        assert!(!depth_candidate(0, 1, true));
+        for bit in [0, 1, 2, 6, 7, 8, 9, 10, 12, 13, 31] {
+            assert!(!depth_candidate(1 << bit, 1, false));
+        }
+        let mut s = depth_pixel();
+        assert!(eligible(&s));
+        s.pixel = false;
+        assert!(!eligible(&s));
+        s.pixel = true;
+        for kind in [0, 14, 17, 18, 19, 20] {
+            s.outputs[0].kind = kind;
+            assert!(!eligible(&s), "export kind {kind}");
+        }
+        s.outputs.clear();
+        assert!(!eligible(&s));
+    }
+
+    #[test]
+    fn rev9_depth_excludes_live_discard_and_sensitive_lane_operations() {
+        let mut s = depth_pixel();
+        let kill = s.m.bool(true);
+        let dead = s.m.new_block();
+        s.op(dead, "discard", Attr::NoUnwind, s.t.void, 82, &[kill]);
+        s.m.terminate(dead, crate::emit::bitcode::Term::Ret);
+        assert!(eligible(&s));
+        s.op(s.entry, "discard", Attr::NoUnwind, s.t.void, 82, &[kill]);
+        assert!(!eligible(&s));
+        for (name, code) in [
+            ("unary.f32", 83), ("unary.f32", 86), ("calculateLOD.f32", 81),
+            ("sample.f32", 60), ("sampleCmp.f32", 64), ("sampleCmpLevelZero.f32", 65),
+            ("isHelperLane.i1", 221), ("quadOp.i32", 123), ("waveAnyTrue", 113),
+        ] {
+            // Only exercise the classifier. These short probes never go to DXIL.
+            let mut s = depth_pixel();
+            s.op(s.entry, name, Attr::ReadOnly, s.t.f32, code, &[]);
+            assert!(!eligible(&s), "{name} opcode {code}");
+        }
+    }
+
+    #[test]
+    fn rev9_depth_allows_ordinary_texture_loads_but_no_unordered_effects() {
+        let mut s = depth_pixel();
+        let z = s.m.i32(0);
+        let texture = s.heap_handle_with_first_lane(s.entry, z, false, false, (2, 0x409), false);
+        s.op(s.entry, "textureLoad.f32", Attr::ReadOnly, s.t.res_ret, 66,
+             &[texture, z, z, z, z, z, z, z]);
+        assert!(eligible(&s));
+        s.heap_handle_with_first_lane(s.entry, z, false, false, (2 | 0x1000, 0x109), false);
+        assert!(!eligible(&s));
+        let mut s = depth_pixel();
+        s.flags |= flags::ROVS;
+        assert!(!eligible(&s));
+        let mut s = depth_pixel();
+        s.root_uav_handle(0);
+        assert!(!eligible(&s));
+        for (name, code) in [("rawBufferStore.i32", 140), ("textureStore.f32", 67),
+                             ("atomicBinOp.i32", 78), ("atomicCompareExchange.i32", 79)] {
+            let mut s = depth_pixel();
+            s.op(s.entry, name, Attr::NoUnwind, s.t.void, code, &[]);
+            assert!(!eligible(&s), "{name}");
+        }
+    }
 
     /// `CMAC_HEAP_FIRST_LANE`: on by default on Windows AMD only, off on
     /// NVIDIA and under Wine, and explicitly overrideable (from upstream

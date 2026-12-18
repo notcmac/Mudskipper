@@ -10,6 +10,8 @@
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
+// 2026-12-15: optional Kovak ce270e9 slot membership and invalidation events.
+mod buffer_index;
 pub(crate) mod host;
 #[cfg(test)]
 mod read_tests;
@@ -1612,7 +1614,12 @@ const STRIPES: usize = 64;
 static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
 /// A stripe's word: the writes under way below this, the writes done in
 /// units of it.
-const STRIPE_DONE: u64 = 1 << 16;
+// 2026-12-15: adapt vodka 24c529a / 4d323f0 (GPL-3.0-or-later).
+// Preserve the 16-bit writer count and reserve a bit for sleeping readers.
+// Neither the stripe mapping nor descriptor bytes change.
+const STRIPE_PARKED: u64 = 1 << 16;
+const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
+const STRIPE_DONE: u64 = STRIPE_PARKED << 1;
 
 /// The stripe of the record at `handle`: by its 32-byte slot.
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
@@ -1625,7 +1632,12 @@ pub(crate) struct Writing(&'static std::sync::atomic::AtomicU64);
 impl Drop for Writing {
     fn drop(&mut self) {
         // The record's words are stored before the write counts done.
-        self.0.fetch_add(STRIPE_DONE - 1, std::sync::atomic::Ordering::Release);
+        use std::sync::atomic::Ordering::Release;
+        let old = self.0.fetch_add(STRIPE_DONE - 1, Release);
+        if old & (STRIPE_PARKED | STRIPE_WRITERS) == STRIPE_PARKED | 1 {
+            self.0.fetch_and(!STRIPE_PARKED, Release);
+            crate::fence::wake_address(self.0.as_ptr().cast());
+        }
     }
 }
 
@@ -1651,6 +1663,29 @@ pub(crate) fn writing(handle: u64) -> Writing {
 /// still backing off to 1 ms when a writer is genuinely preempted.
 const READ_SPINS: u32 = 2048;
 
+// 2026-12-15: opt-in early parking for a preempted writer. Register
+// against the exact sampled word, so a completed write cannot leave a
+// reader asleep. One millisecond also bounds a missed or unavailable wake.
+#[cold]
+fn park_reader(stripe: &std::sync::atomic::AtomicU64, observed: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let expected = observed | STRIPE_PARKED;
+    if observed & STRIPE_WRITERS == 0
+        || (observed != expected && stripe.compare_exchange(observed, expected, Relaxed, Relaxed).is_err())
+    {
+        return;
+    }
+    // SAFETY: both aligned words live until this bounded wait returns.
+    unsafe {
+        crate::fence::wait_on_address(stripe.as_ptr().cast(), std::ptr::from_ref(&expected).cast(), 8, 1);
+    }
+}
+
+fn park_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::rev3::enabled("CMAC_DESCRIPTOR_PARK"))
+}
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
@@ -1666,7 +1701,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     let mut again = false;
     loop {
         let before = stripe.load(Ordering::Acquire);
-        if before.is_multiple_of(STRIPE_DONE) {
+        if before & STRIPE_WRITERS == 0 {
             let words = read_words::<N>(handle);
             // The words are read before the stripe is read again.
             fence(Ordering::Acquire);
@@ -1684,13 +1719,84 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         }
         // A preempted lower-priority writer needs a runnable CPU to finish.
         // Yielding only to other runnable peers can keep all cores busy.
-        if spins_left > 0 {
+        // 2026-12-15: do not read configuration on an uncontended load.
+        // On wake recheck both the writer count and the entire generation.
+        if spins_left == READ_SPINS - 128 && before & STRIPE_WRITERS != 0 && park_enabled() {
+            let since = crate::rev3::start();
+            park_reader(stripe, before);
+            crate::rev3::elapsed(crate::rev3::Metric::DescriptorUs, since);
+            spins_left = READ_SPINS;
+        } else if spins_left > 0 {
             spins_left -= 1;
             spin_loop();
         } else {
+            let since = crate::rev3::start();
             sleep(std::time::Duration::from_millis(1));
+            crate::rev3::elapsed(crate::rev3::Metric::DescriptorUs, since);
         }
     }
+}
+
+// 2026-12-17. A5, adapted from vodka v0.7.7 crates/larp-gpu/src/descriptor.rs
+// read_records_table_batch (GPL-3.0-or-later). Take one acquire fence for
+// a small transient table. Each descriptor must be coherent individually.
+// Retry a racing slot through the normal spin and park reader.
+pub(crate) const TABLE_BATCH: usize = 32;
+
+pub(crate) fn snapshot_table(table: u64, entries: &[u32], out: &mut [[u64; 4]]) {
+    snapshot_slots(table, entries, out, read_words::<8>);
+}
+
+fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: impl FnMut(u64) -> [u32; 8]) {
+    use std::sync::atomic::{Ordering, fence};
+    assert_eq!(entries.len(), out.len());
+    let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
+    let slots = &mut pending[..entries.len()];
+    for (slot, &entry) in slots.iter_mut().zip(entries) {
+        let offset = u64::from(entry & crate::tablefill::INDEX) * 32;
+        let handle = table.checked_add(offset).filter(|&p| table != 0 && p <= u64::MAX - 31).unwrap_or(0);
+        let counter = stripe(handle);
+        *slot = (handle, counter, counter.load(Ordering::Acquire));
+    }
+    for (&(handle, _, before), words) in slots.iter().zip(out.iter_mut()) {
+        if handle == 0 {
+            *words = [0; 4];
+        } else if before & STRIPE_WRITERS == 0 {
+            // SAFETY: the caller checked each slot against the heap. Both
+            // arrays have identical size and admit every bit pattern.
+            *words = unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(load(handle)) };
+        }
+    }
+    fence(Ordering::Acquire);
+    for (&(handle, counter, before), words) in slots.iter().zip(out) {
+        if handle != 0 && (before & STRIPE_WRITERS != 0 || counter.load(Ordering::Relaxed) != before) {
+            // SAFETY: same slot and array sizes as the uncontended case.
+            *words = unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(read_record::<8>(handle)) };
+        }
+    }
+}
+
+// 2026-12-17. Force a generation change between the reads and the
+// shared fence. A torn sample must lose even for repeated sparse indices.
+#[test]
+fn transient_snapshot_retries_changed_slots() {
+    let data = [[12u64; 4], [23; 4], [34; 4]];
+    let table = data.as_ptr() as u64;
+    let entries = [2, 1 << crate::tablefill::CLASS_SHIFT, 2];
+    let mut words = [[0; 4]; 3];
+    snapshot_slots(table, &entries, &mut words, |handle| {
+        if handle == table + 64 {
+            drop(writing(handle));
+            [u32::MAX; 8]
+        } else {
+            read_words(handle)
+        }
+    });
+    assert_eq!(words, [data[2], data[0], data[2]]);
+    snapshot_table(u64::MAX, &entries, &mut words);
+    assert_eq!(words, [[0; 4]; 3]);
+    snapshot_table(0, &entries, &mut words);
+    assert_eq!(words, [[0; 4]; 3]);
 }
 
 /// The first `N` words at `handle`: at a 16-byte boundary (a slot of the
@@ -1854,6 +1960,36 @@ pub(crate) fn forget(resource: usize) {
     }
 }
 
+// 2026-12-15: adapt MiniXS 4265fff (GPL-3.0-or-later) incremental
+// standing-view audit. CMAC keeps 512 stripes and its own held-slot policy.
+// Scan one bounded slice on diagnostic frames, without clearing a live view.
+pub(crate) fn inspect_standing(frame: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CHECKED: AtomicU64 = AtomicU64::new(0);
+    static STALE: AtomicU64 = AtomicU64::new(0);
+    let slice = ((frame - 1) % 512) as usize;
+    let Ok(live) = SHADER_HEAPS.try_read() else { return };
+    let mut keys = Vec::new();
+    for &(_, _, at) in live.iter() {
+        // SAFETY: dropping a registered heap first requires the write lock.
+        let heap = unsafe { &*(at as *const Heap) };
+        if let Some(Some(host)) = heap.host.get() {
+            host.standing_keys(slice, &mut keys);
+        }
+    }
+    drop(live);
+    if !keys.is_empty() && let Ok(v) = VIEWS.try_lock() {
+        CHECKED.fetch_add(keys.len() as u64, Relaxed);
+        let stale = keys.iter().filter(|&&key| v.list.get(key as u32 as usize)
+            .is_none_or(|&(_, generation)| generation != (key >> 32) as u32)).count();
+        STALE.fetch_add(stale as u64, Relaxed);
+    }
+    if slice == 511 {
+        tracing::info!(frame, sampled = CHECKED.swap(0, Relaxed), candidate = STALE.swap(0, Relaxed),
+            "rev5 descriptor lifetime samples, no views removed by the probe");
+    }
+}
+
 /// The view the record words `i` and `generation` name: the one they hold
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
@@ -1948,6 +2084,58 @@ pub(crate) fn staged_record(handle: u64) -> Option<Record> {
     // bytes.)
     let [tag, i, generation, a, b, c, d, e] = read_record::<8>(handle);
     (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
+}
+
+/// 2026-12-18. [`staged_record`] of a record's 32 bytes read before, in place of a handle to
+/// read them at (`CMAC_STAND_SNAPSHOT`, `crate::draw`'s `StandSnap`): the same answer from
+/// the same words.
+pub(crate) fn staged_record_in(record: &[u64; 4]) -> Option<Record> {
+    let w = |n: usize| (record[n / 2] >> (32 * (n % 2))) as u32;
+    let (tag, i, generation) = (w(0), w(1), w(2));
+    (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [w(3), w(4), w(5), w(6), w(7)] })
+}
+
+/// 2026-12-18. [`view`] of a record's 32 bytes read before (as [`staged_record_in`]): the
+/// view they name, if one is (and its resource is alive now).
+pub(crate) fn view_in(record: &[u64; 4]) -> Option<View> {
+    let (tag, i, generation) = (record[0] as u32, (record[0] >> 32) as u32, record[1] as u32);
+    if tag != VIEW_TAG {
+        return None;
+    }
+    view_at(i, generation)
+}
+
+// 2026-12-18. A record read whole and asked later names what the record at its handle names.
+#[test]
+fn a_record_read_before_names_what_the_record_at_its_handle_names() {
+    #[repr(align(32))]
+    struct Slot([u64; 4]);
+    let whole = |handle: u64| {
+        let w = read_record::<8>(handle);
+        std::array::from_fn::<u64, 4, _>(|n| u64::from(w[2 * n]) | u64::from(w[2 * n + 1]) << 32)
+    };
+    // A constant view the title made: a view, and no staged record.
+    let slot = Slot([0; 4]);
+    let handle = std::ptr::from_ref(&slot) as u64;
+    create_cbv(std::ptr::null_mut(), &[0x1234_5000, 0x1, 256, 0], handle);
+    let read = whole(handle);
+    assert_eq!(read, unsafe { (handle as *const [u64; 4]).read() });
+    assert!(matches!(view(handle), Some(View::Constant(0x1_1234_5000, 256))));
+    assert!(matches!(view_in(&read), Some(View::Constant(0x1_1234_5000, 256))));
+    assert!(staged_record(handle).is_none() && staged_record_in(&read).is_none());
+    // Words of a view that is no constant view: the same record either way.
+    let slot = Slot([u64::from(VIEW_TAG) | 7 << 32, 3 | 0xaaaa_bbbb << 32, 0x1111_2222_3333_4444, 0x5555_6666_7777_8888]);
+    let handle = std::ptr::from_ref(&slot) as u64;
+    let read = whole(handle);
+    assert_eq!(read, slot.0);
+    let (at, of) = (staged_record(handle).expect("a record"), staged_record_in(&read).expect("a record"));
+    assert_eq!((at.i, at.generation, at.carried), (of.i, of.generation, of.carried));
+    assert_eq!((of.i, of.generation, of.carried), (7, 3, [0xaaaa_bbbb, 0x3333_4444, 0x1111_2222, 0x7777_8888, 0x5555_6666]));
+    // No record of ours: none either way.
+    let slot = Slot([u64::from(VIEW_TAG ^ 1) | 2 << 32, 3, 4, 5]);
+    let handle = std::ptr::from_ref(&slot) as u64;
+    assert!(view(handle).is_none() && view_in(&whole(handle)).is_none());
+    assert!(staged_record(handle).is_none() && staged_record_in(&whole(handle)).is_none());
 }
 
 /// A description of `N` words, if the title passes one.

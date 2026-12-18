@@ -143,6 +143,175 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "cmac"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "cmac-core",
+ "cmac-game",
+ "cmac-gpu",
+ "cmac-hle",
+ "cmac-loader",
+ "cmac-pe",
+ "cmac-shader",
+ "cmac-tracy",
+ "cmac-ultrawide",
+ "iced-x86",
+ "memchr",
+ "mimalloc",
+ "tracing",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "cmac-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mudskipper-menu",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "cmac-deflate"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "cmac-formats"
+version = "0.1.0"
+
+[[package]]
+name = "cmac-game"
+version = "0.1.0"
+dependencies = [
+ "cmac-core",
+ "cmac-formats",
+ "cmac-loader",
+ "memchr",
+ "mudskipper-menu",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "cmac-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cc",
+ "cmac-core",
+ "cmac-formats",
+ "cmac-pipeline",
+ "cmac-shader",
+ "cmac-tracy",
+ "larp-shader",
+ "mudskipper-menu",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "cmac-hle"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cmac-core",
+ "cmac-deflate",
+ "cmac-formats",
+ "cmac-game",
+ "cmac-gpu",
+ "cmac-loader",
+ "cmac-opus",
+ "cmac-pe",
+ "cmac-tracy",
+ "mudskipper-menu",
+ "opus-pure",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "cmac-loader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cmac-core",
+ "cmac-pe",
+ "cmac-tracy",
+ "iced-x86",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "cmac-opus"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "cmac-pe"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "cmac-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cmac-core",
+ "cmac-tracy",
+ "tracing",
+]
+
+[[package]]
+name = "cmac-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cmac-tracy",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "cmac-tracy"
+version = "0.1.0"
+dependencies = [
+ "tracy-client",
+ "tracy-client-sys",
+ "windows-sys",
+]
+
+[[package]]
+name = "cmac-ultrawide"
+version = "0.1.0"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -206,150 +375,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "cmac"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "iced-x86",
- "cmac-core",
- "cmac-game",
- "cmac-gpu",
- "cmac-hle",
- "cmac-loader",
- "cmac-pe",
- "cmac-shader",
- "cmac-tracy",
- "cmac-ultrawide",
- "memchr",
- "mimalloc",
- "tracing",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "cmac-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "mudskipper-menu",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "cmac-deflate"
-version = "0.1.0"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "cmac-formats"
-version = "0.1.0"
-
-[[package]]
-name = "cmac-game"
-version = "0.1.0"
-dependencies = [
- "cmac-core",
- "cmac-formats",
- "cmac-loader",
- "memchr",
- "mudskipper-menu",
- "thiserror",
- "tracing",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "cmac-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cc",
- "cmac-core",
- "cmac-formats",
- "cmac-pipeline",
- "cmac-shader",
- "cmac-tracy",
- "mudskipper-menu",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "cmac-hle"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "cmac-core",
- "cmac-deflate",
- "cmac-formats",
- "cmac-game",
- "cmac-gpu",
- "cmac-loader",
- "cmac-opus",
- "cmac-pe",
- "cmac-tracy",
- "mudskipper-menu",
- "opus-pure",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "cmac-loader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "iced-x86",
- "cmac-core",
- "cmac-pe",
- "cmac-tracy",
- "thiserror",
- "tracing",
- "windows-sys",
-]
-
-[[package]]
-name = "cmac-opus"
-version = "0.1.0"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "cmac-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "cmac-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cmac-core",
- "cmac-tracy",
- "tracing",
-]
-
-[[package]]
-name = "cmac-shader"
+name = "larp-shader"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -359,19 +385,6 @@ dependencies = [
  "windows-sys",
  "zlib-rs",
 ]
-
-[[package]]
-name = "cmac-tracy"
-version = "0.1.0"
-dependencies = [
- "tracy-client",
- "tracy-client-sys",
- "windows-sys",
-]
-
-[[package]]
-name = "cmac-ultrawide"
-version = "0.1.0"
 
 [[package]]
 name = "lazy_static"

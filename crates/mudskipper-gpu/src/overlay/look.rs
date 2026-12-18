@@ -509,6 +509,9 @@ fn right_panel(s: &Stats, specs: bool) -> Option<Panel> {
 enum Place {
     Corner,
     Right,
+    /// F1's performance alert, at the top centre (2026-12-18, as the NVIDIA
+    /// engine's `Place::Alert`).
+    Alert,
 }
 
 const REF_H: f32 = 1080.0;
@@ -530,6 +533,7 @@ fn least(place: Place) -> f32 {
     match place {
         Place::Corner => 292.0,
         Place::Right => 330.0,
+        Place::Alert => 400.0,
     }
 }
 
@@ -1350,6 +1354,7 @@ struct Picture {
 pub(crate) struct Shown {
     corner: Option<Picture>,
     right: Option<Picture>,
+    alert: Option<Picture>,
 }
 
 /// Which places could not be painted (the egui panels of `super::ui` draw
@@ -1414,7 +1419,18 @@ pub(crate) fn show(ctx: &egui::Context, shown: &mut Shown, stats: &Stats, output
         }
     };
     fell.right = !place(ctx, &mut shown.right, right, Place::Right, output, ppp);
+    // F1's performance alert (2026-12-18, `super::alerts`): one line at the
+    // top centre, waiting while a menu shows, as on the NVIDIA engine.
+    let alert = if menu { None } else { super::alerts::current(stats).map(|(key, always)| (Kind::Alert, Made::Panel(alert_panel(t(key), always)))) };
+    place(ctx, &mut shown.alert, alert, Place::Alert, output, ppp);
     fell
+}
+
+/// The alert's card: its one line, amber as a warning (auto) or as a
+/// heading where it always shows.
+fn alert_panel(text: &str, always: bool) -> Panel {
+    let tone = if always { Tone::Heading } else { Tone::Fixed };
+    Panel { columns: 36, rows: vec![Row { band: Band::Plain, spans: vec![span(0, text, tone)] }] }.fit(36)
 }
 
 /// Which panel a picture is, and how often Larp+ makes it anew.
@@ -1428,6 +1444,8 @@ enum Kind {
     Counter,
     /// The top right's: the specs, the recording's lines, or both.
     Right { specs: bool, recording: bool },
+    /// F1's performance alert.
+    Alert,
 }
 
 impl Kind {
@@ -1437,7 +1455,7 @@ impl Kind {
             Kind::Full | Kind::Counter => Duration::from_millis(250),
             Kind::Small => SMALL_EVERY,
             // (larp's `record::specs_tick` and its recording's refresh.)
-            Kind::Right { .. } => Duration::from_secs(1),
+            Kind::Right { .. } | Kind::Alert => Duration::from_secs(1),
         }
     }
 }
@@ -1470,6 +1488,7 @@ fn place(
         let name = match place {
             Place::Corner => "mudskipper larp corner",
             Place::Right => "mudskipper larp right",
+            Place::Alert => "mudskipper alert",
         };
         match kept.as_mut() {
             Some(p) => {
@@ -1493,6 +1512,7 @@ fn place(
     let (x, y) = match place {
         Place::Corner => (inset.min(width - w), inset.min(height - h)),
         Place::Right => (width - w - inset.min(width - w), inset.min(height - h)),
+        Place::Alert => ((width - w) / 2, inset.min(height - h)),
     };
     let rect = egui::Rect::from_min_size(
         egui::pos2(x as f32 / ppp, y as f32 / ppp),

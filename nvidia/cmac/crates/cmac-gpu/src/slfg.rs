@@ -40,6 +40,10 @@ pub(crate) mod abi;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+// 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
+mod samples;
+pub(crate) use samples::reflex_latency_reports;
+
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -119,6 +123,8 @@ static SL: OnceLock<Sl> = OnceLock::new();
 struct Functions {
     dlssg_set_options: Option<abi::SlDlssgSetOptions>,
     dlssg_get_state: Option<abi::SlDlssgGetState>,
+    // 2026-12-15: optional readback for the driver trial.
+    reflex_get_state: Option<abi::SlReflexGetState>,
     reflex_set_options: Option<abi::SlReflexSetOptions>,
     reflex_sleep: Option<abi::SlReflexSleep>,
     pcl_set_marker: Option<abi::SlPclSetMarker>,
@@ -648,6 +654,10 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     let functions = Functions {
         dlssg_set_options: f!(abi::FEATURE_DLSS_G, c"slDLSSGSetOptions", abi::SlDlssgSetOptions),
         dlssg_get_state: f!(abi::FEATURE_DLSS_G, c"slDLSSGGetState", abi::SlDlssgGetState),
+        // 2026-12-15: keep queries off in every scored profile.
+        reflex_get_state: if crate::rev5::driver() {
+            f!(abi::FEATURE_REFLEX, c"slReflexGetState", abi::SlReflexGetState)
+        } else { None },
         reflex_set_options: f!(abi::FEATURE_REFLEX, c"slReflexSetOptions", abi::SlReflexSetOptions),
         reflex_sleep: f!(abi::FEATURE_REFLEX, c"slReflexSleep", abi::SlReflexSleep),
         pcl_set_marker: f!(abi::FEATURE_PCL, c"slPCLSetMarker", abi::SlPclSetMarker),
@@ -755,28 +765,36 @@ pub(crate) fn reflex_set(mode: u32) -> i32 {
         base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
         mode,
         frame_limit_us: 0,
-        use_markers_to_optimize: false,
+        // 2026-12-15: separate two-buffer comparison, following vodka
+        // v0.7.5 (926b76c, GPL-3.0-or-later). Keep normal Reflex untouched.
+        use_markers_to_optimize: crate::rev5::slmarkers(),
         virtual_key: 0,
         id_thread: 0,
     };
-    // SAFETY: filled options.
-    unsafe { set(&options) }
+    // 2026-12-15: gate calls only for the optional driver report.
+    // SAFETY: live plugin and initialized options.
+    let run = || unsafe { set(&options) };
+    if crate::rev5::driver() { samples::with_reflex_direct(run) } else { run() }
 }
 
 /// `slReflexSleep` for frame `frame`.
 pub(crate) fn reflex_sleep(frame: u64) -> i32 {
     let (Some(sl), Some(sleep)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.reflex_sleep)) else { return -1 };
     let Some(token) = frame_token(sl, index(frame)) else { return -1 };
-    // SAFETY: a live frame token.
-    unsafe { sleep(token) }
+    // 2026-12-15: gate calls only for the optional driver report.
+    // SAFETY: live plugin and a valid frame token.
+    let run = || unsafe { sleep(token) };
+    if crate::rev5::driver() { samples::with_reflex_direct(run) } else { run() }
 }
 
 /// `slPCLSetMarker` of `kind` (NVAPI's numbering) for frame `frame`.
 pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
     let (Some(sl), Some(marker)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.pcl_set_marker)) else { return -1 };
     let Some(token) = frame_token(sl, index(frame)) else { return -1 };
-    // SAFETY: a live frame token.
-    unsafe { marker(kind, token) }
+    // 2026-12-15: gate calls only for the optional driver report.
+    // SAFETY: live plugin and a valid frame token.
+    let run = || unsafe { marker(kind, token) };
+    if crate::rev5::driver() { samples::with_pcl_marker(run) } else { run() }
 }
 
 // Frame generation at the present.

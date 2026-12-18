@@ -30,9 +30,6 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub const RESET: u32 = 0x400;
 /// Every option of the tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
-/// Opens or closes the mod menu's side panel (F11, or RB and the d-pad's
-/// left, as chosen in F1 > Controls; 2026-12-09).
-pub const MOD_MENU: u32 = 0x1000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -216,8 +213,6 @@ pub(super) struct Menu {
     values: Option<std::collections::BTreeMap<String, String>>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
-    /// The mod menu's side panel: whether it is what is open, and where in it (2026-12-09).
-    pub(super) panel: super::modmenu::Panel,
     /// The recommended settings for this PC, asked about (`super::recommend`):
     /// while it is there the menu shows it and it takes every press.
     pub(super) review: Option<super::recommend::Review>,
@@ -592,6 +587,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
     {
+        // F1 binding capture is modal. Drop wheel and left clicks here so
+        // they cannot land on other settings after capture (2026-12-18).
+        let _ = take_mouse();
         if rb.wait_release {
             let _ = mouse::take_rebind_mouse_vk();
             if (held & CONFIRM) == 0 && raw_vks.is_empty() {
@@ -605,14 +603,15 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         // if multiple keys are held at once, while still allowing standalone
         // Shift / Ctrl / Alt bindings.
         let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
-        let key_vk = mouse::take_rebind_mouse_vk()
-            .or_else(|| {
-                raw_vks
-                    .iter()
-                    .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
-            })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+        // Both menu keys and controller Back cancel capture. A controller
+        // user can leave without having to reach a keyboard (2026-12-18).
+        let key_vk = if held & (BACK | TOGGLE) != 0 {
+            Some(0x1B)
+        } else {
+            mouse::take_rebind_mouse_vk()
+                .or_else(|| raw_vks.iter().copied().find(|&vk| !is_modifier(vk)))
+                .or_else(|| raw_vks.first().copied())
+        };
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);
@@ -620,7 +619,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             s.menu.held = held;
             let meta = mouse::CONTROLS[rb.control_idx];
             if vk == 0x1B {
-                s.menu.note = Some("Rebind cancelled.".to_owned());
+                s.menu.note = None;
             } else if vk == 0x2E {
                 match mouse::clear_control(meta.key) {
                     Ok(path) => {
@@ -690,25 +689,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
     }
 
-    // The mod menu's key and kept positions, read from the menu's file once.
-    super::modmenu::load(s);
     let pressed = held & !s.menu.held;
     s.menu.held = held;
-    // The mod menu's side panel: opened while nothing is open, closed by
-    // its key again; while F1's settings show, the key does nothing and
-    // the d-pad's press goes to them (2026-12-09).
-    if pressed & MOD_MENU != 0 && (s.menu.panel.open || !s.menu.open) {
-        if s.menu.open {
-            close(s);
-        } else {
-            s.menu.open = true;
-            super::set_menu_open(true);
-            s.menu.swallow = None;
-            super::modmenu::opened(s);
-            show(s);
-        }
-        return true;
-    }
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
@@ -719,12 +701,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
     }
     if pressed & TOGGLE != 0 {
-        if s.menu.open && s.menu.panel.open {
-            // F1 over the mod menu: its panel gives way to the settings (2026-12-09).
-            super::modmenu::closing(s);
-            super::look::opened(s);
-            show(s);
-        } else if s.menu.open {
+        if s.menu.open {
             // With changes that wait for a restart the menu asks first,
             // restart now or later; F1 again is "later" (2026-12-09, the user:
             // "before you close the f1 menu it lets you know these settings
@@ -750,9 +727,15 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     // Clicks and the wheel on the open menu (2026-12-09), taken as the keys
     // would act; none go to the title.
     let (clicks, notches) = take_mouse();
-    if s.menu.open && s.menu.review.is_none() && !s.menu.panel.open && !classic(s) && (!clicks.is_empty() || notches != 0) {
+    if s.menu.open && s.menu.review.is_none() && !classic(s) && (!clicks.is_empty() || notches != 0) {
         for (x, y, w, h) in clicks {
             super::look::click(s, x, y, w, h);
+            // A double click can start a binding. Stop here so extra clicks,
+            // wheel steps and navigation cannot move its row (2026-12-18).
+            if s.menu.rebind.is_some() {
+                show(s);
+                return true;
+            }
         }
         super::look::wheel(s, notches);
         if s.menu.open {
@@ -775,7 +758,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     // A number being typed (the typed frame-rate cap, 2026-12-12): the digits
     // and Backspace go to it; Enter and Esc come as the menu's own presses
     // below (`look::act_on` takes or drops what was typed).
-    if super::look::typing(s) && !s.menu.panel.open && s.menu.review.is_none() {
+    if super::look::typing(s) && s.menu.review.is_none() {
         let mut typed = false;
         for vk in &fresh {
             typed |= super::look::type_key(s, *vk);
@@ -805,7 +788,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     // tree's Performance tab is still drawn again once a second.)
     if s.menu.open && (act != 0 || s.menu.playtime != crate::playtime::minutes(now)) {
         show(s);
-    } else if act == 0 && !s.menu.panel.open && super::perftab::due() && super::look::on_performance(s) {
+    } else if act == 0 && super::perftab::due() && super::look::on_performance(s) {
         // The Performance tab's figures, drawn again once a second while it shows.
         show(s);
     }
@@ -813,8 +796,6 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 }
 
 pub(super) fn close(s: &mut State) {
-    // The mod menu's kept positions written as its panel closes (2026-12-09).
-    super::modmenu::closing(s);
     s.menu.open = false;
     s.menu.review = None;
     s.menu.look.choosing = None;
@@ -849,11 +830,6 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
-    // The mod menu's panel takes the presses while it is open (2026-12-09).
-    if s.menu.panel.open {
-        super::modmenu::act_on(s, act);
-        return;
-    }
     if s.menu.review.is_some() {
         super::recommend::act_on(s, act);
         return;
@@ -1101,9 +1077,12 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     }
 }
 
-/// Changes keyboard driving from either menu style. It applies at once.
-pub(super) fn set_keyboard_driving(s: &mut State, on: bool) {
-    apply_control_edit(s, ControlRow::KeyboardDriving, usize::from(on));
+// 2026-12-18: only the legacy menu can initiate a rebind.
+pub(super) fn begin_rebind(s: &mut State, control_idx: usize) {
+    mouse::set_capturing_rebind(true);
+    s.menu.rebind = Some(Rebind { control_idx, wait_release: true });
+    s.menu.repeat = None;
+    s.menu.note = Some(cmac_core::i18n::text("controls.capture").to_owned());
 }
 
 fn act_on_controls(s: &mut State, act: u32) {
@@ -1142,16 +1121,7 @@ fn act_on_controls(s: &mut State, act: u32) {
                     "Fixed by CMAC_CONTROLS=pad in the environment: not changed here.".to_owned(),
                 );
             }
-            ControlRow::Bind(control_idx) => {
-                mouse::set_capturing_rebind(true);
-                s.menu.rebind = Some(Rebind {
-                    control_idx,
-                    wait_release: true,
-                });
-                s.menu.note = Some(
-                    "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears).".to_owned(),
-                );
-            }
+            ControlRow::Bind(control_idx) => begin_rebind(s, control_idx),
             _ => {
                 s.menu.edit = Some(control_current_edit_idx(cur));
             }
@@ -1625,12 +1595,6 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
 fn show(s: &mut State) {
     // (The playtime as it stands, for its line: upstream #3649, 2026-12-11.)
     s.menu.playtime = crate::playtime::minutes(Instant::now());
-    // The mod menu's panel (2026-12-09); if GDI cannot paint it, nothing is
-    // shown (the menu's input still closes it).
-    if s.menu.panel.open {
-        super::modmenu::show(s);
-        return;
-    }
     if s.menu.review.is_some() {
         super::recommend::show(s);
         return;

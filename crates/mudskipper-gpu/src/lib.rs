@@ -50,6 +50,8 @@ mod exposure;
 #[cfg(windows)]
 pub mod window_mode;
 pub mod firstperson;
+// The NVIDIA engine's F1 rows that hook the game, for this engine (2026-12-18).
+pub mod title_options;
 pub mod console;
 #[cfg(windows)]
 mod bigalloc;

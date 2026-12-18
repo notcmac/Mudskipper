@@ -22,7 +22,7 @@ use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bo
 /// The top bar's, the left panel's and the bottom bar's ground: a shade
 /// darker than the page.
 pub(super) const SIDE_RGB: u32 = 0x110b1b;
-const BAR_RGB: u32 = 0x0e0916;
+pub(super) const BAR_RGB: u32 = 0x0e0916;
 /// Close's red under the mouse.
 const CLOSE_RGB: u32 = 0xd9385e;
 
@@ -36,22 +36,27 @@ pub(super) fn play_at() -> Rect {
 const PLAY_NOW_W: i32 = 100;
 
 /// What stands behind everything: the dusk-plum night with a soft rose
-/// glow from the top right and a plum one from the bottom left.
+/// glow from the top right and a plum one from the bottom left (in the
+/// skin's own colours, `skin.rs`, since 2026-12-18).
 pub(super) fn backdrop(ui: &mut Ui) {
+    use super::skin::{GLOW_FOOT, GLOW_TOP, HAZE};
     let c = ui.c;
     // (The layout as large as it is now, 2026-12-11.)
     let (width, height, bottom) = (lw(), lh(), bottom_y());
     c.fill_rect_argb([0, 0, width, height], with_alpha(NIGHT, 1.0));
     // (From the left edge since 2026-12-12: the panel slides out of the way.)
-    c.gradient_v_argb([0, TOP_H, width, bottom - TOP_H], 0x30281a3c, 0x00281a3c);
-    c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x34d8487e);
-    c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x305a2a8a);
+    c.gradient_v_argb([0, TOP_H, width, bottom - TOP_H], with_alpha(HAZE, 0.19), with_alpha(HAZE, 0.0));
+    c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x3400_0000 | GLOW_TOP);
+    c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x3000_0000 | GLOW_FOOT);
 }
 
 /// A page's picture on its tab.
 fn icon_of(page: Page) -> Icon {
     match page {
         Page::Home => Icon::Home,
+        // 2026-12-17. Direct links for both libraries.
+        Page::Saves => Icon::Folder,
+        Page::Mods => Icon::Layers,
         // (A checklist since 2026-12-11, the user asking for new icons
         // beside PC Checks and Components; the shield before.)
         Page::Checks => Icon::Checklist,
@@ -103,14 +108,25 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     let intro = ui.anim(intro_key(), 1.0, 420);
     let (checks, runtimes) = summaries(s);
     let mut x = SIDE_W + 16;
+    // Every tab's name whole where they all fit before the window's buttons
+    // (2026-12-18, the user: "Ready Che..." with its badge was cut though
+    // there was room); an equal share each, names cut, only where they do
+    // not (a long language on a small layout).
+    let room = width - 3 * 46 - 12 - x;
+    let whole: i32 = Page::TABS
+        .into_iter()
+        .map(|page| 38 + ui.c.text_width(t(page.name()), 14, 600) + 14 + if badge_of(page, checks, runtimes).0 > 0 { 30 } else { 0 } + 8)
+        .sum();
     for (n, page) in Page::TABS.into_iter().enumerate() {
         let came = ((intro * 1.5 - n as f32 * 0.10) / 0.9).clamp(0.0, 1.0);
         let name = t(page.name());
         let (count, tone) = badge_of(page, checks, runtimes);
-        let name_w = ui.c.text_width(name, 14, 600);
         let badge_w = if count > 0 { 30 } else { 0 };
+        // 2026-12-17. Reserve room for the badge and window controls in every locale.
+        let cap = if whole <= room { i32::MAX } else { room / Page::TABS.len() as i32 - 58 - badge_w };
+        let name_w = ui.c.text_width(name, 14, 600).min(cap);
         let at = [x, 8 + ((1.0 - came) * 8.0).round() as i32, 38 + name_w + 14 + badge_w, 36];
-        let open = s.page == page;
+        let open = s.page == page || (s.page == Page::Runtimes && page == Page::Checks);
         let hover = ui.hit(at, Own::Nav(page));
         let ink = if open {
             ui.c.gradient_h_argb(at, 8, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
@@ -518,8 +534,13 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
     ui.c.fill_rect_argb([0, bottom, width, 1], 0x1cffffff);
     ui.c.gradient_h_argb([0, bottom, 420, 1], 0, with_alpha(ROSE_BRIGHT, 0.55), with_alpha(ROSE_BRIGHT, 0.0));
 
-    let has_progress = s.progress.is_some();
-    let (x, w) = (24, play_at()[0] - 24 - 24);
+    // 2026-12-17. Early background discovery does not own the Play button.
+    let has_progress = (s.compile.first || BUSY.load(Ordering::Acquire)) && s.progress.is_some();
+    // Play settings stands left of PLAY (2026-12-18, play_menu): the
+    // line and the checks have the rest.
+    let settings_w = super::play_menu::button_w(ui);
+    let settings_at = [play_at()[0] - 10 - settings_w, play_at()[1], settings_w, play_at()[3]];
+    let (x, w) = (24, settings_at[0] - 24 - 24);
     if let Some(p) = &s.progress {
         // A job runs: its step, percent, bar and detail.
         let top = bottom + 12;
@@ -562,6 +583,12 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         }
     }
 
+    // (Greyed where PLAY is not PLAY: while the game runs, a job runs or a
+    // first start's checks wait.)
+    let plain = !PLAYING.load(Ordering::Acquire) && !has_progress && !BUSY.load(Ordering::Acquire) && super::hub::required(s).is_none() && usable(What::Play, &s.choices, false);
+    let open = super::play_menu::is_open();
+    let button = Button::secondary(t("launcher.play_menu.button")).icon(Icon::Settings).active(open).enabled(plain);
+    ui.button(settings_at, &button, Own::PlaySettings);
     play_button(ui, s, has_progress);
 }
 
@@ -569,6 +596,15 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
     let at = play_at();
+    if PLAYING.load(Ordering::Acquire) {
+        ui.button(at, &Button::secondary(t("launcher.hub.playing")).enabled(false), Own::Play);
+        return;
+    }
+    // 2026-12-17. On a first launch, send a blocking check to the relevant page.
+    if !has_progress && !BUSY.load(Ordering::Acquire) && let Some(page) = super::hub::required(s) {
+        ui.button(at, &Button::primary(t("launcher.hub.finish")), Own::Hub(super::hub::Action::Go(page)));
+        return;
+    }
     let on = usable(What::Play, &s.choices, has_progress);
     let cancel = |ui: &mut Ui, at: Rect| {
         let hover = ui.hit(at, Own::Play);

@@ -86,12 +86,20 @@ pub enum Target {
     /// The title's lens flares (`cmac_hle::screenfx`): 0 left out, 1 as
     /// the title draws them.
     LensFlares,
+    // 2026-12-18: physical controller response in F1. As in vodka 0.7.7
+    // (vodka 6a4f304, GPL-3.0-or-later), this only scales gameplay axes.
+    StickSensitivity(Stick),
+    StickCurve(Stick),
     /// The gameplay camera's horizontal field of view at 16:9 in one view,
     /// degrees (`cmac_hle::fov`).
     Fov(FovView),
     /// The title's stuck weather put right (`cmac_hle::weather`): 0 off,
     /// 1 on.
     WeatherFix,
+    /// 2026-12-18: live free-roam rain restoration and performance warnings
+    /// (vodka v0.7.7, 6a4f304, GPL-3.0-or-later). Both opt in.
+    RainFix,
+    PerfAlerts,
     /// Display language for the layer's menu, overlay and advisor
     /// (`cmac_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -139,6 +147,13 @@ pub enum ScreenEffect {
     HeatHaze,
 }
 
+/// 2026-12-18: keep movement and camera independent on the same controller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stick {
+    Left,
+    Right,
+}
+
 impl Target {
     /// The text of what the layer does with one of its own options left
     /// at default; `None` for a field of the title's, whose default is the
@@ -155,6 +170,9 @@ impl Target {
             Target::HdrPeakNits => Some("the display's own"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
+            // 2026-12-18: untouched or reset controllers retain their raw input.
+            Target::StickSensitivity(_) => Some("100%"),
+            Target::StickCurve(_) => Some("linear"),
             Target::Reflex => Some("on"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),
@@ -168,6 +186,7 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
+            Target::RainFix | Target::PerfAlerts => Some("off"),
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and 225e47f: the
             // effects kept, the world at the title's own density (2026-12-10).
             Target::ScreenEffect(_) => Some("on"),
@@ -197,6 +216,8 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
+            | Target::PerfAlerts
             | Target::NvapiCvv
             | Target::Hdr
             | Target::FirstPerson
@@ -204,6 +225,9 @@ impl Target {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            // 2026-12-18: controller axes are never title settings fields.
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::Fov(_)
             | Target::Language
             // (From vodka 16cf2f1 and 225e47f, 2026-12-10.)
@@ -436,8 +460,17 @@ const DENSITY_SCALE: &[Choice] = &[
     c("150%", 1.50),
 ];
 
-/// Horizontal degrees at 16:9; `default` (the title's own, about 79) is the
-/// narrowest.
+// 2026-12-18: same per-stick ranges and file spelling as vodka 0.7.7,
+// crates/larp-game/src/settings.rs (vodka 6a4f304, GPL-3.0-or-later).
+const STICK_SCALES: &[Choice] = &[
+    c("25%", 0.25), c("50%", 0.5), c("60%", 0.6), c("70%", 0.7), c("80%", 0.8),
+    c("90%", 0.9), c("100%", 1.0), c("110%", 1.1), c("120%", 1.2), c("130%", 1.3),
+    c("140%", 1.4), c("150%", 1.5), c("175%", 1.75), c("200%", 2.0),
+];
+const STICK_CURVES: &[Choice] = &[c("linear", 0.0), c("quadratic", 1.0)];
+const STICK_CURVE_HELP: &str = "Quadratic softens small movements while keeping full travel. Linear follows the stick directly.";
+
+/// Horizontal degrees at 16:9 for the two third-person cameras.
 const FOV: &[Choice] = &[
     c("80", 80.0),
     c("85", 85.0),
@@ -450,8 +483,23 @@ const FOV: &[Choice] = &[
     c("120", 120.0),
 ];
 
+// 2026-12-18: match the first-person choices in vodka v0.7.7's
+// larp-game/settings.rs for both of Mudskipper's first-person views.
+macro_rules! fov_degrees {
+    ($($degree:literal),*) => { &[$(c(stringify!($degree), $degree as f64)),*] };
+}
+const FIRST_PERSON_FOV: &[Choice] = fov_degrees![
+    70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120
+];
+
 const fn fov(key: &'static str, label: &'static str, about: &'static str, view: FovView) -> Setting {
-    Setting { key, page: Page::Picture, label, about, target: Target::Fov(view), choices: FOV, when: When::Now, env: None }
+    let choices = match view {
+        FovView::FirstOnFoot | FovView::FirstVehicle => FIRST_PERSON_FOV,
+        _ => FOV,
+    };
+    Setting { key, page: Page::Picture, label, about, target: Target::Fov(view), choices, when: When::Now, env: None }
 }
 
 const fn field(at: usize, kind: Kind) -> Target {
@@ -761,6 +809,48 @@ pub const SETTINGS: &[Setting] = &[
     fov("fov_third_vehicle", "FOV: third person, vehicle", "Width of the view behind a vehicle you are in, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdVehicle),
     fov("fov_first_on_foot", "FOV: first person, on foot", "Width of the first-person view on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstOnFoot),
     fov("fov_first_vehicle", "FOV: first person, vehicle", "Width of the first-person view in a vehicle, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstVehicle),
+    // 2026-12-18: save per-stick preferences in [picture], as in vodka 0.7.7.
+    // All four take effect at the next physical pad poll without a restart.
+    Setting {
+        key: "left_stick_sensitivity",
+        page: Page::Picture,
+        label: "Left stick sensitivity",
+        about: "Adjust movement and steering. Below 100%, even full travel gives less input.",
+        target: Target::StickSensitivity(Stick::Left),
+        choices: STICK_SCALES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "left_stick_curve",
+        page: Page::Picture,
+        label: "Left stick curve",
+        about: STICK_CURVE_HELP,
+        target: Target::StickCurve(Stick::Left),
+        choices: STICK_CURVES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "right_stick_sensitivity",
+        page: Page::Picture,
+        label: "Right stick sensitivity",
+        about: "Adjust camera speed. Below 100%, even full travel turns the camera more slowly.",
+        target: Target::StickSensitivity(Stick::Right),
+        choices: STICK_SCALES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "right_stick_curve",
+        page: Page::Picture,
+        label: "Right stick curve",
+        about: STICK_CURVE_HELP,
+        target: Target::StickCurve(Stick::Right),
+        choices: STICK_CURVES,
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "vignette",
         page: Page::Picture,
@@ -833,6 +923,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's shaders are translated with it once, at start"),
         env: Some("CMAC_HEAT_HAZE"),
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Restore rain",
+        about: "Restore missing rain in wet weather during free roam. Missions and cutscenes keep their own weather.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "perf_alerts",
+        page: Page::Picture,
+        label: "Performance alerts",
+        about: "Auto warns about sustained memory pressure or shader compilation. Always shows the likely frame rate limit.",
+        target: Target::PerfAlerts,
+        choices: &[c("auto", 1.0), c("always", 2.0), c("off", 0.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "weather_fix",
@@ -1149,8 +1259,14 @@ mod tests {
             let ours: Vec<(&str, f64)> = s.choices.iter().map(|c| (c.text, c.value)).collect();
             assert_eq!(ours, f.choices, "{}", f.key);
         }
+        // Each untested field row is one of the table; the table's other
+        // rows are the Picture page's motion blur (2026-12-18).
+        let picture = ["motion_blur", "motion_blur_limit", "motion_blur_scale"];
         let untested = SETTINGS.iter().filter(|s| s.page == Page::Untested).count();
-        assert_eq!(untested, FIELDS.len());
+        assert_eq!(untested + picture.len(), FIELDS.len());
+        for key in picture {
+            assert_eq!(SETTINGS.iter().find(|s| s.key == key).map(|s| s.page), Some(Page::Picture), "{key}");
+        }
     }
 }
 
@@ -1160,6 +1276,26 @@ mod picture_effect_tests {
 
     fn option(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no option"))
+    }
+
+    // 2026-12-18: protect live pad controls against a changed default or binding.
+    #[test]
+    fn stick_controls_start_neutral_and_remain_independent() {
+        use super::{STICK_CURVES, STICK_SCALES, Stick};
+
+        for (key, target, choices, default) in [
+            ("left_stick_sensitivity", Target::StickSensitivity(Stick::Left), STICK_SCALES, "100%"),
+            ("left_stick_curve", Target::StickCurve(Stick::Left), STICK_CURVES, "linear"),
+            ("right_stick_sensitivity", Target::StickSensitivity(Stick::Right), STICK_SCALES, "100%"),
+            ("right_stick_curve", Target::StickCurve(Stick::Right), STICK_CURVES, "linear"),
+        ] {
+            let s = option(key);
+            assert_eq!(s.target, target);
+            assert_eq!(s.target.layer_default(), Some(default));
+            assert!(!s.target.in_block());
+            assert!(s.env.is_none() && matches!(s.when, When::Now));
+            assert!(s.choices.iter().map(|c| (c.text, c.value)).eq(choices.iter().map(|c| (c.text, c.value))));
+        }
     }
 
     #[test]

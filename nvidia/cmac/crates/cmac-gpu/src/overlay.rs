@@ -17,6 +17,8 @@
 // The overlay's letters moved to the shared menu crate on 2026-12-07 (plan
 // UI-1), so both engines' overlays use the same ones.
 use mudskipper_menu::font;
+// 2026-12-18: opt-in performance warnings selected from F1.
+pub mod alerts;
 pub mod perf;
 pub mod perfpage;
 pub(crate) mod pictures;
@@ -177,9 +179,11 @@ enum Place {
     Corner = 1,
     Top = 2,
     Right = 3,
+    // Independent from startup progress and recording panels, 2026-12-18.
+    Alert = 4,
 }
 
-const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Right];
+const PLACES: [Place; 5] = [Place::Middle, Place::Corner, Place::Top, Place::Right, Place::Alert];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -200,7 +204,7 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+static SLOTS: [Slot; PLACES.len()] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; PLACES.len()];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -1166,7 +1170,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+    static DRAWN: [Mutex<Option<Drawn>>; PLACES.len()] = [const { Mutex::new(None) }; PLACES.len()];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1204,6 +1208,8 @@ mod copy {
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
             .filter(|&&place| !(menu && matches!(place, Place::Corner | Place::Right)))
+            // 2026-12-18: the alert yields the top centre to loading and F1.
+            .filter(|&&place| place != Place::Alert || !(menu || SLOTS[Place::Top as usize].shown.load(std::sync::atomic::Ordering::Acquire)))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
             .collect();
         (!buffers.is_empty()).then_some(buffers)
@@ -1244,7 +1250,7 @@ mod copy {
                     (s > 0).then_some(())?;
                     (raster(panel, Look::menu(s)), 0)
                 }
-                Place::Corner | Place::Top | Place::Right => {
+                Place::Corner | Place::Top | Place::Right | Place::Alert => {
                     let look = Look::corner(corner_scale(height));
                     let (w, h) = size(panel, &look);
                     (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
@@ -1311,7 +1317,7 @@ mod copy {
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
-            Place::Top => ((width - f.Width) / 2, inset),
+            Place::Top | Place::Alert => ((width - f.Width) / 2, inset),
             Place::Right => (width - f.Width - inset, inset),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -1355,7 +1361,7 @@ mod copy {
         let inset = (14 * height).div_ceil(941);
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
-            Place::Top => ((width - f.Width) / 2, inset.min(height - f.Height)),
+            Place::Top | Place::Alert => ((width - f.Width) / 2, inset.min(height - f.Height)),
             Place::Right => (width - f.Width - inset.min(width - f.Width), inset.min(height - f.Height)),
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
         };

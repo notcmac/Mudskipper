@@ -114,6 +114,16 @@ struct ShadowRaysHit
     uint cap;
 };
 
+// 2026-12-16: the isolated five-program trial only replaces the candidate
+// test. All five callers include this before the first atlas store. Match
+// the packed atlas used by its other readers and writers, never the console
+// layout. Keep the original program for normal runs and replay comparisons.
+#ifdef CMAC_REV9_SHADOWS
+#ifndef CMAC_SHADOW_ATLAS_PACKED
+#define CMAC_SHADOW_ATLAS_PACKED 1
+#endif
+#include "rev9_shadow_candidate.hlsli"
+#else
 // The candidate body (07c9 C 0x2450, J 0x4224): 0xFFFFFFFF commits the candidate, 0 rejects it. `kind` is the
 // hit kind the walk holds at its entry and `bound` the t the matched path compares with (below).
 uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s0, uint kind, float bound)
@@ -555,6 +565,7 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
     }
     return _16154;
 }
+#endif
 
 // The body of a walk entered with hit kind 0 (the four programs above): the matched path's test always passes.
 uint shadow_rays_body(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s0)

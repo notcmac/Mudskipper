@@ -313,6 +313,11 @@ pub(super) struct Choices {
     /// many are to be made (`super::compile`). Added 2026-12-06 evening,
     /// both engines.
     pub compile_first: bool,
+    /// 2026-12-17. Full (0), Balanced (1) or Fast (2) preparation. Keep the
+    /// player's compile-first decision independent from what work is prepared.
+    pub prepare_mode: u8,
+    /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
+    pub lazy_pipelines: bool,
     /// The launcher's opening tune when it opens, the fish's glow following
     /// it (2026-12-12, the user: "when you open it it opens and the tune
     /// plays along side it"; `super::music::theme`). On by default at the
@@ -608,7 +613,9 @@ impl Default for Choices {
             dlss: false,
             maker: Maker::Amd,
             cpu: CpuMaker::Other,
-            framegen: true,
+            // Off by default since 2026-12-18 (the launcher revamp's
+            // defaults: the player turns it on).
+            framegen: false,
             framegen_times: 2,
             target_fps: String::new(),
             output: 0,
@@ -625,9 +632,13 @@ impl Default for Choices {
             antilag: true,
             perf_overlay: 0,
             series_s: false,
-            borderless: false,
-            ray_tracing: false,
-            rt_level: 0,
+            // Borderless full screen and ray tracing at Medium by default
+            // since 2026-12-18 (the launcher revamp's defaults). Medium is
+            // a level of cmac's; Mudskipper's engine (an AMD card) has ray
+            // tracing on or off, so it is On there ([RT_PARTS_DEFAULT]).
+            borderless: true,
+            ray_tracing: true,
+            rt_level: 2,
             // Reflections and shadows, the engine's default (2026-12-13).
             rt_parts: RT_PARTS[RT_PARTS_DEFAULT].0.into(),
             fast: true,
@@ -641,6 +652,9 @@ impl Default for Choices {
             log: true,
             prepare: false,
             compile_first: false,
+            // 2026-12-17. Existing profiles keep full preparation and eager replay.
+            prepare_mode: 0,
+            lazy_pipelines: false,
             theme_tune: true,
             // The saves choice, off (2026-12-12).
             fresh_game: false,
@@ -656,7 +670,13 @@ impl Choices {
     pub(super) fn for_this_pc() -> Choices {
         static LIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let like = *LIKE.get_or_init(mudskipper_hle::pc_like_the_tuned_one);
-        Choices { cpu: mudskipper_hle::maker::this_cpu().0, ..Choices::for_pc(like, Maker::of_this_pc()) }
+        let c = Choices { cpu: mudskipper_hle::maker::this_cpu().0, ..Choices::for_pc(like, Maker::of_this_pc()) };
+        // The output the screen has (2026-12-18, the launcher revamp's
+        // defaults): where cmac plays the game's own already follows the
+        // screen ([output_on]); Mudskipper's engine is given the game's
+        // mode at or under the screen's height.
+        let output = if c.plays_mudskipper() { output_on(false, 0, screen_height()) } else { c.output };
+        Choices { output, ..c }
     }
 
     /// Whether the game's threads go on the E-cores in a run: chosen, and
@@ -719,9 +739,11 @@ impl Choices {
     /// (medium until 2026-12-12).
     pub(super) fn tuned() -> Choices {
         Choices {
-            fsr: 3,
+            // (FSR Balanced and no frame generation since 2026-12-18: the
+            // launcher revamp's defaults, on this PC too.)
+            fsr: 2,
             fsr4: false,
-            framegen: true,
+            framegen: false,
             cap: UNCAPPED.into(),
             borderless: true,
             gpu_opt: true,
@@ -852,7 +874,8 @@ impl Choices {
             _ => 2,
         };
         c.target_fps = own.get("target_fps").cloned().unwrap_or_default();
-        c.output = own.get("output").and_then(|o| OUTPUTS.iter().position(|(k, _)| k == o)).unwrap_or(0);
+        // (Unsaved: the default's, the screen's own size, 2026-12-18.)
+        c.output = own.get("output").and_then(|o| OUTPUTS.iter().position(|(k, _)| k == o)).unwrap_or(c.output);
         c.series_s = on("series_s", c.series_s);
         c.borderless = on("borderless", c.borderless);
         c.ray_tracing = on("ray_tracing", c.ray_tracing);
@@ -873,6 +896,13 @@ impl Choices {
         c.prepare = on("prepare", c.prepare);
         // The compile-before-play question's "Always do this" (2026-12-06).
         c.compile_first = on("compile_first", c.compile_first);
+        // 2026-12-17. Unknown modes fall back to the original full pass.
+        c.prepare_mode = match own.get("prepare_mode").map(String::as_str) {
+            Some("balanced") => 1,
+            Some("fast") => 2,
+            _ => 0,
+        };
+        c.lazy_pipelines = on("lazy_pipelines", false);
         // The opening tune (2026-12-12).
         c.theme_tune = on("theme_tune", c.theme_tune);
         // The saves choice for the next Play (2026-12-12): import only with
@@ -962,14 +992,19 @@ impl Choices {
         // case). An AMD card keeps its on/off switch: High stands for on;
         // one that chose cmac has cmac's levels (2026-12-10).
         if c.plays_mudskipper() {
-            c.rt_level = if c.ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
+            // (A level kept where it is on: the defaults' Medium stands for
+            // on as High does, 2026-12-18.)
+            let kept = own.get("nv_rt").and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v)).filter(|&n| n > 0);
+            c.rt_level = if c.ray_tracing { kept.unwrap_or(2) } else { 0 };
         } else {
             let small = !cfg!(test)
                 && mudskipper_hle::maker::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752);
             c.rt_level = own
                 .get("nv_rt")
                 .and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v))
-                .unwrap_or(if small { 0 } else { RT_LEVELS.len() - 1 });
+                // (Medium since 2026-12-18, the launcher revamp's default;
+                // High before. Off below 10.5 GB stays.)
+                .unwrap_or(if small { 0 } else { 2 });
             c.ray_tracing = c.rt_level > 0;
         }
         c
@@ -997,6 +1032,9 @@ impl Choices {
             ("prepare", bit(self.prepare)),
             // The compile-before-play question's "Always do this" (2026-12-06).
             ("compile_first", bit(self.compile_first)),
+            // 2026-12-17. These are launcher choices, separate from in-game settings.
+            ("prepare_mode", match self.prepare_mode { 1 => "balanced", 2 => "fast", _ => "full" }),
+            ("lazy_pipelines", bit(self.lazy_pipelines)),
             // The opening tune (2026-12-12).
             ("theme_tune", bit(self.theme_tune)),
             // The saves choice for the next Play (2026-12-12).
@@ -1762,6 +1800,9 @@ mod tests {
             log: false,
             prepare: true,
             compile_first: true,
+            // 2026-12-17. Check nondefault preparation and Play decisions together.
+            prepare_mode: 1,
+            lazy_pipelines: true,
             // The opening tune turned off, kept (2026-12-12).
             theme_tune: false,
             // An import chosen for the next Play, kept with its folder (2026-12-12).
@@ -1899,7 +1940,10 @@ mod tests {
         let c = Choices { fsr: 1, framegen: true, ..Choices::default() };
         let s = c.settings(false);
         assert_eq!(s["MUD_FSR_4K"], "quality");
+        // (Frame generation off by default since 2026-12-18.)
         let d = Choices::default().settings(false);
+        assert_eq!((d["MUD_FSR_4K"].as_str(), d.get("MUD_FSR_FRAMEGEN").map(String::as_str), d.get("MUD_FRAMEGEN_VECTORS")), ("balanced", Some("0"), None));
+        let d = Choices { framegen: true, ..Choices::default() }.settings(false);
         assert_eq!(
             (d["MUD_FSR_4K"].as_str(), d["MUD_FSR_FRAMEGEN"].as_str(), d["MUD_FRAMEGEN_VECTORS"].as_str()),
             ("balanced", "1", "1")

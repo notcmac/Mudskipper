@@ -336,6 +336,9 @@ mod tests {
                 lds_meetings: l.lds_meetings,
                 constant_reads: l.constant_reads,
                 slot_views: l.slot_views,
+                // cmac-key:added-begin
+                promoted: l.promoted,
+                // cmac-key:added-end
             }
         }
 

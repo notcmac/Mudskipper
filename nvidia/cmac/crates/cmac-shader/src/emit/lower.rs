@@ -33,6 +33,12 @@ mod halves;
 /// `v_perm_b32` and `v_movrels_b32` lowering, a child module likewise.
 #[path = "lower/perm.rs"]
 mod perm;
+// cmac-key:added-begin
+/// 2026-12-17. Table constant views bound as root constant buffer views
+/// (`CMAC_PROMOTE_BINDINGS`, off unless set; from vodka 0.7.2), a child module likewise.
+#[path = "lower/promote.rs"]
+pub(super) mod promote;
+// cmac-key:added-end
 
 type Why = &'static str;
 
@@ -309,6 +315,10 @@ pub(crate) struct Lowered {
     /// `CMAC_F16_NATIVE` active: the 16-bit float narrowings, by producing operation.
     /// (From vodka b766927, after GIMZZY; 2026-12-10.)
     pub f16_sites: super::f16native::Sites,
+    // cmac-key:added-begin
+    /// See [`super::HostShader::promoted`] (2026-12-17).
+    pub promoted: super::Promoted,
+    // cmac-key:added-end
 }
 
 pub(crate) struct Parts<'a> {
@@ -324,6 +334,25 @@ pub(crate) struct Parts<'a> {
     pub mesh_stride: u32,
 }
 
+/// 2026-12-17. These three replacements pack GI bindings into b0 words
+/// 0..3 and 7 after translation. Rev 9 assigned 0 and 1 to ordinary CBV
+/// forwarding, defeating the runtime layout check. Keep their table walks
+/// intact even on a fallback. The same translation is safe for both PSOs.
+fn gi_owns_spare_words(stage: HwStage, hash: u64) -> bool {
+    stage == HwStage::Cs
+        && matches!(hash, 0x2dc3_64df_5d32_78b8 | 0x940c_2635_dc13_12f4 | 0x34fb_51b8_a031_2e82)
+}
+
+// 2026-12-17. Never suppress forwarding for a different stage or a hash prefix.
+#[test]
+fn gi_reserves_spare_words_only_on_the_three_compute_programs() {
+    for hash in [0x2dc3_64df_5d32_78b8, 0x940c_2635_dc13_12f4, 0x34fb_51b8_a031_2e82] {
+        assert!(gi_owns_spare_words(HwStage::Cs, hash));
+        assert!(!gi_owns_spare_words(HwStage::Ps, hash));
+        assert!(!gi_owns_spare_words(HwStage::Cs, hash ^ 1));
+    }
+}
+
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
@@ -337,6 +366,12 @@ enum Stop {
 }
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
+    // cmac-key:added-begin
+    // 2026-12-17. With promoted bindings a stage is held to its share of the root signature.
+    if let Some(done) = promote::guarded(parts) {
+        return done;
+    }
+    // cmac-key:added-end
     let _zone = cmac_tracy::zone!("shader: lower");
     let fixed = Fixed::new(parts);
     let exact = lower_with_ieee(parts, &fixed, &fixed.ieee);
@@ -1009,6 +1044,27 @@ struct Lower<'a> {
     slot_entries: std::collections::BTreeSet<(u8, u32)>,
     /// [`Self::places_read_as_halves`], found before the code is lowered.
     halves_only: std::collections::BTreeSet<(u8, u32)>,
+    // cmac-key:added-begin
+    /// The table places whose constant view is a root constant buffer view, and its
+    /// register ([`Self::plan_promoted_cbvs`]), found before the code is lowered (2026-12-17).
+    promoted_cbvs: BTreeMap<(u8, u32), u8>,
+    /// By a promoted constant view's register, the rows its bytes begin past where its root
+    /// view is bound, and those rows in bytes, as loaded in the entry block
+    /// ([`Self::promoted_rows`]; 2026-12-18, `CMAC_PROMOTE_CBV_ROWS`).
+    promoted_rows: BTreeMap<u8, (V, V)>,
+    /// The table places whose texture or typed buffer is read by register, a root descriptor
+    /// table of one view of the host's: the register and the DXIL shape
+    /// ([`Self::plan_promoted_tables`]; 2026-12-18, `CMAC_PROMOTE_TABLE_SRVS`).
+    promoted_tables: BTreeMap<(u8, u32), (u8, u8)>,
+    /// The table places whose buffer view the code reads as a raw root view, with the
+    /// register and the end of its reads ([`Self::plan_promoted_srvs`]; 2026-12-18,
+    /// `CMAC_PROMOTE_ROOT_SRVS`), and the shift of each taken so far.
+    promoted_srvs: BTreeMap<(u8, u32), (u8, u32)>,
+    promoted_srv_shifts: BTreeMap<u8, V>,
+    /// 2026-12-18. The host's zero in bytes of rows, once a promoted constant view's load
+    /// took it (`promote.rs` `promoted_zero`).
+    promoted_zero_bytes: Option<V>,
+    // cmac-key:added-end
     samplers: Vec<[u32; 4]>,
     descriptors: &'a HashMap<(Site, bool), &'a Source>,
     scalar: &'a HashMap<Site, Address>,
@@ -1063,6 +1119,9 @@ struct Lower<'a> {
     mesh_alloc: Option<MeshAllocPlan>,
     /// Mesh: dynamic `(out_v, out_p)` passed to `setMeshOutputCounts`, dominating all exports.
     mesh_counts: Option<(V, V)>,
+    // 2026-12-16. Remap paired mesh vertex exports only after the original
+    // half-packed attributes have been decoded into their native rows.
+    linked_vertices: Vec<(u32, u8)>,
     /// `v_mbcnt_lo_u32_b32(-1, 0)` result -> `every_lane`, so a chained
     /// `v_mbcnt_hi_u32_b32(-1, lo)` simplifies directly to `lane` when `lane < 64`.
     mbcnt_lo_all: HashMap<V, bool>,
@@ -5410,6 +5469,14 @@ fn user_zero_wanted(stage: HwStage) -> bool {
     user_zero_for(host_nvidia(), stage)
 }
 
+// cmac-key:added-begin
+/// 2026-12-18. [`user_zero_wanted`] for a pixel stage, for the quad mask stage the pipeline
+/// of a title without one gets (`super::quad_mask_ps`, `CMAC_STALE_ROW_FIXES`).
+pub(super) fn user_zero_wanted_ps() -> bool {
+    user_zero_wanted(HwStage::Ps)
+}
+// cmac-key:added-end
+
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`) or not.
 fn user_zero_for(nvidia: bool, stage: HwStage) -> bool {
     nvidia && stage != HwStage::Cs
@@ -5532,6 +5599,64 @@ thread_local! {
 /// stencil). Every other translation is as before.
 pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
     crate::scope::with_cell(&QUAD_MASK, true, f)
+}
+
+// 2026-12-16. Scoped mesh/pixel linkage adapted from skuza-oss/vodka
+// v0.7.5 (GPL-3.0-or-later). None is a normal unlinked translation.
+// Some(empty) means we proved that no arbitrary pixel inputs are consumed.
+thread_local! {
+    static MESH_INPUTS: std::cell::RefCell<Option<Vec<SigElement>>> = const { std::cell::RefCell::new(None) };
+    static LINK_PIXEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn with_mesh_inputs<R>(inputs: Vec<SigElement>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Vec<SigElement>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MESH_INPUTS.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(MESH_INPUTS.replace(Some(inputs)));
+    f()
+}
+
+pub(super) fn with_linked_pixel<R>(f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&LINK_PIXEL, true, f)
+}
+
+// 2026-12-16. Link by the actual consumer semantic, register and component.
+// Preserve system outputs and the entire per-primitive signature. Only drop
+// unused trailing components, keeping packed column locations and holes.
+fn linked_exports(
+    outputs: &[SigElement], prims: &[SigElement], inputs: &[SigElement],
+) -> Result<Vec<(u32, u8)>, Why> {
+    let mut links: Vec<_> = outputs.iter()
+        .map(|e| (0, if e.kind == 0 { 0 } else { e.cols }))
+        .collect();
+    for input in inputs.iter().filter(|e| e.kind == 0 && e.usage != 0) {
+        let mut matches = outputs.iter().chain(prims).enumerate().filter(|(_, out)| {
+            out.kind == 0 && out.index == input.index && out.name.eq_ignore_ascii_case(&input.name)
+        });
+        let Some((id, out)) = matches.next() else {
+            return Err("unmatched mesh pixel input");
+        };
+        let width = 8 - input.usage.leading_zeros() as u8;
+        if matches.next().is_some() || input.row.is_none() || input.row != out.row
+            || input.comp != out.comp || input.col < out.col || width > input.cols
+            || input.col + width > out.col + out.cols
+        {
+            return Err("ambiguous or incompatible mesh pixel input");
+        }
+        if let Some((_, cols)) = links.get_mut(id) {
+            *cols = (*cols).max(input.col + width - out.col);
+        }
+    }
+    let mut next = 0;
+    for (id, cols) in &mut links {
+        *id = next;
+        next += u32::from(*cols != 0);
+    }
+    Ok(links)
 }
 
 /// Runs `f` with console wave64 compute programs lowered as for a host of 64-lane waves and
@@ -5860,6 +5985,13 @@ impl<'a> Lower<'a> {
         }
         if !quad_mask && early_depth(&x.native.io, &x.outputs) {
             s.flags |= flags::EARLY_DEPTH;
+        }
+        // 2026-12-16. Keep explicit native depth requests intact. Only real, unmasked
+        // color programs can enter the separate Rev 9 proof after DXIL optimization.
+        if let StageIo::Ps { db_shader_control, cb_shader_mask, .. } = &x.native.io {
+            s.depth_candidate = super::shader::depth_candidate(
+                *db_shader_control, *cb_shader_mask, quad_mask,
+            );
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
@@ -6225,6 +6357,14 @@ impl<'a> Lower<'a> {
             constant_reads: BTreeMap::new(),
             slot_entries: Default::default(),
             halves_only: Default::default(),
+            // cmac-key:added-begin
+            promoted_cbvs: BTreeMap::new(),
+            promoted_rows: BTreeMap::new(),
+            promoted_tables: BTreeMap::new(),
+            promoted_srvs: BTreeMap::new(),
+            promoted_srv_shifts: BTreeMap::new(),
+            promoted_zero_bytes: None,
+            // cmac-key:added-end
             samplers: Vec::new(),
             descriptors: &fixed.descriptors,
             scalar: &fixed.scalar,
@@ -6292,6 +6432,7 @@ impl<'a> Lower<'a> {
             flat: None,
             mesh_alloc,
             mesh_counts: None,
+            linked_vertices: Vec::new(),
             mbcnt_lo_all: HashMap::new(),
             no_barrier,
             half_outputs: &fixed.half_outputs,
@@ -6942,6 +7083,11 @@ impl<'a> Lower<'a> {
             return Err(unsupported(0, IEEE_WAVE));
         }
         self.halves_only = self.places_read_as_halves();
+        // cmac-key:added-begin
+        self.promoted_cbvs = self.plan_promoted_cbvs();
+        self.promoted_srvs = self.plan_promoted_srvs();
+        self.promoted_tables = self.plan_promoted_tables();
+        // cmac-key:added-end
         let order = crate::ir::reverse_postorder(&p.blocks);
         for (n, &b) in order.iter().enumerate() {
             self.rpo[b] = n;
@@ -7151,6 +7297,9 @@ impl<'a> Lower<'a> {
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
+        // cmac-key:added-begin
+        let table_views: Vec<u8> = self.s.table_srvs.iter().map(|r| r.0).collect();
+        // cmac-key:added-end
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
         #[cfg(all(test, windows))]
@@ -7163,8 +7312,35 @@ impl<'a> Lower<'a> {
         let blocks_and_phis = self.s.m.blocks_and_phis();
         let dxil = {
             let _zone = cmac_tracy::zone!("shader: write DXIL");
+            // 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 (GPL-3.0-or-later).
+            // Apply matching declarations and IDs together before PSV0 generation.
+            if self.s.pixel && LINK_PIXEL.get() {
+                let mut next = 0;
+                let map: Vec<_> = self.s.inputs.iter_mut().map(|input| {
+                    if input.kind == 0 {
+                        input.cols = 8 - input.usage.leading_zeros() as u8;
+                    }
+                    let id = next;
+                    next += u32::from(input.cols != 0);
+                    (id, input.cols)
+                }).collect();
+                self.s.m.remap_pixel_inputs(&map)
+                    .ok_or_else(|| unsupported(0, "mesh link would remove a pixel input read"))?;
+                self.s.inputs.retain(|e| e.cols != 0);
+            }
+            if !self.linked_vertices.is_empty() {
+                for (e, &(_, cols)) in self.s.outputs.iter_mut().zip(&self.linked_vertices) {
+                    e.cols = cols;
+                    e.usage &= (1 << cols) - 1;
+                }
+                self.s.outputs.retain(|e| e.cols != 0);
+            }
             self.s.finish()
         };
+        // cmac-key:added-begin
+        let promoted =
+            promote::lowered(&self.promoted_cbvs, &root_cbvs, &self.promoted_tables, &table_views, &self.promoted_srvs, &root_srvs);
+        // cmac-key:added-end
         Ok(Lowered {
             #[cfg(all(test, windows))]
             blocks_and_phis,
@@ -7190,6 +7366,9 @@ impl<'a> Lower<'a> {
             user_data,
             samplers: self.samplers,
             f16_sites: std::mem::take(&mut self.f16_sites),
+            // cmac-key:added-begin
+            promoted,
+            // cmac-key:added-end
         })
     }
 
@@ -8677,6 +8856,14 @@ impl<'a> Lower<'a> {
     /// instead (99b03b8, as at v0.5.2): not exact, the host's conversion rounds as it likes
     /// and not toward zero where the program asks (2026-12-10).
     fn f16_bits(&mut self, f: V, rtz: bool, kind: &str, exact: bool) -> V {
+        // cmac-key:added-begin
+        // 2026-12-18. `CMAC_F16_HOST` (off unless set): vodka's one operation below without
+        // the rest of `FAST_FP` (skuza-oss/vodka, GPL-3.0-or-later, 99b03b8). Not exact: the
+        // host rounds as it likes, whatever the program's mode.
+        if super::half_host() {
+            return self.s.op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
+        }
+        // cmac-key:added-end
         if fast_fp() {
             return self.s.op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
         }
@@ -9244,6 +9431,26 @@ impl<'a> Lower<'a> {
         {
             return m;
         }
+        // cmac-key:added-begin
+        // 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7
+        // (`legacy_mul`): with `FAST_MUL_LEGACY`, where exactly one factor may be an infinity
+        // or a NaN and the program tests no float class, only the other one's zero can meet
+        // them (`0 * infinity`): one compare of that factor and a select, none where it is a
+        // constant other than zero, in place of the tests of both. As inexact as the plain
+        // product above in the sign of a zero, and exact in `0 * infinity`.
+        if super::shader_opt() & super::FAST_MUL_LEGACY != 0 && !self.has_class_check {
+            let (a_may, b_may) = (self.s.m.may_be_non_finite(a, 3), self.s.m.may_be_non_finite(b, 3));
+            if a_may != b_may {
+                let finite = if a_may { b } else { a };
+                if self.s.m.float_k(finite).is_some_and(|k| k.is_finite() && k != 0.0) {
+                    return m;
+                }
+                let zero = self.s.m.f32(0);
+                let is_zero = self.s.m.cmp(c, pred::OEQ, finite, zero);
+                return self.s.m.select(c, is_zero, zero, m);
+            }
+        }
+        // cmac-key:added-end
         // `CMAC_LEGACY_MUL=data` (`super::legacy_mul_data`, from Mudskipper):
         // the plain product where neither factor can be an infinity or no
         // number, or one is a constant other than 0 (a zero may then have the
@@ -9278,6 +9485,42 @@ impl<'a> Lower<'a> {
         if nonzero_a && nonzero_b {
             return m;
         }
+        // cmac-key:added-begin
+        // 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
+        // `CLASS_CONE_MUL` (`CMAC_CLASS_CONE_MUL`, on with `FAST_MUL_LEGACY` unless `0`): in a
+        // program that tests a float class, a product whose factors pass the test of the
+        // fast product above is made exact as below and noted; the clean-up takes the plain
+        // product for it where no class test, NaN test or strict output can read it
+        // (`bitcode::opt`'s `relax_class_products`). The exact forms are the two below.
+        if self.has_class_check
+            && super::shader_opt() & super::FAST_MUL_LEGACY != 0
+            && super::class_cone_mul()
+            && !self.s.m.may_be_non_finite(a, 3)
+            && !self.s.m.may_be_non_finite(b, 3)
+        {
+            let zero = self.s.m.f32(0);
+            let asked = match (host_float_bits() & 2 != 0, nonzero_a, nonzero_b) {
+                (true, true, _) => Some(b),
+                (true, _, true) => Some(a),
+                _ => None,
+            };
+            let r = if let Some(asked) = asked {
+                let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
+                self.s.m.select(c, z, zero, m)
+            } else {
+                let az = self.s.m.cmp(c, pred::OEQ, a, zero);
+                let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
+                let z = self.s.m.bin(c, Bin::Or, az, bz);
+                let r = self.s.m.select(c, z, zero, m);
+                if data && let V::Inst(i) = r {
+                    self.s.m.legacy.insert(i);
+                }
+                r
+            };
+            self.s.m.note_class_product(r);
+            return r;
+        }
+        // cmac-key:added-end
         // NVIDIA host float fast-path (default ON on NVIDIA): with one never-zero
         // factor, only the other one's compare is left. Finite factors are not enough
         // to drop a compare: `-3 * 0` is -0 where the legacy product is +0.
@@ -10513,12 +10756,35 @@ impl<'a> Lower<'a> {
         let fits = |m: super::shader::Mesh| {
             mesh_output_bytes(outputs, prims, m.max_vertices, m.max_primitives) <= MESH_OUTPUT_LIMIT
         };
-        if !fits(mesh) {
+        // 2026-12-16. skuza-oss/vodka v0.7.5, GPL-3.0-or-later. Fixed-count
+        // programs only export lane n to index n, and emit_indices already
+        // culls indices past this bound. Never apply the extra tightening to
+        // a verified dynamic plan, or change the native group-ID stride.
+        let tight = self.mesh_alloc.is_none() && threads != 0
+            && self.s.threads == Some([threads, 1, 1]) && super::rev9_mesh_enabled();
+        if tight || !fits(mesh) {
             mesh.max_vertices = mesh.max_vertices.min(threads);
             mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
+            // Only a proven consumer pair may narrow the output declaration.
+            // Keep the ordinary fallback complete, even on a driver that
+            // accepts the original oversized signature without linking.
+            if !fits(mesh) {
+                let links = MESH_INPUTS.with_borrow(|ps| {
+                    ps.as_ref().map(|ps| linked_exports(outputs, prims, ps)).transpose()
+                })?;
+                if let Some(links) = links {
+                    let mut linked = outputs.clone();
+                    for (e, &(_, cols)) in linked.iter_mut().zip(&links) {
+                        e.cols = cols;
+                    }
+                    if mesh_output_bytes(&linked, prims, mesh.max_vertices, mesh.max_primitives)
+                        > MESH_OUTPUT_LIMIT
+                    {
+                        return Err("linked mesh outputs exceed 32 KiB");
+                    }
+                    self.linked_vertices = links;
+                }
+            }
             self.s.mesh = Some(mesh);
         }
         Ok(mesh)
@@ -10753,6 +11019,11 @@ impl<'a> Lower<'a> {
             let lv = self.s.m.load(c2, p0);
             let p1 = self.s.m.element(c2, lds, k1);
             let lp = self.s.m.load(c2, p1);
+            // cmac-key:added-begin
+            // (2026-12-18: noted for `CMAC_MESH_FOLD`, which makes these counts before its loop.)
+            self.s.mesh_broadcast =
+                Some(super::bitcode::opt::mesh_fold::Broadcast { values: [out_v, out_p], loads: [lv, lp] });
+            // cmac-key:added-end
             (lv, lp)
         } else {
             (out_v, out_p)
@@ -12858,6 +13129,17 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // cmac-key:added-begin
+        // 2026-12-18. A buffer view of a table bound as a raw root view
+        // (`CMAC_PROMOTE_ROOT_SRVS`): read at the host address of its bytes.
+        // Every read of such a view comes here (the host leaves its entry
+        // out of the table's list); the planner took it only where each is
+        // at an offset fixed in the code.
+        if let Some(reg) = self.promoted_srv_reg(src) {
+            self.promoted_raw_smem(inst, reg, code, count, addr);
+            return Ok(());
+        }
+        // cmac-key:added-end
         if matches!(kind, Some(u) if u.kind == ResourceType::Srv) {
             // The console's range check gives zero for the bytes past the
             // title's view; the whole-heap form of a table entry
@@ -12901,9 +13183,18 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
+        // cmac-key:added-begin
+        // 2026-12-17. A promoted table constant view: the host's root constant buffer view.
+        if let Some(reg) = self.promoted_cbv_reg(src) {
+            self.promoted_smem(inst, src, reg, code, count, constant, addr);
+            return Ok(());
+        }
+        // cmac-key:added-end
         // A table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
         if let Some((h, at)) = self.table_constants(src)? {
+            // 2026-12-16. A guarded descriptor now joins in a new block.
+            let c = self.cur;
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
             match constant {
                 Some(base) => {
@@ -13641,6 +13932,12 @@ impl<'a> Lower<'a> {
     ) -> Result<V, Why> {
         match src {
             Source::Loaded { load, first } => {
+                // cmac-key:added-begin
+                // (2026-12-18: a texture or typed buffer read by register, `promote`.)
+                if !sampler && let Some(h) = self.promoted_table_handle(src, props) {
+                    return Ok(h);
+                }
+                // cmac-key:added-end
                 let key = (self.cur, *load, *first, sampler, props);
                 if let Some(&h) = self.handles.get(&key) {
                     return Ok(h);
@@ -14022,7 +14319,9 @@ impl<'a> Lower<'a> {
                 if let Some(&found) = self.constants.get(&key) {
                     return Ok(Some(found));
                 }
-                let entry = self.heap_index(*load, *first, false)?;
+                // 2026-12-16. Only this fixed loaded source may split
+                // the current block. The ordinary heap_index never does.
+                let entry = self.listed_index(*load, *first, false, true)?;
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 (entry, self.x.res.waterfall.loads.contains(load))
@@ -14877,6 +15176,73 @@ impl<'a> Lower<'a> {
     /// The heap index of the descriptor at dword `first` of what the scalar
     /// load at `load` reads, computed in the current block.
     fn heap_index(&mut self, load: Site, first: u8, sampler: bool) -> Result<V, Why> {
+        self.listed_index(load, first, sampler, false)
+    }
+
+    /// 2026-12-16. Shorten the dependency chain for a fixed scalar CBV.
+    /// Unlike a promoted root CBV this forwards exactly the packed t252
+    /// value, including heap offsets. No new parameter or 256-byte copy.
+    /// Use only dead layout slots in an already allocated row. A dynamic
+    /// pointer, a spill or a per-lane descriptor keeps the original walk.
+    fn table_word(&mut self, load: Site, first: u8) -> Option<(V, V)> {
+        if super::shader_opt() & super::INLINE_TABLE_WORDS == 0
+            || !super::host_nvidia()
+            || !matches!(self.x.native.stage, HwStage::Ps | HwStage::Cs)
+            // 2026-12-17. Respect the replacement's b0 layout on every lowering attempt.
+            || gi_owns_spare_words(self.x.native.stage, super::by_hash::current_hash())
+            || self.guard_depth != 0 || self.cur == self.s.entry || self.user_first() != 0
+            || self.x.res.waterfall.loads.contains(&load)
+        {
+            return None;
+        }
+        let a = *self.scalar.get(&load)?;
+        let layout = &self.x.native.layout;
+        let rp = layout.get(a.param)?;
+        let byte = a.offset.checked_add(u32::from(first) * 4)?;
+        if a.dynamic.is_some() || rp.root != RootType::Table || !byte.is_multiple_of(32)
+            || !self.x.native.used.iter().any(|u| {
+                u.slot == rp.slot && u.user_data == rp.user_data && u.root == RootType::Table
+                    && u.kind == ResourceType::Cbv && u.table_offset_dwords == byte / 4
+            })
+        {
+            return None;
+        }
+        // Only a base already bound in this root argument may supply the
+        // validation address. Keep the low address dword and any high half.
+        let base = self.user_reads.values().find(|u| {
+            u.root == RootType::Table && u.slot == rp.slot && u.dword == 0
+        })?.index;
+        let word = RootType::Other(super::USER_TABLE_WORD);
+        let entry = byte / 32;
+        let previous = self.user_reads.values()
+            .find(|u| u.root == word && u.slot == rp.slot && u.dword == entry);
+        let index = if let Some(u) = previous {
+            u.index
+        } else {
+            if self.user_reads.values().filter(|u| u.root == word).count() >= 2 {
+                return None;
+            }
+            let n = self.s.user_data.next_multiple_of(4);
+            let end = layout.iter().map(|p| u32::from(p.user_data) + p.sgprs).max()?;
+            let index = (0..n.min(end)).find(|&i| {
+                !self.user_reads.contains_key(&i) && !layout.iter().any(|p| {
+                    let start = u32::from(p.user_data);
+                    matches!(p.root, RootType::Table | RootType::Constants)
+                        && (start..start + p.sgprs).contains(&i)
+                })
+            })?;
+            self.user_reads.insert(index, UserData { index, slot: rp.slot, root: word, dword: entry });
+            index
+        };
+        let base = self.user_at(base);
+        let k = self.s.m.i32(byte);
+        let expected = self.s.m.bin(self.cur, Bin::Add, base, k);
+        Some((self.user_at(index), expected))
+    }
+
+    /// 2026-12-16. Only the scalar constant path opts into a conditional
+    /// table read. Joins, sampler handles and other resources stay unchanged.
+    fn listed_index(&mut self, load: Site, first: u8, sampler: bool, forward: bool) -> Result<V, Why> {
         let a = *self
             .scalar
             .get(&load)
@@ -14909,6 +15275,19 @@ impl<'a> Lower<'a> {
         if !matches!(soffset, Operand::Scalar { code: NULL, .. }) {
             let so = self.operand(li, soffset)?;
             addr = self.s.m.bin(c, Bin::Add, addr, so);
+        }
+        // 2026-12-16. Check the actual computed address as well as the
+        // tracked layout. The miss path uses the original heap slot load.
+        if forward && root == RootType::Table && !sampler
+            && let Some((word, expected)) = self.table_word(load, first)
+        {
+            let missing = self.s.m.i32(u32::MAX);
+            let absent = self.s.m.cmp(self.cur, pred::EQ, word, missing);
+            let moved = self.s.m.cmp(self.cur, pred::NE, addr, expected);
+            let retry = self.s.m.bin(self.cur, Bin::Or, absent, moved);
+            let head = self.begin_guarded(Some(retry));
+            let original = self.heap_slot(root, addr, false);
+            return Ok(self.end_guarded(head, &[(original, word)])[0]);
         }
         Ok(self.heap_slot(root, addr, sampler))
     }
@@ -17396,6 +17775,10 @@ impl<'a> Lower<'a> {
                     self.as_int(x)
                 };
                 let mask = self.src(inst, 1)?;
+                // cmac-key:added-begin
+                // (2026-12-18: what the test reads, for `relax_class_products`; vodka 0.7.7.)
+                self.s.m.note_class_input(x);
+                // cmac-key:added-end
                 emit_float_class(&mut self.s, c, x, mask, f16, native)
             }
             "f32" | "f16" => {
@@ -19021,6 +19404,13 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
+            // cmac-key:added-begin
+            // 2026-12-17. A promoted table constant view: the host's root constant buffer view.
+            if let Some(b_reg) = self.promoted_cbv_reg(src) {
+                self.promoted_buffer(inst, src, b_reg, reg, byte, count, guard);
+                return Ok(());
+            }
+            // cmac-key:added-end
             // A table's constant view: its bytes where they lie
             // ([`Self::table_constants`]).
             let placed = self.table_constants(src)?;
@@ -19690,8 +20080,19 @@ impl<'a> Lower<'a> {
                 }
                 _ => (".i32", x),
             };
+            // 2026-12-16. Leave primitive IDs and packed value decoding
+            // intact. Only omit stores outside this PS's proven read span.
+            let output_id = if mesh && !primitive && !self.linked_vertices.is_empty() {
+                let (new_id, cols) = self.linked_vertices[id];
+                if col >= cols {
+                    continue;
+                }
+                new_id
+            } else {
+                id as u32
+            };
             let mut args = vec![
-                self.s.m.i32(id as u32),
+                self.s.m.i32(output_id),
                 self.s.m.i32(0),
                 self.s.m.i8(col),
                 x,
@@ -20678,6 +21079,103 @@ mod rcp_tests {
         let a = 1.5 * 2.0f32.powi(125);
         let r = rounded(a) + 1;
         assert_eq!(rcp_rounded_bits(a.to_bits(), r), r, "1/{a:e}, one off");
+    }
+}
+
+// 2026-12-16. Regression checks for Rev 9 signature linking. Exercise the
+// actual PSV and signature writers, with no adapter or title assets.
+#[cfg(test)]
+mod rev9_mesh_tests {
+    use super::*;
+    use crate::emit::{container, link_signature, mesh_within_limit, shader::Mesh};
+    use crate::dxbc::{Container, FourCC};
+
+    fn attribute(row: u32) -> SigElement {
+        SigElement {
+            name: "TEXCOORD".into(), index: row, kind: 0, comp: 9, interp: 2,
+            row: Some(row), col: 0, cols: 4, usage: 15, half: false,
+        }
+    }
+
+    #[test]
+    fn rev9_mesh_keeps_position_primitives_and_packed_gaps() {
+        let mut position = attribute(0);
+        position.kind = 3;
+        let outputs = [position, attribute(1), attribute(2), attribute(3)];
+        let mut input = attribute(2);
+        input.name.make_ascii_lowercase();
+        input.col = 1;
+        input.cols = 3;
+        input.usage = 0b010;
+        let links = linked_exports(&outputs, &[attribute(4)], &[input, attribute(4)]).unwrap();
+        assert_eq!(links, [(0, 4), (1, 0), (1, 3), (2, 0)]);
+        assert_eq!(linked_exports(&outputs, &[], &[]).unwrap(),
+                   [(0, 4), (1, 0), (1, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn rev9_mesh_rejects_ambiguous_moved_or_missing_inputs() {
+        let inputs = [attribute(1)];
+        assert!(linked_exports(&[attribute(2)], &[], &inputs).is_err());
+        assert!(linked_exports(&inputs, &inputs, &inputs).is_err());
+        let mut out = attribute(1);
+        out.row = Some(2);
+        assert!(linked_exports(&[out], &[], &inputs).is_err());
+        let mut out = attribute(1);
+        out.cols = 3;
+        assert!(linked_exports(&[out], &[], &inputs).is_err());
+    }
+
+    #[test]
+    fn rev9_mesh_checks_the_32_kib_limit_including_rounded_primitive_storage() {
+        let vertex: Vec<_> = (0..16).map(attribute).collect();
+        let make = |prims: &[SigElement]| {
+            let psv = container::psv(&container::Psv {
+                stage: 13, flag: false, inputs: &[], outputs: &vertex, prims,
+                mesh: Some((Mesh { max_vertices: 97, max_primitives: 1, topology: 2 }, 0)),
+                geometry: None, bindings: &[], threads: [128, 1, 1], wave_size: None,
+            });
+            let osg = container::signature(&vertex, false);
+            let psg = container::signature(prims, false);
+            container::build(&[(b"OSG1", &osg), (b"PSG1", &psg), (b"PSV0", &psv)])
+        };
+        assert!(mesh_within_limit(&make(&[])).unwrap());
+        assert!(!mesh_within_limit(&make(&[attribute(16)])).unwrap());
+        assert!(mesh_within_limit(b"no signature").is_err());
+        assert!(crate::SWITCHES.contains(&"CMAC_REV9_MESH"));
+    }
+
+    #[test]
+    fn rev9_mesh_rejects_sparse_declarations_and_reads_outside_the_mask() {
+        let mut input = attribute(1);
+        input.col = 1;
+        input.cols = 3;
+        input.usage = 0b010;
+        let mut raw = container::signature(&[input], true);
+        let read = |bytes: &[u8]| {
+            let container = container::build(&[(b"ISG1", bytes)]);
+            link_signature(&Container::parse(&container).unwrap(), FourCC::ISG1)
+        };
+        assert_eq!(read(&raw).unwrap()[0].usage, 0b010);
+        raw[8 + 25] = 1;
+        assert!(read(&raw).is_err());
+        raw[8 + 24] = 0b101;
+        assert!(read(&raw).is_err());
+    }
+
+    #[test]
+    fn rev9_mesh_scope_restores_ordinary_translation_even_on_unwind() {
+        assert!(MESH_INPUTS.with_borrow(Option::is_none));
+        let result = std::panic::catch_unwind(|| with_mesh_inputs(vec![attribute(0)], || {
+            with_mesh_inputs(Vec::new(), || {
+                assert!(MESH_INPUTS.with_borrow(|p| p.as_ref().unwrap().is_empty()));
+            });
+            assert_eq!(MESH_INPUTS.with_borrow(|p| p.as_ref().unwrap().len()), 1);
+            with_linked_pixel(|| panic!("scope test"));
+        }));
+        assert!(result.is_err());
+        assert!(MESH_INPUTS.with_borrow(Option::is_none));
+        assert!(!LINK_PIXEL.get());
     }
 }
 

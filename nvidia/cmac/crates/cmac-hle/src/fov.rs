@@ -92,18 +92,19 @@ pub fn set(view: FovView, horizontal: Option<f32>) {
 }
 
 /// The factor on the tangent of the half angle that makes the title's
-/// normal view `horizontal` degrees wide at 16:9; at least 1.
+/// normal view `horizontal` degrees wide at 16:9. The 2026-12-18 F1
+/// first-person choices include narrower views down to 70 degrees.
 fn factor_of(horizontal: f32) -> f32 {
-    if horizontal <= 0.0 {
+    if !(70.0..=120.0).contains(&horizontal) {
         return 1.0;
     }
     let wanted = (horizontal.to_radians() / 2.0).tan() * 9.0 / 16.0;
-    (wanted / (TITLE_VERTICAL.to_radians() / 2.0).tan()).max(1.0)
+    wanted / (TITLE_VERTICAL.to_radians() / 2.0).tan()
 }
 
-/// The title's vertical `fov` widened by `factor`.
+/// Apply the selected factor in either direction, preserving scoped views.
 fn widened(fov: f32, factor: f32) -> f32 {
-    if factor <= 1.0 || !(1.0..WIDEST_VERTICAL).contains(&fov) {
+    if factor == 1.0 || !(1.0..WIDEST_VERTICAL).contains(&fov) {
         return fov;
     }
     let weight = ((fov - ZOOM_VERTICAL) / (TITLE_VERTICAL - ZOOM_VERTICAL)).clamp(0.0, 1.0);
@@ -230,16 +231,17 @@ mod tests {
 
     #[test]
     fn the_titles_normal_view_becomes_the_width_chosen() {
-        for chosen in [80.0, 100.0, 120.0] {
+        for chosen in [70.0, 74.0, 79.0, 80.0, 100.0, 119.0, 120.0] {
             let made = widened(TITLE_VERTICAL, factor_of(chosen));
             assert!((horizontal_at_16_by_9(made) - chosen).abs() < 0.01, "{chosen}: {made}");
         }
     }
 
     #[test]
-    fn the_titles_view_is_untouched_by_default_and_never_narrowed() {
+    fn default_and_out_of_range_values_keep_the_titles_view() {
         assert_eq!(widened(TITLE_VERTICAL, factor_of(0.0)), TITLE_VERTICAL);
         assert_eq!(widened(TITLE_VERTICAL, factor_of(60.0)), TITLE_VERTICAL);
+        assert_eq!(widened(ZOOM_VERTICAL, factor_of(70.0)), ZOOM_VERTICAL);
     }
 
     #[test]

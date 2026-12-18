@@ -1,30 +1,20 @@
-//! The F1 menu's sidebar look (made 2026-12-09 for cmac's menu, the NVIDIA
-//! engine's; the user: "i want the list of pages to stretch the screen so i
-//! dont have to scroll and see what we have and make each pages settings go
-//! to bottom so i dont have to scroll down so much - also update visuals,
-//! looks too similar to cmac", and the look chosen: "Sidebar, Mudskipper
-//! style").
-//!
-//! Every page in one full-height list at the left, the page's rows from its
-//! title down to the foot in the middle, and what the row picked does in a
-//! card at the right. A page may hold groups that start closed (the Graphics
-//! page's Quality, Shadows, ...) and open in place. A question over all of it
-//! (reset the page, or restart for the changes made) takes the keys.
-//!
-//! Mudskipper's own menu (the AMD engine's, another developer's) keeps the
-//! tab look of [`crate::paint`]: nothing there changed.
+//! In-game F1 on both engines. Rebuilt 2026-12-18 to keep the scene visible
+//! while adjusting settings. F3 and F5 use their own painters.
+//! The control audit used vodka v0.7.7 F10 (settings/menu.rs, GPL-3.0-or-later).
+//! Layout, symbols and rendering here are Mudskipper's own.
 
 use crate::input::{Hits, Rect};
-use crate::paint::{BODY_FACE, DIALOG, DIM, Geo, HEAD_FACE, INK, IVORY, LILAC, PINK, Rgb, TITLE_FACE, TRACK, TRACK_PICKED, WHITE, foot_button, mix_rgb};
-use crate::raster::Canvas;
+use crate::paint::{
+    BODY_FACE, DIM, Geo, HEAD_FACE, INK, IVORY, LILAC, PINK, Rgb, TRACK, WHITE, mix_rgb,
+};
+use crate::raster::{Canvas, Font};
 use crate::view::Control;
 
-// The sidebar look's own colours beside the shared palette: a deeper plum
-// for the ground, darker still for the page list (2026-12-09).
-const GROUND_TL: Rgb = (34, 18, 50);
-const GROUND_BR: Rgb = (58, 24, 60);
-const SIDEBAR: Rgb = (16, 9, 26);
-const CARD: Rgb = (255, 255, 255);
+const PLUM: Rgb = (35, 22, 48);
+const BERRY: Rgb = (67, 33, 70);
+const RAIL: Rgb = (25, 16, 36);
+const PEACH: Rgb = (255, 188, 157);
+const MINT: Rgb = (143, 226, 202);
 
 /// A line of a page as it is laid out.
 #[derive(Clone, PartialEq, Debug)]
@@ -32,13 +22,29 @@ pub enum SideLine {
     /// A group of the page, closed or open; while open its lines follow it
     /// (indented) up to the next group. `count` says what it holds ("14
     /// settings").
-    Group { title: String, open: bool, count: String },
+    Group {
+        title: String,
+        open: bool,
+        count: String,
+    },
     Heading(String),
     /// A row: `default` marks a value the player has not chosen (the game's
     /// or the engine's own), shown with a small tag instead of "Game (2)".
-    Row { label: String, value: String, values: Vec<String>, control: Control, dim: bool, pending: bool, default: bool },
+    Row {
+        label: String,
+        value: String,
+        values: Vec<String>,
+        control: Control,
+        dim: bool,
+        pending: bool,
+        default: bool,
+    },
     /// Figures over time as bars, with the latest one's text.
-    Graph { label: String, value: String, points: Vec<f32> },
+    Graph {
+        label: String,
+        value: String,
+        points: Vec<f32>,
+    },
 }
 
 /// A question over the whole menu: its title, its text, the names it is
@@ -104,28 +110,32 @@ pub struct SideView {
     pub words: SideWords,
 }
 
-// The layout, in pixels of the 1920 x 1080 reference.
-const SIDE_W: f32 = 400.0;
-const LIST_X0: f32 = 450.0;
-const LIST_X1: f32 = 1290.0;
-const LIST_TOP: f32 = 128.0;
-const LIST_BOTTOM: f32 = 980.0;
-const CARD_X0: f32 = 1330.0;
-const CARD_X1: f32 = 1880.0;
-const ARROW_RIGHT: f32 = LIST_X1 - 34.0;
-const ROW_H: f32 = 54.0;
-const GROUP_H: f32 = 66.0;
-const HEADING_H: f32 = 50.0;
-const GRAPH_H: f32 = 64.0;
-/// How far the lines of an open group are set in.
-const INDENT: f32 = 18.0;
+// 2026-12-18: use the same reference units for paint, scroll and mouse input.
+// At 1080p the panel leaves 230 pixels on either side and 110 above and below.
+const WIDTH: f32 = 1460.0;
+const HEIGHT: f32 = 860.0;
+const RAIL_W: f32 = 282.0;
+const LIST_X0: f32 = 306.0;
+const LIST_X1: f32 = 1016.0;
+const LIST_TOP: f32 = 102.0;
+const LIST_BOTTOM: f32 = 760.0;
+const ROW_H: f32 = 50.0;
+const GROUP_H: f32 = 57.0;
+const HEADING_H: f32 = 39.0;
+const GRAPH_H: f32 = 59.0;
+const INDENT: f32 = 16.0;
+const CARD_X: f32 = 1045.0;
+const CARD_END: f32 = WIDTH - 24.0;
 
 /// A rounded rectangle by its signed distance.
 fn rounded(c: &mut Canvas, (x0, y0, x1, y1): (f32, f32, f32, f32), r: f32, rgb: Rgb, a: f32) {
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
     c.shape((x0, y0, x1, y1), rgb, a, true, |px, py| {
-        let (qx, qy) = (((px - cx).abs() - hx).max(0.0), ((py - cy).abs() - hy).max(0.0));
+        let (qx, qy) = (
+            ((px - cx).abs() - hx).max(0.0),
+            ((py - cy).abs() - hy).max(0.0),
+        );
         (qx * qx + qy * qy).sqrt() - r
     });
 }
@@ -152,7 +162,14 @@ fn heights(lines: &[SideLine]) -> (Vec<(f32, f32)>, f32) {
     for (i, l) in lines.iter().enumerate() {
         let (before, h) = match l {
             SideLine::Group { .. } => (if i > 0 { 10.0 } else { 0.0 }, GROUP_H),
-            SideLine::Heading(_) => (if i > 0 && !matches!(lines[i - 1], SideLine::Group { .. }) { 18.0 } else { 0.0 }, HEADING_H),
+            SideLine::Heading(_) => (
+                if i > 0 && !matches!(lines[i - 1], SideLine::Group { .. }) {
+                    18.0
+                } else {
+                    0.0
+                },
+                HEADING_H,
+            ),
             SideLine::Row { .. } => (0.0, ROW_H),
             SideLine::Graph { .. } => (0.0, GRAPH_H),
         };
@@ -186,12 +203,26 @@ fn indented(lines: &[SideLine]) -> Vec<bool> {
 /// where it was unless the picked line would leave the sight, so moving back
 /// up from the bottom moves the highlight inside the list. With `previous` 0
 /// it is the rule as it was (the picked line at the bottom edge when below it).
-fn scroll_for(lines: &[SideLine], ys: &[(f32, f32)], end: f32, picked: usize, previous: f32) -> f32 {
+fn scroll_for(
+    lines: &[SideLine],
+    ys: &[(f32, f32)],
+    end: f32,
+    picked: usize,
+    previous: f32,
+) -> f32 {
     let most = (end - LIST_BOTTOM).max(0.0);
     // (A stored offset that is no number, or past a list that got shorter.)
-    let mut scroll = if previous.is_finite() { previous.clamp(0.0, most) } else { 0.0 };
+    let mut scroll = if previous.is_finite() {
+        previous.clamp(0.0, most)
+    } else {
+        0.0
+    };
     if let Some(&(_, bottom)) = ys.get(picked) {
-        let first = if picked > 0 && matches!(lines[picked - 1], SideLine::Heading(_)) { picked - 1 } else { picked };
+        let first = if picked > 0 && matches!(lines[picked - 1], SideLine::Heading(_)) {
+            picked - 1
+        } else {
+            picked
+        };
         if bottom - scroll > LIST_BOTTOM {
             scroll = bottom - LIST_BOTTOM;
         }
@@ -211,382 +242,995 @@ pub fn side_scroll(lines: &[SideLine], picked: usize, previous: f32) -> f32 {
     scroll_for(lines, &ys, end, picked, previous)
 }
 
-/// A row's control at the right of the list, its middle at `mid`: where its
-/// value's text begins.
-#[allow(clippy::too_many_arguments)]
-fn draw_control(c: &mut Canvas, geo: Geo, control: Control, value: &str, values: &[String], mid: f32, ink: Rgb, picked: bool, font: crate::raster::Font, room: f32, yes_no: (&str, &str)) -> f32 {
-    let chevron_h = geo.s(16.0);
-    let value_right = geo.x(ARROW_RIGHT - 70.0);
-    match control {
-        Control::Switch(on) => {
-            let (x, wd, ht) = (geo.x(ARROW_RIGHT - 50.0), geo.s(61.0), geo.s(28.0));
-            let track = if on { PINK } else if picked { TRACK_PICKED } else { TRACK };
-            c.capsule(x, mid - ht / 2.0, wd, ht, track);
-            let r = ht / 2.0 - geo.s(3.0);
-            let cx = if on { x + wd - ht / 2.0 } else { x + ht / 2.0 };
-            c.disc(cx, mid, r, IVORY);
-            let word = if on { yes_no.0 } else { yes_no.1 };
-            c.text_right(value_right, mid, word, font, ink);
-            value_right - c.width(word, font)
-        }
-        Control::Choice => {
-            let shown = c.fitted(value, font, room);
-            c.text_right(value_right, mid, &shown, font, ink);
-            if values.len() > 1 {
-                c.chevron(geo.x(ARROW_RIGHT - 36.0), mid, chevron_h, false, ink);
-                c.chevron(geo.x(ARROW_RIGHT), mid, chevron_h, true, ink);
-            }
-            value_right - c.width(&shown, font)
-        }
-        Control::Number(at) => {
-            let (x0, x1) = (geo.x(ARROW_RIGHT - 330.0), geo.x(ARROW_RIGHT - 190.0));
-            let th = geo.s(6.0);
-            let kx = x0 + (x1 - x0) * at.clamp(0.0, 1.0);
-            c.capsule(x0, mid - th / 2.0, x1 - x0, th, if picked { TRACK_PICKED } else { TRACK });
-            if kx > x0 + th {
-                c.capsule(x0, mid - th / 2.0, kx - x0, th, PINK);
-            }
-            c.disc(kx, mid, geo.s(11.0), IVORY);
-            c.text_right(value_right, mid, value, font, ink);
-            c.chevron(geo.x(ARROW_RIGHT - 36.0), mid, chevron_h, false, ink);
-            c.chevron(geo.x(ARROW_RIGHT), mid, chevron_h, true, ink);
-            x0
-        }
-        // A box to type a number into, where a slider stands (2026-12-12
-        // evening, the user: "a input box" for their own frame cap).
-        Control::Input(typing) => crate::paint::input_box(c, geo, (geo.x(ARROW_RIGHT - 250.0), geo.x(ARROW_RIGHT + 10.0)), mid, value, typing, picked, font),
+// 2026-12-18: coordinates below are panel-local until the painter publishes
+// them. Text and controls share the same scale on fractional display sizes.
+fn area(g: Geo, a: f32, b: f32, x: f32, y: f32) -> Rect {
+    Rect {
+        x0: g.x(a),
+        y0: g.y(b),
+        x1: g.x(x),
+        y1: g.y(y),
     }
 }
 
-/// The picture of `v` for an output `w` x `h`, with where it put what a mouse
-/// can use (pages as tabs, lines as rows, arrows, the foot's buttons; while a
-/// question is asked only its answers: 0 yes, 1 no).
-pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
-    let mut hits = Hits::default();
+fn tile(
+    c: &mut Canvas,
+    g: Geo,
+    x: f32,
+    y: f32,
+    end: f32,
+    bottom: f32,
+    r: f32,
+    color: Rgb,
+    alpha: f32,
+) {
+    let r = r.min((end - x) * 0.5).min((bottom - y) * 0.5);
+    rounded(
+        c,
+        (g.x(x), g.y(y), g.x(end), g.y(bottom)),
+        g.s(r),
+        color,
+        alpha,
+    );
+}
+
+fn rule(c: &mut Canvas, g: Geo, x: f32, y: f32, end: f32) {
+    c.rect(
+        g.x(x),
+        g.y(y),
+        g.x(end),
+        g.y(y) + g.s(1.).max(1.),
+        IVORY,
+        0.12,
+        true,
+    );
+}
+
+fn body(g: Geo, px: f32) -> Font {
+    (BODY_FACE, g.px(px), 400)
+}
+fn strong(g: Geo, px: f32) -> Font {
+    (HEAD_FACE, g.px(px), 600)
+}
+
+fn label(c: &mut Canvas, g: Geo, x: f32, end: f32, y: f32, text: &str, font: Font, color: Rgb) {
+    let text = c.fitted(text, font, g.s(end - x));
+    c.text(g.x(x), g.y(y), &text, font, color);
+}
+
+// 2026-12-18: use the same transparent Mudskipper artwork as the launcher.
+// Decode once, then average the source pixels at each output size.
+mod logo {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateIconFromResourceEx(
+            data: *const u8,
+            size: u32,
+            icon: i32,
+            version: u32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> Handle;
+        fn DrawIconEx(
+            dc: Handle,
+            x: i32,
+            y: i32,
+            icon: Handle,
+            w: i32,
+            h: i32,
+            step: u32,
+            brush: Handle,
+            flags: u32,
+        ) -> i32;
+        fn DestroyIcon(icon: Handle) -> i32;
+    }
+
+    // Draw the icon once over a transparent DIB. DrawIconEx writes
+    // premultiplied BGRA, so downsampling also smooths the outer silhouette.
+    const SIDE: usize = 256;
+    fn load() -> Option<Vec<u8>> {
+        const PNG: &[u8] = include_bytes!("../../../apps/mudskipper/assets/mudskipper.png");
+        let mut tile = super::Canvas::new(SIDE as u32, SIDE as u32, false)?;
+        tile.px().fill(0);
+        let edge = SIDE as i32;
+        // SAFETY: PNG is a complete static resource. We own both the DC and
+        // the non-shared icon and always release the handle after drawing.
+        unsafe {
+            let icon = CreateIconFromResourceEx(
+                PNG.as_ptr(),
+                PNG.len() as u32,
+                1,
+                0x00030000,
+                edge,
+                edge,
+                0,
+            );
+            if icon.is_null() {
+                return None;
+            }
+            let ok = DrawIconEx(tile.dc, 0, 0, icon, edge, edge, 0, std::ptr::null_mut(), 3);
+            DestroyIcon(icon);
+            if ok == 0 {
+                return None;
+            }
+        }
+        Some(tile.px().to_vec())
+    }
+    pub(super) fn draw(c: &mut super::Canvas, g: super::Geo) -> bool {
+        static PICTURE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        let Some(src) = PICTURE.get_or_init(load) else {
+            return false;
+        };
+        let size = g.s(76.).round().max(1.) as usize;
+        let (left, top) = (g.x(12.).round() as usize, g.y(7.).round() as usize);
+        let stride = c.w as usize;
+        let dest = c.px();
+        for y in 0..size {
+            for x in 0..size {
+                let mut rgba = [0u32; 4];
+                let mut n = 0;
+                for sy in y * SIDE / size..((y + 1) * SIDE).div_ceil(size) {
+                    for sx in x * SIDE / size..((x + 1) * SIDE).div_ceil(size) {
+                        let p = (sy * SIDE + sx) * 4;
+                        for (j, sum) in rgba.iter_mut().enumerate() {
+                            *sum += u32::from(src[p + j]);
+                        }
+                        n += 1;
+                    }
+                }
+                let i = ((top + y) * stride + left + x) * 4;
+                let remain = 255 - rgba[3] / n;
+                for j in 0..3 {
+                    dest[i + j] =
+                        (rgba[j] / n + u32::from(dest[i + j]) * remain / 255).min(255) as u8;
+                }
+                dest[i + 3] = (255 - (255 - u32::from(dest[i + 3])) * remain / 255) as u8;
+            }
+        }
+        true
+    }
+}
+
+// 2026-12-18: page numbers follow the actual localized page list, even when
+// an engine or a running session has fewer pages.
+fn navigation(c: &mut Canvas, g: Geo, v: &SideView, hits: &mut Hits) {
+    c.rect(0., 0., g.x(RAIL_W), g.y(HEIGHT), RAIL, 0.88, true);
+    let has_logo = logo::draw(c, g);
+    let brand = Geo {
+        text: g.text.min(1.05),
+        ..g
+    };
+    label(
+        c,
+        brand,
+        if has_logo { 94. } else { 22. },
+        RAIL_W - 12.,
+        46.,
+        &v.title,
+        strong(brand, 29.),
+        IVORY,
+    );
+    rule(c, g, 22., 88., RAIL_W - 22.);
+    let step = ((LIST_BOTTOM - LIST_TOP - 68.) / v.pages.len().max(1) as f32).min(65.);
+    for (i, page) in v.pages.iter().enumerate() {
+        let y = LIST_TOP + i as f32 * step;
+        let mid = y + step / 2.;
+        let selected = i == v.page;
+        let focused = selected && v.in_pages;
+        if selected {
+            tile(
+                c,
+                g,
+                14.,
+                y + 4.,
+                RAIL_W - 14.,
+                y + step - 4.,
+                11.,
+                PINK,
+                if focused { 1. } else { 0.19 },
+            );
+            if !focused {
+                tile(c, g, 14., mid - 14., 18., mid + 14., 2., PINK, 1.);
+            }
+        }
+        let color = if focused {
+            INK
+        } else if selected {
+            PINK
+        } else {
+            DIM
+        };
+        c.text(
+            g.x(30.),
+            g.y(mid),
+            &format!("{:02}", i + 1),
+            strong(brand, 20.),
+            color,
+        );
+        // 2026-12-18: keep the experimental warning legible in the narrow
+        // sidebar. Both lines still belong to a single navigation target.
+        let ink = if focused { INK } else if selected { IVORY } else { LILAC };
+        let mut caption = |text: &str, y, size| {
+            let mut font = strong(g, size);
+            while font.1 > g.px(18.) && c.width(text, font) > g.s(RAIL_W - 88.) {
+                font.1 -= 1;
+            }
+            label(c, g, 66., RAIL_W - 22., y, text, font, ink);
+        };
+        if step >= 60. && let Some(at) = page.find(['(', '（']) {
+            caption(page[..at].trim_end(), mid - 12., 23. / g.text);
+            caption(&page[at..], mid + 12., 20. / g.text);
+        } else {
+            caption(page, mid, 25.);
+        }
+        hits.tabs.push((area(g, 14., y, RAIL_W - 14., y + step), i));
+    }
+    // Page shortcuts stay in one place when a row's context changes.
+    let key = if v.pad { "LB / RB" } else { "Q / E" };
+    let f = strong(brand, 20.);
+    let end = 44. + c.width(key, f) / g.k;
+    if v.choosing.is_none() {
+        tile(c, g, 24., 711., end, 743., 6., IVORY, 0.12);
+        c.text(g.x(34.), g.y(727.), key, f, WHITE);
+        label(
+            c,
+            g,
+            end + 10.,
+            RAIL_W - 12.,
+            727.,
+            &v.words.pages_hint,
+            body(brand, 18.),
+            DIM,
+        );
+    }
+    label(
+        c,
+        brand,
+        26.,
+        RAIL_W - 14.,
+        817.,
+        &v.engine,
+        strong(brand, 23.),
+        LILAC,
+    );
+    label(
+        c,
+        g,
+        LIST_X0 + 9.,
+        CARD_X - 30.,
+        45.,
+        &v.heading,
+        strong(g, 40.),
+        IVORY,
+    );
+    rule(c, g, LIST_X0, 88., CARD_END);
+    // The count refers to focusable entries only, skipping headings and charts.
+    let selectable =
+        |line: &&SideLine| matches!(line, SideLine::Row { .. } | SideLine::Group { .. });
+    let n = v.lines.iter().filter(selectable).count();
+    let at = v
+        .lines
+        .iter()
+        .take(v.picked.saturating_add(1))
+        .filter(selectable)
+        .count();
+    if n > 0 {
+        c.text_right(
+            g.x(CARD_END),
+            g.y(46.),
+            &format!("{at:02}  /  {n:02}"),
+            strong(brand, 24.),
+            LILAC,
+        );
+        c.capsule(g.x(CARD_END - 260.), g.y(44.), g.s(140.), g.s(5.), TRACK);
+        let fill = 140. * at as f32 / n as f32;
+        c.capsule(
+            g.x(CARD_END - 260.),
+            g.y(44.),
+            g.s(fill.max(5.)),
+            g.s(5.),
+            PINK,
+        );
+    }
+}
+
+// 2026-12-18: keep the actual value at the right edge, budgeting space for it
+// before fitting long labels. Mouse targets share the arrows' painted centers.
+fn rows(c: &mut Canvas, g: Geo, v: &SideView, hits: &mut Hits) {
+    let (ys, end) = heights(&v.lines);
+    let scroll = scroll_for(&v.lines, &ys, end, v.picked, v.scroll);
+    let inset = indented(&v.lines);
+    let right = LIST_X1 - 18.;
+    for (i, (line, &(a, b))) in v.lines.iter().zip(&ys).enumerate() {
+        let (top, bottom) = (a - scroll, b - scroll);
+        if top < LIST_TOP || bottom > LIST_BOTTOM {
+            continue;
+        }
+        let mid = (top + bottom) / 2.;
+        let left = LIST_X0 + if inset[i] { INDENT } else { 0. };
+        let on = i == v.picked && !v.in_pages;
+        let ink = if on { INK } else { WHITE };
+        let soft = if on { (88, 53, 92) } else { DIM };
+        let accent = if on { (137, 42, 90) } else { PINK };
+        if matches!(line, SideLine::Row { .. } | SideLine::Group { .. }) {
+            hits.rows.push((area(g, left, top, LIST_X1, bottom), i));
+            if on {
+                picked_bar(
+                    c,
+                    (g.x(left), g.y(top + 2.), g.x(LIST_X1), g.y(bottom - 2.)),
+                    g.s(9.),
+                );
+            }
+        }
+        match line {
+            SideLine::Heading(text) => {
+                let font = strong(g, 21.);
+                let title = c.fitted(&text.to_uppercase(), font, g.s(right - left - 16.));
+                c.text(g.x(left + 10.), g.y(mid), &title, font, PEACH);
+                let x = left + 26. + c.width(&title, font) / g.k;
+                if x < right {
+                    rule(c, g, x, mid, right);
+                }
+            }
+            SideLine::Group { title, open, count } => {
+                if !on {
+                    tile(
+                        c,
+                        g,
+                        left,
+                        top + 2.,
+                        LIST_X1,
+                        bottom - 2.,
+                        9.,
+                        IVORY,
+                        if *open { 0.14 } else { 0.07 },
+                    );
+                }
+                if *open {
+                    chevron_down(c, g.x(left + 25.), g.y(mid), g.s(16.), accent);
+                } else {
+                    c.chevron(g.x(left + 25.), g.y(mid), g.s(16.), true, accent);
+                }
+                let f = body(g, 18.);
+                let count = c.fitted(count, f, g.s(210.));
+                c.text_right(g.x(right), g.y(mid), &count, f, soft);
+                let stop = right - c.width(&count, f) / g.k - 12.;
+                label(c, g, left + 50., stop, mid, title, strong(g, 26.), ink);
+            }
+            SideLine::Graph {
+                label: name,
+                value,
+                points,
+            } => {
+                label(
+                    c,
+                    g,
+                    left + 16.,
+                    left + 290.,
+                    mid,
+                    name,
+                    body(g, 19.),
+                    WHITE,
+                );
+                let max = points.iter().copied().fold(f32::EPSILON, f32::max);
+                let x = left + 304.;
+                let step = (right - 167. - x) / points.len().max(1) as f32;
+                for (j, &p) in points.iter().enumerate() {
+                    let a = g.x(x + j as f32 * step);
+                    c.rect(
+                        a,
+                        g.y(mid + 18. - 36. * p.max(0.) / max),
+                        a + g.s(step - 1.).max(1.),
+                        g.y(mid + 18.),
+                        PINK,
+                        0.9,
+                        true,
+                    );
+                }
+                let font = body(g, 19.);
+                let value = c.fitted(value, font, g.s(155.));
+                c.text_right(g.x(right), g.y(mid), &value, font, WHITE);
+            }
+            SideLine::Row {
+                label: name,
+                value,
+                values,
+                control,
+                dim,
+                pending,
+                default,
+            } => {
+                if !on {
+                    rule(c, g, left + 15., bottom - 1., right);
+                }
+                if *pending {
+                    c.disc(g.x(left + 8.), g.y(mid), g.s(4.), accent);
+                }
+                let arrows = matches!(control, Control::Number(_))
+                    || matches!(control, Control::Choice) && values.len() > 1;
+                if arrows && !dim {
+                    for (ax, direction) in [(right - 46., false), (right - 6., true)] {
+                        c.chevron(
+                            g.x(ax),
+                            g.y(mid),
+                            g.s(14.),
+                            direction,
+                            if on { accent } else { LILAC },
+                        );
+                        hits.arrows
+                            .push((area(g, ax - 19., top, ax + 19., bottom), i, direction));
+                    }
+                }
+                let f = strong(g, 23.);
+                let value_ink = if *dim {
+                    soft
+                } else if on {
+                    INK
+                } else {
+                    IVORY
+                };
+                let start = match control {
+                    Control::Switch(yes) => {
+                        let x = right - 50.;
+                        c.capsule(
+                            g.x(x),
+                            g.y(mid - 12.),
+                            g.s(50.),
+                            g.s(24.),
+                            if *yes { accent } else { TRACK },
+                        );
+                        c.disc(
+                            g.x(if *yes { right - 12. } else { x + 12. }),
+                            g.y(mid),
+                            g.s(9.),
+                            IVORY,
+                        );
+                        // 2026-12-18: step back from On to Off. Stepping
+                        // forward can wrap to Default on three-state rows.
+                        if !dim {
+                            hits.arrows
+                                .push((area(g, x - 8., top, LIST_X1, bottom), i, !*yes));
+                        }
+                        let word = if *yes { &v.words.on } else { &v.words.off };
+                        let word = c.fitted(word, f, g.s(180.));
+                        c.text_right(g.x(x - 13.), g.y(mid), &word, f, value_ink);
+                        x - 13. - c.width(&word, f) / g.k
+                    }
+                    Control::Input(typing) => {
+                        crate::paint::input_box(
+                            c,
+                            g,
+                            (g.x(right - 235.), g.x(right)),
+                            g.y(mid),
+                            value,
+                            *typing,
+                            on,
+                            body(g, 20.),
+                        ) / g.k
+                    }
+                    Control::Choice | Control::Number(_) => {
+                        let x = right - if arrows && !dim { 74. } else { 0. };
+                        // 2026-12-18: long modes can include a resolution.
+                        // Use the row's spare room before truncating them.
+                        let available =
+                            (x - left - 48. - c.width(name, body(g, 21.)) / g.k).clamp(235., 390.);
+                        let text = c.fitted(value, f, g.s(available));
+                        c.text_right(g.x(x), g.y(mid), &text, f, value_ink);
+                        let mut start = x - c.width(&text, f) / g.k;
+                        if let Control::Number(t) = control {
+                            let end = start - 20.;
+                            let begin = (end - 128.).max(left + 324.);
+                            if end - begin > 56. {
+                                let x = begin + (end - begin) * t.clamp(0., 1.);
+                                c.capsule(
+                                    g.x(begin),
+                                    g.y(mid - 2.5),
+                                    g.s(end - begin),
+                                    g.s(5.),
+                                    TRACK,
+                                );
+                                if x - begin > 5. {
+                                    c.capsule(
+                                        g.x(begin),
+                                        g.y(mid - 2.5),
+                                        g.s(x - begin),
+                                        g.s(5.),
+                                        accent,
+                                    );
+                                }
+                                c.disc(g.x(x), g.y(mid), g.s(7.), accent);
+                                start = begin - 6.;
+                            }
+                        }
+                        start
+                    }
+                };
+                let font = if on { strong(g, 25.) } else { body(g, 21.) };
+                let name = c.fitted(name, font, g.s(start - left - 32.));
+                c.text(
+                    g.x(left + 17.),
+                    g.y(mid),
+                    &name,
+                    font,
+                    if *dim { soft } else { ink },
+                );
+                if *default {
+                    let x = left + 30. + c.width(&name, font) / g.k;
+                    let f = strong(g, 16.);
+                    let end = x + c.width(&v.words.default, f) / g.k + 15.;
+                    if end + 10. < start {
+                        tile(c, g, x, mid - 11., end, mid + 11., 5., ink, 0.10);
+                        c.text(
+                            g.x(x + 7.5),
+                            g.y(mid),
+                            &v.words.default,
+                            f,
+                            if on { soft } else { LILAC },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    hits.list = Some(area(g, LIST_X0, LIST_TOP, LIST_X1, LIST_BOTTOM));
+    if end > LIST_BOTTOM {
+        let span = LIST_BOTTOM - LIST_TOP;
+        let length = (span * span / (end - LIST_TOP)).max(25.);
+        let y = LIST_TOP + (span - length) * scroll / (end - LIST_BOTTOM);
+        tile(
+            c,
+            g,
+            LIST_X1 + 12.,
+            LIST_TOP,
+            LIST_X1 + 16.,
+            LIST_BOTTOM,
+            2.,
+            IVORY,
+            0.12,
+        );
+        tile(
+            c,
+            g,
+            LIST_X1 + 12.,
+            y,
+            LIST_X1 + 16.,
+            y + length,
+            2.,
+            LILAC,
+            0.9,
+        );
+    }
+}
+
+/// 2026-12-18: the cropped painter supports direct selection from the help
+/// card. Keep option IDs separate from the footer and dialog buttons.
+pub const OPTION_BUTTON: usize = 1 << 16;
+
+// Reserve space at the bottom for restart / unavailable messages before
+// wrapping help. The selected choice stays visible even in very long lists.
+fn details(c: &mut Canvas, g: Geo, v: &SideView, hits: &mut Hits, interactive: bool) {
+    let (a, b) = (CARD_X + 22., CARD_END - 22.);
+    let room = g.s(b - a);
+    let g = Geo {
+        text: g.text.min(1.3),
+        ..g
+    };
+    let step = 26. * g.text;
+    let font = body(g, 19.);
+    tile(
+        c,
+        g,
+        CARD_X,
+        LIST_TOP,
+        CARD_END,
+        LIST_BOTTOM,
+        14.,
+        RAIL,
+        0.68,
+    );
+    let mut notes = Vec::new();
+    for note in &v.notes {
+        let (warning, extra) = note.split_once('\t').unwrap_or((note, ""));
+        for (text, color) in [(warning, PEACH), (extra, LILAC)] {
+            notes.extend(
+                c.wrap(text, font, room)
+                    .into_iter()
+                    .map(|line| (line, color)),
+            );
+        }
+    }
+    let choice_height = 37. * g.text;
+    let reserve = if v.options.is_empty() {
+        0.
+    } else {
+        57. + choice_height * v.options.len().min(3) as f32
+    };
+    let max_notes = (((LIST_BOTTOM - LIST_TOP - 145. - reserve) / step) as usize).min(notes.len());
+    let mut limit = LIST_BOTTOM - 17.;
+    if max_notes > 0 {
+        limit -= max_notes as f32 * step + 15.;
+        rule(c, g, a, limit, b);
+        for (i, (text, color)) in notes.iter().take(max_notes).enumerate() {
+            let more = i + 1 == max_notes && notes.len() > max_notes;
+            let line = if more {
+                format!("{text}…")
+            } else {
+                text.clone()
+            };
+            label(
+                c,
+                g,
+                a,
+                b,
+                limit + 15. + (i as f32 + 0.5) * step,
+                &line,
+                font,
+                *color,
+            );
+        }
+        limit -= 12.;
+    }
+    let mut y = LIST_TOP + 17.;
+    let title = strong(g, 29.);
+    for line in c.wrap(&v.help_title, title, room).iter().take(2) {
+        label(c, g, a, b, y + 16. * g.text, line, title, IVORY);
+        y += 32. * g.text;
+    }
+    y += 10.;
+    let help = c.wrap(&v.help_text, font, room);
+    let n = (((limit - y - reserve) / step) as usize).min(help.len());
+    for (i, line) in help.iter().take(n).enumerate() {
+        let text = if i + 1 == n && n < help.len() {
+            format!("{line}…")
+        } else {
+            line.clone()
+        };
+        label(c, g, a, b, y + step / 2., &text, font, LILAC);
+        y += step;
+    }
+    if v.options.is_empty() {
+        return;
+    }
+    y += 12.;
+    rule(c, g, a, y, b);
+    let count = v.options.len();
+    let pos = v
+        .choosing
+        .or_else(|| v.options.iter().position(|o| o.1))
+        .unwrap_or(0)
+        .min(count - 1);
+    let visible = (((limit - y - 45.) / choice_height) as usize)
+        .max(1)
+        .min(count);
+    let first = pos.saturating_sub(visible / 2).min(count - visible);
+    label(
+        c,
+        g,
+        a,
+        b - 100.,
+        y + 23.,
+        &v.words.options.to_uppercase(),
+        strong(g, 20.),
+        PINK,
+    );
+    if visible < count {
+        c.text_right(
+            g.x(b),
+            g.y(y + 23.),
+            &format!("{} / {}", pos + 1, count),
+            body(g, 17.),
+            DIM,
+        );
+    }
+    y += 45.;
+    for (i, (text, active)) in v.options.iter().enumerate().skip(first).take(visible) {
+        let mid = y + choice_height / 2.;
+        let focus = v.choosing == Some(i);
+        if focus || *active {
+            tile(
+                c,
+                g,
+                a - 7.,
+                y + 1.,
+                b + 7.,
+                y + choice_height - 1.,
+                7.,
+                if focus { PINK } else { MINT },
+                if focus { 1. } else { 0.12 },
+            );
+        }
+        let ink = if focus {
+            INK
+        } else if *active {
+            MINT
+        } else {
+            WHITE
+        };
+        if *active {
+            c.line(
+                (g.x(a + 1.), g.y(mid)),
+                (g.x(a + 6.), g.y(mid + 5.)),
+                g.s(2.4),
+                ink,
+            );
+            c.line(
+                (g.x(a + 6.), g.y(mid + 5.)),
+                (g.x(a + 15.), g.y(mid - 5.)),
+                g.s(2.4),
+                ink,
+            );
+        }
+        label(
+            c,
+            g,
+            a + 25.,
+            b,
+            mid,
+            text,
+            if *active || focus {
+                strong(g, 22.)
+            } else {
+                font
+            },
+            ink,
+        );
+        if interactive && !v.in_pages {
+            hits.buttons.push((
+                area(g, a - 7., y, b + 7., y + choice_height),
+                OPTION_BUTTON + i,
+            ));
+        }
+        y += choice_height;
+    }
+}
+
+// 2026-12-18: measure shortcut labels in the current locale. Each key and
+// its caption are one target, including both answers to a confirmation.
+fn actions(
+    c: &mut Canvas,
+    g: Geo,
+    v: &SideView,
+    hits: &mut Hits,
+    items: &[(String, char)],
+    left: f32,
+    mut right: f32,
+    mid: f32,
+) {
+    let scale = Geo {
+        text: g.text.min(1.17),
+        ..g
+    };
+    let f = strong(scale, 20.);
+    let key_font = strong(scale, 18.);
+    let mut buttons = Vec::new();
+    for (index, (text, key)) in items.iter().enumerate() {
+        if v.ask.is_none() && v.choosing.is_some() && !matches!(key, 'A' | 'B') {
+            continue;
+        }
+        let key_text = match (*key, v.pad) {
+            ('T', true) => "LB / RB".to_owned(),
+            ('T', false) => "Q / E".to_owned(),
+            (_, true) => key.to_string(),
+            ('A', _) => "Enter".to_owned(),
+            ('X', _) => "Space".to_owned(),
+            ('Y', _) => "F".to_owned(),
+            _ => "Esc".to_owned(),
+        };
+        let w = (c.width(&key_text, key_font) / g.k + 17.).max(32.);
+        buttons.push((index, text, key_text, w, c.width(text, f) / g.k));
+    }
+    let space = right - left - buttons.iter().map(|b| b.3 + 35.).sum::<f32>();
+    let ratio = (space / buttons.iter().map(|b| b.4).sum::<f32>().max(1.)).clamp(0., 1.);
+    for (i, text, k, w, width) in buttons.into_iter().rev() {
+        let x = right - width * ratio - w - 11.;
+        tile(
+            c,
+            g,
+            x,
+            mid - 16.,
+            x + w,
+            mid + 16.,
+            if v.pad { 16. } else { 6. },
+            LILAC,
+            0.17,
+        );
+        let key_x = x + (w - c.width(&k, key_font) / g.k) / 2.;
+        c.text(g.x(key_x), g.y(mid), &k, key_font, IVORY);
+        label(c, g, x + w + 10., right + 1., mid, text, f, WHITE);
+        hits.buttons
+            .push((area(g, x - 5., mid - 23., right + 5., mid + 23.), i));
+        right = x - 24.;
+    }
+}
+
+fn footer(c: &mut Canvas, g: Geo, v: &SideView, hits: &mut Hits) {
+    rule(c, g, LIST_X0, 774., CARD_END);
+    let y = if let Some(note) = &v.foot_note {
+        c.disc(g.x(LIST_X0 + 8.), g.y(795.), g.s(4.), PEACH);
+        label(
+            c,
+            g,
+            LIST_X0 + 22.,
+            CARD_END,
+            795.,
+            note,
+            body(
+                Geo {
+                    text: g.text.min(1.14),
+                    ..g
+                },
+                18.,
+            ),
+            PEACH,
+        );
+        832.
+    } else {
+        817.
+    };
+    actions(c, g, v, hits, &v.words.buttons, LIST_X0, CARD_END, y);
+}
+
+fn dialog(c: &mut Canvas, g: Geo, v: &SideView, ask: &Ask, hits: &mut Hits) {
+    *hits = Hits::default();
+    c.rect(0., 0., g.x(WIDTH), g.y(HEIGHT), RAIL, 0.82, true);
+    let x = 310.;
+    let end = WIDTH - x;
+    let font = body(g, 21.);
+    let step = 31. * g.text;
+    let lines = c.wrap(&ask.text, font, g.s(end - x - 76.));
+    let n = (450. / step) as usize;
+    let shown = lines.len().min(n);
+    let count = (n - shown).min(ask.items.len());
+    let y = (HEIGHT - 194. - (shown + count) as f32 * step) * 0.5;
+    let bottom = HEIGHT - y;
+    tile(c, g, x - 1., y - 1., end + 1., bottom + 1., 18., PINK, 0.6);
+    tile(c, g, x, y, end, bottom, 17., PLUM, 1.);
+    label(
+        c,
+        g,
+        x + 36.,
+        end - 36.,
+        y + 46.,
+        &ask.title,
+        strong(g, 34.),
+        IVORY,
+    );
+    rule(c, g, x + 36., y + 86., end - 36.);
+    let mut at = y + 105. + step / 2.;
+    for text in lines.iter().take(shown) {
+        label(c, g, x + 36., end - 36., at, text, font, LILAC);
+        at += step;
+    }
+    for (i, text) in ask.items.iter().take(count).enumerate() {
+        c.disc(g.x(x + 43.), g.y(at), g.s(4.), PINK);
+        let more = i + 1 == count && count < ask.items.len();
+        label(
+            c,
+            g,
+            x + 61.,
+            end - 36.,
+            at,
+            if more { "…" } else { text },
+            font,
+            WHITE,
+        );
+        at += step;
+    }
+    actions(
+        c,
+        g,
+        v,
+        hits,
+        &[(ask.yes.clone(), 'A'), (ask.no.clone(), 'B')],
+        x + 30.,
+        end - 36.,
+        bottom - 44.,
+    );
+}
+
+// 2026-12-18: translate every target exactly once, including modal answers.
+// Both engines dispatch input in the coordinates of the whole output.
+fn translate(hits: &mut Hits, dx: f32, dy: f32) {
+    let shift = |r: &mut Rect| {
+        r.x0 += dx;
+        r.x1 += dx;
+        r.y0 += dy;
+        r.y1 += dy;
+    };
+    for (r, _) in hits
+        .tabs
+        .iter_mut()
+        .chain(&mut hits.rows)
+        .chain(&mut hits.tracks)
+        .chain(&mut hits.buttons)
+    {
+        shift(r);
+    }
+    for (r, _, _) in &mut hits.arrows {
+        shift(r);
+    }
+    if let Some(r) = &mut hits.list {
+        shift(r);
+    }
+}
+
+fn panel(
+    v: &SideView,
+    w: u32,
+    h: u32,
+    interactive: bool,
+) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
     if w < 64 || h < 36 {
         return None;
     }
-    let mut c = Canvas::new(w, h, v.chinese)?;
-    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
-    let geo = Geo { k, ox: (w as f32 - 1920.0 * k) / 2.0, oy: (h as f32 - 1080.0 * k) / 2.0, text: v.text };
-    // The ground: a deep plum, lighter to the bottom right, see-through.
-    {
-        let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
-        let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
-        let px = c.px();
-        for y in 0..h as usize {
-            let ty = y as f32 / fh;
-            for x in 0..w as usize {
-                let col = mix_rgb(GROUND_TL, GROUND_BR, (x as f32 / fw + ty) / 2.0);
-                let i = (y * w as usize + x) * 4;
-                px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, alpha]);
-            }
+    let k = (w as f32 / 1920.).min(h as f32 / 1080.);
+    let (pw, ph) = ((WIDTH * k).round() as u32, (HEIGHT * k).round() as u32);
+    let g = Geo {
+        k,
+        ox: 0.,
+        oy: 0.,
+        text: v.text.clamp(1., 1.4),
+    };
+    let mut c = Canvas::new(pw, ph, v.chinese)?;
+    let alpha = (255. * (1. - f32::from(v.see.min(99)) / 100.)).round() as u8;
+    for (y, row) in c.px().chunks_exact_mut(pw as usize * 4).enumerate() {
+        let ty = y as f32 / ph as f32;
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let color = mix_rgb(PLUM, BERRY, (x as f32 / pw as f32) * (1. - ty * 0.8));
+            p.copy_from_slice(&[color.2, color.1, color.0, alpha]);
         }
     }
-    let line_t = geo.s(1.5).max(1.0);
-
-    // The page list: the whole height at the left, from the output's edge.
-    let side_right = geo.x(SIDE_W);
-    c.rect(0.0, 0.0, side_right, h as f32, SIDEBAR, 0.72, true);
-    c.rect(side_right - line_t, 0.0, side_right, h as f32, PINK, 0.45, true);
-    let mut title_font = (TITLE_FACE, geo.px(44.0), 400);
-    // (2026-12-11, the user's note "f1 menu": "Change font": in the new,
-    // wider heading face a long title at the largest text size is drawn
-    // smaller rather than past the page list's edge.)
-    let (title_w, title_room) = (c.width(&v.title, title_font), geo.s(SIDE_W - 60.0));
-    if title_w > title_room {
-        title_font.1 = ((title_font.1 as f32 * title_room / title_w).floor() as u32).max(8);
-    }
-    c.text(geo.x(40.0), geo.y(62.0), &v.title, title_font, WHITE);
-    c.rect(geo.x(40.0), geo.y(92.0), geo.x(112.0), geo.y(96.0), PINK, 1.0, true);
-    c.text(geo.x(40.0), geo.y(122.0), &v.engine, (BODY_FACE, geo.px(19.0), 400), DIM);
-    let n = v.pages.len().max(1) as f32;
-    let (pages_top, pages_end) = (176.0, 950.0);
-    let step = ((pages_end - pages_top) / n).min(76.0);
-    let page_font = (HEAD_FACE, geo.px(30.0), 400);
-    for (i, name) in v.pages.iter().enumerate() {
-        let y0 = pages_top + step * i as f32;
-        let mid = geo.y(y0 + step / 2.0);
-        let bar = (geo.x(20.0), geo.y(y0 + 5.0), geo.x(SIDE_W - 20.0), geo.y(y0 + step - 5.0));
-        let ink = if i == v.page {
-            if v.in_pages {
-                picked_bar(&mut c, bar, geo.s(10.0));
-                INK
-            } else {
-                rounded(&mut c, bar, geo.s(10.0), CARD, 0.12);
-                c.rect(bar.0, bar.1 + geo.s(8.0), bar.0 + geo.s(5.0), bar.3 - geo.s(8.0), PINK, 1.0, true);
-                WHITE
-            }
-        } else {
-            LILAC
-        };
-        let name = c.fitted(name, page_font, geo.s(SIDE_W - 100.0));
-        c.text(geo.x(52.0), mid, &name, page_font, ink);
-        hits.tabs.push((Rect { x0: bar.0, y0: geo.y(y0), x1: bar.2, y1: geo.y(y0 + step) }, i));
-    }
-    // The keys that turn the pages, at the list's foot.
-    {
-        let keys = if v.pad { "LB / RB" } else { "Q / E" };
-        let kf = (HEAD_FACE, geo.px(19.0), 700);
-        let kw = c.width(keys, kf);
-        let (x, mid) = (geo.x(40.0), geo.y(1030.0));
-        let (bw, bh) = (kw + geo.s(14.0), geo.s(26.0));
-        c.rect(x, mid - bh / 2.0, x + bw, mid + bh / 2.0, WHITE, 1.0, true);
-        c.text(x + geo.s(7.0), mid, keys, kf, INK);
-        c.text(x + bw + geo.s(12.0), mid, &v.words.pages_hint, (BODY_FACE, geo.px(20.0), 400), DIM);
-    }
-
-    // The page's title over its lines.
-    c.text(geo.x(LIST_X0), geo.y(62.0), &v.heading, (TITLE_FACE, geo.px(46.0), 400), WHITE);
-    c.rect(geo.x(LIST_X0), geo.y(100.0), geo.x(CARD_X1), geo.y(100.0) + line_t, WHITE, 0.14, true);
-
-    // The lines, down to the foot; the picked one kept in sight.
-    let (ys, end) = heights(&v.lines);
-    let scroll = scroll_for(&v.lines, &ys, end, v.picked, v.scroll);
-    let set_in = indented(&v.lines);
-    let label_font = (BODY_FACE, geo.px(24.0), 400);
-    let group_font = (HEAD_FACE, geo.px(31.0), 400);
-    let heading_font = (HEAD_FACE, geo.px(25.0), 400);
-    let tag_font = (BODY_FACE, geo.px(15.0), 700);
-    let yes_no = (v.words.on.as_str(), v.words.off.as_str());
-    for (i, (l, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
-        let (y0, y1) = (y0 - scroll, y1 - scroll);
-        if y0 < LIST_TOP - 0.5 || y1 > LIST_BOTTOM + 0.5 {
-            continue;
-        }
-        let picked = i == v.picked;
-        let lx = LIST_X0 + if set_in[i] { INDENT } else { 0.0 };
-        let mid = geo.y((y0 + y1) / 2.0);
-        let row_box = (geo.x(lx), geo.y(y0 + 3.0), geo.x(LIST_X1 - 16.0), geo.y(y1 - 3.0));
-        match l {
-            SideLine::Group { title, open, count } => {
-                let lit = picked && !v.in_pages;
-                if lit {
-                    picked_bar(&mut c, row_box, geo.s(12.0));
-                } else {
-                    rounded(&mut c, row_box, geo.s(12.0), CARD, if *open { 0.13 } else { 0.08 });
-                }
-                if *open {
-                    c.rect(row_box.0, row_box.1 + geo.s(10.0), row_box.0 + geo.s(5.0), row_box.3 - geo.s(10.0), PINK, 1.0, true);
-                }
-                // (No white outline round the picked group while the pages
-                // column has the focus: 2026-12-11, the user's to-do list:
-                // "f1 menu highlights first box with a white outline remove
-                // it". The pink bar still shows the picked row once the list
-                // has the focus.)
-                let ink = if lit { INK } else { WHITE };
-                if *open {
-                    chevron_down(&mut c, geo.x(lx + 30.0), mid, geo.s(16.0), ink);
-                } else {
-                    c.chevron(geo.x(lx + 30.0), mid, geo.s(18.0), true, ink);
-                }
-                c.text(geo.x(lx + 56.0), mid, title, group_font, ink);
-                c.text_right(geo.x(LIST_X1 - 44.0), mid, count, (BODY_FACE, geo.px(20.0), 400), if lit { INK } else { DIM });
-                hits.rows.push((Rect { x0: row_box.0, y0: geo.y(y0), x1: row_box.2, y1: geo.y(y1) }, i));
-            }
-            SideLine::Heading(title) => {
-                let x = geo.x(lx + 4.0);
-                let at = geo.y(y1 - 18.0);
-                c.text(x, at, title, heading_font, PINK);
-                let after = x + c.width(title, heading_font) + geo.s(16.0);
-                if after < row_box.2 {
-                    c.rect(after, at, row_box.2, at + line_t, PINK, 0.3, true);
-                }
-            }
-            SideLine::Graph { label, value, points } => {
-                c.text(geo.x(lx + 22.0), mid, label, label_font, WHITE);
-                let (gx0, gx1) = (geo.x(lx + 330.0), geo.x(ARROW_RIGHT - 160.0));
-                let (gh, base) = (geo.s(40.0), mid + geo.s(20.0));
-                let most = points.iter().copied().fold(0.0f32, f32::max).max(f32::EPSILON);
-                if !points.is_empty() && gx1 > gx0 {
-                    let bw = (gx1 - gx0) / points.len() as f32;
-                    for (j, &p) in points.iter().enumerate() {
-                        let hh = (p.max(0.0) / most) * gh;
-                        let bx = gx0 + bw * j as f32;
-                        c.rect(bx, base - hh, bx + (bw - geo.s(1.0)).max(1.0), base, PINK, 0.85, true);
-                    }
-                }
-                c.text_right(geo.x(ARROW_RIGHT), mid, value, label_font, WHITE);
-            }
-            SideLine::Row { label, value, values, control, dim, pending, default } => {
-                let lit = picked && !v.in_pages;
-                let ink = if lit { INK } else if *dim { DIM } else { WHITE };
-                if lit {
-                    picked_bar(&mut c, row_box, geo.s(10.0));
-                } else {
-                    // (The picked row's white outline while the pages column
-                    // has the focus is gone: 2026-12-11, the user's to-do list,
-                    // "f1 menu highlights first box with a white outline
-                    // remove it".)
-                    c.rect(row_box.0 + geo.s(14.0), geo.y(y1) - line_t, row_box.2 - geo.s(14.0), geo.y(y1), WHITE, 0.10, true);
-                }
-                if *pending {
-                    c.disc(geo.x(lx + 9.0), mid, geo.s(4.0), PINK);
-                }
-                let label_x = geo.x(lx + 22.0);
-                let label = c.fitted(label, label_font, geo.s(440.0));
-                c.text(label_x, mid, &label, label_font, ink);
-                let label_end = label_x + c.width(&label, label_font);
-                let room = (geo.x(ARROW_RIGHT - 70.0) - label_end - geo.s(130.0)).max(geo.s(140.0));
-                let start = draw_control(&mut c, geo, *control, value, values, mid, ink, lit, label_font, room, yes_no);
-                // The tag of a value the player has not chosen.
-                if *default && !*dim {
-                    let tag = &v.words.default;
-                    let tw = c.width(tag, tag_font);
-                    let right = start - geo.s(14.0);
-                    if right - tw > label_end + geo.s(16.0) {
-                        let (pad_x, ht) = (geo.s(8.0), geo.s(22.0));
-                        rounded(&mut c, (right - tw - 2.0 * pad_x, mid - ht / 2.0, right, mid + ht / 2.0), ht / 2.0, if lit { INK } else { WHITE }, if lit { 0.12 } else { 0.10 });
-                        c.text(right - tw - pad_x, mid, tag, tag_font, if lit { INK } else { DIM });
-                    }
-                }
-                let (ry0, ry1) = (geo.y(y0), geo.y(y1));
-                hits.rows.push((Rect { x0: row_box.0, y0: ry0, x1: row_box.2, y1: ry1 }, i));
-                let arrows = matches!(control, Control::Number(_)) || (matches!(control, Control::Choice) && values.len() > 1);
-                if arrows {
-                    for (ax, right) in [(ARROW_RIGHT - 36.0, false), (ARROW_RIGHT, true)] {
-                        hits.arrows.push((Rect { x0: geo.x(ax - 18.0), y0: ry0, x1: geo.x(ax + 18.0), y1: ry1 }, i, right));
-                    }
-                }
-            }
-        }
-    }
-    // More above or below: a thin bar at the list's right, as long as the part shown.
-    let total = end - LIST_TOP;
-    if total > LIST_BOTTOM - LIST_TOP + 0.5 {
-        let shown = (LIST_BOTTOM - LIST_TOP) / total;
-        let t0 = LIST_TOP + (LIST_BOTTOM - LIST_TOP) * (scroll / total);
-        let t1 = (t0 + (LIST_BOTTOM - LIST_TOP) * shown).min(LIST_BOTTOM);
-        rounded(&mut c, (geo.x(LIST_X1 - 7.0), geo.y(t0), geo.x(LIST_X1 - 2.0), geo.y(t1)), geo.s(2.5), WHITE, 0.35);
-    }
-    hits.list = Some(Rect { x0: geo.x(LIST_X0), y0: geo.y(LIST_TOP), x1: geo.x(LIST_X1), y1: geo.y(LIST_BOTTOM) });
-
-    // The card at the right: what the line picked is and does.
-    rounded(&mut c, (geo.x(CARD_X0), geo.y(LIST_TOP), geo.x(CARD_X1), geo.y(LIST_BOTTOM)), geo.s(16.0), CARD, 0.06);
-    let (hx0, hx1) = (CARD_X0 + 30.0, CARD_X1 - 30.0);
-    let help_font = (BODY_FACE, geo.px(23.0), 400);
-    let help_strong = (BODY_FACE, geo.px(23.0), 600);
-    let card_title = (HEAD_FACE, geo.px(32.0), 400);
-    let mut hy = LIST_TOP + 44.0;
-    for l in c.wrap(&v.help_title, card_title, geo.s(hx1 - hx0)).into_iter().take(2) {
-        c.text(geo.x(hx0), geo.y(hy), &l, card_title, WHITE);
-        hy += 38.0;
-    }
-    c.rect(geo.x(hx0), geo.y(hy - 8.0), geo.x(hx1), geo.y(hy - 8.0) + line_t, PINK, 0.9, true);
-    hy += 30.0;
-    let step = 34.0;
-    let limit = LIST_BOTTOM - 24.0;
-    for l in c.wrap(&v.help_text, help_font, geo.s(hx1 - hx0)) {
-        if hy > limit {
-            break;
-        }
-        c.text(geo.x(hx0), geo.y(hy), &l, help_font, WHITE);
-        hy += step;
-    }
-    if v.options.len() > 1 && hy < limit - 60.0 {
-        hy += 16.0;
-        c.text(geo.x(hx0), geo.y(hy), &v.words.options, help_strong, WHITE);
-        hy += 38.0;
-        // While a value is chosen, the list slides so the cursor stays in the card.
-        let room = ((limit - hy) / 36.0).floor().max(1.0) as usize;
-        let first = v.choosing.map_or(0, |k| (k + 1).saturating_sub(room)).min(v.options.len().saturating_sub(room));
-        for (n, (o, current)) in v.options.iter().enumerate().skip(first).take(room) {
-            if v.choosing == Some(n) {
-                rounded(&mut c, (geo.x(hx0 - 8.0), geo.y(hy - 17.0), geo.x(hx1), geo.y(hy + 17.0)), geo.s(8.0), WHITE, 0.22);
-                c.rect(geo.x(hx0 - 8.0), geo.y(hy - 12.0), geo.x(hx0 - 3.0), geo.y(hy + 12.0), PINK, 1.0, true);
-            }
-            if *current {
-                c.disc(geo.x(hx0 + 8.0), geo.y(hy), geo.s(4.0), PINK);
-            }
-            let o = c.fitted(o, help_font, geo.s(hx1 - hx0 - 30.0));
-            c.text(geo.x(hx0 + 24.0), geo.y(hy), &o, if *current { help_strong } else { help_font }, if *current { IVORY } else { WHITE });
-            hy += 36.0;
-        }
-    }
-    if !v.notes.is_empty() {
-        hy += 16.0;
-        for note in &v.notes {
-            // A line after a tab: plain help under the pink note, in white.
-            let (warn, plain) = note.split_once('\t').unwrap_or((note.as_str(), ""));
-            for (part, ink, f) in [(warn, PINK, (BODY_FACE, geo.px(21.0), 400)), (plain, WHITE, (BODY_FACE, geo.px(21.0), 400))] {
-                for l in c.wrap(part, f, geo.s(hx1 - hx0)) {
-                    if hy > limit {
-                        break;
-                    }
-                    c.text(geo.x(hx0), geo.y(hy), &l, f, ink);
-                    hy += 31.0;
-                }
-            }
-        }
-    }
-
-    // The foot: what the menu says at the left, the buttons at the right.
-    let foot_mid = geo.y(1036.0);
-    let foot_px = geo.px(26.0);
-    let mut right = geo.x(1884.0);
-    let button_h = geo.s(17.0) * geo.text;
-    for (n, (word, key)) in v.words.buttons.iter().enumerate().rev() {
-        let end = right;
-        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, foot_px);
-        hits.buttons.push((Rect { x0: right, y0: foot_mid - button_h, x1: end, y1: foot_mid + button_h }, n));
-        right -= geo.s(30.0);
-    }
-    if let Some(note) = &v.foot_note {
-        let f = (BODY_FACE, geo.px(22.0), 400);
-        let room = (right - geo.x(LIST_X0) - geo.s(20.0)).max(geo.s(200.0));
-        let note = c.fitted(note, f, room);
-        c.text(geo.x(LIST_X0), foot_mid, &note, f, PINK);
-    }
-
-    // A question over all of it: only its two answers can be used.
+    let mut hits = Hits::default();
+    navigation(&mut c, g, v, &mut hits);
+    rows(&mut c, g, v, &mut hits);
+    details(&mut c, g, v, &mut hits, interactive);
+    footer(&mut c, g, v, &mut hits);
     if let Some(ask) = &v.ask {
-        hits = Hits::default();
-        c.rect(0.0, 0.0, w as f32, h as f32, DIALOG, 0.9, true);
-        let (x0, x1) = (560.0, 1360.0);
-        let big = (HEAD_FACE, geo.px(54.0), 400);
-        let text_font = (BODY_FACE, geo.px(25.0), 400);
-        let item_font = (BODY_FACE, geo.px(24.0), 600);
-        // Its height from what it says.
-        let title_lines = c.wrap(&ask.title, big, geo.s(x1 - x0 - 100.0));
-        let text_lines = c.wrap(&ask.text, text_font, geo.s(x1 - x0 - 100.0));
-        let shown_items = ask.items.len().min(8);
-        let more = ask.items.len() > shown_items;
-        let inner = title_lines.len() as f32 * 62.0 + 40.0 + text_lines.len() as f32 * 36.0 + (shown_items + usize::from(more)) as f32 * 36.0 + 130.0;
-        let y0 = (540.0 - (inner + 60.0) / 2.0).max(60.0);
-        let y1 = (y0 + inner + 60.0).min(1020.0);
-        rounded(&mut c, (geo.x(x0), geo.y(y0), geo.x(x1), geo.y(y1)), geo.s(18.0), GROUND_TL, 1.0);
-        c.rect(geo.x(x0 + 18.0), geo.y(y0), geo.x(x1 - 18.0), geo.y(y0 + 5.0), PINK, 1.0, true);
-        let mut yy = y0 + 70.0;
-        for l in &title_lines {
-            c.text(geo.x(x0 + 50.0), geo.y(yy), l, big, WHITE);
-            yy += 62.0;
-        }
-        c.gradient(geo.x(x0 + 50.0), geo.y(yy - 22.0), geo.x(x1 - 50.0), geo.y(yy - 22.0) + geo.s(2.0).max(1.0), PINK, mix_rgb(PINK, GROUND_TL, 0.8));
-        yy += 20.0;
-        for l in &text_lines {
-            c.text(geo.x(x0 + 50.0), geo.y(yy), l, text_font, WHITE);
-            yy += 36.0;
-        }
-        for item in ask.items.iter().take(shown_items) {
-            c.disc(geo.x(x0 + 62.0), geo.y(yy), geo.s(4.0), PINK);
-            let item = c.fitted(item, item_font, geo.s(x1 - x0 - 140.0));
-            c.text(geo.x(x0 + 80.0), geo.y(yy), &item, item_font, IVORY);
-            yy += 36.0;
-        }
-        if more {
-            c.text(geo.x(x0 + 80.0), geo.y(yy), "…", item_font, DIM);
-        }
-        let mid = geo.y(y1 - 50.0);
-        let mut right = geo.x(x1 - 40.0);
-        let end = right;
-        right = foot_button(&mut c, geo, right, mid, &ask.no, 'B', v.pad, foot_px);
-        hits.buttons.push((Rect { x0: right, y0: mid - button_h, x1: end, y1: mid + button_h }, 1));
-        right -= geo.s(30.0);
-        let end = right;
-        right = foot_button(&mut c, geo, right, mid, &ask.yes, 'A', v.pad, foot_px);
-        hits.buttons.push((Rect { x0: right, y0: mid - button_h, x1: end, y1: mid + button_h }, 0));
+        dialog(&mut c, g, v, ask, &mut hits);
     }
-    Some((w, h, c.finish(), hits))
+    translate(&mut hits, ((w - pw) / 2) as f32, ((h - ph) / 2) as f32);
+    // GDI restores zero alpha on text. Apply the rounded mask after finish.
+    let mut px = c.finish();
+    let radius = g.s(22.);
+    for y in 0..radius.ceil() as u32 {
+        for x in 0..radius.ceil() as u32 {
+            let d = (radius - x as f32 - 0.5).hypot(radius - y as f32 - 0.5);
+            let coverage = (radius + 0.5 - d).clamp(0., 1.);
+            for j in [y, ph - 1 - y] {
+                for i in [x, pw - 1 - x] {
+                    let p = &mut px[(j * pw + i) as usize];
+                    p[3] = (f32::from(p[3]) * coverage).round() as u8;
+                }
+            }
+        }
+    }
+    Some((pw, ph, px, hits))
+}
+
+/// A tight upload for centered overlays, including their opaque RGB fallback.
+/// Hits still refer to the whole output, not the cropped texture.
+pub fn paint_side_box(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
+    panel(v, w, h, true)
+}
+
+/// Engines that stretch their texture across the whole viewport need a
+/// transparent margin. The panel and mouse positions match the tight version.
+pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
+    let (pw, ph, px, hits) = panel(v, w, h, false)?;
+    let mut output = vec![[0; 4]; w as usize * h as usize];
+    let x = ((w - pw) / 2) as usize;
+    let y = ((h - ph) / 2) as usize;
+    for (dest, src) in output
+        .chunks_exact_mut(w as usize)
+        .skip(y)
+        .zip(px.chunks_exact(pw as usize))
+    {
+        dest[x..x + src.len()].copy_from_slice(src);
+    }
+    Some((w, h, output, hits))
 }
 
 #[cfg(test)]
@@ -607,16 +1251,34 @@ mod tests {
 
     fn sample(ask: bool, rows: usize) -> SideView {
         let mut lines = vec![
-            SideLine::Group { title: "Quality".into(), open: true, count: "40 settings".into() },
+            SideLine::Group {
+                title: "Quality".into(),
+                open: true,
+                count: "40 settings".into(),
+            },
             SideLine::Heading("Detail".into()),
         ];
         lines.extend((0..rows).map(|i| row(&format!("Setting {i}"), i % 2 == 0)));
-        lines.push(SideLine::Group { title: "Shadows".into(), open: false, count: "12 settings".into() });
+        lines.push(SideLine::Group {
+            title: "Shadows".into(),
+            open: false,
+            count: "12 settings".into(),
+        });
         SideView {
             chinese: false,
             title: "MUDSKIPPER".into(),
             engine: "NVIDIA engine".into(),
-            pages: ["Display", "Controls", "Upscaling", "Graphics", "HUD and stats", "Memory & Tools", "Cheats"].map(String::from).to_vec(),
+            pages: [
+                "Display",
+                "Controls",
+                "Upscaling",
+                "Graphics",
+                "HUD and stats",
+                "Memory & Tools",
+                "Cheats",
+            ]
+            .map(String::from)
+            .to_vec(),
             page: 3,
             in_pages: false,
             heading: "Graphics".into(),
@@ -641,7 +1303,14 @@ mod tests {
             text: 1.0,
             words: SideWords {
                 options: "Options".into(),
-                buttons: [('Y', "RESET ALL"), ('X', "RESET"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)).to_vec(),
+                buttons: [
+                    ('Y', "RESET ALL"),
+                    ('X', "RESET"),
+                    ('A', "SELECT"),
+                    ('B', "BACK"),
+                ]
+                .map(|(k, w)| (w.to_owned(), k))
+                .to_vec(),
                 on: "On".into(),
                 off: "Off".into(),
                 default: "DEFAULT".into(),
@@ -666,6 +1335,91 @@ mod tests {
     }
 
     #[test]
+    // 2026-12-18: verify both upload forms, the fallback probe, large text,
+    // odd dimensions and the click coordinates used on an ultrawide output.
+    fn centered_panel_keeps_the_scene_and_the_same_hit_targets() {
+        let mut v = sample(false, 26);
+        v.text = 1.4;
+        v.pad = true;
+        for (w, h) in [
+            (320, 180),
+            (1280, 720),
+            (1601, 901),
+            (2560, 1080),
+            (1024, 768),
+        ] {
+            let (pw, ph, px, mut local) = paint_side_box(&v, w, h).unwrap();
+            let (_, _, screen, global) = paint_side(&v, w, h).unwrap();
+            // Only the cropped renderer handles direct clicks on the card.
+            local.buttons.retain(|(_, b)| *b < OPTION_BUTTON);
+            assert_eq!(local, global);
+            assert!(pw < w && ph < h && pw > w / 2 && ph > h / 2);
+            let (x, y) = ((w - pw) / 2, (h - ph) / 2);
+            assert_eq!(px[0][3], 0);
+            assert_eq!(screen[0][3], 0);
+            assert_eq!(screen[((h / 2) * w + x - 1) as usize][3], 0);
+            assert_eq!(
+                screen[((y + ph / 2) * w + x + pw / 2) as usize],
+                px[((ph / 2) * pw + pw / 2) as usize]
+            );
+            assert_eq!(
+                global.at(x as f32 - 1., h as f32 / 2.),
+                crate::input::Hit::Nothing
+            );
+            for (r, i) in &global.tabs {
+                assert_eq!(
+                    global.at((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.),
+                    crate::input::Hit::Tab(*i)
+                );
+            }
+            assert!(global.rows.iter().any(|(_, i)| *i == v.picked));
+        }
+    }
+
+    // 2026-12-18: even with a long warning and large type, the chosen
+    // entry near the end of a long list must be visible and clickable.
+    #[test]
+    fn long_picker_keeps_the_cursor_above_the_footer() {
+        let mut v = sample(false, 3);
+        v.options = (0..100).map(|i| (format!("Value {i}"), i == 2)).collect();
+        v.choosing = Some(97);
+        v.text = 1.4;
+        v.notes = vec!["A long warning about a restart. ".repeat(20)];
+        v.help_text = "A detailed explanation. ".repeat(40);
+        v.help_title = "Very long label for a setting that wraps".into();
+        let (_, _, _, hits) = paint_side_box(&v, 1920, 1080).unwrap();
+        let &(r, i) = hits
+            .buttons
+            .iter()
+            .find(|(_, i)| *i == OPTION_BUTTON + 97)
+            .unwrap();
+        assert!(r.y1 <= hits.list.unwrap().y1);
+        assert_eq!(
+            hits.at((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.),
+            crate::input::Hit::Button(i)
+        );
+    }
+
+    // 2026-12-18: click the switch itself to select the opposite value in
+    // one step, without wrapping to the default on a three-state setting.
+    #[test]
+    fn switch_knob_steps_in_the_correct_direction() {
+        for yes in [true, false] {
+            let mut v = sample(false, 1);
+            if let SideLine::Row { control, .. } = &mut v.lines[v.picked] {
+                *control = Control::Switch(yes);
+            }
+            let (_, _, _, hits) = paint_side_box(&v, 1920, 1080).unwrap();
+            let &(r, line, direction) = hits.arrows.first().unwrap();
+            assert_eq!((line, direction), (v.picked, !yes));
+            assert_eq!(
+                hits.at((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.),
+                crate::input::Hit::Arrow { line, right: !yes }
+            );
+        }
+    }
+
+    #[test]
     fn a_question_leaves_only_its_answers() {
         let (_, _, _, hits) = paint_side(&sample(true, 4), 1280, 720).expect("painted");
         assert!(hits.tabs.is_empty() && hits.rows.is_empty() && hits.list.is_none());
@@ -687,7 +1441,9 @@ mod tests {
     /// Upstream LarpCity #4408's tests (5cfdc250), for this look's list (2026-12-10).
     #[test]
     fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
-        let lines: Vec<SideLine> = (0..40).map(|i| row(&format!("Setting {i}"), false)).collect();
+        let lines: Vec<SideLine> = (0..40)
+            .map(|i| row(&format!("Setting {i}"), false))
+            .collect();
         let (ys, end) = heights(&lines);
         assert!(end > LIST_BOTTOM, "the list is longer than its sight");
         // The last line: scrolled to, at the bottom edge.
@@ -703,7 +1459,13 @@ mod tests {
         let top = side_scroll(&lines, 2, last);
         assert_eq!(ys[2].0 - top, LIST_TOP);
         // The rule holds what it gave (the painter applies it again).
-        for (picked, from) in [(39, 0.0), (38, last), (2, last), (0, 5000.0), (20, f32::NAN)] {
+        for (picked, from) in [
+            (39, 0.0),
+            (38, last),
+            (2, last),
+            (0, 5000.0),
+            (20, f32::NAN),
+        ] {
             let once = side_scroll(&lines, picked, from);
             assert_eq!(side_scroll(&lines, picked, once), once);
             assert!((0.0..=end - LIST_BOTTOM).contains(&once));
@@ -712,7 +1474,9 @@ mod tests {
 
     #[test]
     fn scrolling_up_keeps_the_heading_with_its_first_row() {
-        let mut lines: Vec<SideLine> = (0..40).map(|i| row(&format!("Setting {i}"), false)).collect();
+        let mut lines: Vec<SideLine> = (0..40)
+            .map(|i| row(&format!("Setting {i}"), false))
+            .collect();
         lines[9] = SideLine::Heading("Section".into());
         let (ys, _) = heights(&lines);
         let bottom = side_scroll(&lines, 39, 0.0);
@@ -726,7 +1490,13 @@ mod tests {
     fn the_painter_keeps_the_list_where_the_view_says_it_stood() {
         let mut v = sample(false, 40);
         let (ys, _) = heights(&v.lines);
-        let line_y = |hits: &Hits, line: usize| hits.rows.iter().find(|&&(_, l)| l == line).map(|(r, _)| r.y0).expect("the line is drawn");
+        let line_y = |hits: &Hits, line: usize| {
+            hits.rows
+                .iter()
+                .find(|&&(_, l)| l == line)
+                .map(|(r, _)| r.y0)
+                .expect("the line is drawn")
+        };
         // At the last row, then one row up with the list where it stood.
         v.picked = v.lines.len() - 2;
         v.scroll = side_scroll(&v.lines, v.picked, 0.0);
@@ -735,7 +1505,11 @@ mod tests {
         v.picked -= 1;
         v.scroll = side_scroll(&v.lines, v.picked, v.scroll);
         let (.., one_up) = paint_side(&v, 1920, 1080).expect("painted");
-        assert_eq!(line_y(&one_up, v.picked), was, "the line stays where it was drawn");
+        assert_eq!(
+            line_y(&one_up, v.picked),
+            was,
+            "the line stays where it was drawn"
+        );
         // Laid out anew (no offset kept) the same line sits lower, at the bottom edge.
         v.scroll = 0.0;
         let (.., anew) = paint_side(&v, 1920, 1080).expect("painted");
@@ -748,7 +1522,9 @@ mod tests {
     #[test]
     #[ignore = "writes pictures; run with MUD_MENU_SHOT set to a folder"]
     fn side_picture() {
-        let Some(dir) = std::env::var_os("MUD_MENU_SHOT") else { return };
+        let Some(dir) = std::env::var_os("MUD_MENU_SHOT") else {
+            return;
+        };
         for (name, ask) in [("side.ppm", false), ("side-ask.ppm", true)] {
             let (w, h, px, _) = paint_side(&sample(ask, 12), 1920, 1080).unwrap();
             let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();

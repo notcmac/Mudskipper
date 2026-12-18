@@ -66,6 +66,10 @@ use std::time::{Duration, Instant};
 
 use cmac_loader::callhook::{self, Regs};
 
+// 2026-12-18: CMAC and vodka v0.7.7 use the same dynamic weather entry.
+// One callback keeps the stuck-weather check separate from rain restoration.
+pub(crate) mod rain;
+
 /// Whether the fix is on where the settings file and `CMAC_WEATHER_FIX`
 /// say nothing. Off: no run on a save that has the stuck weather is known
 /// yet (see `docs/weather.md`).
@@ -217,6 +221,20 @@ pub fn saved(container: &str) {
 /// `base` is the mapped title image of `size` bytes; no title thread runs
 /// yet.
 pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
+    // 2026-12-18: validate the original bytes before the shared hook is
+    // installed. Keep the existing stuck-weather hook as a fallback if rain
+    // cannot run. Neither feature is enabled by installing the callback.
+    if blake3_hex.eq_ignore_ascii_case(RETAIL_BUILD) {
+        // SAFETY: the title image is mapped and its threads have not started.
+        let weather_ok = !on() || unsafe { checks(base, size) }.is_ok();
+        if weather_ok && unsafe { rain::install(blake3_hex, base, size) } {
+            if on() {
+                BASE.store(base, Relaxed);
+                PLACED.store(PLACED_YES, std::sync::atomic::Ordering::Release);
+            }
+            return;
+        }
+    }
     // SAFETY: the caller's promise.
     PLACED.store(unsafe { place(on(), blake3_hex, base, size) }, Relaxed);
 }
@@ -665,6 +683,14 @@ unsafe fn at<T: Copy>(rva: usize) -> T {
 }
 
 unsafe extern "C" fn on_update(_regs: *mut Regs) {
+    // 2026-12-18: the fallback and combined hooks share the original
+    // pre-update logic without synthesising a register context.
+    unsafe { before_update() };
+}
+
+/// # Safety
+/// Called only at the verified weather entry on the title's update thread.
+unsafe fn before_update() {
     if !on() {
         return;
     }

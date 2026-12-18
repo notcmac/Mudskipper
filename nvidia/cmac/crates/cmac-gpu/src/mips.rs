@@ -992,7 +992,7 @@ pub fn landed(into: Destination, ok: bool) {
     // The buffer, once all its bytes have landed, with what its change
     // needs for the detiling (or, a read for the check, the found texture).
     enum Work {
-        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool) },
+        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: CpuWork, image: Image, origin: (Kind, bool) },
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<cmac_formats::texture::Layout>, u32)>;
@@ -1050,7 +1050,9 @@ pub fn landed(into: Destination, ok: bool) {
         }
         let Ok(r) = record_in(&mut m.slots, handle) else { return None };
         let id = b.change?;
-        let cpu = r.range.cpu_read;
+        // Rev 7, 2026-12-15: snapshot the need for the first CPU image
+        // independently of whether this handle may use the GPU detiler.
+        let cpu = CpuWork::new(r.range.cpu_read, r.cpu_image.is_some(), crate::rev7::stream());
         let origin = (r.range.kind, r.range.shifted);
         let c = r.changes.iter_mut().find(|c| c.id == id)?;
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
@@ -1092,7 +1094,7 @@ pub fn landed(into: Destination, ok: bool) {
             let image = shifted_image(image);
             // (A streamed change may be detiled on the card, `CMAC_GPU_DETILE`:
             // vodka 682ed12, 2026-12-11.)
-            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), true);
+            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu.image, image.as_ref(), DETILED_BYTES, kept_check(), cpu.gpu);
             (id, d, shape, new, origin)
         }
     };
@@ -1126,12 +1128,13 @@ pub fn landed(into: Destination, ok: bool) {
         }
         // The pieces detiled on the card, behind it (vodka 682ed12, 2026-12-11).
         queue(d.gpu);
-        for (slice, image) in d.cpu {
-            r.cpu_slices.insert(slice, image);
-        }
-        if r.range.cpu_read && r.cpu_image.is_none() {
-            r.cpu_image = cpu_image_of(r, &shape);
-        }
+        // 2026-12-15: another worker may have completed the image while
+        // this read was detiling. Leave uploads and completion updates alone.
+        let stream = crate::rev7::stream();
+        commit_cpu_slices(
+            r.range.cpu_read, &mut r.cpu_image, &mut r.cpu_slices, d.cpu, stream,
+            |slices| cpu_image_of(slices, &shape, stream),
+        );
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
         c.done.extend(d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
@@ -1219,9 +1222,20 @@ fn subresource(shape: &Shape, hosted: &Hosted, level: u32, slice: u32) -> Option
     (level - base < mips && slice < slices).then_some(slice * mips + level - base)
 }
 
+// Rev 6, 2026-12-15: retain only values returned by the one-subresource
+// query, never textures, owners, descriptor slots or command lists.
+mod footprints;
+
 /// The footprint of subresource `sub` of a texture of description `d`, its
 /// rows, the bytes of a row with no padding, and its bytes.
-fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<(D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> {
+fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<footprints::Value> {
+    if crate::rev5::streaming() {
+        return footprints::get(d, sub, || query_footprint(d, sub));
+    }
+    query_footprint(d, sub)
+}
+
+fn query_footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<footprints::Value> {
     let host = crate::host::host()?;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
@@ -1364,6 +1378,9 @@ fn detile(
     // piece whose preparation declines (the switch off, no pass, no room in
     // the scratch arenas) stays here and is detiled by the CPU as before.
     let mut cpu_parts = Vec::new();
+    // Rev 5 streamed uploads, 2026-12-15: retain diagnostics only for an
+    // eligible GPU request that failed. Ordinary runs allocate no samples.
+    let mut misses = Vec::new();
     for (level, slice, sub, f, rows, row_bytes, n) in parts {
         let source = (|| {
             if !gpu || cpu || hashes {
@@ -1377,7 +1394,13 @@ fn detile(
             let start = usize::try_from(start.checked_sub(offset)?).ok()?;
             let end = usize::try_from(end.checked_sub(offset)?).ok()?;
             let source = bytes.get(start..end)?;
-            crate::detile_gpu::prepare(layout, level - shift, source, f, n)
+            let mut miss = None;
+            let prepared = crate::detile_gpu::prepare(layout, level - shift, source, f, n, &mut miss);
+            if let Some(mut miss) = miss {
+                miss.source = source.len() as u64;
+                misses.push((level, slice, miss));
+            }
+            prepared
         })();
         if let Some(prepared) = source {
             d.done.push((level, slice));
@@ -1399,6 +1422,10 @@ fn detile(
     }
     let parts = cpu_parts;
     let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
+        // 2026-12-15: distinguish failed CPU staging from zero conversion time.
+        for (_, _, miss) in misses {
+            miss.report();
+        }
         add(NO_UPLOAD, 1);
         return d;
     };
@@ -1423,7 +1450,22 @@ fn detile(
             .iter()
             .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
             .collect();
-        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
+        // 2026-12-15: a single slice can mix fallbacks with CPU-only mips.
+        // Trace the former separately in the same order, stopping at the
+        // first conversion error just as detile_into does for a batch.
+        let converted = if misses.is_empty() {
+            crate::texture::detile_into(r, bytes, data, &detile_parts)
+        } else {
+            detile_parts.iter().all(|part| {
+                let convert = || crate::texture::detile_into(r, bytes, data, std::slice::from_ref(part));
+                let key = (part.mip + shift, slice);
+                match misses.iter_mut().find(|m| (m.0, m.1) == key) {
+                    Some((_, _, miss)) => miss.time(convert),
+                    None => convert(),
+                }
+            })
+        };
+        if !converted {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -1450,6 +1492,10 @@ fn detile(
             }
         }
     }
+    // 2026-12-15: report attempted conversions and any skipped after an error.
+    for (_, _, miss) in misses {
+        miss.report();
+    }
     if !copies.is_empty() {
         d.upload = Some(Op::Upload { into: hosted.clone(), buffer, copies });
         d.base = data.wrapping_sub(at as usize).cast_const();
@@ -1457,16 +1503,62 @@ fn detile(
     d
 }
 
-/// The plain image of level 0 of `r` (of `shape`'s layout), once each of its
-/// slices was detiled.
-fn cpu_image_of(r: &mut Record, shape: &Shape) -> Option<CpuImage> {
+// Rev 7, 2026-12-15: adapted from vodka (skuza-oss/vodka, GPL-3.0-or-later)
+// #1703, 50929d9, 1d57b5b and 4ea394e. A published CPU image is immutable.
+// CMAC also uses the CPU-read flag to exclude the GPU path. Keep that
+// exclusion even after the image is complete, including later mip changes.
+struct CpuWork {
+    image: bool,
+    gpu: bool,
+}
+
+impl CpuWork {
+    fn new(read: bool, published: bool, stream: bool) -> Self {
+        Self { image: read && !(stream && published), gpu: !read }
+    }
+}
+
+/// 2026-12-15: check again under the mip record lock, before inserting
+/// even one late slice. No coverage, hash or completion order depends on it.
+fn commit_cpu_slices(
+    read: bool,
+    image: &mut Option<CpuImage>,
+    slices: &mut BTreeMap<u32, Vec<u8>>,
+    incoming: Vec<(u32, Vec<u8>)>,
+    stream: bool,
+    finish: impl FnOnce(&mut BTreeMap<u32, Vec<u8>>) -> Option<CpuImage>,
+) {
+    if stream && (!read || image.is_some()) {
+        return;
+    }
+    for (slice, bytes) in incoming {
+        slices.insert(slice, bytes);
+    }
+    if read && image.is_none() {
+        *image = finish(slices);
+    }
+}
+
+/// 2026-12-15: preserve slice order and reuse the first vector. A single
+/// slice needs no intermediate allocation before conversion to Arc.
+fn join_cpu_slices(mut slices: BTreeMap<u32, Vec<u8>>) -> Vec<u8> {
+    let Some((_, mut out)) = slices.pop_first() else { return Vec::new() };
+    out.reserve_exact(slices.values().map(Vec::len).sum());
+    for slice in slices.into_values() {
+        out.extend_from_slice(&slice);
+    }
+    out
+}
+
+/// The plain image of level 0 of `shape`'s layout once each slice was detiled.
+fn cpu_image_of(slices: &mut BTreeMap<u32, Vec<u8>>, shape: &Shape, stream: bool) -> Option<CpuImage> {
     let layout = shape.layout();
-    if (r.cpu_slices.len() as u32) < layout.slices {
+    if (slices.len() as u32) < layout.slices {
         return None;
     }
     let m = layout.mips.first()?;
-    let slices = std::mem::take(&mut r.cpu_slices);
-    let bytes: Vec<u8> = slices.into_values().flatten().collect();
+    let slices = std::mem::take(slices);
+    let bytes: Vec<u8> = if stream { join_cpu_slices(slices) } else { slices.into_values().flatten().collect() };
     Some(CpuImage {
         bytes: bytes.into(),
         width: layout.desc.width,
@@ -1475,6 +1567,60 @@ fn cpu_image_of(r: &mut Record, shape: &Shape) -> Option<CpuImage> {
         row_bytes: m.width * layout.desc.element_bytes,
         rows: m.height,
     })
+}
+
+#[cfg(test)]
+mod cpu_image_tests {
+    use super::*;
+
+    // 2026-12-15: skipping the redundant CPU image cannot move a
+    // CPU-readable texture to the GPU or interfere with a normal upload.
+    #[test]
+    fn published_cpu_image_never_changes_gpu_eligibility() {
+        for stream in [false, true] {
+            for published in [false, true] {
+                let cpu = CpuWork::new(true, published, stream);
+                assert_eq!(cpu.image, !(stream && published));
+                assert!(!cpu.gpu);
+                let gpu = CpuWork::new(false, published, stream);
+                assert!(gpu.gpu && !gpu.image);
+            }
+        }
+    }
+
+    // 2026-12-15: finish out of order and let a second worker return
+    // after publication. Only the first complete result may survive.
+    #[test]
+    fn late_slice_cannot_reopen_or_replace_the_first_cpu_image() {
+        let mut slices = BTreeMap::new();
+        let mut image = None;
+        let finish = |slices: &mut BTreeMap<u32, Vec<u8>>| {
+            (slices.len() == 2).then(|| CpuImage {
+                bytes: join_cpu_slices(std::mem::take(slices)).into(),
+                width: 2, height: 1, depth: 2, row_bytes: 2, rows: 1,
+            })
+        };
+        commit_cpu_slices(false, &mut image, &mut slices, vec![(0, vec![7])], true, |_| panic!("CPU disabled"));
+        assert!(slices.is_empty());
+        commit_cpu_slices(true, &mut image, &mut slices, vec![(1, vec![3, 4])], true, finish);
+        assert!(image.is_none());
+        commit_cpu_slices(true, &mut image, &mut slices, vec![(0, vec![1, 2])], true, finish);
+        let held = image.as_ref().unwrap().bytes.clone();
+        commit_cpu_slices(true, &mut image, &mut slices, vec![(0, vec![9])], true, |_| panic!("late publish"));
+        assert!(slices.is_empty());
+        assert!(Arc::ptr_eq(&held, &image.unwrap().bytes));
+        assert_eq!(&*held, &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn single_slice_reuses_its_storage_and_empty_is_safe() {
+        let one = vec![1, 2, 3];
+        let at = one.as_ptr();
+        let joined = join_cpu_slices(BTreeMap::from([(0, one)]));
+        assert_eq!(joined.as_ptr(), at);
+        assert_eq!(joined, [1, 2, 3]);
+        assert!(join_cpu_slices(BTreeMap::new()).is_empty());
+    }
 }
 
 /// Completes `r`'s changes that are complete, oldest first: each only once
@@ -1541,12 +1687,18 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
                 let mut bytes = 0;
+                // 2026-12-15: preserved levels are copied by subresource.
+                // Their byte count only feeds the diagnostic counter, whose
+                // add() is a no-op in a normal build.
+                let count_bytes = cfg!(feature = "diagnostics") || !crate::rev5::streaming();
                 for &level in &kept {
                     for slice in 0..slices {
                         match (subresource(old_shape, old, level, slice), subresource(&shape, &hosted, level, slice)) {
                             (Some(from), Some(to)) => {
                                 subresources.push((from, to));
-                                bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                if count_bytes {
+                                    bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                }
                                 if let Some(&h) = r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice))) {
                                     hashes.insert((level, slice), h);
                                 }

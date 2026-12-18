@@ -83,7 +83,9 @@ pub(super) const CHOICE_H: i32 = 34;
 /// A page's margin left and right of its content, and from its top to the
 /// content under its header ([`Ui::page_header`]).
 pub(super) const PAGE_PAD: i32 = 36;
-pub(super) const HEADER_H: i32 = 108;
+// (Compact since 2026-12-18, the user: "make the top part where it says
+// settings smaller": 108 before.)
+pub(super) const HEADER_H: i32 = 84;
 /// A card's corner, and a button's.
 pub(super) const RADIUS: i32 = 10;
 const BUTTON_RADIUS: i32 = 8;
@@ -92,7 +94,8 @@ pub(super) const WHEEL_STEP: i32 = 84;
 /// How long a move takes: hover, a switch's knob, a page's change, a scroll.
 pub(super) const HOVER_MS: u32 = 120;
 pub(super) const SWITCH_MS: u32 = 140;
-pub(super) const PAGE_MS: u32 = 180;
+// 2026-12-17. Shorter transition for frequent switches from the dock.
+pub(super) const PAGE_MS: u32 = 135;
 /// (A wheel's notch lands in 90 ms since 2026-12-11, 140 before: the user
 /// found scrolling slow, and a turn of several notches trailed behind the
 /// wheel. Still eased, at 60 frames a second and more: `super::paint`.)
@@ -473,8 +476,7 @@ impl Tables {
         self.regions.iter().rev().find(|r| inside(r.at, x, y)).map(|r| r.hit)
     }
 
-    /// The last paint's regions (for the tests of what a page offers).
-    #[cfg(test)]
+    /// The controller navigates the exact same clipped regions, 2026-12-17.
     pub(super) fn regions(&self) -> &[Region] {
         &self.regions
     }
@@ -837,6 +839,11 @@ impl<'a> Ui<'a> {
         self.t.hot == Some(hit.into())
     }
 
+    /// 2026-12-17. Keep keyboard focus attached while a page animates.
+    pub(super) fn region(&self, hit: Hit) -> Option<Rect> {
+        self.regions.iter().find(|r| r.hit == hit).map(|r| r.at)
+    }
+
     /// A place that only lights up under the mouse (a row's ground): it is
     /// not clickable and keeps the arrow cursor. `key` tells the places
     /// apart ([`key`]). Returns how much the mouse is over it, from 0.0 to
@@ -1002,6 +1009,11 @@ impl<'a> Ui<'a> {
         if again {
             self.fast();
         }
+        // Scrolled, a line at the view's top: what scrolls on goes under the
+        // page's header with a clean edge, not cut off below it (2026-12-18).
+        if offset > 0 {
+            self.c.fill_rect_argb([view[0], view[1], view[2], 1], 0x26ffffff);
+        }
         if let Some((_, bar)) = thumb(view, offset as f32, most) {
             let grab = [bar[0] - 6, bar[1], bar[2] + 12, bar[3]];
             let hover = self.hit(grab, super::Own::Thumb(key));
@@ -1062,8 +1074,8 @@ impl<'a> Ui<'a> {
     /// to the area's bottom edge.
     pub(super) fn page_header(&mut self, area: Rect, title: &str, sub: &str) -> Rect {
         let [x, y, w, h] = area;
-        self.c.text(title, [x + PAGE_PAD, y + 28, w - 2 * PAGE_PAD - 96, 40], 28, 600, INK, LINE);
-        self.c.text(sub, [x + PAGE_PAD, y + 70, w - 2 * PAGE_PAD, 22], 14, 400, SUBTEXT, LINE);
+        self.c.text(title, [x + PAGE_PAD, y + 18, w - 2 * PAGE_PAD - 96, 34], 24, 600, INK, LINE);
+        self.c.text(sub, [x + PAGE_PAD, y + 52, w - 2 * PAGE_PAD, 20], 13, 400, SUBTEXT, LINE);
         [x + PAGE_PAD, y + HEADER_H, w - 2 * PAGE_PAD, h - HEADER_H]
     }
 

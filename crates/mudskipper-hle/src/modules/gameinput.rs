@@ -26,6 +26,8 @@ use crate::{HleExport, HleModule};
 /// On foot or in a vehicle, from the game's own globals.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod player_state;
+// F1's stick sensitivity and curves, from the NVIDIA engine (2026-12-18).
+mod sticks;
 
 /// The PC-style keys as a file the player can change (`controls.ini`).
 mod controls;
@@ -526,66 +528,6 @@ pub(crate) fn overlay_open() -> bool {
     overlay_captured()
 }
 
-/// The pads' A and X held at the last poll, for [`map_marks`].
-#[cfg(all(windows, target_arch = "x86_64"))]
-static MAP_MARK_HELD: AtomicU32 = AtomicU32::new(0);
-
-/// A or X newly pressed while the map is open: the waypoint is marked under
-/// the map's cursor (`crate::mapmouse::mark_waypoint`), for the F11 mod
-/// menu's Teleport to waypoint. From larp's tree (`amd/larp` and
-/// `nvidia/larp`, `crates/larp-hle/src/modules/gameinput.rs`), ported
-/// 2026-12-11 with the mod menu at the user's request; `buttons` are every
-/// pad's and the keys' stand-in's together.
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn map_marks(buttons: u32) {
-    let held = buttons & (A | X);
-    let was = MAP_MARK_HELD.swap(held, Ordering::Relaxed);
-    if held & !was != 0 && crate::mapmouse::map_open() {
-        crate::mapmouse::mark_waypoint();
-    }
-}
-
-/// Noclip's controls held in one poll (`crate::mod_cheats`, the F11 mod
-/// menu): W A S D or the left stick move along the camera, Space or RB up,
-/// Ctrl or LB down, Shift or the left stick's click faster. The title gets
-/// them too (the player only walks in the air). From larp's tree
-/// (`crates/larp-hle/src/modules/gameinput.rs`), ported 2026-12-11 with the
-/// mod menu at the user's request.
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
-    use crate::mod_cheats as fly;
-    const KEYS: [(u8, u32); 11] = [
-        (0x57, fly::FLY_FORWARD),
-        (0x53, fly::FLY_BACK),
-        (0x41, fly::FLY_LEFT),
-        (0x44, fly::FLY_RIGHT),
-        (0x20, fly::FLY_UP),
-        (0x11, fly::FLY_DOWN),
-        (0xA2, fly::FLY_DOWN),
-        (0xA3, fly::FLY_DOWN),
-        (0x10, fly::FLY_FAST),
-        (0xA0, fly::FLY_FAST),
-        (0xA1, fly::FLY_FAST),
-    ];
-    let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, bit)| all | bit);
-    for pad in pads.iter().flatten() {
-        for (on, bit) in [
-            (pad.left_y > 0.3, fly::FLY_FORWARD),
-            (pad.left_y < -0.3, fly::FLY_BACK),
-            (pad.left_x < -0.3, fly::FLY_LEFT),
-            (pad.left_x > 0.3, fly::FLY_RIGHT),
-            (pad.buttons & RIGHT_SHOULDER != 0, fly::FLY_UP),
-            (pad.buttons & LEFT_SHOULDER != 0, fly::FLY_DOWN),
-            (pad.buttons & LEFT_STICK != 0, fly::FLY_FAST),
-        ] {
-            if on {
-                held |= bit;
-            }
-        }
-    }
-    held
-}
-
 /// Start held at the last poll ([`start_presses`], 2026-12-13).
 #[cfg(windows)]
 static START_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -624,14 +566,6 @@ fn start_is_a_or_menu_on_a_pad_enter_or_space_on_the_keyboard() {
     assert!(start_down(0, &[key(0x0D)]));
     assert!(start_down(0, &[key(0x20)]));
     assert!(!start_down(0, &[key(0x1B), key(0x46)]));
-}
-
-/// Whether the button that gets the player out of a vehicle is held: Y on a
-/// pad (Triangle on a PlayStation one), F or Enter on the keyboard (the seat
-/// belt's, 2026-12-12 evening, as the CMAC Engine's).
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn exit_held(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
-    keys.iter().any(|k| matches!(k.virtual_key, 0x46 | 0x0D)) || pads.iter().flatten().any(|p| p.buttons & Y != 0)
 }
 
 /// Whether the PC-style keys and the mouse are on (`MUD_KBM_PC`), for
@@ -2165,6 +2099,10 @@ impl Hub {
             let mut source = lock(&self.source);
             source.connected_only(connected_only);
             let mut read: [Option<PadState>; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            // F1's stick sensitivity and curves on the pads' own axes, in
+            // play only (2026-12-18, as the NVIDIA engine: menus, the map and
+            // the pipelines' wait keep full travel).
+            sticks::apply(&mut read, || !overlay_captured() && !pipelines_held() && crate::vehicle::playing());
             // The scripted sticks (`MUD_KEYS`) on the first pad, and below on
             // the stand-in.
             let sticks = source.sticks();
@@ -2202,20 +2140,6 @@ impl Hub {
         // `MUD_INPUT_FRESH`'s line.)
         #[cfg(windows)]
         fresh::polled();
-        // Noclip's controls, read while it is on (the F11 mod menu's noclip;
-        // larp's, ported 2026-12-11 at the user's request). While a menu has
-        // the input the pads are at rest and no key is held, so nothing moves.
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if crate::mod_cheats::noclip() {
-            crate::mod_cheats::set_fly_controls(fly_controls(&pads, &keys));
-        }
-        // The exit button, read while the seat belt is on: a leave of the
-        // player's soon after it is their own (2026-12-12 evening, the user:
-        // "seatbelt and motorbike grip no fall off"; as the CMAC Engine's).
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if crate::mod_cheats::seat_belt() && exit_held(&pads, &keys) {
-            crate::mod_cheats::note_exit_held();
-        }
         let (events, report) = {
             let mut state = self.state();
             state.scripted = sticks;
@@ -2317,10 +2241,6 @@ impl State {
         }
         // (The scripted sticks, `MUD_KEYS`: whatever the keys' table says.)
         stand_in = merged(stand_in, self.scripted);
-        // A or X on the map, from a pad or the keys' stand-in, marks the F11
-        // mod menu's waypoint (larp's, ported 2026-12-11).
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        map_marks(pads.iter().flatten().fold(stand_in.buttons, |all, p| all | p.buttons));
         if self.mouse_device {
             self.mouse_position.0 += i64::from(mouse.moved.0);
             self.mouse_position.1 += i64::from(mouse.moved.1);

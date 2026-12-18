@@ -67,6 +67,9 @@ const AUX: &[&str] = &[
     "emit/widen_tests.rs",
     "ir/tests.rs",
 ];
+// 2026-12-17. The sources of the later switches (`cmac_shader::LATER_SWITCHES`): in a key only
+// while one of them is on (`cmac_shader::later_key`).
+const LATER: &[&str] = &["emit/lower/promote.rs", "emit/bitcode/opt/mesh_fold.rs"];
 
 #[test]
 fn sources_holds_every_source_but_the_data_entries_once() {
@@ -77,6 +80,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     let core = cmac_shader::sources();
     let scoped = cmac_shader::scoped_sources();
     let aux = cmac_shader::aux_sources();
+    let later = cmac_shader::later_sources();
     let mut code = 0;
     let mut missing = Vec::new();
     for path in &files {
@@ -89,13 +93,14 @@ fn sources_holds_every_source_but_the_data_entries_once() {
         let in_core = core.iter().any(|s| *s == text);
         let in_scoped = scoped.iter().any(|s| *s == text);
         let in_aux = aux.iter().any(|s| *s == text);
+        let in_later = later.iter().any(|s| *s == text);
         if text.starts_with(DATA_ENTRIES) {
             assert!(
                 name.starts_with("emit/by_hash/") || name == "emit/sites/table.rs",
                 "{name}: data entries outside `emit/by_hash/` and `emit/sites/table.rs`"
             );
             assert!(
-                !in_core && !in_scoped && !in_aux,
+                !in_core && !in_scoped && !in_aux && !in_later,
                 "{name}: data entries are not the translator's sources"
             );
         } else {
@@ -110,7 +115,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 );
             }
             code += 1;
-            let count = usize::from(in_core) + usize::from(in_scoped) + usize::from(in_aux);
+            let count = usize::from(in_core) + usize::from(in_scoped) + usize::from(in_aux) + usize::from(in_later);
             assert!(
                 count <= 1,
                 "{name}: listed across multiple source buckets ({in_core}/{in_scoped}/{in_aux})"
@@ -118,7 +123,9 @@ fn sources_holds_every_source_but_the_data_entries_once() {
             if count == 0 {
                 missing.push(name.clone());
             }
-            if SCOPED.contains(&name.as_str()) {
+            if LATER.contains(&name.as_str()) {
+                assert!(in_later, "{name}: expected in `later_sources`");
+            } else if SCOPED.contains(&name.as_str()) {
                 assert!(in_scoped, "{name}: expected in `scoped_sources`");
             } else if AUX.contains(&name.as_str()) {
                 assert!(in_aux, "{name}: expected in `aux_sources`");
@@ -133,7 +140,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     );
     assert_eq!(
         code,
-        core.len() + scoped.len() + aux.len(),
+        core.len() + scoped.len() + aux.len() + later.len(),
         "`cmac_shader` source lists hold an entry twice"
     );
 }

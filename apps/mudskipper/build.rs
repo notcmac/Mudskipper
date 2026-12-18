@@ -8,6 +8,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    // 2026-12-17. The launcher and Play must inherit the desktop token.
+    // Only the explicit Ready Check helper requests elevation.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:level='asInvoker' uiAccess='false'");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
     // Kept in the Mudskipper(1) merge (2026-12-06), which had taken cmac's
@@ -24,6 +30,8 @@ fn main() {
         // release shipped only the exe, so on every downloader's AMD card
         // ray tracing stayed off ("no replacement shaders were found").
         s.spawn(rt_pack);
+        // VISE's stock kit joins them (2026-12-18): the mod menu ready to use.
+        s.spawn(vise_pack);
     });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -122,6 +130,9 @@ fn cmac_pack() {
         files.clear();
         listed.clear();
     }
+    if !listed.is_empty() {
+        check_promoted(&here.join("..").join("..").join("nvidia").join("cmac").join("shaders").join("promoted"), &shaders, &listed);
+    }
     for path in listed {
         // Its path under the folder, with `/` (the pack's separator; the
         // unpacker makes the subfolders, 2026-12-07).
@@ -135,6 +146,46 @@ fn cmac_pack() {
         files.push((format!("shader-replace/{name}"), path));
     }
     write_pack(&out, &files);
+}
+
+/// 2026-12-18. The promoted programs (`nvidia/cmac/shaders/promoted`, which
+/// cmac's build compiles into `shader-replace/promoted`) go into the pack
+/// compiled: for each source `<hash>.<stage>.hlsl` its `.dxil` (a DXBC
+/// container) and its `.promoted` beside it, and no source anywhere in the
+/// pack. An earlier build carried the `.hlsl` files instead, and cmac loaded
+/// none of them without a word (it now says `loaded=N declared=N`). The
+/// build stops here rather than pack that again.
+fn check_promoted(sources: &std::path::Path, shaders: &std::path::Path, listed: &[PathBuf]) {
+    println!("cargo:rerun-if-changed={}", sources.display());
+    let mut wrong = Vec::new();
+    for path in listed {
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("hlsl") || x.eq_ignore_ascii_case("hlsli")) {
+            wrong.push(format!("{}: a shader source, not a compiled program", path.display()));
+        }
+    }
+    let compiled = shaders.join("promoted");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(sources).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
+    names.sort();
+    for source in names {
+        let (Some(stem), Some(kind)) = (source.file_stem().and_then(|s| s.to_str()), source.extension().and_then(|e| e.to_str())) else {
+            continue;
+        };
+        let wanted = match kind {
+            "hlsl" => compiled.join(format!("{stem}.dxil")),
+            "promoted" => compiled.join(format!("{stem}.promoted")),
+            _ => continue,
+        };
+        if !listed.contains(&wanted) {
+            wrong.push(format!("{} (from {}) is not in the pack", wanted.display(), source.display()));
+        } else if kind == "hlsl" && !std::fs::read(&wanted).is_ok_and(|b| b.starts_with(b"DXBC")) {
+            wrong.push(format!("{}: not a compiled program (no DXBC container)", wanted.display()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "cmac's promoted programs are not packed compiled (build cmac in nvidia/cmac first; its build compiles them):\n{}",
+        wrong.join("\n")
+    );
 }
 
 // (LarpCity's official AMD release's pack, `cmac_amd_pack`, with CMAC for AMD's
@@ -183,6 +234,73 @@ fn dlss_pack() {
         .into_iter()
         .map(|p| (p.file_name().expect("a file's name").to_string_lossy().into_owned(), p))
         .collect();
+    write_pack(&out, &files);
+}
+
+include!("src/vise_pins.rs");
+
+/// VISE's stock kit (VISE c7dbaae, MIT; 2026-12-18) packed into
+/// `OUT_DIR/vise-pack.bin`, so the mod menu ships ready to use with both
+/// engines. Read from the folder `MUD_VISE_PACK_DIR` names, else `VISE` at
+/// the repository's root (kept out of git like `dlss`: `.gitignore`, and the
+/// asset policy refuses binaries): `vise_core.dll`, `vise.ini`,
+/// `plugins\vise-menu.asi`, `plugins\vise-luau.asi`, `profiles\*.json` and the
+/// licence notices in `notices\*.txt` (`VISE.txt` at least). The three
+/// binaries must match the pinned digests (`src/vise_pins.rs`); anything
+/// missing or changed, or `MUD_VISE_PACK=0`, leaves the pack empty and the
+/// launcher then uses a `VISE` folder beside it only
+/// (`src/launcher/window/library.rs`, `vise_kit`).
+fn vise_pack() {
+    println!("cargo:rerun-if-env-changed=MUD_VISE_PACK");
+    println!("cargo:rerun-if-env-changed=MUD_VISE_PACK_DIR");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("vise-pack.bin");
+    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let dir = std::env::var_os("MUD_VISE_PACK_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| here.join("..").join("..").join("VISE"));
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if std::env::var("MUD_VISE_PACK").is_ok_and(|v| v.trim() == "0") {
+        write_pack(&out, &[]);
+        return;
+    }
+    let matches = |path: &std::path::Path, digest: &str| std::fs::read(path).is_ok_and(|b| blake3::hash(&b).to_hex().as_str() == digest);
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut problem = None;
+    for (name, digest) in std::iter::once(VISE_CORE).chain(VISE_PLUGINS.iter().map(|(n, d)| (*n, *d))) {
+        let relative = if name == VISE_CORE.0 { name.to_owned() } else { format!("plugins/{name}") };
+        let path = dir.join(&relative);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if !matches(&path, digest) {
+            problem.get_or_insert(format!("{relative} is missing or is not VISE c7dbaae's"));
+        }
+        files.push((relative, path));
+    }
+    let ini = dir.join("vise.ini");
+    println!("cargo:rerun-if-changed={}", ini.display());
+    if ini.is_file() {
+        files.push(("vise.ini".into(), ini));
+    } else {
+        problem.get_or_insert("vise.ini is missing".into());
+    }
+    for (folder, kind) in [("profiles", "json"), ("notices", "txt")] {
+        let mut listed: Vec<PathBuf> = std::fs::read_dir(dir.join(folder))
+            .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind))).collect())
+            .unwrap_or_default();
+        listed.sort();
+        for path in listed {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let name = path.file_name().expect("a file's name").to_string_lossy().into_owned();
+            files.push((format!("{folder}/{name}"), path));
+        }
+    }
+    if !files.iter().any(|(name, _)| name.eq_ignore_ascii_case("notices/VISE.txt")) {
+        problem.get_or_insert("notices\\VISE.txt (its licence) is missing".into());
+    }
+    if let Some(problem) = problem {
+        println!("cargo:warning=VISE's kit in {}: {problem}: mudskipper.exe is built without VISE (a VISE folder beside it still works)", dir.display());
+        files.clear();
+    }
     write_pack(&out, &files);
 }
 

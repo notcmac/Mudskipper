@@ -1,98 +1,117 @@
-//! The PC Checks page (2026-12-10, the launcher rework): what
-//! `launcher\pcchecks.rs` found on this PC, what wants a look first, each
-//! check with its dot, name, state word and one plain sentence, and a button
-//! where there is a fix. From vodka's PC Setup page (skuza-oss/vodka,
-//! GPL-3.0-or-later, 63c69fa, skuza) in its layout: a header card with the
-//! count, "Check again" and "Fix all recommended (n)", then the rows.
+//! The Ready Check page (2026-12-18, the launcher revamp), rebuilt after
+//! vodka 0.7.7's System page (skuza-oss/vodka, GPL-3.0-or-later:
+//! `launcher/src/pages/system.ts`) in Mudskipper's own kit. One scrolling
+//! page of three cards:
 //!
-//! Nothing is changed without the player's word: a fix that changes the PC
-//! is asked about first (`pcchecks::question`, the window's Yes/No box), and
-//! says under its button whether Windows will ask for an administrator and
-//! whether a restart is needed.
+//! - **PC recommendations** (`launcher\pcchecks.rs`): how many checks
+//!   passed, "Check again", "Fix all (n)" (asked first with each change
+//!   listed) and "Undo" for the Windows settings the fixes changed; the
+//!   checks that want a look first, each with its state, one line and its
+//!   action (with "Needs administrator" and "Restart" where so); the passed
+//!   ones folded under "N checks passed".
+//! - **Recommended settings for lower-end PCs** (`launcher\recommend.rs`):
+//!   vodka's settings for the card's video memory, with Apply.
+//! - **Components** (`launcher\addons.rs`): "Recommended for your GPU" with
+//!   how many are verified and "Install recommended", then "Optional", each
+//!   with its state, which engine loads it, Install, Repair or Remove; the
+//!   components folder with Open folder. The Components page of before
+//!   (`page_runtimes.rs`) is folded into this card; opening it opens here.
 //!
-//! The page keeps no state of its own but the checks' (`pcchecks::report`).
 //! `draw` runs while the window's state is locked: it must not call the
 //! window's own functions (`super::status`, `super::say`); `click` may.
-//!
-//! Under the header card since 2026-12-11, a card of its own: "Recommended
-//! settings for lower-end PCs" (`launcher\recommend.rs`), cmac's proposal
-//! for this PC's kind of hardware, from the table cmac built out of the
-//! LarpCity community's settings-by-spec reports. It is not a check: no dot,
-//! no level, and it is in none of the counts, tags, badges or chips. Its
-//! button opens a review over the page (each change: the setting, what is
-//! set now, what is proposed and why) with Apply and Cancel; nothing changes
-//! until Apply.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use mudskipper_core::i18n::{format as tf, lookup, text as t};
+use mudskipper_core::i18n::{format as tf, text as t};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT, DT_WORDBREAK};
+use windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK;
 
-use super::super::choices::{Choices, OUTPUTS, PROFILES, shown as shown_name};
+use super::super::addons::{self, Job, Place, Status};
+use super::super::choices::Choices;
 use super::super::pcchecks::{self, Check, Fix, Level, Report};
-use super::super::recommend::{self, Failure, Goes, Line, Rec, Review};
+use super::super::recommend::{self, Advice};
 use super::kit::{self, BUTTON_H, Button, Icon, LINE, Rect, Row, Tone, Ui};
 
-/// The page's own clickable places: "Check again", "Fix all recommended",
-/// and from [`FIX`] on a check's own button, by its fix's place in
-/// `Fix::ALL`.
+/// The page's own clickable places.
 const AGAIN: u32 = 1;
 const FIX_ALL: u32 = 2;
-/// The recommended settings' card and review (2026-12-11): "Show
-/// recommended settings" (or "Try again"), and the review's Apply and
-/// Cancel (or Close).
-const REC_SHOW: u32 = 3;
-const REC_APPLY: u32 = 4;
-const REC_CLOSE: u32 = 5;
+const UNDO: u32 = 3;
+const PASSED: u32 = 4;
+const LOW_APPLY: u32 = 5;
+const PARTS_ALL: u32 = 6;
+const PARTS_FOLDER: u32 = 7;
+/// The separate component manager (`Components.exe`, 2026-12-17) where it
+/// is beside the launcher.
+const PARTS_MANAGER: u32 = 8;
+/// A check's own button, by its fix's place in `Fix::ALL`.
 const FIX: u32 = 100;
+/// A component's Install or Repair, and its Remove, by its place in
+/// `addons::PACKAGES`.
+const PART: u32 = 300;
+const PART_REMOVE: u32 = 400;
 
-/// The header card's height, and the gap under it.
-const CARD_H: i32 = 76;
-const GAP: i32 = 12;
-/// The widest a row's button and the lines under it may be, and the height
-/// of one such line.
-const FIX_W: i32 = 216;
-const NOTE_H: i32 = 17;
-/// The colour of the shade at the list's edge where it goes on (the night's
-/// own, a little darker than a card).
-const SHADE: u32 = 0x18_10_24;
+const GAP: i32 = 14;
+const PAD: i32 = 20;
+/// The widest a row's action and its notes may be.
+const ACTION_W: i32 = 210;
 
-/// The sample the pictures show (tests only): `pcchecks::sample`'s number.
+/// The passed checks unfolded (vodka's `<details>`).
+static PASSED_OPEN: AtomicBool = AtomicBool::new(false);
+/// "Components" asked for (a bottom chip, the old Components page): the
+/// page scrolls there at its next paint.
+static TO_COMPONENTS: AtomicBool = AtomicBool::new(false);
+
+/// The sample the pictures show (tests only).
 #[cfg(test)]
 static SAMPLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// What the page shows: the checks as last looked at.
 #[cfg(not(test))]
 fn shown(_c: &Choices) -> Report {
     pcchecks::report()
 }
 
-/// In the tests a sample PC's checks for the card of `c`, never the checks
-/// of the PC the tests run on. (The recommended settings' samples, 5 on,
-/// stand over the PC's checks all in order: 2026-12-11.)
+/// In the tests a sample PC's checks, never this PC's: 0 all passing, 1
+/// several to look at, 2 the first look, 3 after "Fix all", 4 a fix being
+/// made, 5 a fix refused (Windows' question answered No); 6 to 8 the
+/// lower-end card and the components alone.
 #[cfg(test)]
 fn shown(c: &Choices) -> Report {
-    let n = SAMPLE.load(std::sync::atomic::Ordering::Relaxed);
-    pcchecks::sample(c.maker, if n >= 5 { 0 } else { n })
+    match SAMPLE.load(Ordering::Relaxed) {
+        5 => {
+            let mut r = pcchecks::sample(c.maker, 1);
+            r.said = Some(pcchecks::Said { ok: false, text: tf("launcher.checks.done.none", &[&t("launcher.checks.why.declined")]) });
+            r
+        }
+        n if n >= 6 => pcchecks::sample(c.maker, 0),
+        n => pcchecks::sample(c.maker, n),
+    }
 }
 
-/// The recommended settings as the card and the review show them
-/// (2026-12-11): the last look's.
+/// The card's memory, for the lower-end card.
 #[cfg(not(test))]
-fn rec_shown(_c: &Choices) -> Rec {
-    recommend::state()
+fn vram() -> Option<u64> {
+    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes)
 }
 
-/// In the tests a sample's (`recommend::sample`), never a look at the PC
-/// the tests run on.
 #[cfg(test)]
-fn rec_shown(c: &Choices) -> Rec {
-    recommend::sample(c, SAMPLE.load(std::sync::atomic::Ordering::Relaxed))
+fn vram() -> Option<u64> {
+    Some(if SAMPLE.load(Ordering::Relaxed) == 6 { 6 << 30 } else { 16 << 30 })
 }
 
-/// Whether the game or a job runs (2026-12-11): the recommendation is not
-/// read or applied then, as no choice is kept while one runs.
+/// Which cards a sample shows (tests only): the components alone for 7 and
+/// 8, the lower-end card on top for 6.
+#[cfg(not(test))]
+fn cards() -> (bool, bool) {
+    (true, true)
+}
+
+#[cfg(test)]
+fn cards() -> (bool, bool) {
+    let n = SAMPLE.load(Ordering::Relaxed);
+    (n < 6, n < 7)
+}
+
+/// Whether the game or a job runs: nothing is changed then.
 fn running() -> bool {
     super::super::BUSY.load(Ordering::Acquire)
 }
@@ -100,413 +119,91 @@ fn running() -> bool {
 fn tone_of(level: Level) -> Tone {
     match level {
         Level::Good => Tone::Good,
+        Level::Info => Tone::Idle,
         Level::Recommended => Tone::Warn,
         Level::Problem => Tone::Bad,
     }
 }
 
-/// The number of `checks` at `level`.
-fn count(checks: &[Check], level: Level) -> usize {
-    checks.iter().filter(|k| k.level == level).count()
+/// Opens the page at its Components card (the bottom bar's chips and the
+/// old Components page).
+pub(super) fn to_components() {
+    TO_COMPONENTS.store(true, Ordering::Relaxed);
 }
 
-/// Draws the page in `area` (layout units: everything beside the window's
-/// own bars) for the choices `c`. Called at every paint. Everything is laid
-/// out from `area`, whatever its size.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
+    #[cfg(test)]
+    sample_for(c.maker);
     let r = shown(c);
-    let rec = rec_shown(c);
-    let inside = ui.page_header(area, t("launcher.nav.checks"), t("launcher.checks.page.sub"));
-    checks(ui, inside, &r, &rec);
-    // The recommended settings' review over the whole page while it is open
-    // (2026-12-11): nothing under it answers the mouse.
-    if let Some(review) = &rec.review {
-        review_panel(ui, area, c, review);
-    }
-}
-
-/// The checks in `at` (under the page's title): the header card, the
-/// recommended settings' card (2026-12-11), then the list.
-fn checks(ui: &mut Ui, at: Rect, r: &Report, rec: &Rec) {
-    let [x, y, w, h] = at;
-    // (The recommended settings' card is not a check: it stands whether the
-    // checks are on or off, and is not clicked while a look or fix runs, as
-    // nothing on the page is.)
-    let busy = r.looking || r.fixing || (!r.looked && !r.off);
-    if r.off {
-        let card_h = recommend_card(ui, x, y, w, rec, false);
-        let top = y + card_h + GAP;
-        ui.empty([x, top, w, (h - (top - y) - 28).clamp(160, 320)], Icon::Shield, t("launcher.checks.page.off"), t("launcher.checks.page.off_text"));
-        return;
-    }
-    header(ui, [x, y, w, CARD_H], r);
-    let card_h = recommend_card(ui, x, y + CARD_H + GAP, w, rec, busy);
-    let top = y + CARD_H + GAP + card_h + GAP;
-    let list = [x, top, w, h - (top - y) - 16];
-    if !r.looked {
-        // The first look is still running: a friendly word in the list's place.
-        ui.empty([list[0], list[1], list[2], list[3].clamp(160, 300)], Icon::Shield, t("launcher.checks.page.looking"), t("launcher.checks.page.looking_text"));
-        return;
-    }
-    ui.card(list);
-    let busy = r.looking || r.fixing;
-    // What wants a look first (problems, then the recommended), then the rest.
-    let mut first: Vec<&Check> = r.checks.iter().filter(|k| k.level != Level::Good).collect();
-    first.sort_by_key(|k| std::cmp::Reverse(k.level));
-    let rest: Vec<&Check> = r.checks.iter().filter(|k| k.level == Level::Good).collect();
-    let view = [list[0] + 1, list[1] + 6, list[2] - 2, list[3] - 12];
+    let parts = addons::view();
+    let advice = recommend::advice(c, vram());
+    let [x, y, w, h] = ui.page_header(area, t("launcher.nav.checks"), t("launcher.checks.page.sub"));
+    let view = [x, y, w, h - 12];
     let top = ui.scroll_begin("checks", view);
-    let (rx, rw) = (list[0] + 20, list[2] - 46);
     let mut at = top;
-    if !first.is_empty() {
-        at += ui.section(rx, at, rw, &tf("launcher.checks.page.section_attention", &[&first.len()]));
-        for (n, k) in first.iter().enumerate() {
-            at += row(ui, rx, at, rw, k, busy, n + 1 == first.len());
-        }
-        if !rest.is_empty() {
-            at += 10;
-            at += ui.section(rx, at, rw, &tf("launcher.checks.page.section_good", &[&rest.len()]));
-        }
+    let (pc, low) = cards();
+    if pc {
+        at += pc_card(ui, x, at, w - 12, &r) + GAP;
     }
-    for (n, k) in rest.iter().enumerate() {
-        at += row(ui, rx, at, rw, k, busy, n + 1 == rest.len());
+    if low {
+        at += low_card(ui, x, at, w - 12, &advice) + GAP;
     }
-    ui.scroll_end(at - top + 4);
-    // A soft shade at an edge the list goes on past: there is more that way.
-    let (offset, most) = ui.scrolled("checks");
-    let shade = |ui: &mut Ui, key: u64, on: bool, edge: Rect, from: u32, to: u32| {
-        let shown = ui.anim(key, if on { 1.0 } else { 0.0 }, kit::HOVER_MS);
-        if shown > 0.01 {
-            ui.c.gradient_v_argb(edge, kit::with_alpha(SHADE, from as f32 / 100.0 * shown), kit::with_alpha(SHADE, to as f32 / 100.0 * shown));
-        }
-    };
-    shade(ui, kit::key("checks.shade", 0), offset > 0, [view[0] + 3, view[1], view[2] - 6, 18], 46, 0);
-    shade(ui, kit::key("checks.shade", 1), offset < most, [view[0] + 3, view[1] + view[3] - 26, view[2] - 6, 26], 0, 52);
+    let components_at = at - top;
+    at += parts_card(ui, x, at, w - 12, &parts) + GAP;
+    ui.scroll_end(at - top);
+    if TO_COMPONENTS.swap(false, Ordering::Relaxed) {
+        kit::scroll_to("checks", components_at);
+        ui.keep_moving();
+    }
 }
 
-/// The header card: how the PC stands in a line, what was last done or what
-/// to expect under it, and the page's two buttons on the right.
-fn header(ui: &mut Ui, at: Rect, r: &Report) {
-    let [x, y, w, h] = at;
-    ui.card(at);
-    let busy = r.looking || r.fixing || !r.looked;
-    let (problems, recommended) = (count(&r.checks, Level::Problem), count(&r.checks, Level::Recommended));
-    let (tone, headline) = if r.fixing {
-        (Tone::Busy, t("launcher.checks.page.fixing").to_owned())
-    } else if busy {
-        (Tone::Busy, t("launcher.checks.page.checking").to_owned())
-    } else {
-        match problems + recommended {
-            0 => (Tone::Good, t("launcher.checks.page.good").to_owned()),
-            1 => (if problems > 0 { Tone::Bad } else { Tone::Warn }, t("launcher.checks.page.attention_one").to_owned()),
-            n => (if problems > 0 { Tone::Bad } else { Tone::Warn }, tf("launcher.checks.page.attention_many", &[&n])),
-        }
-    };
-    // The buttons, from the right: "Fix all" only where there is something to fix.
-    let fixes = pcchecks::fixable(&r.checks);
-    let mut right = x + w - 20;
-    let top = y + (h - BUTTON_H) / 2;
-    if !fixes.is_empty() {
-        let label = tf("launcher.checks.page.fix_all", &[&fixes.len()]);
-        right = ui.button_right(right, top, &Button::primary(&label).icon(Icon::Check).enabled(!busy), FIX_ALL);
+/// A card's title row: its name, a tag beside it, and buttons from the
+/// right (each: label, icon, primary, enabled, id). Returns the left edge
+/// the buttons left.
+fn title_row(ui: &mut Ui, x: i32, y: i32, w: i32, title: &str, tag: Option<(&str, Tone)>, buttons: &[(&str, Icon, bool, bool, u32)]) -> i32 {
+    let mut right = x + w - PAD;
+    for &(label, icon, primary, enabled, id) in buttons {
+        let b = if primary { Button::primary(label) } else { Button::secondary(label) }.icon(icon).enabled(enabled);
+        right = ui.button_right(right, y, &b, id);
     }
-    right = ui.button_right(right, top, &Button::secondary(t("launcher.checks.page.again")).icon(Icon::Refresh).enabled(!busy), AGAIN);
-    // The words, in the room left of them.
-    let room = (right - 8 - (x + 46)).max(120);
-    ui.dot(x + 26, y + 27, tone, busy);
-    ui.c.text(&headline, [x + 46, y + 14, room, 26], 16, 600, kit::INK, LINE);
-    // How many of each kind, as tags after the headline, where there is room.
-    if !busy {
-        let tags: Vec<(String, Tone)> = [(problems, Level::Problem), (recommended, Level::Recommended)]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, level)| (format!("{} \u{b7} {n}", level.word()), tone_of(level)))
-            .collect();
-        let mut tx = x + 46 + ui.c.text_width(&headline, 16, 600) + 14;
-        if tx + tags.iter().map(|(word, _)| ui.tag_w(word) + 6).sum::<i32>() <= x + 46 + room {
-            for (word, tone) in &tags {
-                tx += ui.tag(tx, y + 17, word, *tone) + 6;
-            }
+    ui.c.text(title, [x + PAD, y + 6, w - 2 * PAD, 26], 17, 600, kit::INK, LINE);
+    if let Some((word, tone)) = tag {
+        let tx = x + PAD + ui.c.text_width(title, 17, 600) + 12;
+        if tx + ui.tag_w(word) < right {
+            ui.tag(tx, y + 9, word, tone);
         }
     }
-    let (under, ink) = match (&r.said, busy) {
-        (Some(said), false) => (said.text.as_str(), if said.ok { kit::TEAL } else { kit::AMBER }),
-        (_, true) if r.fixing => (t("launcher.checks.page.fixing_text"), kit::SUBTEXT),
-        (_, true) => (t("launcher.checks.page.checking_text"), kit::SUBTEXT),
-        (None, false) if problems + recommended == 0 => (t("launcher.checks.page.good_text"), kit::SUBTEXT),
-        (None, false) => (t("launcher.checks.page.hint"), kit::SUBTEXT),
-    };
-    ui.c.text(under, [x + 46, y + 41, room, 22], 13, 400, ink, LINE);
+    right
 }
 
-/// The recommended settings' card at `x`, `y`, `w` wide (2026-12-11): a
-/// light bulb, its title with an "Optional" tag, a sentence or two on what
-/// it is (or why it could not be read, or what Apply came to), and its
-/// button on the right. Not a check: no dot or level, in no count. The
-/// button is greyed while `busy` (a look or a fix of the checks), while the
-/// game or a job runs, and while cmac is being asked. Returns its height.
-fn recommend_card(ui: &mut Ui, x: i32, y: i32, w: i32, rec: &Rec, busy: bool) -> i32 {
-    let (label, icon) = if rec.looking {
-        (t("launcher.recommend.looking"), Icon::Clock)
-    } else if rec.failed.is_some() {
-        (t("launcher.recommend.try_again"), Icon::Refresh)
-    } else {
-        (t("launcher.recommend.show"), Icon::Bulb)
-    };
-    let button = Button::secondary(label).icon(icon).tone(Tone::Accent).enabled(!busy && !rec.looking && !running());
-    let button_w = ui.button_w(&button);
-    let tx = x + 64;
-    let text_w = (w - 64 - button_w - 44).max(160);
-    let (text, ink) = match (rec.failed, &rec.said) {
-        (Some(why), _) => (t(match why {
-            Failure::Missing => "launcher.recommend.failed.missing",
-            Failure::Timeout => "launcher.recommend.failed.timeout",
-            Failure::Failed => "launcher.recommend.failed.error",
-        })
-        .to_owned(), kit::AMBER),
-        (None, Some((ok, said))) => (said.clone(), if *ok { kit::TEAL } else { kit::AMBER }),
-        (None, None) => (t("launcher.recommend.text").to_owned(), kit::SUBTEXT),
-    };
-    let text_h = ui.c.text_height(&text, text_w, 13, 400);
-    let h = (16 + 22 + 4 + text_h + 16).max(76);
-    ui.card([x, y, w, h]);
-    // The light bulb in a soft ring, as the page's friendly words have theirs.
-    let (cx, cy) = (x + 34, y + h / 2);
-    ui.c.circle_f(cx as f32, cy as f32, 19.0, kit::with_alpha(kit::ROSE, 0.12));
-    ui.c.ring_f(cx as f32, cy as f32, 19.0, 1.0, kit::with_alpha(kit::ROSE, 0.35));
-    ui.icon(Icon::Bulb, [cx - 19, cy - 19, 38, 38], 16, kit::ROSE);
-    let top = y + (h - (22 + 4 + text_h)) / 2;
-    let title = t("launcher.recommend.title");
-    let title_w = ui.c.text_width(title, 15, 600).min(text_w);
-    ui.c.text(title, [tx, top, title_w + 2, 22], 15, 600, kit::INK, LINE);
-    let tag = t("launcher.recommend.tag");
-    if title_w + 10 + ui.tag_w(tag) <= text_w {
-        ui.tag(tx + title_w + 10, top + 1, tag, Tone::Idle);
+/// A check's row with its action and notes; its height.
+fn check_row(ui: &mut Ui, x: i32, y: i32, w: i32, k: &Check, busy: bool, last: bool) -> i32 {
+    let notes: Vec<&str> = k.fix.map(Fix::notes).unwrap_or_default();
+    let mut row = Row::new(&k.name).text(&k.found).dot(tone_of(k.level), false);
+    // (Information has no word beside it: it is not a check's verdict.)
+    if k.level != Level::Info {
+        row = row.tag(k.level.word(), tone_of(k.level));
     }
-    ui.c.text(&text, [tx, top + 26, text_w, text_h], 13, 400, ink, DT_WORDBREAK);
-    ui.button([x + w - 20 - button_w, y + (h - BUTTON_H) / 2, button_w, BUTTON_H], &button, REC_SHOW);
-    h
-}
-
-/// A setting's name in the review: the launcher's own row names where it
-/// has the setting, else the review's own (2026-12-11).
-fn setting_name(key: &str) -> String {
-    match key {
-        "console" => t("launcher.row.console"),
-        "resolution" => t("launcher.row.output"),
-        "upscaler_mode" => t("launcher.row.upscaler"),
-        "frame_generation" => t("launcher.row.frame_generation"),
-        "stream_budget" => t("launcher.recommend.key.stream_budget"),
-        "card_budget" => t("launcher.recommend.key.card_budget"),
-        "global_illumination_quality" => t("launcher.recommend.key.global_illumination"),
-        other => other,
+    if k.fix.is_some() {
+        row = row.right(ACTION_W);
     }
-    .to_owned()
-}
-
-/// A value of cmac's (`value`, for `key`) as the launcher shows it: the
-/// Settings page's names for the console, the output, the upscaler and
-/// frame generation, MB for a budget, "Default" for cmac's own default
-/// (2026-12-11).
-fn value_name(c: &Choices, key: &str, value: &str) -> String {
-    match (key, value) {
-        // (The output's "" is the game's default size, as Settings names it.)
-        ("resolution", size) => OUTPUTS.iter().find(|(s, _)| *s == size).map_or_else(|| size.replace('x', " \u{d7} "), |(_, name)| shown_name(name).to_owned()),
-        (_, "" | "default") => t("launcher.recommend.value.default").to_owned(),
-        ("console", "series-s") => "Xbox Series S".to_owned(),
-        ("console", "series-x") => "Xbox Series X".to_owned(),
-        ("upscaler_mode" | "frame_generation", "off") => t("launcher.value.off").to_owned(),
-        ("upscaler_mode", mode) => {
-            let name = mode.replace(' ', "_");
-            match PROFILES.iter().find(|(n, _)| *n == name) {
-                Some((_, label)) if c.uses_dlss() => shown_name(label).replacen("FSR", "DLSS", 1),
-                Some((_, label)) => shown_name(label).to_owned(),
-                None => mode.to_owned(),
-            }
-        }
-        ("frame_generation", v) => v.strip_suffix('x').and_then(|n| n.parse::<u32>().ok()).map_or_else(|| v.to_owned(), |n| tf("launcher.value.framegen_on", &[&n])),
-        ("stream_budget" | "card_budget", mb) if mb.parse::<u64>().is_ok() => format!("{mb} MB"),
-        (_, "high") => t("launcher.graphics.high").to_owned(),
-        (_, "ultra") => t("launcher.recommend.value.ultra").to_owned(),
-        (_, other) => other.to_owned(),
-    }
-}
-
-/// Why a line is proposed: the launcher's own words for cmac's reason
-/// (`launcher.recommend.why.*`, in every display language), else cmac's own
-/// text (2026-12-11).
-fn reason_of(line: &Line) -> String {
-    lookup(&format!("launcher.{}", line.why)).map_or_else(|| line.reason.clone(), str::to_owned)
-}
-
-/// The width kept on the right of a review row for "now → proposed".
-const CHANGE_W: i32 = 260;
-
-/// A review row's words (2026-12-11): the setting's name, why, where it
-/// goes as a tag, and whether Apply changes it (CMAC's alone are greyed).
-struct Part {
-    name: String,
-    reason: String,
-    tag: &'static str,
-    tone: Tone,
-    applied: bool,
-}
-
-impl Part {
-    fn of(line: &Line, goes: Goes) -> Part {
-        let (tag, tone) = match goes {
-            Goes::Launcher => (t("launcher.recommend.goes.launcher"), Tone::Accent),
-            Goes::Cmac => (t("launcher.recommend.goes.game"), Tone::Accent),
-            Goes::CmacOnly => (t("launcher.recommend.goes.cmac_only"), Tone::Idle),
-        };
-        Part { name: setting_name(&line.key), reason: reason_of(line), tag, tone, applied: goes != Goes::CmacOnly }
-    }
-
-    /// The kit's row for it, with room on the right for "now → proposed".
-    fn row(&self) -> Row<'_> {
-        Row::new(&self.name).text(&self.reason).tag(self.tag, self.tone).right(CHANGE_W).enabled(self.applied)
-    }
-}
-
-/// The review over the page `area` (2026-12-11), in the look of the window's
-/// question (`ask.rs`): the title, for which card it was made, each line (the
-/// setting, where it goes, why, and what is set now → what is proposed),
-/// a word on when it takes effect, and Apply with Cancel (or Close where
-/// nothing would change). Everything drawn before it stops answering the
-/// mouse.
-fn review_panel(ui: &mut Ui, area: Rect, c: &Choices, review: &Review) {
-    ui.cover();
-    ui.c.fill_rect_argb(area, 0xcc0c0714);
-    let lines = &review.proposal.lines;
-    let applicable = review.applicable();
-    let only_cmac = lines.iter().any(|l| review.goes(l) == Goes::CmacOnly);
-    let panel_w = (area[2] - 96).min(840);
-    let inner_w = panel_w - 64;
-    let gb = (review.proposal.vram_mb + 512) >> 10;
-    let gpu = if review.proposal.gpu.is_empty() { t("launcher.found.none").to_owned() } else { review.proposal.gpu.clone() };
-    let intro = tf("launcher.recommend.review.for", &[&gpu, &gb]);
-    let intro_h = ui.c.text_height(&intro, inner_w, 14, 400);
-    let note = match (lines.is_empty(), review.cmac, applicable, only_cmac) {
-        (true, ..) => None,
-        (false, false, 0, _) => Some(t("launcher.recommend.note.only_cmac")),
-        (false, false, _, true) => Some(t("launcher.recommend.note.mudskipper")),
-        (false, true, _, _) if lines.iter().any(|l| review.goes(l) == Goes::Cmac) => Some(t("launcher.recommend.note.cmac")),
-        _ => Some(t("launcher.recommend.note.next_play")),
-    };
-    let note_h = note.map_or(0, |n| ui.c.text_height(n, inner_w, 12, 400) + 12);
-    // Each line as a kit row: its name, where it goes as a tag, its reason.
-    let parts: Vec<Part> = lines.iter().map(|l| Part::of(l, review.goes(l))).collect();
-    let rows_h: i32 = if parts.is_empty() { 150 } else { parts.iter().map(|p| ui.row_h(inner_w, &p.row())).sum() };
-    // The panel's height, the list's at most what the page has room for.
-    let fixed = 78 + intro_h + 14 + 12 + note_h + 14 + BUTTON_H + 24;
-    let list_h = rows_h.min(area[3] - 40 - fixed).max(120);
-    let panel_h = fixed + list_h;
-    let panel = [area[0] + (area[2] - panel_w) / 2, area[1] + (area[3] - panel_h) / 2, panel_w, panel_h];
-    let [left, top, _, height] = panel;
-    ui.c.round_argb(panel, 14, 0xff211634);
-    ui.c.stroke_round_argb(panel, 14, 1.0, 0x3cffffff);
-    let x = left + 32;
-    ui.c.text(t("launcher.recommend.review.title"), [x, top + 24, inner_w, 30], 20, 600, kit::INK, LINE);
-    ui.c.gradient_h_argb([x, top + 60, 64, 3], 1, kit::with_alpha(kit::ROSE_BRIGHT, 1.0), kit::with_alpha(kit::ORANGE, 1.0));
-    ui.c.text(&intro, [x, top + 78, inner_w, intro_h], 14, 400, kit::SUBTEXT, DT_WORDBREAK);
-    let list = [x, top + 78 + intro_h + 14, inner_w, list_h];
-    if parts.is_empty() {
-        // Nothing to change: a friendly word in the list's place.
-        let (cx, cy) = (list[0] + list[2] / 2, list[1] + 34);
-        ui.c.circle_f(cx as f32, cy as f32, 26.0, kit::with_alpha(kit::TEAL, 0.12));
-        ui.c.ring_f(cx as f32, cy as f32, 26.0, 1.0, kit::with_alpha(kit::TEAL, 0.40));
-        ui.icon(Icon::Check, [cx - 26, cy - 26, 52, 52], 20, kit::TEAL);
-        ui.c.text(t("launcher.recommend.review.none"), [list[0], cy + 36, list[2], 24], 16, 600, kit::INK, LINE | DT_CENTER);
-        let text = t("launcher.recommend.review.none_text");
-        let text_w = (list[2] - 80).min(560);
-        let text_h = ui.c.text_height(text, text_w, 13, 400);
-        ui.c.text(text, [list[0] + (list[2] - text_w) / 2, cy + 64, text_w, text_h], 13, 400, kit::SUBTEXT, DT_WORDBREAK | DT_CENTER);
-    } else {
-        ui.hairline(list[0], list[1] - 1, list[2]);
-        let first = ui.scroll_begin("recommend.review", list);
-        let mut at = first;
-        for (n, (p, l)) in parts.iter().zip(lines).enumerate() {
-            let r = if n + 1 == parts.len() { p.row().last() } else { p.row() };
-            let placed = ui.row(list[0], at, inner_w, &r);
-            if ui.visible(at, placed.h) {
-                change(ui, c, l, p.applied, [placed.right[0], at + 14, CHANGE_W, 22]);
-            }
-            at += placed.h;
-        }
-        ui.scroll_end(at - first);
-        ui.hairline(list[0], list[1] + list[3], list[2]);
-    }
-    if let Some(note) = note {
-        ui.c.text(note, [x, list[1] + list[3] + 12, inner_w, note_h], 12, 400, kit::DIM, DT_WORDBREAK);
-    }
-    // The buttons, from the right: Apply (the lines that change something)
-    // and Cancel, or Close alone.
-    let by = top + height - 24 - BUTTON_H;
-    let right = left + panel_w - 32;
-    if applicable > 0 {
-        let label = tf("launcher.recommend.review.apply", &[&applicable]);
-        let right = ui.button_right(right, by, &Button::primary(&label).icon(Icon::Check).enabled(!running()), REC_APPLY);
-        ui.button_right(right, by, &Button::secondary(t("launcher.recommend.review.cancel")), REC_CLOSE);
-    } else {
-        ui.button_right(right, by, &Button::secondary(t("launcher.recommend.review.close")), REC_CLOSE);
-    }
-}
-
-/// "now → proposed" for `line` on the right of its row, in `at`: what is set
-/// now dimmed, the proposal in teal (dimmed too where it is not applied).
-fn change(ui: &mut Ui, c: &Choices, line: &Line, applied: bool, at: Rect) {
-    let (from, to) = (value_name(c, &line.key, &line.from), value_name(c, &line.key, &line.to));
-    let to_w = ui.c.text_width(&to, 13, 600).min(at[2] / 2);
-    let [x, y, w, h] = at;
-    ui.c.text(&to, [x + w - to_w - 2, y, to_w + 2, h], 13, 600, if applied { kit::TEAL } else { kit::DIM }, LINE | DT_RIGHT);
-    ui.c.text(&format!("{from}  \u{2192}"), [x, y, w - to_w - 10, h], 13, 400, kit::DIM, LINE | DT_RIGHT);
-}
-
-/// A fix's button: plain for a page it opens, tinted in the check's colour
-/// for a change to the PC, with a shield where Windows will ask for an
-/// administrator.
-fn button_of<'a>(fix: Fix, level: Level, enabled: bool) -> Button<'a> {
-    let b = Button::secondary(fix.label()).enabled(enabled);
-    if !fix.changes() {
-        b.icon(Icon::Open)
-    } else {
-        b.tone(tone_of(level)).icon(if fix.admin() { Icon::Admin } else { Icon::Repair })
-    }
-}
-
-/// One check at `x`, `y`, `w` wide: the kit's row, with its fix's button on
-/// the right and under the button what the fix asks of the player. Returns
-/// the row's height.
-fn row(ui: &mut Ui, x: i32, y: i32, w: i32, k: &Check, busy: bool, last: bool) -> i32 {
-    let tone = tone_of(k.level);
-    // The room on the right: the button, and under it a line for each
-    // thing the fix asks of the player.
-    let fix = k.fix.map(|fix| {
-        let button = button_of(fix, k.level, !busy);
-        let notes = fix.notes();
-        let button_w = ui.button_w(&button).clamp(96, FIX_W);
-        let widest = notes.iter().map(|n| ui.c.text_width(n, 12, 400) + 2).max().unwrap_or(0);
-        (fix, button, button_w, button_w.max(widest.min(FIX_W)), notes)
-    });
-    let column = fix.as_ref().map_or(0, |f| f.3);
-    let under = fix.as_ref().map_or(0, |f| if f.4.is_empty() { 0 } else { 4 + NOTE_H * f.4.len() as i32 });
-    let line = Row::new(&k.name).text(&k.found).dot(tone, false).tag(k.level.word(), tone).right(column).last();
-    let needed = if fix.is_some() { 14 + BUTTON_H + under + 14 } else { 0 };
-    let h = ui.row_h(w, &line).max(needed);
-    if !ui.visible(y, h) {
-        return h;
-    }
-    // The row lights up a little under the mouse.
-    let lit = ui.hover([x - 12, y, w + 24, h], kit::key("checks.row", k.id as u64));
-    if lit > 0.01 {
-        ui.c.round_argb([x - 12, y + 2, w + 24, h - 4], 8, kit::with_alpha(0xffffff, 0.035 * lit));
-    }
-    ui.row(x, y, w, &line);
-    if let Some((fix, button, button_w, column, notes)) = fix {
-        let top = y + (h - BUTTON_H - under) / 2;
-        ui.button([x + w - button_w, top, button_w, BUTTON_H], &button, FIX + fix.index() as u32);
+    // (The row's own line under it is left out: the action's notes can
+    // make the row taller than its text, and the line goes under both.)
+    row = row.last();
+    let min_h = if k.fix.is_some() { 14 + BUTTON_H + 4 + 17 * notes.len() as i32 + 12 } else { 0 };
+    let placed = ui.row(x, y, w, &row);
+    let h = placed.h.max(min_h);
+    if let Some(fix) = k.fix {
+        let label = fix.label();
+        let b = Button::secondary(label).icon(if fix.changes() { Icon::Repair } else { Icon::Open }).enabled(!busy && !running());
+        let bw = ui.button_w(&b).min(ACTION_W);
+        let bx = x + w - bw;
+        ui.button([bx, y + 14, bw, BUTTON_H], &b, FIX + fix.index() as u32);
         for (n, note) in notes.iter().enumerate() {
-            ui.c.text(note, [x + w - column, top + BUTTON_H + 4 + NOTE_H * n as i32, column, NOTE_H], 12, 400, kit::DIM, LINE | DT_RIGHT);
+            let icon = if fix.admin() && n == 0 { Icon::Admin } else { Icon::Refresh };
+            let ny = y + 14 + BUTTON_H + 4 + 17 * n as i32;
+            ui.icon(icon, [x + w - ACTION_W, ny, 14, 17], 10, kit::DIM);
+            ui.c.text(note, [x + w - ACTION_W + 18, ny, ACTION_W - 18, 17], 12, 400, kit::DIM, LINE);
         }
     }
     if !last {
@@ -515,19 +212,288 @@ fn row(ui: &mut Ui, x: i32, y: i32, w: i32, k: &Check, busy: bool, last: bool) -
     h
 }
 
-/// A click on one of this page's own regions: `id` is the number the page
-/// gave when it drew it. The window paints again afterwards.
+/// "PC recommendations": vodka's checks card. Its height.
+fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
+    let busy = r.looking || r.fixing || (!r.looked && !r.off);
+    if r.off {
+        ui.empty([x, y, w, 200], Icon::Shield, t("launcher.checks.page.off"), t("launcher.checks.page.off_text"));
+        return 200;
+    }
+    let passing: Vec<&Check> = r.checks.iter().filter(|k| k.level == Level::Good).collect();
+    // Information (2026-12-18): shown as it is, under what needs looking at,
+    // and never counted as a check.
+    let info: Vec<&Check> = r.checks.iter().filter(|k| k.level == Level::Info).collect();
+    let counted = r.checks.len() - info.len();
+    let failing: Vec<&Check> = {
+        let mut v: Vec<&Check> = r.checks.iter().filter(|k| matches!(k.level, Level::Problem | Level::Recommended)).collect();
+        v.sort_by_key(|k| std::cmp::Reverse(k.level));
+        v
+    };
+    let fixes = pcchecks::fixable(&r.checks);
+    let undo = !busy && has_undo();
+    let fix_label = tf("launcher.checks.page.fix_all", &[&fixes.len()]);
+    let mut buttons: Vec<(&str, Icon, bool, bool, u32)> = Vec::new();
+    if !fixes.is_empty() {
+        buttons.push((fix_label.as_str(), Icon::Check, true, !busy && !running(), FIX_ALL));
+    }
+    buttons.push((t("launcher.checks.page.again"), Icon::Refresh, false, !busy, AGAIN));
+    if undo {
+        buttons.push((t("launcher.checks.page.undo"), Icon::Restore, false, !running(), UNDO));
+    }
+    let passed = tf("launcher.checks.page.passed", &[&passing.len(), &counted]);
+    let tag = if busy { None } else if failing.is_empty() { Some((passed.as_str(), Tone::Good)) } else { Some((passed.as_str(), Tone::Warn)) };
+    // The card drawn behind once its height is known: its rows first into
+    // a measure, then for real (the kit draws as it goes).
+    let start = y;
+    let mut at = y + 18;
+    let title_y = at;
+
+    // Title and the line under it.
+    // (A fix that simply worked says nothing: its row leaves the list,
+    // 2026-12-18, the user: "remove the 'done' screen".)
+    let said = r.said.as_ref().filter(|s| !(s.ok && [t("launcher.checks.done.ok"), t("launcher.checks.undo.done")].contains(&s.text.as_str())));
+    let line = match (said, busy) {
+        (_, true) if r.fixing => (t("launcher.checks.page.fixing_text").to_owned(), kit::SUBTEXT),
+        (_, true) => (t("launcher.checks.page.checking_text").to_owned(), kit::SUBTEXT),
+        (Some(said), false) => (said.text.clone(), if said.ok { kit::TEAL } else { kit::AMBER }),
+        (None, false) if failing.is_empty() => (t("launcher.checks.page.good_text").to_owned(), kit::SUBTEXT),
+        (None, false) => (t("launcher.checks.page.hint").to_owned(), kit::SUBTEXT),
+    };
+    let text_w = w - 2 * PAD;
+    let line_h = ui.c.text_height(&line.0, text_w, 13, 400);
+    let rows_h: i32 = if !r.looked {
+        150
+    } else {
+        failing.iter().chain(&info).map(|k| row_height(ui, w - 2 * PAD, k)).sum::<i32>()
+            + 52
+            + if PASSED_OPEN.load(Ordering::Relaxed) { passing.iter().map(|k| row_height(ui, w - 2 * PAD, k)).sum::<i32>() } else { 0 }
+    };
+    let total = 18 + BUTTON_H + 8 + line_h + 12 + rows_h + 10;
+    ui.card([x, start, w, total]);
+    title_row(ui, x, title_y, w, t("launcher.checks.title"), tag, &buttons);
+    at += BUTTON_H + 8;
+    if busy {
+        ui.dot(x + PAD + 6, at + 9, Tone::Busy, true);
+        ui.c.text(&line.0, [x + PAD + 20, at, text_w - 20, line_h], 13, 400, line.1, DT_WORDBREAK);
+    } else {
+        ui.c.text(&line.0, [x + PAD, at, text_w, line_h], 13, 400, line.1, DT_WORDBREAK);
+    }
+    at += line_h + 12;
+    if !r.looked {
+        ui.c.text(t("launcher.checks.page.looking_text"), [x + PAD, at + 40, text_w, 22], 13, 400, kit::DIM, LINE);
+        return total;
+    }
+    ui.hairline(x + PAD, at, w - 2 * PAD);
+    for k in failing.iter().chain(&info) {
+        at += check_row(ui, x + PAD, at, w - 2 * PAD, k, busy, false);
+    }
+    // vodka's "N checks passed" fold.
+    let open = PASSED_OPEN.load(Ordering::Relaxed);
+    let fold = tf("launcher.checks.page.passed_fold", &[&passing.len()]);
+    let fold_row = Row::new(&fold).dot(Tone::Good, false).chevron(open).last();
+    let placed_h = 52;
+    ui.hit([x + PAD, at, w - 2 * PAD, placed_h], PASSED);
+    ui.row(x + PAD, at + (placed_h - ui.row_h(w - 2 * PAD, &fold_row)) / 2, w - 2 * PAD, &fold_row);
+    at += placed_h;
+    if open {
+        for (n, k) in passing.iter().enumerate() {
+            at += check_row(ui, x + PAD, at, w - 2 * PAD, k, busy, n + 1 == passing.len());
+        }
+    }
+    total
+}
+
+/// The height [`check_row`] comes out at.
+fn row_height(ui: &Ui, w: i32, k: &Check) -> i32 {
+    let mut row = Row::new(&k.name).text(&k.found).dot(tone_of(k.level), false).last();
+    if k.level != Level::Info {
+        row = row.tag(k.level.word(), tone_of(k.level));
+    }
+    if k.fix.is_some() {
+        row = row.right(ACTION_W);
+    }
+    let notes = k.fix.map(|f| f.notes().len()).unwrap_or(0) as i32;
+    let min_h = if k.fix.is_some() { 14 + BUTTON_H + 4 + 17 * notes + 12 } else { 0 };
+    ui.row_h(w, &row).max(min_h)
+}
+
+/// Whether Undo has anything to put back (read at most once a second).
+#[cfg(not(test))]
+fn has_undo() -> bool {
+    static SEEN: std::sync::Mutex<(u64, bool)> = std::sync::Mutex::new((0, false));
+    let now = super::now_ms();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if now.saturating_sub(seen.0) > 1000 {
+        *seen = (now, !pcchecks::undoable().is_empty());
+    }
+    seen.1
+}
+
+#[cfg(test)]
+fn has_undo() -> bool {
+    SAMPLE.load(Ordering::Relaxed) == 3
+}
+
+/// "Recommended settings for lower-end PCs": vodka's settings for the
+/// card's video memory. Its height.
+fn low_card(ui: &mut Ui, x: i32, y: i32, w: i32, a: &Advice) -> i32 {
+    let n = a.to_apply();
+    let apply = tf("launcher.lowend.apply", &[&n]);
+    let buttons: Vec<(&str, Icon, bool, bool, u32)> = if n > 0 { vec![(apply.as_str(), Icon::Check, true, !running(), LOW_APPLY)] } else { Vec::new() };
+    let summary = a.summary();
+    let text_w = w - 2 * PAD;
+    let about = t("launcher.lowend.about");
+    let about_h = ui.c.text_height(about, text_w, 13, 400);
+    let summary_h = ui.c.text_height(&summary, text_w, 13, 400);
+    let total = 18 + BUTTON_H + 6 + summary_h + 4 + about_h + 12 + 44 * a.lines.len() as i32 + 10;
+    ui.card([x, y, w, total]);
+    let tag = if a.lines.is_empty() || n == 0 { (t("launcher.lowend.tag_ok"), Tone::Good) } else { (t("launcher.lowend.tag"), Tone::Warn) };
+    title_row(ui, x, y + 18, w, t("launcher.recommend.title"), Some(tag), &buttons);
+    let mut at = y + 18 + BUTTON_H + 6;
+    ui.c.text(&summary, [x + PAD, at, text_w, summary_h], 13, 400, kit::SUBTEXT, DT_WORDBREAK);
+    at += summary_h + 4;
+    ui.c.text(about, [x + PAD, at, text_w, about_h], 13, 400, kit::DIM, DT_WORDBREAK);
+    at += about_h + 12;
+    for line in &a.lines {
+        ui.hairline(x + PAD, at, text_w);
+        let tone = if line.unmapped { Tone::Idle } else if line.matches { Tone::Good } else { Tone::Warn };
+        ui.dot(x + PAD + 7, at + 22, tone, false);
+        ui.c.text(line.name, [x + PAD + 22, at + 11, 260, 22], 14, 600, kit::INK, LINE);
+        let value = if line.unmapped { line.now.clone() } else { format!("{}  \u{2192}  {}", line.now, line.wanted) };
+        ui.c.text(&value, [x + PAD + 290, at + 11, text_w - 290, 22], 13, 400, if line.unmapped { kit::DIM } else { kit::SUBTEXT }, LINE);
+        at += 44;
+    }
+    total
+}
+
+/// A component's row: its state, the line of which engine loads it (or its
+/// job), and its buttons. Its height.
+fn part_row(ui: &mut Ui, x: i32, y: i32, w: i32, row: &addons::Row, locked: bool) -> i32 {
+    let tone = match (&row.job, row.status) {
+        (Some(Job::Working(..)), _) => Tone::Busy,
+        (Some(Job::Failed(_)), _) => Tone::Bad,
+        (_, Status::Verified) => Tone::Good,
+        (_, Status::NeedsRepair) => Tone::Warn,
+        (_, Status::Missing) => Tone::Idle,
+    };
+    let line = part_line(row);
+    let r = Row::new(row.title).text(&line).dot(tone, matches!(row.job, Some(Job::Working(..)))).tag(row.word(), tone).right(ACTION_W);
+    let placed = ui.row(x, y, w, &r);
+    let index = addons::PACKAGES.iter().position(|p| p.id == row.id).unwrap_or(0) as u32;
+    let mut right = x + w;
+    let top = y + (placed.h - BUTTON_H) / 2;
+    if let Some(Job::Working(done, total)) = &row.job {
+        let ratio = total.map(|t| *done as f32 / t.max(1) as f32);
+        ui.progress([x + w - ACTION_W, y + placed.h / 2 - 3, ACTION_W, 6], ratio, false);
+        return placed.h;
+    }
+    let installed_here = matches!(row.place, Place::Folder(_)) && row.status != Status::Missing;
+    match row.status {
+        Status::Missing => right = ui.button_right(right, top, &Button::secondary(t("launcher.parts.install")).icon(Icon::Add).enabled(!locked), PART + index),
+        Status::NeedsRepair => right = ui.button_right(right, top, &Button::secondary(t("launcher.parts.repair")).icon(Icon::Repair).tone(Tone::Warn).enabled(!locked), PART + index),
+        Status::Verified => {}
+    }
+    if installed_here {
+        ui.button_right(right, top, &Button::quiet(t("launcher.parts.remove")).icon(Icon::Delete).enabled(!locked), PART_REMOVE + index);
+    }
+    placed.h
+}
+
+/// A component's line: what it is and which engine loads it, or what its
+/// last job came to.
+fn part_line(row: &addons::Row) -> String {
+    match &row.job {
+        Some(Job::Failed(why)) => tf("launcher.parts.said.failed", &[why]),
+        Some(Job::Done(said)) => format!("{said} {}", row.used()),
+        _ => format!("{} {}", row.detail, row.used()),
+    }
+}
+
+/// "Components": recommended for the card, then optional. Its height.
+fn parts_card(ui: &mut Ui, x: i32, y: i32, w: i32, v: &addons::View) -> i32 {
+    let locked = running() || v.looking || addons::busy();
+    let (verified, n) = v.verified();
+    let missing = v.to_install().len();
+    let install = tf("launcher.parts.install_recommended", &[&missing]);
+    let buttons: Vec<(&str, Icon, bool, bool, u32)> = if missing > 0 { vec![(install.as_str(), Icon::Add, true, !locked, PARTS_ALL)] } else { Vec::new() };
+    let rw = w - 2 * PAD;
+    let rows_h = |ui: &Ui, rows: &[addons::Row]| rows.iter().map(|r| ui.row_h(rw, &Row::new(r.title).text(&part_line(r)).dot(Tone::Good, false).tag(r.word(), Tone::Good).right(ACTION_W))).sum::<i32>();
+    let body = if !v.known { 120 } else { 34 + rows_h(ui, &v.recommended) + 12 + 34 + rows_h(ui, &v.optional) + 12 + 30 };
+    let total = 18 + BUTTON_H + 10 + body + 10;
+    ui.card([x, y, w, total]);
+    let tag = tf("launcher.parts.verified", &[&verified, &n]);
+    let tone = if verified == n && v.known { Tone::Good } else { Tone::Warn };
+    title_row(ui, x, y + 18, w, t("launcher.parts.title"), v.known.then_some((tag.as_str(), tone)), &buttons);
+    let mut at = y + 18 + BUTTON_H + 10;
+    if !v.known {
+        ui.dot(x + PAD + 6, at + 9, Tone::Busy, true);
+        ui.c.text(t("launcher.parts.looking"), [x + PAD + 20, at, rw - 20, 22], 13, 400, kit::SUBTEXT, LINE);
+        return total;
+    }
+    at += ui.section(x + PAD, at, rw, t("launcher.parts.recommended"));
+    for row in &v.recommended {
+        at += part_row(ui, x + PAD, at, rw, row, locked);
+    }
+    at += 12;
+    at += ui.section(x + PAD, at, rw, t("launcher.parts.optional"));
+    for row in &v.optional {
+        at += part_row(ui, x + PAD, at, rw, row, locked);
+    }
+    at += 12;
+    let folder = tf("launcher.parts.folder", &[&v.folder.display()]);
+    let b = Button::link(t("launcher.runtimes.open_folder")).icon(Icon::Folder);
+    let mut left = ui.button_right(x + w - PAD, at - 6, &b, PARTS_FOLDER);
+    if manager_here() {
+        left = ui.button_right(left, at - 6, &Button::link(t("launcher.parts.manager")).enabled(!running()), PARTS_MANAGER);
+    }
+    ui.c.mono(&folder, [x + PAD, at, left - x - PAD - 8, 18], 12, kit::DIM, LINE);
+    total
+}
+
+/// Whether `Components.exe` is beside the launcher (looked at once).
+fn manager_here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| std::env::current_exe().is_ok_and(|exe| exe.with_file_name("Components.exe").is_file()))
+}
+
 pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     match id {
-        AGAIN => pcchecks::look(window, c, true),
+        AGAIN => {
+            pcchecks::look(window, c, true);
+            addons::look(window, c.maker, true);
+        }
         FIX_ALL => make(window, c, &pcchecks::fixable(&pcchecks::report().checks)),
-        // The recommended settings (2026-12-11): cmac is asked with what
-        // the window shows (the game's place as typed too); its review opens
-        // when it answers. Not while the game or a job runs.
-        REC_SHOW if running() => super::status(window, t("launcher.recommend.busy")),
-        REC_SHOW => recommend::look(window, &super::chosen(window)),
-        REC_APPLY => apply_review(window),
-        REC_CLOSE => recommend::close(),
+        UNDO => {
+            if let Some(question) = pcchecks::undo_question()
+                && super::yes(window, &question)
+            {
+                if pcchecks::undo(window, c) {
+                    super::hub::watch_fix();
+                } else {
+                    super::status(window, t("launcher.checks.page.busy"));
+                }
+            }
+        }
+        PASSED => {
+            PASSED_OPEN.fetch_xor(true, Ordering::Relaxed);
+        }
+        LOW_APPLY => apply_low(window, c),
+        PARTS_ALL => {
+            let ids = addons::view().to_install();
+            parts(window, c, ids, false);
+        }
+        PARTS_FOLDER => addons::open_folder(window, &addons::view().folder),
+        PARTS_MANAGER => super::hub::act(window, super::hub::Action::Components),
+        _ if id >= PART_REMOVE => {
+            if let Some(p) = addons::PACKAGES.get((id - PART_REMOVE) as usize) {
+                parts(window, c, vec![p.id], true);
+            }
+        }
+        _ if id >= PART => {
+            if let Some(p) = addons::PACKAGES.get((id - PART) as usize) {
+                parts(window, c, vec![p.id], false);
+            }
+        }
         _ => {
             if let Some(fix) = id.checked_sub(FIX).and_then(|n| Fix::ALL.get(n as usize)) {
                 make(window, c, &[*fix]);
@@ -536,8 +502,34 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     }
 }
 
-/// Makes `fixes`, asking first where one changes this PC (a page opened in
-/// the browser changes nothing and is not asked about).
+/// Installs, repairs or removes components, asking first: what is
+/// downloaded from where, or what is taken out.
+fn parts(window: HWND, c: &Choices, ids: Vec<&'static str>, remove: bool) {
+    if ids.is_empty() || running() {
+        return;
+    }
+    let v = addons::view();
+    let rows: Vec<&addons::Row> = v.recommended.iter().chain(v.optional.iter()).filter(|r| ids.contains(&r.id)).collect();
+    let mut text = t(if remove { "launcher.parts.ask.remove" } else { "launcher.parts.ask.install" }).to_owned();
+    text.push('\n');
+    for r in &rows {
+        let how = match (&r.place, remove) {
+            (Place::BuiltIn(..), false) => t("launcher.parts.ask.from_exe").to_owned(),
+            (Place::Folder(dir), _) => dir.display().to_string(),
+            _ => String::new(),
+        };
+        text.push_str(&format!("\n\u{2022} {}  ({how})", r.title));
+    }
+    if !remove {
+        text.push_str(&format!("\n\n{}", t("launcher.parts.ask.verified")));
+    }
+    text.push_str(&format!("\n\n{}", t("launcher.checks.ask.go")));
+    if super::yes(window, &text) && !addons::start(window, c.maker, ids, remove) {
+        super::status(window, t("launcher.checks.page.busy"));
+    }
+}
+
+/// Makes `fixes`, asking first where one changes this PC.
 fn make(window: HWND, c: &Choices, fixes: &[Fix]) {
     if fixes.is_empty() {
         return;
@@ -549,79 +541,63 @@ fn make(window: HWND, c: &Choices, fixes: &[Fix]) {
     }
     if !pcchecks::apply(window, c, fixes) {
         super::status(window, t("launcher.checks.page.busy"));
+    } else if fixes.iter().any(|f| f.changes()) {
+        super::hub::watch_fix();
     }
 }
 
-/// Apply in the recommended settings' review, the player's own word
-/// (2026-12-11): the lines the launcher owns go into its choices, kept at
-/// once as any choice changed on a page (so the Settings page shows them and
-/// the next Play writes them); cmac's own lines go into its files. The card
-/// then says how many were applied. Not while the game or a job runs.
-fn apply_review(window: HWND) {
-    let Some(review) = recommend::state().review else { return };
+/// Apply on the lower-end card: the choices changed and kept at once.
+fn apply_low(window: HWND, c: &Choices) {
     if running() {
         super::status(window, t("launcher.recommend.busy"));
         return;
     }
-    let applied = super::with(|s| recommend::apply_to_choices(&mut s.choices, &review)).unwrap_or_default();
+    let advice = recommend::advice(c, vram());
+    let n = super::with(|s| recommend::apply(&mut s.choices, &advice)).unwrap_or_default();
     super::saved(window);
-    let c = super::chosen(window);
-    let written = super::super::home().map_err(|e| format!("{e:#}")).and_then(|home| recommend::apply_to_cmac(&c, &home, &review, &applied));
-    let (ok, text) = match written {
-        Ok(n) => match applied.len() + n {
-            1 => (true, t("launcher.recommend.applied_one").to_owned()),
-            n => (true, tf("launcher.recommend.applied_many", &[&n])),
-        },
-        Err(why) => (false, tf("launcher.recommend.write_failed", &[&why])),
+    let text = match n {
+        1 => t("launcher.recommend.applied_one").to_owned(),
+        n => tf("launcher.recommend.applied_many", &[&n]),
     };
     super::status(window, &text);
-    recommend::applied(ok, text);
 }
 
-/// The mouse wheel turned over this page: the kit moves the list.
+/// The mouse wheel: the kit moves the page.
 pub(super) fn wheel(by: i32) -> bool {
     let _ = by;
     false
 }
 
-/// For the pictures (tests only): the sample the page shows when it is
-/// drawn, `pcchecks::sample`'s number (0: all in order; 1: with things to
-/// look at; 2: the first look running; 3: after "Fix all"; 4: while a fix
-/// is made), and since 2026-12-11 the recommended settings'
-/// (`recommend::sample`: 5, the review with lines; 6, the review with
-/// nothing to change; 7, the card when cmac could not be read; 8, the card
-/// after Apply).
 #[cfg(test)]
 pub(super) fn sample(n: u32) {
-    SAMPLE.store(n, std::sync::atomic::Ordering::Relaxed);
+    SAMPLE.store(n, Ordering::Relaxed);
+    PASSED_OPEN.store(n == 3, Ordering::Relaxed);
 }
 
-/// What the page offered to click when its sample `n` was drawn (tests
-/// only): `ids` are the numbers of the regions that paint registered.
-/// With things to look at there is "Check again", "Fix all" and a row's own
-/// button; after "Fix all" nothing is left for it; while the first look
-/// runs or a fix is made nothing on the page can be clicked, so nothing is
-/// started twice.
+/// The components' samples for `maker` (tests only).
+#[cfg(test)]
+pub(super) fn sample_for(maker: super::super::choices::Maker) {
+    let n = SAMPLE.load(Ordering::Relaxed);
+    addons::samples::show(maker, match n {
+        0 | 3 | 8 => 1,
+        2 => 3,
+        1 | 4 | 5 | 7 => 2,
+        _ => 1,
+    });
+}
+
+/// What the page offered to click for its sample `n` (tests only).
 #[cfg(test)]
 pub(super) fn offered(n: u32, ids: &[u32]) {
-    let rows = ids.iter().filter(|id| **id >= FIX).count();
+    let rows = ids.iter().filter(|id| (FIX..PART).contains(*id)).count();
     match n {
-        1 => assert!(ids.contains(&AGAIN) && ids.contains(&FIX_ALL) && rows >= 1, "{ids:?}"),
-        2 | 4 => assert!(ids.is_empty(), "{ids:?}"),
-        3 => assert!(ids.contains(&AGAIN) && !ids.contains(&FIX_ALL), "{ids:?}"),
-        // The review over the page (2026-12-11): its own buttons alone,
-        // Apply and Cancel, or Close where nothing would change.
-        5 => assert!(ids.contains(&REC_APPLY) && ids.contains(&REC_CLOSE) && !ids.contains(&AGAIN) && !ids.contains(&REC_SHOW), "{ids:?}"),
-        6 => assert!(ids == [REC_CLOSE], "{ids:?}"),
-        // The card's own button, as "Try again" or after Apply.
-        7 | 8 => assert!(ids.contains(&AGAIN) && ids.contains(&REC_SHOW) && rows == 0, "{ids:?}"),
-        _ => assert!(ids.contains(&AGAIN) && !ids.contains(&FIX_ALL) && rows == 0, "{ids:?}"),
+        1 | 5 => assert!(ids.contains(&AGAIN) && ids.contains(&FIX_ALL) && rows >= 1, "{n}: {ids:?}"),
+        2 | 4 => assert!(!ids.contains(&FIX_ALL) && rows == 0 && !ids.contains(&AGAIN), "{n}: {ids:?}"),
+        3 => assert!(ids.contains(&AGAIN) && !ids.contains(&FIX_ALL) && ids.contains(&UNDO), "{n}: {ids:?}"),
+        6 => assert!(ids.contains(&LOW_APPLY), "{n}: {ids:?}"),
+        7 => assert!(ids.iter().any(|id| (PART..PART_REMOVE).contains(id)) && ids.iter().any(|id| *id >= PART_REMOVE), "{n}: {ids:?}"),
+        8 => assert!(ids.iter().any(|id| (PART..PART_REMOVE).contains(id)) && !ids.contains(&PARTS_ALL), "{n}: {ids:?}"),
+        _ => assert!(ids.contains(&AGAIN) && !ids.contains(&FIX_ALL), "{n}: {ids:?}"),
     }
-    // The recommended settings' card is there to click wherever the page is
-    // (2026-12-11), never while a look or a fix runs.
-    if matches!(n, 0 | 1 | 3) {
-        assert!(ids.contains(&REC_SHOW), "{ids:?}");
-    }
-    // Every row's button is one of the fixes there are.
-    assert!(ids.iter().filter(|id| **id >= FIX).all(|id| ((id - FIX) as usize) < Fix::ALL.len()), "{ids:?}");
+    assert!(ids.iter().filter(|id| (FIX..PART).contains(*id)).all(|id| ((id - FIX) as usize) < Fix::ALL.len()), "{ids:?}");
 }

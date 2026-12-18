@@ -311,7 +311,11 @@ impl Canvas {
 
     pub(crate) fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb) {
         let r = h / 2.0;
-        let (ax, bx, cy) = (x + r, x + w - r, y + r);
+        // Never an end before the start: a round capsule (`w == h`) can
+        // round `x + w - r` a hair under `x + r`, and `clamp` panics on that
+        // (2026-12-18: the F1 menu stopped at 196.41667 > 196.41666).
+        let (ax, cy) = (x + r, y + r);
+        let bx = (x + w - r).max(ax);
         self.shape((x, y, x + w, y + h), rgb, 1.0, true, |px, py| {
             let qx = px.clamp(ax, bx);
             ((px - qx).powi(2) + (py - cy).powi(2)).sqrt() - r
@@ -363,6 +367,27 @@ impl Drop for Canvas {
             }
             DeleteObject(self.bitmap);
             DeleteDC(self.dc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A round capsule anywhere on the panel (2026-12-18: one at a place where
+    /// `x + w - r` rounded under `x + r` stopped the F1 menu).
+    #[test]
+    fn a_round_capsule_draws_anywhere() {
+        // The rounding happens: somewhere the end falls a hair under the start.
+        let under = (0..20_000).map(|i| i as f32 * 0.029_17).any(|x| [7.0f32, 11.5, 14.0 / 3.0, 196.41667 / 9.0].iter().any(|&s| x + s - s / 2.0 < x + s / 2.0));
+        assert!(under, "the case is not reached");
+        let Some(mut c) = Canvas::new(600, 64, false) else { return };
+        for i in 0..20_000 {
+            let x = i as f32 * 0.029_17;
+            for size in [7.0, 11.5, 14.0 / 3.0, 196.41667 / 9.0] {
+                c.capsule(x, 4.0, size, size, (255, 255, 255));
+            }
         }
     }
 }

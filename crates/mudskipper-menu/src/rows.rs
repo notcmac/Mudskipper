@@ -1,4 +1,4 @@
-//! The menu's rows for both engines (plan UI-3, made 2026-12-07): the 15
+//! The menu's rows for both engines (plan UI-3, made 2026-12-07): the
 //! tabs in their order, where each row goes (tab and section), what a row
 //! is, and what each engine's backend answers about its rows.
 //!
@@ -7,8 +7,7 @@
 //! are now [`Tab`]s, so that Mudskipper's menu (UI-5) places its rows by
 //! the same table. Cmac's backend is in `look.rs` (`CmacRows`).
 
-/// The menu's tabs, in the order they are shown (the plan's 15-tab
-/// structure). A tab without rows is not shown.
+/// The menu's tabs. The engine chooses the page order and skips empty tabs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum Tab {
     Display,
@@ -26,11 +25,14 @@ pub enum Tab {
     Tools,
     Cheats,
     Performance,
+    // 2026-12-18: keep existing tab IDs while giving camera controls and
+    // effects a page outside the nested graphics settings.
+    Effects,
 }
 
 impl Tab {
     /// Every tab, in order.
-    pub const ALL: [Tab; 15] = [
+    pub const ALL: [Tab; 16] = [
         Tab::Display,
         Tab::Controls,
         Tab::Upscaling,
@@ -46,6 +48,7 @@ impl Tab {
         Tab::Tools,
         Tab::Cheats,
         Tab::Performance,
+        Tab::Effects,
     ];
 
     /// Its name's message key.
@@ -66,6 +69,7 @@ impl Tab {
             Tab::Tools => "look.tab.tools",
             Tab::Cheats => "look.tab.cheats",
             Tab::Performance => "look.tab.performance",
+            Tab::Effects => "look.page.effects",
         }
     }
 
@@ -83,17 +87,12 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Display,
         &[
-            // The F1 rework of 2026-12-09, the user's list for this page: the
-            // "Output" section renamed "Display", with the stretch to the
-            // window, HUD placement and scale, the text size and the language
-            // (at the bottom of its settings) moved into it, then export,
-            // import and restart. Sync interval, the "Picture" section (gamma,
-            // exposure), the menu style and its see-through are no longer
-            // shown ([`HIDDEN`]).
+            // 2026-12-18: F1 follows the available picture controls in
+            // vodka v0.7.7 (commit 6a4f304, GPL-3.0-or-later).
+            // Keep presentation separate from HUD, effects and maintenance.
             (
                 "look.section.display",
                 &[
-                    "*console",
                     "+display_mode",
                     "resolution",
                     "frame_rate",
@@ -107,37 +106,42 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     // explicit VSync, skuza-oss/vodka, GPL-3.0-or-later; added
                     // 2026-12-10). A row the engine does not have is passed over.
                     "+vsync",
+                    "sync_interval",
                     "+stretch",
                     // cmac's Ultrawide rows (VI-Ultrawide by outcome, by way of vodka
                     // 0e0b3ca, skuza-oss/vodka, GPL-3.0-or-later; added 2026-12-10).
                     "+ultrawide",
-                    "+ultrawide_hud",
-                    "hud_placement",
-                    "hud_scale",
                     "*text",
                     "language",
-                    "*export",
-                    "*import",
-                    "*restart",
                 ],
             ),
+            ("look.section.image", &["gamma", "exposure"]),
+        ],
+    ),
+    (
+        Tab::Effects,
+        &[
+            // 2026-12-18: keep every camera angle, then group blur and screen
+            // effects so players can adjust them without browsing quality levels.
+            ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
+            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
             // LarpCity v1.3.1's screen effects, field of view and weather fix
             // (merged 2026-12-09; its HDR rows are not, HDR stays removed).
             // vodka's screen effects after them (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1
             // and c8f4ca2, after Darner, VIda and ZiZc3's VI-Patch; added 2026-12-10).
             ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field", "aim_vignette", "dark_edges", "heat_haze"]),
-            ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
-            ("look.section.weather", &["weather_fix"]),
-            // cmac's variable-name row (2026-12-07, plan UI-7); LarpCity v1.3.1's
-            // recommended settings review (`*recommend`, 2026-12-09). (The
-            // Cheats tab's row, `+cheats`, is gone with the tab: 2026-12-11,
-            // the user: "also remvoe cheat section on f1".)
-            ("look.section.menu", &["*recommend", "+show_vars"]),
+            // 2026-12-18: vodka v0.7.7's live rain choice and alert threshold
+            // are separate from the existing startup fixes and diagnostics.
+            ("look.section.weather", &["rain_fix", "weather_fix"]),
+            ("look.section.panels", &["perf_alerts"]),
         ],
     ),
     (
         Tab::Controls,
         &[
+            // 2026-12-18: physical stick controls follow vodka F10. The
+            // backend skips unsupported keys on engines without shaping.
+            ("look.section.pad", &["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"]),
             // "Mouse & Keyboard", with keyboard driving (2026-12-09, the user:
             // "move keyboard driving to mouse and rename mouse to Mouse &
             // Keyboard"; it was a "Vehicle" section of its own).
@@ -147,13 +151,17 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // strength, light bar, haptics; the R5-3 merge, 2026-12-07). A row
             // the engine does not have is passed over.
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
-            // The key and the pad chord that open cmac's mod menu (2026-12-09).
-            ("look.section.mod_menu", &["*mod_key", "*mod_pad"]),
+            // (The mod menu's key and pad chord left with the menu itself on
+            // 2026-12-18: VISE's menu opens with Insert or RB + d-pad left.)
         ],
     ),
     (
         Tab::Hud,
         &[
+            // 2026-12-18: keep HUD position and scale above optional counters.
+            // 2026-12-18: let players see more of the scene through the
+            // new floating panel without changing their saved opacity.
+            ("look.tab.hud", &["hud_placement", "hud_scale", "+ultrawide_hud", "*see"]),
             ("look.section.indicators", &["+perf_overlay", "+fps_counter", "+advisor"]),
             // Upstream LarpCity's panel rows (the R5-3 merge, 2026-12-07).
             ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"]),
@@ -164,20 +172,28 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     // pipeline wait and F2's pictures. On cmac's "Memory & Tools" page with
     // the memory rows since 2026-12-09.
     (Tab::Engine, &[("look.section.perf_pipelines", &["+pipeline_wait"])]),
-    (Tab::Tools, &[("look.section.indicators", &["+rec_pictures"])]),
+    (Tab::Tools, &[
+        // 2026-12-18: group configuration actions with the existing tools.
+        ("look.section.menu", &["*recommend", "*export", "*import", "*console", "+show_vars", "*restart"]),
+        ("look.section.indicators", &["+rec_pictures"]),
+    ]),
     (Tab::Memory, &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])]),
     (
         Tab::Upscaling,
         &[
             // cmac's FSR version row (2026-12-07, plan UI-7; not shown on an
             // NVIDIA card since 2026-12-09, cmac's menu decides).
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "+fsr_version"]),
+            // 2026-12-18: display the filter beside the sharpening amount,
+            // and keep native anti-aliasing with the image reconstruction options.
+            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+fsr_version"]),
             // The frames rows on the Upscaling page (2026-12-09, the user: "put
             // all of the frames section in upscaling"), multi-frame generation
             // on RTX 30/40 under the frame generator with no heading of its own
             // ("doesnt need its own heading"), the pacing row not shown
             // ("remove frame gen pacing").
-            ("look.section.generation", &["frame_generation", "frame_generator", "+mfg_unlocker"]),
+            // 2026-12-18: the existing XeSS FG path owns its swap chain
+            // from startup and has a separate multiplier.
+            ("look.section.generation", &["frame_generation", "frame_generator", "+xess_fg", "+mfg_unlocker"]),
             // AMD Anti-Lag 2 beside Reflex (2026-12-10, cmac on an AMD card; as
             // upstream LarpCity's AMD releases place it). Not shown on an NVIDIA
             // card: cmac's menu decides, as for the FSR version.
@@ -187,14 +203,8 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Quality,
         &[
-            // The Graphics page's Quality group (2026-12-09, the user: "put all
-            // of the detail tab in the quality section", "put entire motion blur
-            // section in quality", "rename the tab from experimental to
-            // Quality"): the detail rows, then the rows whose effect is not
-            // known yet (cmac's menu adds them to this section, titled as the
-            // group), then motion blur.
-            ("look.tab.quality", &["graphics_preset", "taa", "texture_detail", "+ray_tracing"]),
-            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+            // 2026-12-18: core quality and world controls precede experimental fields.
+            ("look.tab.quality", &["graphics_preset", "texture_detail", "+ray_tracing"]),
             // vodka's world rows: draw distance, crowds and traffic, live (skuza-oss/vodka,
             // GPL-3.0-or-later, 225e47f, after larpcity/larp #2563; added 2026-12-10).
             ("look.section.world_detail", &["draw_scale", "crowd_density", "traffic_density"]),
@@ -202,23 +212,12 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     ),
 ];
 
-/// Rows the menu no longer shows (2026-12-09, the user's list: "remove sync
-/// interval from being shown", "remove the picture tab from view", "remove
-/// menu style from view, transparency", "remove frame gen pacing"). Their
-/// values still apply from the settings file; nothing else about them changed.
-/// Also the three of the title's fields with no reader, shown as "(unused)"
-/// (2026-12-09, the user: "make it more like a full release game settings
-/// menu").
+/// 2026-12-18: keep obsolete menu controls hidden. The experimental page
+/// includes all writable fields in vodka v0.7.7, including the four whose
+/// effect cannot be verified. Their descriptions flag the missing readers.
 pub const HIDDEN: &[&str] = &[
-    "sync_interval",
-    "gamma",
-    "exposure",
     "*style",
-    "*see",
     "+fg_backend",
-    "desired_fps",
-    "graphics_quality_preset",
-    "sharpen_intensity",
 ];
 // ------------------------------------------------ the Graphics page's simple view (2026-12-13)
 //
@@ -303,6 +302,11 @@ pub fn untested_tab(key: &str) -> Tab {
         Tab::Shadows
     } else if key.starts_with("water") || key.starts_with("volumetrics") {
         Tab::Water
+    // 2026-12-18: separate light and reflection controls from world detail.
+    } else if key.contains("lighting") || key.contains("illumination") || key.contains("reflection")
+        || matches!(key, "mirror_quality" | "alpha_transmission" | "subsurface_scatter_quality")
+    {
+        Tab::Lighting
     } else if key.starts_with("tex_")
         || key.contains("lod")
         || key.contains("texture")
@@ -396,7 +400,7 @@ mod tests {
         assert_eq!(untested_tab("rt_local_shadows"), Tab::Shadows);
         assert_eq!(untested_tab("water_quality"), Tab::Water);
         assert_eq!(untested_tab("tex_lod_scale_hd"), Tab::Textures);
-        assert_eq!(untested_tab("lighting_quality"), Tab::Quality);
+        assert_eq!(untested_tab("lighting_quality"), Tab::Lighting);
     }
 
     #[test]
@@ -446,7 +450,7 @@ mod tests {
         for key in SIMPLE_KEEP {
             assert!(shown_in_view(Tab::Quality, key, false), "{key}");
         }
-        for (tab, key) in [(Tab::Quality, "graphics_preset"), (Tab::Quality, "taa"), (Tab::Shadows, "rt_local_shadows"), (Tab::Water, "water_quality"), (Tab::Lighting, "MUD_AMBIENT")] {
+        for (tab, key) in [(Tab::Quality, "graphics_preset"), (Tab::Quality, "texture_detail"), (Tab::Shadows, "rt_local_shadows"), (Tab::Water, "water_quality"), (Tab::Lighting, "MUD_AMBIENT")] {
             assert!(!shown_in_view(tab, key, false), "{key}");
             assert!(shown_in_view(tab, key, true), "{key}");
         }
