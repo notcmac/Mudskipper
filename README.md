@@ -11,12 +11,12 @@
 > Mudskipper contains no game files, code or assets, and never will. You need your own legally obtained copy of the game. This is an independent open-source project, not affiliated with or endorsed by the game's developer or publisher, Microsoft, NVIDIA or AMD. Please read the [legal notice](#legal).
 
 <!-- The pictures are drawn by the launcher's own render tests (MUD_LAUNCHER_SHOTS, MUD_MENU_SHOT) on sample
-     PCs and kept as files of the v2.0.0 release, not in the repository: the asset policy allows only text here. -->
+     PCs and kept as files of the "screenshots" release, not in the repository: the asset policy allows only text here. -->
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card, ready to play" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-settings.png" alt="Settings: search, presets, the upscaler and frame generation, with the video memory meter" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-ready-check.png" alt="Ready Check: the usual causes of crashes and low frame rates, each with a fix" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/f1-menu-picture.png" alt="The in-game F1 menu, Picture page" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card, ready to play" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-settings.png" alt="Settings: search, presets, the upscaler and frame generation, with the video memory meter" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-ready-check.png" alt="Ready Check: the usual causes of crashes and low frame rates, each with a fix" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/f1-menu-picture.png" alt="The in-game F1 menu, Picture page" width="49%">
 </p>
 
 <p align="center">
@@ -77,9 +77,9 @@ Mudskipper's own engine, built for Radeon cards:
 ## The launcher
 
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-saves.png" alt="Saves: backups, import and a fresh start" width="32%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-mods.png" alt="Mods: VISE, plugins and scripts on or off" width="32%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-console.png" alt="The Console: the game's live output and the bug report button" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-saves.png" alt="Saves: backups, import and a fresh start" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-mods.png" alt="Mods: VISE, plugins and scripts on or off" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-console.png" alt="The Console: the game's live output and the bug report button" width="32%">
 </p>
 
 - **Ready Check** looks over your PC for the usual causes of crashes and low frame rates (driver, page file, shader cache, Windows settings). It explains what it found and offers a fix, changes nothing until you say so, and anything it changes can be undone.
@@ -94,7 +94,7 @@ Mudskipper's own engine, built for Radeon cards:
 ## The F1 menu
 
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/f1-menu-effects.png" alt="The F1 menu's Effects page: field of view, screen effects and weather" width="70%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/f1-menu-effects.png" alt="The F1 menu's Effects page: field of view, screen effects and weather" width="70%">
 </p>
 
 Press **F1** in the game. Four pages, the same on both engines (only settings that belong to one engine, such as DLSS, differ):
