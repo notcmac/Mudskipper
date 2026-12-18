@@ -283,11 +283,16 @@ fn changed(id: Id, c: &Choices, d: &Choices) -> bool {
 }
 
 /// The page: its header; the search with the "changed" filter and Reset
-/// all; the presets and profiles; then, scrolled, the video memory bar and
-/// the groups. The console (Advanced > Console) stands in their place
+/// all; the presets and profiles; then, scrolled, the groups (the video
+/// memory meter on the header's right). The console (Advanced > Console) stands in their place
 /// while it is open.
 pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
-    let [x, y, w, h] = ui.page_header(area, t("launcher.nav.settings"), t("launcher.settings.sub"));
+    // The video memory meter sits on the header's right (2026-12-18, the
+    // user: "make the video memory smaller and to the side": as a card over
+    // the groups it left room for three options of an opened one).
+    let side = if card_mb(s).is_some() { MEMORY_W + 24 } else { 0 };
+    let [x, y, _, h] = ui.page_header([area[0], area[1], area[2] - side, area[3]], t("launcher.nav.settings"), t("launcher.settings.sub"));
+    let w = area[2] - 2 * kit::PAGE_PAD;
     let came = ui.anim(tab_key(), 1.0, PAGE_MS);
     let drop = ((1.0 - came) * 10.0).round() as i32;
     // A shortcut to a sub-tab of the old page opens its groups.
@@ -307,6 +312,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         return;
     }
 
+    memory_bar(ui, s, [x + w - MEMORY_W, y - kit::HEADER_H + 12, MEMORY_W]);
     let c = &s.choices;
     let cmac = super::super::cmac::chosen(c);
     let enabled = !BUSY.load(Ordering::Acquire);
@@ -338,9 +344,6 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let view = [x - 12, y + 96, w + 28, h - 96];
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + 6 + drop;
-    if !filtering {
-        at += memory_bar(ui, s, [x, at, w]) + 12;
-    }
     let mut any = false;
     for group in Group::ALL {
         let members: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(_, e)| e.group == group).collect();
@@ -515,6 +518,9 @@ fn profile_menu(ui: &mut Ui, area: Rect, more: Rect, c: &Choices, enabled: bool)
     }
 }
 
+/// The video memory meter's width on the header's right.
+const MEMORY_W: i32 = 360;
+
 /// The card's memory in MB: the sample's in the pictures, else this PC's.
 fn card_mb(s: &State) -> Option<u64> {
     #[cfg(test)]
@@ -530,10 +536,10 @@ fn card_mb(s: &State) -> Option<u64> {
 /// Windows gives a game, what the game needs at these choices, and the
 /// texture budget that keeps it at 85%). Approximate, and it says so: the
 /// figures are rounded from play logs, and other programs are not counted.
-/// Returns its height.
-fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) -> i32 {
+/// Approximate; other programs are not counted.
+fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     use super::super::memory::{gb, plan};
-    let Some(card) = card_mb(s) else { return 0 };
+    let Some(card) = card_mb(s) else { return };
     let c = &s.choices;
     let p = plan(c, card, 0);
     let no_rt = plan(&Choices { ray_tracing: false, ..c.clone() }, card, 0).need_mb;
@@ -543,48 +549,42 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) -> i32 {
     let game = p.need_mb - rays - generated;
     let textures = p.textures_mb.unwrap_or(0);
     let total = game + rays + generated + textures;
-    let parts = [("Game", game, with_alpha(0xb9a6d6, 0.9)), ("Ray tracing", rays, with_alpha(ORANGE, 1.0)), ("Frame generation", generated, with_alpha(ROSE, 1.0)), ("Textures", textures, with_alpha(TEAL, 0.9))];
-    let h = 96 + if p.fits { 0 } else { 20 };
-    if !ui.visible(y, h) {
-        return h;
-    }
-    ui.card([x - 12, y, w + 24, h]);
+    let parts = [("Game", game, with_alpha(0xb9a6d6, 0.9)), ("RT", rays, with_alpha(ORANGE, 1.0)), ("Frame gen", generated, with_alpha(ROSE, 1.0)), ("Textures", textures, with_alpha(TEAL, 0.9))];
+    ui.card([x - 12, y, w + 24, 62]);
     let title = t("launcher.row.video_memory");
-    let tw = ui.c.text_width(title, 14, 600);
-    ui.c.text(title, [x + 4, y + 10, tw + 4, 22], 14, 600, INK, LINE);
-    ui.tag(x + tw + 16, y + 11, "Approximate", Tone::Idle);
-    let figure = format!("About {} of {} the game is given", gb(total), gb(p.usable_mb));
-    ui.c.text(&figure, [x + w / 2, y + 10, w / 2 - 4, 22], 13, 600, if p.fits { SUBTEXT } else { AMBER }, LINE | DT_RIGHT);
-    let bar = [x + 4, y + 42, w - 8, 10];
-    ui.c.round_argb(bar, 5, 0x16ffffff);
+    ui.c.text(title, [x, y + 7, w / 2, 20], 13, 600, INK, LINE);
+    let figure = format!("~{} of {}", gb(total), gb(p.usable_mb));
+    ui.c.text(&figure, [x + w / 2, y + 7, w / 2, 20], 12, 600, if p.fits { SUBTEXT } else { AMBER }, LINE | DT_RIGHT);
+    let bar = [x, y + 30, w, 6];
+    ui.c.round_argb(bar, 3, 0x16ffffff);
     let scale = p.usable_mb.max(total).max(1) as f64;
     let mut px = bar[0];
     for (_, mb, argb) in parts {
         let pw = ((mb as f64 / scale) * f64::from(bar[2])).round() as i32;
         if pw > 0 {
-            ui.c.round_argb([px, bar[1], pw.max(3), bar[3]], 4, argb);
+            ui.c.round_argb([px, bar[1], pw.max(3), bar[3]], 3, argb);
             px += pw;
         }
     }
     // The aim: 85% of what the game is given.
     let ax = bar[0] + ((p.aim_mb as f64 / scale) * f64::from(bar[2])).round() as i32;
-    ui.c.fill_rect_argb([ax, bar[1] - 4, 2, bar[3] + 8], 0xe0ffffff);
-    let mut lx = x + 4;
-    for (name, mb, argb) in parts.iter().filter(|(_, mb, _)| *mb > 0) {
-        ui.c.circle_f(lx as f32 + 4.0, (y + 70) as f32, 4.0, *argb);
-        let word = format!("{name} {}", gb(*mb));
-        let ww = ui.c.text_width(&word, 12, 600);
-        ui.c.text(&word, [lx + 13, y + 61, ww + 4, 18], 12, 600, SUBTEXT, LINE);
-        lx += ww + 30;
-    }
-    let aim = "| 85% aim  \u{b7}  other programs not counted";
-    ui.c.text(aim, [lx, y + 61, x + w - lx - 4, 18], 12, 400, DIM, LINE | DT_RIGHT);
+    ui.c.fill_rect_argb([ax, bar[1] - 3, 2, bar[3] + 6], 0xe0ffffff);
     if !p.fits {
-        ui.c.text("Over the aim: a lower output or less ray tracing keeps textures sharp.", [x + 4, y + 86, w - 8, 18], 12, 600, AMBER, LINE);
+        ui.c.text("Over the 85% aim: lower the output or ray tracing", [x, y + 41, w, 16], 11, 600, AMBER, LINE);
+        return;
     }
-    h
+    let mut lx = x;
+    for (name, mb, argb) in parts.iter().filter(|(_, mb, _)| *mb > 0) {
+        ui.c.circle_f(lx as f32 + 3.0, (y + 49) as f32, 3.0, *argb);
+        let word = format!("{name} {}", gb(*mb));
+        let ww = ui.c.text_width(&word, 11, 400);
+        if lx + 9 + ww > x + w {
+            break;
+        }
+        ui.c.text(&word, [lx + 9, y + 41, ww + 4, 16], 11, 400, SUBTEXT, LINE);
+        lx += ww + 20;
+    }
 }
-
 /// One setting at `[x, y, w]`: its name (a dot where it differs from its
 /// default), what it does, a line on what its value does, its control,
 /// and Reset where it differs. A row of the window's own opens its full
