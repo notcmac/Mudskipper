@@ -102,7 +102,7 @@ pub(super) fn fix_result(window: HWND) {
     }
     WAITING_FOR_FIX.store(false, Ordering::Release);
     let Some(said) = report.said else { return };
-    if !said.ok || said.text != t("launcher.checks.done.restart") || BUSY.load(Ordering::Acquire) {
+    if !said.ok || !said.text.starts_with(t("launcher.checks.done.restart")) || BUSY.load(Ordering::Acquire) {
         say(window, &said.text);
         return;
     }

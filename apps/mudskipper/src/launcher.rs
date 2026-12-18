@@ -10,6 +10,7 @@ mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
 // 2026-12-17. Ready Check opens the local installer for optional components.
+mod addons;
 mod components;
 /// The Console page's lines (2026-12-10, the launcher rework).
 mod console;

@@ -8,6 +8,10 @@ Where code was taken, the commit that brought it in names the source commit and 
 
 If something of yours is here and is credited wrongly, or not at all, please open an issue: we will fix it.
 
+## Launcher: Ready Check (2026-12-18)
+
+- The Ready Check page follows the System page of [vodka 0.7.7](https://github.com/skuza-oss/vodka) (`launcher/src/pages/system.ts`, `launcher/src-tauri/src/pcsetup.rs`, `platform/windows/checks.rs`, `platform/windows/pagefile.rs`), GPL-3.0-or-later, by skuza and the vodka contributors: its checks and their wording, the passed checks folded away, the settings for the card's video memory, and its runtime list (`runtimes.rs`, `runtimePlan.ts`) with each package's source, SHA-256 pins and size limits. The code is the launcher's own Rust, drawn in its own kit.
+
 ## NVIDIA performance trials of 2026-12-15
 
 - Rev 6 (2026-12-15) adapts the vodka contributors' proposed [sampler walk #2932](https://github.com/skuza-oss/vodka/pull/2932) at `c3d550d`, [pipeline state reuse #2946](https://github.com/skuza-oss/vodka/pull/2946) at `1f4f058` and [RT allocator #2954](https://github.com/skuza-oss/vodka/pull/2954) at `afaf7be`, including allocator tests. The optional two-buffer Streamline marker trial follows [vodka v0.7.5](https://github.com/skuza-oss/vodka/tree/926b76cb0a931daeb6f8bf04cd99907f4ff2f1cf). GPL-3.0-or-later.

@@ -31,8 +31,16 @@
 //! remappers" stay. A card the game cannot run on is still stopped at Play
 //! (`doctor::before_play`).
 //!
-//! Not ported: vodka's settings-for-VRAM preset (nothing here lowers textures
-//! by card size, the user's rule), its warning that AMD cards are untested
+//! 2026-12-18, the launcher revamp (Ready Check rebuilt after vodka 0.7.7's
+//! System page, GPL-3.0-or-later, on the owner's word): the graphics card,
+//! the overlays (RTSS, MSI Afterburner), the replacement shaders against
+//! this program's own pack (with Restore) and the memory beside the disk
+//! are checked again; "Graphics card for the game" is vodka's "GPU used by
+//! <program>"; a page file set but not yet in use is said so; and each
+//! Windows setting a fix changes is kept for Undo. vodka's settings-for-VRAM
+//! preset is `super::recommend`'s, applied only by the player's Apply.
+//!
+//! Not ported: its warning that AMD cards are untested
 //! (both engines play on them here) and its save import. Its game files check
 //! names no file here: the folder is whole when its manifest names the
 //! executable (`super::whole`).
@@ -55,6 +63,9 @@ use super::health::Summary;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Level {
     Good,
+    /// Said for what it is, nothing to fix (grey; vodka's `Info`,
+    /// 2026-12-18): counted with the passed ones.
+    Info,
     /// Worth fixing; does not stop a run (amber).
     Recommended,
     /// Stops a run or will very likely break it (red).
@@ -66,6 +77,7 @@ impl Level {
     pub(super) fn word(self) -> &'static str {
         t(match self {
             Level::Good => "launcher.checks.level.good",
+            Level::Info => "launcher.checks.level.info",
             Level::Recommended => "launcher.checks.level.recommended",
             Level::Problem => "launcher.checks.level.problem",
         })
@@ -76,6 +88,12 @@ impl Level {
 /// 2026-12-11: the user asked for those four checks to go.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Id {
+    /// The graphics card itself, its overlays and the replacement shaders
+    /// (back on 2026-12-18, the launcher revamp after vodka 0.7.7's System
+    /// page, on the owner's word).
+    Card,
+    Overlays,
+    Shaders,
     Driver,
     PageFile,
     ShaderHeap,
@@ -127,12 +145,15 @@ pub(super) enum Fix {
     PowerPlan,
     /// A page opened (a maker's drivers): changes nothing.
     Open(Page),
+    /// The replacement shaders written out again whole from this program's
+    /// own pack (2026-12-18, vodka 0.7.7's "Restore"; no administrator).
+    Shaders,
 }
 
 impl Fix {
     /// Every fix there is, for the page to number its buttons by
     /// ([`Fix::index`]). (Eight since Windows Update's page went, 2026-12-11.)
-    pub(super) const ALL: [Fix; 8] = [
+    pub(super) const ALL: [Fix; 9] = [
         Fix::PageFile,
         Fix::Scheduling,
         Fix::ShaderHeap,
@@ -141,6 +162,7 @@ impl Fix {
         Fix::PowerPlan,
         Fix::Open(Page::NvidiaDrivers),
         Fix::Open(Page::AmdDrivers),
+        Fix::Shaders,
     ];
 
     /// Its place in [`Fix::ALL`].
@@ -154,6 +176,7 @@ impl Fix {
             Fix::PowerPlan => 5,
             Fix::Open(Page::NvidiaDrivers) => 6,
             Fix::Open(Page::AmdDrivers) => 7,
+            Fix::Shaders => 8,
         }
     }
 
@@ -163,10 +186,11 @@ impl Fix {
             Fix::PageFile => "launcher.checks.fix.page_file",
             Fix::Scheduling => "launcher.checks.fix.hags",
             Fix::ShaderHeap => "launcher.checks.fix.heap",
-            Fix::GpuChoice => "launcher.checks.fix.gpu",
+            Fix::GpuChoice => "launcher.checks.fix.gpu_pref",
             Fix::GameMode => "launcher.checks.fix.game_mode",
             Fix::PowerPlan => "launcher.checks.fix.power",
             Fix::Open(_) => "launcher.checks.fix.driver",
+            Fix::Shaders => "launcher.checks.fix.shaders",
         })
     }
 
@@ -212,6 +236,7 @@ impl Fix {
             Fix::GpuChoice => t("launcher.checks.does.gpu").to_owned(),
             Fix::GameMode => t("launcher.checks.does.game_mode").to_owned(),
             Fix::PowerPlan => t("launcher.checks.does.power").to_owned(),
+            Fix::Shaders => t("launcher.checks.does.shaders").to_owned(),
             Fix::Open(_) => String::new(),
         }
     }
@@ -236,6 +261,10 @@ pub(super) fn question(fixes: &[Fix]) -> Option<String> {
     }
     if changing.iter().any(|f| f.restart()) {
         text.push_str(&format!("\n{}", t("launcher.checks.ask.restart")));
+    }
+    // 2026-12-18: what Undo can put back.
+    if changing.iter().any(|f| !matches!(f, Fix::ShaderHeap | Fix::Shaders)) {
+        text.push_str(&format!("\n{}", t("launcher.checks.ask.undo")));
     }
     text.push_str(&format!("\n\n{}", t("launcher.checks.ask.go")));
     Some(text)
@@ -398,7 +427,7 @@ pub(super) fn apply(window: HWND, c: &Choices, fixes: &[Fix]) -> bool {
     }
     let (target, c) = (window as usize, c.clone());
     let started = std::thread::Builder::new().name("pc-checks-fix".to_owned()).spawn(move || {
-        let (why, page) = make(&changing, &c, target as HWND);
+        let (why, page, read_back) = make(&changing, &c, target as HWND);
         let found = all(&facts(&c, false));
         // A fix is made when its check no longer offers it. The page file's
         // since 2026-12-17 when its setting read back as asked ([`make`]):
@@ -411,7 +440,14 @@ pub(super) fn apply(window: HWND, c: &Choices, fixes: &[Fix]) -> bool {
         };
         let left = changing.iter().filter(|f| !made(f)).count();
         let restart = changing.iter().any(|f| f.restart() && !(*f == Fix::PageFile && page == Some(PageOutcome::Holds)));
-        let told = said(changing.len(), left, restart, why);
+        let mut told = said(changing.len(), left, restart, why);
+        // 2026-12-18 (the launcher revamp: "says it changed but does not"):
+        // the page file's setting as read back from Windows after the run,
+        // and whether Windows uses it now or after a restart, said as such.
+        if let Some(outcome) = page {
+            told.text.push(' ');
+            told.text.push_str(&page_told(outcome, read_back.as_deref()));
+        }
         {
             let mut r = cache();
             r.checks = found;
@@ -436,6 +472,18 @@ fn said(asked: usize, left: usize, restart: bool, why: Option<String>) -> Said {
         0 => Said { ok: true, text: t("launcher.checks.done.ok").to_owned() },
         n if n < asked => Said { ok: false, text: tf("launcher.checks.done.some", &[&why]) },
         _ => Said { ok: false, text: tf("launcher.checks.done.none", &[&why]) },
+    }
+}
+
+/// What the page says of the page file after its fix (2026-12-18): the
+/// setting read back from Windows, and when Windows uses it.
+fn page_told(outcome: PageOutcome, read_back: Option<&str>) -> String {
+    let read = read_back.and_then(page_entries).map(|e| e.join(", ")).filter(|e| !e.is_empty());
+    let read = read.unwrap_or_else(|| t("launcher.checks.page_file.unreadable").to_owned());
+    match outcome {
+        PageOutcome::Holds => tf("launcher.checks.page_file.read_holds", &[&read]),
+        PageOutcome::Pending => tf("launcher.checks.page_file.read_pending", &[&read]),
+        PageOutcome::NotHeld => tf("launcher.checks.page_file.read_not_held", &[&read]),
     }
 }
 
@@ -528,6 +576,12 @@ struct Facts {
     /// The memory's speed now and the speed it is rated for (MT/s), where
     /// it runs below it (`crate::advisor`).
     ram_speed: Option<(u16, u16)>,
+    /// The replacement shaders against this program's pack (2026-12-18):
+    /// `None` none carried, `Some(None)` not unpacked yet, else the files,
+    /// changed, missing and foreign ones.
+    shaders: Option<Option<(usize, usize, usize, usize)>>,
+    /// The engine program's file name, for "GPU used by" (2026-12-18).
+    engine_exe: Option<String>,
 }
 
 /// What holds the PC's speed back to save power.
@@ -564,6 +618,9 @@ fn all(f: &Facts) -> Vec<Check> {
     let nvidia = f.maker == Maker::NvidiaRtx;
     let adapter = f.adapter();
     let mut out = Vec::new();
+    // vodka 0.7.7's order (2026-12-18): the shaders, the card, its driver.
+    out.extend(f.shaders.map(shaders));
+    out.extend(f.card.as_ref().map(|(_, name, vram)| card(f.maker, name, *vram)));
     if let Some((_, name, _)) = &f.card {
         out.extend(match f.maker {
             Maker::NvidiaRtx => adapter.and_then(|a| nvidia_driver(a.driver)),
@@ -580,16 +637,74 @@ fn all(f: &Facts) -> Vec<Check> {
         Maker::Amd => Some(amd_cache(f.amd_cache_off, f.cache_bytes)),
         Maker::Other => None,
     });
-    out.extend(gpu_choice(f.adapters.len(), &f.gpu_choice));
+    let exe = f.engine_exe.as_deref().unwrap_or(if f.cmac { "cmac.exe" } else { "mudskipper.exe" });
+    out.extend(gpu_choice(f.adapters.len(), &f.gpu_choice).map(|mut k| {
+        k.name = tf("launcher.checks.name.gpu_pref", &[&exe]);
+        k
+    }));
     let dlss_g = nvidia && f.card.as_ref().is_none_or(|(_, name, _)| super::cmac::runs_dlss_g(name));
     out.extend(scheduling(adapter.and_then(|a| a.hags), f.hags_setting, nvidia, dlss_g));
     out.push(game_mode(f.game_mode_off));
     out.extend(f.power.as_ref().map(power));
     out.extend(game(f.game));
     out.push(remappers(&f.running));
+    out.push(overlays(&f.running));
     out.extend(memory_speed(f.ram_speed));
-    out.extend(disk(f.cache_drive.and_then(|d| Some((d, f.free_on(d)?)))));
+    out.extend(disk(f.cache_drive.and_then(|d| Some((d, f.free_on(d)?)))).map(|k| with_memory(k, f.ram)));
     out
+}
+
+/// The graphics card (vodka's "Graphics card", 2026-12-18): its name and
+/// memory; good on an NVIDIA RTX or AMD card, the engines' two, else said.
+fn card(maker: Maker, name: &str, vram: u64) -> Check {
+    const NAME: &str = "launcher.checks.name.card";
+    let gb = (vram + GB / 2) / GB;
+    match maker {
+        Maker::NvidiaRtx | Maker::Amd => check(Id::Card, NAME, Level::Good, tf("launcher.checks.card.ok", &[&name, &gb]), None),
+        Maker::Other => check(Id::Card, NAME, Level::Recommended, tf("launcher.checks.card.other", &[&name, &gb]), None),
+    }
+}
+
+/// Overlays that hook the game's frames (vodka's list).
+const OVERLAYS: [(&str, &str); 2] = [("rtss.exe", "RivaTuner Statistics Server"), ("msiafterburner.exe", "MSI Afterburner")];
+
+fn overlays(running: &[String]) -> Check {
+    const NAME: &str = "launcher.checks.name.overlays";
+    let found = found_in(&OVERLAYS, running);
+    if found.is_empty() {
+        check(Id::Overlays, NAME, Level::Good, t("launcher.checks.overlays.none").to_owned(), None)
+    } else {
+        check(Id::Overlays, NAME, Level::Recommended, tf("launcher.checks.overlays.found", &[&found.join(", ")]), None)
+    }
+}
+
+/// The replacement shaders the engine reads against this program's pack
+/// (vodka's "Shader replacements"): `None` not unpacked yet, else the
+/// files, changed, missing and foreign ones.
+fn shaders(audit: Option<(usize, usize, usize, usize)>) -> Check {
+    const NAME: &str = "launcher.checks.name.shaders";
+    match audit {
+        None => check(Id::Shaders, NAME, Level::Info, t("launcher.checks.shaders.later").to_owned(), None),
+        Some((files, 0, 0, 0)) => check(Id::Shaders, NAME, Level::Good, tf("launcher.checks.shaders.ok", &[&files]), None),
+        Some((_, changed, missing, foreign)) => {
+            check(Id::Shaders, NAME, Level::Problem, tf("launcher.checks.shaders.differ", &[&changed, &missing, &foreign]), Some(Fix::Shaders))
+        }
+    }
+}
+
+/// vodka's "Memory and disk" (2026-12-18): the PC's memory beside the free
+/// space; under 15 GB of memory is worth a look.
+fn with_memory(mut disk: Check, ram: Option<u64>) -> Check {
+    disk.name = t("launcher.checks.name.memory_disk").to_owned();
+    let Some(ram) = ram.filter(|&r| r > 0) else { return disk };
+    let gb = (ram + GB / 2) / GB;
+    if ram < 15 * GB {
+        disk.found = format!("{} {}", tf("launcher.checks.memory.low", &[&gb]), disk.found);
+        disk.level = disk.level.max(Level::Recommended);
+    } else {
+        disk.found = format!("{} {}", tf("launcher.checks.memory.ok", &[&gb]), disk.found);
+    }
+    disk
 }
 
 /// Whether Game Mode is off, from its two values of the registry
@@ -845,7 +960,12 @@ fn page_file(setting: Option<&str>, ram: u64, now: Option<u64>, system: char, fr
         }
         Paging::Custom(first, most) => {
             let all = (ram + (most << 20)) / GB;
-            if first >= PAGE_FLOOR_MB && most >= PAGE_FLOOR_MB {
+            // 2026-12-18 ("says it changed but does not"): the setting is
+            // what Windows makes at its next start; where the page file in
+            // use is still smaller, it is said so, not passed.
+            if first >= PAGE_FLOOR_MB && now > 0 && (now >> 20) + 1024 < first {
+                check(Id::PageFile, NAME, Level::Recommended, tf("launcher.checks.page_file.pending", &[&most, &(now >> 20)]), None)
+            } else if first >= PAGE_FLOOR_MB && most >= PAGE_FLOOR_MB {
                 check(Id::PageFile, NAME, Level::Good, tf("launcher.checks.page_file.custom_ok", &[&most]), None)
             } else if most >= PAGE_FLOOR_MB {
                 short(Level::Recommended, tf("launcher.checks.page_file.custom_grows", &[&first, &most]))
@@ -937,11 +1057,11 @@ fn gpu_choice(chips: usize, set: &[Option<String>]) -> Option<Check> {
     }
     let asks = |preference: u32| move |v: &Option<String>| v.as_deref().is_some_and(|v| asks_for(v, preference));
     Some(if set.iter().all(asks(2)) {
-        check(Id::GpuChoice, NAME, Level::Good, tf("launcher.checks.gpu.ok", &[&chips]), None)
+        check(Id::GpuChoice, NAME, Level::Good, t("launcher.checks.gpu_pref.ok").to_owned(), None)
     } else if set.iter().any(asks(1)) {
-        check(Id::GpuChoice, NAME, Level::Problem, t("launcher.checks.gpu.saving").to_owned(), Some(Fix::GpuChoice))
+        check(Id::GpuChoice, NAME, Level::Problem, t("launcher.checks.gpu_pref.saving").to_owned(), Some(Fix::GpuChoice))
     } else {
-        check(Id::GpuChoice, NAME, Level::Recommended, tf("launcher.checks.gpu.unset", &[&chips]), Some(Fix::GpuChoice))
+        check(Id::GpuChoice, NAME, Level::Recommended, t("launcher.checks.gpu_pref.unset").to_owned(), Some(Fix::GpuChoice))
     })
 }
 
@@ -1130,7 +1250,26 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         ),
         power: power_now(),
         ram_speed: crate::advisor::ram_below_rated(),
+        shaders: shader_audit(cmac),
+        engine_exe: programs.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
         adapters,
+    }
+}
+
+/// [`Facts::shaders`] read now (2026-12-18).
+fn shader_audit(cmac: bool) -> Option<Option<(usize, usize, usize, usize)>> {
+    let home = super::home().ok()?;
+    let carried = super::cmac::pack::carried(&home)[if cmac { 0 } else { 3 }].0;
+    if !carried {
+        return None;
+    }
+    match super::cmac::pack::audit_shaders(&home, cmac) {
+        Ok(Some(a)) => Some(Some((a.files, a.changed.len(), a.missing.len(), a.foreign.len()))),
+        Ok(None) => Some(None),
+        Err(e) => {
+            tracing::warn!("shader audit: {e:#}");
+            None
+        }
     }
 }
 
@@ -1627,11 +1766,12 @@ const PAGE_SCRIPT: &str = concat!(
     "$cs=Get-CimInstance -ClassName Win32_ComputerSystem;",
     "$auto=[bool]$cs.AutomaticManagedPagefile;",
     "$touched=$true;",
-    "if($auto){Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}};",
+    // (`$keep`: Undo putting back Windows' own sizing, 2026-12-18.)
+    "if($auto -and -not $keep){Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}};",
     "New-ItemProperty -LiteralPath $k -Name PagingFiles -PropertyType MultiString -Value $want -Force|Out-Null;",
     "$got=[string[]](Get-Item -LiteralPath $k).GetValue('PagingFiles');",
     "if(($got -join '|') -cne ($want -join '|')){throw 'PagingFiles read back'};",
-    "if((Get-CimInstance -ClassName Win32_ComputerSystem).AutomaticManagedPagefile){throw 'AutomaticManagedPagefile read back'}",
+    "if(-not $keep -and (Get-CimInstance -ClassName Win32_ComputerSystem).AutomaticManagedPagefile){throw 'AutomaticManagedPagefile read back'}",
     "}catch{$r=$r -bor 2;",
     "if($touched){try{",
     "if($auto){Set-CimInstance -InputObject (Get-CimInstance -ClassName Win32_ComputerSystem) -Property @{AutomaticManagedPagefile=$true}};",
@@ -1764,11 +1904,24 @@ fn page_outcome(before: &[String], wanted: &[String], read_back: Option<&str>, i
 /// waits): why one was not made, where Windows said (`None`: all asked for
 /// were tried; the look afterwards says what holds), and, where the page
 /// file was asked for, its setting read back ([`PageOutcome`], 2026-12-17).
-fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<PageOutcome>) {
+fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<PageOutcome>, Option<String>) {
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("System32");
     // (`cmac::elevated`'s words for Windows' prompt answered No.)
     let declined = |why: String| if why.contains("No was said") { t("launcher.checks.why.declined").to_owned() } else { why };
     let mut why = None;
+    // 2026-12-18: each Windows setting as it is before it is changed, kept
+    // for Undo (the first value kept wins: Undo puts back the PC's own).
+    remember(fixes, c);
+    if fixes.contains(&Fix::Shaders) {
+        let restored = super::home().map_err(|e| format!("{e:#}")).and_then(|home| {
+            let name = if super::cmac::chosen(c) { "cmac" } else { "rt" };
+            super::cmac::pack::restore(&home, name).map_err(|e| format!("{e:#}"))
+        });
+        if let Err(e) = restored {
+            tracing::warn!("restoring the replacement shaders: {e}");
+            why = Some(e);
+        }
+    }
     if fixes.contains(&Fix::GpuChoice) {
         for exe in engine_programs(super::cmac::chosen(c)) {
             let name = exe.to_string_lossy();
@@ -1826,9 +1979,11 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<Pag
     }
     // The page file's setting read back here too, before anything is
     // reported (2026-12-17): requested against what is in use now.
+    let mut read_back = None;
     let page = fixes.contains(&Fix::PageFile).then(|| {
         let Some(plan) = &planned else { return PageOutcome::NotHeld };
         let read = super::cmac::paging_files();
+        read_back.clone_from(&read);
         let existing = reg_bytes(HKEY_LOCAL_MACHINE, MEMORY_MANAGEMENT, "ExistingPageFiles").map(|b| multi_text(&b));
         let now_mb = memory_now().map(|(_, page)| page >> 20);
         let outcome = page_outcome(&plan.before, &plan.wanted, read.as_deref(), existing.as_deref().zip(now_mb));
@@ -1838,7 +1993,266 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<Pag
         );
         outcome
     });
-    (why, page)
+    (why, page, read_back)
+}
+
+// ---- Undo (2026-12-18, the launcher revamp) ------------------------------
+//
+// Before a fix changes a Windows setting, the setting as it is is kept in
+// `pc-undo.txt` in the launcher's home: a line `what<TAB>value` each. Undo
+// puts back each one kept (the page file and GPU scheduling in one
+// administrator's run, as their fix), reads the checks again and forgets
+// them. The shader heap (cmac's driver profile) and the shaders' restore
+// keep nothing: the first has no earlier value to put back but the driver's
+// own, the second puts back this program's own files.
+
+/// Where the values for Undo are kept.
+fn undo_file() -> Option<PathBuf> {
+    super::home().ok().map(|h| h.join("pc-undo.txt"))
+}
+
+/// The values kept for Undo, in their order.
+fn kept_in(text: &str) -> Vec<(String, String)> {
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
+}
+
+/// `kept` with `key` set to `value` unless it is kept already.
+fn keep_first(kept: &mut Vec<(String, String)>, key: String, value: String) {
+    if !kept.iter().any(|(k, _)| *k == key) {
+        kept.push((key, value));
+    }
+}
+
+/// The values `fixes` will change, as they are now, added to the Undo file.
+fn remember(fixes: &[Fix], c: &Choices) {
+    let Some(file) = undo_file() else { return };
+    let mut kept = kept_in(&std::fs::read_to_string(&file).unwrap_or_default());
+    let dword = |v: Option<u32>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
+    for fix in fixes {
+        match fix {
+            Fix::GpuChoice => {
+                for exe in engine_programs(super::cmac::chosen(c)) {
+                    let name = exe.to_string_lossy().into_owned();
+                    let now = reg_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &name).unwrap_or_else(|| "-".to_owned());
+                    keep_first(&mut kept, format!("gpu:{name}"), now);
+                }
+            }
+            Fix::GameMode => {
+                let (auto, allow) = (reg_dword(HKEY_CURRENT_USER, GAME_BAR, "AutoGameModeEnabled"), reg_dword(HKEY_CURRENT_USER, GAME_BAR, "AllowAutoGameMode"));
+                keep_first(&mut kept, "game_mode".into(), format!("{}|{}", dword(auto), dword(allow)));
+            }
+            Fix::PowerPlan => {
+                if let Some(plan) = active_plan() {
+                    keep_first(&mut kept, "power".into(), format!("{:032x}", guid_u128(&plan)));
+                }
+            }
+            Fix::PageFile => {
+                if let Some(entries) = super::cmac::paging_files().as_deref().and_then(page_entries) {
+                    keep_first(&mut kept, "page_file".into(), entries.join("|"));
+                }
+            }
+            Fix::Scheduling => keep_first(&mut kept, "hags".into(), dword(reg_dword(HKEY_LOCAL_MACHINE, GRAPHICS_DRIVERS, "HwSchMode"))),
+            Fix::ShaderHeap | Fix::Shaders | Fix::Open(_) => {}
+        }
+    }
+    let text: String = kept.iter().map(|(k, v)| format!("{k}\t{v}\r\n")).collect();
+    if let Err(e) = std::fs::write(&file, text) {
+        tracing::warn!("keeping the settings for Undo: {e}");
+    }
+}
+
+/// What Undo would put back, a line each for the question asked first;
+/// empty where nothing is kept.
+pub(super) fn undoable() -> Vec<String> {
+    let kept = undo_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| kept_in(&t)).unwrap_or_default();
+    undo_lines(&kept)
+}
+
+fn undo_lines(kept: &[(String, String)]) -> Vec<String> {
+    kept.iter()
+        .filter_map(|(k, v)| {
+            Some(match k.as_str() {
+                "page_file" => tf("launcher.checks.undo.page_file", &[&v.replace('|', ", ")]),
+                "hags" => t("launcher.checks.undo.hags").to_owned(),
+                "game_mode" => t("launcher.checks.undo.game_mode").to_owned(),
+                "power" => t("launcher.checks.undo.power").to_owned(),
+                k if k.starts_with("gpu:") => tf("launcher.checks.undo.gpu", &[&Path::new(&k[4..]).file_name()?.to_string_lossy()]),
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+/// The question asked before Undo; `None` where nothing is kept.
+pub(super) fn undo_question() -> Option<String> {
+    let lines = undoable();
+    if lines.is_empty() {
+        return None;
+    }
+    let mut text = t("launcher.checks.undo.intro").to_owned();
+    text.push('\n');
+    for line in &lines {
+        text.push_str(&format!("\n\u{2022} {line}"));
+    }
+    text.push_str(&format!("\n\n{}", t("launcher.checks.ask.go")));
+    Some(text)
+}
+
+/// The administrator's run of Undo: the page file put back as `plan` asks
+/// (Windows' own sizing kept where it asks for it), and GPU scheduling set
+/// back (`Some(None)`: its value taken out, as before the fix).
+fn undo_script(plan: Option<&PagePlan>, hags: Option<Option<u32>>) -> Option<String> {
+    let mut parts = vec!["$ErrorActionPreference='Stop'".to_owned(), "$r=0".to_owned()];
+    if let Some(plan) = plan {
+        let wanted = plan.wanted.iter().map(|e| ps_quoted(e)).collect::<Option<Vec<_>>>()?;
+        parts.push(format!("$k={}", ps_quoted(&format!("HKLM:\\{MEMORY_MANAGEMENT}"))?));
+        parts.push(format!("$want=[string[]]@({})", wanted.join(",")));
+        if plan.wanted.iter().any(|e| e.starts_with('?')) {
+            parts.push("$keep=$true".to_owned());
+        }
+        parts.push(PAGE_SCRIPT.to_owned());
+    }
+    if let Some(hags) = hags {
+        let key = ps_quoted(&format!("HKLM:\\{GRAPHICS_DRIVERS}"))?;
+        let set = match hags {
+            Some(v) => format!("New-ItemProperty -LiteralPath {key} -Name HwSchMode -PropertyType DWord -Value {v} -Force|Out-Null"),
+            None => format!("Remove-ItemProperty -LiteralPath {key} -Name HwSchMode -ErrorAction SilentlyContinue"),
+        };
+        parts.push(format!("try{{{set}}}catch{{$r=$r -bor {RUN_SCHEDULING_FAILED}}}"));
+    }
+    if parts.len() == 2 {
+        return None;
+    }
+    parts.push("exit $r".to_owned());
+    Some(parts.join(";"))
+}
+
+/// Puts back every value kept for Undo on a worker thread, then looks again
+/// and says what came of it. False where a look or a fix runs.
+pub(super) fn undo(window: HWND, c: &Choices) -> bool {
+    {
+        let mut r = cache();
+        if r.looking || r.fixing {
+            return false;
+        }
+        r.fixing = true;
+        r.said = None;
+    }
+    let (target, c) = (window as usize, c.clone());
+    let started = std::thread::Builder::new().name("pc-checks-undo".to_owned()).spawn(move || {
+        let file = undo_file();
+        let kept = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| kept_in(&t)).unwrap_or_default();
+        let mut left: Vec<(String, String)> = Vec::new();
+        let parse = |v: &str| v.parse::<u32>().ok();
+        let mut plan = None;
+        let mut hags = None;
+        for (k, v) in &kept {
+            let done = match k.as_str() {
+                k if k.starts_with("gpu:") => {
+                    if v == "-" { delete_value(HKEY_CURRENT_USER, GPU_PREFERENCES, &k[4..]) } else { set_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &k[4..], v) }
+                }
+                "game_mode" => {
+                    let (auto, allow) = v.split_once('|').unwrap_or((v, "-"));
+                    let put = |name: &str, value: Option<u32>| match value {
+                        Some(n) => set_dword(HKEY_CURRENT_USER, GAME_BAR, name, n),
+                        None => delete_value(HKEY_CURRENT_USER, GAME_BAR, name),
+                    };
+                    put("AutoGameModeEnabled", parse(auto)).and(put("AllowAutoGameMode", parse(allow)))
+                }
+                "power" => u128::from_str_radix(v, 16).map_err(|e| e.to_string()).and_then(|n| set_plan(&Guid::from_u128(n))),
+                "page_file" => {
+                    plan = super::cmac::paging_files()
+                        .as_deref()
+                        .and_then(page_entries)
+                        .map(|before| PagePlan { before, wanted: v.split('|').map(str::to_owned).collect() });
+                    continue;
+                }
+                "hags" => {
+                    hags = Some(parse(v));
+                    continue;
+                }
+                _ => continue,
+            };
+            if done.is_err() {
+                left.push((k.clone(), v.clone()));
+            }
+        }
+        let mut why = None;
+        if let Some(script) = undo_script(plan.as_ref(), hags) {
+            let powershell = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let ran = super::cmac::elevated(&powershell, &format!("-NoLogo -NoProfile -NonInteractive -Command \"{script}\""), target as HWND);
+            let code = match ran {
+                Ok(code) => code,
+                Err(e) => {
+                    why = Some(if e.contains("No was said") { t("launcher.checks.why.declined").to_owned() } else { e });
+                    u32::MAX
+                }
+            };
+            if code == u32::MAX || code & (1 | RUN_PAGE_FAILED) != 0 {
+                left.extend(kept.iter().filter(|(k, _)| k == "page_file").cloned());
+            }
+            if code == u32::MAX || code & (1 | RUN_SCHEDULING_FAILED) != 0 {
+                left.extend(kept.iter().filter(|(k, _)| k == "hags").cloned());
+            }
+        }
+        if let Some(file) = &file {
+            let _ = if left.is_empty() { std::fs::remove_file(file) } else { std::fs::write(file, left.iter().map(|(k, v)| format!("{k}\t{v}\r\n")).collect::<String>()) };
+        }
+        let restart = kept.iter().any(|(k, _)| (k == "page_file" || k == "hags") && !left.iter().any(|(l, _)| l == k));
+        let mut told = said(kept.len(), left.len(), restart, why);
+        if left.is_empty() {
+            told.text = if restart { t("launcher.checks.undo.done_restart") } else { t("launcher.checks.undo.done") }.to_owned();
+        }
+        let found = all(&facts(&c, false));
+        {
+            let mut r = cache();
+            r.checks = found;
+            r.looked = true;
+            r.fixing = false;
+            r.said = Some(told);
+        }
+        refresh(target);
+    });
+    if started.is_err() {
+        cache().fixing = false;
+    }
+    started.is_ok()
+}
+
+/// Takes a value out of the registry (this user's); gone already is fine.
+fn delete_value(root: HKEY, key: &str, name: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::RegDeleteKeyValueW;
+    let (key, name) = (super::wide(key), super::wide(name));
+    // SAFETY: NUL-ended names.
+    let done = unsafe { RegDeleteKeyValueW(root, key.as_ptr(), name.as_ptr()) };
+    if done == 0 || done == 2 { Ok(()) } else { Err(format!("Windows error {done}")) }
+}
+
+/// The power plan in use now.
+fn active_plan() -> Option<Guid> {
+    let active = system_fn("powrprof.dll", c"PowerGetActiveScheme")?;
+    let mut scheme: *mut Guid = std::ptr::null_mut();
+    // SAFETY: powrprof's own signature; the id is given back below.
+    let read = unsafe { std::mem::transmute::<Loaded, ActiveScheme>(active)(std::ptr::null_mut(), &mut scheme) } == 0;
+    if !read || scheme.is_null() {
+        return None;
+    }
+    // SAFETY: Windows gave us the id of the plan in use, freed once.
+    let plan = unsafe { *scheme };
+    unsafe { windows_sys::Win32::Foundation::LocalFree(scheme.cast()) };
+    Some(plan)
+}
+
+fn guid_u128(g: &Guid) -> u128 {
+    (u128::from(g.data1) << 96) | (u128::from(g.data2) << 80) | (u128::from(g.data3) << 64) | u128::from(u64::from_be_bytes(g.data4))
+}
+
+/// Puts the power plan `plan` in use.
+fn set_plan(plan: &Guid) -> Result<(), String> {
+    let set = system_fn("powrprof.dll", c"PowerSetActiveScheme").ok_or_else(|| "powrprof.dll".to_owned())?;
+    // SAFETY: powrprof's own signature, with a plan id Windows gave before.
+    let done = unsafe { std::mem::transmute::<Loaded, SetScheme>(set)(std::ptr::null_mut(), plan) };
+    if done == 0 { Ok(()) } else { Err(format!("Windows error {done}")) }
 }
 
 /// Sample PCs (tests only): for this file's tests and for the pictures of
@@ -1886,6 +2300,8 @@ mod samples {
             game_mode_off: false,
             power: Some(Power { plan: Some("Balanced".into()), ..Power::default() }),
             ram_speed: None,
+            shaders: Some(Some((1460, 0, 0, 0))),
+            engine_exe: Some("cmac.exe".into()),
         }
     }
 
@@ -1901,6 +2317,7 @@ mod samples {
             nv_cache: None,
             cache_bytes: Some(3 * GB),
             gpu_choice: vec![None],
+            engine_exe: Some("mudskipper.exe".into()),
             ..nvidia_pc()
         }
     }
@@ -1918,6 +2335,9 @@ mod samples {
             heap: Some(None),
             nv_cache: Some(NvCache::Default),
             gpu_choice: vec![None],
+            // (2026-12-18: an overlay running and shader files changed.)
+            running: vec!["explorer.exe".into(), "rtss.exe".into()],
+            shaders: Some(Some((1460, 3, 1, 2))),
             ..f
         }
     }
@@ -1931,6 +2351,7 @@ mod samples {
             heap: Some(Some(2048)),
             gpu_choice: vec![Some("GpuPreference=2;".into())],
             hags_setting: Some(2),
+            shaders: Some(Some((1460, 0, 0, 0))),
             ..nvidia_pc_to_fix()
         }
     }
@@ -1948,7 +2369,8 @@ mod samples {
             // Windows sizing the page file with no room to grow it.
             paging: Some("?:\\pagefile.sys".into()),
             free: vec![('C', 12 * GB)],
-            running: vec!["ds4windows.exe".into()],
+            running: vec!["ds4windows.exe".into(), "msiafterburner.exe".into()],
+            ram: Some(12 * GB),
             game: Some(false),
             ..amd_pc()
         }
@@ -2046,7 +2468,12 @@ mod tests {
         assert_eq!(paging("C:\\pagefile.sys 4096 8192\0D:\\pagefile.sys 16384 32768\0"), Paging::Custom(20480, 40960));
         let ram = 32 * GB;
         // (Its size now: 4 GB, as Windows starts one it sizes on such a PC.)
-        let told = |s: &str, free: u64| page_file(Some(s), ram, Some(4 * GB), 'C', &[('C', free * GB)]).unwrap();
+        // (In use: its initial size, or Windows' 4 GB where it sizes it; one
+        // set larger than in use waits for a restart, 2026-12-18.)
+        let told = |s: &str, free: u64| {
+            let first = s.split_whitespace().find_map(|n| n.parse::<u64>().ok()).unwrap_or(4096);
+            page_file(Some(s), ram, Some((first << 20).max(4 * GB)), 'C', &[('C', free * GB)]).unwrap()
+        };
         // The size the fix sets (2026-12-13): 32 GB, so the two make 56 GB on
         // a PC of under 24 GB.
         assert_eq!([8, 16, 24, 32, 64].map(|gb| page_target_mb(gb * GB)), [49152, 40960, 32768, 32768, 32768]);
@@ -2175,15 +2602,16 @@ mod tests {
     #[test]
     fn an_nvidia_and_an_amd_pc_each_get_their_own_checks() {
         let nvidia = all(&nvidia_pc());
-        assert!(nvidia.iter().all(|c| c.level == Level::Good && !c.name.is_empty() && !c.found.is_empty()), "{nvidia:#?}");
-        // Eleven since the card, Windows, overlays and memory checks went
-        // (2026-12-11); none of the four is named any more.
-        assert_eq!(nvidia.len(), 11, "{nvidia:#?}");
-        let gone = ["Graphics card", "Windows", "Overlays", "Memory"];
-        assert!(nvidia.iter().all(|c| !gone.contains(&c.name.as_str())), "{nvidia:#?}");
+        assert!(nvidia.iter().all(|c| matches!(c.level, Level::Good | Level::Info) && !c.name.is_empty() && !c.found.is_empty()), "{nvidia:#?}");
+        // Fourteen since the card, overlays and shader replacement checks
+        // came back with vodka's System page (2026-12-18; memory joined the
+        // disk's); the Windows check stays gone.
+        assert_eq!(nvidia.len(), 14, "{nvidia:#?}");
+        assert!(nvidia.iter().all(|c| c.name != "Windows"), "{nvidia:#?}");
+        assert!([Id::Card, Id::Overlays, Id::Shaders].iter().all(|&id| of(&nvidia, id).is_some()), "{nvidia:#?}");
         assert!(of(&nvidia, Id::Driver).unwrap().name.contains("NVIDIA") && of(&nvidia, Id::ShaderCache).unwrap().name.contains("NVIDIA"));
         let amd = all(&amd_pc());
-        assert!(amd.iter().all(|c| c.level == Level::Good), "{amd:#?}");
+        assert!(amd.iter().all(|c| matches!(c.level, Level::Good | Level::Info)), "{amd:#?}");
         // No shader heap (NVIDIA's) and no card choice (one chip) on this one.
         assert!(of(&amd, Id::ShaderHeap).is_none() && of(&amd, Id::GpuChoice).is_none(), "{amd:#?}");
         assert!(of(&amd, Id::Driver).unwrap().name.contains("AMD") && of(&amd, Id::ShaderCache).unwrap().name.contains("AMD"));
@@ -2281,7 +2709,7 @@ mod tests {
         assert!(run.contains("'C:\\it''s\\cmac.exe'"), "{run}");
         let at = |s: &str| run.find(s).unwrap_or_else(|| panic!("{s} not in {run}"));
         assert!(at("$old=[string[]]$key.GetValue") < at("$touched=$true;") && at("$touched=$true;") < at("New-ItemProperty -LiteralPath $k"), "read before written");
-        assert!(at("if($auto){Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}}") < at("-Value $want"));
+        assert!(at("if($auto -and -not $keep){Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}}") < at("-Value $want"));
         assert!(at("throw 'PagingFiles read back'") < at("}catch{$r=$r -bor 2;"));
         assert!(at("AutomaticManagedPagefile=$true") < at("-Value $old") && at("-Value $old") < at("throw 'rollback read back'"));
         assert!(PAGE_SCRIPT.contains(&format!("-bor {RUN_PAGE_FAILED};")) && PAGE_SCRIPT.contains(&format!("-bor {RUN_PAGE_ROLLBACK_FAILED}}}")));
@@ -2322,13 +2750,63 @@ mod tests {
         assert_eq!(multi_text(&[b'C', 0, b':', 0, 0, 0]), "C:\0");
     }
 
+    /// 2026-12-18, "says it changed but does not": a page file set larger
+    /// than the one in use is not passed until Windows uses it (a restart),
+    /// and what the page says after the fix names the setting read back.
+    #[test]
+    fn a_page_file_set_but_not_in_use_is_said_so() {
+        let set = "C:\\pagefile.sys 40960 40960";
+        let pending = page_file(Some(set), 16 * GB, Some(16 * GB), 'C', &[('C', 200 * GB)]).unwrap();
+        assert_eq!((pending.level, pending.fix), (Level::Recommended, None));
+        assert!(pending.found.contains("40960") && pending.found.contains("16384"), "{}", pending.found);
+        let used = page_file(Some(set), 16 * GB, Some(40 * GB), 'C', &[('C', 200 * GB)]).unwrap();
+        assert_eq!(used.level, Level::Good);
+        let told = page_told(PageOutcome::Pending, Some("C:\\pagefile.sys 40960 40960\0D:\\pagefile.sys 0 0\0"));
+        assert!(told.contains("C:\\pagefile.sys 40960 40960, D:\\pagefile.sys 0 0") && !told.contains("launcher."), "{told}");
+        assert!(!page_told(PageOutcome::NotHeld, None).contains("launcher."));
+    }
+
+    /// Undo (2026-12-18): the first value kept wins, each line says what is
+    /// put back, and its run puts Windows' own sizing back where it was.
+    #[test]
+    fn undo_keeps_the_first_values_and_puts_them_back() {
+        let mut kept = kept_in("page_file\t?:\\pagefile.sys\r\nhags\t-\r\n");
+        keep_first(&mut kept, "page_file".into(), "C:\\pagefile.sys 1 1".into());
+        keep_first(&mut kept, "gpu:C:\\x\\cmac.exe".into(), "-".into());
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0].1, "?:\\pagefile.sys");
+        let lines = undo_lines(&kept);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| !l.contains("launcher.")) && lines[2].contains("cmac.exe"), "{lines:?}");
+        let plan = PagePlan { before: vec!["C:\\pagefile.sys 40960 40960".into()], wanted: vec!["?:\\pagefile.sys".into()] };
+        let script = undo_script(Some(&plan), Some(None)).unwrap();
+        assert!(script.contains("$keep=$true") && script.contains("Remove-ItemProperty") && script.ends_with("exit $r"), "{script}");
+        assert!(undo_script(None, None).is_none());
+        let fixed = PagePlan { before: vec![], wanted: vec!["C:\\pagefile.sys 1 1".into()] };
+        assert!(!undo_script(Some(&fixed), Some(Some(1))).unwrap().contains("$keep=$true"));
+    }
+
+    /// The checks vodka 0.7.7's System page has (2026-12-18): the card, the
+    /// overlays, the shaders, memory with the disk.
+    #[test]
+    fn the_card_overlays_shaders_and_memory_are_checked() {
+        assert_eq!(card(Maker::Other, "Intel Arc A770", 16 * GB).level, Level::Recommended);
+        assert_eq!(overlays(&["rtss.exe".into()]).level, Level::Recommended);
+        assert_eq!(overlays(&[]).level, Level::Good);
+        assert_eq!((shaders(Some((10, 1, 0, 0))).level, shaders(Some((10, 1, 0, 0))).fix), (Level::Problem, Some(Fix::Shaders)));
+        assert_eq!(shaders(None).level, Level::Info);
+        let low = with_memory(disk(Some(('C', 100 * GB))).unwrap(), Some(8 * GB));
+        assert_eq!(low.level, Level::Recommended);
+        assert!(!Fix::Shaders.admin() && !Fix::Shaders.restart());
+    }
+
     /// Every text of the checks is in the English catalog (a missing one
     /// would show its key).
     #[test]
     fn every_text_is_in_the_catalog() {
         let mut shown: Vec<String> = [nvidia_pc(), amd_pc()].iter().flat_map(all).flat_map(|c| [c.name, c.found]).collect();
-        shown.extend([Level::Good, Level::Recommended, Level::Problem].map(|l| l.word().to_owned()));
-        let fixes = [Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap, Fix::GpuChoice, Fix::GameMode, Fix::PowerPlan];
+        shown.extend([Level::Good, Level::Info, Level::Recommended, Level::Problem].map(|l| l.word().to_owned()));
+        let fixes = [Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap, Fix::GpuChoice, Fix::GameMode, Fix::PowerPlan, Fix::Shaders];
         // (Windows Update's page went with the Windows check, 2026-12-11.)
         for fix in fixes.into_iter().chain([Fix::Open(Page::AmdDrivers)]) {
             shown.push(fix.label().to_owned());
@@ -2351,7 +2829,7 @@ mod tests {
             assert!(good.looked && counts(&good.checks) == (0, 0) && fixable(&good.checks).is_empty(), "{maker:?}");
             let bad = sample(maker, 1);
             let (problems, recommended) = counts(&bad.checks);
-            assert!(problems == 1 && recommended >= 5 && fixable(&bad.checks).len() >= 2, "{maker:?}: {:#?}", bad.checks);
+            assert!(problems >= 1 && recommended >= 5 && fixable(&bad.checks).len() >= 2, "{maker:?}: {:#?}", bad.checks);
             assert!(sample(maker, 2).looking && !sample(maker, 2).looked);
             let fixed = sample(maker, 3);
             assert!(fixed.said.is_some_and(|s| s.ok) && fixable(&fixed.checks).is_empty(), "{maker:?}: {:#?}", fixed.checks);
@@ -2365,10 +2843,11 @@ mod tests {
     fn every_key_is_in_every_catalog() {
         use mudskipper_core::i18n;
         let plain = |s: &str| s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_');
-        let keys: std::collections::BTreeSet<&str> = [include_str!("pcchecks.rs"), include_str!("window/page_checks.rs")]
+        // (Since 2026-12-18 also the components' and the lower-end card's.)
+        let keys: std::collections::BTreeSet<&str> = [include_str!("pcchecks.rs"), include_str!("window/page_checks.rs"), include_str!("addons.rs"), include_str!("recommend.rs")]
             .into_iter()
             .flat_map(|source| source.split('"'))
-            .filter(|s| s.starts_with("launcher.checks.") && !s.ends_with('.') && plain(s))
+            .filter(|s| ["launcher.checks.", "launcher.parts.", "launcher.lowend.", "launcher.recommend."].iter().any(|p| s.starts_with(p)) && !s.ends_with('.') && plain(s))
             .collect();
         // (Over 100: the four checks taken out on 2026-12-11 took 17 keys.)
         assert!(keys.len() > 100 && keys.contains("launcher.checks.page.sub"), "{}", keys.len());
