@@ -251,7 +251,7 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     // Title and the line under it.
     // (A fix that simply worked says nothing: its row leaves the list,
     // 2026-12-18, the user: "remove the 'done' screen".)
-    let said = r.said.as_ref().filter(|s| !(s.ok && s.text == t("launcher.checks.done.ok")));
+    let said = r.said.as_ref().filter(|s| !(s.ok && [t("launcher.checks.done.ok"), t("launcher.checks.undo.done")].contains(&s.text.as_str())));
     let line = match (said, busy) {
         (_, true) if r.fixing => (t("launcher.checks.page.fixing_text").to_owned(), kit::SUBTEXT),
         (_, true) => (t("launcher.checks.page.checking_text").to_owned(), kit::SUBTEXT),

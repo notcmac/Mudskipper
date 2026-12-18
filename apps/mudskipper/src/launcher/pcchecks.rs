@@ -98,7 +98,6 @@ pub(super) enum Id {
     PageFile,
     ShaderHeap,
     ShaderCache,
-    GpuChoice,
     Scheduling,
     GameMode,
     Power,
@@ -565,8 +564,6 @@ struct Facts {
     amd_cache_off: bool,
     /// The driver's shader cache on disk, in bytes.
     cache_bytes: Option<u64>,
-    /// Windows' graphics setting for each program the engine runs in.
-    gpu_choice: Vec<Option<String>>,
     /// Whether the chosen game's folder is whole (`None`: none chosen).
     /// (Windows' build number went with the Windows check, 2026-12-11.)
     game: Option<bool>,
@@ -580,8 +577,6 @@ struct Facts {
     /// `None` none carried, `Some(None)` not unpacked yet, else the files,
     /// changed, missing and foreign ones.
     shaders: Option<Option<(usize, usize, usize, usize)>>,
-    /// The engine program's file name, for "GPU used by" (2026-12-18).
-    engine_exe: Option<String>,
 }
 
 /// What holds the PC's speed back to save power.
@@ -637,11 +632,10 @@ fn all(f: &Facts) -> Vec<Check> {
         Maker::Amd => Some(amd_cache(f.amd_cache_off, f.cache_bytes)),
         Maker::Other => None,
     });
-    let exe = f.engine_exe.as_deref().unwrap_or(if f.cmac { "cmac.exe" } else { "mudskipper.exe" });
-    out.extend(gpu_choice(f.adapters.len(), &f.gpu_choice).map(|mut k| {
-        k.name = tf("launcher.checks.name.gpu_pref", &[&exe]);
-        k
-    }));
+    // (The "GPU used by cmac.exe" check went on 2026-12-18, the user: "this
+    // keep popping up remve that check doesnt need to be there": the engine
+    // is unpacked to a new folder for each version, so Windows' choice for
+    // the last one never held for the next.)
     let dlss_g = nvidia && f.card.as_ref().is_none_or(|(_, name, _)| super::cmac::runs_dlss_g(name));
     out.extend(scheduling(adapter.and_then(|a| a.hags), f.hags_setting, nvidia, dlss_g));
     out.push(game_mode(f.game_mode_off));
@@ -1031,37 +1025,12 @@ fn amd_cache(off: bool, bytes: Option<u64>) -> Check {
     }
 }
 
-/// Whether a `UserGpuPreferences` value asks for the chip of `preference`
-/// (1: the power-saving one, 2: the high-performance one).
-fn asks_for(value: &str, preference: u32) -> bool {
-    value.split(';').any(|p| p.trim().eq_ignore_ascii_case(&format!("GpuPreference={preference}")))
-}
-
 /// `value` asking for the high-performance chip, its other settings kept.
 fn with_high_performance(value: &str) -> String {
     let mut parts: Vec<&str> =
         value.split(';').map(str::trim).filter(|p| !p.is_empty() && !p.to_ascii_lowercase().starts_with("gpupreference=")).collect();
     parts.push("GpuPreference=2");
     parts.iter().map(|p| format!("{p};")).collect()
-}
-
-/// On a PC with two graphics chips or more: whether Windows is told to run
-/// the engine's programs on the high-performance one (vodka: else it may
-/// pick the built-in one, very slow, or 0xC0000409). A problem where it is
-/// told to save power.
-fn gpu_choice(chips: usize, set: &[Option<String>]) -> Option<Check> {
-    const NAME: &str = "launcher.checks.name.gpu";
-    if chips < 2 || set.is_empty() {
-        return None;
-    }
-    let asks = |preference: u32| move |v: &Option<String>| v.as_deref().is_some_and(|v| asks_for(v, preference));
-    Some(if set.iter().all(asks(2)) {
-        check(Id::GpuChoice, NAME, Level::Good, t("launcher.checks.gpu_pref.ok").to_owned(), None)
-    } else if set.iter().any(asks(1)) {
-        check(Id::GpuChoice, NAME, Level::Problem, t("launcher.checks.gpu_pref.saving").to_owned(), Some(Fix::GpuChoice))
-    } else {
-        check(Id::GpuChoice, NAME, Level::Recommended, t("launcher.checks.gpu_pref.unset").to_owned(), Some(Fix::GpuChoice))
-    })
 }
 
 /// Hardware-accelerated GPU scheduling, as the display kernel says it is
@@ -1241,7 +1210,6 @@ fn facts(c: &Choices, wait: bool) -> Facts {
             Maker::Amd => folder_bytes("AMD\\DxcCache"),
             Maker::Other => None,
         },
-        gpu_choice: programs.iter().map(|exe| reg_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &exe.to_string_lossy())).collect(),
         game: Some(Path::new(c.exe.trim())).filter(|p| p.is_file()).map(super::whole),
         game_mode_off: game_mode_is_off(
             reg_dword(HKEY_CURRENT_USER, GAME_BAR, "AutoGameModeEnabled"),
@@ -1250,7 +1218,6 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         power: power_now(),
         ram_speed: crate::advisor::ram_below_rated(),
         shaders: shader_audit(cmac),
-        engine_exe: programs.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
         adapters,
     }
 }
@@ -2294,13 +2261,11 @@ mod samples {
             nv_cache: Some(NvCache::Mb(102_400)),
             amd_cache_off: false,
             cache_bytes: Some(26 * GB),
-            gpu_choice: vec![Some("GpuPreference=2;".into())],
             game: Some(true),
             game_mode_off: false,
             power: Some(Power { plan: Some("Balanced".into()), ..Power::default() }),
             ram_speed: None,
             shaders: Some(Some((1460, 0, 0, 0))),
-            engine_exe: Some("cmac.exe".into()),
         }
     }
 
@@ -2315,8 +2280,6 @@ mod samples {
             heap: None,
             nv_cache: None,
             cache_bytes: Some(3 * GB),
-            gpu_choice: vec![None],
-            engine_exe: Some("mudskipper.exe".into()),
             ..nvidia_pc()
         }
     }
@@ -2333,7 +2296,6 @@ mod samples {
             paging: Some("C:\\pagefile.sys 4096 8192".into()),
             heap: Some(None),
             nv_cache: Some(NvCache::Default),
-            gpu_choice: vec![None],
             // (2026-12-18: an overlay running and shader files changed.)
             running: vec!["explorer.exe".into(), "rtss.exe".into()],
             shaders: Some(Some((1460, 3, 1, 2))),
@@ -2348,7 +2310,6 @@ mod samples {
             // (The fix's fixed size for 16 GB of memory since 2026-12-13.)
             paging: Some("C:\\pagefile.sys 40960 40960".into()),
             heap: Some(Some(2048)),
-            gpu_choice: vec![Some("GpuPreference=2;".into())],
             hags_setting: Some(2),
             shaders: Some(Some((1460, 0, 0, 0))),
             ..nvidia_pc_to_fix()
@@ -2540,10 +2501,6 @@ mod tests {
 
     #[test]
     fn the_other_checks_say_what_they_found() {
-        assert!(gpu_choice(1, &[None]).is_none());
-        assert_eq!(gpu_choice(2, &[None]).unwrap().fix, Some(Fix::GpuChoice));
-        assert_eq!(gpu_choice(2, &[Some("GpuPreference=2;".into())]).unwrap().level, Level::Good);
-        assert_eq!(gpu_choice(2, &[Some("GpuPreference=1;".into())]).unwrap().level, Level::Problem);
         assert_eq!(shader_heap(Some(Some(2048))).unwrap().level, Level::Good);
         assert_eq!(shader_heap(Some(None)).unwrap().fix, Some(Fix::ShaderHeap));
         assert!(shader_heap(None).is_none());
@@ -2605,8 +2562,8 @@ mod tests {
         // Thirteen since the card and shader replacement checks came back
         // with vodka's System page (2026-12-18; memory joined the disk's);
         // the overlays are a line of information only while one runs, and
-        // the Windows check stays gone.
-        assert_eq!(nvidia.len(), 13, "{nvidia:#?}");
+        // the Windows check stays gone, and the GPU choice went (2026-12-18).
+        assert_eq!(nvidia.len(), 12, "{nvidia:#?}");
         assert!(nvidia.iter().all(|c| c.name != "Windows"), "{nvidia:#?}");
         assert!(of(&nvidia, Id::Overlays).is_none(), "{nvidia:#?}");
         assert!([Id::Card, Id::Shaders].iter().all(|&id| of(&nvidia, id).is_some()), "{nvidia:#?}");
@@ -2614,7 +2571,7 @@ mod tests {
         let amd = all(&amd_pc());
         assert!(amd.iter().all(|c| matches!(c.level, Level::Good | Level::Info)), "{amd:#?}");
         // No shader heap (NVIDIA's) and no card choice (one chip) on this one.
-        assert!(of(&amd, Id::ShaderHeap).is_none() && of(&amd, Id::GpuChoice).is_none(), "{amd:#?}");
+        assert!(of(&amd, Id::ShaderHeap).is_none(), "{amd:#?}");
         assert!(of(&amd, Id::Driver).unwrap().name.contains("AMD") && of(&amd, Id::ShaderCache).unwrap().name.contains("AMD"));
         assert!(amd.iter().all(|c| !c.found.contains("DLSS") && !c.found.contains("NVIDIA")), "{amd:#?}");
         // Another maker's card has no driver or cache check.
@@ -2641,8 +2598,6 @@ mod tests {
     /// settings kept.
     #[test]
     fn the_gpu_preference_keeps_the_other_settings() {
-        assert!(asks_for("SwapEffectUpgradeEnable=1;GpuPreference=2;", 2));
-        assert!(!asks_for("GpuPreference=1;", 2) && asks_for("GpuPreference=1;", 1));
         assert_eq!(with_high_performance(""), "GpuPreference=2;");
         assert_eq!(with_high_performance("SwapEffectUpgradeEnable=1;GpuPreference=1;"), "SwapEffectUpgradeEnable=1;GpuPreference=2;");
     }
@@ -2830,7 +2785,7 @@ mod tests {
             assert!(good.looked && counts(&good.checks) == (0, 0) && fixable(&good.checks).is_empty(), "{maker:?}");
             let bad = sample(maker, 1);
             let (problems, recommended) = counts(&bad.checks);
-            assert!(problems >= 1 && recommended >= 5 && fixable(&bad.checks).len() >= 2, "{maker:?}: {:#?}", bad.checks);
+            assert!(problems >= 1 && recommended >= 4 && fixable(&bad.checks).len() >= 2, "{maker:?}: {:#?}", bad.checks);
             assert!(sample(maker, 2).looking && !sample(maker, 2).looked);
             let fixed = sample(maker, 3);
             assert!(fixed.said.is_some_and(|s| s.ok) && fixable(&fixed.checks).is_empty(), "{maker:?}: {:#?}", fixed.checks);

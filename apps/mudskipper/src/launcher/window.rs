@@ -1655,13 +1655,14 @@ fn draw_over(ui: &mut Ui, s: &State) {
     SIDE_NOW.store(side, Ordering::Relaxed);
     // (The page's area as large as the layout is now: 2026-12-11.)
     let page = page_area_at(side);
-    let mut area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
+    let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
     ui.bound(page);
     // The readiness checks, once for this paint: the bottom bar's. (No page
     // asks for its line since Home's line of state went, 2026-12-11.)
     let checks = shell::readiness(&shell::seen(s));
-    // 2026-12-17. Real progress takes precedence over the home quick links.
-    hub::banner(ui, s, &mut area);
+    // (The progress banner over the page went on 2026-12-18, the user:
+    // "remove the translating shaders at the top there": the bottom bar
+    // shows the same progress.)
     match s.page {
         Page::Home => page_home::draw(ui, area, &s.choices),
         Page::Saves | Page::Mods => library::draw(ui, area, s),
@@ -3644,7 +3645,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 SetForegroundWindow(window);
             }
             match code {
-                0 => status(window, if play { t("launcher.status.game_ended") } else { t("launcher.status.done") }),
+                // (A job that simply finished says nothing, 2026-12-18, the user:
+                // "remove the done popup after doing checks or anything".)
+                0 => status(window, if play { t("launcher.status.game_ended") } else { "" }),
                 // Cancelled, or the game's window closed while its pipelines
                 // were made (2026-12-06): what was made is kept. (Ours'
                 // English lines kept in the Mudskipper(1) merge where they

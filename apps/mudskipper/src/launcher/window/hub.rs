@@ -1,7 +1,7 @@
 //! 2026-12-17. Both vendors share the same 1.6 trial shell. Keep dialogs
 //! inside the launcher, including errors received from background jobs.
 use super::*;
-use kit::{Button, INK, LINE, ROSE, SUBTEXT, Tone};
+use kit::{Button, INK, LINE, ROSE};
 use std::cell::RefCell;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
@@ -154,44 +154,6 @@ fn restart_windows() -> std::io::Result<()> {
     } else {
         Err(std::io::Error::other(result.to_string()))
     }
-}
-
-pub(super) fn banner(ui: &mut Ui, s: &State, area: &mut Rect) {
-    let [x, y, w, _] = *area;
-    let (x, w) = (x + kit::PAGE_PAD, w - kit::PAGE_PAD * 2);
-    let at = y + 16;
-    let height = if let Some(p) = &s.progress {
-        ui.banner([x, at, w, 64], Tone::Accent);
-        ui.c.text(&p.title, [x + 18, at + 7, w - 136, 22], 15, 600, INK, LINE);
-        let percent = (100 * p.done.min(p.total))
-            .checked_div(p.total)
-            .map(|amount| format!("{amount}%"))
-            .unwrap_or_else(|| "…".into());
-        ui.c.text(
-            &percent,
-            [x + w - 118, at + 7, 96, 22],
-            15,
-            600,
-            ROSE,
-            LINE | DT_RIGHT,
-        );
-        ui.c.text(
-            &p.detail,
-            [x + 18, at + 31, w - 36, 24],
-            13,
-            400,
-            SUBTEXT,
-            LINE,
-        );
-        80
-    // (Home's row of four chips, Game, Ready Check, Shaders and Mods, went on
-    // 2026-12-18, the launcher revamp: the tabs and the bottom bar's checks
-    // say the same, and Home is the logo, the game and the updates now.)
-    } else {
-        return;
-    };
-    area[1] += height;
-    area[3] -= height;
 }
 
 struct Card {
