@@ -948,7 +948,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_NV_RDNA_FLOAT` | - | hardware-only: NVIDIA's path only (read in crates/mudskipper-shader/src/emit/lower.rs; by rule, 2026-12-07, S0.3b) |
 | `MUD_NV_SAMPLER_ORDER` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays cmac unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |
 | `MUD_NV_SHADOW_LIFT` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays cmac unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |
-| `MUD_NV_TRIAL` | - | engine-specific: off by default. Launcher passes a named one-run RTX comparison to CMAC with DLSS preset K. Review after the local NVIDIA benchmark round (launcher/cmac.rs, 2026-12-15) |
+| `MUD_NV_TRIAL` | - | engine-specific: launcher only, RTX only. Unset, Play uses build 13d's promoted candidate (r16-promoted, 2026-12-18); a named mode (environment or Extra) is passed to CMAC with DLSS preset K, and off is the ordinary launch. Review after the local NVIDIA benchmark round (launcher/cmac.rs, 2026-12-15) |
 | `MUD_NV_WC_NO_BACK` | - | hardware-only: NVIDIA's path only (read in crates/mudskipper-gpu/src/maker.rs, crates/mudskipper-gpu/src/nv/wc_no_back.rs; by rule, 2026-12-07, S0.3b) |
 | `MUD_NV_WC_NO_BACK_MIN_BYTES` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays cmac unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |
 | `MUD_NV_WC_NO_BACK_MIN_KB` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays cmac unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |

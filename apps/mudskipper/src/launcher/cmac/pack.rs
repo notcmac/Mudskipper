@@ -421,6 +421,28 @@ mod tests {
                 assert!(names.iter().any(|n| n == needed), "{needed} in the pack");
             }
             assert!(names.iter().any(|n| n.starts_with("shader-replace/")), "shaders in the pack");
+            promoted_programs_are_packed_compiled(&files);
         }
+    }
+
+    /// 2026-12-18. Every promoted program of `nvidia/cmac/shaders/promoted`
+    /// is in the pack compiled, with its `.promoted` beside it, and no shader
+    /// source is (an earlier build carried the `.hlsl` files, and cmac loaded
+    /// none of them). `build.rs` refuses such a pack too (`check_promoted`).
+    fn promoted_programs_are_packed_compiled(files: &[(Vec<&str>, &[u8])]) {
+        let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
+        assert!(!names.iter().any(|n| n.ends_with(".hlsl") || n.ends_with(".hlsli")), "a shader source in the pack");
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nvidia/cmac/shaders/promoted");
+        let mut declared = 0;
+        for source in std::fs::read_dir(&sources).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()) {
+            let Some(stem) = source.strip_suffix(".hlsl") else { continue };
+            declared += 1;
+            let program = files.iter().find(|(p, _)| p.join("/") == format!("shader-replace/promoted/{stem}.dxil"));
+            assert!(program.is_some_and(|(_, b)| b.starts_with(b"DXBC")), "{stem}.dxil compiled in the pack");
+            assert!(names.contains(&format!("shader-replace/promoted/{stem}.promoted")), "{stem}.promoted in the pack");
+        }
+        assert!(declared > 0, "no promoted program in {}", sources.display());
+        let packed = names.iter().filter(|n| n.starts_with("shader-replace/promoted/")).count();
+        assert_eq!(packed, 2 * declared, "only the promoted programs and their declarations: {names:?}");
     }
 }

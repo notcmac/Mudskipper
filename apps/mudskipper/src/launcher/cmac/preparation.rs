@@ -98,14 +98,15 @@ pub(super) fn stamp(c: &Choices, pipelines: bool) -> String {
     // 2026-12-17. CPU, queue and memory comparisons on 1.6 have identical
     // shader inputs. Avoid scanning every source again for those controls.
     // Each translation experiment still receives its own pass stamp.
-    let trial = std::env::var("MUD_NV_TRIAL").ok();
+    // 2026-12-18. The mode Play uses, the default one included. Build 13d's
+    // promoted candidate translates with another translator and passes: its own.
+    let trial = super::trial_mode(c);
     let variant = match trial.as_deref() {
         Some(name) if name.starts_with("r16-") && !pipelines => super::nv_trial(c.maker, Some(name))
             .and_then(|pairs| {
-                pairs
-                    .into_iter()
-                    .find(|(key, _)| *key == "CMAC_TRIAL_TRANSLATE")
-                    .map(|(_, value)| value.to_owned())
+                let translate = pairs.iter().find(|(key, _)| *key == "CMAC_TRIAL_TRANSLATE");
+                let translator = pairs.iter().any(|(key, _)| *key == "CMAC_SHADER_TRANSLATOR");
+                translate.map(|(_, value)| (*value).to_owned()).or_else(|| translator.then(|| name.to_owned()))
             })
             .or_else(|| Some("r16".to_owned())),
         _ => trial,

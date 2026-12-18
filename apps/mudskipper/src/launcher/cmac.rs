@@ -585,11 +585,35 @@ fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
 // engines alone. K matches the reference run and Extra still wins.
 mod trial16;
 
+/// 2026-12-18. The NVIDIA mode an RTX Play uses when none is named: build
+/// 13d's promoted candidate (`trial16`), the owner's play build on this
+/// branch. `MUD_NV_TRIAL` names another, from the environment (the trial
+/// selector) or Extra settings; `MUD_NV_TRIAL=off` is the ordinary launch
+/// with the saved settings alone, as before this default.
+pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
+
+/// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
+/// ordinary launch.
+pub(super) fn trial_mode(c: &Choices) -> Option<String> {
+    let typed = super::choices::extra(&c.extra).remove("MUD_NV_TRIAL");
+    trial_mode_of(std::env::var("MUD_NV_TRIAL").ok().as_deref(), typed.as_deref())
+}
+
+fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
+    let named = env.or(typed).map(str::trim).filter(|v| !v.is_empty());
+    match named {
+        None => Some(DEFAULT_TRIAL.to_owned()),
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "none" | "ordinary") => None,
+        Some(v) => Some(v.to_owned()),
+    }
+}
+
 // 2026-12-17. The selector only overrides a single RTX Play. The
 // active label must not follow the user into an ordinary launch.
 pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
-    match std::env::var("MUD_NV_TRIAL").ok()?.as_str() {
+    match trial_mode(c)?.as_str() {
+        "r16-promoted" => Some("1.6  /  13d Promoted  ·  uncapped"),
         "r16-best" => Some("1.6  /  3 Combined  ·  uncapped"),
         "r16-control" => Some("1.6  /  1 Control  ·  uncapped"),
         "r16-queue" => Some("1.6  /  2 Queue  ·  uncapped"),
@@ -886,7 +910,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // the protection's 2 GB texture level pool and its 5 GB of the card
     // counted on held the textures down. Typed in Extra, they still go.)
     // 2026-12-15: keep per-run comparisons out of the stored Extra field.
-    if let Some(trial) = nv_trial(c.maker, std::env::var("MUD_NV_TRIAL").ok().as_deref()) {
+    // 2026-12-18. With none named, the default mode ([`trial_mode`]).
+    if let Some(trial) = nv_trial(c.maker, trial_mode(c).as_deref()) {
         set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
         for (name, value) in trial {
             set(name, value.to_owned(), "NVIDIA benchmark trial");
@@ -2678,6 +2703,43 @@ pub(super) fn not_found(why: &str) {
 mod tests {
     use super::*;
 
+    /// 2026-12-18. Unnamed, an RTX Play gets build 13d's promoted candidate;
+    /// a named mode (environment first, then Extra) wins, and `off` is the
+    /// ordinary launch.
+    #[test]
+    fn the_promoted_candidate_is_the_default_and_others_stay_selectable() {
+        assert_eq!(trial_mode_of(None, None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(Some(" "), None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(None, Some("r16-best")).as_deref(), Some("r16-best"));
+        assert_eq!(trial_mode_of(Some("r16-control"), Some("r16-best")).as_deref(), Some("r16-control"));
+        for off in ["off", "OFF", "0", "none", "ordinary"] {
+            assert_eq!(trial_mode_of(None, Some(off)), None, "{off}");
+        }
+        assert!(nv_trial(Maker::NvidiaRtx, Some(DEFAULT_TRIAL)).is_some());
+        assert!(nv_trial(Maker::Amd, Some(DEFAULT_TRIAL)).is_none());
+        // What Play hands cmac (where no mode is named in this test's own environment).
+        if std::env::var_os("MUD_NV_TRIAL").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let shaders = dir.path().join("cmac-engine").join("0123456789abcdef").join("shader-replace");
+            let cmac = Cmac { exe: shaders.with_file_name("cmac.exe"), shaders: shaders.clone() };
+            let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            assert_eq!(trial_mode(&c).as_deref(), Some(DEFAULT_TRIAL));
+            let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
+            let get = |k: &str| env.get(k).map(String::as_str);
+            assert_eq!(get("CMAC_SHADER_REPLACE"), Some(shaders.to_str().unwrap()));
+            assert_eq!(get("CMAC_SHADER_TRANSLATOR"), Some("vodka077"));
+            assert_eq!(get("CMAC_PROMOTE_REPLACED"), Some("1"));
+            assert_eq!(get("CMAC_SHADER_OPT"), Some("0xffffffff"));
+            assert_eq!(get("CMAC_DLSS_PRESET"), Some("K"));
+            assert_eq!(get("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB"), Some("1"));
+            assert!(!menu.iter().any(|m| m.switch == "CMAC_FRAME_RATE" || m.switch == "CMAC_REFLEX"));
+            // `off` in Extra: the ordinary launch, none of the trial's switches.
+            let ordinary = Choices { extra: "MUD_NV_TRIAL=off".into(), ..c };
+            let (env, _, _) = cmac_env(&ordinary, &cmac, dir.path(), &dir.path().join("fsr"));
+            assert!(!env.contains_key("CMAC_SHADER_TRANSLATOR") && !env.contains_key("CMAC_DLSS_PRESET"));
+        }
+    }
+
     // 2026-12-15. The score cannot inherit an alternate scale or a trace.
     // 2026-12-16. Keep the main capture uncapped with the original
     // output quality. Isolate the control, fallback and optional reruns.
@@ -3229,7 +3291,8 @@ mod tests {
         let title = own.join("data").join("T");
         std::fs::create_dir_all(&title).unwrap();
         let settings = title.join("settings.ini");
-        let mut c = Choices { maker: Maker::NvidiaRtx, cap: "16.667".into(), ..Choices::default() };
+        // (The ordinary launch: the default NVIDIA mode fixes the cap itself, 2026-12-18.)
+        let mut c = Choices { maker: Maker::NvidiaRtx, cap: "16.667".into(), extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         // Nothing written by the launcher yet: its own cap stands.
         std::fs::write(&settings, "[picture]\r\nframe_rate = 120\r\n").unwrap();
         assert!(!follow_menu(&mut c, home.path()));
@@ -3277,7 +3340,16 @@ mod tests {
         let title = own.join("data").join("T");
         std::fs::create_dir_all(&title).unwrap();
         let settings = title.join("settings.ini");
-        let mut c = Choices { maker: Maker::NvidiaRtx, fsr: 1, framegen: true, framegen_times: 2, reflex: 1, ..Choices::default() };
+        // (The ordinary launch, as above, 2026-12-18.)
+        let mut c = Choices {
+            maker: Maker::NvidiaRtx,
+            fsr: 1,
+            framegen: true,
+            framegen_times: 2,
+            reflex: 1,
+            extra: "MUD_NV_TRIAL=off".into(),
+            ..Choices::default()
+        };
         std::fs::write(own.join(MENU_MARK), "frame_generation = 2x\r\nupscaler_mode = quality\r\nreflex = on\r\n").unwrap();
         std::fs::write(&settings, "[picture]\r\nframe_generation = off\r\nupscaler_mode = balanced\r\nreflex = boost\r\n").unwrap();
         assert!(follow_menu(&mut c, home.path()));
@@ -3464,8 +3536,8 @@ mod tests {
             assert_eq!(value("reflex"), Some("off"), "{maker:?}");
             assert!(!env.contains_key("CMAC_DLSS_PATH"), "{maker:?}");
         }
-        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        c.extra.clear();
+        // (The ordinary launch: the default NVIDIA mode sets Reflex itself, 2026-12-18.)
+        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");

@@ -1535,7 +1535,7 @@ CMAC_RT_SCOPED engine-specific: off by default. Order shared scratch and instanc
 CMAC_DETILE_DRAIN engine-specific: off by default. Compare frame, drain and same-frame best fit reuse of the same two texture scratch buffers. Review after upload bursts on 8 GB cards (detile_gpu.rs, 2026-12-15)
 CMAC_TRACE_WORK engine-specific: off by default. Measure translation, descriptor waits and upload fallbacks. Review after the first NVIDIA paired captures (rev3.rs, 2026-12-15)
 CMAC_TRACE_PIPELINES engine-specific: off by default. Trace pipeline keys and creation cost locally. Review after the first cold and warm cache reconciliation (pipeline/blobs.rs, 2026-12-15)
-MUD_NV_TRIAL engine-specific: off by default. Launcher passes a named one-run RTX comparison to CMAC with DLSS preset K. Review after the local NVIDIA benchmark round (launcher/cmac.rs, 2026-12-15)
+MUD_NV_TRIAL engine-specific: launcher only, RTX only. Unset, Play uses build 13d's promoted candidate (r16-promoted, 2026-12-18); a named mode (environment or Extra) is passed to CMAC with DLSS preset K, and off is the ordinary launch. Review after the local NVIDIA benchmark round (launcher/cmac.rs, 2026-12-15)
 CMAC_THIN_CORES engine-specific: cmac binds its deferred-list translator threads to the title's frame cores, off unless 1 as in vodka (cmac-gpu list/thin.rs, vodka v0.6.0 360e65a, round 6, 2026-12-11); Mudskipper has no such threads
 
 # Round 7 (2026-12-12): the CMAC Engine's new switches (nvidia/cmac, NVIDIA cards only); Mudskipper's AMD engine has none of them.

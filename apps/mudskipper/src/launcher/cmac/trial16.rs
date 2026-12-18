@@ -18,6 +18,22 @@ const MEMORY: &[Pair] = &[
 const EARLY: &[Pair] = &[("CMAC_REQUIRED_INLINE", "1")];
 const FEED: &[Pair] = &[("CMAC_FEED_SHORT_WAIT", "1")];
 const REFLECTIONS: &[Pair] = &[("CMAC_REV8", "compute,overlap")];
+/// 2026-12-18. Build 13d's candidate on top of the combined trial: the
+/// promoted bindings and the four promoted programs the pack carries in
+/// `shader-replace\promoted` (the launcher's `CMAC_SHADER_REPLACE`), vodka
+/// 0.7.7's translator for the rest. Level with vodka 0.7.7 on the owner's PC.
+const PROMOTED: &[Pair] = &[
+    ("CMAC_PROMOTE_BINDINGS", "1"),
+    ("CMAC_PROMOTE_CBV_ROWS", "1"),
+    ("CMAC_PROMOTE_TABLE_SRVS", "1"),
+    ("CMAC_SHADER_OPT", "0xffffffff"),
+    ("CMAC_LEGACY_MUL", "data"),
+    ("CMAC_PROMOTE_REPLACED", "1"),
+    ("CMAC_HEAP_PASS_OWN_SLOTS", "1"),
+    ("CMAC_CONTAINER_INDEX", "1"),
+    ("CMAC_LIGHT_ROLE_AT_MAKE", "1"),
+    ("CMAC_SHADER_TRANSLATOR", "vodka077"),
+];
 
 /// Apply after constructing the control. No duplicate key can shadow a
 /// user setting in Extra, which is still applied last by the launcher.
@@ -54,7 +70,7 @@ pub(super) fn profile(mode: &str) -> Option<Vec<Pair>> {
         "r16-bundles" => BUNDLES,
         "r16-compact" => &[("CMAC_RT_COMPACT_PREBUILT", "1")],
         "r16-workers" => &[("CMAC_TRIAL_CORES", "1"), ("CMAC_CORES_BG", "1")],
-        "r16-best" | "r16-trace" => {
+        "r16-best" | "r16-trace" | "r16-promoted" => {
             for group in [
                 QUEUE,
                 STAGED,
@@ -82,7 +98,7 @@ pub(super) fn profile(mode: &str) -> Option<Vec<Pair>> {
                     ],
                 );
             }
-            &[]
+            if mode == "r16-promoted" { PROMOTED } else { &[] }
         }
         _ => return None,
     };
@@ -114,6 +130,7 @@ fn same_picture_and_clock_for_the_control_and_candidates() {
         "compact",
         "tables",
         "bundles",
+        "promoted",
     ] {
         let v = profile(&format!("r16-{mode}")).unwrap();
         for (i, (k, _)) in v.iter().enumerate() {
@@ -137,9 +154,47 @@ fn same_picture_and_clock_for_the_control_and_candidates() {
         assert_eq!(v.contains(&("CMAC_PREP_TIMELINE", "1")), mode == "trace");
         assert_eq!(
             v.contains(&("CMAC_REFLEX", "off")),
-            matches!(mode, "queue" | "best" | "trace")
+            matches!(mode, "queue" | "best" | "trace" | "promoted")
         );
     }
     assert!(profile("r16-unknown").is_none());
     assert_eq!(profile("r16-control"), super::rev9_trial("r9-open"));
+}
+
+/// 2026-12-18. Build 13d's candidate: the combined trial the rig measured,
+/// with the promoted bindings, programs and vodka 0.7.7's translator over it.
+#[test]
+fn the_promoted_candidate_is_the_combined_trial_with_its_switches() {
+    let v = profile("r16-promoted").unwrap();
+    let best = profile("r16-best").unwrap();
+    for pair in [
+        ("CMAC_PROMOTE_BINDINGS", "1"),
+        ("CMAC_PROMOTE_CBV_ROWS", "1"),
+        ("CMAC_PROMOTE_TABLE_SRVS", "1"),
+        ("CMAC_SHADER_OPT", "0xffffffff"),
+        ("CMAC_LEGACY_MUL", "data"),
+        ("CMAC_PROMOTE_REPLACED", "1"),
+        ("CMAC_HEAP_PASS_OWN_SLOTS", "1"),
+        ("CMAC_CONTAINER_INDEX", "1"),
+        ("CMAC_LIGHT_ROLE_AT_MAKE", "1"),
+        ("CMAC_SHADER_TRANSLATOR", "vodka077"),
+        // The rig's profile under it (option3.env).
+        ("CMAC_REV9", "demand,shadows,lead"),
+        ("CMAC_REV9_DEPTH", "1"),
+        ("CMAC_REV9_MESH", "1"),
+        ("CMAC_SHARPENING", "0.2"),
+        ("CMAC_REFLEX", "off"),
+        ("CMAC_VSYNC", "0"),
+        ("CMAC_FRAME_RATE", "uncapped"),
+    ] {
+        assert!(v.contains(&pair), "{pair:?}");
+    }
+    // Everything else as the combined trial has it, and nothing of its dropped.
+    let changed = |k: &str| PROMOTED.iter().any(|p| p.0 == k);
+    for pair in &best {
+        assert!(changed(pair.0) || v.contains(pair), "{pair:?}");
+    }
+    assert_eq!(v.len(), best.len() + PROMOTED.iter().filter(|p| !best.iter().any(|b| b.0 == p.0)).count());
+    // The folder of the promoted programs is the launcher's own, not a trial value.
+    assert!(!v.iter().any(|p| p.0 == "CMAC_SHADER_REPLACE"));
 }

@@ -128,6 +128,9 @@ fn cmac_pack() {
         files.clear();
         listed.clear();
     }
+    if !listed.is_empty() {
+        check_promoted(&here.join("..").join("..").join("nvidia").join("cmac").join("shaders").join("promoted"), &shaders, &listed);
+    }
     for path in listed {
         // Its path under the folder, with `/` (the pack's separator; the
         // unpacker makes the subfolders, 2026-12-07).
@@ -141,6 +144,46 @@ fn cmac_pack() {
         files.push((format!("shader-replace/{name}"), path));
     }
     write_pack(&out, &files);
+}
+
+/// 2026-12-18. The promoted programs (`nvidia/cmac/shaders/promoted`, which
+/// cmac's build compiles into `shader-replace/promoted`) go into the pack
+/// compiled: for each source `<hash>.<stage>.hlsl` its `.dxil` (a DXBC
+/// container) and its `.promoted` beside it, and no source anywhere in the
+/// pack. An earlier build carried the `.hlsl` files instead, and cmac loaded
+/// none of them without a word (it now says `loaded=N declared=N`). The
+/// build stops here rather than pack that again.
+fn check_promoted(sources: &std::path::Path, shaders: &std::path::Path, listed: &[PathBuf]) {
+    println!("cargo:rerun-if-changed={}", sources.display());
+    let mut wrong = Vec::new();
+    for path in listed {
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("hlsl") || x.eq_ignore_ascii_case("hlsli")) {
+            wrong.push(format!("{}: a shader source, not a compiled program", path.display()));
+        }
+    }
+    let compiled = shaders.join("promoted");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(sources).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
+    names.sort();
+    for source in names {
+        let (Some(stem), Some(kind)) = (source.file_stem().and_then(|s| s.to_str()), source.extension().and_then(|e| e.to_str())) else {
+            continue;
+        };
+        let wanted = match kind {
+            "hlsl" => compiled.join(format!("{stem}.dxil")),
+            "promoted" => compiled.join(format!("{stem}.promoted")),
+            _ => continue,
+        };
+        if !listed.contains(&wanted) {
+            wrong.push(format!("{} (from {}) is not in the pack", wanted.display(), source.display()));
+        } else if kind == "hlsl" && !std::fs::read(&wanted).is_ok_and(|b| b.starts_with(b"DXBC")) {
+            wrong.push(format!("{}: not a compiled program (no DXBC container)", wanted.display()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "cmac's promoted programs are not packed compiled (build cmac in nvidia/cmac first; its build compiles them):\n{}",
+        wrong.join("\n")
+    );
 }
 
 // (LarpCity's official AMD release's pack, `cmac_amd_pack`, with CMAC for AMD's

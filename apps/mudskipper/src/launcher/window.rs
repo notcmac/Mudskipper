@@ -1416,8 +1416,9 @@ fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // persistent Settings page remains editable independently. Where a
     // manual override is present, flag it instead of promising a value.
     if super::cmac::trial_label(c).is_some() {
-        let mode = std::env::var("MUD_NV_TRIAL").unwrap_or_default();
-        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace") { "Off" } else { "On" };
+        // (2026-12-18: the default mode too, `cmac::trial_mode`.)
+        let mode = super::cmac::trial_mode(c).unwrap_or_default();
+        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted") { "Off" } else { "On" };
         let extra = c.extra.to_ascii_uppercase();
         for (row, (value, key)) in rows.iter_mut().zip([
             (if c.uses_dlss() { "DLSS Quality K" } else { "Quality" }, "CMAC_UPSCALER"),
