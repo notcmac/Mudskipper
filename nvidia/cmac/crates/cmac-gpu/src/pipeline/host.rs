@@ -2321,7 +2321,8 @@ fn the_promoted_forms_make_pipelines_under_the_root_parameters_laid_out_for_them
             ..Default::default()
         })
         .collect();
-    for hash in ["34fb51b8a0312e82", "2dc364df5d3278b8", "940c2635dc1312f4"] {
+    // (Later that day: f0c91b4d2578f5bf with them.)
+    for hash in ["34fb51b8a0312e82", "2dc364df5d3278b8", "940c2635dc1312f4", "f0c91b4d2578f5bf"] {
         let form = crate::shader_replace::promoted_form_at(&dir.join(format!("{hash}.compute.dxil"))).expect("a promoted form");
         let lists = Box::new(D3D12_DESCRIPTOR_RANGE1 {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,

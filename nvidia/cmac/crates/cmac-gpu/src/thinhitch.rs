@@ -190,7 +190,7 @@ pub(crate) fn table_waited(since: Instant) {
 #[repr(usize)]
 pub(crate) enum Part {
     Bind,
-    Set,
+    SetHeaps,
     Tables,
     Memory,
     Call,
@@ -200,11 +200,18 @@ pub(crate) enum Part {
     HeapPass,
     HeapLooks,
     Container,
+    // (Host 6, 2026-12-18: the setting split, and a draw's parts.)
+    SetRoot,
+    SetPipeline,
+    KeepPipeline,
+    Prepare,
+    Inputs,
+    Targets,
 }
-const PARTS: usize = 11;
+const PARTS: usize = 17;
 const PART_NAMES: [&str; PARTS] = [
     "bind",
-    "of bind: heaps, root signature, pipeline",
+    "of bind: SetDescriptorHeaps",
     "of bind: tables' lists",
     "of bind: title memory by address",
     "driver's draw/dispatch call",
@@ -214,6 +221,12 @@ const PART_NAMES: [&str; PARTS] = [
     "anywhere: the frame's pass over the view heap's buffer views (State::heap_buffers)",
     "of that pass: looking at the slots named",
     "anywhere: shader containers read back from disk",
+    "of bind: root signature",
+    "of bind: SetPipelineState",
+    "of bind: pipeline kept for the list",
+    "a draw's preparing (holds its bind)",
+    "of preparing: vertex and index buffers",
+    "of preparing: targets",
 ];
 
 /// Shader containers read back from disk since the last present
@@ -289,6 +302,8 @@ pub(crate) struct Chunk {
     ops: [(u32, u64, u64); OPS],
     slow: [(usize, u64, [u64; PARTS]); 4],
     slow_n: usize,
+    /// The parts of all its calls, nanoseconds (for its list's line).
+    parts: [u64; PARTS],
 }
 
 impl Chunk {
@@ -301,6 +316,7 @@ impl Chunk {
             ops: [(0, 0, 0); OPS],
             slow: [(0, 0, [0; PARTS]); 4],
             slow_n: 0,
+            parts: [0; PARTS],
         }
     }
 
@@ -309,8 +325,11 @@ impl Chunk {
             let ns = now.saturating_duration_since(since).as_nanos() as u64;
             let o = &mut self.ops[op];
             *o = (o.0 + 1, o.1 + ns, o.2.max(ns));
+            let parts = PART_NS.get();
+            for (sum, part) in self.parts.iter_mut().zip(parts) {
+                *sum += part;
+            }
             if ns >= SLOW_NS {
-                let parts = PART_NS.get();
                 if self.slow_n < self.slow.len() {
                     self.slow[self.slow_n] = (op, ns, parts);
                     self.slow_n += 1;
@@ -371,6 +390,16 @@ impl Chunk {
         s.draws += draws;
         s.chunks += 1;
         s.lanes |= 1 << lane;
+        // (Its calls by kind and their parts, for the line of the lists that took longest.)
+        if s.ops.is_empty() {
+            s.ops.resize(OPS, (0, 0));
+        }
+        for (sum, o) in s.ops.iter_mut().zip(&self.ops) {
+            *sum = (sum.0 + o.0, sum.1 + o.1);
+        }
+        for (sum, part) in s.parts.iter_mut().zip(self.parts) {
+            *sum += part;
+        }
         s.last_us = at;
         for &(op, ns, parts) in &self.slow[..self.slow_n] {
             if f.slow.len() < SLOW_MOST {
@@ -406,6 +435,11 @@ struct ListStat {
     lanes: u64,
     first_us: u64,
     last_us: u64,
+    /// Per kind of call (empty, or [`OPS`] long): calls, nanoseconds.
+    ops: Vec<(u32, u64)>,
+    /// The parts of its calls, nanoseconds ([`Part`]; they overlap as in a
+    /// slow call's).
+    parts: [u64; PARTS],
 }
 
 struct Slow {
@@ -723,9 +757,27 @@ pub(crate) fn present(dt_us: u64) {
         .take(8)
         .map(|(list, s)| {
             let on: Vec<String> = (0..LANES).filter(|i| s.lanes >> i & 1 != 0).map(lane_name).collect();
+            // A list of 5 ms or more: its heaviest kinds of call, and the parts of its calls of
+            // half a millisecond or more in all (what makes one list cost several times another).
+            let what = if s.ns >= 5_000_000 {
+                let mut kinds: Vec<(usize, (u32, u64))> = s.ops.iter().copied().enumerate().filter(|(_, o)| o.0 != 0).collect();
+                kinds.sort_unstable_by_key(|(_, o)| std::cmp::Reverse(o.1));
+                let kinds: Vec<String> =
+                    kinds.iter().take(4).map(|(i, o)| format!("{} {} calls {:.2} ms", name(*i), o.0, nms(o.1))).collect();
+                let parts: Vec<String> = s
+                    .parts
+                    .iter()
+                    .zip(PART_NAMES)
+                    .filter(|(ns, _)| **ns >= 500_000)
+                    .map(|(ns, what)| format!("{what} {:.2}", nms(*ns)))
+                    .collect();
+                format!(", its heaviest calls: {}, of them in ms [{}]", kinds.join(", "), parts.join(", "))
+            } else {
+                String::new()
+            };
             format!(
                 "list {:#x}: {:.1} ms on the clock, {:.1} on a processor, {} calls, {} draws and dispatches, {} chunks, on {}, \
-                 from {:.1} to {:.1} ms into the frame",
+                 from {:.1} to {:.1} ms into the frame{what}",
                 **list,
                 nms(s.ns),
                 cpu_ms(s.cycles),

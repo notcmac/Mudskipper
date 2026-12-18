@@ -984,6 +984,10 @@ fn take_sums(queue: usize) -> Option<QueueSums> {
 /// The name of the time on a queue between its lists ([`between`]).
 const BETWEEN: &str = "between lists";
 
+/// The name of the present's copy as its list's last mark (`crate::host`, where the copy is
+/// recorded under it): the stretch behind it holds the swap chain's present ([`Gaps`]).
+const PRESENT_COPY: &str = "layer: the present's copy";
+
 /// A list landed on a host queue: its first and last timestamp, how it was
 /// sent, and the name of its last mark.
 struct Span {
@@ -1028,6 +1032,11 @@ struct Gaps {
     /// By the same waits: how long a submission had been sent when the
     /// list ahead of it ended, of those sent before that.
     sent_lead: [Sum; 8],
+    /// Of `sent_behind`, the stretches that follow the present's copy ([`PRESENT_COPY`]): the
+    /// swap chain's present stands between the two lists there, whatever wait the next
+    /// submission was put behind (2026-12-18: the whole of what a wait for the copy queue
+    /// seemed to cost was this one stretch a frame).
+    sent_present: [Sum; 8],
     /// Before a submission's first list, when it was sent not read.
     unknown: Sum,
     /// `inside` and `sent`, by the last kind of work before the stretch.
@@ -1082,6 +1091,9 @@ fn between(queue: usize, late: u64) -> Gaps {
                 if lead < late {
                     gaps.sent_late[behind].add(s.start - cut);
                 }
+                if &*spans.last == PRESENT_COPY {
+                    gaps.sent_present[behind].add(s.start - cut);
+                }
                 s.start - cut
             };
             if had > 0 {
@@ -1126,6 +1138,7 @@ pub(crate) fn report() {
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
     let mut phases_all: Vec<(f64, f64, f64, String)> = Vec::new();
+    let mut classes = [ClassSum::default(); CLASSES.len()];
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
@@ -1152,6 +1165,12 @@ pub(crate) fn report() {
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
             }
         }
+        // 2026-12-18. And by class over all kinds of both queues (the line after the
+        // costs): the heaviest forty are a quarter of the queue's time.
+        for (name, s) in &sums {
+            classes[class_of(name)].add(ms(s.ticks) / frames, s.stretches as f64 / frames);
+        }
+        classes[CLASSES.len() - 1].add(ms(gaps.all.ticks) / frames, gaps.all.stretches as f64 / frames);
         all.extend(
             sums.into_iter()
                 .map(|(name, s)| (ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), format!("{name}{tag}"))),
@@ -1168,10 +1187,14 @@ pub(crate) fn report() {
         for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
             if s.stretches > 0 {
                 let (late, lead) = (gaps.sent_late[behind], gaps.sent_lead[behind]);
+                // The stretch behind the present apart, and what one of the others takes.
+                let present = gaps.sent_present[behind];
+                let others = s.stretches.saturating_sub(present.stretches);
                 stood.push(format!(
                     "{}{tag} {:.3} ms in {:.1} stretches, of them {:.3} ms in {:.1} before a submission sent under \
                      {SENT_LATE_MS} ms before the list ahead of it ended or after; {:.1} were sent before that, by {:.2} \
-                     ms on average and {:.2} at most",
+                     ms on average and {:.2} at most; of all of them {:.3} ms in {:.1} followed the present's copy (the \
+                     present stands there), the other {:.1} took {:.1} microseconds each",
                     behind_name(behind as u8),
                     ms(s.ticks) / frames,
                     s.stretches as f64 / frames,
@@ -1180,6 +1203,10 @@ pub(crate) fn report() {
                     lead.stretches as f64 / frames,
                     ms(lead.ticks) / lead.stretches.max(1) as f64,
                     ms(lead.longest),
+                    ms(present.ticks) / frames,
+                    present.stretches as f64 / frames,
+                    others as f64 / frames,
+                    ms(s.ticks.saturating_sub(present.ticks)) * 1e3 / others.max(1) as f64,
                 ));
             }
             gap(s, format!("{BETWEEN}: a submission sent and not begun, {}{tag}", behind_name(behind as u8)));
@@ -1227,6 +1254,14 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     ));
+    // 2026-12-18. The same time by class, over every kind and not the heaviest forty: where
+    // two engines' queues differ below the forty, this says in which class. A line of its
+    // own, so that what reads the costs line reads what it did.
+    tracing::info!(
+        "the card's time by class over all kinds (CMAC_CARD_TIMES), per frame over {frames:.0} frames as ms a frame \
+         (kinds, stretches a frame, microseconds a stretch): {}",
+        classes_said(&classes)
+    );
     // 2026-12-11 (round 3 upstream sync): upstream #3000 (Juliano Laranjeira,
     // f7a5e70d) adds the render-phase line after the costs; this tree sends the
     // costs line through logged (F2 recordings), the phase line is upstream's.
@@ -1252,6 +1287,62 @@ pub(crate) fn report() {
             stood.join("; ")
         ));
     }
+}
+
+/// 2026-12-18. The classes [`report`]'s second line sums every kind into, by the kind's
+/// name ([`class_of`]); the last is the time between lists, which is in no queue's sum.
+const CLASSES: [&str; 7] = [
+    "draws with a mesh stage",
+    "draws without one",
+    "compute",
+    "layer",
+    "list start",
+    "other",
+    "between lists (not in the queues' sums)",
+];
+
+/// One class's sums a frame: milliseconds, kinds and stretches.
+#[derive(Clone, Copy, Default)]
+struct ClassSum {
+    ms: f64,
+    kinds: u32,
+    stretches: f64,
+}
+
+impl ClassSum {
+    fn add(&mut self, ms: f64, stretches: f64) {
+        *self = ClassSum { ms: self.ms + ms, kinds: self.kinds + 1, stretches: self.stretches + stretches };
+    }
+}
+
+/// The class ([`CLASSES`]) of a kind of work by its name: a pipeline's by [`pipeline`]
+/// (draws by [`DRAWS`], a compute pipeline's programs each `compute <hash>` with or without a
+/// name before it), the layer's own by "layer: ", [`START`], and whatever else there is.
+fn class_of(name: &str) -> usize {
+    if name == "draws" || name.starts_with(DRAWS) {
+        usize::from(!name.contains("mesh "))
+    } else if name == "dispatches" || name.starts_with("compute ") || name.contains(" compute ") {
+        2
+    } else if name.starts_with("layer: ") {
+        3
+    } else if name == START {
+        4
+    } else {
+        5
+    }
+}
+
+/// [`report`]'s line of the classes: each with its milliseconds a frame, then its kinds, its
+/// stretches a frame and the microseconds of one stretch.
+fn classes_said(classes: &[ClassSum; CLASSES.len()]) -> String {
+    let said: Vec<String> = CLASSES
+        .iter()
+        .zip(classes)
+        .map(|(name, c)| {
+            format!("{name} {:.3} ({}, {:.1}, {:.2})", c.ms, c.kinds, c.stretches, c.ms * 1e3 / c.stretches.max(1e-9))
+        })
+        .collect();
+    said.join("; ")
 }
 
 /// The kinds of work the performance page shows ([`last_costs`]).
@@ -1322,7 +1413,7 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
 
 #[cfg(test)]
 mod name_tests {
-    use super::{AFTER_UPSCALER, START};
+    use super::{AFTER_UPSCALER, CLASSES, ClassSum, START, class_of, classes_said};
     use crate::ffx::Library;
 
     /// The card's time is summed by a mark's name: two kinds of work under
@@ -1349,6 +1440,35 @@ mod name_tests {
             "layer: frame generation's copy of the colour without the interface",
         ];
         assert_eq!(names, wanted);
+    }
+
+    /// 2026-12-18. Every kind of work falls in one class by its name, and the line says each
+    /// class's time, kinds, stretches and time a stretch.
+    #[test]
+    fn every_kind_of_work_is_summed_into_its_class() {
+        let kinds = [
+            ("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", 0),
+            ("draws: a name mesh 89a622617919c92a + pixel 6539386abadf88c7", 0),
+            ("draws: vertex 7affbd5bbaa830f3 + pixel 6318f669e4f17d65", 1),
+            ("draws: vertex 7affbd5bbaa830f3", 1),
+            ("draws", 1),
+            ("compute 34fb51b8a0312e82", 2),
+            ("a name compute 34fb51b8a0312e82", 2),
+            ("dispatches", 2),
+            ("layer: DLSS upscaling", 3),
+            (START, 4),
+            (AFTER_UPSCALER, 5),
+        ];
+        let mut classes = [ClassSum::default(); CLASSES.len()];
+        for (name, class) in kinds {
+            assert_eq!(class_of(name), class, "{name}");
+            classes[class].add(0.5, 2.0);
+        }
+        classes[CLASSES.len() - 1].add(2.0, 100.0);
+        let said = classes_said(&classes);
+        assert!(said.starts_with("draws with a mesh stage 1.000 (2, 4.0, 250.00); draws without one 1.500 (3, 6.0, 250.00); "), "{said}");
+        assert!(said.contains("; compute 1.500 (3, 6.0, 250.00); layer 0.500 (1, 2.0, 250.00); list start 0.500 (1, 2.0, 250.00); "), "{said}");
+        assert!(said.ends_with("; other 0.500 (1, 2.0, 250.00); between lists (not in the queues' sums) 2.000 (1, 100.0, 20.00)"), "{said}");
     }
 }
 

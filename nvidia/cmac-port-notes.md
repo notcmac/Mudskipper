@@ -6768,3 +6768,188 @@ logs of 262,144 entries in both; host copies made on the calling thread in both.
    frame (`Shadow::whole_due`), which vodka's does not have.
 4. vodka's copy lookup can fail and be tried again (`UploadUnavailable`: a first upload
    refused is not kept as a null view); ours cannot.
+
+## 2026-12-18: the hitches measured this morning, their causes and what answers each
+
+Measured on the rig by the lead and the host side (`CMAC_THIN_HITCH_MS`, `CMAC_DISPATCH_TIMES`),
+on spins of the camera in the world; nothing here was measured by this work's own runs.
+
+| what was seen | cause, as measured | what answers it | measured with the answer |
+| --- | --- | --- | --- |
+| a hitch in play at a compute pipeline's first dispatch, 14 to 50 ms on a translating thread, in groups of near-equal waits (33.0, 33.5, 32.6, 33.0 ms) | `light::scrub_after` asks the pipeline's light role once; that reads names in the program's container; the container had been let go, so `created::load_shader_bytes` read the 197 MB file of created shaders from its start, hashing every container on the way; several lists waited on the one pipeline's `OnceLock` | `CMAC_CONTAINER_INDEX=1` (host side: one seek through the file's index); `CMAC_LIGHT_ROLE_AT_MAKE=1` (this work: the role taken where the pipeline is made, while the container is held, so that nothing is read at the dispatch) | read-backs 0.3 to 1.3 ms each with the index; the role at the make not yet measured |
+| the frame of world entry, 232 to 299 ms | the heap pass (`State::heap_buffers`) looks at every slot of the heap once: 86,807 views | none yet: the walk is needed once; see the heap pass section above for the gate's design | unchanged |
+| the frame after it, 39.7 and 39.6 ms | the pass names the slots its own walk rewrote, so the next pass looks at 82,650 views again | `CMAC_HEAP_PASS_OWN_SLOTS=1` (from larpcity/larp #2839; vodka has it always) | 8.5 and 8.3 ms over 300 to 400 views, two pairs of runs |
+| "heaps, root signature, pipeline" 6 to 36 ms at some first uses (5 to 51 ms in another run) | most likely the driver's work at a pipeline's first `SetPipelineState`; not proven | `CMAC_PSO_PREBIND=1`, a trial (host side, from vodka v0.7.7's `LARP_PSO_PREBIND`) | not yet measured |
+
+With `CMAC_CONTAINER_INDEX=1` and `CMAC_HEAP_PASS_OWN_SLOTS=1` together, on the build whose
+shaders were unchanged: 7 hitch reports a spin, all at world entry and none in the spin, against
+14 to 19; longest frame 40.2 ms against 56 to 75.
+
+What it was not: the persistent tables' rewrite lock, the first suspect, did not show in the
+timings.
+
+## 2026-12-18: where the card's time stands against vodka 0.7.7, and the next steps (not written)
+
+Measured on the rig by the lead, the balcony view with the camera held. Timed runs, the
+graphics queue a frame: 18.10 ms with the first profile (promoted
+bindings, constant rows, table views), 16.81 ms with the shader passes and the data
+multiply on top (profile C), 16.63 ms with the room and the bundle as well; vodka 15.19 ms.
+About 0.8 ms of ours is the timer keeping empty lists, so the gap on the card was about 0.6 ms.
+At the smaller render scale both engines scale alike: 66.4 fps and 14.9 ms against 66.5 fps
+and 14.6 ms, the card 97 to 99% busy in both, so the frame is the card's and the gap there is
+about 0.3 ms. Build 11 with the full set held 61.0 fps at a 16.4 ms median against vodka's 62.1
+to 62.5.
+
+There is no single large item left on the card. Offline, the instructions of the programs the
+timed runs named, ours with profile C against vodka's (no switch of ours in brackets):
+
+| program | vodka | ours, C | ours, no switch |
+| --- | --- | --- | --- |
+| pixel 6539386a | 1,172 | 1,278 (109%) | 1,609 |
+| pixel 6318f669 | 1,533 | 1,739 (113%) | 2,673 |
+| pixel 48e74d16 | 4,407 | 5,109 (116%) | 6,688 |
+| pixel 94d28115 | 7,300 | 7,543 (103%) | 8,775 |
+| pixel 59b1ba49 | 1,434 | 1,503 (105%) | 7,061 |
+| pixel 398971d1 | 10,378 | 10,088 (97%) | 12,116 |
+| mesh 9b330a4c | 4,729 | 5,015 (106%) | 6,216 |
+
+Next steps, each behind its own later switch (each changes every key when on), with what is
+over vodka's count now and an estimate of the queue time, which is inference from these counts
+and not a measurement:
+
+1. Compare and select chains: select 425 against 264, fcmp 254
+   against 146 and icmp 146 against 91 on 48e74d16; select 648 against 384 and icmp 366 against
+   135 on 94d28115; select 485 against 308 on 398971d1. About 5% of those programs. 0.1 to
+   0.2 ms.
+2. Buffer loads: `rawBufferLoad` 24 against 7 on 6318f669, 19
+   against 11 on 59b1ba49. 0.05 to 0.15 ms.
+3. Views still taken from the heap by index: `createHandleFromHeap` 17 against 6 on 6539386a
+   (the largest single gap of the first timed run, 0.509 against 0.370 ms), 17 against 0 on
+   6318f669. 0.05 to 0.1 ms.
+
+Corrected later that day. (a) The two names first written beside steps 1 and 2,
+`LARP_GUARD_SELECTS` and `LARP_SMEM_VEC`, are DropItLikeItsHot's (`LARP_LMB_GUARD_SELECTS`,
+`LARP_SMEM_VEC`), not vodka's: vodka 0.7.7 has neither, and what it has for the same ends is
+its pass bits (all ported here with vodka's numbers) and the switches listed in the section on
+the replacements below. (b) The three estimates were taken from the heaviest programs alone.
+The timed pair of that morning shows the difference spread over every program's draws (12% by
+pixel program), so they are low by about the ratio of all draws to those few.
+
+The mesh fold (`CMAC_MESH_FOLD`) removes no instructions: 9b330a4c goes from 5,015 to 5,104.
+It runs one wave that loops where four ran, three of them mostly behind guards for a small
+meshlet, and drops the barrier and the group memory of 1,311 programs. Expected 0 to 0.2 ms of
+queue; not measured when this was written. Offline, the whole archive with profile C: 8,996
+mesh translations of 128 threads, 8,908 folded (all with passes by the counts, 1,311 of them
+with thread 0's counts), 88 left (83 for a quad or cross-lane wave operation, 5 for group
+memory in a shape the checks do not know); the validator's answer is the same as without the
+fold, program for program (8,694 of 8,765 mesh programs pass; the 71 that do not are refused
+for their output size either way).
+
+## 2026-12-18: the replacements against vodka 0.7.7's, and the promoted forms that were not on the rig
+
+Read only: vodka's replacement folder as built from its source at 0.7.7 against this tree's,
+both counted with `dxc -dumpbin`.
+
+- Of 92 compute replacements both carry, none is byte-identical (vodka's are compiled against
+  its own heap layout constants, ours against `view_heap_layout.hlsli` for both heap sizes), six
+  have the same code text and ten the same instruction count. vodka's is smaller in 37 and ours
+  in 45; ours by up to a fifth on the three largest (1250dc06 31,159 against 38,980, ffd9788b
+  34,324 against 42,111, fb515ca9 29,490 against 36,702). None can be taken as compiled.
+- The three with a promoted form here (2dc364df, 34fb51b8, 940c2635) compile to vodka's programs
+  instruction for instruction: 1,717, 1,450 and 1,999 instructions on both sides (one `and` and
+  one `shl` apart in two of them). The unpromoted forms are 1,984, 1,684 and 2,281.
+- f0c91b4d2578f5bf has a promoted form in vodka (2,327 instructions, every binding direct) and
+  had none here (2,603, with 35 views taken from the heap by index and 78 raw loads against
+  29). It was left out with the root views and the samplers, see "Left out for now" above. It
+  is 0.098 ms a frame here and below vodka's heaviest forty there. Ported the same day:
+  `shaders/promoted/f0c91b4d2578f5bf.compute.hlsl` and `.promoted`, vodka 0.7.7's source
+  (Antigravity's replacement of 5ffa8f6 with vodka 0.7.2's direct bindings) and its four
+  sidecars, with its three root raw buffers as views of tables (t20 to t22, their shifts after
+  the four raw table views' in dword 7, from bit 0 up). Compiled alone with the build's dxc
+  flags it is 2,327 instructions, vodka's count (one `shl` and one `and` apart).
+- Only in vodka: 0aa7934094794dbf (a replacement for a stale read under VKD3D on RADV, from
+  iws322112 by way of lucasreis1; no use on this host) and 6f225b641c5b0708 (the tiled
+  local-lights form of the volumetric march, added 2026-12-16; not among either engine's
+  heaviest forty at the balcony). vodka's `.interface` for e4a9f58e3acfcf7b lets it run that
+  replacement without translating the program; this tree translates it. Six pixel sources vodka
+  still carries and this tree does not (2d0cace6, 43e24028, 43fc2af1, 456f02b5, 64ea0f34,
+  6539386a) are in its `retired_shaders.rs` and are not built.
+
+A delivery error of this work, found by this reading: from build 7 on, the folder delivered
+beside the program as `promoted\` was a copy of `shaders/promoted` (the `.hlsl` sources) and
+not of `target/shader-replace/promoted` (the compiled `.dxil`). `load_promoted` returns
+nothing for a missing file, so `CMAC_PROMOTE_REPLACED` changed nothing in any rig run of builds
+7 to 11, and nothing said so: the line "the promoted forms in promoted/ are used" is written
+when the switch is on, not when a form is loaded. A timed pair of that morning shows it
+(34fb51b8 0.240 against vodka's 0.146 ms, 2dc364df 0.257 against 0.171, 940c2635 0.183 against
+0.119: this tree's figures without the switch). So the loader now says once, at INFO, how many
+promoted forms it loaded of those `promoted/` declares and names each declaration without its
+`.dxil` (`say_promoted`, `promoted_in`), and warns when not every declared form was loaded.
+
+The same pair of runs, by the pixel program of the draws (the 25 programs in both engines'
+heaviest thirty): 2.971 ms here against 2.641 in vodka, 21 of the 25 slower here, with fewer
+draws a frame (5,730 against 6,143). The forty heaviest kinds are level only because the two
+engines' heaviest pipelines are not the same ones; the difference of the queues (16.86 against
+15.33 ms) is spread over every program's draws. And 189 host lists a frame against 102: the 96
+of ours with no draw are title lists with barriers or state alone (not `list.prelude()` lists,
+as first written here: that one is made only for card fills), where vodka since a7bcea2
+records such work on the tail of the title list before (`flush_prelude`); list starts cost
+0.439 against 0.247 ms a frame, and with the timings on the lists' read-backs 1.555 against
+0.826 ms. The layer's own reading of the time between lists (the pipeline agent's) has this
+tree ahead of vodka there once the timing's own cost is taken out (0.62 against 0.96 ms a
+frame), so what is left of the difference is the programs. For reading such pairs,
+`CMAC_CARD_TIMES` has a
+second line after the costs: the time by class over all kinds (draws with a mesh stage, draws
+without one, compute, layer, list start, other, between lists), each with its kinds, stretches
+a frame and microseconds a stretch (`cardzones.rs`, `class_of`, `classes_said`).
+
+## 2026-12-18: what the driver was given when it stopped the process (`CMAC_LAST_PIPELINE`, more words)
+
+Twice that morning the display driver ended the process on purpose (0xC0000409, the same
+offset in its user-mode library) inside `SetPipelineState` for a compute pipeline, once from a
+dispatch and once from an indirect execution, both with promoted profiles on. Read: the title
+pipeline is retained by the recording and the list keeps the pipeline state after the set;
+every foreign compute pass that was traced (the indirect clamp and check, the light passes,
+ray tracing, the depth plane) resets the layer's record of what the list has; the promoted
+path sets no root signature, heap or pipeline of its own; the pipeline workers were idle and
+memory was not short. No fault of this layer was found; that is a reading, not a proof. The
+leading suspect, an inference: the driver finishes a compute pipeline at its first use, with a
+promoted root signature.
+
+So the line `CMAC_LAST_PIPELINE` writes before each set now also carries `first=` (whether
+this pipeline state was ever set before in the process), `root_set=` (whether the root
+signature was set just before it), `pso=`, `root=` and `before=` (the pipeline state the list
+had). `CMAC_PSO_PREBIND` (the pipeline agent's) binds a new pipeline once on a list of its own
+before the title's lists use it, which is the trial that would move such a stop off the frame.
+
+## 2026-12-18: what separates this translator's programs from vodka 0.7.7's (measured offline, nothing ported)
+
+Fourteen programs (six pixel, one mesh, seven compute) translated by both, this tree with
+`CMAC_PROMOTE_BINDINGS`, `CMAC_PROMOTE_CBV_ROWS`, `CMAC_PROMOTE_TABLE_SRVS`,
+`CMAC_SHADER_OPT=0xffffffff` and `CMAC_LEGACY_MUL=data`, vodka with its defaults, both for an
+NVIDIA host with waves of 32, counted with `dxc -dumpbin`:
+
+| | here | vodka 0.7.7 |
+| --- | --- | --- |
+| instructions | 102,610 | 96,486 |
+| `select` | 16,185 | 14,431 |
+| `br` | 2,454 | 3,346 |
+| views taken from the heap by index | 528 | 243 |
+| views bound directly | 278 | 601 |
+
+The front end gives the same for both (43,294 IR instructions, 35,234 vector instructions,
+1,841 guarded). vodka's pass bits 1 to 16384 are all in this tree under vodka's numbers.
+What each of vodka's switches is worth, turned off alone, in instructions over the fourteen:
+`LARP_UNIFIED_ABI_PLANNER` 1,383, `LARP_BUNDLE_TABLE_SRVS` 838, `LARP_PACKED_SHIFTS` 343,
+`LARP_WAVE_UNIFORM_OPT` 158, `LARP_ABI_WIDE_LOADS` 119, `LARP_PROMOTE_TABLE_UAVS` 90,
+`LARP_GFX_REG_OPT` 23; they overlap, and together they are about 2,500 and nearly all of the
+285 views this tree still takes from the heap. `LARP_PROMOTE_SAMPLERS`, `LARP_JOINED_TABLES`,
+`LARP_EXEC_EDGES`, `LARP_JOIN_EDGES`, `LARP_MATERIAL_READS` and fourteen others change nothing
+on these programs. The rest of the difference, about 3,500, is in no switch: vodka's lowering
+writes raw loads typed as float where this tree loads integers and casts, bounds an offset
+another way, guards fewer multiplies, and branches where this tree selects (in 6539386a 111
+instruction shapes differ in count). This tree's own extras over the same profile:
+`CMAC_PROMOTE_ROOM` 299 fewer, `CMAC_PROMOTE_BUNDLE` 228, `CMAC_PROMOTE_ROOT_SRVS` 91,
+`CMAC_CLASS_CONE_MUL` none. 398971d1, 17% slower on the card with 3% fewer instructions, has
+the same bindings in both and vodka's control flow (584 branches against 449, 308 selects
+against 485, 390 raw loads against 228, most behind those branches).

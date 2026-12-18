@@ -403,6 +403,11 @@ impl Pending {
             }
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
             kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
+            // (`CMAC_PSO_PREBIND=1`: set once on a list of ours while no draw can see it yet, at the
+            // start and at a later make alike; `super::prebind`, from vodka v0.7.7, 2026-12-18.)
+            if let Some(p) = made.as_ref() {
+                super::prebind::record(p);
+            }
             let _ = self.made.set(made);
         } else if made.is_some() {
             RELEASED.fetch_add(1, Ordering::Relaxed);

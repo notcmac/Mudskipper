@@ -336,7 +336,11 @@ const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECE
 /// early (`CMAC_FEED_EARLY_LIVE`, `CMAC_FEED_EARLY_KB`, `crate::host::heap_early`). What goes to the copy
 /// queue, when, and what is logged, never a pipeline's description; listed so that a timing run with one set
 /// keeps the manifest.
-const RUNTIME_ONLY_HOST18: [&str; 9] = [
+const RUNTIME_ONLY_HOST18: [&str; 13] = [
+    "CMAC_PACE_EVEN",
+    "CMAC_PACE_EVEN_PCT",
+    "CMAC_PREP_SPLIT_MS",
+    "CMAC_PSO_PREBIND",
     "CMAC_CONTAINER_INDEX",
     "CMAC_THIN_WRITER_PRIORITY",
     "CMAC_SAME_COUNT",

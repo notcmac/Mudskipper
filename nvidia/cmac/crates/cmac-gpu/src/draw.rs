@@ -1531,17 +1531,42 @@ mod last_set {
 
     /// The calling thread is about to set the pipeline `name`: noted, with the switch set.
     /// What [`done`] takes once the host call is back.
+    ///
+    /// 2026-12-18, after two aborts of the driver inside this call (a compute pipeline both
+    /// times): the line also says whether the state object `pso` is set for the first time
+    /// on any list of this process (`first`; by address, so an object made where a released
+    /// one was reads as set before), whether this bind had just set the root signature
+    /// `root` (`root_set`), both addresses, and the state object the list had before
+    /// (`before`, 0 for none since the list's start or since work of the layer's own).
     #[inline]
-    pub(super) fn setting(compute: bool, name: &str) -> Option<(usize, usize)> {
+    pub(super) fn setting(compute: bool, name: &str, pso: usize, (root, root_set): (usize, bool), before: usize) -> Option<(usize, usize)> {
+        use std::io::Write;
         match view() {
             0 => None,
-            view => Some((view, note(view, compute, name))),
+            view => {
+                let mut more = [0u8; 128];
+                let mut at = std::io::Cursor::new(&mut more[..]);
+                let _ = write!(
+                    at,
+                    " first={} root_set={} pso={pso:#x} root={root:#x} before={before:#x}",
+                    u8::from(first_set(pso)),
+                    u8::from(root_set)
+                );
+                let len = at.position() as usize;
+                Some((view, note(view, compute, name, std::str::from_utf8(&more[..len]).unwrap_or(""))))
+            }
         }
     }
 
-    /// Writes the calling thread's line in `view`; the line's number.
+    /// Whether `pso` is noted for the first time in this process.
+    pub(super) fn first_set(pso: usize) -> bool {
+        static SEEN: std::sync::Mutex<Option<std::collections::HashSet<usize>>> = std::sync::Mutex::new(None);
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(pso)
+    }
+
+    /// Writes the calling thread's line in `view`, `more` before the name; the line's number.
     #[inline(never)]
-    pub(super) fn note(view: usize, compute: bool, name: &str) -> usize {
+    pub(super) fn note(view: usize, compute: bool, name: &str, more: &str) -> usize {
         use std::io::Write;
         static THREADS: AtomicUsize = AtomicUsize::new(0);
         static NOTES: AtomicU64 = AtomicU64::new(0);
@@ -1554,11 +1579,12 @@ mod last_set {
         // (What does not fit is cut: the write stops at the line's end.)
         let _ = write!(
             &mut text[..LINE - 1],
-            "SETTING n={} frame={} thread={} {} {}",
+            "SETTING n={} frame={} thread={} {}{} {}",
             NOTES.fetch_add(1, Relaxed) + 1,
             crate::frame::current(),
             thread.name().unwrap_or("?"),
             if compute { "compute" } else { "graphics" },
+            more,
             name
         );
         for b in &mut text[..LINE - 1] {
@@ -1589,7 +1615,7 @@ mod last_set {
     fn a_pipeline_being_set_is_a_line_of_the_file_until_the_call_is_back() {
         let path = std::env::temp_dir().join(format!("cmac-last-pipeline-test-{}.txt", std::process::id()));
         let view = map(&path).expect("a mapped file");
-        let line = note(view, true, "[\"0123456789abcdef\"]");
+        let line = note(view, true, "[\"0123456789abcdef\"]", "");
         let read = || std::fs::read(&path).expect("the file");
         let at = |bytes: &[u8]| String::from_utf8_lossy(&bytes[line * LINE..(line + 1) * LINE]).into_owned();
         let bytes = read();
@@ -1603,11 +1629,16 @@ mod last_set {
         assert!(text.starts_with("set     n="), "{text}");
         // A name longer than the line is cut, the line's end kept.
         let long = "x".repeat(2 * LINE);
-        assert_eq!(note(view, false, &long), line);
+        assert_eq!(note(view, false, &long, ""), line);
         let bytes = read();
         assert_eq!(bytes.len(), LINE * LINES);
         assert_eq!(bytes[(line + 1) * LINE - 1], b'\n');
         assert!(at(&bytes).contains(" graphics xxxx"));
+        // What a bind adds stands before the name; a state object is first once.
+        assert_eq!(note(view, true, "[name]", " first=1 root_set=0"), line);
+        assert!(at(&read()).contains(" compute first=1 root_set=0 [name]"));
+        let pso = usize::MAX - std::process::id() as usize;
+        assert!(first_set(pso) && !first_set(pso));
         let _ = std::fs::remove_file(&path);
     }
 }
@@ -4807,6 +4838,8 @@ impl State {
     /// 2026-12-15: direct callers offer a complete rectangle range, and
     /// indirect callers a validated pair. Return the actual PSO choice.
     fn prepare_variant(&mut self, list: &HostList, indexed: bool, mesh: bool, tile: &mut bool) -> Prepare {
+        // (`CMAC_THIN_HITCH_MS`, a measurement, for diagnosis: the parts of a slow draw, 2026-12-18.)
+        let _prepare = crate::thinhitch::part(crate::thinhitch::Part::Prepare);
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return Prepare::Dropped;
         }
@@ -4836,13 +4869,21 @@ impl State {
         }
         let p = self.quad_pipeline(p);
         *tile &= p.tile_pso.is_some() && p.rects && !mesh && !indexed && self.topology == RECTANGLES;
-        if !self.bind_variant(list, p, false, *tile) {
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
+        let bound = self.bind_variant(list, p, false, *tile);
+        drop(timed);
+        if !bound {
             return Prepare::Dropped;
         }
-        if !self.input_buffers(list, p.slots, indexed) {
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Inputs);
+        let inputs = self.input_buffers(list, p.slots, indexed);
+        drop(timed);
+        if !inputs {
             return Prepare::Dropped;
         }
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Targets);
         self.targets_used(list);
+        drop(timed);
         slow::mark(slow::INPUTS);
         #[cfg(feature = "diagnostics")]
         {
@@ -5049,7 +5090,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
         // (`CMAC_THIN_HITCH_MS`, a measurement, for diagnosis: the parts of a slow bind, 2026-12-18.)
-        let timed = crate::thinhitch::part(crate::thinhitch::Part::Set);
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::SetHeaps);
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
         if self.host_heaps != self.heaps {
@@ -5071,7 +5112,11 @@ impl State {
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
         }
+        drop(timed);
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::SetRoot);
         let root = p.root.as_raw() as usize;
+        // (2026-12-18, for `CMAC_LAST_PIPELINE`: whether this bind sets the root signature.)
+        let root_set = self.host_roots[usize::from(compute)] != root;
         self.bind_root_if_changed(compute, root, || {
             // SAFETY: an open list and a live root signature.
             unsafe {
@@ -5085,12 +5130,22 @@ impl State {
         slow::mark(slow::HEAPS);
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
+        drop(timed);
         if self.host_pipeline != selected.as_raw() as usize {
             // (2026-12-18, `CMAC_LAST_PIPELINE`: noted before the call, marked after it.)
-            let noted = last_set::setting(compute, &p.name);
+            let noted = last_set::setting(compute, &p.name, selected.as_raw() as usize, (root, root_set), self.host_pipeline);
+            // (Timed for `CMAC_THIN_HITCH_MS`; a slow one is said with whether the pipeline was bound
+            // ahead, `CMAC_PSO_PREBIND`: `crate::pipeline::real_bind`, 2026-12-18.)
+            let since = crate::thinhitch::on().then(std::time::Instant::now);
+            let timed = crate::thinhitch::part(crate::thinhitch::Part::SetPipeline);
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(selected) };
+            drop(timed);
             last_set::done(noted);
+            if let Some(since) = since {
+                crate::pipeline::real_bind(selected.as_raw() as usize, since.elapsed(), p.compute, &p.name);
+            }
+            let _timed = crate::thinhitch::part(crate::thinhitch::Part::KeepPipeline);
             self.host_pipeline = selected.as_raw() as usize;
             // The title may release the pipeline before it submits the list.
             // From LarpCity (larpcity/larp, GPL-3.0) #2416 62cdad99f (Artemiy, vanya890): one lock a pipeline bind, not three
@@ -5103,7 +5158,6 @@ impl State {
                 list.used_pipeline(&p.name);
             }
         }
-        drop(timed);
         slow::mark(slow::PIPELINE);
         for stage in &p.stages {
             let t = stage.translated();
@@ -8722,11 +8776,13 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
+            let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };
+            drop(timed);
             slow::mark(slow::CALL);
             if hud.is_some() { scissors(list, &self.scissors); }
             if frontend.is_some() {
@@ -9035,11 +9091,13 @@ impl State {
                 self.set_hud_scissors(list, viewport);
                 viewports(list, &[viewport]);
             }
+            let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
+            drop(timed);
             slow::mark(slow::CALL);
             if hud.is_some() {
                 scissors(list, &self.scissors);

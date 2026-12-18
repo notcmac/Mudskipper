@@ -435,7 +435,12 @@ fn sleep_enabled() -> bool {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
-    let Some(api) = api() else { return };
+    let Some(api) = api() else {
+        // (`CMAC_FRAME_TRACE`, a measurement: the tick's line and its time since the one before;
+        // nothing without it or `CMAC_THIN_HITCH_MS`. 2026-12-18.)
+        crate::frametrace::tick();
+        return;
+    };
     let frame = number();
     if sleep_enabled() {
         let _zone = cmac_tracy::zone!("Reflex: the driver's sleep before the game tick");
@@ -454,6 +459,8 @@ pub fn tick_begin() {
         crate::host::note_hitch_us(crate::host::HITCH_REFLEX, us);
         slept(us);
     }
+    // (As above, after the driver's sleep: 2026-12-18.)
+    crate::frametrace::tick();
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
 }

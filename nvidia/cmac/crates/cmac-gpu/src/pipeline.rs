@@ -1632,7 +1632,22 @@ mod make;
 mod play_compile;
 pub(crate) use make::frame_presented;
 mod manifest;
+// A kept pipeline set once on a list of ours before play (`CMAC_PSO_PREBIND`; from vodka v0.7.7,
+// 2026-12-18).
+mod prebind;
 pub(crate) mod samplers;
+
+/// A real bind's `SetPipelineState` took `time` (`crate::draw`, timed only
+/// with `CMAC_THIN_HITCH_MS`): [`prebind::bound`].
+pub(crate) fn real_bind(pso: usize, time: std::time::Duration, compute: bool, name: &str) {
+    prebind::bound(pso, time, compute, name);
+}
+
+/// The periodic line of the pipelines set ahead and of slow real binds
+/// ([`prebind::line`]).
+pub(crate) fn prebind_line() {
+    prebind::line();
+}
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.

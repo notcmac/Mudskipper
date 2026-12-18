@@ -3481,6 +3481,9 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     // 2026-12-15: flush worker, pipeline and streaming evidence on the same present boundary.
     // 2026-12-17. Read the history before advancing the present counter.
     crate::prep_timeline::present(interval, crate::rev5::frame());
+    // `CMAC_PREP_SPLIT_MS` and the frame trace's columns (measurements; nothing
+    // unless one is set): the frame's preparing by stage (2026-12-18).
+    crate::prep_timeline::frame_present(interval);
     crate::rev5::present(interval);
     // `CMAC_THIN_HITCH_MS` (a measurement, `crate::thinhitch`; nothing unless
     // set): the frame's sums of list translation, said if it waited long
@@ -14301,6 +14304,9 @@ impl Host {
         let started = std::time::Instant::now();
         // 2026-12-17. Split long preparation intervals using existing submission boundaries.
         let mut timing16 = crate::prep_timeline::Clock::new(started, this_submission, runs.len());
+        // (For the split by frame, `CMAC_PREP_SPLIT_MS` and the frame trace: the copies of
+        // title memory counted before this submission's. 2026-12-18.)
+        let copied_before = timing16.on().then(|| (PREPARING[0].load(Ordering::Relaxed), PREPARING[1].load(Ordering::Relaxed)));
         // The hitch line's time from the lock to here (vodka 360e65a, 2026-12-11).
         note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
@@ -14457,6 +14463,10 @@ impl Host {
                         settled += waited;
                     }
                 }
+            }
+            // (For the split by frame: the steps the list holds. 2026-12-18.)
+            if timing16.on() {
+                timing16.also(crate::prep_timeline::STEPS, list.deferred().copies.len() as u64);
             }
             let had_deferred = list.run_deferred(&mut batch);
             if every_run || i == 0 || i + 1 == runs.len() {
@@ -14631,11 +14641,18 @@ impl Host {
         // Signal the copy fence immediately after all copy uploads for this
         // submission are sent so the copy queue completes and signals
         // concurrently with sparse/card_before/Touch::of prep work.
+        // (Both timed for the split by frame, `CMAC_PREP_SPLIT_MS` and the frame trace, 2026-12-18.)
+        let signalling = timing16.on().then(std::time::Instant::now);
         self.signal_copies();
+        let mapping = timing16.on().then(std::time::Instant::now);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
+        if let (Some(signalling), Some(mapping)) = (signalling, mapping) {
+            timing16.also(crate::prep_timeline::SIGNAL_US, (mapping - signalling).as_micros() as u64);
+            timing16.also(crate::prep_timeline::SPARSE_US, mapping.elapsed().as_micros() as u64);
+        }
         timing16.enter(9);
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
@@ -14663,6 +14680,14 @@ impl Host {
         }
         self.sends_signal(&mut submitted, late);
         let prepared = std::time::Instant::now();
+        // (The periodic line takes the counters to 0 once a second: such a submission says 0.)
+        if let Some((ns, bytes)) = copied_before {
+            timing16.extras(
+                settled.as_micros() as u64,
+                PREPARING[0].load(Ordering::Relaxed).saturating_sub(ns) / 1000,
+                PREPARING[1].load(Ordering::Relaxed).saturating_sub(bytes),
+            );
+        }
         timing16.finish(prepared);
         // What the lists touch, kept with the flight for the other queue's
         // work while they may run; the lists behind the other queue's
@@ -18989,6 +19014,9 @@ impl Meter {
         }
         times.clear();
         self.intervals = times;
+        // (With the frame trace or `CMAC_THIN_HITCH_MS`: the same of the presents' landings, what
+        // reaches the screen, `crate::frametrace`. 2026-12-18.)
+        crate::frametrace::landings_line();
     }
 
     /// Counts a presented frame.
@@ -19145,6 +19173,11 @@ impl Meter {
         copy_line(frames);
         // (`CMAC_OBJECT_SPANS`: what its cut sent, 2026-12-18.)
         crate::shadow::object_spans_line(frames);
+        // (Containers read back from disk; pipelines set ahead and slow real binds: 2026-12-18.)
+        crate::pipeline::read_back_line();
+        crate::pipeline::prebind_line();
+        // (`CMAC_PACE_EVEN`: what the even pacing waited, 2026-12-18.)
+        crate::pace::line();
         presents_ahead_line();
         crate::shadow::back_line(frames);
         {
@@ -19265,7 +19298,6 @@ impl Meter {
                 );
             }
             crate::made::log(line_frames);
-            crate::pipeline::read_back_line();
             crate::allocators::log(line_frames);
             {
                 let why = [0, 1, 2, 3, 4].map(|i| {
@@ -22546,6 +22578,18 @@ impl Host {
             }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
+            }
+            // `CMAC_PACE_EVEN` (`crate::pace`; nothing unless set): a present sent ahead is called
+            // no sooner than its target after the one before. Here, with the frame's last list on
+            // the card; not while frame generation is set, nor during the start's preparation
+            // (2026-12-18).
+            if crate::pace::on() {
+                let _zone = cmac_tracy::zone!("even pacing: the wait before the present");
+                let generated = crate::dlssfg::generated_each() != 0 || crate::slfg::generated_each() != 0 || crate::xefg::on();
+                crate::pace::before_present(
+                    flown != 0 && !generated && !crate::pipeline::startup_active(),
+                    crate::frame::target(),
+                );
             }
             {
                 let _zone = cmac_tracy::zone!("swap chain Present");

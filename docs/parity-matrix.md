@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1901 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1323, diagnostic 281, unclassified 0.
+1905 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1327, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -984,6 +984,8 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_OWNERLESS_VIEWS` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_OWN_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs): with MUD_SHOW_FILLED_ONLY, a slot whose texture's host copy was never written is shown from a written copy of the texture where there is one (the copy its flip's upload went into, or the copy the texture's replaced), made from the very copy looked at though the texture gets another while it is made, and made again from the texture's copy once that is written; on by default, 0 holds such slots gray as before (Test 14 of 2026-12-10: 8,000-10,400 slots gray in the first 30 s, flips held whose upload went into a copy replaced since); cmac has no switch of that name (2026-12-10) |
 | `MUD_OWN_WRITES_DUE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): read backs and texture backs written into title memory once a list has run make the textures its texture pass uploaded there due again; cmac has no such pass and no switch of that name (2026-12-09) |
+| - | `CMAC_PACE_EVEN` | engine-specific: off unless 1; the title's presents evened out: a present sent ahead is called no sooner than a share of the median of the last such intervals after the one before it, the wait standing after the frame's last list went to the card (cmac-gpu pace.rs, frame.rs, host.rs, 2026-12-18); no clock the title reads is touched, the same picture; cmac only |
+| - | `CMAC_PACE_EVEN_PCT` | engine-specific: with CMAC_PACE_EVEN, the share of the median interval a present waits for, a percentage from 50 to 100 in place of the built-in one (cmac-gpu pace.rs, 2026-12-18); cmac only |
 | - | `CMAC_PACK_COPIES` | hardware-only: cmac packs small host copies four to a heap on an AMD card under a 10 GB budget (cmac-gpu copyheaps.rs, upstream LarpCity |
 | - | `CMAC_PAD_EFFECTS_LOG` | diagnostic |
 | `MUD_PAD_SECONDS` | `CMAC_PAD_SECONDS` | twin |
@@ -1112,6 +1114,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PRELUDE_FOLD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PRELUDE_POOL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/preludes.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PREPLAY_SYSTEM` | - | counterpart: the launcher (both engines) |
+| - | `CMAC_PREP_SPLIT_MS` | engine-specific: a measurement only, off unless a number of milliseconds; every frame whose submissions took that long to prepare is said by stage (cmac-gpu prep_timeline.rs, host.rs, 2026-12-18); cmac only |
 | - | `CMAC_PREP_TIMELINE` | engine-specific: stage history for slow submissions (2026-12-17) |
 | `MUD_PRESENT_ALONE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PRESENT_CAP` | - | engine-specific: the AMD engine's presents held to the screen's refresh again (two buffers, no tearing); by default since 2026-12-11 they are not (crates/mudskipper-gpu/src/uncapped.rs: three buffers, DXGI_PRESENT_ALLOW_TEARING where DXGI allows it, for FFX's frame generation swap chain and our pacer too); the user's word, 2026-12-11 |
@@ -1137,6 +1140,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_PROMOTE_TABLE_SRVS` | engine-specific: with CMAC_PROMOTE_BINDINGS, the textures and typed buffers a stage loads at fixed places of its tables are read by register, each a root descriptor table of one view bound at the slot the table's list has for it, in place of a read of the list and an index into the view heap (1 or all, cs, ps, or program hashes; off unless set; changes the translations; cmac-shader emit/lower/promote.rs, emit/shader.rs, cmac-gpu pipeline/host.rs, draw/promoted.rs; from vodka's LARP_PROMOTE_TABLE_SRVS without its raw buffers); cmac only (2026-12-18) |
 | - | `CMAC_PROMOTE_TIMES` | engine-specific: a diagnostic, off unless 1: one bind in 256 on each recording thread is timed, whole and by its parts for the promoted bindings (the tables' lists, the table views, the constant views, the bundle and raw views), and the averages in nanoseconds a bind are said every 16,384 timed binds; nothing is bound differently and no key changes (cmac-gpu draw/promoted.rs times); cmac only (2026-12-18) |
 | `MUD_PROMPTS` | `CMAC_PROMPTS` | twin |
+| - | `CMAC_PSO_PREBIND` | engine-specific: a trial, off unless 1; a kept host pipeline is set once on a list of ours that is closed and never sent, on the thread that made it, so that the driver's work at a pipeline's first use may be done before a draw finds it (cmac-gpu pipeline/prebind.rs, from vodka v0.7.7 LARP_PSO_PREBIND, fitted to this tree, 2026-12-18); nothing is submitted, the same picture |
 | `MUD_PSO_SIZES` | - | engine-specific: the AMD engine's host pipelines (crates/mudskipper-gpu/src/pipeline/host.rs, 2026-12-10): their cached blobs measured as they are made, for the card's memory line; cmac's pipelines are its own |
 | - | `CMAC_PS_KEEP_WATERFALL` | hardware-only: cmac's translator keeps the console's pixel-shader waterfall loops, on only on an AMD card without native barycentrics (RDNA 1) as LarpCity |
 | - | `CMAC_QUAD_PREWARM` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |

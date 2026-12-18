@@ -1127,6 +1127,7 @@ fn compact(
 /// A variant inherits the portable file's interface and structure views.
 /// Only installed replacements qualify, so removing one also removes its variant.
 fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    let mut promoted_loaded = 0;
     for ((hash, stage), file) in files {
         let fname = file
             .path
@@ -1209,6 +1210,7 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
         // with `CMAC_PROMOTE_REPLACED` (one form for both heap sizes).
         if promote_replaced() && *stage == "compute" {
             let form = load_promoted(&dir.join(PROMOTED_DIR).join(&fname), refused).map(std::sync::Arc::new);
+            promoted_loaded += usize::from(form.is_some());
             if let Some(wide) = file.wide.as_deref_mut() {
                 wide.promoted.clone_from(&form);
             }
@@ -1226,6 +1228,57 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             file.counted = Some(Box::new(counted));
         }
     }
+    if promote_replaced() {
+        say_promoted(dir, promoted_loaded);
+    }
+}
+
+/// 2026-12-18. What `promoted/` in `dir` declares: the names (`<hash>.<stage>`) of its
+/// `.promoted` files, and of those the ones with no compiled `.dxil` beside them, both in
+/// rising order.
+fn promoted_in(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut declared, mut uncompiled) = (Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(dir.join(PROMOTED_DIR)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "promoted")
+            && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+        {
+            declared.push(name.to_owned());
+            if !path.with_extension("dxil").is_file() {
+                uncompiled.push(name.to_owned());
+            }
+        }
+    }
+    declared.sort();
+    uncompiled.sort();
+    (declared, uncompiled)
+}
+
+/// 2026-12-18. With `CMAC_PROMOTE_REPLACED`, once: how many promoted forms were loaded of
+/// those the folder declares, and by name each declaration without its compiled program. A
+/// folder of the sources (`shaders\promoted`) in place of the compiled one
+/// (`target\shader-replace\promoted`) loaded nothing and said nothing: five builds were
+/// measured that way.
+fn say_promoted(dir: &Path, loaded: usize) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        let (declared, uncompiled) = promoted_in(dir);
+        tracing::info!(
+            loaded,
+            declared = declared.len(),
+            without_their_dxil = %uncompiled.join(" "),
+            "shader replacements: promoted forms loaded from promoted/, of those it declares (CMAC_PROMOTE_REPLACED)"
+        );
+        if loaded < declared.len() {
+            tracing::warn!(
+                loaded,
+                declared = declared.len(),
+                without_their_dxil = %uncompiled.join(" "),
+                "shader replacements: CMAC_PROMOTE_REPLACED is on and not every declared promoted form was loaded; a \
+                 declaration without its .dxil is the sources' folder in place of the compiled one"
+            );
+        }
+    });
 }
 
 /// The file names of `paths` (those that are not valid Unicode left out).
@@ -1984,20 +2037,48 @@ fn a_promoted_declaration_reads_as_written_and_a_wrong_one_is_refused() {
     }
 }
 
+// 2026-12-18. What a folder's `promoted/` declares, and which of its declarations have no
+// compiled program beside them (the sources' folder delivered in place of the compiled one).
+#[cfg(test)]
+#[test]
+fn a_promoted_declaration_without_its_compiled_program_is_named() {
+    let root = std::env::temp_dir().join(format!("cmac-shader-replace-promoted-{}", std::process::id()));
+    assert_eq!(promoted_in(&root), (Vec::new(), Vec::new()));
+    let dir = root.join(PROMOTED_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [
+        "34fb51b8a0312e82.compute.promoted",
+        "34fb51b8a0312e82.compute.hlsl",
+        "2dc364df5d3278b8.compute.promoted",
+        "2dc364df5d3278b8.compute.dxil",
+        "940c2635dc1312f4.compute.dxil",
+    ] {
+        std::fs::write(dir.join(name), b"").unwrap();
+    }
+    let (declared, uncompiled) = promoted_in(&root);
+    assert_eq!(declared, ["2dc364df5d3278b8.compute", "34fb51b8a0312e82.compute"]);
+    assert_eq!(uncompiled, ["34fb51b8a0312e82.compute"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 // 2026-12-18. The build's promoted forms against the interface the three GI programs'
 // translations have (two tables at user-data dwords 4 and 5, the group base at 6 for the two
 // probe passes, eight dwords, two immediate samplers), as `gi_slots_installed_pairs_pass_the_runtime_guard`
 // has it: read with their declarations, fit, and refused for each thing that would not.
+// (Later that day: and the material masks' program, f0c91b4d2578f5bf, whose sixth dword is a
+// root constant and which has one immediate sampler.)
 #[cfg(test)]
 #[test]
 #[ignore = "requires the app build's compiled replacements and their promoted forms"]
 fn promoted_forms_installed_fit_the_gi_programs() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
     let sampler = StaticSampler::from_words([0; 4]);
-    for (hash, group_base, constants, views, stores, raw) in [
-        ("34fb51b8a0312e82", false, 4, 23, 11, 3),
-        ("2dc364df5d3278b8", true, 3, 22, 6, 6),
-        ("940c2635dc1312f4", true, 3, 28, 6, 7),
+    let group_base = || Some(RootType::Other(USER_GROUP_BASE));
+    for (hash, sixth, constants, views, stores, raw) in [
+        ("34fb51b8a0312e82", None, 4, 23, 11, 3),
+        ("2dc364df5d3278b8", group_base(), 3, 22, 6, 6),
+        ("940c2635dc1312f4", group_base(), 3, 28, 6, 7),
+        ("f0c91b4d2578f5bf", Some(RootType::Constants), 5, 23, 7, 7),
     ] {
         let name = format!("{hash}.compute.dxil");
         let (_, base) = load(&dir.join(&name)).unwrap();
@@ -2015,8 +2096,8 @@ fn promoted_forms_installed_fit_the_gi_programs() {
             UserData { slot: 0, index: 4, root: RootType::Table, dword: 0 },
             UserData { slot: 1, index: 5, root: RootType::Table, dword: 0 },
         ];
-        if group_base {
-            user_data.push(UserData { slot: 0, index: 6, root: RootType::Other(USER_GROUP_BASE), dword: 0 });
+        if let Some(root) = sixth {
+            user_data.push(UserData { slot: 0, index: 6, root, dword: 0 });
         }
         let mut host = HostShader {
             stage: HwStage::Cs,
