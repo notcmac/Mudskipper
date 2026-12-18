@@ -1136,9 +1136,50 @@ pub(super) fn saves_used(window: HWND) {
     again(window);
 }
 
-/// A folder picked in the system's folder dialog (`title`: the line over its
-/// tree), or `None` (2026-12-12, for Import a save).
+/// A folder picked in Windows' own Explorer-style folder dialog (its
+/// address bar, side panel, search and recent places), with `title` over it,
+/// or `None` if none was picked. Since 2026-12-18 (the owner: "right now its
+/// windows 7 style make it easier to navigate the windows explorer in it"):
+/// the old tree dialog only where this one cannot be made.
 fn pick_folder(window: HWND, title: &str) -> Option<String> {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND as Owner};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::core::{HRESULT, HSTRING};
+    // SAFETY: COM for this thread around the dialog, balanced; the dialog
+    // and its result are released when dropped; the path it gives is ours to
+    // free, read up to its end first.
+    let picked = unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let picked = (|| -> windows::core::Result<String> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            dialog.Show(Some(Owner(window)))?;
+            let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let text = path.to_string();
+            CoTaskMemFree(Some(path.0 as *const _));
+            text.map_err(|_| windows::core::Error::from(HRESULT(-1)))
+        })();
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        picked
+    };
+    match picked {
+        Result::Ok(path) => (!path.is_empty()).then_some(path),
+        // Closed or cancelled: nothing picked.
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "the folder dialog could not be shown; the older one is used");
+            pick_folder_tree(window, title)
+        }
+    }
+}
+
+/// The older tree dialog (2026-12-12 to 2026-12-18), where Windows cannot
+/// make the Explorer-style one.
+fn pick_folder_tree(window: HWND, title: &str) -> Option<String> {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use windows_sys::Win32::UI::Shell::{BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW};
     let title = wide(title);
