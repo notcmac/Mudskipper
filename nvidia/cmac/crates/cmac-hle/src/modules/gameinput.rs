@@ -40,6 +40,8 @@ mod scopezoom;
 mod script;
 mod sdl;
 mod stats;
+// 2026-12-18: physical stick controls are shared with the live F1 settings.
+pub(crate) mod sticks;
 #[cfg(any(windows, test))]
 mod touchpad;
 
@@ -479,6 +481,11 @@ const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28
 trait Source: Send {
     /// The pad in host slot `slot`, `None` when the slot is empty.
     fn pad(&mut self, slot: usize) -> Option<PadState>;
+    /// 2026-12-18: a script can own either stick of slot zero independently.
+    /// Keep synthetic input exact even if its value happens to match the pad.
+    fn scripted_sticks(&self) -> [bool; 2] {
+        [false; 2]
+    }
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
     /// What sets a pad's motor speeds on the host (slot; low frequency,
@@ -1202,7 +1209,8 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
-        let (pads, keys) = {
+        // 2026-12-18: capture script ownership with the same sample as its axes.
+        let (mut pads, keys, scripted) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -1218,7 +1226,7 @@ impl Hub {
             let typed = Instant::now();
             let keys = source.keys();
             stats::poll_host(wait, typed.elapsed());
-            (pads, keys)
+            (pads, keys, source.scripted_sticks())
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
@@ -1249,6 +1257,9 @@ impl Hub {
         // Teleport to waypoint (2026-12-09, the user: "it says no waypoint set").
         if !blocked {
             map_marks(&pads);
+            // 2026-12-18: F1, host activity and map navigation use full travel.
+            // Shape gameplay before the keyboard and mouse are merged.
+            sticks::apply(&mut pads, scripted, crate::mousehook::pad_gameplay);
         }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();

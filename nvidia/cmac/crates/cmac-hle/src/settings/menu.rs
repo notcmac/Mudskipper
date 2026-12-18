@@ -587,6 +587,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
     {
+        // F1 binding capture is modal. Drop wheel and left clicks here so
+        // they cannot land on other settings after capture (2026-12-18).
+        let _ = take_mouse();
         if rb.wait_release {
             let _ = mouse::take_rebind_mouse_vk();
             if (held & CONFIRM) == 0 && raw_vks.is_empty() {
@@ -600,14 +603,15 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         // if multiple keys are held at once, while still allowing standalone
         // Shift / Ctrl / Alt bindings.
         let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
-        let key_vk = mouse::take_rebind_mouse_vk()
-            .or_else(|| {
-                raw_vks
-                    .iter()
-                    .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
-            })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+        // Both menu keys and controller Back cancel capture. A controller
+        // user can leave without having to reach a keyboard (2026-12-18).
+        let key_vk = if held & (BACK | TOGGLE) != 0 {
+            Some(0x1B)
+        } else {
+            mouse::take_rebind_mouse_vk()
+                .or_else(|| raw_vks.iter().copied().find(|&vk| !is_modifier(vk)))
+                .or_else(|| raw_vks.first().copied())
+        };
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);
@@ -615,7 +619,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             s.menu.held = held;
             let meta = mouse::CONTROLS[rb.control_idx];
             if vk == 0x1B {
-                s.menu.note = Some("Rebind cancelled.".to_owned());
+                s.menu.note = None;
             } else if vk == 0x2E {
                 match mouse::clear_control(meta.key) {
                     Ok(path) => {
@@ -726,6 +730,12 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if s.menu.open && s.menu.review.is_none() && !classic(s) && (!clicks.is_empty() || notches != 0) {
         for (x, y, w, h) in clicks {
             super::look::click(s, x, y, w, h);
+            // A double click can start a binding. Stop here so extra clicks,
+            // wheel steps and navigation cannot move its row (2026-12-18).
+            if s.menu.rebind.is_some() {
+                show(s);
+                return true;
+            }
         }
         super::look::wheel(s, notches);
         if s.menu.open {
@@ -1067,9 +1077,12 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     }
 }
 
-/// Changes keyboard driving from either menu style. It applies at once.
-pub(super) fn set_keyboard_driving(s: &mut State, on: bool) {
-    apply_control_edit(s, ControlRow::KeyboardDriving, usize::from(on));
+// 2026-12-18: only the legacy menu can initiate a rebind.
+pub(super) fn begin_rebind(s: &mut State, control_idx: usize) {
+    mouse::set_capturing_rebind(true);
+    s.menu.rebind = Some(Rebind { control_idx, wait_release: true });
+    s.menu.repeat = None;
+    s.menu.note = Some(cmac_core::i18n::text("controls.capture").to_owned());
 }
 
 fn act_on_controls(s: &mut State, act: u32) {
@@ -1108,16 +1121,7 @@ fn act_on_controls(s: &mut State, act: u32) {
                     "Fixed by CMAC_CONTROLS=pad in the environment: not changed here.".to_owned(),
                 );
             }
-            ControlRow::Bind(control_idx) => {
-                mouse::set_capturing_rebind(true);
-                s.menu.rebind = Some(Rebind {
-                    control_idx,
-                    wait_release: true,
-                });
-                s.menu.note = Some(
-                    "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears).".to_owned(),
-                );
-            }
+            ControlRow::Bind(control_idx) => begin_rebind(s, control_idx),
             _ => {
                 s.menu.edit = Some(control_current_edit_idx(cur));
             }

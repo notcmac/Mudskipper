@@ -1,23 +1,7 @@
-//! The settings menu's look: every page in a full-height list at the left,
-//! the page's rows from its title down to the foot, and what the row picked
-//! does in a card at the right (`mudskipper_menu::side`). The rows, their
-//! values and what changing them does are the menu's (`super::menu`); this
-//! file says which page, group and section a row is in, how the keys move
-//! through them and what is shown.
-//!
-//! Reworked on 2026-12-09 at the user's word (the F1 menu "needs a full
-//! rework"): the sidebar look in place of cmac's tab strip; the pages
-//! Display, Controls, Upscaling (with the frames rows), Graphics (Quality,
-//! Shadows, Textures, Water and Performance as groups that start closed and
-//! open in place), HUD and stats, Memory & Tools (with the tools and engine
-//! rows) and Cheats; a value at its default named as the value it stands
-//! for with a small tag, not "Game (2)"; and, on closing with changes that
-//! wait for a restart, a question: restart now or later.
-//!
-//! Painted on the processor with GDI into a picture the size of the output
-//! only when something changes, and blended over the game by each pixel's
-//! alpha (`cmac_gpu::overlay`). M switches to the classic panel; if the
-//! picture cannot be painted the classic panel is shown instead.
+//! F1 settings panel (2026-12-18). The shared painter draws the page list,
+//! rows and help for the selected setting. This backend builds the pages
+//! from the controls this engine can apply, routes keyboard, controller and
+//! mouse input, and keeps track of changes that require a restart.
 
 use std::sync::{Arc, Mutex};
 
@@ -25,14 +9,14 @@ use cmac_game::settings::{Page, When};
 
 use crate::title_cheats::{self, Cheat};
 
+#[cfg(test)]
 use crate::modules::gameinput::mouse;
 
 use super::State;
-// The sidebar look and its painter, shared menu crate (2026-12-09); cmac's
-// tab look (`mudskipper_menu::paint`) stays Mudskipper's own menu's.
+// 2026-12-18: F1 shares the panel geometry with the other renderer.
 use mudskipper_menu::input::{Hit, Hits};
 use mudskipper_menu::rows;
-use mudskipper_menu::side::{Ask, SideLine, SideView, SideWords, paint_side, side_scroll};
+use mudskipper_menu::side::{Ask, OPTION_BUTTON, SideLine, SideView, SideWords, paint_side_box, side_scroll};
 use mudskipper_menu::view::Control;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
@@ -52,10 +36,8 @@ pub(super) struct Place {
     /// The keys move in the page list (true; where the menu opens) or in
     /// the page's lines (2026-12-09).
     in_pages: bool,
-    /// The Graphics page's group that is open; all start closed each time
-    /// the menu opens (2026-12-09, the user: "subsections that come closed
-    /// automatically but you can click to open").
-    open: Option<rows::Tab>,
+    /// Remember the expanded group when changing pages (2026-12-18).
+    open: [Option<&'static str>; PAGES.len()],
     /// Asking whether to reset the page's options to their defaults.
     ask_reset: bool,
     /// The names of the settings changed since the menu opened that wait for
@@ -182,8 +164,6 @@ pub(super) enum Item {
     /// A figure of the Performance group: its section and its row there
     /// (`super::perftab`). Only shown, never changed.
     Stat(usize, usize),
-    /// Keyboard driving (applies at once since upstream #1893, 2026-12-10).
-    KeyboardDriving,
     /// The frame-rate cap typed as a number (2026-12-12, the to-do list:
     /// "fps cap, allow user input in f1 settings under frame rate cap in
     /// display"): Enter opens it for typing, the digits and Backspace edit,
@@ -245,35 +225,25 @@ struct Part {
     stats: Vec<cmac_gpu::overlay::perfpage::Section>,
 }
 
-/// A page of the list at the left (2026-12-09): its name's message key, the
-/// shared table's tabs it shows one after the other, and whether each of
-/// them is a group that starts closed.
+// 2026-12-18: match the four F10 pages in vodka v0.7.7 (6a4f304,
+// settings/menu.rs, GPL-3.0-or-later). Mudskipper-specific tools fold
+// under Picture. Controls is limited to icons and feedback.
 struct PageDef {
     name: &'static str,
     tabs: &'static [rows::Tab],
-    groups: bool,
 }
 
-/// The pages, in the list's order (2026-12-09, the user's list): "put all of
-/// the frames section in upscaling", "put all shadows, textures, water,
-/// performance in the quality tab but lets rename it to Graphics", "rename
-/// the memory tab to Memory & Tools, (put tools in there, engine in there)".
-const PAGES: [PageDef; 7] = [
-    PageDef { name: "look.tab.display", tabs: &[rows::Tab::Display], groups: false },
-    PageDef { name: "look.tab.controls", tabs: &[rows::Tab::Controls], groups: false },
-    PageDef { name: "look.tab.upscaling", tabs: &[rows::Tab::Upscaling, rows::Tab::Frames], groups: false },
+const CONTROLS: &str = "look.tab.controls";
+const PAGES: [PageDef; 4] = [
     PageDef {
-        name: "look.page.graphics",
-        tabs: &[rows::Tab::Quality, rows::Tab::Shadows, rows::Tab::Textures, rows::Tab::Water, rows::Tab::Lighting, rows::Tab::Performance],
-        groups: true,
+        name: "menu.page.picture",
+        tabs: &[rows::Tab::Display, rows::Tab::Upscaling, rows::Tab::Frames, rows::Tab::Quality,
+                rows::Tab::Hud, rows::Tab::Memory, rows::Tab::Tools, rows::Tab::Engine, rows::Tab::Performance, rows::Tab::Cheats],
     },
-    PageDef { name: "look.tab.hud", tabs: &[rows::Tab::Hud], groups: false },
-    PageDef { name: "look.page.memory_tools", tabs: &[rows::Tab::Memory, rows::Tab::Tools, rows::Tab::Engine], groups: false },
-    PageDef { name: "look.tab.cheats", tabs: &[rows::Tab::Cheats], groups: false },
+    PageDef { name: "look.page.effects", tabs: &[rows::Tab::Effects] },
+    PageDef { name: "look.page.untested", tabs: &UNTESTED_TABS },
+    PageDef { name: CONTROLS, tabs: &[rows::Tab::Controls] },
 ];
-
-/// The Graphics page's place in [`PAGES`].
-const GRAPHICS: usize = 3;
 
 /// A page as it stands: its place in [`PAGES`] and its parts with rows.
 struct Shown {
@@ -281,10 +251,10 @@ struct Shown {
     parts: Vec<Part>,
 }
 
-/// What the keys move between on a page: a group (by its tab) or a row.
+/// Group keys remain stable when changing language (2026-12-18).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Entry {
-    Group(rows::Tab),
+    Group(&'static str),
     Item(Item),
 }
 
@@ -292,19 +262,22 @@ enum Entry {
 enum Slot {
     Group(usize),
     Heading(&'static str),
-    Item(Item),
+    Item(usize, Item),
 }
 
 // The places of the rows are the shared menu crate's row table
 // (`mudskipper_menu::rows`, since 2026-12-07, plan UI-3).
 
 /// The tabs of the rows whose effect is not known yet.
-const UNTESTED_TABS: [rows::Tab; 4] = [rows::Tab::Quality, rows::Tab::Shadows, rows::Tab::Textures, rows::Tab::Water];
+const UNTESTED_TABS: [rows::Tab; 5] = [rows::Tab::Quality, rows::Tab::Shadows, rows::Tab::Textures, rows::Tab::Water, rows::Tab::Lighting];
 
 /// Whether the Performance group's figures are on screen: the Graphics page
 /// shown with that group open (only then are they measured and read).
 fn performance_shown(s: &State) -> bool {
-    s.menu.look.page == GRAPHICS && s.menu.look.open == Some(rows::Tab::Performance)
+    // 2026-12-18: look up the group in the current layout so reordering
+    // pages cannot start or stop stats collection on another page.
+    s.menu.look.open.get(s.menu.look.page) == Some(&Some(super::perftab::NAME))
+        && PAGES.get(s.menu.look.page).is_some_and(|p| p.tabs.contains(&rows::Tab::Performance))
 }
 
 /// The parts with the options there are, every option in one of them, and
@@ -321,21 +294,40 @@ fn parts(s: &State) -> Vec<Part> {
     parts
 }
 
-/// The pages with rows, in the list's order.
+// 2026-12-18: split the tested quality controls from the experimental
+// fields that used to share one tab. Keep the two inventories disjoint.
 fn pages(s: &State) -> Vec<Shown> {
     let mut all = parts(s);
-    PAGES
-        .iter()
-        .enumerate()
-        .filter_map(|(def, page)| {
-            let parts: Vec<Part> = page
-                .tabs
-                .iter()
-                .filter_map(|tab| all.iter().position(|p| p.tab == *tab).map(|i| all.remove(i)))
-                .collect();
-            (!parts.is_empty()).then_some(Shown { def, parts })
-        })
-        .collect()
+    let mut experimental = Vec::new();
+    for part in &mut all {
+        if let Some(i) = part.sections.iter().position(|section| section.title == rows::UNTESTED) {
+            let section = part.sections.remove(i);
+            experimental.push(Part {
+                tab: part.tab, name: part.name, sections: vec![Section { title: part.name, ..section }], stats: Vec::new(),
+            });
+        }
+    }
+    all.retain(|p| !p.sections.is_empty());
+    PAGES.iter().enumerate().filter_map(|(def, page)| {
+        let mut parts = Vec::new();
+        let source = if page.name == "look.page.untested" { &mut experimental } else { &mut all };
+        for tab in page.tabs {
+            if let Some(i) = source.iter().position(|part| part.tab == *tab) {
+                parts.push(source.remove(i));
+            }
+        }
+        (!parts.is_empty()).then_some(Shown { def, parts })
+    }).collect()
+}
+
+// The first settings are immediately usable. Secondary groups expand
+// in place without adding pages or hiding the rest of the list.
+fn collapsible(page: &Shown, part: &Part) -> bool {
+    use rows::Tab;
+    match PAGES[page.def].name {
+        "look.page.untested" => true,
+        _ => matches!(part.tab, Tab::Hud | Tab::Memory | Tab::Tools | Tab::Engine | Tab::Performance | Tab::Cheats),
+    }
 }
 
 /// Whether the menu shows the Performance figures now (drawn again once a
@@ -378,6 +370,27 @@ fn waits_for_restart(key: &str) -> bool {
 /// ones (FSR version, Anti-Lag 2) on an AMD card alone, so not on an Intel
 /// card either, and the NVIDIA ones ([`NVIDIA_ONLY`]) on an NVIDIA card alone.
 fn shown_key(key: &str) -> bool {
+    // 2026-12-18: keep existing input preferences working in saved files.
+    // Exclude the rows before placement so they cannot reappear in Other.
+    if matches!(key,
+        "left_stick_sensitivity" | "left_stick_curve" | "right_stick_sensitivity" | "right_stick_curve"
+        | "+controls" | "+sensitivity" | "+invert_y" | "+wheel_invert" | "+vehicle_auto_center"
+        | "+ds_lightbar" | "*keyboard_driving" | "*mod_key" | "*mod_pad"
+    ) {
+        return false;
+    }
+    // Only offer XeSS FG when the existing runtime is
+    // configured. A saved request stays reachable so it can be cleared.
+    if key == "+xess_fg" {
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return *AVAILABLE.get_or_init(|| {
+            std::env::var_os("CMAC_XESS_FG").is_some() ||
+                std::env::var_os("CMAC_XESS_PATH").is_some_and(|path| {
+                    let dir = std::path::Path::new(&path);
+                    dir.is_absolute() && dir.join("libxess_fg.dll").is_file() && dir.join("libxell.dll").is_file()
+                })
+        });
+    }
     !rows::HIDDEN.contains(&key)
         && !(AMD_ONLY.contains(&key) && !cmac_gpu::hwinfo::amd_card())
         && !(NVIDIA_ONLY.contains(&key) && !cmac_gpu::card_is_nvidia())
@@ -389,7 +402,8 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// Rows only an NVIDIA card has (2026-12-11, [`shown_key`]): Reflex, NVIDIA's
 /// driver setting, NVIDIA's shader heap; the same list CMAC for AMD leaves
 /// out (its `look.rs`).
-const NVIDIA_ONLY: [&str; 5] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker"];
+// 2026-12-18: the filter and preset both belong to the DLSS path.
+const NVIDIA_ONLY: [&str; 7] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker", "+upscaler_sharpener", "+dlss_preset"];
 
 /// The parts of options and cheats, every option shown in one of them.
 fn other_parts(s: &State) -> Vec<Part> {
@@ -425,7 +439,6 @@ fn other_parts(s: &State) -> Vec<Part> {
                                 "*restart" => return Some(Item::Restart),
                                 "*export" => return Some(Item::Export),
                                 "*import" => return Some(Item::Import),
-                                "*keyboard_driving" => return Some(Item::KeyboardDriving),
                                 "*console" => return Some(Item::Console),
                                 // Under the frame-rate cap, where there is one (2026-12-12).
                                 "*frame_cap_typed" => return find("frame_rate").map(|_| Item::TypedCap),
@@ -443,26 +456,73 @@ fn other_parts(s: &State) -> Vec<Part> {
                 .collect(),
         })
         .collect();
+    // 2026-12-18: match vodka F10's picture_page classification (v0.7.7,
+    // settings/menu.rs) without reassigning the other renderer's tabs.
+    // Move the existing rows, so reset, persistence and input still share
+    // the original state. Keep the first-person camera on Effects.
+    let mut effects = Vec::new();
+    for (title, keys) in [
+        ("look.section.image", &["gamma", "exposure"][..]),
+        ("look.section.camera", &["first_person"][..]),
+        ("look.section.upscaler", &["scaling_mode", "taa", "sync_interval"][..]),
+        ("look.section.panels", &["+panel_scale"][..]),
+    ] {
+        let mut items = Vec::new();
+        for key in keys {
+            let item = match key.strip_prefix('+') {
+                Some(name) => super::extra::start(name).map(Item::Start),
+                None => find(key).map(Item::Opt),
+            };
+            if let Some(item) = item {
+                for section in parts.iter_mut().flat_map(|p| &mut p.sections) {
+                    if let Some(i) = section.items.iter().position(|&x| x == item) {
+                        items.push(section.items.remove(i));
+                        break;
+                    }
+                }
+            }
+        }
+        effects.push(Section { title, items });
+    }
+    if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Effects) {
+        for section in effects.into_iter().rev() {
+            if let Some(own) = part.sections.iter_mut().find(|x| x.title == section.title) {
+                own.items.splice(0..0, section.items);
+            } else {
+                part.sections.insert(0, section);
+            }
+        }
+    }
+    // 2026-12-18: whitelist feedback settings in display order. Future
+    // additions to the shared layout must not bring input editing back.
+    if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Controls) {
+        let section = |title, keys: &[&str]| Section {
+            title,
+            items: keys.iter().filter_map(|k| super::extra::start(k).map(Item::Start)).collect(),
+        };
+        part.sections = vec![
+            section("look.section.pad", &["prompts"]),
+            section("look.section.feedback", &["ds_triggers", "ds_trigger_strength", "ds_haptics", "haptics_gain"]),
+        ];
+    }
     // Tested options this layout does not name: under "Other" in the first part.
     let other: Vec<Item> = (0..s.opts.len()).filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture).map(Item::Opt).collect();
     parts[0].sections.push(Section { title: rows::OTHER, items: other });
-    // The rows whose effect is not known yet, each in its group's own section
-    // (titled as the group, so no heading of their own: 2026-12-09, the user:
-    // "in quality rename the tab from experimental to Quality").
+    // 2026-12-18: distinguish experimental fields from verified controls.
+    // Honour the same hidden-row filter as for picture settings so known
+    // unused fields cannot reappear in an experimental group.
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
-        if opt.def.page == Page::Untested {
+        if !placed[o] && opt.def.page == Page::Untested {
             let at = UNTESTED_TABS.iter().position(|&t| t == rows::untested_tab(opt.def.key)).unwrap_or(0);
             untested[at].push(Item::Opt(o));
         }
     }
     for (tab, items) in UNTESTED_TABS.iter().zip(untested) {
+        let section = Section { title: rows::UNTESTED, items };
         match parts.iter_mut().find(|p| p.tab == *tab) {
-            Some(part) => match part.sections.iter_mut().find(|sec| sec.title == tab.key()) {
-                Some(own) => own.items.extend(items),
-                None => part.sections.insert(0, Section { title: tab.key(), items }),
-            },
-            None => parts.push(Part { tab: *tab, name: tab.key(), sections: vec![Section { title: tab.key(), items }], stats: Vec::new() }),
+            Some(part) => part.sections.push(section),
+            None => parts.push(Part { tab: *tab, name: tab.key(), sections: vec![section], stats: Vec::new() }),
         }
     }
     // Mudskipper's Cheats tab, last, never shown since 2026-12-11 (2026-12-07,
@@ -501,21 +561,23 @@ fn other_parts(s: &State) -> Vec<Part> {
 /// The page's lines in order: for a page of groups each group, and an open
 /// group's headings and rows; for the others the headings and rows.
 fn slots(s: &State, page: &Shown) -> Vec<Slot> {
-    let groups = PAGES[page.def].groups;
     let mut out = Vec::new();
     for (i, part) in page.parts.iter().enumerate() {
+        let groups = collapsible(page, part);
         if groups {
             out.push(Slot::Group(i));
-            if s.menu.look.open != Some(part.tab) {
+            if s.menu.look.open[page.def] != Some(part.name) {
                 continue;
             }
         }
         for section in &part.sections {
-            // A group's own section needs no heading under it.
-            if !(groups && section.title == part.name) {
+            // 2026-12-18: omit duplicate page headings so the display rows
+            // fit together, including gamma and exposure, at normal scale.
+            let repeated_title = out.is_empty() && t(section.title) == t(PAGES[page.def].name);
+            if !(repeated_title || groups && section.title == part.name) {
                 out.push(Slot::Heading(section.title));
             }
-            out.extend(section.items.iter().map(|&i| Slot::Item(i)));
+            out.extend(section.items.iter().map(|&item| Slot::Item(i, item)));
         }
     }
     out
@@ -526,9 +588,9 @@ fn entries(s: &State, page: &Shown) -> Vec<Entry> {
     slots(s, page)
         .into_iter()
         .filter_map(|slot| match slot {
-            Slot::Group(i) => Some(Entry::Group(page.parts[i].tab)),
+            Slot::Group(i) => Some(Entry::Group(page.parts[i].name)),
             Slot::Heading(_) => None,
-            Slot::Item(item) => Some(Entry::Item(item)),
+            Slot::Item(_, item) => Some(Entry::Item(item)),
         })
         .collect()
 }
@@ -536,6 +598,25 @@ fn entries(s: &State, page: &Shown) -> Vec<Entry> {
 /// Every row of the page, in its closed groups too (for its reset).
 fn all_items(page: &Shown) -> Vec<Item> {
     page.parts.iter().flat_map(|p| p.sections.iter().flat_map(|s| s.items.iter().copied())).collect()
+}
+
+// 2026-12-18: the page shortcut only resets graphics. Never reset
+// controls.ini from the feedback page, even when using a controller.
+fn can_reset_page(s: &State, page: &Shown) -> bool {
+    all_items(page).iter().any(|item| matches!(item, Item::Opt(o) if s.opts[*o].env.is_none()))
+}
+
+// 2026-12-18: expose Xbox and PS5 only. Preserve the existing automatic
+// default, launcher overrides and legacy profiles until the user edits them.
+// Indices refer to the unchanged prompts table in extra::STARTS.
+const ICONS: [(usize, &str); 2] = [(1, "Xbox"), (2, "PS5")];
+
+fn icons(i: usize) -> bool {
+    super::extra::STARTS[i].key == "prompts"
+}
+
+fn icon_choice(index: usize) -> Option<usize> {
+    ICONS.iter().position(|&(stored, _)| stored == index)
 }
 
 fn t(key: &str) -> &str {
@@ -559,6 +640,9 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             let now = super::extra::asked().or(super::extra::heap().flatten());
             Some((super::extra::HEAPS.len(), super::extra::HEAPS.iter().position(|&mb| Some(mb) == now).unwrap_or(0)))
         }
+        Item::Start(i) if icons(i) && !super::extra::fixed(i) => {
+            Some((ICONS.len(), icon_choice(super::extra::current(s, i)).unwrap_or_default()))
+        }
         Item::Start(i) if !super::extra::fixed(i) => Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i))),
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
@@ -568,7 +652,6 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             // No list for the vehicles: the game has hundreds; the arrows step (2026-12-09).
             _ => None,
         },
-        Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
         _ => None,
     }
 }
@@ -596,6 +679,13 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 s.menu.note = Some(t("look.heap.refused").to_owned());
             }
         }
+        Item::Start(i) if icons(i) => {
+            if let Some(&(stored, _)) = ICONS.get(to)
+                && !super::extra::fixed(i) && super::extra::current(s, i) != stored
+            {
+                super::extra::set(s, i, stored);
+            }
+        }
         Item::Start(i) => {
             // (2026-12-11, round 3 upstream sync: upstream #2626, Youness El
             // Alami, 792dc65c: a sensitivity between two presets is set to the
@@ -612,7 +702,6 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         // (The typed cap has no list: 2026-12-12.)
         Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) | Item::TypedCap => {}
-        Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
         Item::Cheat(i) => match CHEAT_ROWS[i] {
             Cheat::GodMode(_) => {
                 if (to == 1) != title_cheats::god_mode() {
@@ -653,8 +742,6 @@ fn restart_values(s: &State) -> Vec<(String, String, String, bool)> {
         let running = crate::console::current() == crate::console::Console::SeriesS;
         out.push(("*console".to_owned(), t("look.console.label").to_owned(), chosen.to_string(), chosen != running));
     }
-    let on = mouse::keyboard_driving_wanted();
-    out.push(("*keyboard_driving".to_owned(), t("controls.keyboard_driving.label").to_owned(), on.to_string(), on != crate::vehicle::keyboard_driving()));
     out
 }
 
@@ -675,7 +762,7 @@ pub(super) fn opened(s: &mut State) {
     let values = restart_values(s);
     let p = &mut s.menu.look;
     p.in_pages = true;
-    p.open = None;
+    p.open.fill(None);
     p.ask_reset = false;
     p.ask_restart = None;
     p.choosing = None;
@@ -811,8 +898,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         s.menu.look.page = pages[to].def;
         return;
     }
-    if act & RESET_ALL != 0 {
-        s.menu.look.ask_reset = true;
+    if act & RESET_ALL != 0 && !s.menu.look.in_pages {
+        s.menu.look.ask_reset = can_reset_page(s, page);
         return;
     }
     // In the page list: up and down pick the page, right or Enter go into it.
@@ -843,7 +930,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     // A group: Enter opens or closes it, right opens, left closes; one is
     // open at a time, the cursor stays on it.
     if let Some(&Entry::Group(tab)) = list.get(at) {
-        let open = s.menu.look.open == Some(tab);
+        let open = s.menu.look.open[page.def] == Some(tab);
         let to = if act & CONFIRM != 0 {
             Some(!open)
         } else if act & RIGHT != 0 {
@@ -854,7 +941,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             None
         };
         if let Some(to) = to {
-            s.menu.look.open = to.then_some(tab);
+            s.menu.look.open[page.def] = to.then_some(tab);
             let now = entries(s, page);
             if let Some(i) = now.iter().position(|e| *e == Entry::Group(tab)) {
                 s.menu.look.row[page.def] = i;
@@ -934,6 +1021,14 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             Item::Start(i) if super::extra::fixed(i) => {
                 s.menu.note = Some(t("look.start.fixed").to_owned());
             }
+            Item::Start(i) if icons(i) => {
+                if act & RESET != 0 {
+                    super::extra::set(s, i, 0);
+                } else {
+                    let next = icon_choice(super::extra::current(s, i)).map_or(usize::from(back), |at| 1 - at);
+                    set_to(s, item, next);
+                }
+            }
             Item::Start(i) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
@@ -987,13 +1082,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.note = press_tool(i);
                 }
             }
-            Item::KeyboardDriving => {
-                let now = usize::from(mouse::keyboard_driving_wanted());
-                let to = if act & RESET != 0 { 0 } else { 1 - now };
-                if to != now {
-                    menu::set_keyboard_driving(s, to != 0);
-                }
-            }
             // The typed frame-rate cap (2026-12-12): Enter opens it for
             // typing, the arrows step it by 5 (from the cap there is now, 60
             // where it is uncapped), Space or X turns it off.
@@ -1045,7 +1133,12 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
     }
     let Some(hit) = ({
         let held = HITS.lock().unwrap_or_else(|e| e.into_inner());
-        held.as_ref().map(|(pw, ph, hits)| hits.at(x * *pw as f32 / w, y * *ph as f32 / h))
+        // 2026-12-18: invert the overlay's centered aspect correction. This
+        // keeps clicks over their rows on letterboxed and ultrawide clients.
+        held.as_ref().map(|(pw, ph, hits)| {
+            let [l, t, sw, sh] = cmac_gpu::planes::picture_area([w as u32, h as u32], (*pw, *ph));
+            hits.at((x / w - l) * *pw as f32 / sw, (y / h - t) * *ph as f32 / sh)
+        })
     }) else {
         return;
     };
@@ -1053,6 +1146,26 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
     if s.menu.look.ask_restart.is_some() || s.menu.look.ask_reset {
         if let Hit::Button(b) = hit {
             act_on(s, if b == 0 { CONFIRM } else { BACK });
+        }
+        return;
+    }
+    // 2026-12-18: a click outside the floating panel must not submit an
+    // unfinished cap. A choice on the card follows the same validation
+    // and confirmation path as a keyboard or controller selection.
+    if hit == Hit::Nothing {
+        return;
+    }
+    if let Hit::Button(b) = hit && b >= OPTION_BUTTON {
+        let pages = pages(s);
+        let Some(page) = pages.get(page_at(s, &pages)) else { return };
+        let index = b - OPTION_BUTTON;
+        let row = s.menu.look.row.get(page.def).copied().unwrap_or(0);
+        if !s.menu.look.in_pages && s.menu.look.typing.is_none()
+            && let Some(Entry::Item(item)) = entries(s, page).get(row)
+            && values_of(s, item).is_some_and(|(len, _)| index < len)
+        {
+            s.menu.look.choosing = Some(index);
+            act_on(s, CONFIRM);
         }
         return;
     }
@@ -1099,7 +1212,13 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
             act_on(s, if right { RIGHT } else { LEFT });
         }
         Hit::Button(b) => {
-            let key = foot_buttons(s).get(b).map(|(_, k)| *k);
+            // Footer buttons vary by selection. Use the same row for the
+            // mouse hit as the painter used for the button labels (2026-12-18).
+            let pages = pages(s);
+            let Some(page) = pages.get(page_at(s, &pages)) else { return };
+            let list = entries(s, page);
+            let row = s.menu.look.row.get(page.def).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+            let key = foot_buttons(s, page, list.get(row)).get(b).map(|(_, k)| *k);
             let act = match key {
                 Some('Y') => RESET_ALL,
                 Some('X') => RESET,
@@ -1177,6 +1296,11 @@ fn console_name(series_s: bool) -> &'static str {
 /// menu"): the game's own value by its choice's name ("High"), the engine's
 /// by its own ("DLSS or FSR"); "Game's choice" until the game's is known.
 fn default_name(opt: &super::Opt) -> String {
+    // 2026-12-18: the compact F1 value and its checked option must show
+    // both fallback technologies on a single line.
+    if matches!(opt.def.target, cmac_game::settings::Target::Upscaler | cmac_game::settings::Target::FrameGenerator) {
+        return "DLSS / FSR".to_owned();
+    }
     if opt.def.target.layer_default().is_none()
         && !super::taa_skipped(opt.def.key)
         && let Some(v) = opt.title
@@ -1223,21 +1347,6 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
         Item::Import => plain(t("look.share.import.label").to_owned(), t("look.share.import.value").to_owned()),
         Item::Recommend => plain(t("recommend.row.label").to_owned(), t("recommend.row.value").to_owned()),
         Item::Restart => plain(t("look.restart.label").to_owned(), t("look.restart.value").to_owned()),
-        Item::KeyboardDriving => {
-            let on = mouse::keyboard_driving_wanted();
-            // Never pending a restart: it applies at once (upstream #1893,
-            // release/v1.3.1 rc.4, taken 2026-12-10).
-            let pending = false;
-            SideLine::Row {
-                label: t("controls.keyboard_driving.label").to_owned(),
-                value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
-                values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
-                control: Control::Switch(on),
-                dim: false,
-                pending,
-                default: false,
-            }
-        }
         // The typed frame-rate cap (2026-12-12): what is being typed with a
         // cursor, else the cap set, else off (the cap's choice above applies).
         Item::TypedCap => {
@@ -1283,6 +1392,22 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                 dim: read.is_none(),
                 pending,
                 default: false,
+            }
+        }
+        Item::Start(i) if icons(i) => {
+            let at = super::extra::current(s, i);
+            let name = icon_choice(at).map_or_else(
+                || super::extra::name(super::extra::STARTS[i].values[at].1),
+                |j| ICONS[j].1,
+            );
+            SideLine::Row {
+                label: t("look.start.prompts.label").to_owned(),
+                value: name.to_owned(),
+                values: ICONS.iter().map(|&(_, label)| label.to_owned()).collect(),
+                control: Control::Choice,
+                dim: super::extra::fixed(i),
+                pending: false,
+                default: at == 0,
             }
         }
         Item::Start(i) => {
@@ -1407,15 +1532,6 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
         Item::Import => (t("look.share.import.label").to_owned(), t("look.share.import.about").to_owned(), Vec::new(), vec![t("look.share.effect").to_owned()]),
         Item::Recommend => (t("recommend.row.label").to_owned(), t("recommend.row.about").to_owned(), Vec::new(), Vec::new()),
         Item::Restart => (t("look.restart.label").to_owned(), t("look.restart.about").to_owned(), Vec::new(), Vec::new()),
-        Item::KeyboardDriving => (
-            t("controls.keyboard_driving.label").to_owned(),
-            t("controls.about.keyboard_driving").to_owned(),
-            vec![
-                (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
-                (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
-            ],
-            Vec::new(),
-        ),
         // The typed frame-rate cap (2026-12-12): what to do, and while typing
         // the keys again as the card's note.
         Item::TypedCap => (
@@ -1462,7 +1578,11 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
                 t(&format!("look.start.{}.about", o.key)).to_owned(),
-                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), at.selected(j))).collect(),
+                if icons(i) {
+                    ICONS.iter().map(|&(j, name)| (name.to_owned(), at.selected(j))).collect()
+                } else {
+                    o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), at.selected(j))).collect()
+                },
                 notes,
             )
         }
@@ -1565,29 +1685,28 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
     }
 }
 
-/// The foot's buttons: their words and keys.
-fn foot_buttons(s: &State) -> Vec<(String, char)> {
-    let mut out = vec![
-        (t("look.foot.reset_all").to_uppercase(), 'Y'),
-        (t("look.foot.reset_default").to_uppercase(), 'X'),
-        (t("look.foot.select").to_uppercase(), 'A'),
-        (t("look.foot.back").to_uppercase(), 'B'),
-    ];
-    if cmac_core::i18n::language().starts_with("zh") {
-        for b in &mut out {
-            b.0 = match b.1 {
-                'Y' => t("look.foot.reset_all"),
-                'X' => t("look.foot.reset_default"),
-                'A' => t("look.foot.select"),
-                _ => t("look.foot.back"),
-            }
-            .to_owned();
+/// Show only actions supported by the selected setting (2026-12-18).
+fn foot_buttons(s: &State, page: &Shown, entry: Option<&Entry>) -> Vec<(String, char)> {
+    let mut out = Vec::new();
+    let editing = s.menu.look.choosing.is_some() || s.menu.look.typing.is_some();
+    if !s.menu.look.in_pages && !editing {
+        if can_reset_page(s, page) {
+            out.push((t("look.foot.reset_all").to_uppercase(), 'Y'));
+        }
+        let reset = match entry {
+            Some(Entry::Item(Item::TypedCap)) => true,
+            Some(Entry::Item(Item::Heap | Item::Cheat(_))) => false,
+            Some(Entry::Item(item)) => values_of(s, item).is_some(),
+            _ => false,
+        };
+        if reset {
+            out.push((t("look.foot.reset_default").to_uppercase(), 'X'));
         }
     }
-    // In the page list only selecting and going back do anything.
-    if s.menu.look.in_pages {
-        out.retain(|b| matches!(b.1, 'A' | 'B'));
+    if s.menu.look.in_pages || !matches!(entry, Some(Entry::Item(Item::Stat(..)))) {
+        out.push((t("look.foot.select").to_uppercase(), 'A'));
     }
+    out.push((t("look.foot.back").to_uppercase(), 'B'));
     out
 }
 
@@ -1598,17 +1717,14 @@ fn view(s: &mut State) -> SideView {
     let page = &pages[at_page];
     let list = entries(s, page);
     let at = s.menu.look.row.get(page.def).copied().unwrap_or(0).min(list.len().saturating_sub(1));
-    let groups = PAGES[page.def].groups;
     let mut lines = Vec::new();
     let mut picked = 0;
     let mut n = 0;
     let mut pending_any = false;
     let mut picked_part: Option<usize> = None;
-    let mut current_part: Option<usize> = None;
     for slot in slots(s, page) {
         match slot {
             Slot::Group(i) => {
-                current_part = Some(i);
                 let part = &page.parts[i];
                 if n == at {
                     picked = lines.len();
@@ -1621,16 +1737,10 @@ fn view(s: &mut State) -> SideView {
                     let rows = part.sections.iter().map(|s| s.items.len()).sum::<usize>();
                     cmac_core::i18n::format("look.group.count", &[&rows.to_string()])
                 };
-                lines.push(SideLine::Group { title: t(part.name).to_owned(), open: s.menu.look.open == Some(part.tab), count });
+                lines.push(SideLine::Group { title: t(part.name).to_owned(), open: s.menu.look.open[page.def] == Some(part.name), count });
             }
             Slot::Heading(title) => lines.push(SideLine::Heading(t(title).to_owned())),
-            Slot::Item(item) => {
-                // The part a row is in: its group's, else the one holding it.
-                let i = if groups {
-                    current_part.unwrap_or(0)
-                } else {
-                    page.parts.iter().position(|p| p.sections.iter().any(|sec| sec.items.contains(&item))).unwrap_or(0)
-                };
+            Slot::Item(i, item) => {
                 if n == at {
                     picked = lines.len();
                     picked_part = Some(i);
@@ -1644,8 +1754,7 @@ fn view(s: &mut State) -> SideView {
     // group is picked, else the row's.
     let (help_title, help_text, options, notes) = match (s.menu.look.in_pages, list.get(at)) {
         (false, Some(&Entry::Item(item))) => help_of(s, picked_part.map(|i| &page.parts[i]), item),
-        (false, Some(&Entry::Group(tab))) => {
-            let name = page.parts.iter().find(|p| p.tab == tab).map_or("", |p| p.name);
+        (false, Some(&Entry::Group(name))) => {
             (t(name).to_owned(), t("look.group.about").to_owned(), Vec::new(), Vec::new())
         }
         _ => (t(PAGES[page.def].name).to_owned(), t("look.page.about").to_owned(), Vec::new(), Vec::new()),
@@ -1698,7 +1807,7 @@ fn view(s: &mut State) -> SideView {
         text: text_size(s).2,
         words: SideWords {
             options: t("look.options").to_owned(),
-            buttons: foot_buttons(s),
+            buttons: foot_buttons(s, page, list.get(at)),
             on: t("menu.choice.on").to_owned(),
             off: t("menu.choice.off").to_owned(),
             default: t("menu.value.default").to_uppercase(),
@@ -1813,14 +1922,15 @@ pub(super) fn show(s: &mut State) -> bool {
     }
     let v = view(s);
     // A first painting here, small, tells whether GDI paints at all.
-    if paint_side(&v, 320, 180).is_none() {
+    if paint_side_box(&v, 320, 180).is_none() {
         return false;
     }
     cmac_gpu::overlay::show_painted(Arc::new(move |w, h| {
-        let (w, h, px, hits) = paint_side(&v, w, h)?;
-        // Where it put what a mouse can use, for the next click.
+        // 2026-12-18: Middle centers this smaller texture. Uploading only the
+        // panel keeps the scene visible even in the opaque copy fallback.
+        let (pw, ph, px, hits) = paint_side_box(&v, w, h)?;
         *HITS.lock().unwrap_or_else(|e| e.into_inner()) = Some((w, h, hits));
-        Some((w, h, px))
+        Some((pw, ph, px))
     }));
     true
 }
@@ -1925,6 +2035,39 @@ impl rows::Backend for CmacRows<'_> {
 pub(super) mod tests {
     use super::*;
 
+    // 2026-12-18: exercise the actual F1 tables without launching the title
+    // or reading the player's settings file. Optional shots use the same
+    // destination as the shared menu's picture tests.
+    #[test]
+    fn f1_panel_pages() {
+        let file = super::super::file::File::parse("");
+        let path = std::env::temp_dir().join(format!("f1-preview-{}.ini", std::process::id()));
+        let mut s = State {
+            opts: super::super::startup_options(&path, &file),
+            path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        opened(&mut s);
+        let pages = pages(&s);
+        assert!(!pages.is_empty());
+        for (i, page) in pages.iter().enumerate() {
+            s.menu.look.page = page.def;
+            s.menu.look.in_pages = false;
+            let v = view(&mut s);
+            assert_eq!(v.page, i);
+            let (w, h, px, hits) = paint_side_box(&v, 1920, 1080).unwrap();
+            assert!(w < 1920 && h < 1080);
+            assert_eq!(hits.tabs.len(), pages.len());
+            assert!(hits.rows.iter().any(|(_, j)| *j == v.picked), "{}", v.heading);
+            if let Some(dir) = std::env::var_os("MUD_MENU_SHOT") {
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                for p in px {
+                    ppm.extend_from_slice(&p[..3]);
+                }
+                std::fs::write(std::path::Path::new(&dir).join(format!("f1-{i}.ppm")), ppm).unwrap();
+            }
+        }
+    }
+
     // `untested_tabs` moved with `untested_tab` to the shared row table
     // (`mudskipper-menu` `rows.rs`, 2026-12-07, plan UI-3).
 
@@ -1962,14 +2105,14 @@ pub(super) mod tests {
     }
 
     /// vodka's rows (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1, c8f4ca2 and
-    /// 225e47f; 2026-12-10): the screen effects in the Display page's Screen
+    /// 225e47f; 2026-12-10): the screen effects in the Camera & Effects page's Screen
     /// effects section, the world rows in the Graphics page's Quality group,
     /// every one an option with its strings in the catalog.
     #[test]
     fn vodkas_rows_are_placed_and_named() {
         for key in ["depth_of_field", "aim_vignette", "dark_edges", "heat_haze"] {
             assert!(cmac_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
-            assert_eq!(rows::place(key), Some((rows::Tab::Display, "look.section.effects")), "{key}");
+            assert_eq!(rows::place(key), Some((rows::Tab::Effects, "look.section.effects")), "{key}");
         }
         for key in ["draw_scale", "crowd_density", "traffic_density"] {
             assert!(cmac_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
@@ -1984,32 +2127,15 @@ pub(super) mod tests {
         assert_ne!(t("look.section.world_detail"), "look.section.world_detail");
     }
 
-    /// Keyboard driving is in the Controls page's Mouse & Keyboard section
-    /// (2026-12-09, the user: "move keyboard driving to mouse and rename
-    /// mouse to Mouse & Keyboard").
+    // 2026-12-18: pin vodka's F10 page count and order. The Quality tab
+    // contributes tested settings to Picture and separate experimental rows.
     #[test]
-    fn controls_tab_includes_keyboard_driving_toggle() {
-        assert_eq!(rows::place("*keyboard_driving"), Some((rows::Tab::Controls, "look.section.mouse_keyboard")));
-        assert_eq!(t("look.section.mouse_keyboard"), "Mouse & Keyboard");
-    }
-
-    /// The pages of the list, in the user's order, every tab of the shared
-    /// table on one page at most, and every name in the catalog (2026-12-09).
-    #[test]
-    fn every_tab_is_on_one_page_and_the_pages_are_named() {
-        let names: Vec<&str> = PAGES.iter().map(|p| t(p.name)).collect();
-        assert_eq!(names, ["Display", "Controls", "Upscaling", "Graphics", "HUD and stats", "Memory & Tools", "Cheats"]);
-        let mut seen = std::collections::HashSet::new();
-        for page in &PAGES {
-            for tab in page.tabs {
-                assert!(seen.insert(*tab), "{tab:?} on two pages");
-            }
-        }
-        // Every tab with rows has a page (the Lighting tab has none yet but is placed).
+    fn four_f1_pages_use_mudskipper_names() {
+        let names: Vec<_> = PAGES.iter().map(|p| t(p.name)).collect();
+        assert_eq!(names, ["Picture", "Effects", "Graphics (Experimental)", "Controls"]);
         for tab in rows::Tab::ALL {
-            assert!(seen.contains(&tab), "{tab:?} on no page");
+            assert!(PAGES.iter().any(|page| page.tabs.contains(&tab)), "{tab:?} on no page");
         }
-        assert!(PAGES[GRAPHICS].groups && PAGES.iter().filter(|p| p.groups).count() == 1);
         for key in [
             "look.page.about",
             "look.group.about",
@@ -2034,7 +2160,7 @@ pub(super) mod tests {
         for key in ["display_mode", "graphics_preset", "panel_scale", "ds_lightbar", "sensitivity", "invert_y", "wheel_invert"] {
             assert!(!waits_for_restart(key), "{key}");
         }
-        for key in ["fg_backend", "stream_budget", "ray_tracing"] {
+        for key in ["fg_backend", "stream_budget", "ray_tracing", "upscaler_sharpener", "dlss_preset"] {
             assert!(waits_for_restart(key), "{key}");
         }
     }
@@ -2046,6 +2172,78 @@ pub(super) mod tests {
             assert!(!shown_key(key), "{key} is shown");
         }
         assert!(shown_key("resolution") && shown_key("*text"));
+    }
+
+    // 2026-12-18: vodka v0.7.7 (6a4f304, larp-game/src/settings.rs)
+    // uses different names for 21 of these fields. Compare the actual fields
+    // reachable after opening each F1 group, independently of translation.
+    #[test]
+    fn f1_reaches_every_vodka_077_untested_field() {
+        const EXPECTED: [usize; 81] = [
+            0x49c, 0x4a0, 0x4a8, 0x4ac, 0x4b4, 0x4b8, 0x4bc, 0x4c0, 0x4c4, 0x4c8, 0x4d0, 0x4d4,
+            0x4d8, 0x4dc, 0x4f0, 0x4f4, 0x4f8, 0x4fc, 0x500, 0x504, 0x508, 0x50c, 0x514, 0x518,
+            0x51c, 0x520, 0x524, 0x528, 0x52c, 0x530, 0x534, 0x538, 0x53c, 0x540, 0x544, 0x548,
+            0x54c, 0x550, 0x554, 0x558, 0x55c, 0x560, 0x564, 0x568, 0x57c, 0x580, 0x584, 0x588,
+            0x58c, 0x590, 0x591, 0x59c, 0x5a0, 0x5a4, 0x5a8, 0x5a9, 0x5ac, 0x5b4, 0x5b8, 0x5c4,
+            0x5c8, 0x5cc, 0x5d0, 0x5d4, 0x5d8, 0x5dc, 0x5e0, 0x5e8, 0x5ec, 0x5f0, 0x5f4, 0x5f8,
+            0x604, 0x608, 0x60c, 0x610, 0x614, 0x618, 0x619, 0x61c, 0x620,
+        ];
+        with_controls(b"", |s, _| {
+            s.opts = super::super::startup_options(&s.path, &s.file);
+            let shown = pages(s);
+            assert_eq!(shown.len(), 4);
+            let page = &shown[2];
+            let mut found = std::collections::BTreeSet::new();
+            for part in &page.parts {
+                s.menu.look.open[page.def] = Some(part.name);
+                for entry in entries(s, page) {
+                    if let Entry::Item(Item::Opt(i)) = entry {
+                        assert_eq!(s.opts[i].def.page, Page::Untested);
+                        if let cmac_game::settings::Target::Field { at, .. } = s.opts[i].def.target {
+                            assert!(found.insert(at), "duplicate {at:#x}");
+                        }
+                    }
+                }
+            }
+            for at in EXPECTED {
+                assert!(found.contains(&at), "missing {at:#x}");
+            }
+        });
+    }
+
+    // 2026-12-18: test the populated panel, including the experimental
+    // pass. An option must not disappear, land in Other, or appear twice.
+    #[test]
+    fn f1_places_each_available_setting_once() {
+        with_controls(b"", |s, _| {
+            s.opts = super::super::startup_options(&s.path, &s.file);
+            let mut shown = std::collections::BTreeMap::new();
+            for part in other_parts(s) {
+                for section in part.sections {
+                    for item in section.items {
+                        if let Item::Opt(i) = item {
+                            let key = s.opts[i].def.key;
+                            assert_ne!(section.title, rows::OTHER, "{key}");
+                            assert!(shown.insert(key, part.tab).is_none(), "{key}");
+                        }
+                    }
+                }
+            }
+            for opt in &s.opts {
+                let key = opt.def.key;
+                assert_eq!(shown.contains_key(key), shown_key(key), "{key}");
+            }
+            for key in ["first_person", "fov_first_on_foot", "depth_of_field", "motion_blur"] {
+                assert_eq!(shown[key], rows::Tab::Effects);
+            }
+            for key in ["gamma", "exposure", "sync_interval"] {
+                assert_eq!(shown[key], rows::Tab::Effects);
+            }
+            for key in ["upscaler_sharpener", "dlss_preset"] {
+                assert!(super::super::extra::start(key).is_some());
+                assert_eq!(rows::place(&format!("+{key}")).unwrap().0, rows::Tab::Upscaling);
+            }
+        });
     }
 
     // 2026-12-11 (round 3 upstream sync): upstream #2626's tests (Youness El
@@ -2086,6 +2284,85 @@ pub(super) mod tests {
             opts: Vec::new(), menu: menu::Menu::default(), manager: None, live: false, applied: false,
         };
         check(&mut s, &path);
+    }
+
+    // 2026-12-18: use the real F1 hit table and scratch settings store to
+    // test a direct click in a letterboxed client and an outside click.
+    #[test]
+    fn f1_clicks_follow_the_centered_picture() {
+        with_controls(b"", |s, _| {
+            let pages = pages(s);
+            // 2026-12-18: the transparency control is now in the HUD group.
+            let picture = pages.iter().find(|p| PAGES[p.def].tabs.contains(&rows::Tab::Hud)).unwrap();
+            s.menu.look.open[picture.def] = Some(rows::Tab::Hud.key());
+            let (page, row) = pages.iter().find_map(|p| {
+                entries(s, p).iter().position(|e| *e == Entry::Item(Item::See)).map(|row| (p, row))
+            }).expect("transparency row");
+            s.menu.look.page = page.def;
+            s.menu.look.row.resize(PAGES.len(), 0);
+            s.menu.look.row[page.def] = row;
+            s.menu.look.in_pages = false;
+            let v = view(s);
+            let (_, _, _, hits) = paint_side_box(&v, 1920, 1080).unwrap();
+            let &(r, _) = hits.buttons.iter().find(|(_, id)| *id == OPTION_BUTTON + 3).unwrap();
+            *HITS.lock().unwrap() = Some((1920, 1080, hits));
+            let [l, t, sw, sh] = cmac_gpu::planes::picture_area([3440, 1440], (1920, 1080));
+            let x = (l + sw * (r.x0 + r.x1) / 3840.) * 3440.;
+            let y = (t + sh * (r.y0 + r.y1) / 2160.) * 1440.;
+            click(s, x, y, 3440., 1440.);
+            assert_eq!(menu::see(s), menu::SEES[3]);
+            assert!(s.menu.look.choosing.is_none());
+            s.menu.look.typing = Some("72".to_owned());
+            click(s, 1., 1., 3440., 1440.);
+            assert_eq!(s.menu.look.typing.as_deref(), Some("72"));
+        });
+    }
+
+    // 2026-12-18: keep edits and reset shortcuts away from bindings.
+    #[test]
+    fn f1_feedback_only_preserves_the_input_profile() {
+        let custom = b"profile = custom\njump = E\nsensitivity = 1.48\n";
+        with_controls(custom, |s, path| {
+            s.opts = super::super::startup_options(&s.path, &s.file);
+            opened(s);
+            let shown = pages(s);
+            let page = shown.iter().find(|p| PAGES[p.def].name == CONTROLS).unwrap();
+            let keys = all_items(page).into_iter().map(|item| match item {
+                Item::Start(i) => super::super::extra::STARTS[i].key,
+                _ => panic!("unexpected controls item {item:?}"),
+            }).collect::<Vec<_>>();
+            assert_eq!(keys, ["prompts", "ds_triggers", "ds_trigger_strength", "ds_haptics", "haptics_gain"]);
+            assert!(!can_reset_page(s, page));
+            s.menu.look.page = page.def;
+            s.menu.look.in_pages = false;
+            act_on(s, RESET_ALL);
+            assert!(!s.menu.look.ask_reset);
+            assert_eq!(std::fs::read(path).unwrap(), custom);
+        });
+    }
+
+    #[test]
+    fn f1_prompt_choices_round_trip_without_changing_the_default() {
+        with_controls(b"", |s, _| {
+            let i = super::super::extra::start("prompts").unwrap();
+            let item = Item::Start(i);
+            let (_, _, opts, _) = help_of(s, None, item);
+            assert_eq!(opts, [("Xbox".to_owned(), false), ("PS5".to_owned(), false)]);
+            assert_eq!(menu::value(s, "prompts"), None);
+            s.menu.look.page = PAGES.iter().position(|p| p.name == CONTROLS).unwrap();
+            s.menu.look.in_pages = false;
+            act_on(s, RIGHT);
+            assert_eq!(menu::value(s, "prompts").as_deref(), Some("xbox"));
+            act_on(s, CONFIRM);
+            assert_eq!(menu::value(s, "prompts").as_deref(), Some("playstation"));
+            assert_eq!(values_of(s, &item), Some((2, 1)));
+            act_on(s, RESET);
+            assert_eq!(menu::value(s, "prompts"), None);
+            set_to(s, item, 1);
+            assert_eq!(menu::value(s, "prompts").as_deref(), Some("playstation"));
+            set_to(s, item, 0);
+            assert_eq!(menu::value(s, "prompts").as_deref(), Some("xbox"));
+        });
     }
 
     #[test]

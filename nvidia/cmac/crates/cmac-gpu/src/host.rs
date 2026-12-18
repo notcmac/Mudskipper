@@ -19160,6 +19160,9 @@ impl Meter {
             busy,
         );
         crate::overlay::perf::second(busy, copy_mb);
+        // 2026-12-18: the F1 performance banner reuses the measured title
+        // frame rate and GPU time once per second, with no new GPU timers.
+        crate::overlay::alerts::second(fps, busy);
         crate::hostmem::second();
         // NVIDIA's shader cache views out of the working set, once each
         // (`CMAC_DRIVER_CACHE_TRIM`; from DropItLikeItsHot d5e78d19,

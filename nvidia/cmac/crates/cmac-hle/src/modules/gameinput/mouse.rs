@@ -34,6 +34,11 @@ use super::{
 #[cfg(windows)]
 mod pad_cursor;
 
+// 2026-12-18: independent F1 mouse speeds and opt-in sprint timing.
+// Based on vodka 0.7.7 (6a4f304, GPL-3.0-or-later) with our live store.
+mod tuning;
+pub(crate) use tuning::direct_aim_base;
+
 #[cfg(windows)]
 pub(crate) use pad_cursor::{on_controller_gesture, on_settings_opened};
 
@@ -645,6 +650,15 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         about: "Pilot seat only: landing gear (sends Left Stick click). Unbound by default (Classic PC profile: G).",
         default_text: "none",
     },
+    // Kept distinct from the existing literal A action named "sprint".
+    // An unassigned shortcut can never change either preset (2026-12-18).
+    ControlMeta {
+        key: "auto_sprint",
+        aliases: &[],
+        label: "Auto-sprint",
+        about: "Choose an unused key. Hold it while moving on foot to use the selected sprint mode.",
+        default_text: "none",
+    },
 ];
 
 /// The keys that fly an aircraft from the pilot's seat (`flight_*`,
@@ -701,6 +715,8 @@ const MB_X2: u32 = 1 << 4;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Bindings {
+    // The F1 shortcut is dormant until both mode and key are set (2026-12-18).
+    sprint: tuning::Sprint,
     // Map of virtual key code -> button bit
     buttons: Vec<(u8, u32)>,
     /// Keys or side mouse buttons that press LS + RS simultaneously (Focus / Special).
@@ -1134,6 +1150,8 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
 
     Bindings {
         buttons,
+        // Rebuild these with the other bindings for live edits (2026-12-18).
+        sprint: tuning::Sprint { keys: optional_keys("auto_sprint") },
         // 2026-12-11 (round 4 upstream sync, upstream #5945, 99fc252f): each binding read
         // by its control's key, with the other spellings (`lt`, `moveup`, ...) from that
         // control's aliases in `CONTROLS`, in the order F10 shows them; this replaces our
@@ -1262,6 +1280,9 @@ fn save_atomic(path: &Path, text: &str, can_replace: bool) -> std::io::Result<()
 }
 
 fn sync_atomics(s: &LiveStore) {
+    // F1 applies these fields after a load, a rebind or a reset. Use the
+    // same defaults on every path including existing overrides (2026-12-18).
+    tuning::sync(&s.entries);
     SENS_BITS.store(s.sens.to_bits(), Ordering::Relaxed);
     INVERT_Y.store(s.invert_y, Ordering::Relaxed);
     WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
@@ -1379,13 +1400,7 @@ fn store() -> &'static Mutex<LiveStore> {
             .get("lmb_melee")
             .map(|v| on_off(v))
             .unwrap_or_else(|| std::env::var("CMAC_LMB_MELEE").is_ok_and(|v| on_off(v.trim())));
-        let ads_sens = custom
-            .get("ads_sensitivity")
-            .and_then(|v| v.parse::<f32>().ok())
-            .filter(|v| v.is_finite())
-            .or_else(|| env_f32("CMAC_ADS_SENS"))
-            .unwrap_or(1.0)
-            .clamp(0.1, 2.0);
+        let ads_sens = tuning::ads_value(&custom);
         let walk_scale = custom
             .get("walk_scale")
             .and_then(|v| v.parse::<f32>().ok())
@@ -1397,12 +1412,6 @@ fn store() -> &'static Mutex<LiveStore> {
             .get("flight_mouse")
             .map(|v| on_off(v))
             .unwrap_or_else(|| std::env::var("CMAC_FLIGHT_MOUSE").is_ok_and(|v| on_off(v.trim())));
-        let wheel_radial_panels = custom
-            .get("wheel_radial_panels")
-            .map(|v| on_off(v))
-            .unwrap_or_else(|| {
-                std::env::var("CMAC_WHEEL_RADIAL_PANELS").is_ok_and(|v| on_off(v.trim()))
-            });
         let drag_range = custom
             .get("stick_drag_range")
             .and_then(|v| v.parse::<f32>().ok())
@@ -1421,11 +1430,10 @@ fn store() -> &'static Mutex<LiveStore> {
         let wheel_phone_back = custom.get("wheel_phone_back").is_none_or(|v| on_off(v));
         FLIGHT_MOUSE.store(flight_mouse, Ordering::Relaxed);
         WHEEL_PHONE_BACK.store(wheel_phone_back, Ordering::Relaxed);
-        // Upstream #5660 (e27c3b61, 2026-12-10): opt-in wheel steps radial panels.
-        WHEEL_RADIAL_PANELS.store(wheel_radial_panels, Ordering::Relaxed);
+        // Upstream #5660 (e27c3b61, 2026-12-10): opt-in wheel steps radial
+        // panels. F1 now updates it with ADS in tuning::sync (2026-12-18).
         DRAG_RANGE_BITS.store(drag_range.to_bits(), Ordering::Relaxed);
         LMB_MELEE.store(lmb_melee, Ordering::Relaxed);
-        ADS_SENS_BITS.store(ads_sens.to_bits(), Ordering::Relaxed);
         WALK_SCALE_BITS.store(walk_scale.to_bits(), Ordering::Relaxed);
 
         let bindings = Arc::new(build_bindings(&custom));
@@ -2206,7 +2214,8 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
         s.sens = 1.0;
         s.invert_y = false;
         s.wheel_invert = false;
-        s.scope_wheel_zoom = true;
+        // A forced scope policy must survive a controls reset (2026-12-18).
+        s.scope_wheel_zoom = tuning::scope_override().unwrap_or(true);
         s.vehicle_auto_center = default_vehicle_auto_center();
         s.enabled = controls_mode() != ControlsMode::Pad;
         apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Classic);
@@ -2318,6 +2327,8 @@ fn reset_look_filter() {
 }
 
 pub(super) fn discard_motion() {
+    // Discard any held sprint timing across F1, focus or pause (2026-12-18).
+    tuning::stop_sprint();
     RAW_MOTION.store(0, Ordering::Relaxed);
     WHEEL_ACCUM.store(0, Ordering::Relaxed);
     WHEEL_GAP.store(false, Ordering::Relaxed);
@@ -4246,6 +4257,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         );
     }
 
+    // Optional on-foot sprint only. Never route a shortcut into a vehicle,
+    // aircraft, map, radial menu or a paused title (2026-12-18).
+    cfg.sprint.apply(&cfg, keys, mb, left_x != 0.0 || left_y != 0.0, &mut buttons);
+
     // The world map's clicks (`crate::mapmouse`): short presses of A, B, X,
     // LB, RB and the triggers.
     let map = crate::mapmouse::pad();
@@ -4305,7 +4320,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         // On the map with `CMAC_MAP_MOUSE=wheel` the mouse moves nothing.
         (0.0, 0.0)
     } else {
-        smooth_mouse_stick(dx, dy, sens, invert_y)
+        // 2026-12-18: mouse-to-stick speed is independent of the direct
+        // camera and aircraft steering. No extra scale until explicitly set.
+        smooth_mouse_stick(dx, dy, tuning::stick_speed(sens), invert_y)
     };
 
     // Keyboard fallback for right stick (I/J/K/L by default), normalized to a
@@ -5294,6 +5311,8 @@ mod tests {
             left_drag_vks: Vec::new(),
             right_drag_vks: Vec::new(),
             flight: FlightBinds::default(),
+            // Fixtures retain the literal controls without auto-sprint (2026-12-18).
+            sprint: tuning::Sprint::default(),
         }
     }
 

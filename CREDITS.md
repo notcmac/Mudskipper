@@ -125,3 +125,9 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 ## Launcher Settings page · 2026-12-18
 
 - vodka v0.7.7 launcher (skuza-oss/vodka, GPL-3.0-or-later). The Settings page follows its layout: groups that open and close with a summary and a count of changes, the search over every setting, the changed settings with a reset for one, a group or all, and the video memory meter. The Advanced and Experimental rows map vodka's fields onto CMAC's own switches and the in-game menu's settings. The graphics presets were transcribed earlier (2026-12-17).
+
+## In-game settings · 2026-12-18
+
+- The F1 settings audit used vodka v0.7.7 (6a4f304a73eb96a7ba3504a956ec93f4d6527614, GPL-3.0-or-later), particularly the F10 categories and control choices in `settings/menu.rs`. Mudskipper draws its own panel and uses its own settings and input handlers.
+- The same version's `larp-game/src/settings.rs` and `larp-hle/src/settings.rs` supplied the first-person field of view steps, panel sizes and stick settings. The input adaptations draw on `mouselook.rs`, `modules/gameinput/sticks.rs`, `modules/gameinput/mnk.rs` and `settings/menu.rs` for gameplay detection, stick response, aim sensitivity and sprint timing.
+- The free-roam rain option adapts vodka's `apps/larp/src/rain.rs` and `larp-game/src/hooks.rs` through the existing weather update. This follows upstream work #2326 and #1652 (GPL-3.0-or-later), based on Larp Universal Rain Fix (MIT). The performance alert thresholds come from vodka's `larp-gpu/src/overlay/advisor.rs` and use Mudskipper's measurements.

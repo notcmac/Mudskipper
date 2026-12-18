@@ -22,8 +22,7 @@ pub mod keys;
 pub mod paint;
 pub mod raster;
 pub mod rows;
-// The F1 menu's sidebar look, cmac's (the NVIDIA engine's) since 2026-12-09;
-// Mudskipper's own menu keeps `paint`.
+// 2026-12-18: shared F1 panel for both full-viewport and cropped uploads.
 pub mod side;
 pub mod store;
 pub mod view;

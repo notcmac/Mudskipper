@@ -433,7 +433,9 @@ fn env_with(
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // 2026-12-18: keep the canonical controller choices when reloading settings.
+        Target::StickSensitivity(_) | Target::StickCurve(_)
+        | Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // Also the switch's numbers, which upstream's documented variable
         // takes: 0 off, 1 on (AMD Anti-Lag 2, 2026-12-10).
         Target::AntiLag2 => match text.trim() {
@@ -467,6 +469,9 @@ fn env_with(
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        // 2026-12-18: F1 owns both live choices. No launcher variable
+        // locks either row or changes the existing defaults.
+        Target::RainFix | Target::PerfAlerts => None,
         Target::NvapiCvv
         | Target::Hdr
         | Target::HdrOutput
@@ -565,8 +570,14 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
+        // 2026-12-18: live pad response from vodka 0.7.7 (vodka 6a4f304,
+        // GPL-3.0-or-later). F1 reset and file defaults both restore raw input.
+        Target::StickSensitivity(stick) => crate::modules::gameinput::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => crate::modules::gameinput::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
+        Target::RainFix => crate::weather::rain::set(value == Some(1.0)),
+        Target::PerfAlerts => cmac_gpu::overlay::alerts::set(value),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -604,6 +615,9 @@ fn display_choice(target: Target, text: &str) -> String {
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
         "uncapped" => Some("menu.choice.uncapped"),
+        // 2026-12-18: localise F1 curve names without translating file values.
+        "linear" => Some("menu.choice.linear"),
+        "quadratic" => Some("menu.choice.quadratic"),
         "low" => Some("menu.choice.low"),
         "medium" => Some("menu.choice.medium"),
         "high" => Some("menu.choice.high"),
@@ -622,6 +636,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        "always" => Some("menu.choice.always"),
         // The upscaler's and frame generator's choices showed as typed
         // ("dlss", "mvfg"): names now, the same in every language, and the
         // layer's own generator as what it is (master plan UI-0, 2026-12-07).
@@ -652,11 +667,21 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening => cmac_gpu::sharpen::status(),
         Target::Exposure => cmac_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
+        // 2026-12-18: unknown builds retain full travel and keep the player's preferences.
+        Target::StickSensitivity(_) | Target::StickCurve(_) => {
+            if crate::mousehook::pad_screens_supported() {
+                String::new()
+            } else {
+                cmac_core::i18n::lookup("status.stick_unsupported").unwrap_or("Stick settings saved. Unsupported game version.").to_owned()
+            }
+        }
         Target::FrameGenerator => cmac_gpu::dlssfg::status(),
         Target::TextureDetail => cmac_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => cmac_gpu::nvapi::status(),
         Target::Hdr => cmac_gpu::hdr::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::RainFix => crate::weather::rain::status(),
+        Target::PerfAlerts => String::new(),
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
@@ -1387,6 +1412,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
+            | Target::PerfAlerts
             | Target::NvapiCvv
             | Target::Hdr
             | Target::FirstPerson
@@ -1394,6 +1421,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            // 2026-12-18: pad settings are independent of the title's graphics block.
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
@@ -1450,6 +1480,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
+            | Target::PerfAlerts
             | Target::NvapiCvv
             | Target::Hdr
             | Target::FirstPerson
@@ -1457,6 +1489,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            // 2026-12-18: never write stick prefs into the graphics settings block.
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
@@ -1956,6 +1991,54 @@ mod tests {
         // (Upstream #3401's tests, 2026-12-11.)
         env_with,
     };
+
+    // 2026-12-18: these opt-in choices are live and owned by the layer.
+    // In particular "auto" must stay distinct from the off-by-default mode.
+    #[test]
+    fn rain_and_performance_alerts_round_trip_as_live_opt_ins() {
+        for (key, value, number) in [("rain_fix", "on", 1.0), ("perf_alerts", "auto", 1.0), ("perf_alerts", "always", 2.0)] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(def.when, cmac_game::settings::When::Now);
+            assert!(!def.target.in_block());
+            assert_eq!(def.target.layer_default(), Some("off"));
+            assert_eq!(def.env, None);
+            assert_eq!(parse(def, "default"), Some(None));
+            let mut file = file::File::parse("");
+            file.set(key, value, def.page);
+            let saved = file::File::parse(&file.text());
+            let path = std::env::temp_dir().join("cmac-rain-alert-test").join("settings.ini");
+            let opts = super::startup_options(&path, &saved);
+            let option = opts.iter().find(|o| o.def.key == key).unwrap();
+            assert_eq!(option.def.choices[option.wanted.unwrap()].value, number);
+        }
+    }
+
+    // 2026-12-18: verify F1's saved choices survive startup as independent
+    // axis values, with the original settings file spelling even in translation.
+    #[test]
+    fn stick_preferences_round_trip_through_the_settings_file() {
+        let rows = [
+            ("left_stick_sensitivity", "25%", 0.25),
+            ("left_stick_curve", "linear", 0.0),
+            ("right_stick_sensitivity", "175%", 1.75),
+            ("right_stick_curve", "quadratic", 1.0),
+        ];
+        let mut file = file::File::parse("[picture]\nleft_stick_sensitivity = 100%\n");
+        for (key, text, _) in rows {
+            let setting = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            file.set(key, text, setting.page);
+        }
+        let reloaded = file::File::parse(&file.text());
+        let path = std::env::temp_dir().join(format!("cmac-stick-test-{}", std::process::id())).join("settings.ini");
+        let opts = super::startup_options(&path, &reloaded);
+        for (key, text, expected) in rows {
+            let o = opts.iter().find(|o| o.def.key == key).unwrap();
+            let pick = o.def.choices[o.wanted.unwrap()];
+            assert_eq!(pick.text, text);
+            assert_eq!(pick.value, expected);
+            assert_eq!(parse(o.def, "default"), Some(None));
+        }
+    }
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
