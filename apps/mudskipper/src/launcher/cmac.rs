@@ -1710,8 +1710,9 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     }));
     let mut cmd = command(cmac, c, game, &own, &env);
     // 2026-12-17. Resolve the menu beside this launcher, outside the engine cache.
-    if let Ok(exe) = std::env::current_exe() {
-        cmd.env("CMAC_VISE_DIR", exe.with_file_name("VISE"));
+    // (2026-12-18: or the kit this launcher carries, `launcher::start`.)
+    if let Some(dir) = crate::mods::vise_dir() {
+        cmd.env("CMAC_VISE_DIR", dir);
     }
     cmd.stdout(out.try_clone()?).stderr(out);
     let spawned = cmd.spawn();

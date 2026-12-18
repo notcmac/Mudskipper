@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1910 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1332, diagnostic 281, unclassified 0.
+1912 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1334, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1197,7 +1197,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_RECORD_TOGGLE_GB` | diagnostic |
 | - | `CMAC_RECT_STRIP` | engine-specific: rectangle lists drawn as a geometry shader strip, on unless 0 (cmac-shader emit/rect.rs, vodka 513dffb, 2026-12-10); cmac's translator only |
 | `MUD_REC_AUTO` | - | diagnostic |
-| `MUD_REC_FLASH_AT` | - | diagnostic: the AMD engine's Shift+F11 frame recorder (F11 alone until 2026-12-11, the mod menu's since; crates/mudskipper-gpu/src/flashrec.rs) begins by itself that many seconds after the first frame and ends that many seconds later (<s>,<s>), for test runs with nobody at the keyboard (2026-12-09) |
+| `MUD_REC_FLASH_AT` | - | diagnostic: the AMD engine's Shift+F11 frame recorder (F11 alone until 2026-12-11; crates/mudskipper-gpu/src/flashrec.rs) begins by itself that many seconds after the first frame and ends that many seconds later (<s>,<s>), for test runs with nobody at the keyboard (2026-12-09) |
 | `MUD_REC_FOLDER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/flashrec.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REC_GB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/flashrec.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REC_HZB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/flashrec.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1205,7 +1205,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REC_PICTURES_EVERY` | `CMAC_REC_PICTURES_EVERY` | twin |
 | `MUD_REC_PICTURES_EXPOSURE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/pictures.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REC_PICTURES_GB` | `CMAC_REC_PICTURES_GB` | twin |
-| `MUD_REC_PREROLL` | - | diagnostic: `<seconds>` (off unless set; a word: 5): the instant replay of the AMD engine's Shift+F11 frame recorder (F11 alone until 2026-12-11, the mod menu's since): from the first frame on every frame is recorded and the last that many seconds kept, and Shift+F11 saves them and the next MUD_REC_PREROLL_AFTER frames (crates/mudskipper-gpu/src/flashrec.rs preroll_ms), diagnostics builds only (2026-12-11: black flashes are over before the key is pressed); cmac has no switch of that name (2026-12-11) |
+| `MUD_REC_PREROLL` | - | diagnostic: `<seconds>` (off unless set; a word: 5): the instant replay of the AMD engine's Shift+F11 frame recorder (F11 alone until 2026-12-11): from the first frame on every frame is recorded and the last that many seconds kept, and Shift+F11 saves them and the next MUD_REC_PREROLL_AFTER frames (crates/mudskipper-gpu/src/flashrec.rs preroll_ms), diagnostics builds only (2026-12-11: black flashes are over before the key is pressed); cmac has no switch of that name (2026-12-11) |
 | `MUD_REC_PREROLL_AFTER` | - | diagnostic: `<frames>` (30): the frames after Shift+F11 (F11 alone until 2026-12-11) the instant replay (MUD_REC_PREROLL) saves (crates/mudskipper-gpu/src/flashrec.rs toggle), diagnostics builds only (2026-12-11); cmac has no switch of that name (2026-12-11) |
 | `MUD_REC_TITLE_WAITS` | - | diagnostic: Mudskipper's HLE stands in the title's waits (events, semaphores, locks, sleeps) and times them while F2 records, the busiest thread's said in each frame line (crates/mudskipper-gpu/src/titlewaits.rs, crates/mudskipper-hle/src/modules/title_waits.rs; on by default, 2026-12-14); cmac has no such count |
 | `MUD_REC_WIDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/flashrec.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1778,7 +1778,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_VIEW_LIMIT` | `CMAC_VIEW_LIMIT` | twin |
 | `MUD_VIEW_MIRROR` | - | counterpart: CMAC_OPT_VIEW_MIRROR (descriptor/host/view_mirror.rs is after cmac's; S5, checked 2026-12-06) |
 | `MUD_VIEW_THREADS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/land.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| - | `CMAC_VISE_DIR` | engine-specific: pass the shared local menu path to the NVIDIA engine for Play (2026-12-17) |
+| - | `CMAC_VISE_DIR` | engine-specific: pass the shared local menu path to the NVIDIA engine for Play (2026-12-17): VISE beside the launcher, else %LOCALAPPDATA%\mudskipper\VISE where the launcher puts the kit it carries (2026-12-18) |
+| `MUD_VISE_PACK` | - | engine-specific: build time only, `0` leaves VISE's kit out of mudskipper.exe (apps/mudskipper/build.rs vise_pack, 2026-12-18); the launcher carries it for both engines, so cmac has no twin |
+| `MUD_VISE_PACK_DIR` | - | engine-specific: build time only, the folder VISE's stock kit is packed from, `VISE` at the repository root by default (apps/mudskipper/build.rs vise_pack, 2026-12-18); the launcher carries it for both engines, so cmac has no twin |
 | - | `CMAC_VOICE_LOG` | diagnostic |
 | `MUD_VOLUME_WRITERS` | - | diagnostic: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/volwrite.rs; hooks in descriptor.rs, draw.rs, list.rs, texture.rs, texture/ahead.rs), diagnostics builds only: the 3D textures (`all`: any) whose upload read title memory that reads as zeros (or whose largest level did: a sharper level not landed yet) are noted, with the frame of the latest file or DirectStorage read into them, with what wrote their memory before (title copies at submission, read backs, textures back, shader writes copied back, file and DirectStorage reads, notices, list commands that write memory, unordered views bound in tables and at the root or written into view heap slots, by kind; other addresses the same pages are mapped at watched too), the write journal's pages, GPU-only memory, the streamed page table, home claims and textures the host writes there; then the first write of each kind into them and each turn of their uploads between zeros and filled; off by default (2026-12-10: the ambient volumes of the black cars, Tests 31 and 32); cmac has no switch of that name (2026-12-10) |
 | `MUD_VRAM_AIM_BLOCKS` | - | engine-specific: the AMD engine's aim for the card's memory (crates/mudskipper-gpu/src/vram.rs, 2026-12-10): a sweep the aim drives lets go only of what gives memory back (blocks emptied, own memory, what the title let go of); cmac's texture memory is its own |

@@ -1,6 +1,6 @@
 //! The Info page (2026-12-10, the launcher rework): short cards that are
 //! easy to read, in a scroll view. From the top: the keys in the game as a
-//! grid of key caps, the mod menu in three lines, what Mudskipper is, what
+//! grid of key caps, the VISE mod menu in three lines, what Mudskipper is, what
 //! Larp+ adds to standard larp, the credits, the community's links and the
 //! licence line.
 //!
@@ -51,11 +51,6 @@ const CAP_GAP: i32 = 6;
 /// The keys stand three in a row.
 const KEY_COLS: usize = 3;
 
-/// The engine's name on its tag: a name, the same in every language.
-/// ("CMAC" since 2026-12-12: the user asked for CMAC wherever the launcher
-/// named the engine by its old name, and the name before it.)
-const CMAC_PLUS: &str = "CMAC";
-
 /// Credits (2026-12-10): the projects whose work Mudskipper carries, and
 /// the people the Info tab has thanked by name since its first day. Names,
 /// the same in every language; the words around them are the catalogs'.
@@ -94,8 +89,8 @@ const LABEL: Style = style(12, 600, DIM);
 /// Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
-    // Whether cmac's engine (CMAC) plays the next run: the keys and the
-    // mod menu only it has are lit then, and each card says its own.
+    // Whether cmac's engine (CMAC) plays the next run: the keys only it
+    // has are lit then, and the card says so.
     let cmac = super::super::cmac::chosen(c);
     let amd = c.maker == Maker::Amd;
     let half = (w - GAP) / 2;
@@ -104,7 +99,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     // Measured first, then drawn: a card's ground is drawn before what
     // stands on it, and two cards side by side are as high as the higher.
     let keys_h = keys(ui, false, [x, 0, w], cmac);
-    let second = mod_menu(ui, false, [x, 0, half], cmac).max(about(ui, false, [right, 0, half]));
+    let second = mod_menu(ui, false, [x, 0, half]).max(about(ui, false, [right, 0, half]));
     let third = plus(ui, false, [x, 0, half], amd).max(credits(ui, false, [right, 0, half]));
     let community_h = community(ui, false, [x, 0, w]);
     let licence_h = licence(ui, false, [x, 0, w]);
@@ -124,7 +119,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     at += keys_h + GAP;
     if ui.visible(at, second) {
         ui.card([x, at, half, second]);
-        mod_menu(ui, true, [x, at, half], cmac);
+        mod_menu(ui, true, [x, at, half]);
         ui.card([right, at, half, second]);
         about(ui, true, [right, at, half]);
     }
@@ -294,25 +289,18 @@ fn step(ui: &mut Ui, paint: bool, icon: Icon, tint: u32, text: &str, [x, y, w]: 
     h
 }
 
-/// Mod menu: how to open it on a keyboard and on a controller, and where
-/// to change that; with Mudskipper's own engine chosen, that it needs
-/// CMAC. Returns the card's height.
-fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
-    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.mod_menu"), Some(CMAC_PLUS));
+/// The mod menu (VISE's since 2026-12-18, on both engines; our own F11
+/// menu is gone): how to open it on a keyboard and on a controller, and
+/// where it is turned on or off. Returns the card's height.
+fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.mod_menu"), Some("VISE"));
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
     for (icon, key) in [
         (Icon::Keyboard, "launcher.info.mod_menu.keyboard"),
         (Icon::Game, "launcher.info.mod_menu.controller"),
-        (Icon::Settings, "launcher.info.mod_menu.change"),
+        (Icon::Layers, "launcher.info.mod_menu.change"),
     ] {
         at += step(ui, paint, icon, ROSE, t(key), place(at), MAIN) + 12;
-    }
-    if !cmac {
-        if paint {
-            ui.hairline(x + PAD, at, w - 2 * PAD);
-        }
-        at += 12;
-        at += step(ui, paint, Icon::Info, DIM, t("launcher.info.mod_menu.needs"), place(at), NOTE) + 12;
     }
     at - 12 + 18 - y
 }
@@ -681,9 +669,10 @@ mod tests {
     #[test]
     fn keys_split_into_caps_and_the_thanks_are_kept() {
         assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
-        // F11's mod menu is on both engines since 2026-12-11 (cmac's mod
-        // menu ported to Mudskipper's): listed, and not as CMAC only.
-        assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "F11" && !*plus));
+        // The mod menu is VISE's on both engines since 2026-12-18 (Insert;
+        // our own F11 menu is gone): listed, and not as CMAC only.
+        assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "Insert" && !*plus));
+        assert!(!super::super::INFO_KEYS.iter().any(|(names, _, _)| *names == "F11"));
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");
         }

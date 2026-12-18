@@ -25,7 +25,5 @@ pub mod rows;
 // The F1 menu's sidebar look, cmac's (the NVIDIA engine's) since 2026-12-09;
 // Mudskipper's own menu keeps `paint`.
 pub mod side;
-// The mod menu's side panel, cmac's (the NVIDIA engine's) since 2026-12-09.
-pub mod panel;
 pub mod store;
 pub mod view;

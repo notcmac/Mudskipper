@@ -28,7 +28,7 @@ There is nothing to install, unzip or download on the side. `mudskipper.exe` car
 - **the launcher**, which checks your PC, prepares the game's shaders and starts the game;
 - **two engines**: Mudskipper's own engine for AMD Radeon cards, and the CMAC Engine for NVIDIA cards;
 - **the upscalers**: NVIDIA's DLSS, DLSS frame generation and Reflex files, and AMD's FidelityFX (FSR) files;
-- **the extras**: PlayStation controller support, the in-game menus in nine languages, and the mod menu.
+- **the extras**: PlayStation controller support, the in-game menus in nine languages, and the VISE mod menu.
 
 Put it in the game's folder and double-click it. The launcher reads your graphics card and picks the engine by itself:
 
@@ -52,7 +52,7 @@ Two engines, not one engine stretched over both: each is tuned for its own hardw
 - **Its own shader translator.** The console's GPU programs are turned into DirectX 12 for your Radeon, and the launcher compiles them before you play.
 - **Memory and frame-time work.** Less video memory used, steadier frames, no audio crackle in heavy scenes, and a watcher that names the cause if the card stalls.
 - **Mods.** `.dll` and `.asi` mods in a `mods` folder load as the game starts, just as on the NVIDIA side.
-- **The same menus as NVIDIA.** F1 settings, the F3 performance panel and the F11 mod menu look and work the same on both engines.
+- **The same menus as NVIDIA.** F1 settings, the F3 performance panel and the VISE mod menu look and work the same on both engines.
 
 ### The first start on AMD: translate, then warm
 
@@ -76,7 +76,7 @@ It happens once. It runs again after a new graphics driver (which empties the dr
 - **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in. Frame generation doesn't rebuild its frames when the HUD changes (a vehicle spawned, a menu switched), which used to cause a hitch of 40 to 57 ms.
 - **The speed pack, on by default.** Faster shader maths, a lighter render-context clear on Intel processors, tighter texture memory, buffers moved back to the card when there is room, and cached lookups while command lists are translated. Any one can be turned off (see [Extra settings](#extra-settings)). The game's own anti-aliasing stays on since 1.5: leaving it out changed the picture, and benchmarks showed the pack is faster without it.
 - **Memory work for every card size**: card copies that ask only whether the card has room, memory committed in pieces, idle textures aged out on time as well as frames.
-- **Mudskipper's menus.** The F1 settings menu, the F3 performance panel and the F11 mod menu, the same as on AMD.
+- **Mudskipper's menus.** The F1 settings menu, the F3 performance panel and the VISE mod menu, the same as on AMD.
 - **A faster first start** (below), and **ray tracing**, with Darner's lighting stand-in where ray tracing is off. Ultrawide output is an option.
 
 ### Against LarpCity and vodka
@@ -154,9 +154,9 @@ Engine switches go in the text box at the bottom of **Settings > Performance**, 
 | `F4` | Mark this moment in the log (handy for bug reports) |
 | `F6` | Free or lock the mouse |
 | `F8` | Car camera centring: auto, stays put, the game's own |
-| `F11` | Mod menu: Player, Vehicle, World and Teleport |
+| `Insert` | VISE mod menu |
 
-**Mod menu on a controller:** hold `RB` and press left on the d-pad. The key and the buttons can be changed in F1 > Controls > Mod menu. A PlayStation controller works too, with its buttons, light bar and adaptive triggers.
+**Mod menu on a controller:** hold `RB` and press left on the d-pad (VISE's own binding, set in its menu). Turn VISE, its plugins and scripts on or off on the launcher's Mods page. A PlayStation controller works too, with its buttons, light bar and adaptive triggers.
 
 ## If something goes wrong
 

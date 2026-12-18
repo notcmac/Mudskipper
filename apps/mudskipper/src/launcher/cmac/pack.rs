@@ -90,6 +90,24 @@ pub(in crate::launcher) fn rt_unpacked(home: &Path) -> Result<Option<PathBuf>> {
     unpack(RT_PACK, name_of(RT_PACK, &NAME), &home.join(PACKS[3].2))
 }
 
+/// VISE's stock kit, in the same format (`build.rs`'s `vise_pack`,
+/// 2026-12-18). Not one of [`PACKS`]: it is not unpacked into a folder of
+/// its own, which would clear the player's plugins and scripts, but copied
+/// file by file where none is yet (`window::mods_page::vise_kit`).
+static VISE_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vise-pack.bin"));
+
+/// Whether this program carries VISE's kit, without unpacking it.
+pub(in crate::launcher) fn carries_vise() -> bool {
+    holds_files(VISE_PACK)
+}
+
+/// VISE's kit as carried: each file's path under the VISE folder (with `/`)
+/// and its bytes; empty where this program was built without it.
+pub(in crate::launcher) fn vise_files() -> Result<Vec<(String, Vec<u8>)>> {
+    let plain = plain(VISE_PACK).context("the vise pack")?;
+    Ok(entries(&plain)?.into_iter().map(|(parts, bytes)| (parts.join("/"), bytes.to_vec())).collect())
+}
+
 /// Whether `pack` holds files, without unpacking it.
 fn holds_files(pack: &[u8]) -> bool {
     is_compressed(pack) || entries(pack).is_ok_and(|files| !files.is_empty())
@@ -297,6 +315,25 @@ mod tests {
             let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
             assert!(names.iter().any(|n| n.eq_ignore_ascii_case("nvngx_dlss.dll")), "the DLSS model in the pack");
         }
+    }
+
+    include!("../../vise_pins.rs");
+
+    /// VISE's kit (2026-12-18): where carried, the runtime, both stock
+    /// plugins as pinned, its settings and its licence.
+    #[test]
+    fn this_launchers_vise_pack_reads() {
+        let files = vise_files().unwrap();
+        assert_eq!(carries_vise(), !files.is_empty());
+        if files.is_empty() {
+            return;
+        }
+        let digest = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, b)| blake3::hash(b).to_hex().to_string());
+        assert_eq!(digest(VISE_CORE.0).as_deref(), Some(VISE_CORE.1));
+        for (name, pin) in VISE_PLUGINS {
+            assert_eq!(digest(&format!("plugins/{name}")).as_deref(), Some(pin), "{name}");
+        }
+        assert!(digest("vise.ini").is_some() && digest("notices/VISE.txt").is_some());
     }
 
     #[test]

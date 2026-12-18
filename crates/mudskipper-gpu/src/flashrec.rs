@@ -1,8 +1,9 @@
 //! Diagnostics: a recording of what the title presents, every frame of it, for
 //! looking at what only one frame shows. Shift+F11 starts it, Shift+F11 again
 //! ends it. (2026-12-11, the user's request to bring larp's F1 to F11 keys to
-//! the Mudskipper AMD build: F11 alone opens the mod menu now, so the frame
-//! recorder moved to Shift+F11 and F11 alone does nothing here.)
+//! the Mudskipper AMD build: F11 alone opened a mod menu then, so the frame
+//! recorder moved to Shift+F11; that menu is gone since 2026-12-18 and F11
+//! alone does nothing here.)
 //! Meanwhile each presented frame is read back (before the overlay is drawn on
 //! it), made at most `MUD_REC_WIDE` (1920) pixels wide and kept in memory:
 //! the last `MUD_REC_GB` (4) of them, fewer if the PC's memory runs short.
@@ -65,8 +66,7 @@ const ROLLING: usize = 3;
 /// `MUD_REC_PREROLL_AFTER` frames (30), then the rolling begins again. A
 /// texture that goes black is a switch of a frame: a recording Shift+F11
 /// begins comes too late for it (2026-12-11, the black cars and building).
-/// (The key was F11 alone until 2026-12-11; F11 is the mod menu's now, the
-/// user's request to bring larp's keys to the Mudskipper AMD build.)
+/// (The key was F11 alone until 2026-12-11.)
 /// The time kept, in ms.
 fn preroll_ms() -> Option<u64> {
     static MS: OnceLock<Option<u64>> = OnceLock::new();
@@ -170,8 +170,7 @@ enum Told {
 /// What the mark on the screen says; `None`: no mark.
 pub(crate) fn mark() -> Option<String> {
     match STATE.load(Relaxed) {
-        // Shift+F11 since 2026-12-11 (F11 alone is the mod menu's now, the
-        // user's request to bring larp's keys to the Mudskipper AMD build).
+        // Shift+F11 since 2026-12-11.
         RECORDING => Some(format!("REC  (Shift+F11 stops)  {} s", SPAN.load(Relaxed) / 1000)),
         ROLLING => Some(match SAVE_AT.load(Relaxed) {
             0 => format!("REPLAY {} s (Shift+F11 saves)", SPAN.load(Relaxed) / 1000),
@@ -195,9 +194,7 @@ fn pressed(now: i16, was: bool) -> bool {
 
 /// Whether a press of F11 ([`pressed`]) is the recorder's key: Shift held,
 /// Ctrl and Alt not. F11 alone (or with Ctrl or Alt) does nothing here.
-/// Pure. (2026-12-11, the user's request to bring larp's F1 to F11 keys to the
-/// Mudskipper AMD build: F11 alone opens the mod menu now, so the frame
-/// recorder moved to Shift+F11.)
+/// Pure. (Shift+F11 since 2026-12-11.)
 fn recorder_chord(f11_pressed: bool, shift: bool, ctrl: bool, alt: bool) -> bool {
     f11_pressed && shift && !ctrl && !alt
 }
@@ -279,8 +276,7 @@ fn look() {
     // SAFETY: a plain query.
     let now = unsafe { GetAsyncKeyState(i32::from(VK_F11)) };
     let was = WAS.swap(now < 0, Relaxed);
-    // Shift+F11 only (2026-12-11, the user's request to bring larp's keys to
-    // the Mudskipper AMD build: F11 alone is the mod menu's now). The
+    // Shift+F11 only (since 2026-12-11). The
     // modifiers are asked only once F11 went down.
     let held = |vk: u16| {
         // SAFETY: a plain query.
@@ -1219,14 +1215,12 @@ mod tests {
         assert!(!pressed(0, false));
     }
 
-    /// 2026-12-11, the user's request to bring larp's F1 to F11 keys to the
-    /// Mudskipper AMD build: F11 alone is the mod menu's, so the recorder
-    /// starts and stops on Shift+F11 only; F11 alone, Ctrl+F11, Alt+F11 and
+    /// Since 2026-12-11 the recorder starts and stops on Shift+F11 only; F11 alone, Ctrl+F11, Alt+F11 and
     /// Shift held without a press do nothing.
     #[test]
     fn the_recorder_takes_shift_f11_and_not_f11_alone() {
         assert!(recorder_chord(true, true, false, false));
-        assert!(!recorder_chord(true, false, false, false), "F11 alone is the mod menu's");
+        assert!(!recorder_chord(true, false, false, false), "F11 alone is not the recorder's");
         assert!(!recorder_chord(true, true, true, false));
         assert!(!recorder_chord(true, true, false, true));
         assert!(!recorder_chord(true, false, true, false));

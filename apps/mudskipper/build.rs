@@ -30,6 +30,8 @@ fn main() {
         // release shipped only the exe, so on every downloader's AMD card
         // ray tracing stayed off ("no replacement shaders were found").
         s.spawn(rt_pack);
+        // VISE's stock kit joins them (2026-12-18): the mod menu ready to use.
+        s.spawn(vise_pack);
     });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -232,6 +234,73 @@ fn dlss_pack() {
         .into_iter()
         .map(|p| (p.file_name().expect("a file's name").to_string_lossy().into_owned(), p))
         .collect();
+    write_pack(&out, &files);
+}
+
+include!("src/vise_pins.rs");
+
+/// VISE's stock kit (VISE c7dbaae, MIT; 2026-12-18) packed into
+/// `OUT_DIR/vise-pack.bin`, so the mod menu ships ready to use with both
+/// engines. Read from the folder `MUD_VISE_PACK_DIR` names, else `VISE` at
+/// the repository's root (kept out of git like `dlss`: `.gitignore`, and the
+/// asset policy refuses binaries): `vise_core.dll`, `vise.ini`,
+/// `plugins\vise-menu.asi`, `plugins\vise-luau.asi`, `profiles\*.json` and the
+/// licence notices in `notices\*.txt` (`VISE.txt` at least). The three
+/// binaries must match the pinned digests (`src/vise_pins.rs`); anything
+/// missing or changed, or `MUD_VISE_PACK=0`, leaves the pack empty and the
+/// launcher then uses a `VISE` folder beside it only
+/// (`src/launcher/window/library.rs`, `vise_kit`).
+fn vise_pack() {
+    println!("cargo:rerun-if-env-changed=MUD_VISE_PACK");
+    println!("cargo:rerun-if-env-changed=MUD_VISE_PACK_DIR");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("vise-pack.bin");
+    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let dir = std::env::var_os("MUD_VISE_PACK_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| here.join("..").join("..").join("VISE"));
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if std::env::var("MUD_VISE_PACK").is_ok_and(|v| v.trim() == "0") {
+        write_pack(&out, &[]);
+        return;
+    }
+    let matches = |path: &std::path::Path, digest: &str| std::fs::read(path).is_ok_and(|b| blake3::hash(&b).to_hex().as_str() == digest);
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut problem = None;
+    for (name, digest) in std::iter::once(VISE_CORE).chain(VISE_PLUGINS.iter().map(|(n, d)| (*n, *d))) {
+        let relative = if name == VISE_CORE.0 { name.to_owned() } else { format!("plugins/{name}") };
+        let path = dir.join(&relative);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if !matches(&path, digest) {
+            problem.get_or_insert(format!("{relative} is missing or is not VISE c7dbaae's"));
+        }
+        files.push((relative, path));
+    }
+    let ini = dir.join("vise.ini");
+    println!("cargo:rerun-if-changed={}", ini.display());
+    if ini.is_file() {
+        files.push(("vise.ini".into(), ini));
+    } else {
+        problem.get_or_insert("vise.ini is missing".into());
+    }
+    for (folder, kind) in [("profiles", "json"), ("notices", "txt")] {
+        let mut listed: Vec<PathBuf> = std::fs::read_dir(dir.join(folder))
+            .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind))).collect())
+            .unwrap_or_default();
+        listed.sort();
+        for path in listed {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let name = path.file_name().expect("a file's name").to_string_lossy().into_owned();
+            files.push((format!("{folder}/{name}"), path));
+        }
+    }
+    if !files.iter().any(|(name, _)| name.eq_ignore_ascii_case("notices/VISE.txt")) {
+        problem.get_or_insert("notices\\VISE.txt (its licence) is missing".into());
+    }
+    if let Some(problem) = problem {
+        println!("cargo:warning=VISE's kit in {}: {problem}: mudskipper.exe is built without VISE (a VISE folder beside it still works)", dir.display());
+        files.clear();
+    }
     write_pack(&out, &files);
 }
 

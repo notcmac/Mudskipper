@@ -75,6 +75,8 @@ pub(super) fn init(window: HWND, c: &Choices) {
         SKIN.set(skin.min(3));
         FIRST.store(!root.join("ready-check-v2.txt").exists(), Ordering::Release);
     }
+    // VISE's kit in place early (2026-12-18), so the Mods page shows it.
+    std::thread::spawn(library::vise_ready);
     library::refresh(c);
     profiles::refresh();
     // SAFETY: timers belong to this window and expire on destruction.

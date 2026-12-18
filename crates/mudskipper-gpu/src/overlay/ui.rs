@@ -3253,11 +3253,6 @@ fn menu_size(screen: egui::Vec2, large: bool) -> [f32; 2] {
 /// The menu; what it asks the presenter to do goes to `actions`. False once
 /// closed by its button.
 pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, ambient_on: bool, actions: &mut Vec<Action>) -> bool {
-    // The F11 mod menu's panel in the menu's place while it shows (2026-12-11,
-    // the port of larp's mod menu at the user's request).
-    if super::mod_menu_shown() {
-        return super::modmenu::frame(ctx);
-    }
     // The shared menu (larp's look, one row table for both engines): the
     // default since 2026-12-07 (later), the user's word that both engines
     // have one menu; this egui menu only with MUD_MENU=old (plan UI-5).

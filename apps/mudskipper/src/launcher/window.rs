@@ -72,7 +72,7 @@ mod glow;
 mod shell;
 // 2026-12-17. Shared 1.6 trial pages use the same controls on both vendors.
 mod hub;
-mod library;
+pub(super) mod library;
 mod profiles;
 mod controls;
 
@@ -140,9 +140,9 @@ const GITHUB_URL: &str = "https://github.com/notcmac/Mudskipper";
 
 /// The keys in the game on the Info page: the keys, what they do (a catalog
 /// key), and whether cmac's engine (CMAC) alone has them. From cmac's
-/// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8)
-/// and `settings/modmenu.rs` (F11), Mudskipper's own hotkeys, and the
-/// README's "Keys in the game" (2026-12-10).
+/// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
+/// Mudskipper's own hotkeys, VISE's menu key (Insert, its default since our
+/// own F11 mod menu went on 2026-12-18), and the README's "Keys in the game".
 // (For the Info page, `page_info.rs`.)
 #[allow(dead_code)]
 const INFO_KEYS: [(&str, &str, bool); 9] = [
@@ -157,7 +157,7 @@ const INFO_KEYS: [(&str, &str, bool); 9] = [
     ("F6", "launcher.info.key.mouse", false),
     ("F7", "launcher.info.key.first_person", false),
     ("F8", "launcher.info.key.car_camera", false),
-    ("F11", "launcher.info.key.mod_menu", false), // on Mudskipper's engine too since 2026-12-11 (cmac's mod menu ported)
+    ("Insert", "launcher.info.key.mod_menu", false),
 ];
 
 /// The link behind a button, once there is one.
@@ -4514,6 +4514,22 @@ mod tests {
             page_info::sample(1);
             for page in [Page::Home, Page::Checks, Page::Runtimes, Page::Info] {
                 shot(&format!("{prefix}-{page:?}-1").to_ascii_lowercase(), &state_of(c, page));
+            }
+            // Mods and Saves (2026-12-18, vodka's pages): nothing there, then
+            // mods on, off and with warnings, VISE, other installs and
+            // backups, then an import waiting for Play.
+            for n in 0..3 {
+                library::sample(n);
+                let mut s = state_of(c, Page::Mods);
+                if n == 2 {
+                    s.choices.import_save = true;
+                    s.choices.import_from = r"C:\Users\Player\AppData\Local\vodka\data".into();
+                }
+                if n < 2 {
+                    shot(&format!("{prefix}-mods-s{n}"), &s);
+                }
+                s.page = Page::Saves;
+                shot(&format!("{prefix}-saves-s{n}"), &s);
             }
             // The Console, Settings' tab since 2026-12-11, with a run, then
             // read further up a long run: Auto-scroll off, and its button

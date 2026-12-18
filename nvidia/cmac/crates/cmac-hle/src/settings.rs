@@ -22,8 +22,6 @@ mod extra;
 mod file;
 mod look;
 mod menu;
-// The mod menu's side panel, F11 or RB + d-pad left (2026-12-09).
-mod modmenu;
 mod perftab;
 pub mod recommend;
 mod share;
@@ -37,14 +35,12 @@ use cmac_game::hooks::SettingsManager;
 use cmac_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, MOD_MENU, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
 pub(crate) use menu::reshow;
 // Clicks and the wheel on the open F1 menu, from the window's hook (2026-12-09).
 pub(crate) use menu::{menu_click, menu_wheel};
-// The mod menu's opening key and pad chord, for the input's poll (2026-12-09).
-pub(crate) use modmenu::opening_keys as mod_menu_keys;
 #[cfg(test)]
 pub(crate) use menu::{SWALLOW_MAX, Swallow};
 

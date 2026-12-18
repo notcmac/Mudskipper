@@ -31,10 +31,7 @@
 //! resolution, the graphics preset, ray tracing and its parts
 //! (`MUD_RT_PARTS`) and AMD Anti-Lag 2, kept where the launcher reads them
 //! (`overlay.txt`, or the store's `[mudskipper]` part: `super::save`) so its
-//! rows and these stay one choice. The Controls page has larp's mod menu key
-//! and pad chord, kept under the names larp's settings use (`mod_key`: F11,
-//! F8, F12, Insert, Home or off; `mod_pad`: rb_left, rb_right, lb_left,
-//! lb_right or off; unset: F11 and RB + left). The Performance group shows
+//! rows and these stay one choice. The Performance group shows
 //! the HUD's figures, read every frame it is open.
 //!
 //! Larp's rows with nothing behind them on this engine are left out: DLSS,
@@ -155,7 +152,7 @@ pub(crate) fn takes_back() -> bool {
 
 /// Whether F1 shows a Cheats section: never (2026-12-11, the user: "also
 /// remvoe cheat section on f1"). Its rows and the row that turned it on are
-/// left out; the cheats are the F11 mod menu's.
+/// left out (the F11 mod menu that had them went on 2026-12-18).
 const CHEATS_IN_F1: bool = false;
 
 /// The frame cap's two live rows, shown as one choice in frames a second
@@ -222,8 +219,6 @@ const LARP_ROWS: &[(&str, &str)] = &[
     ("MUD_NO_AUTO_CENTER", "+vehicle_auto_center"),
     ("MUD_PROMPTS", "+prompts"),
     ("MUD_DS_TRIGGERS", "+ds_triggers"),
-    ("*mod_key", "*mod_key"),
-    ("*mod_pad", "*mod_pad"),
     ("MUD_PANEL", "+perf_overlay"),
     ("MUD_FPS_COUNTER", "+fps_counter"),
     ("MUD_PIPELINE_WAIT_MS", "+pipeline_wait"),
@@ -841,8 +836,8 @@ fn press(key: &str) {
 }
 
 /// Space (X): the row back to what the run started with; `all` for the
-/// page's reset, which leaves the menu's own rows (text size, language, the
-/// mod menu's keys) as they are, as larp's does.
+/// page's reset, which leaves the menu's own rows (text size, language) as
+/// they are, as larp's does.
 fn reset_row(key: &str, all: bool) {
     if extra::is(key) {
         extra::reset(key, all);
@@ -1456,8 +1451,6 @@ mod tests {
         // (The typed cap, 2026-12-12.)
         assert_eq!(find(extra::TYPED_CAP_ROW).tab, Tab::Display);
         assert_eq!(find("*output").tab, Tab::Display);
-        assert_eq!(find("*mod_key").section, "look.section.mod_menu");
-        assert_eq!(find("*mod_pad").section, "look.section.mod_menu");
         assert_eq!(find("*antilag").tab, Tab::Upscaling);
         assert_eq!(find("MUD_FSR_FRAMEGEN").section, "look.section.generation");
         for key in ["*preset", "*ray_tracing", "*rt_parts"] {
@@ -1672,24 +1665,6 @@ mod tests {
         reset_row("*preset", false);
     }
 
-    /// The mod menu's key and pad chord, by larp's names (2026-12-11).
-    #[test]
-    fn the_mod_menu_keys_are_larps() {
-        assert_eq!(extra::MOD_KEYS[0], (0x7A, "F11"));
-        assert_eq!(extra::MOD_KEYS[extra::MOD_KEYS.len() - 1].0, 0);
-        assert_eq!(extra::MOD_PADS[0].0, "rb_left");
-        pick_value("*mod_key", 3);
-        assert_eq!(extra::chosen("mod_key").as_deref(), Some("Insert"));
-        step("*mod_key", true);
-        assert_eq!(extra::chosen("mod_key").as_deref(), Some("Home"));
-        step("*mod_key", true);
-        assert_eq!(extra::chosen("mod_key").as_deref(), Some("off"));
-        reset_row("*mod_key", false);
-        assert_eq!(extra::chosen("mod_key").as_deref(), Some("F11"));
-        pick_value("*mod_pad", 2);
-        assert_eq!(extra::chosen("mod_pad").as_deref(), Some("lb_left"));
-    }
-
     /// The frame cap's choices are the launcher's, in milliseconds a frame.
     #[test]
     fn the_frame_caps_are_the_launchers() {
@@ -1895,8 +1870,8 @@ mod tests {
 /// Tools tab's buttons and the Performance figures (2026-12-07, plan UI-5);
 /// and since 2026-12-11 (the user's request: "include the updated f1 ... and
 /// make it useful for the mudskipper amd build") larp's rows for this engine:
-/// the frame cap in frames a second, the menu's text size, the mod menu's
-/// key and pad chord, the game's quality levels, and the next start's output
+/// the frame cap in frames a second, the menu's text size (the mod menu's
+/// key and pad chord until 2026-12-18), the game's quality levels, and the next start's output
 /// resolution, graphics preset, ray tracing and its parts and Anti-Lag 2.
 mod extra {
     use std::sync::Mutex;
@@ -2315,33 +2290,6 @@ mod extra {
         TEXTS[text_now()].2
     }
 
-    // ------------------------------------------------ the mod menu's keys (2026-12-11)
-
-    /// Larp's mod menu keys (`settings::modmenu::KEYS`, 2026-12-09), by the
-    /// names its settings keep: the key's virtual-key code and name (the last:
-    /// none, kept as `off`).
-    pub(super) const MOD_KEYS: [(u8, &str); 6] = [(0x7A, "F11"), (0x77, "F8"), (0x7B, "F12"), (0x2D, "Insert"), (0x24, "Home"), (0, "off")];
-    /// Its pad chords (`settings::modmenu::PADS`): kept name and words.
-    pub(super) const MOD_PADS: [(&str, &str); 5] = [
-        ("rb_left", "look.mod_pad.rb_left"),
-        ("rb_right", "look.mod_pad.rb_right"),
-        ("lb_left", "look.mod_pad.lb_left"),
-        ("lb_right", "look.mod_pad.lb_right"),
-        ("off", "menu.choice.off"),
-    ];
-
-    fn mod_key_now() -> usize {
-        chosen("mod_key").and_then(|v| MOD_KEYS.iter().position(|(_, k)| k.eq_ignore_ascii_case(v.trim()))).unwrap_or(0)
-    }
-
-    fn mod_pad_now() -> usize {
-        chosen("mod_pad").and_then(|v| MOD_PADS.iter().position(|(k, _)| *k == v.trim())).unwrap_or(0)
-    }
-
-    fn mod_key_words() -> Vec<String> {
-        MOD_KEYS.iter().map(|(_, k)| if *k == "off" { t("menu.choice.off").to_owned() } else { (*k).to_owned() }).collect()
-    }
-
     // ------------------------------------------------ the game's quality levels (2026-12-11)
 
     /// The levels asked of the game from these rows and not read back yet:
@@ -2532,16 +2480,6 @@ mod extra {
             row(TYPED_CAP_ROW, Tab::Display, display, t("look.frame_cap_typed.label"), t("look.frame_cap_typed.about"), Kind::Choice(vec![typed_text()]), Effect::Now),
             row("*text", Tab::Display, display, t("look.text.label"), t("look.text.about"), Kind::Choice(TEXTS.iter().map(|x| word(x.1)).collect()), Effect::Now),
             row("*language", Tab::Display, display, t("setting.language.label"), t("language.row.about"), Kind::Choice(languages()), Effect::Now),
-            row("*mod_key", Tab::Controls, "look.section.mod_menu", t("look.mod_key.label"), t("look.mod_key.about"), Kind::Choice(mod_key_words()), Effect::Now),
-            row(
-                "*mod_pad",
-                Tab::Controls,
-                "look.section.mod_menu",
-                t("look.mod_pad.label"),
-                t("look.mod_pad.about"),
-                Kind::Choice(MOD_PADS.iter().map(|p| word(p.1)).collect()),
-                Effect::Now,
-            ),
             row(
                 "*fsr_profile",
                 Tab::Upscaling,
@@ -2702,8 +2640,6 @@ mod extra {
             TYPED_CAP_ROW => { let text = typed_text(); (text.clone(), vec![text], Control::Input(false)) }
             "*text" => list(TEXTS.iter().map(|x| word(x.1)).collect(), text_now()),
             "*language" => list(languages(), crate::live::LANGUAGE.get().map_or(0, |n| n + 1)),
-            "*mod_key" => list(mod_key_words(), mod_key_now()),
-            "*mod_pad" => list(MOD_PADS.iter().map(|p| word(p.1)).collect(), mod_pad_now()),
             "*fsr_profile" => {
                 let p = fsr_next().0;
                 list(FSR_PROFILES.iter().map(|(_, k)| t(k).to_owned()).collect(), FSR_PROFILES.iter().position(|(k, _)| *k == p).unwrap_or(0))
@@ -2748,8 +2684,6 @@ mod extra {
             "*frame_cap" => (cap_now().unwrap_or(CAPS.len()), CAPS.len()),
             "*text" => (text_now(), TEXTS.len()),
             "*language" => (crate::live::LANGUAGE.get().map_or(0, |n| n + 1), 1 + i18n::count()),
-            "*mod_key" => (mod_key_now(), MOD_KEYS.len()),
-            "*mod_pad" => (mod_pad_now(), MOD_PADS.len()),
             "*fsr_profile" => {
                 let p = fsr_next().0;
                 (FSR_PROFILES.iter().position(|(k, _)| *k == p).unwrap_or(0), FSR_PROFILES.len())
@@ -2768,8 +2702,7 @@ mod extra {
     pub(super) fn availability(key: &str) -> Availability {
         if key.starts_with("*cheat.") {
             // F1 has no Cheats section on any engine (2026-12-11, the user:
-            // "also remvoe cheat section on f1"); the F11 mod menu keeps the
-            // cheats (`mudskipper_hle::mod_cheats`, which never reads this).
+            // "also remvoe cheat section on f1").
             // Hidden whatever `MUD_CHEATS` holds, so a saved "on" cannot bring
             // the section back.
             if !super::CHEATS_IN_F1 || !crate::live::CHEATS.get() {
@@ -2836,13 +2769,7 @@ mod extra {
     /// Whether the row stands at what the launcher started this run with and
     /// was never chosen here or in the launcher (larp's DEFAULT tag).
     pub(super) fn untouched(key: &str) -> bool {
-        match key {
-            // The mod menu's key and chord at their first (F11, RB + left),
-            // tagged as larp's rows are (2026-12-11, "1 to 1").
-            "*mod_key" => mod_key_now() == 0,
-            "*mod_pad" => mod_pad_now() == 0,
-            _ => next(key).is_some_and(|n| chosen(n.saved).is_none()),
-        }
+        next(key).is_some_and(|n| chosen(n.saved).is_none())
     }
 
     /// The row set to its value `i`.
@@ -2863,8 +2790,6 @@ mod extra {
             "*frame_cap" => set_cap(i),
             "*text" => choose_value("menu_text", TEXTS[i.min(TEXTS.len() - 1)].0),
             "*language" => crate::live::LANGUAGE.set(i.checked_sub(1)),
-            "*mod_key" => choose_value("mod_key", MOD_KEYS[i.min(MOD_KEYS.len() - 1)].1),
-            "*mod_pad" => choose_value("mod_pad", MOD_PADS[i.min(MOD_PADS.len() - 1)].0),
             "*fsr_profile" => {
                 let (profile, version) = fsr_next();
                 let picked = FSR_PROFILES[i.min(FSR_PROFILES.len() - 1)].0;
@@ -2948,7 +2873,6 @@ mod extra {
             }
             "*text" if !all => set_place(key, 0),
             "*language" if !all => crate::live::LANGUAGE.set(None),
-            "*mod_key" | "*mod_pad" if !all => set_place(key, 0),
             // The Advanced switch back to off by Space alone; the page's
             // reset leaves the view as it is (2026-12-13).
             mudskipper_menu::rows::ADVANCED if !all && advanced() => set_advanced(false),
