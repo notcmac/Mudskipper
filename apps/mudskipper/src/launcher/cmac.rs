@@ -1691,8 +1691,10 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
         shader_heap(cmac, &mut out, window);
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
-    // The passes' bar is taken down, whatever they came to.
+    // The passes' bar is taken down, whatever they came to, and their
+    // countdown ended, what it learnt of this PC kept.
     super::window::progress(window, None);
+    super::countdown::end();
     if !prepared? {
         return Ok(super::CANCELLED_CODE);
     }
@@ -1990,6 +1992,26 @@ fn start_switch(compile_first: bool, made_in_game: bool) -> Option<(&'static str
     if compile_first || made_in_game { Some(compile_switch(compile_first)) } else { None }
 }
 
+/// What [`preload`] has to do for `c`, before it begins (2026-12-19, for
+/// [`super::countdown`]): the shader stage (`shaders`, from
+/// [`preparation::shader_stage`]), and the pipelines a pass goes through
+/// unless their mark covers them, as [`preload`] decides, with those of them
+/// that have no blob on disk.
+fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, force: bool) -> super::countdown::Plan {
+    let workers = std::thread::available_parallelism().map_or(4, |n| (n.get() * 3 / 4).max(1));
+    let pipelines = own.join("cache").join("pipelines");
+    let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
+    let fast = c.maker == Maker::NvidiaRtx && c.prepare_mode == 2;
+    let blobs = blob_count(&pipelines);
+    let mark_path = pipelines.join(format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, own)));
+    let now = Mark::now(cmac, c.maker, listed, blobs);
+    let covered = !force
+        && manifest_is_for(&pipelines, &mark_name(&mark_path))
+        && std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t)).is_some_and(|done| done.covers(&now));
+    let (all, missing) = if fast || covered { (0, 0) } else { pipelines_to_go(listed, blobs) };
+    super::countdown::Plan { shaders, pipelines: all, missing, workers }
+}
+
 /// The file in CMAC's pipeline folder naming the graphics profile (its
 /// pipeline mark's name) CMAC's warm manifest was last written for
 /// (2026-12-19). The marks are one a profile, the manifest one for all:
@@ -2016,6 +2038,17 @@ fn manifest_now_for(pipelines: &Path, profile: &str) {
     if let Err(error) = std::fs::write(pipelines.join(MANIFEST_PROFILE), profile) {
         tracing::warn!("The warm manifest's profile was not kept ({error})");
     }
+}
+
+/// The pipelines a pass goes through for a list of `listed` bytes, and of
+/// them those without a blob of `blobs` on disk ([`LISTED_EACH`] bytes each;
+/// a first start, with no list yet, has its discovery's, about 60,000).
+fn pipelines_to_go(listed: u64, blobs: u64) -> (u64, u64) {
+    if listed == 0 {
+        return (60_000, 60_000);
+    }
+    let all = (listed / LISTED_EACH).max(1);
+    (all, all.saturating_sub(blobs))
 }
 
 /// Set where [`preload`] leaves the rest to the game (no passes, or PLAY
@@ -2053,6 +2086,10 @@ fn preload(
     // shader job fails, keep every valid cache entry and allow the ordinary
     // pipeline path to recover. Fast intentionally leaves PSOs to loading.
     let offline = c.maker == Maker::NvidiaRtx;
+    // 2026-12-19. One countdown for all of it, the work known before it
+    // begins (`super::countdown`; ended by the caller, `play` or `warm`).
+    let shader_stage = if offline { preparation::shader_stage(cmac, c, own, force) } else { None };
+    super::countdown::begin(own, countdown_plan(cmac, c, own, shader_stage, force));
     if offline {
         match preparation::shaders(cmac, c, own, env, window, force) {
             Ok(true) => writeln!(out, "preload        shader pass ready for this graphics profile")?,
@@ -2064,6 +2101,7 @@ fn preload(
             Err(error) => writeln!(out, "preload        shader pass incomplete ({error:#}), missing entries remain for the pipeline compiler")?,
         }
         if c.prepare_mode == 2 {
+            super::countdown::with(|cd, _| cd.pipelines_skipped());
             writeln!(out, "preload        Fast selected, pipelines will be made at load")?;
             return Ok(true);
         }
@@ -2078,6 +2116,7 @@ fn preload(
     let profile = mark_name(&mark_path);
     let manifest_ours = manifest_is_for(&pipelines, &profile);
     if !force && manifest_ours && done.as_ref().is_some_and(|done| done.covers(&now)) {
+        super::countdown::with(|cd, _| cd.pipelines_skipped());
         writeln!(out, "preload        made before for this CMAC and driver: none to make")?;
         return Ok(true);
     }
@@ -2168,6 +2207,7 @@ fn preload(
             cmd.env("CMAC_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+        super::countdown::with(|cd, at| cd.pass_began(at));
         let mut changed = began;
         let mut last_bytes = from;
         super::window::progress(window, Some(super::Progress {
@@ -2277,6 +2317,7 @@ fn preload(
                 preparation::pipeline_banner(&said,elapsed,&mut stage_eta,&mut p);
                 stage_eta.finish();
             }
+            super::countdown::with(|cd, _| cd.pipelines_done(true));
             writeln!(out,"pipeline time  predicted at 10% {:?} s, actual {elapsed:.2} s", stage_eta.predicted)?;
             std::fs::write(&mark_path, Mark::now(cmac, c.maker, listed(), blobs()).text())?;
             manifest_now_for(&pipelines, &profile);
@@ -2398,6 +2439,7 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
     super::window::progress(window, None);
+    super::countdown::end();
     // (A PLAY NOW here only ends the passes: no game follows a warm.)
     MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
     Ok(if prepared? { 0 } else { super::CANCELLED_CODE })
@@ -3624,6 +3666,9 @@ mod tests {
         manifest_now_for(tmp.path(), b);
         assert!(!manifest_is_for(tmp.path(), a), "profile B's game wrote it last");
         assert_eq!(mark_name(&tmp.path().join(b)), b);
+        assert_eq!(pipelines_to_go(LISTED_EACH * 1_000, 400), (1_000, 600));
+        assert_eq!(pipelines_to_go(LISTED_EACH * 1_000, 5_000), (1_000, 0));
+        assert_eq!(pipelines_to_go(0, 0), (60_000, 60_000), "a first start's discovery");
     }
 
     /// 2026-12-19: a prepared start makes nothing beside the game; only an

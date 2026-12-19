@@ -9,6 +9,8 @@ mod backup;
 mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
+/// One countdown for everything Play does before the game (2026-12-19).
+mod countdown;
 // 2026-12-17. Ready Check opens the local installer for optional components.
 mod addons;
 mod components;
