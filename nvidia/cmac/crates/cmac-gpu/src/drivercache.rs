@@ -55,10 +55,110 @@
 //! millisecond every 128 allocations, and each piece is taken out only while
 //! its range is still a view of the driver's cache ([`take_out`]). Our
 //! switches, defaults and look count stay as they were.
+//!
+//! 2026-12-19, after a 4.9 s freeze on a 32 GB PC: the thread started only at
+//! the frame line's first second, so its first look came a minute after the
+//! title was in the world, minutes after the driver had read its 16 GB cache
+//! view in during the pipeline preload (the PC down to 1 GB available, the
+//! working set 19.5 GB, the title's own pages paged out). As in vodka 0.8.1
+//! (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/drivercache.rs`:
+//! `start` before the pipeline workers, `wait_for_pressure`, the burst check
+//! after an uncached pipeline, and the re-trim of the same view only under
+//! physical pressure while preloads are made), the thread now starts with
+//! the pipeline workers ([`start`]); its first look comes [`FIRST`] after;
+//! between looks it samples the PC's available memory each second and looks
+//! at once after two samples under `CMAC_DRIVER_CACHE_EARLY_MB` (default
+//! [`DEFAULT_EARLY_MB`], 0 never); an uncached pipeline asks for a look (the
+//! driver maps its grown cache again, a fresh view); and a look under that
+//! pressure while pipelines are still queued takes the views already done
+//! out again too. Looks that were not scheduled stay [`GAP`] apart (a minute
+//! once the scheduled ones are over and nothing is queued), so the walks of
+//! the address space never come every few seconds in the world.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const DEFAULT_EVERY: u64 = 60;
+/// The first look, after the thread starts (vodka 0.8.1 looks once the
+/// title's render phases are made, its `warm_at_startup`).
+const FIRST: Duration = Duration::from_secs(5);
+/// Available memory, in MB, under which the next look comes early.
+const DEFAULT_EARLY_MB: u64 = 4096;
+/// The least time between looks that were not scheduled, while looks are
+/// scheduled or pipelines queued; [`GAP_LATER`] after.
+const GAP: Duration = Duration::from_secs(10);
+const GAP_LATER: Duration = Duration::from_secs(60);
+/// Between samples of the available memory.
+const STEP: Duration = Duration::from_secs(1);
+
+/// An uncached pipeline was made since the last look (vodka 0.8.1's
+/// `PENDING`).
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Called after the driver made a pipeline of no blob of ours: the driver may
+/// have grown and mapped its cache file again (vodka 0.8.1's
+/// `uncached_pipeline_created`). Only a flag; the thread looks at its pace.
+pub(crate) fn uncached_pipeline_created() {
+    PENDING.store(true, Ordering::Relaxed);
+}
+
+/// `CMAC_DRIVER_CACHE_EARLY_MB`: available MB under which the next look
+/// comes early, 0 for never.
+fn early_mb() -> u64 {
+    std::env::var("CMAC_DRIVER_CACHE_EARLY_MB")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_EARLY_MB)
+}
+
+/// Why a look is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    Scheduled,
+    /// Two samples in a row under `CMAC_DRIVER_CACHE_EARLY_MB`.
+    Pressure,
+    /// An uncached pipeline was made.
+    Burst,
+}
+
+/// The least time between unscheduled looks.
+fn gap(scheduled_left: bool, queued: bool) -> Duration {
+    if scheduled_left || queued { GAP } else { GAP_LATER }
+}
+
+/// Whether a look under pressure takes the views done already out again:
+/// only while pipelines are queued (vodka 0.8.1's trial rule; in the world a
+/// re-trim each minute made the driver read its cache back in, larp-dilih
+/// 49d9a7c), or with `CMAC_DRIVER_CACHE_PRESSURE_MB` as before.
+fn retrims(why: Why, queued: bool, short: bool) -> bool {
+    short || (why == Why::Pressure && queued)
+}
+
+/// Waits until `deadline` (none: no more scheduled looks), or until two
+/// samples in a row are under `early_mb`, or an uncached pipeline was made,
+/// whichever is first, keeping unscheduled looks `gap` after `last`.
+fn wait(deadline: Option<Instant>, early_mb: u64, last: Option<Instant>) -> Why {
+    let mut low = false;
+    loop {
+        let now = Instant::now();
+        if deadline.is_some_and(|d| now >= d) {
+            return Why::Scheduled;
+        }
+        let queued = crate::pipeline::making() > 0;
+        let rested = last.is_none_or(|l| now.duration_since(l) >= gap(deadline.is_some(), queued));
+        let short = early_mb != 0
+            && crate::host::available_physical_ram().is_some_and(|a| a < early_mb << 20);
+        if rested && low && short {
+            return Why::Pressure;
+        }
+        low = short;
+        if rested && PENDING.swap(false, Ordering::Relaxed) {
+            return Why::Burst;
+        }
+        let step = deadline.map_or(STEP, |d| d.saturating_duration_since(now).min(STEP));
+        std::thread::sleep(step);
+    }
+}
 /// Looks after which a view found new is said to be mapped late, and after
 /// which the looks stop (unless the pressure re-trim is on).
 const LOOKS: u32 = 5;
@@ -103,8 +203,17 @@ fn is_driver_cache(path: &str) -> bool {
     path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
 }
 
-/// Starts the thread once (the frame line's second calls this).
+/// Starts the thread once, if it has not started (the frame line's second
+/// calls this; the pipeline workers' start calls [`start`] earlier).
 pub(crate) fn second() {
+    start();
+}
+
+/// Starts the thread once: from the pipeline workers' start, before the
+/// preload has the driver read its cache in (vodka 0.8.1 starts its own
+/// there, `drivercache::start` in `workers`), or from the frame line's
+/// second.
+pub(crate) fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         let every = every();
@@ -130,31 +239,32 @@ fn run(every: u64) {
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) };
     }
     let low_mb = low_mb();
+    let early_mb = early_mb();
     let mut done = Vec::new();
     let mut looks = 0u32;
+    let mut last: Option<Instant> = None;
+    let mut deadline = Some(Instant::now() + FIRST);
     loop {
-        // A look comes early when the PC's free memory stays under vodka's
-        // floor for two seconds running ([`wait_for_pressure`]).
-        let early = wait_for_pressure(Duration::from_secs(every), Duration::from_secs(1), std::thread::sleep, || {
-            physical_pressure(crate::host::available_physical_ram())
-        });
-        looks = looks.saturating_add(1);
-        let found = find();
-        let views = fresh(found.clone(), &done);
-        let available = crate::host::available_physical_ram().unwrap_or(u64::MAX);
-        if early {
-            tracing::info!(look = looks, available_mb = available >> 20, "driver shader cache: look taken early, the PC is short of free memory");
+        let why = wait(deadline, early_mb, last);
+        if why == Why::Scheduled {
+            looks = looks.saturating_add(1);
+            deadline = (looks < LOOKS || low_mb != 0)
+                .then(|| Instant::now() + Duration::from_secs(every));
         }
-        // Under that pressure before the world (the startup compile), the views
-        // taken out already go again too: the driver reads its cache in at the
-        // start, and what it read since is the cheapest memory the system can
-        // have back (vodka v0.8.1's startup pressure pass).
-        let retrim = early && crate::pipeline::startup_active();
-        let (views, again) = if (views.is_empty() && short_of_memory(available, low_mb)) || (retrim && !found.is_empty()) {
-            (found, true)
-        } else {
-            (views, false)
-        };
+        let found = find();
+        last = Some(Instant::now());
+        let fresh_views = fresh(found.clone(), &done);
+        let available = crate::host::available_physical_ram().unwrap_or(u64::MAX);
+        let queued = crate::pipeline::making() > 0;
+        let short = short_of_memory(available, low_mb);
+        let again = retrims(why, queued, short) && found.len() > fresh_views.len();
+        let views = if again { found } else { fresh_views };
+        if why != Why::Scheduled && !views.is_empty() {
+            tracing::info!(
+                "driver shader cache: a look before its time ({why:?}; the PC has {} MB available, CMAC_DRIVER_CACHE_EARLY_MB {early_mb}; pipelines queued {queued})",
+                available >> 20
+            );
+        }
         if !views.is_empty() {
             let before = working_set();
             // (A view whose range stopped being the cache's while it was taken out
@@ -167,7 +277,7 @@ fn run(every: u64) {
                         && mapped_path(at).is_some_and(|p| is_driver_cache(&p))
                 });
                 skipped += missed;
-                if missed == 0 && !again {
+                if missed == 0 && !done.contains(&base) {
                     done.push(base);
                 }
             }
@@ -175,7 +285,7 @@ fn run(every: u64) {
             let mb = |b: u64| b >> 20;
             if again {
                 tracing::info!(
-                    "driver shader cache: the PC has {} MB available (under CMAC_DRIVER_CACHE_PRESSURE_MB {low_mb}): {} views of {} MB taken out of the working set again; the working set {} -> {} MB; pieces skipped as the range was no longer that view {skipped}",
+                    "driver shader cache: the PC has {} MB available (under CMAC_DRIVER_CACHE_PRESSURE_MB {low_mb}, or under CMAC_DRIVER_CACHE_EARLY_MB {early_mb} while pipelines are queued): {} views of {} MB taken out of the working set again; the working set {} -> {} MB; pieces skipped as the range was no longer that view {skipped}",
                     mb(available),
                     views.len(),
                     mb(views.iter().map(|v| v.1 as u64).sum()),
@@ -195,65 +305,12 @@ fn run(every: u64) {
         }
         // Each look walks the address space (`find`) while the title maps and
         // unmaps memory: in larp-dilih 1.2, looking every minute all session
-        // hung the game for seconds each minute. As in its 1.1 and 1.2.2, look
-        // only during the first LOOKS, unless the pressure re-trim was asked for.
-        if looks >= LOOKS && low_mb == 0 {
-            break;
-        }
+        // hung the game for seconds each minute. As in its 1.1 and 1.2.2, the
+        // scheduled looks are only the first LOOKS, unless the pressure re-trim
+        // was asked for; after them (2026-12-19, as vodka 0.8.1) only memory
+        // pressure or an uncached pipeline brings a look, a minute apart at
+        // least once nothing is queued ([`gap`]).
     }
-}
-
-/// Free physical memory under which a look is taken early: vodka v0.8.1's
-/// floor for its kept pipelines (`PRELOAD_DRAWN_FLOOR_BYTES`, 2 GiB).
-const PRESSURE_FLOOR: u64 = 2 << 30;
-
-/// Whether the PC is short of free physical memory ([`PRESSURE_FLOOR`]); a
-/// reading Windows did not give is not.
-fn physical_pressure(available: Option<u64>) -> bool {
-    available.is_some_and(|n| n < PRESSURE_FLOOR)
-}
-
-/// Waits `remaining` in `step`s, taking a `sample` after each; returns `true`
-/// at once when two samples running are short of memory. NVIDIA's mapped
-/// cache can take the PC's physical memory long before the next look: in
-/// one run on a 31 GB PC the free memory fell to 1 GB 20 s into the start,
-/// and the first look came two minutes later. From vodka v0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later, `larp-gpu` `drivercache.rs`,
-/// `wait_for_pressure`), ported 2026-12-19.
-fn wait_for_pressure(
-    mut remaining: Duration,
-    step: Duration,
-    mut sleep: impl FnMut(Duration),
-    mut sample: impl FnMut() -> bool,
-) -> bool {
-    let mut low = false;
-    while remaining > step {
-        sleep(step);
-        remaining -= step;
-        let now = sample();
-        if low && now {
-            return true;
-        }
-        low = now;
-    }
-    sleep(remaining);
-    false
-}
-
-#[cfg(test)]
-#[test]
-fn a_look_comes_early_after_two_short_samples_running() {
-    let s = Duration::from_secs(1);
-    let mut slept = Duration::ZERO;
-    let mut samples = [false, true, false, true, true].into_iter();
-    assert!(wait_for_pressure(Duration::from_secs(60), s, |d| slept += d, || samples.next().unwrap_or(false)));
-    assert_eq!(slept, Duration::from_secs(5));
-    let mut slept = Duration::ZERO;
-    assert!(!wait_for_pressure(Duration::from_secs(60), s, |d| slept += d, || false));
-    assert_eq!(slept, Duration::from_secs(60), "the whole interval otherwise");
-    assert!(physical_pressure(Some(1 << 30)));
-    assert!(!physical_pressure(Some(3 << 30)));
-    assert!(!physical_pressure(None));
 }
 
 /// The views of `found` whose base is not among those taken out already.
@@ -428,6 +485,27 @@ mod tests {
             vec![(0x9000_0000, 2 << 30)]
         );
         assert!(fresh(found, &[0x1000_0000, 0x9000_0000]).is_empty());
+    }
+
+    /// Unscheduled looks: 10 s apart while looks are scheduled or pipelines
+    /// queued, a minute after (2026-12-19).
+    #[test]
+    fn unscheduled_looks_keep_apart() {
+        assert_eq!(gap(true, false), GAP);
+        assert_eq!(gap(false, true), GAP);
+        assert_eq!(gap(false, false), GAP_LATER);
+    }
+
+    /// The views done are taken out again under pressure only while
+    /// pipelines are queued, or below `CMAC_DRIVER_CACHE_PRESSURE_MB`
+    /// (vodka 0.8.1's trial rule; 2026-12-19).
+    #[test]
+    fn views_done_are_retrimmed_under_pressure_while_queued() {
+        assert!(retrims(Why::Pressure, true, false));
+        assert!(!retrims(Why::Pressure, false, false));
+        assert!(!retrims(Why::Burst, true, false));
+        assert!(!retrims(Why::Scheduled, true, false));
+        assert!(retrims(Why::Scheduled, false, true));
     }
 
     #[test]
