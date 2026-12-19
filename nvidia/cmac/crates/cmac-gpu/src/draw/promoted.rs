@@ -1001,7 +1001,10 @@ impl State {
         // surfaces shimmered indoors); a copy that ended before them read zeros for all of the
         // view, its own bytes too.
         let have = len.min(copy.left(address));
-        if have < end {
+        // 2026-12-19, later: the copies with zeros are opt-in (`CMAC_PROMOTE_PAD=1`). On by
+        // default they were about 26,000 card copies a second in the owner's city run
+        // (copied_with_zeros 779,118 in 30 s) and the frame rate fell to 34-38 fps from 50-59.
+        if have < end && pad_short_views() {
             let short = if len < end { RAW_PAST } else { RAW_SHORT };
             let padded_key = (address, have as u32, end as u32);
             if let Some(&gpu) = self.promoted_kept.padded.get(&padded_key) {
@@ -1030,6 +1033,11 @@ impl State {
                 "promoted bindings: a raw root view's buffer view is shorter than the code's reads and no copy with zeros \
                  could be made, which read on in its host copy"
             );
+        }
+        // (Without the copies with zeros, as before 2026-12-19: a copy that ends before the
+        // reads is not bound; a view shorter than them reads on in its host copy.)
+        if have < end && !pad_short_views() && copy.left(address) < end {
+            return Err(RAW_SHORT);
         }
         let gpu = copy.gpu(address);
         // (The shift is in units of 4 bytes.)
@@ -1407,4 +1415,11 @@ mod tests {
         state.built_mut(true, at).made = false;
         assert_eq!(state.listed_word(true, 1, 2), None);
     }
+}
+
+/// `CMAC_PROMOTE_PAD=1`: a promoted raw root view shorter than its code's reads is bound in a
+/// card copy with zeros after its bytes (2026-12-19; off by default for its cost, see above).
+fn pad_short_views() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CMAC_PROMOTE_PAD").is_ok_and(|v| v.trim() == "1"))
 }

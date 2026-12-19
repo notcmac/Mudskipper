@@ -409,7 +409,7 @@ const RUNTIME_ONLY_VODKA081: [&str; 9] = [
 ];
 /// Nor does this (vodka 0.8.1's XeSS upscaler, 2026-12-19): the jitter's sign handed to Intel's
 /// runtime (`CMAC_XESS_JITTER=negate`, `crate::xess`), a value at each dispatch, never a pipeline's description.
-const RUNTIME_ONLY_XESS_SR: [&str; 1] = ["CMAC_XESS_JITTER"];
+const RUNTIME_ONLY_XESS_SR: [&str; 2] = ["CMAC_XESS_JITTER", "CMAC_PROMOTE_PAD"];
 /// Nor do DLSS Ray Reconstruction's (`crate::rr`, vodka 0.8.1, 2026-12-19; vodka lists its own as
 /// runtime-only too): the switch, the runtime's folder, the G-buffer map and probe, the preset and the
 /// guides' parts. They choose the upscaler's feature and its own compute pass, never a title pipeline.
