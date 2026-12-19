@@ -2785,16 +2785,17 @@ fn preload_progress(said: &str, pass: u32, secs: u64, eta: &mut super::compile::
     // Since 2026-12-12 the engine also says the programs translated and those
     // its list needs (`super::compile::Eta::update_programs`, the user: "the eta
     // needs to be fixed like i said"); an engine that does not, two numbers.
-    let left = match (numbers.next(), numbers.next()) {
+    // No time left is shown (2026-12-19, the owner: "if you cannot get the timer to work right,
+    // remove it"); the estimate is still made for the log.
+    let _ = match (numbers.next(), numbers.next()) {
         (Some(Ok(translated)), Some(Ok(programs))) => eta.update_programs(now, made as u64, of as u64, translated as u64, programs as u64),
         _ => eta.update(now, made as u64, of as u64),
     };
     let detail = format!(
-        "{} / {} pipelines ready  \u{00b7}  pass {pass}  \u{00b7}  {}{}",
+        "{} / {} pipelines ready  \u{00b7}  pass {pass}  \u{00b7}  {} so far",
         super::fmt_num(made),
         super::fmt_num(of),
         super::fmt_elapsed(secs),
-        if of > made { format!("  \u{00b7}  {}", super::compile::time_left(left)) } else { String::new() }
     );
     Some(super::Progress {
         step: 1,
@@ -3439,9 +3440,9 @@ mod tests {
         let mut eta = super::super::compile::Eta::default();
         let p = preload_progress(said, 2, 60, &mut eta, 60.0).expect("a count");
         assert_eq!((p.done, p.total), (22_000, 88_255));
-        // (2026-12-11: no time from one count, "estimating" until there are
-        // 30 seconds of counts; `compile::Eta`.)
-        assert!(p.detail.contains("22,000 / 88,255") && p.detail.contains("pass 2") && p.detail.contains("estimating"), "{}", p.detail);
+        // (2026-12-19: no time left is shown, only the time so far.)
+        assert!(p.detail.contains("22,000 / 88,255") && p.detail.contains("pass 2") && p.detail.ends_with("so far"), "{}", p.detail);
+        assert!(!p.detail.contains("left") && !p.detail.contains("estimating"), "{}", p.detail);
         // (2026-12-12: the pass's slow start, its first 3,530 here, then 30
         // seconds of counts: the time from 140 s; `compile::Eta`.)
         let mut made = 22_000;
@@ -3449,10 +3450,7 @@ mod tests {
             made += 100;
             let said = format!("PROGRESS preload {made} 88255\n");
             let p = preload_progress(&said, 2, s, &mut eta, s as f64).expect("a count");
-            if s == 140 {
-                // 58,255 left at 100 a second: about 10 minutes.
-                assert!(p.detail.ends_with("about 10 min left"), "{}", p.detail);
-            }
+            assert!(!p.detail.contains(" left"), "{}", p.detail);
         }
         assert!(preload_progress("title boots, no count yet\n", 1, 5, &mut eta, 101.0).is_none());
         assert!(preload_progress("PROGRESS preload x 3\n", 1, 5, &mut eta, 101.0).is_none());

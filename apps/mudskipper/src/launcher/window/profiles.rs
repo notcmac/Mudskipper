@@ -166,28 +166,19 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
     c.extra = parts.join("; ");
 }
 
-// Values transcribed from vodka v0.7.7,
-// launcher/src/graphics-presets.ts, GPL-3.0-or-later (2026-12-17).
-// No default changes. Never select an unsupported upscaler on another GPU.
-// Max FPS (index 0) since 2026-12-19, vodka 0.8.0's lightest preset: half
-// the draw distance, 40% crowds and traffic, textures a level down; on
-// Mudskipper's engine the game's Medium levels.
+// The four presets as vodka v0.8.1 has them (launcher/src/graphics-presets.ts
+// `profiles` and `graphicsPresets`, skuza-oss/vodka, GPL-3.0-or-later; the
+// owner, 2026-12-19: "everything that they have, I want you to make sure it's
+// copied over"): Max FPS, Performance, Balanced and Quality set the upscaler's
+// mode (Performance, Balanced, Quality, Quality), the draw distance (50, 70,
+// 80, 100%), crowds and traffic (40, 50, 75, 100%), textures a level down on
+// Max FPS alone, and frame generation 2x. Like vodka's, they leave the console
+// profile to its own row. On Mudskipper's engine, which has no draw distance or
+// densities, Max FPS takes the game's Medium levels.
 fn preset(c: &mut Choices, index: usize) {
     let nv = cmac::chosen(c);
-    if index == 0 {
-        preset(c, 1);
-        if nv {
-            for (name, value) in [("CMAC_DRAW_SCALE", "0.5"), ("CMAC_CROWD_DENSITY", "0.4"), ("CMAC_TRAFFIC_DENSITY", "0.4")] {
-                set(c, name, value);
-            }
-        } else {
-            c.graphics = 1;
-        }
-        return;
-    }
-    let index = index - 1;
-    c.series_s = index != 2;
-    c.fsr = [3, 1, if nv { 5 } else { 1 }][index];
+    let index = index.min(3);
+    c.fsr = [3, 2, 1, 1][index];
     c.framegen = true;
     c.framegen_times = 2;
     c.dlss = c.maker == Maker::NvidiaRtx;
@@ -196,25 +187,24 @@ fn preset(c: &mut Choices, index: usize) {
     }
     if nv {
         for (name, values) in [
-            ("CMAC_TEXTURE_DETAIL", ["1", "0", "0"]),
-            ("CMAC_DRAW_SCALE", ["0.8", "1", "1.25"]),
-            ("CMAC_CROWD_DENSITY", ["0.65", "1", "1"]),
-            ("CMAC_TRAFFIC_DENSITY", ["0.65", "1", "1"]),
-            ("CMAC_MOTION_BLUR", ["0", "default", "default"]),
-            ("CMAC_DEPTH_OF_FIELD", ["0", "", ""]),
+            ("CMAC_TEXTURE_DETAIL", ["1", "0", "0", "0"]),
+            ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", "1"]),
+            ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", "1"]),
+            ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", "1"]),
         ] {
             set(c, name, values[index]);
         }
+    } else if index == 0 {
+        c.graphics = 1;
     }
 }
-
 fn options(key: &str) -> &'static [&'static str] {
     match key {
         "CMAC_TEXTURE_DETAIL" => &["", "0", "1", "2"],
         // (Max FPS's values last, 2026-12-19: a saved profile keeps the
         // place of each value it has.)
-        "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5"],
-        "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4"],
+        "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5", "0.7"],
+        "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4", "0.5", "0.75"],
         "CMAC_MOTION_BLUR" => &["", "0", "1", "default"],
         "CMAC_DLSS_PRESET" => &["", "K", "L", "M"],
         "CMAC_DS_LIGHTBAR" => &["", "off", "blue", "red", "amber", "magenta", "white"],
@@ -731,31 +721,32 @@ mod tests {
             ..Choices::default()
         };
         preset(&mut c, 1);
-        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.8"));
+        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.7"));
         assert_eq!(extra(&c, "SECRET"), Some("test"));
-        assert_eq!(c.fsr, 3);
+        assert_eq!(c.fsr, 2);
         let p = Picture::capture(&c);
         let text = p.encode("one");
         assert!(!text.contains("SECRET"));
         assert_eq!(Picture::decode(&text), Some(("one".into(), p)));
         assert!(Picture::decode(&format!("{text}exe=other\n")).is_none());
         preset(&mut c, 2);
-        assert_eq!(extra(&c, "CMAC_TRAFFIC_DENSITY"), Some("1"));
+        assert_eq!(extra(&c, "CMAC_TRAFFIC_DENSITY"), Some("0.75"));
         assert_eq!(extra(&c, "CMAC_DEPTH_OF_FIELD"), None);
         preset(&mut c, 3);
-        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("1.25"));
-        assert_eq!(c.fsr, 5);
+        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("1"));
+        assert_eq!(c.fsr, 1);
     }
 
-    /// Max FPS: the Performance preset with half the draw distance and 40%
-    /// crowds and traffic where cmac plays, the game's Medium levels where
-    /// Mudskipper's engine does; each preset told apart from the others.
+    /// Max FPS as vodka 0.8.1 has it: Performance upscaling, half the draw
+    /// distance, 40% crowds and traffic and textures a level down where cmac
+    /// plays, the game's Medium levels where Mudskipper's engine does; the
+    /// console left alone; each preset told apart from the others.
     #[test]
     fn max_fps_is_lighter_than_performance() {
-        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let mut c = Choices { maker: Maker::NvidiaRtx, series_s: false, ..Choices::default() };
         preset(&mut c, 0);
         assert_eq!(c.fsr, 3);
-        assert!(c.series_s);
+        assert!(!c.series_s, "a preset leaves the console alone");
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.5"));
         assert_eq!(extra(&c, "CMAC_CROWD_DENSITY"), Some("0.4"));
         assert_eq!(extra(&c, "CMAC_TEXTURE_DETAIL"), Some("1"));

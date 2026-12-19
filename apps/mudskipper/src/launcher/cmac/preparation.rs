@@ -253,7 +253,10 @@ pub(super) fn shaders(
                 fresh,
                 workers,
             };
-            let paced = eta.update(elapsed, sample);
+            // No time left is shown (2026-12-19, the owner: "if you cannot get the timer to work right,
+            // remove it"; it said about 2 h for a pass far shorter): the time so far instead. The
+            // estimates are still kept for the log and the countdown's learning.
+            let _ = eta.update(elapsed, sample);
             // The bar by the shaders done, not the bytes read (2026-12-18:
             // the bytes stood at 98% for minutes; `StageEta::fraction`).
             let fraction = eta.fraction(sample);
@@ -262,12 +265,12 @@ pub(super) fn shaders(
             let read = if of > 0 { at.min(of) as f64 / of as f64 } else { 0.0 };
             let items = eta.items();
             launcher::countdown::with(|cd, now| cd.shaders_count(now, read, hits, fresh, items, workers));
-            let left = launcher::countdown::text().unwrap_or(paced);
             detail = format!(
-                "Preparing GPU programs  ·  {} reused, {} new  ·  {}  ·  {left}",
+                "Preparing GPU programs  ·  {} reused, {} new  ·  {}  ·  {} so far",
                 launcher::fmt_num(hits),
                 launcher::fmt_num(fresh),
-                workers_note(workers, limit)
+                workers_note(workers, limit),
+                launcher::fmt_elapsed(elapsed as u64)
             );
         }
         window::progress(
@@ -387,17 +390,17 @@ pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::Stage
         fresh,
         workers,
     };
-    let paced = eta.update(elapsed, sample);
-    // The whole preparation's time left (2026-12-19), else this stage's.
+    // No time left is shown (2026-12-19, the owner): the time so far instead.
+    let _ = eta.update(elapsed, sample);
     launcher::countdown::with(|cd, at| {
         cd.pipelines_count(at, progress.done as u64, progress.total as u64, cached as u64, fresh as u64, workers);
     });
-    let left = launcher::countdown::text().unwrap_or(paced);
     progress.detail = format!(
-        "Matching shaders to draw states  ·  {} / {} ready  ·  {}  ·  {left}",
+        "Matching shaders to draw states  ·  {} / {} ready  ·  {}  ·  {} so far",
         launcher::fmt_num(progress.done),
         launcher::fmt_num(progress.total),
-        workers_note(workers, limit)
+        workers_note(workers, limit),
+        launcher::fmt_elapsed(elapsed as u64)
     );
     if said.lines().any(|line| line.trim() == "PROGRESS flush") {
         progress.step = 3;
