@@ -73,7 +73,9 @@ pub(super) enum Uses {
     /// it with settings typed in Extra, left on 2026-12-19: the launcher names
     /// each one's folder itself and has a row for each.)
     Engine,
-    /// Neither engine loads it yet.
+    /// Neither engine loads it yet. (None since 2026-12-19, when Ray
+    /// Reconstruction and Frame Warp were loaded; kept for the next one.)
+    #[cfg_attr(not(test), allow(dead_code))]
     Neither,
 }
 
@@ -111,7 +113,6 @@ const NR_ARCHIVE: Source = Source::Archive {
     url: "https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip",
     pin: Some("ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4"),
 };
-const NEITHER: Uses = Uses::Neither;
 
 /// Vodka 0.7.7's packages, in its order, with its sources and pins.
 pub(super) const PACKAGES: &[Package] = &[
