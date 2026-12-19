@@ -658,11 +658,12 @@ const PLAY_REV9: &str = "demand,lead";
 /// changes. A named benchmark mode still pins the rig's set.
 const OWN_MEMORY_TRIALS: &[&str] = &["CMAC_BIND_SPARE_TRIM"];
 
-/// Whether the card (name, dedicated bytes) keeps [`OWN_MEMORY_TRIALS`]: an RTX 50
-/// with 16 GB or more (a 16 GB card reports a little under 16 GiB). An unknown
-/// card does not.
-fn keeps_memory_trials(card: Option<(&str, u64)>) -> bool {
-    card.is_some_and(|(name, bytes)| is_rtx_50(name) && bytes >= 15 << 30)
+/// Whether the card (name, dedicated bytes) keeps [`OWN_MEMORY_TRIALS`]: none since
+/// 2026-12-19 (the owner: "turn it off on 16 gig ones too. Just make it universal ...
+/// so I can see what they see"). Blocks were seen on 12 GB and sometimes 16 GB cards,
+/// so every card runs vodka 0.8.1's memory layout.
+fn keeps_memory_trials(_card: Option<(&str, u64)>) -> bool {
+    false
 }
 
 /// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
@@ -3757,14 +3758,14 @@ mod tests {
         assert!(!is_rtx_50("NVIDIA GeForce RTX 4070") && !is_rtx_50("NVIDIA GeForce RTX 3060 Ti") && !is_rtx_50("NVIDIA RTX A5000"));
     }
 
-    /// 2026-12-19. Only a large RTX 50 keeps the engine's own memory trials in
-    /// the default mode; every other card runs vodka 0.8.1's memory layout.
+    /// 2026-12-19. No card keeps the engine's own memory trials in the default
+    /// mode; every card runs vodka 0.8.1's memory layout.
     #[test]
-    fn only_a_large_rtx_50_keeps_the_own_memory_trials() {
+    fn no_card_keeps_the_own_memory_trials() {
         const GIB: u64 = 1 << 30;
-        assert!(keeps_memory_trials(Some(("NVIDIA GeForce RTX 5070 Ti", 16_303 << 20))));
-        assert!(keeps_memory_trials(Some(("NVIDIA GeForce RTX 5090", 32 * GIB))));
         for card in [
+            ("NVIDIA GeForce RTX 5070 Ti", 16_303 << 20),
+            ("NVIDIA GeForce RTX 5090", 32 * GIB),
             ("NVIDIA GeForce RTX 4060", 8 * GIB),
             ("NVIDIA GeForce RTX 4070", 12 * GIB),
             ("NVIDIA GeForce RTX 4080", 16 * GIB),
