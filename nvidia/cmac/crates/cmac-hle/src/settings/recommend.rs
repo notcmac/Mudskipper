@@ -242,7 +242,7 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
             advice.push(Advice::ArcB);
         }
         // The console: Series S renders to 1080p with smaller pools.
-        if tier <= Tier::Gb12 {
+        if tier <= Tier::Gb8 {
             lines.push(line(
                 Menu,
                 "console",
@@ -250,11 +250,12 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
                 Always,
                 "recommend.why.console_s",
                 match tier {
-                    Tier::Gb12 => "settings-by-spec: 5 reports on 10-12 GB cards (RTX 3080, 3080 Ti, 3060, RX 6700/6700 XT); 2 run Series X at 1440p on an RTX 4070",
                     Tier::Gb8 => "settings-by-spec: 10+ reports on 8 GB cards (Series X: 2 to 12 fps); docs/setup-and-quickstart.md",
                     _ => "docs/setup-and-quickstart.md; settings-by-spec: 3 reports on 6 GB cards",
                 },
             ));
+        } else if tier == Tier::Gb12 {
+            lines.push(line(Menu, "console", "series-x", Always, "recommend.why.stream_series_x", "settings-by-spec: 2 run Series X at 1440p on an RTX 4070; vodka 0.7.7 runs 12 GB cards on Series X with the title's own streaming budget; measured on the rig as a 12 GB card at 1440p, DLSS Quality, rays low: 8.5 GB of the card in use"));
         }
         // The output size: 4K down on small cards, 1440p where the card and the display carry it.
         let wide = hw.display.is_some_and(|d| d.height >= 1440 && d.width * 9 == d.height * 16);
@@ -285,7 +286,10 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
         if tier >= Tier::Gb12 && matches!(family, Family::Rtx40 | Family::Rtx50 | Family::Rdna2 | Family::Rdna3 | Family::Rdna4) {
             lines.push(line(Settings, "frame_generation", "2x", Is("default"), "recommend.why.fg_2x", "settings-by-spec: 6 reports (RTX 4070, 4070 Super, 4070 Ti Super, 4090, RX 6700, RX 9070 XT); on 8 GB cards 2 reports of a lower base rate, so not there"));
         }
-        // The budgets: never above what the card has.
+        // The budgets: never above what the card has. (A 12 GB card keeps
+        // the title's own on Series X, as vodka 0.7.7 does on a card of
+        // 10 GiB or more: a lower one scales the title's category budgets,
+        // 2618 MB together on Series X, and with them its textures'.)
         if tier <= Tier::Gb8 {
             lines.push(line(Menu, "stream_budget", "default", Always, "recommend.why.stream_default", "cmac findings (stream budget above the card's share ends in eviction and a frame-rate collapse; one under the title's pool starves streaming, #4320); settings-by-spec values from 2000 to 4500 disagree"));
         } else {
@@ -815,9 +819,13 @@ mod tests {
     }
 
     #[test]
-    fn a_12_gb_card_gets_series_s_quality_and_1440p_on_a_1440p_display() {
+    fn a_12_gb_card_gets_series_x_quality_and_1440p_on_a_1440p_display() {
         let p = propose(&pc("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12282), None);
-        assert_eq!(value(&p, "console"), Some("series-s"));
+        // Series X with the title's own streaming budget (2026-12-19: no
+        // mid-range card on Series S, and no budget that halves its textures'
+        // where the card has the room).
+        assert_eq!(value(&p, "console"), Some("series-x"));
+        assert_eq!(value(&p, "stream_budget"), Some("default"));
         assert_eq!(value(&p, "upscaler_mode"), Some("quality"));
         assert_eq!(value(&p, "resolution"), Some("2560x1440"));
         assert_eq!(value(&p, "frame_generation"), Some("2x"));
@@ -838,7 +846,7 @@ mod tests {
         assert_eq!(value(&p, "frame_generation"), None);
         // Mudskipper gives no third-party tool advice (2026-12-09).
         assert!(!p.advice.contains(&Advice::ThirdPartyFrameGeneration));
-        assert_eq!(value(&p, "console"), Some("series-s"));
+        assert_eq!(value(&p, "console"), Some("series-x"));
         assert_eq!(value(&p, "upscaler_mode"), Some("quality"));
     }
 
