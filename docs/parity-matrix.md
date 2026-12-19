@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1932 rows: twin 148, counterpart 72, hardware-only 83, engine-specific 1340, diagnostic 282, unclassified 0.
+1933 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1340, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -230,6 +230,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CMAC_PRELOAD` | - | counterpart: the launcher (both engines) |
 | `MUD_CMAC_SMALL_CARD` | - | counterpart: the launcher (both engines) |
 | `MUD_CMAC_STREAM_BUDGET` | - | counterpart: the launcher (both engines) |
+| `MUD_CMP_SAMPLER_FIX` | `CMAC_CMP_SAMPLER_FIX` | twin |
 | - | `CMAC_COHERENT_VIEWS` | engine-specific: read in cmac's shader translator (nvidia/cmac/crates/cmac-shader/src/emit/lower.rs, from upstream LarpCity's AMD releases, release/amd-v1.3.1, 2026-12-10): on an AMD card a compute program that hands data between its threads through views across group barriers gets globally coherent views (a WGP's two CUs have separate caches; upstream issue 1119); Mudskipper has no switch for it |
 | - | `CMAC_COLD_SKIP` | engine-specific: with CMAC_WATCH_STRIPED, refreshes pass over 2 MiB chunks with no write, on unless 0, alt alternates (cmac-gpu shadow/cold_skip.rs, MiniXS 179d80e); cmac only |
 | `MUD_COMING_AT_SUBMIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

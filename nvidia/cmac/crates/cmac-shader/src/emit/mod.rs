@@ -147,6 +147,9 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
+// cmac-key:added-begin
+pub use sampler::cmp_sampler_fix;
+// cmac-key:added-end
 // (`amd_split_joins_enabled`: from larp-amd 9c7e942, for the shader cache's key, 2026-12-10.
 // `heap_nonuniform_programs`, `set_host_rdna2`: from larp-amd 39da78c, 2026-12-10.
 // `ps_keep_waterfall_enabled`, `set_ps_keep_waterfall_default`: from LarpCity #5437, 2de369b2,
@@ -2223,6 +2226,12 @@ fn emit_program(
                 let mut s = StaticSampler::from_words(w);
                 if l.cmp_samplers >> n & 1 != 0 {
                     s.filter |= 0x80;
+                    // cmac-key:added-begin
+                    // (2026-12-19: `CMAC_CMP_SAMPLER_FIX`, `sampler::cmp_sampler_fix`.)
+                    if sampler::cmp_sampler_fix() {
+                        s.compare_in();
+                    }
+                    // cmac-key:added-end
                 }
                 s
             })
