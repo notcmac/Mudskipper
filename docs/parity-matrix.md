@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1940 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1347, diagnostic 282, unclassified 0.
+1941 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1348, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1385,6 +1385,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_RT_WORK_TRIM` | - | engine-specific: on by default, the idle work buffers of host ray tracing's builds past 64 MiB are let go at each recorder line too, not only when one is made (crates/mudskipper-gpu/src/rt/work.rs, 2026-12-10) |
 | `MUD_RUN_GUARD` | `CMAC_RUN_GUARD` | twin |
 | - | `CMAC_SAFECOPY_AVX2` | engine-specific: cmac reads title memory in place of 64 bytes or more with a 128-byte AVX2 routine (cmac-gpu safecopy.rs, vodka); cmac's safe copy only (2026-12-10) |
+| - | `CMAC_SAFECOPY_AVX2_256` | engine-specific: cmac's reads of title memory in place of more than 1 KiB use vodka's 256-byte AVX2 routine with an overlapping last vector, on unless 0 (cmac-gpu safecopy.rs cmac_read_in_place_avx2w, vodka 0.8.0 7ce22e1 / 5be1e92, 2026-12-19); cmac only |
 | - | `CMAC_SAFECOPY_SMALL` | engine-specific: cmac's copies of title memory up to 1 KiB take LarpCity's SSE2 routine, on unless 0 (cmac-gpu safecopy.rs, LarpCity |
 | `MUD_SAFE_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/safecopy.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SAME_CHECKED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
