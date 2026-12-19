@@ -432,7 +432,20 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// driver setting, NVIDIA's shader heap; the same list CMAC for AMD leaves
 /// out (its `look.rs`).
 // 2026-12-18: the filter and preset both belong to the DLSS path.
-const NVIDIA_ONLY: [&str; 8] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8"];
+// 2026-12-19, the add-ons audit: DLSS 5's two rows too (NVIDIA's model on
+// DLSS's picture; on an Intel card where cmac plays they did nothing).
+const NVIDIA_ONLY: [&str; 10] = [
+    "reflex",
+    "nvapi_cvv",
+    "*heap",
+    "+fg_backend",
+    "+mfg_unlocker",
+    "+upscaler_sharpener",
+    "+dlss_preset",
+    "+dlss_int8",
+    "neural_rendering",
+    "neural_rendering_scale",
+];
 
 /// The parts of options and cheats, every option shown in one of them.
 fn other_parts(s: &State) -> Vec<Part> {
