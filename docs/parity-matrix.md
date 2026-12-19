@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1930 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1339, diagnostic 282, unclassified 0.
+1931 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1340, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1158,6 +1158,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_PSO_PREBIND` | engine-specific: a trial, off unless 1; a kept host pipeline is set once on a list of ours that is closed and never sent, on the thread that made it, so that the driver's work at a pipeline's first use may be done before a draw finds it (cmac-gpu pipeline/prebind.rs, from vodka v0.7.7 LARP_PSO_PREBIND, fitted to this tree, 2026-12-18); nothing is submitted, the same picture |
 | `MUD_PSO_SIZES` | - | engine-specific: the AMD engine's host pipelines (crates/mudskipper-gpu/src/pipeline/host.rs, 2026-12-10): their cached blobs measured as they are made, for the card's memory line; cmac's pipelines are its own |
 | - | `CMAC_PS_KEEP_WATERFALL` | hardware-only: cmac's translator keeps the console's pixel-shader waterfall loops, on only on an AMD card without native barycentrics (RDNA 1) as LarpCity |
+| - | `CMAC_QUAD_FAINT_SKIP` | engine-specific: cmac leaves out a draw whose quad sample mask enables one pixel of the quad, stores nothing and waits for its mask variant, on unless 0 (cmac-gpu draw.rs, from recompdev/tequila 0.4.2 e3a51c1, GPL-3.0, its NPC fade flicker fix, 2026-12-19); the AMD engine has no quad mask variants |
 | - | `CMAC_QUAD_PREWARM` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_QUAD_VARIANT_WAIT` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_QUERY_EARLY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

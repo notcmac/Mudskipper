@@ -51,9 +51,13 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 55] = [
+const RUNTIME_ONLY: [&str; 56] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
+    // 2026-12-19. Whether a faint quad fade waiting for its mask variant is left out or drawn
+    // whole (crate::draw; recompdev/tequila 0.4.2 e3a51c1, GPL-3.0): which draws are recorded,
+    // nothing a pipeline is described by.
+    "CMAC_QUAD_FAINT_SKIP",
     // 2026-12-19. Whether streamed geometry's buffers are whole or tile-mapped (crate::sparse):
     // where their memory comes from, nothing a pipeline is described by.
     "CMAC_GEOMETRY_WHOLE",
