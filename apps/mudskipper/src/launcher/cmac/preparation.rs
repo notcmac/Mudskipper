@@ -29,6 +29,14 @@ pub(in crate::launcher) fn stop_preparing() {
     }
 }
 
+/// 2026-12-19. Whether the shader pass begun at the launcher's start
+/// ([`prepare_early`]) is running with no Play waiting on it: its bar is
+/// shown, and Play starts Play (`window::shell`'s PLAY button).
+pub(in crate::launcher) fn preparing_early() -> bool {
+    !launcher::BUSY.load(Ordering::Acquire)
+        && READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|h| !h.is_finished())
+}
+
 fn enabled(c: &Choices) -> bool {
     c.maker == Maker::NvidiaRtx
         && super::chosen(c)

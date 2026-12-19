@@ -58,7 +58,7 @@ use super::choices::{Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERL
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
 mod preparation;
-pub(super) use preparation::{prepare_early, request_reprepare, stop_preparing};
+pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, stop_preparing};
 
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
