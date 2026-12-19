@@ -884,7 +884,7 @@ fn keeps_shadow_caster(graphics: Option<&super::host::GraphicsState>) -> bool {
     }
     static SEEN: AtomicU64 = AtomicU64::new(0);
     static ROOM: AtomicBool = AtomicBool::new(true);
-    if SEEN.fetch_add(1, Ordering::Relaxed) % 32 == 0 {
+    if SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) {
         let room = shadow_room(avail_phys_bytes(), commit_headroom_now());
         if ROOM.swap(room, Ordering::Relaxed) != room {
             tracing::info!(room, floor_mib = SHADOW_FLOOR_BYTES >> 20, "pipelines: depth-only pipelines kept resident (vodka's shadow tier) {}", if room { "again" } else { "no more: under 4 GiB free" });
