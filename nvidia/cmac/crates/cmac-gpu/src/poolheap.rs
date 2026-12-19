@@ -68,7 +68,7 @@
 //! A submission takes it for its look at the replaced layouts with only its
 //! own lock held, and never while it looks at or makes slots.
 //!
-//! **Tiled** (`CMAC_ALIAS_TILED`, by default on cards under 10 GiB, 2026-12-19; from vodka 0.7.7, skuza-oss/vodka,
+//! **Tiled** (`CMAC_ALIAS_TILED`, by default whenever the pool is shared, 2026-12-19; from vodka 0.7.7, skuza-oss/vodka,
 //! GPL-3.0-or-later, its port of larpcity/larp #5693). A placed resource is one range
 //! of its heap, so the packing above, with the overlap limit, held 1,392 MB on the rig
 //! as an 8 GB card; in tiles the same pool held 622 MB (vodka's: 435 MB). Where the host has one heap for any
@@ -621,26 +621,22 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
     })
 }
 
-/// Cards with less dedicated memory than this lay the alias pool out in tiles unless
-/// `CMAC_ALIAS_TILED` says otherwise (2026-12-19: on the rig as an 8 GB card the pool took
-/// 622 MB in tiles against 1,392 MB placed, with no picture or frame rate lost).
-const TILED_BELOW_VRAM: u64 = 10 << 30;
-
 /// `CMAC_ALIAS_TILED` (read once; 2026-12-19): `1` or `on` lays the alias pool out in
 /// tiles where the host can (module comment, "Tiled"; vodka 0.7.7's `LARP_ALIAS_TILED`,
 /// larpcity/larp #5693), `0` or `off` places its resources as before; unset (or `auto`)
-/// goes by the card: tiles under 10 GiB of dedicated memory ([`tiled_fits`]).
+/// tiles whenever the pool is shared ([`tiled_by_default`]). Asked only for a pool laid
+/// out, which is shared (`crate::cardmem::share_pool`).
 fn alias_tiled_asked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let vram = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let shared = crate::cardmem::share_pool();
         let asked = tiled_asked_in(std::env::var_os("CMAC_ALIAS_TILED").as_deref());
-        let on = asked.unwrap_or_else(|| tiled_fits(vram));
-        tracing::info!(on, asked, vram_mb = vram >> 20, "alias pool: laid out in tiles where the host can (CMAC_ALIAS_TILED; unset: under 10 GiB of the card's own memory)");
+        let on = asked.unwrap_or_else(|| tiled_by_default(shared));
+        tracing::info!(on, asked, shared, vram_mb = vram >> 20, "alias pool: laid out in tiles where the host can (CMAC_ALIAS_TILED; unset: whenever the pool is shared)");
         on
     })
 }
-
 fn tiled_asked_in(value: Option<&std::ffi::OsStr>) -> Option<bool> {
     match cmac_core::switch::word_in("CMAC_ALIAS_TILED", value, &["1", "on", "0", "off", "auto"]) {
         Some("1" | "on") => Some(true),
@@ -649,12 +645,16 @@ fn tiled_asked_in(value: Option<&std::ffi::OsStr>) -> Option<bool> {
     }
 }
 
-/// Whether a card of `dedicated_vram` bytes lays the pool out in tiles by default: under
-/// 10 GiB, and known (an unknown size keeps the placed pool).
-fn tiled_fits(dedicated_vram: u64) -> bool {
-    dedicated_vram != 0 && dedicated_vram < TILED_BELOW_VRAM
+/// Whether a shared pool is laid out in tiles by default: always (2026-12-19). It went by
+/// the card's own memory (under 10 GiB) while sharing goes by the budget, so a 12 GB card
+/// whose budget started under 10 GiB (other programs holding card memory), and at times a
+/// 16 GB one, shared the pool placed: a placed copy is one range of its heap and overlaps a
+/// member that shares only some of its pages with it, which wrote over texels the title
+/// kept (the blocky squares). Tiles share a heap tile only for the very same page
+/// (`CMAC_ALIAS_EXACT_PAGES`), as vodka 0.8.0 lays a shared pool out on NVIDIA.
+fn tiled_by_default(shared: bool) -> bool {
+    shared
 }
-
 /// Tiles need, beyond being asked for, one heap of any resource and tiled resources of
 /// the second tier.
 fn alias_tiled(asked: bool, one_heap: bool, tier: i32) -> bool {
@@ -1315,12 +1315,9 @@ mod tiled_tests {
         assert_eq!(tiled_asked_in(Some(OsStr::new("off"))), Some(false));
         assert_eq!(tiled_asked_in(Some(OsStr::new("auto"))), None);
         assert_eq!(tiled_asked_in(None), None);
-        // 8 GB cards in tiles; 10 GB and up, and an unknown card, placed.
-        assert!(tiled_fits(8 << 30));
-        assert!(tiled_fits((8 << 30) - (300 << 20)));
-        assert!(!tiled_fits(10 << 30));
-        assert!(!tiled_fits(12 << 30));
-        assert!(!tiled_fits(0));
+        // Unset: tiles whenever the pool is shared, whatever the card's size.
+        assert!(tiled_by_default(true));
+        assert!(!tiled_by_default(false));
         assert!(alias_tiled(true, true, D3D12_TILED_RESOURCES_TIER_2.0));
         assert!(!alias_tiled(true, false, D3D12_TILED_RESOURCES_TIER_3.0));
         assert!(!alias_tiled(true, true, D3D12_TILED_RESOURCES_TIER_2.0 - 1));
