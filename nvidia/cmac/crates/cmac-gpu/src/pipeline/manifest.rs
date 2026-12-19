@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 53] = [
+const RUNTIME_ONLY: [&str; 55] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
     // 2026-12-19. Whether streamed geometry's buffers are whole or tile-mapped (crate::sparse):
@@ -60,6 +60,10 @@ const RUNTIME_ONLY: [&str; 53] = [
     // 2026-12-19. Whether the alias pool's copies are placed or reserved in tiles (crate::poolheap):
     // where their memory lies, nothing a pipeline is described by.
     "CMAC_ALIAS_TILED",
+    // 2026-12-19. Where bundles of promoted views are copied from (crate::descriptor::stage), and a
+    // log of every present interval: neither is part of a pipeline's description.
+    "CMAC_STAGED_MIRROR",
+    "CMAC_PRESENT_TIMES",
     // The launcher passes the optional menu path only during actual Play.
     // The first settings file may also need a motion blur field seeded.
     "CMAC_VISE_DIR",
