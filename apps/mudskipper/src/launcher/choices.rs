@@ -1323,6 +1323,15 @@ impl Choices {
     /// its 4K, the screen's ([`output_on`]). As chosen on an AMD card or any
     /// other.
     pub(super) fn output_in_effect(&self) -> usize {
+        // Auto with Ultrawide on, where cmac plays, on a screen wider than
+        // 16:9: no size is handed over, so the edits size the picture to the
+        // screen itself (3440x1440, 3840x1600, 5120x2160 ...). Before, the
+        // screen's height chose 1080p or 1440p below and an ultrawide screen
+        // played at 2560x1440. (vodka 0.8.1's fix of the same clamp,
+        // skuza-oss/vodka, GPL-3.0-or-later.)
+        if self.output == 0 && !self.plays_mudskipper() && self.ultrawide_asked() && screen().is_some_and(|(w, h, _)| native_wide(w, h)) {
+            return 0;
+        }
         // The game's own output is 4K: on a card of 10 GB or less, 1080p, as
         // Mudskipper's runs already have it (`settings`), for cmac's too. An
         // RTX 4060 at 4K used 6.3 GB against a budget of 5.1 GB and ran at
@@ -1332,6 +1341,22 @@ impl Choices {
         }
         output_on(self.plays_mudskipper(), self.output, screen_height())
     }
+
+    /// Whether Ultrawide is asked for in the Extra settings
+    /// (`CMAC_ULTRAWIDE=1` or `on`, the last one typed).
+    pub(super) fn ultrawide_asked(&self) -> bool {
+        self.extra
+            .split([';', '\n'])
+            .filter_map(|part| part.split_once('='))
+            .rfind(|(k, _)| k.trim().eq_ignore_ascii_case("CMAC_ULTRAWIDE"))
+            .is_some_and(|(_, v)| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on"))
+    }
+}
+
+/// A screen the ultrawide edits size the picture for themselves: within
+/// 640-7680 by 360-4320 and wider than 16:9.
+pub(super) fn native_wide(w: u32, h: u32) -> bool {
+    (640..=7680).contains(&w) && (360..=4320).contains(&h) && u64::from(w) * 9 > u64::from(h) * 16
 }
 
 /// What an NVIDIA card is given (`mudskipper_gpu::maker::NVIDIA`).
@@ -1398,6 +1423,20 @@ pub(super) fn extra(text: &str) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ultrawide_auto_keeps_the_screens_own_size() {
+        assert!(native_wide(3440, 1440) && native_wide(3840, 1600) && native_wide(5120, 2160) && native_wide(5120, 1440));
+        assert!(!native_wide(2560, 1440) && !native_wide(1920, 1200) && !native_wide(10_000, 1440));
+        let mut c = Choices { extra: "CMAC_VSYNC=1; CMAC_ULTRAWIDE = 1".into(), ..Choices::default() };
+        assert!(c.ultrawide_asked());
+        c.extra = "CMAC_ULTRAWIDE=1; CMAC_ULTRAWIDE=0".into();
+        assert!(!c.ultrawide_asked());
+        c.extra = "cmac_ultrawide=on".into();
+        assert!(c.ultrawide_asked());
+        c.extra = String::new();
+        assert!(!c.ultrawide_asked());
+    }
 
     /// Every `MUD_NAME = 'value'` of play.ps1's code.
     fn script() -> std::collections::BTreeSet<(String, String)> {
