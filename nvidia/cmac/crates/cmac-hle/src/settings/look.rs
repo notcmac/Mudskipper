@@ -421,9 +421,38 @@ fn shown_key(key: &str) -> bool {
                 })
         });
     }
+    // 2026-12-19, the components audit: each optional component's row only
+    // where it is installed (a saved choice stays reachable so it can be
+    // cleared): Streamline's folder for its backend, the third-party MFG
+    // Unlocker, the DLSS INT8 runtime.
+    if let Some(installed) = installed_for(key) {
+        static FOUND: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
+        let found = FOUND.get_or_init(|| {
+            [
+                std::env::var_os("CMAC_FG_BACKEND").is_some() || cmac_gpu::slfg::dir().is_some(),
+                std::env::var_os("CMAC_MFG_UNLOCKER").is_some() || cmac_gpu::streamline::mfg_unlocker_path().is_some(),
+                std::env::var_os("CMAC_DLSS_INT8").is_some()
+                    || cmac_gpu::streamline::dlss_int8_dir().is_some_and(|d| cmac_gpu::streamline::dlss_int8_present(&d)),
+            ]
+        });
+        if !found[installed] {
+            return false;
+        }
+    }
     !rows::HIDDEN.contains(&key)
         && !(AMD_ONLY.contains(&key) && !cmac_gpu::hwinfo::amd_card())
         && !(NVIDIA_ONLY.contains(&key) && !cmac_gpu::card_is_nvidia())
+}
+
+/// The optional component a row needs installed ([`shown_key`]), by its
+/// index there.
+fn installed_for(key: &str) -> Option<usize> {
+    match key {
+        "+fg_backend" => Some(0),
+        "+mfg_unlocker" => Some(1),
+        "+dlss_int8" => Some(2),
+        _ => None,
+    }
 }
 
 /// Rows only an AMD card has (2026-12-11, [`shown_key`]).
@@ -433,7 +462,7 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// driver setting, NVIDIA's shader heap; the same list CMAC for AMD leaves
 /// out (its `look.rs`).
 // 2026-12-18: the filter and preset both belong to the DLSS path.
-const NVIDIA_ONLY: [&str; 7] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker", "+upscaler_sharpener", "+dlss_preset"];
+const NVIDIA_ONLY: [&str; 8] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8"];
 
 /// The parts of options and cheats, every option shown in one of them.
 fn other_parts(s: &State) -> Vec<Part> {
