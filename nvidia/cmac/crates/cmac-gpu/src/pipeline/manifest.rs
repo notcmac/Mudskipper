@@ -51,9 +51,13 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 55] = [
+const RUNTIME_ONLY: [&str; 56] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
+    // 2026-12-19. Whether a draw of depth-tested colour geometry waits for its pipeline or goes
+    // without it while a worker makes it (vodka v0.8.1's `LARP_WAIT_PIPELINES`): when a pipeline
+    // is used, nothing it is described by.
+    "CMAC_WAIT_PIPELINES",
     // 2026-12-19. Whether streamed geometry's buffers are whole or tile-mapped (crate::sparse):
     // where their memory comes from, nothing a pipeline is described by.
     "CMAC_GEOMETRY_WHOLE",
