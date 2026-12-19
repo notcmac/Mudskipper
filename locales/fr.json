@@ -843,6 +843,7 @@
     "launcher.row.video_memory": "Mémoire vidéo",
     "launcher.vram.trim": "Ajuster pour tenir",
     "launcher.vram.over": "Au-dessus des 85 % visés : ajustez, ou baissez la sortie ou le ray tracing",
+    "launcher.vram.last_run": "Dernière partie : pic {0}",
     "launcher.rt_parts.all": "Lancer de rayons complet",
     "launcher.rt_parts.default": "Ombres et reflets en lancer de rayons",
     "launcher.rt_parts.help": "Avec le lancer de rayons activé : quels effets en lancer de rayons du jeu sont calculés. Reflets en lancer de rayons ne calcule que les reflets ; Ombres et reflets en lancer de rayons (par défaut) calcule aussi les ombres ; Lancer de rayons complet calcule en plus l’éclairage, à la place de l’éclairage de remplacement propre à Mudskipper, et c’est le plus lourd. Le même choix que la ligne Effets en lancer de rayons du menu du jeu (F1) ; un choix fait là-bas qui n’est pas l’un de ces trois (ombres seulement) s’affiche comme le plus proche et est gardé jusqu’à ce qu’un autre soit choisi ici. Pris en compte au prochain démarrage.",

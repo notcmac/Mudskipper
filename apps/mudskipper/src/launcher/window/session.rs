@@ -10,7 +10,10 @@
 //! of readings) shows no card; the slowest 5% needs two minutes.
 //!
 //! Read off the window's thread, once as the window opens and after each
-//! Play; the card draws what was read.
+//! Play; the card draws what was read. The same read keeps the run's peak
+//! memory for the memory bar's `Last run` badge (vodka 0.8.0's launcher,
+//! 2026-12-19): both engines say a `peak memory:` line when it grows
+//! (`peakmem` in each), so the launcher asks nothing during play.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -38,6 +41,32 @@ const LEAST_LOW: usize = 24;
 
 static LAST: Mutex<Option<Session>> = Mutex::new(None);
 
+/// The most memory the last run held, in MB: the card's own, then the PC's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Peak {
+    pub(super) card_mb: u64,
+    pub(super) pc_mb: u64,
+}
+
+static PEAK: Mutex<Option<Peak>> = Mutex::new(None);
+
+/// The last run's peak memory as last read; `None` where it said none.
+pub(super) fn peak() -> Option<Peak> {
+    *PEAK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The last `peak memory:` line's figures in a run's output `log`.
+pub(super) fn peak_of(log: &str) -> Option<Peak> {
+    let number = |s: &str, after: &str| -> Option<u64> {
+        let rest = &s[s.find(after)? + after.len()..];
+        rest[..rest.find(' ')?].parse().ok()
+    };
+    log.lines().rev().find_map(|raw| {
+        let line = raw.get(raw.find("peak memory: ")?..)?;
+        Some(Peak { card_mb: number(line, "the card's own ")?, pc_mb: number(line, "the PC's ")? })
+    })
+}
+
 /// The last session as last read; `None` where there is none to show.
 pub(super) fn last() -> Option<Session> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -48,10 +77,10 @@ pub(super) fn look(window: HWND) {
     let target = window as usize;
     std::thread::spawn(move || {
         let Ok(home) = super::super::home() else { return };
-        let found = newest_play(&home.join("logs")).and_then(|path| {
-            let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
-            of_log(&text, &began_of(&path)?)
-        });
+        let text = newest_play(&home.join("logs"))
+            .and_then(|path| Some((String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned(), began_of(&path)?)));
+        let found = text.as_ref().and_then(|(text, began)| of_log(text, began));
+        *PEAK.lock().unwrap_or_else(|e| e.into_inner()) = text.as_ref().and_then(|(text, _)| peak_of(text));
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
         // SAFETY: a message to our window (gone: not delivered).
         unsafe { PostMessageW(target as HWND, super::REFRESH, 0, 0) };
@@ -132,5 +161,15 @@ mod tests {
         assert_eq!(of_log(&short, "x").and_then(|s| s.low), None);
         assert_eq!(began_of(Path::new("run-2026-12-18_21-14-05-play-2.txt")).as_deref(), Some("2026-12-18 21:14"));
         assert_eq!(began_of(Path::new("run-1765-play.txt")), None);
+    }
+
+    #[test]
+    fn the_badge_takes_the_last_peak_line() {
+        let log = "2026-12-19T20:00:05Z  INFO cmac_gpu::peakmem: peak memory: the card's own 6100 MB, the PC's 4000 MB (the most in use so far)
+2026-12-19T20:01:05Z  INFO mudskipper_gpu::peakmem: peak memory: the card's own 9800 MB, the PC's 6150 MB (the most in use so far)
+2026-12-19T20:02:00Z  INFO cmac_gpu::host: 60.0 fps";
+        assert_eq!(peak_of(log), Some(Peak { card_mb: 9800, pc_mb: 6150 }));
+        assert_eq!(peak_of("no such line"), None);
+        assert_eq!(peak_of("peak memory: the card's own lots"), None);
     }
 }

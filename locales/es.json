@@ -843,6 +843,7 @@
     "launcher.row.video_memory": "Memoria de vídeo",
     "launcher.vram.trim": "Ajustar para que quepa",
     "launcher.vram.over": "Por encima del 85 %: ajusta o baja la salida o el trazado de rayos",
+    "launcher.vram.last_run": "Última partida: pico {0}",
     "launcher.rt_parts.all": "Trazado de rayos completo",
     "launcher.rt_parts.default": "Sombras y reflejos con trazado de rayos",
     "launcher.rt_parts.help": "Con el trazado de rayos activado: qué efectos con trazado de rayos del juego se trazan. Reflejos con trazado de rayos traza solo los reflejos; Sombras y reflejos con trazado de rayos (por defecto) traza también las sombras; Trazado de rayos completo traza además la iluminación, en lugar de la iluminación sustituta propia de Mudskipper, y es lo más pesado. La misma elección que la fila Efectos con trazado de rayos del menú del juego (F1); una elección hecha allí que no sea una de estas tres (solo sombras) se muestra como la más cercana y se conserva hasta que se elija una aquí. Se aplica en el próximo inicio.",

@@ -843,6 +843,7 @@
     "launcher.row.video_memory": "Pamięć wideo",
     "launcher.vram.trim": "Przytnij, by się zmieściło",
     "launcher.vram.over": "Ponad cel 85%: przytnij albo obniż rozdzielczość lub ray tracing",
+    "launcher.vram.last_run": "Ostatnia gra: szczyt {0}",
     "launcher.rt_parts.all": "Pełne śledzenie promieni",
     "launcher.rt_parts.default": "Cienie i odbicia ze śledzeniem promieni",
     "launcher.rt_parts.help": "Przy włączonym śledzeniu promieni: które efekty śledzenia promieni gry są liczone. Odbicia ze śledzeniem promieni liczy tylko odbicia; Cienie i odbicia ze śledzeniem promieni (domyślnie) liczy też cienie; Pełne śledzenie promieni liczy dodatkowo oświetlenie, zamiast zastępczego oświetlenia Mudskippera, i jest najcięższe. Ten sam wybór co wiersz Efekty śledzenia promieni w menu gry (F1); wybór zrobiony tam, który nie jest jednym z tych trzech (tylko cienie), jest pokazany jako najbliższy i zostaje, dopóki nie wybierzesz tu innego. Działa od następnego uruchomienia.",

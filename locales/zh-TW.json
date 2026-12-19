@@ -843,6 +843,7 @@
     "launcher.row.video_memory": "顯示記憶體",
     "launcher.vram.trim": "縮減以符合",
     "launcher.vram.over": "超過 85% 目標：縮減，或降低輸出解析度或光線追蹤",
+    "launcher.vram.last_run": "上次執行：峰值 {0}",
     "launcher.rt_parts.all": "完整光線追蹤",
     "launcher.rt_parts.default": "光線追蹤陰影和反射",
     "launcher.rt_parts.help": "開啟光線追蹤時：追蹤遊戲的哪些光線追蹤效果。「光線追蹤反射」只追蹤反射；「光線追蹤陰影和反射」（預設）也追蹤陰影；「完整光線追蹤」還追蹤照明，取代 Mudskipper 自己的替代照明，負擔最重。與遊戲選單（F1）中「光線追蹤效果」一列是同一個選擇；在那裡選的不屬於這三項的選擇（僅陰影）會顯示為最接近的一項，並保留到在這裡另選為止。下次啟動時生效。",

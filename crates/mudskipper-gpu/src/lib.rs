@@ -294,6 +294,7 @@ pub mod maker;
 mod nv;
 #[cfg(windows)]
 mod vram;
+mod peakmem;
 // Residency priorities by tier on our heaps (`MUD_HEAP_PRIORITY`, 2026-12-13).
 #[cfg(windows)]
 mod heap_priority;
