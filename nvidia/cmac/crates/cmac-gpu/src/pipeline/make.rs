@@ -739,7 +739,37 @@ fn refresh_drawn_commit_guard() {
     let Some(commit) = SystemCommit::sample() else {
         return;
     };
-    apply_drawn_commit_guard(&commit);
+    apply_drawn_commit_guard(&commit, avail_phys_bytes());
+}
+
+/// vodka v0.8.1's floor of free physical memory for keeping the pipelines
+/// earlier runs drew (`PRELOAD_DRAWN_FLOOR_BYTES`, 2 GiB), and its margin
+/// above it before they are kept again (`PRELOAD_RECOVERY_MARGIN`, 512 MiB).
+const DRAWN_PHYS_FLOOR_BYTES: u64 = 2 << 30;
+const DRAWN_PHYS_RESUME_BYTES: u64 = DRAWN_PHYS_FLOOR_BYTES + (512 << 20);
+
+/// [`drawn_commit_paused`], and paused too while the PC's free physical
+/// memory is under vodka's floor (resumed from its margin above it): the
+/// commit alone let a 31 GB PC keep pipelines with 1 GB free, the page file
+/// still growing, until Windows paged the game out (2026-12-19, a 4.9 s
+/// freeze). From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `larp-gpu`
+/// `pipeline/make.rs`, `PreloadChecks`, which takes the tighter of commit
+/// and physical), ported 2026-12-19. A reading Windows did not give is not low.
+fn drawn_paused(paused: bool, headroom_bytes: u64, physical: Option<u64>) -> bool {
+    let floor = if paused { DRAWN_PHYS_RESUME_BYTES } else { DRAWN_PHYS_FLOOR_BYTES };
+    drawn_commit_paused(paused, headroom_bytes) || physical.is_some_and(|n| n < floor)
+}
+
+#[cfg(test)]
+#[test]
+fn drawn_retention_pauses_under_vodkas_physical_floor_too() {
+    const GIB: u64 = 1 << 30;
+    assert!(!drawn_paused(false, 36 * GIB, Some(8 * GIB)));
+    assert!(drawn_paused(false, 36 * GIB, Some(GIB)), "1 GB free with the commit fine");
+    assert!(drawn_paused(true, 36 * GIB, Some(2 * GIB + GIB / 4)), "not back before the margin");
+    assert!(!drawn_paused(true, 36 * GIB, Some(3 * GIB)));
+    assert!(drawn_paused(false, 3 * GIB, Some(8 * GIB)), "the commit guard stands");
+    assert!(!drawn_paused(false, 36 * GIB, None));
 }
 
 /// Serializes [`refresh_drawn_commit_guard`].
@@ -747,9 +777,9 @@ static GUARD_REFRESH: Mutex<()> = Mutex::new(());
 
 /// The pause or resume [`drawn_commit_paused`] gives for `commit`, said in
 /// the log when it changes. Called with [`GUARD_REFRESH`] held.
-fn apply_drawn_commit_guard(commit: &SystemCommit) {
+fn apply_drawn_commit_guard(commit: &SystemCommit, physical: Option<u64>) {
     let was = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
-    let paused = drawn_commit_paused(was, commit.headroom());
+    let paused = drawn_paused(was, commit.headroom(), physical);
     if paused == was {
         return;
     }
@@ -762,18 +792,20 @@ fn apply_drawn_commit_guard(commit: &SystemCommit) {
             headroom_mib = commit.headroom() >> 20,
             floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
             resume_mib = DRAWN_RESUME_COMMIT_HEADROOM_BYTES >> 20,
-            "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM until it is back to 6 GiB"
+            free_physical_mib = ?physical.map(|n| n >> 20),
+            "pipelines: Windows commit headroom fell below 4 GiB or free memory below 2 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM until it is back to 6 GiB"
         );
     } else {
         tracing::info!(
             used_mib = commit.used >> 20,
             limit_mib = commit.limit >> 20,
             headroom_mib = commit.headroom() >> 20,
+            free_physical_mib = ?physical.map(|n| n >> 20),
             "pipelines: drawn-pipeline and quad mask variant retention {}",
             if paused {
-                "paused again (Windows commit headroom below 4 GiB)"
+                "paused again (Windows commit headroom below 4 GiB or free memory below 2 GiB)"
             } else {
-                "resumed (Windows commit headroom back to 6 GiB or more)"
+                "resumed (Windows commit headroom and free memory back)"
             }
         );
     }
@@ -3658,7 +3690,7 @@ fn progress() {
                     // looked at whatever the settings: a quad mask variant's
                     // worker pauses it with drawn-pipeline retention off.
                     if keep_drawn_pipelines_enabled() || DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
-                        apply_drawn_commit_guard(&commit);
+                        apply_drawn_commit_guard(&commit, avail_phys_bytes());
                     }
                 }
             }
