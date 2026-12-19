@@ -360,6 +360,10 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
     "CMAC_FEED_EARLY_LIVE",
     "CMAC_FEED_EARLY_KB",
 ];
+/// Nor do these (ours, 2026-12-19): the file trace (`CMAC_TRACE_FILES`, `cmac_hle` `filetrace`) and add-on
+/// data packs turned off (`CMAC_NO_ADDONS`, `cmac_hle` `addon_data`). Which files the title reads and what is
+/// logged, never a pipeline's description; listed so that a test run with one set keeps the manifest.
+const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -940,6 +944,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_KEL8.contains(&key.as_str())
         // (The host's measurements and upload cuts, 2026-12-18.)
         && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
+        // (The file trace and add-on data packs, 2026-12-19.)
+        && !RUNTIME_ONLY_ADDON_DATA.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1297,6 +1303,8 @@ mod tests {
             .chain(RUNTIME_ONLY_KEL8)
             // (2026-12-18.)
             .chain(RUNTIME_ONLY_HOST18)
+            // (2026-12-19.)
+            .chain(RUNTIME_ONLY_ADDON_DATA)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

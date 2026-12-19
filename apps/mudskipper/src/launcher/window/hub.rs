@@ -18,6 +18,8 @@ pub(super) enum Action {
     Components,
     Library(library::Action),
     Profile(profiles::Action),
+    /// 2026-12-19. The Mods page's add-on data packs.
+    AddonPacks(addon_packs::Action),
 }
 
 pub(super) fn act(window: HWND, action: Action) {
@@ -26,6 +28,7 @@ pub(super) fn act(window: HWND, action: Action) {
         Action::Components => super::super::components::open(window),
         Action::Library(a) => library::act(window, a),
         Action::Profile(a) => profiles::act(window, a),
+        Action::AddonPacks(a) => addon_packs::act(window, a),
     }
 }
 
@@ -55,6 +58,7 @@ pub(super) fn init(window: HWND, c: &Choices) {
     // VISE's kit in place early (2026-12-18), so the Mods page shows it.
     std::thread::spawn(library::vise_ready);
     library::refresh(c);
+    addon_packs::refresh(c);
     profiles::refresh();
     // SAFETY: timers belong to this window and expire on destruction.
     unsafe {

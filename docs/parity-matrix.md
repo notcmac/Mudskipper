@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1924 rows: twin 146, counterpart 72, hardware-only 82, engine-specific 1336, diagnostic 281, unclassified 0.
+1926 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1336, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -914,6 +914,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_NONE_SUCH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ab.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_NOTE_BUFFERS` | diagnostic |
 | `MUD_NOTICE_REACH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): notices of title memory written behind its guards reach the slots of textures its texture pass uploaded there, table slots and file reads done in their call included, due at once; cmac has no such pass and no switch of that name (2026-12-09) On by default since 2026-12-09 (=0 off), after a standing-still A/B at native 1440p. |
+| `MUD_NO_ADDONS` | `CMAC_NO_ADDONS` | twin |
 | `MUD_NO_ADVISOR` | `CMAC_NO_ADVISOR` | twin |
 | `MUD_NO_AUTO_CENTER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_NO_DETAIL_CUTS` | - | engine-specific: the AMD engine's textures (crates/mudskipper-gpu/src/resource.rs, 2026-12-10): no host copy made with fewer texels or levels for the card's memory (the pressure caps, MUD_TEXTURE_MAX, MUD_TEXTURE_DISTANCE), the user's rule of nothing reduced, on by default since 2026-12-10 (0: off); M3 (release, standing still, 3 min, with MUD_VRAM_AIM_MB=12000 and MUD_POOL_SMALL) 47.0 fps and a median 1% low of 31 against M0's 47.1 and 29, 658 copies made whole; Test 7 (the user's drive with the memory set, play-1796885402): the frame rate's median 36.8 against Test 6's 32.3, 76 hitch lines against 548, "texture detail looked nice, black objects and road segments were heavily reduced"; cmac's texture memory is its own |
@@ -1710,6 +1711,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TITLE_TEX_POOL_MB` | `CMAC_TITLE_TEX_POOL_MB` | twin |
 | - | `CMAC_TITLE_WATCHDOG` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_TLSF_FAST_FAIL` | engine-specific: the CMAC Engine's texture heap allocator refuses a request at once when no free piece of a heap can hold it, instead of walking every free piece first, on unless 0 (cmac-gpu d3d12ma/D3D12MemAlloc.cpp, texheap.rs, LarpCity PR |
+| `MUD_TRACE_FILES` | `CMAC_TRACE_FILES` | twin |
 | - | `CMAC_TRACE_PIPELINES` | engine-specific: off by default. Trace pipeline keys and creation cost locally. Review after the first cold and warm cache reconciliation (pipeline/blobs.rs, 2026-12-15) |
 | - | `CMAC_TRACE_WORK` | engine-specific: off by default. Measure translation, descriptor waits and upload fallbacks. Review after the first NVIDIA paired captures (rev3.rs, 2026-12-15) |
 | `MUD_TRACK_GUARDS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/shader_cache.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

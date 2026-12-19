@@ -496,7 +496,11 @@ fn line() {
 }
 
 /// A file the title opened, as the store tells it apart: its path as the
-/// title gave it (lower case), its size and its modification time.
+/// title gave it (lower case), its size and its modification time. A file
+/// an add-on data pack serves in the game's place (2026-12-19) has the
+/// pack's file's own path added (`<title path>|addon=<host path>`), so its
+/// decoded results never meet the game's file's, whatever their sizes and
+/// times; the game's own files keep their names and their stored results.
 pub(super) struct FileId {
     path: Box<str>,
     path_hash: u64,
@@ -505,14 +509,24 @@ pub(super) struct FileId {
 }
 
 impl FileId {
-    /// `None` while the store is off.
-    pub(super) fn of(path: &str, file: &std::fs::File) -> Option<FileId> {
+    /// `None` while the store is off. `addon`: the host file a pack serves
+    /// for `path`, if one does.
+    pub(super) fn of(path: &str, addon: Option<&str>, file: &std::fs::File) -> Option<FileId> {
         if !on() {
             return None;
         }
         let meta = file.metadata().ok()?;
-        let path: Box<str> = path.to_lowercase().into();
+        let path: Box<str> = name_of(path, addon).into();
         Some(FileId { path_hash: fnv(path.as_bytes()), path, size: meta.file_size(), time: meta.last_write_time() })
+    }
+}
+
+/// The store's name for the title's `path`: lower case, with the pack's
+/// file where an add-on data pack serves it.
+fn name_of(path: &str, addon: Option<&str>) -> String {
+    match addon {
+        Some(host) => format!("{}|addon={}", path.to_lowercase(), host.to_lowercase()),
+        None => path.to_lowercase(),
     }
 }
 
@@ -712,6 +726,18 @@ impl Wanted<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// A pack's file has a name (and so keys) of its own, whatever its size
+    /// and time; the game's own file keeps the name it always had.
+    #[test]
+    fn a_file_a_pack_serves_never_shares_the_game_files_name() {
+        let stock = super::name_of(r"G:\Data\Packs.rpf", None);
+        let a = super::name_of(r"G:\Data\Packs.rpf", Some(r"C:\U\addons\a\data\packs.rpf"));
+        let b = super::name_of(r"G:\Data\Packs.rpf", Some(r"C:\U\addons\b\data\packs.rpf"));
+        assert_eq!(stock, r"g:\data\packs.rpf");
+        assert!(stock != a && a != b && stock != b);
+        assert!(super::fnv(stock.as_bytes()) != super::fnv(a.as_bytes()));
+    }
+
     /// The cap: a tenth of the free space and the store's own, at most
     /// 32 GB, never below what the store holds.
     #[test]

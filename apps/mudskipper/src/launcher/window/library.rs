@@ -625,6 +625,8 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
     let extra_path = l.extra.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     group(ui, x, at, w, vec![(Row::new(t("launcher.mods.extra")).text(t("launcher.mods.extra_note")).note(&extra_path), Ctl::Buttons(b))]);
     draw_vise(ui, x, at, w, &l.vise, idle);
+    // Add-on data packs (2026-12-19): files served over the game's own.
+    super::addon_packs::draw_packs(ui, x, at, w, idle);
     let foot = t("launcher.mods.footer");
     let bw = ui.button_w(&Button::secondary(t("launcher.logs.button")));
     ui.c.text(foot, [x + 4, *at, w - bw - 24, kit::BUTTON_H], 13, 400, kit::DIM, LINE);
