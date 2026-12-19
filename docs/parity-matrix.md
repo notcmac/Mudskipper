@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1943 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1350, diagnostic 282, unclassified 0.
+1944 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1351, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -361,6 +361,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_DRAW_SCALE` | engine-specific: scales the title's object and grass detail distance at its settings apply (cmac-game settings.rs, vodka); cmac only (2026-12-10) |
 | `MUD_DRAW_STATS` | - | diagnostic |
 | `MUD_DRIVER_CACHE_CHECK` | - | counterpart: the same switch, read by the launcher for cmac (launcher/cmac.rs Mark::blobs_lost; S1.3b) |
+| - | `CMAC_DRIVER_CACHE_EARLY_MB` | engine-specific: with CMAC_DRIVER_CACHE_TRIM, cmac looks for NVIDIA's mapped shader cache views at once after two samples a second apart under this many MB available, and while pipelines are queued takes the views done out again (cmac-gpu drivercache.rs, after vodka 0.8.1's wait_for_pressure), 4096 by default, 0 never; NVIDIA only (2026-12-19) |
 | - | `CMAC_DRIVER_CACHE_PRESSURE_MB` | engine-specific: with CMAC_DRIVER_CACHE_TRIM, cmac takes the driver cache views out again while the PC has less memory available than this (cmac-gpu drivercache.rs, from DropItLikeItsHot 84779706), 0 never by default; NVIDIA only (2026-12-10) |
 | - | `CMAC_DRIVER_CACHE_TRIM` | engine-specific: cmac takes NVIDIA's mapped shader cache files (DXCache) out of its working set once per view (cmac-gpu drivercache.rs, from DropItLikeItsHot 46fd9740), seconds between looks, 60 by default, 0 off; NVIDIA only, the AMD engine left alone (2026-12-10) |
 | - | `CMAC_DRIVER_WARM` | engine-specific: prefetch mapped driver cache views (2026-12-17) |
