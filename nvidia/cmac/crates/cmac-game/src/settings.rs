@@ -33,6 +33,11 @@ pub enum Target {
     /// The driver's low latency mode (`cmac_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// NVIDIA Reflex 2 Frame Warp (`cmac_gpu::framewarp`): 0 off (the default), 1 on.
+    /// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-19.
+    FrameWarp,
+    /// The most Frame Warp turns a frame, in degrees (`cmac_gpu::framewarp::set_reach`).
+    FrameWarpReach,
     /// AMD Radeon Anti-Lag 2 (`cmac_gpu::antilag`): 0 off, 1 on. Taken in
     /// from upstream LarpCity's AMD releases (`release/amd-v1.3.1`, 2026-12-10)
     /// for cmac on an AMD card (the Mudskipper launcher's Engine choice).
@@ -182,6 +187,8 @@ impl Target {
             Target::StickSensitivity(_) => Some("100%"),
             Target::StickCurve(_) => Some("linear"),
             Target::Reflex => Some("on"),
+            Target::FrameWarp => Some("off"),
+            Target::FrameWarpReach => Some("1.9"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
@@ -211,6 +218,8 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
@@ -792,6 +801,29 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("CMAC_REFLEX"),
+    },
+    // NVIDIA Reflex 2 Frame Warp and its reach, from vodka 0.8.1 (skuza-oss/vodka,
+    // GPL-3.0-or-later; 2026-12-19): off by default, as there. Settings only (no
+    // switch of its own), as there; the reach's `CMAC_FRAME_WARP_MAX_DEG` wins.
+    Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp",
+        about: "Warps the last frame to your latest mouse or stick movement just before it's shown, so aiming feels more responsive. Needs Reflex. RTX cards with the Frame Warp add-on; pauses while frame generation is on.",
+        target: Target::FrameWarp,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "frame_warp_reach",
+        page: Page::Picture,
+        label: "Frame Warp reach",
+        about: "The most Frame Warp may turn a frame, in degrees (less in third person, in vehicles and at low frame rates). Above 1.9 the screen's edges can smear.",
+        target: Target::FrameWarpReach,
+        choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
+        when: When::Now,
+        env: Some("CMAC_FRAME_WARP_MAX_DEG"),
     },
     // AMD Anti-Lag 2 (upstream LarpCity's AMD releases, 2026-12-10): off by
     // default; on an NVIDIA card or a driver without it, a no-op that says so.
