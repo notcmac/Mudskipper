@@ -838,6 +838,8 @@
     "launcher.row.upscaler": "Upscaler",
     "launcher.row.upscalers": "Upscaler",
     "launcher.row.video_memory": "Grafikspeicher",
+    "launcher.vram.trim": "Passend kürzen",
+    "launcher.vram.over": "Über dem 85-%-Ziel: kürzen oder Ausgabe bzw. Raytracing senken",
     "launcher.rt_parts.all": "Volles Raytracing",
     "launcher.rt_parts.default": "Raytracing-Schatten und -Spiegelungen",
     "launcher.rt_parts.help": "Mit Raytracing an: welche Raytracing-Effekte des Spiels berechnet werden. Raytracing-Spiegelungen berechnet nur die Spiegelungen; Raytracing-Schatten und -Spiegelungen (Standard) auch die Schatten; Volles Raytracing zusätzlich die Beleuchtung, statt Mudskippers eigener Ersatzbeleuchtung, und ist am schwersten. Dieselbe Wahl wie die Zeile Raytracing-Effekte im Spielmenü (F1); eine dort getroffene Wahl, die keine dieser drei ist (nur Schatten), wird als die nächstliegende gezeigt und bleibt, bis hier eine gewählt wird. Gilt ab dem nächsten Start.",

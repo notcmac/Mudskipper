@@ -159,6 +159,45 @@ pub(super) fn others(users: &[(String, u64)]) -> u64 {
         .sum()
 }
 
+/// "Trim to fit" (2026-12-19, vodka 0.8.0's VRAM estimator,
+/// launcher/src/vram-fit.ts, skuza-oss/vodka, GPL-3.0-or-later): `c` with
+/// the fewest steps down that bring the plan on a card of `card_mb` under
+/// the aim, the heaviest first: ray tracing off, frame generation off, then
+/// the output a size down. `None` where it fits already or nothing left to
+/// take off helps (the advice then says what else to do).
+pub(super) fn trim(c: &Choices, card_mb: u64) -> Option<Choices> {
+    if plan(c, card_mb, 0).fits {
+        return None;
+    }
+    let mut t = c.clone();
+    let steps: [fn(&mut Choices) -> bool; 3] = [
+        |t| std::mem::replace(&mut t.ray_tracing, false) && {
+            t.rt_level = 0;
+            true
+        },
+        |t| std::mem::replace(&mut t.framegen, false),
+        |t| {
+            // (The game's own output is 4K: one down from it is 1440p.)
+            let now = t.output_in_effect();
+            let down = if now == 0 { OUTPUTS.len() - 2 } else { now.saturating_sub(1).max(1) };
+            let moved = down != now && (now == 0 || now > 1);
+            if moved {
+                t.output = down;
+            }
+            moved
+        },
+    ];
+    for step in steps {
+        // (The output may step down more than once.)
+        while step(&mut t) {
+            if plan(&t, card_mb, 0).fits {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
 /// GB with one decimal.
 pub(super) fn gb(mb: u64) -> String {
     format!("{:.1} GB", mb as f64 / 1024.0)
@@ -236,6 +275,21 @@ mod tests {
         assert_eq!(believable(odd.clone(), None), odd);
         let p = plan(&nvidia(1, 0), 16_303, others(&users));
         assert_eq!(p.usable_mb, 16_303 * 90 / 100 - 5_120 - 400);
+    }
+
+    #[test]
+    fn trim_takes_off_the_least_that_fits() {
+        // The RTX 4060 with ray tracing at 1080p: ray tracing goes, nothing else.
+        let c = Choices { framegen: true, fsr: 1, ..nvidia(1, 3) };
+        let t = trim(&c, 7_956).expect("a trim fits");
+        assert!(!t.ray_tracing && t.framegen && t.output == 1, "{t:?}");
+        assert!(trim(&t, 7_956).is_none(), "fits already");
+        // 4K with nothing else to take off: the output comes down.
+        let t = trim(&nvidia(3, 0), 8_000).expect("a smaller output fits");
+        assert!(t.output == 2 && plan(&t, 8_000, 0).fits, "{t:?}");
+        // An AMD card of 8 GB at 1080p: nothing left to take off.
+        let amd = Choices { maker: Maker::Amd, output: 1, ray_tracing: false, ..Choices::default() };
+        assert!(trim(&amd, 8_176).is_none(), "nothing helps: told, not changed");
     }
 
     #[test]

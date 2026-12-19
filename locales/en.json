@@ -838,6 +838,8 @@
     "launcher.row.upscaler": "Upscaler",
     "launcher.row.upscalers": "Upscalers",
     "launcher.row.video_memory": "Video memory",
+    "launcher.vram.trim": "Trim to fit",
+    "launcher.vram.over": "Over the 85% aim: trim, or lower the output or ray tracing",
     "launcher.rt_parts.all": "Full ray tracing",
     "launcher.rt_parts.default": "Ray-traced shadows and reflections",
     "launcher.rt_parts.help": "With Ray tracing on: which of the game's ray-traced effects are traced. Ray-traced reflections traces the reflections alone; Ray-traced shadows and reflections (the default) traces the shadows too; Full ray tracing traces the light as well, in place of Mudskipper's own lighting stand-in, and is the heaviest. The same choice as the in-game menu's (F1) Ray-traced effects row; a choice made there that is not one of these three (shadows alone) shows as the nearest and is kept until one is picked here. Takes effect at the next start.",

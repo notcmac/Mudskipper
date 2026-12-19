@@ -36,6 +36,8 @@ pub(super) enum Action {
     /// 2026-12-19, vodka 0.8.0's transactional Undo: puts back what the
     /// last preset or console profile changed.
     Undo,
+    /// "Trim to fit" under the video memory bar (2026-12-19, vodka 0.8.0).
+    Trim,
 }
 
 /// The presets, then Custom ([`CUSTOM`]); saved profiles follow.
@@ -588,6 +590,12 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 l.active = Some((n, Picture::capture(&c)));
             });
         }
+        Action::Trim => {
+            let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
+            let Some(trimmed) = card.and_then(|card| super::super::memory::trim(&c, card)) else { return Ok(()) };
+            keep_for_undo(&c);
+            c = trimmed;
+        }
         Action::Undo => {
             let Some(undo) = LIST.with_borrow_mut(|l| l.undo.take()) else { return Ok(()) };
             undo.apply(&mut c);
@@ -688,7 +696,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     saved(window);
     if matches!(
         a,
-        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::Undo | Action::Import | Action::ResetAll | Action::ResetGroup(_)
+        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::Undo | Action::Trim | Action::Import | Action::ResetAll | Action::ResetGroup(_)
     ) {
         refresh_cache(window);
     }

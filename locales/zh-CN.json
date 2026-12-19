@@ -838,6 +838,8 @@
     "launcher.row.upscaler": "超分辨率",
     "launcher.row.upscalers": "超分技术",
     "launcher.row.video_memory": "显存",
+    "launcher.vram.trim": "缩减以适配",
+    "launcher.vram.over": "超过 85% 目标：缩减，或降低输出分辨率或光线追踪",
     "launcher.rt_parts.all": "完整光线追踪",
     "launcher.rt_parts.default": "光线追踪阴影和反射",
     "launcher.rt_parts.help": "开启光线追踪时：追踪游戏的哪些光线追踪效果。“光线追踪反射”只追踪反射；“光线追踪阴影和反射”（默认）也追踪阴影；“完整光线追踪”还追踪照明，代替 Mudskipper 自己的替代照明，负担最重。与游戏菜单（F1）中“光线追踪效果”一行是同一个选择；在那里选的不属于这三项的选择（仅阴影）会显示为最接近的一项，并保留到在这里另选为止。下次启动时生效。",

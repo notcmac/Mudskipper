@@ -838,6 +838,8 @@
     "launcher.row.upscaler": "Ölçekleyici",
     "launcher.row.upscalers": "Ölçekleyiciler",
     "launcher.row.video_memory": "Video belleği",
+    "launcher.vram.trim": "Sığacak şekilde azalt",
+    "launcher.vram.over": "%85 hedefinin üstünde: azaltın ya da çıkışı veya ışın izlemeyi düşürün",
     "launcher.rt_parts.all": "Tam ışın izleme",
     "launcher.rt_parts.default": "Işın izlemeli gölgeler ve yansımalar",
     "launcher.rt_parts.help": "Işın izleme açıkken: oyunun hangi ışın izlemeli efektlerinin izlendiği. Işın izlemeli yansımalar yalnızca yansımaları izler; Işın izlemeli gölgeler ve yansımalar (varsayılan) gölgeleri de izler; Tam ışın izleme ayrıca aydınlatmayı, Mudskipper'ın kendi yedek aydınlatmasının yerine izler ve en ağır olanıdır. Oyun menüsündeki (F1) Işın izlemeli efektler satırıyla aynı seçimdir; orada yapılan ve bu üçünden biri olmayan bir seçim (yalnızca gölgeler) en yakını olarak gösterilir ve burada başka biri seçilene kadar korunur. Bir sonraki başlatmada uygulanır.",
