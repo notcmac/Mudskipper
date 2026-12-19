@@ -598,7 +598,13 @@ pub(super) mod experimental;
 /// 2026-12-19: "r16-play", 13d's candidate without the switches that change
 /// what its programs read (`trial16::PROMOTED_PICTURE`; the owner's shimmer
 /// on lit surfaces indoors). `MUD_NV_TRIAL=r16-promoted` runs 13d whole.
-pub(super) const DEFAULT_TRIAL: &str = "r16-play";
+///
+/// 2026-12-19, later: back to "r16-promoted". The owner's two runs on
+/// "r16-play" were GPU-bound at about 35% fewer fps at the same draws (33-40 fps
+/// at about 10,000 draws a frame against 50-59 before), and DLSS Ray
+/// Reconstruction now runs to clean ray-traced noise. `MUD_NV_TRIAL=r16-play`
+/// keeps the shimmer-safe mode one word away.
+pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
 
 /// The game's detail distances for the launcher's Detail distance (an index
 /// of [`DRAW`]; 2026-12-19). Console is the console's own values as the
@@ -3080,9 +3086,9 @@ mod tests {
     /// ordinary launch.
     #[test]
     fn the_promoted_candidate_is_the_default_and_others_stay_selectable() {
-        assert_eq!(trial_mode_of(None, None).as_deref(), Some("r16-play"));
-        assert_eq!(trial_mode_of(Some(" "), None).as_deref(), Some("r16-play"));
-        assert_eq!(trial_mode_of(None, Some("r16-promoted")).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(None, None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(Some(" "), None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(None, Some("r16-play")).as_deref(), Some("r16-play"));
         assert_eq!(trial_mode_of(None, Some("r16-best")).as_deref(), Some("r16-best"));
         assert_eq!(trial_mode_of(Some("r16-control"), Some("r16-best")).as_deref(), Some("r16-control"));
         for off in ["off", "OFF", "0", "none", "ordinary"] {
@@ -3100,10 +3106,10 @@ mod tests {
             let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
             let get = |k: &str| env.get(k).map(String::as_str);
             assert_eq!(get("CMAC_SHADER_REPLACE"), Some(shaders.to_str().unwrap()));
-            // 2026-12-19. This tree's translator and no promoted bindings.
-            assert_eq!(get("CMAC_SHADER_TRANSLATOR"), None);
-            assert_eq!(get("CMAC_PROMOTE_REPLACED"), None);
-            assert_eq!(get("CMAC_PROMOTE_BINDINGS"), None);
+            // 2026-12-19, later. 13d whole again: vodka 0.7.7's translator and promoted bindings.
+            assert_eq!(get("CMAC_SHADER_TRANSLATOR"), Some("vodka077"));
+            assert_eq!(get("CMAC_PROMOTE_REPLACED"), Some("1"));
+            assert_eq!(get("CMAC_PROMOTE_BINDINGS"), Some("1"));
             assert_eq!(get("CMAC_SHADER_OPT"), Some("0xffffffff"));
             assert_eq!(get("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB"), Some("1"));
             // 2026-12-18. The default mode leaves the player's switches to
