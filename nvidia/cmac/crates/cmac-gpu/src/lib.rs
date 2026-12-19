@@ -263,7 +263,7 @@ pub use host::on_window_gone;
 pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
 // For `cmac-hle`'s thread placement to move the heavy background workers to
 // the spare cores (MiniXS c057e8c, 2026-12-11; `CMAC_CORES_BG`, off by default).
-pub use thread_hooks::on_background_thread;
+pub use thread_hooks::{frame_logical, frame_physical, on_background_thread, set_frame_topology};
 pub use hostmem::title_wc_heap;
 
 /// Whether the host device was made on an NVIDIA card (false before it is).
