@@ -511,6 +511,7 @@ dependencies = [
  "mudskipper-formats",
  "mudskipper-gpu",
  "mudskipper-loader",
+ "mudskipper-menu",
  "mudskipper-pe",
  "opus-pure",
  "tempfile",

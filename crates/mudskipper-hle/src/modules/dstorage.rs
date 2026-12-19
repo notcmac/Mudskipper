@@ -146,10 +146,19 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         std::ptr::null_mut(),
     );
     // SAFETY: the title passes a NUL-terminated path.
-    let name = unsafe {
+    let wide = unsafe {
         let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
+        std::slice::from_raw_parts(path, len)
     };
+    let name = String::from_utf16_lossy(wide);
+    // The add-on data pack's file read instead, if one serves the path
+    // (2026-12-19): the decoded-result store tells it apart from the game's.
+    let addon = super::files::served_by_pack(wide);
+    if super::filetrace::on() {
+        super::filetrace::emit("ds_open", |r| {
+            r.str("path", &name).opt("host", addon.as_deref()).hex("handle", handle as u64).flag("ok", handle as isize != -1);
+        });
+    }
     if handle as isize == -1 {
         let error = std::io::Error::last_os_error();
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
@@ -160,11 +169,14 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     store::start();
-    let id = store::FileId::of(&kept, &file);
+    let id = store::FileId::of(&kept, addon.as_deref(), &file);
     let files = Files::new(file, Io::chosen());
     let generation = inflate_cache::next_generation();
-    let file =
-        Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, id, kept: OnceLock::new(), generation });
+    let traced = super::filetrace::on().then(|| kept.as_str().into());
+    let file = Instance::create(
+        Object::new("dstorage file", &FILE_VTABLE),
+        File { files, id, kept: OnceLock::new(), generation, traced },
+    );
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
@@ -311,6 +323,9 @@ struct File {
     /// This open's number, new at every open (`MUD_INFLATE_CACHE_MB`,
     /// [`inflate_cache`]: a file's decoded reads are known by it).
     generation: u64,
+    /// The title's path, kept for the file trace's request lines
+    /// (`MUD_TRACE_FILES`, 2026-12-19); `None` with the trace off.
+    traced: Option<Box<str>>,
 }
 
 /// How files are read (`MUD_DSTORAGE_IO`).
@@ -2188,6 +2203,9 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     let Some(&request) = (unsafe { request.as_ref() }) else {
         return;
     };
+    if super::filetrace::on() {
+        trace_request(&request);
+    }
     let note = Note::enqueued(&request);
     // (The launch's times: when the load began; one load once in the world.)
     mudskipper_gpu::launch::read_asked();
@@ -2199,6 +2217,28 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
         mudskipper_gpu::title_memory_read_coming(at, len);
     }
     queue(this, Command::Read(Read { request, note }));
+}
+
+/// A request's line in the file trace (`MUD_TRACE_FILES`), at enqueue: its
+/// file (or a memory source), where and how much it reads, and what it
+/// decodes to.
+fn trace_request(request: &Request) {
+    let path: Option<&str> = (request.options & MEMORY_SOURCE == 0 && !request.source.is_null()).then(|| {
+        // SAFETY: a file object we created; the title holds it while its
+        // request is enqueued.
+        unsafe { &*request.source.cast::<Instance<File>>() }.state.traced.as_deref()
+    }).flatten();
+    let name = text(request.name);
+    super::filetrace::emit("ds_read", |r| {
+        if request.options & MEMORY_SOURCE != 0 {
+            r.str("source", "memory");
+        }
+        r.opt("path", path).num("offset", request.offset).num("size", u64::from(request.source_size));
+        r.num("out", u64::from(request.destination_size)).hex("options", request.options);
+        if !name.is_empty() {
+            r.str("name", &name);
+        }
+    });
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
