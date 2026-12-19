@@ -606,10 +606,32 @@ const BOUNDED: &[(&str, Bound)] = &[
     ("ff6fdf23ce0b9048", Bound::Screen), // SpatialFilter
 ];
 
+/// More programs whose indirect dispatches are executed in parts, from vodka
+/// 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later, 9eaebdc, port of #4224 by
+/// @Vukolak, @CoverRat and @mirjomi; 2026-12-19): the trail map asks 65,536
+/// groups at any render size (#2652) and both scattering passes pass 65,535
+/// at high render sizes. Without the split the groups past the limit were
+/// clamped away. On unless `CMAC_SPLIT_MORE=0` (vodka ships it on). By hash,
+/// in order.
+const OVER_V081: &[&str] = &[
+    "0f303afc7d91c03a", // TrailMapBlitBlurCombineFade_indirect: 65,536 at any size
+    "1a90e86251be0059", // IndirectApplyDiffusionInScattering: 58,320 at 2160p Quality, ~130,000 native
+    "731a39171b568298", // IndirectApplyDiffusionInScattering_HeatHaze: as 1a90e86251be0059
+];
+
+/// Whether [`OVER_V081`] is split (`CMAC_SPLIT_MORE`, on unless `0`/`off`).
+fn split_more() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(std::env::var("CMAC_SPLIT_MORE").as_deref().map(str::trim), Ok("0" | "off" | "false"))
+    })
+}
+
 /// Whether an indirect dispatch of program `hash` is executed as the title
-/// made it, and why: every program but those of [`OVER`].
+/// made it, and why: every program but those of [`OVER`] (and [`OVER_V081`]
+/// while [`split_more`]).
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
-    if OVER.binary_search(&hash).is_ok() {
+    if OVER.binary_search(&hash).is_ok() || (split_more() && OVER_V081.binary_search(&hash).is_ok()) {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
@@ -1198,6 +1220,20 @@ mod tests {
         clamp.release();
         copy.release();
         records
+    }
+
+    #[test]
+    fn oversized_scattering_and_trail_passes_split_in_parts() {
+        // vodka 0.8.0 #4224: the trail map asks 65,536 groups at any size;
+        // both scattering passes can pass 65,535 in x at high render sizes.
+        assert!(OVER_V081.windows(2).all(|pair| pair[0] < pair[1]));
+        for hash in OVER_V081 {
+            assert!(OVER.binary_search(hash).is_err(), "{hash} is in both lists");
+            assert!(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).is_err(), "{hash}");
+            if split_more() {
+                assert_eq!(bounded(hash), None, "{hash}");
+            }
+        }
     }
 
     #[test]
