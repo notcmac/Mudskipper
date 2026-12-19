@@ -1771,3 +1771,10 @@ CMAC_REFRESH_SCRATCH engine-specific: cmac's buffer refreshes reuse one list per
 CMAC_SAFECOPY_AVX2_256 engine-specific: cmac's reads of title memory in place of more than 1 KiB use vodka's 256-byte AVX2 routine with an overlapping last vector, on unless 0 (cmac-gpu safecopy.rs cmac_read_in_place_avx2w, vodka 0.8.0 7ce22e1 / 5be1e92, 2026-12-19); cmac only
 CMAC_PAGER_SLOT_REST engine-specific: cmac's streamed-memory allocator keeps a small page's 4 KiB slots given back while a storage read still writes them out of reuse until it does not, on unless 0 (cmac-gpu pager.rs Small::resting, vodka 0.8.0 c21b51c, #4232 by v8816, 2026-12-19); the AMD engine has no such allocator
 CMAC_WAIT_PIPELINES engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs wait_all_graphics), vodka v0.8.1's LARP_WAIT_PIPELINES twin: =1 makes depth-tested geometry draws wait for their pipeline instead of going without it while a worker makes it (2026-12-19); Mudskipper's AMD engine has no switch of that name
+CMAC_FRAME_WARP_MAX_DEG hardware-only: Reflex 2 Frame Warp's reach in degrees, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_MAX_DEG; 2026-12-19)
+CMAC_FRAME_WARP_INPUT_DELAY_MS hardware-only: Reflex 2 Frame Warp's input delay tuning, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_ORBIT hardware-only: Reflex 2 Frame Warp's orbit share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_PITCH hardware-only: Reflex 2 Frame Warp's stick pitch share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_EDGE_PAD hardware-only: Reflex 2 Frame Warp's mirrored edge margin in pixels, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_TRACE diagnostic: Reflex 2 Frame Warp logs its camera prediction each frame (vodka 0.8.1; 2026-12-19)
+CMAC_LATEWARP_PATH hardware-only: the folder of NVIDIA's nvngx_latewarp.dll for Reflex 2 Frame Warp, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_LATEWARP_PATH; 2026-12-19)

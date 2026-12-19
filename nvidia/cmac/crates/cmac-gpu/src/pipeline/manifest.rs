@@ -411,7 +411,9 @@ const RUNTIME_ONLY_VODKA081: [&str; 9] = [
 /// runtime (`CMAC_XESS_JITTER=negate`, `crate::xess`), a value at each dispatch, never a pipeline's description.
 const RUNTIME_ONLY_XESS_SR: [&str; 1] = ["CMAC_XESS_JITTER"];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
+// Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
+// 2026-12-19): read at the present, no pipeline's description.
+const RUNTIME_ONLY_PREFIXES: [&str; 4] = ["CMAC_PRELOAD_", "CMAC_LOG_", "CMAC_FRAME_WARP_", "CMAC_LATEWARP_PATH"];
 /// Nor do these folders and files, which say where cmac keeps or finds
 /// things outside the title's pipelines: its data, the blobs' folder (which
 /// is in the identity as the folder itself), captures, the input script,

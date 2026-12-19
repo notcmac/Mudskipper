@@ -272,6 +272,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
         if rtx {
             add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
+            // Reflex 2 Frame Warp (vodka 0.8.1's Input delay row, 2026-12-19): RTX
+            // cards, greyed until Ready Check installs its runtime.
+            add(Group::Upscaling, &[Id::Ini("frame_warp"), Id::Ini("frame_warp_reach")]);
         }
         // The optional components' rows (2026-12-19, the components audit),
         // greyed until Ready Check installs each: DLSS INT8 with the DLSS
@@ -752,6 +755,11 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             }
             .to_owned()
         }
+        // Reflex 2 Frame Warp (2026-12-19): what is missing first.
+        Id::Ini("frame_warp" | "frame_warp_reach") if launcher::addons::installed("dlss-latewarp").is_none() => {
+            "Install NVIDIA Reflex 2 Frame Warp in Ready Check > Components to use it.".to_owned()
+        }
+        Id::Ini("frame_warp" | "frame_warp_reach") if c.framegen && c.fsr != 0 => "Pauses while frame generation is on.".to_owned(),
         Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
         _ => return None,
     })

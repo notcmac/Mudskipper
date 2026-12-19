@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1945 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1351, diagnostic 283, unclassified 0.
+1952 rows: twin 149, counterpart 72, hardware-only 89, engine-specific 1351, diagnostic 284, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -548,6 +548,12 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FRAME_TIMER` | `CMAC_FRAME_TIMER` | twin |
 | - | `CMAC_FRAME_TRACE` | engine-specific: a measurement only, off unless it names a file; a line a present for how evenly frames come and what the submitting thread waited for, written by a thread of its own (cmac-gpu frametrace.rs, 2026-12-18); cmac only |
 | `MUD_FRAME_WAITS` | - | counterpart: CMAC_CARD_TIMES (the frame-waits part of it, cmac-gpu framewaits.rs, ported 2026-12-06 for R2-B1; Mudskipper has no card-zone times) |
+| - | `CMAC_FRAME_WARP_EDGE_PAD` | hardware-only: Reflex 2 Frame Warp's mirrored edge margin in pixels, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_INPUT_DELAY_MS` | hardware-only: Reflex 2 Frame Warp's input delay tuning, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_MAX_DEG` | hardware-only: Reflex 2 Frame Warp's reach in degrees, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_MAX_DEG; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_ORBIT` | hardware-only: Reflex 2 Frame Warp's orbit share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_PITCH` | hardware-only: Reflex 2 Frame Warp's stick pitch share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_TRACE` | diagnostic: Reflex 2 Frame Warp logs its camera prediction each frame (vodka 0.8.1; 2026-12-19) |
 | `MUD_FRESH_WHY` | - | diagnostic: `1`: every host pipeline that took 100 ms or more to make (compiled, not from the driver's cache) is said, the first 200, with its programs, whether a draw asked for it and whether it was started at its creation (the early list), whether the book knew its key before the run, whether warm-done.txt lists it as made for this run's fingerprint and which fingerprint the warm last made, the run's fingerprint and the other processes of this executable (crates/mudskipper-gpu/src/pipeline/fresh.rs, make.rs, known.rs known_before), diagnostics builds only (2026-12-11: the 355 and 156 ms compile freezes of drive 1); cmac has no switch of that name (2026-12-11) |
 | `MUD_FSR_4K` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/fsr_4k.rs, apps/mudskipper/src/launcher/choices.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_FSR_AUTO_EXPOSURE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
@@ -749,6 +755,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_LAST_PIPELINE` | engine-specific: a diagnostic, off unless set to a file's path: each recording thread notes the pipeline it is about to set in a line of its own in that file (64 lines of 256 bytes, mapped, so a note is a copy into memory and survives the process being ended at once), SETTING before the host's SetPipelineState and set once the call is back, with the count of notes, the frame, the thread's name, compute or graphics and the pipeline's shaders; made to name the pipeline of an abort inside the driver, which no handler of the process sees; nothing is bound differently and no key changes (cmac-gpu draw.rs last_set); cmac only (2026-12-18) |
 | `MUD_LATENCY` | - | diagnostic: the AMD engine's input-to-present latency, measured (crates/mudskipper-gpu/src/latency.rs; the title's tick, flip and token hooks placed for it as for MUD_REFLEX, a hook on DXGI's swap chain presents): a line every 5 s of the input read to the real frame handed to the system and its stretches; off by default, nothing changes but the times taken (2026-12-11) |
 | `MUD_LATER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_LATEWARP_PATH` | hardware-only: the folder of NVIDIA's nvngx_latewarp.dll for Reflex 2 Frame Warp, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_LATEWARP_PATH; 2026-12-19) |
 | `MUD_LATE_COUNTS` | - | diagnostic |
 | `MUD_LATE_NOTES_FIX` | - | diagnostic |
 | - | `CMAC_LATE_READ_UNDO` | engine-specific: a late texture read's upload bytes are uncounted when its memory is released meanwhile, on unless 0 (cmac-gpu, larpcity |

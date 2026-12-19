@@ -1115,7 +1115,10 @@ pub fn prepare() -> Result<String, String> {
     let model = model_folder();
     // DLSS 5 neural rendering's signed runtime (`CMAC_NR_PATH`, the
     // launcher's component folder; 2026-12-19), searched after the model's.
-    let extra_dirs = extra_folders(model.as_deref(), [folder_of(std::env::var("CMAC_NR_PATH").ok())]);
+    // Reflex 2 Frame Warp's `nvngx_latewarp.dll` where it is not in the model's
+    // folder (vodka 0.8.1; looked for only with Frame Warp on).
+    let latewarp = crate::framewarp::active().then(crate::framewarp::latewarp_search_dir).flatten();
+    let extra_dirs = extra_folders(model.as_deref(), [folder_of(std::env::var("CMAC_NR_PATH").ok()), latewarp]);
     // Kept for the run: NGX may look in these folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model

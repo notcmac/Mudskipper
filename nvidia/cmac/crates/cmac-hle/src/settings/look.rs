@@ -424,15 +424,17 @@ fn shown_key(key: &str) -> bool {
     // 2026-12-19, the components audit: each optional component's row only
     // where it is installed (a saved choice stays reachable so it can be
     // cleared): Streamline's folder for its backend, the third-party MFG
-    // Unlocker, the DLSS INT8 runtime.
+    // Unlocker, the DLSS INT8 runtime; and Reflex 2 Frame Warp's `nvngx_latewarp.dll`,
+    // the launcher's Frame Warp add-on (vodka 0.8.1; RTX cards).
     if let Some(installed) = installed_for(key) {
-        static FOUND: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
+        static FOUND: std::sync::OnceLock<[bool; 4]> = std::sync::OnceLock::new();
         let found = FOUND.get_or_init(|| {
             [
                 std::env::var_os("CMAC_FG_BACKEND").is_some() || cmac_gpu::slfg::dir().is_some(),
                 std::env::var_os("CMAC_MFG_UNLOCKER").is_some() || cmac_gpu::streamline::mfg_unlocker_path().is_some(),
                 std::env::var_os("CMAC_DLSS_INT8").is_some()
                     || cmac_gpu::streamline::dlss_int8_dir().is_some_and(|d| cmac_gpu::streamline::dlss_int8_present(&d)),
+                cmac_gpu::framewarp::latewarp_dll_path().is_some(),
             ]
         });
         if !found[installed] {
@@ -451,6 +453,7 @@ fn installed_for(key: &str) -> Option<usize> {
         "+fg_backend" => Some(0),
         "+mfg_unlocker" => Some(1),
         "+dlss_int8" => Some(2),
+        "frame_warp" | "frame_warp_reach" => Some(3),
         _ => None,
     }
 }
@@ -463,9 +466,12 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// out (its `look.rs`).
 // 2026-12-18: the filter and preset both belong to the DLSS path.
 // 2026-12-19, the add-ons audit: DLSS 5's two rows too (NVIDIA's model on
-// DLSS's picture; on an Intel card where cmac plays they did nothing).
-const NVIDIA_ONLY: [&str; 10] = [
+// DLSS's picture; on an Intel card where cmac plays they did nothing); and
+// Reflex 2 Frame Warp's two rows (vodka 0.8.1).
+const NVIDIA_ONLY: [&str; 12] = [
     "reflex",
+    "frame_warp",
+    "frame_warp_reach",
     "nvapi_cvv",
     "*heap",
     "+fg_backend",
