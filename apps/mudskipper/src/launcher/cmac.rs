@@ -916,16 +916,14 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // with the runtimes Ready Check downloaded: NVIDIA's signed one in the
     // components' `dlss` folder (searched by NGX), the openNR one for RTX 20
     // to 40 in `dlss-nr-compat`.
+    // The runtimes' folders go to CMAC on any RTX card where they are
+    // installed, whatever is chosen here: F1 can turn DLSS 5 on mid-game, and
+    // NGX only searches the folders it is given at start (2026-12-19, the
+    // owner's 2.1 run, where turning it on in F1 found no DLSS 5).
     let neural = NEURAL[c.neural.min(NEURAL.len() - 1)].0;
     let neural_on = by_dlss && neural != "off";
-    if neural_on {
-        let parts = super::addons::root();
-        for (switch, folder, what) in [("CMAC_NR_PATH", "dlss", "DLSS 5's signed runtime"), ("CMAC_NR_COMPAT_PATH", "dlss-nr-compat", "DLSS 5's openNR runtime")] {
-            let dir = parts.join(folder);
-            if dir.join("nvngx_dlssnr.dll").is_file() {
-                set(switch, dir.to_string_lossy().into_owned(), what);
-            }
-        }
+    for (switch, dir, what) in neural_folders(rtx, &super::addons::root()) {
+        set(switch, dir.to_string_lossy().into_owned(), what);
     }
     to_menu("neural_rendering", if neural_on { "on" } else { "off" }, "", if neural_on { "DLSS 5 chosen" } else { "DLSS 5 off, or not upscaling by DLSS" });
     if neural_on {
@@ -1160,6 +1158,20 @@ pub(super) struct Components {
     pub streamline: Option<PathBuf>,
     pub mfg: Option<PathBuf>,
     pub int8: Option<PathBuf>,
+}
+
+/// DLSS 5's runtime folders under the components' `root`, for CMAC on an RTX
+/// card: each one where its `nvngx_dlssnr.dll` is, whether or not DLSS 5 is
+/// chosen before Play, since F1 can turn it on mid-game (2026-12-19).
+fn neural_folders(rtx: bool, root: &Path) -> Vec<(&'static str, PathBuf, &'static str)> {
+    if !rtx {
+        return Vec::new();
+    }
+    [("CMAC_NR_PATH", "dlss", "DLSS 5's signed runtime, installed"), ("CMAC_NR_COMPAT_PATH", "dlss-nr-compat", "DLSS 5's openNR runtime, installed")]
+        .into_iter()
+        .map(|(switch, folder, what)| (switch, root.join(folder), what))
+        .filter(|(_, dir, _)| dir.join("nvngx_dlssnr.dll").is_file())
+        .collect()
 }
 
 pub(super) fn component_folders(rtx: bool) -> Components {
@@ -3756,15 +3768,33 @@ mod tests {
         let (_, _, menu) = cmac_env(&c, &Cmac { exe: PathBuf::new(), shaders: PathBuf::new() }, home.path(), Path::new(""));
         assert!(menu.iter().any(|m| m.key == "neural_rendering" && m.value == "on"));
         assert!(menu.iter().any(|m| m.key == "neural_rendering_scale" && m.value == "75%"));
-        // Chosen, but the upscaler off: F1 is told off and no runtime folder
-        // is passed.
+        // Chosen, but the upscaler off: F1 is told off. The runtimes' folders
+        // are still passed where installed ([`neural_folders`]): F1 can turn
+        // DLSS 5 on mid-game (2026-12-19).
         c.neural = 1;
         c.fsr = 0;
-        let (env, _, menu) = cmac_env(&c, &Cmac { exe: PathBuf::new(), shaders: PathBuf::new() }, home.path(), Path::new(""));
+        let (_, _, menu) = cmac_env(&c, &Cmac { exe: PathBuf::new(), shaders: PathBuf::new() }, home.path(), Path::new(""));
         assert!(menu.iter().any(|m| m.key == "neural_rendering" && m.value == "off"));
         assert!(!menu.iter().any(|m| m.key == "neural_rendering_scale"));
-        assert!(!env.contains_key("CMAC_NR_PATH") && !env.contains_key("CMAC_NR_COMPAT_PATH"));
         assert!(passed(&c).iter().any(|p| p == "neural_rendering=off"), "{:?}", passed(&c));
+    }
+
+    /// DLSS 5's runtime folders go to CMAC on an RTX card wherever they are
+    /// installed, chosen or not (F1 turns it on mid-game); none on other cards.
+    #[test]
+    fn neural_folders_are_passed_whenever_installed_on_rtx() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(neural_folders(true, root.path()).is_empty(), "nothing installed");
+        for folder in ["dlss", "dlss-nr-compat"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+            std::fs::write(root.path().join(folder).join("nvngx_dlssnr.dll"), b"x").unwrap();
+        }
+        let got: Vec<_> = neural_folders(true, root.path()).into_iter().map(|(s, d, _)| (s, d)).collect();
+        assert_eq!(
+            got,
+            vec![("CMAC_NR_PATH", root.path().join("dlss")), ("CMAC_NR_COMPAT_PATH", root.path().join("dlss-nr-compat"))]
+        );
+        assert!(neural_folders(false, root.path()).is_empty(), "not an RTX card");
     }
 
     /// The optional components' rows (2026-12-19): handed to F1's start rows
