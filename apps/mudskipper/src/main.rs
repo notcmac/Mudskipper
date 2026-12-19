@@ -386,7 +386,28 @@ fn attach_terminal() {
     }
 }
 
+/// The launcher loads DLLs from System32 alone (2026-12-19, vodka 0.8.1's
+/// fix, skuza-oss/vodka, GPL-3.0-or-later): a mod's proxy DLL beside this
+/// program (`winmm.dll`, `dxgi.dll` of a language patch, an unlocker,
+/// ReShade ...) no longer loads into the launcher and crashes it. Those the
+/// program imports by name and mods replace are loaded at their first use
+/// (`/DELAYLOAD`, `build.rs`), after this. For this process alone: a play
+/// run is a process of its own and searches as before, so mods still load
+/// there.
+#[cfg(windows)]
+fn launcher_dlls_from_system32() {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: a flag for this process's own later loads.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
 fn main() -> Result<()> {
+    // Started without arguments, as from Explorer: the launcher, whose DLLs
+    // come from System32 alone (before anything else loads one).
+    #[cfg(windows)]
+    if std::env::args_os().len() <= 1 {
+        launcher_dlls_from_system32();
+    }
     // 2026-12-17. Identify this process before it creates any window.
     #[cfg(windows)]
     identity::apply();
