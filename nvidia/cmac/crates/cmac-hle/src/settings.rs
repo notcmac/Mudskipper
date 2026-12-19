@@ -472,7 +472,9 @@ fn env_with(
         Target::OutputSize { .. } => output_size_value(s, text.trim()).or_else(|| any_size(&text)),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        // (`CMAC_RR`, Ray Reconstruction, as vodka 0.8.1's `LARP_RR`: 0 or 1,
+        // off or on; 2026-12-19.)
+        Target::TextureDetail | Target::FirstPerson | Target::RayReconstruction => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -568,6 +570,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => cmac_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::NeuralRendering => cmac_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => cmac_gpu::dlss::nr::ask_scale(value),
+        Target::RayReconstruction => cmac_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::Exposure => cmac_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => cmac_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => cmac_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -682,6 +685,7 @@ fn ours_status(target: Target) -> String {
         Target::Upscaler | Target::UpscalerScale => cmac_gpu::dlss::status(),
         Target::Sharpening => cmac_gpu::sharpen::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale => cmac_gpu::dlss::nr::status(),
+        Target::RayReconstruction => cmac_gpu::rr::status(),
         Target::Exposure => cmac_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         // 2026-12-18: unknown builds retain full travel and keep the player's preferences.
@@ -1463,6 +1467,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Sharpening
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1535,6 +1540,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Sharpening
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure

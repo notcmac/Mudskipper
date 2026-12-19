@@ -654,6 +654,8 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
     let c = &s.choices;
     let on = match id {
         Id::Row(what) => usable(what, c, s.progress.is_some()),
+        // (DLSS Ray Reconstruction's needs, 2026-12-19.)
+        Id::Ini("ray_reconstruction") => enabled && catalog::ray_reconstruction_usable(c),
         Id::Mine(m) if outside(m) || m == Mine::Shortcut => true,
         _ => enabled,
     };

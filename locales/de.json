@@ -1970,6 +1970,8 @@
     "setting.neural_rendering.label": "Neural Rendering (DLSS 5)",
     "setting.neural_rendering_scale.about": "Die Größe, mit der das DLSS-5-Modell arbeitet. Niedriger ist schneller, verliert aber feine Details. Die Bildgröße selbst bleibt gleich.",
     "setting.neural_rendering_scale.label": "Neural-Rendering-Auflösung",
+    "setting.ray_reconstruction.about": "Nutzt DLSS, um Rauschen und Flimmern in raytracing-Spiegelungen, -Schatten und -Licht zu entfernen. Benötigt DLSS-Upscaling, eingeschaltetes Raytracing, eine GeForce-RTX-Karte und die DLSS-Ray-Reconstruction-Komponente aus dem Startcheck. Braucht mehr Videospeicher.",
+    "setting.ray_reconstruction.label": "Ray Reconstruction",
     "setting.nvapi_cvv.about": "Optionales NVIDIA NVAPI CPU-sichtbares VRAM für NVIDIA-GPUs mit Resizable BAR / erweitertem BAR1 (> 256 MiB) ohne D3D12 GPU_UPLOAD (z. B. RTX 20 Turing oder RTX 30/40/50 unter Windows 10 / vor Win11 24H2). Standardmäßig aus; wirkt ab dem nächsten Start.",
     "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.object_detail_distance.about": "Distanzskala der Objektdetails.",

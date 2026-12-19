@@ -187,7 +187,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // and keep native anti-aliasing with the image reconstruction options.
             // 2026-12-19: DLSS INT8 (RTX 20/30) with the other DLSS rows; cmac
             // shows it only where its runtime is installed.
-            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8", "+fsr_version", "neural_rendering", "neural_rendering_scale"]),
+            // 2026-12-19: DLSS Ray Reconstruction (cmac, from vodka 0.8.1's
+            // Image quality section) after the DLSS rows.
+            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8", "ray_reconstruction", "+fsr_version", "neural_rendering", "neural_rendering_scale"]),
             // The frames rows on the Upscaling page (2026-12-09, the user: "put
             // all of the frames section in upscaling"), multi-frame generation
             // on RTX 30/40 under the frame generator with no heading of its own

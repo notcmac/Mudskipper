@@ -410,6 +410,21 @@ const RUNTIME_ONLY_VODKA081: [&str; 9] = [
 /// Nor does this (vodka 0.8.1's XeSS upscaler, 2026-12-19): the jitter's sign handed to Intel's
 /// runtime (`CMAC_XESS_JITTER=negate`, `crate::xess`), a value at each dispatch, never a pipeline's description.
 const RUNTIME_ONLY_XESS_SR: [&str; 1] = ["CMAC_XESS_JITTER"];
+/// Nor do DLSS Ray Reconstruction's (`crate::rr`, vodka 0.8.1, 2026-12-19; vodka lists its own as
+/// runtime-only too): the switch, the runtime's folder, the G-buffer map and probe, the preset and the
+/// guides' parts. They choose the upscaler's feature and its own compute pass, never a title pipeline.
+const RUNTIME_ONLY_RR: [&str; 10] = [
+    "CMAC_RR",
+    "CMAC_RR_PATH",
+    "CMAC_RR_GBUFFER",
+    "CMAC_RR_PROBE",
+    "CMAC_RR_PROBE_DIR",
+    "CMAC_RR_PRESET",
+    "CMAC_RR_FRESH_FRAMES",
+    "CMAC_RR_CAMERA",
+    "CMAC_RR_TRANSLATION",
+    "CMAC_RR_HIT",
+];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -997,6 +1012,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         // (The vodka 0.8.0 ports, 2026-12-19.)
         && !RUNTIME_ONLY_VODKA081.contains(&key.as_str())
         && !RUNTIME_ONLY_XESS_SR.contains(&key.as_str())
+        // (DLSS Ray Reconstruction's, 2026-12-19.)
+        && !RUNTIME_ONLY_RR.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1358,6 +1375,7 @@ mod tests {
             .chain(RUNTIME_ONLY_ADDON_DATA)
             .chain(RUNTIME_ONLY_VODKA081)
             .chain(RUNTIME_ONLY_XESS_SR)
+            .chain(RUNTIME_ONLY_RR)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

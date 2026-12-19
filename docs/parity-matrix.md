@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1952 rows: twin 149, counterpart 72, hardware-only 89, engine-specific 1351, diagnostic 284, unclassified 0.
+1962 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1351, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1312,6 +1312,16 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_ROOT_UAV_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOT_VIEW_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RQ_HIT_GUARD` | - | engine-specific: Mudskipper's translator reads a ray query's committed triangle and instance getters only on a committed triangle hit, on unless 0 (crates/mudskipper-shader/src/emit/rayquery.rs, vodka 0.8.0 6a18028, |
+| - | `CMAC_RR` | hardware-only: DLSS Ray Reconstruction in place of DLSS Super Resolution, on cmac only (vodka 0.8.1's LARP_RR; F1 and settings.ini ray_reconstruction; 2026-12-19) |
+| - | `CMAC_RR_CAMERA` | hardware-only: DLSS Ray Reconstruction's camera guide off (=0), on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_RR_FRESH_FRAMES` | hardware-only: how many frames DLSS Ray Reconstruction's noted G-buffer stays usable (1 to 4), on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_RR_GBUFFER` | hardware-only: DLSS Ray Reconstruction's G-buffer map, or none, on cmac only (vodka 0.8.1's LARP_RR_GBUFFER; 2026-12-19) |
+| - | `CMAC_RR_HIT` | hardware-only: DLSS Ray Reconstruction's specular hit distance off (=0), on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_RR_PATH` | hardware-only: the folder of NVIDIA's Ray Reconstruction runtime (nvngx_dlssd.dll) Ready Check installs, on cmac only (2026-12-19) |
+| - | `CMAC_RR_PRESET` | hardware-only: DLSS Ray Reconstruction's preset (F by default), on cmac only (vodka 0.8.1's LARP_RR_PRESET; 2026-12-19) |
+| - | `CMAC_RR_PROBE` | diagnostic |
+| - | `CMAC_RR_PROBE_DIR` | diagnostic |
+| - | `CMAC_RR_TRANSLATION` | hardware-only: DLSS Ray Reconstruction's camera translation off (=0), on cmac only (vodka 0.8.1; 2026-12-19) |
 | - | `CMAC_RT` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, apps/mudskipper/src/launcher/window.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RT_BIND_EMPTY` | - | diagnostic: a split test of the hang hunt, every structure view shows the empty top level (crates/mudskipper-gpu/src/rt/builds.rs, 2026-12-09) |
 | `MUD_RT_BIND_RAN` | - | engine-specific: a structure view binds a top level only once the list that first built it has run, or on that very list (crates/mudskipper-gpu/src/rt/builds.rs); cmac binds the record as ours does by default. Host ray tracing on AMD, the hang hunt (2026-12-09) |

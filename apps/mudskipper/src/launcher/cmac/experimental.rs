@@ -184,6 +184,16 @@ pub(crate) const PLAYER: &[Field] = &[
     // 0.8.1; 2026-12-19): F1's two Upscaling > Latency rows, off and 1.9 by default.
     x("frame_warp", "Reflex 2 Frame Warp", "Warps the last frame to your latest mouse or stick movement just before it's shown, so aiming feels more responsive. Needs Reflex.", Sub::World, SWITCH),
     x("frame_warp_reach", "Frame Warp reach", "The most Frame Warp may turn a frame, in degrees. Above 1.9 the screen's edges can smear.", Sub::World, FRAME_WARP_REACH),
+    // 2026-12-19: DLSS Ray Reconstruction (cmac `cmac-gpu` `rr`, ported from
+    // vodka 0.8.1's Image quality row; its default off). Settings greys it
+    // without DLSS, ray tracing or Ready Check's component.
+    x(
+        "ray_reconstruction",
+        "Ray Reconstruction",
+        "Uses DLSS to clean up noise and shimmer in ray-traced reflections, shadows and lighting. Uses more video memory.",
+        Sub::World,
+        SWITCH,
+    ),
 ];
 
 /// The field of `key`.
