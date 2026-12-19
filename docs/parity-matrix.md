@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1931 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1340, diagnostic 282, unclassified 0.
+1932 rows: twin 148, counterpart 72, hardware-only 83, engine-specific 1340, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -717,6 +717,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_KEEP_WORLD_LOAD` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_KEPT` | diagnostic: a sample name in the switch registry test, no switch (cmac-core tests/switch_registry.rs, upstream LarpCity |
 | - | `CMAC_KEPT_CHECK` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/mips.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_KEPT_HOLES` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs) counts the texture heaps' holes as free when over budget only on cards of 15 GiB or more unless 1 (always) or 0 (never); from larp-more-better v0.7.0 through recompdev/tequila f4227ff (GPL-3.0), 2026-12-19; Mudskipper keeps no mip levels |
 | - | `CMAC_KEPT_MIPS_CEILING` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none (LarpCity upstream |
 | - | `CMAC_KEPT_MIPS_MB` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none, so there is nothing to bound (LarpCity upstream |
 | - | `CMAC_KEYBOARD_DRIVING` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/mouse.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

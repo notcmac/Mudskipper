@@ -1933,8 +1933,11 @@ impl Store {
         if asked == 0 {
             return;
         }
-        let Some([heaps, taken]) = crate::texheap::bytes() else { return };
-        let mut free = heaps.saturating_sub(taken) + going;
+        // 2026-12-19: the heaps' holes count as free only where [`credits_holes`] (larp-more-better
+        // v0.7.0 through recompdev/tequila f4227ff; `CMAC_KEPT_HOLES`).
+        let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let Some(holes) = free_block_bytes(credits_holes(dedicated), crate::texheap::bytes) else { return };
+        let mut free = holes + going;
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
@@ -2006,6 +2009,60 @@ fn ceiling_asked() -> bool {
 /// `0` (2026-12-09).
 fn ceiling_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_none_or(|v| v.to_str().is_none_or(|s| s.trim() != "0"))
+}
+
+/// Cards with at least this much memory (16 GB parts, which report a little under 16 GiB)
+/// credit the holes in the host textures' heaps as free when over budget, as before.
+const HOLES_CREDIT_VRAM: u64 = 15 << 30;
+
+/// Whether the holes in the host textures' heaps count as free when the card is over budget
+/// ([`Store::trim`]). A hole in a heap still in use lowers no use the budget sees, so on an 8
+/// to 12 GiB card crediting it left the card over budget with kept levels still held (the
+/// vehicles' textures thrashed at 10.5-13.0 of 10.3 GB). With no adapter size known, the holes
+/// are credited, as before. `CMAC_KEPT_HOLES` (read once): `1`/`on` credits them on every card,
+/// `0`/`off` on none, unset or `auto` goes by the card. 2026-12-19, from larp-more-better v0.7.0
+/// (GPL-3.0-or-later) through recompdev/tequila f4227ff (GPL-3.0), which ships it on.
+fn credits_holes(dedicated: u64) -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        match cmac_core::switch::word("CMAC_KEPT_HOLES", &["1", "on", "0", "off", "auto"]) {
+            Some("1" | "on") => Some(true),
+            Some("0" | "off") => Some(false),
+            _ => None,
+        }
+    });
+    asked.unwrap_or_else(|| credits_holes_by_card(dedicated))
+}
+
+/// [`credits_holes`] unset: on a card of 15 GiB or more, or of no known size.
+fn credits_holes_by_card(dedicated: u64) -> bool {
+    dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM
+}
+
+/// The free bytes of the host textures' heaps credited against the budget: their holes where
+/// `holes`, else none (only the bytes on their way out count). `None`: no figures.
+fn free_block_bytes(holes: bool, bytes: impl FnOnce() -> Option<[u64; 2]>) -> Option<u64> {
+    if holes { bytes().map(|[heaps, taken]| heaps.saturating_sub(taken)) } else { bytes().map(|_| 0) }
+}
+
+#[cfg(test)]
+mod holes_tests {
+    use super::{credits_holes_by_card, free_block_bytes};
+
+    // After larp-more-better v0.7.0 / recompdev/tequila f4227ff (GPL-3.0).
+    #[test]
+    fn holes_are_credited_only_on_large_or_unknown_cards() {
+        let gib = 1u64 << 30;
+        assert!(credits_holes_by_card(0));
+        assert!(credits_holes_by_card(16 * gib - (8 << 20)));
+        assert!(!credits_holes_by_card(12 * gib - (8 << 20)));
+        assert!(!credits_holes_by_card(8 * gib));
+        let heaps = || Some([512u64 << 20, 448 << 20]);
+        assert_eq!(free_block_bytes(true, heaps), Some(64 << 20));
+        assert_eq!(free_block_bytes(false, heaps), Some(0));
+        assert_eq!(free_block_bytes(true, || None), None);
+        assert_eq!(free_block_bytes(false, || None), None);
+    }
 }
 
 #[cfg(test)]
