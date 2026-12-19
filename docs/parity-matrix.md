@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1919 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1336, diagnostic 281, unclassified 0.
+1924 rows: twin 146, counterpart 72, hardware-only 82, engine-specific 1336, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -335,6 +335,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_DLSS` | - | hardware-only: NVIDIA's path only (read in apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-hle/src/modules/dlss.rs; by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_DLSSG_JITTER_PIXELS` | hardware-only: DLSS frame generation through cmac's own backend is given the upscaler's jitter in render pixels, off by default (cmac-gpu slfg.rs, larpcity forge moistman7 f7829817); NVIDIA only |
 | `MUD_DLSS_DIR` | - | hardware-only: NVIDIA's path only (read in apps/mudskipper/src/launcher.rs, apps/mudskipper/src/launcher/cmac.rs and 2 more; by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_DLSS_INT8` | hardware-only: the community DLSS INT8 runtime for RTX 20 and 30, on cmac only (vodka 0.7.7's LARP_DLSS_INT8; 2026-12-19) |
+| - | `CMAC_DLSS_INT8_DIR` | hardware-only: the community DLSS INT8 runtime's folder, on cmac only (vodka 0.7.7's LARP_DLSS_INT8_DIR; 2026-12-19) |
+| - | `CMAC_DLSS_INT8_FG` | hardware-only: whether the DLSS INT8 runtime does frame generation in the MFG Unlocker's place, on cmac only (vodka 0.7.7's LARP_DLSS_INT8_FG; 2026-12-19) |
 | - | `CMAC_DLSS_JITTER` | hardware-only: NVIDIA's DLSS and Streamline, on cmac only (plan V-3: hidden on the other card maker; checked 2026-12-07) |
 | `MUD_DLSS_JITTER_FLIP` | - | hardware-only: NVIDIA's path only (read in crates/mudskipper-hle/src/modules/dlss.rs; by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_DLSS_LOG` | diagnostic |
@@ -876,7 +879,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_MESH_TEST` | - | diagnostic |
 | - | `CMAC_METER_TEST_UNCREATED_CHILD` | diagnostic |
 | `MUD_METER_THREAD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| - | `CMAC_MFG_UNLOCKER` | hardware-only: the RTX 30/40 multi-frame-generation unlocker; never ported (plan rule 7, V-3; checked 2026-12-07) |
+| - | `CMAC_MFG_STREAMLINE_MOST` | hardware-only: holds Streamline's DLSS-G most with the third-party MFG Unlocker loaded, on cmac only (vodka 0.7.7's LARP_MFG_STREAMLINE_MOST; 2026-12-19) |
+| - | `CMAC_MFG_UNLOCKER` | hardware-only: the third-party MFG Unlocker for RTX 20/30/40 with Streamline's frame generation, loaded by cmac only (vodka 0.7.7's LARP_MFG_UNLOCKER; 2026-12-19) |
+| - | `CMAC_MFG_UNLOCKER_DIR` | hardware-only: the folder of the third-party MFG Unlocker the launcher's Ready Check installed, on cmac only (2026-12-19) |
 | - | `CMAC_MFG_UNLOCKER_DLL` | hardware-only: the RTX 30/40 multi-frame-generation unlocker; never ported (plan rule 7, V-3; checked 2026-12-07) |
 | `MUD_MIMALLOC` | - | counterpart: the CMAC Engine (and vodka) always take Rust's blocks from mimalloc v3 as their global allocator, with no switch; here mimalloc (the `mimalloc` feature of mudskipper-gpu, on by default) serves Rust's blocks under 1 MiB, the big ones keep going straight to the system's virtual memory (MUD_BIG_DIRECT), and 0 keeps the system heap as before; read once at the first allocation (crates/mudskipper-gpu/src/bigalloc.rs, ported from vodka apps/larp/src/main.rs, 2026-12-13) |
 | `MUD_MIMALLOC_TUNE` | `CMAC_MIMALLOC_TUNE` | twin |

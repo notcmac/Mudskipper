@@ -1272,7 +1272,12 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 29] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 30] = [
+        // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
+        // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
+        ("dlss_int8", "CMAC_DLSS_INT8", |v| {
+            ["auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf"].into_iter().find(|m| *m == v)
+        }),
         // 2026-12-18: pass an explicit F1 XeSS multiplier to the existing
         // swap-chain path only at startup. Off leaves normal FG untouched.
         ("xess_fg", "CMAC_XESS_FG", |v| ["2", "3", "4"].into_iter().find(|k| *k == v)),
