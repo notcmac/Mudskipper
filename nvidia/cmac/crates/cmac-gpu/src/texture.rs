@@ -364,6 +364,64 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     alias_copy(list, placed, source, from, to, &plan)
 }
 
+/// Whether [`alias_writes`] brackets the alias copies (`CMAC_ALIAS_BARRIERS`, on unless
+/// `0`/`off`; vodka 0.8.0 ships them on).
+fn alias_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(std::env::var("CMAC_ALIAS_BARRIERS").as_deref().map(str::trim), Ok("0" | "off" | "false"))
+    })
+}
+
+/// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later, 613d1d9), adapted from
+/// recompdev/tequila 49973e7 (GPL-3.0), ka1qux/clancy-larp adae0edb and nerofrizzy 86cb4e1;
+/// 2026-12-19. Even the first alias copy can follow a shader read of the view's texture in
+/// another list of the same `ExecuteCommandLists` batch, and its write can stay in a cache the
+/// next shader read does not see (NVIDIA's and AMD's L2): blocks of stale texels, the
+/// "blocky" squares. Orders reads before the write (WAR) and publishes the write to later
+/// shader reads (RAW), all subresources, in the common layout, so the view's layout is as it was.
+fn alias_writes(mut record: impl FnMut(D3D12_TEXTURE_BARRIER), write: impl FnOnce()) {
+    let barrier = |before, after, src, dst| D3D12_TEXTURE_BARRIER {
+        SyncBefore: before,
+        SyncAfter: after,
+        AccessBefore: src,
+        AccessAfter: dst,
+        LayoutBefore: D3D12_BARRIER_LAYOUT_COMMON,
+        LayoutAfter: D3D12_BARRIER_LAYOUT_COMMON,
+        Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE { IndexOrFirstMipLevel: u32::MAX, ..Default::default() },
+        Flags: D3D12_TEXTURE_BARRIER_FLAG_NONE,
+        ..Default::default()
+    };
+    let shader = D3D12_BARRIER_SYNC_ALL_SHADING;
+    let read = D3D12_BARRIER_ACCESS_SHADER_RESOURCE;
+    let copy = D3D12_BARRIER_SYNC_COPY;
+    let dest = D3D12_BARRIER_ACCESS_COPY_DEST;
+    record(barrier(shader, copy, read, dest));
+    write();
+    record(barrier(copy, shader, dest, read));
+}
+
+/// [`alias_writes`] around `write` into `to` in `list` while [`alias_barriers`], else `write`.
+fn alias_written(list: &HostList, to: &ID3D12Resource, write: impl FnOnce()) {
+    if !alias_barriers() {
+        write();
+        return;
+    }
+    let record = |mut barrier: D3D12_TEXTURE_BARRIER| {
+        // SAFETY: the barrier borrows the live destination through the call; its
+        // ManuallyDrop field never releases the pointer.
+        barrier.pResource = unsafe { std::mem::transmute_copy(to) };
+        let group = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_TEXTURE,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: &barrier },
+        };
+        // SAFETY: an open list; the group and the barrier live for the call.
+        unsafe { list.list.list7().Barrier(&[group]) };
+    };
+    alias_writes(record, write);
+}
+
 /// [`alias`]'s copy by `plan`, once there is one. (From vodka
 /// (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: split out of [`alias`] so
 /// the one-copy plan records its copy, 2026-12-10.)
@@ -400,7 +458,7 @@ fn alias_copy(
             list.note_op(|| format!("alias copy of {source:?} into {placed:?} in one copy"));
             // SAFETY: an open list and live textures of one shape and
             // format family (`direct_copy_compatible`).
-            unsafe { list.list.CopyResource(to, from) };
+            alias_written(list, to, || unsafe { list.list.CopyResource(to, from) });
             return true;
         }
         AliasPlan::Through(through) => through,
@@ -474,10 +532,16 @@ fn alias_copy(
         }
         list.list
             .ResourceBarrier(&[crate::host::transition(buffer, written, read)]);
+    }
+    // SAFETY: the buffer is readable now and each footprint is its part's.
+    alias_written(list, to, || unsafe {
         for (index, (_, of_read)) in through.parts.iter().enumerate() {
             list.list
                 .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
         }
+    });
+    // SAFETY: the buffer back to the common state before its next use.
+    unsafe {
         list.list
             .ResourceBarrier(&[crate::host::transition(buffer, read, common)]);
     }
@@ -867,5 +931,39 @@ mod alias_layout_tests {
         assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_4x1));
         assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_2x2));
         assert!(!through_fits(&written_2x2, &read_2x2, &written_2x2, &read_4x1));
+    }
+}
+
+#[cfg(test)]
+mod alias_barrier_tests {
+    use super::*;
+
+    // vodka 0.8.0's test of the format-alias barriers (613d1d9).
+    #[test]
+    fn alias_writes_emit_war_and_raw_on_all_subresources_in_common() {
+        use std::cell::Cell;
+        // One direct copy or several staged subresources, bracketed once.
+        for parts in [1, 6] {
+            let writes = Cell::new(0);
+            let mut events = Vec::new();
+            alias_writes(
+                |b| {
+                    assert_eq!([b.LayoutBefore, b.LayoutAfter], [D3D12_BARRIER_LAYOUT_COMMON; 2]);
+                    assert_eq!(b.Subresources.IndexOrFirstMipLevel, u32::MAX);
+                    assert_eq!(b.Flags, D3D12_TEXTURE_BARRIER_FLAG_NONE);
+                    events.push((writes.get(), b.SyncBefore, b.SyncAfter, b.AccessBefore, b.AccessAfter));
+                },
+                || {
+                    for _ in 0..parts {
+                        writes.set(writes.get() + 1);
+                    }
+                },
+            );
+            let shader = D3D12_BARRIER_SYNC_ALL_SHADING;
+            let copy = D3D12_BARRIER_SYNC_COPY;
+            let read = D3D12_BARRIER_ACCESS_SHADER_RESOURCE;
+            let dest = D3D12_BARRIER_ACCESS_COPY_DEST;
+            assert_eq!(events, [(0, shader, copy, read, dest), (parts, copy, shader, dest, read)]);
+        }
     }
 }

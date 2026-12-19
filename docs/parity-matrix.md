@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1930 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1339, diagnostic 282, unclassified 0.
+1936 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1345, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -20,10 +20,12 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AHEAD_WORKERS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture/ahead.rs): the threads that read, detile and copy first uploads on our copy queue, 1 to 8, unset 2 as before; cmac has no switch of that name (2026-12-10) |
 | `MUD_AIM_OVER_LINE` | - | engine-specific: the AMD engine's aim for the card's memory (crates/mudskipper-gpu/src/vram.rs, 2026-12-10): the card over the real line counts as over the aim too for the windows' rule (idle windows go without their pause); off by default; in Test 9 (play-1796887318) the rule stopped from 07:23:53 on, the card over its line, and 156 of the 241 windows it let go were made again; cmac's texture memory is its own |
 | `MUD_AIM_VIGNETTE` | `CMAC_AIM_VIGNETTE` | twin |
+| - | `CMAC_ALIAS_BARRIERS` | engine-specific: cmac brackets the format-alias copies with WAR and RAW enhanced barriers in the common layout, on unless 0 (cmac-gpu texture.rs alias_writes, vodka 0.8.0 613d1d9 after recompdev/tequila 49973e7, 2026-12-19); cmac only |
 | `MUD_ALIAS_BYTES` | - | engine-specific: the AMD engine's alias pool (crates/mudskipper-gpu/src/poolheap.rs, 2026-12-11): two pool members may lie over each other in a heap only if the title has some of their bytes in the same place, not as soon as they share a 64 KiB page (the title packs targets end to end, neighbours share a page); off by default, read at each layout (not one MUD_AB can change); the pre-pass R32F output and its R32_UINT marker of skipped pixels (0xFFFFFFFF) were laid over each other: NaN on skipped pixels (play-1796970683, play-1796972912); cmac has no alias pool |
 | `MUD_ALIAS_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_ALIAS_DIRECT` | engine-specific: cmac copies same-family alias textures in one CopyResource (cmac-gpu texture.rs, vodka); cmac only (2026-12-10) |
 | `MUD_ALIAS_DISCARD_COMPUTE` | - | engine-specific: the AMD engine's alias pool heap (crates/mudskipper-gpu/src/poolheap.rs, 2026-12-10): a pool target or depth texture shaders may write, taken into use from the undefined layout in a compute list, is discarded in unordered access, so its compression metadata is not what the texture before it left; off by default; a suspect of the user's one-frame green, cyan, purple and black flashes on the road; cmac's aliasing is its own |
+| - | `CMAC_ALIAS_EXACT_PAGES` | engine-specific: cmac's tiled alias pool shares a heap tile between two members only for the very same page of the title's, on unless 0 (cmac-gpu poolheap.rs tile_layout_exact, vodka 0.8.0 613d1d9 after recompdev/tequila 49973e7; the blocky squares on cards under 10 GiB, 2026-12-19); cmac only |
 | - | `CMAC_ALIAS_FLOAT_APART` | engine-specific: cmac's alias pool never lets the shoreline's RGBA32F storage texture and a packed-float target share memory unless they overlap whole (the blue fringe at the water's edge), on unless 0 (cmac-gpu poolheap.rs, vodka v0.6.0 f66e98a, |
 | `MUD_ALIAS_FOLD` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_GROUP` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -755,6 +757,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_LAUNCHER_SHOTS` | - | counterpart: the launcher (both engines) |
 | `MUD_LAUNCH_AT_MS` | - | diagnostic: the launcher's click, in milliseconds since 1970, given to its jobs so the game says its launch times from it in one line (apps/mudskipper/src/launcher.rs launch_env, crates/mudskipper-gpu/src/launch.rs; the loading review, 2026-12-12) |
 | `MUD_LAUNCH_STEPS` | - | diagnostic: the jobs the launcher ran before the game with their seconds, for the game's line of launch times (apps/mudskipper/src/launcher.rs launch_step, crates/mudskipper-gpu/src/launch.rs; the loading review, 2026-12-12) |
+| - | `CMAC_LAYOUT_CACHE` | engine-specific: cmac keeps the console texture layouts it works out in 1,024 bounded shards, on unless 0 (cmac-gpu resource.rs, vodka 0.8.0 a389ba2 after joshdude/PengVIn 9293224, 2026-12-19); cmac only |
 | `MUD_LAZY_COMPARE_MB` | - | diagnostic |
 | - | `CMAC_LAZY_PIPELINES` | engine-specific: delay optional pipeline work (2026-12-17) |
 | `MUD_LAZY_PRELUDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1295,6 +1298,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_ROOT_SRV_DIRECT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOT_UAV_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOT_VIEW_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_RQ_HIT_GUARD` | - | engine-specific: Mudskipper's translator reads a ray query's committed triangle and instance getters only on a committed triangle hit, on unless 0 (crates/mudskipper-shader/src/emit/rayquery.rs, vodka 0.8.0 6a18028, |
 | - | `CMAC_RT` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, apps/mudskipper/src/launcher/window.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RT_BIND_EMPTY` | - | diagnostic: a split test of the hang hunt, every structure view shows the empty top level (crates/mudskipper-gpu/src/rt/builds.rs, 2026-12-09) |
 | `MUD_RT_BIND_RAN` | - | engine-specific: a structure view binds a top level only once the list that first built it has run, or on that very list (crates/mudskipper-gpu/src/rt/builds.rs); cmac binds the record as ours does by default. Host ray tracing on AMD, the hang hunt (2026-12-09) |
@@ -1491,6 +1495,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_SPARE_TRIM` | engine-specific: cmac releases its idle spare card buffer heap on cards under 10 GiB (cmac-gpu heaps.rs, vodka 4880fc4); cmac only (2026-12-10) |
 | `MUD_SPAWN_VEHICLE` | - | diagnostic: scripted test runs spawn one of the game's cheat vehicles in front of the player, seconds into the world (crates/mudskipper-gpu/src/overlay/feed.rs; 2026-12-12) |
 | - | `CMAC_SPEED_PACK` | engine-specific: the CMAC Engine's one-word A/B of its picture-neutral speed switches (CMAC_CLEAR_NATIVE, CMAC_TIGHT_ALIGNMENT, CMAC_PLACE_MOVE, CMAC_CLWB_SKIP), off unless 1 (apps/cmac speed_pack.rs, 2026-12-12); cmac only On by default since 2026-12-12 evening (=0 off), the user: "if they will increase fps turn them on". |
+| - | `CMAC_SPLIT_MORE` | engine-specific: cmac runs the trail map's and both scattering passes' indirect dispatches in parts of 65,535 groups, on unless 0 (cmac-gpu indirect.rs OVER_V081, vodka 0.8.0 9eaebdc, |
 | `MUD_SPLIT_WAITS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/queue.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SSR_PREPASS_WAVE_WIDE` | engine-specific: the screen-space reflections' two ray pre-passes run wave-wide on 32-lane cards, on unless 0 (cmac-shader by_hash/whole.rs, larpcity forge TallTeezSteez 4579c98b, issue |
 | `MUD_STACKS` | `CMAC_STACKS` | twin |
@@ -1714,6 +1719,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TITLE_TEX_JOB_CAPS` | `CMAC_TITLE_TEX_JOB_CAPS` | twin |
 | `MUD_TITLE_TEX_POOL_MB` | `CMAC_TITLE_TEX_POOL_MB` | twin |
 | - | `CMAC_TITLE_WATCHDOG` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `CMAC_TITLE_WINDOW` | engine-specific: cmac's swap chain prefers the title's own windows over a mod's tool or tiny window, on unless 0 (cmac-gpu host.rs title_window, vodka 0.8.0 9d732b4, |
 | - | `CMAC_TLSF_FAST_FAIL` | engine-specific: the CMAC Engine's texture heap allocator refuses a request at once when no free piece of a heap can hold it, instead of walking every free piece first, on unless 0 (cmac-gpu d3d12ma/D3D12MemAlloc.cpp, texheap.rs, LarpCity PR |
 | `MUD_TRACE_FILES` | `CMAC_TRACE_FILES` | twin |
 | - | `CMAC_TRACE_PIPELINES` | engine-specific: off by default. Trace pipeline keys and creation cost locally. Review after the first cold and warm cache reconciliation (pipeline/blobs.rs, 2026-12-15) |

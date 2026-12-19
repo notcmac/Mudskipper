@@ -374,6 +374,14 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
 /// data packs turned off (`CMAC_NO_ADDONS`, `cmac_hle` `addon_data`). Which files the title reads and what is
 /// logged, never a pipeline's description; listed so that a test run with one set keeps the manifest.
 const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"];
+/// Nor do these, the vodka 0.8.0 ports (skuza-oss/vodka, GPL-3.0-or-later, 2026-12-19): the
+/// oversized dispatches run in parts (`CMAC_SPLIT_MORE`, 9eaebdc, #4224) and the window the swap
+/// chain shows in (`CMAC_TITLE_WINDOW`, 9d732b4, #3996), the alias pool's exact-page tiles
+/// (`CMAC_ALIAS_EXACT_PAGES`) and its copies' barriers (`CMAC_ALIAS_BARRIERS`, both 613d1d9), and the
+/// texture layout cache (`CMAC_LAYOUT_CACHE`, a389ba2). How work is recorded, where memory lies and where
+/// the picture is shown, never a pipeline's description.
+const RUNTIME_ONLY_VODKA081: [&str; 5] =
+    ["CMAC_SPLIT_MORE", "CMAC_TITLE_WINDOW", "CMAC_ALIAS_EXACT_PAGES", "CMAC_ALIAS_BARRIERS", "CMAC_LAYOUT_CACHE"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -956,6 +964,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
         // (The file trace and add-on data packs, 2026-12-19.)
         && !RUNTIME_ONLY_ADDON_DATA.contains(&key.as_str())
+        // (The vodka 0.8.0 ports, 2026-12-19.)
+        && !RUNTIME_ONLY_VODKA081.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1315,6 +1325,7 @@ mod tests {
             .chain(RUNTIME_ONLY_HOST18)
             // (2026-12-19.)
             .chain(RUNTIME_ONLY_ADDON_DATA)
+            .chain(RUNTIME_ONLY_VODKA081)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

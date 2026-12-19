@@ -251,7 +251,7 @@ mod writers;
 pub use host::{
     WindowMessageHandler, alt_enter, dispatch_presenter_message, erase_background, is_title_window,
     on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report,
-    presentation_hwnd, set_borderless, window_destroyed,
+    note_title_window, presentation_hwnd, set_borderless, window_destroyed,
 };
 // The F1 menu's VSync row (from vodka 9ce1d88's `CMAC_VSYNC`, 2026-12-10).
 pub use host::set_vsync;

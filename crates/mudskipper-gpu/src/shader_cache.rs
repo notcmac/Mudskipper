@@ -180,8 +180,11 @@ fn build_for(split: bool) -> [u8; 32] {
         // Two translation switches that are on unset, keyed only when
         // set, so the translations made before keep their key: without
         // them here a run with `=0` was served the translations made with
-        // them on (`MUD_EARLY_DEPTH`, `MUD_SIZE_FROM_TABLE`).
-        for name in ["MUD_EARLY_DEPTH", "MUD_SIZE_FROM_TABLE"] {
+        // them on (`MUD_EARLY_DEPTH`, `MUD_SIZE_FROM_TABLE`). Likewise the
+        // ray queries' committed-hit guard (`MUD_RQ_HIT_GUARD`, vodka 0.8.0,
+        // 2026-12-19): only lifted translations have ray queries, and those
+        // an earlier build made are translated again (`lifted_shader`).
+        for name in ["MUD_EARLY_DEPTH", "MUD_SIZE_FROM_TABLE", "MUD_RQ_HIT_GUARD"] {
             if let Some(value) = std::env::var_os(name) {
                 bytes.extend_from_slice(name.as_bytes());
                 bytes.push(b'=');
