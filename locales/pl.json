@@ -1966,6 +1966,8 @@
     "setting.neural_rendering.label": "Renderowanie neuronowe (DLSS 5)",
     "setting.neural_rendering_scale.about": "Rozmiar, w jakim pracuje model DLSS 5. Niższy jest szybszy, ale traci drobne szczegóły. Rozmiar obrazu pozostaje bez zmian.",
     "setting.neural_rendering_scale.label": "Rozdzielczość renderowania neuronowego",
+    "setting.ray_reconstruction.about": "Używa DLSS do usuwania szumu i migotania w odbiciach, cieniach i oświetleniu ze śledzeniem promieni. Wymaga skalowania DLSS, włączonego śledzenia promieni, karty GeForce RTX i komponentu DLSS Ray Reconstruction ze sprawdzenia. Zużywa więcej pamięci wideo.",
+    "setting.ray_reconstruction.label": "Ray Reconstruction",
     "setting.nvapi_cvv.about": "Opcjonalna pamięć VRAM widoczna dla CPU przez NVIDIA NVAPI dla kart NVIDIA z Resizable BAR / rozszerzonym BAR1 (> 256 MiB) bez D3D12 GPU_UPLOAD (np. RTX 20 Turing lub RTX 30/40/50 na Windows 10 / przed Win11 24H2). Domyślnie wyłączone; działa od następnego uruchomienia.",
     "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.object_detail_distance.about": "Skala zasięgu szczegółów obiektów.",

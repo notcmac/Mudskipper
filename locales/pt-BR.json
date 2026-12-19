@@ -1966,6 +1966,8 @@
     "setting.neural_rendering.label": "Renderização neural (DLSS 5)",
     "setting.neural_rendering_scale.about": "O tamanho em que o modelo DLSS 5 trabalha. Menor é mais rápido, mas perde detalhes finos. O tamanho da imagem continua o mesmo.",
     "setting.neural_rendering_scale.label": "Resolução da renderização neural",
+    "setting.ray_reconstruction.about": "Usa o DLSS para limpar ruído e cintilação em reflexos, sombras e iluminação com ray tracing. Precisa do upscaling DLSS, ray tracing ligado, uma placa GeForce RTX e o componente DLSS Ray Reconstruction da verificação. Usa mais memória de vídeo.",
+    "setting.ray_reconstruction.label": "Ray Reconstruction",
     "setting.nvapi_cvv.about": "VRAM visível pela CPU via NVIDIA NVAPI (opcional) para GPUs NVIDIA com Resizable BAR / BAR1 expandido (> 256 MiB) quando o D3D12 GPU_UPLOAD não está disponível (ex.: RTX 20 Turing ou RTX 30/40/50 no Windows 10 / pré-24H2). Desativado por padrão; aplicado na próxima inicialização.",
     "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.object_detail_distance.about": "Escala de distância do detalhe de objetos.",

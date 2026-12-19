@@ -1770,3 +1770,13 @@ CMAC_REFRESH_SCRATCH engine-specific: cmac's buffer refreshes reuse one list per
 CMAC_SAFECOPY_AVX2_256 engine-specific: cmac's reads of title memory in place of more than 1 KiB use vodka's 256-byte AVX2 routine with an overlapping last vector, on unless 0 (cmac-gpu safecopy.rs cmac_read_in_place_avx2w, vodka 0.8.0 7ce22e1 / 5be1e92, 2026-12-19); cmac only
 CMAC_PAGER_SLOT_REST engine-specific: cmac's streamed-memory allocator keeps a small page's 4 KiB slots given back while a storage read still writes them out of reuse until it does not, on unless 0 (cmac-gpu pager.rs Small::resting, vodka 0.8.0 c21b51c, #4232 by v8816, 2026-12-19); the AMD engine has no such allocator
 CMAC_WAIT_PIPELINES engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs wait_all_graphics), vodka v0.8.1's LARP_WAIT_PIPELINES twin: =1 makes depth-tested geometry draws wait for their pipeline instead of going without it while a worker makes it (2026-12-19); Mudskipper's AMD engine has no switch of that name
+CMAC_RR hardware-only: DLSS Ray Reconstruction in place of DLSS Super Resolution, on cmac only (vodka 0.8.1's LARP_RR; F1 and settings.ini ray_reconstruction; 2026-12-19)
+CMAC_RR_PATH hardware-only: the folder of NVIDIA's Ray Reconstruction runtime (nvngx_dlssd.dll) Ready Check installs, on cmac only (2026-12-19)
+CMAC_RR_GBUFFER hardware-only: DLSS Ray Reconstruction's G-buffer map, or none, on cmac only (vodka 0.8.1's LARP_RR_GBUFFER; 2026-12-19)
+CMAC_RR_PROBE diagnostic
+CMAC_RR_PROBE_DIR diagnostic
+CMAC_RR_PRESET hardware-only: DLSS Ray Reconstruction's preset (F by default), on cmac only (vodka 0.8.1's LARP_RR_PRESET; 2026-12-19)
+CMAC_RR_FRESH_FRAMES hardware-only: how many frames DLSS Ray Reconstruction's noted G-buffer stays usable (1 to 4), on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_RR_CAMERA hardware-only: DLSS Ray Reconstruction's camera guide off (=0), on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_RR_TRANSLATION hardware-only: DLSS Ray Reconstruction's camera translation off (=0), on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_RR_HIT hardware-only: DLSS Ray Reconstruction's specular hit distance off (=0), on cmac only (vodka 0.8.1; 2026-12-19)

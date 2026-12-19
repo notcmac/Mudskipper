@@ -1966,6 +1966,8 @@
     "setting.neural_rendering.label": "Nöral İşleme (DLSS 5)",
     "setting.neural_rendering_scale.about": "DLSS 5 modelinin çalıştığı boyut. Düşük değer daha hızlıdır ama ince ayrıntıları kaybeder. Görüntünün kendi boyutu aynı kalır.",
     "setting.neural_rendering_scale.label": "Nöral İşleme çözünürlüğü",
+    "setting.ray_reconstruction.about": "Işın izlemeli yansıma, gölge ve ışıklardaki gürültüyü ve titremeyi DLSS ile temizler. DLSS ölçekleme, açık ışın izleme, bir GeForce RTX kart ve hazırlık kontrolündeki DLSS Ray Reconstruction bileşeni gerekir. Daha fazla video belleği kullanır.",
+    "setting.ray_reconstruction.label": "Ray Reconstruction",
     "setting.nvapi_cvv.about": "D3D12 GPU_UPLOAD bulunmayan ancak Resizable BAR / genişletilmiş BAR1 (> 256 MiB) sahibi NVIDIA GPU'lar (ör. RTX 20 Turing veya Windows 10 / 24H2 öncesi Win11'de RTX 30/40/50) için isteğe bağlı NVAPI CPU-görünür VRAM. Varsayılan kapalı; sonraki başlatmada geçerlidir.",
     "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.object_detail_distance.about": "Nesne ayrıntısı mesafe ölçeği.",

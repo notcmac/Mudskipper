@@ -49,6 +49,9 @@ pub enum Target {
     /// The size the DLSS 5 model works at, as a part of each side: 1, 0.75,
     /// 0.5 or 0.25.
     NeuralRenderingScale,
+    /// DLSS Ray Reconstruction in place of Super Resolution
+    /// (`cmac_gpu::rr`): 0 off, 1 on (vodka 0.8.1, 2026-12-19).
+    RayReconstruction,
     /// Live exposure brightness offset in EV (`cmac_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// HDR10 output (`cmac_gpu::hdr`): 0 off, 1 on.
@@ -172,6 +175,7 @@ impl Target {
             Target::Sharpening => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
+            Target::RayReconstruction => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -216,6 +220,7 @@ impl Target {
             | Target::Sharpening
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -762,6 +767,20 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
         when: When::Now,
         env: None,
+    },
+    // DLSS Ray Reconstruction (vodka 0.8.1, skuza-oss/vodka,
+    // GPL-3.0-or-later, `crates/larp-game/src/settings.rs`, 2026-12-19): the
+    // owner, "Ray reconstruction should already be in there because that
+    // was an optional add-on". Off by default, as there.
+    Setting {
+        key: "ray_reconstruction",
+        page: Page::Picture,
+        label: "Ray Reconstruction",
+        about: "Uses DLSS to clean up noise and shimmer in ray-traced reflections, shadows and lighting. Needs DLSS upscaling, ray tracing on, a GeForce RTX card and the DLSS Ray Reconstruction component from Ready Check. Uses more video memory.",
+        target: Target::RayReconstruction,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("CMAC_RR"),
     },
     Setting {
         key: "frame_generation",

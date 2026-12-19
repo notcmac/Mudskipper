@@ -1966,6 +1966,8 @@
     "setting.neural_rendering.label": "神經渲染（DLSS 5）",
     "setting.neural_rendering_scale.about": "DLSS 5 模型的工作尺寸。越低越快，但會失去細節。畫面本身的尺寸不變。",
     "setting.neural_rendering_scale.label": "神經渲染解析度",
+    "setting.ray_reconstruction.about": "使用 DLSS 清除光線追蹤反射、陰影與光照中的雜訊與閃爍。需要 DLSS 超解析度、開啟光線追蹤、GeForce RTX 顯示卡以及就緒檢查中的 DLSS 光線重建元件。佔用更多顯示記憶體。",
+    "setting.ray_reconstruction.label": "光線重建",
     "setting.nvapi_cvv.about": "針對已開啟 Resizable BAR / 擴展 BAR1 (> 256 MiB) 但無法使用 D3D12 GPU_UPLOAD 的 NVIDIA 顯卡（如 RTX 20 系，或 Win10 / 舊版 Win11 下的 RTX 30/40/50 系），可選啟用 NVAPI CPU 可寫視訊記憶體 (CVV)。預設關閉，下次啟動生效。",
     "setting.nvapi_cvv.label": "NVAPI 視訊記憶體直寫 (CVV)",
     "setting.object_detail_distance.about": "物件細節的距離縮放。",
