@@ -51,9 +51,13 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 62] = [
+const RUNTIME_ONLY: [&str; 63] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
+    // 2026-12-19. Whether the texture heaps' holes count as free when kept mip levels are
+    // dropped over budget (crate::mips; larp-more-better v0.7.0 via recompdev/tequila f4227ff):
+    // how much memory is kept, nothing a pipeline is described by.
+    "CMAC_KEPT_HOLES",
     // 2026-12-19. Whether a draw of depth-tested colour geometry waits for its pipeline or goes
     // without it while a worker makes it (vodka v0.8.1's `LARP_WAIT_PIPELINES`): when a pipeline
     // is used, nothing it is described by.
