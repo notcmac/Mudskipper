@@ -135,15 +135,16 @@ pub(super) const ALL: [Skin; 7] = [
             0x26221f, 0x2a2522, 0x1d1916, 0x1e1a17, 0x141210, 0x070605, 0x050403, 0x080706, 0x433b35,
         ],
     },
-    // Sunset: warm plum night with a peach-to-pink accent.
+    // Sunset: warm plum night with a pink-to-peach accent (pinker since
+    // 2026-12-19, as vodka 0.8.0's Sunset: pink first, peach second).
     Skin {
         id: "sunset",
         name: "launcher.skin.sunset",
         colours: [
-            0xff9e5a, 0xff9442, 0xffb070, 0xff6f91, 0xff8fa8, // accent
-            0x120a0d, 0x28171e, 0x1c1015, 0x160c10, 0x1a0a04, // grounds, dark ink
-            0xe9d3da, 0xb8939f, 0x966e7b, // inks
-            0x2e141e, 0xe0603a, 0x7a2a4a, // haze, glows
+            0xff7fae, 0xff6fa2, 0xff9cc2, 0xffa477, 0xffbb94, // accent
+            0x130a10, 0x2a1724, 0x1d1019, 0x170c13, 0x1a0610, // grounds, dark ink
+            0xf0d4e2, 0xc093aa, 0x9e6e87, // inks
+            0x34142a, 0xf0609a, 0x8a2a62, // haze, glows
             0x362029, 0x3a2230, 0x24141b, 0x26151c, 0x180d12, 0x080406, 0x060304, 0x0a0507, 0x754356,
         ],
     },
