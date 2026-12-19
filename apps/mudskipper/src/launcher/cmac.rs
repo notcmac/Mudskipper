@@ -934,6 +934,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             set(switch, dir.to_string_lossy().into_owned(), what);
         }
     }
+    // Reflex 2 Frame Warp's `nvngx_latewarp.dll` (Ready Check's `dlss-latewarp`, in the
+    // components' `dlss` folder; 2026-12-19, vodka 0.8.1): its folder, on an RTX card.
+    if rtx && let Some(dir) = super::addons::installed("dlss-latewarp") {
+        set("CMAC_LATEWARP_PATH", dir.to_string_lossy().into_owned(), "Reflex 2 Frame Warp, installed in Ready Check");
+    }
     // The game-graphics preset (Low, Medium, Console, High): cmac's F1
     // menu's own preset of the title's quality levels. (Mudskipper(1).)
     to_menu("graphics_preset", GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0, "CMAC_GRAPHICS_PRESET", "the game-graphics preset chosen");

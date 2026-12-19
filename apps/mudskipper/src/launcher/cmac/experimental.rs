@@ -159,6 +159,7 @@ pub(crate) const PICTURE: &[Field] = &[
 const FIRST_FOV: &[&str] = &["70", "75", "80", "85", "90", "95", "100", "105", "110", "115", "120"];
 const STICK: &[&str] = &["25%", "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%", "130%", "140%", "150%", "175%", "200%"];
 const STICK_CURVE: &[&str] = &["linear", "quadratic"];
+const FRAME_WARP_REACH: &[&str] = &["1.0", "1.5", "1.9", "2.5", "3.0", "4.0"];
 
 /// 2026-12-19. The player's own F1 rows that vodka 0.8.1's launcher offers
 /// in its Graphics, Display, Game and Controls sections (launcher/src/pages/
@@ -179,6 +180,10 @@ pub(crate) const PLAYER: &[Field] = &[
     x("left_stick_curve", "Left stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
     x("right_stick_sensitivity", "Right stick sensitivity", "Below 100% also lowers the top turn speed.", Sub::World, STICK),
     x("right_stick_curve", "Right stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
+    // NVIDIA Reflex 2 Frame Warp and its reach (`cmac-gpu` `framewarp.rs`, from vodka
+    // 0.8.1; 2026-12-19): F1's two Upscaling > Latency rows, off and 1.9 by default.
+    x("frame_warp", "Reflex 2 Frame Warp", "Warps the last frame to your latest mouse or stick movement just before it's shown, so aiming feels more responsive. Needs Reflex.", Sub::World, SWITCH),
+    x("frame_warp_reach", "Frame Warp reach", "The most Frame Warp may turn a frame, in degrees. Above 1.9 the screen's edges can smear.", Sub::World, FRAME_WARP_REACH),
 ];
 
 /// The field of `key`.

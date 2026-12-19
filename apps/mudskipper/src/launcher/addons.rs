@@ -172,7 +172,9 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7" },
         members: &[m("nvngx_latewarp.dll", "", "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `framewarp`, from
+        // vodka 0.8.1), its folder named as `CMAC_LATEWARP_PATH`.
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-nr",
@@ -425,6 +427,7 @@ fn switch_place(id: &str) -> Option<String> {
         "xess" => "launcher.xess_fg.label",
         "streamline" => "launcher.fg_backend.label",
         "mfg" => "launcher.mfg_unlocker.label",
+        "dlss-latewarp" => "Reflex 2 Frame Warp",
         _ => return None,
     };
     Some(tf("launcher.parts.uses.switch", &[&t("launcher.heading.upscaling"), &t(row), &t("look.tab.upscaling")]))
@@ -1314,7 +1317,7 @@ mod tests {
     fn each_loaded_component_says_where_its_switch_is() {
         for p in PACKAGES {
             let loaded = p.uses == Uses::Engine;
-            assert_eq!(loaded, !matches!(p.id, "dlss-rr" | "dlss-latewarp"), "{}", p.id);
+            assert_eq!(loaded, !matches!(p.id, "dlss-rr"), "{}", p.id);
             assert_eq!(switch_place(p.id).is_some(), loaded && !matches!(p.id, "agility" | "sdl"), "{}", p.id);
         }
         let place = switch_place("mfg").unwrap();
