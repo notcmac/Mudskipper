@@ -29,7 +29,9 @@
 
 - **Recommended settings for your card.** The launcher reads your graphics card and its memory and suggests the settings that suit it, card by card. Nothing changes until you press Apply.
 - **New launcher features:** a Max FPS preset with Undo, a PS5 Pro console profile, Trim to fit under the video memory meter, a Detail distance setting, two new skins, a clearer Saves page with your backups, and a check for ray tracing turned off in NVIDIA's driver.
-- **No pipeline building in the game.** Play prepares every pipeline first, with one countdown that learns how long it takes on your PC.
+- **No freezes for pipelines in the game.** Play prepares every pipeline first, and one press of Play goes from shaders to pipelines to the game.
+- **New for RTX cards:** DLSS Ray Reconstruction and Reflex 2 Frame Warp; and Intel XeSS as an upscaler on every card.
+- **Fewer stutters on 32 GB PCs:** NVIDIA's shader cache no longer fills the memory while the game loads.
 - **Engine fixes from the open-source projects for this title** (vodka 0.8, tequila, vodka-rdna): fixes for square blocks from shared video memory and for flashing pedestrians, less video memory on 8 GB cards, steadier texture streaming on 8 to 12 GB cards, and faster play on 4-core processors.
 
 Full list: [release notes for 2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
