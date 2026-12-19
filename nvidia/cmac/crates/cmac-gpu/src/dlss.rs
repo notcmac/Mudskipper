@@ -990,6 +990,36 @@ pub(crate) fn model_folder() -> Option<String> {
     })
 }
 
+/// The folders NGX searches after the program's own: the model's folder, then
+/// the others. The model's is `CMAC_DLSS_PATH` (or `dlss\` beside `cmac.exe`).
+/// The others are DLSS 5 neural rendering's signed runtime (`CMAC_NR_PATH`),
+/// Reflex 2 Frame Warp's `nvngx_latewarp.dll` where it is not in the model's
+/// folder, and DLSS Ray Reconstruction's `nvngx_dlssd.dll` (`CMAC_RR_PATH`;
+/// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later).
+///
+/// All three are named whenever installed, whether or not the add-on is on
+/// at start: each can be turned on in F1 mid-game (2026-12-19). Vodka looks
+/// for Frame Warp's only with it on.
+///
+/// NGX is one per process and keeps the folders of its first init. With
+/// Streamline frame generation (`CMAC_FG_BACKEND=streamline`), Streamline
+/// starts NGX first, from `slInit`'s plugin folders, so `crate::slfg` must pass
+/// these too. Without them, NGX never finds `nvngx_dlssd.dll` or
+/// `nvngx_dlssnr.dll`. It then reports Ray Reconstruction unavailable and
+/// offers no DLSS 5 (the owner's 2.1 run, 2026-12-19).
+pub(crate) fn search_folders() -> (Option<String>, Vec<String>) {
+    let model = model_folder();
+    let extra = extra_folders(
+        model.as_deref(),
+        [
+            folder_of(std::env::var("CMAC_NR_PATH").ok()),
+            crate::framewarp::latewarp_search_dir(),
+            folder_of(std::env::var("CMAC_RR_PATH").ok()),
+        ],
+    );
+    (model, extra)
+}
+
 /// The folders NGX searches besides the model's: each named once, none the
 /// model's own (vodka 0.7.7's list, 2026-12-19).
 fn extra_folders<const N: usize>(model: Option<&str>, named: [Option<String>; N]) -> Vec<String> {
@@ -1147,19 +1177,7 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder, searched after the program's own (or `dlss\` beside `cmac.exe`).
-    let model = model_folder();
-    // DLSS 5 neural rendering's signed runtime (`CMAC_NR_PATH`, the
-    // launcher's component folder; 2026-12-19), searched after the model's.
-    // Reflex 2 Frame Warp's `nvngx_latewarp.dll` where it is not in the model's
-    // folder (vodka 0.8.1; looked for only with Frame Warp on), and DLSS Ray
-    // Reconstruction's runtime (`CMAC_RR_PATH`, Ready Check's component folder;
-    // vodka 0.8.1, 2026-12-19), searched after those.
-    let latewarp = crate::framewarp::active().then(crate::framewarp::latewarp_search_dir).flatten();
-    let extra_dirs = extra_folders(
-        model.as_deref(),
-        [folder_of(std::env::var("CMAC_NR_PATH").ok()), latewarp, folder_of(std::env::var("CMAC_RR_PATH").ok())],
-    );
+    let (model, extra_dirs) = search_folders();
     // Kept for the run: NGX may look in these folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model

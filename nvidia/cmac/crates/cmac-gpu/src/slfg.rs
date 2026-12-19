@@ -236,8 +236,17 @@ fn load_and_init() -> Result<(), String> {
     let loaded = load(&path)?;
     let _ = SL.set(loaded);
     let sl = SL.get().ok_or("Streamline was loaded twice")?;
-    let dlss_dir = crate::dlss::model_folder().map(PathBuf::from).filter(|d| d.is_dir());
-    let search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
+    let (model, extra) = crate::dlss::search_folders();
+    let dlss_dir = model.map(PathBuf::from).filter(|d| d.is_dir());
+    let mut search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
+    // NGX keeps the folders of its first init, and Streamline's comes first:
+    // DLSS 5's, Frame Warp's and Ray Reconstruction's folders go here too, or
+    // NGX never finds their runtimes (`crate::dlss::search_folders`, 2026-12-19).
+    for folder in extra.into_iter().map(PathBuf::from).filter(|d| d.is_dir()) {
+        if !search_dirs.iter().any(|d| same_path(d, &folder)) {
+            search_dirs.push(folder);
+        }
+    }
     let wide_dirs: Vec<Vec<u16>> = search_dirs.iter().map(|p| wide(p)).collect();
     let paths: Vec<*const u16> = wide_dirs.iter().map(|w| w.as_ptr()).collect();
     let log_dir = std::env::var_os("CMAC_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
