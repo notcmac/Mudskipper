@@ -162,7 +162,11 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Textures(2),
         ]),
         // 8 GB: Series S keeps the render targets small (Series X gave 2 to
-        // 12 fps in 10 reports); everything else at its best.
+        // 12 fps in 10 reports); everything else at its best. Rays stay Off
+        // here: as an 8 GB card on the rig (Series S, 1080p) the engine held
+        // 7.0 to 7.3 GB of a 7.2 GB budget without them (vodka 0.7.7 5.9 GB
+        // with them; the difference is mostly the alias pool's host copies,
+        // 1392 MB here against vodka's 435 MB of tiles).
         7..=9 => out.extend([
             Set::Console(true),
             Set::Output(1),
@@ -174,23 +178,28 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Textures(0),
         ]),
         // 10 to 13 GB: Series X with the game's own streaming budget (it
-        // fits: module comment), rays where the card carries them.
+        // fits: module comment), rays at Low on every RTX card, as vodka
+        // 0.7.7 always runs them: with Off every ray misses, and shop
+        // windows lose their reflections and lit signs their glow
+        // (2026-12-19, the rig as a 12 GB card: Low cost about 3 of 57 fps
+        // and fit, 8.5 GB of the card at 1440p).
         10..=13 => out.extend([
             Set::Console(false),
             at_1440(!card.slow),
             Set::Upscaler(if card.slow { 2 } else { 1 }),
-            Set::RayTracing(if card.rtx >= 40 && !card.slow { 1 } else { 0 }),
+            Set::RayTracing(1),
             Set::FrameGen(if fg_dlss { 2 } else { 1 }),
             Set::Draw(1),
             Set::Stream(None),
             Set::Textures(0),
         ]),
-        // 16 GB and more: Series X with the game's own budget, rays High.
+        // 16 GB and more: Series X with the game's own budget, rays High
+        // (Low on a slower card, never Off: above).
         _ => out.extend([
             Set::Console(false),
             at_1440(true),
             Set::Upscaler(if card.slow { 2 } else { 1 }),
-            Set::RayTracing(if card.slow { 0 } else { 3 }),
+            Set::RayTracing(if card.slow { 1 } else { 3 }),
             Set::FrameGen(if fg_dlss { 2 } else { 1 }),
             Set::Draw(if card.slow { 1 } else { 2 }),
             Set::Stream(None),
@@ -352,6 +361,11 @@ mod tests {
         assert!(sets("RTX 3080", 10).contains(&Set::FrameGen(1)));
         // 16 GB: rays High, the game's own budget.
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::RayTracing(3)));
+        // No RTX card of 10 GB or more is told to turn rays Off (every ray
+        // misses then: no reflections in windows).
+        for (name, gb) in [("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
+            assert!(!sets(name, gb).contains(&Set::RayTracing(0)), "{name}");
+        }
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::Stream(None)));
         // Under 7 GB: textures down (vodka's fix for black textures there).
         assert!(sets("RTX 2060", 6).contains(&Set::Textures(2)));
