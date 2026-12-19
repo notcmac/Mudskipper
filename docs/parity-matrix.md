@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1944 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1351, diagnostic 282, unclassified 0.
+1945 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1351, diagnostic 283, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1935,6 +1935,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_X1` | diagnostic |
 | `MUD_XASYNC_TIMER` | - | engine-specific: the AMD engine's XTaskQueue (crates/mudskipper-hle/src/modules/xasync.rs, 2026-12-12, F4 of the HLE sweep): delayed callbacks wait on one timer thread with a heap of due times and pending operations' work runs on the pool's reused workers, in place of an OS thread started for each; off by default; cmac has no such runtime |
 | - | `CMAC_XESS_FG` | engine-specific: Intel XeSS frame generation from files the player supplies, off by default (cmac-gpu xefg.rs, larp-amd 4.6.1); cmac only |
+| - | `CMAC_XESS_JITTER` | diagnostic: the jitter's sign handed to Intel's XeSS upscaler flipped (=negate), to look for a sign slip (cmac-gpu xess.rs, vodka 0.8.1 LARP_XESS_JITTER, 2026-12-19); cmac only |
 | - | `CMAC_XESS_PATH` | engine-specific: the folder with Intel's XeSS files for CMAC_XESS_FG; nothing is downloaded (cmac-gpu xefg.rs, larp-amd); cmac only |
 | `MUD_XMA_CARRY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/audio.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_XMA_DUMP` | `CMAC_XMA_DUMP` | twin |

@@ -823,16 +823,22 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // here renders below the output, which that mode needs). Mudskipper(1)
     // still left them out as a Series S; ours is kept.
     let upscales = c.fsr != 0;
-    let by_dlss = upscales && c.uses_dlss() && dlss.is_some();
+    // Intel XeSS where it is chosen and Ready Check installed it (vodka
+    // 0.8.1's XeSS upscaler, 2026-12-19; its folder goes as CMAC_XESS_PATH
+    // with the optional components).
+    let by_xess = upscales && c.xess_sr && super::addons::installed("xess").is_some();
+    let by_dlss = upscales && !by_xess && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
         set("CMAC_DLSS_PATH", dir.to_string_lossy().into_owned(), "NVIDIA's DLSS models");
     }
     to_menu(
         "upscaler",
-        if !upscales { "off" } else if by_dlss { "dlss" } else { "fsr" },
+        if !upscales { "off" } else if by_xess { "xess" } else if by_dlss { "dlss" } else { "fsr" },
         "CMAC_UPSCALER",
         if !upscales {
             "the game's own upscaler chosen"
+        } else if by_xess {
+            "Intel XeSS chosen"
         } else if by_dlss {
             "DLSS on an RTX card"
         } else if !rtx {
@@ -1601,7 +1607,16 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
                 c.fsr = 0;
                 true
             }
+            "xess" => {
+                // XeSS picked in F1 (2026-12-19): the launcher's XeSS choice.
+                c.xess_sr = true;
+                if c.fsr == 0 {
+                    c.fsr = 1;
+                }
+                true
+            }
             word @ ("dlss" | "fsr") => {
+                c.xess_sr = false;
                 c.dlss = word == "dlss";
                 // (Its mode follows, next: quality until then.)
                 if c.fsr == 0 {

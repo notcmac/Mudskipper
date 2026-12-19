@@ -673,6 +673,18 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         .to_owned(),
         Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
+        // Intel XeSS as the upscaler (vodka 0.8.1's, 2026-12-19): offered
+        // with Ready Check's XeSS, else where to get it.
+        Id::Row(What::FsrVersion) if launcher::cmac::chosen(c) => {
+            if launcher::addons::installed("xess").is_none() {
+                "Intel XeSS upscaling too: install Intel XeSS in Ready Check > Components."
+            } else if c.xess_sr {
+                "Intel XeSS upscales, on any card; the profile above sets its quality mode."
+            } else {
+                return None;
+            }
+            .to_owned()
+        }
         // The optional components' rows (2026-12-19): what is missing first.
         Id::Row(What::XessFg) => {
             if launcher::addons::installed("xess").is_none() {

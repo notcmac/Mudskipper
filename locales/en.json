@@ -598,7 +598,7 @@
     "launcher.cmac.framegen": "In-between frames: NVIDIA DLSS frame generation where its file (nvngx_dlssg.dll) is in the dlss folder, else FSR's. Needs the upscaler. Can be switched in game (F1 → Frame generation).",
     "launcher.cmac.framegen_target": "Not used by CMAC: it holds the game at the frame cap below.",
     "launcher.cmac.framegen_times": "2x: one in-between frame after each of the game's (10 fps shown as 20). 3x: two (10 fps shown as 30). 4x: three (10 fps shown as 40). The game's own frame rate stays as it is.",
-    "launcher.cmac.fsr_version": "Picked for your graphics card: DLSS on NVIDIA RTX cards (NVIDIA's DLSS files go in the dlss folder beside mudskipper.exe: Components > Add files...), else FSR 3.1. In game, F1 → Upscaler switches between DLSS and FSR.",
+    "launcher.cmac.fsr_version": "Picked for your graphics card: DLSS on NVIDIA RTX cards (NVIDIA's DLSS files go in the dlss folder beside mudskipper.exe: Components > Add files...), else FSR 3.1. Intel XeSS is offered on any card once Ready Check installs it (Components > Intel XeSS). In game, F1 → Upscaler switches between DLSS, FSR and XeSS.",
     "launcher.cmac.graphics": "The game's own quality levels for shadows, hair, mirrors, tessellation, textures, decals, volumetrics and water. Low and Medium are lighter for the graphics card; Console is the Series X's own levels; High is above them. Handed to CMAC as its graphics preset; its F1 menu's Quality pages show the single levels.",
     "launcher.cmac.log": "CMAC always writes its log, in the logs folder.",
     "launcher.cmac.only": "{0} Mudskipper's own renderer only: CMAC has its own and does not use this.",
@@ -2120,7 +2120,7 @@
     "setting.tree_quality.label": "Tree quality",
     "setting.tree_tessellation_enabled.about": "Tessellation of trees.",
     "setting.tree_tessellation_enabled.label": "Tree tessellation",
-    "setting.upscaler.about": "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside cmac.exe, or CMAC_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+    "setting.upscaler.about": "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), DittoSR (its folder dittosr beside cmac.exe, or CMAC_DITTOSR_PATH) or Intel XeSS (install it in Ready Check), in place of the title's own, which renders at two thirds of the output size (off).",
     "setting.upscaler.label": "Upscaler",
     "setting.upscaler_mode.about": "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
     "setting.upscaler_mode.label": "Upscaler mode",
@@ -2218,6 +2218,8 @@
     "status.taken_next_start": "Taken at the next start.",
     "status.texture_drop_inactive": "not in effect: the title's band choice is not the layer's on this build",
     "status.upscaler_missing": "{0} not there: {1}.",
-    "status.waits_frame_reset": "Waits for the title's frame reset."
+    "status.waits_frame_reset": "Waits for the title's frame reset.",
+    "status.xess_answers": "XeSS answers.",
+    "status.xess_version_answers": "XeSS {0} answers."
   }
 }

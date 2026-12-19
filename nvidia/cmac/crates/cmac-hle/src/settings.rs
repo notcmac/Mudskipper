@@ -650,6 +650,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "dlss" => return "DLSS".to_owned(),
         "fsr" => return "FSR".to_owned(),
         "dittosr" | "ditto" => return "DittoSR".to_owned(),
+        "xess" => return "XeSS".to_owned(),
         "mvfg" => Some("menu.choice.own_motion"),
         // 2026-12-11 (round 3 upstream sync): upstream #5844 (RedactedMule,
         // 49351f92) names the HUD placement's choices. Their catalogue keys

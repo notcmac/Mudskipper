@@ -407,6 +407,9 @@ const RUNTIME_ONLY_VODKA081: [&str; 9] = [
     "CMAC_SAFECOPY_AVX2_256",
     "CMAC_PAGER_SLOT_REST",
 ];
+/// Nor does this (vodka 0.8.1's XeSS upscaler, 2026-12-19): the jitter's sign handed to Intel's
+/// runtime (`CMAC_XESS_JITTER=negate`, `crate::xess`), a value at each dispatch, never a pipeline's description.
+const RUNTIME_ONLY_XESS_SR: [&str; 1] = ["CMAC_XESS_JITTER"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -991,6 +994,7 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_ADDON_DATA.contains(&key.as_str())
         // (The vodka 0.8.0 ports, 2026-12-19.)
         && !RUNTIME_ONLY_VODKA081.contains(&key.as_str())
+        && !RUNTIME_ONLY_XESS_SR.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1351,6 +1355,7 @@ mod tests {
             // (2026-12-19.)
             .chain(RUNTIME_ONLY_ADDON_DATA)
             .chain(RUNTIME_ONLY_VODKA081)
+            .chain(RUNTIME_ONLY_XESS_SR)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
