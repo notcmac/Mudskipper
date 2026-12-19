@@ -14,6 +14,29 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 /// The launcher was closed while something ran: it closes once that has
 /// stopped (`WM_CLOSE`; 2026-12-06).
 static CLOSE_WHEN_DONE: AtomicBool = AtomicBool::new(false);
+/// 2026-12-19. When CANCEL was first pressed for the job running (ms of
+/// `now_ms`), 0 for none: a second press confirms ([`cancel_confirmed`]).
+static CANCEL_ARMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a press of CANCEL at `now` (ms) stops the job: a second press from
+/// [`CANCEL_CONFIRM_MS`] to [`CANCEL_WINDOW_MS`] after the first. The first, or
+/// one too soon (a double click, a key's repeat) or too late, arms it again.
+fn cancel_confirmed(armed: &std::sync::atomic::AtomicU64, now: u64) -> bool {
+    let first = armed.load(Ordering::Acquire);
+    if first != 0 && now >= first + CANCEL_CONFIRM_MS && now <= first + CANCEL_WINDOW_MS {
+        armed.store(0, Ordering::Release);
+        return true;
+    }
+    if first == 0 || now > first + CANCEL_WINDOW_MS {
+        armed.store(now.max(1), Ordering::Release);
+    }
+    false
+}
+
+/// The least time between the two presses of CANCEL: a double click's second is not one.
+const CANCEL_CONFIRM_MS: u64 = 600;
+/// The most time between the two presses of CANCEL.
+const CANCEL_WINDOW_MS: u64 = 6_000;
 
 use anyhow::Result;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -1570,7 +1593,7 @@ fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // Settings for these, `cmac::trial_pins`.)
     if super::cmac::trial_pins(c) {
         let mode = super::cmac::trial_mode(c).unwrap_or_default();
-        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted") { "Off" } else { "On" };
+        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted" | "r16-play") { "Off" } else { "On" };
         let extra = c.extra.to_ascii_uppercase();
         for (row, (value, key)) in rows.iter_mut().zip([
             (if c.uses_dlss() { "DLSS Quality K" } else { "Quality" }, "CMAC_UPSCALER"),
@@ -3127,9 +3150,17 @@ fn act(window: HWND, what: What) {
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
         // 2026-12-17. Only explicit foreground jobs can be cancelled here.
+        // 2026-12-19: on a second press (`cancel_confirmed`). The owner's Play
+        // of 14:23:14 had its first pipeline pass cancelled 9 s in, and a
+        // second Play was needed: the big button turns to CANCEL in Play's
+        // place, where a mouse, Enter or a controller's press lands again.
         What::Play if BUSY.load(Ordering::Acquire) && with(|s| s.progress.is_some()).unwrap_or(false) => {
-            cancel();
-            status(window, t("launcher.status.cancelling"));
+            if cancel_confirmed(&CANCEL_ARMED, now_ms()) {
+                cancel();
+                status(window, t("launcher.status.cancelling"));
+            } else {
+                status(window, "Press Cancel again to stop. Otherwise the game starts by itself once everything is prepared.");
+            }
             return;
         }
         // (On cmac, Play alone: its start makes the pipelines first, and the
@@ -4058,6 +4089,22 @@ pub(super) fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-19. One press of CANCEL, a double click or a held key never
+    /// stops a Play's preparation; a second press a moment later does.
+    #[test]
+    fn cancel_needs_a_second_press_a_moment_later() {
+        let armed = std::sync::atomic::AtomicU64::new(0);
+        assert!(!cancel_confirmed(&armed, 10_000));
+        // A double click's second press: too soon, and it does not re-arm.
+        assert!(!cancel_confirmed(&armed, 10_200));
+        assert!(cancel_confirmed(&armed, 11_000));
+        // Confirmed: the next press arms again.
+        assert!(!cancel_confirmed(&armed, 11_100));
+        // Too late: arms anew, and a press a moment after that confirms.
+        assert!(!cancel_confirmed(&armed, 30_000));
+        assert!(cancel_confirmed(&armed, 31_000));
+    }
 
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:

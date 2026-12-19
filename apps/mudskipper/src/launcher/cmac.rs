@@ -58,7 +58,7 @@ use super::choices::{Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERL
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
 mod preparation;
-pub(super) use preparation::{prepare_early, request_reprepare, stop_preparing};
+pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, stop_preparing};
 
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
@@ -594,7 +594,11 @@ pub(super) mod experimental;
 /// branch. `MUD_NV_TRIAL` names another, from the environment (the trial
 /// selector) or Extra settings; `MUD_NV_TRIAL=off` is the ordinary launch
 /// with the saved settings alone, as before this default.
-pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
+///
+/// 2026-12-19: "r16-play", 13d's candidate without the switches that change
+/// what its programs read (`trial16::PROMOTED_PICTURE`; the owner's shimmer
+/// on lit surfaces indoors). `MUD_NV_TRIAL=r16-promoted` runs 13d whole.
+pub(super) const DEFAULT_TRIAL: &str = "r16-play";
 
 /// The game's detail distances for the launcher's Detail distance (an index
 /// of [`DRAW`]; 2026-12-19). Console is the console's own values as the
@@ -720,6 +724,8 @@ pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
     match trial_mode(c)?.as_str() {
         // (2026-12-18: unnamed, the frame cap is the player's own.)
+        "r16-play" if !trial_named(c) => Some("2.1  /  13d Play"),
+        "r16-play" => Some("2.1  /  13d Play  ·  uncapped"),
         "r16-promoted" if !trial_named(c) => Some("2.1  /  13d Promoted"),
         "r16-promoted" => Some("2.1  /  13d Promoted  ·  uncapped"),
         "r16-best" => Some("2.1  /  3 Combined  ·  uncapped"),
@@ -3015,8 +3021,9 @@ mod tests {
     /// ordinary launch.
     #[test]
     fn the_promoted_candidate_is_the_default_and_others_stay_selectable() {
-        assert_eq!(trial_mode_of(None, None).as_deref(), Some("r16-promoted"));
-        assert_eq!(trial_mode_of(Some(" "), None).as_deref(), Some("r16-promoted"));
+        assert_eq!(trial_mode_of(None, None).as_deref(), Some("r16-play"));
+        assert_eq!(trial_mode_of(Some(" "), None).as_deref(), Some("r16-play"));
+        assert_eq!(trial_mode_of(None, Some("r16-promoted")).as_deref(), Some("r16-promoted"));
         assert_eq!(trial_mode_of(None, Some("r16-best")).as_deref(), Some("r16-best"));
         assert_eq!(trial_mode_of(Some("r16-control"), Some("r16-best")).as_deref(), Some("r16-control"));
         for off in ["off", "OFF", "0", "none", "ordinary"] {
@@ -3034,8 +3041,10 @@ mod tests {
             let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
             let get = |k: &str| env.get(k).map(String::as_str);
             assert_eq!(get("CMAC_SHADER_REPLACE"), Some(shaders.to_str().unwrap()));
-            assert_eq!(get("CMAC_SHADER_TRANSLATOR"), Some("vodka077"));
-            assert_eq!(get("CMAC_PROMOTE_REPLACED"), Some("1"));
+            // 2026-12-19. This tree's translator and no promoted bindings.
+            assert_eq!(get("CMAC_SHADER_TRANSLATOR"), None);
+            assert_eq!(get("CMAC_PROMOTE_REPLACED"), None);
+            assert_eq!(get("CMAC_PROMOTE_BINDINGS"), None);
             assert_eq!(get("CMAC_SHADER_OPT"), Some("0xffffffff"));
             assert_eq!(get("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB"), Some("1"));
             // 2026-12-18. The default mode leaves the player's switches to
