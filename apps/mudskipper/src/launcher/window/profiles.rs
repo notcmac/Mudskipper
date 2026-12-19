@@ -33,14 +33,109 @@ pub(super) enum Action {
     Changed,
     Menu,
     Shortcut,
+    /// 2026-12-19, vodka 0.8.0's transactional Undo: puts back what the
+    /// last preset or console profile changed.
+    Undo,
+    /// "Trim to fit" under the video memory bar (2026-12-19, vodka 0.8.0).
+    Trim,
 }
 
-const CHOICES: [&str; 4] = [
+/// The presets, then Custom ([`CUSTOM`]); saved profiles follow.
+/// Max FPS first since 2026-12-19 (vodka 0.8.0's four presets).
+const CHOICES: [&str; 5] = [
+    "launcher.preset.max_fps",
     "launcher.settings.tab.performance",
     "menu.choice.balanced",
     "look.tab.quality",
     "menu.choice.custom",
 ];
+/// The place of Custom in [`CHOICES`]: the presets are before it, the
+/// saved profiles after it.
+const CUSTOM: usize = CHOICES.len() - 1;
+
+/// The PS5 Pro console profile (2026-12-19, vodka 0.8.0's `proDetail`,
+/// launcher/src/graphics-presets.ts, adapted from recompdev/tequila v0.3.0
+/// and LMB v0.6.3, skuza-oss/vodka, GPL-3.0-or-later): the Series X with
+/// these of the title's own levels, handed to cmac's `settings.ini` as the
+/// Experimental group's are (`ini.<key>`). By cmac's names for vodka's keys;
+/// where cmac plays only.
+pub(super) const PRO: [(&str, &str); 45] = [
+    ("bvh_quality", "ultra"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "on"),
+    ("rt_dynamic_shadows", "on"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "high"),
+    ("mirror_quality", "high"),
+    ("directional_shadow_quality", "high"),
+    ("local_shadow_quality", "high"),
+    ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"),
+    ("lighting_quality", "high"),
+    ("particle_quality", "high"),
+    ("subsurface_scatter_quality", "high"),
+    ("tessellation", "high"),
+    ("texture_quality", "high"),
+    ("volumetrics_quality", "medium"),
+    ("water_quality", "high"),
+    ("async_compute_enabled", "on"),
+    ("damage_models_enabled", "on"),
+    ("decal_quality", "high"),
+    ("deepsurface_quality", "high"),
+    ("fur_display_quality", "high"),
+    ("hair_gpu_memory_budget", "high"),
+    ("hair_simulation_quality", "high"),
+    ("texture_streaming_quality", "medium"),
+    ("people_texture_limit", "high"),
+    ("people_props_texture_limit", "high"),
+    ("pom_quality", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_alpha_tinted_shadows", "on"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "on"),
+    ("tree_tessellation_enabled", "off"),
+    ("vehicle_texture_limit", "ultra"),
+    ("vehicle_hd_count", "2"),
+    ("volumetrics_lighting_quality", "medium"),
+    ("volumetrics_raymarch_resolution_unclamped", "on"),
+    ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "high"),
+    ("weapon_texture_limit", "medium"),
+    ("map_msaa", "on"),
+    ("vrs_enabled", "on"),
+];
+
+fn pro_key(key: &str) -> String {
+    format!("{}{key}", cmac::experimental::PREFIX)
+}
+
+/// Whether the PS5 Pro profile is in use: the Series X where cmac plays
+/// with most of [`PRO`]'s levels (vodka's majority: a Pro with a level or
+/// two changed by hand is still the Pro).
+pub(super) fn pro_active(c: &Choices) -> bool {
+    !c.series_s && cmac::chosen(c) && PRO.iter().filter(|(k, v)| extra(c, &pro_key(k)) == Some(*v)).count() * 2 > PRO.len()
+}
+
+/// The Console row's choice `at`: Series X, Series S, or (where cmac plays)
+/// PS5 Pro. Leaving the Pro sets back those of its levels still at the
+/// Pro's values; any changed by hand stay.
+pub(super) fn console(c: &mut Choices, at: usize) {
+    let was = pro_active(c);
+    c.series_s = at == 1;
+    if at == 2 && cmac::chosen(c) {
+        for (k, v) in PRO {
+            set(c, &pro_key(k), v);
+        }
+    } else if was {
+        for (k, v) in PRO {
+            if extra(c, &pro_key(k)) == Some(v) {
+                set(c, &pro_key(k), "");
+            }
+        }
+    }
+}
 
 // 2026-12-17. Typed entries have the same precedence as the Advanced box.
 // Preserve everything unrelated, even entries this launcher cannot parse.
@@ -74,8 +169,23 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // Values transcribed from vodka v0.7.7,
 // launcher/src/graphics-presets.ts, GPL-3.0-or-later (2026-12-17).
 // No default changes. Never select an unsupported upscaler on another GPU.
+// Max FPS (index 0) since 2026-12-19, vodka 0.8.0's lightest preset: half
+// the draw distance, 40% crowds and traffic, textures a level down; on
+// Mudskipper's engine the game's Medium levels.
 fn preset(c: &mut Choices, index: usize) {
     let nv = cmac::chosen(c);
+    if index == 0 {
+        preset(c, 1);
+        if nv {
+            for (name, value) in [("CMAC_DRAW_SCALE", "0.5"), ("CMAC_CROWD_DENSITY", "0.4"), ("CMAC_TRAFFIC_DENSITY", "0.4")] {
+                set(c, name, value);
+            }
+        } else {
+            c.graphics = 1;
+        }
+        return;
+    }
+    let index = index - 1;
     c.series_s = index != 2;
     c.fsr = [3, 1, if nv { 5 } else { 1 }][index];
     c.framegen = true;
@@ -101,8 +211,10 @@ fn preset(c: &mut Choices, index: usize) {
 fn options(key: &str) -> &'static [&'static str] {
     match key {
         "CMAC_TEXTURE_DETAIL" => &["", "0", "1", "2"],
-        "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25"],
-        "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1"],
+        // (Max FPS's values last, 2026-12-19: a saved profile keeps the
+        // place of each value it has.)
+        "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5"],
+        "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4"],
         "CMAC_MOTION_BLUR" => &["", "0", "1", "default"],
         "CMAC_DLSS_PRESET" => &["", "K", "L", "M"],
         "CMAC_DS_LIGHTBAR" => &["", "off", "blue", "red", "amber", "magenta", "white"],
@@ -280,11 +392,45 @@ struct Named {
     name: String,
     picture: Picture,
 }
+/// What a preset or the console profile changed, as it was before: the
+/// picture's fields and the PS5 Pro's levels (vodka 0.8.0's `presetUndo`:
+/// only what that action owns).
+struct Undo {
+    picture: Picture,
+    pro: Vec<String>,
+}
+
+impl Undo {
+    fn capture(c: &Choices) -> Undo {
+        Undo { picture: Picture::capture(c), pro: PRO.iter().map(|(k, _)| extra(c, &pro_key(k)).unwrap_or("").to_owned()).collect() }
+    }
+
+    fn apply(&self, c: &mut Choices) {
+        self.picture.apply(c);
+        for ((k, _), v) in PRO.iter().zip(&self.pro) {
+            set(c, &pro_key(k), v);
+        }
+    }
+}
+
 #[derive(Default)]
 struct List {
     saved: Vec<Named>,
     custom: Option<Picture>,
     active: Option<(usize, Picture)>,
+    undo: Option<Undo>,
+}
+
+/// Keeps what `c` is now, for Undo, before a preset or the console profile
+/// changes it.
+pub(super) fn keep_for_undo(c: &Choices) {
+    LIST.with_borrow_mut(|l| l.undo = Some(Undo::capture(c)));
+}
+
+/// Nothing to take back (the pictures after Undo's own).
+#[cfg(test)]
+pub(super) fn forget_undo() {
+    LIST.with_borrow_mut(|l| l.undo = None);
 }
 thread_local! {static LIST:RefCell<List>=RefCell::new(List::default());}
 
@@ -331,16 +477,16 @@ fn selected(l: &List, c: &Choices) -> usize {
         return *index;
     }
     if let Some(i) = l.saved.iter().position(|p| p.picture == now) {
-        return i + 4;
+        return i + CUSTOM + 1;
     }
-    for i in 0..3 {
+    for i in 0..CUSTOM {
         let mut copy = c.clone();
         preset(&mut copy, i);
         if Picture::capture(&copy) == now {
             return i;
         }
     }
-    3
+    CUSTOM
 }
 
 pub(super) fn own(action: Action) -> Own {
@@ -358,13 +504,20 @@ pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) 
     let more = [x + w - H, y, H, H];
     LIST.with_borrow(|list| {
         let i = selected(list, c);
-        let count = list.saved.len() + 4;
-        let title = if i < 4 { t(CHOICES[i]) } else { &list.saved[i - 4].name };
+        let count = list.saved.len() + CUSTOM + 1;
+        let title = if i <= CUSTOM { t(CHOICES[i]) } else { &list.saved[i - CUSTOM - 1].name };
         let labels = CHOICES.map(t);
-        let seg_w = ui.segmented_w(&labels).max(w * 55 / 100).min(w - H - 220);
+        // Undo beside the menu button while a preset or the console
+        // profile can be taken back (2026-12-19, vodka 0.8.0).
+        let undo = kit::Button::quiet(t("launcher.preset.undo")).icon(kit::Icon::Left).enabled(enabled);
+        let undo_w = if list.undo.is_some() { ui.button_w(&undo) + 8 } else { 0 };
+        let seg_w = ui.segmented_w(&labels).max(w * 55 / 100).min(w - H - 220 - undo_w);
         ui.segmented([x, y, seg_w, H], &labels, i, enabled, |n| Hit::Own(own(Action::Pick(n))));
-        let step = [x + seg_w + 10, y, w - seg_w - 10 - H - 8, H];
+        let step = [x + seg_w + 10, y, w - seg_w - 10 - H - 8 - undo_w, H];
         ui.stepper(step, title, enabled, own(Action::Pick((i + count - 1) % count)), own(Action::Pick((i + 1) % count)));
+        if undo_w > 0 {
+            ui.button([more[0] - undo_w, y, undo_w - 8, H], &undo, Hit::Own(own(Action::Undo)));
+        }
     });
     let hover = ui.hit(more, own(Action::Menu));
     ui.c.round_argb(more, 10, mix(0x12ffffff, 0x2affffff, hover));
@@ -378,7 +531,7 @@ pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) 
 /// The profile menu's entries: their names, what they do, and whether they
 /// can be used now (Rename only for a saved profile).
 pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 4] {
-    let saved = LIST.with_borrow(|l| selected(l, c) >= 4);
+    let saved = LIST.with_borrow(|l| selected(l, c) > CUSTOM);
     [
         (t("launcher.hub.create"), Action::Create, true),
         (t("launcher.hub.rename"), Action::Rename, saved),
@@ -417,24 +570,36 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Pick(n) => {
             LIST.with_borrow_mut(|l| {
-                if selected(l, &c) == 3 {
+                if selected(l, &c) == CUSTOM {
                     l.custom = Some(Picture::capture(&c));
                 }
+                l.undo = Some(Undo::capture(&c));
                 match n {
-                    0..=2 => preset(&mut c, n),
-                    3 => {
+                    n if n < CUSTOM => preset(&mut c, n),
+                    CUSTOM => {
                         if let Some(custom) = &l.custom {
                             custom.apply(&mut c)
                         }
                     }
                     _ => {
-                        if let Some(saved) = l.saved.get(n - 4) {
+                        if let Some(saved) = l.saved.get(n - CUSTOM - 1) {
                             saved.picture.apply(&mut c)
                         }
                     }
                 }
                 l.active = Some((n, Picture::capture(&c)));
             });
+        }
+        Action::Trim => {
+            let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
+            let Some(trimmed) = card.and_then(|card| super::super::memory::trim(&c, card)) else { return Ok(()) };
+            keep_for_undo(&c);
+            c = trimmed;
+        }
+        Action::Undo => {
+            let Some(undo) = LIST.with_borrow_mut(|l| l.undo.take()) else { return Ok(()) };
+            undo.apply(&mut c);
+            LIST.with_borrow_mut(|l| l.active = None);
         }
         Action::Create | Action::Rename => {
             let Some(name) = hub::name(window, t("launcher.hub.name")) else {
@@ -484,10 +649,10 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             if let Some(dir) = pick_folder(window, t("look.share.export.label")) {
                 let name = LIST.with_borrow(|l| {
                     let i = selected(l, &c);
-                    if i < 4 {
+                    if i <= CUSTOM {
                         t(CHOICES[i]).to_owned()
                     } else {
-                        l.saved[i - 4].name.clone()
+                        l.saved[i - CUSTOM - 1].name.clone()
                     }
                 });
                 let file = create(Path::new(&dir), &name, &Picture::capture(&c))?;
@@ -497,6 +662,10 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Choose(id, n) => {
             let n = usize::from(n);
+            // (The console profile is one of Undo's, as in vodka 0.8.0.)
+            if id == settings::Id::Row(What::Console) {
+                keep_for_undo(&c);
+            }
             match id {
                 settings::Id::Mine(m) if settings::outside(m) => return settings::set_mine(m, n),
                 _ => settings::catalog::set(id, n, &mut c),
@@ -527,7 +696,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     saved(window);
     if matches!(
         a,
-        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::Import | Action::ResetAll | Action::ResetGroup(_)
+        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::Undo | Action::Trim | Action::Import | Action::ResetAll | Action::ResetGroup(_)
     ) {
         refresh_cache(window);
     }
@@ -561,7 +730,7 @@ mod tests {
             extra: "SECRET=test; cmac_draw_scale = 1".into(),
             ..Choices::default()
         };
-        preset(&mut c, 0);
+        preset(&mut c, 1);
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.8"));
         assert_eq!(extra(&c, "SECRET"), Some("test"));
         assert_eq!(c.fsr, 3);
@@ -570,11 +739,65 @@ mod tests {
         assert!(!text.contains("SECRET"));
         assert_eq!(Picture::decode(&text), Some(("one".into(), p)));
         assert!(Picture::decode(&format!("{text}exe=other\n")).is_none());
-        preset(&mut c, 1);
+        preset(&mut c, 2);
         assert_eq!(extra(&c, "CMAC_TRAFFIC_DENSITY"), Some("1"));
         assert_eq!(extra(&c, "CMAC_DEPTH_OF_FIELD"), None);
-        preset(&mut c, 2);
+        preset(&mut c, 3);
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("1.25"));
         assert_eq!(c.fsr, 5);
+    }
+
+    /// Max FPS: the Performance preset with half the draw distance and 40%
+    /// crowds and traffic where cmac plays, the game's Medium levels where
+    /// Mudskipper's engine does; each preset told apart from the others.
+    #[test]
+    fn max_fps_is_lighter_than_performance() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 0);
+        assert_eq!(c.fsr, 3);
+        assert!(c.series_s);
+        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.5"));
+        assert_eq!(extra(&c, "CMAC_CROWD_DENSITY"), Some("0.4"));
+        assert_eq!(extra(&c, "CMAC_TEXTURE_DETAIL"), Some("1"));
+        let p = Picture::capture(&c);
+        assert_eq!(Picture::decode(&p.encode("max")), Some(("max".into(), p)));
+        let list = List::default();
+        for n in 0..CUSTOM {
+            preset(&mut c, n);
+            assert_eq!(selected(&list, &c), n, "preset {n}");
+        }
+        let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut amd, 0);
+        assert_eq!(amd.graphics, 1);
+        assert_eq!(selected(&list, &amd), 0);
+    }
+
+    /// The PS5 Pro is the Series X with the Pro's levels, each one cmac
+    /// offers; leaving it takes back those still at the Pro's values, and
+    /// Undo puts back what the console row or a preset changed.
+    #[test]
+    fn ps5_pro_profile_and_undo() {
+        for (k, v) in PRO {
+            let f = cmac::experimental::field(k).unwrap_or_else(|| panic!("{k}: no such field"));
+            assert!(f.values.contains(&v), "{k}={v}");
+        }
+        let mut c = Choices { maker: Maker::NvidiaRtx, series_s: true, extra: "CMAC_VSYNC=1".into(), ..Choices::default() };
+        if !cmac::chosen(&c) {
+            return;
+        }
+        let before = Undo::capture(&c);
+        console(&mut c, 2);
+        assert!(!c.series_s && pro_active(&c));
+        assert_eq!(extra(&c, "ini.bvh_quality"), Some("ultra"));
+        set(&mut c, "ini.water_quality", "low");
+        assert!(pro_active(&c), "one level changed by hand: still the Pro");
+        console(&mut c, 0);
+        assert!(!c.series_s && !pro_active(&c));
+        assert_eq!(extra(&c, "ini.bvh_quality"), None);
+        assert_eq!(extra(&c, "ini.water_quality"), Some("low"), "changed by hand: kept");
+        before.apply(&mut c);
+        assert!(c.series_s);
+        assert_eq!(extra(&c, "ini.water_quality"), None);
+        assert_eq!(extra(&c, "CMAC_VSYNC"), Some("1"));
     }
 }

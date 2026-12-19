@@ -1019,6 +1019,11 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::MfgUnlocker => fixed(&["Off", "On"], usize::from(c.mfg_unlocker)),
         What::Int8 => fixed(&super::choices::INT8.map(|(_, name)| name), c.int8.min(super::choices::INT8.len() - 1)),
         What::Draw => fixed(&super::choices::DRAW.map(|(_, name)| name), c.draw.min(super::choices::DRAW.len() - 1)),
+        // PS5 Pro where cmac plays (2026-12-19, vodka 0.8.0's console
+        // profile): the Series X with the Pro's levels (`profiles::PRO`).
+        What::Console if super::cmac::chosen(c) => {
+            fixed(&["Xbox Series X", "Xbox Series S", "PS5 Pro"], if profiles::pro_active(c) { 2 } else { usize::from(c.series_s) })
+        }
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -1081,7 +1086,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::MfgUnlocker => c.mfg_unlocker = at == 1,
         What::Int8 => c.int8 = at.min(super::choices::INT8.len() - 1),
         What::Draw => c.draw = at.min(super::choices::DRAW.len() - 1),
-        What::Console => c.series_s = at == 1,
+        What::Console => profiles::console(c, at),
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
                 c.cap = (*v).to_owned();
@@ -5059,6 +5064,23 @@ mod tests {
             // The profile menu over the page.
             settings::look_as(&[], "", false, true);
             shot(&format!("{prefix}-settings-menu"), &state);
+            // 2026-12-19, after vodka 0.8.0: a preset taken back with Undo
+            // beside the menu, the PS5 Pro console profile (cmac), and 4K
+            // with ray tracing over the memory bar's aim, with Trim to fit.
+            let mut pro = c.clone();
+            super::profiles::keep_for_undo(&pro);
+            if cmac {
+                super::profiles::console(&mut pro, 2);
+                assert!(super::profiles::pro_active(&pro), "{prefix}: PS5 Pro");
+            }
+            pro.output = 3;
+            pro.ray_tracing = true;
+            pro.rt_level = RT_LEVELS.len() - 1;
+            settings::look_as(&[Group::Display], "", false, false);
+            let tables = shot(&format!("{prefix}-settings-undo-pro"), &state_of(&pro, Page::Settings));
+            controls_lie_clear(&tables, "undo-pro");
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
+            super::profiles::forget_undo();
             settings::look_as(&[], "", false, false);
         }
         // Advanced > Console in place of the groups, with its way back.

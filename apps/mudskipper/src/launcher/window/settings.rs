@@ -599,7 +599,12 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let ax = bar[0] + ((p.aim_mb as f64 / scale) * f64::from(bar[2])).round() as i32;
     ui.c.fill_rect_argb([ax, bar[1] - 3, 2, bar[3] + 6], 0xe0ffffff);
     if !p.fits {
-        ui.c.text("Over the 85% aim: lower the output or ray tracing", [x, y + 41, w, 16], 11, 600, AMBER, LINE);
+        // "Trim to fit" (2026-12-19, vodka 0.8.0): the fewest steps down
+        // that fit (`memory::trim`), undoable from the preset bar.
+        let trim = Button::link(t("launcher.vram.trim")).enabled(super::super::memory::trim(c, card).is_some());
+        let trim_w = ui.button_w(&trim);
+        ui.c.text(t("launcher.vram.over"), [x, y + 41, w - trim_w - 8, 16], 11, 600, AMBER, LINE);
+        ui.button([x + w - trim_w, y + 39, trim_w, 20], &trim, own(Action::Trim));
         return;
     }
     let mut lx = x;
