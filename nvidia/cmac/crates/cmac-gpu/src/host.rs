@@ -14011,6 +14011,35 @@ impl Host {
         })
     }
 
+    /// The adapter this device runs on, never the title's emulated one
+    /// (`crate::dlss::nr`; vodka 0.7.7, 2026-12-19).
+    pub(crate) fn nr_adapter(&self) -> Option<windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1> {
+        // SAFETY: a live DXGI adapter.
+        unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
+    }
+
+    /// The graphics queue's timestamp frequency in Hz (`crate::dlss::nr`'s
+    /// timing; vodka 0.7.7).
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: the live graphics queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+    }
+
+    /// [`Host::run_own`] for a list of the layer's that reads the picture
+    /// the title presents and what its lists made for it (on either host
+    /// queue), and writes only private textures (`crate::dlss::nr`): the
+    /// graphics queue goes behind every compute flight in the air first, and
+    /// the send is marked so later compute submissions go behind it. Under
+    /// the submission lock, as the layer's other sends are (vodka 0.7.7,
+    /// 2026-12-19).
+    pub(crate) fn run_own_over_picture(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
+        let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        drop(locking);
+        self.graphics_send(crate::queues::SEND_LAYER_PASSES, |_| false);
+        self.run_own(list, fence, value)
+    }
+
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         // SAFETY: a closed list, our queue and the caller's fence.
         // What this thread holds for its submission first (`crate::foldsends`;
@@ -22397,6 +22426,11 @@ impl Host {
                 }
             }
         }
+        // DLSS 5 neural rendering on the picture before frame generation,
+        // a read-back or the present itself take it; the title keeps its
+        // own picture and history (`crate::dlss::nr`; vodka 0.7.7, 2026-12-19).
+        let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
+        let shown = enhanced.as_deref().unwrap_or(shown);
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);

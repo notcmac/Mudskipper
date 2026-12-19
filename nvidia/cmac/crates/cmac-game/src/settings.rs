@@ -43,6 +43,12 @@ pub enum Target {
     /// The upscaled picture's sharpening (`cmac_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
+    /// DLSS 5 neural rendering (`cmac_gpu::dlss::nr`): 0 off, 1 on (vodka
+    /// 0.7.7, 2026-12-19).
+    NeuralRendering,
+    /// The size the DLSS 5 model works at, as a part of each side: 1, 0.75,
+    /// 0.5 or 0.25.
+    NeuralRenderingScale,
     /// Live exposure brightness offset in EV (`cmac_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// HDR10 output (`cmac_gpu::hdr`): 0 off, 1 on.
@@ -164,6 +170,8 @@ impl Target {
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
+            Target::NeuralRendering => Some("off"),
+            Target::NeuralRenderingScale => Some("100%"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -206,6 +214,8 @@ impl Target {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -730,6 +740,29 @@ pub const SETTINGS: &[Setting] = &[
     // (LarpCity's v1.3.1 HDR rows, hdr, hdr_paper_white and hdr_peak_nits,
     // are left out in the merge of 2026-12-09: HDR stays removed on both
     // engines, Round 5 R5-5, 2026-12-07. cmac_gpu::hdr::ask_* do nothing.)
+    // DLSS 5 neural rendering (vodka 0.7.7, skuza-oss/vodka,
+    // GPL-3.0-or-later, 2026-12-19): the owner, "we need all optional
+    // stuff in the settings both launcher and f1 menu to enable it".
+    Setting {
+        key: "neural_rendering",
+        page: Page::Picture,
+        label: "Neural Rendering (DLSS 5)",
+        about: "Experimental, off by default. NVIDIA's DLSS 5 model redraws the finished picture. Needs DLSS upscaling and the DLSS 5 component from Ready Check. RTX 50 uses NVIDIA's signed model; RTX 20, 30 and 40 use the community openNR build. Costs frame rate.",
+        target: Target::NeuralRendering,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_scale",
+        page: Page::Picture,
+        label: "Neural Rendering resolution",
+        about: "The size DLSS 5's model works at. Lower is faster but loses fine detail; the picture's own size stays the same.",
+        target: Target::NeuralRenderingScale,
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "frame_generation",
         page: Page::Picture,

@@ -101,6 +101,8 @@ pub mod dlss;
 pub mod dlssfg;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
+/// The Authenticode check DLSS 5 needs (vodka 0.7.7, 2026-12-19).
+pub(crate) mod streamline;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;

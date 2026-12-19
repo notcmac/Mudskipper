@@ -184,6 +184,9 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    // DLSS 5 neural rendering's session marker: a run it took down is not
+    // run with it again until asked (vodka 0.7.7, 2026-12-19).
+    cmac_gpu::dlss::nr::begin_run(temp.with_file_name("nr-session.lock"), crate::header::build_name());
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #96 (2026-12-10): the
     // display and the system kept awake while the title runs, as a pad or a cutscene sends
     // Windows no input; put back when `run` returns or unwinds. `CMAC_KEEP_AWAKE=0` leaves

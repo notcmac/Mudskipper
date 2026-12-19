@@ -402,6 +402,11 @@ fn env_with(
                 .map(|c| c.value)
                 .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
         }
+        // DLSS 5's rows: one of their own values, by its text.
+        Target::NeuralRendering | Target::NeuralRenderingScale => {
+            let t = text.trim();
+            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value)
+        }
         // The frame-rate cap's "uncapped" (or 0): the title's "no limit".
         Target::Field { .. } if s.key == "frame_rate" && (text.trim() == "0" || text.trim().eq_ignore_ascii_case("uncapped")) => {
             Some(0.0)
@@ -554,6 +559,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Upscaler => cmac_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => cmac_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => cmac_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        Target::NeuralRendering => cmac_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
+        Target::NeuralRenderingScale => cmac_gpu::dlss::nr::ask_scale(value),
         Target::Exposure => cmac_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => cmac_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => cmac_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -665,6 +672,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGeneration => cmac_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => cmac_gpu::dlss::status(),
         Target::Sharpening => cmac_gpu::sharpen::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale => cmac_gpu::dlss::nr::status(),
         Target::Exposure => cmac_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         // 2026-12-18: unknown builds retain full travel and keep the player's preferences.
@@ -1442,6 +1450,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1510,6 +1520,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
