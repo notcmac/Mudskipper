@@ -701,6 +701,7 @@
   "launcher.parts.uses.built_in_later": "Carried in mudskipper.exe; unpacked at the first Play.",
   "launcher.parts.uses.engine": "The engine loads it from {0}.",
   "launcher.parts.uses.neither": "Neither engine loads it yet.",
+  "launcher.parts.uses.switch": "Su interruptor: Ajustes > {0} > {1}, y en el juego F1 > {2}.",
   "launcher.parts.verified": "{0} of {1} verified",
     "launcher.passes": "Este inicio pasa: {0}",
     "launcher.perf_overlay.help": "Muestra el panel de rendimiento desde el inicio: Pequeño es una línea (fps, tiempo de fotograma y 1% mín.), Completo el panel entero con tiempos de fotograma, media y mínimos. F3 o F9 lo cambia en el juego en cualquier caso.",

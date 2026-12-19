@@ -393,19 +393,41 @@ impl Row {
         }
     }
 
-    /// Which engine loads it, in a line, with its folder where it is in one.
+    /// Which engine loads it, in a line, with its folder where it is in one,
+    /// and where its switch is where it has one (2026-12-19).
     pub(super) fn used(&self) -> String {
         let folder = match &self.place {
             Place::Folder(dir) => dir.display().to_string(),
             Place::BuiltIn(..) => String::new(),
         };
-        match self.uses {
+        let mut line = match self.uses {
             Uses::Engine if matches!(self.place, Place::BuiltIn(_, None)) => t("launcher.parts.uses.built_in_later").to_owned(),
             Uses::Engine if matches!(self.place, Place::BuiltIn(..)) => t("launcher.parts.uses.built_in").to_owned(),
             Uses::Engine => tf("launcher.parts.uses.engine", &[&folder]),
-            Uses::Neither => t("launcher.parts.uses.neither").to_owned(),
+            Uses::Neither => return t("launcher.parts.uses.neither").to_owned(),
+        };
+        if let Some(place) = switch_place(self.id) {
+            line.push(' ');
+            line.push_str(&place);
         }
+        line
     }
+}
+
+/// Where a component's switch is, in Settings and in the game's F1 menu
+/// (2026-12-19: Ready Check says it on each component's row), by the row's
+/// own name; none for one always used (the Agility SDK, SDL3).
+fn switch_place(id: &str) -> Option<String> {
+    let row = match id {
+        "dlss" | "fsr" => "launcher.fsr_version.label",
+        "dlss-nr" | "dlss-nr-compat" => "launcher.neural.label",
+        "dlss-int8" => "launcher.dlss_int8.label",
+        "xess" => "launcher.xess_fg.label",
+        "streamline" => "launcher.fg_backend.label",
+        "mfg" => "launcher.mfg_unlocker.label",
+        _ => return None,
+    };
+    Some(tf("launcher.parts.uses.switch", &[&t("launcher.heading.upscaling"), &t(row), &t("look.tab.upscaling")]))
 }
 
 /// What the page shows.
@@ -1283,6 +1305,20 @@ mod tests {
         let (rec, opt) = plan(Maker::Other);
         assert_eq!(ids(rec), ["agility", "sdl", "fsr"]);
         assert_eq!(ids(opt), ["xess"]);
+    }
+
+    /// The components audit (2026-12-19): every optional component an engine
+    /// can be told to load says where its switch is; only those no engine
+    /// loads yet say so.
+    #[test]
+    fn each_loaded_component_says_where_its_switch_is() {
+        for p in PACKAGES {
+            let loaded = p.uses == Uses::Engine;
+            assert_eq!(loaded, !matches!(p.id, "dlss-rr" | "dlss-latewarp"), "{}", p.id);
+            assert_eq!(switch_place(p.id).is_some(), loaded && !matches!(p.id, "agility" | "sdl"), "{}", p.id);
+        }
+        let place = switch_place("mfg").unwrap();
+        assert!(place.contains(t("launcher.mfg_unlocker.label")) && place.contains(t("look.tab.upscaling")), "{place}");
     }
 
     /// A component counts as installed where its program files are all in its

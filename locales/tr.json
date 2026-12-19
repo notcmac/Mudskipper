@@ -701,6 +701,7 @@
   "launcher.parts.uses.built_in_later": "Carried in mudskipper.exe; unpacked at the first Play.",
   "launcher.parts.uses.engine": "The engine loads it from {0}.",
   "launcher.parts.uses.neither": "Neither engine loads it yet.",
+  "launcher.parts.uses.switch": "Anahtarı: Ayarlar > {0} > {1}, oyunda F1 > {2}.",
   "launcher.parts.verified": "{0} of {1} verified",
     "launcher.passes": "Bu başlatma şunları geçirir: {0}",
     "launcher.perf_overlay.help": "Performans panelini baştan gösterir: Küçük tek satırdır (kare hızı, kare süresi ve %1 düşük), Tam ise kare süreleri, ortalama ve düşüklerle tüm paneldir. F3 veya F9 oyunda her durumda değiştirir.",

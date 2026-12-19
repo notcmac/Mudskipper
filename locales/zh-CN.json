@@ -701,6 +701,7 @@
   "launcher.parts.uses.built_in_later": "Carried in mudskipper.exe; unpacked at the first Play.",
   "launcher.parts.uses.engine": "The engine loads it from {0}.",
   "launcher.parts.uses.neither": "Neither engine loads it yet.",
+  "launcher.parts.uses.switch": "开关位置：设置 > {0} > {1}，游戏中 F1 > {2}。",
   "launcher.parts.verified": "{0} of {1} verified",
     "launcher.passes": "本次启动传递：{0}",
     "launcher.perf_overlay.help": "从启动起显示性能面板：小为一行（帧率、帧时间和 1% 低帧），完整为整个面板，含帧时间、平均值和低帧。无论如何，游戏中都可用 F3 或 F9 切换。",

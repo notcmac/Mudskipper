@@ -701,6 +701,7 @@
   "launcher.parts.uses.built_in_later": "Carried in mudskipper.exe; unpacked at the first Play.",
   "launcher.parts.uses.engine": "The engine loads it from {0}.",
   "launcher.parts.uses.neither": "Neither engine loads it yet.",
+  "launcher.parts.uses.switch": "Przełącznik: Ustawienia > {0} > {1}, a w grze F1 > {2}.",
   "launcher.parts.verified": "{0} of {1} verified",
     "launcher.passes": "To uruchomienie przekazuje: {0}",
     "launcher.perf_overlay.help": "Pokazuje panel wydajności od startu: Mały to jedna linia (klatki, czas klatki i 1% low), Pełny cały panel z czasami klatek, średnią i lowami. F3 lub F9 przełącza go w grze tak czy inaczej.",

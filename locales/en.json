@@ -701,6 +701,7 @@
   "launcher.parts.uses.built_in_later": "Carried in mudskipper.exe; unpacked at the first Play.",
   "launcher.parts.uses.engine": "The engine loads it from {0}.",
   "launcher.parts.uses.neither": "Neither engine loads it yet.",
+  "launcher.parts.uses.switch": "Its switch: Settings > {0} > {1}, and in the game F1 > {2}.",
   "launcher.parts.verified": "{0} of {1} verified",
     "launcher.passes": "This start passes: {0}",
     "launcher.perf_overlay.help": "Shows the performance panel from the start: Small is one line (frame rate, frame time and 1% low), Full the whole panel with frame times, average and lows. F3 or F9 switches it in the game either way.",
