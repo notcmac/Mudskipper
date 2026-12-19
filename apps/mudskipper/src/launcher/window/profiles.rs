@@ -203,14 +203,16 @@ fn options(key: &str) -> &'static [&'static str] {
         "CMAC_TEXTURE_DETAIL" => &["", "0", "1", "2"],
         // (Max FPS's values last, 2026-12-19: a saved profile keeps the
         // place of each value it has.)
-        "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5", "0.7"],
-        "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4", "0.5", "0.75"],
+        // (Settings' added steps after those, 2026-12-19, for the same reason.)
+        "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5", "0.7", "0.2", "0.3", "0.4", "0.6", "0.9", "1.5"],
+        "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4", "0.5", "0.75", "0", "0.1", "0.25", "0.85", "1.25", "1.5"],
         "CMAC_MOTION_BLUR" => &["", "0", "1", "default"],
-        "CMAC_DLSS_PRESET" => &["", "K", "L", "M"],
-        "CMAC_DS_LIGHTBAR" => &["", "off", "blue", "red", "amber", "magenta", "white"],
+        "CMAC_DLSS_PRESET" => &["", "K", "L", "M", "J", "E", "D", "C", "B", "A"],
+        "CMAC_DS_LIGHTBAR" => &["", "off", "blue", "red", "amber", "magenta", "white", "dynamic"],
         "MUD_DS_LIGHTBAR" => &["", "000000", "0000ff", "red", "amber", "magenta", "white"],
         "CMAC_DS_TRIGGER_STRENGTH" => &["", "strong", "medium", "weak", "off"],
-        "MUD_PROMPTS" | "CMAC_PROMPTS" => &["", "playstation", "xbox"],
+        "MUD_PROMPTS" => &["", "playstation", "xbox"],
+        "CMAC_PROMPTS" => &["", "playstation", "xbox", "keys"],
         "CMAC_GAME_LANGUAGE" => &[
             "", "en", "de", "es", "fr", "pl", "pt-BR", "tr", "zh-CN", "zh-TW", "it", "ru",
         ],

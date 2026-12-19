@@ -156,9 +156,34 @@ pub(crate) const PICTURE: &[Field] = &[
     x("sync_interval", "Sync interval", "Screen refreshes a frame; it sets the frame rate only while uncapped.", Sub::World, &["1", "2", "3", "4"]),
 ];
 
+const FIRST_FOV: &[&str] = &["70", "75", "80", "85", "90", "95", "100", "105", "110", "115", "120"];
+const STICK: &[&str] = &["25%", "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%", "130%", "140%", "150%", "175%", "200%"];
+const STICK_CURVE: &[&str] = &["linear", "quadratic"];
+
+/// 2026-12-19. The player's own F1 rows that vodka 0.8.1's launcher offers
+/// in its Graphics, Display, Game and Controls sections (launcher/src/pages/
+/// settings/sections.ts; skuza-oss/vodka, GPL-3.0-or-later), each a cmac
+/// `settings.ini` key with no switch of its own: kept and handed over as
+/// the Experimental ones are, by cmac's own value names (`cmac-game`
+/// `settings.rs`). The first-person views' widths are a stepper's share of
+/// cmac's 70 to 120 degrees.
+pub(crate) const PLAYER: &[Field] = &[
+    x("vignette", "Vignette", "Darkens the corners of the screen.", Sub::World, SWITCH),
+    x("gamma", "Gamma", "Higher values look darker. The game's own is 15.", Sub::World, &["0", "3", "6", "9", "12", "15", "18", "21", "24", "27", "30"]),
+    x("perf_alerts", "Performance alerts", "Auto warns when video memory, memory or shader building lowers the frame rate. Always shows what holds it back.", Sub::World, &["auto", "always", "off"]),
+    x("rain_fix", "Rain fix", "Brings back missing rain in free roam. Missions and cutscenes keep their own rain.", Sub::World, SWITCH),
+    x("first_person", "First-person view", "Your character's view on foot and in vehicles. F7 switches views while you play. Game build 1.0.2.1 only.", Sub::World, SWITCH),
+    x("fov_first_on_foot", "First-person field of view, on foot", "How wide the first-person view is on foot, in degrees at 16:9.", Sub::World, FIRST_FOV),
+    x("fov_first_vehicle", "First-person field of view, in vehicles", "How wide the first-person view is in a vehicle, in degrees at 16:9.", Sub::World, FIRST_FOV),
+    x("left_stick_sensitivity", "Left stick sensitivity", "Below 100% also lowers movement speed and steering at full tilt.", Sub::World, STICK),
+    x("left_stick_curve", "Left stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
+    x("right_stick_sensitivity", "Right stick sensitivity", "Below 100% also lowers the top turn speed.", Sub::World, STICK),
+    x("right_stick_curve", "Right stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
+];
+
 /// The field of `key`.
 pub(crate) fn field(key: &str) -> Option<&'static Field> {
-    ALL.iter().chain(PICTURE).find(|f| f.key == key)
+    ALL.iter().chain(PICTURE).chain(PLAYER).find(|f| f.key == key)
 }
 
 /// The values kept in `extra` (`ini.<key>=<value>`) that cmac offers, by
@@ -171,6 +196,7 @@ pub(crate) fn chosen(extra: &str) -> Vec<(&'static str, String)> {
         .collect();
     ALL.iter()
         .chain(PICTURE)
+        .chain(PLAYER)
         .filter_map(|f| {
             let (_, v) = kept.iter().rev().find(|(k, _)| k == f.key)?;
             f.values.contains(&v.as_str()).then(|| (f.key, v.clone()))
@@ -223,5 +249,21 @@ mod tests {
         assert_eq!(keys.len(), ALL.len(), "each key once");
         assert!(ALL.iter().all(|f| f.values.len() >= 2 && !f.label.is_empty()));
         assert_eq!(starts("start.stream_budget=4000; start.card_budget=7"), [("stream_budget", "4000".to_owned())]);
+    }
+
+    /// The player's rows are cmac's own keys, each once across every table,
+    /// and are handed over as the others are.
+    #[test]
+    fn player_rows_are_kept_and_handed_over() {
+        let mut keys: Vec<&str> = ALL.iter().chain(PICTURE).chain(PLAYER).map(|f| f.key).collect();
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "each key once");
+        let extra = "ini.perf_alerts=always; ini.left_stick_sensitivity=75%; ini.right_stick_curve=quadratic; ini.gamma=15";
+        assert_eq!(
+            chosen(extra),
+            [("gamma", "15".to_owned()), ("perf_alerts", "always".to_owned()), ("right_stick_curve", "quadratic".to_owned())]
+        );
     }
 }
