@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1918 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1335, diagnostic 281, unclassified 0.
+1919 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1335, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1129,6 +1129,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PRESENT_PACE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/pace.rs, called from host.rs present_planes): with frame generation off, a frame's Present waits until the frame before was shown 0.9 of the average interval between shown frames (or the share given, 0.5 to 1.0), at most 0.4 of it and 12 ms, only while nothing stands in our line behind it and only when the frame before is on the card already; `watch` only measures when frames were shown (the card's copy run and the Present made) and logs their spread by phase every 5 s; off by default, A/B-able (the systems review M1, docs/amd-upgrade/plan-systems.md: heavy frames long and short in turn, p99 50-53 ms on a 29-32 ms mean, 2026-12-10); cmac has no switch of that name (2026-12-10) |
 | `MUD_PRESENT_QUEUE` | - | engine-specific: the AMD engine's swap chain (FFX's or DXGI's) made on a direct queue of its own of high priority (global real-time where Windows allows it), so the pacer's presents of its in-between frames and the game's picture run there, after only the picture's copy, not behind the next frame's lists on the drawing queue; other presents' copies go on the drawing queue as before and are waited for (crates/mudskipper-gpu/src/host/present_queue.rs); a line every 5 s of the time from the Present call to the copy done on each queue; on by default since 2026-12-12 (run 8: the game's frames 21-26 against 33-40 ms with frame generation; nothing changes without it), 0 turns it off, MUD_AB can pick it once on; not with FFX generating the frames itself (MUD_FRAMEGEN_ASYNC off); cmac has no such pacer (2026-12-12, drive D's judder: displayed times 2.7 / 17.5 ms with even presents) |
 | - | `CMAC_PRESENT_RELEASE_SCOPED` | engine-specific: at a present the CMAC Engine forces only the presenting queue past its unmet waits, on unless 0 as in LarpCity (cmac-gpu queue.rs, LarpCity |
+| - | `CMAC_PRESENT_TIMES` | diagnostic |
 | - | `CMAC_PRIORITY_BOOST` | engine-specific: Windows' wake boosts stay on when the title turns them off (cmac-hle placement.rs, vodka); cmac only (2026-12-10) |
 | `MUD_PROBE` | - | diagnostic |
 | `MUD_PROCESS_PRIORITY` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/runtime.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

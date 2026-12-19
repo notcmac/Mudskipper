@@ -18970,6 +18970,14 @@ impl Headline {
     }
 }
 
+/// `CMAC_PRESENT_TIMES=1` (off unless set, 2026-12-19): the intervals line
+/// below also logs every time between presents, for a run's true 1% and
+/// 0.1% lows, without the rest of `CMAC_TRACE_WORK`'s tracing.
+fn present_times() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cmac_core::switch::on("CMAC_PRESENT_TIMES"))
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -19019,7 +19027,7 @@ impl Meter {
         let mut times = std::mem::take(&mut self.intervals);
         // 2026-12-15: retain chronological intervals before the percentile sort.
         // Batch output only on diagnostic runs, never log each present here.
-        if crate::rev3::timing() && !times.is_empty() {
+        if (crate::rev3::timing() || present_times()) && !times.is_empty() {
             tracing::info!("NVIDIA present intervals us {:?}", times);
         }
         if times.len() >= 2 {
