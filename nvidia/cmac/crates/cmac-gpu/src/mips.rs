@@ -359,8 +359,9 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// The new levels' pieces detiled from its buffers: one mask per slice,
+    /// a bit for each level detiled ([`PieceMasks`]).
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -601,7 +602,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -1136,11 +1137,92 @@ pub fn landed(into: Destination, ok: bool) {
             |slices| cpu_image_of(slices, &shape, stream),
         );
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        mark_pieces(&mut c.done, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
     });
+}
+
+/// A change's detiled pieces: one mask per slice, a bit for each level
+/// (layouts have at most 16 levels; a volume uses slice 0). From vodka
+/// 0.8.0 a39824e, after skuza-oss/vodka#2764 by fantastic-candy
+/// (GPL-3.0-or-later), in place of a `BTreeSet` of (level, slice) with a
+/// node per piece (2026-12-19).
+type PieceMasks = Vec<u16>;
+
+/// The most slices a mask is kept for: D3D12's array size limit. A piece
+/// of a slice past it is no slice of a layout, and grows nothing.
+const MASK_SLICES: usize = 2048;
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else { continue };
+        let slice = slice as usize;
+        if slice >= MASK_SLICES {
+            continue;
+        }
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+/// The levels `start..end` as bits. An end of 16 or more takes the top bit
+/// in without wrapping.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+/// The pieces of levels `levels` over `slices` slices that `done` lacks.
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = mask.count_ones() as usize * slices as usize;
+    let present: usize = done.iter().take(slices as usize).map(|bits| (bits & mask).count_ones() as usize).sum();
+    expected - present
+}
+
+#[cfg(test)]
+mod piece_mask_tests {
+    use super::*;
+
+    /// The masks count what a set of (level, slice) counts, over gaps,
+    /// repeats, level 15, levels past 15 and 2048 slices.
+    #[test]
+    fn masks_count_missing_pieces_as_a_set_does() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as u32
+        };
+        for _ in 0..200 {
+            let slices = [1, 4, 6, 2048][next(4) as usize];
+            let (mut masks, mut set) = (PieceMasks::new(), BTreeSet::new());
+            for _ in 0..next(300) {
+                let piece = (next(18), next(slices as u64 + 2));
+                mark_pieces(&mut masks, [piece]);
+                set.insert(piece);
+            }
+            let start = next(16);
+            let end = start + next(18 - start as u64);
+            let mips = end.min(16);
+            let want = (start..mips)
+                .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+                .filter(|p| !set.contains(p))
+                .count();
+            assert_eq!(missing_in_range(&masks, (start, mips), slices), want, "{start}..{mips} x {slices}");
+        }
+        assert_eq!(level_mask((15, 16)), 0x8000);
+        assert_eq!(level_mask((0, 16)), u16::MAX);
+        assert_eq!(level_mask((3, 3)), 0);
+        let mut far = PieceMasks::new();
+        mark_pieces(&mut far, [(0, 5000), (16, 0)]);
+        assert!(far.is_empty());
+    }
 }
 
 /// `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`.
@@ -1658,10 +1740,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == cmac_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
