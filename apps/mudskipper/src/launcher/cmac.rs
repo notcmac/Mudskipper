@@ -913,7 +913,9 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "CMAC_SHARPENING", "the sharpening chosen");
     // Detail distance (2026-12-19, players on RTX 40 cards: "lots of pop in
     // ... trees and foliage ... cars", shadows loading in beside a fast
-    // car): the game's own distances, or further ([`draw_settings`]).
+    // car): the game's own distances, or further ([`draw_settings`]). The
+    // game's own by default since later that day, as vodka 0.8.1
+    // (skuza-oss/vodka, GPL-3.0-or-later) leaves them: High still popped in.
     for (key, value) in draw_settings(c.draw) {
         to_menu(key, value, "", "the detail distance chosen");
     }

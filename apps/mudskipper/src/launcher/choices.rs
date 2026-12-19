@@ -190,7 +190,15 @@ pub(super) const CONSOLE_GRAPHICS: usize = 2;
 /// `defaults` (since 2026-12-10; a file without it was saved under the
 /// defaults before), which [`graphics_moved_once`] reads. Dates compare as
 /// text.
-const DEFAULTS_OF: &str = "2026-12-12";
+const DEFAULTS_OF: &str = "2026-12-19";
+
+/// Whether a saved file's Detail distance moves to Console on reading: held
+/// at High, the old default, and saved under the defaults before Console
+/// became the default ([`DRAW`], 2026-12-19). One move: a file saved since
+/// says so ([`DEFAULTS_OF`]), and what it holds stands.
+fn draw_moved_once(saved: Option<&str>, defaults: Option<&str>) -> bool {
+    saved == Some(DRAW[1].0) && defaults.is_none_or(|d| d < "2026-12-19")
+}
 
 /// Whether a saved file's graphics move to the game's own levels (the
 /// Series X ones) on reading: held at the old default, medium, and saved
@@ -204,8 +212,17 @@ fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>)
 /// How far the game draws its detail where the NVIDIA engine plays (`nv_draw`;
 /// 2026-12-19, players on RTX 40 cards: trees, grass, cars and props popping
 /// in, and their shadows with them). Console is the game's own distances;
-/// High and Ultra push them out ([`super::cmac::draw_settings`]). High by
-/// default.
+/// High and Ultra push them out ([`super::cmac::draw_settings`]).
+///
+/// Console by default since 2026-12-19 (the owner: "even in my custom runs
+/// there is still bad pop in", on High, beside vodka 0.8.1 with none). Vodka
+/// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) writes none of these eight
+/// fields by default, so the title runs at its own values (the "own values"
+/// line of a play log): object and grass distance 1, small-object cull 1,
+/// trees and imposters medium, two high-detail cars, texture streaming medium
+/// at five upgrades a frame. High asked the console-tuned streamer for half
+/// again the distance (about 2.25 times the area) and twice the upgrades, and
+/// the LOD hold forced 1.5 over the 1.0 the title's LOD start-up stores.
 pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "High"), ("ultra", "Ultra")];
 
 /// DLSS 5 neural rendering where the NVIDIA engine plays on an RTX card
@@ -323,7 +340,8 @@ pub(super) struct Choices {
     pub mfg_unlocker: bool,
     /// DLSS INT8 acceleration ([`INT8`]): 0 off.
     pub int8: usize,
-    /// Draw distance ([`DRAW`]): 1, High, by default.
+    /// Draw distance ([`DRAW`]): 0, Console, by default (2026-12-19; High
+    /// before).
     pub draw: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
@@ -680,7 +698,7 @@ impl Default for Choices {
             fg_backend: 0,
             mfg_unlocker: false,
             int8: 0,
-            draw: 1,
+            draw: 0,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
             cap: UNCAPPED.into(),
@@ -978,6 +996,12 @@ impl Choices {
         // Cmac's sharpening (2026-12-13: in the menu's file before, as the
         // AMD engine's, which has none since).
         c.draw = own.get("nv_draw").and_then(|v| DRAW.iter().position(|(k, _)| k == v)).unwrap_or(c.draw);
+        // High, the old default, moves once to Console, the default since
+        // 2026-12-19 ([`draw_moved_once`]); the F1 menu's eight fields follow
+        // at the next Play, as the choice handed on changed.
+        if draw_moved_once(own.get("nv_draw").map(String::as_str), own.get("defaults").map(String::as_str)) {
+            c.draw = 0;
+        }
         c.neural = own.get("nv_neural").and_then(|v| NEURAL.iter().position(|(k, _)| k == v)).unwrap_or(c.neural);
         // The optional components' rows (2026-12-19, the components audit).
         c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
@@ -1559,7 +1583,15 @@ mod tests {
         assert!(graphics_moved_once(&ours, Some("medium"), Some("2026-12-10")), "Mudskipper's medium of before");
         assert!(!graphics_moved_once(&ours, Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
         assert!(!graphics_moved_once(&ours, Some("high"), Some("2026-12-10")), "chosen: stands");
-        assert!(nvidia.own().contains("\ndefaults=2026-12-12\n"));
+        assert!(nvidia.own().contains(&format!("\ndefaults={DEFAULTS_OF}\n")));
+        // Detail distance (2026-12-19): Console by default, High of before
+        // moved once, a choice saved since kept.
+        assert_eq!(Choices::default().draw, 0);
+        assert!(draw_moved_once(Some("high"), None));
+        assert!(draw_moved_once(Some("high"), Some("2026-12-12")));
+        assert!(!draw_moved_once(Some("high"), Some(DEFAULTS_OF)), "saved since: stands");
+        assert!(!draw_moved_once(Some("ultra"), Some("2026-12-12")), "chosen: stands");
+        assert!(!draw_moved_once(None, None));
         // (Mud's Larp-on-AMD case left out: that choice is gone since
         // 2026-12-11, 5428f6e.)
         // Read back where Mudskipper plays: the launcher's file or F1's
