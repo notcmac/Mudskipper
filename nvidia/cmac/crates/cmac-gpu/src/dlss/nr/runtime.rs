@@ -3,7 +3,7 @@ mod caller;
 mod digest;
 mod direct;
 
-use super::{Host, Map, OnceLock, succeeded};
+use super::{Host, Map, succeeded};
 use crate::dlss::{CreateFeature, DestroyParams, EvaluateFeature, Ngx, ReleaseFeature};
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -555,11 +555,20 @@ fn discover(host: &Host) -> Result<Selection, &'static str> {
 fn selection(host: &Host) -> Result<&'static Selection, &'static str> {
     // Keep the checked paths pinned for delayed loads and subsequent toggles.
     // The direct device session, in contrast, lives only until fence retirement.
-    static CHECK: OnceLock<Result<Selection, &'static str>> = OnceLock::new();
-    CHECK
-        .get_or_init(|| discover(host))
-        .as_ref()
-        .map_err(|e| *e)
+    // A found selection is kept for the run. A refusal is kept only until
+    // [`forget_refusal`], when DLSS 5 is turned on again in F1 (2026-12-19).
+    let mut check = CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    *check.get_or_insert_with(|| discover(host).map(|s| &*Box::leak(Box::new(s))))
+}
+
+static CHECK: std::sync::Mutex<Option<Result<&'static Selection, &'static str>>> = std::sync::Mutex::new(None);
+
+/// Lets the next [`check`] look again after a refusal; a found selection stays.
+pub(super) fn forget_refusal() {
+    let mut check = CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(*check, Some(Err(_))) {
+        *check = None;
+    }
 }
 
 pub(super) fn check(host: &Host) -> Result<&'static Evidence, &'static str> {
@@ -1093,7 +1102,7 @@ mod tests {
         std::fs::remove_dir(program).unwrap();
         assert!(matches!(compatibility(&root), Err(BAD_HASH)));
         for why in [MISSING, BAD_HASH] {
-            let status = super::super::failure_status(why);
+            let status = super::super::failure_status(why, false);
             assert!(status.contains("Get Runtimes") && status.len() <= 74);
         }
         std::fs::remove_file(dll).unwrap();
