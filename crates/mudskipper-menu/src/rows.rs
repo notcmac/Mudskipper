@@ -185,7 +185,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // NVIDIA card since 2026-12-09, cmac's menu decides).
             // 2026-12-18: display the filter beside the sharpening amount,
             // and keep native anti-aliasing with the image reconstruction options.
-            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+fsr_version"]),
+            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+fsr_version", "neural_rendering", "neural_rendering_scale"]),
             // The frames rows on the Upscaling page (2026-12-09, the user: "put
             // all of the frames section in upscaling"), multi-frame generation
             // on RTX 30/40 under the frame generator with no heading of its own
