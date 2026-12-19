@@ -10841,8 +10841,13 @@ impl Host {
         };
         let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
         if total > 0 {
+            // The alias pool's new tile mappings (`crate::poolheap`, `CMAC_ALIAS_TILED`): ahead of
+            // uploads into its reserved copies, the copy queue behind them.
+            let mapped = crate::poolheap::send(self);
             if !pieces.is_empty() {
                 crate::sparse::send(self);
+            }
+            if mapped || !pieces.is_empty() {
                 self.copies_behind_tiles();
             }
             let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(total);
@@ -10983,6 +10988,10 @@ impl Host {
         }
         let (owned, up): (Vec<_>, Vec<_>) = owned.into_iter().partition(|send| send.copy.readback().is_some());
         if !up.is_empty() {
+            // As in `small_and_heap_send`: the alias pool's new tile mappings first.
+            if crate::poolheap::send(self) {
+                self.copies_behind_tiles();
+            }
             let zeros = self.zeros();
             let mut copies: Vec<CopyUp> = Vec::with_capacity(up.len());
             for send in &up {
@@ -14615,6 +14624,11 @@ impl Host {
         // ahead of this submission's lists, then the slots the events wrote.
         timing16.enter(7);
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
+        // The alias pool's new tile mappings (`crate::poolheap`, `CMAC_ALIAS_TILED`) ahead of copies into
+        // its textures.
+        if crate::poolheap::send(self) {
+            self.copies_behind_tiles();
+        }
         self.texture_send(this_submission);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
@@ -14678,6 +14692,8 @@ impl Host {
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
+        // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
+        crate::poolheap::send(self);
         if let (Some(signalling), Some(mapping)) = (signalling, mapping) {
             timing16.also(crate::prep_timeline::SIGNAL_US, (mapping - signalling).as_micros() as u64);
             timing16.also(crate::prep_timeline::SPARSE_US, mapping.elapsed().as_micros() as u64);
@@ -23814,6 +23830,33 @@ impl Host {
             Ok(()) => buffer,
             Err(error) => {
                 tracing::warn!(%error, size, placed = placement.is_some(), "host buffers: no GPU-owned title buffer");
+                None
+            }
+        }
+    }
+
+    /// [`Host::owned_title_buffer`]'s buffer reserved, its memory the tiles
+    /// its caller maps (`crate::poolheap::map`; `CMAC_ALIAS_TILED`, from
+    /// vodka 0.7.7, larpcity/larp #5693).
+    pub(crate) fn owned_title_buffer_reserved(&self, size: u64) -> Option<ID3D12Resource> {
+        let device = self.device.cast::<ID3D12Device10>().ok()?;
+        let desc = crate::poolheap::buffer_desc(size);
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: a plain reserved buffer; the out pointer is ours.
+        let made = unsafe {
+            device.CreateReservedResource2(
+                &desc,
+                D3D12_BARRIER_LAYOUT_UNDEFINED,
+                None,
+                None::<&ID3D12ProtectedResourceSession>,
+                None,
+                &mut buffer,
+            )
+        };
+        match made {
+            Ok(()) => buffer,
+            Err(error) => {
+                tracing::warn!(%error, size, "host buffers: no reserved GPU-owned title buffer");
                 None
             }
         }
