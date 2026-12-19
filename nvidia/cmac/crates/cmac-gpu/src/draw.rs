@@ -4595,8 +4595,15 @@ impl State {
         self.targets.clear();
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
+        // Ray Reconstruction's G-buffer watch (`crate::rr::gbuffer`; vodka
+        // 0.8.1 `targets_viewed`, 2026-12-19): only while it is asked.
+        let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
+        let mut gb_slots: Vec<(usize, u32)> = Vec::new();
         for record in &self.target_views {
             let Some(texture) = crate::resource::host_resource(record.resource) else {
+                if collect_rr {
+                    gb_slots.push((0, 0));
+                }
                 // A typed null view (or a target without a host copy) still
                 // takes its slot: left out, the next live target would move
                 // into it and the pixel shader's outputs reach the wrong
@@ -4611,21 +4618,34 @@ impl State {
                 }
                 continue;
             };
+            let desc = record.desc();
+            if collect_rr {
+                gb_slots.push((record.resource as usize, desc.as_ref().map_or(0, |d| d.Format.0 as u32)));
+            }
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
-            rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), record.desc().as_ref()));
+            rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), desc.as_ref()));
         }
         self.depth = 0;
         self.depth_state = DEPTH_WRITE;
+        let mut gb_depth_fmt = 0u32;
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
-            self.depth_state = depth_state(texture, record.depth_desc().as_ref());
+            let dd = record.depth_desc();
+            gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
+            self.depth_state = depth_state(texture, dd.as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
-            Some(host.dsv(texture, record.depth_desc().as_ref()))
+            Some(host.dsv(texture, dd.as_ref()))
         });
+        if collect_rr {
+            // Missing records and unrepresentable null views shift the host slots:
+            // still shown to a probe, never used as a mapped pass.
+            let complete = rtvs.len() == self.target_handles.len();
+            crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt, complete);
+        }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made. (State alone:
         // `crate::rec`.)

@@ -2435,6 +2435,37 @@ fn shape_of(
     [u32::from(desc.MipLevels).max(1), slices.max(1), u32::from(info.PlaneCount).max(1)]
 }
 
+/// Keeps a title texture referenced until dropped (vodka 0.8.1
+/// `resource.rs`, skuza-oss/vodka, GPL-3.0-or-later; Ray Reconstruction's
+/// guides, `crate::rr`, 2026-12-19).
+pub(crate) struct Held(This);
+
+// SAFETY: `This` is a synchronized refcounted title resource address.
+unsafe impl Send for Held {}
+
+impl Held {
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        resource_release(self.0);
+    }
+}
+
+/// Pins a live title texture at `address` if it is still registered in [`TEXTURES`].
+pub(crate) fn held_texture(address: usize) -> Option<Held> {
+    if address == 0 {
+        return None;
+    }
+    let all = textures();
+    let this = address as This;
+    // SAFETY: a registered texture cannot finish dropping while this table is locked.
+    (all.contains(&address) && unsafe { object::add_ref_alive(this) }).then_some(Held(this))
+}
+
 /// How many textures placed in title memory currently have an active resource.
 pub(crate) fn placed_textures() -> u64 {
     PLACED_COUNT.load(std::sync::atomic::Ordering::Relaxed) as u64
