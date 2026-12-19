@@ -1777,6 +1777,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                         // two while a worker makes it ([`goes_without`]).
                         if !goes_without(p.is_async_geometry(), wait_all_graphics()) {
                             wait_for(p, frame);
+                        } else if let Some(budget) = geometry_wait_budget()
+                            && wait_geometry(p, frame, budget)
+                        {
+                            // Made within the frame's short wait: drawn now, no pop-in.
                         } else if !ASYNC_TOLD.swap(true, Ordering::Relaxed) {
                             tracing::info!(
                                 frame,
@@ -1828,6 +1832,89 @@ fn wait_all_graphics() -> bool {
         tracing::info!(on, "pipelines: depth-tested geometry draws wait for their pipeline (CMAC_WAIT_PIPELINES)");
         on
     })
+}
+
+/// The default of [`geometry_wait_budget`]: 8 ms of a frame, in total.
+const GEOMETRY_WAIT_DEFAULT: Duration = Duration::from_millis(8);
+/// The most [`geometry_wait_budget`] takes, so a typo cannot hold frames.
+const GEOMETRY_WAIT_MOST: Duration = Duration::from_millis(100);
+
+/// How long, in total across a frame's draws, depth-tested geometry waits for
+/// pipelines being made before it goes without them ([`goes_without`]):
+/// `CMAC_PIPELINE_WAIT_MS`, 8 ms unset, `0` none (vodka 0.8.1's skip at once).
+/// A pipeline made again from its blob takes a few milliseconds and is drawn
+/// in its first frame; only a slow new compile is skipped for a frame or two.
+/// The owner saw distant trees pop in at night with no wait at all
+/// (2026-12-19). Runtime only: no pipeline or shader changes.
+fn geometry_wait_budget() -> Option<Duration> {
+    static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let budget = parse_geometry_wait(std::env::var("CMAC_PIPELINE_WAIT_MS").ok().as_deref());
+        tracing::info!(
+            budget_ms = budget.map_or(0, |d| d.as_millis() as u64),
+            "pipelines: depth-tested geometry waits this long per frame for pipelines being made, then goes \
+             without them (CMAC_PIPELINE_WAIT_MS)"
+        );
+        budget
+    })
+}
+
+/// `CMAC_PIPELINE_WAIT_MS` as [`geometry_wait_budget`] reads it: unset or not
+/// a number, the default; `0`, none; else that many ms, at most 100.
+fn parse_geometry_wait(raw: Option<&str>) -> Option<Duration> {
+    match raw.map(str::trim).map(str::parse::<u64>) {
+        Some(Ok(0)) => None,
+        Some(Ok(ms)) => Some(Duration::from_millis(ms).min(GEOMETRY_WAIT_MOST)),
+        None | Some(Err(_)) => Some(GEOMETRY_WAIT_DEFAULT),
+    }
+}
+
+/// What depth-tested geometry has waited of the newest frame's budget.
+static GEOMETRY_SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
+
+/// Waits for a worker to make `p` while the frame's geometry budget lasts
+/// (shared by every thread and draw of the frame, [`run_with_frame_budget`]);
+/// never makes it here. Whether it is made.
+fn wait_geometry(p: &Pending, frame: u64, budget: Duration) -> bool {
+    let _zone = cmac_tracy::zone!("pipeline: geometry wait");
+    run_with_frame_budget(&GEOMETRY_SPENT, budget, frame, |left| until_made(p, left));
+    p.made.get().is_some()
+}
+
+#[cfg(test)]
+#[test]
+fn the_geometry_wait_is_8_ms_unless_set_and_none_at_0() {
+    assert_eq!(parse_geometry_wait(None), Some(Duration::from_millis(8)));
+    assert_eq!(parse_geometry_wait(Some("x")), Some(Duration::from_millis(8)));
+    assert_eq!(parse_geometry_wait(Some(" 0 ")), None);
+    assert_eq!(parse_geometry_wait(Some("3")), Some(Duration::from_millis(3)));
+    assert_eq!(parse_geometry_wait(Some("5000")), Some(Duration::from_millis(100)));
+}
+
+/// The geometry budget is one for the whole frame: draws after it is spent
+/// get nothing, a new frame starts it afresh, and time not used is given back.
+#[cfg(test)]
+#[test]
+fn the_geometry_wait_is_shared_by_the_frames_draws() {
+    let spent: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
+    let budget = Duration::from_millis(8);
+    let mut given = Vec::new();
+    // A draw whose pipeline is made at once gives the budget back.
+    run_with_frame_budget(&spent, budget, 1, |left| given.push(left));
+    // One that waits the whole budget spends it.
+    run_with_frame_budget(&spent, budget, 1, |left| {
+        given.push(left);
+        std::thread::sleep(left);
+    });
+    // The frame's next draw gets nothing: `f` is not called.
+    run_with_frame_budget(&spent, budget, 1, |left| given.push(left));
+    // An older frame's draw gets nothing either; a new frame has it whole.
+    run_with_frame_budget(&spent, budget, 0, |left| given.push(left));
+    run_with_frame_budget(&spent, budget, 2, |left| given.push(left));
+    assert_eq!(given.len(), 3, "{given:?}");
+    assert_eq!(given[0], budget);
+    assert!(given[1] > Duration::from_millis(7), "{given:?}");
+    assert_eq!(given[2], budget);
 }
 
 #[cfg(test)]
