@@ -102,7 +102,10 @@ const PENDING: u64 = 1;
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static NEEDS_CLEANUP: AtomicBool = AtomicBool::new(false);
-static GIVEN_UP: OnceLock<String> = OnceLock::new();
+// Why NR stopped: a refusal F1 can retry by turning it on again (2026-12-19),
+// or a session-marker problem that lasts for the run.
+static GIVEN_UP: Mutex<Option<String>> = Mutex::new(None);
+static GIVEN_UP_FOR_GOOD: OnceLock<String> = OnceLock::new();
 static ACTIVE_SCALE: AtomicU32 = AtomicU32::new(0);
 static BUSY: AtomicU64 = AtomicU64::new(0);
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
@@ -228,7 +231,7 @@ pub fn begin_run(marker: PathBuf, build: &'static str) {
         Ok(mut run) => {
             match run.start() {
                 Ok(true) => {}
-                Ok(false) => give_up("Previous NR session was interrupted".into()),
+                Ok(false) => give_up_for_good("Previous NR session was interrupted".into()),
                 Err(e) => session_error("Cannot check the NR session marker", e),
             }
             let _ = RUN.set(Mutex::new(run));
@@ -241,7 +244,7 @@ fn session_error(reason: &str, e: io::Error) {
     let detail = e
         .raw_os_error()
         .map_or_else(|| e.to_string(), |code| format!("error {code}"));
-    give_up(format!("{reason} ({detail})"));
+    give_up_for_good(format!("{reason} ({detail})"));
 }
 
 /// No presenter, fence or driver waits on the exit path. Serialize with
@@ -259,7 +262,11 @@ pub fn clean_exit(code: u32) {
 
 pub fn ask(on: Option<bool>) {
     if on.unwrap_or(false) {
-        let _ = EPOCH.compare_exchange(0, PENDING, Relaxed, Relaxed);
+        // Turned on from off: a refusal is looked at again (2026-12-19).
+        if EPOCH.compare_exchange(0, PENDING, Relaxed, Relaxed).is_ok() {
+            held(&GIVEN_UP).take();
+            runtime::forget_refusal();
+        }
     } else {
         EPOCH.store(0, Relaxed);
         ACTIVE_SCALE.store(0, Relaxed);
@@ -385,21 +392,25 @@ fn feature_creation_error(result: u32) -> String {
     format!("NR {result:#x}. Check driver and Get Runtimes")
 }
 
-fn failure_status(why: &str) -> String {
+fn failure_status(why: &str, for_good: bool) -> String {
     // One 74-column F10 row. Long driver errors remain in the local log.
-    let message = format!("{why}. Restart to retry.");
+    let retry = if for_good { "Restart to retry." } else { "Turn off and on to retry." };
+    let message = format!("{why}. {retry}");
     if message.chars().count() <= 74 {
         message
     } else {
-        "Unavailable. See local log for details. Restart to retry.".into()
+        format!("Unavailable. See local log for details. {retry}")
     }
 }
 
 /// The latest frame determines status. A cumulative count cannot establish
 /// that a new resolution or a resumed scene actually evaluated.
 pub fn status() -> String {
-    if let Some(why) = GIVEN_UP.get() {
-        return failure_status(why);
+    if let Some(why) = GIVEN_UP_FOR_GOOD.get() {
+        return failure_status(why, true);
+    }
+    if let Some(why) = held(&GIVEN_UP).as_deref() {
+        return failure_status(why, false);
     }
     if !asked() {
         return String::new();
@@ -436,12 +447,29 @@ fn suspend() {
     ACTIVE_SCALE.store(0, Relaxed);
 }
 
-/// Ends neural rendering for the run, saying why once.
+/// Stops neural rendering, saying why once, until it is turned on again in
+/// F1 ([`ask`]). Before 2026-12-19 every stop lasted for the run, so turning
+/// it on mid-game could never retry.
 fn give_up(why: String) {
     suspend();
-    if GIVEN_UP.set(why.clone()).is_ok() {
+    let mut given = held(&GIVEN_UP);
+    if given.is_none() {
+        tracing::warn!("DLSS neural rendering: off until it is turned on again: {why}");
+        *given = Some(why);
+    }
+}
+
+/// Ends neural rendering for the run: the session marker that guards
+/// against a crashed session (#3123) could not be kept.
+fn give_up_for_good(why: String) {
+    suspend();
+    if GIVEN_UP_FOR_GOOD.set(why.clone()).is_ok() {
         tracing::warn!("DLSS neural rendering: off for the rest of the run: {why}");
     }
+}
+
+fn given_up() -> bool {
+    GIVEN_UP_FOR_GOOD.get().is_some() || held(&GIVEN_UP).is_some()
 }
 
 /// How our passes read and write the title's picture.
@@ -1297,7 +1325,7 @@ pub(crate) fn present(
     size: [u32; 2],
     format: DXGI_FORMAT,
 ) -> Option<Arc<HostTexture>> {
-    if !asked() || CLOSED.load(Relaxed) || GIVEN_UP.get().is_some() || !crate::dlss::on() {
+    if !asked() || CLOSED.load(Relaxed) || given_up() || !crate::dlss::on() {
         if NEEDS_CLEANUP.load(Relaxed) || PAUSE.load(Relaxed) != 0 {
             let mut presenter = held(&STATE);
             if let Some(recovery) = &mut presenter.recovery {
@@ -1500,7 +1528,7 @@ fn evaluate(
         // has run, so this frame is shown as it is.
         if s.session.is_none() {
             let Some(run) = RUN.get() else {
-                return give_up("Cannot own the NR session lock".into());
+                return give_up_for_good("Cannot own the NR session lock".into());
             };
             if let Err(e) = held(run).arm(&evidence.describe()) {
                 return session_error("Cannot persist the NR session marker", e);
@@ -2077,13 +2105,15 @@ mod tests {
 
     #[test]
     fn feature_rejection_keeps_the_code_and_guidance_in_one_f10_row() {
-        let message = failure_status(&feature_creation_error(0xbad00001));
+        let message = failure_status(&feature_creation_error(0xbad00001), false);
         assert_eq!(
             message,
-            "NR 0xbad00001. Check driver and Get Runtimes. Restart to retry."
+            "NR 0xbad00001. Check driver and Get Runtimes. Turn off and on to retry."
         );
         assert!(message.chars().count() <= 74);
-        assert!(failure_status(&"x".repeat(56)).contains("local log"));
+        assert!(failure_status(&"x".repeat(56), false).contains("local log"));
+        assert!(failure_status(&"x".repeat(56), false).chars().count() <= 74);
+        assert!(failure_status("Previous NR session was interrupted", true).ends_with("Restart to retry."));
     }
 
     #[test]

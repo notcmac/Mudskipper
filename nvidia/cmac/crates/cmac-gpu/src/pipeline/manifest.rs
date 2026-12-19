@@ -364,6 +364,10 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
 /// data packs turned off (`CMAC_NO_ADDONS`, `cmac_hle` `addon_data`). Which files the title reads and what is
 /// logged, never a pipeline's description; listed so that a test run with one set keeps the manifest.
 const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"];
+/// Nor do DLSS 5 neural rendering's runtime folders (`crate::dlss::nr`, 2026-12-19): where NGX looks
+/// for its signed runtime and the openNR one, never a title pipeline. The launcher passes them on
+/// every RTX card where they are installed, chosen or not, so F1 can turn DLSS 5 on mid-game.
+const RUNTIME_ONLY_NR: [&str; 2] = ["CMAC_NR_PATH", "CMAC_NR_COMPAT_PATH"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -946,6 +950,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
         // (The file trace and add-on data packs, 2026-12-19.)
         && !RUNTIME_ONLY_ADDON_DATA.contains(&key.as_str())
+        // (DLSS 5's runtime folders, 2026-12-19.)
+        && !RUNTIME_ONLY_NR.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1305,6 +1311,7 @@ mod tests {
             .chain(RUNTIME_ONLY_HOST18)
             // (2026-12-19.)
             .chain(RUNTIME_ONLY_ADDON_DATA)
+            .chain(RUNTIME_ONLY_NR)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
