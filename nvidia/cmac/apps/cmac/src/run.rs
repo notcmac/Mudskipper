@@ -103,6 +103,15 @@ pub fn run(
     );
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     cmac_hle::modules::files::mount_at('G', title_dir);
+    // The player's add-on data packs over `G:`, read-only, before the title
+    // runs (2026-12-19, `cmac_hle::modules::addon_data`; `CMAC_NO_ADDONS=1`
+    // mounts none). A preload pass runs with the game's own files, as it
+    // runs without mods.
+    if std::env::var("CMAC_PRELOAD").as_deref() != Ok("1") {
+        for line in cmac_hle::modules::addon_data::mount(title_dir) {
+            println!("add-on data    {line}");
+        }
+    }
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     cmac_hle::modules::files::mount_at('T', &temp);
     cmac_hle::runtime::set_title(cmac_hle::runtime::Title { storage, ..title });
