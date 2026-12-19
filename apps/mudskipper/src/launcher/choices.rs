@@ -280,6 +280,10 @@ pub(super) struct Choices {
     /// NVIDIA DLSS in place of FSR's upscaling (`MUD_DLSS`), on an NVIDIA
     /// RTX card only; FSR 3.1 stays where DLSS cannot (its files missing).
     pub dlss: bool,
+    /// Intel XeSS upscaling in place of DLSS or FSR where cmac plays
+    /// (`nv_xess_sr`, `CMAC_UPSCALER=xess`; vodka 0.8.1's XeSS upscaler,
+    /// 2026-12-19), with the XeSS component from Ready Check.
+    pub xess_sr: bool,
     /// The maker of the PC's card ([`Maker::of_this_pc`]; not saved): which
     /// upscalers are offered.
     pub maker: Maker,
@@ -672,6 +676,7 @@ impl Default for Choices {
             sharpen: 0,
             neural: 0,
             xess_fg: 0,
+            xess_sr: false,
             fg_backend: 0,
             mfg_unlocker: false,
             int8: 0,
@@ -978,6 +983,7 @@ impl Choices {
         c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
         c.fg_backend = own.get("nv_fg_backend").and_then(|v| FG_BACKEND.iter().position(|(k, _)| k == v)).unwrap_or(c.fg_backend);
         c.mfg_unlocker = on("nv_mfg_unlocker", c.mfg_unlocker);
+        c.xess_sr = on("nv_xess_sr", c.xess_sr);
         c.int8 = own.get("nv_dlss_int8").and_then(|v| INT8.iter().position(|(k, _)| k == v)).unwrap_or(c.int8);
         c.sharpen = own.get("nv_sharpen").and_then(|v| SHARPEN.iter().position(|(k, _)| k == v)).unwrap_or(c.sharpen);
         c.antilag = own.get("amd_antilag").map_or(c.antilag, |v| v.trim() == ANTILAG[1].0);
@@ -1120,6 +1126,7 @@ impl Choices {
             ("nv_xess_fg", XESS_FG[self.xess_fg.min(XESS_FG.len() - 1)].0),
             ("nv_fg_backend", FG_BACKEND[self.fg_backend.min(FG_BACKEND.len() - 1)].0),
             ("nv_mfg_unlocker", bit(self.mfg_unlocker)),
+            ("nv_xess_sr", bit(self.xess_sr)),
             ("nv_dlss_int8", INT8[self.int8.min(INT8.len() - 1)].0),
             ("nv_draw", DRAW[self.draw.min(DRAW.len() - 1)].0),
             // AMD Anti-Lag 2 where cmac plays on an AMD card (2026-12-10).
@@ -1895,6 +1902,7 @@ mod tests {
             sharpen: 3,
             neural: 0,
             xess_fg: 2,
+            xess_sr: true,
             fg_backend: 1,
             mfg_unlocker: true,
             int8: 3,

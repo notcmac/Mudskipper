@@ -976,6 +976,14 @@ fn colour(rgb: u32) -> COLORREF {
     (rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16
 }
 
+/// Whether the upscaler row offers Intel XeSS (vodka 0.8.1's XeSS upscaler,
+/// 2026-12-19): where cmac plays, with the XeSS component Ready Check
+/// installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it
+/// the row's line points to Ready Check (`settings::catalog::why`).
+pub(super) fn xess_sr_offered(c: &Choices) -> bool {
+    super::cmac::chosen(c) && super::addons::installed("xess").is_some()
+}
+
 /// The texts a [`Kind::Step`] goes through, and which is shown.
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
@@ -984,7 +992,14 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // user: "make the upscaler say this, 1 is naitive, 2 is performace 3
         // is balanced etc etc").
         What::Fsr if !c.plays_mudskipper() => (
-            NV_LADDER.iter().map(|&p| fsr_label(p, c.output_in_effect(), c.uses_dlss())).collect(),
+            NV_LADDER
+                .iter()
+                .map(|&p| {
+                    let label = fsr_label(p, c.output_in_effect(), c.uses_dlss());
+                    // XeSS chosen (2026-12-19): its name on the profiles.
+                    if c.xess_sr && xess_sr_offered(c) { label.replacen(if c.uses_dlss() { "DLSS" } else { "FSR" }, "XeSS", 1) } else { label }
+                })
+                .collect(),
             NV_LADDER.iter().position(|&p| p == c.fsr).unwrap_or(NV_LADDER.len() - 1),
         ),
         // Frame generation in one row, the frames shown to each of the
@@ -1007,16 +1022,26 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             let n = profiles_for(c);
             ((0..n).map(|at| fsr_label(at, c.output_in_effect(), c.uses_dlss())).collect(), c.fsr.min(n - 1))
         }
-        What::FsrVersion => match c.maker {
-            Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
-            Maker::NvidiaRtx => {
-                let ready = mudskipper_hle::modules::dlss::folder()
-                    .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
-                let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
-                fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
+        What::FsrVersion => {
+            let (mut names, at) = match c.maker {
+                Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
+                Maker::NvidiaRtx => {
+                    let ready = mudskipper_hle::modules::dlss::folder()
+                        .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
+                    let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
+                    fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
+                }
+                Maker::Other => fixed(&["FSR 3.1"], 0),
+            };
+            // Intel XeSS last, where cmac plays with Ready Check's XeSS
+            // (vodka 0.8.1's XeSS upscaler, 2026-12-19).
+            if !xess_sr_offered(c) {
+                return (names, at);
             }
-            Maker::Other => fixed(&["FSR 3.1"], 0),
-        },
+            names.push("XeSS".to_owned());
+            let at = if c.xess_sr { names.len() - 1 } else { at };
+            (names, at)
+        }
         What::FramegenTimes => fixed(&["2x", "3x", "4x"], usize::from(c.framegen_times.clamp(2, 4) - 2)),
         What::Output => {
             let mut names: Vec<String> = OUTPUTS.iter().map(|(_, name)| shown(name).to_owned()).collect();
@@ -1083,11 +1108,18 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
         What::AntiLag => c.antilag = at == 1,
         What::PerfOverlay => c.perf_overlay = at.min(PERF_OVERLAY.len() - 1),
-        What::FsrVersion => match c.maker {
-            Maker::Amd => c.fsr4 = at == 0,
-            Maker::NvidiaRtx => c.dlss = at == 0,
-            Maker::Other => {}
-        },
+        What::FsrVersion => {
+            // XeSS is the one after the maker's ([`xess_sr_offered`]).
+            let makers = if c.maker == Maker::Other { 1 } else { 2 };
+            c.xess_sr = xess_sr_offered(c) && at >= makers;
+            if !c.xess_sr {
+                match c.maker {
+                    Maker::Amd => c.fsr4 = at == 0,
+                    Maker::NvidiaRtx => c.dlss = at == 0,
+                    Maker::Other => {}
+                }
+            }
+        }
         What::FramegenTimes => c.framegen_times = 2 + at.min(2) as u8,
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
         What::MediumGraphics => c.graphics = at.min(GRAPHICS.len() - 1),

@@ -1439,6 +1439,7 @@ CMAC_STREAM_SMALL_KEEP engine-specific: streaming categories of 32 MiB or less k
 CMAC_SWAP_BUFFERS engine-specific: cmac's swap-chain buffer count, 3 while frame generation is asked for, else 2 (cmac-gpu host.rs, larp-amd pull request 384); cmac only
 CMAC_XESS_FG engine-specific: Intel XeSS frame generation from files the player supplies, off by default (cmac-gpu xefg.rs, larp-amd 4.6.1); cmac only
 CMAC_XESS_PATH engine-specific: the folder with Intel's XeSS files for CMAC_XESS_FG; nothing is downloaded (cmac-gpu xefg.rs, larp-amd); cmac only
+CMAC_XESS_JITTER diagnostic: the jitter's sign handed to Intel's XeSS upscaler flipped (=negate), to look for a sign slip (cmac-gpu xess.rs, vodka 0.8.1 LARP_XESS_JITTER, 2026-12-19); cmac only
 CMAC_DSTORAGE_FILE_READS engine-specific: a limit for archive reads at once, off by default (cmac-hle dstorage.rs, larp-amd; slow disks); cmac only
 CMAC_BINK_SKIP_PACED engine-specific: with CMAC_SKIP_BINK=all, a skipped looping movie's waits are answered at its own frame rate, on unless 0 (cmac-hle, larpcity forge BeegSchmooze 6668ffde, issue #3322); cmac only
 CMAC_DLSSG_JITTER_PIXELS hardware-only: DLSS frame generation through cmac's own backend is given the upscaler's jitter in render pixels, off by default (cmac-gpu slfg.rs, larpcity forge moistman7 f7829817); NVIDIA only
