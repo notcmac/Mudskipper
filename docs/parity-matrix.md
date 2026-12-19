@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1939 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1346, diagnostic 282, unclassified 0.
+1942 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1349, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -38,7 +38,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_ALIAS_RESERVE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/xmem/aliasreserve.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_SHARE` | `CMAC_ALIAS_SHARE` | twin |
 | `MUD_ALIAS_SHOW` | - | diagnostic: the AMD engine's alias pool (crates/mudskipper-gpu/src/poolheap.rs, 2026-12-11): for the pool's textures of the size given (<width>x<height>), the members laid over each in its heap at a layout (our bytes and the title's in common) and their first 12 barriers (layouts, list kind, whether placed in a pool heap); logging only; cmac has no alias pool |
-| - | `CMAC_ALIAS_TILED` | engine-specific: cmac's alias pool reserved in 64 KiB tiles mapped page by page instead of placed resources, by the card's dedicated memory (tiles under 10 GiB) unless 1 or 0 (cmac-gpu poolheap.rs, from vodka 0.7.7's LARP_ALIAS_TILED, larpcity/larp |
+| - | `CMAC_ALIAS_TILED` | engine-specific: cmac's alias pool reserved in 64 KiB tiles mapped page by page instead of placed resources, by default whenever the pool is shared (was: tiles under 10 GiB of dedicated memory, which left 12 GB cards with a shared budget placed) unless 1 or 0 (cmac-gpu poolheap.rs, from vodka 0.7.7's LARP_ALIAS_TILED, larpcity/larp |
 | `MUD_ALIAS_TITLE_PAGES` | - | engine-specific: the AMD engine's render-target alias pool mapped as the title maps it (crates/mudskipper-gpu/src/poolheap/title_pages.rs, 2026-12-12; the decompile plan's R2.2): a plain 2D member is a reserved texture whose 64 KiB tiles show the title's physical pages under its whole pages (UpdateTileMappings), its partial pages and extra tiles its own, instead of a range of the packed heap (MUD_ALIAS_SHARE); the title fits its targets in 711 MB, the packed layout took 1,027-1,632 MB; off by default until the frame-time A/B (lost compression); cmac has its own pool heap |
 | `MUD_ALIAS_WAIT_OVER` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_WATCH` | - | diagnostic: views the title placed at the addresses (0x...) or in the formats (host numbering) named, read by a draw or dispatch, are said once each with their words and what their texture is paired with (crates/mudskipper-gpu/src/draw.rs alias_watch, resource.rs alias_explain), diagnostics builds only (2026-12-11); cmac has no switch of that name (2026-12-11) |
@@ -1010,6 +1010,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PAGER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/cardcache.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAGER_CARD_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/cardcache.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAGER_KEEP_MB` | - | engine-specific: the AMD engine's warm pool in the layer's pager (crates/mudskipper-hle/src/modules/xmem/pager.rs, 2026-12-12, F2 of the HLE sweep): pages of the arena given back stay committed up to this many MB and blocks given back warm are handed out first, so about 1,000 commits and decommits a second (each decommit an address-space lock and a TLB shootdown, each commit zero-fill faults) are spared; the GPU side is told of unmappings and mappings as before; off by default (unset or 0); cmac's pager is its own |
+| - | `CMAC_PAGER_SLOT_REST` | engine-specific: cmac's streamed-memory allocator keeps a small page's 4 KiB slots given back while a storage read still writes them out of reuse until it does not, on unless 0 (cmac-gpu pager.rs Small::resting, vodka 0.8.0 c21b51c, |
 | `MUD_PAGE_PARTS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAGE_WRITES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAIRS` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/translate.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1249,6 +1250,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REFRESH_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFRESH_EARLY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture/ahead.rs): a list's texture uploads read and detiled by threads of ours when the list records them, the submission's refresh reading again only what the write journal or our own writes since say changed, off by default (the refresh at submission took 5-18 ms in hitch quarter seconds); cmac has no switch of that name (2026-12-10) |
 | `MUD_REFRESH_FRONT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_REFRESH_SCRATCH` | engine-specific: cmac's buffer refreshes reuse one list per thread for the written pages and chunk marks an asking of the write watch finds, on unless 0 (cmac-gpu shadow.rs Scratch, watch/striped.rs writes_marked_into, vodka 0.8.0 b867175, |
 | `MUD_REF_PS` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REF_VS` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REGROW_BY_ROOM` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1384,6 +1386,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_RT_WORK_TRIM` | - | engine-specific: on by default, the idle work buffers of host ray tracing's builds past 64 MiB are let go at each recorder line too, not only when one is made (crates/mudskipper-gpu/src/rt/work.rs, 2026-12-10) |
 | `MUD_RUN_GUARD` | `CMAC_RUN_GUARD` | twin |
 | - | `CMAC_SAFECOPY_AVX2` | engine-specific: cmac reads title memory in place of 64 bytes or more with a 128-byte AVX2 routine (cmac-gpu safecopy.rs, vodka); cmac's safe copy only (2026-12-10) |
+| - | `CMAC_SAFECOPY_AVX2_256` | engine-specific: cmac's reads of title memory in place of more than 1 KiB use vodka's 256-byte AVX2 routine with an overlapping last vector, on unless 0 (cmac-gpu safecopy.rs cmac_read_in_place_avx2w, vodka 0.8.0 7ce22e1 / 5be1e92, 2026-12-19); cmac only |
 | - | `CMAC_SAFECOPY_SMALL` | engine-specific: cmac's copies of title memory up to 1 KiB take LarpCity's SSE2 routine, on unless 0 (cmac-gpu safecopy.rs, LarpCity |
 | `MUD_SAFE_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/safecopy.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SAME_CHECKED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
