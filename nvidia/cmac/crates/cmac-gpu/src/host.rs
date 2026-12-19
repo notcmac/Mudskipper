@@ -19376,7 +19376,10 @@ impl Meter {
                 // Kept for the summary a crashed run ends with.
                 cmac_core::runinfo::set("card memory", line.trim_start());
                 tracing::info!("{line}");
+                // (Also a look for the run's peak, `crate::peakmem`.)
+                crate::peakmem::note_card(groups[0][1]);
             }
+            crate::peakmem::line();
             crate::reflex::line();
             // `CMAC_OPT_RECORD_PRIORITY=ab`'s line (larpcity/larp #3751, 2026-12-12).
             crate::list::record_priority_line();
@@ -23258,6 +23261,8 @@ impl Host {
         // and make the swap chain once, at the start.)
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
+        // (The run's peak for the launcher's badge, `crate::peakmem`.)
+        crate::peakmem::note_card(own.CurrentUsage);
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::debug!(

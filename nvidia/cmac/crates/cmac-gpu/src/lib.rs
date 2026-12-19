@@ -62,6 +62,7 @@ mod sparse;
 pub mod cardmem;
 mod cardsend;
 mod commit;
+mod peakmem;
 /// What the title's compute lists hold that a true compute queue could not run, counted
 /// (`CMAC_ASYNC_COMPUTE=report`; why vodka's fb9c548 is not ported as it is; 2026-12-10).
 mod computecheck;
