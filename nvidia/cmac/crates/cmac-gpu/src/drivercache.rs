@@ -133,12 +133,24 @@ fn run(every: u64) {
     let mut done = Vec::new();
     let mut looks = 0u32;
     loop {
-        std::thread::sleep(Duration::from_secs(every));
+        // A look comes early when the PC's free memory stays under vodka's
+        // floor for two seconds running ([`wait_for_pressure`]).
+        let early = wait_for_pressure(Duration::from_secs(every), Duration::from_secs(1), std::thread::sleep, || {
+            physical_pressure(crate::host::available_physical_ram())
+        });
         looks = looks.saturating_add(1);
         let found = find();
         let views = fresh(found.clone(), &done);
         let available = crate::host::available_physical_ram().unwrap_or(u64::MAX);
-        let (views, again) = if views.is_empty() && short_of_memory(available, low_mb) {
+        if early {
+            tracing::info!(look = looks, available_mb = available >> 20, "driver shader cache: look taken early, the PC is short of free memory");
+        }
+        // Under that pressure before the world (the startup compile), the views
+        // taken out already go again too: the driver reads its cache in at the
+        // start, and what it read since is the cheapest memory the system can
+        // have back (vodka v0.8.1's startup pressure pass).
+        let retrim = early && crate::pipeline::startup_active();
+        let (views, again) = if (views.is_empty() && short_of_memory(available, low_mb)) || (retrim && !found.is_empty()) {
             (found, true)
         } else {
             (views, false)
@@ -189,6 +201,59 @@ fn run(every: u64) {
             break;
         }
     }
+}
+
+/// Free physical memory under which a look is taken early: vodka v0.8.1's
+/// floor for its kept pipelines (`PRELOAD_DRAWN_FLOOR_BYTES`, 2 GiB).
+const PRESSURE_FLOOR: u64 = 2 << 30;
+
+/// Whether the PC is short of free physical memory ([`PRESSURE_FLOOR`]); a
+/// reading Windows did not give is not.
+fn physical_pressure(available: Option<u64>) -> bool {
+    available.is_some_and(|n| n < PRESSURE_FLOOR)
+}
+
+/// Waits `remaining` in `step`s, taking a `sample` after each; returns `true`
+/// at once when two samples running are short of memory. NVIDIA's mapped
+/// cache can take the PC's physical memory long before the next look: in
+/// one run on a 31 GB PC the free memory fell to 1 GB 20 s into the start,
+/// and the first look came two minutes later. From vodka v0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later, `larp-gpu` `drivercache.rs`,
+/// `wait_for_pressure`), ported 2026-12-19.
+fn wait_for_pressure(
+    mut remaining: Duration,
+    step: Duration,
+    mut sleep: impl FnMut(Duration),
+    mut sample: impl FnMut() -> bool,
+) -> bool {
+    let mut low = false;
+    while remaining > step {
+        sleep(step);
+        remaining -= step;
+        let now = sample();
+        if low && now {
+            return true;
+        }
+        low = now;
+    }
+    sleep(remaining);
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn a_look_comes_early_after_two_short_samples_running() {
+    let s = Duration::from_secs(1);
+    let mut slept = Duration::ZERO;
+    let mut samples = [false, true, false, true, true].into_iter();
+    assert!(wait_for_pressure(Duration::from_secs(60), s, |d| slept += d, || samples.next().unwrap_or(false)));
+    assert_eq!(slept, Duration::from_secs(5));
+    let mut slept = Duration::ZERO;
+    assert!(!wait_for_pressure(Duration::from_secs(60), s, |d| slept += d, || false));
+    assert_eq!(slept, Duration::from_secs(60), "the whole interval otherwise");
+    assert!(physical_pressure(Some(1 << 30)));
+    assert!(!physical_pressure(Some(3 << 30)));
+    assert!(!physical_pressure(None));
 }
 
 /// The views of `found` whose base is not among those taken out already.
