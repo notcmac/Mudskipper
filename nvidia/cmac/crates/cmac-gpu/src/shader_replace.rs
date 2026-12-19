@@ -2588,6 +2588,12 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         let mut s = StaticSampler::from_words(words);
         if compare {
             s.filter |= 0x80;
+            // 2026-12-19, `CMAC_CMP_SAMPLER_FIX` (off unless set): the comparison reduction in place
+            // of the sampler's own, not a minimum sampler made a maximum one (larp-more-better
+            // v0.6.3, GPL-3.0-or-later, through VGLALALA/vodka-rdna bee70e6).
+            if cmac_shader::emit::cmp_sampler_fix() {
+                s.compare_in();
+            }
         }
         host.samplers.push(words);
         host.static_samplers.push(s);
