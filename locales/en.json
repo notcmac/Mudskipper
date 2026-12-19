@@ -29,7 +29,7 @@
     "launcher.info.heading.vise": "VISE menu",
     "launcher.info.key.vise": "VISE menu",
     "launcher.heading.look": "Look",
-    "launcher.neural.help": "Experimental. NVIDIA's DLSS 5 model redraws the finished picture. Full size gives the most detail; 75%, 50% and 25% are faster. Needs an RTX card, DLSS upscaling and the DLSS 5 component from Ready Check (RTX 50: NVIDIA's signed one; RTX 20 to 40: the community openNR one). Shared with the in-game menu (F1 → Picture), which can change it while playing.",
+    "launcher.neural.help": "Experimental. NVIDIA's DLSS 5 model redraws the finished picture. Full size gives the most detail; 75%, 50% and 25% are faster. Needs an RTX card, DLSS upscaling and the DLSS 5 component from Ready Check (RTX 50: NVIDIA's signed one; RTX 20 to 40: the community openNR one). Shared with the in-game menu (F1 → Upscaling), which can change it while playing.",
     "launcher.neural.label": "Neural Rendering (DLSS 5)",
     "launcher.neural.short": "NVIDIA's experimental DLSS 5 picture. Costs frame rate.",
     "launcher.dlss_int8.help": "Runs DLSS on a community INT8 runtime, faster on RTX 20 and 30 cards. Precision keeps the most detail; performance is quicker. With the MFG Unlocker on, it makes DLSS frame generation in the unlocker's place. Needs the DLSS INT8 component from Ready Check and DLSS upscaling. Shared with the in-game menu (F1 → Upscaling), which can change it for the next start.",

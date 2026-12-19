@@ -29,7 +29,7 @@
     "launcher.info.heading.vise": "Menu VISE",
     "launcher.info.key.vise": "Menu VISE",
     "launcher.heading.look": "Wygląd",
-    "launcher.neural.help": "Eksperymentalne. Model DLSS 5 firmy NVIDIA przerysowuje gotowy obraz. Pełny rozmiar daje najwięcej szczegółów; 75%, 50% i 25% są szybsze. Wymaga karty RTX, skalowania DLSS i komponentu DLSS 5 z Kontroli startowej (RTX 50: podpisany przez NVIDIA; RTX 20 do 40: społecznościowy openNR). Wspólne z menu w grze (F1 → Obraz), które może je zmienić podczas gry.",
+    "launcher.neural.help": "Eksperymentalne. Model DLSS 5 firmy NVIDIA przerysowuje gotowy obraz. Pełny rozmiar daje najwięcej szczegółów; 75%, 50% i 25% są szybsze. Wymaga karty RTX, skalowania DLSS i komponentu DLSS 5 z Kontroli startowej (RTX 50: podpisany przez NVIDIA; RTX 20 do 40: społecznościowy openNR). Wspólne z menu w grze (F1 → Skalowanie), które może je zmienić podczas gry.",
     "launcher.neural.label": "Renderowanie neuronowe (DLSS 5)",
     "launcher.neural.short": "Eksperymentalny obraz DLSS 5 od NVIDIA. Obniża liczbę klatek.",
     "launcher.dlss_int8.help": "Uruchamia DLSS ze społecznościowym środowiskiem INT8, szybciej na kartach RTX 20 i 30. Precyzja zachowuje najwięcej szczegółów; wydajność jest szybsza. Przy włączonym MFG Unlocker to ono generuje klatki DLSS zamiast niego. Wymaga komponentu DLSS INT8 z Kontroli startowej i skalowania DLSS. Wspólne z menu w grze (F1 → Skalowanie), które może je zmienić na następne uruchomienie.",

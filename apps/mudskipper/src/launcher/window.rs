@@ -1256,7 +1256,10 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
         What::Fsr => console_allows(),
         What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0 && console_allows(),
         // DLSS 5 runs on DLSS's picture: an RTX card upscaling by DLSS.
-        What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && console_allows(),
+        // (With a DLSS 5 runtime installed in Ready Check since 2026-12-19,
+        // the add-ons audit, as the other components' rows: without one the
+        // engine has nothing to load. Its line says what to install.)
+        What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && console_allows() && super::cmac::neural_installed(),
         // The optional components' rows (2026-12-19): each with its
         // component installed in Ready Check, on a card it works on, with
         // what it needs on (as `cmac::menu_component_choices` hands them).

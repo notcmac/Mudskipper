@@ -29,7 +29,7 @@
     "launcher.info.heading.vise": "Menu VISE",
     "launcher.info.key.vise": "Menu VISE",
     "launcher.heading.look": "Apparence",
-    "launcher.neural.help": "Expérimental. Le modèle DLSS 5 de NVIDIA redessine l'image finale. La taille complète donne le plus de détails ; 75 %, 50 % et 25 % sont plus rapides. Nécessite une carte RTX, l'upscaling DLSS et le composant DLSS 5 de Vérification (RTX 50 : celui signé par NVIDIA ; RTX 20 à 40 : openNR de la communauté). Partagé avec le menu du jeu (F1 → Image), qui peut le changer en jeu.",
+    "launcher.neural.help": "Expérimental. Le modèle DLSS 5 de NVIDIA redessine l'image finale. La taille complète donne le plus de détails ; 75 %, 50 % et 25 % sont plus rapides. Nécessite une carte RTX, l'upscaling DLSS et le composant DLSS 5 de Vérification (RTX 50 : celui signé par NVIDIA ; RTX 20 à 40 : openNR de la communauté). Partagé avec le menu du jeu (F1 → Mise à l’échelle), qui peut le changer en jeu.",
     "launcher.neural.label": "Rendu neuronal (DLSS 5)",
     "launcher.neural.short": "L'image DLSS 5 expérimentale de NVIDIA. Coûte des images par seconde.",
     "launcher.dlss_int8.help": "Exécute DLSS avec un runtime INT8 de la communauté, plus rapide sur les cartes RTX 20 et 30. Précision garde le plus de détails ; performance est plus rapide. Avec MFG Unlocker activé, il assure la génération d’images DLSS à sa place. Nécessite le composant DLSS INT8 de Vérification et l’upscaling DLSS. Partagé avec le menu du jeu (F1 → Mise à l’échelle), qui peut le changer pour le prochain démarrage.",
