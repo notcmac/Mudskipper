@@ -1210,7 +1210,113 @@ fn incompatible_tiled_2d_pair(
 /// members go largest first, each at the lowest offset on its alignment where every tile takes it; then the
 /// tiles a member has past its pages (the host's copy larger than the title's), each on the first tile that
 /// takes it, new tiles past the end where none does.
+///
+/// 2026-12-19: that is the layout of `CMAC_ALIAS_EXACT_PAGES=0` alone ([`tile_layout_shared`]). By default
+/// ([`alias_exact_pages`]) it is vodka 0.8.0's exact-page layout ([`tile_layout_exact`]).
 fn tile_layout(
+    sizes: &[(u64, u64)],
+    whole: &[bool],
+    pages_of: &[Vec<[usize; 2]>],
+    shares: &[Vec<bool>],
+) -> (Vec<u64>, Vec<Option<Vec<u32>>>, u64) {
+    if alias_exact_pages() {
+        tile_layout_exact(sizes, whole, pages_of, shares)
+    } else {
+        tile_layout_shared(sizes, whole, pages_of, shares)
+    }
+}
+
+/// `CMAC_ALIAS_EXACT_PAGES` (on unless `0`/`off`; vodka 0.8.0 ships it): the tiled alias pool shares a heap
+/// tile between two members only where both have the very same page of the title's there
+/// ([`tile_layout_exact`]).
+fn alias_exact_pages() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("CMAC_ALIAS_EXACT_PAGES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+    })
+}
+
+/// The tiled layout as vodka 0.8.0 makes it (skuza-oss/vodka, GPL-3.0-or-later, 613d1d9, its exact-page
+/// packing adapted from recompdev/tequila 49973e7 / 56824e2, GPL-3.0; 2026-12-19). [`tile_layout_shared`]
+/// let a heap tile hold members that share *a* page, not that page: a member's tile past its pages (the host
+/// copy larger than the title's) or over another page could land on a tile another member writes for a page
+/// of its own, and each wrote over the other in whole 64 KiB tiles (blocks of wrong texels in shadows and
+/// lighting on cards under 10 GiB, where the pool is tiled by default). Here an occupied tile is taken again
+/// only for the very same page of the title's, even between two whole members; a member's tiles past its
+/// pages, and the pages of a member taken off its pages, get tiles of their own.
+fn tile_layout_exact(
+    sizes: &[(u64, u64)],
+    whole: &[bool],
+    pages_of: &[Vec<[usize; 2]>],
+    shares: &[Vec<bool>],
+) -> (Vec<u64>, Vec<Option<Vec<u32>>>, u64) {
+    let tile = PAGE as u64;
+    let n = sizes.len();
+    let tiles_of = |i: usize| sizes[i].0.div_ceil(tile) as usize;
+    // Only whole members need a search for their place. After it, a page's first tile is its tile for the
+    // members in tiles.
+    let mut index: HashMap<[usize; 2], u32> = HashMap::new();
+    let mut on: Vec<Vec<usize>> = Vec::new();
+    let mut offsets = vec![0u64; n];
+    let mut wholes: Vec<usize> = (0..n).filter(|&i| whole[i]).collect();
+    wholes.sort_by_key(|&i| (std::cmp::Reverse(sizes[i].0), i));
+    for i in wholes {
+        let (count, step) = (tiles_of(i), (sizes[i].1 / tile).max(1) as usize);
+        let pages = &pages_of[i];
+        let takes = |at: usize| {
+            (0..count).all(|k| {
+                let t = at + k;
+                on.get(t).is_none_or(|there| {
+                    there.iter().all(|&j| {
+                        // Two tiles without a page are private tails, never a match.
+                        let other = t - (offsets[j] / tile) as usize;
+                        shares[i][j] && pages.get(k).is_some_and(|p| pages_of[j].get(other) == Some(p))
+                    })
+                })
+            })
+        };
+        let mut at = 0;
+        while !takes(at) {
+            at += step;
+        }
+        if on.len() < at + count {
+            on.resize(at + count, Vec::new());
+        }
+        for k in 0..count {
+            on[at + k].push(i);
+            if let Some(&page) = pages.get(k) {
+                index.entry(page).or_insert((at + k) as u32);
+            }
+        }
+        offsets[i] = at as u64 * tile;
+    }
+    // Every other page gets a tile of its own, in the order of their names.
+    let mut rest = Vec::new();
+    for i in (0..n).filter(|&i| !whole[i]) {
+        rest.extend(pages_of[i].iter().take(tiles_of(i)).filter(|p| !index.contains_key(*p)).copied());
+    }
+    rest.sort_unstable();
+    rest.dedup();
+    let mut top = on.len() as u32;
+    for page in rest {
+        index.insert(page, top);
+        top += 1;
+    }
+    let mut maps = vec![None; n];
+    for i in (0..n).filter(|&i| !whole[i]) {
+        let mut map = Vec::with_capacity(tiles_of(i));
+        map.extend(pages_of[i].iter().take(tiles_of(i)).map(|p| index[p]));
+        while map.len() < tiles_of(i) {
+            map.push(top);
+            top += 1;
+        }
+        maps[i] = Some(map);
+    }
+    (offsets, maps, u64::from(top))
+}
+
+/// The tiled layout as vodka 0.7.7 made it (`CMAC_ALIAS_EXACT_PAGES=0`): see [`tile_layout`].
+fn tile_layout_shared(
     sizes: &[(u64, u64)],
     whole: &[bool],
     pages_of: &[Vec<[usize; 2]>],
@@ -1343,12 +1449,20 @@ mod tiled_tests {
         let mut shares = vec![vec![false; 3]; 3];
         shares[0][1] = true;
         shares[1][0] = true;
-        let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares);
+        let (offsets, maps, top) = tile_layout_shared(&sizes, &whole, &pages_of, &shares);
         assert_eq!(offsets[0], 0);
         assert!(maps[0].is_none());
         assert_eq!(maps[1].as_deref(), Some(&[0, 1, 3][..]));
         assert_eq!(maps[2].as_deref(), Some(&[2][..]));
         assert_eq!(top, 4);
+        // vodka 0.8.0's exact pages (613d1d9): member 1 shares only page 1's tile with member 0; its
+        // tiles past its page are its own, not member 0's page 2.
+        let (offsets, maps, top) = tile_layout_exact(&sizes, &whole, &pages_of, &shares);
+        assert_eq!(offsets[0], 0);
+        assert!(maps[0].is_none());
+        assert_eq!(maps[1].as_deref(), Some(&[0, 3, 4][..]));
+        assert_eq!(maps[2].as_deref(), Some(&[2][..]));
+        assert_eq!(top, 5);
     }
 
     #[test]
@@ -1387,31 +1501,41 @@ mod tiled_tests {
                     shares[i][j] = i != j && pages_of[i].iter().any(|p| pages_of[j].contains(p));
                 }
             }
-            let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares);
-            let mut on: Vec<Vec<usize>> = vec![Vec::new(); top as usize];
-            for i in 0..n {
-                if whole[i] {
-                    assert!(maps[i].is_none());
-                    assert_eq!(offsets[i] % sizes[i].1, 0, "a whole one keeps its alignment");
-                    for t in offsets[i] / T..(offsets[i] + sizes[i].0).div_ceil(T) {
-                        on[t as usize].push(i);
-                    }
-                } else {
-                    let map = maps[i].as_ref().unwrap();
-                    assert_eq!(map.len() as u64, sizes[i].0 / T, "every tile mapped");
-                    let mut seen = map.clone();
-                    seen.sort_unstable();
-                    seen.dedup();
-                    assert_eq!(seen.len(), map.len(), "no two of a member's tiles on one heap tile");
-                    for &t in map {
-                        on[t as usize].push(i);
+            for exact in [false, true] {
+                let layout = if exact { tile_layout_exact } else { tile_layout_shared };
+                let (offsets, maps, top) = layout(&sizes, &whole, &pages_of, &shares);
+                let mut on: Vec<Vec<usize>> = vec![Vec::new(); top as usize];
+                // (The title's page of each member's tile, for the exact layout's check.)
+                let mut page_on: Vec<Vec<Option<[usize; 2]>>> = vec![Vec::new(); top as usize];
+                for i in 0..n {
+                    if whole[i] {
+                        assert!(maps[i].is_none());
+                        assert_eq!(offsets[i] % sizes[i].1, 0, "a whole one keeps its alignment");
+                        for t in offsets[i] / T..(offsets[i] + sizes[i].0).div_ceil(T) {
+                            on[t as usize].push(i);
+                            page_on[t as usize].push(pages_of[i].get((t - offsets[i] / T) as usize).copied());
+                        }
+                    } else {
+                        let map = maps[i].as_ref().unwrap();
+                        assert_eq!(map.len() as u64, sizes[i].0 / T, "every tile mapped");
+                        let mut seen = map.clone();
+                        seen.sort_unstable();
+                        seen.dedup();
+                        assert_eq!(seen.len(), map.len(), "no two of a member's tiles on one heap tile");
+                        for (k, &t) in map.iter().enumerate() {
+                            on[t as usize].push(i);
+                            page_on[t as usize].push(pages_of[i].get(k).copied());
+                        }
                     }
                 }
-            }
-            for there in &on {
-                for &i in there {
-                    for &j in there {
-                        assert!(i == j || shares[i][j], "members {i} and {j} share no page but a tile");
+                for (there, pages) in on.iter().zip(&page_on) {
+                    for &i in there {
+                        for &j in there {
+                            assert!(i == j || shares[i][j], "members {i} and {j} share no page but a tile");
+                        }
+                    }
+                    if exact && there.len() > 1 {
+                        assert!(pages[0].is_some() && pages.iter().all(|p| *p == pages[0]), "a shared tile is one page: {pages:?}");
                     }
                 }
             }
