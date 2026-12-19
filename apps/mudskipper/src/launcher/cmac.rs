@@ -919,6 +919,13 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if neural_on {
         to_menu("neural_rendering_scale", neural, "", "the DLSS 5 size chosen");
     }
+    // DLSS Ray Reconstruction (2026-12-19, ported from vodka 0.8.1): the
+    // folder of NVIDIA's runtime Ready Check installed, for NGX to search on
+    // an RTX card; F1's and Settings' `ray_reconstruction` row turns it on.
+    let rr_dir = super::addons::installed("dlss-rr").filter(|d| rtx && d.join("nvngx_dlssd.dll").is_file());
+    if let Some(dir) = &rr_dir {
+        set("CMAC_RR_PATH", dir.to_string_lossy().into_owned(), "DLSS Ray Reconstruction, installed in Ready Check");
+    }
     // The optional components Ready Check installs (2026-12-19, the
     // components audit): each one's folder named to CMAC where it is there,
     // and its choice handed to F1's start row in CMAC's menu file
@@ -1092,7 +1099,13 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // tracing levels so that a choice made there wins; the stream and card
     // budgets of Settings > Advanced (`start.<key>=<value>`) to its menu
     // file, which `cmac run` reads before the title starts.
-    for (key, value) in experimental::chosen(&c.extra) {
+    for (key, mut value) in experimental::chosen(&c.extra) {
+        // DLSS Ray Reconstruction on only where it can run (2026-12-19): an
+        // RTX card upscaling by DLSS with ray tracing and the component, as
+        // Settings greys its row; else off, so F1 shows what is used.
+        if key == "ray_reconstruction" && value == "on" && !(by_dlss && c.ray_tracing && rr_dir.is_some()) {
+            value = "off".to_owned();
+        }
         menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Experimental", file: MenuFile::Settings });
     }
     for (key, value) in experimental::starts(&c.extra) {

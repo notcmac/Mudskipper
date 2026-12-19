@@ -162,7 +162,9 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: DLSS_BASE },
         members: &[m("nvngx_dlssd.dll", "", "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `rr`, from
+        // vodka 0.8.1; its folder named as `CMAC_RR_PATH`).
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-latewarp",
@@ -422,6 +424,8 @@ fn switch_place(id: &str) -> Option<String> {
         "dlss" | "fsr" => "launcher.fsr_version.label",
         "dlss-nr" | "dlss-nr-compat" => "launcher.neural.label",
         "dlss-int8" => "launcher.dlss_int8.label",
+        // (Settings > Upscaling's row, and F1's on the Upscaling page; 2026-12-19.)
+        "dlss-rr" => "Ray Reconstruction",
         "xess" => "launcher.xess_fg.label",
         "streamline" => "launcher.fg_backend.label",
         "mfg" => "launcher.mfg_unlocker.label",
@@ -1314,7 +1318,8 @@ mod tests {
     fn each_loaded_component_says_where_its_switch_is() {
         for p in PACKAGES {
             let loaded = p.uses == Uses::Engine;
-            assert_eq!(loaded, !matches!(p.id, "dlss-rr" | "dlss-latewarp"), "{}", p.id);
+            // (DLSS Ray Reconstruction loaded by cmac since 2026-12-19.)
+            assert_eq!(loaded, !matches!(p.id, "dlss-latewarp"), "{}", p.id);
             assert_eq!(switch_place(p.id).is_some(), loaded && !matches!(p.id, "agility" | "sdl"), "{}", p.id);
         }
         let place = switch_place("mfg").unwrap();

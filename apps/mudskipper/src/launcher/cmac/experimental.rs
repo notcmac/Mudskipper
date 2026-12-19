@@ -179,6 +179,16 @@ pub(crate) const PLAYER: &[Field] = &[
     x("left_stick_curve", "Left stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
     x("right_stick_sensitivity", "Right stick sensitivity", "Below 100% also lowers the top turn speed.", Sub::World, STICK),
     x("right_stick_curve", "Right stick response", "Quadratic gives finer control near the centre of the stick.", Sub::World, STICK_CURVE),
+    // 2026-12-19: DLSS Ray Reconstruction (cmac `cmac-gpu` `rr`, ported from
+    // vodka 0.8.1's Image quality row; its default off). Settings greys it
+    // without DLSS, ray tracing or Ready Check's component.
+    x(
+        "ray_reconstruction",
+        "Ray Reconstruction",
+        "Uses DLSS to clean up noise and shimmer in ray-traced reflections, shadows and lighting. Uses more video memory.",
+        Sub::World,
+        SWITCH,
+    ),
 ];
 
 /// The field of `key`.

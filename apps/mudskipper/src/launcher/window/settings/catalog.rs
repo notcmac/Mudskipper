@@ -272,6 +272,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
         if rtx {
             add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
+            // DLSS Ray Reconstruction (2026-12-19, vodka 0.8.1's Image
+            // quality row): handed to cmac's settings.ini as F1's row.
+            add(Group::Upscaling, &[Id::Ini("ray_reconstruction")]);
         }
         // The optional components' rows (2026-12-19, the components audit),
         // greyed until Ready Check installs each: DLSS INT8 with the DLSS
@@ -724,9 +727,39 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             }
             .to_owned()
         }
+        // DLSS Ray Reconstruction (2026-12-19): what is missing first, as
+        // [`ray_reconstruction_usable`] greys it.
+        Id::Ini("ray_reconstruction") => match ray_reconstruction_missing(c) {
+            Some(why) => why.to_owned(),
+            None if at == 2 => "DLSS cleans up ray-traced reflections, shadows and light. Costs some frame rate and video memory.".to_owned(),
+            None if at == 1 => "DLSS upscales as usual; the game's own denoisers clean up ray tracing.".to_owned(),
+            None => "As F1 has it (off unless turned on there).".to_owned(),
+        },
         Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
         _ => return None,
     })
+}
+
+/// What DLSS Ray Reconstruction lacks on `c` (2026-12-19, cmac `rr`, from
+/// vodka 0.8.1): a GeForce RTX card, DLSS as the upscaler, ray tracing on
+/// and Ready Check's component; `None` where it can run.
+pub(in super::super) fn ray_reconstruction_missing(c: &Choices) -> Option<&'static str> {
+    if c.maker != Maker::NvidiaRtx {
+        Some("Needs a GeForce RTX card.")
+    } else if !(c.fsr != 0 && c.uses_dlss()) {
+        Some("Needs DLSS as the upscaler.")
+    } else if !c.ray_tracing {
+        Some("Needs ray tracing on: it cleans up ray-traced light.")
+    } else if launcher::addons::installed("dlss-rr").is_none() {
+        Some("Install DLSS Ray Reconstruction in Ready Check > Components to use it.")
+    } else {
+        None
+    }
+}
+
+/// Whether DLSS Ray Reconstruction's row can be changed ([`ray_reconstruction_missing`]).
+pub(in super::super) fn ray_reconstruction_usable(c: &Choices) -> bool {
+    ray_reconstruction_missing(c).is_none()
 }
 
 /// The choices "Reset everything" and the "changed" marks compare with:
