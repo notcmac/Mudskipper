@@ -75,7 +75,13 @@ pub fn ask(on: Option<bool>) {
         Some(false) => 1,
         Some(true) => 2,
     };
+    let was = asked();
     ASKED_OVERRIDE.store(code, Relaxed);
+    // Turned on again (F1): try the driver afresh after an earlier give-up.
+    if asked() && !was {
+        FAILED_IN_A_ROW.store(0, Relaxed);
+        GIVEN_UP.store(false, Relaxed);
+    }
     if !asked() {
         release_guides();
     }
