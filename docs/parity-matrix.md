@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1915 rows: twin 146, counterpart 72, hardware-only 74, engine-specific 1335, diagnostic 281, unclassified 0.
+1918 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1335, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -915,6 +915,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_NO_LIVE_QUADS` | engine-specific: read in cmac's shader translator (nvidia/cmac/crates/cmac-shader/src/emit/mod.rs, from upstream LarpCity's AMD releases, release/amd-v1.3.1, 2026-12-10): on an AMD card under Windows a pixel program's killed lanes leave at the kill (device removals 0x887A0006, upstream issues 353 and 430); Mudskipper's translator has no such form of a kill |
 | `MUD_NO_MODS` | `CMAC_NO_MODS` | twin |
 | - | `CMAC_NO_TEARING` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `CMAC_NR_COMPAT_PATH` | hardware-only: DLSS 5's openNR runtime for RTX 20 to 40, on cmac only (2026-12-19) |
+| - | `CMAC_NR_DIRECT_LEGACY` | hardware-only: DLSS 5's older direct-call path for troubleshooting, on cmac only (2026-12-19) |
+| - | `CMAC_NR_PATH` | hardware-only: DLSS 5's signed NVIDIA runtime, on cmac only (2026-12-19) |
 | `MUD_NULL_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_NULL_RELEASED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_NVIDIA_SHADOW_REPLACE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |

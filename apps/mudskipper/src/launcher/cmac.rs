@@ -53,7 +53,7 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
 // (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11.)
-use super::choices::{Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
+use super::choices::{Choices, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
@@ -326,7 +326,9 @@ pub(super) fn passed(c: &Choices) -> Vec<String> {
     env.into_iter()
         .filter(|(k, _)| !k.ends_with("_DIR") && !k.ends_with("_PATH") && k != "CMAC_SHADER_REPLACE")
         .map(|(k, v)| format!("{k}={v}"))
-        .chain(menu.iter().map(|m| format!("{}={}", m.switch, m.switch_value)))
+        // (A choice with no switch of its own shows by its F1 key, 2026-12-19:
+        // it showed as a bare "=".)
+        .chain(menu.iter().map(|m| if m.switch.is_empty() { format!("{}={}", m.key, m.value) } else { format!("{}={}", m.switch, m.switch_value) }))
         .collect()
 }
 
@@ -821,6 +823,26 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
     to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "CMAC_SHARPENING", "the sharpening chosen");
+    // DLSS 5 neural rendering (2026-12-19, ported from vodka 0.7.7): F1's two
+    // Picture rows from the launcher's one, on an RTX card upscaling by DLSS,
+    // with the runtimes Ready Check downloaded: NVIDIA's signed one in the
+    // components' `dlss` folder (searched by NGX), the openNR one for RTX 20
+    // to 40 in `dlss-nr-compat`.
+    let neural = NEURAL[c.neural.min(NEURAL.len() - 1)].0;
+    let neural_on = by_dlss && neural != "off";
+    if neural_on {
+        let parts = super::addons::root();
+        for (switch, folder, what) in [("CMAC_NR_PATH", "dlss", "DLSS 5's signed runtime"), ("CMAC_NR_COMPAT_PATH", "dlss-nr-compat", "DLSS 5's openNR runtime")] {
+            let dir = parts.join(folder);
+            if dir.join("nvngx_dlssnr.dll").is_file() {
+                set(switch, dir.to_string_lossy().into_owned(), what);
+            }
+        }
+    }
+    to_menu("neural_rendering", if neural_on { "on" } else { "off" }, "", if neural_on { "DLSS 5 chosen" } else { "DLSS 5 off, or not upscaling by DLSS" });
+    if neural_on {
+        to_menu("neural_rendering_scale", neural, "", "the DLSS 5 size chosen");
+    }
     // The game-graphics preset (Low, Medium, Console, High): cmac's F1
     // menu's own preset of the title's quality levels. (Mudskipper(1).)
     to_menu("graphics_preset", GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0, "CMAC_GRAPHICS_PRESET", "the game-graphics preset chosen");
@@ -1342,11 +1364,13 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
 /// In this order: the upscaler before its mode, and both before frame
 /// generation, which needs one. (CMAC for AMD's Anti-Lag 2 and FSR version
 /// went with it on 2026-12-11.)
-const FOLLOWED: [(&str, MenuFile); 11] = [
+const FOLLOWED: [(&str, MenuFile); 13] = [
     ("resolution", MenuFile::Settings),
     ("upscaler", MenuFile::Settings),
     ("upscaler_mode", MenuFile::Settings),
     ("upscaler_sharpening", MenuFile::Settings),
+    ("neural_rendering", MenuFile::Settings),
+    ("neural_rendering_scale", MenuFile::Settings),
     ("frame_generation", MenuFile::Settings),
     ("frame_rate", MenuFile::Settings),
     ("reflex", MenuFile::Settings),
@@ -1396,6 +1420,20 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
             let v = if is("off") { "0" } else { v };
             SHARPEN.iter().position(|s| s.0 == v).map(|at| c.sharpen = at).is_some()
         }
+        // DLSS 5 (2026-12-19): on keeps the size chosen (full if none), off
+        // turns it off; the size follows only while it is on.
+        "neural_rendering" => {
+            if is("off") {
+                c.neural = 0;
+                true
+            } else if is("on") {
+                c.neural = c.neural.max(1);
+                true
+            } else {
+                false
+            }
+        }
+        "neural_rendering_scale" if c.neural != 0 => NEURAL.iter().skip(1).position(|s| is(s.0)).map(|at| c.neural = at + 1).is_some(),
         "frame_generation" => match v.to_ascii_lowercase().as_str() {
             "off" => {
                 c.framegen = false;
@@ -3255,6 +3293,46 @@ mod tests {
         assert_eq!(amd.cap, "16.667");
         assert_eq!(cap_of_rate("40").as_deref(), Some("25.000"));
         assert_eq!(cap_of_rate("fast"), None);
+    }
+
+    /// DLSS 5 (2026-12-19): F1's two rows follow back to the launcher's one,
+    /// the size only while it is on, and the launcher hands F1 "off" when
+    /// the picture is not upscaled by DLSS, whatever was chosen.
+    #[test]
+    fn dlss_5_follows_f1_and_needs_dlss() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let settings = title.join("settings.ini");
+        // (DLSS upscaling, with a DLSS folder: F1's DLSS 5 is followed only
+        // where the launcher would hand it on.)
+        let dlss = home.path().join("dlss");
+        std::fs::create_dir_all(&dlss).unwrap();
+        std::fs::write(dlss.join("nvngx_dlss.dll"), b"x").unwrap();
+        let extra = format!("MUD_NV_TRIAL=off;MUD_DLSS_DIR={}", dlss.display());
+        let mut c = Choices { maker: Maker::NvidiaRtx, dlss: true, fsr: 1, extra, ..Choices::default() };
+        std::fs::write(own.join(MENU_MARK), "neural_rendering = off\r\nneural_rendering_scale = 100%\r\n").unwrap();
+        std::fs::write(&settings, "[picture]\r\nneural_rendering = on\r\nneural_rendering_scale = 50%\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(NEURAL[c.neural].0, "50%");
+        std::fs::write(&settings, "[picture]\r\nneural_rendering = off\r\nneural_rendering_scale = 25%\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.neural, 0, "off, and the size not followed while off");
+        // On with DLSS upscaling: F1 is told on and its size.
+        c.neural = 2;
+        let (_, _, menu) = cmac_env(&c, &Cmac { exe: PathBuf::new(), shaders: PathBuf::new() }, home.path(), Path::new(""));
+        assert!(menu.iter().any(|m| m.key == "neural_rendering" && m.value == "on"));
+        assert!(menu.iter().any(|m| m.key == "neural_rendering_scale" && m.value == "75%"));
+        // Chosen, but the upscaler off: F1 is told off and no runtime folder
+        // is passed.
+        c.neural = 1;
+        c.fsr = 0;
+        let (env, _, menu) = cmac_env(&c, &Cmac { exe: PathBuf::new(), shaders: PathBuf::new() }, home.path(), Path::new(""));
+        assert!(menu.iter().any(|m| m.key == "neural_rendering" && m.value == "off"));
+        assert!(!menu.iter().any(|m| m.key == "neural_rendering_scale"));
+        assert!(!env.contains_key("CMAC_NR_PATH") && !env.contains_key("CMAC_NR_COMPAT_PATH"));
+        assert!(passed(&c).iter().any(|p| p == "neural_rendering=off"), "{:?}", passed(&c));
     }
 
     /// The other choices the launcher shares with cmac's F1 menu follow it

@@ -3,6 +3,7 @@
   "name": "繁體中文",
   "aliases": ["zh-Hant", "zh-HK", "zh-MO", "zh-CHT"],
   "messages": {
+    "launcher.cmac.neural": "傳給 CMAC 的 F1 選單（畫面：神經渲染及其解析度），遊戲中可隨時變更。",
     "launcher.info.new.extras": "安裝精靈、五款啟動器外觀，以及可調整大小的視窗。",
     "launcher.info.new.rt": "AMD：光線追蹤著色器隨啟動器附帶，光線追蹤反射不再閃爍。",
     "launcher.info.new.f1": "遊戲內全新的 F1 選單，共四頁，現在 AMD 與 NVIDIA 完全一致。",
@@ -24,6 +25,9 @@
     "launcher.info.heading.vise": "VISE 選單",
     "launcher.info.key.vise": "VISE 選單",
     "launcher.heading.look": "外觀",
+    "launcher.neural.help": "實驗性功能。NVIDIA 的 DLSS 5 模型會重新繪製最終畫面。完整尺寸細節最多；75%、50% 和 25% 更快。需要 RTX 顯示卡、DLSS 超解析度和啟動檢查中的 DLSS 5 元件（RTX 50：NVIDIA 簽署版；RTX 20 至 40：社群 openNR 版）。與遊戲內選單共用（F1 → 畫面），遊戲中可隨時變更。",
+    "launcher.neural.label": "神經渲染（DLSS 5）",
+    "launcher.neural.short": "NVIDIA 實驗性的 DLSS 5 畫面。會降低影格率。",
     "launcher.skin.mangrove": "紅樹林",
     "launcher.skin.graphite": "石墨",
     "launcher.skin.neon": "邁阿密霓虹",

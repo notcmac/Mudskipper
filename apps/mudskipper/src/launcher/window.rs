@@ -366,6 +366,8 @@ enum What {
     /// AMD Anti-Lag 2, Off or On, on an AMD card (2026-12-10).
     AntiLag,
     Sharpen,
+    /// DLSS 5 neural rendering on an RTX card (2026-12-19).
+    Neural,
     // (HDR's row removed: Round 5 R5-5, 2026-12-07; both engines show SDR.)
     Output,
     Cap,
@@ -995,6 +997,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // not name shows as its nearest.
         What::RtParts => fixed(&RT_PARTS.map(|(_, name)| name), c.rt_parts_shown()),
         What::Sharpen => fixed(&SHARPEN.map(|(_, name)| name), c.sharpen.min(SHARPEN.len() - 1)),
+        What::Neural => fixed(&super::choices::NEURAL.map(|(_, name)| name), c.neural.min(super::choices::NEURAL.len() - 1)),
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -1051,6 +1054,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         // until another is picked here, 2026-12-13.)
         What::RtParts => c.rt_parts = RT_PARTS[at.min(RT_PARTS.len() - 1)].0.to_owned(),
         What::Sharpen => c.sharpen = at.min(SHARPEN.len() - 1),
+        What::Neural => c.neural = at.min(super::choices::NEURAL.len() - 1),
         What::Console => c.series_s = at == 1,
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
@@ -1220,6 +1224,8 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     match what {
         What::Fsr => console_allows(),
         What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0 && console_allows(),
+        // DLSS 5 runs on DLSS's picture: an RTX card upscaling by DLSS.
+        What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && console_allows(),
         // (Reflex is NVIDIA's: an RTX card's alone, 2026-12-08.)
         What::Reflex => c.maker == Maker::NvidiaRtx,
         // (AMD Anti-Lag 2: an AMD card's, 2026-12-10.)
@@ -1650,6 +1656,7 @@ fn help_text(what: What, cmac: bool) -> String {
         What::FramegenTimes => Some("launcher.cmac.framegen_times"),
         What::FramegenTarget => Some("launcher.cmac.framegen_target"),
         What::Sharpen => Some("launcher.cmac.sharpen"),
+        What::Neural => Some("launcher.cmac.neural"),
         What::Cap => Some("launcher.cmac.cap"),
         What::MediumGraphics => Some("launcher.cmac.graphics"),
         What::Log => Some("launcher.cmac.log"),

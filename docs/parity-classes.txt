@@ -348,6 +348,9 @@ MUD_DLSS_JITTER_FLIP hardware-only: NVIDIA's path only (read in crates/mudskippe
 MUD_DLSS_PACK hardware-only: NVIDIA's path only (read in apps/mudskipper/build.rs; by rule, 2026-12-07, S0.3b)
 MUD_DLSS_PACK_DIR hardware-only: NVIDIA's path only (read in apps/mudskipper/build.rs; by rule, 2026-12-07, S0.3b)
 CMAC_DLSS_PATH hardware-only: NVIDIA's DLSS and Streamline, on cmac only (plan V-3: hidden on the other card maker; checked 2026-12-07)
+CMAC_NR_DIRECT_LEGACY hardware-only: DLSS 5's older direct-call path for troubleshooting, on cmac only (2026-12-19)
+CMAC_NR_COMPAT_PATH hardware-only: DLSS 5's openNR runtime for RTX 20 to 40, on cmac only (2026-12-19)
+CMAC_NR_PATH hardware-only: DLSS 5's signed NVIDIA runtime, on cmac only (2026-12-19)
 CMAC_DLSS_PRESET hardware-only: NVIDIA's DLSS and Streamline, on cmac only (plan V-3: hidden on the other card maker; checked 2026-12-07)
 MUD_DRAW_MEMO engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
 MUD_DRAW_STATS diagnostic

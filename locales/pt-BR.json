@@ -3,6 +3,7 @@
   "name": "Português (Brasil)",
   "aliases": ["pt"],
   "messages": {
+    "launcher.cmac.neural": "Passado ao menu F1 do CMAC (Imagem: Renderização neural e sua resolução), que pode mudá-lo enquanto você joga.",
     "launcher.info.new.extras": "Um assistente de instalação, cinco temas para o launcher e uma janela que você pode redimensionar.",
     "launcher.info.new.rt": "AMD: os shaders de ray tracing vêm com o launcher, e os reflexos com ray tracing não piscam mais.",
     "launcher.info.new.f1": "Um menu F1 refeito no jogo, com quatro páginas, agora igual em AMD e NVIDIA.",
@@ -24,6 +25,9 @@
     "launcher.info.heading.vise": "Menu do VISE",
     "launcher.info.key.vise": "Menu do VISE",
     "launcher.heading.look": "Aparência",
+    "launcher.neural.help": "Experimental. O modelo DLSS 5 da NVIDIA redesenha a imagem final. O tamanho completo dá mais detalhes; 75%, 50% e 25% são mais rápidos. Requer uma placa RTX, o upscaling DLSS e o componente DLSS 5 da Verificação (RTX 50: o assinado pela NVIDIA; RTX 20 a 40: o openNR da comunidade). Compartilhado com o menu do jogo (F1 → Imagem), que pode mudá-lo enquanto você joga.",
+    "launcher.neural.label": "Renderização neural (DLSS 5)",
+    "launcher.neural.short": "A imagem experimental DLSS 5 da NVIDIA. Reduz o FPS.",
     "launcher.skin.mangrove": "Manguezal",
     "launcher.skin.graphite": "Grafite",
     "launcher.skin.neon": "Neon Miami",

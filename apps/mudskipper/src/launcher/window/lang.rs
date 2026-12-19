@@ -31,6 +31,7 @@ fn stem(what: What) -> &'static str {
         // (`What::Engine` went with CMAC for AMD, 2026-12-11.)
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
+        What::Neural => "launcher.neural",
         What::Output => "launcher.output",
         What::Cap => "launcher.cap",
         What::Console => "launcher.console",

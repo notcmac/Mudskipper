@@ -3,6 +3,7 @@
   "name": "English",
   "aliases": ["en-US", "en-GB"],
   "messages": {
+    "launcher.cmac.neural": "Handed to CMAC's F1 menu (Picture: Neural Rendering and its resolution), which can change it while playing.",
     "launcher.info.new.extras": "A setup wizard, five launcher skins and a window you can resize.",
     "launcher.info.new.rt": "AMD: the ray tracing shaders come with the launcher, and ray-traced reflections no longer flicker.",
     "launcher.info.new.f1": "A rebuilt F1 menu in the game, with four pages, now the same on AMD and NVIDIA.",
@@ -24,6 +25,9 @@
     "launcher.info.heading.vise": "VISE menu",
     "launcher.info.key.vise": "VISE menu",
     "launcher.heading.look": "Look",
+    "launcher.neural.help": "Experimental. NVIDIA's DLSS 5 model redraws the finished picture. Full size gives the most detail; 75%, 50% and 25% are faster. Needs an RTX card, DLSS upscaling and the DLSS 5 component from Ready Check (RTX 50: NVIDIA's signed one; RTX 20 to 40: the community openNR one). Shared with the in-game menu (F1 → Picture), which can change it while playing.",
+    "launcher.neural.label": "Neural Rendering (DLSS 5)",
+    "launcher.neural.short": "NVIDIA's experimental DLSS 5 picture. Costs frame rate.",
     "launcher.skin.mangrove": "Mangrove",
     "launcher.skin.graphite": "Graphite",
     "launcher.skin.neon": "Miami neon",

@@ -182,7 +182,8 @@ pub(super) const PACKAGES: &[Package] = &[
         source: NR_ARCHIVE,
         members: &[m(NR_DLL, "OptiScaler/streamline/nvngx_dlssnr.dll", "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `dlss::nr`).
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-nr-compat",
@@ -192,7 +193,8 @@ pub(super) const PACKAGES: &[Package] = &[
         source: NR_ARCHIVE,
         members: &[m(NR_DLL, NR_DLL, "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `dlss::nr`).
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-int8",

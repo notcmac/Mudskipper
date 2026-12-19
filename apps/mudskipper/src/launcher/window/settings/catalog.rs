@@ -210,7 +210,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     if cmac {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
         if rtx {
-            add(Group::Upscaling, &[Row(What::Reflex)]);
+            add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
         }
     } else {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Framegen), Row(What::FramegenTimes), Row(What::FramegenTarget), Row(What::Cap)]);
@@ -540,6 +540,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         Id::Row(What::Reflex) => if c.reflex > 0 { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
         Id::Row(What::AntiLag) => if c.antilag { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
+        Id::Row(What::Neural) => if c.neural == 0 { "The picture as DLSS makes it." } else { "NVIDIA's DLSS 5 model redraws the picture. Costs frame rate." }.to_owned(),
         Id::Row(What::Sharpen) => if c.sharpen == 0 { "The upscaler's picture as it is." } else { "Sharpens the upscaled picture." }.to_owned(),
         Id::Row(What::Console) => if c.series_s { "Series S uses less video memory and shows less detail." } else { "Series X shows more detail and uses more video memory." }.to_owned(),
         Id::Row(What::Borderless) => if c.borderless { "Full screen without changing the screen's mode: Alt+Tab is quick." } else { "A window you can move." }.to_owned(),

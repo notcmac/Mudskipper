@@ -3,6 +3,7 @@
   "name": "Türkçe",
   "aliases": ["tr-TR", "tr-CY"],
   "messages": {
+    "launcher.cmac.neural": "CMAC'ın F1 menüsüne aktarılır (Görüntü: Nöral İşleme ve çözünürlüğü); oynarken değiştirilebilir.",
     "launcher.info.new.extras": "Bir kurulum sihirbazı, beş başlatıcı teması ve boyutu değiştirilebilen bir pencere.",
     "launcher.info.new.rt": "AMD: ışın izleme gölgelendiricileri başlatıcıyla gelir ve ışın izlemeli yansımalar artık titremez.",
     "launcher.info.new.f1": "Oyunda dört sayfalı, yeniden yapılmış bir F1 menüsü; artık AMD ve NVIDIA'da aynı.",
@@ -24,6 +25,9 @@
     "launcher.info.heading.vise": "VISE menüsü",
     "launcher.info.key.vise": "VISE menüsü",
     "launcher.heading.look": "Görünüm",
+    "launcher.neural.help": "Deneysel. NVIDIA'nın DLSS 5 modeli bitmiş görüntüyü yeniden çizer. Tam boyut en çok ayrıntıyı verir; %75, %50 ve %25 daha hızlıdır. RTX kart, DLSS ölçeklemesi ve Hazırlık sayfasındaki DLSS 5 bileşeni gerekir (RTX 50: NVIDIA imzalı olan; RTX 20-40: topluluğun openNR sürümü). Oyun içi menüyle paylaşılır (F1 → Görüntü); oynarken değiştirilebilir.",
+    "launcher.neural.label": "Nöral İşleme (DLSS 5)",
+    "launcher.neural.short": "NVIDIA'nın deneysel DLSS 5 görüntüsü. Kare hızını düşürür.",
     "launcher.skin.mangrove": "Mangrov",
     "launcher.skin.graphite": "Grafit",
     "launcher.skin.neon": "Miami neon",

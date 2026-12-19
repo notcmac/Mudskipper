@@ -3,6 +3,7 @@
   "name": "Polski",
   "aliases": ["pl-PL"],
   "messages": {
+    "launcher.cmac.neural": "Przekazywane do menu F1 silnika CMAC (Obraz: Renderowanie neuronowe i jego rozdzielczość), które może je zmienić podczas gry.",
     "launcher.info.new.extras": "Kreator instalacji, pięć skórek launchera i okno, którego rozmiar można zmieniać.",
     "launcher.info.new.rt": "AMD: shadery ray tracingu są dołączone do launchera, a odbicia z ray tracingiem już nie migoczą.",
     "launcher.info.new.f1": "Przebudowane menu F1 w grze, z czterema stronami, teraz takie samo na AMD i NVIDIA.",
@@ -24,6 +25,9 @@
     "launcher.info.heading.vise": "Menu VISE",
     "launcher.info.key.vise": "Menu VISE",
     "launcher.heading.look": "Wygląd",
+    "launcher.neural.help": "Eksperymentalne. Model DLSS 5 firmy NVIDIA przerysowuje gotowy obraz. Pełny rozmiar daje najwięcej szczegółów; 75%, 50% i 25% są szybsze. Wymaga karty RTX, skalowania DLSS i komponentu DLSS 5 z Kontroli startowej (RTX 50: podpisany przez NVIDIA; RTX 20 do 40: społecznościowy openNR). Wspólne z menu w grze (F1 → Obraz), które może je zmienić podczas gry.",
+    "launcher.neural.label": "Renderowanie neuronowe (DLSS 5)",
+    "launcher.neural.short": "Eksperymentalny obraz DLSS 5 od NVIDIA. Obniża liczbę klatek.",
     "launcher.skin.mangrove": "Namorzyn",
     "launcher.skin.graphite": "Grafit",
     "launcher.skin.neon": "Neon Miami",
