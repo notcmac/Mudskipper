@@ -970,7 +970,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 open(p)?
             }
         }
-        Action::Backup => say(window, &mudskipper_core::i18n::format("launcher.saves.backed_up", &[&manual(&root, engine, &data)?.display()])),
+        // (Said in the status bar, not a box: 2026-12-19, the owner's "remove the done screen".)
+        Action::Backup => status(window, &mudskipper_core::i18n::format("launcher.saves.backed_up", &[&manual(&root, engine, &data)?.display()])),
         Action::Fresh => {
             if yes(window, t("launcher.fresh_game.short")) {
                 if !backup::saves_of(&data).is_empty() {

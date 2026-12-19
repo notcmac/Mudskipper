@@ -648,7 +648,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                     }
                 });
                 let file = create(Path::new(&dir), &name, &Picture::capture(&c))?;
-                say(window, &file.display().to_string());
+                status(window, &file.display().to_string());
             }
             return Ok(());
         }
@@ -679,7 +679,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Shortcut => {
             let file = settings::window_place::shortcut()?;
-            say(window, &format!("Shortcut made: {}", file.display()));
+            status(window, &format!("Shortcut made: {}", file.display()));
             return Ok(());
         }
         // (The page's own, `act`.)
