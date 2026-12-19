@@ -4879,7 +4879,12 @@ mod tests {
                 page_checks::sample(n);
                 let tables = shot(&format!("{prefix}-checks-{n}"), &state_of(c, Page::Checks));
                 let ids: Vec<u32> = tables.regions().iter().filter_map(|r| if let Hit::Page(id) = r.hit { Some(id) } else { None }).collect();
-                page_checks::offered(n, &ids);
+                // (Sample 8 shows optional components to install: an AMD
+                // card is offered none since 2026-12-19, as Mudskipper's
+                // engine loads none of them.)
+                if !(n == 8 && c.maker == Maker::Amd) {
+                    page_checks::offered(n, &ids);
+                }
             }
             page_checks::sample(0);
 

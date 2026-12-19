@@ -299,13 +299,36 @@ fn package(id: &str) -> Option<&'static Package> {
 
 /// Vodka's runtime plan for a card, read for this launcher: the components
 /// the engine playing on it loads (NVIDIA RTX: cmac with the Agility SDK,
-/// SDL3 and DLSS; any other card: Mudskipper's engine with FidelityFX), then
-/// every other one this card can take, as optional.
+/// SDL3 and DLSS; another NVIDIA or an Intel card: cmac with the Agility
+/// SDK, SDL3 and FidelityFX; AMD: Mudskipper's engine with FidelityFX), then
+/// every other one that engine loads on this card, as optional.
+///
+/// (2026-12-19, the components audit: an AMD card was offered the Agility
+/// SDK, SDL3 and XeSS, and another card the first two, as optional. Nothing
+/// read those copies: Mudskipper's engine takes the Agility SDK of another
+/// version from `agility\` beside the program and has no SDL3 or XeSS, and
+/// cmac carries the first two in its pack. Each card is offered only what
+/// its engine loads.)
 pub(super) fn plan(maker: Maker) -> (Vec<&'static Package>, Vec<&'static Package>) {
-    let recommended: &[&str] = if maker == Maker::NvidiaRtx { &["agility", "sdl", "dlss"] } else { &["fsr"] };
-    let nvidia = maker == Maker::NvidiaRtx;
-    let optional = PACKAGES.iter().filter(|p| !recommended.contains(&p.id) && (nvidia || !p.nvidia)).collect();
+    let recommended: &[&str] = match maker {
+        Maker::NvidiaRtx => &["agility", "sdl", "dlss"],
+        Maker::Other => &["agility", "sdl", "fsr"],
+        Maker::Amd => &["fsr"],
+    };
+    let optional = PACKAGES.iter().filter(|p| !recommended.contains(&p.id) && loaded_on(p, maker)).collect();
     (recommended.iter().filter_map(|id| package(id)).collect(), optional)
+}
+
+/// Whether `p` is offered on a card of `maker`: where cmac plays (any card
+/// but AMD's) every one, NVIDIA's own on an RTX card alone (each row says
+/// whether the engine loads it); where Mudskipper's engine plays (AMD) none
+/// of the optional ones, as it loads none of them.
+fn loaded_on(p: &Package, maker: Maker) -> bool {
+    match maker {
+        Maker::Amd => false,
+        Maker::NvidiaRtx => true,
+        Maker::Other => !p.nvidia,
+    }
 }
 
 /// A component's state (vodka's `State`).
@@ -1090,7 +1113,14 @@ pub(super) mod samples {
         v.recommended = recommended.iter().map(|p| built(p, if p.id == "dlss" { "dlss" } else if p.id == "fsr" { "fsr" } else { "cmac" })).collect();
         v.optional = optional.iter().map(|p| away(p, Status::Missing, None)).collect();
         if n == 2 {
+            // (A card offered no optional ones, an AMD card's since
+            // 2026-12-19: its recommended copy in a folder, so the sample
+            // still shows Repair and Remove.)
+            let none_optional = v.optional.is_empty();
             if let Some(first) = v.recommended.last_mut() {
+                if none_optional && let Some(p) = package(first.id) {
+                    *first = away(p, Status::NeedsRepair, None);
+                }
                 first.status = Status::NeedsRepair;
                 first.mismatched = vec![first.title];
             }
@@ -1215,7 +1245,10 @@ mod tests {
         assert_eq!(opt.len(), PACKAGES.len() - 3);
         let (rec, opt) = plan(Maker::Amd);
         assert_eq!(ids(rec), ["fsr"]);
-        assert_eq!(ids(opt), ["agility", "sdl", "xess"]);
+        assert!(opt.is_empty(), "Mudskipper's engine loads none of the optional ones");
+        let (rec, opt) = plan(Maker::Other);
+        assert_eq!(ids(rec), ["agility", "sdl", "fsr"]);
+        assert_eq!(ids(opt), ["xess"]);
     }
 
     /// A component's row from its folder: missing, of another hash, verified;
