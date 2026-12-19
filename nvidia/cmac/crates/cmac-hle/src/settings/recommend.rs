@@ -259,7 +259,7 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
                 },
             ));
         } else if tier == Tier::Gb12 {
-            lines.push(line(Menu, "console", "series-x", Always, "recommend.why.stream_series_x", "settings-by-spec: 2 run Series X at 1440p on an RTX 4070; upstream quick start pairs it with a 3000 MB streaming budget"));
+            lines.push(line(Menu, "console", "series-x", Always, "recommend.why.stream_series_x", "settings-by-spec: 2 run Series X at 1440p on an RTX 4070; vodka 0.7.7 runs 12 GB cards on Series X with the title's own streaming budget; measured on the rig as a 12 GB card at 1440p, DLSS Quality, rays low: 8.5 GB of the card in use"));
         }
         // The output size: 4K down on small cards, 1440p where the card and the display carry it.
         let wide = hw.display.is_some_and(|d| d.height >= 1440 && d.width * 9 == d.height * 16);
@@ -290,10 +290,12 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
         if tier >= Tier::Gb12 && matches!(family, Family::Rtx40 | Family::Rtx50 | Family::Rdna2 | Family::Rdna3 | Family::Rdna4) {
             lines.push(line(Settings, "frame_generation", "2x", Is("default"), "recommend.why.fg_2x", "settings-by-spec: 6 reports (RTX 4070, 4070 Super, 4070 Ti Super, 4090, RX 6700, RX 9070 XT); on 8 GB cards 2 reports of a lower base rate, so not there"));
         }
-        // The budgets: never above what the card has.
-        if tier == Tier::Gb12 {
-            lines.push(line(Menu, "stream_budget", "3000", Always, "recommend.why.stream_series_x", "upstream quick start: an RTX 4070 on Series X at 1440p with a streaming budget of 3000 MB; the launcher's memory plan leaves about 3.7 GB for textures on 12 GB at 1440p with rays"));
-        } else if tier <= Tier::Gb8 {
+        // The budgets: never above what the card has. (A 12 GB card had
+        // 3000 MB for a few hours on 2026-12-19: it scales the title's
+        // category budgets, 2618 MB together on Series X, to 48%, the
+        // textures' from 1855 to 892 MB. It keeps the title's own since, as
+        // vodka 0.7.7 does on a card of 10 GiB or more.)
+        if tier <= Tier::Gb8 {
             lines.push(line(Menu, "stream_budget", "default", Always, "recommend.why.stream_default", "cmac findings (stream budget above the card's share ends in eviction and a frame-rate collapse; one under the title's pool starves streaming, #4320); settings-by-spec values from 2000 to 4500 disagree"));
         } else {
             lines.push(line(Menu, "stream_budget", "default", AboveMb(hw.vram_mb / 2), "recommend.why.stream_default", "cmac findings: a stream budget near the card's memory ends in eviction"));
@@ -824,9 +826,11 @@ mod tests {
     #[test]
     fn a_12_gb_card_gets_series_x_quality_and_1440p_on_a_1440p_display() {
         let p = propose(&pc("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12282), None);
-        // Series X with a budget that fits (2026-12-19: no mid-range card on Series S).
+        // Series X with the title's own streaming budget (2026-12-19: no
+        // mid-range card on Series S, and no budget that halves its textures'
+        // where the card has the room).
         assert_eq!(value(&p, "console"), Some("series-x"));
-        assert_eq!(value(&p, "stream_budget"), Some("3000"));
+        assert_eq!(value(&p, "stream_budget"), Some("default"));
         assert_eq!(value(&p, "upscaler_mode"), Some("quality"));
         assert_eq!(value(&p, "resolution"), Some("2560x1440"));
         assert_eq!(value(&p, "frame_generation"), Some("2x"));
@@ -863,8 +867,7 @@ mod tests {
     }
 
     /// Nothing known to harm is ever proposed: no stream budget or VRAM limit
-    /// but the layer's own (or 3000 MB, under a third of a 10 to 12 GB card,
-    /// with Series X there), and OptiScaler on Radeon only as a warning.
+    /// but the layer's own, and OptiScaler on Radeon only as a warning.
     #[test]
     fn nothing_harmful_is_proposed_for_any_card() {
         let cards = [
@@ -882,8 +885,7 @@ mod tests {
             let p = propose(&pc(name, vendor, vram), Some(None));
             for l in &p.lines {
                 if matches!(l.key, "stream_budget" | "card_budget") {
-                    let small = l.key == "stream_budget" && p.tier == Tier::Gb12;
-                    assert_eq!(l.value, if small { "3000" } else { "default" }, "{name}: {}", l.key);
+                    assert_eq!(l.value, "default", "{name}: {}", l.key);
                 }
                 assert_ne!((l.key, l.value), ("global_illumination_quality", "ultra"), "{name}");
             }
@@ -992,7 +994,7 @@ mod tests {
         assert_eq!(keys(&list), ["resolution", "stream_budget"]);
         assert_eq!(list[1].from, "4000");
         // A 16 GB card keeps a budget under half its memory, loses one above;
-        // a 12 GB card gets 3000 MB with Series X (2026-12-19).
+        // so does a 12 GB card (its own budget since 2026-12-19).
         let p = propose(&pc("NVIDIA GeForce RTX 4070 Ti SUPER", Vendor::Nvidia, 16200), None);
         let with = |mb: &'static str| move |_: Place, key: &str| if key == "stream_budget" { mb.to_owned() } else { String::new() };
         assert!(!keys(&changes(&p, &with("4000"))).contains(&"stream_budget"));
