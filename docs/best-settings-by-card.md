@@ -74,8 +74,7 @@ A laptop card, or one not listed: use the row with the same maker, series and me
 | F1, Memory & Tools | **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | **Default** | CMAC sizes it for your card (on cards under 10 GB, a third of the card's memory). Higher fills the card and the frame rate collapses; lower starves the textures and can crash (`+0x2279daa`) |
 | F1, Memory & Tools | **VRAM limit** <sub>menu_style.ini `card_budget`</sub> | **Default** | A limit above your card's memory limits nothing |
 | F1, Graphics | **Texture detail** <sub>settings.ini `texture_detail`</sub> | **Full** | Mudskipper never lowers textures by the card's size |
-| Launcher, GRAPHICS | **Detail distance** <sub>launcher.txt 
-v_draw`</sub> | **High** (the default); **Ultra** on a 16 GB RTX 40/50 card | How far trees, grass, cars and props keep their detail: Console's own distances pop in |
+| Launcher, GRAPHICS | **Detail distance** <sub>launcher.txt `nv_draw`</sub> | **High** (the default); **Ultra** on a 16 GB RTX 40/50 card | How far trees, grass, cars and props keep their detail: Console's own distances pop in |
 | F1, Memory & Tools | **NVIDIA shader heap** <sub>NVIDIA driver profile of cmac.exe</sub> | See your section (1024 or 2048 MiB) | At the driver's 512 MiB the game can stop with a lost device (`0x887A0005`) |
 
 **The shader heap.** The launcher raises it for you: when you press Play, Windows asks once for
@@ -167,9 +166,8 @@ RTX 2060 (12 GB), 2080 Ti (11 GB), RTX 3060 (12 GB), 3080 (10 GB), 3080 (12 GB),
 | Option | Max quality (smooth) | Max FPS |
 |---|---|---|
 | **Console** | Xbox Series X | Xbox Series X |
-| **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | 3000 MB | 3000 MB |
-| **Detail distance** <sub>launcher.txt 
-v_draw`</sub> | High | High |
+| **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | Default | Default |
+| **Detail distance** <sub>launcher.txt `nv_draw`</sub> | High | High |
 | **Output resolution** | 2560 × 1440 on a 16:9 screen of 1440p or more; otherwise Game default | 1920 × 1080 |
 | **Upscaler** | DLSS Quality | DLSS Balanced |
 | **Frame generation** | Off | 2x, with F1 **Frame generator** = FSR (try it) |
@@ -189,9 +187,8 @@ RTX 4070, 4070 Super, 4070 Ti, RTX 5070.
 | Option | Max quality (smooth) | Max FPS |
 |---|---|---|
 | **Console** | Xbox Series X | Xbox Series X |
-| **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | 3000 MB | 3000 MB |
-| **Detail distance** <sub>launcher.txt 
-v_draw`</sub> | High | High |
+| **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | Default | Default |
+| **Detail distance** <sub>launcher.txt `nv_draw`</sub> | High | High |
 | **Output resolution** | 2560 × 1440 on a 16:9 screen of 1440p or more; otherwise Game default | 1920 × 1080 |
 | **Upscaler** | DLSS Quality | DLSS Balanced |
 | **Frame generation** | 2x | 2x (RTX 5070: 4x) |
@@ -199,9 +196,11 @@ v_draw`</sub> | High | High |
 | **Ray tracing** | High | Off |
 | **NVIDIA shader heap** | 2048 MiB | 2048 MiB |
 
-With 2x the game's 25 to 30 frames show as 50 to 60. Turn it off if you notice input delay. Series X with a
-**Streaming budget** of 3000 MB, as upstream's quick start runs an RTX 4070 at 1440p: the Series S
-profile's shorter detail distances made trees, cars and shadows pop in (2026-12-19).
+With 2x the game's 25 to 30 frames show as 50 to 60. Turn it off if you notice input delay. Series X with
+the **Streaming budget** at Default, as vodka 0.7.7 runs a 12 GB card: the Series S profile's shorter
+detail distances made trees, cars and shadows pop in, and a lower budget (3000 MB was tried on
+2026-12-19) scales the game's texture budgets down by half. As a 12 GB card on the test rig, Series X
+at 1440p with DLSS Quality, ray tracing Low and Detail distance High used 8.5 GB of the card.
 
 ### NVIDIA 16 GB and more, RTX 30
 
@@ -356,7 +355,8 @@ Signs: VRAM over budget, stutter, textures missing or blurry, a few frames a sec
 1. **Ray tracing** Off.
 2. **Output resolution** 1920 × 1080.
 3. Close programs that hold the card (Discord, screen recorders, browsers). The launcher names them.
-4. NVIDIA, 12 GB or less: **Console** Xbox Series S.
+4. NVIDIA, 8 GB or less: **Console** Xbox Series S. (On 10 to 12 GB keep Xbox Series X: Series S makes
+   trees, cars and shadows pop in.)
 5. **Upscaler** one step lower (never Ultra Performance).
 6. Last: **Texture detail** 1 level down (the launcher's own advice).
 

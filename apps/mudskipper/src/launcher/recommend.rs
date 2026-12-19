@@ -14,13 +14,18 @@
 //! is a slower card of its generation (an xx50 or xx60) and its memory:
 //! the console profile, the output, the upscaler, ray tracing, frame
 //! generation, the detail distance, the streaming budget and the textures.
-//! The memory figures are the launcher's own plan (`memory.rs`): the Series
-//! X profile keeps about 6.2 GB of textures, more than a 10 to 12 GB card has
-//! room for beside 1440p and ray tracing, so there it gets a streaming
-//! budget of 3000 MB (upstream's quick start pairs an RTX 4070 on Series X at
-//! 1440p with the same) instead of the Series S profile. Only 8 GB cards and
-//! less keep Series S, with full textures and the detail distance at High.
-//! Textures go down only under 7 GB (vodka's fix for black textures there).
+//! 10 to 13 GB cards keep Series X with the game's own streaming budget, as
+//! vodka 0.7.7 runs them (it lowers nothing on a card of 10 GiB or more).
+//! (A budget of 3000 MB was given here for a few hours on 2026-12-19. The
+//! Series X profile's 6236 MB is the title's total pool, its bookkeeping of
+//! the arena; what it streams is held by its ten category budgets, 2618 MB
+//! together, and 3000 MB scaled those to 48%, the textures' from 1855 to
+//! 892 MB: coarser textures where a 12 GB card has the room. Measured on
+//! the rig as a 12 GB card, Series X at 1440p, DLSS Quality, rays Low and
+//! the detail distance High: 8.5 GB of the card in use, vodka 8.3 GB.)
+//! Only 8 GB cards and less keep Series S, with full textures and the
+//! detail distance at High. Textures go down only under 7 GB (vodka's fix
+//! for black textures there).
 //!
 //! Nothing changes until the player presses Apply.
 
@@ -157,7 +162,11 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Textures(2),
         ]),
         // 8 GB: Series S keeps the render targets small (Series X gave 2 to
-        // 12 fps in 10 reports); everything else at its best.
+        // 12 fps in 10 reports); everything else at its best. Rays stay Off
+        // here: as an 8 GB card on the rig (Series S, 1080p) the engine held
+        // 7.0 to 7.3 GB of a 7.2 GB budget without them (vodka 0.7.7 5.9 GB
+        // with them; the difference is mostly the alias pool's host copies,
+        // 1392 MB here against vodka's 435 MB of tiles).
         7..=9 => out.extend([
             Set::Console(true),
             Set::Output(1),
@@ -168,24 +177,29 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Stream(None),
             Set::Textures(0),
         ]),
-        // 10 to 13 GB: Series X with a streaming budget that fits beside
-        // 1440p (3000 MB), rays where the card carries them.
+        // 10 to 13 GB: Series X with the game's own streaming budget (it
+        // fits: module comment), rays at Low on every RTX card, as vodka
+        // 0.7.7 always runs them: with Off every ray misses, and shop
+        // windows lose their reflections and lit signs their glow
+        // (2026-12-19, the rig as a 12 GB card: Low cost about 3 of 57 fps
+        // and fit, 8.5 GB of the card at 1440p).
         10..=13 => out.extend([
             Set::Console(false),
             at_1440(!card.slow),
             Set::Upscaler(if card.slow { 2 } else { 1 }),
-            Set::RayTracing(if card.rtx >= 40 && !card.slow { 1 } else { 0 }),
+            Set::RayTracing(1),
             Set::FrameGen(if fg_dlss { 2 } else { 1 }),
             Set::Draw(1),
-            Set::Stream(Some(3000)),
+            Set::Stream(None),
             Set::Textures(0),
         ]),
-        // 16 GB and more: Series X with the game's own budget, rays High.
+        // 16 GB and more: Series X with the game's own budget, rays High
+        // (Low on a slower card, never Off: above).
         _ => out.extend([
             Set::Console(false),
             at_1440(true),
             Set::Upscaler(if card.slow { 2 } else { 1 }),
-            Set::RayTracing(if card.slow { 0 } else { 3 }),
+            Set::RayTracing(if card.slow { 1 } else { 3 }),
             Set::FrameGen(if fg_dlss { 2 } else { 1 }),
             Set::Draw(if card.slow { 1 } else { 2 }),
             Set::Stream(None),
@@ -337,13 +351,21 @@ mod tests {
             assert!(s.contains(&Set::Textures(0)), "{name}");
             assert!(s.contains(&Set::Draw(1)) || s.contains(&Set::Draw(2)), "{name}");
         }
-        // 12 GB on Series X: a budget that fits beside 1440p.
-        assert!(sets("RTX 4070", 12).contains(&Set::Stream(Some(3000))));
+        // 10 GB and more: the game's own streaming budget, as vodka 0.7.7
+        // (a lower one scales the title's texture budgets down).
+        for (name, gb) in [("RTX 4070", 12), ("RTX 3080", 10), ("RTX 3060", 12), ("RTX 5070", 12), ("RTX 4080", 16)] {
+            assert!(sets(name, gb).contains(&Set::Stream(None)), "{name}");
+        }
         assert!(sets("RTX 4070", 12).contains(&Set::Output(2)));
         assert!(sets("RTX 4070", 12).contains(&Set::FrameGen(2)));
         assert!(sets("RTX 3080", 10).contains(&Set::FrameGen(1)));
         // 16 GB: rays High, the game's own budget.
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::RayTracing(3)));
+        // No RTX card of 10 GB or more is told to turn rays Off (every ray
+        // misses then: no reflections in windows).
+        for (name, gb) in [("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
+            assert!(!sets(name, gb).contains(&Set::RayTracing(0)), "{name}");
+        }
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::Stream(None)));
         // Under 7 GB: textures down (vodka's fix for black textures there).
         assert!(sets("RTX 2060", 6).contains(&Set::Textures(2)));
@@ -353,14 +375,14 @@ mod tests {
     /// nothing left.
     #[test]
     fn apply_sets_every_line_and_then_matches() {
-        let mut c = Choices { maker: Maker::NvidiaRtx, series_s: true, extra: "MUD_X=1; CMAC_TEXTURE_DETAIL=2".into(), ..Choices::default() };
+        let mut c = Choices { maker: Maker::NvidiaRtx, series_s: true, extra: "MUD_X=1; CMAC_TEXTURE_DETAIL=2; start.stream_budget=3000".into(), ..Choices::default() };
         let a = advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440));
         assert!(a.to_apply() > 0);
         assert!(!a.summary().contains("launcher."));
         if super::super::cmac::chosen(&c) {
             apply(&mut c, &a);
             assert!(!c.series_s);
-            assert!(c.extra.contains("MUD_X=1") && c.extra.contains("start.stream_budget=3000") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
+            assert!(c.extra.contains("MUD_X=1") && !c.extra.contains("start.stream_budget") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
             assert_eq!(advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440)).to_apply(), 0);
         }
     }
