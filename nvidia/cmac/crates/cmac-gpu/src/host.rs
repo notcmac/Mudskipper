@@ -614,6 +614,14 @@ pub(crate) struct CopyUp {
 /// The bytes of [`Host::zeros`].
 pub(crate) const ZEROS_LEN: u64 = 1 << 16;
 
+/// 2026-12-19. The zeros that follow `len` bytes to make `need` bytes
+/// ([`HostList::card_padded`]): none where the bytes are enough, and `None`
+/// where more zeros are needed than [`Host::zeros`] holds.
+pub(crate) fn padding(len: u64, need: u64) -> Option<u64> {
+    let pad = need.saturating_sub(len);
+    (pad <= ZEROS_LEN).then_some(pad)
+}
+
 /// The copies from [`Host::zeros`] that fill `tail` bytes from offset `len`
 /// of a buffer with zeros: where in the buffer, and how many bytes, each
 /// [`ZEROS_LEN`] at most. None for no tail.
@@ -1096,6 +1104,20 @@ mod oversized_generation_tests {
 #[cfg(test)]
 mod copy_runs_tests {
     use super::*;
+
+    /// 2026-12-19. A raw root view shorter than the code's reads is copied
+    /// with zeros up to the reads' end (the view of `len=20 end=24` in the
+    /// log: four bytes of zeros), none where it is long enough, and not at
+    /// all where more zeros are needed than the buffer of them holds.
+    #[test]
+    fn a_short_views_copy_takes_the_zeros_up_to_the_reads_end() {
+        assert_eq!(padding(20, 24), Some(4));
+        assert_eq!(padding(24, 24), Some(0));
+        assert_eq!(padding(64, 24), Some(0), "a view longer than the reads");
+        assert_eq!(padding(4, 252), Some(248));
+        assert_eq!(padding(0, ZEROS_LEN), Some(ZEROS_LEN));
+        assert_eq!(padding(0, ZEROS_LEN + 1), None);
+    }
 
     /// A tail's zeros come in pieces of the zeros' size at most, end to
     /// end from the upload's end, all of the tail and nothing past it.
@@ -16303,13 +16325,39 @@ impl HostList {
         address: u64,
         len: u64,
     ) -> Option<(ID3D12Resource, u64)> {
+        self.card_copy_padded(shadow, address, len, len)
+    }
+
+    /// 2026-12-19. [`Self::card_constants`] of the `len` bytes of a buffer view, followed by
+    /// zeros up to `need` bytes (at most [`ZEROS_LEN`] of them): what a raw root view reads
+    /// where the code reads past the view's last byte, which the title's view (and the host's
+    /// view made from it) reads as zeros, not as whatever follows the view in its buffer.
+    /// The GPU address of the first byte.
+    ///
+    /// After vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `card_srv_padded`.
+    pub(crate) fn card_padded(&self, shadow: &crate::shadow::Shadow, address: u64, len: u64, need: u64) -> Option<u64> {
+        let (buffer, at) = self.card_copy_padded(shadow, address, len, need)?;
+        // SAFETY: a live buffer.
+        Some(unsafe { buffer.GetGPUVirtualAddress() } + at)
+    }
+
+    /// [`Self::card_constants_at`], with zeros after the `len` bytes up to `need` bytes.
+    fn card_copy_padded(
+        &self,
+        shadow: &crate::shadow::Shadow,
+        address: u64,
+        len: u64,
+        need: u64,
+    ) -> Option<(ID3D12Resource, u64)> {
         const SIZE: u64 = 1 << 20;
         let host = host()?;
         let offset = shadow.offset_in(address)?;
+        let pad = padding(len, need)?;
         if len == 0 || shadow.left(address) < len {
             return None;
         }
-        let room = len.next_multiple_of(256);
+        let zeros = if pad == 0 { None } else { Some(host.zeros()?) };
+        let room = (len + pad).next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
             let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
@@ -16340,6 +16388,11 @@ impl HostList {
                 ..Default::default()
             }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+            // (2026-12-19: the zeros past the view's bytes, from the buffer of them nothing
+            // writes; a buffer is promoted to a copy's source from the common state.)
+            if let Some(zeros) = zeros {
+                self.list.CopyBufferRegion(buffer, at + len, zeros, 0, pad);
+            }
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((

@@ -270,6 +270,10 @@ pub(super) struct Kept {
     /// each stands for a refresh the list asked for those bytes, or its hold of a copy whose
     /// card buffer is the layer's. And the state's counts of such binds ([`RAWS`]).
     raws: crate::host::FastMap<(u64, u32), u64>,
+    /// 2026-12-19. Where the list copied the bytes of a raw root view that ends before the
+    /// code's reads, with zeros after them (title address, the bytes of the view copied, the
+    /// end of the code's reads): kept and dropped as `raws` is.
+    padded: crate::host::FastMap<(u64, u32, u32), u64>,
     raw_counts: [u64; RAW_COUNTS],
 }
 
@@ -281,6 +285,7 @@ impl Kept {
             self.counts[DROP_WRITE] += self.ranges.len() as u64;
             self.ranges.clear();
             self.raws.clear();
+            self.padded.clear();
         }
     }
 
@@ -300,7 +305,7 @@ impl Kept {
     /// the answers whose bytes meet a change are (2026-12-18).
     fn moved(&mut self, same_list: bool, from: u64, to: u64) {
         let had = self.ranges.len() + self.lying.len();
-        let changes = if same_list && had + self.raws.len() != 0 && keep_past_changes() {
+        let changes = if same_list && had + self.raws.len() + self.padded.len() != 0 && keep_past_changes() {
             crate::descriptor::stage::changes_in(from, to).filter(|c| c.len() <= CHANGES_MOST)
         } else {
             None
@@ -310,11 +315,13 @@ impl Kept {
                 self.ranges.retain(|&range, _| !meets(range, &changes));
                 self.lying.retain(|&range, _| !meets(range, &changes));
                 self.raws.retain(|&range, _| !meets(range, &changes));
+                self.padded.retain(|&(at, len, _), _| !meets((at, len), &changes));
             }
             None => {
                 self.ranges.clear();
                 self.lying.clear();
                 self.raws.clear();
+                self.padded.clear();
             }
         }
         self.counts[if same_list { DROP_CHANGE } else { DROP_SCOPE }] += (had - self.ranges.len() - self.lying.len()) as u64;
@@ -331,6 +338,7 @@ impl Kept {
         self.ranges.clear();
         self.lying.clear();
         self.raws.clear();
+        self.padded.clear();
         self.tell();
     }
 
@@ -398,11 +406,13 @@ fn tell_tables(counts: [u64; 3]) {
 /// 2026-12-18. Binds of buffer views of tables as raw root views
 /// ([`State::bind_promoted_srvs`], `CMAC_PROMOTE_ROOT_SRVS`): all of them; then those bound at
 /// their bytes, and of those the ones a list had kept and the ones of a view shorter than the
-/// code's reads (bound all the same: the reads past it stay in its host copy); then those that
-/// read zeros: no record or a view of nothing, another kind of view, bytes that could not be
-/// had, and a host copy that ends before the code's reads do.
+/// code's reads (2026-12-19: its bytes copied with zeros after them, [`RAW_PADDED`]; else bound
+/// in its host copy, where the reads past it read on); then those that read zeros: no record or
+/// a view of nothing, another kind of view, bytes that could not be had, and a host copy that
+/// ends before the code's reads do (2026-12-19: counted also where its bytes were copied with
+/// zeros after them, which then reads only past them as zeros).
 static RAWS: [AtomicU64; RAW_COUNTS] = [const { AtomicU64::new(0) }; RAW_COUNTS];
-const RAW_COUNTS: usize = 8;
+const RAW_COUNTS: usize = 9;
 const RAW_ALL: usize = 0;
 const RAW_AT: usize = 1;
 const RAW_KEPT: usize = 2;
@@ -411,6 +421,9 @@ const RAW_NULL: usize = 4;
 const RAW_OTHER: usize = 5;
 const RAW_MISSED: usize = 6;
 const RAW_SHORT: usize = 7;
+/// 2026-12-19. Of those shorter than the code's reads (either way): the ones whose bytes
+/// were copied on the card with zeros after them, as the title's view reads them.
+const RAW_PADDED: usize = 8;
 
 /// Adds a state's counts of such binds to the run's, and says the run's each time the binds
 /// pass a doubling from 2^16 on.
@@ -431,6 +444,7 @@ fn tell_raws(counts: [u64; RAW_COUNTS]) {
             other_views = n(RAW_OTHER),
             missed = n(RAW_MISSED),
             copy_shorter_than_reads = n(RAW_SHORT),
+            copied_with_zeros = n(RAW_PADDED),
             "promoted bindings: buffer views bound as raw root views so far"
         );
     }
@@ -486,7 +500,9 @@ pub(super) struct Bundles {
 /// that found no free run of slots (the draw or dispatch is dropped), and binds made with
 /// no run kept (`CMAC_PROMOTE_BUNDLE_FRESH`).
 static BUNDLED: [AtomicU64; BUNDLE_COUNTS] = [const { AtomicU64::new(0) }; BUNDLE_COUNTS];
-const BUNDLE_COUNTS: usize = 7;
+/// (2026-12-19: and binds whose slots lay in a row already, bound where they are; and slots
+/// left uncut of a batch, given back before the next batch was taken.)
+const BUNDLE_COUNTS: usize = 9;
 const B_BOUND: usize = 0;
 const B_FOUND: usize = 1;
 const B_MADE: usize = 2;
@@ -494,6 +510,8 @@ const B_COPIED: usize = 3;
 const B_NULL: usize = 4;
 const B_REFUSED: usize = 5;
 const B_FRESH: usize = 6;
+const B_IN_PLACE: usize = 7;
+const B_TAILS: usize = 8;
 /// The binds of bundles after which the counts are said again (a power of two).
 const BUNDLES_SAID_EVERY: u64 = 1 << 20;
 /// The slots a list takes from the heap at once to cut bundles' runs from (vodka's
@@ -558,6 +576,27 @@ impl Bundles {
         })
     }
 
+    /// 2026-12-19. What is left uncut of the slots the list took, taken out of `dynamic`
+    /// (the list's holds: heap, first, count) and returned to be given back to the heap,
+    /// before the list takes a new batch: the leftover was held until the list's submission
+    /// had run and never used, a whole batch less a run at most for every new batch a list
+    /// took. No run was cut from it (runs are cut from its start), so nothing names it.
+    fn untaken_tail(&mut self, dynamic: &mut Vec<(usize, u32, u32)>) -> Option<(usize, u32, u32)> {
+        let (heap, rest) = std::mem::replace(&mut self.free, (0, 0..0));
+        if rest.is_empty() {
+            return None;
+        }
+        // The hold the leftover ends: the batch it was cut from.
+        let at = dynamic.iter().rposition(|&(of, first, n)| of == heap && first <= rest.start && first + n == rest.end)?;
+        let (_, first, _) = dynamic[at];
+        if rest.start == first {
+            dynamic.remove(at);
+        } else {
+            dynamic[at].2 = rest.start - first;
+        }
+        Some((heap, rest.start, rest.end - rest.start))
+    }
+
     /// Adds the state's counts to the run's, and says the run's each [`BUNDLES_SAID_EVERY`]
     /// binds, and at the first.
     fn tell(&mut self) {
@@ -582,10 +621,28 @@ impl Bundles {
                 null_views = n(B_NULL),
                 no_free_run = n(B_REFUSED),
                 uncached = n(B_FRESH),
+                in_place = n(B_IN_PLACE),
+                tail_slots_given_back = n(B_TAILS),
                 "promoted bindings: bundles of views bound as one root table so far"
             );
         }
     }
+}
+
+/// 2026-12-19. The first of `slots` where they lie in a row in the heap already (each the one
+/// after the one before): the stage's table is pointed there, with nothing copied and no slot
+/// taken. The slots are those the stage's list names, which show the same views for as long
+/// as the list can bind them ([`Bundles`]), so the run is the copy a bundle would have made.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `contiguous_bundle` (on unless
+/// `LARP_BUNDLE_RUNS` is off there; always here).
+fn in_a_row(slots: &[u32]) -> Option<u32> {
+    let &first = slots.first()?;
+    slots
+        .iter()
+        .enumerate()
+        .all(|(i, &slot)| u32::try_from(i).ok().and_then(|i| first.checked_add(i)) == Some(slot))
+        .then_some(first)
 }
 
 impl State {
@@ -663,11 +720,22 @@ impl State {
                 self.promoted_bundles.counts[B_FOUND] += 1;
                 first
             }
+            // 2026-12-19. Slots in a row already: bound where they are (vodka 0.8.1).
+            None if in_a_row(slots).is_some() => {
+                self.promoted_bundles.counts[B_IN_PLACE] += 1;
+                slots[0]
+            }
             None => {
                 let n = count as u32;
                 let first = match self.promoted_bundles.cut(heap_key, n) {
                     Some(first) => Some(first),
                     None => {
+                        // 2026-12-19. The leftover of the batch before is given back first,
+                        // not held unused until the list has run.
+                        if let Some((heap, first, k)) = self.promoted_bundles.untaken_tail(&mut self.dynamic) {
+                            crate::descriptor::release_dynamic(heap, first, k);
+                            self.promoted_bundles.counts[B_TAILS] += u64::from(k);
+                        }
                         let taken = [RUN_SLOTS_AT_ONCE.max(n), n].into_iter().find_map(|k| Some((host.dynamic(k)?, k)));
                         taken.map(|(first, k)| {
                             self.dynamic.push((heap_key, first, k));
@@ -811,10 +879,11 @@ impl State {
     /// made on (`crate::descriptor::host::buffer_copy`), brought up to date for the list as
     /// that view's use is ([`super::readable`]), but only as far as the code reads. A root view
     /// has no end, and every read of these views is at an offset fixed in the code, below
-    /// `end`: where the title's view is shorter than that the view is bound all the same if
-    /// its host copy reaches that far (the reads past the view stay inside the copy and read
-    /// what follows the view there, as the list's form of bytes named by their place reads
-    /// them; the console reads zeros), and reads zeros if the copy ends before them.
+    /// `end`: where the title's view, or its host copy, is shorter than that, the bytes it has
+    /// are copied on the card with zeros after them up to `end` (2026-12-19), as the title's
+    /// view and the unpromoted read read them; only where no such copy can be made is the view
+    /// bound in its host copy (the reads past it read on there) or, if the copy ends before
+    /// them, at the buffer of zeros.
     ///
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its promoted root shader
     /// resource views (`promoted_srv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's
@@ -922,23 +991,56 @@ impl State {
         if at != address || copy.offset_in(address).is_none() {
             return Err(RAW_MISSED);
         }
-        if copy.left(address) < end {
-            return Err(RAW_SHORT);
+        // 2026-12-19. The view, or its host copy, ends before the code's reads: the view's
+        // bytes the copy has, then zeros up to the reads' end, copied on the card in the list's
+        // order (`HostList::card_padded`). The title's view reads zeros past its last byte (the
+        // console bounds an untyped view by its records, and the host's view of it, made by
+        // `crate::descriptor::host` on the view's own dwords, by its elements), and that is
+        // what the unpromoted read has. Bound in the copy, the reads past the view read what
+        // follows it there, another object's bytes that change from frame to frame (lit
+        // surfaces shimmered indoors); a copy that ended before them read zeros for all of the
+        // view, its own bytes too.
+        let have = len.min(copy.left(address));
+        if have < end {
+            let short = if len < end { RAW_PAST } else { RAW_SHORT };
+            let padded_key = (address, have as u32, end as u32);
+            if let Some(&gpu) = self.promoted_kept.padded.get(&padded_key) {
+                self.promoted_kept.raw_counts[RAW_KEPT] += 1;
+                self.promoted_kept.raw_counts[short] += 1;
+                return Ok(gpu);
+            }
+            copy.refresh(list, address, have, Ask::sized(Who::TableSrv, have));
+            if let Some(gpu) = list.card_padded(copy, address, have, end) {
+                self.promoted_kept.raw_counts[short] += 1;
+                self.promoted_kept.raw_counts[RAW_PADDED] += 1;
+                // (A buffer object's copy is asked at every use, as below.)
+                if !copy.uploaded() {
+                    self.promoted_kept.padded.insert(padded_key, gpu);
+                }
+                return Ok(gpu);
+            }
+            // (No room on the card for the copy: as before, in the copy where it reaches.)
+            if copy.left(address) < end {
+                return Err(RAW_SHORT);
+            }
+            once!(
+                address = format_args!("{address:#x}"),
+                len,
+                end,
+                "promoted bindings: a raw root view's buffer view is shorter than the code's reads and no copy with zeros \
+                 could be made, which read on in its host copy"
+            );
         }
         let gpu = copy.gpu(address);
         // (The shift is in units of 4 bytes.)
         if gpu & 3 != 0 {
             return Err(RAW_MISSED);
         }
-        copy.refresh(list, address, need, Ask::sized(Who::TableSrv, need));
+        // (2026-12-19: as far as the code reads, where that is past the view.)
+        let asked = if len < end { end } else { need };
+        copy.refresh(list, address, asked, Ask::sized(Who::TableSrv, asked));
         if len < end {
             self.promoted_kept.raw_counts[RAW_PAST] += 1;
-            once!(
-                address = format_args!("{address:#x}"),
-                len,
-                end,
-                "promoted bindings: a raw root view's buffer view is shorter than the code's reads, which read on in its host copy"
-            );
         } else if !copy.uploaded() {
             // (A buffer object's copy is asked at every use: a write lock that opens on the
             // object later in the list is noted by the ask, `Shadow::owned_use`.)
@@ -1107,7 +1209,66 @@ fn below_fits(past: u64, offset: u64, len: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::{At, Placed, Source, State};
-    use super::{Kept, below_fits, meets};
+    use super::{Kept, below_fits, in_a_row, meets};
+
+    // 2026-12-19. A bundle whose slots lie in a row is bound at the first of them, with no
+    // slot taken; any other order, a gap or a slot twice is copied into a run of its own.
+    #[test]
+    fn a_bundle_is_bound_where_its_slots_lie_only_when_they_lie_in_a_row() {
+        assert_eq!(in_a_row(&[7]), Some(7));
+        assert_eq!(in_a_row(&[300_000, 300_001, 300_002]), Some(300_000));
+        assert_eq!(in_a_row(&[]), None);
+        assert_eq!(in_a_row(&[7, 9]), None, "a gap");
+        assert_eq!(in_a_row(&[8, 7]), None, "another order");
+        assert_eq!(in_a_row(&[7, 7]), None, "a slot twice");
+        assert_eq!(in_a_row(&[u32::MAX, 0]), None, "no wrap");
+    }
+
+    // 2026-12-19. When a list takes a new batch of slots for bundles, what it left uncut of
+    // the batch before is taken out of its holds and given back, not held unused until the
+    // list has run; the runs cut before stay held.
+    #[test]
+    fn a_batchs_uncut_tail_is_given_back_before_the_next_batch_and_its_runs_stay_held() {
+        use super::Bundles;
+        let heap = 0x1000usize;
+        let mut b = Bundles::default();
+        let mut dynamic = vec![(heap, 10u32, 16u32), (heap, 200, 64)];
+        b.free = (heap, 200..264);
+        assert_eq!(b.cut(heap, 60), Some(200));
+        // Four left, too few for a run of five: they go back, the 60 cut stay held.
+        assert_eq!(b.cut(heap, 5), None);
+        assert_eq!(b.untaken_tail(&mut dynamic), Some((heap, 260, 4)));
+        assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
+        assert_eq!(b.cut(heap, 1), None, "nothing is left to cut");
+        assert_eq!(b.untaken_tail(&mut dynamic), None, "given back once");
+        // A batch nothing was cut from goes back whole.
+        dynamic.push((heap, 400, 64));
+        b.free = (heap, 400..464);
+        assert_eq!(b.untaken_tail(&mut dynamic), Some((heap, 400, 64)));
+        assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
+        // A leftover no hold ends is not given back (nothing is given back twice).
+        b.free = (heap, 30..40);
+        assert_eq!(b.untaken_tail(&mut dynamic), None);
+        assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
+        b.free = (0x2000, 200..260);
+        assert_eq!(b.untaken_tail(&mut dynamic), None, "another heap's");
+    }
+
+    // 2026-12-19. Where the list copied a short raw view's bytes with zeros after them is
+    // kept and dropped as the other answers: not past a bind that may write, nor a clear.
+    #[test]
+    fn a_short_raw_views_copy_with_zeros_is_dropped_as_the_other_answers() {
+        let mut kept = Kept::default();
+        kept.bind(false);
+        kept.padded.insert((0x4b9e_5680, 20, 24), 0x9000);
+        kept.bind(true);
+        assert_eq!(kept.padded.get(&(0x4b9e_5680, 20, 24)), Some(&0x9000), "the writing bind reads it");
+        kept.bind(false);
+        assert!(kept.padded.is_empty(), "not past the bind that may write");
+        kept.padded.insert((0x4b9e_5680, 20, 24), 0x9000);
+        kept.clear();
+        assert!(kept.padded.is_empty());
+    }
 
     // 2026-12-18. `CMAC_PROMOTE_KEEP_PAST_CHANGES`: a kept answer is dropped by a change of
     // host copies only where the change's span meets the answer's bytes.
