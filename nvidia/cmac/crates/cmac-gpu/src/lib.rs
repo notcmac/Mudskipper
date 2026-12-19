@@ -111,6 +111,8 @@ mod fsrfg;
 mod mvfg;
 // Intel XeSS frame generation (`CMAC_XESS_FG`, from larp-amd e1a7de8; 2026-12-10).
 mod xefg;
+// Intel XeSS super resolution as an upscaler (`CMAC_UPSCALER=xess`, from vodka 0.8.1; 2026-12-19).
+pub mod xess;
 pub mod capture;
 /// Diagnostics: textures that pop (`CMAC_POP_WATCH`), the twin of
 /// Mudskipper's (the master plan's S4.1, ported 2026-12-06).
