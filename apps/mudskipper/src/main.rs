@@ -386,6 +386,92 @@ fn attach_terminal() {
     }
 }
 
+// A processor without AVX2 told before any AVX2 code runs (2026-12-19). The
+// release build is for x86-64-v3 (`.cargo/config.toml`), so the compiler may
+// use AVX2 anywhere in this program, `main`'s first lines and `run`'s own
+// check included: on such a processor it stopped at an illegal instruction
+// with no word. This entry (`/ENTRY:mud_entry`, `build.rs`) is written by
+// hand, uses none, and checks every feature x86-64-v3 asks for (AVX, AVX2,
+// FMA, F16C, MOVBE, BMI1/2, LZCNT and the system's saving of the AVX state)
+// before Windows' C runtime start and `main`. Missing one, it says so in a
+// message box and ends with 1; `MUD_SKIP_CPU_CHECK=1` starts anyway, as
+// `run`'s check has it. (vodka 0.8.0 tells it in its launcher, a program of
+// its own; ours is the same program as the game.)
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+std::arch::global_asm!(
+    ".text",
+    ".globl mud_entry",
+    ".p2align 4",
+    "mud_entry:",
+    "    push rbx",
+    "    sub rsp, 48",
+    "    xor eax, eax",
+    "    xor ecx, ecx",
+    "    cpuid",
+    "    cmp eax, 7",
+    "    jb .Lmud_missing",
+    // Leaf 1: FMA, MOVBE, OSXSAVE, AVX and F16C.
+    "    mov eax, 1",
+    "    xor ecx, ecx",
+    "    cpuid",
+    "    and ecx, 0x38401000",
+    "    cmp ecx, 0x38401000",
+    "    jne .Lmud_missing",
+    // The system saves the SSE and AVX state (XCR0 bits 1 and 2).
+    "    xor ecx, ecx",
+    "    xgetbv",
+    "    and eax, 6",
+    "    cmp eax, 6",
+    "    jne .Lmud_missing",
+    // Leaf 7: BMI1, AVX2 and BMI2.
+    "    mov eax, 7",
+    "    xor ecx, ecx",
+    "    cpuid",
+    "    and ebx, 0x128",
+    "    cmp ebx, 0x128",
+    "    jne .Lmud_missing",
+    // Leaf 0x80000001: LZCNT.
+    "    mov eax, 0x80000001",
+    "    xor ecx, ecx",
+    "    cpuid",
+    "    test ecx, 0x20",
+    "    jz .Lmud_missing",
+    ".Lmud_start:",
+    "    add rsp, 48",
+    "    pop rbx",
+    "    jmp mainCRTStartup",
+    ".Lmud_missing:",
+    "    lea rcx, [rip + .Lmud_skip_name]",
+    "    lea rdx, [rsp + 32]",
+    "    mov r8d, 16",
+    "    call qword ptr [rip + __imp_GetEnvironmentVariableA]",
+    "    cmp eax, 1",
+    "    jne .Lmud_tell",
+    "    cmp byte ptr [rsp + 32], 0x31",
+    "    je .Lmud_start",
+    ".Lmud_tell:",
+    "    xor ecx, ecx",
+    "    lea rdx, [rip + .Lmud_avx2_text]",
+    "    lea r8, [rip + .Lmud_avx2_title]",
+    "    mov r9d, 0x10",
+    "    call qword ptr [rip + __imp_MessageBoxA]",
+    "    mov ecx, 1",
+    "    call qword ptr [rip + __imp_ExitProcess]",
+    "    int3",
+    ".section .rdata,\"dr\"",
+    ".Lmud_skip_name:",
+    "    .asciz \"MUD_SKIP_CPU_CHECK\"",
+    ".Lmud_avx2_title:",
+    "    .asciz \"Mudskipper\"",
+    ".Lmud_avx2_text:",
+    "    .asciz \"Mudskipper cannot start on this processor: it needs AVX2 (with FMA and BMI2), as the Xbox Series games it plays do.\\n\\nProcessors with AVX2: Intel Core 4th generation (Haswell, 2013) or newer, AMD Ryzen or newer.\"",
+    ".text",
+);
+// (`MessageBoxA` for the entry above: user32's import library.)
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[link(name = "user32")]
+unsafe extern "system" {}
+
 /// The launcher loads DLLs from System32 alone (2026-12-19, vodka 0.8.1's
 /// fix, skuza-oss/vodka, GPL-3.0-or-later): a mod's proxy DLL beside this
 /// program (`winmm.dll`, `dxgi.dll` of a language patch, an unlocker,
