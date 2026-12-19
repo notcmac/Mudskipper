@@ -647,6 +647,24 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
 /// (`CMAC_REV9=demand,shadows,lead` in Extra settings, or a named mode).
 const PLAY_REV9: &str = "demand,lead";
 
+/// 2026-12-19. The default mode's memory switches that vodka 0.8.1 has no
+/// counterpart of. Its MEMORY group's other two match vodka 0.8.1's defaults
+/// (the ray-tracing slab heaps, `LARP_RT_SLAB_HEAPS`; 32 MiB buffer heaps under
+/// 10 GiB, larpcity #5691), as do the alias pool's sharing, tiles and overlap
+/// rules, which the launcher leaves to the engine. The owner's priority is no
+/// square blocks in shadows on RTX 4060 and 4070 class cards, and the rig (a
+/// 16 GB RTX 50) cannot show an Ada driver's faults, so a card that is not a
+/// large RTX 50 runs vodka's layout. Runtime only: no pipeline or shader
+/// changes. A named benchmark mode still pins the rig's set.
+const OWN_MEMORY_TRIALS: &[&str] = &["CMAC_BIND_SPARE_TRIM"];
+
+/// Whether the card (name, dedicated bytes) keeps [`OWN_MEMORY_TRIALS`]: an RTX 50
+/// with 16 GB or more (a 16 GB card reports a little under 16 GiB). An unknown
+/// card does not.
+fn keeps_memory_trials(card: Option<(&str, u64)>) -> bool {
+    card.is_some_and(|(name, bytes)| is_rtx_50(name) && bytes >= 15 << 30)
+}
+
 /// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
 /// ordinary launch.
 pub(super) fn trial_mode(c: &Choices) -> Option<String> {
@@ -1051,7 +1069,14 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         if pins {
             set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
         }
+        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let memory_trials = keeps_memory_trials(card);
         for (name, value) in trial {
+            // 2026-12-19: vodka 0.8.1's memory layout on every card but a large RTX 50
+            // ([`OWN_MEMORY_TRIALS`]).
+            if !pins && !memory_trials && OWN_MEMORY_TRIALS.contains(&name) {
+                continue;
+            }
             if pins || !PLAYER_SWITCHES.contains(&name) {
                 // 2026-12-19: an ordinary Play keeps the game's own local-light
                 // shadow traces ([`PLAY_REV9`]); a named benchmark still pins
@@ -3730,6 +3755,29 @@ mod tests {
         // The RTX 50 rule of the unlocker.
         assert!(is_rtx_50("NVIDIA GeForce RTX 5090") && is_rtx_50("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
         assert!(!is_rtx_50("NVIDIA GeForce RTX 4070") && !is_rtx_50("NVIDIA GeForce RTX 3060 Ti") && !is_rtx_50("NVIDIA RTX A5000"));
+    }
+
+    /// 2026-12-19. Only a large RTX 50 keeps the engine's own memory trials in
+    /// the default mode; every other card runs vodka 0.8.1's memory layout.
+    #[test]
+    fn only_a_large_rtx_50_keeps_the_own_memory_trials() {
+        const GIB: u64 = 1 << 30;
+        assert!(keeps_memory_trials(Some(("NVIDIA GeForce RTX 5070 Ti", 16_303 << 20))));
+        assert!(keeps_memory_trials(Some(("NVIDIA GeForce RTX 5090", 32 * GIB))));
+        for card in [
+            ("NVIDIA GeForce RTX 4060", 8 * GIB),
+            ("NVIDIA GeForce RTX 4070", 12 * GIB),
+            ("NVIDIA GeForce RTX 4080", 16 * GIB),
+            ("NVIDIA GeForce RTX 5060", 8 * GIB),
+            ("NVIDIA GeForce RTX 5070", 12 * GIB),
+        ] {
+            assert!(!keeps_memory_trials(Some(card)), "{card:?}");
+        }
+        assert!(!keeps_memory_trials(None));
+        assert_eq!(OWN_MEMORY_TRIALS, ["CMAC_BIND_SPARE_TRIM"]);
+        // Each is one the default mode sets, so leaving it out changes what it says.
+        let promoted = trial16::profile(DEFAULT_TRIAL).unwrap();
+        assert!(OWN_MEMORY_TRIALS.iter().all(|k| promoted.iter().any(|p| p.0 == *k)));
     }
 
     /// The other choices the launcher shares with cmac's F1 menu follow it
