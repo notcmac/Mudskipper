@@ -596,6 +596,14 @@ pub(super) mod experimental;
 /// with the saved settings alone, as before this default.
 pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
 
+/// 2026-12-19. `CMAC_REV9` for an ordinary Play: the default mode's own
+/// without `shadows`, the packed local-light shadow traces (`cmac-gpu`
+/// `shader_replace`, "rev9 packed shadow pair"). Players on RTX 40 and 50
+/// cards saw square blocks in shadows with every shadow setting at the
+/// NVIDIA fix's values; a quality cut a player notices stays opt-in
+/// (`CMAC_REV9=demand,shadows,lead` in Extra settings, or a named mode).
+const PLAY_REV9: &str = "demand,lead";
+
 /// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
 /// ordinary launch.
 pub(super) fn trial_mode(c: &Choices) -> Option<String> {
@@ -980,6 +988,10 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
         for (name, value) in trial {
             if pins || !PLAYER_SWITCHES.contains(&name) {
+                // 2026-12-19: an ordinary Play keeps the game's own local-light
+                // shadow traces ([`PLAY_REV9`]); a named benchmark still pins
+                // the rig's packed ones.
+                let value = if !pins && name == "CMAC_REV9" { PLAY_REV9 } else { value };
                 set(name, value.to_owned(), "NVIDIA benchmark trial");
             }
         }
@@ -3293,6 +3305,26 @@ mod tests {
         assert_eq!(amd.cap, "16.667");
         assert_eq!(cap_of_rate("40").as_deref(), Some("25.000"));
         assert_eq!(cap_of_rate("fast"), None);
+    }
+
+    /// An ordinary Play on an RTX card leaves out the packed local-light
+    /// shadow traces (2026-12-19, square blocks in shadows on RTX 40 and 50
+    /// cards); a named benchmark keeps the rig's, and Extra wins over both.
+    #[test]
+    fn an_ordinary_play_keeps_the_games_own_shadow_traces() {
+        if std::env::var_os("MUD_NV_TRIAL").is_some() {
+            return;
+        }
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let rev9 = |extra: &str| {
+            let c = Choices { maker: Maker::NvidiaRtx, extra: extra.into(), ..Choices::default() };
+            cmac_env(&c, &none, Path::new(""), Path::new("")).0.get("CMAC_REV9").cloned()
+        };
+        assert_eq!(rev9("").as_deref(), Some(PLAY_REV9));
+        assert!(!PLAY_REV9.contains("shadows"));
+        assert_eq!(rev9("MUD_NV_TRIAL=r16-promoted").as_deref(), Some("demand,shadows,lead"));
+        assert_eq!(rev9("CMAC_REV9=demand,shadows,lead").as_deref(), Some("demand,shadows,lead"));
+        assert_eq!(rev9("MUD_NV_TRIAL=off"), None);
     }
 
     /// DLSS 5 (2026-12-19): F1's two rows follow back to the launcher's one,
