@@ -809,9 +809,10 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
     COPY_RUNS_SCRATCH.with(|cell| {
         let (items, state, cluster_spans, run_map, scratch, gen_ctr) = &mut *cell.borrow_mut();
         items.clear();
-        if items.capacity() < n {
-            items.reserve(n - items.capacity());
-        }
+        // `reserve` counts from the cleared length and keeps the capacity it
+        // has: `n - capacity` grew it too little (vodka 0.8.0, skuza-oss/vodka,
+        // GPL-3.0-or-later, 68bff35, adapted from akaydesu's #4159; 2026-12-19).
+        items.reserve(n);
         let mut any_zero = false;
         for i in 0..n {
             let (to, at, len) = get(i);
