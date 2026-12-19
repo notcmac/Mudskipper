@@ -32,7 +32,9 @@ mod striped;
 
 // What only the striped watch has, for `crate::shadow`'s refresh under it. To be called with
 // [`striped_on`] alone: the watch as it was keeps none of what they read.
-pub(crate) use striped::{clean_ahead_or_journal, clean_guarded_or_journal, subpages, writes_guarded_marked, writes_marked};
+pub(crate) use striped::{
+    clean_ahead_or_journal, clean_guarded_or_journal, subpages, writes_guarded_marked_into, writes_marked_into,
+};
 
 /// `CMAC_WATCH_STRIPED` (off unless `1`, `on`, `true` or `yes`; on in vodka
 /// and MiniXS, which have no switch for it): whether the striped watch

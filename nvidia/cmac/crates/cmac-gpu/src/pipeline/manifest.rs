@@ -386,10 +386,17 @@ const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"
 /// oversized dispatches run in parts (`CMAC_SPLIT_MORE`, 9eaebdc, #4224) and the window the swap
 /// chain shows in (`CMAC_TITLE_WINDOW`, 9d732b4, #3996), the alias pool's exact-page tiles
 /// (`CMAC_ALIAS_EXACT_PAGES`) and its copies' barriers (`CMAC_ALIAS_BARRIERS`, both 613d1d9), and the
-/// texture layout cache (`CMAC_LAYOUT_CACHE`, a389ba2). How work is recorded, where memory lies and where
+/// texture layout cache (`CMAC_LAYOUT_CACHE`, a389ba2) and the refreshes' reused lists (`CMAC_REFRESH_SCRATCH`,
+/// b867175). How work is recorded, where memory lies and where
 /// the picture is shown, never a pipeline's description.
-const RUNTIME_ONLY_VODKA081: [&str; 5] =
-    ["CMAC_SPLIT_MORE", "CMAC_TITLE_WINDOW", "CMAC_ALIAS_EXACT_PAGES", "CMAC_ALIAS_BARRIERS", "CMAC_LAYOUT_CACHE"];
+const RUNTIME_ONLY_VODKA081: [&str; 6] = [
+    "CMAC_SPLIT_MORE",
+    "CMAC_TITLE_WINDOW",
+    "CMAC_ALIAS_EXACT_PAGES",
+    "CMAC_ALIAS_BARRIERS",
+    "CMAC_LAYOUT_CACHE",
+    "CMAC_REFRESH_SCRATCH",
+];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds

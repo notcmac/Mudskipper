@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1939 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1346, diagnostic 282, unclassified 0.
+1940 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1347, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1249,6 +1249,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REFRESH_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFRESH_EARLY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture/ahead.rs): a list's texture uploads read and detiled by threads of ours when the list records them, the submission's refresh reading again only what the write journal or our own writes since say changed, off by default (the refresh at submission took 5-18 ms in hitch quarter seconds); cmac has no switch of that name (2026-12-10) |
 | `MUD_REFRESH_FRONT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_REFRESH_SCRATCH` | engine-specific: cmac's buffer refreshes reuse one list per thread for the written pages and chunk marks an asking of the write watch finds, on unless 0 (cmac-gpu shadow.rs Scratch, watch/striped.rs writes_marked_into, vodka 0.8.0 b867175, |
 | `MUD_REF_PS` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REF_VS` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REGROW_BY_ROOM` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
