@@ -99,6 +99,8 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+// Reflex 2 Frame Warp, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-19.
+pub mod framewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
 /// The Authenticode check DLSS 5 needs, the MFG Unlocker's residency and the

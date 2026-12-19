@@ -22419,6 +22419,8 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::prepare_change(false)?;
+            // Frame Warp's textures of the old size go too (vodka 0.8.1).
+            crate::framewarp::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -22463,12 +22465,19 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; cmac's own stays out.
         let streamline = crate::slfg::live();
+        // Reflex 2 Frame Warp (vodka 0.8.1, 2026-12-19): the last direct warp's GPU time,
+        // and its textures let go once it is turned off.
+        crate::framewarp::finish_direct(self);
+        crate::framewarp::trim_disabled();
         // The hitch line's frame generation (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !streamline
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
+            // Frame Warp's path under frame generation is not ported (vodka's
+            // `streamline_frame` warp): it pauses, and F1 says why.
+            crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -22503,6 +22512,39 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+            // Reflex 2 Frame Warp's direct path (vodka 0.8.1, skuza-oss/vodka,
+            // GPL-3.0-or-later; 2026-12-19): the HUD-less picture turned toward the
+            // newest mouse or stick aim, before the interface planes go over it
+            // unwarped. Not under frame generation (Streamline's or Intel's), nor
+            // when the picture is drawn scaled to the window.
+            let warped = if crate::framewarp::active() {
+                if (streamline && crate::dlssfg::asked() != 0) || crate::xefg::presents() {
+                    crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
+                    None
+                } else if !whole {
+                    crate::framewarp::note(crate::framewarp::WarpState::Stretched);
+                    None
+                } else {
+                    crate::dlssfg::take_for_framewarp().and_then(|inputs| {
+                        let mut work = crate::framewarp::WarpWork::default();
+                        let target = crate::framewarp::record_warp(
+                            self,
+                            list,
+                            shown,
+                            [width, height],
+                            format,
+                            &inputs,
+                            crate::framewarp::WarpPath::Direct,
+                            &mut work,
+                        );
+                        let output = target.and_then(|_| work.output.clone());
+                        copy.hold(Box::new((inputs.depth, work)));
+                        output
+                    })
+                }
+            } else {
+                None
+            };
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {
@@ -22563,7 +22605,7 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);

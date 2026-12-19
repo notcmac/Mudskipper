@@ -201,7 +201,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // AMD Anti-Lag 2 beside Reflex (2026-12-10, cmac on an AMD card; as
             // upstream LarpCity's AMD releases place it). Not shown on an NVIDIA
             // card: cmac's menu decides, as for the FSR version.
-            ("look.section.latency", &["reflex", "antilag2"]),
+            ("look.section.latency", &["reflex", "frame_warp", "frame_warp_reach", "antilag2"]),
         ],
     ),
     (
