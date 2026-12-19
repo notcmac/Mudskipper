@@ -87,24 +87,44 @@ const CHEAT_SECTIONS: [(&str, &[usize]); 4] = [
 /// Mudskipper's F1 menu items ported into cmac's menu, one menu on both
 /// engines): the row's key, as Mudskipper's (`menu.tool.<key>.*` words, shared
 /// by both engines' catalog), in Mudskipper's Tools tab's order.
-const TOOL_ROWS: [&str; 4] = ["counters", "vram", "recording", "pipelines"];
+// (`addons` since 2026-12-19: the add-on data packs mounted for this run,
+// `crate::modules::addon_data`; shown, and pressed to list them in the log.)
+const TOOL_ROWS: [&str; 5] = ["counters", "vram", "recording", "pipelines", "addons"];
 
 /// The Tools tab's sections from Mudskipper's (indices into [`TOOL_ROWS`]),
 /// before the tab's own rows.
-const TOOL_SECTIONS: [(&str, &[usize]); 3] =
-    [("menu.section.telemetry", &[0, 1]), ("menu.section.recording", &[2]), ("menu.section.caches", &[3])];
+const TOOL_SECTIONS: [(&str, &[usize]); 4] = [
+    ("menu.section.telemetry", &[0, 1]),
+    ("menu.section.recording", &[2]),
+    ("menu.section.caches", &[3]),
+    ("menu.section.addon_data", &[4]),
+];
 
-/// A Tools row's button: what pressing it does now.
-fn tool_button(i: usize) -> &'static str {
+/// A Tools row's button: what pressing it does now (the add-on data row:
+/// how many packs this run reads).
+fn tool_button(i: usize) -> String {
     match TOOL_ROWS[i] {
-        "recording" if cmac_gpu::overlay::record::recording() => t("menu.tool.recording.stop"),
-        "recording" => t("menu.tool.recording.start"),
+        "recording" if cmac_gpu::overlay::record::recording() => t("menu.tool.recording.stop").to_owned(),
+        "recording" => t("menu.tool.recording.start").to_owned(),
+        "addons" => match crate::modules::addon_data::mounted().len() {
+            0 => t("menu.tool.addons.none").to_owned(),
+            n => cmac_core::i18n::format("menu.tool.addons.count", &[&n]),
+        },
         key => cmac_core::i18n::text(match key {
             "counters" => "menu.tool.counters.button",
             "vram" => "menu.tool.vram.button",
             _ => "menu.tool.pipelines.button",
-        }),
+        })
+        .to_owned(),
     }
+}
+
+/// The add-on data packs this run reads, a line each (the row's help).
+fn addon_lines() -> Vec<String> {
+    crate::modules::addon_data::mounted()
+        .into_iter()
+        .map(|(name, files, replaces)| cmac_core::i18n::format("menu.tool.addons.pack", &[&name, &files, &replaces]))
+        .collect()
 }
 
 /// Presses a Tools row's button: what it wrote, as the foot's note ("... —
@@ -118,6 +138,16 @@ fn press_tool(i: usize) -> Option<String> {
         }
         "counters" => cmac_gpu::menutools::log_counters(),
         "vram" => cmac_gpu::menutools::log_video_memory(),
+        "addons" => {
+            let lines = addon_lines();
+            if lines.is_empty() {
+                tracing::info!("add-on data: no pack mounted this run");
+            }
+            for line in lines {
+                tracing::info!("add-on data: {line}");
+            }
+            true
+        }
         _ => cmac_gpu::menutools::save_pipelines(),
     };
     done.then(|| cmac_core::i18n::format("menu.tool.written", &[&label]))
@@ -1459,7 +1489,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             SideLine::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: warn, default: false }
         }
         // A Tools button: its word alone, as the restart's (2026-12-07).
-        Item::Tool(i) => plain(t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(), tool_button(i).to_owned()),
+        Item::Tool(i) => plain(t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(), tool_button(i)),
         Item::Cheat(i) => {
             let (value, values, control) = cheat_values(s, i);
             SideLine::Row {
@@ -1616,7 +1646,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
             t(&format!("menu.tool.{}.about", TOOL_ROWS[i])).to_owned(),
             Vec::new(),
-            Vec::new(),
+            if TOOL_ROWS[i] == "addons" { addon_lines() } else { Vec::new() },
         ),
         Item::Cheat(i) => {
             let cheat = cheat_of(s, i);
