@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1936 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1345, diagnostic 282, unclassified 0.
+1939 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1346, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -232,6 +232,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CMAC_PRELOAD` | - | counterpart: the launcher (both engines) |
 | `MUD_CMAC_SMALL_CARD` | - | counterpart: the launcher (both engines) |
 | `MUD_CMAC_STREAM_BUDGET` | - | counterpart: the launcher (both engines) |
+| `MUD_CMP_SAMPLER_FIX` | `CMAC_CMP_SAMPLER_FIX` | twin |
 | - | `CMAC_COHERENT_VIEWS` | engine-specific: read in cmac's shader translator (nvidia/cmac/crates/cmac-shader/src/emit/lower.rs, from upstream LarpCity's AMD releases, release/amd-v1.3.1, 2026-12-10): on an AMD card a compute program that hands data between its threads through views across group barriers gets globally coherent views (a WGP's two CUs have separate caches; upstream issue 1119); Mudskipper has no switch for it |
 | - | `CMAC_COLD_SKIP` | engine-specific: with CMAC_WATCH_STRIPED, refreshes pass over 2 MiB chunks with no write, on unless 0, alt alternates (cmac-gpu shadow/cold_skip.rs, MiniXS 179d80e); cmac only |
 | `MUD_COMING_AT_SUBMIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -719,6 +720,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_KEEP_WORLD_LOAD` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_KEPT` | diagnostic: a sample name in the switch registry test, no switch (cmac-core tests/switch_registry.rs, upstream LarpCity |
 | - | `CMAC_KEPT_CHECK` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/mips.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_KEPT_HOLES` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs) counts the texture heaps' holes as free when over budget only on cards of 15 GiB or more unless 1 (always) or 0 (never); from larp-more-better v0.7.0 through recompdev/tequila f4227ff (GPL-3.0), 2026-12-19; Mudskipper keeps no mip levels |
 | - | `CMAC_KEPT_MIPS_CEILING` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none (LarpCity upstream |
 | - | `CMAC_KEPT_MIPS_MB` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none, so there is nothing to bound (LarpCity upstream |
 | - | `CMAC_KEYBOARD_DRIVING` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/mouse.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1161,6 +1163,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_PSO_PREBIND` | engine-specific: a trial, off unless 1; a kept host pipeline is set once on a list of ours that is closed and never sent, on the thread that made it, so that the driver's work at a pipeline's first use may be done before a draw finds it (cmac-gpu pipeline/prebind.rs, from vodka v0.7.7 LARP_PSO_PREBIND, fitted to this tree, 2026-12-18); nothing is submitted, the same picture |
 | `MUD_PSO_SIZES` | - | engine-specific: the AMD engine's host pipelines (crates/mudskipper-gpu/src/pipeline/host.rs, 2026-12-10): their cached blobs measured as they are made, for the card's memory line; cmac's pipelines are its own |
 | - | `CMAC_PS_KEEP_WATERFALL` | hardware-only: cmac's translator keeps the console's pixel-shader waterfall loops, on only on an AMD card without native barycentrics (RDNA 1) as LarpCity |
+| - | `CMAC_QUAD_FAINT_SKIP` | engine-specific: cmac leaves out a draw whose quad sample mask enables one pixel of the quad, stores nothing and waits for its mask variant, on unless 0 (cmac-gpu draw.rs, from recompdev/tequila 0.4.2 e3a51c1, GPL-3.0, its NPC fade flicker fix, 2026-12-19); the AMD engine has no quad mask variants |
 | - | `CMAC_QUAD_PREWARM` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_QUAD_VARIANT_WAIT` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_QUERY_EARLY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

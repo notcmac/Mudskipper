@@ -177,6 +177,11 @@ fn build_for(split: bool) -> [u8; 32] {
         if mudskipper_shader::emit::mesh_cull_past_on() {
             bytes.extend_from_slice(b"MUD_MESH_CULL_PAST=1\0");
         }
+        // Comparing samplers given the comparison reduction (`MUD_CMP_SAMPLER_FIX=1`, 2026-12-19,
+        // larp-more-better v0.6.3 via vodka-rdna bee70e6), only when on: off keeps the key.
+        if mudskipper_shader::emit::cmp_sampler_fix() {
+            bytes.extend_from_slice(b"MUD_CMP_SAMPLER_FIX=1\0");
+        }
         // Two translation switches that are on unset, keyed only when
         // set, so the translations made before keep their key: without
         // them here a run with `=0` was served the translations made with

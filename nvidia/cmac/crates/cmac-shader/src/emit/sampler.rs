@@ -71,4 +71,48 @@ impl StaticSampler {
             max_lod,
         }
     }
+    // cmac-key:added-begin
+
+    /// 2026-12-19, `CMAC_CMP_SAMPLER_FIX` (a later gate, off unless set): for a comparing
+    /// instruction, the comparison reduction (0x80) in place of the sampler's own 2-bit
+    /// reduction (bits 7-8), where OR-ing 0x80 in made a minimum sampler (0x100) a maximum one
+    /// (0x180), so shadow PCF took the depths' maximum instead of comparing. From
+    /// larp-more-better v0.6.3 (GPL-3.0-or-later), through VGLALALA/vodka-rdna bee70e6.
+    pub fn compare_in(&mut self) {
+        self.filter = (self.filter & !0x180) | 0x80;
+    }
+    // cmac-key:added-end
 }
+
+// cmac-key:added-begin
+/// Whether `CMAC_CMP_SAMPLER_FIX` is on ([`StaticSampler::compare_in`]); read once.
+pub fn cmp_sampler_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::later_gate_on("CMAC_CMP_SAMPLER_FIX"))
+}
+
+#[cfg(test)]
+mod compare_tests {
+    use super::StaticSampler;
+
+    fn filters(mag: u32, min: u32, mip: u32) -> u32 {
+        mag << 20 | min << 22 | mip << 26
+    }
+
+    // From larp-more-better v0.6.3 through vodka-rdna bee70e6 (GPL-3.0-or-later).
+    #[test]
+    fn comparison_replaces_the_reduction_bits_instead_of_making_a_maximum() {
+        for (reduction, plain) in [(0u32, 0x00), (1, 0x100), (2, 0x180)] {
+            for (f, low) in [(filters(1, 1, 2), 0x15), (filters(2, 2, 2), 0x55)] {
+                let words = [reduction << 29, 0, f, 0];
+                let mut s = StaticSampler::from_words(words);
+                assert_eq!(s.filter, low | plain);
+                // The old way, kept with the gate off.
+                s.filter |= 0x80;
+                s.compare_in();
+                assert_eq!(s.filter, low | 0x80, "reduction {reduction}");
+            }
+        }
+    }
+}
+// cmac-key:added-end

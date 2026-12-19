@@ -137,6 +137,16 @@ enum Quad {
     Pixels(u32, bool),
 }
 
+/// `CMAC_QUAD_FAINT_SKIP` (read once; 2026-12-19, on unless `0`/`off`): a draw whose quad
+/// sample mask enables one pixel of the quad, whose first stage stores nothing and whose
+/// mask variant is still being made is left out instead of drawn whole
+/// ([`State::faint_without_variant`]). From recompdev/tequila 0.4.2 e3a51c1 (GPL-3.0),
+/// which ships it on: its NPC fade flicker fix.
+fn quad_faint_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cmac_core::switch::on_unless_off("CMAC_QUAD_FAINT_SKIP"))
+}
+
 /// Outcome of [`State::prepare_for`] and [`State::execute_indirect`]: ready to
 /// record, skipped because its quad sample mask enables no pixel (`MaskedOut`
 /// returns without counting a drop or notifying occlusion queries), or dropped.
@@ -4404,14 +4414,34 @@ impl State {
         if self.quad_mask.is_none() {
             return false;
         }
-        let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
-            && !p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+        let stores = p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+        let out = match self.quad_class(p) {
+            Quad::Pixels(0, _) => !stores,
+            Quad::Pixels(pixels, _) => !stores && quad_faint_skip() && self.faint_without_variant(p, pixels),
+            Quad::Whole => false,
+        };
         #[cfg(feature = "diagnostics")]
         if out {
             quad_count(QuadN::Skipped, 1);
             self.quad_used();
         }
         out
+    }
+
+    /// A draw whose quad sample mask enables one pixel of the quad (`pixels`) while its
+    /// mask variant is not made yet ([`crate::pipeline::quad_pipeline`] queues it): left
+    /// out for those frames instead of drawn whole. Such a mask is a screen-door fade near
+    /// its invisible end (a pedestrian spawning in bind pose before its animation, a level of
+    /// detail fading out); drawn whole it flashes fully opaque for a frame, which the upscaler
+    /// then smears into a ghost. The caller has checked that its first stage stores nothing.
+    ///
+    /// 2026-12-19. Ported from recompdev/tequila 0.4.2 e3a51c1 (`faint_without_variant`,
+    /// GPL-3.0), behind `CMAC_QUAD_FAINT_SKIP` ([`quad_faint_skip`]).
+    fn faint_without_variant(&mut self, p: &HostPipeline, pixels: u32) -> bool {
+        if pixels.count_ones() != 1 {
+            return false;
+        }
+        !crate::pipeline::quad_pipeline(self.pipeline as This).is_some_and(|v| v.rects == p.rects && v.mesh == p.mesh)
     }
 
     /// Warm fast-path check for [`State::is_masked_out`] without blocking or
