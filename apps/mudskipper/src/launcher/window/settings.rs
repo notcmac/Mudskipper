@@ -1034,7 +1034,10 @@ mod tests {
         assert!(p.contains(&What::Shaders) && p.contains(&What::Warm) && p.contains(&What::WarmAll) && p.contains(&What::Prepare));
         assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
         let p = rows(Tab::Performance, &nvidia);
-        assert!(p.contains(&What::PerfOverlay) && p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
+        assert!(p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
+        // (The performance overlay sits with the display's rows since
+        // 2026-12-19, as vodka 0.8.1's Display > Overlays has it.)
+        assert!(!p.contains(&What::PerfOverlay) && rows(Tab::Graphics, &nvidia).contains(&What::PerfOverlay));
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!rows(Tab::Performance, &other).contains(&What::DlssFiles));
         for c in [&nvidia, &amd, &other] {
