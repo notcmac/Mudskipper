@@ -843,6 +843,7 @@
     "launcher.row.video_memory": "Memória de vídeo",
     "launcher.vram.trim": "Ajustar para caber",
     "launcher.vram.over": "Acima da meta de 85%: ajuste ou reduza a saída ou o ray tracing",
+    "launcher.vram.last_run": "Última partida: pico {0}",
     "launcher.rt_parts.all": "Traçado de raios completo",
     "launcher.rt_parts.default": "Sombras e reflexos com traçado de raios",
     "launcher.rt_parts.help": "Com o traçado de raios ligado: quais efeitos com traçado de raios do jogo são traçados. Reflexos com traçado de raios traça só os reflexos; Sombras e reflexos com traçado de raios (o padrão) traça também as sombras; Traçado de raios completo traça ainda a iluminação, no lugar da iluminação substituta do próprio Mudskipper, e é o mais pesado. A mesma escolha da linha Efeitos com traçado de raios do menu do jogo (F1); uma escolha feita lá que não seja uma destas três (só sombras) aparece como a mais próxima e é mantida até que outra seja escolhida aqui. Aplicado na próxima inicialização.",
