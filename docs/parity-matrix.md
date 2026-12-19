@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1927 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1337, diagnostic 281, unclassified 0.
+1928 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1338, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -36,6 +36,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_ALIAS_RESERVE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/xmem/aliasreserve.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_SHARE` | `CMAC_ALIAS_SHARE` | twin |
 | `MUD_ALIAS_SHOW` | - | diagnostic: the AMD engine's alias pool (crates/mudskipper-gpu/src/poolheap.rs, 2026-12-11): for the pool's textures of the size given (<width>x<height>), the members laid over each in its heap at a layout (our bytes and the title's in common) and their first 12 barriers (layouts, list kind, whether placed in a pool heap); logging only; cmac has no alias pool |
+| - | `CMAC_ALIAS_TILED` | engine-specific: cmac's alias pool reserved in 64 KiB tiles mapped page by page instead of placed resources, off unless 1 (cmac-gpu poolheap.rs, from vodka 0.7.7's LARP_ALIAS_TILED, larpcity/larp |
 | `MUD_ALIAS_TITLE_PAGES` | - | engine-specific: the AMD engine's render-target alias pool mapped as the title maps it (crates/mudskipper-gpu/src/poolheap/title_pages.rs, 2026-12-12; the decompile plan's R2.2): a plain 2D member is a reserved texture whose 64 KiB tiles show the title's physical pages under its whole pages (UpdateTileMappings), its partial pages and extra tiles its own, instead of a range of the packed heap (MUD_ALIAS_SHARE); the title fits its targets in 711 MB, the packed layout took 1,027-1,632 MB; off by default until the frame-time A/B (lost compression); cmac has its own pool heap |
 | `MUD_ALIAS_WAIT_OVER` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_WATCH` | - | diagnostic: views the title placed at the addresses (0x...) or in the formats (host numbering) named, read by a draw or dispatch, are said once each with their words and what their texture is paired with (crates/mudskipper-gpu/src/draw.rs alias_watch, resource.rs alias_explain), diagnostics builds only (2026-12-11); cmac has no switch of that name (2026-12-11) |
