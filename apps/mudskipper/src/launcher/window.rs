@@ -368,6 +368,15 @@ enum What {
     Sharpen,
     /// DLSS 5 neural rendering on an RTX card (2026-12-19).
     Neural,
+    /// The optional components' rows (2026-12-19, the components audit):
+    /// Intel XeSS frame generation, Off to 4x, where cmac plays.
+    XessFg,
+    /// Frame generation by CMAC's own pacer or NVIDIA Streamline (RTX).
+    FgBackend,
+    /// The third-party MFG Unlocker (RTX 20 to 40, with Streamline).
+    MfgUnlocker,
+    /// DLSS INT8 acceleration (RTX 20 and 30, upscaling by DLSS).
+    Int8,
     /// Draw distance where the NVIDIA engine plays (2026-12-19).
     Draw,
     // (HDR's row removed: Round 5 R5-5, 2026-12-07; both engines show SDR.)
@@ -1000,6 +1009,10 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::RtParts => fixed(&RT_PARTS.map(|(_, name)| name), c.rt_parts_shown()),
         What::Sharpen => fixed(&SHARPEN.map(|(_, name)| name), c.sharpen.min(SHARPEN.len() - 1)),
         What::Neural => fixed(&super::choices::NEURAL.map(|(_, name)| name), c.neural.min(super::choices::NEURAL.len() - 1)),
+        What::XessFg => fixed(&super::choices::XESS_FG.map(|(_, name)| name), c.xess_fg.min(super::choices::XESS_FG.len() - 1)),
+        What::FgBackend => fixed(&super::choices::FG_BACKEND.map(|(_, name)| name), c.fg_backend.min(super::choices::FG_BACKEND.len() - 1)),
+        What::MfgUnlocker => fixed(&["Off", "On"], usize::from(c.mfg_unlocker)),
+        What::Int8 => fixed(&super::choices::INT8.map(|(_, name)| name), c.int8.min(super::choices::INT8.len() - 1)),
         What::Draw => fixed(&super::choices::DRAW.map(|(_, name)| name), c.draw.min(super::choices::DRAW.len() - 1)),
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
@@ -1058,6 +1071,10 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::RtParts => c.rt_parts = RT_PARTS[at.min(RT_PARTS.len() - 1)].0.to_owned(),
         What::Sharpen => c.sharpen = at.min(SHARPEN.len() - 1),
         What::Neural => c.neural = at.min(super::choices::NEURAL.len() - 1),
+        What::XessFg => c.xess_fg = at.min(super::choices::XESS_FG.len() - 1),
+        What::FgBackend => c.fg_backend = at.min(super::choices::FG_BACKEND.len() - 1),
+        What::MfgUnlocker => c.mfg_unlocker = at == 1,
+        What::Int8 => c.int8 = at.min(super::choices::INT8.len() - 1),
         What::Draw => c.draw = at.min(super::choices::DRAW.len() - 1),
         What::Console => c.series_s = at == 1,
         What::Cap => {
@@ -1230,6 +1247,26 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
         What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0 && console_allows(),
         // DLSS 5 runs on DLSS's picture: an RTX card upscaling by DLSS.
         What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && console_allows(),
+        // The optional components' rows (2026-12-19): each with its
+        // component installed in Ready Check, on a card it works on, with
+        // what it needs on (as `cmac::menu_component_choices` hands them).
+        What::XessFg => super::cmac::chosen(c) && c.fsr != 0 && console_allows() && super::addons::installed("xess").is_some(),
+        What::FgBackend => c.maker == Maker::NvidiaRtx && super::addons::installed("streamline").is_some(),
+        What::MfgUnlocker => {
+            c.maker == Maker::NvidiaRtx
+                && super::cmac::this_card_takes_mfg_unlocker()
+                && c.fg_backend == 1
+                && super::addons::installed("streamline").is_some()
+                && super::addons::installed("mfg").is_some()
+        }
+        What::Int8 => {
+            c.maker == Maker::NvidiaRtx
+                && !super::cmac::this_card_runs_dlss_g()
+                && c.fsr != 0
+                && c.uses_dlss()
+                && console_allows()
+                && super::addons::installed("dlss-int8").is_some()
+        }
         What::Draw => super::cmac::chosen(c),
         // (Reflex is NVIDIA's: an RTX card's alone, 2026-12-08.)
         What::Reflex => c.maker == Maker::NvidiaRtx,
@@ -1623,6 +1660,11 @@ fn advanced(what: What, cmac: bool) -> Option<&'static str> {
             What::RayTracing => Some("CMAC_RT"),
             What::MediumGraphics => Some("CMAC_GRAPHICS_PRESET"),
             What::Sharpen => Some("CMAC_SHARPENING"),
+            // (The optional components' rows, 2026-12-19.)
+            What::XessFg => Some("CMAC_XESS_FG, CMAC_XESS_PATH"),
+            What::FgBackend => Some("CMAC_FG_BACKEND, CMAC_STREAMLINE_DIR"),
+            What::MfgUnlocker => Some("CMAC_MFG_UNLOCKER, CMAC_MFG_UNLOCKER_DIR"),
+            What::Int8 => Some("CMAC_DLSS_INT8, CMAC_DLSS_INT8_DIR"),
             _ => None,
         };
     }

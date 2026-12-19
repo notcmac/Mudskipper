@@ -69,10 +69,10 @@ enum Source {
 /// Which engine loads a component, as the row says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Uses {
-    /// The engine playing on this card loads it.
+    /// The engine playing on this card loads it. (`CmacWith`, CMAC loading
+    /// it with settings typed in Extra, left on 2026-12-19: the launcher names
+    /// each one's folder itself and has a row for each.)
     Engine,
-    /// CMAC loads it from this folder with these settings in Extra.
-    CmacWith(&'static str),
     /// Neither engine loads it yet.
     Neither,
 }
@@ -218,7 +218,9 @@ pub(super) const PACKAGES: &[Package] = &[
             m("THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.txt", "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"),
         ],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine on RTX 20 and 30 cards since 2026-12-19
+        // (`cmac-gpu` `streamline::load_dlss_int8`, from vodka 0.7.7).
+        uses: Uses::Engine,
     },
     Package {
         id: "fsr",
@@ -253,8 +255,8 @@ pub(super) const PACKAGES: &[Package] = &[
         ],
         nvidia: false,
         // cmac's XeSS frame generation (`CMAC_XESS_FG`, its files from
-        // `CMAC_XESS_PATH`).
-        uses: Uses::CmacWith("CMAC_XESS_FG=1; CMAC_XESS_PATH="),
+        // `CMAC_XESS_PATH`, which the launcher names since 2026-12-19).
+        uses: Uses::Engine,
     },
     Package {
         id: "streamline",
@@ -275,8 +277,9 @@ pub(super) const PACKAGES: &[Package] = &[
         ],
         nvidia: true,
         // cmac's Streamline frame generation (`CMAC_FG_BACKEND=streamline`,
-        // its files from `CMAC_STREAMLINE_DIR`).
-        uses: Uses::CmacWith("CMAC_FG_BACKEND=streamline; CMAC_STREAMLINE_DIR="),
+        // its files from `CMAC_STREAMLINE_DIR`, which the launcher names since
+        // 2026-12-19).
+        uses: Uses::Engine,
     },
     Package {
         id: "mfg",
@@ -289,7 +292,10 @@ pub(super) const PACKAGES: &[Package] = &[
         },
         members: &[m("MFGUnlocker.dll", "MFGUnlocker.dll", "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c")],
         nvidia: true,
-        uses: NEITHER,
+        // A third-party program, loaded by the NVIDIA engine with Streamline's
+        // frame generation where the player turns it on (since 2026-12-19, as
+        // vodka 0.7.7 loads it; before, CMAC looked only for `winmm.dll`).
+        uses: Uses::Engine,
     },
 ];
 
@@ -397,7 +403,6 @@ impl Row {
             Uses::Engine if matches!(self.place, Place::BuiltIn(_, None)) => t("launcher.parts.uses.built_in_later").to_owned(),
             Uses::Engine if matches!(self.place, Place::BuiltIn(..)) => t("launcher.parts.uses.built_in").to_owned(),
             Uses::Engine => tf("launcher.parts.uses.engine", &[&folder]),
-            Uses::CmacWith(settings) => tf("launcher.parts.uses.cmac", &[&format!("{settings}{folder}")]),
             Uses::Neither => t("launcher.parts.uses.neither").to_owned(),
         }
     }
@@ -516,6 +521,35 @@ fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(b
     }
     out.status = state_of(&out.missing, &out.mismatched);
     out
+}
+
+/// The folder of the optional component `id` where every one of its program
+/// files is there (not hashed: Ready Check says when one needs repair), for
+/// the engine's switches (2026-12-19, the components audit).
+/// Looked at once every two seconds at most: the Settings page asks at every
+/// paint. None in the tests, whatever this PC has installed.
+pub(super) fn installed(id: &'static str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    type Seen = Vec<(&'static str, std::time::Instant, Option<PathBuf>)>;
+    static SEEN: Mutex<Seen> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, when, dir)) = seen.iter().find(|(k, ..)| *k == id)
+        && when.elapsed() < std::time::Duration::from_secs(2)
+    {
+        return dir.clone();
+    }
+    let dir = installed_in(id, &root());
+    seen.retain(|(k, ..)| *k != id);
+    seen.push((id, std::time::Instant::now(), dir.clone()));
+    dir
+}
+
+fn installed_in(id: &str, root: &Path) -> Option<PathBuf> {
+    let p = package(id)?;
+    let dir = target(p, false, Path::new(""), root);
+    p.members.iter().filter(|m| m.name.to_ascii_lowercase().ends_with(".dll")).all(|m| member_path(&dir, m).is_file()).then_some(dir)
 }
 
 fn member_path(dir: &Path, member: &Member) -> PathBuf {
@@ -1249,6 +1283,25 @@ mod tests {
         let (rec, opt) = plan(Maker::Other);
         assert_eq!(ids(rec), ["agility", "sdl", "fsr"]);
         assert_eq!(ids(opt), ["xess"]);
+    }
+
+    /// A component counts as installed where its program files are all in its
+    /// folder (the INT8 runtime's in their subfolders).
+    #[test]
+    fn a_component_is_installed_with_all_its_programs() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(installed_in("dlss-int8", root.path()), None);
+        let p = package("dlss-int8").unwrap();
+        let dir = root.path().join("dlss-int8");
+        for m in p.members.iter().filter(|m| m.name.ends_with(".dll")) {
+            let file = member_path(&dir, m);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        }
+        assert_eq!(installed_in("dlss-int8", root.path()), Some(dir.clone()));
+        std::fs::remove_file(dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll")).unwrap();
+        assert_eq!(installed_in("dlss-int8", root.path()), None);
+        assert_eq!(installed_in("nothing", root.path()), None);
     }
 
     /// A component's row from its folder: missing, of another hash, verified;
