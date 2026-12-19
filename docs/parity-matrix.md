@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1918 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1335, diagnostic 281, unclassified 0.
+1919 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1336, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1394,6 +1394,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_SDL_PATH` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/sdl.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SDL_PLUG_SCAN` | engine-specific: the CMAC Engine lists game pads every 8 ms instead of every 1 ms tick, off unless 1 (cmac-hle gameinput/sdl.rs, LarpCity |
 | `MUD_SECTION_WINDOW` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_SEED_SETTINGS` | engine-specific: the launcher's settings without a variable, put into CMAC's new settings file at the first start (2026-12-19; Mudskipper's engine reads the launcher's menu file itself) |
 | - | `CMAC_SEND_AS_PREPARED` | engine-specific: cmac sends a heavy title submission in groups as each is prepared (vodka 64253c8 by GIMZZY, 0208882, 9ac7af7), on unless 0; cmac's host submission only (2026-12-10) |
 | - | `CMAC_SEND_AS_PREPARED_MIN_WEIGHT` | engine-specific: the weight below which CMAC_SEND_AS_PREPARED leaves a call whole (vodka 9ac7af7); cmac only (2026-12-10) |
 | - | `CMAC_SEND_AS_PREPARED_PARTS` | engine-specific: the most groups CMAC_SEND_AS_PREPARED cuts a call into (vodka 9ac7af7); cmac only (2026-12-10) |

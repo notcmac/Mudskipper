@@ -3,7 +3,11 @@
   "name": "简体中文",
   "aliases": ["zh", "zh-Hans", "zh-Hans-CN", "zh-SG", "zh-Hans-SG"],
   "messages": {
+    "launcher.cmac.draw": "传给 CMAC 的 F1 菜单（物体和草地细节距离、树木质量、高细节车辆、纹理流送），游戏中可随时更改。",
     "launcher.cmac.neural": "传给 CMAC 的 F1 菜单（画面：神经渲染及其分辨率），游戏中可随时更改。",
+    "launcher.draw.help": "树木、草地、车辆和物体在切换为简化版本前保持完整细节的距离。主机为游戏自身的距离，突然出现最多。高将其延长一半并更快加载纹理：突然出现大幅减少，帧率代价很小。极高更远。与游戏内菜单共享（F1），游戏中可更改每一项。",
+    "launcher.draw.label": "细节距离",
+    "launcher.draw.short": "树木、草地、车辆和物体保持细节的距离。",
     "launcher.info.new.extras": "安装向导、五款启动器皮肤，以及可调整大小的窗口。",
     "launcher.info.new.rt": "AMD：光线追踪着色器随启动器附带，光线追踪反射不再闪烁。",
     "launcher.info.new.f1": "游戏内全新的 F1 菜单，共四页，现在 AMD 与 NVIDIA 完全一致。",

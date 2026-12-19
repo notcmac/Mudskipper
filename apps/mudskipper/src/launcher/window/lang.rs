@@ -32,6 +32,7 @@ fn stem(what: What) -> &'static str {
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
         What::Neural => "launcher.neural",
+        What::Draw => "launcher.draw",
         What::Output => "launcher.output",
         What::Cap => "launcher.cap",
         What::Console => "launcher.console",

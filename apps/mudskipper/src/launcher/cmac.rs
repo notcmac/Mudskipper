@@ -53,7 +53,7 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
 // (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11.)
-use super::choices::{Choices, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
+use super::choices::{Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
@@ -596,6 +596,49 @@ pub(super) mod experimental;
 /// with the saved settings alone, as before this default.
 pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
 
+/// The game's detail distances for the launcher's Detail distance (an index
+/// of [`DRAW`]; 2026-12-19). Console is the console's own values as the
+/// title sets them on Series X (its "own values" line in a play log), so a
+/// choice of it puts back what High or Ultra changed. High pushes the
+/// distances out by half again, trees and their far stand-ins a level up,
+/// four cars in high detail and textures sharpened twice as fast, small props
+/// culled at half the size; Ultra goes further. Each is an F1 option
+/// (`cmac-game` settings), changed from there afterwards as any other.
+pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
+    match draw.min(DRAW.len() - 1) {
+        0 => [
+            ("object_detail_distance", "1"),
+            ("grass_lod", "1"),
+            ("tree_quality", "medium"),
+            ("imposter_quality", "medium"),
+            ("vehicle_hd_count", "2"),
+            ("texture_streaming_quality", "medium"),
+            ("texture_upgrades_a_frame", "5"),
+            ("small_cull_threshold", "1"),
+        ],
+        1 => [
+            ("object_detail_distance", "1.5"),
+            ("grass_lod", "1.5"),
+            ("tree_quality", "high"),
+            ("imposter_quality", "high"),
+            ("vehicle_hd_count", "4"),
+            ("texture_streaming_quality", "high"),
+            ("texture_upgrades_a_frame", "10"),
+            ("small_cull_threshold", "0.5"),
+        ],
+        _ => [
+            ("object_detail_distance", "2"),
+            ("grass_lod", "2"),
+            ("tree_quality", "ultra"),
+            ("imposter_quality", "ultra"),
+            ("vehicle_hd_count", "6"),
+            ("texture_streaming_quality", "ultra"),
+            ("texture_upgrades_a_frame", "20"),
+            ("small_cull_threshold", "0.5"),
+        ],
+    }
+}
+
 /// 2026-12-19. `CMAC_REV9` for an ordinary Play: the default mode's own
 /// without `shadows`, the packed local-light shadow traces (`cmac-gpu`
 /// `shader_replace`, "rev9 packed shadow pair"). Players on RTX 40 and 50
@@ -831,6 +874,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
     to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "CMAC_SHARPENING", "the sharpening chosen");
+    // Detail distance (2026-12-19, players on RTX 40 cards: "lots of pop in
+    // ... trees and foliage ... cars", shadows loading in beside a fast
+    // car): the game's own distances, or further ([`draw_settings`]).
+    for (key, value) in draw_settings(c.draw) {
+        to_menu(key, value, "", "the detail distance chosen");
+    }
     // DLSS 5 neural rendering (2026-12-19, ported from vodka 0.7.7): F1's two
     // Picture rows from the launcher's one, on an RTX card upscaling by DLSS,
     // with the runtimes Ready Check downloaded: NVIDIA's signed one in the
@@ -1097,6 +1146,10 @@ fn small_card_mb() -> Option<u64> {
 /// folder (`key = value` lines).
 const MENU_MARK: &str = "launcher-wrote-settings.txt";
 
+/// The options CMAC puts into the settings file it makes at a first start,
+/// `key=value;...` (2026-12-19, [`hand_to_menu`]).
+const SEED_SWITCH: &str = "CMAC_SEED_SETTINGS";
+
 /// Cmac's twin of `MUD_SETTINGS_STORE`: its two settings files kept in the
 /// one settings store (plan UI-2, 2026-12-07; off by default).
 const STORE_SWITCH: &str = "CMAC_SETTINGS_STORE";
@@ -1126,15 +1179,26 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .flatten();
     let stored = store.as_ref().is_some_and(|s| !s.read_or_take(mudskipper_menu::store::CMAC, &files).is_empty());
     if files.is_empty() && !stored {
+        // A setting of the game's own (ray tracing's levels, the shadow fix,
+        // the detail distances) has no switch: CMAC puts it into the
+        // settings file it makes this run (`CMAC_SEED_SETTINGS`, 2026-12-19;
+        // before, it waited for the second start).
+        let mut seeds = Vec::new();
         for m in menu {
-            // A setting of the game's own (ray tracing's levels) has no
-            // switch: it is written once the file is there (2026-12-06).
             if m.switch.is_empty() {
-                said.push(format!("{} = {} at the next start (CMAC writes its settings file this run)", m.key, m.value));
+                if m.file == MenuFile::Settings {
+                    seeds.push(format!("{}={}", m.key, m.value));
+                    said.push(format!("{} = {} ({}; in CMAC's new settings file this run)", m.key, m.value, m.why));
+                } else {
+                    said.push(format!("{} = {} at the next start (CMAC writes its settings file this run)", m.key, m.value));
+                }
                 continue;
             }
             env.insert(m.switch.to_owned(), m.switch_value.clone());
             said.push(format!("{}={} ({}; no settings file yet, a switch this run)", m.switch, m.switch_value, m.why));
+        }
+        if !seeds.is_empty() {
+            env.insert(SEED_SWITCH.to_owned(), seeds.join(";"));
         }
         return said;
     }

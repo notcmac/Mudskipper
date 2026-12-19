@@ -3,7 +3,11 @@
   "name": "Polski",
   "aliases": ["pl-PL"],
   "messages": {
+    "launcher.cmac.draw": "Przekazywane do menu F1 silnika CMAC (odległość szczegółów obiektów i trawy, jakość drzew, pojazdy w wysokiej szczegółowości, strumieniowanie tekstur), które może je zmienić podczas gry.",
     "launcher.cmac.neural": "Przekazywane do menu F1 silnika CMAC (Obraz: Renderowanie neuronowe i jego rozdzielczość), które może je zmienić podczas gry.",
+    "launcher.draw.help": "Jak daleko drzewa, trawa, auta i obiekty zachowują pełne szczegóły, zanim przejdą na prostsze wersje. Konsola to odległości samej gry z największym doczytywaniem. Wysokie zwiększa je o połowę i szybciej ładuje tekstury: znacznie mniej doczytywania przy niewielkim koszcie klatek. Ultra idzie dalej. Wspólne z menu w grze (F1), które może zmienić każdą część podczas gry.",
+    "launcher.draw.label": "Odległość szczegółów",
+    "launcher.draw.short": "Jak daleko drzewa, trawa, auta i obiekty zachowują szczegóły.",
     "launcher.info.new.extras": "Kreator instalacji, pięć skórek launchera i okno, którego rozmiar można zmieniać.",
     "launcher.info.new.rt": "AMD: shadery ray tracingu są dołączone do launchera, a odbicia z ray tracingiem już nie migoczą.",
     "launcher.info.new.f1": "Przebudowane menu F1 w grze, z czterema stronami, teraz takie samo na AMD i NVIDIA.",

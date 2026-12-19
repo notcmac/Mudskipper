@@ -201,6 +201,13 @@ fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>)
     let since = if c.plays_mudskipper() { "2026-12-12" } else { "2026-12-10" };
     saved == Some(GRAPHICS[1].0) && defaults.is_none_or(|d| d < since)
 }
+/// How far the game draws its detail where the NVIDIA engine plays (`nv_draw`;
+/// 2026-12-19, players on RTX 40 cards: trees, grass, cars and props popping
+/// in, and their shadows with them). Console is the game's own distances;
+/// High and Ultra push them out ([`super::cmac::draw_settings`]). High by
+/// default.
+pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "High"), ("ultra", "Ultra")];
+
 /// DLSS 5 neural rendering where the NVIDIA engine plays on an RTX card
 /// (`nv_neural`; 2026-12-19, ported from vodka 0.7.7): off, or on with the
 /// model at this part of each side. F1's `neural_rendering` and
@@ -279,6 +286,8 @@ pub(super) struct Choices {
     pub sharpen: usize,
     /// DLSS 5 neural rendering ([`NEURAL`]): 0 off.
     pub neural: usize,
+    /// Draw distance ([`DRAW`]): 1, High, by default.
+    pub draw: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
     pub series_s: bool,
@@ -629,6 +638,7 @@ impl Default for Choices {
             output: 0,
             sharpen: 0,
             neural: 0,
+            draw: 1,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
             cap: UNCAPPED.into(),
@@ -925,6 +935,7 @@ impl Choices {
         c.reflex = own.get("nv_reflex").and_then(|v| REFLEX.iter().position(|(k, _)| k == v)).unwrap_or(c.reflex);
         // Cmac's sharpening (2026-12-13: in the menu's file before, as the
         // AMD engine's, which has none since).
+        c.draw = own.get("nv_draw").and_then(|v| DRAW.iter().position(|(k, _)| k == v)).unwrap_or(c.draw);
         c.neural = own.get("nv_neural").and_then(|v| NEURAL.iter().position(|(k, _)| k == v)).unwrap_or(c.neural);
         c.sharpen = own.get("nv_sharpen").and_then(|v| SHARPEN.iter().position(|(k, _)| k == v)).unwrap_or(c.sharpen);
         c.antilag = own.get("amd_antilag").map_or(c.antilag, |v| v.trim() == ANTILAG[1].0);
@@ -1063,6 +1074,7 @@ impl Choices {
             // Cmac's sharpening (2026-12-13).
             ("nv_sharpen", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0),
             ("nv_neural", NEURAL[self.neural.min(NEURAL.len() - 1)].0),
+            ("nv_draw", DRAW[self.draw.min(DRAW.len() - 1)].0),
             // AMD Anti-Lag 2 where cmac plays on an AMD card (2026-12-10).
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
             ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
@@ -1796,6 +1808,7 @@ mod tests {
             output: 3,
             sharpen: 3,
             neural: 0,
+            draw: 1,
             cap: "16.667".into(),
             series_s: true,
             borderless: true,

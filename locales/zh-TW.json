@@ -3,7 +3,11 @@
   "name": "繁體中文",
   "aliases": ["zh-Hant", "zh-HK", "zh-MO", "zh-CHT"],
   "messages": {
+    "launcher.cmac.draw": "傳給 CMAC 的 F1 選單（物件和草地細節距離、樹木品質、高細節車輛、材質串流），遊戲中可隨時變更。",
     "launcher.cmac.neural": "傳給 CMAC 的 F1 選單（畫面：神經渲染及其解析度），遊戲中可隨時變更。",
+    "launcher.draw.help": "樹木、草地、車輛和物件在切換為簡化版本前保持完整細節的距離。主機為遊戲本身的距離，突然出現最多。高將其延長一半並更快載入材質：突然出現大幅減少，影格率代價很小。極高更遠。與遊戲內選單共用（F1），遊戲中可變更每一項。",
+    "launcher.draw.label": "細節距離",
+    "launcher.draw.short": "樹木、草地、車輛和物件保持細節的距離。",
     "launcher.info.new.extras": "安裝精靈、五款啟動器外觀，以及可調整大小的視窗。",
     "launcher.info.new.rt": "AMD：光線追蹤著色器隨啟動器附帶，光線追蹤反射不再閃爍。",
     "launcher.info.new.f1": "遊戲內全新的 F1 選單，共四頁，現在 AMD 與 NVIDIA 完全一致。",

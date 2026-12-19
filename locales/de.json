@@ -3,7 +3,11 @@
   "name": "Deutsch",
   "aliases": ["de-DE", "de-AT", "de-CH", "de-LI", "de-LU"],
   "messages": {
+    "launcher.cmac.draw": "Wird an das F1-Menü der CMAC-Engine übergeben (Objekt- und Grasdetailentfernung, Baumqualität, Fahrzeuge in hoher Detailstufe, Texturstreaming), das sie während des Spielens ändern kann.",
     "launcher.cmac.neural": "Wird an das F1-Menü der CMAC-Engine übergeben (Bild: Neural Rendering und seine Auflösung), das sie während des Spielens ändern kann.",
+    "launcher.draw.help": "Wie weit Bäume, Gras, Autos und Objekte volle Details behalten, bevor sie zu einfacheren Versionen wechseln. Konsole sind die eigenen Entfernungen des Spiels mit dem meisten Aufploppen. Hoch erweitert sie um die Hälfte und lädt Texturen schneller: viel weniger Aufploppen bei geringen Bildratenkosten. Ultra geht weiter. Geteilt mit dem Menü im Spiel (F1), das jeden Teil während des Spielens ändern kann.",
+    "launcher.draw.label": "Detailentfernung",
+    "launcher.draw.short": "Wie weit Bäume, Gras, Autos und Objekte ihre Details behalten.",
     "launcher.info.new.extras": "Ein Setup-Assistent, fünf Launcher-Skins und ein Fenster, dessen Größe du ändern kannst.",
     "launcher.info.new.rt": "AMD: Die Raytracing-Shader kommen mit dem Launcher, und Raytracing-Spiegelungen flackern nicht mehr.",
     "launcher.info.new.f1": "Ein neu gebautes F1-Menü im Spiel, mit vier Seiten, jetzt auf AMD und NVIDIA gleich.",

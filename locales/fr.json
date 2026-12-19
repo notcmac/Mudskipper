@@ -3,7 +3,11 @@
   "name": "Français",
   "aliases": ["fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr-LU"],
   "messages": {
+    "launcher.cmac.draw": "Transmis au menu F1 de CMAC (distance de détail des objets et de l'herbe, qualité des arbres, véhicules détaillés, streaming des textures), qui peut les changer en jeu.",
     "launcher.cmac.neural": "Transmis au menu F1 de CMAC (Image : Rendu neuronal et sa résolution), qui peut le changer en jeu.",
+    "launcher.draw.help": "Jusqu'où arbres, herbe, voitures et objets gardent tous leurs détails avant de passer à des versions plus simples. Console reprend les distances du jeu et montre le plus d'apparitions soudaines. Élevé les repousse de moitié et charge les textures plus vite : beaucoup moins d'apparitions pour un faible coût en images par seconde. Ultra va plus loin. Partagé avec le menu du jeu (F1), qui peut changer chaque partie en jeu.",
+    "launcher.draw.label": "Distance de détail",
+    "launcher.draw.short": "Jusqu'où arbres, herbe, voitures et objets gardent leurs détails.",
     "launcher.info.new.extras": "Un assistant d'installation, cinq thèmes pour le launcher et une fenêtre redimensionnable.",
     "launcher.info.new.rt": "AMD : les shaders de ray tracing sont fournis avec le launcher, et les reflets en ray tracing ne scintillent plus.",
     "launcher.info.new.f1": "Un menu F1 repensé dans le jeu, avec quatre pages, désormais identique sur AMD et NVIDIA.",

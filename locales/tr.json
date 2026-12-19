@@ -3,7 +3,11 @@
   "name": "Türkçe",
   "aliases": ["tr-TR", "tr-CY"],
   "messages": {
+    "launcher.cmac.draw": "CMAC'ın F1 menüsüne aktarılır (nesne ve çimen ayrıntı mesafesi, ağaç kalitesi, yüksek ayrıntılı araçlar, doku akışı); oynarken değiştirilebilir.",
     "launcher.cmac.neural": "CMAC'ın F1 menüsüne aktarılır (Görüntü: Nöral İşleme ve çözünürlüğü); oynarken değiştirilebilir.",
+    "launcher.draw.help": "Ağaçların, çimenin, arabaların ve nesnelerin daha basit sürümlere geçmeden önce tam ayrıntıyı ne kadar uzağa kadar koruduğu. Konsol, oyunun kendi mesafeleridir ve en çok aniden belirmeyi gösterir. Yüksek bunları yarı yarıya uzatır ve dokuları daha hızlı yükler: küçük bir kare hızı maliyetiyle çok daha az aniden belirme. Ultra daha da ileri gider. Oyun içi menüyle paylaşılır (F1); oynarken her parça değiştirilebilir.",
+    "launcher.draw.label": "Ayrıntı mesafesi",
+    "launcher.draw.short": "Ağaçların, çimenin, arabaların ve nesnelerin ayrıntısını ne kadar uzağa kadar koruduğu.",
     "launcher.info.new.extras": "Bir kurulum sihirbazı, beş başlatıcı teması ve boyutu değiştirilebilen bir pencere.",
     "launcher.info.new.rt": "AMD: ışın izleme gölgelendiricileri başlatıcıyla gelir ve ışın izlemeli yansımalar artık titremez.",
     "launcher.info.new.f1": "Oyunda dört sayfalı, yeniden yapılmış bir F1 menüsü; artık AMD ve NVIDIA'da aynı.",

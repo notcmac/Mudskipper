@@ -230,6 +230,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     }
     add(Group::Quality, &[Row(What::MediumGraphics)]);
     if cmac {
+        add(Group::Quality, &[Row(What::Draw)]);
         add(
             Group::Quality,
             &[
@@ -540,6 +541,12 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         Id::Row(What::Reflex) => if c.reflex > 0 { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
         Id::Row(What::AntiLag) => if c.antilag { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
+        Id::Row(What::Draw) => match c.draw {
+            0 => "The game's own console distances: the most pop-in.",
+            1 => "Trees, grass, cars and props keep their detail further out: much less pop-in.",
+            _ => "The furthest detail: the least pop-in, at a cost in frame rate.",
+        }
+        .to_owned(),
         Id::Row(What::Neural) => if c.neural == 0 { "The picture as DLSS makes it." } else { "NVIDIA's DLSS 5 model redraws the picture. Costs frame rate." }.to_owned(),
         Id::Row(What::Sharpen) => if c.sharpen == 0 { "The upscaler's picture as it is." } else { "Sharpens the upscaled picture." }.to_owned(),
         Id::Row(What::Console) => if c.series_s { "Series S uses less video memory and shows less detail." } else { "Series X shows more detail and uses more video memory." }.to_owned(),

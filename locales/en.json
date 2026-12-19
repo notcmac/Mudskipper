@@ -3,7 +3,11 @@
   "name": "English",
   "aliases": ["en-US", "en-GB"],
   "messages": {
+    "launcher.cmac.draw": "Handed to CMAC's F1 menu (object and grass detail distance, tree quality, high-detail vehicles, texture streaming), which can change them while playing.",
     "launcher.cmac.neural": "Handed to CMAC's F1 menu (Picture: Neural Rendering and its resolution), which can change it while playing.",
+    "launcher.draw.help": "How far trees, grass, cars and props keep full detail before they switch to simpler versions. Console is the game's own distances and shows the most pop-in. High pushes them out by half again and loads textures faster: much less pop-in for a small frame-rate cost. Ultra goes further. Shared with the in-game menu (F1), which can change each part while playing.",
+    "launcher.draw.label": "Detail distance",
+    "launcher.draw.short": "How far trees, grass, cars and props keep their detail.",
     "launcher.info.new.extras": "A setup wizard, five launcher skins and a window you can resize.",
     "launcher.info.new.rt": "AMD: the ray tracing shaders come with the launcher, and ray-traced reflections no longer flicker.",
     "launcher.info.new.f1": "A rebuilt F1 menu in the game, with four pages, now the same on AMD and NVIDIA.",
