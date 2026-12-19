@@ -1756,3 +1756,4 @@ MUD_SCREEN_EFFECTS engine-specific: places the AMD engine's screen-effects hook 
 CMAC_PRESENT_TIMES diagnostic
 CMAC_GEOMETRY_WHOLE engine-specific: streamed geometry's buffers committed whole or tile-mapped, by the card's dedicated memory unless 1 or 0 (cmac-gpu sparse.rs, 2026-12-19); cmac only
 CMAC_STAGED_MIRROR engine-specific: on unless 0; staged views are made in a CPU-only copy of their slots and copied to the visible view heap, and bundles of promoted views copy from that copy, not from write-combined memory (cmac-gpu descriptor/stage.rs, from vodka v0.7.7's ViewShadow, GPL-3.0-or-later); cmac only (2026-12-19)
+CMAC_ALIAS_TILED engine-specific: cmac's alias pool reserved in 64 KiB tiles mapped page by page instead of placed resources, by the card's dedicated memory (tiles under 10 GiB) unless 1 or 0 (cmac-gpu poolheap.rs, from vodka 0.7.7's LARP_ALIAS_TILED, larpcity/larp #5693, 2026-12-19); cmac only
