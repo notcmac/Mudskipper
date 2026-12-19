@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1941 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1348, diagnostic 282, unclassified 0.
+1942 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1349, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1010,6 +1010,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PAGER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/cardcache.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAGER_CARD_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/cardcache.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAGER_KEEP_MB` | - | engine-specific: the AMD engine's warm pool in the layer's pager (crates/mudskipper-hle/src/modules/xmem/pager.rs, 2026-12-12, F2 of the HLE sweep): pages of the arena given back stay committed up to this many MB and blocks given back warm are handed out first, so about 1,000 commits and decommits a second (each decommit an address-space lock and a TLB shootdown, each commit zero-fill faults) are spared; the GPU side is told of unmappings and mappings as before; off by default (unset or 0); cmac's pager is its own |
+| - | `CMAC_PAGER_SLOT_REST` | engine-specific: cmac's streamed-memory allocator keeps a small page's 4 KiB slots given back while a storage read still writes them out of reuse until it does not, on unless 0 (cmac-gpu pager.rs Small::resting, vodka 0.8.0 c21b51c, |
 | `MUD_PAGE_PARTS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAGE_WRITES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PAIRS` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/translate.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
