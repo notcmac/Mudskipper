@@ -175,7 +175,9 @@ NVIDIA 10-12 GB, RTX 20/30
 --------------------------
 RTX 2060 (12 GB), 2080 Ti (11 GB), 3060 (12 GB), 3080 (10 GB), 3080 (12 GB), 3080 Ti
   MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series S
+    Console ............... Xbox Series X
+    Streaming budget ...... Default
+    Detail distance ....... High
     Output resolution ..... 2560 x 1440 on a 16:9 screen of 1440p or more; otherwise Game default
     Upscaler .............. DLSS Quality
     Frame generation ...... Off
@@ -198,7 +200,9 @@ NVIDIA 12 GB, RTX 40/50
 -----------------------
 RTX 4070, 4070 Super, 4070 Ti, 5070
   MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series S
+    Console ............... Xbox Series X
+    Streaming budget ...... Default
+    Detail distance ....... High
     Output resolution ..... 2560 x 1440 on a 16:9 screen of 1440p or more; otherwise Game default
     Upscaler .............. DLSS Quality
     Frame generation ...... 2x, F1 > Upscaling > Frame generator = DLSS
@@ -211,8 +215,10 @@ RTX 4070, 4070 Super, 4070 Ti, 5070
     Frame generation ...... 2x (RTX 5070: 4x)
     Ray tracing ........... Off
   With 2x the game's 25 to 30 fps show as 50 to 60. Turn it off if you notice input delay.
-  Two players run an RTX 4070 as Xbox Series X at 1440p; upstream's quick start pairs that with a
-  Streaming budget of 3000 MB. Series S is the safer start.
+  Xbox Series X with the Streaming budget at Default, as vodka 0.7.7 runs a 12 GB card: Series S's
+  shorter detail distances make trees, cars and shadows pop in, and a lower streaming budget makes
+  the game's textures coarser. As a 12 GB card on the test rig, Series X at 1440p with DLSS Quality,
+  ray tracing Low and Detail distance High used 8.5 GB of the card.
 
 
 NVIDIA 16 GB+, RTX 30: RTX 3090, 3090 Ti
@@ -381,7 +387,8 @@ Try in this order:
   2. Output resolution 1920 x 1080.
   3. Close programs that hold the card (Discord, screen recorders, browsers). The launcher names
      them.
-  4. NVIDIA, 12 GB or less: Console Xbox Series S.
+  4. NVIDIA, 8 GB or less: Console Xbox Series S. (On 10 to 12 GB keep Xbox Series X: Series S
+     makes trees, cars and shadows pop in.)
   5. Upscaler one step lower (never Ultra Performance).
   6. Last: Texture detail 1 level down (the launcher's own advice).
 Never set the Streaming budget below Default.

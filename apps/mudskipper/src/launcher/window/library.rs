@@ -625,6 +625,8 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
     let extra_path = l.extra.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     group(ui, x, at, w, vec![(Row::new(t("launcher.mods.extra")).text(t("launcher.mods.extra_note")).note(&extra_path), Ctl::Buttons(b))]);
     draw_vise(ui, x, at, w, &l.vise, idle);
+    // Add-on data packs (2026-12-19): files served over the game's own.
+    super::addon_packs::draw_packs(ui, x, at, w, idle);
     let foot = t("launcher.mods.footer");
     let bw = ui.button_w(&Button::secondary(t("launcher.logs.button")));
     ui.c.text(foot, [x + 4, *at, w - bw - 24, kit::BUTTON_H], 13, 400, kit::DIM, LINE);
@@ -684,30 +686,72 @@ fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
     group(ui, x, at, w, rows);
 }
 
+/// A section's heading and a line saying what it is for (2026-12-19).
+fn heading(ui: &mut Ui, x: i32, at: &mut i32, w: i32, title: &str, about: &str) {
+    *at += ui.section(x, *at, w, title);
+    let h = ui.c.text_height(about, w - 8, 13, 400);
+    if ui.visible(*at, h) {
+        ui.c.text(about, [x + 4, *at, w - 8, h], 13, 400, kit::SUBTEXT, DT_WORDBREAK);
+    }
+    *at += h + 10;
+}
+
+/// The Saves page (2026-12-19, the owner: "make it intuitive, so people know
+/// where their current save is; if there isn't a current save, they can
+/// choose another save; they know where to import a save from, and they can
+/// see their backup saves"). Three sections, each with a line saying what it
+/// is: the saves the game loads (or, where there are none, the way to bring
+/// some in, the newest found offered first), saves to import, backups.
 fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State, idle: bool) {
     let c = &s.choices;
+    // What the next Play does, before anything else.
     if c.import_save || c.fresh_game {
-        let what = if c.import_save { c.import_from.clone() } else { t("launcher.fresh_game.label").to_owned() };
+        let what = if c.import_save {
+            mudskipper_core::i18n::format("launcher.saves.pending_from", &[&c.import_from])
+        } else {
+            t("launcher.fresh_game.short").to_owned()
+        };
         group(ui, x, at, w, vec![(
             Row::new(t("launcher.hub.pending")).dot(Tone::Busy, false).text(&what),
             Ctl::Buttons(vec![(Button::secondary(t("launcher.recommend.review.cancel")).enabled(idle), Action::Cancel)]),
         )]);
     }
+    // The newest save found elsewhere, offered where there are none here.
+    let newest_source = l.sources.iter().enumerate().filter(|(_, p)| p.newest.is_some()).max_by_key(|(_, p)| p.newest).map(|(i, _)| i);
+    heading(ui, x, at, w, t("launcher.saves.current"), t("launcher.saves.current_note"));
     let slots = slots_text(l.slots);
-    let newest = if l.slots == 0 { t("launcher.saves.none").to_owned() } else { mudskipper_core::i18n::format("launcher.saves.newest", &[&date(l.newest)]) };
     let data = l.data.display().to_string();
-    group(ui, x, at, w, vec![(
-        Row::new(t("launcher.saves.current")).dot(if l.slots > 0 { Tone::Good } else { Tone::Idle }, false).tag(&slots, Tone::Accent).text(&newest).note(&data),
-        Ctl::Buttons(vec![
-            (Button::quiet(t("launcher.fresh_game.label")).enabled(idle && !c.fresh_game), Action::Fresh),
-            (Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder), Action::OpenSaves),
-            (Button::secondary(t("launcher.hub.copy")).enabled(idle && l.slots > 0), Action::Backup),
-        ]),
-    )]);
-    // Import from another install.
-    let head = ui.section(x, *at, w - 160, t("launcher.saves.import_head"));
-    ui.button_right(x + w, *at - 4, &Button::secondary(t("launcher.saves.pick")).icon(Icon::Folder).enabled(idle), hit(Action::Pick));
-    *at += head + 10;
+    let open = (Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder), Action::OpenSaves);
+    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![];
+    let newest;
+    let empty_text;
+    if l.slots > 0 {
+        newest = mudskipper_core::i18n::format("launcher.saves.newest", &[&date(l.newest)]);
+        rows.push((
+            Row::new(t("launcher.saves.in_use")).dot(Tone::Good, false).tag(&slots, Tone::Accent).text(&newest).note(&data),
+            Ctl::Buttons(vec![open, (Button::secondary(t("launcher.hub.copy")).enabled(idle), Action::Backup)]),
+        ));
+    } else {
+        empty_text = match newest_source.and_then(|i| l.sources.get(i)) {
+            Some(p) => mudskipper_core::i18n::format("launcher.saves.empty_found", &[&p.label, &date(p.newest)]),
+            None => t("launcher.saves.empty_none").to_owned(),
+        };
+        let bring = match newest_source {
+            Some(i) => (Button::primary(t("launcher.saves.import_newest")).enabled(idle && !c.import_save), Action::Import(i)),
+            None => (Button::primary(t("launcher.saves.pick")).icon(Icon::Folder).enabled(idle), Action::Pick),
+        };
+        rows.push((Row::new(t("launcher.saves.none")).dot(Tone::Warn, false).text(&empty_text).note(&data), Ctl::Buttons(vec![open, bring])));
+    }
+    // A fresh game only where there is something to set aside.
+    if l.slots > 0 {
+        rows.push((
+            Row::new(t("launcher.fresh_game.label")).text(t("launcher.fresh_game.short")),
+            Ctl::Buttons(vec![(Button::quiet(t("launcher.saves.fresh")).enabled(idle && !c.fresh_game), Action::Fresh)]),
+        ));
+    }
+    group(ui, x, at, w, rows);
+    // Import from another install, or any folder.
+    heading(ui, x, at, w, t("launcher.saves.import_head"), t("launcher.saves.import_note"));
     let texts: Vec<(String, String, String)> = l
         .sources
         .iter()
@@ -719,26 +763,44 @@ fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State,
             (slots_text(p.slots), line, p.path.display().to_string())
         })
         .collect();
+    let pending = |p: &Path| c.import_save && Path::new(&c.import_from) == p;
+    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = l
+        .sources
+        .iter()
+        .zip(&texts)
+        .enumerate()
+        .map(|(i, (p, (slots, line, path)))| {
+            let mut r = Row::new(&p.label).dot(if p.newest.is_some() && p.newest < l.newest { Tone::Warn } else { Tone::Good }, false).tag(slots, Tone::Idle);
+            if pending(&p.path) {
+                r = r.tag(t("launcher.hub.pending"), Tone::Busy);
+            } else if Some(i) == newest_source && l.sources.len() > 1 {
+                r = r.tag(t("launcher.saves.newest_tag"), Tone::Accent);
+            }
+            (r.text(line).note(path), Ctl::Buttons(vec![(Button::primary(t("launcher.saves.import")).enabled(idle && !pending(&p.path)), Action::Import(i))]))
+        })
+        .collect();
     if l.sources.is_empty() {
-        group(ui, x, at, w, vec![(Row::new(t("launcher.saves.no_sources")).enabled(false), Ctl::None)]);
-    } else {
-        let rows = l
-            .sources
-            .iter()
-            .zip(&texts)
-            .enumerate()
-            .map(|(i, (p, (slots, line, path)))| {
-                (
-                    Row::new(&p.label).dot(if p.newest.is_some() && p.newest < l.newest { Tone::Warn } else { Tone::Good }, false).tag(slots, Tone::Idle).text(line).note(path),
-                    Ctl::Buttons(vec![(Button::primary(t("launcher.saves.import")).enabled(idle), Action::Import(i))]),
-                )
-            })
-            .collect();
-        group(ui, x, at, w, rows);
+        rows.push((Row::new(t("launcher.saves.no_found")).enabled(false), Ctl::None));
     }
-    // Backups.
-    *at += ui.section(x, *at, w, t("launcher.saves.backups")) + 10;
-    let texts: Vec<String> = l.backups.iter().map(|b| format!("{} · {}", slots_text(b.slots), t(b.reason))).collect();
+    // Any other folder: a USB drive, an old install, a copy sent by a friend.
+    rows.push((
+        Row::new(t("launcher.saves.other")).text(t("launcher.saves.other_note")),
+        Ctl::Buttons(vec![(Button::secondary(t("launcher.saves.pick")).icon(Icon::Folder).enabled(idle), Action::Pick)]),
+    ));
+    group(ui, x, at, w, rows);
+    // Backups, newest first.
+    heading(ui, x, at, w, t("launcher.saves.backups"), t("launcher.saves.backups_note"));
+    let texts: Vec<String> = l
+        .backups
+        .iter()
+        .map(|b| {
+            let mut line = format!("{} · {}", slots_text(b.slots), t(b.reason));
+            if b.newest.is_some() {
+                line = format!("{line} · {}", mudskipper_core::i18n::format("launcher.saves.newest", &[&date(b.newest)]));
+            }
+            line
+        })
+        .collect();
     if l.backups.is_empty() {
         group(ui, x, at, w, vec![(Row::new(t("launcher.saves.no_backups")).enabled(false), Ctl::None)]);
     } else {
@@ -748,11 +810,15 @@ fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State,
             .zip(&texts)
             .enumerate()
             .map(|(i, (b, line))| {
+                let mut r = Row::new(&b.label);
+                if pending(&b.path) {
+                    r = r.tag(t("launcher.hub.pending"), Tone::Busy);
+                }
                 (
-                    Row::new(&b.label).text(line),
+                    r.text(line).note(t("launcher.saves.restore_note")),
                     Ctl::Buttons(vec![
-                        (Button::secondary(t("launcher.saves.restore")).enabled(idle), Action::Restore(i)),
                         (Button::quiet("").icon(Icon::Folder), Action::OpenBackup(i)),
+                        (Button::secondary(t("launcher.saves.restore")).enabled(idle && !pending(&b.path)), Action::Restore(i)),
                     ]),
                 )
             })

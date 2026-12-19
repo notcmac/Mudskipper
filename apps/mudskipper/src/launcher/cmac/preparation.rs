@@ -59,6 +59,8 @@ pub(in crate::launcher) fn prepare_early(window: HWND, c: &Choices) {
             if let Err(e) = ready(window, &c) {
                 tracing::warn!("Early shader pass deferred to Play ({e:#})");
             }
+            // (Play's own countdown begins with its passes, `super::preload`.)
+            launcher::countdown::end();
             if !STOP.load(Ordering::Acquire) {
                 window::progress(window, None);
             }
@@ -179,9 +181,15 @@ pub(super) fn shaders(
     let cache = own.join("cache").join("shaders");
     let mark_path = cache.join(format!("{}-{}", stamp(c, false), effects(c, own)));
     let now = Mark::now(cmac, c.maker, 0, 0).text();
-    if !force && std::fs::read_to_string(&mark_path).is_ok_and(|text| text == now) {
+    let Some(fresh) = shader_work(&cache, &mark_path, &now, force) else {
+        launcher::countdown::with(|cd, _| cd.shaders_skipped());
         return Ok(true);
-    }
+    };
+    // 2026-12-19. The whole preparation's countdown, the work known up
+    // front (`launcher::countdown`): this stage, and the pipelines after it.
+    // (Play's passes began it already, `super::preload`.)
+    launcher::countdown::begin(own, super::countdown_plan(cmac, c, own, Some(fresh), force));
+    launcher::countdown::with(|cd, at| cd.shaders_began(at));
     std::fs::create_dir_all(&cache)?;
     let home = own.parent().unwrap_or(own);
     let logs = home.join("logs");
@@ -245,10 +253,16 @@ pub(super) fn shaders(
                 fresh,
                 workers,
             };
-            let left = eta.update(elapsed, sample);
+            let paced = eta.update(elapsed, sample);
             // The bar by the shaders done, not the bytes read (2026-12-18:
             // the bytes stood at 98% for minutes; `StageEta::fraction`).
-            (done, total) = ((eta.fraction(sample) * 10_000.0).round() as usize, 10_000);
+            let fraction = eta.fraction(sample);
+            (done, total) = ((fraction * 10_000.0).round() as usize, 10_000);
+            // The whole preparation's time left (2026-12-19), else this stage's.
+            let read = if of > 0 { at.min(of) as f64 / of as f64 } else { 0.0 };
+            let items = eta.items();
+            launcher::countdown::with(|cd, now| cd.shaders_count(now, read, hits, fresh, items, workers));
+            let left = launcher::countdown::text().unwrap_or(paced);
             detail = format!(
                 "Preparing GPU programs  ·  {} reused, {} new  ·  {}  ·  {left}",
                 launcher::fmt_num(hits),
@@ -276,11 +290,14 @@ pub(super) fn shaders(
         "shader time    predicted through pipelines at 10% {:?} s, pipelines estimated {following} s, shader actual {elapsed:.2} s",
         eta.predicted
     )?;
-    anyhow::ensure!(
-        status.success() && tail.contains("shaders: preparation done"),
-        "incomplete shader preparation ({status})"
-    );
-    if let Some([done, total, cached, fresh, workers, _]) = shader_counts(&tail) {
+    let finished = status.success() && tail.contains("shaders: preparation done");
+    let counts = shader_counts(&tail);
+    launcher::countdown::with(|cd, at| {
+        let [cached, fresh] = counts.map_or([0, 0], |[_, _, cached, fresh, ..]| [cached, fresh]);
+        cd.shaders_done(at, cached, fresh, finished);
+    });
+    anyhow::ensure!(finished, "incomplete shader preparation ({status})");
+    if let Some([done, total, cached, fresh, workers, _]) = counts {
         eta.update(
             elapsed,
             compile::Sample {
@@ -295,6 +312,37 @@ pub(super) fn shaders(
     }
     std::fs::write(mark_path, now)?;
     Ok(true)
+}
+
+/// Whether the shader stage runs for `c`'s profile (`None`: its mark covers
+/// it), and if so whether its shaders are mostly new (2026-12-19, for the
+/// countdown's plan, `super::preload`).
+pub(super) fn shader_stage(cmac: &Cmac, c: &Choices, own: &Path, force: bool) -> Option<bool> {
+    let cache = own.join("cache").join("shaders");
+    let mark_path = cache.join(format!("{}-{}", stamp(c, false), effects(c, own)));
+    shader_work(&cache, &mark_path, &Mark::now(cmac, c.maker, 0, 0).text(), force)
+}
+
+/// [`shader_stage`] with the stage's mark at `mark_path` and the mark of now
+/// (`now`): mostly new unless this CMAC has finished one before here.
+fn shader_work(cache: &Path, mark_path: &Path, now: &str, force: bool) -> Option<bool> {
+    if !force && std::fs::read_to_string(mark_path).is_ok_and(|text| text == now) {
+        return None;
+    }
+    Some(!same_cmac_finished(cache, now))
+}
+
+/// Whether a shader stage of this same CMAC and driver (`now`, the mark's
+/// text) finished here for any profile: its translations are then mostly in
+/// the cache, where a new translator's are all new (2026-12-19, the
+/// countdown's plan; a guess the stage's own counts correct).
+fn same_cmac_finished(cache: &Path, now: &str) -> bool {
+    std::fs::read_dir(cache).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with(super::PRELOAD_MARK)
+                && std::fs::read_to_string(e.path()).is_ok_and(|text| text == now)
+        })
+    })
 }
 
 fn shader_counts(tail: &str) -> Option<[usize; 6]> {
@@ -339,7 +387,12 @@ pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::Stage
         fresh,
         workers,
     };
-    let left = eta.update(elapsed, sample);
+    let paced = eta.update(elapsed, sample);
+    // The whole preparation's time left (2026-12-19), else this stage's.
+    launcher::countdown::with(|cd, at| {
+        cd.pipelines_count(at, progress.done as u64, progress.total as u64, cached as u64, fresh as u64, workers);
+    });
+    let left = launcher::countdown::text().unwrap_or(paced);
     progress.detail = format!(
         "Matching shaders to draw states  ·  {} / {} ready  ·  {}  ·  {left}",
         launcher::fmt_num(progress.done),

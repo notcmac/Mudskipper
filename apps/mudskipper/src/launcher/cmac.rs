@@ -53,7 +53,7 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
 // (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11.)
-use super::choices::{Choices, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
+use super::choices::{Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
@@ -596,6 +596,49 @@ pub(super) mod experimental;
 /// with the saved settings alone, as before this default.
 pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
 
+/// The game's detail distances for the launcher's Detail distance (an index
+/// of [`DRAW`]; 2026-12-19). Console is the console's own values as the
+/// title sets them on Series X (its "own values" line in a play log), so a
+/// choice of it puts back what High or Ultra changed. High pushes the
+/// distances out by half again, trees and their far stand-ins a level up,
+/// four cars in high detail and textures sharpened twice as fast, small props
+/// culled at half the size; Ultra goes further. Each is an F1 option
+/// (`cmac-game` settings), changed from there afterwards as any other.
+pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
+    match draw.min(DRAW.len() - 1) {
+        0 => [
+            ("object_detail_distance", "1"),
+            ("grass_lod", "1"),
+            ("tree_quality", "medium"),
+            ("imposter_quality", "medium"),
+            ("vehicle_hd_count", "2"),
+            ("texture_streaming_quality", "medium"),
+            ("texture_upgrades_a_frame", "5"),
+            ("small_cull_threshold", "1"),
+        ],
+        1 => [
+            ("object_detail_distance", "1.5"),
+            ("grass_lod", "1.5"),
+            ("tree_quality", "high"),
+            ("imposter_quality", "high"),
+            ("vehicle_hd_count", "4"),
+            ("texture_streaming_quality", "high"),
+            ("texture_upgrades_a_frame", "10"),
+            ("small_cull_threshold", "0.5"),
+        ],
+        _ => [
+            ("object_detail_distance", "2"),
+            ("grass_lod", "2"),
+            ("tree_quality", "ultra"),
+            ("imposter_quality", "ultra"),
+            ("vehicle_hd_count", "6"),
+            ("texture_streaming_quality", "ultra"),
+            ("texture_upgrades_a_frame", "20"),
+            ("small_cull_threshold", "0.5"),
+        ],
+    }
+}
+
 /// 2026-12-19. `CMAC_REV9` for an ordinary Play: the default mode's own
 /// without `shadows`, the packed local-light shadow traces (`cmac-gpu`
 /// `shader_replace`, "rev9 packed shadow pair"). Players on RTX 40 and 50
@@ -831,6 +874,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
     to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "CMAC_SHARPENING", "the sharpening chosen");
+    // Detail distance (2026-12-19, players on RTX 40 cards: "lots of pop in
+    // ... trees and foliage ... cars", shadows loading in beside a fast
+    // car): the game's own distances, or further ([`draw_settings`]).
+    for (key, value) in draw_settings(c.draw) {
+        to_menu(key, value, "", "the detail distance chosen");
+    }
     // DLSS 5 neural rendering (2026-12-19, ported from vodka 0.7.7): F1's two
     // Picture rows from the launcher's one, on an RTX card upscaling by DLSS,
     // with the runtimes Ready Check downloaded: NVIDIA's signed one in the
@@ -851,9 +900,25 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if neural_on {
         to_menu("neural_rendering_scale", neural, "", "the DLSS 5 size chosen");
     }
+    // The optional components Ready Check installs (2026-12-19, the
+    // components audit): each one's folder named to CMAC where it is there,
+    // and its choice handed to F1's start row in CMAC's menu file
+    // ([`menu_component_choices`]), where F1 can change it for the next start.
+    let parts = component_folders(rtx);
+    for (switch, dir, what) in [
+        ("CMAC_XESS_PATH", &parts.xess, "Intel XeSS, installed in Ready Check"),
+        ("CMAC_STREAMLINE_DIR", &parts.streamline, "NVIDIA Streamline, installed in Ready Check"),
+        ("CMAC_MFG_UNLOCKER_DIR", &parts.mfg, "the MFG Unlocker, installed in Ready Check"),
+        ("CMAC_DLSS_INT8_DIR", &parts.int8, "DLSS INT8, installed in Ready Check"),
+    ] {
+        if let Some(dir) = dir {
+            set(switch, dir.to_string_lossy().into_owned(), what);
+        }
+    }
     // The game-graphics preset (Low, Medium, Console, High): cmac's F1
     // menu's own preset of the title's quality levels. (Mudskipper(1).)
     to_menu("graphics_preset", GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0, "CMAC_GRAPHICS_PRESET", "the game-graphics preset chosen");
+    menu.extend(menu_component_choices(c, &parts, upscales, by_dlss));
     // A card of under 10.5 GB (an RTX 4060 of 8 GB with an i7-13700KF and
     // 32 GB, 2026-12-06; the user: account for less card memory with
     // optimisations, not presets): ray tracing off unless chosen, so no
@@ -1029,6 +1094,80 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     (env, said, menu)
 }
 
+/// The optional components' folders where Ready Check installed them
+/// (2026-12-19): XeSS on any card CMAC plays on, NVIDIA's on an RTX card,
+/// the MFG Unlocker on one before RTX 50 and DLSS INT8 on an RTX 20 or 30
+/// (so F1 shows their rows only there).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Components {
+    pub xess: Option<PathBuf>,
+    pub streamline: Option<PathBuf>,
+    pub mfg: Option<PathBuf>,
+    pub int8: Option<PathBuf>,
+}
+
+pub(super) fn component_folders(rtx: bool) -> Components {
+    use super::addons::installed;
+    Components {
+        xess: installed("xess"),
+        streamline: installed("streamline").filter(|_| rtx),
+        mfg: installed("mfg").filter(|_| rtx && this_card_takes_mfg_unlocker()),
+        int8: installed("dlss-int8").filter(|_| rtx && !this_card_runs_dlss_g()),
+    }
+}
+
+/// What the rows of the optional components hand to CMAC's F1 start rows,
+/// in its menu file (2026-12-19; `cmac run` turns each into its switch
+/// before the title starts). A row is handed where its component is
+/// installed, or where it was on, so that turning it off or removing the
+/// component reaches the game. An off value goes without a switch: CMAC's
+/// own default, and its F1 row not held by a variable.
+/// - XeSS frame generation: Off, 2x, 3x, 4x, with CMAC's upscaler on (it
+///   takes the frames' inputs from it; `cmac-gpu` `xefg.rs`).
+/// - Frame generation backend: CMAC's own, or Streamline.
+/// - The MFG Unlocker (third-party; at the player's own risk): with
+///   Streamline's frame generation alone, as vodka 0.7.7 loads it.
+/// - DLSS INT8 acceleration: on an RTX 20 or 30 card upscaling by DLSS.
+fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dlss: bool) -> Vec<ForMenu> {
+    use super::choices::{FG_BACKEND, INT8, XESS_FG};
+    let mut out = Vec::new();
+    let mut hand = |key: &'static str, value: &str, switch: &'static str, on: bool, why: &'static str| {
+        out.push(ForMenu {
+            key,
+            value: value.to_owned(),
+            switch: if on { switch } else { "" },
+            switch_value: if on { value.to_owned() } else { String::new() },
+            why,
+            file: MenuFile::Menu,
+        });
+    };
+    let xess = XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0;
+    if parts.xess.is_some() || c.xess_fg != 0 {
+        let on = parts.xess.is_some() && upscales && xess != "0";
+        hand("xess_fg", if on { xess } else { "0" }, "CMAC_XESS_FG", on, if on { "XeSS frame generation chosen" } else { "XeSS frame generation off, not installed, or not upscaling" });
+    }
+    let streamline = parts.streamline.is_some() && FG_BACKEND[c.fg_backend.min(FG_BACKEND.len() - 1)].0 == "streamline";
+    if parts.streamline.is_some() || c.fg_backend != 0 {
+        hand(
+            "fg_backend",
+            if streamline { "streamline" } else { "ngx" },
+            "CMAC_FG_BACKEND",
+            streamline,
+            if streamline { "Streamline chosen for frame generation" } else { "CMAC's own frame generation" },
+        );
+    }
+    if parts.mfg.is_some() || c.mfg_unlocker {
+        let on = c.mfg_unlocker && parts.mfg.is_some() && streamline && this_card_takes_mfg_unlocker();
+        hand("mfg_unlocker", if on { "1" } else { "0" }, "CMAC_MFG_UNLOCKER", on, if on { "the MFG Unlocker chosen (third-party)" } else { "the MFG Unlocker off, not installed, or without Streamline" });
+    }
+    let int8 = INT8[c.int8.min(INT8.len() - 1)].0;
+    if parts.int8.is_some() || c.int8 != 0 {
+        let on = parts.int8.is_some() && by_dlss && int8 != "off" && !this_card_runs_dlss_g();
+        hand("dlss_int8", if on { int8 } else { "off" }, "CMAC_DLSS_INT8", on, if on { "DLSS INT8 chosen" } else { "DLSS INT8 off, not installed, not upscaling by DLSS, or not an RTX 20 or 30 card" });
+    }
+    out
+}
+
 // (LarpCity's official AMD release, CMAC for AMD: its switches `amd_env`, its FSR folder
 // `amd_fsr`, its F1 menu's values `amd_menu`, `rx9000`, `play_amd`, `amd_switches` and
 // `amd_command` went with it on 2026-12-11, the user: "for amd, remove cmac+, all
@@ -1097,6 +1236,10 @@ fn small_card_mb() -> Option<u64> {
 /// folder (`key = value` lines).
 const MENU_MARK: &str = "launcher-wrote-settings.txt";
 
+/// The options CMAC puts into the settings file it makes at a first start,
+/// `key=value;...` (2026-12-19, [`hand_to_menu`]).
+const SEED_SWITCH: &str = "CMAC_SEED_SETTINGS";
+
 /// Cmac's twin of `MUD_SETTINGS_STORE`: its two settings files kept in the
 /// one settings store (plan UI-2, 2026-12-07; off by default).
 const STORE_SWITCH: &str = "CMAC_SETTINGS_STORE";
@@ -1126,15 +1269,26 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .flatten();
     let stored = store.as_ref().is_some_and(|s| !s.read_or_take(mudskipper_menu::store::CMAC, &files).is_empty());
     if files.is_empty() && !stored {
+        // A setting of the game's own (ray tracing's levels, the shadow fix,
+        // the detail distances) has no switch: CMAC puts it into the
+        // settings file it makes this run (`CMAC_SEED_SETTINGS`, 2026-12-19;
+        // before, it waited for the second start).
+        let mut seeds = Vec::new();
         for m in menu {
-            // A setting of the game's own (ray tracing's levels) has no
-            // switch: it is written once the file is there (2026-12-06).
             if m.switch.is_empty() {
-                said.push(format!("{} = {} at the next start (CMAC writes its settings file this run)", m.key, m.value));
+                if m.file == MenuFile::Settings {
+                    seeds.push(format!("{}={}", m.key, m.value));
+                    said.push(format!("{} = {} ({}; in CMAC's new settings file this run)", m.key, m.value, m.why));
+                } else {
+                    said.push(format!("{} = {} at the next start (CMAC writes its settings file this run)", m.key, m.value));
+                }
                 continue;
             }
             env.insert(m.switch.to_owned(), m.switch_value.clone());
             said.push(format!("{}={} ({}; no settings file yet, a switch this run)", m.switch, m.switch_value, m.why));
+        }
+        if !seeds.is_empty() {
+            env.insert(SEED_SWITCH.to_owned(), seeds.join(";"));
         }
         return said;
     }
@@ -1376,7 +1530,7 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
 /// In this order: the upscaler before its mode, and both before frame
 /// generation, which needs one. (CMAC for AMD's Anti-Lag 2 and FSR version
 /// went with it on 2026-12-11.)
-const FOLLOWED: [(&str, MenuFile); 13] = [
+const FOLLOWED: [(&str, MenuFile); 17] = [
     ("resolution", MenuFile::Settings),
     ("upscaler", MenuFile::Settings),
     ("upscaler_mode", MenuFile::Settings),
@@ -1390,6 +1544,12 @@ const FOLLOWED: [(&str, MenuFile); 13] = [
     ("ray_tracing", MenuFile::Menu),
     ("display_mode", MenuFile::Menu),
     ("perf_overlay", MenuFile::Menu),
+    // The optional components' start rows (2026-12-19): the backend before
+    // the unlocker, which needs it.
+    ("xess_fg", MenuFile::Menu),
+    ("fg_backend", MenuFile::Menu),
+    ("mfg_unlocker", MenuFile::Menu),
+    ("dlss_int8", MenuFile::Menu),
 ];
 
 /// Whether F1's value `a` and `b` of `key` are the same choice (2026-12-11,
@@ -1489,6 +1649,17 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
             _ => false,
         },
         "perf_overlay" => PERF_OVERLAY.iter().position(|p| is(p.1)).map(|at| c.perf_overlay = at).is_some(),
+        // The optional components' start rows (2026-12-19).
+        "xess_fg" => super::choices::XESS_FG.iter().position(|x| is(x.0)).map(|at| c.xess_fg = at).is_some(),
+        "fg_backend" => super::choices::FG_BACKEND.iter().position(|b| is(b.0)).map(|at| c.fg_backend = at).is_some(),
+        "mfg_unlocker" => match v {
+            "0" | "1" => {
+                c.mfg_unlocker = v == "1";
+                true
+            }
+            _ => false,
+        },
+        "dlss_int8" => super::choices::INT8.iter().position(|m| is(m.0)).map(|at| c.int8 = at).is_some(),
         _ => false,
     }
 }
@@ -1627,8 +1798,10 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
         shader_heap(cmac, &mut out, window);
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
-    // The passes' bar is taken down, whatever they came to.
+    // The passes' bar is taken down, whatever they came to, and their
+    // countdown ended, what it learnt of this PC kept.
     super::window::progress(window, None);
+    super::countdown::end();
     if !prepared? {
         return Ok(super::CANCELLED_CODE);
     }
@@ -1647,19 +1820,30 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // before vodka b419376); a press there shows the engine's "compile all"
     // notice (`cmac_gpu::pipeline::start_pressed_while_held`). Off, as before.
     // Either one in Extra still wins.
+    // 2026-12-19, the owner: "We cannot compile pipelines in game." Beside
+    // the game (`CMAC_PLAY_COMPILE`) only after an explicit Play now; after
+    // the passes (or Fast, or passes that could make no more) whatever is
+    // left is made before the world with every worker, the title waiting at
+    // its render phases ([`start_switch`]).
     let made_in_game = MADE_IN_GAME.swap(false, std::sync::atomic::Ordering::AcqRel);
-    let (name, value) = compile_switch(c.compile_first);
-    if !env.contains_key(name) {
-        env.insert(name.to_owned(), value.to_owned());
-        if c.compile_first {
-            writeln!(
-                out,
-                "compile all    {name}={value}: the start screen waits until every pipeline is made (a press says why){}",
-                if made_in_game { "; the rest is made at the game's menu (PLAY NOW)" } else { "" }
-            )?;
-        } else {
-            writeln!(out, "play compile   {name}={value}: the rest is made beside the game, its controls not held")?;
+    match start_switch(c.compile_first, made_in_game) {
+        Some((name, value)) if !env.contains_key(name) => {
+            env.insert(name.to_owned(), value.to_owned());
+            if c.compile_first {
+                writeln!(
+                    out,
+                    "compile all    {name}={value}: the start screen waits until every pipeline is made (a press says why){}",
+                    if made_in_game { "; the rest is made at the game's menu (PLAY NOW)" } else { "" }
+                )?;
+            } else {
+                writeln!(out, "play compile   {name}={value}: the rest is made beside the game (Play now was chosen)")?;
+            }
         }
+        Some(_) => {}
+        None => writeln!(
+            out,
+            "prepared       nothing is made beside the game: any pipeline left is made before its world, with every worker"
+        )?,
     }
     // 2026-12-17. Lazy creation applies only to actual play. A full pass
     // must still record and build the complete known pipeline set.
@@ -1682,6 +1866,10 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let spawned = cmd.spawn();
     super::window::progress(window, None);
     let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+    // The game writes CMAC's warm manifest for this profile as it runs
+    // ([`MANIFEST_PROFILE`], 2026-12-19).
+    let pipelines = own.join("cache").join("pipelines");
+    manifest_now_for(&pipelines, &format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, &own)));
     // Open while the game runs, closed when it ends: the same as on
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
     // (With cmac's process, for the fish's glow, 2026-12-12.)
@@ -1899,6 +2087,77 @@ pub(super) fn compile_switch(compile_first: bool) -> (&'static str, &'static str
     if compile_first { ("CMAC_STARTUP_INPUT", "0") } else { ("CMAC_PLAY_COMPILE", "1") }
 }
 
+/// The switch the game's start gets (2026-12-19): [`compile_switch`]'s held
+/// start screen with "Always compile pipelines before playing" on; the
+/// rest made beside the game (`CMAC_PLAY_COMPILE=1`) only where Play now
+/// left the passes out (`made_in_game`, [`MADE_IN_GAME`]); else none: the
+/// engine's default, its menu answering while the title waits at its render
+/// phases for anything left, made with every worker. Before this a prepared
+/// start without that switch still got `CMAC_PLAY_COMPILE=1`, and what was
+/// kept in memory at the start was made beside the world by two workers.
+fn start_switch(compile_first: bool, made_in_game: bool) -> Option<(&'static str, &'static str)> {
+    if compile_first || made_in_game { Some(compile_switch(compile_first)) } else { None }
+}
+
+/// What [`preload`] has to do for `c`, before it begins (2026-12-19, for
+/// [`super::countdown`]): the shader stage (`shaders`, from
+/// [`preparation::shader_stage`]), and the pipelines a pass goes through
+/// unless their mark covers them, as [`preload`] decides, with those of them
+/// that have no blob on disk.
+fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, force: bool) -> super::countdown::Plan {
+    let workers = std::thread::available_parallelism().map_or(4, |n| (n.get() * 3 / 4).max(1));
+    let pipelines = own.join("cache").join("pipelines");
+    let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
+    let fast = c.maker == Maker::NvidiaRtx && c.prepare_mode == 2;
+    let blobs = blob_count(&pipelines);
+    let mark_path = pipelines.join(format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, own)));
+    let now = Mark::now(cmac, c.maker, listed, blobs);
+    let covered = !force
+        && manifest_is_for(&pipelines, &mark_name(&mark_path))
+        && std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t)).is_some_and(|done| done.covers(&now));
+    let (all, missing) = if fast || covered { (0, 0) } else { pipelines_to_go(listed, blobs) };
+    super::countdown::Plan { shaders, pipelines: all, missing, workers }
+}
+
+/// The file in CMAC's pipeline folder naming the graphics profile (its
+/// pipeline mark's name) CMAC's warm manifest was last written for
+/// (2026-12-19). The marks are one a profile, the manifest one for all:
+/// written by every pass and every game for the switches it ran with (the
+/// engine's `pipeline/manifest.rs`). So after Play on profile A, then B,
+/// A's mark still covered A while the manifest was B's, and A's game threw
+/// it away and described every listed pipeline again at its menu (a
+/// friend's 83,548 in four and a half minutes, 2026-12-18).
+const MANIFEST_PROFILE: &str = "warm-manifest-profile.txt";
+
+/// A pipeline mark's file name, which names its profile.
+fn mark_name(mark_path: &Path) -> String {
+    mark_path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether CMAC's warm manifest was last written for `profile` ([`MANIFEST_PROFILE`]);
+/// where it is not known (a launcher before 2026-12-19), it is taken to be.
+fn manifest_is_for(pipelines: &Path, profile: &str) -> bool {
+    std::fs::read_to_string(pipelines.join(MANIFEST_PROFILE)).map_or(true, |text| text.trim() == profile)
+}
+
+/// CMAC's warm manifest was written for `profile` (a pass ended, or a game).
+fn manifest_now_for(pipelines: &Path, profile: &str) {
+    if let Err(error) = std::fs::write(pipelines.join(MANIFEST_PROFILE), profile) {
+        tracing::warn!("The warm manifest's profile was not kept ({error})");
+    }
+}
+
+/// The pipelines a pass goes through for a list of `listed` bytes, and of
+/// them those without a blob of `blobs` on disk ([`LISTED_EACH`] bytes each;
+/// a first start, with no list yet, has its discovery's, about 60,000).
+fn pipelines_to_go(listed: u64, blobs: u64) -> (u64, u64) {
+    if listed == 0 {
+        return (60_000, 60_000);
+    }
+    let all = (listed / LISTED_EACH).max(1);
+    (all, all.saturating_sub(blobs))
+}
+
 /// Set where [`preload`] leaves the rest to the game (no passes, or PLAY
 /// NOW): the run then plays while compiling (2026-12-07). (Since 2026-12-13
 /// only with "Always compile pipelines before playing" off; on, it only names
@@ -1934,6 +2193,10 @@ fn preload(
     // shader job fails, keep every valid cache entry and allow the ordinary
     // pipeline path to recover. Fast intentionally leaves PSOs to loading.
     let offline = c.maker == Maker::NvidiaRtx;
+    // 2026-12-19. One countdown for all of it, the work known before it
+    // begins (`super::countdown`; ended by the caller, `play` or `warm`).
+    let shader_stage = if offline { preparation::shader_stage(cmac, c, own, force) } else { None };
+    super::countdown::begin(own, countdown_plan(cmac, c, own, shader_stage, force));
     if offline {
         match preparation::shaders(cmac, c, own, env, window, force) {
             Ok(true) => writeln!(out, "preload        shader pass ready for this graphics profile")?,
@@ -1945,6 +2208,7 @@ fn preload(
             Err(error) => writeln!(out, "preload        shader pass incomplete ({error:#}), missing entries remain for the pipeline compiler")?,
         }
         if c.prepare_mode == 2 {
+            super::countdown::with(|cd, _| cd.pipelines_skipped());
             writeln!(out, "preload        Fast selected, pipelines will be made at load")?;
             return Ok(true);
         }
@@ -1956,9 +2220,18 @@ fn preload(
     let blobs = || blob_count(&pipelines);
     let now = Mark::now(cmac, c.maker, listed(), blobs());
     let done = std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t));
-    if !force && done.as_ref().is_some_and(|done| done.covers(&now)) {
+    let profile = mark_name(&mark_path);
+    let manifest_ours = manifest_is_for(&pipelines, &profile);
+    if !force && manifest_ours && done.as_ref().is_some_and(|done| done.covers(&now)) {
+        super::countdown::with(|cd, _| cd.pipelines_skipped());
         writeln!(out, "preload        made before for this CMAC and driver: none to make")?;
         return Ok(true);
+    }
+    if !manifest_ours {
+        writeln!(
+            out,
+            "preload        CMAC's warm manifest was last written for another graphics profile: described again here, not at the game's menu"
+        )?;
     }
     // (S1.3b, 2026-12-06: say why passes run again where the blobs went.)
     if let Some(done) = done.filter(|done| driver_cache_check() && done.blobs_lost(&now)) {
@@ -2041,6 +2314,7 @@ fn preload(
             cmd.env("CMAC_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+        super::countdown::with(|cd, at| cd.pass_began(at));
         let mut changed = began;
         let mut last_bytes = from;
         super::window::progress(window, Some(super::Progress {
@@ -2150,8 +2424,10 @@ fn preload(
                 preparation::pipeline_banner(&said,elapsed,&mut stage_eta,&mut p);
                 stage_eta.finish();
             }
+            super::countdown::with(|cd, _| cd.pipelines_done(true));
             writeln!(out,"pipeline time  predicted at 10% {:?} s, actual {elapsed:.2} s", stage_eta.predicted)?;
             std::fs::write(&mark_path, Mark::now(cmac, c.maker, listed(), blobs()).text())?;
+            manifest_now_for(&pipelines, &profile);
             return Ok(true);
         }
         // The player closed it: stopped, no other pass and no game. What
@@ -2270,6 +2546,7 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
     super::window::progress(window, None);
+    super::countdown::end();
     // (A PLAY NOW here only ends the passes: no game follows a warm.)
     MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
     Ok(if prepared? { 0 } else { super::CANCELLED_CODE })
@@ -2348,6 +2625,13 @@ struct Mark {
     listed: u64,
     /// Cmac's pipeline blobs on disk (none in older marks).
     blobs: Option<u64>,
+    /// Windows' Direct3D 12 runtime in `System32` (`d3d12.dll` and
+    /// `D3D12Core.dll`: their sizes added, the later time; none in older
+    /// marks). 2026-12-19: cmac's warm manifest is made for one runtime
+    /// (`cmac-gpu` `pipeline/manifest.rs`, its `modules`), so a Windows update
+    /// of it had the game describe every listed pipeline again at its menu
+    /// while this mark still covered them.
+    runtime: Option<(u64, u64)>,
 }
 
 /// Whether `blobs` on disk cover a list of `listed` bytes: about one blob a
@@ -2370,12 +2654,18 @@ impl Mark {
             (bytes.len() as u64, u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default()))
         });
         let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let system32 = system.join("System32");
+        let runtime = ["d3d12.dll", "D3D12Core.dll"]
+            .iter()
+            .map(|name| stamp(&system32.join(name)))
+            .fold((0, 0), |(size, at), (s, t)| (size + s, at.max(t)));
         Mark {
             cmac: hashed,
             hashed: true,
-            driver: stamp(&system.join("System32").join(driver_library(maker))),
+            driver: stamp(&system32.join(driver_library(maker))),
             listed,
             blobs: Some(blobs),
+            runtime: Some(runtime),
         }
     }
 
@@ -2389,6 +2679,9 @@ impl Mark {
         }
         if let Some(blobs) = self.blobs {
             text.push_str(&format!("blobs {blobs}\n"));
+        }
+        if let Some((size, at)) = self.runtime {
+            text.push_str(&format!("runtime {size} {at}\n"));
         }
         text
     }
@@ -2408,6 +2701,7 @@ impl Mark {
             driver: pair("driver")?,
             listed: *fields.get("listed")?.first()?,
             blobs: fields.get("blobs").and_then(|v| v.first().copied()),
+            runtime: pair("runtime"),
         })
     }
 
@@ -2417,8 +2711,11 @@ impl Mark {
     /// the blobs on disk.
     fn covers(&self, now: &Mark) -> bool {
         let same_cmac = if self.hashed && now.hashed { self.cmac == now.cmac } else { self.cmac.0 == now.cmac.0 };
+        // (An older mark, without the runtime, is taken at its word.)
+        let same_runtime = self.runtime.is_none() || now.runtime.is_none() || self.runtime == now.runtime;
         same_cmac
             && self.driver == now.driver
+            && same_runtime
             && (now.listed <= self.listed + PRELOAD_GROWN || now.blobs.is_some_and(|b| covered_by_blobs(now.listed, b)))
             && !(driver_cache_check() && self.blobs_lost(now))
     }
@@ -2549,8 +2846,26 @@ fn last_written(dir: &Path) -> Option<std::time::SystemTime> {
 
 /// Whether this PC's card runs DLSS frame generation ([`runs_dlss_g`] of its
 /// name); in the tests, as every RTX card did before 2026-12-10.
-fn this_card_runs_dlss_g() -> bool {
+pub(super) fn this_card_runs_dlss_g() -> bool {
     cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| runs_dlss_g(name))
+}
+
+/// Whether the MFG Unlocker does anything on this PC's card: an RTX 20, 30
+/// or 40 (an RTX 50 has DLSS multi-frame generation itself); in the tests,
+/// yes (2026-12-19).
+pub(super) fn this_card_takes_mfg_unlocker() -> bool {
+    cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
+}
+
+/// Whether an NVIDIA card of this name is an RTX 50 (Blackwell).
+fn is_rtx_50(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("BLACKWELL") {
+        return true;
+    }
+    let Some(at) = upper.find("RTX") else { return false };
+    let digits: String = upper[at + 3..].trim_start().chars().take_while(char::is_ascii_digit).collect();
+    digits.len() == 4 && digits.starts_with('5')
 }
 
 /// Whether an NVIDIA card of this name runs DLSS frame generation: RTX 40
@@ -3144,8 +3459,13 @@ mod tests {
             driver: (9_000_000, 1_760_000_000),
             listed: 38_380_959,
             blobs: Some(61_000),
+            runtime: Some((4_200_000, 1_764_000_000)),
         };
         assert_eq!(Mark::parse(&done.text()), Some(Mark { ..done }));
+        // 2026-12-19: a Windows update of Direct3D 12 needs passes again;
+        // a mark from before the runtime was kept is taken at its word.
+        assert!(!done.covers(&Mark { runtime: Some((4_300_000, 1_766_000_000)), ..done }), "another D3D12 runtime");
+        assert!(Mark { runtime: None, ..done }.covers(&done), "an older mark without the runtime");
         assert!(done.covers(&Mark { listed: 38_380_959 + 1_000, ..done }), "a few new pipelines");
         // A hundred or more new ones: passes again, unless play wrote their
         // blobs (2026-12-06: the passes ran after every session).
@@ -3367,6 +3687,51 @@ mod tests {
         assert!(passed(&c).iter().any(|p| p == "neural_rendering=off"), "{:?}", passed(&c));
     }
 
+    /// The optional components' rows (2026-12-19): handed to F1's start rows
+    /// where their component is installed or they were on; on only with what
+    /// each needs, its switch then set by `cmac run`, off with none.
+    #[test]
+    fn components_go_to_f1_only_with_what_they_need() {
+        let dir = Some(PathBuf::from("x"));
+        let all = Components { xess: dir.clone(), streamline: dir.clone(), mfg: dir.clone(), int8: dir };
+        let value = |menu: &[ForMenu], key: &str| menu.iter().find(|m| m.key == key).map(|m| (m.value.clone(), m.switch, m.file));
+        // Nothing installed, nothing chosen: nothing handed.
+        let c = Choices { maker: Maker::NvidiaRtx, dlss: true, fsr: 1, ..Choices::default() };
+        assert!(menu_component_choices(&c, &Components::default(), true, true).is_empty());
+        // Installed, nothing chosen: each off, with no switch.
+        let menu = menu_component_choices(&c, &all, true, true);
+        assert_eq!(value(&menu, "xess_fg"), Some(("0".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "fg_backend"), Some(("ngx".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("0".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "dlss_int8"), Some(("off".into(), "", MenuFile::Menu)));
+        // Chosen: XeSS 3x, Streamline and the unlocker with it. (INT8 stays
+        // off: the tests' card runs DLSS-G, an RTX 40 or 50.)
+        let c = Choices { xess_fg: 2, fg_backend: 1, mfg_unlocker: true, int8: 3, ..c };
+        let menu = menu_component_choices(&c, &all, true, true);
+        assert_eq!(value(&menu, "xess_fg"), Some(("3".into(), "CMAC_XESS_FG", MenuFile::Menu)));
+        assert_eq!(value(&menu, "fg_backend"), Some(("streamline".into(), "CMAC_FG_BACKEND", MenuFile::Menu)));
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("1".into(), "CMAC_MFG_UNLOCKER", MenuFile::Menu)));
+        assert_eq!(value(&menu, "dlss_int8"), Some(("off".into(), "", MenuFile::Menu)));
+        // The unlocker without Streamline, XeSS without an upscaler: off.
+        let menu = menu_component_choices(&Choices { fg_backend: 0, ..c.clone() }, &all, false, false);
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("0".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "xess_fg"), Some(("0".into(), "", MenuFile::Menu)));
+        // Removed after being chosen: handed off, so the game hears of it.
+        let menu = menu_component_choices(&c, &Components::default(), true, true);
+        assert_eq!(value(&menu, "fg_backend"), Some(("ngx".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("0".into(), "", MenuFile::Menu)));
+        // F1's values read back into the launcher's choices.
+        let mut back = Choices::default();
+        assert!(adopt(&mut back, "xess_fg", "4") && back.xess_fg == 3);
+        assert!(adopt(&mut back, "fg_backend", "streamline") && back.fg_backend == 1);
+        assert!(adopt(&mut back, "mfg_unlocker", "1") && back.mfg_unlocker);
+        assert!(adopt(&mut back, "dlss_int8", "l-perf") && super::super::choices::INT8[back.int8].0 == "l-perf");
+        assert!(!adopt(&mut back, "dlss_int8", "fast") && !adopt(&mut back, "mfg_unlocker", "maybe"));
+        // The RTX 50 rule of the unlocker.
+        assert!(is_rtx_50("NVIDIA GeForce RTX 5090") && is_rtx_50("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
+        assert!(!is_rtx_50("NVIDIA GeForce RTX 4070") && !is_rtx_50("NVIDIA GeForce RTX 3060 Ti") && !is_rtx_50("NVIDIA RTX A5000"));
+    }
+
     /// The other choices the launcher shares with cmac's F1 menu follow it
     /// too (2026-12-11, the user: "the fps cap in the f1 menu doesnt work
     /// needs to be same switch as launcher": F1 had turned frame generation
@@ -3457,6 +3822,33 @@ mod tests {
         let why = fits(u64::MAX / FRESH_COMMIT, Some(0)).unwrap_err();
         assert!(why.starts_with("Play now is not offered") && why.contains("Compile now"), "{why}");
         assert!(fits(1, None).is_err());
+    }
+
+    /// 2026-12-19: the warm manifest is one for every profile, so a mark
+    /// covers its profile only while the manifest was last written for it.
+    #[test]
+    fn the_warm_manifest_belongs_to_the_profile_that_wrote_it_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = ("preloaded-by-launcher.txt-0-aaaa-", "preloaded-by-launcher.txt-0-bbbb-");
+        assert!(manifest_is_for(tmp.path(), a), "unknown (an older launcher): taken to be");
+        manifest_now_for(tmp.path(), a);
+        assert!(manifest_is_for(tmp.path(), a));
+        manifest_now_for(tmp.path(), b);
+        assert!(!manifest_is_for(tmp.path(), a), "profile B's game wrote it last");
+        assert_eq!(mark_name(&tmp.path().join(b)), b);
+        assert_eq!(pipelines_to_go(LISTED_EACH * 1_000, 400), (1_000, 600));
+        assert_eq!(pipelines_to_go(LISTED_EACH * 1_000, 5_000), (1_000, 0));
+        assert_eq!(pipelines_to_go(0, 0), (60_000, 60_000), "a first start's discovery");
+    }
+
+    /// 2026-12-19: a prepared start makes nothing beside the game; only an
+    /// explicit Play now does, and the held start screen is kept.
+    #[test]
+    fn only_play_now_makes_pipelines_beside_the_game() {
+        assert_eq!(start_switch(false, false), None);
+        assert_eq!(start_switch(false, true), Some(("CMAC_PLAY_COMPILE", "1")));
+        assert_eq!(start_switch(true, false), Some(("CMAC_STARTUP_INPUT", "0")));
+        assert_eq!(start_switch(true, true), Some(("CMAC_STARTUP_INPUT", "0")));
     }
 
     #[test]

@@ -32,6 +32,12 @@ fn stem(what: What) -> &'static str {
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
         What::Neural => "launcher.neural",
+        // The optional components' rows (2026-12-19).
+        What::XessFg => "launcher.xess_fg",
+        What::FgBackend => "launcher.fg_backend",
+        What::MfgUnlocker => "launcher.mfg_unlocker",
+        What::Int8 => "launcher.dlss_int8",
+        What::Draw => "launcher.draw",
         What::Output => "launcher.output",
         What::Cap => "launcher.cap",
         What::Console => "launcher.console",

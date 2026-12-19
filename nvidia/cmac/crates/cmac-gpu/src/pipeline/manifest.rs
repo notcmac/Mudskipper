@@ -51,9 +51,12 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 51] = [
+const RUNTIME_ONLY: [&str; 52] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
+    // 2026-12-19. Whether streamed geometry's buffers are whole or tile-mapped (crate::sparse):
+    // where their memory comes from, nothing a pipeline is described by.
+    "CMAC_GEOMETRY_WHOLE",
     // The launcher passes the optional menu path only during actual Play.
     // The first settings file may also need a motion blur field seeded.
     "CMAC_VISE_DIR",
@@ -360,6 +363,10 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
     "CMAC_FEED_EARLY_LIVE",
     "CMAC_FEED_EARLY_KB",
 ];
+/// Nor do these (ours, 2026-12-19): the file trace (`CMAC_TRACE_FILES`, `cmac_hle` `filetrace`) and add-on
+/// data packs turned off (`CMAC_NO_ADDONS`, `cmac_hle` `addon_data`). Which files the title reads and what is
+/// logged, never a pipeline's description; listed so that a test run with one set keeps the manifest.
+const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -940,6 +947,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_KEL8.contains(&key.as_str())
         // (The host's measurements and upload cuts, 2026-12-18.)
         && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
+        // (The file trace and add-on data packs, 2026-12-19.)
+        && !RUNTIME_ONLY_ADDON_DATA.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1297,6 +1306,8 @@ mod tests {
             .chain(RUNTIME_ONLY_KEL8)
             // (2026-12-18.)
             .chain(RUNTIME_ONLY_HOST18)
+            // (2026-12-19.)
+            .chain(RUNTIME_ONLY_ADDON_DATA)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
