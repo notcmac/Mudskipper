@@ -5083,6 +5083,13 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
+        // 2026-12-19: the driver cache trim before the preload has the driver
+        // read its cache in (vodka 0.8.1, GPL-3.0-or-later, starts its own here:
+        // `drivercache::start` in `workers`). NVIDIA cards only, as at the frame
+        // line's second.
+        if crate::card_is_nvidia() {
+            crate::drivercache::start();
+        }
         let (steady, while_held) = worker_count();
         STEADY.store(steady, Ordering::Relaxed);
         IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).resize(while_held, None);
