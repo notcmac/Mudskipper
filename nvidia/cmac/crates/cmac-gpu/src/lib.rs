@@ -62,6 +62,7 @@ mod sparse;
 pub mod cardmem;
 mod cardsend;
 mod commit;
+mod peakmem;
 /// What the title's compute lists hold that a true compute queue could not run, counted
 /// (`CMAC_ASYNC_COMPUTE=report`; why vodka's fb9c548 is not ported as it is; 2026-12-10).
 mod computecheck;
@@ -98,8 +99,13 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+// Reflex 2 Frame Warp, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-19.
+pub mod framewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
+/// The Authenticode check DLSS 5 needs, the MFG Unlocker's residency and the
+/// DLSS INT8 runtime's loader (vodka 0.7.7, 2026-12-19).
+pub mod streamline;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;
@@ -107,6 +113,8 @@ mod fsrfg;
 mod mvfg;
 // Intel XeSS frame generation (`CMAC_XESS_FG`, from larp-amd e1a7de8; 2026-12-10).
 mod xefg;
+// Intel XeSS super resolution as an upscaler (`CMAC_UPSCALER=xess`, from vodka 0.8.1; 2026-12-19).
+pub mod xess;
 pub mod capture;
 /// Diagnostics: textures that pop (`CMAC_POP_WATCH`), the twin of
 /// Mudskipper's (the master plan's S4.1, ported 2026-12-06).
@@ -191,6 +199,8 @@ pub mod resource;
 pub mod root;
 pub mod rootsize;
 mod rec;
+// DLSS Ray Reconstruction (vodka 0.8.1, 2026-12-19).
+pub mod rr;
 mod rt;
 // The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
 // the traced indirect light, so players without ray tracing keep lit rooms.
@@ -248,7 +258,7 @@ mod writers;
 pub use host::{
     WindowMessageHandler, alt_enter, dispatch_presenter_message, erase_background, is_title_window,
     on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report,
-    presentation_hwnd, set_borderless, window_destroyed,
+    note_title_window, presentation_hwnd, set_borderless, window_destroyed,
 };
 // The F1 menu's VSync row (from vodka 9ce1d88's `CMAC_VSYNC`, 2026-12-10).
 pub use host::set_vsync;
@@ -260,7 +270,7 @@ pub use host::on_window_gone;
 pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
 // For `cmac-hle`'s thread placement to move the heavy background workers to
 // the spare cores (MiniXS c057e8c, 2026-12-11; `CMAC_CORES_BG`, off by default).
-pub use thread_hooks::on_background_thread;
+pub use thread_hooks::{frame_logical, frame_physical, on_background_thread, set_frame_topology};
 pub use hostmem::title_wc_heap;
 
 /// Whether the host device was made on an NVIDIA card (false before it is).

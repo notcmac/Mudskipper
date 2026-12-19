@@ -69,11 +69,13 @@ enum Source {
 /// Which engine loads a component, as the row says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Uses {
-    /// The engine playing on this card loads it.
+    /// The engine playing on this card loads it. (`CmacWith`, CMAC loading
+    /// it with settings typed in Extra, left on 2026-12-19: the launcher names
+    /// each one's folder itself and has a row for each.)
     Engine,
-    /// CMAC loads it from this folder with these settings in Extra.
-    CmacWith(&'static str),
-    /// Neither engine loads it yet.
+    /// Neither engine loads it yet. (None since 2026-12-19, when Ray
+    /// Reconstruction and Frame Warp were loaded; kept for the next one.)
+    #[cfg_attr(not(test), allow(dead_code))]
     Neither,
 }
 
@@ -111,7 +113,6 @@ const NR_ARCHIVE: Source = Source::Archive {
     url: "https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip",
     pin: Some("ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4"),
 };
-const NEITHER: Uses = Uses::Neither;
 
 /// Vodka 0.7.7's packages, in its order, with its sources and pins.
 pub(super) const PACKAGES: &[Package] = &[
@@ -162,7 +163,9 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: DLSS_BASE },
         members: &[m("nvngx_dlssd.dll", "", "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `rr`, from
+        // vodka 0.8.1; its folder named as `CMAC_RR_PATH`).
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-latewarp",
@@ -172,7 +175,9 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7" },
         members: &[m("nvngx_latewarp.dll", "", "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `framewarp`, from
+        // vodka 0.8.1), its folder named as `CMAC_LATEWARP_PATH`.
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-nr",
@@ -182,7 +187,8 @@ pub(super) const PACKAGES: &[Package] = &[
         source: NR_ARCHIVE,
         members: &[m(NR_DLL, "OptiScaler/streamline/nvngx_dlssnr.dll", "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `dlss::nr`).
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-nr-compat",
@@ -192,7 +198,8 @@ pub(super) const PACKAGES: &[Package] = &[
         source: NR_ARCHIVE,
         members: &[m(NR_DLL, NR_DLL, "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed")],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `dlss::nr`).
+        uses: Uses::Engine,
     },
     Package {
         id: "dlss-int8",
@@ -216,7 +223,9 @@ pub(super) const PACKAGES: &[Package] = &[
             m("THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.txt", "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"),
         ],
         nvidia: true,
-        uses: NEITHER,
+        // Loaded by the NVIDIA engine on RTX 20 and 30 cards since 2026-12-19
+        // (`cmac-gpu` `streamline::load_dlss_int8`, from vodka 0.7.7).
+        uses: Uses::Engine,
     },
     Package {
         id: "fsr",
@@ -251,8 +260,8 @@ pub(super) const PACKAGES: &[Package] = &[
         ],
         nvidia: false,
         // cmac's XeSS frame generation (`CMAC_XESS_FG`, its files from
-        // `CMAC_XESS_PATH`).
-        uses: Uses::CmacWith("CMAC_XESS_FG=1; CMAC_XESS_PATH="),
+        // `CMAC_XESS_PATH`, which the launcher names since 2026-12-19).
+        uses: Uses::Engine,
     },
     Package {
         id: "streamline",
@@ -273,8 +282,9 @@ pub(super) const PACKAGES: &[Package] = &[
         ],
         nvidia: true,
         // cmac's Streamline frame generation (`CMAC_FG_BACKEND=streamline`,
-        // its files from `CMAC_STREAMLINE_DIR`).
-        uses: Uses::CmacWith("CMAC_FG_BACKEND=streamline; CMAC_STREAMLINE_DIR="),
+        // its files from `CMAC_STREAMLINE_DIR`, which the launcher names since
+        // 2026-12-19).
+        uses: Uses::Engine,
     },
     Package {
         id: "mfg",
@@ -287,7 +297,10 @@ pub(super) const PACKAGES: &[Package] = &[
         },
         members: &[m("MFGUnlocker.dll", "MFGUnlocker.dll", "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c")],
         nvidia: true,
-        uses: NEITHER,
+        // A third-party program, loaded by the NVIDIA engine with Streamline's
+        // frame generation where the player turns it on (since 2026-12-19, as
+        // vodka 0.7.7 loads it; before, CMAC looked only for `winmm.dll`).
+        uses: Uses::Engine,
     },
 ];
 
@@ -297,13 +310,36 @@ fn package(id: &str) -> Option<&'static Package> {
 
 /// Vodka's runtime plan for a card, read for this launcher: the components
 /// the engine playing on it loads (NVIDIA RTX: cmac with the Agility SDK,
-/// SDL3 and DLSS; any other card: Mudskipper's engine with FidelityFX), then
-/// every other one this card can take, as optional.
+/// SDL3 and DLSS; another NVIDIA or an Intel card: cmac with the Agility
+/// SDK, SDL3 and FidelityFX; AMD: Mudskipper's engine with FidelityFX), then
+/// every other one that engine loads on this card, as optional.
+///
+/// (2026-12-19, the components audit: an AMD card was offered the Agility
+/// SDK, SDL3 and XeSS, and another card the first two, as optional. Nothing
+/// read those copies: Mudskipper's engine takes the Agility SDK of another
+/// version from `agility\` beside the program and has no SDL3 or XeSS, and
+/// cmac carries the first two in its pack. Each card is offered only what
+/// its engine loads.)
 pub(super) fn plan(maker: Maker) -> (Vec<&'static Package>, Vec<&'static Package>) {
-    let recommended: &[&str] = if maker == Maker::NvidiaRtx { &["agility", "sdl", "dlss"] } else { &["fsr"] };
-    let nvidia = maker == Maker::NvidiaRtx;
-    let optional = PACKAGES.iter().filter(|p| !recommended.contains(&p.id) && (nvidia || !p.nvidia)).collect();
+    let recommended: &[&str] = match maker {
+        Maker::NvidiaRtx => &["agility", "sdl", "dlss"],
+        Maker::Other => &["agility", "sdl", "fsr"],
+        Maker::Amd => &["fsr"],
+    };
+    let optional = PACKAGES.iter().filter(|p| !recommended.contains(&p.id) && loaded_on(p, maker)).collect();
     (recommended.iter().filter_map(|id| package(id)).collect(), optional)
+}
+
+/// Whether `p` is offered on a card of `maker`: where cmac plays (any card
+/// but AMD's) every one, NVIDIA's own on an RTX card alone (each row says
+/// whether the engine loads it); where Mudskipper's engine plays (AMD) none
+/// of the optional ones, as it loads none of them.
+fn loaded_on(p: &Package, maker: Maker) -> bool {
+    match maker {
+        Maker::Amd => false,
+        Maker::NvidiaRtx => true,
+        Maker::Other => !p.nvidia,
+    }
 }
 
 /// A component's state (vodka's `State`).
@@ -362,20 +398,44 @@ impl Row {
         }
     }
 
-    /// Which engine loads it, in a line, with its folder where it is in one.
+    /// Which engine loads it, in a line, with its folder where it is in one,
+    /// and where its switch is where it has one (2026-12-19).
     pub(super) fn used(&self) -> String {
         let folder = match &self.place {
             Place::Folder(dir) => dir.display().to_string(),
             Place::BuiltIn(..) => String::new(),
         };
-        match self.uses {
+        let mut line = match self.uses {
             Uses::Engine if matches!(self.place, Place::BuiltIn(_, None)) => t("launcher.parts.uses.built_in_later").to_owned(),
             Uses::Engine if matches!(self.place, Place::BuiltIn(..)) => t("launcher.parts.uses.built_in").to_owned(),
             Uses::Engine => tf("launcher.parts.uses.engine", &[&folder]),
-            Uses::CmacWith(settings) => tf("launcher.parts.uses.cmac", &[&format!("{settings}{folder}")]),
-            Uses::Neither => t("launcher.parts.uses.neither").to_owned(),
+            Uses::Neither => return t("launcher.parts.uses.neither").to_owned(),
+        };
+        if let Some(place) = switch_place(self.id) {
+            line.push(' ');
+            line.push_str(&place);
         }
+        line
     }
+}
+
+/// Where a component's switch is, in Settings and in the game's F1 menu
+/// (2026-12-19: Ready Check says it on each component's row), by the row's
+/// own name; none for one always used (the Agility SDK, SDL3).
+fn switch_place(id: &str) -> Option<String> {
+    let row = match id {
+        "dlss" | "fsr" => "launcher.fsr_version.label",
+        "dlss-nr" | "dlss-nr-compat" => "launcher.neural.label",
+        "dlss-int8" => "launcher.dlss_int8.label",
+        // (Settings > Upscaling's row, and F1's on the Upscaling page; 2026-12-19.)
+        "dlss-rr" => "Ray Reconstruction",
+        "xess" => "launcher.xess_fg.label",
+        "streamline" => "launcher.fg_backend.label",
+        "mfg" => "launcher.mfg_unlocker.label",
+        "dlss-latewarp" => "Reflex 2 Frame Warp",
+        _ => return None,
+    };
+    Some(tf("launcher.parts.uses.switch", &[&t("launcher.heading.upscaling"), &t(row), &t("look.tab.upscaling")]))
 }
 
 /// What the page shows.
@@ -491,6 +551,35 @@ fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(b
     }
     out.status = state_of(&out.missing, &out.mismatched);
     out
+}
+
+/// The folder of the optional component `id` where every one of its program
+/// files is there (not hashed: Ready Check says when one needs repair), for
+/// the engine's switches (2026-12-19, the components audit).
+/// Looked at once every two seconds at most: the Settings page asks at every
+/// paint. None in the tests, whatever this PC has installed.
+pub(super) fn installed(id: &'static str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    type Seen = Vec<(&'static str, std::time::Instant, Option<PathBuf>)>;
+    static SEEN: Mutex<Seen> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, when, dir)) = seen.iter().find(|(k, ..)| *k == id)
+        && when.elapsed() < std::time::Duration::from_secs(2)
+    {
+        return dir.clone();
+    }
+    let dir = installed_in(id, &root());
+    seen.retain(|(k, ..)| *k != id);
+    seen.push((id, std::time::Instant::now(), dir.clone()));
+    dir
+}
+
+fn installed_in(id: &str, root: &Path) -> Option<PathBuf> {
+    let p = package(id)?;
+    let dir = target(p, false, Path::new(""), root);
+    p.members.iter().filter(|m| m.name.to_ascii_lowercase().ends_with(".dll")).all(|m| member_path(&dir, m).is_file()).then_some(dir)
 }
 
 fn member_path(dir: &Path, member: &Member) -> PathBuf {
@@ -1088,7 +1177,14 @@ pub(super) mod samples {
         v.recommended = recommended.iter().map(|p| built(p, if p.id == "dlss" { "dlss" } else if p.id == "fsr" { "fsr" } else { "cmac" })).collect();
         v.optional = optional.iter().map(|p| away(p, Status::Missing, None)).collect();
         if n == 2 {
+            // (A card offered no optional ones, an AMD card's since
+            // 2026-12-19: its recommended copy in a folder, so the sample
+            // still shows Repair and Remove.)
+            let none_optional = v.optional.is_empty();
             if let Some(first) = v.recommended.last_mut() {
+                if none_optional && let Some(p) = package(first.id) {
+                    *first = away(p, Status::NeedsRepair, None);
+                }
                 first.status = Status::NeedsRepair;
                 first.mismatched = vec![first.title];
             }
@@ -1213,7 +1309,44 @@ mod tests {
         assert_eq!(opt.len(), PACKAGES.len() - 3);
         let (rec, opt) = plan(Maker::Amd);
         assert_eq!(ids(rec), ["fsr"]);
-        assert_eq!(ids(opt), ["agility", "sdl", "xess"]);
+        assert!(opt.is_empty(), "Mudskipper's engine loads none of the optional ones");
+        let (rec, opt) = plan(Maker::Other);
+        assert_eq!(ids(rec), ["agility", "sdl", "fsr"]);
+        assert_eq!(ids(opt), ["xess"]);
+    }
+
+    /// The components audit (2026-12-19): every optional component an engine
+    /// can be told to load says where its switch is; only those no engine
+    /// loads yet say so.
+    #[test]
+    fn each_loaded_component_says_where_its_switch_is() {
+        for p in PACKAGES {
+            let loaded = p.uses == Uses::Engine;
+            // (DLSS Ray Reconstruction and Reflex 2 Frame Warp loaded by cmac since 2026-12-19.)
+            assert!(loaded, "{}", p.id);
+            assert_eq!(switch_place(p.id).is_some(), loaded && !matches!(p.id, "agility" | "sdl"), "{}", p.id);
+        }
+        let place = switch_place("mfg").unwrap();
+        assert!(place.contains(t("launcher.mfg_unlocker.label")) && place.contains(t("look.tab.upscaling")), "{place}");
+    }
+
+    /// A component counts as installed where its program files are all in its
+    /// folder (the INT8 runtime's in their subfolders).
+    #[test]
+    fn a_component_is_installed_with_all_its_programs() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(installed_in("dlss-int8", root.path()), None);
+        let p = package("dlss-int8").unwrap();
+        let dir = root.path().join("dlss-int8");
+        for m in p.members.iter().filter(|m| m.name.ends_with(".dll")) {
+            let file = member_path(&dir, m);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        }
+        assert_eq!(installed_in("dlss-int8", root.path()), Some(dir.clone()));
+        std::fs::remove_file(dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll")).unwrap();
+        assert_eq!(installed_in("dlss-int8", root.path()), None);
+        assert_eq!(installed_in("nothing", root.path()), None);
     }
 
     /// A component's row from its folder: missing, of another hash, verified;

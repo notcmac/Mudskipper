@@ -507,6 +507,11 @@ pub(crate) fn without_translation(f: &Interface, native: &NativeProgram) -> Resu
         let mut s = StaticSampler::from_words(words);
         if compare {
             s.filter |= 0x80;
+            // 2026-12-19, `MUD_CMP_SAMPLER_FIX` (off unless set): the comparison reduction in place
+            // of the sampler's own (larp-more-better v0.6.3 via VGLALALA/vodka-rdna bee70e6).
+            if mudskipper_shader::emit::cmp_sampler_fix() {
+                s.filter = mudskipper_shader::emit::compare_filter(s.filter);
+            }
         }
         host.samplers.push(words);
         host.static_samplers.push(s);

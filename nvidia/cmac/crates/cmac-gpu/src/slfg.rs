@@ -207,6 +207,9 @@ pub(crate) fn init() {
         if !backend_streamline() {
             return;
         }
+        // The DLSS INT8 runtime before Streamline starts NGX (vodka 0.7.7's
+        // `init`, 2026-12-19).
+        crate::streamline::load_dlss_int8();
         match load_and_init() {
             Ok(()) => {}
             Err(why) => {
@@ -233,8 +236,17 @@ fn load_and_init() -> Result<(), String> {
     let loaded = load(&path)?;
     let _ = SL.set(loaded);
     let sl = SL.get().ok_or("Streamline was loaded twice")?;
-    let dlss_dir = crate::dlss::model_folder().map(PathBuf::from).filter(|d| d.is_dir());
-    let search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
+    let (model, extra) = crate::dlss::search_folders();
+    let dlss_dir = model.map(PathBuf::from).filter(|d| d.is_dir());
+    let mut search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
+    // NGX keeps the folders of its first init, and Streamline's comes first:
+    // DLSS 5's, Frame Warp's and Ray Reconstruction's folders go here too, or
+    // NGX never finds their runtimes (`crate::dlss::search_folders`, 2026-12-19).
+    for folder in extra.into_iter().map(PathBuf::from).filter(|d| d.is_dir()) {
+        if !search_dirs.iter().any(|d| same_path(d, &folder)) {
+            search_dirs.push(folder);
+        }
+    }
     let wide_dirs: Vec<Vec<u16>> = search_dirs.iter().map(|p| wide(p)).collect();
     let paths: Vec<*const u16> = wide_dirs.iter().map(|w| w.as_ptr()).collect();
     let log_dir = std::env::var_os("CMAC_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
@@ -971,6 +983,12 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         // 2026-12-11: DLSS-G's eWarnOutOfVRAM (39) is a filled state, not a failure: the most it generates
         // is read from it too, instead of falling to one frame (vodka 901ec6c, its v0.5.4 hotfix; vodka issue #205).
         state.most = if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM { s.num_frames_to_generate_max.max(1) } else { 1 };
+        // The MFG Unlocker generates up to 4x whatever DLSS-G reports here
+        // (vodka 0.7.7's `dlssfg`, its #198; 2026-12-19): a count it refuses
+        // is still stepped down below.
+        if crate::streamline::mfg_unlocker_loaded() {
+            state.most = state.most.max(3);
+        }
         tracing::info!(most = state.most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
     }
     // Held to what DLSS-G took before, where it refused more ([`step_down`];

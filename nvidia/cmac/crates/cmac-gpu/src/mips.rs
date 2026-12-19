@@ -359,8 +359,9 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// The new levels' pieces detiled from its buffers: one mask per slice,
+    /// a bit for each level detiled ([`PieceMasks`]).
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -601,7 +602,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -1136,11 +1137,92 @@ pub fn landed(into: Destination, ok: bool) {
             |slices| cpu_image_of(slices, &shape, stream),
         );
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        mark_pieces(&mut c.done, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
     });
+}
+
+/// A change's detiled pieces: one mask per slice, a bit for each level
+/// (layouts have at most 16 levels; a volume uses slice 0). From vodka
+/// 0.8.0 a39824e, after skuza-oss/vodka#2764 by fantastic-candy
+/// (GPL-3.0-or-later), in place of a `BTreeSet` of (level, slice) with a
+/// node per piece (2026-12-19).
+type PieceMasks = Vec<u16>;
+
+/// The most slices a mask is kept for: D3D12's array size limit. A piece
+/// of a slice past it is no slice of a layout, and grows nothing.
+const MASK_SLICES: usize = 2048;
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else { continue };
+        let slice = slice as usize;
+        if slice >= MASK_SLICES {
+            continue;
+        }
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+/// The levels `start..end` as bits. An end of 16 or more takes the top bit
+/// in without wrapping.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+/// The pieces of levels `levels` over `slices` slices that `done` lacks.
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = mask.count_ones() as usize * slices as usize;
+    let present: usize = done.iter().take(slices as usize).map(|bits| (bits & mask).count_ones() as usize).sum();
+    expected - present
+}
+
+#[cfg(test)]
+mod piece_mask_tests {
+    use super::*;
+
+    /// The masks count what a set of (level, slice) counts, over gaps,
+    /// repeats, level 15, levels past 15 and 2048 slices.
+    #[test]
+    fn masks_count_missing_pieces_as_a_set_does() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as u32
+        };
+        for _ in 0..200 {
+            let slices = [1, 4, 6, 2048][next(4) as usize];
+            let (mut masks, mut set) = (PieceMasks::new(), BTreeSet::new());
+            for _ in 0..next(300) {
+                let piece = (next(18), next(slices as u64 + 2));
+                mark_pieces(&mut masks, [piece]);
+                set.insert(piece);
+            }
+            let start = next(16);
+            let end = start + next(18 - start as u64);
+            let mips = end.min(16);
+            let want = (start..mips)
+                .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+                .filter(|p| !set.contains(p))
+                .count();
+            assert_eq!(missing_in_range(&masks, (start, mips), slices), want, "{start}..{mips} x {slices}");
+        }
+        assert_eq!(level_mask((15, 16)), 0x8000);
+        assert_eq!(level_mask((0, 16)), u16::MAX);
+        assert_eq!(level_mask((3, 3)), 0);
+        let mut far = PieceMasks::new();
+        mark_pieces(&mut far, [(0, 5000), (16, 0)]);
+        assert!(far.is_empty());
+    }
 }
 
 /// `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`.
@@ -1658,10 +1740,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == cmac_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -1933,8 +2012,11 @@ impl Store {
         if asked == 0 {
             return;
         }
-        let Some([heaps, taken]) = crate::texheap::bytes() else { return };
-        let mut free = heaps.saturating_sub(taken) + going;
+        // 2026-12-19: the heaps' holes count as free only where [`credits_holes`] (larp-more-better
+        // v0.7.0 through recompdev/tequila f4227ff; `CMAC_KEPT_HOLES`).
+        let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let Some(holes) = free_block_bytes(credits_holes(dedicated), crate::texheap::bytes) else { return };
+        let mut free = holes + going;
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
@@ -2006,6 +2088,60 @@ fn ceiling_asked() -> bool {
 /// `0` (2026-12-09).
 fn ceiling_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_none_or(|v| v.to_str().is_none_or(|s| s.trim() != "0"))
+}
+
+/// Cards with at least this much memory (16 GB parts, which report a little under 16 GiB)
+/// credit the holes in the host textures' heaps as free when over budget, as before.
+const HOLES_CREDIT_VRAM: u64 = 15 << 30;
+
+/// Whether the holes in the host textures' heaps count as free when the card is over budget
+/// ([`Store::trim`]). A hole in a heap still in use lowers no use the budget sees, so on an 8
+/// to 12 GiB card crediting it left the card over budget with kept levels still held (the
+/// vehicles' textures thrashed at 10.5-13.0 of 10.3 GB). With no adapter size known, the holes
+/// are credited, as before. `CMAC_KEPT_HOLES` (read once): `1`/`on` credits them on every card,
+/// `0`/`off` on none, unset or `auto` goes by the card. 2026-12-19, from larp-more-better v0.7.0
+/// (GPL-3.0-or-later) through recompdev/tequila f4227ff (GPL-3.0), which ships it on.
+fn credits_holes(dedicated: u64) -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        match cmac_core::switch::word("CMAC_KEPT_HOLES", &["1", "on", "0", "off", "auto"]) {
+            Some("1" | "on") => Some(true),
+            Some("0" | "off") => Some(false),
+            _ => None,
+        }
+    });
+    asked.unwrap_or_else(|| credits_holes_by_card(dedicated))
+}
+
+/// [`credits_holes`] unset: on a card of 15 GiB or more, or of no known size.
+fn credits_holes_by_card(dedicated: u64) -> bool {
+    dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM
+}
+
+/// The free bytes of the host textures' heaps credited against the budget: their holes where
+/// `holes`, else none (only the bytes on their way out count). `None`: no figures.
+fn free_block_bytes(holes: bool, bytes: impl FnOnce() -> Option<[u64; 2]>) -> Option<u64> {
+    if holes { bytes().map(|[heaps, taken]| heaps.saturating_sub(taken)) } else { bytes().map(|_| 0) }
+}
+
+#[cfg(test)]
+mod holes_tests {
+    use super::{credits_holes_by_card, free_block_bytes};
+
+    // After larp-more-better v0.7.0 / recompdev/tequila f4227ff (GPL-3.0).
+    #[test]
+    fn holes_are_credited_only_on_large_or_unknown_cards() {
+        let gib = 1u64 << 30;
+        assert!(credits_holes_by_card(0));
+        assert!(credits_holes_by_card(16 * gib - (8 << 20)));
+        assert!(!credits_holes_by_card(12 * gib - (8 << 20)));
+        assert!(!credits_holes_by_card(8 * gib));
+        let heaps = || Some([512u64 << 20, 448 << 20]);
+        assert_eq!(free_block_bytes(true, heaps), Some(64 << 20));
+        assert_eq!(free_block_bytes(false, heaps), Some(0));
+        assert_eq!(free_block_bytes(true, || None), None);
+        assert_eq!(free_block_bytes(false, || None), None);
+    }
 }
 
 #[cfg(test)]

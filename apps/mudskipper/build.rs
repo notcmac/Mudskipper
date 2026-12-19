@@ -50,6 +50,18 @@ fn main() {
         // Only reserved address space: the stack's pages are committed as it
         // grows, so the RAM in use stays the same.
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        // The AVX2 check before Windows' C runtime start (`mud_entry`,
+        // `src/main.rs`, 2026-12-19).
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+            println!("cargo:rustc-link-arg-bins=/ENTRY:mud_entry");
+        }
+        // The DLLs a mod's proxy replaces, loaded at their first use, after
+        // the launcher limits its loads to System32 (`main.rs`, 2026-12-19,
+        // vodka 0.8.1's fix): imported by name, they were loaded from
+        // beside the exe before any code of ours ran.
+        for dll in ["winmm.dll", "dxgi.dll", "d3dcompiler_47.dll", "winhttp.dll", "dwmapi.dll", "msimg32.dll", "hid.dll"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+        }
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

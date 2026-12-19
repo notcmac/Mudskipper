@@ -14,6 +14,29 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 /// The launcher was closed while something ran: it closes once that has
 /// stopped (`WM_CLOSE`; 2026-12-06).
 static CLOSE_WHEN_DONE: AtomicBool = AtomicBool::new(false);
+/// 2026-12-19. When CANCEL was first pressed for the job running (ms of
+/// `now_ms`), 0 for none: a second press confirms ([`cancel_confirmed`]).
+static CANCEL_ARMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a press of CANCEL at `now` (ms) stops the job: a second press from
+/// [`CANCEL_CONFIRM_MS`] to [`CANCEL_WINDOW_MS`] after the first. The first, or
+/// one too soon (a double click, a key's repeat) or too late, arms it again.
+fn cancel_confirmed(armed: &std::sync::atomic::AtomicU64, now: u64) -> bool {
+    let first = armed.load(Ordering::Acquire);
+    if first != 0 && now >= first + CANCEL_CONFIRM_MS && now <= first + CANCEL_WINDOW_MS {
+        armed.store(0, Ordering::Release);
+        return true;
+    }
+    if first == 0 || now > first + CANCEL_WINDOW_MS {
+        armed.store(now.max(1), Ordering::Release);
+    }
+    false
+}
+
+/// The least time between the two presses of CANCEL: a double click's second is not one.
+const CANCEL_CONFIRM_MS: u64 = 600;
+/// The most time between the two presses of CANCEL.
+const CANCEL_WINDOW_MS: u64 = 6_000;
 
 use anyhow::Result;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -72,6 +95,8 @@ mod shell;
 // 2026-12-17. Shared 1.6 trial pages use the same controls on both vendors.
 mod hub;
 pub(super) mod library;
+// 2026-12-19. Add-on data packs, drawn on the Mods page.
+mod addon_packs;
 mod profiles;
 mod controls;
 /// The launcher's five skins (2026-12-18, the launcher revamp).
@@ -366,6 +391,19 @@ enum What {
     /// AMD Anti-Lag 2, Off or On, on an AMD card (2026-12-10).
     AntiLag,
     Sharpen,
+    /// DLSS 5 neural rendering on an RTX card (2026-12-19).
+    Neural,
+    /// The optional components' rows (2026-12-19, the components audit):
+    /// Intel XeSS frame generation, Off to 4x, where cmac plays.
+    XessFg,
+    /// Frame generation by CMAC's own pacer or NVIDIA Streamline (RTX).
+    FgBackend,
+    /// The third-party MFG Unlocker (RTX 20 to 40, with Streamline).
+    MfgUnlocker,
+    /// DLSS INT8 acceleration (RTX 20 and 30, upscaling by DLSS).
+    Int8,
+    /// Draw distance where the NVIDIA engine plays (2026-12-19).
+    Draw,
     // (HDR's row removed: Round 5 R5-5, 2026-12-07; both engines show SDR.)
     Output,
     Cap,
@@ -535,6 +573,9 @@ struct CompileUi {
 }
 
 /// A start waiting for the answer to the compile-before-play question.
+/// (Since 2026-12-19 Play prepares everything without asking, `act`; the
+/// question's drawing and answers stay, tested, until they are taken out.)
+#[cfg_attr(not(test), allow(dead_code))]
 struct Asking {
     question: compile::Question,
     choices: Choices,
@@ -935,6 +976,14 @@ fn colour(rgb: u32) -> COLORREF {
     (rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16
 }
 
+/// Whether the upscaler row offers Intel XeSS (vodka 0.8.1's XeSS upscaler,
+/// 2026-12-19): where cmac plays, with the XeSS component Ready Check
+/// installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it
+/// the row's line points to Ready Check (`settings::catalog::why`).
+pub(super) fn xess_sr_offered(c: &Choices) -> bool {
+    super::cmac::chosen(c) && super::addons::installed("xess").is_some()
+}
+
 /// The texts a [`Kind::Step`] goes through, and which is shown.
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
@@ -943,7 +992,14 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // user: "make the upscaler say this, 1 is naitive, 2 is performace 3
         // is balanced etc etc").
         What::Fsr if !c.plays_mudskipper() => (
-            NV_LADDER.iter().map(|&p| fsr_label(p, c.output_in_effect(), c.uses_dlss())).collect(),
+            NV_LADDER
+                .iter()
+                .map(|&p| {
+                    let label = fsr_label(p, c.output_in_effect(), c.uses_dlss());
+                    // XeSS chosen (2026-12-19): its name on the profiles.
+                    if c.xess_sr && xess_sr_offered(c) { label.replacen(if c.uses_dlss() { "DLSS" } else { "FSR" }, "XeSS", 1) } else { label }
+                })
+                .collect(),
             NV_LADDER.iter().position(|&p| p == c.fsr).unwrap_or(NV_LADDER.len() - 1),
         ),
         // Frame generation in one row, the frames shown to each of the
@@ -966,16 +1022,26 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             let n = profiles_for(c);
             ((0..n).map(|at| fsr_label(at, c.output_in_effect(), c.uses_dlss())).collect(), c.fsr.min(n - 1))
         }
-        What::FsrVersion => match c.maker {
-            Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
-            Maker::NvidiaRtx => {
-                let ready = mudskipper_hle::modules::dlss::folder()
-                    .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
-                let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
-                fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
+        What::FsrVersion => {
+            let (mut names, at) = match c.maker {
+                Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
+                Maker::NvidiaRtx => {
+                    let ready = mudskipper_hle::modules::dlss::folder()
+                        .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
+                    let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
+                    fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
+                }
+                Maker::Other => fixed(&["FSR 3.1"], 0),
+            };
+            // Intel XeSS last, where cmac plays with Ready Check's XeSS
+            // (vodka 0.8.1's XeSS upscaler, 2026-12-19).
+            if !xess_sr_offered(c) {
+                return (names, at);
             }
-            Maker::Other => fixed(&["FSR 3.1"], 0),
-        },
+            names.push("XeSS".to_owned());
+            let at = if c.xess_sr { names.len() - 1 } else { at };
+            (names, at)
+        }
         What::FramegenTimes => fixed(&["2x", "3x", "4x"], usize::from(c.framegen_times.clamp(2, 4) - 2)),
         What::Output => {
             let mut names: Vec<String> = OUTPUTS.iter().map(|(_, name)| shown(name).to_owned()).collect();
@@ -995,6 +1061,17 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // not name shows as its nearest.
         What::RtParts => fixed(&RT_PARTS.map(|(_, name)| name), c.rt_parts_shown()),
         What::Sharpen => fixed(&SHARPEN.map(|(_, name)| name), c.sharpen.min(SHARPEN.len() - 1)),
+        What::Neural => fixed(&super::choices::NEURAL.map(|(_, name)| name), c.neural.min(super::choices::NEURAL.len() - 1)),
+        What::XessFg => fixed(&super::choices::XESS_FG.map(|(_, name)| name), c.xess_fg.min(super::choices::XESS_FG.len() - 1)),
+        What::FgBackend => fixed(&super::choices::FG_BACKEND.map(|(_, name)| name), c.fg_backend.min(super::choices::FG_BACKEND.len() - 1)),
+        What::MfgUnlocker => fixed(&["Off", "On"], usize::from(c.mfg_unlocker)),
+        What::Int8 => fixed(&super::choices::INT8.map(|(_, name)| name), c.int8.min(super::choices::INT8.len() - 1)),
+        What::Draw => fixed(&super::choices::DRAW.map(|(_, name)| name), c.draw.min(super::choices::DRAW.len() - 1)),
+        // PS5 Pro where cmac plays (2026-12-19, vodka 0.8.0's console
+        // profile): the Series X with the Pro's levels (`profiles::PRO`).
+        What::Console if super::cmac::chosen(c) => {
+            fixed(&["Xbox Series X", "Xbox Series S", "PS5 Pro"], if profiles::pro_active(c) { 2 } else { usize::from(c.series_s) })
+        }
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -1031,11 +1108,18 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
         What::AntiLag => c.antilag = at == 1,
         What::PerfOverlay => c.perf_overlay = at.min(PERF_OVERLAY.len() - 1),
-        What::FsrVersion => match c.maker {
-            Maker::Amd => c.fsr4 = at == 0,
-            Maker::NvidiaRtx => c.dlss = at == 0,
-            Maker::Other => {}
-        },
+        What::FsrVersion => {
+            // XeSS is the one after the maker's ([`xess_sr_offered`]).
+            let makers = if c.maker == Maker::Other { 1 } else { 2 };
+            c.xess_sr = xess_sr_offered(c) && at >= makers;
+            if !c.xess_sr {
+                match c.maker {
+                    Maker::Amd => c.fsr4 = at == 0,
+                    Maker::NvidiaRtx => c.dlss = at == 0,
+                    Maker::Other => {}
+                }
+            }
+        }
         What::FramegenTimes => c.framegen_times = 2 + at.min(2) as u8,
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
         What::MediumGraphics => c.graphics = at.min(GRAPHICS.len() - 1),
@@ -1051,7 +1135,13 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         // until another is picked here, 2026-12-13.)
         What::RtParts => c.rt_parts = RT_PARTS[at.min(RT_PARTS.len() - 1)].0.to_owned(),
         What::Sharpen => c.sharpen = at.min(SHARPEN.len() - 1),
-        What::Console => c.series_s = at == 1,
+        What::Neural => c.neural = at.min(super::choices::NEURAL.len() - 1),
+        What::XessFg => c.xess_fg = at.min(super::choices::XESS_FG.len() - 1),
+        What::FgBackend => c.fg_backend = at.min(super::choices::FG_BACKEND.len() - 1),
+        What::MfgUnlocker => c.mfg_unlocker = at == 1,
+        What::Int8 => c.int8 = at.min(super::choices::INT8.len() - 1),
+        What::Draw => c.draw = at.min(super::choices::DRAW.len() - 1),
+        What::Console => profiles::console(c, at),
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
                 c.cap = (*v).to_owned();
@@ -1220,6 +1310,32 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     match what {
         What::Fsr => console_allows(),
         What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0 && console_allows(),
+        // DLSS 5 runs on DLSS's picture: an RTX card upscaling by DLSS.
+        // (With a DLSS 5 runtime installed in Ready Check since 2026-12-19,
+        // the add-ons audit, as the other components' rows: without one the
+        // engine has nothing to load. Its line says what to install.)
+        What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && console_allows() && super::cmac::neural_installed(),
+        // The optional components' rows (2026-12-19): each with its
+        // component installed in Ready Check, on a card it works on, with
+        // what it needs on (as `cmac::menu_component_choices` hands them).
+        What::XessFg => super::cmac::chosen(c) && c.fsr != 0 && console_allows() && super::addons::installed("xess").is_some(),
+        What::FgBackend => c.maker == Maker::NvidiaRtx && super::addons::installed("streamline").is_some(),
+        What::MfgUnlocker => {
+            c.maker == Maker::NvidiaRtx
+                && super::cmac::this_card_takes_mfg_unlocker()
+                && c.fg_backend == 1
+                && super::addons::installed("streamline").is_some()
+                && super::addons::installed("mfg").is_some()
+        }
+        What::Int8 => {
+            c.maker == Maker::NvidiaRtx
+                && !super::cmac::this_card_runs_dlss_g()
+                && c.fsr != 0
+                && c.uses_dlss()
+                && console_allows()
+                && super::addons::installed("dlss-int8").is_some()
+        }
+        What::Draw => super::cmac::chosen(c),
         // (Reflex is NVIDIA's: an RTX card's alone, 2026-12-08.)
         What::Reflex => c.maker == Maker::NvidiaRtx,
         // (AMD Anti-Lag 2: an AMD card's, 2026-12-10.)
@@ -1512,7 +1628,7 @@ fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // Settings for these, `cmac::trial_pins`.)
     if super::cmac::trial_pins(c) {
         let mode = super::cmac::trial_mode(c).unwrap_or_default();
-        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted") { "Off" } else { "On" };
+        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted" | "r16-play") { "Off" } else { "On" };
         let extra = c.extra.to_ascii_uppercase();
         for (row, (value, key)) in rows.iter_mut().zip([
             (if c.uses_dlss() { "DLSS Quality K" } else { "Quality" }, "CMAC_UPSCALER"),
@@ -1612,6 +1728,11 @@ fn advanced(what: What, cmac: bool) -> Option<&'static str> {
             What::RayTracing => Some("CMAC_RT"),
             What::MediumGraphics => Some("CMAC_GRAPHICS_PRESET"),
             What::Sharpen => Some("CMAC_SHARPENING"),
+            // (The optional components' rows, 2026-12-19.)
+            What::XessFg => Some("CMAC_XESS_FG, CMAC_XESS_PATH"),
+            What::FgBackend => Some("CMAC_FG_BACKEND, CMAC_STREAMLINE_DIR"),
+            What::MfgUnlocker => Some("CMAC_MFG_UNLOCKER, CMAC_MFG_UNLOCKER_DIR"),
+            What::Int8 => Some("CMAC_DLSS_INT8, CMAC_DLSS_INT8_DIR"),
             _ => None,
         };
     }
@@ -1650,6 +1771,8 @@ fn help_text(what: What, cmac: bool) -> String {
         What::FramegenTimes => Some("launcher.cmac.framegen_times"),
         What::FramegenTarget => Some("launcher.cmac.framegen_target"),
         What::Sharpen => Some("launcher.cmac.sharpen"),
+        What::Neural => Some("launcher.cmac.neural"),
+        What::Draw => Some("launcher.cmac.draw"),
         What::Cap => Some("launcher.cmac.cap"),
         What::MediumGraphics => Some("launcher.cmac.graphics"),
         What::Log => Some("launcher.cmac.log"),
@@ -3062,9 +3185,17 @@ fn act(window: HWND, what: What) {
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
         // 2026-12-17. Only explicit foreground jobs can be cancelled here.
+        // 2026-12-19: on a second press (`cancel_confirmed`). The owner's Play
+        // of 14:23:14 had its first pipeline pass cancelled 9 s in, and a
+        // second Play was needed: the big button turns to CANCEL in Play's
+        // place, where a mouse, Enter or a controller's press lands again.
         What::Play if BUSY.load(Ordering::Acquire) && with(|s| s.progress.is_some()).unwrap_or(false) => {
-            cancel();
-            status(window, t("launcher.status.cancelling"));
+            if cancel_confirmed(&CANCEL_ARMED, now_ms()) {
+                cancel();
+                status(window, t("launcher.status.cancelling"));
+            } else {
+                status(window, "Press Cancel again to stop. Otherwise the game starts by itself once everything is prepared.");
+            }
             return;
         }
         // (On cmac, Play alone: its start makes the pipelines first, and the
@@ -3128,72 +3259,29 @@ fn act(window: HWND, what: What) {
     // fits in this PC's memory; where it does not (cmac failed at the
     // commit limit compiling ~9,000 in the game, 2026-12-05) they still run,
     // and PLAY NOW starts the game as soon as the rest fits.
+    // 2026-12-19, the owner: "When we click play, it does all of its
+    // pipelines and shaders ... We cannot compile pipelines in game." Play
+    // makes every pipeline and shader before the game, on both engines,
+    // whatever "Always compile pipelines before playing" says (that switch
+    // now only keeps the start screen's input held while the few kept in
+    // memory are loaded). No question and no offer stands between Play and
+    // that: a player's "Not now" (or the first start's "No") left CMAC's
+    // passes out, and on 2026-12-18 a friend's RTX 5080 then remade 83,548
+    // pipelines at the game's menu for four and a half minutes, with hitches
+    // in play after. Only Play settings' explicit "Play now" leaves them out.
+    if jobs.contains(&Job::Play) && how == Some(play_menu::NOW) {
+        if cmac_plays(window) && !BUSY.load(Ordering::Acquire) {
+            PLAY_NOW.store(true, Ordering::Release);
+        }
+        return start(window, jobs, c);
+    }
     if jobs.contains(&Job::Play)
         && let Some(question) = compile_question(&c, with(|s| s.cache).unwrap_or(CacheHealth::Checking))
     {
-        // (Prepare and play from Play settings: this start alone, 2026-12-18.)
-        if c.compile_first || how == Some(play_menu::PREPARE) {
-            return compile_first(window, question.engine, jobs, c);
-        }
-        // (Play now from Play settings: as the question's Play now.)
-        if how == Some(play_menu::NOW) {
-            if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
-                PLAY_NOW.store(true, Ordering::Release);
-            }
-            return start(window, jobs, c);
-        }
-        // The NVIDIA engine with the switch off asks whether to turn it on
-        // (2026-12-12, the user: "when using nvidia engine change it so when
-        // you click play if always complie pipelines is off that it prompts
-        // you if you want it on or not, nice simply promt in same style and
-        // format as launcher itself"): Turn it on keeps the switch on and
-        // compiles first; Not now plays as the switch off always did (below,
-        // in `answer`). Not while a job runs (Play is CANCEL then).
-        // Both engines since 2026-12-13 (the user: "change laucnher so when
-        // complie all pipelines isnt turned on it will prompt you to enable
-        // complile all before playing"): Mudskipper's engine (AMD) asks too,
-        // its Turn it on the shaders and every known pipeline first. (The
-        // Play now that followed for cmac went with it: it was only reached
-        // while a job ran, where it was never set.)
-        if !BUSY.load(Ordering::Acquire) {
-            with(|s| {
-                s.compile.explain = false;
-                s.compile.asking = Some(Asking { question, choices: c, jobs, offer: true });
-            });
-            again(window);
-            return;
-        }
+        return compile_first(window, question.engine, jobs, c);
     }
-    // 2026-12-17. On a clean install there is no measured count to
-    // populate the usual question. Explain the option before starting.
-    if jobs.contains(&Job::Play) && !c.compile_first && cmac_plays(window)
-        && !BUSY.load(Ordering::Acquire)
-    {
-        // 2026-12-17. On a first launch there is no measured recipe count.
-        // Say where to change this later, using the visible navigation names.
-        match how {
-            Some(play_menu::PREPARE) => return compile_first(window, compile::Engine::Cmac, jobs, c),
-            Some(_) => {
-                PLAY_NOW.store(true, Ordering::Release);
-                return start(window, jobs, c);
-            }
-            None => {}
-        }
-        let prompt = format!("{}\n\n{} > {} > {}", t("launcher.hub.compile"),
-            t("launcher.nav.settings"), t("launcher.hub.advanced"), t("launcher.compile_first.label"));
-        match hub::question(window, &prompt, MB_YESNOCANCEL) {
-            IDYES => {
-                c.compile_first = true;
-                show(window, c.clone());
-                saved(window);
-                return compile_first(window, compile::Engine::Cmac, jobs, c);
-            }
-            // 2026-12-17. Declining must not start a hidden discovery.
-            // Known large counts have already taken the memory-aware offer.
-            IDNO => PLAY_NOW.store(true, Ordering::Release),
-            _ => return,
-        }
-    }
+    // (Cmac's start runs its passes itself, `cmac::preload`, a first start's
+    // discovery included; few or none left, they end at once.)
     start(window, jobs, c);
 }
 
@@ -4037,6 +4125,22 @@ pub(super) fn run() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// 2026-12-19. One press of CANCEL, a double click or a held key never
+    /// stops a Play's preparation; a second press a moment later does.
+    #[test]
+    fn cancel_needs_a_second_press_a_moment_later() {
+        let armed = std::sync::atomic::AtomicU64::new(0);
+        assert!(!cancel_confirmed(&armed, 10_000));
+        // A double click's second press: too soon, and it does not re-arm.
+        assert!(!cancel_confirmed(&armed, 10_200));
+        assert!(cancel_confirmed(&armed, 11_000));
+        // Confirmed: the next press arms again.
+        assert!(!cancel_confirmed(&armed, 11_100));
+        // Too late: arms anew, and a press a moment after that confirms.
+        assert!(!cancel_confirmed(&armed, 30_000));
+        assert!(cancel_confirmed(&armed, 31_000));
+    }
+
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
     /// "change launcher to v1.1.1").
@@ -4866,7 +4970,12 @@ mod tests {
                 page_checks::sample(n);
                 let tables = shot(&format!("{prefix}-checks-{n}"), &state_of(c, Page::Checks));
                 let ids: Vec<u32> = tables.regions().iter().filter_map(|r| if let Hit::Page(id) = r.hit { Some(id) } else { None }).collect();
-                page_checks::offered(n, &ids);
+                // (Sample 8 shows optional components to install: an AMD
+                // card is offered none since 2026-12-19, as Mudskipper's
+                // engine loads none of them.)
+                if !(n == 8 && c.maker == Maker::Amd) {
+                    page_checks::offered(n, &ids);
+                }
             }
             page_checks::sample(0);
 
@@ -5037,6 +5146,23 @@ mod tests {
             // The profile menu over the page.
             settings::look_as(&[], "", false, true);
             shot(&format!("{prefix}-settings-menu"), &state);
+            // 2026-12-19, after vodka 0.8.0: a preset taken back with Undo
+            // beside the menu, the PS5 Pro console profile (cmac), and 4K
+            // with ray tracing over the memory bar's aim, with Trim to fit.
+            let mut pro = c.clone();
+            super::profiles::keep_for_undo(&pro);
+            if cmac {
+                super::profiles::console(&mut pro, 2);
+                assert!(super::profiles::pro_active(&pro), "{prefix}: PS5 Pro");
+            }
+            pro.output = 3;
+            pro.ray_tracing = true;
+            pro.rt_level = RT_LEVELS.len() - 1;
+            settings::look_as(&[Group::Display], "", false, false);
+            let tables = shot(&format!("{prefix}-settings-undo-pro"), &state_of(&pro, Page::Settings));
+            controls_lie_clear(&tables, "undo-pro");
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
+            super::profiles::forget_undo();
             settings::look_as(&[], "", false, false);
         }
         // Advanced > Console in place of the groups, with its way back.

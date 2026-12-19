@@ -9,6 +9,11 @@ mod backup;
 mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
+/// One countdown for everything Play does before the game (2026-12-19). Its
+/// time left is no longer shown (the owner: "if you cannot get the timer to work
+/// right, remove it"); it still learns each kind of work's cost for the log.
+#[cfg_attr(not(test), allow(dead_code))]
+mod countdown;
 // 2026-12-17. Ready Check opens the local installer for optional components.
 mod addons;
 mod components;

@@ -160,6 +160,88 @@ pub(crate) fn element(format: u32) -> Option<(u64, u64)> {
 /// gives it (`cmac-hle`'s `xg` serves the same): the description's
 /// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
 pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
+    // Some callers consume the planes: theirs is a copy, while sizing and
+    // placed-resource lookups share the cached layout.
+    shared_texture_layout(desc).map(|t| (*t).clone())
+}
+
+// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later, a389ba2), which adapted
+// the CPU layout reuse of joshdude/PengVIn 9293224623de (GPL-3.0-or-later);
+// 2026-12-19. CPU layouts only, never resources or GPU addresses: a title makes
+// the same few texture shapes again and again while it streams, and each
+// `Texture::new` walks every mip and slice. 1,024 shards of four ways bound the
+// memory and never flush all at once; a layout is made outside the locks, and a
+// layout the library refuses is kept too (`None`). `CMAC_LAYOUT_CACHE=0`: made
+// anew each time, as before.
+const LAYOUT_SHARDS: usize = 1024;
+const LAYOUT_WAYS: usize = 4;
+type LayoutEntry = (texture::TextureDesc, Option<std::sync::Arc<texture::Texture>>);
+
+struct LayoutShard {
+    entries: [Option<LayoutEntry>; LAYOUT_WAYS],
+    next: usize,
+}
+
+impl LayoutShard {
+    const fn new() -> Self {
+        Self { entries: [const { None }; LAYOUT_WAYS], next: 0 }
+    }
+
+    fn find(&self, key: &texture::TextureDesc) -> Option<&Option<std::sync::Arc<texture::Texture>>> {
+        self.entries.iter().flatten().find(|(k, _)| k == key).map(|(_, value)| value)
+    }
+}
+
+/// Whether layouts are cached (`CMAC_LAYOUT_CACHE`, on unless `0`/`off`; vodka ships it on).
+fn layout_cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(std::env::var("CMAC_LAYOUT_CACHE").as_deref().map(str::trim), Ok("0" | "off" | "false"))
+    })
+}
+
+fn layout_shard(key: texture::TextureDesc) -> usize {
+    use std::hash::BuildHasher;
+    // The hash only picks the shard; the whole description is compared.
+    let texture::TextureDesc { dimension, width, height, depth_or_array, mips, format, samples, swizzle } = key;
+    let hash = crate::host::FastHash::default()
+        .hash_one((dimension as u32, width, height, depth_or_array, mips, format, samples, swizzle.0));
+    hash as usize % LAYOUT_SHARDS
+}
+
+fn cached_layout(
+    shard: &std::sync::RwLock<LayoutShard>,
+    key: texture::TextureDesc,
+) -> Option<std::sync::Arc<texture::Texture>> {
+    if let Some(hit) = shard.read().unwrap_or_else(|e| e.into_inner()).find(&key) {
+        return hit.clone();
+    }
+    let made = texture::Texture::new(&key).ok().map(std::sync::Arc::new);
+    let mut shard = shard.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = shard.find(&key) {
+        return hit.clone();
+    }
+    let next = shard.next;
+    let old = shard.entries[next].replace((key, made.clone()));
+    shard.next = (next + 1) % LAYOUT_WAYS;
+    drop(shard);
+    drop(old);
+    made
+}
+
+/// [`texture_layout`], shared: the cached layout ([`cached_layout`]).
+fn shared_texture_layout(desc: &ResourceDesc) -> Option<std::sync::Arc<texture::Texture>> {
+    static LAYOUTS: [std::sync::RwLock<LayoutShard>; LAYOUT_SHARDS] =
+        [const { std::sync::RwLock::new(LayoutShard::new()) }; LAYOUT_SHARDS];
+    let key = layout_key(desc)?;
+    if !layout_cache_on() {
+        return texture::Texture::new(&key).ok().map(std::sync::Arc::new);
+    }
+    cached_layout(&LAYOUTS[layout_shard(key)], key)
+}
+
+/// What [`texture_layout`] makes a layout of.
+fn layout_key(desc: &ResourceDesc) -> Option<texture::TextureDesc> {
     use texture::{Dimension, Swizzle, TextureDesc};
     const TEXTURE_1D: u32 = 2;
     const TEXTURE_2D: u32 = 3;
@@ -180,7 +262,7 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         l if l & !0xff == 0x100 => Swizzle(l & 0xff),
         _ => return None,
     };
-    texture::Texture::new(&TextureDesc {
+    Some(TextureDesc {
         dimension,
         width: u32::try_from(desc.width).ok()?,
         height: desc.height,
@@ -190,7 +272,6 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         samples: desc.sample_count.max(1),
         swizzle,
     })
-    .ok()
 }
 
 /// Bytes and alignment a resource takes: buffers their width (64 KiB
@@ -199,7 +280,7 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
 /// rounded up to the alignment.
 fn footprint(desc: &ResourceDesc) -> Option<AllocationInfo> {
     if desc.dimension != BUFFER
-        && let Some(t) = texture_layout(desc)
+        && let Some(t) = shared_texture_layout(desc)
     {
         // As the console: the layout's own alignment unless more is asked
         // (4 KiB for 4 KiB modes, where PC says 64 KiB).
@@ -2193,7 +2274,7 @@ impl HostTexture {
 
     /// A texture of the layer's own that rests in legacy state `rest`
     /// ([`HostTexture::rest`]).
-    fn own(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, rest: u32) -> HostTexture {
+    pub(crate) fn own(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, rest: u32) -> HostTexture {
         let mut own = HostTexture::new(texture, crate::barriers::LAYOUT_COMMON);
         own.rest = Some(rest);
         own
@@ -2352,6 +2433,37 @@ fn shape_of(
     }
     let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
     [u32::from(desc.MipLevels).max(1), slices.max(1), u32::from(info.PlaneCount).max(1)]
+}
+
+/// Keeps a title texture referenced until dropped (vodka 0.8.1
+/// `resource.rs`, skuza-oss/vodka, GPL-3.0-or-later; Ray Reconstruction's
+/// guides, `crate::rr`, 2026-12-19).
+pub(crate) struct Held(This);
+
+// SAFETY: `This` is a synchronized refcounted title resource address.
+unsafe impl Send for Held {}
+
+impl Held {
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        resource_release(self.0);
+    }
+}
+
+/// Pins a live title texture at `address` if it is still registered in [`TEXTURES`].
+pub(crate) fn held_texture(address: usize) -> Option<Held> {
+    if address == 0 {
+        return None;
+    }
+    let all = textures();
+    let this = address as This;
+    // SAFETY: a registered texture cannot finish dropping while this table is locked.
+    (all.contains(&address) && unsafe { object::add_ref_alive(this) }).then_some(Held(this))
 }
 
 /// How many textures placed in title memory currently have an active resource.
@@ -2571,23 +2683,53 @@ fn host_texture(
         let formats: Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT> =
             casts.iter().map(|&f| windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32)).collect();
         let mut texture: Option<ID3D12Resource> = None;
-        if let Some((pool_heap, offset)) = &in_pool {
-            let _zone = cmac_tracy::zone!("host texture: CreatePlacedResource2");
-            // SAFETY: as the committed creation below, in a live heap at
-            // an offset of its layout's.
-            let made = unsafe {
-                device.CreatePlacedResource2(
-                    pool_heap,
-                    *offset,
-                    &desc1,
-                    D3D12_BARRIER_LAYOUT(state as i32),
-                    clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
-                    (!formats.is_empty()).then_some(formats.as_slice()),
-                    &mut texture,
-                )
+        if let Some(place) = &in_pool {
+            let offset = match place {
+                crate::poolheap::Where::Placed(_, offset) => *offset,
+                crate::poolheap::Where::Tiled(..) => 0,
+            };
+            let made = match place {
+                crate::poolheap::Where::Placed(pool_heap, offset) => {
+                    let _zone = cmac_tracy::zone!("host texture: CreatePlacedResource2");
+                    // SAFETY: as the committed creation below, in a live heap at
+                    // an offset of its layout's.
+                    unsafe {
+                        device.CreatePlacedResource2(
+                            pool_heap,
+                            *offset,
+                            &desc1,
+                            D3D12_BARRIER_LAYOUT(state as i32),
+                            clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                            (!formats.is_empty()).then_some(formats.as_slice()),
+                            &mut texture,
+                        )
+                    }
+                }
+                // In tiles (`CMAC_ALIAS_TILED`, `crate::poolheap`, from vodka 0.7.7).
+                crate::poolheap::Where::Tiled(..) => {
+                    let _zone = cmac_tracy::zone!("host texture: CreateReservedResource2");
+                    let reserved = crate::poolheap::reserved_desc(&plain);
+                    // SAFETY: as the committed creation below, a texture in
+                    // 64 KiB tiles; its tiles are mapped ahead of any list
+                    // that uses it (`crate::poolheap::map`, `send`).
+                    unsafe {
+                        device.CreateReservedResource2(
+                            &reserved,
+                            D3D12_BARRIER_LAYOUT(state as i32),
+                            clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                            None::<&ID3D12ProtectedResourceSession>,
+                            (!formats.is_empty()).then_some(formats.as_slice()),
+                            &mut texture,
+                        )
+                    }
+                }
+            };
+            let held = |t: &ID3D12Resource| match place {
+                crate::poolheap::Where::Placed(pool_heap, _) => crate::poolheap::hold(t, pool_heap),
+                crate::poolheap::Where::Tiled(pool_heap, tiles) => crate::poolheap::map(t, pool_heap, tiles),
             };
             match (made, texture.take()) {
-                (Ok(()), Some(t)) if crate::poolheap::hold(&t, pool_heap) => {
+                (Ok(()), Some(t)) if held(&t) => {
                     pooled.set(true);
                     return Ok(Some(t));
                 }

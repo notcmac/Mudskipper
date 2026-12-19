@@ -361,8 +361,8 @@ fn fsr_version() -> String {
     })
 }
 
-/// What was asked for.
-fn asked() -> u32 {
+/// What was asked for. (Also Frame Warp's test for Streamline's generation, `crate::host`.)
+pub(crate) fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
@@ -1176,6 +1176,13 @@ struct Inputs {
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+    /// The mouse and stick input the title had used by this dispatch, for Frame Warp
+    /// ([`crate::framewarp`], vodka 0.8.1).
+    consumed: crate::framewarp::ConsumedInput,
+    /// Which dispatch these are of, counted while DLSS 5 neural rendering
+    /// is on (0 otherwise), and its activation then ([`peek_for_nr`]).
+    serial: u64,
+    nr_epoch: u64,
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
@@ -1282,7 +1289,15 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies. So does Intel's XeSS
     // frame generation where its swap chain presents (`crate::xefg`; from larp-amd e1a7de8,
     // 2026-12-10).
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::presents() {
+    // DLSS 5 neural rendering reads the same copies (`crate::dlss::nr`;
+    // vodka 0.7.7, 2026-12-19).
+    // Reflex 2 Frame Warp reads them too (`crate::framewarp`; vodka 0.8.1, 2026-12-19).
+    if generated_each() == 0
+        && !(crate::slfg::live() && asked() != 0)
+        && !crate::xefg::presents()
+        && crate::dlss::nr::epoch() == 0
+        && !crate::framewarp::wants_inputs()
+    {
         return;
     }
     let _zone = cmac_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1312,6 +1327,10 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     }
     list.hold(Box::new(copies.clone()));
     COPIED.fetch_add(1, Relaxed);
+    // COPIED resets at each report and cannot name a frame.
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let nr_epoch = crate::dlss::nr::epoch();
+    let serial = if nr_epoch == 0 { 0 } else { SERIAL.fetch_add(1, Relaxed) + 1 };
     let inputs = Inputs {
         copies,
         render: d.render,
@@ -1325,7 +1344,16 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        consumed: crate::framewarp::snapshot_consumed(),
+        serial,
+        nr_epoch,
     };
+    // Frame Warp learns the camera's motion from each dispatch's view (vodka 0.8.1
+    // `pending_input`): none across a cut.
+    if crate::framewarp::active() {
+        let view = inputs.camera.as_ref().filter(|_| !inputs.reset).and_then(|c| View::of(c, &inputs));
+        crate::framewarp::publish_view(view, inputs.consumed);
+    }
     // (The list the submission will name: with calls written down, not the
     // title's, `crate::list::thin`. The title's own with `CMAC_DEFER_LISTS`
     // off. From larpcity/larp #3863, as in vodka a6ec222; 2026-12-10.)
@@ -1414,6 +1442,85 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     })
 }
 
+/// The depth and camera of the last frame submitted, taken for Reflex 2 Frame Warp's
+/// direct path, when no frame generation presented it. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) `take_for_framewarp`, 2026-12-19.
+pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
+    let i = held(&SUBMITTED).take()?;
+    let view = i.camera.as_ref().and_then(|c| View::of(c, &i))?;
+    Some(crate::framewarp::WarpFrameInputs {
+        depth: i.copies.depth.clone(),
+        depth_size: i.render,
+        depth_inverted: i.depth_inverted,
+        reset: i.reset,
+        view,
+        consumed: i.consumed,
+    })
+}
+
+/// Whether DLSS Frame Generation is asked for now (vodka 0.7.7, for
+/// `crate::dlss::nr`'s conflict check).
+pub(crate) fn dlss_wanted() -> bool {
+    (!crate::xefg::on() && {
+        let (generator, count) = wanted();
+        generator == Generator::Dlss && count != 0
+    }) || (crate::slfg::live() && asked() != 0)
+}
+
+/// What DLSS 5 neural rendering ([`crate::dlss::nr`]) reads of the frame
+/// the title presents next (vodka 0.7.7, 2026-12-19).
+pub(crate) struct NrInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    /// The part of the depth texture the frame uses.
+    pub(crate) render: [u32; 2],
+    /// The part of the motion vector texture the frame uses.
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    /// Which dispatch they are of.
+    pub(crate) serial: u64,
+    /// The copies' share: kept until the list that names them has run.
+    pub(crate) hold: Box<dyn std::any::Any + Send>,
+}
+
+/// The inputs of the last frame submitted, for neural rendering, which runs
+/// at the present before any generator: left in place for a generator that
+/// takes them at the same present, taken where none will (so a reset no
+/// present took is not counted twice). Our copies rest in [`INPUT_REST`].
+pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
+    let taken_later = crate::xefg::presents()
+        || wanted().1 != 0
+        || generated_each() != 0
+        || crate::slfg::live()
+        || crate::framewarp::active();
+    let mut submitted = held(&SUBMITTED);
+    let found = submitted.as_ref().filter(|i| i.nr_epoch == epoch).map(|i| NrInputs {
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        render: i.render,
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        serial: i.serial,
+        hold: Box::new(i.copies.clone()),
+    });
+    if !taken_later {
+        *submitted = None;
+    }
+    found
+}
+
+/// Neural rendering turned off: our copies go where nothing else uses them.
+pub(crate) fn release_nr_inputs() {
+    if generated_each() == 0 && !crate::slfg::live() && !crate::xefg::presents() && !crate::framewarp::active() {
+        *held(&SUBMITTED) = None;
+        *held(&COPIES) = None;
+    }
+}
+
 /// The state our input copies rest in between lists, for [`crate::xefg`].
 pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 
@@ -1426,7 +1533,7 @@ fn a_discarded_recording_has_no_inputs_when_its_list_is_reused() {
     assert_eq!(take_pending(&mut pending, 2), Some("another list"));
 }
 
-type M4 = [[f64; 4]; 4];
+pub(crate) type M4 = [[f64; 4]; 4];
 
 fn mul(a: &M4, b: &M4) -> M4 {
     let mut out = [[0.0; 4]; 4];
@@ -1445,18 +1552,18 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     /// Camera space to the world, and back.
-    to_world: M4,
-    from_world: M4,
+    pub(crate) to_world: M4,
+    pub(crate) from_world: M4,
     /// Camera space to clip space without jitter, and back.
-    to_clip: M4,
-    from_clip: M4,
-    near: f32,
-    far: f32,
+    pub(crate) to_clip: M4,
+    pub(crate) from_clip: M4,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
     /// Radians.
-    fov: f32,
-    aspect: f32,
+    pub(crate) fov: f32,
+    pub(crate) aspect: f32,
 }
 
 impl View {

@@ -348,6 +348,15 @@ MUD_DLSS_JITTER_FLIP hardware-only: NVIDIA's path only (read in crates/mudskippe
 MUD_DLSS_PACK hardware-only: NVIDIA's path only (read in apps/mudskipper/build.rs; by rule, 2026-12-07, S0.3b)
 MUD_DLSS_PACK_DIR hardware-only: NVIDIA's path only (read in apps/mudskipper/build.rs; by rule, 2026-12-07, S0.3b)
 CMAC_DLSS_PATH hardware-only: NVIDIA's DLSS and Streamline, on cmac only (plan V-3: hidden on the other card maker; checked 2026-12-07)
+CMAC_NR_DIRECT_LEGACY hardware-only: DLSS 5's older direct-call path for troubleshooting, on cmac only (2026-12-19)
+CMAC_SEED_SETTINGS engine-specific: the launcher's settings without a variable, put into CMAC's new settings file at the first start (2026-12-19; Mudskipper's engine reads the launcher's menu file itself)
+CMAC_NR_COMPAT_PATH hardware-only: DLSS 5's openNR runtime for RTX 20 to 40, on cmac only (2026-12-19)
+CMAC_NR_PATH hardware-only: DLSS 5's signed NVIDIA runtime, on cmac only (2026-12-19)
+CMAC_DLSS_INT8 hardware-only: the community DLSS INT8 runtime for RTX 20 and 30, on cmac only (vodka 0.7.7's LARP_DLSS_INT8; 2026-12-19)
+CMAC_DLSS_INT8_DIR hardware-only: the community DLSS INT8 runtime's folder, on cmac only (vodka 0.7.7's LARP_DLSS_INT8_DIR; 2026-12-19)
+CMAC_DLSS_INT8_FG hardware-only: whether the DLSS INT8 runtime does frame generation in the MFG Unlocker's place, on cmac only (vodka 0.7.7's LARP_DLSS_INT8_FG; 2026-12-19)
+CMAC_MFG_STREAMLINE_MOST hardware-only: holds Streamline's DLSS-G most with the third-party MFG Unlocker loaded, on cmac only (vodka 0.7.7's LARP_MFG_STREAMLINE_MOST; 2026-12-19)
+CMAC_MFG_UNLOCKER_DIR hardware-only: the folder of the third-party MFG Unlocker the launcher's Ready Check installed, on cmac only (2026-12-19)
 CMAC_DLSS_PRESET hardware-only: NVIDIA's DLSS and Streamline, on cmac only (plan V-3: hidden on the other card maker; checked 2026-12-07)
 MUD_DRAW_MEMO engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
 MUD_DRAW_STATS diagnostic
@@ -678,7 +687,7 @@ MUD_MESH_REAL_COUNTS diagnostic
 MUD_MESH_SPLIT engine-specific: read in Mudskipper's translator (crates/mudskipper-shader/src/emit/lower.rs mesh_split_choice): over-cap mesh programs unsplit by default on AMD cards since 2026-12-14 (split on other makers', 1: split everywhere, 0: nowhere), with a per-program split fallback where the driver refuses the unsplit pipeline (crates/mudskipper-gpu/src/pipeline.rs split_after_refusal) and the form in the shader cache key (crates/mudskipper-gpu/src/shader_cache.rs mesh_split_key); the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
 MUD_MESH_TEST diagnostic
 MUD_METER_THREAD engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
-CMAC_MFG_UNLOCKER hardware-only: the RTX 30/40 multi-frame-generation unlocker; never ported (plan rule 7, V-3; checked 2026-12-07)
+CMAC_MFG_UNLOCKER hardware-only: the third-party MFG Unlocker for RTX 20/30/40 with Streamline's frame generation, loaded by cmac only (vodka 0.7.7's LARP_MFG_UNLOCKER; 2026-12-19)
 CMAC_MFG_UNLOCKER_DLL hardware-only: the RTX 30/40 multi-frame-generation unlocker; never ported (plan rule 7, V-3; checked 2026-12-07)
 MUD_MIRROR_CACHE engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
 CMAC_MOUSE_CAMERA engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
@@ -1319,6 +1328,7 @@ CMAC_ROOT_DENY_UNUSED engine-specific: LarpCity upstream's own A/B switch for it
 CMAC_FRAME_TIMER engine-specific: cmac's frame clock waits on a high-resolution waitable timer with a 450 us spin at its end (cmac-gpu frame.rs, from larpcity/larp PR 3906 commit 6f93247b, its frame.rs part), on unless 0; cmac only for now, Mudskipper's twin frame clock (mudskipper-gpu frame.rs) still sleeps until the A/B (2026-12-10). Since 2026-12-13 a twin: MUD_FRAME_TIMER on Mudskipper's AMD engine (crates/mudskipper-gpu/src/frame.rs, the stutter review), off there unless 1, so this line no longer classes it
 CMAC_DRIVER_CACHE_TRIM engine-specific: cmac takes NVIDIA's mapped shader cache files (DXCache) out of its working set once per view (cmac-gpu drivercache.rs, from DropItLikeItsHot 46fd9740), seconds between looks, 60 by default, 0 off; NVIDIA only, the AMD engine left alone (2026-12-10)
 CMAC_DRIVER_CACHE_PRESSURE_MB engine-specific: with CMAC_DRIVER_CACHE_TRIM, cmac takes the driver cache views out again while the PC has less memory available than this (cmac-gpu drivercache.rs, from DropItLikeItsHot 84779706), 0 never by default; NVIDIA only (2026-12-10)
+CMAC_DRIVER_CACHE_EARLY_MB engine-specific: with CMAC_DRIVER_CACHE_TRIM, cmac looks for NVIDIA's mapped shader cache views at once after two samples a second apart under this many MB available, and while pipelines are queued takes the views done out again (cmac-gpu drivercache.rs, after vodka 0.8.1's wait_for_pressure), 4096 by default, 0 never; NVIDIA only (2026-12-19)
 CMAC_FOLD_SENDS engine-specific: cmac's own lists sent ahead of a graphics submission go in the title's ExecuteCommandLists call instead of one call each (cmac-gpu foldsends.rs and host.rs, from wizardslop ca05808), on unless 0; cmac's host submission only, Mudskipper's not compared yet (2026-12-10)
 # 2026-12-10: vodka ports (skuza-oss/vodka, GPL-3.0-or-later), cmac only; the AMD engine is another developer's and is left alone.
 CMAC_FENCE_WAIT_MS engine-specific: the safety-net timeout of cmac's fence-wait detour, 25 ms by default (larpcity/larp #5602 by way of vodka f57e5a4); Mudskipper has no such detour (2026-12-10)
@@ -1429,6 +1439,7 @@ CMAC_STREAM_SMALL_KEEP engine-specific: streaming categories of 32 MiB or less k
 CMAC_SWAP_BUFFERS engine-specific: cmac's swap-chain buffer count, 3 while frame generation is asked for, else 2 (cmac-gpu host.rs, larp-amd pull request 384); cmac only
 CMAC_XESS_FG engine-specific: Intel XeSS frame generation from files the player supplies, off by default (cmac-gpu xefg.rs, larp-amd 4.6.1); cmac only
 CMAC_XESS_PATH engine-specific: the folder with Intel's XeSS files for CMAC_XESS_FG; nothing is downloaded (cmac-gpu xefg.rs, larp-amd); cmac only
+CMAC_XESS_JITTER diagnostic: the jitter's sign handed to Intel's XeSS upscaler flipped (=negate), to look for a sign slip (cmac-gpu xess.rs, vodka 0.8.1 LARP_XESS_JITTER, 2026-12-19); cmac only
 CMAC_DSTORAGE_FILE_READS engine-specific: a limit for archive reads at once, off by default (cmac-hle dstorage.rs, larp-amd; slow disks); cmac only
 CMAC_BINK_SKIP_PACED engine-specific: with CMAC_SKIP_BINK=all, a skipped looping movie's waits are answered at its own frame rate, on unless 0 (cmac-hle, larpcity forge BeegSchmooze 6668ffde, issue #3322); cmac only
 CMAC_DLSSG_JITTER_PIXELS hardware-only: DLSS frame generation through cmac's own backend is given the upscaler's jitter in render pixels, off by default (cmac-gpu slfg.rs, larpcity forge moistman7 f7829817); NVIDIA only
@@ -1744,3 +1755,36 @@ CMAC_TICK_HITCH_STACKS engine-specific: with CMAC_TICK_HITCH_MS, a measurement o
 CMAC_CARD_TIMES_FILE engine-specific: a measurement only, with CMAC_CARD_TIMES; a path, and every kind of work of each report is added to that file as a line (class, name, ms a frame, stretches a frame), where the log has the heaviest forty (cmac-gpu cardzones.rs, 2026-12-18); cmac only
 MUD_FOV engine-specific: places the AMD engine's field-of-view hook (crates/mudskipper-hle/src/fov.rs, on unless 0), the F1 FOV rows ported from cmac, which places its hook without a switch (2026-12-18); the other engine has no switch of that name
 MUD_SCREEN_EFFECTS engine-specific: places the AMD engine's screen-effects hook (crates/mudskipper-hle/src/screenfx.rs, on unless 0), the F1 vignette, film grain and lens flare rows ported from cmac, which places its hook without a switch (2026-12-18); the other engine has no switch of that name
+CMAC_PRESENT_TIMES diagnostic
+CMAC_GEOMETRY_WHOLE engine-specific: streamed geometry's buffers committed whole or tile-mapped, by the card's dedicated memory unless 1 or 0 (cmac-gpu sparse.rs, 2026-12-19); cmac only
+CMAC_STAGED_MIRROR engine-specific: on unless 0; staged views are made in a CPU-only copy of their slots and copied to the visible view heap, and bundles of promoted views copy from that copy, not from write-combined memory (cmac-gpu descriptor/stage.rs, from vodka v0.7.7's ViewShadow, GPL-3.0-or-later); cmac only (2026-12-19)
+CMAC_ALIAS_TILED engine-specific: cmac's alias pool reserved in 64 KiB tiles mapped page by page instead of placed resources, by default whenever the pool is shared (was: tiles under 10 GiB of dedicated memory, which left 12 GB cards with a shared budget placed) unless 1 or 0 (cmac-gpu poolheap.rs, from vodka 0.7.7's LARP_ALIAS_TILED, larpcity/larp #5693, 2026-12-19); cmac only
+CMAC_SPLIT_MORE engine-specific: cmac runs the trail map's and both scattering passes' indirect dispatches in parts of 65,535 groups, on unless 0 (cmac-gpu indirect.rs OVER_V081, vodka 0.8.0 9eaebdc, #4224, 2026-12-19); the AMD engine bounds indirect records its own way (mudskipper-gpu indirect/in_place.rs)
+CMAC_TITLE_WINDOW engine-specific: cmac's swap chain prefers the title's own windows over a mod's tool or tiny window, on unless 0 (cmac-gpu host.rs title_window, vodka 0.8.0 9d732b4, #3996, 2026-12-19); cmac only
+MUD_RQ_HIT_GUARD engine-specific: Mudskipper's translator reads a ray query's committed triangle and instance getters only on a committed triangle hit, on unless 0 (crates/mudskipper-shader/src/emit/rayquery.rs, vodka 0.8.0 6a18028, #2060, the AMD RDNA 4 ray-query hangs; 2026-12-19); cmac's translator (NVIDIA cards) does not have it yet
+CMAC_ALIAS_EXACT_PAGES engine-specific: cmac's tiled alias pool shares a heap tile between two members only for the very same page of the title's, on unless 0 (cmac-gpu poolheap.rs tile_layout_exact, vodka 0.8.0 613d1d9 after recompdev/tequila 49973e7; the blocky squares on cards under 10 GiB, 2026-12-19); cmac only
+CMAC_ALIAS_BARRIERS engine-specific: cmac brackets the format-alias copies with WAR and RAW enhanced barriers in the common layout, on unless 0 (cmac-gpu texture.rs alias_writes, vodka 0.8.0 613d1d9 after recompdev/tequila 49973e7, 2026-12-19); cmac only
+CMAC_LAYOUT_CACHE engine-specific: cmac keeps the console texture layouts it works out in 1,024 bounded shards, on unless 0 (cmac-gpu resource.rs, vodka 0.8.0 a389ba2 after joshdude/PengVIn 9293224, 2026-12-19); cmac only
+CMAC_QUAD_FAINT_SKIP engine-specific: cmac leaves out a draw whose quad sample mask enables one pixel of the quad, stores nothing and waits for its mask variant, on unless 0 (cmac-gpu draw.rs, from recompdev/tequila 0.4.2 e3a51c1, GPL-3.0, its NPC fade flicker fix, 2026-12-19); the AMD engine has no quad mask variants
+CMAC_KEPT_HOLES hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs) counts the texture heaps' holes as free when over budget only on cards of 15 GiB or more unless 1 (always) or 0 (never); from larp-more-better v0.7.0 through recompdev/tequila f4227ff (GPL-3.0), 2026-12-19; Mudskipper keeps no mip levels
+CMAC_REFRESH_SCRATCH engine-specific: cmac's buffer refreshes reuse one list per thread for the written pages and chunk marks an asking of the write watch finds, on unless 0 (cmac-gpu shadow.rs Scratch, watch/striped.rs writes_marked_into, vodka 0.8.0 b867175, #4270 by Finesse9x, 2026-12-19); cmac only
+CMAC_SAFECOPY_AVX2_256 engine-specific: cmac's reads of title memory in place of more than 1 KiB use vodka's 256-byte AVX2 routine with an overlapping last vector, on unless 0 (cmac-gpu safecopy.rs cmac_read_in_place_avx2w, vodka 0.8.0 7ce22e1 / 5be1e92, 2026-12-19); cmac only
+CMAC_PAGER_SLOT_REST engine-specific: cmac's streamed-memory allocator keeps a small page's 4 KiB slots given back while a storage read still writes them out of reuse until it does not, on unless 0 (cmac-gpu pager.rs Small::resting, vodka 0.8.0 c21b51c, #4232 by v8816, 2026-12-19); the AMD engine has no such allocator
+CMAC_WAIT_PIPELINES engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs wait_all_graphics), vodka v0.8.1's LARP_WAIT_PIPELINES twin: =1 makes depth-tested geometry draws wait for their pipeline instead of going without it while a worker makes it (2026-12-19); Mudskipper's AMD engine has no switch of that name
+CMAC_FRAME_WARP_MAX_DEG hardware-only: Reflex 2 Frame Warp's reach in degrees, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_MAX_DEG; 2026-12-19)
+CMAC_FRAME_WARP_INPUT_DELAY_MS hardware-only: Reflex 2 Frame Warp's input delay tuning, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_ORBIT hardware-only: Reflex 2 Frame Warp's orbit share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_PITCH hardware-only: Reflex 2 Frame Warp's stick pitch share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_EDGE_PAD hardware-only: Reflex 2 Frame Warp's mirrored edge margin in pixels, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_TRACE diagnostic: Reflex 2 Frame Warp logs its camera prediction each frame (vodka 0.8.1; 2026-12-19)
+CMAC_LATEWARP_PATH hardware-only: the folder of NVIDIA's nvngx_latewarp.dll for Reflex 2 Frame Warp, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_LATEWARP_PATH; 2026-12-19)
+CMAC_RR hardware-only: DLSS Ray Reconstruction in place of DLSS Super Resolution, on cmac only (vodka 0.8.1's LARP_RR; F1 and settings.ini ray_reconstruction; 2026-12-19)
+CMAC_RR_PATH hardware-only: the folder of NVIDIA's Ray Reconstruction runtime (nvngx_dlssd.dll) Ready Check installs, on cmac only (2026-12-19)
+CMAC_RR_GBUFFER hardware-only: DLSS Ray Reconstruction's G-buffer map, or none, on cmac only (vodka 0.8.1's LARP_RR_GBUFFER; 2026-12-19)
+CMAC_RR_PROBE diagnostic
+CMAC_RR_PROBE_DIR diagnostic
+CMAC_RR_PRESET hardware-only: DLSS Ray Reconstruction's preset (F by default), on cmac only (vodka 0.8.1's LARP_RR_PRESET; 2026-12-19)
+CMAC_RR_FRESH_FRAMES hardware-only: how many frames DLSS Ray Reconstruction's noted G-buffer stays usable (1 to 4), on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_RR_CAMERA hardware-only: DLSS Ray Reconstruction's camera guide off (=0), on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_RR_TRANSLATION hardware-only: DLSS Ray Reconstruction's camera translation off (=0), on cmac only (vodka 0.8.1; 2026-12-19)
+CMAC_RR_HIT hardware-only: DLSS Ray Reconstruction's specular hit distance off (=0), on cmac only (vodka 0.8.1; 2026-12-19)

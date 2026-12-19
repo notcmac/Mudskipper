@@ -35,6 +35,24 @@ const PROMOTED: &[Pair] = &[
     ("CMAC_SHADER_TRANSLATOR", "vodka077"),
 ];
 
+/// 2026-12-19. What the ordinary RTX Play ("r16-play") leaves out of
+/// [`PROMOTED`]: the switches that change what the picture's programs read.
+/// The owner saw lit surfaces shimmer inside the first house on 13d's
+/// candidate; its play log had a raw root view's host copy ending before the
+/// code's reads (zeros read) and, from four minutes in, 124,928 refusals of a
+/// run of view slots for vodka 0.7.7's bundles, each a dropped draw. Vodka
+/// 0.8.1 (GPL-3.0-or-later) binds its promoted views in its own translator's
+/// layout, which this tree does not carry; its translations are not 0.7.7's.
+/// The optimiser mask and legacy multiply stay: vodka 0.8.1's NVIDIA default.
+/// A named `r16-promoted` still runs the whole candidate.
+const PROMOTED_PICTURE: &[&str] = &[
+    "CMAC_PROMOTE_BINDINGS",
+    "CMAC_PROMOTE_CBV_ROWS",
+    "CMAC_PROMOTE_TABLE_SRVS",
+    "CMAC_PROMOTE_REPLACED",
+    "CMAC_SHADER_TRANSLATOR",
+];
+
 /// Apply after constructing the control. No duplicate key can shadow a
 /// user setting in Extra, which is still applied last by the launcher.
 fn apply(trial: &mut Vec<Pair>, values: &[Pair]) {
@@ -70,7 +88,7 @@ pub(super) fn profile(mode: &str) -> Option<Vec<Pair>> {
         "r16-bundles" => BUNDLES,
         "r16-compact" => &[("CMAC_RT_COMPACT_PREBUILT", "1")],
         "r16-workers" => &[("CMAC_TRIAL_CORES", "1"), ("CMAC_CORES_BG", "1")],
-        "r16-best" | "r16-trace" | "r16-promoted" => {
+        "r16-best" | "r16-trace" | "r16-promoted" | "r16-play" => {
             for group in [
                 QUEUE,
                 STAGED,
@@ -97,6 +115,10 @@ pub(super) fn profile(mode: &str) -> Option<Vec<Pair>> {
                         ),
                     ],
                 );
+            }
+            if mode == "r16-play" {
+                let kept: Vec<Pair> = PROMOTED.iter().copied().filter(|p| !PROMOTED_PICTURE.contains(&p.0)).collect();
+                apply(&mut trial, &kept);
             }
             if mode == "r16-promoted" { PROMOTED } else { &[] }
         }
@@ -131,6 +153,7 @@ fn same_picture_and_clock_for_the_control_and_candidates() {
         "tables",
         "bundles",
         "promoted",
+        "play",
     ] {
         let v = profile(&format!("r16-{mode}")).unwrap();
         for (i, (k, _)) in v.iter().enumerate() {
@@ -154,7 +177,7 @@ fn same_picture_and_clock_for_the_control_and_candidates() {
         assert_eq!(v.contains(&("CMAC_PREP_TIMELINE", "1")), mode == "trace");
         assert_eq!(
             v.contains(&("CMAC_REFLEX", "off")),
-            matches!(mode, "queue" | "best" | "trace" | "promoted")
+            matches!(mode, "queue" | "best" | "trace" | "promoted" | "play")
         );
     }
     assert!(profile("r16-unknown").is_none());
@@ -197,4 +220,23 @@ fn the_promoted_candidate_is_the_combined_trial_with_its_switches() {
     assert_eq!(v.len(), best.len() + PROMOTED.iter().filter(|p| !best.iter().any(|b| b.0 == p.0)).count());
     // The folder of the promoted programs is the launcher's own, not a trial value.
     assert!(!v.iter().any(|p| p.0 == "CMAC_SHADER_REPLACE"));
+}
+
+/// 2026-12-19. The ordinary RTX Play: 13d's candidate without the switches
+/// that change what its programs read ([`PROMOTED_PICTURE`]), so this tree's
+/// translator and no promoted bindings; every other switch as 13d has it.
+#[test]
+fn the_play_mode_is_the_promoted_candidate_without_its_picture_switches() {
+    let play = profile("r16-play").unwrap();
+    let promoted = profile("r16-promoted").unwrap();
+    for key in PROMOTED_PICTURE {
+        assert!(!play.iter().any(|p| p.0 == *key), "{key}");
+        assert!(promoted.iter().any(|p| p.0 == *key), "{key}");
+    }
+    for pair in &promoted {
+        assert!(PROMOTED_PICTURE.contains(&pair.0) || play.contains(pair), "{pair:?}");
+    }
+    for pair in [("CMAC_SHADER_OPT", "0xffffffff"), ("CMAC_LEGACY_MUL", "data"), ("CMAC_HEAP_PASS_OWN_SLOTS", "1")] {
+        assert!(play.contains(&pair), "{pair:?}");
+    }
 }

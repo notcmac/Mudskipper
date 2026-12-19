@@ -18,6 +18,8 @@ pub(super) enum Action {
     Components,
     Library(library::Action),
     Profile(profiles::Action),
+    /// 2026-12-19. The Mods page's add-on data packs.
+    AddonPacks(addon_packs::Action),
 }
 
 pub(super) fn act(window: HWND, action: Action) {
@@ -26,6 +28,7 @@ pub(super) fn act(window: HWND, action: Action) {
         Action::Components => super::super::components::open(window),
         Action::Library(a) => library::act(window, a),
         Action::Profile(a) => profiles::act(window, a),
+        Action::AddonPacks(a) => addon_packs::act(window, a),
     }
 }
 
@@ -55,6 +58,7 @@ pub(super) fn init(window: HWND, c: &Choices) {
     // VISE's kit in place early (2026-12-18), so the Mods page shows it.
     std::thread::spawn(library::vise_ready);
     library::refresh(c);
+    addon_packs::refresh(c);
     profiles::refresh();
     // SAFETY: timers belong to this window and expire on destruction.
     unsafe {
@@ -113,7 +117,14 @@ pub(super) fn fix_result(window: HWND) {
     }
     WAITING_FOR_FIX.store(false, Ordering::Release);
     let Some(said) = report.said else { return };
-    if !said.ok || !said.text.starts_with(t("launcher.checks.done.restart")) || BUSY.load(Ordering::Acquire) {
+    // No "done" box after a fix or an Undo that worked (2026-12-19, the owner:
+    // "remove the done screen for every aspect of the launcher"): its line goes to
+    // the status bar; a failure still says why in a box.
+    if said.ok && !said.text.starts_with(t("launcher.checks.done.restart")) {
+        status(window, &said.text);
+        return;
+    }
+    if !said.ok || BUSY.load(Ordering::Acquire) {
         say(window, &said.text);
         return;
     }

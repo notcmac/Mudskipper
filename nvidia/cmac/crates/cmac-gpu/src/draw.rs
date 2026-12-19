@@ -137,6 +137,16 @@ enum Quad {
     Pixels(u32, bool),
 }
 
+/// `CMAC_QUAD_FAINT_SKIP` (read once; 2026-12-19, on unless `0`/`off`): a draw whose quad
+/// sample mask enables one pixel of the quad, whose first stage stores nothing and whose
+/// mask variant is still being made is left out instead of drawn whole
+/// ([`State::faint_without_variant`]). From recompdev/tequila 0.4.2 e3a51c1 (GPL-3.0),
+/// which ships it on: its NPC fade flicker fix.
+fn quad_faint_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cmac_core::switch::on_unless_off("CMAC_QUAD_FAINT_SKIP"))
+}
+
 /// Outcome of [`State::prepare_for`] and [`State::execute_indirect`]: ready to
 /// record, skipped because its quad sample mask enables no pixel (`MaskedOut`
 /// returns without counting a drop or notifying occlusion queries), or dropped.
@@ -4404,14 +4414,34 @@ impl State {
         if self.quad_mask.is_none() {
             return false;
         }
-        let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
-            && !p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+        let stores = p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
+        let out = match self.quad_class(p) {
+            Quad::Pixels(0, _) => !stores,
+            Quad::Pixels(pixels, _) => !stores && quad_faint_skip() && self.faint_without_variant(p, pixels),
+            Quad::Whole => false,
+        };
         #[cfg(feature = "diagnostics")]
         if out {
             quad_count(QuadN::Skipped, 1);
             self.quad_used();
         }
         out
+    }
+
+    /// A draw whose quad sample mask enables one pixel of the quad (`pixels`) while its
+    /// mask variant is not made yet ([`crate::pipeline::quad_pipeline`] queues it): left
+    /// out for those frames instead of drawn whole. Such a mask is a screen-door fade near
+    /// its invisible end (a pedestrian spawning in bind pose before its animation, a level of
+    /// detail fading out); drawn whole it flashes fully opaque for a frame, which the upscaler
+    /// then smears into a ghost. The caller has checked that its first stage stores nothing.
+    ///
+    /// 2026-12-19. Ported from recompdev/tequila 0.4.2 e3a51c1 (`faint_without_variant`,
+    /// GPL-3.0), behind `CMAC_QUAD_FAINT_SKIP` ([`quad_faint_skip`]).
+    fn faint_without_variant(&mut self, p: &HostPipeline, pixels: u32) -> bool {
+        if pixels.count_ones() != 1 {
+            return false;
+        }
+        !crate::pipeline::quad_pipeline(self.pipeline as This).is_some_and(|v| v.rects == p.rects && v.mesh == p.mesh)
     }
 
     /// Warm fast-path check for [`State::is_masked_out`] without blocking or
@@ -4595,8 +4625,15 @@ impl State {
         self.targets.clear();
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
+        // Ray Reconstruction's G-buffer watch (`crate::rr::gbuffer`; vodka
+        // 0.8.1 `targets_viewed`, 2026-12-19): only while it is asked.
+        let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
+        let mut gb_slots: Vec<(usize, u32)> = Vec::new();
         for record in &self.target_views {
             let Some(texture) = crate::resource::host_resource(record.resource) else {
+                if collect_rr {
+                    gb_slots.push((0, 0));
+                }
                 // A typed null view (or a target without a host copy) still
                 // takes its slot: left out, the next live target would move
                 // into it and the pixel shader's outputs reach the wrong
@@ -4611,21 +4648,34 @@ impl State {
                 }
                 continue;
             };
+            let desc = record.desc();
+            if collect_rr {
+                gb_slots.push((record.resource as usize, desc.as_ref().map_or(0, |d| d.Format.0 as u32)));
+            }
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
-            rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), record.desc().as_ref()));
+            rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), desc.as_ref()));
         }
         self.depth = 0;
         self.depth_state = DEPTH_WRITE;
+        let mut gb_depth_fmt = 0u32;
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
-            self.depth_state = depth_state(texture, record.depth_desc().as_ref());
+            let dd = record.depth_desc();
+            gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
+            self.depth_state = depth_state(texture, dd.as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
-            Some(host.dsv(texture, record.depth_desc().as_ref()))
+            Some(host.dsv(texture, dd.as_ref()))
         });
+        if collect_rr {
+            // Missing records and unrepresentable null views shift the host slots:
+            // still shown to a probe, never used as a mapped pass.
+            let complete = rtvs.len() == self.target_handles.len();
+            crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt, complete);
+        }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made. (State alone:
         // `crate::rec`.)

@@ -402,6 +402,13 @@ fn parse_mode(value: Option<&std::ffi::OsStr>) -> Mode {
 /// c057e8c, 2026-12-11). Called once, before any title code runs.
 pub fn start() {
     let plan = plan();
+    // 2026-12-19: the frame threads' processors and physical cores, for the
+    // pools sized by them (`cmac_gpu::set_frame_topology`; vodka 0.7.7's
+    // `set_frame_threads` and `set_stream_topology`, GPL-3.0-or-later).
+    if let Some((logical, physical)) = frame_topology(plan.title) {
+        cmac_gpu::set_frame_topology(logical, physical);
+        tracing::info!(logical, physical, "thread placement: frame threads' processors for the translator and recording pools");
+    }
     if plan.title.is_some() {
         cmac_gpu::on_frame_thread(frame_thread);
         #[cfg(feature = "diagnostics")]
@@ -410,6 +417,28 @@ pub fn start() {
     if plan.background.is_some() {
         cmac_gpu::on_background_thread(background_thread);
     }
+}
+
+/// The logical processors the frame threads may use (`title`, the bound
+/// mask, else the process's own) and the physical cores among them (0 where
+/// the host does not describe its cores); `None` where the process's
+/// processors are not told (2026-12-19).
+fn frame_topology(title: Option<u64>) -> Option<(usize, usize)> {
+    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+    let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+    let (mut allowed, mut system) = (0usize, 0usize);
+    if get(process, &mut allowed, &mut system) == 0 || allowed == 0 {
+        return None;
+    }
+    let frame = title.unwrap_or(allowed as u64) & allowed as u64;
+    let frame = if frame == 0 { allowed as u64 } else { frame };
+    let physical = classed_cores().map_or(0, |cores| physical_in(&cores, frame));
+    Some((frame.count_ones() as usize, physical))
+}
+
+/// The cores of `cores` (class, processors) with a processor in `mask`.
+fn physical_in(cores: &[(u8, u64)], mask: u64) -> usize {
+    cores.iter().filter(|(_, siblings)| siblings & mask != 0).count()
 }
 
 /// Where threads are bound (MiniXS c057e8c's `PlacementPlan`, 2026-12-11): the title's

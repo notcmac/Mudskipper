@@ -103,6 +103,15 @@ pub fn run(
     );
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     cmac_hle::modules::files::mount_at('G', title_dir);
+    // The player's add-on data packs over `G:`, read-only, before the title
+    // runs (2026-12-19, `cmac_hle::modules::addon_data`; `CMAC_NO_ADDONS=1`
+    // mounts none). A preload pass runs with the game's own files, as it
+    // runs without mods.
+    if std::env::var("CMAC_PRELOAD").as_deref() != Ok("1") {
+        for line in cmac_hle::modules::addon_data::mount(title_dir) {
+            println!("add-on data    {line}");
+        }
+    }
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     cmac_hle::modules::files::mount_at('T', &temp);
     cmac_hle::runtime::set_title(cmac_hle::runtime::Title { storage, ..title });
@@ -175,6 +184,9 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    // DLSS 5 neural rendering's session marker: a run it took down is not
+    // run with it again until asked (vodka 0.7.7, 2026-12-19).
+    cmac_gpu::dlss::nr::begin_run(temp.with_file_name("nr-session.lock"), crate::header::build_name());
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #96 (2026-12-10): the
     // display and the system kept awake while the title runs, as a pad or a cutscene sends
     // Windows no input; put back when `run` returns or unwinds. `CMAC_KEEP_AWAKE=0` leaves
@@ -727,6 +739,8 @@ fn dlss(hash: &str, image: &cmac_loader::LoadedImage) -> Result<()> {
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", cmac_hle::fsr::prepare(amd)),
         (dlss::DITTO, "DittoSR", cmac_hle::fsr::prepare(ditto)),
+        // Intel XeSS (`libxess.dll` from the XeSS add-on; vodka 0.8.1 `run.rs`, 2026-12-19).
+        (dlss::XESS, "XeSS", cmac_hle::xess::prepare()),
     ] {
         match prepared {
             Ok(line) => {
@@ -740,7 +754,7 @@ fn dlss(hash: &str, image: &cmac_loader::LoadedImage) -> Result<()> {
         }
     }
     if !ready {
-        not_used("neither DLSS, FSR nor DittoSR is there");
+        not_used("none of DLSS, FSR, DittoSR and XeSS is there");
         // #4191: frame generation goes by the layer's upscaler, and the menu
         // still takes it; said here, with what an UPDATE package alone lacks.
         println!("dlss           no frame generation in this run either: it goes by the layer's upscaler");
@@ -1269,7 +1283,12 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 29] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 30] = [
+        // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
+        // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
+        ("dlss_int8", "CMAC_DLSS_INT8", |v| {
+            ["auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf"].into_iter().find(|m| *m == v)
+        }),
         // 2026-12-18: pass an explicit F1 XeSS multiplier to the existing
         // swap-chain path only at startup. Off leaves normal FG untouched.
         ("xess_fg", "CMAC_XESS_FG", |v| ["2", "3", "4"].into_iter().find(|k| *k == v)),

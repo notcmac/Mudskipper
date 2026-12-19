@@ -98,6 +98,9 @@ pub(super) enum Id {
     PageFile,
     ShaderHeap,
     ShaderCache,
+    /// NVIDIA's DXR setting in the driver's global profile (2026-12-19,
+    /// after vodka 0.8.0's DXR health check).
+    Dxr,
     Scheduling,
     GameMode,
     Power,
@@ -561,6 +564,9 @@ struct Facts {
     /// 512 MB, `None` not read.
     heap: Option<Option<u32>>,
     nv_cache: Option<NvCache>,
+    /// NVIDIA's DXR setting in the global profile: `Some(false)` hidden
+    /// from games (0), `Some(true)` set or the driver's own, `None` not read.
+    nv_dxr: Option<bool>,
     amd_cache_off: bool,
     /// The driver's shader cache on disk, in bytes.
     cache_bytes: Option<u64>,
@@ -626,6 +632,9 @@ fn all(f: &Facts) -> Vec<Check> {
     out.extend(page_file(f.paging.as_deref(), f.ram.unwrap_or(0), f.page_now, f.system_drive, &f.free));
     if nvidia && f.cmac {
         out.extend(shader_heap(f.heap));
+    }
+    if nvidia {
+        out.extend(dxr(f.nv_dxr));
     }
     out.extend(match f.maker {
         Maker::NvidiaRtx => nvidia_cache(f.nv_cache, f.cache_bytes),
@@ -1012,6 +1021,21 @@ fn nvidia_cache(limit: Option<NvCache>, bytes: Option<u64>) -> Option<Check> {
     Some(check(Id::ShaderCache, NAME, level, found, None))
 }
 
+/// NVIDIA's DXR in the driver's global profile (2026-12-19, after vodka
+/// 0.8.0's DXR health check, launcher/src-tauri/src/pcsetup/dxr.rs,
+/// skuza-oss/vodka, GPL-3.0-or-later): set to 0 (NVIDIA Profile
+/// Inspector's "DXR" Off, a tweak some tools apply), the driver hides
+/// ray tracing from every game and ray tracing cannot start. Only told,
+/// read only: the setting is the driver's. Nothing said where it is on or
+/// could not be read.
+fn dxr(on: Option<bool>) -> Option<Check> {
+    const NAME: &str = "launcher.checks.name.dxr";
+    match on? {
+        false => Some(check(Id::Dxr, NAME, Level::Problem, t("launcher.checks.dxr.off").to_owned(), None)),
+        true => Some(check(Id::Dxr, NAME, Level::Good, t("launcher.checks.dxr.on").to_owned(), None)),
+    }
+}
+
 /// AMD's shader cache: switched off in the driver's settings, or what it
 /// holds on disk (the driver has no size setting to read).
 fn amd_cache(off: bool, bytes: Option<u64>) -> Check {
@@ -1181,6 +1205,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
             named.or_else(|| chips().next()).and_then(|a| amd_software(a.driver))
         })
         .flatten();
+    let nvidia_setting = nvidia.then(nvidia_cache_setting).flatten();
     let mut programs = engine_programs(cmac);
     for _ in 0..50 {
         if !(wait && cmac && programs.is_empty()) {
@@ -1203,7 +1228,8 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         running: running(),
         hags_setting: reg_dword(HKEY_LOCAL_MACHINE, GRAPHICS_DRIVERS, "HwSchMode"),
         heap: (nvidia && cmac).then(|| programs.first().and_then(|exe| super::cmac::heap_now(exe))).flatten(),
-        nv_cache: nvidia.then(nvidia_cache_setting).flatten(),
+        nv_cache: nvidia_setting.map(|(cache, _)| cache),
+        nv_dxr: nvidia_setting.and_then(|(_, dxr)| dxr),
         amd_cache_off: amd.is_some_and(|(_, off)| off),
         cache_bytes: match c.maker {
             Maker::NvidiaRtx => folder_bytes("NVIDIA\\DXCache"),
@@ -1520,12 +1546,14 @@ fn adapters() -> Vec<Adapter> {
 /// DRS, read only; the calls and the setting's layout as cmac's
 /// `nvprofile.rs`, from Darner, GPL-3.0-or-later). `None` without an NVIDIA
 /// driver or where it does not answer.
-fn nvidia_cache_setting() -> Option<NvCache> {
+fn nvidia_cache_setting() -> Option<(NvCache, Option<bool>)> {
     use core::ffi::c_void;
     use std::mem::transmute;
     /// "Shader disk cache maximum size", in MB, and the cache's own switch.
     const MAX_SIZE: u32 = 0x00AC_8497;
     const SWITCH: u32 = 0x0019_8FFF;
+    /// DXR (NVIDIA Profile Inspector's name; 0 hides it from games).
+    const DXR: u32 = 0x00DE_429A;
     const OK: i32 = 0;
     const NOT_FOUND: i32 = -160;
     /// The setting's structure: 12,320 bytes, its value at byte 8,220.
@@ -1565,6 +1593,7 @@ fn nvidia_cache_setting() -> Option<NvCache> {
     let mut profile: Raw = std::ptr::null_mut();
     // SAFETY: our session; the base profile holds the control panel's global settings.
     let found = if unsafe { load(session) } == OK && unsafe { base(session, &mut profile) } == OK {
+        let dxr = read(DXR, profile).map(|v| v != Some(0));
         match (read(SWITCH, profile), read(MAX_SIZE, profile)) {
             (Some(Some(0)), _) => Some(NvCache::Off),
             (_, Some(Some(u32::MAX))) => Some(NvCache::Unlimited),
@@ -1572,6 +1601,7 @@ fn nvidia_cache_setting() -> Option<NvCache> {
             (_, Some(None)) => Some(NvCache::Default),
             _ => None,
         }
+        .map(|cache| (cache, dxr))
     } else {
         None
     };
@@ -2259,6 +2289,7 @@ mod samples {
             hags_setting: None,
             heap: Some(Some(2048)),
             nv_cache: Some(NvCache::Mb(102_400)),
+            nv_dxr: None,
             amd_cache_off: false,
             cache_bytes: Some(26 * GB),
             game: Some(true),
@@ -2296,6 +2327,7 @@ mod samples {
             paging: Some("C:\\pagefile.sys 4096 8192".into()),
             heap: Some(None),
             nv_cache: Some(NvCache::Default),
+            nv_dxr: None,
             // (2026-12-18: an overlay running and shader files changed.)
             running: vec!["explorer.exe".into(), "rtss.exe".into()],
             shaders: Some(Some((1460, 3, 1, 2))),
@@ -2512,6 +2544,12 @@ mod tests {
         assert_eq!(nvidia_cache(Some(NvCache::Unlimited), None).unwrap().level, Level::Good);
         assert!(nvidia_cache(None, Some(GB)).unwrap().found.starts_with("1.0"));
         assert!(nvidia_cache(None, None).is_none());
+        // DXR hidden in the driver's global profile (2026-12-19).
+        assert_eq!(dxr(Some(false)).unwrap().level, Level::Problem);
+        assert_eq!(dxr(Some(true)).unwrap().level, Level::Good);
+        assert!(dxr(None).is_none());
+        assert_eq!(of(&all(&Facts { nv_dxr: Some(false), ..nvidia_pc() }), Id::Dxr).unwrap().level, Level::Problem);
+        assert!(of(&all(&Facts { nv_dxr: Some(false), ..amd_pc() }), Id::Dxr).is_none());
         assert_eq!(amd_cache(true, Some(GB)).level, Level::Recommended);
         assert!(amd_cache(false, Some(3 * GB)).found.contains("3.0"));
         assert_eq!(amd_cache(false, None).level, Level::Good);

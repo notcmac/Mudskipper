@@ -22,6 +22,12 @@ pub mod dlss;
 pub mod fidelityfx;
 #[cfg(windows)]
 pub mod files;
+// 2026-12-19: add-on data packs over the package drive, and the file trace
+// (the CMAC Engine's twins).
+#[cfg(windows)]
+pub mod addon_data;
+#[cfg(windows)]
+pub mod filetrace;
 pub mod gameinput;
 pub mod kernel;
 #[cfg(windows)]

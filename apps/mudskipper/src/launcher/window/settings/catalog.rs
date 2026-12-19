@@ -17,6 +17,7 @@ use mudskipper_core::i18n::text as t;
 
 use super::super::super::choices::{Choices, GRAPHICS, Maker, PROFILE_SCALES, RT_LEVELS};
 use super::super::super::cmac::experimental::{self, Sub};
+use super::super::super as launcher;
 use super::super::profiles;
 use super::super::{What, choose, switch_of, values};
 use super::{Kind, kind_of};
@@ -97,6 +98,20 @@ pub(in super::super) struct KeyRow {
 }
 
 const AUTO_OFF_ON: &[(&str, &str)] = &[("", "menu.choice.auto"), ("0", "launcher.value.off"), ("1", "launcher.value.on")];
+const DENSITY: &[(&str, &str)] = &[
+    ("", "menu.choice.auto"),
+    ("0", "0%"),
+    ("0.1", "10%"),
+    ("0.25", "25%"),
+    ("0.4", "40%"),
+    ("0.5", "50%"),
+    ("0.65", "65%"),
+    ("0.75", "75%"),
+    ("0.85", "85%"),
+    ("1", "100%"),
+    ("1.25", "125%"),
+    ("1.5", "150%"),
+];
 const LIGHTBAR: [&str; 6] = ["look.lightbar.blue", "look.lightbar.red", "look.lightbar.amber", "look.lightbar.magenta", "look.lightbar.white", "launcher.value.off"];
 
 /// Every `NAME=value` setting. (Values and labels were the profile bar's
@@ -111,12 +126,41 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "How sharp textures are. Lower uses less video memory.",
         values: &[("", "menu.choice.auto"), ("0", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
     },
-    KeyRow { key: "CMAC_DRAW_SCALE", label: "Draw distance", help: "How far detail reaches.", values: &[("", "menu.choice.auto"), ("0.8", "80%"), ("1", "100%"), ("1.25", "125%")] },
-    KeyRow { key: "CMAC_CROWD_DENSITY", label: "Crowd density", help: "How many people walk the streets.", values: &[("", "menu.choice.auto"), ("0.65", "65%"), ("1", "100%")] },
-    KeyRow { key: "CMAC_TRAFFIC_DENSITY", label: "Traffic density", help: "How many cars drive the roads.", values: &[("", "menu.choice.auto"), ("0.65", "65%"), ("1", "100%")] },
+    // (2026-12-19: every step cmac's F1 offers, `cmac-game` `DRAW_SCALE` and
+    // `DENSITY_SCALE`, as vodka 0.8.1's launcher offers its definitions' all.)
+    KeyRow {
+        key: "CMAC_DRAW_SCALE",
+        label: "Draw distance",
+        help: "How far objects and grass keep their detail. Below 100% the game also hides more small objects.",
+        values: &[
+            ("", "menu.choice.auto"),
+            ("0.2", "20%"),
+            ("0.3", "30%"),
+            ("0.4", "40%"),
+            ("0.5", "50%"),
+            ("0.6", "60%"),
+            ("0.7", "70%"),
+            ("0.8", "80%"),
+            ("0.9", "90%"),
+            ("1", "100%"),
+            ("1.25", "125%"),
+            ("1.5", "150%"),
+        ],
+    },
+    KeyRow { key: "CMAC_CROWD_DENSITY", label: "Crowd density", help: "Fewer people take load off the processor in busy areas.", values: DENSITY },
+    KeyRow { key: "CMAC_TRAFFIC_DENSITY", label: "Traffic density", help: "Fewer moving and parked cars take load off the processor in busy areas.", values: DENSITY },
     KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "Blurs fast movement.", values: AUTO_OFF_ON },
     KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "Softens what is out of focus.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_AIM_VIGNETTE", label: "setting.vignette.label", help: "Darkens the edges while aiming.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_AIM_VIGNETTE", label: "Aim and speed vignette", help: "Darkens the corners while you aim or drive fast.", values: AUTO_OFF_ON },
+    // 2026-12-19, vodka 0.8.1's Effects rows (cmac's switches since 2026-12-10).
+    KeyRow { key: "CMAC_DARK_EDGES", label: "Dark screen edges", help: "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_HEAT_HAZE", label: "Heat haze", help: "Shimmer above hot roads and engines.", values: AUTO_OFF_ON },
+    // 2026-12-19, vodka 0.8.1's Overlays, Controller and Advanced switches
+    // that cmac has: not set is the engine's own.
+    KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
+    KeyRow { key: "CMAC_NO_TEARING", label: "Allow tearing", help: "Lower input delay. Turn it off if the screen tears.", values: &[("", "launcher.value.on"), ("1", "launcher.value.off")] },
+    KeyRow { key: "CMAC_D3D12_DRED", label: "GPU crash details", help: "Logs extra crash details for bug reports. Slightly lowers the frame rate.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
+    KeyRow { key: "CMAC_DUALSENSE", label: "PlayStation input", help: "Auto works for most pads. Try SDL if yours is not found.", values: &[("", "menu.choice.auto"), ("0", "SDL")] },
     KeyRow {
         key: "CMAC_GAME_LANGUAGE",
         label: "launcher.hub.game_language",
@@ -139,7 +183,12 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: AUTO_OFF_ON },
     KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: AUTO_OFF_ON },
     KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "Try this if the weather stops changing.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_PROMPTS", label: "launcher.hub.prompts", help: "The button pictures the game shows.", values: &[("", "menu.choice.auto"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
+    KeyRow {
+        key: "CMAC_PROMPTS",
+        label: "launcher.hub.prompts",
+        help: "The button pictures the game shows.",
+        values: &[("", "menu.choice.auto"), ("keys", "look.prompts.keys"), ("xbox", "Xbox"), ("playstation", "PlayStation")],
+    },
     KeyRow { key: "MUD_PROMPTS", label: "launcher.hub.prompts", help: "The button pictures the game shows.", values: &[("", "menu.choice.auto"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
     KeyRow {
         key: "CMAC_DS_TRIGGER_STRENGTH",
@@ -152,7 +201,16 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         key: "CMAC_DS_LIGHTBAR",
         label: "look.start.ds_lightbar.label",
         help: "The colour of a DualSense's light bar.",
-        values: &[("", "menu.choice.auto"), ("off", LIGHTBAR[5]), ("blue", LIGHTBAR[0]), ("red", LIGHTBAR[1]), ("amber", LIGHTBAR[2]), ("magenta", LIGHTBAR[3]), ("white", LIGHTBAR[4])],
+        values: &[
+            ("", "menu.choice.auto"),
+            ("dynamic", "look.lightbar.dynamic"),
+            ("off", LIGHTBAR[5]),
+            ("blue", LIGHTBAR[0]),
+            ("red", LIGHTBAR[1]),
+            ("amber", LIGHTBAR[2]),
+            ("magenta", LIGHTBAR[3]),
+            ("white", LIGHTBAR[4]),
+        ],
     },
     KeyRow {
         key: "MUD_DS_LIGHTBAR",
@@ -162,18 +220,21 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow { key: "CMAC_DS_HAPTICS", label: "DualSense haptics", help: "Rumble through a DualSense's own haptics.", values: &[("", "menu.choice.auto"), ("1", "launcher.value.on"), ("0", "launcher.value.off")] },
     KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "Writes a dump file when the game crashes, for a bug report.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_DLSS_PRESET", label: "DLSS preset", help: "NVIDIA's model that DLSS upscales with.", values: &[("", "menu.choice.auto"), ("K", "K"), ("L", "L"), ("M", "M")] },
+    // (2026-12-19: vodka 0.8.1's presets, M to A; F1 takes each, `dlss_preset`.)
+    KeyRow {
+        key: "CMAC_DLSS_PRESET",
+        label: "DLSS preset",
+        help: "Changes how DLSS rebuilds the picture. Leave it on Auto if unsure.",
+        values: &[("", "menu.choice.auto"), ("M", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
+    },
     KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "menu.choice.auto"), ("rcas", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
     KeyRow { key: "CMAC_MIP_BIAS", label: "Texture sharpness", help: "Sharper textures at a distance, at some cost to shimmer.", values: &[("", "menu.value.default"), ("auto", "menu.choice.auto"), ("-0.5", "\u{2212}0.5"), ("-1", "\u{2212}1")] },
-    KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "menu.choice.auto"), ("4", "4"), ("6", "6"), ("8", "8")] },
+    KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "menu.choice.auto"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
     KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "menu.choice.auto"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
     KeyRow { key: "CMAC_DSTORAGE_CACHE_GB", label: "Load cache size", help: "Disk space kept for decoded game data between runs.", values: &[("", "menu.choice.auto"), ("2", "2 GB"), ("4", "4 GB"), ("8", "8 GB"), ("16", "16 GB")] },
-    KeyRow {
-        key: "CMAC_MFG_UNLOCKER",
-        label: "Frame generation unlocker",
-        help: "Loads a third-party unlocker (mfg\\winmm.dll) for 3x and 4x on older RTX cards. Use at your own risk.",
-        values: &[("", "launcher.value.off"), ("1", "launcher.value.on")],
-    },
+    // (`CMAC_MFG_UNLOCKER`'s typed row left on 2026-12-19 for the unlocker's
+    // own row, `What::MfgUnlocker`: CMAC looked only for `mfg\winmm.dll`, so
+    // Ready Check's copy was never loaded.)
 ];
 
 /// The row of `key`.
@@ -210,8 +271,24 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     if cmac {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
         if rtx {
-            add(Group::Upscaling, &[Row(What::Reflex)]);
+            add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
+            // DLSS Ray Reconstruction (2026-12-19, vodka 0.8.1's Image
+            // quality row): handed to cmac's settings.ini as F1's row.
+            add(Group::Upscaling, &[Id::Ini("ray_reconstruction")]);
+            // Reflex 2 Frame Warp (vodka 0.8.1's Input delay row, 2026-12-19): RTX
+            // cards, greyed until Ready Check installs its runtime.
+            add(Group::Upscaling, &[Id::Ini("frame_warp"), Id::Ini("frame_warp_reach")]);
         }
+        // The optional components' rows (2026-12-19, the components audit),
+        // greyed until Ready Check installs each: DLSS INT8 with the DLSS
+        // rows, then frame generation's backend, the unlocker and XeSS's.
+        if rtx {
+            add(Group::Upscaling, &[Row(What::Int8), Row(What::FgBackend), Row(What::MfgUnlocker)]);
+        }
+        add(Group::Upscaling, &[Row(What::XessFg)]);
+        // (Sharpening's filter beside its strength, as vodka 0.8.1's Image
+        // quality has it; it was in Advanced.)
+        add(Group::Upscaling, &[Key("CMAC_SHARPENER")]);
     } else {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Framegen), Row(What::FramegenTimes), Row(What::FramegenTarget), Row(What::Cap)]);
     }
@@ -221,7 +298,10 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // Display and console.
     add(Group::Display, &[Row(What::Console), Row(What::Output), Row(What::Borderless)]);
     if cmac {
-        add(Group::Display, &[Key("CMAC_VSYNC"), Key("CMAC_ULTRAWIDE")]);
+        add(Group::Display, &[Key("CMAC_VSYNC"), Key("CMAC_ULTRAWIDE"), Id::Ini("gamma")]);
+        // Overlays (vodka 0.8.1's Display > Overlays, 2026-12-19): the
+        // performance overlay moved here from Advanced.
+        add(Group::Display, &[Row(What::PerfOverlay), Id::Ini("perf_alerts"), Key("CMAC_HIDE_PIPELINE_BANNER")]);
     }
     // Quality.
     add(Group::Quality, &[Row(What::RayTracing)]);
@@ -230,6 +310,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     }
     add(Group::Quality, &[Row(What::MediumGraphics)]);
     if cmac {
+        add(Group::Quality, &[Row(What::Draw)]);
         add(
             Group::Quality,
             &[
@@ -239,19 +320,46 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
                 Key("CMAC_TRAFFIC_DENSITY"),
                 Key("CMAC_MOTION_BLUR"),
                 Key("CMAC_DEPTH_OF_FIELD"),
+                Id::Ini("vignette"),
                 Key("CMAC_AIM_VIGNETTE"),
+                Key("CMAC_DARK_EDGES"),
+                Key("CMAC_HEAT_HAZE"),
             ],
         );
     }
     // Game.
     if cmac {
-        add(Group::Game, &[Key("CMAC_GAME_LANGUAGE"), Key("CMAC_SKIP_INTRO"), Key("CMAC_WEATHER_FIX")]);
+        add(
+            Group::Game,
+            &[
+                Key("CMAC_GAME_LANGUAGE"),
+                Key("CMAC_SKIP_INTRO"),
+                Id::Ini("first_person"),
+                Id::Ini("fov_first_on_foot"),
+                Id::Ini("fov_first_vehicle"),
+                Key("CMAC_WEATHER_FIX"),
+                Id::Ini("rain_fix"),
+            ],
+        );
     } else {
         add(Group::Game, &[Key("MUD_SKIP_INTRO")]);
     }
     // Controller.
     if cmac {
-        add(Group::Controller, &[Key("CMAC_PROMPTS"), Key("CMAC_DS_TRIGGER_STRENGTH"), Key("CMAC_DS_LIGHTBAR"), Key("CMAC_DS_HAPTICS")]);
+        add(
+            Group::Controller,
+            &[
+                Key("CMAC_PROMPTS"),
+                Key("CMAC_DUALSENSE"),
+                Key("CMAC_DS_TRIGGER_STRENGTH"),
+                Key("CMAC_DS_HAPTICS"),
+                Key("CMAC_DS_LIGHTBAR"),
+                Id::Ini("left_stick_sensitivity"),
+                Id::Ini("left_stick_curve"),
+                Id::Ini("right_stick_sensitivity"),
+                Id::Ini("right_stick_curve"),
+            ],
+        );
     } else {
         add(Group::Controller, &[Key("MUD_PROMPTS"), Key("MUD_DS_TRIGGERS"), Key("MUD_DS_LIGHTBAR")]);
     }
@@ -259,15 +367,17 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Row(What::ThemeTune), Id::Mine(Mine::Shortcut)]);
     // Advanced.
     if cmac {
-        add(Group::Advanced, &[Row(What::PerfOverlay), Id::Mine(Mine::Mode), Id::Mine(Mine::Lazy), Row(What::CompileFirst), Key("CMAC_CRASH_DUMP")]);
+        add(Group::Advanced, &[Id::Mine(Mine::Mode), Id::Mine(Mine::Lazy), Row(What::CompileFirst), Key("CMAC_CRASH_DUMP"), Key("CMAC_D3D12_DRED")]);
         if rtx {
             add(Group::Advanced, &[Key("CMAC_DLSS_PRESET")]);
         }
-        add(Group::Advanced, &[Key("CMAC_SHARPENER"), Key("CMAC_MIP_BIAS"), Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_DSTORAGE_CACHE_GB")]);
+        add(Group::Advanced, &[Key("CMAC_MIP_BIAS"), Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_DSTORAGE_CACHE_GB"), Key("CMAC_NO_TEARING")]);
         add(Group::Advanced, &[Id::Start("stream_budget"), Id::Start("card_budget")]);
         add(Group::Advanced, &experimental::PICTURE.iter().map(|f| Id::Ini(f.key)).collect::<Vec<_>>());
+        // (The unlocker's typed switch left for its own row in Upscaling,
+        // 2026-12-19.)
         if rtx {
-            add(Group::Advanced, &[Key("CMAC_MFG_UNLOCKER"), Row(What::DlssFiles)]);
+            add(Group::Advanced, &[Row(What::DlssFiles)]);
         }
     } else {
         add(Group::Advanced, &[Row(What::Fast), Row(What::Stream), Row(What::Soft), Row(What::Log), Row(What::GpuOpt)]);
@@ -540,7 +650,31 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         Id::Row(What::Reflex) => if c.reflex > 0 { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
         Id::Row(What::AntiLag) => if c.antilag { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
+        Id::Row(What::Draw) => match c.draw {
+            0 => "The game's own distances, which its streaming is tuned for (the default).",
+            1 => "Trees, grass, cars and props keep their detail further out, with more for the game to stream.",
+            _ => "The furthest detail and the most to stream, at a cost in frame rate.",
+        }
+        .to_owned(),
+        // (What is missing first, as the other components' rows: 2026-12-19.)
+        Id::Row(What::Neural) => {
+            if !launcher::cmac::neural_installed() {
+                if launcher::cmac::neural_component() == "dlss-nr" {
+                    "Install DLSS 5 Neural Rendering (RTX 50) in Ready Check > Components to use it."
+                } else {
+                    "Install DLSS 5 Neural Rendering (RTX 20/30/40) in Ready Check > Components to use it."
+                }
+            } else if !(c.fsr != 0 && c.uses_dlss()) {
+                "Needs DLSS upscaling."
+            } else if c.neural == 0 {
+                "The picture as DLSS makes it."
+            } else {
+                "NVIDIA's DLSS 5 model redraws the picture. Costs frame rate."
+            }
+            .to_owned()
+        }
         Id::Row(What::Sharpen) => if c.sharpen == 0 { "The upscaler's picture as it is." } else { "Sharpens the upscaled picture." }.to_owned(),
+        Id::Row(What::Console) if profiles::pro_active(c) => "The PS5 Pro's higher levels on the Series X. Best with 12 GB of video memory.".to_owned(),
         Id::Row(What::Console) => if c.series_s { "Series S uses less video memory and shows less detail." } else { "Series X shows more detail and uses more video memory." }.to_owned(),
         Id::Row(What::Borderless) => if c.borderless { "Full screen without changing the screen's mode: Alt+Tab is quick." } else { "A window you can move." }.to_owned(),
         Id::Row(What::RayTracing) => {
@@ -561,10 +695,107 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         .to_owned(),
         Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
-        Id::Key("CMAC_MFG_UNLOCKER") if at == 1 => "Needs the unlocker's winmm.dll in the mfg folder.".to_owned(),
+        // Intel XeSS as the upscaler (vodka 0.8.1's, 2026-12-19): offered
+        // with Ready Check's XeSS, else where to get it.
+        Id::Row(What::FsrVersion) if launcher::cmac::chosen(c) => {
+            if launcher::addons::installed("xess").is_none() {
+                "Intel XeSS upscaling too: install Intel XeSS in Ready Check > Components."
+            } else if c.xess_sr {
+                "Intel XeSS upscales, on any card; the profile above sets its quality mode."
+            } else {
+                return None;
+            }
+            .to_owned()
+        }
+        // The optional components' rows (2026-12-19): what is missing first.
+        Id::Row(What::XessFg) => {
+            if launcher::addons::installed("xess").is_none() {
+                "Install Intel XeSS in Ready Check > Components to use it."
+            } else if c.fsr == 0 {
+                "Needs an upscaler: it takes its inputs from it."
+            } else if c.xess_fg == 0 {
+                "Intel's frame generator is not used."
+            } else {
+                "Intel's frame generator in place of the one above; adds a little delay."
+            }
+            .to_owned()
+        }
+        Id::Row(What::FgBackend) => {
+            if launcher::addons::installed("streamline").is_none() {
+                "Install NVIDIA Streamline in Ready Check > Components to use it."
+            } else if c.fg_backend == 0 {
+                "CMAC paces DLSS's generated frames itself."
+            } else {
+                "NVIDIA Streamline presents and paces DLSS's generated frames."
+            }
+            .to_owned()
+        }
+        Id::Row(What::MfgUnlocker) => {
+            if !launcher::cmac::this_card_takes_mfg_unlocker() {
+                "An RTX 50 card generates up to 4x itself."
+            } else if launcher::addons::installed("mfg").is_none() {
+                "Install the MFG Unlocker in Ready Check > Components to use it."
+            } else if c.fg_backend != 1 || launcher::addons::installed("streamline").is_none() {
+                "Works only with Streamline as the frame generation backend."
+            } else if c.mfg_unlocker {
+                "Third-party, at your own risk: DLSS frame generation up to 4x."
+            } else {
+                "Third-party, at your own risk. Not loaded."
+            }
+            .to_owned()
+        }
+        Id::Row(What::Int8) => {
+            if launcher::cmac::this_card_runs_dlss_g() {
+                "For RTX 20 and 30 cards only."
+            } else if launcher::addons::installed("dlss-int8").is_none() {
+                "Install DLSS INT8 in Ready Check > Components to use it."
+            } else if !(c.fsr != 0 && c.uses_dlss()) {
+                "Needs DLSS upscaling."
+            } else if c.int8 == 0 {
+                "DLSS as NVIDIA ships it."
+            } else {
+                "DLSS on the community INT8 runtime: quicker on RTX 20 and 30."
+            }
+            .to_owned()
+        }
+        // DLSS Ray Reconstruction (2026-12-19): what is missing first, as
+        // [`ray_reconstruction_usable`] greys it.
+        Id::Ini("ray_reconstruction") => match ray_reconstruction_missing(c) {
+            Some(why) => why.to_owned(),
+            None if at == 2 => "DLSS cleans up ray-traced reflections, shadows and light. Costs some frame rate and video memory.".to_owned(),
+            None if at == 1 => "DLSS upscales as usual; the game's own denoisers clean up ray tracing.".to_owned(),
+            None => "As F1 has it (off unless turned on there).".to_owned(),
+        },
+        // Reflex 2 Frame Warp (2026-12-19): what is missing first.
+        Id::Ini("frame_warp" | "frame_warp_reach") if launcher::addons::installed("dlss-latewarp").is_none() => {
+            "Install NVIDIA Reflex 2 Frame Warp in Ready Check > Components to use it.".to_owned()
+        }
+        Id::Ini("frame_warp" | "frame_warp_reach") if c.framegen && c.fsr != 0 => "Pauses while frame generation is on.".to_owned(),
         Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
         _ => return None,
     })
+}
+
+/// What DLSS Ray Reconstruction lacks on `c` (2026-12-19, cmac `rr`, from
+/// vodka 0.8.1): a GeForce RTX card, DLSS as the upscaler, ray tracing on
+/// and Ready Check's component; `None` where it can run.
+pub(in super::super) fn ray_reconstruction_missing(c: &Choices) -> Option<&'static str> {
+    if c.maker != Maker::NvidiaRtx {
+        Some("Needs a GeForce RTX card.")
+    } else if !(c.fsr != 0 && c.uses_dlss()) {
+        Some("Needs DLSS as the upscaler.")
+    } else if !c.ray_tracing {
+        Some("Needs ray tracing on: it cleans up ray-traced light.")
+    } else if launcher::addons::installed("dlss-rr").is_none() {
+        Some("Install DLSS Ray Reconstruction in Ready Check > Components to use it.")
+    } else {
+        None
+    }
+}
+
+/// Whether DLSS Ray Reconstruction's row can be changed ([`ray_reconstruction_missing`]).
+pub(in super::super) fn ray_reconstruction_usable(c: &Choices) -> bool {
+    ray_reconstruction_missing(c).is_none()
 }
 
 /// The choices "Reset everything" and the "changed" marks compare with:
@@ -631,6 +862,31 @@ mod tests {
         assert!(found("water reflection").contains(&Id::Ini("water_reflection_quality")));
         assert!(found("CMAC_MIP_BIAS").contains(&Id::Key("CMAC_MIP_BIAS")));
         assert!(found("zzzz nothing").is_empty());
+    }
+
+    /// Every optional component's row stands on an RTX card where cmac
+    /// plays, and the search finds it by the component's name (2026-12-19,
+    /// the add-ons audit: the owner, "make sure I can enable DLSS5 and all
+    /// the other extras").
+    #[test]
+    fn every_add_on_row_is_shown_and_found() {
+        let (c, cmac) = with(Maker::NvidiaRtx);
+        assert!(cmac);
+        let all = entries(&c, cmac);
+        let found = |q: &str| all.iter().filter(|e| matches(&haystack(e, &c), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
+        for (q, what) in [
+            ("dlss 5", What::Neural),
+            ("neural", What::Neural),
+            ("int8", What::Int8),
+            ("streamline", What::FgBackend),
+            ("mfg", What::MfgUnlocker),
+            ("xess", What::XessFg),
+        ] {
+            assert!(found(q).contains(&Id::Row(what)), "{q}: {what:?} not found");
+        }
+        // XeSS's row on any card cmac plays on.
+        let (c, cmac) = with(Maker::Other);
+        assert!(cmac && entries(&c, cmac).iter().any(|e| e.id == Id::Row(What::XessFg)));
     }
 
     /// A choice made and reset by its default comes back; Extra keeps what

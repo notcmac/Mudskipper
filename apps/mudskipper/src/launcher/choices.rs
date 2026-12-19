@@ -190,7 +190,15 @@ pub(super) const CONSOLE_GRAPHICS: usize = 2;
 /// `defaults` (since 2026-12-10; a file without it was saved under the
 /// defaults before), which [`graphics_moved_once`] reads. Dates compare as
 /// text.
-const DEFAULTS_OF: &str = "2026-12-12";
+const DEFAULTS_OF: &str = "2026-12-19";
+
+/// Whether a saved file's Detail distance moves to Console on reading: held
+/// at High, the old default, and saved under the defaults before Console
+/// became the default ([`DRAW`], 2026-12-19). One move: a file saved since
+/// says so ([`DEFAULTS_OF`]), and what it holds stands.
+fn draw_moved_once(saved: Option<&str>, defaults: Option<&str>) -> bool {
+    saved == Some(DRAW[1].0) && defaults.is_none_or(|d| d < "2026-12-19")
+}
 
 /// Whether a saved file's graphics move to the game's own levels (the
 /// Series X ones) on reading: held at the old default, medium, and saved
@@ -201,6 +209,53 @@ fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>)
     let since = if c.plays_mudskipper() { "2026-12-12" } else { "2026-12-10" };
     saved == Some(GRAPHICS[1].0) && defaults.is_none_or(|d| d < since)
 }
+/// How far the game draws its detail where the NVIDIA engine plays (`nv_draw`;
+/// 2026-12-19, players on RTX 40 cards: trees, grass, cars and props popping
+/// in, and their shadows with them). Console is the game's own distances;
+/// High and Ultra push them out ([`super::cmac::draw_settings`]).
+///
+/// Console by default since 2026-12-19 (the owner: "even in my custom runs
+/// there is still bad pop in", on High, beside vodka 0.8.1 with none). Vodka
+/// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) writes none of these eight
+/// fields by default, so the title runs at its own values (the "own values"
+/// line of a play log): object and grass distance 1, small-object cull 1,
+/// trees and imposters medium, two high-detail cars, texture streaming medium
+/// at five upgrades a frame. High asked the console-tuned streamer for half
+/// again the distance (about 2.25 times the area) and twice the upgrades, and
+/// the LOD hold forced 1.5 over the 1.0 the title's LOD start-up stores.
+pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "High"), ("ultra", "Ultra")];
+
+/// DLSS 5 neural rendering where the NVIDIA engine plays on an RTX card
+/// (`nv_neural`; 2026-12-19, ported from vodka 0.7.7): off, or on with the
+/// model at this part of each side. F1's `neural_rendering` and
+/// `neural_rendering_scale` rows by the same words.
+pub(super) const NEURAL: [(&str, &str); 5] = [("off", "Off"), ("100%", "On, full size"), ("75%", "On, 75%"), ("50%", "On, 50%"), ("25%", "On, 25%")];
+
+/// Intel XeSS frame generation where the NVIDIA engine plays (`nv_xess_fg`;
+/// 2026-12-19, the components audit): off, or 2x to 4x, with the XeSS
+/// component from Ready Check. F1's `xess_fg` start row by the same words.
+pub(super) const XESS_FG: [(&str, &str); 4] = [("0", "Off"), ("2", "2x"), ("3", "3x"), ("4", "4x")];
+
+/// Who presents DLSS frame generation's frames on an RTX card
+/// (`nv_fg_backend`; 2026-12-19): CMAC's own pacer, or NVIDIA Streamline
+/// with the Streamline component from Ready Check. F1's `fg_backend` start
+/// row by the same words.
+pub(super) const FG_BACKEND: [(&str, &str); 2] = [("ngx", "CMAC"), ("streamline", "Streamline")];
+
+/// DLSS INT8 acceleration on an RTX 20 or 30 card (`nv_dlss_int8`;
+/// 2026-12-19, ported from vodka 0.7.7's `dlssInt8`): off, or the model and
+/// the precision the INT8 runtime runs DLSS with. F1's `dlss_int8` start row
+/// and `CMAC_DLSS_INT8` by the same words.
+pub(super) const INT8: [(&str, &str); 7] = [
+    ("off", "Off"),
+    ("auto-precision", "Auto, precision"),
+    ("auto-performance", "Auto, performance"),
+    ("m-int8", "Preset M, precision"),
+    ("m-perf", "Preset M, performance"),
+    ("l-int8", "Preset L, precision"),
+    ("l-perf", "Preset L, performance"),
+];
+
 /// Sharpening of the upscaled picture where the NVIDIA engine (cmac) plays
 /// (its `upscaler_sharpening`, kept in the launcher's own file as
 /// `nv_sharpen`): the value, then its name. Off by default, as the game.
@@ -242,6 +297,10 @@ pub(super) struct Choices {
     /// NVIDIA DLSS in place of FSR's upscaling (`MUD_DLSS`), on an NVIDIA
     /// RTX card only; FSR 3.1 stays where DLSS cannot (its files missing).
     pub dlss: bool,
+    /// Intel XeSS upscaling in place of DLSS or FSR where cmac plays
+    /// (`nv_xess_sr`, `CMAC_UPSCALER=xess`; vodka 0.8.1's XeSS upscaler,
+    /// 2026-12-19), with the XeSS component from Ready Check.
+    pub xess_sr: bool,
     /// The maker of the PC's card ([`Maker::of_this_pc`]; not saved): which
     /// upscalers are offered.
     pub maker: Maker,
@@ -271,6 +330,19 @@ pub(super) struct Choices {
     /// An index of [`SHARPEN`]: the upscaled picture's sharpening where cmac
     /// plays, handed to its F1 menu (Picture: Upscaler sharpening).
     pub sharpen: usize,
+    /// DLSS 5 neural rendering ([`NEURAL`]): 0 off.
+    pub neural: usize,
+    /// XeSS frame generation ([`XESS_FG`]): 0 off.
+    pub xess_fg: usize,
+    /// DLSS frame generation's presenter ([`FG_BACKEND`]): 0 CMAC's own.
+    pub fg_backend: usize,
+    /// The third-party MFG Unlocker with Streamline's frame generation.
+    pub mfg_unlocker: bool,
+    /// DLSS INT8 acceleration ([`INT8`]): 0 off.
+    pub int8: usize,
+    /// Draw distance ([`DRAW`]): 0, Console, by default (2026-12-19; High
+    /// before).
+    pub draw: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
     pub series_s: bool,
@@ -620,6 +692,13 @@ impl Default for Choices {
             target_fps: String::new(),
             output: 0,
             sharpen: 0,
+            neural: 0,
+            xess_fg: 0,
+            xess_sr: false,
+            fg_backend: 0,
+            mfg_unlocker: false,
+            int8: 0,
+            draw: 0,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
             cap: UNCAPPED.into(),
@@ -916,6 +995,20 @@ impl Choices {
         c.reflex = own.get("nv_reflex").and_then(|v| REFLEX.iter().position(|(k, _)| k == v)).unwrap_or(c.reflex);
         // Cmac's sharpening (2026-12-13: in the menu's file before, as the
         // AMD engine's, which has none since).
+        c.draw = own.get("nv_draw").and_then(|v| DRAW.iter().position(|(k, _)| k == v)).unwrap_or(c.draw);
+        // High, the old default, moves once to Console, the default since
+        // 2026-12-19 ([`draw_moved_once`]); the F1 menu's eight fields follow
+        // at the next Play, as the choice handed on changed.
+        if draw_moved_once(own.get("nv_draw").map(String::as_str), own.get("defaults").map(String::as_str)) {
+            c.draw = 0;
+        }
+        c.neural = own.get("nv_neural").and_then(|v| NEURAL.iter().position(|(k, _)| k == v)).unwrap_or(c.neural);
+        // The optional components' rows (2026-12-19, the components audit).
+        c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
+        c.fg_backend = own.get("nv_fg_backend").and_then(|v| FG_BACKEND.iter().position(|(k, _)| k == v)).unwrap_or(c.fg_backend);
+        c.mfg_unlocker = on("nv_mfg_unlocker", c.mfg_unlocker);
+        c.xess_sr = on("nv_xess_sr", c.xess_sr);
+        c.int8 = own.get("nv_dlss_int8").and_then(|v| INT8.iter().position(|(k, _)| k == v)).unwrap_or(c.int8);
         c.sharpen = own.get("nv_sharpen").and_then(|v| SHARPEN.iter().position(|(k, _)| k == v)).unwrap_or(c.sharpen);
         c.antilag = own.get("amd_antilag").map_or(c.antilag, |v| v.trim() == ANTILAG[1].0);
         c.perf_overlay = own.get("nv_perf_overlay").and_then(|v| PERF_OVERLAY.iter().position(|(k, ..)| k == v)).unwrap_or(c.perf_overlay);
@@ -1052,6 +1145,14 @@ impl Choices {
             ("nv_reflex", REFLEX[self.reflex.min(REFLEX.len() - 1)].0),
             // Cmac's sharpening (2026-12-13).
             ("nv_sharpen", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0),
+            ("nv_neural", NEURAL[self.neural.min(NEURAL.len() - 1)].0),
+            // The optional components' rows (2026-12-19).
+            ("nv_xess_fg", XESS_FG[self.xess_fg.min(XESS_FG.len() - 1)].0),
+            ("nv_fg_backend", FG_BACKEND[self.fg_backend.min(FG_BACKEND.len() - 1)].0),
+            ("nv_mfg_unlocker", bit(self.mfg_unlocker)),
+            ("nv_xess_sr", bit(self.xess_sr)),
+            ("nv_dlss_int8", INT8[self.int8.min(INT8.len() - 1)].0),
+            ("nv_draw", DRAW[self.draw.min(DRAW.len() - 1)].0),
             // AMD Anti-Lag 2 where cmac plays on an AMD card (2026-12-10).
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
             ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
@@ -1253,6 +1354,15 @@ impl Choices {
     /// its 4K, the screen's ([`output_on`]). As chosen on an AMD card or any
     /// other.
     pub(super) fn output_in_effect(&self) -> usize {
+        // Auto with Ultrawide on, where cmac plays, on a screen wider than
+        // 16:9: no size is handed over, so the edits size the picture to the
+        // screen itself (3440x1440, 3840x1600, 5120x2160 ...). Before, the
+        // screen's height chose 1080p or 1440p below and an ultrawide screen
+        // played at 2560x1440. (vodka 0.8.1's fix of the same clamp,
+        // skuza-oss/vodka, GPL-3.0-or-later.)
+        if self.output == 0 && !self.plays_mudskipper() && self.ultrawide_asked() && screen().is_some_and(|(w, h, _)| native_wide(w, h)) {
+            return 0;
+        }
         // The game's own output is 4K: on a card of 10 GB or less, 1080p, as
         // Mudskipper's runs already have it (`settings`), for cmac's too. An
         // RTX 4060 at 4K used 6.3 GB against a budget of 5.1 GB and ran at
@@ -1262,6 +1372,22 @@ impl Choices {
         }
         output_on(self.plays_mudskipper(), self.output, screen_height())
     }
+
+    /// Whether Ultrawide is asked for in the Extra settings
+    /// (`CMAC_ULTRAWIDE=1` or `on`, the last one typed).
+    pub(super) fn ultrawide_asked(&self) -> bool {
+        self.extra
+            .split([';', '\n'])
+            .filter_map(|part| part.split_once('='))
+            .rfind(|(k, _)| k.trim().eq_ignore_ascii_case("CMAC_ULTRAWIDE"))
+            .is_some_and(|(_, v)| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on"))
+    }
+}
+
+/// A screen the ultrawide edits size the picture for themselves: within
+/// 640-7680 by 360-4320 and wider than 16:9.
+pub(super) fn native_wide(w: u32, h: u32) -> bool {
+    (640..=7680).contains(&w) && (360..=4320).contains(&h) && u64::from(w) * 9 > u64::from(h) * 16
 }
 
 /// What an NVIDIA card is given (`mudskipper_gpu::maker::NVIDIA`).
@@ -1328,6 +1454,20 @@ pub(super) fn extra(text: &str) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ultrawide_auto_keeps_the_screens_own_size() {
+        assert!(native_wide(3440, 1440) && native_wide(3840, 1600) && native_wide(5120, 2160) && native_wide(5120, 1440));
+        assert!(!native_wide(2560, 1440) && !native_wide(1920, 1200) && !native_wide(10_000, 1440));
+        let mut c = Choices { extra: "CMAC_VSYNC=1; CMAC_ULTRAWIDE = 1".into(), ..Choices::default() };
+        assert!(c.ultrawide_asked());
+        c.extra = "CMAC_ULTRAWIDE=1; CMAC_ULTRAWIDE=0".into();
+        assert!(!c.ultrawide_asked());
+        c.extra = "cmac_ultrawide=on".into();
+        assert!(c.ultrawide_asked());
+        c.extra = String::new();
+        assert!(!c.ultrawide_asked());
+    }
 
     /// Every `MUD_NAME = 'value'` of play.ps1's code.
     fn script() -> std::collections::BTreeSet<(String, String)> {
@@ -1443,7 +1583,15 @@ mod tests {
         assert!(graphics_moved_once(&ours, Some("medium"), Some("2026-12-10")), "Mudskipper's medium of before");
         assert!(!graphics_moved_once(&ours, Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
         assert!(!graphics_moved_once(&ours, Some("high"), Some("2026-12-10")), "chosen: stands");
-        assert!(nvidia.own().contains("\ndefaults=2026-12-12\n"));
+        assert!(nvidia.own().contains(&format!("\ndefaults={DEFAULTS_OF}\n")));
+        // Detail distance (2026-12-19): Console by default, High of before
+        // moved once, a choice saved since kept.
+        assert_eq!(Choices::default().draw, 0);
+        assert!(draw_moved_once(Some("high"), None));
+        assert!(draw_moved_once(Some("high"), Some("2026-12-12")));
+        assert!(!draw_moved_once(Some("high"), Some(DEFAULTS_OF)), "saved since: stands");
+        assert!(!draw_moved_once(Some("ultra"), Some("2026-12-12")), "chosen: stands");
+        assert!(!draw_moved_once(None, None));
         // (Mud's Larp-on-AMD case left out: that choice is gone since
         // 2026-12-11, 5428f6e.)
         // Read back where Mudskipper plays: the launcher's file or F1's
@@ -1784,6 +1932,13 @@ mod tests {
             target_fps: "72".into(),
             output: 3,
             sharpen: 3,
+            neural: 0,
+            xess_fg: 2,
+            xess_sr: true,
+            fg_backend: 1,
+            mfg_unlocker: true,
+            int8: 3,
+            draw: 1,
             cap: "16.667".into(),
             series_s: true,
             borderless: true,

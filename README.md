@@ -20,20 +20,21 @@
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.0</a></b> &nbsp;·&nbsp;
+  <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.1</a></b> &nbsp;·&nbsp;
   <b><a href="https://discord.com/invite/UjhwgXUuue">Join the Discord</a></b> &nbsp;·&nbsp;
-  <a href="docs/release-notes/v2.0.0.md">What's new in 2.0</a>
+  <a href="docs/release-notes/v2.1.0.md">What's new in 2.1</a>
 </p>
 
-## What's new in 2.0
+## What's new in 2.1
 
-- **A faster NVIDIA engine.** Reworked shaders, shadow work kept ready from the start instead of built while you play, and smarter use of the processor and video memory.
-- **A rebuilt launcher** with a proper setup wizard, Ready Check, Saves and Mods pages, searchable settings with presets and profiles, a live Console, five skins and a window that remembers its size.
-- **A rebuilt F1 menu**, the same on AMD and NVIDIA: Picture, Effects, Graphics (Experimental) and Controls, with field of view, screen effects, motion blur, rain and weather fixes, stick curves and on-screen performance alerts.
-- **One mod menu everywhere.** VISE is built in on both engines.
+- **Recommended settings for your card.** The launcher reads your graphics card and its memory and suggests the settings that suit it, card by card. Nothing changes until you press Apply.
+- **New launcher features:** a Max FPS preset with Undo, a PS5 Pro console profile, Trim to fit under the video memory meter, a Detail distance setting, two new skins, a clearer Saves page with your backups, and a check for ray tracing turned off in NVIDIA's driver.
+- **No freezes for pipelines in the game.** Play prepares every pipeline first, and one press of Play goes from shaders to pipelines to the game.
+- **New for RTX cards:** DLSS Ray Reconstruction and Reflex 2 Frame Warp; and Intel XeSS as an upscaler on every card.
+- **Fewer stutters on 32 GB PCs:** NVIDIA's shader cache no longer fills the memory while the game loads.
+- **Engine fixes from the open-source projects for this title** (vodka 0.8, tequila, vodka-rdna): fixes for square blocks from shared video memory and for flashing pedestrians, less video memory on 8 GB cards, steadier texture streaming on 8 to 12 GB cards, and faster play on 4-core processors.
 
-Full list: [release notes for 2.0.0](docs/release-notes/v2.0.0.md).
-
+Full list: [release notes for 2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 ### How fast
 
 Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, same settings, recorded with MSI Afterburner over five to six minutes:
@@ -114,7 +115,7 @@ Press **F1** in the game. Four pages, the same on both engines (only settings th
 
 ## Get playing
 
-1. Download **`Mudskipper-2.0.0-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+1. Download **`Mudskipper-2.1.0-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
 2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
 3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
 4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.
