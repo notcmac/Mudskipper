@@ -72,6 +72,8 @@ mod shell;
 // 2026-12-17. Shared 1.6 trial pages use the same controls on both vendors.
 mod hub;
 pub(super) mod library;
+// 2026-12-19. Add-on data packs, drawn on the Mods page.
+mod addon_packs;
 mod profiles;
 mod controls;
 /// The launcher's five skins (2026-12-18, the launcher revamp).
