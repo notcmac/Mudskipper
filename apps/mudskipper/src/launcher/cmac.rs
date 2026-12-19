@@ -900,9 +900,25 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if neural_on {
         to_menu("neural_rendering_scale", neural, "", "the DLSS 5 size chosen");
     }
+    // The optional components Ready Check installs (2026-12-19, the
+    // components audit): each one's folder named to CMAC where it is there,
+    // and its choice handed to F1's start row in CMAC's menu file
+    // ([`menu_component_choices`]), where F1 can change it for the next start.
+    let parts = component_folders(rtx);
+    for (switch, dir, what) in [
+        ("CMAC_XESS_PATH", &parts.xess, "Intel XeSS, installed in Ready Check"),
+        ("CMAC_STREAMLINE_DIR", &parts.streamline, "NVIDIA Streamline, installed in Ready Check"),
+        ("CMAC_MFG_UNLOCKER_DIR", &parts.mfg, "the MFG Unlocker, installed in Ready Check"),
+        ("CMAC_DLSS_INT8_DIR", &parts.int8, "DLSS INT8, installed in Ready Check"),
+    ] {
+        if let Some(dir) = dir {
+            set(switch, dir.to_string_lossy().into_owned(), what);
+        }
+    }
     // The game-graphics preset (Low, Medium, Console, High): cmac's F1
     // menu's own preset of the title's quality levels. (Mudskipper(1).)
     to_menu("graphics_preset", GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0, "CMAC_GRAPHICS_PRESET", "the game-graphics preset chosen");
+    menu.extend(menu_component_choices(c, &parts, upscales, by_dlss));
     // A card of under 10.5 GB (an RTX 4060 of 8 GB with an i7-13700KF and
     // 32 GB, 2026-12-06; the user: account for less card memory with
     // optimisations, not presets): ray tracing off unless chosen, so no
@@ -1076,6 +1092,80 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
     (env, said, menu)
+}
+
+/// The optional components' folders where Ready Check installed them
+/// (2026-12-19): XeSS on any card CMAC plays on, NVIDIA's on an RTX card,
+/// the MFG Unlocker on one before RTX 50 and DLSS INT8 on an RTX 20 or 30
+/// (so F1 shows their rows only there).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Components {
+    pub xess: Option<PathBuf>,
+    pub streamline: Option<PathBuf>,
+    pub mfg: Option<PathBuf>,
+    pub int8: Option<PathBuf>,
+}
+
+pub(super) fn component_folders(rtx: bool) -> Components {
+    use super::addons::installed;
+    Components {
+        xess: installed("xess"),
+        streamline: installed("streamline").filter(|_| rtx),
+        mfg: installed("mfg").filter(|_| rtx && this_card_takes_mfg_unlocker()),
+        int8: installed("dlss-int8").filter(|_| rtx && !this_card_runs_dlss_g()),
+    }
+}
+
+/// What the rows of the optional components hand to CMAC's F1 start rows,
+/// in its menu file (2026-12-19; `cmac run` turns each into its switch
+/// before the title starts). A row is handed where its component is
+/// installed, or where it was on, so that turning it off or removing the
+/// component reaches the game. An off value goes without a switch: CMAC's
+/// own default, and its F1 row not held by a variable.
+/// - XeSS frame generation: Off, 2x, 3x, 4x, with CMAC's upscaler on (it
+///   takes the frames' inputs from it; `cmac-gpu` `xefg.rs`).
+/// - Frame generation backend: CMAC's own, or Streamline.
+/// - The MFG Unlocker (third-party; at the player's own risk): with
+///   Streamline's frame generation alone, as vodka 0.7.7 loads it.
+/// - DLSS INT8 acceleration: on an RTX 20 or 30 card upscaling by DLSS.
+fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dlss: bool) -> Vec<ForMenu> {
+    use super::choices::{FG_BACKEND, INT8, XESS_FG};
+    let mut out = Vec::new();
+    let mut hand = |key: &'static str, value: &str, switch: &'static str, on: bool, why: &'static str| {
+        out.push(ForMenu {
+            key,
+            value: value.to_owned(),
+            switch: if on { switch } else { "" },
+            switch_value: if on { value.to_owned() } else { String::new() },
+            why,
+            file: MenuFile::Menu,
+        });
+    };
+    let xess = XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0;
+    if parts.xess.is_some() || c.xess_fg != 0 {
+        let on = parts.xess.is_some() && upscales && xess != "0";
+        hand("xess_fg", if on { xess } else { "0" }, "CMAC_XESS_FG", on, if on { "XeSS frame generation chosen" } else { "XeSS frame generation off, not installed, or not upscaling" });
+    }
+    let streamline = parts.streamline.is_some() && FG_BACKEND[c.fg_backend.min(FG_BACKEND.len() - 1)].0 == "streamline";
+    if parts.streamline.is_some() || c.fg_backend != 0 {
+        hand(
+            "fg_backend",
+            if streamline { "streamline" } else { "ngx" },
+            "CMAC_FG_BACKEND",
+            streamline,
+            if streamline { "Streamline chosen for frame generation" } else { "CMAC's own frame generation" },
+        );
+    }
+    if parts.mfg.is_some() || c.mfg_unlocker {
+        let on = c.mfg_unlocker && parts.mfg.is_some() && streamline && this_card_takes_mfg_unlocker();
+        hand("mfg_unlocker", if on { "1" } else { "0" }, "CMAC_MFG_UNLOCKER", on, if on { "the MFG Unlocker chosen (third-party)" } else { "the MFG Unlocker off, not installed, or without Streamline" });
+    }
+    let int8 = INT8[c.int8.min(INT8.len() - 1)].0;
+    if parts.int8.is_some() || c.int8 != 0 {
+        let on = parts.int8.is_some() && by_dlss && int8 != "off" && !this_card_runs_dlss_g();
+        hand("dlss_int8", if on { int8 } else { "off" }, "CMAC_DLSS_INT8", on, if on { "DLSS INT8 chosen" } else { "DLSS INT8 off, not installed, not upscaling by DLSS, or not an RTX 20 or 30 card" });
+    }
+    out
 }
 
 // (LarpCity's official AMD release, CMAC for AMD: its switches `amd_env`, its FSR folder
@@ -1440,7 +1530,7 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
 /// In this order: the upscaler before its mode, and both before frame
 /// generation, which needs one. (CMAC for AMD's Anti-Lag 2 and FSR version
 /// went with it on 2026-12-11.)
-const FOLLOWED: [(&str, MenuFile); 13] = [
+const FOLLOWED: [(&str, MenuFile); 17] = [
     ("resolution", MenuFile::Settings),
     ("upscaler", MenuFile::Settings),
     ("upscaler_mode", MenuFile::Settings),
@@ -1454,6 +1544,12 @@ const FOLLOWED: [(&str, MenuFile); 13] = [
     ("ray_tracing", MenuFile::Menu),
     ("display_mode", MenuFile::Menu),
     ("perf_overlay", MenuFile::Menu),
+    // The optional components' start rows (2026-12-19): the backend before
+    // the unlocker, which needs it.
+    ("xess_fg", MenuFile::Menu),
+    ("fg_backend", MenuFile::Menu),
+    ("mfg_unlocker", MenuFile::Menu),
+    ("dlss_int8", MenuFile::Menu),
 ];
 
 /// Whether F1's value `a` and `b` of `key` are the same choice (2026-12-11,
@@ -1553,6 +1649,17 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
             _ => false,
         },
         "perf_overlay" => PERF_OVERLAY.iter().position(|p| is(p.1)).map(|at| c.perf_overlay = at).is_some(),
+        // The optional components' start rows (2026-12-19).
+        "xess_fg" => super::choices::XESS_FG.iter().position(|x| is(x.0)).map(|at| c.xess_fg = at).is_some(),
+        "fg_backend" => super::choices::FG_BACKEND.iter().position(|b| is(b.0)).map(|at| c.fg_backend = at).is_some(),
+        "mfg_unlocker" => match v {
+            "0" | "1" => {
+                c.mfg_unlocker = v == "1";
+                true
+            }
+            _ => false,
+        },
+        "dlss_int8" => super::choices::INT8.iter().position(|m| is(m.0)).map(|at| c.int8 = at).is_some(),
         _ => false,
     }
 }
@@ -2613,8 +2720,26 @@ fn last_written(dir: &Path) -> Option<std::time::SystemTime> {
 
 /// Whether this PC's card runs DLSS frame generation ([`runs_dlss_g`] of its
 /// name); in the tests, as every RTX card did before 2026-12-10.
-fn this_card_runs_dlss_g() -> bool {
+pub(super) fn this_card_runs_dlss_g() -> bool {
     cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| runs_dlss_g(name))
+}
+
+/// Whether the MFG Unlocker does anything on this PC's card: an RTX 20, 30
+/// or 40 (an RTX 50 has DLSS multi-frame generation itself); in the tests,
+/// yes (2026-12-19).
+pub(super) fn this_card_takes_mfg_unlocker() -> bool {
+    cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
+}
+
+/// Whether an NVIDIA card of this name is an RTX 50 (Blackwell).
+fn is_rtx_50(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("BLACKWELL") {
+        return true;
+    }
+    let Some(at) = upper.find("RTX") else { return false };
+    let digits: String = upper[at + 3..].trim_start().chars().take_while(char::is_ascii_digit).collect();
+    digits.len() == 4 && digits.starts_with('5')
 }
 
 /// Whether an NVIDIA card of this name runs DLSS frame generation: RTX 40
@@ -3429,6 +3554,51 @@ mod tests {
         assert!(!menu.iter().any(|m| m.key == "neural_rendering_scale"));
         assert!(!env.contains_key("CMAC_NR_PATH") && !env.contains_key("CMAC_NR_COMPAT_PATH"));
         assert!(passed(&c).iter().any(|p| p == "neural_rendering=off"), "{:?}", passed(&c));
+    }
+
+    /// The optional components' rows (2026-12-19): handed to F1's start rows
+    /// where their component is installed or they were on; on only with what
+    /// each needs, its switch then set by `cmac run`, off with none.
+    #[test]
+    fn components_go_to_f1_only_with_what_they_need() {
+        let dir = Some(PathBuf::from("x"));
+        let all = Components { xess: dir.clone(), streamline: dir.clone(), mfg: dir.clone(), int8: dir };
+        let value = |menu: &[ForMenu], key: &str| menu.iter().find(|m| m.key == key).map(|m| (m.value.clone(), m.switch, m.file));
+        // Nothing installed, nothing chosen: nothing handed.
+        let c = Choices { maker: Maker::NvidiaRtx, dlss: true, fsr: 1, ..Choices::default() };
+        assert!(menu_component_choices(&c, &Components::default(), true, true).is_empty());
+        // Installed, nothing chosen: each off, with no switch.
+        let menu = menu_component_choices(&c, &all, true, true);
+        assert_eq!(value(&menu, "xess_fg"), Some(("0".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "fg_backend"), Some(("ngx".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("0".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "dlss_int8"), Some(("off".into(), "", MenuFile::Menu)));
+        // Chosen: XeSS 3x, Streamline and the unlocker with it. (INT8 stays
+        // off: the tests' card runs DLSS-G, an RTX 40 or 50.)
+        let c = Choices { xess_fg: 2, fg_backend: 1, mfg_unlocker: true, int8: 3, ..c };
+        let menu = menu_component_choices(&c, &all, true, true);
+        assert_eq!(value(&menu, "xess_fg"), Some(("3".into(), "CMAC_XESS_FG", MenuFile::Menu)));
+        assert_eq!(value(&menu, "fg_backend"), Some(("streamline".into(), "CMAC_FG_BACKEND", MenuFile::Menu)));
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("1".into(), "CMAC_MFG_UNLOCKER", MenuFile::Menu)));
+        assert_eq!(value(&menu, "dlss_int8"), Some(("off".into(), "", MenuFile::Menu)));
+        // The unlocker without Streamline, XeSS without an upscaler: off.
+        let menu = menu_component_choices(&Choices { fg_backend: 0, ..c.clone() }, &all, false, false);
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("0".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "xess_fg"), Some(("0".into(), "", MenuFile::Menu)));
+        // Removed after being chosen: handed off, so the game hears of it.
+        let menu = menu_component_choices(&c, &Components::default(), true, true);
+        assert_eq!(value(&menu, "fg_backend"), Some(("ngx".into(), "", MenuFile::Menu)));
+        assert_eq!(value(&menu, "mfg_unlocker"), Some(("0".into(), "", MenuFile::Menu)));
+        // F1's values read back into the launcher's choices.
+        let mut back = Choices::default();
+        assert!(adopt(&mut back, "xess_fg", "4") && back.xess_fg == 3);
+        assert!(adopt(&mut back, "fg_backend", "streamline") && back.fg_backend == 1);
+        assert!(adopt(&mut back, "mfg_unlocker", "1") && back.mfg_unlocker);
+        assert!(adopt(&mut back, "dlss_int8", "l-perf") && super::super::choices::INT8[back.int8].0 == "l-perf");
+        assert!(!adopt(&mut back, "dlss_int8", "fast") && !adopt(&mut back, "mfg_unlocker", "maybe"));
+        // The RTX 50 rule of the unlocker.
+        assert!(is_rtx_50("NVIDIA GeForce RTX 5090") && is_rtx_50("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
+        assert!(!is_rtx_50("NVIDIA GeForce RTX 4070") && !is_rtx_50("NVIDIA GeForce RTX 3060 Ti") && !is_rtx_50("NVIDIA RTX A5000"));
     }
 
     /// The other choices the launcher shares with cmac's F1 menu follow it

@@ -1,8 +1,8 @@
 //! Native mod DLL/ASI loader and MFG Unlocker loader for `cmac`.
 //!
-//! - `CMAC_MFG_UNLOCKER=1` or `CMAC_MFG_UNLOCKER_DLL=<path>`: loads MFG Unlocker (`winmm.dll`)
-//!   before the D3D12 device or Streamline initializes, unlocking DLSS Frame Generation / MFG
-//!   on RTX 30-series GPUs.
+//! - `CMAC_MFG_UNLOCKER=1` or `CMAC_MFG_UNLOCKER_DLL=<path>`: loads the third-party MFG Unlocker
+//!   (`MFGUnlocker.dll`, or an older `winmm.dll`) before the D3D12 device or Streamline initializes,
+//!   unlocking DLSS Frame Generation / MFG on RTX 20/30/40 GPUs with Streamline's frame generation.
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<cmac-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\cmac\mods` (deduplicated by filename). Set `CMAC_NO_MODS=1` to disable.
 //! - A `winmm.dll` proxy beside `cmac.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
@@ -45,47 +45,117 @@ fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
 }
 
-fn find_mfg_dll() -> Option<PathBuf> {
+/// The unlocker to load: `CMAC_MFG_UNLOCKER_DLL` as named (loaded whatever
+/// else is set, as before), else with `CMAC_MFG_UNLOCKER=1` the first one
+/// `cmac_gpu::streamline::mfg_unlocker_path` finds (Universal MFG-Unlocker's
+/// `MFGUnlocker.dll` or the older `winmm.dll`, in `mfg\` beside cmac,
+/// `%LOCALAPPDATA%\cmac\mfg`, `%LOCALAPPDATA%\darner\mfg`, or where the
+/// Mudskipper launcher's Ready Check installs it; 2026-12-19: only
+/// `winmm.dll` was looked for, so the launcher's copy was never loaded).
+/// The second is the explicit path: no other check applies to it.
+fn find_mfg_dll() -> Option<(PathBuf, bool)> {
     if let Some(explicit) = std::env::var_os("CMAC_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
     {
-        return Some(explicit);
+        return Some((explicit, true));
     }
     let enabled = std::env::var("CMAC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1");
     if !enabled {
         return None;
     }
-    let mut candidates = Vec::new();
-    // (Tidied for the code checker, 2026-12-07: same behaviour.)
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(bin_dir) = exe.parent() {
-            candidates.push(bin_dir.join("mfg").join("winmm.dll"));
-            if let Some(root) = bin_dir.parent() {
-                candidates.push(root.join("mfg").join("winmm.dll"));
+    cmac_gpu::streamline::mfg_unlocker_path().map(|p| (p, false))
+}
+
+/// The MFG Unlocker's overlay settings, beside the working directory
+/// (vodka 0.7.7, `process/runtimes.rs`).
+const MFG_UI_INI: &str = "RTX40MFG-UI.ini";
+
+/// `text` (an `RTX40MFG-UI.ini`) with `[Overlay] FirstLaunchMenuShown=1`, so
+/// the unlocker does not open its menu over the game on the first start, or
+/// `None` when it already says so. Players still open it with its hotkey.
+/// From vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later), its
+/// `mfg_menu_marked_seen`, 2026-12-19.
+fn mfg_menu_marked_seen(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut section = String::new();
+    let mut overlay_end = None;
+    for (i, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed.to_ascii_lowercase();
+            continue;
+        }
+        if section == "[overlay]" {
+            overlay_end = Some(i + 1);
+            if let Some((key, value)) = trimmed.split_once('=')
+                && key.trim().eq_ignore_ascii_case("FirstLaunchMenuShown")
+            {
+                if value.trim() == "1" {
+                    return None;
+                }
+                *line = "FirstLaunchMenuShown=1".to_owned();
+                return Some(lines.join("\r\n") + "\r\n");
             }
         }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        candidates.push(local.join("cmac").join("mfg").join("winmm.dll"));
-        candidates.push(local.join("darner").join("mfg").join("winmm.dll"));
     }
-    candidates.into_iter().find(|p| p.is_file())
+    match overlay_end.or_else(|| lines.iter().position(|l| l.trim().eq_ignore_ascii_case("[overlay]")).map(|i| i + 1)) {
+        Some(at) => lines.insert(at, "FirstLaunchMenuShown=1".to_owned()),
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[Overlay]".to_owned());
+            lines.push("FirstLaunchMenuShown=1".to_owned());
+        }
+    }
+    Some(lines.join("\r\n") + "\r\n")
+}
+
+/// Keeps the unlocker's first-start menu closed (vodka's
+/// `mark_mfg_menu_seen`): a file that cannot be read as text is left as it is.
+fn mark_mfg_menu_seen() {
+    let Ok(ini) = std::env::current_dir().map(|d| d.join(MFG_UI_INI)) else { return };
+    let text = match std::fs::read_to_string(&ini) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            tracing::warn!(path = %ini.display(), %error, "MFG Unlocker: its settings could not be read");
+            return;
+        }
+    };
+    if let Some(seen) = mfg_menu_marked_seen(&text)
+        && let Err(error) = std::fs::write(&ini, seen)
+    {
+        tracing::warn!(path = %ini.display(), %error, "MFG Unlocker: its settings could not be written");
+    }
 }
 
 /// Loads MFG Unlocker before D3D12 / Streamline initialization when requested.
+/// A third-party program, loaded only when asked for. Since 2026-12-19 (as
+/// vodka 0.7.7 loads it) only with Streamline's frame generation and not
+/// beside the DLSS INT8 runtime's frame generation, unless named by
+/// `CMAC_MFG_UNLOCKER_DLL`.
 pub fn load_mfg() {
-    let Some(dll) = find_mfg_dll() else {
+    let Some((dll, explicit)) = find_mfg_dll() else {
         if std::env::var("CMAC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
             tracing::warn!(
-                "CMAC_MFG_UNLOCKER=1 set, but winmm.dll was not found in mfg\\, %LOCALAPPDATA%\\cmac\\mfg\\, or %LOCALAPPDATA%\\darner\\mfg\\"
+                "CMAC_MFG_UNLOCKER=1 set, but neither MFGUnlocker.dll nor winmm.dll was found in mfg\\, %LOCALAPPDATA%\\cmac\\mfg\\, %LOCALAPPDATA%\\darner\\mfg\\ or %LOCALAPPDATA%\\mudskipper\\components\\mfg\\"
             );
         }
         return;
     };
+    if !explicit && let Some(why) = cmac_gpu::streamline::mfg_unlocker_refused() {
+        tracing::info!(path = %dll.display(), "MFG Unlocker: not loaded: {why}");
+        eprintln!("MFG Unlocker not loaded: {why}.");
+        return;
+    }
+    mark_mfg_menu_seen();
     match load_library(&dll) {
         Ok(()) => {
             MFG_LOADED.store(true, Ordering::Relaxed);
-            tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
+            cmac_gpu::streamline::note_mfg_unlocker_loaded();
+            tracing::info!(path = %dll.display(), "MFG Unlocker loaded (third-party; Backspace opens its menu)");
             eprintln!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display());
         }
         Err(code) => {
@@ -243,3 +313,24 @@ fn load_winmm(_host_name: Option<&str>) {}
 #[cfg(windows)]
 #[path = "../../../../../apps/mudskipper/src/vise.rs"]
 mod vise;
+
+#[cfg(test)]
+mod tests {
+    use super::mfg_menu_marked_seen;
+
+    /// vodka's: the first-start menu marked seen in an empty file, in an
+    /// `[Overlay]` section that says otherwise, and left where it says so.
+    #[test]
+    fn the_unlockers_first_menu_is_marked_seen() {
+        assert_eq!(mfg_menu_marked_seen("").as_deref(), Some("[Overlay]\r\nFirstLaunchMenuShown=1\r\n"));
+        assert_eq!(
+            mfg_menu_marked_seen("[Overlay]\nFirstLaunchMenuShown=0\n[Keys]\nMenu=8\n").as_deref(),
+            Some("[Overlay]\r\nFirstLaunchMenuShown=1\r\n[Keys]\r\nMenu=8\r\n")
+        );
+        assert_eq!(mfg_menu_marked_seen("[overlay]\nFirstLaunchMenuShown = 1\n"), None);
+        assert_eq!(
+            mfg_menu_marked_seen("[Overlay]\nScale=1\n").as_deref(),
+            Some("[Overlay]\r\nScale=1\r\nFirstLaunchMenuShown=1\r\n")
+        );
+    }
+}

@@ -17,6 +17,7 @@ use mudskipper_core::i18n::text as t;
 
 use super::super::super::choices::{Choices, GRAPHICS, Maker, PROFILE_SCALES, RT_LEVELS};
 use super::super::super::cmac::experimental::{self, Sub};
+use super::super::super as launcher;
 use super::super::profiles;
 use super::super::{What, choose, switch_of, values};
 use super::{Kind, kind_of};
@@ -168,12 +169,9 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "menu.choice.auto"), ("4", "4"), ("6", "6"), ("8", "8")] },
     KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "menu.choice.auto"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
     KeyRow { key: "CMAC_DSTORAGE_CACHE_GB", label: "Load cache size", help: "Disk space kept for decoded game data between runs.", values: &[("", "menu.choice.auto"), ("2", "2 GB"), ("4", "4 GB"), ("8", "8 GB"), ("16", "16 GB")] },
-    KeyRow {
-        key: "CMAC_MFG_UNLOCKER",
-        label: "Frame generation unlocker",
-        help: "Loads a third-party unlocker (mfg\\winmm.dll) for 3x and 4x on older RTX cards. Use at your own risk.",
-        values: &[("", "launcher.value.off"), ("1", "launcher.value.on")],
-    },
+    // (`CMAC_MFG_UNLOCKER`'s typed row left on 2026-12-19 for the unlocker's
+    // own row, `What::MfgUnlocker`: CMAC looked only for `mfg\winmm.dll`, so
+    // Ready Check's copy was never loaded.)
 ];
 
 /// The row of `key`.
@@ -212,6 +210,13 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         if rtx {
             add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
         }
+        // The optional components' rows (2026-12-19, the components audit),
+        // greyed until Ready Check installs each: DLSS INT8 with the DLSS
+        // rows, then frame generation's backend, the unlocker and XeSS's.
+        if rtx {
+            add(Group::Upscaling, &[Row(What::Int8), Row(What::FgBackend), Row(What::MfgUnlocker)]);
+        }
+        add(Group::Upscaling, &[Row(What::XessFg)]);
     } else {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Framegen), Row(What::FramegenTimes), Row(What::FramegenTarget), Row(What::Cap)]);
     }
@@ -267,8 +272,10 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Advanced, &[Key("CMAC_SHARPENER"), Key("CMAC_MIP_BIAS"), Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_DSTORAGE_CACHE_GB")]);
         add(Group::Advanced, &[Id::Start("stream_budget"), Id::Start("card_budget")]);
         add(Group::Advanced, &experimental::PICTURE.iter().map(|f| Id::Ini(f.key)).collect::<Vec<_>>());
+        // (The unlocker's typed switch left for its own row in Upscaling,
+        // 2026-12-19.)
         if rtx {
-            add(Group::Advanced, &[Key("CMAC_MFG_UNLOCKER"), Row(What::DlssFiles)]);
+            add(Group::Advanced, &[Row(What::DlssFiles)]);
         }
     } else {
         add(Group::Advanced, &[Row(What::Fast), Row(What::Stream), Row(What::Soft), Row(What::Log), Row(What::GpuOpt)]);
@@ -569,7 +576,57 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         .to_owned(),
         Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
-        Id::Key("CMAC_MFG_UNLOCKER") if at == 1 => "Needs the unlocker's winmm.dll in the mfg folder.".to_owned(),
+        // The optional components' rows (2026-12-19): what is missing first.
+        Id::Row(What::XessFg) => {
+            if launcher::addons::installed("xess").is_none() {
+                "Install Intel XeSS in Ready Check > Components to use it."
+            } else if c.fsr == 0 {
+                "Needs an upscaler: it takes its inputs from it."
+            } else if c.xess_fg == 0 {
+                "Intel's frame generator is not used."
+            } else {
+                "Intel's frame generator in place of the one above; adds a little delay."
+            }
+            .to_owned()
+        }
+        Id::Row(What::FgBackend) => {
+            if launcher::addons::installed("streamline").is_none() {
+                "Install NVIDIA Streamline in Ready Check > Components to use it."
+            } else if c.fg_backend == 0 {
+                "CMAC paces DLSS's generated frames itself."
+            } else {
+                "NVIDIA Streamline presents and paces DLSS's generated frames."
+            }
+            .to_owned()
+        }
+        Id::Row(What::MfgUnlocker) => {
+            if !launcher::cmac::this_card_takes_mfg_unlocker() {
+                "An RTX 50 card generates up to 4x itself."
+            } else if launcher::addons::installed("mfg").is_none() {
+                "Install the MFG Unlocker in Ready Check > Components to use it."
+            } else if c.fg_backend != 1 || launcher::addons::installed("streamline").is_none() {
+                "Works only with Streamline as the frame generation backend."
+            } else if c.mfg_unlocker {
+                "Third-party, at your own risk: DLSS frame generation up to 4x."
+            } else {
+                "Third-party, at your own risk. Not loaded."
+            }
+            .to_owned()
+        }
+        Id::Row(What::Int8) => {
+            if launcher::cmac::this_card_runs_dlss_g() {
+                "For RTX 20 and 30 cards only."
+            } else if launcher::addons::installed("dlss-int8").is_none() {
+                "Install DLSS INT8 in Ready Check > Components to use it."
+            } else if !(c.fsr != 0 && c.uses_dlss()) {
+                "Needs DLSS upscaling."
+            } else if c.int8 == 0 {
+                "DLSS as NVIDIA ships it."
+            } else {
+                "DLSS on the community INT8 runtime: quicker on RTX 20 and 30."
+            }
+            .to_owned()
+        }
         Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
         _ => return None,
     })

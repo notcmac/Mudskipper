@@ -185,7 +185,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // NVIDIA card since 2026-12-09, cmac's menu decides).
             // 2026-12-18: display the filter beside the sharpening amount,
             // and keep native anti-aliasing with the image reconstruction options.
-            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+fsr_version", "neural_rendering", "neural_rendering_scale"]),
+            // 2026-12-19: DLSS INT8 (RTX 20/30) with the other DLSS rows; cmac
+            // shows it only where its runtime is installed.
+            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8", "+fsr_version", "neural_rendering", "neural_rendering_scale"]),
             // The frames rows on the Upscaling page (2026-12-09, the user: "put
             // all of the frames section in upscaling"), multi-frame generation
             // on RTX 30/40 under the frame generator with no heading of its own
@@ -193,7 +195,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // ("remove frame gen pacing").
             // 2026-12-18: the existing XeSS FG path owns its swap chain
             // from startup and has a separate multiplier.
-            ("look.section.generation", &["frame_generation", "frame_generator", "+xess_fg", "+mfg_unlocker"]),
+            // 2026-12-19: Streamline's backend shown again, under the frame
+            // generator, where its folder is there (cmac's menu decides).
+            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+xess_fg", "+mfg_unlocker"]),
             // AMD Anti-Lag 2 beside Reflex (2026-12-10, cmac on an AMD card; as
             // upstream LarpCity's AMD releases place it). Not shown on an NVIDIA
             // card: cmac's menu decides, as for the FSR version.
@@ -215,9 +219,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
 /// 2026-12-18: keep obsolete menu controls hidden. The experimental page
 /// includes all writable fields in vodka v0.7.7, including the four whose
 /// effect cannot be verified. Their descriptions flag the missing readers.
+// (`+fg_backend` shown again on 2026-12-19, where Streamline is installed.)
 pub const HIDDEN: &[&str] = &[
     "*style",
-    "+fg_backend",
 ];
 // ------------------------------------------------ the Graphics page's simple view (2026-12-13)
 //

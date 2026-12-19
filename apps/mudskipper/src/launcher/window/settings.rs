@@ -870,7 +870,9 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
             }
         }
         // (Reflex and AMD Anti-Lag 2 are in the F1 menu too, 2026-12-08 and 2026-12-10.)
-        What::Cap | What::AntiLag | What::Reflex => more.push(shared),
+        // (DLSS 5 and the optional components' rows too, 2026-12-19: F1's
+        // Upscaling start rows.)
+        What::Cap | What::AntiLag | What::Reflex | What::Neural | What::XessFg | What::FgBackend | What::MfgUnlocker | What::Int8 => more.push(shared),
         What::FramegenTimes | What::FramegenTarget => {
             more.push(if c.series_s { series_x } else { (t("launcher.meta.requires"), t("launcher.meta.needs_fg").to_owned(), SUBTEXT) });
         }

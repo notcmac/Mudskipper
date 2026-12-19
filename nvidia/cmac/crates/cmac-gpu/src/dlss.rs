@@ -1072,6 +1072,9 @@ fn preset_name(preset: u32) -> String {
 pub fn prepare() -> Result<String, String> {
     let _zone = cmac_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
+    // The DLSS INT8 runtime for RTX 20 and 30 (`CMAC_DLSS_INT8`; vodka 0.7.7,
+    // 2026-12-19): loaded before NGX starts, or not at all.
+    crate::streamline::load_dlss_int8();
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;

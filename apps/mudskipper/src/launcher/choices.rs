@@ -214,6 +214,31 @@ pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "Hi
 /// `neural_rendering_scale` rows by the same words.
 pub(super) const NEURAL: [(&str, &str); 5] = [("off", "Off"), ("100%", "On, full size"), ("75%", "On, 75%"), ("50%", "On, 50%"), ("25%", "On, 25%")];
 
+/// Intel XeSS frame generation where the NVIDIA engine plays (`nv_xess_fg`;
+/// 2026-12-19, the components audit): off, or 2x to 4x, with the XeSS
+/// component from Ready Check. F1's `xess_fg` start row by the same words.
+pub(super) const XESS_FG: [(&str, &str); 4] = [("0", "Off"), ("2", "2x"), ("3", "3x"), ("4", "4x")];
+
+/// Who presents DLSS frame generation's frames on an RTX card
+/// (`nv_fg_backend`; 2026-12-19): CMAC's own pacer, or NVIDIA Streamline
+/// with the Streamline component from Ready Check. F1's `fg_backend` start
+/// row by the same words.
+pub(super) const FG_BACKEND: [(&str, &str); 2] = [("ngx", "CMAC"), ("streamline", "Streamline")];
+
+/// DLSS INT8 acceleration on an RTX 20 or 30 card (`nv_dlss_int8`;
+/// 2026-12-19, ported from vodka 0.7.7's `dlssInt8`): off, or the model and
+/// the precision the INT8 runtime runs DLSS with. F1's `dlss_int8` start row
+/// and `CMAC_DLSS_INT8` by the same words.
+pub(super) const INT8: [(&str, &str); 7] = [
+    ("off", "Off"),
+    ("auto-precision", "Auto, precision"),
+    ("auto-performance", "Auto, performance"),
+    ("m-int8", "Preset M, precision"),
+    ("m-perf", "Preset M, performance"),
+    ("l-int8", "Preset L, precision"),
+    ("l-perf", "Preset L, performance"),
+];
+
 /// Sharpening of the upscaled picture where the NVIDIA engine (cmac) plays
 /// (its `upscaler_sharpening`, kept in the launcher's own file as
 /// `nv_sharpen`): the value, then its name. Off by default, as the game.
@@ -286,6 +311,14 @@ pub(super) struct Choices {
     pub sharpen: usize,
     /// DLSS 5 neural rendering ([`NEURAL`]): 0 off.
     pub neural: usize,
+    /// XeSS frame generation ([`XESS_FG`]): 0 off.
+    pub xess_fg: usize,
+    /// DLSS frame generation's presenter ([`FG_BACKEND`]): 0 CMAC's own.
+    pub fg_backend: usize,
+    /// The third-party MFG Unlocker with Streamline's frame generation.
+    pub mfg_unlocker: bool,
+    /// DLSS INT8 acceleration ([`INT8`]): 0 off.
+    pub int8: usize,
     /// Draw distance ([`DRAW`]): 1, High, by default.
     pub draw: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
@@ -638,6 +671,10 @@ impl Default for Choices {
             output: 0,
             sharpen: 0,
             neural: 0,
+            xess_fg: 0,
+            fg_backend: 0,
+            mfg_unlocker: false,
+            int8: 0,
             draw: 1,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
@@ -937,6 +974,11 @@ impl Choices {
         // AMD engine's, which has none since).
         c.draw = own.get("nv_draw").and_then(|v| DRAW.iter().position(|(k, _)| k == v)).unwrap_or(c.draw);
         c.neural = own.get("nv_neural").and_then(|v| NEURAL.iter().position(|(k, _)| k == v)).unwrap_or(c.neural);
+        // The optional components' rows (2026-12-19, the components audit).
+        c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
+        c.fg_backend = own.get("nv_fg_backend").and_then(|v| FG_BACKEND.iter().position(|(k, _)| k == v)).unwrap_or(c.fg_backend);
+        c.mfg_unlocker = on("nv_mfg_unlocker", c.mfg_unlocker);
+        c.int8 = own.get("nv_dlss_int8").and_then(|v| INT8.iter().position(|(k, _)| k == v)).unwrap_or(c.int8);
         c.sharpen = own.get("nv_sharpen").and_then(|v| SHARPEN.iter().position(|(k, _)| k == v)).unwrap_or(c.sharpen);
         c.antilag = own.get("amd_antilag").map_or(c.antilag, |v| v.trim() == ANTILAG[1].0);
         c.perf_overlay = own.get("nv_perf_overlay").and_then(|v| PERF_OVERLAY.iter().position(|(k, ..)| k == v)).unwrap_or(c.perf_overlay);
@@ -1074,6 +1116,11 @@ impl Choices {
             // Cmac's sharpening (2026-12-13).
             ("nv_sharpen", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0),
             ("nv_neural", NEURAL[self.neural.min(NEURAL.len() - 1)].0),
+            // The optional components' rows (2026-12-19).
+            ("nv_xess_fg", XESS_FG[self.xess_fg.min(XESS_FG.len() - 1)].0),
+            ("nv_fg_backend", FG_BACKEND[self.fg_backend.min(FG_BACKEND.len() - 1)].0),
+            ("nv_mfg_unlocker", bit(self.mfg_unlocker)),
+            ("nv_dlss_int8", INT8[self.int8.min(INT8.len() - 1)].0),
             ("nv_draw", DRAW[self.draw.min(DRAW.len() - 1)].0),
             // AMD Anti-Lag 2 where cmac plays on an AMD card (2026-12-10).
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
@@ -1808,6 +1855,10 @@ mod tests {
             output: 3,
             sharpen: 3,
             neural: 0,
+            xess_fg: 2,
+            fg_backend: 1,
+            mfg_unlocker: true,
+            int8: 3,
             draw: 1,
             cap: "16.667".into(),
             series_s: true,
