@@ -651,9 +651,9 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Row(What::Reflex) => if c.reflex > 0 { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
         Id::Row(What::AntiLag) => if c.antilag { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
         Id::Row(What::Draw) => match c.draw {
-            0 => "The game's own console distances: the most pop-in.",
-            1 => "Trees, grass, cars and props keep their detail further out: much less pop-in.",
-            _ => "The furthest detail: the least pop-in, at a cost in frame rate.",
+            0 => "The game's own distances, which its streaming is tuned for (the default).",
+            1 => "Trees, grass, cars and props keep their detail further out, with more for the game to stream.",
+            _ => "The furthest detail and the most to stream, at a cost in frame rate.",
         }
         .to_owned(),
         // (What is missing first, as the other components' rows: 2026-12-19.)
