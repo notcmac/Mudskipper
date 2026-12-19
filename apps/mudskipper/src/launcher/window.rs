@@ -550,6 +550,9 @@ struct CompileUi {
 }
 
 /// A start waiting for the answer to the compile-before-play question.
+/// (Since 2026-12-19 Play prepares everything without asking, `act`; the
+/// question's drawing and answers stay, tested, until they are taken out.)
+#[cfg_attr(not(test), allow(dead_code))]
 struct Asking {
     question: compile::Question,
     choices: Choices,
@@ -3185,72 +3188,29 @@ fn act(window: HWND, what: What) {
     // fits in this PC's memory; where it does not (cmac failed at the
     // commit limit compiling ~9,000 in the game, 2026-12-05) they still run,
     // and PLAY NOW starts the game as soon as the rest fits.
+    // 2026-12-19, the owner: "When we click play, it does all of its
+    // pipelines and shaders ... We cannot compile pipelines in game." Play
+    // makes every pipeline and shader before the game, on both engines,
+    // whatever "Always compile pipelines before playing" says (that switch
+    // now only keeps the start screen's input held while the few kept in
+    // memory are loaded). No question and no offer stands between Play and
+    // that: a player's "Not now" (or the first start's "No") left CMAC's
+    // passes out, and on 2026-12-18 a friend's RTX 5080 then remade 83,548
+    // pipelines at the game's menu for four and a half minutes, with hitches
+    // in play after. Only Play settings' explicit "Play now" leaves them out.
+    if jobs.contains(&Job::Play) && how == Some(play_menu::NOW) {
+        if cmac_plays(window) && !BUSY.load(Ordering::Acquire) {
+            PLAY_NOW.store(true, Ordering::Release);
+        }
+        return start(window, jobs, c);
+    }
     if jobs.contains(&Job::Play)
         && let Some(question) = compile_question(&c, with(|s| s.cache).unwrap_or(CacheHealth::Checking))
     {
-        // (Prepare and play from Play settings: this start alone, 2026-12-18.)
-        if c.compile_first || how == Some(play_menu::PREPARE) {
-            return compile_first(window, question.engine, jobs, c);
-        }
-        // (Play now from Play settings: as the question's Play now.)
-        if how == Some(play_menu::NOW) {
-            if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
-                PLAY_NOW.store(true, Ordering::Release);
-            }
-            return start(window, jobs, c);
-        }
-        // The NVIDIA engine with the switch off asks whether to turn it on
-        // (2026-12-12, the user: "when using nvidia engine change it so when
-        // you click play if always complie pipelines is off that it prompts
-        // you if you want it on or not, nice simply promt in same style and
-        // format as launcher itself"): Turn it on keeps the switch on and
-        // compiles first; Not now plays as the switch off always did (below,
-        // in `answer`). Not while a job runs (Play is CANCEL then).
-        // Both engines since 2026-12-13 (the user: "change laucnher so when
-        // complie all pipelines isnt turned on it will prompt you to enable
-        // complile all before playing"): Mudskipper's engine (AMD) asks too,
-        // its Turn it on the shaders and every known pipeline first. (The
-        // Play now that followed for cmac went with it: it was only reached
-        // while a job ran, where it was never set.)
-        if !BUSY.load(Ordering::Acquire) {
-            with(|s| {
-                s.compile.explain = false;
-                s.compile.asking = Some(Asking { question, choices: c, jobs, offer: true });
-            });
-            again(window);
-            return;
-        }
+        return compile_first(window, question.engine, jobs, c);
     }
-    // 2026-12-17. On a clean install there is no measured count to
-    // populate the usual question. Explain the option before starting.
-    if jobs.contains(&Job::Play) && !c.compile_first && cmac_plays(window)
-        && !BUSY.load(Ordering::Acquire)
-    {
-        // 2026-12-17. On a first launch there is no measured recipe count.
-        // Say where to change this later, using the visible navigation names.
-        match how {
-            Some(play_menu::PREPARE) => return compile_first(window, compile::Engine::Cmac, jobs, c),
-            Some(_) => {
-                PLAY_NOW.store(true, Ordering::Release);
-                return start(window, jobs, c);
-            }
-            None => {}
-        }
-        let prompt = format!("{}\n\n{} > {} > {}", t("launcher.hub.compile"),
-            t("launcher.nav.settings"), t("launcher.hub.advanced"), t("launcher.compile_first.label"));
-        match hub::question(window, &prompt, MB_YESNOCANCEL) {
-            IDYES => {
-                c.compile_first = true;
-                show(window, c.clone());
-                saved(window);
-                return compile_first(window, compile::Engine::Cmac, jobs, c);
-            }
-            // 2026-12-17. Declining must not start a hidden discovery.
-            // Known large counts have already taken the memory-aware offer.
-            IDNO => PLAY_NOW.store(true, Ordering::Release),
-            _ => return,
-        }
-    }
+    // (Cmac's start runs its passes itself, `cmac::preload`, a first start's
+    // discovery included; few or none left, they end at once.)
     start(window, jobs, c);
 }
 

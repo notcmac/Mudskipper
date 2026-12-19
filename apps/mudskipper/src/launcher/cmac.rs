@@ -1798,8 +1798,10 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
         shader_heap(cmac, &mut out, window);
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
-    // The passes' bar is taken down, whatever they came to.
+    // The passes' bar is taken down, whatever they came to, and their
+    // countdown ended, what it learnt of this PC kept.
     super::window::progress(window, None);
+    super::countdown::end();
     if !prepared? {
         return Ok(super::CANCELLED_CODE);
     }
@@ -1818,19 +1820,30 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // before vodka b419376); a press there shows the engine's "compile all"
     // notice (`cmac_gpu::pipeline::start_pressed_while_held`). Off, as before.
     // Either one in Extra still wins.
+    // 2026-12-19, the owner: "We cannot compile pipelines in game." Beside
+    // the game (`CMAC_PLAY_COMPILE`) only after an explicit Play now; after
+    // the passes (or Fast, or passes that could make no more) whatever is
+    // left is made before the world with every worker, the title waiting at
+    // its render phases ([`start_switch`]).
     let made_in_game = MADE_IN_GAME.swap(false, std::sync::atomic::Ordering::AcqRel);
-    let (name, value) = compile_switch(c.compile_first);
-    if !env.contains_key(name) {
-        env.insert(name.to_owned(), value.to_owned());
-        if c.compile_first {
-            writeln!(
-                out,
-                "compile all    {name}={value}: the start screen waits until every pipeline is made (a press says why){}",
-                if made_in_game { "; the rest is made at the game's menu (PLAY NOW)" } else { "" }
-            )?;
-        } else {
-            writeln!(out, "play compile   {name}={value}: the rest is made beside the game, its controls not held")?;
+    match start_switch(c.compile_first, made_in_game) {
+        Some((name, value)) if !env.contains_key(name) => {
+            env.insert(name.to_owned(), value.to_owned());
+            if c.compile_first {
+                writeln!(
+                    out,
+                    "compile all    {name}={value}: the start screen waits until every pipeline is made (a press says why){}",
+                    if made_in_game { "; the rest is made at the game's menu (PLAY NOW)" } else { "" }
+                )?;
+            } else {
+                writeln!(out, "play compile   {name}={value}: the rest is made beside the game (Play now was chosen)")?;
+            }
         }
+        Some(_) => {}
+        None => writeln!(
+            out,
+            "prepared       nothing is made beside the game: any pipeline left is made before its world, with every worker"
+        )?,
     }
     // 2026-12-17. Lazy creation applies only to actual play. A full pass
     // must still record and build the complete known pipeline set.
@@ -1853,6 +1866,10 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let spawned = cmd.spawn();
     super::window::progress(window, None);
     let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+    // The game writes CMAC's warm manifest for this profile as it runs
+    // ([`MANIFEST_PROFILE`], 2026-12-19).
+    let pipelines = own.join("cache").join("pipelines");
+    manifest_now_for(&pipelines, &format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, &own)));
     // Open while the game runs, closed when it ends: the same as on
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
     // (With cmac's process, for the fish's glow, 2026-12-12.)
@@ -2070,6 +2087,77 @@ pub(super) fn compile_switch(compile_first: bool) -> (&'static str, &'static str
     if compile_first { ("CMAC_STARTUP_INPUT", "0") } else { ("CMAC_PLAY_COMPILE", "1") }
 }
 
+/// The switch the game's start gets (2026-12-19): [`compile_switch`]'s held
+/// start screen with "Always compile pipelines before playing" on; the
+/// rest made beside the game (`CMAC_PLAY_COMPILE=1`) only where Play now
+/// left the passes out (`made_in_game`, [`MADE_IN_GAME`]); else none: the
+/// engine's default, its menu answering while the title waits at its render
+/// phases for anything left, made with every worker. Before this a prepared
+/// start without that switch still got `CMAC_PLAY_COMPILE=1`, and what was
+/// kept in memory at the start was made beside the world by two workers.
+fn start_switch(compile_first: bool, made_in_game: bool) -> Option<(&'static str, &'static str)> {
+    if compile_first || made_in_game { Some(compile_switch(compile_first)) } else { None }
+}
+
+/// What [`preload`] has to do for `c`, before it begins (2026-12-19, for
+/// [`super::countdown`]): the shader stage (`shaders`, from
+/// [`preparation::shader_stage`]), and the pipelines a pass goes through
+/// unless their mark covers them, as [`preload`] decides, with those of them
+/// that have no blob on disk.
+fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, force: bool) -> super::countdown::Plan {
+    let workers = std::thread::available_parallelism().map_or(4, |n| (n.get() * 3 / 4).max(1));
+    let pipelines = own.join("cache").join("pipelines");
+    let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
+    let fast = c.maker == Maker::NvidiaRtx && c.prepare_mode == 2;
+    let blobs = blob_count(&pipelines);
+    let mark_path = pipelines.join(format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, own)));
+    let now = Mark::now(cmac, c.maker, listed, blobs);
+    let covered = !force
+        && manifest_is_for(&pipelines, &mark_name(&mark_path))
+        && std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t)).is_some_and(|done| done.covers(&now));
+    let (all, missing) = if fast || covered { (0, 0) } else { pipelines_to_go(listed, blobs) };
+    super::countdown::Plan { shaders, pipelines: all, missing, workers }
+}
+
+/// The file in CMAC's pipeline folder naming the graphics profile (its
+/// pipeline mark's name) CMAC's warm manifest was last written for
+/// (2026-12-19). The marks are one a profile, the manifest one for all:
+/// written by every pass and every game for the switches it ran with (the
+/// engine's `pipeline/manifest.rs`). So after Play on profile A, then B,
+/// A's mark still covered A while the manifest was B's, and A's game threw
+/// it away and described every listed pipeline again at its menu (a
+/// friend's 83,548 in four and a half minutes, 2026-12-18).
+const MANIFEST_PROFILE: &str = "warm-manifest-profile.txt";
+
+/// A pipeline mark's file name, which names its profile.
+fn mark_name(mark_path: &Path) -> String {
+    mark_path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether CMAC's warm manifest was last written for `profile` ([`MANIFEST_PROFILE`]);
+/// where it is not known (a launcher before 2026-12-19), it is taken to be.
+fn manifest_is_for(pipelines: &Path, profile: &str) -> bool {
+    std::fs::read_to_string(pipelines.join(MANIFEST_PROFILE)).map_or(true, |text| text.trim() == profile)
+}
+
+/// CMAC's warm manifest was written for `profile` (a pass ended, or a game).
+fn manifest_now_for(pipelines: &Path, profile: &str) {
+    if let Err(error) = std::fs::write(pipelines.join(MANIFEST_PROFILE), profile) {
+        tracing::warn!("The warm manifest's profile was not kept ({error})");
+    }
+}
+
+/// The pipelines a pass goes through for a list of `listed` bytes, and of
+/// them those without a blob of `blobs` on disk ([`LISTED_EACH`] bytes each;
+/// a first start, with no list yet, has its discovery's, about 60,000).
+fn pipelines_to_go(listed: u64, blobs: u64) -> (u64, u64) {
+    if listed == 0 {
+        return (60_000, 60_000);
+    }
+    let all = (listed / LISTED_EACH).max(1);
+    (all, all.saturating_sub(blobs))
+}
+
 /// Set where [`preload`] leaves the rest to the game (no passes, or PLAY
 /// NOW): the run then plays while compiling (2026-12-07). (Since 2026-12-13
 /// only with "Always compile pipelines before playing" off; on, it only names
@@ -2105,6 +2193,10 @@ fn preload(
     // shader job fails, keep every valid cache entry and allow the ordinary
     // pipeline path to recover. Fast intentionally leaves PSOs to loading.
     let offline = c.maker == Maker::NvidiaRtx;
+    // 2026-12-19. One countdown for all of it, the work known before it
+    // begins (`super::countdown`; ended by the caller, `play` or `warm`).
+    let shader_stage = if offline { preparation::shader_stage(cmac, c, own, force) } else { None };
+    super::countdown::begin(own, countdown_plan(cmac, c, own, shader_stage, force));
     if offline {
         match preparation::shaders(cmac, c, own, env, window, force) {
             Ok(true) => writeln!(out, "preload        shader pass ready for this graphics profile")?,
@@ -2116,6 +2208,7 @@ fn preload(
             Err(error) => writeln!(out, "preload        shader pass incomplete ({error:#}), missing entries remain for the pipeline compiler")?,
         }
         if c.prepare_mode == 2 {
+            super::countdown::with(|cd, _| cd.pipelines_skipped());
             writeln!(out, "preload        Fast selected, pipelines will be made at load")?;
             return Ok(true);
         }
@@ -2127,9 +2220,18 @@ fn preload(
     let blobs = || blob_count(&pipelines);
     let now = Mark::now(cmac, c.maker, listed(), blobs());
     let done = std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t));
-    if !force && done.as_ref().is_some_and(|done| done.covers(&now)) {
+    let profile = mark_name(&mark_path);
+    let manifest_ours = manifest_is_for(&pipelines, &profile);
+    if !force && manifest_ours && done.as_ref().is_some_and(|done| done.covers(&now)) {
+        super::countdown::with(|cd, _| cd.pipelines_skipped());
         writeln!(out, "preload        made before for this CMAC and driver: none to make")?;
         return Ok(true);
+    }
+    if !manifest_ours {
+        writeln!(
+            out,
+            "preload        CMAC's warm manifest was last written for another graphics profile: described again here, not at the game's menu"
+        )?;
     }
     // (S1.3b, 2026-12-06: say why passes run again where the blobs went.)
     if let Some(done) = done.filter(|done| driver_cache_check() && done.blobs_lost(&now)) {
@@ -2212,6 +2314,7 @@ fn preload(
             cmd.env("CMAC_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+        super::countdown::with(|cd, at| cd.pass_began(at));
         let mut changed = began;
         let mut last_bytes = from;
         super::window::progress(window, Some(super::Progress {
@@ -2321,8 +2424,10 @@ fn preload(
                 preparation::pipeline_banner(&said,elapsed,&mut stage_eta,&mut p);
                 stage_eta.finish();
             }
+            super::countdown::with(|cd, _| cd.pipelines_done(true));
             writeln!(out,"pipeline time  predicted at 10% {:?} s, actual {elapsed:.2} s", stage_eta.predicted)?;
             std::fs::write(&mark_path, Mark::now(cmac, c.maker, listed(), blobs()).text())?;
+            manifest_now_for(&pipelines, &profile);
             return Ok(true);
         }
         // The player closed it: stopped, no other pass and no game. What
@@ -2441,6 +2546,7 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
     super::window::progress(window, None);
+    super::countdown::end();
     // (A PLAY NOW here only ends the passes: no game follows a warm.)
     MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
     Ok(if prepared? { 0 } else { super::CANCELLED_CODE })
@@ -2519,6 +2625,13 @@ struct Mark {
     listed: u64,
     /// Cmac's pipeline blobs on disk (none in older marks).
     blobs: Option<u64>,
+    /// Windows' Direct3D 12 runtime in `System32` (`d3d12.dll` and
+    /// `D3D12Core.dll`: their sizes added, the later time; none in older
+    /// marks). 2026-12-19: cmac's warm manifest is made for one runtime
+    /// (`cmac-gpu` `pipeline/manifest.rs`, its `modules`), so a Windows update
+    /// of it had the game describe every listed pipeline again at its menu
+    /// while this mark still covered them.
+    runtime: Option<(u64, u64)>,
 }
 
 /// Whether `blobs` on disk cover a list of `listed` bytes: about one blob a
@@ -2541,12 +2654,18 @@ impl Mark {
             (bytes.len() as u64, u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default()))
         });
         let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let system32 = system.join("System32");
+        let runtime = ["d3d12.dll", "D3D12Core.dll"]
+            .iter()
+            .map(|name| stamp(&system32.join(name)))
+            .fold((0, 0), |(size, at), (s, t)| (size + s, at.max(t)));
         Mark {
             cmac: hashed,
             hashed: true,
-            driver: stamp(&system.join("System32").join(driver_library(maker))),
+            driver: stamp(&system32.join(driver_library(maker))),
             listed,
             blobs: Some(blobs),
+            runtime: Some(runtime),
         }
     }
 
@@ -2560,6 +2679,9 @@ impl Mark {
         }
         if let Some(blobs) = self.blobs {
             text.push_str(&format!("blobs {blobs}\n"));
+        }
+        if let Some((size, at)) = self.runtime {
+            text.push_str(&format!("runtime {size} {at}\n"));
         }
         text
     }
@@ -2579,6 +2701,7 @@ impl Mark {
             driver: pair("driver")?,
             listed: *fields.get("listed")?.first()?,
             blobs: fields.get("blobs").and_then(|v| v.first().copied()),
+            runtime: pair("runtime"),
         })
     }
 
@@ -2588,8 +2711,11 @@ impl Mark {
     /// the blobs on disk.
     fn covers(&self, now: &Mark) -> bool {
         let same_cmac = if self.hashed && now.hashed { self.cmac == now.cmac } else { self.cmac.0 == now.cmac.0 };
+        // (An older mark, without the runtime, is taken at its word.)
+        let same_runtime = self.runtime.is_none() || now.runtime.is_none() || self.runtime == now.runtime;
         same_cmac
             && self.driver == now.driver
+            && same_runtime
             && (now.listed <= self.listed + PRELOAD_GROWN || now.blobs.is_some_and(|b| covered_by_blobs(now.listed, b)))
             && !(driver_cache_check() && self.blobs_lost(now))
     }
@@ -3333,8 +3459,13 @@ mod tests {
             driver: (9_000_000, 1_760_000_000),
             listed: 38_380_959,
             blobs: Some(61_000),
+            runtime: Some((4_200_000, 1_764_000_000)),
         };
         assert_eq!(Mark::parse(&done.text()), Some(Mark { ..done }));
+        // 2026-12-19: a Windows update of Direct3D 12 needs passes again;
+        // a mark from before the runtime was kept is taken at its word.
+        assert!(!done.covers(&Mark { runtime: Some((4_300_000, 1_766_000_000)), ..done }), "another D3D12 runtime");
+        assert!(Mark { runtime: None, ..done }.covers(&done), "an older mark without the runtime");
         assert!(done.covers(&Mark { listed: 38_380_959 + 1_000, ..done }), "a few new pipelines");
         // A hundred or more new ones: passes again, unless play wrote their
         // blobs (2026-12-06: the passes ran after every session).
@@ -3691,6 +3822,33 @@ mod tests {
         let why = fits(u64::MAX / FRESH_COMMIT, Some(0)).unwrap_err();
         assert!(why.starts_with("Play now is not offered") && why.contains("Compile now"), "{why}");
         assert!(fits(1, None).is_err());
+    }
+
+    /// 2026-12-19: the warm manifest is one for every profile, so a mark
+    /// covers its profile only while the manifest was last written for it.
+    #[test]
+    fn the_warm_manifest_belongs_to_the_profile_that_wrote_it_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = ("preloaded-by-launcher.txt-0-aaaa-", "preloaded-by-launcher.txt-0-bbbb-");
+        assert!(manifest_is_for(tmp.path(), a), "unknown (an older launcher): taken to be");
+        manifest_now_for(tmp.path(), a);
+        assert!(manifest_is_for(tmp.path(), a));
+        manifest_now_for(tmp.path(), b);
+        assert!(!manifest_is_for(tmp.path(), a), "profile B's game wrote it last");
+        assert_eq!(mark_name(&tmp.path().join(b)), b);
+        assert_eq!(pipelines_to_go(LISTED_EACH * 1_000, 400), (1_000, 600));
+        assert_eq!(pipelines_to_go(LISTED_EACH * 1_000, 5_000), (1_000, 0));
+        assert_eq!(pipelines_to_go(0, 0), (60_000, 60_000), "a first start's discovery");
+    }
+
+    /// 2026-12-19: a prepared start makes nothing beside the game; only an
+    /// explicit Play now does, and the held start screen is kept.
+    #[test]
+    fn only_play_now_makes_pipelines_beside_the_game() {
+        assert_eq!(start_switch(false, false), None);
+        assert_eq!(start_switch(false, true), Some(("CMAC_PLAY_COMPILE", "1")));
+        assert_eq!(start_switch(true, false), Some(("CMAC_STARTUP_INPUT", "0")));
+        assert_eq!(start_switch(true, true), Some(("CMAC_STARTUP_INPUT", "0")));
     }
 
     #[test]
