@@ -325,6 +325,28 @@ fn geometry_whole_fits(dedicated_vram: u64) -> bool {
     dedicated_vram >= GEOMETRY_WHOLE_VRAM
 }
 
+/// `CMAC_GEOMETRY_WHOLE` (2026-12-19): `1`/`on` commits streamed geometry's buffers whole on
+/// every card, `0`/`off` tile-maps them on every card that can, unset (or `auto`) goes by the
+/// card's dedicated memory ([`geometry_whole_fits`]). For comparing the two paths on one card:
+/// a card under the threshold tile-maps, and each mapping holds the copy queue behind the
+/// graphics queue (module comment), which a 16 GB card never shows.
+fn geometry_whole_asked(value: Option<&std::ffi::OsStr>) -> Option<bool> {
+    match cmac_core::switch::word_in("CMAC_GEOMETRY_WHOLE", value, &["1", "on", "0", "off", "auto"]) {
+        Some("1" | "on") => Some(true),
+        Some("0" | "off") => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether streamed geometry's buffers are committed whole on a card of `dedicated_vram`
+/// bytes: `CMAC_GEOMETRY_WHOLE` (read once), else by the memory.
+fn geometry_whole(dedicated_vram: u64) -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    ASKED
+        .get_or_init(|| geometry_whole_asked(std::env::var_os("CMAC_GEOMETRY_WHOLE").as_deref()))
+        .unwrap_or_else(|| geometry_whole_fits(dedicated_vram))
+}
+
 impl Sparse {
     /// A reserved buffer of `size` bytes (on `chunk`, whole tiles) starting in `state`, with
     /// unordered access, nothing mapped. `None` below the tiled resources tier its class needs
@@ -339,15 +361,17 @@ impl Sparse {
         // whole when `None` is returned (zero system RAM commit).
         if class == Class::Geometry {
             let vram = host.adapter_memory();
-            if geometry_whole_fits(vram) {
-                static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| {
-                    tracing::info!(
-                        vram_mb = vram >> 20,
-                        "streamed geometry: buffers committed whole in VRAM, not tile-mapped \
-                         (dedicated VRAM >= 14 GiB)"
-                    );
-                });
+            let whole = geometry_whole(vram);
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::info!(
+                    vram_mb = vram >> 20,
+                    whole,
+                    "streamed geometry: buffers committed whole in VRAM where whole, else tile-mapped \
+                     (by dedicated VRAM >= 14 GiB unless CMAC_GEOMETRY_WHOLE says)"
+                );
+            });
+            if whole {
                 return None;
             }
         }
@@ -715,7 +739,21 @@ pub(crate) fn counts(class: Class) -> Counts {
 #[cfg(test)]
 mod span_tests {
     // (2026-12-11, round 3 upstream sync: upstream #5848's wine_no_sparse test joins ours.)
-    use super::{geometry_whole_fits, round_up_to_chunk, span_chunks, tiles_after_copies_for, wine_no_sparse};
+    use super::{geometry_whole_asked, geometry_whole_fits, round_up_to_chunk, span_chunks, tiles_after_copies_for, wine_no_sparse};
+
+    #[test]
+    fn geometry_whole_switch_reads_on_off_and_leaves_the_rest_to_the_card() {
+        use std::ffi::OsStr;
+        for on in ["1", "on", " ON "] {
+            assert_eq!(geometry_whole_asked(Some(OsStr::new(on))), Some(true), "{on:?}");
+        }
+        for off in ["0", "off", "Off"] {
+            assert_eq!(geometry_whole_asked(Some(OsStr::new(off))), Some(false), "{off:?}");
+        }
+        for card in [None, Some(""), Some("auto"), Some("2"), Some("whole")] {
+            assert_eq!(geometry_whole_asked(card.map(OsStr::new)), None, "{card:?}");
+        }
+    }
 
     #[test]
     fn geometry_whole_threshold_includes_16gb_cards_with_os_reserve_and_excludes_12gb() {

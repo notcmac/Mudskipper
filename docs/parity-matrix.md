@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1919 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1336, diagnostic 281, unclassified 0.
+1920 rows: twin 146, counterpart 72, hardware-only 77, engine-specific 1337, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -557,6 +557,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_GAME_DIR` | `CMAC_GAME_DIR` | twin |
 | - | `CMAC_GAME_LANGUAGE` | engine-specific: the language cmac tells the game, Windows' own when unset (cmac-hle kernel.rs, xpackage.rs, vodka 8c65543 |
 | `MUD_GAP_PROBE` | - | diagnostic |
+| - | `CMAC_GEOMETRY_WHOLE` | engine-specific: streamed geometry's buffers committed whole or tile-mapped, by the card's dedicated memory unless 1 or 0 (cmac-gpu sparse.rs, 2026-12-19); cmac only |
 | `MUD_GI_BARRIERS` | - | test, off by default: full waits around the GI chain's dispatches, a full unordered access barrier and an aliasing barrier (no resources) before and after each dispatch of its programs (1: the replaced ray-tracing stages, ScreenProbes, FinalGather, IrradianceCache, Primary_, LightMixer, TemporalResolve, the reflections' resolves; 2: every compute dispatch; 3: as 2 and the drawing queue drained on the CPU before each submission, at most 2 s) (crates/mudskipper-gpu/src/gibarrier.rs, draw.rs, host/cq.rs; 2026-12-11: a race in the black shade with ray tracing on); cmac has no switch of that name (2026-12-11) |
 | - | `CMAC_GI_SLOTS_V1` | engine-specific: internal compile-time DXC define for the optional CMAC_REV7 GI variant, no runtime setting (apps/cmac/build.rs, 2026-12-15) |
 | - | `CMAC_GI_SLOTS_V2` | engine-specific: internal DXC macro for optional Rev 8 GI shaders (2026-12-15) |
