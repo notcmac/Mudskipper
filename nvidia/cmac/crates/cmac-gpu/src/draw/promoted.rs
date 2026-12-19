@@ -577,6 +577,8 @@ impl Bundles {
                 from_cache = n(B_FOUND),
                 built = n(B_MADE),
                 views_copied = n(B_COPIED),
+                views_from_cpu_copy = crate::descriptor::host::bundle_sources().0,
+                views_from_visible_heap = crate::descriptor::host::bundle_sources().1,
                 null_views = n(B_NULL),
                 no_free_run = n(B_REFUSED),
                 uncached = n(B_FRESH),

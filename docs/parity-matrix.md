@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1928 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1337, diagnostic 282, unclassified 0.
+1929 rows: twin 148, counterpart 72, hardware-only 82, engine-specific 1338, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1494,6 +1494,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_SSR_PREPASS_WAVE_WIDE` | engine-specific: the screen-space reflections' two ray pre-passes run wave-wide on 32-lane cards, on unless 0 (cmac-shader by_hash/whole.rs, larpcity forge TallTeezSteez 4579c98b, issue |
 | `MUD_STACKS` | `CMAC_STACKS` | twin |
 | - | `CMAC_STACKS_AT_KILL` | diagnostic |
+| - | `CMAC_STAGED_MIRROR` | engine-specific: on unless 0; staged views are made in a CPU-only copy of their slots and copied to the visible view heap, and bundles of promoted views copy from that copy, not from write-combined memory (cmac-gpu descriptor/stage.rs, from vodka v0.7.7's ViewShadow, GPL-3.0-or-later); cmac only (2026-12-19) |
 | `MUD_STAGE_ADAPT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): the texture pass's time and bytes a frame follow the backlog and the frames' pace, up to three times MUD_TEXTURE_STAGE_MS and MUD_TEXTURE_STAGE_MB with 2,048 slots due while the frames hold their pace, half while a burst lengthens them (not for the slots the title just wrote), and the background's bytes with MUD_TEXTURE_TIERS the same way, on by default since 2026-12-10, 0 as before (in the user's drives the pass's 4 ms, not its bytes, held uploads to 6-7 MB a frame with up to 9,459 slots due; in its A/B with MUD_TEXTURE_TIERS textures due p90 1,126 against 4,946, gray slots where a texture was 19.9 a frame against 24.9, 37.5 fps median against 34.0; recording 2026-12-10-065004); cmac has no switch of that name (2026-12-10) |
 | `MUD_STAGE_BLOCK_MB` | - | engine-specific: the AMD engine's staging blocks of textures (crates/mudskipper-gpu/src/pool.rs, 2026-12-10): their size in MB, a power of two from 4 to 64; 16 by default since 2026-12-10 (0: 64, as before), with ready blocks that hold 128 MB; Test 6 (play-1796883893): staging 768 MB against Test 5's 1,216; Test 7 (the user's drive with the memory set, play-1796885402): the frame rate's median 36.8 against Test 6's 32.3, 76 hitch lines against 548, "texture detail looked nice, black objects and road segments were heavily reduced"; cmac's staging is its own |
 | `MUD_STAGE_BURST` | - | engine-specific: the AMD engine's staging blocks of textures (crates/mudskipper-gpu/src/pool.rs, 2026-12-13, stutter round 2): while the staging is held (over the RAM aim and its cap) 2 empty blocks are still kept ready by the stage ripener, and a taker that must make a block makes it with the staging pool's lock let go; on by default since 2026-12-13 (0 or off: off); cmac's uploads are its own |

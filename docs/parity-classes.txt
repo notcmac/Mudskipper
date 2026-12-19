@@ -1755,3 +1755,4 @@ MUD_FOV engine-specific: places the AMD engine's field-of-view hook (crates/muds
 MUD_SCREEN_EFFECTS engine-specific: places the AMD engine's screen-effects hook (crates/mudskipper-hle/src/screenfx.rs, on unless 0), the F1 vignette, film grain and lens flare rows ported from cmac, which places its hook without a switch (2026-12-18); the other engine has no switch of that name
 CMAC_PRESENT_TIMES diagnostic
 CMAC_GEOMETRY_WHOLE engine-specific: streamed geometry's buffers committed whole or tile-mapped, by the card's dedicated memory unless 1 or 0 (cmac-gpu sparse.rs, 2026-12-19); cmac only
+CMAC_STAGED_MIRROR engine-specific: on unless 0; staged views are made in a CPU-only copy of their slots and copied to the visible view heap, and bundles of promoted views copy from that copy, not from write-combined memory (cmac-gpu descriptor/stage.rs, from vodka v0.7.7's ViewShadow, GPL-3.0-or-later); cmac only (2026-12-19)
