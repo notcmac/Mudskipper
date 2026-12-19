@@ -45,6 +45,9 @@
 //! Its parameter maps are a C++ interface, called through its table of
 //! virtual functions, whose layout is checked at start ([`Layout`]).
 
+/// DLSS 5 neural rendering (vodka 0.7.7, 2026-12-19).
+pub mod nr;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -832,6 +835,11 @@ pub(crate) struct Ngx {
     pub(crate) layout: Layout,
     preset: u32,
     negate_jitter: bool,
+    /// The model folder and the other folders NGX searches, kept apart
+    /// ([`crate::dlss::nr`] checks every copy of its runtime in them; from
+    /// vodka 0.7.7, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-19).
+    pub(crate) model_dir: Option<String>,
+    pub(crate) extra_dirs: Vec<String>,
 }
 
 // SAFETY: function pointers into the core, and plain values.
@@ -936,6 +944,26 @@ pub(crate) fn model_folder() -> Option<String> {
             .filter(|d| d.is_dir())
             .map(|d| d.display().to_string())
     })
+}
+
+/// The folders NGX searches besides the model's: each named once, none the
+/// model's own (vodka 0.7.7's list, 2026-12-19).
+fn extra_folders<const N: usize>(model: Option<&str>, named: [Option<String>; N]) -> Vec<String> {
+    let mut extra: Vec<String> = Vec::new();
+    for folder in named.into_iter().flatten() {
+        let t = folder.trim();
+        if !t.is_empty() && !model.into_iter().chain(extra.iter().map(String::as_str)).any(|d| d.eq_ignore_ascii_case(t)) {
+            extra.push(t.to_owned());
+        }
+    }
+    extra
+}
+
+#[cfg(test)]
+#[test]
+fn extra_folders_skip_the_model_folder_and_repeats() {
+    let got = extra_folders(Some(r"C:\m"), [Some(r"c:\M".into()), Some(r"C:\nr".into()), Some(r"C:\NR".into()), None, Some(" ".into())]);
+    assert_eq!(got, vec![r"C:\nr".to_owned()]);
 }
 
 /// The folder a variable of the value `value` names, without the spaces
@@ -1074,9 +1102,17 @@ pub fn prepare() -> Result<String, String> {
     };
     // The model's folder, searched after the program's own (or `dlss\` beside `cmac.exe`).
     let model = model_folder();
-    // Kept for the run: NGX may look in the folder after init returns.
+    // DLSS 5 neural rendering's signed runtime (`CMAC_NR_PATH`, the
+    // launcher's component folder; 2026-12-19), searched after the model's.
+    let extra_dirs = extra_folders(model.as_deref(), [folder_of(std::env::var("CMAC_NR_PATH").ok())]);
+    // Kept for the run: NGX may look in these folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        model
+            .iter()
+            .chain(&extra_dirs)
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
     );
     let log = std::env::var_os("CMAC_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
@@ -1149,6 +1185,8 @@ pub fn prepare() -> Result<String, String> {
         layout,
         preset,
         negate_jitter,
+        model_dir: model.clone(),
+        extra_dirs,
     });
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, parameter maps with {}{}",

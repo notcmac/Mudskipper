@@ -584,6 +584,7 @@ fn end() {
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     cmac_gpu::pipeline::save_pipeline_cache();
+    cmac_gpu::dlss::nr::clean_exit(0);
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
