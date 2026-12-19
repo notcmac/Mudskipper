@@ -23037,7 +23037,72 @@ fn window_alive(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
 }
 
+/// The visible top-level window of this process the swap chain shows in.
+///
+/// Native mods run in this process too and may make top-level windows of
+/// their own (a trainer's 1x1 menu or ESP overlay). From vodka 0.8.0
+/// (skuza-oss/vodka, GPL-3.0-or-later, 9d732b4, port of #3996 by
+/// @HombaGay420, fixes #3989; 2026-12-19): the title's windows (those the HLE
+/// `CreateWindowEx` hook subclassed, [`note_title_window`]) win; another
+/// window is only taken if it could be a game window (not a tool, see-through
+/// or no-activate window, not tiny), and only while the title has made no
+/// window at all: if the title's window exists but is not shown yet, the
+/// layer makes its own window, as it does without mods. `CMAC_TITLE_WINDOW=0`
+/// takes the first shown window of the process, as before.
 fn title_window() -> Option<HWND> {
+    if !prefer_title_window() {
+        return first_shown_window();
+    }
+    #[derive(Default)]
+    struct Found {
+        title: Option<HWND>,
+        other: Option<HWND>,
+        title_hidden: bool,
+    }
+    extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+        let mut process = 0;
+        // SAFETY: a window handle from the enumeration; `found` is ours.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process != windows::Win32::System::Threading::GetCurrentProcessId() {
+                return true.into();
+            }
+            let found = &mut *(found.0 as *mut Found);
+            let hooked = is_noted_title_window(hwnd);
+            if !IsWindowVisible(hwnd).as_bool() {
+                found.title_hidden |= hooked;
+                return true.into();
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            match window_candidate(hooked, ex_style, client.right - client.left, client.bottom - client.top) {
+                WindowCandidate::Title => {
+                    found.title = Some(hwnd);
+                    return false.into();
+                }
+                WindowCandidate::Other if found.other.is_none() => found.other = Some(hwnd),
+                _ => {}
+            }
+        }
+        true.into()
+    }
+    let mut found = Found::default();
+    // SAFETY: the callback only writes `found`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
+    let chosen = pick_window(found.title, found.other, found.title_hidden);
+    if found.title.is_none() && found.other.is_some() {
+        if chosen.is_some() {
+            tracing::info!("swap chain: the title made no window yet; using another window of this process");
+        } else {
+            tracing::info!("swap chain: the title's window is not shown yet; not using another window of this process");
+        }
+    }
+    chosen
+}
+
+/// The first shown top-level window of this process (`CMAC_TITLE_WINDOW=0`).
+fn first_shown_window() -> Option<HWND> {
     extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
         // SAFETY: a window handle from the enumeration; `found` is ours.
@@ -23058,6 +23123,97 @@ fn title_window() -> Option<HWND> {
     found
 }
 
+/// Whether [`title_window`] prefers the title's own windows
+/// (`CMAC_TITLE_WINDOW`, on unless `0`/`off`; vodka 0.8.0 ships it on).
+fn prefer_title_window() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(std::env::var("CMAC_TITLE_WINDOW").as_deref().map(str::trim), Ok("0" | "off" | "false"))
+    })
+}
+
+/// The windows the title made (`hwnd as usize`), as the HLE `CreateWindowEx`
+/// hook subclassed them; a few at most.
+static TITLE_WINDOWS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// The HLE's `CreateWindowEx` hook: `hwnd` is a window the title made.
+pub fn note_title_window(hwnd: *mut std::ffi::c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let mut windows = TITLE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    if !windows.contains(&(hwnd as usize)) {
+        windows.push(hwnd as usize);
+    }
+}
+
+fn is_noted_title_window(hwnd: HWND) -> bool {
+    TITLE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).contains(&(hwnd.0 as usize))
+}
+
+/// The title's shown window, else another plausible window of this process,
+/// but only while the title has no window at all (`title_hidden`: it has one
+/// that is not shown yet).
+fn pick_window<T>(title: Option<T>, other: Option<T>, title_hidden: bool) -> Option<T> {
+    title.or(if title_hidden { None } else { other })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WindowCandidate {
+    /// Made by the title (subclassed by the HLE `CreateWindowEx` hook).
+    Title,
+    /// Not the title's, but could be a game window.
+    Other,
+    /// A tool or overlay window (a mod's), never presented to.
+    No,
+}
+
+/// The smallest client area a window not made by the title must have to be
+/// presented to.
+const MIN_FOREIGN_WINDOW: (i32, i32) = (320, 200);
+
+fn window_candidate(hooked: bool, ex_style: u32, width: i32, height: i32) -> WindowCandidate {
+    if hooked {
+        WindowCandidate::Title
+    } else if ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0
+        || width < MIN_FOREIGN_WINDOW.0
+        || height < MIN_FOREIGN_WINDOW.1
+    {
+        WindowCandidate::No
+    } else {
+        WindowCandidate::Other
+    }
+}
+
+#[cfg(test)]
+mod title_window_tests {
+    use super::*;
+
+    // vodka 0.8.0's tests of #3996 (9d732b4).
+    #[test]
+    fn a_mod_window_is_never_presented_to() {
+        assert_eq!(window_candidate(false, 0, 1, 1), WindowCandidate::No);
+        assert_eq!(window_candidate(false, 0, 64, 64), WindowCandidate::No);
+        assert_eq!(window_candidate(false, WS_EX_TOOLWINDOW.0, 2560, 1440), WindowCandidate::No);
+        assert_eq!(window_candidate(false, WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0, 2560, 1440), WindowCandidate::No);
+        assert_eq!(window_candidate(false, 0, 2458, 1353), WindowCandidate::Other);
+    }
+
+    #[test]
+    fn a_mod_window_never_beats_a_title_window_not_shown_yet() {
+        assert_eq!(pick_window(None, Some(2), true), None);
+        assert_eq!(pick_window(None, Some(2), false), Some(2));
+        assert_eq!(pick_window(Some(1), Some(2), true), Some(1));
+        assert_eq!(pick_window::<u8>(None, None, false), None);
+    }
+
+    #[test]
+    fn the_titles_window_wins_whatever_its_shape() {
+        assert_eq!(window_candidate(true, 0, 2458, 1353), WindowCandidate::Title);
+        assert_eq!(window_candidate(true, WS_EX_TOOLWINDOW.0, 1, 1), WindowCandidate::Title);
+    }
+}
+
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -23071,6 +23227,7 @@ pub fn presentation_hwnd() -> *mut std::ffi::c_void {
 /// must leave the current presentation window alone.
 pub fn window_destroyed(hwnd: *mut std::ffi::c_void) {
     clear_if_shown(&SHOWN_IN, HWND(hwnd));
+    TITLE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&w| w != hwnd as usize);
 }
 
 fn clear_if_shown(shown: &std::sync::atomic::AtomicUsize, hwnd: HWND) {
