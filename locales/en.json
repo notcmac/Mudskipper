@@ -657,6 +657,8 @@
     "launcher.hub.name": "Profile name",
     "launcher.hub.invalid": "Invalid graphics profile.",
     "launcher.hub.create": "New profile",
+    "launcher.preset.max_fps": "Max FPS",
+    "launcher.preset.undo": "Undo",
     "launcher.hub.required": "Required components",
     "launcher.hub.needed": "Required",
     "launcher.hub.playing": "Playing",

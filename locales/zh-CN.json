@@ -657,6 +657,8 @@
     "launcher.hub.name": "配置文件名称",
     "launcher.hub.invalid": "无效图形配置文件。",
     "launcher.hub.create": "新建配置",
+    "launcher.preset.max_fps": "最高帧率",
+    "launcher.preset.undo": "撤销",
     "launcher.hub.required": "必需组件",
     "launcher.hub.needed": "必需",
     "launcher.hub.playing": "游戏中",

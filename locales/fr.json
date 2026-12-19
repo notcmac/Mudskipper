@@ -657,6 +657,8 @@
     "launcher.hub.name": "Nom du profil",
     "launcher.hub.invalid": "Profil graphique non valide.",
     "launcher.hub.create": "Nouveau profil",
+    "launcher.preset.max_fps": "FPS max",
+    "launcher.preset.undo": "Annuler",
     "launcher.hub.required": "Composants requis",
     "launcher.hub.needed": "Requis",
     "launcher.hub.playing": "En jeu",

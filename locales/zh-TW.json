@@ -657,6 +657,8 @@
     "launcher.hub.name": "設定檔名稱",
     "launcher.hub.invalid": "無效的圖形設定檔。",
     "launcher.hub.create": "新增設定檔",
+    "launcher.preset.max_fps": "最高幀率",
+    "launcher.preset.undo": "復原",
     "launcher.hub.required": "必要元件",
     "launcher.hub.needed": "必要",
     "launcher.hub.playing": "遊戲中",
