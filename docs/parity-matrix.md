@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1942 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1349, diagnostic 282, unclassified 0.
+1943 rows: twin 149, counterpart 72, hardware-only 83, engine-specific 1350, diagnostic 282, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1841,6 +1841,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_WAIT_ASK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_WAIT_FORCE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/queue.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_WAIT_MASK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_WAIT_PIPELINES` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs wait_all_graphics), vodka v0.8.1's LARP_WAIT_PIPELINES twin: =1 makes depth-tested geometry draws wait for their pipeline instead of going without it while a worker makes it (2026-12-19); Mudskipper's AMD engine has no switch of that name |
 | `MUD_WAIT_RESIDENT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_WAIT_SPIN_US` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_WAIT_STANDIN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

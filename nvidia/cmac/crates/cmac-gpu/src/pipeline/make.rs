@@ -550,6 +550,19 @@ impl Pending {
             || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
     }
 
+    /// Its graphics state, its base pipeline's for a quad mask variant.
+    fn graphics_state(&self) -> Option<&GraphicsState> {
+        self.graphics.as_deref().or_else(|| self.base.as_deref().and_then(|b| b.graphics.as_deref()))
+    }
+
+    /// Whether a draw with it may go without it while a worker makes it
+    /// ([`goes_without`]): depth-tested colour geometry that is not lasting
+    /// and not in the culling chain. vodka v0.8.1's `is_async_geometry`
+    /// (skuza-oss/vodka, GPL-3.0-or-later), ported 2026-12-19.
+    fn is_async_geometry(&self) -> bool {
+        !self.lasting() && !self.culls() && self.graphics_state().is_some_and(GraphicsState::is_depth_tested_geometry)
+    }
+
     /// Its shaders with the title's names for them, from their containers
     /// (diagnostics).
     #[cfg(feature = "diagnostics")]
@@ -1727,7 +1740,18 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     // without the feed from then on: R5-1.5, 2026-12-07, kept in
                     // the R5-3 merge.)
                     if waits_for_all() && !p.gave_up.load(Ordering::Relaxed) {
-                        wait_for(p, frame);
+                        // vodka v0.8.1: depth-tested colour geometry is not
+                        // waited for; the draw goes without it for a frame or
+                        // two while a worker makes it ([`goes_without`]).
+                        if !goes_without(p.is_async_geometry(), wait_all_graphics()) {
+                            wait_for(p, frame);
+                        } else if !ASYNC_TOLD.swap(true, Ordering::Relaxed) {
+                            tracing::info!(
+                                frame,
+                                "pipelines: a depth-tested geometry draw goes without its pipeline while a worker \
+                                 makes it, as vodka v0.8.1 (CMAC_WAIT_PIPELINES=1 waits instead)"
+                            );
+                        }
                     } else {
                         wait(p, frame);
                         if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
@@ -1739,6 +1763,48 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// Said once: the first draw that went without its pipeline ([`goes_without`]).
+static ASYNC_TOLD: AtomicBool = AtomicBool::new(false);
+
+/// Whether a draw whose pipeline is not made yet goes without it this frame
+/// instead of waiting, where every other one waits ([`waits_for_all`]):
+/// depth-tested colour geometry (`async_geometry`, [`Pending::is_async_geometry`])
+/// unless `CMAC_WAIT_PIPELINES=1` (`wait_all`). A worker makes it meanwhile
+/// (it was queued as asked for), from its blob in milliseconds mostly, so the
+/// object shows a frame or two late instead of the title's thread making it:
+/// up to ~240 ms a pipeline in play on PCs that release the ones nothing drew
+/// before (under 64 GB). Depth-only passes (the shadow maps and the static
+/// shadow cache, which must not commit with casters missing), fullscreen
+/// lighting, post, UI, the culling chain, compute and the bake still wait.
+/// From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `larp-gpu`
+/// `pipeline/make.rs`, `wait_until_ready`, `is_async_geometry`,
+/// `LARP_WAIT_PIPELINES`), ported 2026-12-19 for the user's "whatever way
+/// Vodka does their shaders and pipelines, do it in ours".
+fn goes_without(async_geometry: bool, wait_all: bool) -> bool {
+    async_geometry && !wait_all
+}
+
+/// `CMAC_WAIT_PIPELINES=1` (vodka's `LARP_WAIT_PIPELINES` twin): draws of
+/// depth-tested geometry wait for their pipeline as every other one does
+/// ([`goes_without`]). Off unless `1`, spaces around it ignored. Read once.
+fn wait_all_graphics() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("CMAC_WAIT_PIPELINES").is_ok_and(|v| v.trim() == "1");
+        tracing::info!(on, "pipelines: depth-tested geometry draws wait for their pipeline (CMAC_WAIT_PIPELINES)");
+        on
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn only_depth_tested_geometry_goes_without_its_pipeline() {
+    assert!(goes_without(true, false));
+    assert!(!goes_without(true, true), "CMAC_WAIT_PIPELINES=1 waits");
+    assert!(!goes_without(false, false), "shadows, lighting, post, UI, compute and the bake wait");
+    assert!(!goes_without(false, true));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
