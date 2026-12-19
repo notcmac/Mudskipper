@@ -614,6 +614,14 @@ pub(crate) struct CopyUp {
 /// The bytes of [`Host::zeros`].
 pub(crate) const ZEROS_LEN: u64 = 1 << 16;
 
+/// 2026-12-19. The zeros that follow `len` bytes to make `need` bytes
+/// ([`HostList::card_padded`]): none where the bytes are enough, and `None`
+/// where more zeros are needed than [`Host::zeros`] holds.
+pub(crate) fn padding(len: u64, need: u64) -> Option<u64> {
+    let pad = need.saturating_sub(len);
+    (pad <= ZEROS_LEN).then_some(pad)
+}
+
 /// The copies from [`Host::zeros`] that fill `tail` bytes from offset `len`
 /// of a buffer with zeros: where in the buffer, and how many bytes, each
 /// [`ZEROS_LEN`] at most. None for no tail.
@@ -809,9 +817,10 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
     COPY_RUNS_SCRATCH.with(|cell| {
         let (items, state, cluster_spans, run_map, scratch, gen_ctr) = &mut *cell.borrow_mut();
         items.clear();
-        if items.capacity() < n {
-            items.reserve(n - items.capacity());
-        }
+        // `reserve` counts from the cleared length and keeps the capacity it
+        // has: `n - capacity` grew it too little (vodka 0.8.0, skuza-oss/vodka,
+        // GPL-3.0-or-later, 68bff35, adapted from akaydesu's #4159; 2026-12-19).
+        items.reserve(n);
         let mut any_zero = false;
         for i in 0..n {
             let (to, at, len) = get(i);
@@ -1095,6 +1104,20 @@ mod oversized_generation_tests {
 #[cfg(test)]
 mod copy_runs_tests {
     use super::*;
+
+    /// 2026-12-19. A raw root view shorter than the code's reads is copied
+    /// with zeros up to the reads' end (the view of `len=20 end=24` in the
+    /// log: four bytes of zeros), none where it is long enough, and not at
+    /// all where more zeros are needed than the buffer of them holds.
+    #[test]
+    fn a_short_views_copy_takes_the_zeros_up_to_the_reads_end() {
+        assert_eq!(padding(20, 24), Some(4));
+        assert_eq!(padding(24, 24), Some(0));
+        assert_eq!(padding(64, 24), Some(0), "a view longer than the reads");
+        assert_eq!(padding(4, 252), Some(248));
+        assert_eq!(padding(0, ZEROS_LEN), Some(ZEROS_LEN));
+        assert_eq!(padding(0, ZEROS_LEN + 1), None);
+    }
 
     /// A tail's zeros come in pieces of the zeros' size at most, end to
     /// end from the upload's end, all of the tail and nothing past it.
@@ -10841,8 +10864,13 @@ impl Host {
         };
         let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
         if total > 0 {
+            // The alias pool's new tile mappings (`crate::poolheap`, `CMAC_ALIAS_TILED`): ahead of
+            // uploads into its reserved copies, the copy queue behind them.
+            let mapped = crate::poolheap::send(self);
             if !pieces.is_empty() {
                 crate::sparse::send(self);
+            }
+            if mapped || !pieces.is_empty() {
                 self.copies_behind_tiles();
             }
             let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(total);
@@ -10983,6 +11011,10 @@ impl Host {
         }
         let (owned, up): (Vec<_>, Vec<_>) = owned.into_iter().partition(|send| send.copy.readback().is_some());
         if !up.is_empty() {
+            // As in `small_and_heap_send`: the alias pool's new tile mappings first.
+            if crate::poolheap::send(self) {
+                self.copies_behind_tiles();
+            }
             let zeros = self.zeros();
             let mut copies: Vec<CopyUp> = Vec::with_capacity(up.len());
             for send in &up {
@@ -14011,6 +14043,35 @@ impl Host {
         })
     }
 
+    /// The adapter this device runs on, never the title's emulated one
+    /// (`crate::dlss::nr`; vodka 0.7.7, 2026-12-19).
+    pub(crate) fn nr_adapter(&self) -> Option<windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1> {
+        // SAFETY: a live DXGI adapter.
+        unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
+    }
+
+    /// The graphics queue's timestamp frequency in Hz (`crate::dlss::nr`'s
+    /// timing; vodka 0.7.7).
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: the live graphics queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+    }
+
+    /// [`Host::run_own`] for a list of the layer's that reads the picture
+    /// the title presents and what its lists made for it (on either host
+    /// queue), and writes only private textures (`crate::dlss::nr`): the
+    /// graphics queue goes behind every compute flight in the air first, and
+    /// the send is marked so later compute submissions go behind it. Under
+    /// the submission lock, as the layer's other sends are (vodka 0.7.7,
+    /// 2026-12-19).
+    pub(crate) fn run_own_over_picture(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
+        let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        drop(locking);
+        self.graphics_send(crate::queues::SEND_LAYER_PASSES, |_| false);
+        self.run_own(list, fence, value)
+    }
+
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         // SAFETY: a closed list, our queue and the caller's fence.
         // What this thread holds for its submission first (`crate::foldsends`;
@@ -14586,6 +14647,11 @@ impl Host {
         // ahead of this submission's lists, then the slots the events wrote.
         timing16.enter(7);
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
+        // The alias pool's new tile mappings (`crate::poolheap`, `CMAC_ALIAS_TILED`) ahead of copies into
+        // its textures.
+        if crate::poolheap::send(self) {
+            self.copies_behind_tiles();
+        }
         self.texture_send(this_submission);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
@@ -14649,6 +14715,8 @@ impl Host {
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
+        // The alias pool's reserved copies' (`crate::poolheap`, `CMAC_ALIAS_TILED`), likewise.
+        crate::poolheap::send(self);
         if let (Some(signalling), Some(mapping)) = (signalling, mapping) {
             timing16.also(crate::prep_timeline::SIGNAL_US, (mapping - signalling).as_micros() as u64);
             timing16.also(crate::prep_timeline::SPARSE_US, mapping.elapsed().as_micros() as u64);
@@ -16257,13 +16325,39 @@ impl HostList {
         address: u64,
         len: u64,
     ) -> Option<(ID3D12Resource, u64)> {
+        self.card_copy_padded(shadow, address, len, len)
+    }
+
+    /// 2026-12-19. [`Self::card_constants`] of the `len` bytes of a buffer view, followed by
+    /// zeros up to `need` bytes (at most [`ZEROS_LEN`] of them): what a raw root view reads
+    /// where the code reads past the view's last byte, which the title's view (and the host's
+    /// view made from it) reads as zeros, not as whatever follows the view in its buffer.
+    /// The GPU address of the first byte.
+    ///
+    /// After vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `card_srv_padded`.
+    pub(crate) fn card_padded(&self, shadow: &crate::shadow::Shadow, address: u64, len: u64, need: u64) -> Option<u64> {
+        let (buffer, at) = self.card_copy_padded(shadow, address, len, need)?;
+        // SAFETY: a live buffer.
+        Some(unsafe { buffer.GetGPUVirtualAddress() } + at)
+    }
+
+    /// [`Self::card_constants_at`], with zeros after the `len` bytes up to `need` bytes.
+    fn card_copy_padded(
+        &self,
+        shadow: &crate::shadow::Shadow,
+        address: u64,
+        len: u64,
+        need: u64,
+    ) -> Option<(ID3D12Resource, u64)> {
         const SIZE: u64 = 1 << 20;
         let host = host()?;
         let offset = shadow.offset_in(address)?;
+        let pad = padding(len, need)?;
         if len == 0 || shadow.left(address) < len {
             return None;
         }
-        let room = len.next_multiple_of(256);
+        let zeros = if pad == 0 { None } else { Some(host.zeros()?) };
+        let room = (len + pad).next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
             let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
@@ -16294,6 +16388,11 @@ impl HostList {
                 ..Default::default()
             }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+            // (2026-12-19: the zeros past the view's bytes, from the buffer of them nothing
+            // writes; a buffer is promoted to a copy's source from the common state.)
+            if let Some(zeros) = zeros {
+                self.list.CopyBufferRegion(buffer, at + len, zeros, 0, pad);
+            }
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
@@ -18941,6 +19040,14 @@ impl Headline {
     }
 }
 
+/// `CMAC_PRESENT_TIMES=1` (off unless set, 2026-12-19): the intervals line
+/// below also logs every time between presents, for a run's true 1% and
+/// 0.1% lows, without the rest of `CMAC_TRACE_WORK`'s tracing.
+fn present_times() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cmac_core::switch::on("CMAC_PRESENT_TIMES"))
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -18990,7 +19097,7 @@ impl Meter {
         let mut times = std::mem::take(&mut self.intervals);
         // 2026-12-15: retain chronological intervals before the percentile sort.
         // Batch output only on diagnostic runs, never log each present here.
-        if crate::rev3::timing() && !times.is_empty() {
+        if (crate::rev3::timing() || present_times()) && !times.is_empty() {
             tracing::info!("NVIDIA present intervals us {:?}", times);
         }
         if times.len() >= 2 {
@@ -19376,7 +19483,10 @@ impl Meter {
                 // Kept for the summary a crashed run ends with.
                 cmac_core::runinfo::set("card memory", line.trim_start());
                 tracing::info!("{line}");
+                // (Also a look for the run's peak, `crate::peakmem`.)
+                crate::peakmem::note_card(groups[0][1]);
             }
+            crate::peakmem::line();
             crate::reflex::line();
             // `CMAC_OPT_RECORD_PRIORITY=ab`'s line (larpcity/larp #3751, 2026-12-12).
             crate::list::record_priority_line();
@@ -20008,10 +20118,11 @@ mod meter_tests {
                     )
                 })
             });
-        // Only the card's memory, where a device reports it, comes between.
+        // Only the card's memory, where a device reports it, and the run's
+        // peak memory (`crate::peakmem`, 2026-12-19) come between.
         let after = |report: &[String]| -> Option<String> {
             let mut after = from_the_frame_line(report)[1..].iter();
-            after.find(|l| !l.starts_with("  card memory, ")).cloned()
+            after.find(|l| !l.starts_with("  card memory, ") && !l.starts_with("peak memory: ")).cloned()
         };
         let said = "  Reflex: 3 sleeps before a game tick since the last line, 5.0 ms on average, the longest 9.0 ms";
         assert_eq!(after(&reports[0]).as_deref(), Some(said), "{reports:#?}");
@@ -22361,6 +22472,8 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::prepare_change(false)?;
+            // Frame Warp's textures of the old size go too (vodka 0.8.1).
+            crate::framewarp::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -22393,6 +22506,11 @@ impl Host {
                 }
             }
         }
+        // DLSS 5 neural rendering on the picture before frame generation,
+        // a read-back or the present itself take it; the title keeps its
+        // own picture and history (`crate::dlss::nr`; vodka 0.7.7, 2026-12-19).
+        let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
+        let shown = enhanced.as_deref().unwrap_or(shown);
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
@@ -22400,12 +22518,19 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; cmac's own stays out.
         let streamline = crate::slfg::live();
+        // Reflex 2 Frame Warp (vodka 0.8.1, 2026-12-19): the last direct warp's GPU time,
+        // and its textures let go once it is turned off.
+        crate::framewarp::finish_direct(self);
+        crate::framewarp::trim_disabled();
         // The hitch line's frame generation (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !streamline
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
+            // Frame Warp's path under frame generation is not ported (vodka's
+            // `streamline_frame` warp): it pauses, and F1 says why.
+            crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -22440,6 +22565,39 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+            // Reflex 2 Frame Warp's direct path (vodka 0.8.1, skuza-oss/vodka,
+            // GPL-3.0-or-later; 2026-12-19): the HUD-less picture turned toward the
+            // newest mouse or stick aim, before the interface planes go over it
+            // unwarped. Not under frame generation (Streamline's or Intel's), nor
+            // when the picture is drawn scaled to the window.
+            let warped = if crate::framewarp::active() {
+                if (streamline && crate::dlssfg::asked() != 0) || crate::xefg::presents() {
+                    crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
+                    None
+                } else if !whole {
+                    crate::framewarp::note(crate::framewarp::WarpState::Stretched);
+                    None
+                } else {
+                    crate::dlssfg::take_for_framewarp().and_then(|inputs| {
+                        let mut work = crate::framewarp::WarpWork::default();
+                        let target = crate::framewarp::record_warp(
+                            self,
+                            list,
+                            shown,
+                            [width, height],
+                            format,
+                            &inputs,
+                            crate::framewarp::WarpPath::Direct,
+                            &mut work,
+                        );
+                        let output = target.and_then(|_| work.output.clone());
+                        copy.hold(Box::new((inputs.depth, work)));
+                        output
+                    })
+                }
+            } else {
+                None
+            };
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {
@@ -22500,7 +22658,7 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -22979,7 +23137,72 @@ fn window_alive(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
 }
 
+/// The visible top-level window of this process the swap chain shows in.
+///
+/// Native mods run in this process too and may make top-level windows of
+/// their own (a trainer's 1x1 menu or ESP overlay). From vodka 0.8.0
+/// (skuza-oss/vodka, GPL-3.0-or-later, 9d732b4, port of #3996 by
+/// @HombaGay420, fixes #3989; 2026-12-19): the title's windows (those the HLE
+/// `CreateWindowEx` hook subclassed, [`note_title_window`]) win; another
+/// window is only taken if it could be a game window (not a tool, see-through
+/// or no-activate window, not tiny), and only while the title has made no
+/// window at all: if the title's window exists but is not shown yet, the
+/// layer makes its own window, as it does without mods. `CMAC_TITLE_WINDOW=0`
+/// takes the first shown window of the process, as before.
 fn title_window() -> Option<HWND> {
+    if !prefer_title_window() {
+        return first_shown_window();
+    }
+    #[derive(Default)]
+    struct Found {
+        title: Option<HWND>,
+        other: Option<HWND>,
+        title_hidden: bool,
+    }
+    extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+        let mut process = 0;
+        // SAFETY: a window handle from the enumeration; `found` is ours.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process != windows::Win32::System::Threading::GetCurrentProcessId() {
+                return true.into();
+            }
+            let found = &mut *(found.0 as *mut Found);
+            let hooked = is_noted_title_window(hwnd);
+            if !IsWindowVisible(hwnd).as_bool() {
+                found.title_hidden |= hooked;
+                return true.into();
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            match window_candidate(hooked, ex_style, client.right - client.left, client.bottom - client.top) {
+                WindowCandidate::Title => {
+                    found.title = Some(hwnd);
+                    return false.into();
+                }
+                WindowCandidate::Other if found.other.is_none() => found.other = Some(hwnd),
+                _ => {}
+            }
+        }
+        true.into()
+    }
+    let mut found = Found::default();
+    // SAFETY: the callback only writes `found`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
+    let chosen = pick_window(found.title, found.other, found.title_hidden);
+    if found.title.is_none() && found.other.is_some() {
+        if chosen.is_some() {
+            tracing::info!("swap chain: the title made no window yet; using another window of this process");
+        } else {
+            tracing::info!("swap chain: the title's window is not shown yet; not using another window of this process");
+        }
+    }
+    chosen
+}
+
+/// The first shown top-level window of this process (`CMAC_TITLE_WINDOW=0`).
+fn first_shown_window() -> Option<HWND> {
     extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
         // SAFETY: a window handle from the enumeration; `found` is ours.
@@ -23000,6 +23223,97 @@ fn title_window() -> Option<HWND> {
     found
 }
 
+/// Whether [`title_window`] prefers the title's own windows
+/// (`CMAC_TITLE_WINDOW`, on unless `0`/`off`; vodka 0.8.0 ships it on).
+fn prefer_title_window() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(std::env::var("CMAC_TITLE_WINDOW").as_deref().map(str::trim), Ok("0" | "off" | "false"))
+    })
+}
+
+/// The windows the title made (`hwnd as usize`), as the HLE `CreateWindowEx`
+/// hook subclassed them; a few at most.
+static TITLE_WINDOWS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// The HLE's `CreateWindowEx` hook: `hwnd` is a window the title made.
+pub fn note_title_window(hwnd: *mut std::ffi::c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let mut windows = TITLE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    if !windows.contains(&(hwnd as usize)) {
+        windows.push(hwnd as usize);
+    }
+}
+
+fn is_noted_title_window(hwnd: HWND) -> bool {
+    TITLE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).contains(&(hwnd.0 as usize))
+}
+
+/// The title's shown window, else another plausible window of this process,
+/// but only while the title has no window at all (`title_hidden`: it has one
+/// that is not shown yet).
+fn pick_window<T>(title: Option<T>, other: Option<T>, title_hidden: bool) -> Option<T> {
+    title.or(if title_hidden { None } else { other })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WindowCandidate {
+    /// Made by the title (subclassed by the HLE `CreateWindowEx` hook).
+    Title,
+    /// Not the title's, but could be a game window.
+    Other,
+    /// A tool or overlay window (a mod's), never presented to.
+    No,
+}
+
+/// The smallest client area a window not made by the title must have to be
+/// presented to.
+const MIN_FOREIGN_WINDOW: (i32, i32) = (320, 200);
+
+fn window_candidate(hooked: bool, ex_style: u32, width: i32, height: i32) -> WindowCandidate {
+    if hooked {
+        WindowCandidate::Title
+    } else if ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0
+        || width < MIN_FOREIGN_WINDOW.0
+        || height < MIN_FOREIGN_WINDOW.1
+    {
+        WindowCandidate::No
+    } else {
+        WindowCandidate::Other
+    }
+}
+
+#[cfg(test)]
+mod title_window_tests {
+    use super::*;
+
+    // vodka 0.8.0's tests of #3996 (9d732b4).
+    #[test]
+    fn a_mod_window_is_never_presented_to() {
+        assert_eq!(window_candidate(false, 0, 1, 1), WindowCandidate::No);
+        assert_eq!(window_candidate(false, 0, 64, 64), WindowCandidate::No);
+        assert_eq!(window_candidate(false, WS_EX_TOOLWINDOW.0, 2560, 1440), WindowCandidate::No);
+        assert_eq!(window_candidate(false, WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0, 2560, 1440), WindowCandidate::No);
+        assert_eq!(window_candidate(false, 0, 2458, 1353), WindowCandidate::Other);
+    }
+
+    #[test]
+    fn a_mod_window_never_beats_a_title_window_not_shown_yet() {
+        assert_eq!(pick_window(None, Some(2), true), None);
+        assert_eq!(pick_window(None, Some(2), false), Some(2));
+        assert_eq!(pick_window(Some(1), Some(2), true), Some(1));
+        assert_eq!(pick_window::<u8>(None, None, false), None);
+    }
+
+    #[test]
+    fn the_titles_window_wins_whatever_its_shape() {
+        assert_eq!(window_candidate(true, 0, 2458, 1353), WindowCandidate::Title);
+        assert_eq!(window_candidate(true, WS_EX_TOOLWINDOW.0, 1, 1), WindowCandidate::Title);
+    }
+}
+
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -23013,6 +23327,7 @@ pub fn presentation_hwnd() -> *mut std::ffi::c_void {
 /// must leave the current presentation window alone.
 pub fn window_destroyed(hwnd: *mut std::ffi::c_void) {
     clear_if_shown(&SHOWN_IN, HWND(hwnd));
+    TITLE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&w| w != hwnd as usize);
 }
 
 fn clear_if_shown(shown: &std::sync::atomic::AtomicUsize, hwnd: HWND) {
@@ -23258,6 +23573,8 @@ impl Host {
         // and make the swap chain once, at the start.)
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
+        // (The run's peak for the launcher's badge, `crate::peakmem`.)
+        crate::peakmem::note_card(own.CurrentUsage);
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::debug!(
@@ -23772,6 +24089,33 @@ impl Host {
             Ok(()) => buffer,
             Err(error) => {
                 tracing::warn!(%error, size, placed = placement.is_some(), "host buffers: no GPU-owned title buffer");
+                None
+            }
+        }
+    }
+
+    /// [`Host::owned_title_buffer`]'s buffer reserved, its memory the tiles
+    /// its caller maps (`crate::poolheap::map`; `CMAC_ALIAS_TILED`, from
+    /// vodka 0.7.7, larpcity/larp #5693).
+    pub(crate) fn owned_title_buffer_reserved(&self, size: u64) -> Option<ID3D12Resource> {
+        let device = self.device.cast::<ID3D12Device10>().ok()?;
+        let desc = crate::poolheap::buffer_desc(size);
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: a plain reserved buffer; the out pointer is ours.
+        let made = unsafe {
+            device.CreateReservedResource2(
+                &desc,
+                D3D12_BARRIER_LAYOUT_UNDEFINED,
+                None,
+                None::<&ID3D12ProtectedResourceSession>,
+                None,
+                &mut buffer,
+            )
+        };
+        match made {
+            Ok(()) => buffer,
+            Err(error) => {
+                tracing::warn!(%error, size, "host buffers: no reserved GPU-owned title buffer");
                 None
             }
         }

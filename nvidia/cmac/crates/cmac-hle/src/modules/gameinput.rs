@@ -1261,6 +1261,17 @@ impl Hub {
             // Shape gameplay before the keyboard and mouse are merged.
             sticks::apply(&mut pads, scripted, crate::mousehook::pad_gameplay);
         }
+        // Reflex 2 Frame Warp (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later;
+        // 2026-12-19): no warp while the menu or the pipelines hold the input; the
+        // seat and the shaped right stick, for its aim prediction.
+        cmac_gpu::framewarp::set_menu_locked(blocked);
+        if cmac_gpu::framewarp::active() {
+            cmac_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
+            if !blocked {
+                let (rx, ry) = pads[0].map_or((0.0, 0.0), |p| (p.right_x, p.right_y));
+                cmac_gpu::framewarp::record_stick(rx, ry);
+            }
+        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

@@ -98,6 +98,7 @@ pub use cmac_gpu::ffx;
 // as in vodka a6ec222; 2026-12-10.)
 pub use cmac_gpu::list::thin_drain;
 pub use cmac_gpu::fsr;
+pub use cmac_gpu::xess;
 pub use cmac_gpu::sharpen;
 pub use cmac_gpu::smallcard;
 pub use cmac_gpu::console;

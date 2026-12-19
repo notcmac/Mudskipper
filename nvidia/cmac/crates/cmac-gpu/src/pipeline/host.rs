@@ -183,6 +183,18 @@ impl GraphicsState {
         self.depth.DepthEnable.as_bool() && self.depth_format.0 == 20 && self.topology.0 == 3 && self.samples.Count == 1
     }
 
+    /// Whether this pipeline draws depth-tested colour geometry: depth test
+    /// on, a depth target, and at least one colour target. A draw with one
+    /// not made yet can go without it for a frame or two while a worker
+    /// makes it (`super::make::ready`). Depth-only passes (shadow maps, the
+    /// static shadow cache's cascades), fullscreen lighting, post and UI do
+    /// not count. From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+    /// `larp-gpu` `pipeline/host.rs`, `GraphicsState::is_depth_tested_geometry`),
+    /// ported 2026-12-19.
+    pub(crate) fn is_depth_tested_geometry(&self) -> bool {
+        self.depth.DepthEnable.as_bool() && self.depth_format != DXGI_FORMAT_UNKNOWN && self.targets.NumRenderTargets > 0
+    }
+
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
     ///

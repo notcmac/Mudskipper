@@ -583,6 +583,7 @@ mod tests {
                 id: None,
                 kept: OnceLock::new(),
                 generation: next_generation(),
+                traced: None,
             },
         };
         let (first, second) = (open(), open());

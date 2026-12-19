@@ -381,6 +381,72 @@ thread_local! {
     /// Reusable scratch buffer for `crate::watch::writes_into` so refreshes
     /// do not allocate/free a fresh `Vec<(usize, u64)>` on every range check.
     static WATCH_SCRATCH: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Reusable lists ([`Scratch`]) for the writes a refresh's asking finds
+    /// and for its chunk marks (`CMAC_COLD_SKIP`).
+    static REFRESH_WRITES: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+    static REFRESH_MARKS: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Pages of an asking with their last writes, or marks of 2 MiB chunks.
+type Noted = Vec<(usize, u64)>;
+
+/// Whether refreshes reuse this thread's lists for the writes and marks an
+/// asking finds (`CMAC_REFRESH_SCRATCH`, on unless `0`): vodka 0.8.0,
+/// skuza-oss/vodka#4270 by @Finesse9x. Off: a fresh list each asking, as
+/// before.
+fn refresh_scratch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("CMAC_REFRESH_SCRATCH").as_deref().map(str::trim),
+            Ok("0" | "off" | "false")
+        )
+    })
+}
+
+/// One of this thread's reusable lists, empty when taken (vodka 0.8.0,
+/// skuza-oss/vodka#4270). It is taken out of its place and not borrowed
+/// there: a use inside another use finds the place empty and works on a list
+/// of its own. It goes back emptied, on an unwind too, and without its memory
+/// past `crate::host::KEEP_BYTES`, so one large range is not held for good.
+struct Scratch {
+    list: Noted,
+    home: Option<&'static std::thread::LocalKey<std::cell::Cell<Noted>>>,
+}
+
+impl Scratch {
+    fn take(home: &'static std::thread::LocalKey<std::cell::Cell<Noted>>) -> Self {
+        if !refresh_scratch() {
+            return Self { list: Vec::new(), home: None };
+        }
+        // (A thread that is ending has no place any more.)
+        let list = home.try_with(std::cell::Cell::take).unwrap_or_default();
+        debug_assert!(list.is_empty());
+        Self { list, home: Some(home) }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Noted;
+    fn deref(&self) -> &Noted {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Scratch {
+    fn deref_mut(&mut self) -> &mut Noted {
+        &mut self.list
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        use crate::host::Reuse;
+        let Some(home) = self.home else { return };
+        let mut list = std::mem::take(&mut self.list);
+        list.reuse();
+        let _ = home.try_with(|home| home.set(list));
+    }
 }
 
 /// Since the last frame line: bytes copied to card sides and the ranges
@@ -2875,8 +2941,17 @@ impl Shadow {
     /// placed before (`crate::ownedslab`), so it is still zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
-        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
-            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap));
+        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|place| {
+            let buffer = match &place {
+                crate::poolheap::Where::Placed(heap, offset) => {
+                    host()?.owned_title_buffer(size, Some((heap, *offset))).filter(|buffer| crate::poolheap::hold(buffer, heap))
+                }
+                // In tiles (`CMAC_ALIAS_TILED`, from vodka 0.7.7): reserved,
+                // its tiles mapped ahead of the next submission's lists.
+                crate::poolheap::Where::Tiled(heap, tiles) => {
+                    host()?.owned_title_buffer_reserved(size).filter(|buffer| crate::poolheap::map(buffer, heap, tiles))
+                }
+            };
             if buffer.is_none() {
                 crate::poolheap::refused();
             }
@@ -4050,15 +4125,20 @@ impl Shadow {
             }
 
             let skip = cold_skip();
-            let mut marks = Vec::new();
+            // Reused lists (vodka 0.8.0, skuza-oss/vodka#4270; `CMAC_REFRESH_SCRATCH`).
+            let mut written = Scratch::take(&REFRESH_WRITES);
+            let mut marks = Scratch::take(&REFRESH_MARKS);
             #[cfg(feature = "diagnostics")]
             let asking = std::time::Instant::now();
 
             // Known guarded view spans go straight to guards without touching GetWriteWatch.
             if mode == WATCHED_GUARDED {
-                if let Some((now, written)) =
-                    crate::watch::writes_guarded_marked(from, to, skip.then_some(&mut marks))
-                {
+                if let Some(now) = crate::watch::writes_guarded_marked_into(
+                    from,
+                    to,
+                    skip.then_some(&mut *marks),
+                    &mut written,
+                ) {
                     #[cfg(feature = "diagnostics")]
                     {
                         let us = asking.elapsed().as_micros() as u64;
@@ -4085,8 +4165,8 @@ impl Shadow {
                 marks.clear();
             }
 
-            if let Some((now, written)) =
-                crate::watch::writes_marked(from, to, false, skip.then_some(&mut marks))
+            if let Some(now) =
+                crate::watch::writes_marked_into(from, to, false, skip.then_some(&mut *marks), &mut written)
             {
                 self.watched.store(1, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
@@ -4126,9 +4206,12 @@ impl Shadow {
             }
 
             marks.clear();
-            if let Some((now, written)) =
-                crate::watch::writes_guarded_marked(from, to, skip.then_some(&mut marks))
-            {
+            if let Some(now) = crate::watch::writes_guarded_marked_into(
+                from,
+                to,
+                skip.then_some(&mut *marks),
+                &mut written,
+            ) {
                 self.watched.store(WATCHED_GUARDED, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
                 {
@@ -8008,5 +8091,44 @@ mod striped_plan_tests {
         assert_eq!(p3.passed, 32);
         assert_eq!(p3.walked, 32);
         assert_eq!(p3.runs, vec![(dirty_page * PAGE, (dirty_page + 1) * PAGE)]);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    thread_local! {
+        static HOME: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+    }
+
+    /// vodka 0.8.0 (skuza-oss/vodka#4270): a use inside a use gets a list of
+    /// its own, a list goes back empty with its memory kept, and one grown
+    /// past `KEEP_BYTES` goes back without it.
+    #[test]
+    fn scratch_lists_nest_and_go_back_empty() {
+        if !refresh_scratch() {
+            return;
+        }
+        let kept = {
+            let mut outer = Scratch::take(&HOME);
+            outer.extend([(1, 1), (2, 2)]);
+            {
+                let mut inner = Scratch::take(&HOME);
+                assert!(inner.is_empty());
+                inner.push((3, 3));
+            }
+            assert_eq!(&outer[..], [(1, 1), (2, 2)]);
+            outer.capacity()
+        };
+        let again = Scratch::take(&HOME);
+        assert!(again.is_empty());
+        assert!(again.capacity() >= 1 && again.capacity() <= kept.max(16));
+        drop(again);
+        {
+            let mut big = Scratch::take(&HOME);
+            big.resize(crate::host::KEEP_BYTES / std::mem::size_of::<(usize, u64)>() + 1, (0, 0));
+        }
+        assert_eq!(Scratch::take(&HOME).capacity(), 0);
     }
 }

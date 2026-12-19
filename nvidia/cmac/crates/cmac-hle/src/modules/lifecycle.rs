@@ -295,6 +295,8 @@ fn hook(hwnd: HWND) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(hwnd as usize, previous);
+        // The swap chain prefers the title's own windows over a mod's (vodka 0.8.0 #3996).
+        cmac_gpu::note_title_window(hwnd);
         SetLastError(0);
         let replaced = wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, ours);
         if replaced == 0 && GetLastError() != 0 {
@@ -584,6 +586,7 @@ fn end() {
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     cmac_gpu::pipeline::save_pipeline_cache();
+    cmac_gpu::dlss::nr::clean_exit(0);
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

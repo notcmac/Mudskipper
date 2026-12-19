@@ -612,6 +612,11 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
         ui.c.stroke_round_argb(at, 10, 1.0, mix(with_alpha(ROSE_BRIGHT, 0.80), 0xffffffff, hover));
         ui.c.heading(t("launcher.bar.cancel"), at, 18, mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | INK, hover) & 0x00ff_ffff, LINE | DT_CENTER);
     };
+    // 2026-12-19. The background shader pass at the launcher's start shows
+    // its bar with no job running: Play there starts Play (which waits for
+    // that pass, then makes the pipelines and starts the game), so it reads
+    // PLAY, not the CANCEL it drew before while a press started Play.
+    let has_progress = has_progress && !super::super::cmac::preparing_early();
     if has_progress && s.compile.first {
         let now = [at[0], at[1], PLAY_NOW_W, at[3]];
         if PLAY_NOW_FITS.load(Ordering::Acquire) {

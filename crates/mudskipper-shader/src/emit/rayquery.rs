@@ -35,6 +35,16 @@ use super::super::sites::{self, Kind, Meaning, RTAS_VIEWS, SLOT_RTAS, SPARES, Sy
 use super::{Attr, Bin, Cast, Inst, Lower, Reg, Term, V, Why, pred};
 use crate::native::RootType;
 
+/// Whether a committed hit's triangle and instance getters are read only on a committed
+/// triangle hit (`MUD_RQ_HIT_GUARD`, on unless `0`). From vodka 0.8.0 (skuza-oss/vodka,
+/// GPL-3.0-or-later, 6a18028: slashkeyvalue via vodka-rdna 18c57226, ported by
+/// FrancescoGrazioso in vodka #2060), which ships it on to stop AMD RDNA 4 ray-query GPU
+/// hangs and device removals; 2026-12-19. Status and RayT are still read on a miss.
+fn hit_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_RQ_HIT_GUARD").is_none_or(|v| v != "0"))
+}
+
 /// What [`Lower::ray_query`] gives.
 struct Traced {
     /// Whether it hit (false in lanes it does not run).
@@ -400,14 +410,38 @@ impl<'a> Lower<'a> {
         let one = self.s.m.i32(1);
         let hit = self.s.m.cmp(d, pred::EQ, status, one);
         let t = self.s.op(d, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, &[rq]);
-        let front = self.s.op(d, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, &[rq]);
         let needs_bary = site.outputs.iter().any(|o| matches!(o.1, Meaning::BaryI | Meaning::BaryJ));
-        let bary = needs_bary.then(|| self.query_barycentrics(d, rq, true));
-        let fields = self.query_fields(d, rq, true);
         let (fls, zero, no_t) = (self.s.m.bool(false), self.s.m.i32(0), self.s.m.f32(0));
-        let mut values = vec![(hit, fls), (t, no_t), (front, fls)];
-        values.extend(bary.iter().flatten().map(|&v| (v, no_t)));
-        values.extend(fields.iter().map(|&v| (v, zero)));
+        // The triangle and instance getters only on a committed triangle hit
+        // (`hit_guard`): DXR allows status and RayT on a miss, but not the
+        // others, and selecting their results after an invalid read is too
+        // late on AMD RDNA 4 (GPU hangs, device removal).
+        let read = if hit_guard() {
+            let (read, after) = (self.s.m.new_block(), self.s.m.new_block());
+            self.s.m.terminate(d, Term::CondBr(hit, read, after));
+            Some((read, after))
+        } else {
+            None
+        };
+        let r = read.map_or(d, |(read, _)| read);
+        let front = self.s.op(r, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, &[rq]);
+        let bary = needs_bary.then(|| self.query_barycentrics(r, rq, true));
+        let fields = self.query_fields(r, rq, true);
+        let mut hit_values = vec![(front, fls)];
+        hit_values.extend(bary.iter().flatten().map(|&v| (v, no_t)));
+        hit_values.extend(fields.iter().map(|&v| (v, zero)));
+        if let Some((read, after)) = read {
+            // A miss gives the defaults a lane that did not trace gets.
+            self.s.m.terminate(read, Term::Br(after));
+            for (v, miss) in &mut hit_values {
+                let phi = self.s.m.phi(after, self.s.m.type_of(*v));
+                self.s.m.set_phi(phi, vec![(*v, read), (*miss, d)]);
+                *v = phi;
+            }
+            self.cur = after;
+        }
+        let mut values = vec![(hit, fls), (t, no_t)];
+        values.extend(hit_values);
         let out = self.end_guarded(gate, &values);
         let j = self.cur;
         let (hit, t, front) = (out[0], self.as_int(out[1]), out[2]);

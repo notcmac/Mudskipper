@@ -133,6 +133,23 @@ impl Figures {
     pub(crate) fn reserve(&self) -> u64 {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
+
+    /// Over the budget (a lower launch budget counts; a zero budget is no
+    /// limit). From vodka 0.7.7 for DLSS 5 (`crate::dlss::nr`), 2026-12-19.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget != 0 && self.used > self.budget
+    }
+}
+
+/// The card's memory sampled now, after a large allocation, without
+/// touching this frame's accounting (vodka 0.7.7, for `crate::dlss::nr`).
+pub(crate) fn fresh_figures() -> Option<Figures> {
+    let asked = ASKED.load(Relaxed);
+    crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+    })
 }
 
 /// The least margin between the budget and the target. (A sixteenth of the

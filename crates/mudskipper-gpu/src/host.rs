@@ -12534,6 +12534,8 @@ impl Meter {
                 // Where the title's frame stood over these frames
                 // (MUD_FRAME_WAITS, R2-B1, 2026-12-06; nothing when off).
                 crate::framewaits::report(frames);
+                // The run's peak memory, where it grew (`crate::peakmem`).
+                crate::peakmem::line();
                 // Reflex's sleeps and frame numbers (MUD_REFLEX, U8,
                 // 2026-12-07; debug level, nothing when off).
                 crate::reflex::line();
@@ -13341,6 +13343,8 @@ impl Host {
     fn sample_video_memory(&self) -> [Option<DXGI_QUERY_VIDEO_MEMORY_INFO>; 2] {
         let groups = self.query_video_memory_groups();
         let [Some(own), Some(shared)] = groups else { return groups };
+        // (The run's peak for the launcher's badge, `crate::peakmem`.)
+        crate::peakmem::note_card(own.CurrentUsage);
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log
         // has the moment. (It fell from 11,242 MB to some 10,300 MB with

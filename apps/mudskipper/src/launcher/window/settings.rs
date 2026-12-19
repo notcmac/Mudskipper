@@ -560,6 +560,17 @@ fn card_mb(s: &State) -> Option<u64> {
     mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)
 }
 
+/// The last run's peak of the card's own memory, in MB (a fixed share of
+/// the card in the pictures of tests).
+fn last_peak(s: &State, card: u64) -> Option<u64> {
+    #[cfg(test)]
+    if s.sample.is_some() {
+        return Some(card * 62 / 100);
+    }
+    let _ = (s, card);
+    super::session::peak().map(|p| p.card_mb).filter(|&mb| mb > 0)
+}
+
 /// The video memory bar (vodka 0.7.7's VRAM meter, `settings/vram-fit.ts`),
 /// from the launcher's own budget ([`super::super::memory::plan`]: what
 /// Windows gives a game, what the game needs at these choices, and the
@@ -587,6 +598,21 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let bar = [x, y + 30, w, 6];
     ui.c.round_argb(bar, 3, 0x16ffffff);
     let scale = p.usable_mb.max(total).max(1) as f64;
+    // "Last run" (vodka 0.8.0, 2026-12-19): the card memory the last run
+    // held at most, from its play log (`session::peak`), as a pill by the
+    // title and a tick on the bar. Read after the game ends, never during.
+    if let Some(peak) = last_peak(s, card) {
+        let word = tf("launcher.vram.last_run", &[&gb(peak)]);
+        let tw = ui.c.text_width(title, 13, 600);
+        let ww = ui.c.text_width(&word, 11, 600);
+        let px = x + tw + 12;
+        if px + ww + 16 < x + w - ui.c.text_width(&figure, 12, 600) - 8 {
+            ui.c.round_argb([px, y + 8, ww + 16, 18], 9, with_alpha(ROSE, 0.18));
+            ui.c.text(&word, [px + 8, y + 8, ww + 4, 18], 11, 600, ROSE, LINE);
+        }
+        let kx = bar[0] + ((peak as f64 / scale).min(1.0) * f64::from(bar[2])).round() as i32;
+        ui.c.fill_rect_argb([kx - 1, bar[1] - 4, 2, bar[3] + 8], with_alpha(ROSE, 1.0));
+    }
     let mut px = bar[0];
     for (_, mb, argb) in parts {
         let pw = ((mb as f64 / scale) * f64::from(bar[2])).round() as i32;
@@ -599,7 +625,12 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let ax = bar[0] + ((p.aim_mb as f64 / scale) * f64::from(bar[2])).round() as i32;
     ui.c.fill_rect_argb([ax, bar[1] - 3, 2, bar[3] + 6], 0xe0ffffff);
     if !p.fits {
-        ui.c.text("Over the 85% aim: lower the output or ray tracing", [x, y + 41, w, 16], 11, 600, AMBER, LINE);
+        // "Trim to fit" (2026-12-19, vodka 0.8.0): the fewest steps down
+        // that fit (`memory::trim`), undoable from the preset bar.
+        let trim = Button::link(t("launcher.vram.trim")).enabled(super::super::memory::trim(c, card).is_some());
+        let trim_w = ui.button_w(&trim);
+        ui.c.text(t("launcher.vram.over"), [x, y + 41, w - trim_w - 8, 16], 11, 600, AMBER, LINE);
+        ui.button([x + w - trim_w, y + 39, trim_w, 20], &trim, own(Action::Trim));
         return;
     }
     let mut lx = x;
@@ -623,6 +654,8 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
     let c = &s.choices;
     let on = match id {
         Id::Row(what) => usable(what, c, s.progress.is_some()),
+        // (DLSS Ray Reconstruction's needs, 2026-12-19.)
+        Id::Ini("ray_reconstruction") => enabled && catalog::ray_reconstruction_usable(c),
         Id::Mine(m) if outside(m) || m == Mine::Shortcut => true,
         _ => enabled,
     };
@@ -870,7 +903,9 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
             }
         }
         // (Reflex and AMD Anti-Lag 2 are in the F1 menu too, 2026-12-08 and 2026-12-10.)
-        What::Cap | What::AntiLag | What::Reflex => more.push(shared),
+        // (DLSS 5 and the optional components' rows too, 2026-12-19: F1's
+        // Upscaling start rows.)
+        What::Cap | What::AntiLag | What::Reflex | What::Neural | What::XessFg | What::FgBackend | What::MfgUnlocker | What::Int8 => more.push(shared),
         What::FramegenTimes | What::FramegenTarget => {
             more.push(if c.series_s { series_x } else { (t("launcher.meta.requires"), t("launcher.meta.needs_fg").to_owned(), SUBTEXT) });
         }
@@ -1001,7 +1036,10 @@ mod tests {
         assert!(p.contains(&What::Shaders) && p.contains(&What::Warm) && p.contains(&What::WarmAll) && p.contains(&What::Prepare));
         assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
         let p = rows(Tab::Performance, &nvidia);
-        assert!(p.contains(&What::PerfOverlay) && p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
+        assert!(p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
+        // (The performance overlay sits with the display's rows since
+        // 2026-12-19, as vodka 0.8.1's Display > Overlays has it.)
+        assert!(!p.contains(&What::PerfOverlay) && rows(Tab::Graphics, &nvidia).contains(&What::PerfOverlay));
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!rows(Tab::Performance, &other).contains(&What::DlssFiles));
         for c in [&nvidia, &amd, &other] {

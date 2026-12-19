@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 mudskipper-core.workspace = true
 mudskipper-gpu.workspace = true
+# Add-on data packs' list and plan, shared with the launcher and the CMAC Engine (2026-12-19).
+mudskipper-menu.workspace = true
 mudskipper-loader.workspace = true
 mudskipper-pe.workspace = true
 mudskipper-formats.workspace = true

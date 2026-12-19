@@ -119,7 +119,26 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("CMAC_HAPTICS_GAIN_DB"),
     },
+    // A third-party unlocker, at the player's own risk; shown only where it
+    // is installed (`look.rs`), loaded only with Streamline (2026-12-19).
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("CMAC_MFG_UNLOCKER") },
+    // 2026-12-19: DLSS INT8 acceleration for RTX 20 and 30 (vodka 0.7.7,
+    // skuza-oss/vodka, GPL-3.0-or-later, its `dlssInt8` choice), read at the
+    // start; shown only where its runtime is installed (`look.rs`).
+    Start {
+        key: "dlss_int8",
+        store: Store::Menu,
+        values: &[
+            ("off", "menu.choice.off"),
+            ("auto-precision", "look.int8.auto_precision"),
+            ("auto-performance", "look.int8.auto_performance"),
+            ("m-int8", "look.int8.m_precision"),
+            ("m-perf", "look.int8.m_performance"),
+            ("l-int8", "look.int8.l_precision"),
+            ("l-perf", "look.int8.l_performance"),
+        ],
+        first: Some("CMAC_DLSS_INT8"),
+    },
     Start {
         key: "fg_backend",
         store: Store::Menu,

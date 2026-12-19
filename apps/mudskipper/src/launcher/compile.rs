@@ -778,6 +778,12 @@ impl StageEta {
         time_left(Some(seconds.round() as u64))
     }
 
+    /// The items a whole stage is expected to count (the last whole run's
+    /// here, else the reference's; 2026-12-19, for `super::countdown`).
+    pub(super) fn items(&self) -> usize {
+        self.prior_items
+    }
+
     /// How far the stage is, 0 to 1, for its bar: by the shaders done out of
     /// those expected where the totals are bytes (the bytes alone stood at
     /// 98% for minutes while one large archive was translated; 2026-12-18),

@@ -156,10 +156,19 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         std::ptr::null_mut(),
     );
     // SAFETY: the title passes a NUL-terminated path.
-    let name = unsafe {
+    let wide = unsafe {
         let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
+        std::slice::from_raw_parts(path, len)
     };
+    let name = String::from_utf16_lossy(wide);
+    // The add-on data pack's file read instead, if one serves the path
+    // (2026-12-19): the decoded-result store tells it apart from the game's.
+    let addon = super::files::served_by_pack(wide);
+    if super::filetrace::on() {
+        super::filetrace::emit("ds_open", |r| {
+            r.str("path", &name).opt("host", addon.as_deref()).hex("handle", handle as u64).flag("ok", handle as isize != -1);
+        });
+    }
     if handle as isize == -1 {
         let error = std::io::Error::last_os_error();
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
@@ -169,8 +178,12 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let seeks = seek_penalty(&file);
     tracing::debug!(path = name, iid = iid_text(iid), seek_penalty = ?seeks, "dstorage: file opened");
-    let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, seeks, id));
+    let id = store::FileId::of(&name, addon.as_deref(), &file);
+    let mut state = File::new(file, seeks, id);
+    if super::filetrace::on() {
+        state.traced = Some(name.into());
+    }
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
     put(out, file)
 }
 
@@ -321,6 +334,9 @@ struct File {
     id: Option<store::FileId>,
     /// The file's length, asked of the host once ([`File::len`]).
     len: std::sync::OnceLock<u64>,
+    /// The title's path, kept for the file trace's request lines
+    /// (`CMAC_TRACE_FILES`, 2026-12-19); `None` with the trace off.
+    traced: Option<Box<str>>,
 }
 
 impl File {
@@ -336,6 +352,7 @@ impl File {
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
             len: std::sync::OnceLock::new(),
+            traced: None,
         }
     }
 
@@ -1420,10 +1437,35 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     let Some(&request) = (unsafe { request.as_ref() }) else {
         return;
     };
+    if super::filetrace::on() {
+        trace_request(&request);
+    }
     let into = request
         .address_destination()
         .map(|(at, len)| cmac_gpu::mips::destination(at, len));
     queue(this, Command::Read(QueuedRequest::new(request), into));
+}
+
+/// A request's line in the file trace (`CMAC_TRACE_FILES`), at enqueue: its
+/// file (or a memory source), where and how much it reads, and what it
+/// decodes to.
+fn trace_request(request: &Request) {
+    let path: Option<&str> = request.file_source().and_then(|file| {
+        // SAFETY: a file object we created; the title holds it while its
+        // request is enqueued.
+        unsafe { &*file }.state.traced.as_deref()
+    });
+    let name = text(request.name);
+    super::filetrace::emit("ds_read", |r| {
+        if request.options & MEMORY_SOURCE != 0 {
+            r.str("source", "memory");
+        }
+        r.opt("path", path).num("offset", request.offset).num("size", u64::from(request.source_size));
+        r.num("out", u64::from(request.destination_size)).hex("options", request.options);
+        if !name.is_empty() {
+            r.str("name", &name);
+        }
+    });
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
@@ -2511,6 +2553,7 @@ mod queue_tests {
             no_readers: AtomicBool::new(false),
             id: None,
             len: std::sync::OnceLock::new(),
+            traced: None,
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
@@ -2593,6 +2636,7 @@ mod queue_tests {
             no_readers: AtomicBool::new(false),
             id: None,
             len: std::sync::OnceLock::new(),
+            traced: None,
         };
         assert!(state.reader().is_none());
         assert!(state.no_readers.load(Ordering::Relaxed));

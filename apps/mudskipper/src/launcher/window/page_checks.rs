@@ -87,15 +87,16 @@ fn shown(c: &Choices) -> Report {
     }
 }
 
-/// The card's memory, for the lower-end card.
+/// The card's name and memory ("" and `None`: not known; 2026-12-19, the
+/// recommendation goes by the card, not its memory alone).
 #[cfg(not(test))]
-fn vram() -> Option<u64> {
-    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes)
+fn card() -> (String, Option<u64>) {
+    mudskipper_hle::maker::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
 }
 
 #[cfg(test)]
-fn vram() -> Option<u64> {
-    Some(if SAMPLE.load(Ordering::Relaxed) == 6 { 6 << 30 } else { 16 << 30 })
+fn card() -> (String, Option<u64>) {
+    if SAMPLE.load(Ordering::Relaxed) == 6 { ("NVIDIA GeForce RTX 2060".to_owned(), Some(6 << 30)) } else { ("NVIDIA GeForce RTX 4080".to_owned(), Some(16 << 30)) }
 }
 
 /// Which cards a sample shows (tests only): the components alone for 7 and
@@ -136,7 +137,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     sample_for(c.maker);
     let r = shown(c);
     let parts = addons::view();
-    let advice = recommend::advice(c, vram());
+    let advice = { let (name, bytes) = card(); recommend::advice(c, &name, bytes, None) };
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.checks"), t("launcher.checks.page.sub"));
     let view = [x, y, w, h - 12];
     let top = ui.scroll_begin("checks", view);
@@ -552,7 +553,7 @@ fn apply_low(window: HWND, c: &Choices) {
         super::status(window, t("launcher.recommend.busy"));
         return;
     }
-    let advice = recommend::advice(c, vram());
+    let advice = { let (name, bytes) = card(); recommend::advice(c, &name, bytes, None) };
     let n = super::with(|s| recommend::apply(&mut s.choices, &advice)).unwrap_or_default();
     super::saved(window);
     let text = match n {

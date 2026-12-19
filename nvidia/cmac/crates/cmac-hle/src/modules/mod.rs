@@ -8,6 +8,8 @@
 //! `file` (package paths), `thread` (TLS callbacks for title threads),
 //! `xaudio2`, `xstore` stubs.
 
+// 2026-12-19: add-on data packs over the package drive, and the file trace.
+pub mod addon_data;
 pub mod apu;
 pub mod audio;
 pub mod bink;
@@ -16,6 +18,7 @@ pub mod display;
 pub mod dsp;
 pub mod dstorage;
 pub mod files;
+pub mod filetrace;
 pub mod gameinput;
 pub mod kernel;
 pub mod lifecycle;

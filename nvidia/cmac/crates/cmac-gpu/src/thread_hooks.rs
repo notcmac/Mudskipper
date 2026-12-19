@@ -27,3 +27,36 @@ pub(crate) fn background_thread() {
         start();
     }
 }
+
+// 2026-12-19. The processors the frame threads may use, as `cmac-hle`'s
+// placement finds them before the title runs: the bound mask, else all of
+// the process's own (its affinity, which `available_parallelism` ignores on
+// Windows), and the physical cores among them. The pools sized by them
+// follow vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later; `host.rs`
+// `effective_frame_threads`, `list/thin.rs` `set_stream_topology`), which
+// keeps the translators and recording threads off a small processor's cores
+// that the title's own threads need.
+static FRAME_LOGICAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FRAME_PHYSICAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Sets the frame threads' logical processors and the physical cores among
+/// them (0: not known). Called once by thread placement.
+pub fn set_frame_topology(logical: usize, physical: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    FRAME_LOGICAL.store(logical, Relaxed);
+    FRAME_PHYSICAL.store(physical, Relaxed);
+}
+
+/// The logical processors the frame threads may use: placement's count,
+/// else the logical processors.
+pub fn frame_logical() -> usize {
+    match FRAME_LOGICAL.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => std::thread::available_parallelism().map_or(8, |n| n.get()),
+        n => n,
+    }
+}
+
+/// The physical cores among [`frame_logical`]'s processors (0: not known).
+pub fn frame_physical() -> usize {
+    FRAME_PHYSICAL.load(std::sync::atomic::Ordering::Relaxed)
+}

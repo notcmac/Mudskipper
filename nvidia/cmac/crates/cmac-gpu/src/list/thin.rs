@@ -1016,16 +1016,47 @@ fn threads() -> usize {
     {
         return n.min(MOST_THREADS);
     }
-    let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    if let Some(n) = cores16::count(cpus) { return n.min(MOST_THREADS); }
-    // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
-    // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
-    // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores
-    // alongside the console title's threads. Half logical cores (6 on 12T, 8 on
-    // 16T+) keeps both title and translator threads off each other's cores.
-    // (From vodka 225e47f, 2026-12-10; larpcity/larp #3863 had all but two, at
-    // most 10 up to 12 logical processors and 8 above.)
-    (cpus / 2).clamp(2, 8)
+    if let Some(n) = cores16::count(std::thread::available_parallelism().map_or(8, |n| n.get())) { return n.min(MOST_THREADS); }
+    // 2026-12-19: counted on the frame threads' processors, after vodka
+    // 0.7.7's `threads_for` (skuza-oss/vodka, GPL-3.0-or-later): 2 on six
+    // logical processors or fewer, 3 on eight, half above (at most 8). Ours
+    // gave half of every logical processor the PC has, whatever the
+    // process's affinity: 8 on four cores and eight threads of a larger
+    // processor, crowding the title's own threads.
+    threads_for(crate::frame_logical())
+}
+
+/// The translators for `logical` frame processors. Vodka 0.7.7 gives 2 to
+/// four cores of eight threads; on those (an affinity of four cores and
+/// eight threads, the city sweep, 2026-12-19) 3 scored 41.1 fps, 1% low
+/// 31.3, 0.1% low 29.8, where vodka scored 39.7, 31.0 and 29.4, 2 gave
+/// 37.2, 27.5 and 26.2, and 4 gave 41.6, 26.3 and 21.4.
+fn threads_for(logical: usize) -> usize {
+    if logical <= 6 {
+        return 2;
+    }
+    if logical <= 8 {
+        return 3;
+    }
+    (logical / 2).min(8).min(MOST_THREADS)
+}
+
+#[cfg(test)]
+mod frame_threads_tests {
+    use super::threads_for;
+
+    /// 2026-12-19: half the logical processors above eight (6 on six cores
+    /// and twelve threads: the 6C/12T A/B of vodka 225e47f measured 43.0 fps
+    /// with 6 against 40.8 with 10), 3 on eight, 2 on six or fewer.
+    #[test]
+    fn translators_follow_the_frame_processors() {
+        assert_eq!(threads_for(16), 8);
+        assert_eq!(threads_for(32), 8);
+        assert_eq!(threads_for(12), 6);
+        assert_eq!(threads_for(8), 3);
+        assert_eq!(threads_for(6), 2);
+        assert_eq!(threads_for(4), 2);
+    }
 }
 
 /// The translator threads' priority: above normal, and out of Windows 11's

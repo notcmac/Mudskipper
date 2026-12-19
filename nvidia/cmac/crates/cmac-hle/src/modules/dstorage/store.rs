@@ -578,7 +578,11 @@ fn write(store: &Store, mut files: Files) {
 }
 
 /// A file the title opened, as the store tells it apart: its path as the
-/// title gave it (lower case), its size and its modification time.
+/// title gave it (lower case), its size and its modification time. A file
+/// an add-on data pack serves in the game's place (2026-12-19) has the
+/// pack's file's own path added (`<title path>|addon=<host path>`), so its
+/// decoded results never meet the game's file's, whatever their sizes and
+/// times; the game's own files keep their names and their stored results.
 pub(crate) struct FileId {
     path: Box<str>,
     path_hash: u64,
@@ -587,15 +591,25 @@ pub(crate) struct FileId {
 }
 
 impl FileId {
-    pub(crate) fn of(path: &str, file: &std::fs::File) -> Option<FileId> {
+    /// `addon`: the host file a pack serves for `path`, if one does.
+    pub(crate) fn of(path: &str, addon: Option<&str>, file: &std::fs::File) -> Option<FileId> {
         let meta = file.metadata().ok()?;
-        let path: Box<str> = path.to_lowercase().into();
+        let path: Box<str> = name_of(path, addon).into();
         Some(FileId {
             path_hash: fnv(path.as_bytes()),
             path,
             size: meta.file_size(),
             time: meta.last_write_time(),
         })
+    }
+}
+
+/// The store's name for the title's `path`: lower case, with the pack's
+/// file where an add-on data pack serves it.
+fn name_of(path: &str, addon: Option<&str>) -> String {
+    match addon {
+        Some(host) => format!("{}|addon={}", path.to_lowercase(), host.to_lowercase()),
+        None => path.to_lowercase(),
     }
 }
 
@@ -1019,6 +1033,29 @@ mod tests {
             path: file.path.clone(),
             bytes: Kept(payload),
         }
+    }
+
+    /// A pack's file of the same size and time as the game's (a hard link,
+    /// a copy with its time kept) has keys of its own; the game's file keeps
+    /// the name it always had, so its stored results stay valid.
+    #[test]
+    fn a_file_a_pack_serves_never_shares_the_game_files_keys() {
+        let path = std::env::temp_dir().join(format!("store-fileid-{}.bin", std::process::id()));
+        std::fs::write(&path, b"same bytes").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let stock = FileId::of(r"G:\Data\Packs.rpf", None, &file).unwrap();
+        let pack_a = FileId::of(r"G:\Data\Packs.rpf", Some(r"C:\U\addons\a\data\packs.rpf"), &file).unwrap();
+        let pack_b = FileId::of(r"G:\Data\Packs.rpf", Some(r"C:\U\addons\b\data\packs.rpf"), &file).unwrap();
+        assert_eq!(&*stock.path, r"g:\data\packs.rpf", "the game's file keeps its name");
+        assert_eq!((stock.size, stock.time), (pack_a.size, pack_a.time));
+        for (i, a) in [&stock, &pack_a, &pack_b].into_iter().enumerate() {
+            for b in [&stock, &pack_a, &pack_b].into_iter().skip(i + 1) {
+                assert_ne!(a.path_hash, b.path_hash);
+                assert!(fake_key(a, 4096, 1024) != fake_key(b, 4096, 1024));
+            }
+        }
+        drop(file);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

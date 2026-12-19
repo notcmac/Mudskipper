@@ -199,6 +199,40 @@ pub fn loop_limit() -> u32 {
     })
 }
 
+/// `MUD_CMP_SAMPLER_FIX` (read once; 2026-12-19, off unless set and not `0`/`off`): a comparing
+/// instruction's static sampler takes the comparison reduction ([`compare_filter`]). Part of the
+/// translation: the shader cache keys on it while it is on (`mudskipper-gpu` `shader_cache.rs`).
+/// The twin of cmac's `CMAC_CMP_SAMPLER_FIX`.
+pub fn cmp_sampler_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("MUD_CMP_SAMPLER_FIX").is_ok_and(|v| {
+            let v = v.trim();
+            !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
+        })
+    })
+}
+
+/// A D3D12 filter with the comparison reduction (0x80) in place of its own 2-bit reduction
+/// (bits 7-8). OR-ing 0x80 in made a minimum sampler (0x100) a maximum one (0x180), so shadow
+/// PCF took the depths' maximum instead of comparing. From larp-more-better v0.6.3
+/// (GPL-3.0-or-later), through VGLALALA/vodka-rdna bee70e6, 2026-12-19.
+pub fn compare_filter(filter: u32) -> u32 {
+    (filter & !0x180) | 0x80
+}
+
+#[cfg(test)]
+#[test]
+fn a_comparison_replaces_the_reduction_instead_of_making_a_maximum() {
+    // Trilinear (0x15) and anisotropic (0x55), each with a standard, minimum and maximum
+    // reduction, as `filter |= 0x80` left them.
+    for low in [0x15u32, 0x55] {
+        for plain in [0x00u32, 0x100, 0x180] {
+            assert_eq!(compare_filter(low | plain | 0x80), low | 0x80, "{:#x}", low | plain);
+        }
+    }
+}
+
 /// Whether a pixel shader's helper lane reads its own value where the console reads the first
 /// lane's (`lower.rs` `first_lane`); on unless `MUD_HELPER_OWN=0`. Part of the translation:
 /// the shader cache keys on it.
@@ -1603,6 +1637,9 @@ fn emit_program(
                 let mut s = StaticSampler::from_words(w);
                 if l.cmp_samplers >> n & 1 != 0 {
                     s.filter |= 0x80;
+                    if cmp_sampler_fix() {
+                        s.filter = compare_filter(s.filter);
+                    }
                 }
                 s
             })

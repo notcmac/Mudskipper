@@ -13,6 +13,9 @@
 // call, as in cmac, whose lints let that through; kept as moved (2026-12-07).
 #![allow(clippy::too_many_arguments)]
 
+// 2026-12-19: add-on data packs, listed and planned for the launcher and
+// both engines' file layers.
+pub mod addon_data;
 pub mod fields;
 pub mod hud;
 pub mod font;

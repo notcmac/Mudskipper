@@ -19,6 +19,14 @@
 //! `CMAC_PIPELINE_LOWEST=1`), unlike Mudskipper's own threads for this: here
 //! a draw that asks for a pipeline a worker is making waits for that worker,
 //! and one at the lowest priority behind the title's threads would hold it.
+//!
+//! 2026-12-19: the pace holds only once the title's world is entered
+//! (`super::make::entered_world`). At its menu and on its loading screen every
+//! worker takes listed ones, so what has to be made in the game's process is
+//! made with every core before the world, never with two. A player's log of
+//! 2026-12-18 (RTX 5080, 9800X3D) had 83,548 listed pipelines remade from
+//! their blobs at the menu by two workers: four and a half minutes, the six
+//! others idle.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -32,7 +40,8 @@ pub(crate) fn on() -> bool {
         if on {
             tracing::info!(
                 threads = threads(),
-                "pipelines: those of earlier runs are made in play, the title not held at its menu (CMAC_PLAY_COMPILE)"
+                "pipelines: those of earlier runs are made in play, the title not held at its menu (CMAC_PLAY_COMPILE): \
+                 every worker before the world, this many in it"
             );
         }
         on
@@ -105,6 +114,8 @@ fn commit() -> Option<(u64, u64)> {
 /// the first).
 static FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// The commit over 85% of its limit at the last reading (part of [`PAUSED`]).
+static FULL: AtomicBool = AtomicBool::new(false);
 /// Listed pipelines being made in play now, and made so far (said when
 /// the title's queue runs out, `super::make::say_drained`).
 static MAKING: AtomicUsize = AtomicUsize::new(0);
@@ -124,7 +135,6 @@ pub(crate) fn frame(interval: Duration) {
         return;
     }
     static FRAMES: AtomicU64 = AtomicU64::new(0);
-    static FULL: AtomicBool = AtomicBool::new(false);
     let us = smoothed(FRAME_US.load(Ordering::Relaxed), u64::try_from(interval.as_micros()).unwrap_or(u64::MAX));
     FRAME_US.store(us, Ordering::Relaxed);
     if FRAMES.fetch_add(1, Ordering::Relaxed).is_multiple_of(15) {
@@ -135,10 +145,33 @@ pub(crate) fn frame(interval: Duration) {
     PAUSED.store(slow || FULL.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
-/// Whether a worker may begin a listed pipeline now: on, not paused, and
-/// fewer than [`threads_for`] making them.
+/// Whether a worker may begin a listed pipeline now: off; or on, before the
+/// world with the commit not full ([`may_take_for`]); or in the world, not
+/// paused, and fewer than [`threads_for`] making them.
 pub(crate) fn may_take() -> bool {
-    !on() || (!PAUSED.load(Ordering::Relaxed) && MAKING.load(Ordering::Relaxed) < threads())
+    may_take_for(
+        on(),
+        super::make::entered_world(),
+        PAUSED.load(Ordering::Relaxed),
+        FULL.load(Ordering::Relaxed),
+        MAKING.load(Ordering::Relaxed),
+        threads(),
+    )
+}
+
+/// [`may_take`] for the switch `on`, the world entered or not, the pace's
+/// pause (`paused`: slow frames or a full commit), the commit alone (`full`),
+/// `making` listed ones now and the pace's `threads` (2026-12-19). Before the
+/// world only a full commit holds a worker back: a pipeline compiled fresh
+/// keeps 70 to 130 MB until the process ends.
+fn may_take_for(on: bool, in_world: bool, paused: bool, full: bool, making: usize, threads: usize) -> bool {
+    if !on {
+        return true;
+    }
+    if !in_world {
+        return !full;
+    }
+    !paused && making < threads
 }
 
 /// A worker began a listed pipeline.
@@ -216,6 +249,21 @@ mod tests {
         // Commit over 85% of the limit.
         assert!(pause_for(Some(10.0), Some(33.3), Some((86, 100))));
         assert!(!pause_for(Some(10.0), Some(33.3), Some((85, 100))));
+    }
+
+    /// 2026-12-19: every worker before the world (the commit permitting), the
+    /// pace's few in it; off, no limit.
+    #[test]
+    fn every_worker_takes_listed_ones_until_the_world() {
+        // Off: always.
+        assert!(may_take_for(false, true, true, true, 99, 2));
+        // At the menu: however many are making them, slow frames or not.
+        assert!(may_take_for(true, false, true, false, 15, 2));
+        assert!(!may_take_for(true, false, true, true, 0, 2), "a full commit still holds them back");
+        // In the world: the pace.
+        assert!(may_take_for(true, true, false, false, 1, 2));
+        assert!(!may_take_for(true, true, false, false, 2, 2));
+        assert!(!may_take_for(true, true, true, false, 0, 2));
     }
 
     #[test]

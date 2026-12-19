@@ -69,8 +69,11 @@ pub(super) struct Skin {
     colours: [u32; SLOTS],
 }
 
-/// The five, Dusk first (the launcher's look until now, and the default).
-pub(super) const ALL: [Skin; 5] = [
+/// The seven, Dusk first (the launcher's look until now, and the default).
+/// Ember and Sunset since 2026-12-19, after two of vodka 0.8.0's six themes
+/// (its charcoal-and-orange and its warm plum, `launcher/src/theme.css`,
+/// skuza-oss/vodka, GPL-3.0-or-later), in our own names.
+pub(super) const ALL: [Skin; 7] = [
     Skin { id: "dusk", name: "launcher.skin.dusk", colours: DUSK },
     // Deep ocean night: navy with a sky-to-aqua accent.
     Skin {
@@ -118,6 +121,31 @@ pub(super) const ALL: [Skin; 5] = [
             0xc5d7cd, 0x9cb2a6, 0x7c9286, // inks
             0x15342a, 0x2a9a6c, 0x1f5a48, // haze, glows
             0x1b2e26, 0x1e342b, 0x15251f, 0x162720, 0x0d1814, 0x040a08, 0x030806, 0x050c09, 0x1f5a42,
+        ],
+    },
+    // Ember: volcanic charcoal with an orange-to-amber accent.
+    Skin {
+        id: "ember",
+        name: "launcher.skin.ember",
+        colours: [
+            0xfb8a3c, 0xf97316, 0xff9a52, 0xffb347, 0xffc670, // accent
+            0x0c0b0a, 0x1c1917, 0x141210, 0x100e0d, 0x140900, // grounds, dark ink
+            0xd6cfc7, 0xa89f96, 0x857b72, // inks
+            0x221a14, 0xc2521a, 0x5a2e14, // haze, glows
+            0x26221f, 0x2a2522, 0x1d1916, 0x1e1a17, 0x141210, 0x070605, 0x050403, 0x080706, 0x433b35,
+        ],
+    },
+    // Sunset: warm plum night with a pink-to-peach accent (pinker since
+    // 2026-12-19, as vodka 0.8.0's Sunset: pink first, peach second).
+    Skin {
+        id: "sunset",
+        name: "launcher.skin.sunset",
+        colours: [
+            0xff7fae, 0xff6fa2, 0xff9cc2, 0xffa477, 0xffbb94, // accent
+            0x130a10, 0x2a1724, 0x1d1019, 0x170c13, 0x1a0610, // grounds, dark ink
+            0xf0d4e2, 0xc093aa, 0x9e6e87, // inks
+            0x34142a, 0xf0609a, 0x8a2a62, // haze, glows
+            0x362029, 0x3a2230, 0x24141b, 0x26151c, 0x180d12, 0x080406, 0x060304, 0x0a0507, 0x754356,
         ],
     },
 ];
@@ -252,6 +280,8 @@ mod tests {
     #[test]
     fn the_kept_choice_is_read_back() {
         assert_eq!(of_text("mangrove\n"), 4);
+        assert_eq!(of_text("ember"), 5);
+        assert_eq!(of_text("Sunset\n"), 6);
         assert_eq!(of_text("Ocean"), 1);
         assert_eq!(of_text("3"), 3);
         assert_eq!(of_text("1"), 2);

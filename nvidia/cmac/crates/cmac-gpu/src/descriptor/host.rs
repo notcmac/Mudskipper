@@ -218,6 +218,17 @@ impl KeptSlots<ID3D12Resource> {
     }
 }
 
+/// 2026-12-19. The views bundles copied ([`HostHeap::copy_views`]): from the
+/// staged views' CPU copy, and from the shader-visible heap.
+static BUNDLE_SOURCES: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+/// [`BUNDLE_SOURCES`]: (from the CPU copy, from the visible heap).
+pub(crate) fn bundle_sources() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (BUNDLE_SOURCES[0].load(Relaxed), BUNDLE_SOURCES[1].load(Relaxed))
+}
+
 pub(crate) struct HostHeap {
     pub(crate) heap: ID3D12DescriptorHeap,
     cpu: usize,
@@ -2349,13 +2360,20 @@ impl HostHeap {
             while k + n < sources.len() && sources[k + n] == sources[k] + n as u32 {
                 n += 1;
             }
+            // 2026-12-19. Staged views are read from their CPU copy where it holds every one of
+            // the run (`super::stage::mirrored`): read here, the driver reads this heap's
+            // write-combined memory one uncached load at a time.
+            let source = super::stage::mirrored(sources[k], n as u32);
+            BUNDLE_SOURCES[usize::from(source.is_none())].fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+            let source = source.unwrap_or_else(|| self.visible(sources[k]));
             // SAFETY: slots of this live heap, the written ones held by the caller's list and
-            // apart from the read ones (dynamic slots it has just taken).
+            // apart from the read ones (dynamic slots it has just taken); or the CPU copy of the
+            // read ones.
             unsafe {
                 host.device.CopyDescriptorsSimple(
                     n as u32,
                     self.cpu(first + k as u32),
-                    self.cpu(sources[k]),
+                    source,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                 );
             }
@@ -2371,7 +2389,18 @@ impl HostHeap {
         }
     }
 
+    /// Where slot `index` is, to write it: a staging slot written here is no
+    /// longer held by the staged views' CPU copy (`super::stage::mirror_forget`,
+    /// 2026-12-19; `super::stage` writes its slots itself).
     pub(crate) fn cpu(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        if !self.sampler {
+            super::stage::mirror_forget(index);
+        }
+        self.visible(index)
+    }
+
+    /// Where slot `index` is, to read it.
+    fn visible(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: self.cpu + index as usize * self.step as usize,
         }

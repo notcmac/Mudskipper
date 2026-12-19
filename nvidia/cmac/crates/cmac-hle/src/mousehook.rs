@@ -207,13 +207,18 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
+        // Reflex 2 Frame Warp (vodka 0.8.1): the same counts, under the latch so the
+        // pair of writes and the camera's drain stay in order.
+        let _guard = cmac_gpu::framewarp::active().then(|| BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner()));
         CAM.add(dx, dy);
+        cmac_gpu::framewarp::record_mouse_counts(dx, dy);
     }
 }
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
     CAM.clear();
+    cmac_gpu::framewarp::discard_mouse();
 }
 
 /// Whether the mouse turns the camera directly now: the hook is in, the
@@ -235,7 +240,9 @@ pub fn camera_live() -> bool {
 /// 2026-12-11: `engine_ms` is the title's tick (its engine time in ms, 0 when not read); with the
 /// raw input thread on (`CMAC_MOUSE_RAW_THREAD`), a second camera of the same tick gets the same
 /// motion up to 50 ms later as well ([`share_latched`], vodka 79a6612).
-fn take_motion(block: usize, engine_ms: u32) -> (i32, i32) {
+///
+/// `scale`: radians per count on each axis, for Frame Warp's calibration (vodka 0.8.1).
+fn take_motion(block: usize, engine_ms: u32, scale: [f32; 2]) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let mut latch = BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -244,7 +251,14 @@ fn take_motion(block: usize, engine_ms: u32) -> (i32, i32) {
         return (last_dx, last_dy);
     }
     let (dx, dy) = CAM.take();
-    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) };
+    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US {
+        cmac_gpu::framewarp::discard_mouse();
+        (0, 0)
+    } else {
+        // Only a fresh drain moves Frame Warp's watermark (vodka 0.8.1 `take_delta`).
+        cmac_gpu::framewarp::mark_input_consumed(scale);
+        (dx, dy)
+    };
     *latch = (block, now, engine_ms, dx, dy);
     (dx, dy)
 }
@@ -295,6 +309,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         count == 0 || (s20 == 0.0 && s24 == 0.0) || (s30 == 0.0 && s34 == 0.0)
     };
     if LOOK_LOCKED_BY_BLOCK.swap(block_locked, Ordering::Relaxed) != block_locked {
+        cmac_gpu::framewarp::set_look_locked(block_locked);
         tracing::info!(locked = block_locked, "mouse camera: the title's look is turned off on its block (a minigame): the mouse goes to the right stick");
     }
     if block_locked {
@@ -320,16 +335,22 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     let tick_base = BASE.load(Ordering::Relaxed);
     // SAFETY: `BASE` is set only for the known build; `ENGINE_TIME_MS` lies in its `.data`.
     let engine_ms = if tick_base != 0 { unsafe { ((tick_base + ENGINE_TIME_MS) as *const u32).read_unaligned() } } else { 0 };
-    let (dx, dy) = take_motion(block as usize, engine_ms);
+    // F1 can adjust the direct camera base independently of the virtual
+    // stick. Keep the existing master and ADS multipliers (2026-12-18).
+    let sens = mouse::direct_aim_base(*CAMERA_SENS) * mouse::camera_look_sensitivity();
+    let invert_y = mouse::look_invert_y();
+    // SAFETY: the two look scales of the live `LookInputBlock` the title just filled.
+    let zoom = |at: usize| {
+        let z = unsafe { (block as *const u8).add(at).cast::<f32>().read_unaligned() };
+        if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
+    };
+    let scale = [sens * zoom(0x30), if invert_y { sens * zoom(0x34) } else { -sens * zoom(0x34) }];
+    let (dx, dy) = take_motion(block as usize, engine_ms, scale);
     if dx == 0 && dy == 0 {
         return;
     }
     let _ = std::panic::catch_unwind(|| {
         let base = BASE.load(Ordering::Relaxed);
-        // F1 can adjust the direct camera base independently of the virtual
-        // stick. Keep the existing master and ADS multipliers (2026-12-18).
-        let sens = mouse::direct_aim_base(*CAMERA_SENS) * mouse::camera_look_sensitivity();
-        let invert_y = mouse::look_invert_y();
         // SAFETY: `block` is the live `LookInputBlock` whose callee just
         // filled `+0x00..+0x38`; `base + ENGINE_TIME_MS` lies inside mapped `.data`.
         unsafe {

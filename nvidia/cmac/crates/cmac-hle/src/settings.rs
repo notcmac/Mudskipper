@@ -402,6 +402,11 @@ fn env_with(
                 .map(|c| c.value)
                 .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
         }
+        // DLSS 5's rows: one of their own values, by its text.
+        Target::NeuralRendering | Target::NeuralRenderingScale => {
+            let t = text.trim();
+            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value)
+        }
         // The frame-rate cap's "uncapped" (or 0): the title's "no limit".
         Target::Field { .. } if s.key == "frame_rate" && (text.trim() == "0" || text.trim().eq_ignore_ascii_case("uncapped")) => {
             Some(0.0)
@@ -436,6 +441,10 @@ fn env_with(
         // 2026-12-18: keep the canonical controller choices when reloading settings.
         Target::StickSensitivity(_) | Target::StickCurve(_)
         | Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // `frame_warp` is settings-only (`env: None`), as in vodka 0.8.1.
+        Target::FrameWarp => None,
+        // Degrees, by the same parse and clamp as `cmac_gpu::framewarp` (vodka 0.8.1).
+        Target::FrameWarpReach => cmac_gpu::framewarp::parse_reach_env(&text).map(f64::from),
         // Also the switch's numbers, which upstream's documented variable
         // takes: 0 off, 1 on (AMD Anti-Lag 2, 2026-12-10).
         Target::AntiLag2 => match text.trim() {
@@ -463,7 +472,9 @@ fn env_with(
         Target::OutputSize { .. } => output_size_value(s, text.trim()).or_else(|| any_size(&text)),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        // (`CMAC_RR`, Ray Reconstruction, as vodka 0.8.1's `LARP_RR`: 0 or 1,
+        // off or on; 2026-12-19.)
+        Target::TextureDetail | Target::FirstPerson | Target::RayReconstruction => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -548,12 +559,18 @@ fn ours(target: Target, value: Option<f64>) {
             _ => Mode::On,
         }),
         Target::AntiLag2 => cmac_gpu::antilag::set(value == Some(1.0)),
+        // Reflex 2 Frame Warp (vodka 0.8.1, 2026-12-19).
+        Target::FrameWarp => cmac_gpu::framewarp::set_mode(cmac_gpu::framewarp::Mode::from_u8(value.unwrap_or(0.0) as u8)),
+        Target::FrameWarpReach => cmac_gpu::framewarp::set_reach(value.map(|v| v as f32)),
         Target::FrameGeneration => {
             cmac_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
         Target::Upscaler => cmac_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => cmac_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => cmac_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        Target::NeuralRendering => cmac_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
+        Target::NeuralRenderingScale => cmac_gpu::dlss::nr::ask_scale(value),
+        Target::RayReconstruction => cmac_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::Exposure => cmac_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => cmac_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => cmac_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -643,6 +660,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "dlss" => return "DLSS".to_owned(),
         "fsr" => return "FSR".to_owned(),
         "dittosr" | "ditto" => return "DittoSR".to_owned(),
+        "xess" => return "XeSS".to_owned(),
         "mvfg" => Some("menu.choice.own_motion"),
         // 2026-12-11 (round 3 upstream sync): upstream #5844 (RedactedMule,
         // 49351f92) names the HUD placement's choices. Their catalogue keys
@@ -662,9 +680,12 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => cmac_gpu::reflex::status(),
         Target::AntiLag2 => cmac_gpu::antilag::status(),
+        Target::FrameWarp | Target::FrameWarpReach => cmac_gpu::framewarp::status(),
         Target::FrameGeneration => cmac_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => cmac_gpu::dlss::status(),
         Target::Sharpening => cmac_gpu::sharpen::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale => cmac_gpu::dlss::nr::status(),
+        Target::RayReconstruction => cmac_gpu::rr::status(),
         Target::Exposure => cmac_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         // 2026-12-18: unknown builds retain full travel and keep the player's preferences.
@@ -837,6 +858,22 @@ fn layer_value_in(text: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod layer_tests {
     use super::{LAYER_KEYS, SETTINGS, file, layer_value, layer_value_in, menu_value};
+
+    /// The launcher's choices without a variable reach a new file at the
+    /// first start (2026-12-19): options and values of the menu only.
+    #[test]
+    fn a_new_file_takes_the_seeded_options_it_knows() {
+        let text = super::seeded(
+            &file::default_text(),
+            "rt_local_shadows=low; object_detail_distance=1.5;tree_quality=nonsense;no_such_key=1;broken",
+        );
+        let kept = file::File::parse(&text);
+        let value = |key: &str| kept.entries().find(|e| e.key == key).map(|e| e.value.to_owned());
+        assert_eq!(value("rt_local_shadows").as_deref(), Some("low"));
+        assert_eq!(value("object_detail_distance").as_deref(), Some("1.5"));
+        assert_ne!(value("tree_quality").as_deref(), Some("nonsense"));
+        assert!(value("no_such_key").is_none());
+    }
 
     #[test]
     fn a_layer_key_is_read_as_written_whatever_its_section() {
@@ -1049,6 +1086,20 @@ fn startup_options(path: &Path, file: &file::File) -> Vec<Opt> {
     opts
 }
 
+/// A new settings file's `text` with the options in `seeds` (`key=value`
+/// pairs parted by `;`) set: only keys of [`SETTINGS`] with one of their own
+/// values (by text), the rest passed over (2026-12-19, `CMAC_SEED_SETTINGS`).
+fn seeded(text: &str, seeds: &str) -> String {
+    let mut first = file::File::parse(text);
+    for (key, value) in seeds.split(';').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim(), v.trim())) {
+        let Some(s) = SETTINGS.iter().find(|s| s.key == key) else { continue };
+        if s.choices.iter().any(|c| c.text.eq_ignore_ascii_case(value)) {
+            first.set(s.key, value, s.page);
+        }
+    }
+    first.text()
+}
+
 pub fn load(path: PathBuf) {
     // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
     cmac_gpu::on_alt_enter(keep_display_mode);
@@ -1067,6 +1118,13 @@ pub fn load(path: PathBuf) {
                 let mut first = file::File::parse(&text);
                 first.set(s.key, &value, s.page);
                 text = first.text();
+            }
+            // 2026-12-19. The launcher's choices that have no variable of
+            // their own (the ray tracing levels, the NVIDIA shadow fix, the
+            // detail distances) as `key=value;...`: before, they reached the
+            // file only at the second start.
+            if let Ok(seeds) = std::env::var("CMAC_SEED_SETTINGS") {
+                text = seeded(&text, &seeds);
             }
             FRESH.store(true, Ordering::Relaxed);
             match save(&path, &text) {
@@ -1402,9 +1460,14 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             )),
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1470,9 +1533,14 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             }
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure

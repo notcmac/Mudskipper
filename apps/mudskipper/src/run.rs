@@ -304,6 +304,14 @@ pub fn run(
     );
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     mudskipper_hle::modules::files::mount_at('G', title_dir);
+    // The player's add-on data packs over `G:`, read-only, on a run that
+    // starts the title (2026-12-19, `mudskipper_hle::modules::addon_data`;
+    // `MUD_NO_ADDONS=1` mounts none; the CMAC Engine's twin).
+    if execute {
+        for line in mudskipper_hle::modules::addon_data::mount(title_dir) {
+            println!("add-on data    {line}");
+        }
+    }
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     mudskipper_hle::modules::files::mount_at('T', &temp);
     mudskipper_hle::runtime::set_title(mudskipper_hle::runtime::Title { storage, ..title });
