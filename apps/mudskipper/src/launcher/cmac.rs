@@ -2890,6 +2890,20 @@ pub(super) fn this_card_takes_mfg_unlocker() -> bool {
     cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
 }
 
+/// The DLSS 5 component this PC's card loads (2026-12-19, the add-ons
+/// audit): NVIDIA's signed runtime on an RTX 50, the community openNR one on
+/// an RTX 20 to 40, as `cmac-gpu`'s `dlss::nr::runtime` routes them (after
+/// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later).
+pub(super) fn neural_component() -> &'static str {
+    if this_card_takes_mfg_unlocker() { "dlss-nr-compat" } else { "dlss-nr" }
+}
+
+/// Whether either DLSS 5 runtime is installed in Ready Check (the engine
+/// picks the one it can load).
+pub(super) fn neural_installed() -> bool {
+    super::addons::installed("dlss-nr").is_some() || super::addons::installed("dlss-nr-compat").is_some()
+}
+
 /// Whether an NVIDIA card of this name is an RTX 50 (Blackwell).
 fn is_rtx_50(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();

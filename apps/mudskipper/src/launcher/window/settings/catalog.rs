@@ -650,7 +650,23 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             _ => "The furthest detail: the least pop-in, at a cost in frame rate.",
         }
         .to_owned(),
-        Id::Row(What::Neural) => if c.neural == 0 { "The picture as DLSS makes it." } else { "NVIDIA's DLSS 5 model redraws the picture. Costs frame rate." }.to_owned(),
+        // (What is missing first, as the other components' rows: 2026-12-19.)
+        Id::Row(What::Neural) => {
+            if !launcher::cmac::neural_installed() {
+                if launcher::cmac::neural_component() == "dlss-nr" {
+                    "Install DLSS 5 Neural Rendering (RTX 50) in Ready Check > Components to use it."
+                } else {
+                    "Install DLSS 5 Neural Rendering (RTX 20/30/40) in Ready Check > Components to use it."
+                }
+            } else if !(c.fsr != 0 && c.uses_dlss()) {
+                "Needs DLSS upscaling."
+            } else if c.neural == 0 {
+                "The picture as DLSS makes it."
+            } else {
+                "NVIDIA's DLSS 5 model redraws the picture. Costs frame rate."
+            }
+            .to_owned()
+        }
         Id::Row(What::Sharpen) => if c.sharpen == 0 { "The upscaler's picture as it is." } else { "Sharpens the upscaled picture." }.to_owned(),
         Id::Row(What::Console) if profiles::pro_active(c) => "The PS5 Pro's higher levels on the Series X. Best with 12 GB of video memory.".to_owned(),
         Id::Row(What::Console) => if c.series_s { "Series S uses less video memory and shows less detail." } else { "Series X shows more detail and uses more video memory." }.to_owned(),
@@ -793,6 +809,31 @@ mod tests {
         assert!(found("water reflection").contains(&Id::Ini("water_reflection_quality")));
         assert!(found("CMAC_MIP_BIAS").contains(&Id::Key("CMAC_MIP_BIAS")));
         assert!(found("zzzz nothing").is_empty());
+    }
+
+    /// Every optional component's row stands on an RTX card where cmac
+    /// plays, and the search finds it by the component's name (2026-12-19,
+    /// the add-ons audit: the owner, "make sure I can enable DLSS5 and all
+    /// the other extras").
+    #[test]
+    fn every_add_on_row_is_shown_and_found() {
+        let (c, cmac) = with(Maker::NvidiaRtx);
+        assert!(cmac);
+        let all = entries(&c, cmac);
+        let found = |q: &str| all.iter().filter(|e| matches(&haystack(e, &c), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
+        for (q, what) in [
+            ("dlss 5", What::Neural),
+            ("neural", What::Neural),
+            ("int8", What::Int8),
+            ("streamline", What::FgBackend),
+            ("mfg", What::MfgUnlocker),
+            ("xess", What::XessFg),
+        ] {
+            assert!(found(q).contains(&Id::Row(what)), "{q}: {what:?} not found");
+        }
+        // XeSS's row on any card cmac plays on.
+        let (c, cmac) = with(Maker::Other);
+        assert!(cmac && entries(&c, cmac).iter().any(|e| e.id == Id::Row(What::XessFg)));
     }
 
     /// A choice made and reset by its default comes back; Extra keeps what

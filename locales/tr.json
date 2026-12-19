@@ -29,7 +29,7 @@
     "launcher.info.heading.vise": "VISE menüsü",
     "launcher.info.key.vise": "VISE menüsü",
     "launcher.heading.look": "Görünüm",
-    "launcher.neural.help": "Deneysel. NVIDIA'nın DLSS 5 modeli bitmiş görüntüyü yeniden çizer. Tam boyut en çok ayrıntıyı verir; %75, %50 ve %25 daha hızlıdır. RTX kart, DLSS ölçeklemesi ve Hazırlık sayfasındaki DLSS 5 bileşeni gerekir (RTX 50: NVIDIA imzalı olan; RTX 20-40: topluluğun openNR sürümü). Oyun içi menüyle paylaşılır (F1 → Görüntü); oynarken değiştirilebilir.",
+    "launcher.neural.help": "Deneysel. NVIDIA'nın DLSS 5 modeli bitmiş görüntüyü yeniden çizer. Tam boyut en çok ayrıntıyı verir; %75, %50 ve %25 daha hızlıdır. RTX kart, DLSS ölçeklemesi ve Hazırlık sayfasındaki DLSS 5 bileşeni gerekir (RTX 50: NVIDIA imzalı olan; RTX 20-40: topluluğun openNR sürümü). Oyun içi menüyle paylaşılır (F1 → Ölçekleme); oynarken değiştirilebilir.",
     "launcher.neural.label": "Nöral İşleme (DLSS 5)",
     "launcher.neural.short": "NVIDIA'nın deneysel DLSS 5 görüntüsü. Kare hızını düşürür.",
     "launcher.dlss_int8.help": "DLSS'i topluluğun INT8 çalışma zamanıyla çalıştırır; RTX 20 ve 30 kartlarda daha hızlıdır. Hassasiyet en çok ayrıntıyı korur; performans daha hızlıdır. MFG Unlocker açıkken DLSS kare üretimini onun yerine yapar. Hazırlık sayfasındaki DLSS INT8 bileşeni ve DLSS ölçeklemesi gerekir. Oyun içi menüyle paylaşılır (F1 → Ölçekleme); bir sonraki başlatma için değiştirilebilir.",

@@ -29,7 +29,7 @@
     "launcher.info.heading.vise": "VISE-Menü",
     "launcher.info.key.vise": "VISE-Menü",
     "launcher.heading.look": "Aussehen",
-    "launcher.neural.help": "Experimentell. NVIDIAs DLSS-5-Modell zeichnet das fertige Bild neu. Volle Größe bringt die meisten Details; 75 %, 50 % und 25 % sind schneller. Benötigt eine RTX-Karte, DLSS-Upscaling und die DLSS-5-Komponente aus dem Startcheck (RTX 50: die signierte von NVIDIA; RTX 20 bis 40: die openNR-Version der Community). Geteilt mit dem Menü im Spiel (F1 → Bild), das sie während des Spielens ändern kann.",
+    "launcher.neural.help": "Experimentell. NVIDIAs DLSS-5-Modell zeichnet das fertige Bild neu. Volle Größe bringt die meisten Details; 75 %, 50 % und 25 % sind schneller. Benötigt eine RTX-Karte, DLSS-Upscaling und die DLSS-5-Komponente aus dem Startcheck (RTX 50: die signierte von NVIDIA; RTX 20 bis 40: die openNR-Version der Community). Geteilt mit dem Menü im Spiel (F1 → Hochskalierung), das sie während des Spielens ändern kann.",
     "launcher.neural.label": "Neural Rendering (DLSS 5)",
     "launcher.neural.short": "NVIDIAs experimentelles DLSS-5-Bild. Kostet Bildrate.",
     "launcher.dlss_int8.help": "Führt DLSS mit einer INT8-Laufzeit der Community aus, schneller auf RTX-20- und 30-Karten. Präzision behält die meisten Details; Leistung ist schneller. Mit eingeschaltetem MFG-Unlocker übernimmt sie an seiner Stelle die DLSS-Framegenerierung. Benötigt die DLSS-INT8-Komponente aus dem Startcheck und DLSS-Upscaling. Geteilt mit dem Menü im Spiel (F1 → Hochskalierung), das sie für den nächsten Start ändern kann.",
