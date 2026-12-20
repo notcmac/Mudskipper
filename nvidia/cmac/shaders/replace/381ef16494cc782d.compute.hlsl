@@ -138,6 +138,9 @@
 
 #include "view_heap_layout.hlsli"
 
+// Two-query facing walk: Adapted from NEAT v0.2.0 (clemthohere/NEAT-Xbox-compatibility-layer), GPL-3.0-or-later.
+#include "facing_walk.hlsli"
+
 static uint _768;
 static bool _40282;
 
@@ -11119,6 +11122,19 @@ void comp_main()
                                                 float rq_tmax = asfloat(1176256512u);
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
+                                                    // Facing walk (facing_walk.hlsli): two opaque queries; the walk runs only for the lanes they do not answer.
+                                                    // F is read only as X > F and B < F, on a hit or a capped lane; X = table row +720 .x + _32073 (_36310).
+                                                    bool cap_ok7 = _1304 >= 65535u;
+                                                    uint xs7 = asuint(asfloat(table_lists.Load<uint>((_751 >> 2u) * 4 + 0)));
+                                                    bool xc7 = (xs7 >> 31u) != 0u;
+                                                    float x7 = asfloat(heap_ByteAddressBuffer(min((xc7 ? 606783u : xs7), 999999u)).Load<uint>((min(((xc7 ? (xs7 << 4u) : 0u) + 720u), 2147483584u) >> 2u) * 4 + 0)) + _32073;
+                                                    FacingFast ff7 = facing_walk_needed();
+                                                    if (cap_ok7)
+                                                    {
+                                                        ff7 = facing_fast(scene2, rq_o, rq_d, rq_tmax, 1176256512u, true, facing_band_end(x7, 1176256512u, rq_tmax), false);
+                                                    }
+                                                    if (facing_walks(true, ff7))
+                                                    {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     rq.TraceRayInline(scene2, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 255u, rq_ray);
@@ -11150,6 +11166,13 @@ void comp_main()
                                                         rq7_t = rq.CommittedRayT();
                                                         rq7_bary = rq.CommittedTriangleBarycentrics();
                                                         rq7_front = rq.CommittedTriangleFrontFace();
+                                                    }
+                                                    }
+                                                    else
+                                                    {
+                                                        _33595 = ff7.front;
+                                                        rq7_hit = ff7.hit;
+                                                        rq7_t = ff7.t;
                                                     }
                                                 }
                                             }

@@ -191,6 +191,9 @@
 
 #include "view_heap_layout.hlsli"
 
+// Two-query facing walk: Adapted from NEAT v0.2.0 (clemthohere/NEAT-Xbox-compatibility-layer), GPL-3.0-or-later.
+#include "facing_walk.hlsli"
+
 static uint _491;
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -7305,21 +7308,31 @@ void comp_main()
                         float _5705 = asfloat(_5624);
                         float _5706 = asfloat(_5623);
                         bool _5736 = (((((!(isnan(_5701) || isnan(_5701))) && (!(isnan(_5702) || isnan(_5702)))) && (!(isnan(_5703) || isnan(_5703)))) && (!(isnan(_5704) || isnan(_5704)))) && (!(isnan(_5705) || isnan(_5705)))) && (!(isnan(_5706) || isnan(_5706)));
-                        if (_5736)
+                        // Facing walk (facing_walk.hlsli): two opaque queries; the walk runs only for the lanes they do not answer.
+                        // F is read only as X > F and B < F, on a hit or a capped lane; X = asfloat(_4113).
+                        bool cap_ok8 = 4294967295u >= 65535u;
+                        float x8 = asfloat(_4113);
+                        FacingFast ff8 = facing_walk_needed();
+                        if (_5736 && cap_ok8)
+                        {
+                            ff8 = facing_fast(_54, float3(_5701, _5702, _5703), float3(_5704, _5705, _5706), 10000.0f, 1176256512u, true, facing_band_end(x8, 1176256512u, 10000.0f), false);
+                        }
+                        bool walk8 = facing_walks(_5736, ff8);
+                        if (walk8)
                         {
                             RayDesc _23ident = {float3(_5701, _5702, _5703), 0.0f, float3(_5704, _5705, _5706), 10000.0f};
                             // Site 7 (console entry 0x7050): structure view 2, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0xff; its candidate body runs in the Proceed() loop.
                             _5707.TraceRayInline(_54, 2u | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 255u, _23ident);
                         }
                         uint _5741;
-                        _5741 = 1176256512u;
+                        _5741 = facing_front0(ff8, 1176256512u);
                         uint _5742;
                         uint site7_count = 0u;
                         uint site7_cap = 0u;
                         for (;;)
                         {
                             bool _5744;
-                            if (_5736)
+                            if (walk8)
                             {
                                 bool _5743 = _5707.Proceed();
                                 _5744 = _5743;
@@ -7357,12 +7370,17 @@ void comp_main()
                         {
                             bool _5750;
                             float _5751;
-                            if (_5736)
+                            if (walk8)
                             {
                                 uint _5747 = _5707.CommittedStatus();
                                 float _5749 = _5707.CommittedRayT();
                                 _5750 = _5747 == 1u;
                                 _5751 = _5749;
+                            }
+                            else if (_5736)
+                            {
+                                _5750 = ff8.hit;
+                                _5751 = ff8.t;
                             }
                             else
                             {

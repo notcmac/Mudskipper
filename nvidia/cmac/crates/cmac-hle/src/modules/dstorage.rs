@@ -874,7 +874,11 @@ fn run_job<'a>(
     if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
         let mut lanes = scheduler.lock();
         lanes.release_staging(&mut job);
-        if std::mem::take(&mut lanes.starved) {
+        let wake = std::mem::take(&mut lanes.starved);
+        // Woken after the lock is let go, so a woken worker does not wait
+        // on it at once (tequila, recompdev/tequila, GPL-3.0, f519449).
+        drop(lanes);
+        if wake {
             scheduler.work.notify_all();
         }
     }
@@ -1149,6 +1153,10 @@ impl Lanes {
         }
         let now = Stamp::now();
         let mut reads = 0;
+        // Room for the batch at once: no repeated growth of the queue while
+        // the scheduler's lock is held on a cold burst (tequila,
+        // recompdev/tequila, GPL-3.0, f519449).
+        lane.reads.reserve(lane.unsubmitted.len());
         for command in lane.unsubmitted.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
