@@ -88,8 +88,13 @@ fn takes_missed_tick(tick: u64, last: u64, wait: Duration, limit: Duration, catc
     tick > last + 1 && (catch_up || limit >= wait)
 }
 
-static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
-static FRAME: AtomicU64 = AtomicU64::new(0);
+/// What is left at `now` of a wait of `wait` planned at `planned_at`: the
+/// deadline is absolute, so time spent before the sleep comes off it.
+fn until_deadline(planned_at: Instant, wait: Duration, now: Instant) -> Duration {
+    planned_at.checked_add(wait).map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(now))
+}
+
+static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);static FRAME: AtomicU64 = AtomicU64::new(0);
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -581,6 +586,10 @@ pub(crate) extern "system" fn wait(
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
     let (mut tick, mut wait, interval) = next_tick(kind);
+    // 2026-12-20. Where the planned wait ends, as an instant: the work
+    // before the sleep (the Reflex marker, the counters) no longer moves the
+    // tick later (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9).
+    let planned_at = Instant::now();
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < interval {
@@ -610,17 +619,19 @@ pub(crate) extern "system" fn wait(
     if !origin && limit >= interval && !wait.is_zero() {
         crate::reflex::submit_end_before_pace();
     }
-    let wait_us = wait.min(limit).as_micros() as u64;
+    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
+    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
+    let timed_out = wait > limit;
+    let sleep_from = Instant::now();
+    pace_sleep(until_deadline(planned_at, wait.min(limit), sleep_from));
+    // What the wait really blocked, counted after it (vodka 0.8.1, 0e53bc9).
+    let wait_us = sleep_from.elapsed().as_micros() as u64;
     crate::framewaits::slept(wait_us);
     // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
-    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
-    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
-    let hr = if wait > limit {
-        pace_sleep(limit);
+    let hr = if timed_out {
         TIMEOUT
     } else {
-        pace_sleep(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
@@ -628,7 +639,7 @@ pub(crate) extern "system" fn wait(
     {
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
-        add(C::PaceUs, wait.min(limit).as_micros() as u64);
+        add(C::PaceUs, wait_us);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
@@ -790,6 +801,17 @@ mod timer_tests {
             assert!(!takes_missed_tick(1, 0, ms(1), ms(10), on));
             assert!(!takes_missed_tick(2, 1, ms(0), ms(0), on));
         }
+    }
+
+    /// The frame wait's deadline is absolute (vodka 0.8.1, 0e53bc9).
+    #[test]
+    fn deadlines_survive_work_before_the_sleep() {
+        let at = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(until_deadline(at, ms(8), at), ms(8));
+        assert_eq!(until_deadline(at, ms(8), at + ms(3)), ms(5));
+        assert_eq!(until_deadline(at, ms(8), at + ms(9)), Duration::ZERO);
+        assert_eq!(until_deadline(at, Duration::ZERO, at), Duration::ZERO);
     }
 
     #[test]
