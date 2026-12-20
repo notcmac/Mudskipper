@@ -861,8 +861,7 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
         "ray tracing structure",
     )?;
-    let scratch =
-        buffer(info.ScratchDataSizeInBytes.max(256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch")?;
+    let scratch = TransientUav::take(TransientKind::Scratch, info.ScratchDataSizeInBytes)?;
     crate::host::name(&structure, || "host ray tracing: the empty top level".into());
     let list = host.new_list().ok()?;
     let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
@@ -872,14 +871,239 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
             DestAccelerationStructureData: structure.GetGPUVirtualAddress(),
             Inputs: inputs,
             SourceAccelerationStructureData: 0,
-            ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
+            ScratchAccelerationStructureData: scratch.resource().GetGPUVirtualAddress(),
         };
         l4.BuildRaytracingAccelerationStructure(&desc, None);
     }
-    list.keep(&scratch);
+    scratch.hold(&list);
     list.close();
     host.execute(&[&list]);
     Some(structure)
+}
+
+// ---- the builds' temporaries ----
+
+/// What a build's temporary buffer is for: each has spares of its own.
+#[derive(Clone, Copy)]
+enum TransientKind {
+    Scratch,
+    Decoded,
+    Instances,
+}
+
+/// `CMAC_RT_TRANSIENT_POOL`: the builds' scratch, decoded inputs and instance arrays are kept
+/// for the next builds once their list is reset, up to [`transient_limit`] bytes, instead of
+/// made and released for each call. On unless `0`, `off`, `false` or `no`. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) 82200c5 (2026-12-20).
+fn transient_pool_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| rt_default_on(std::env::var("CMAC_RT_TRANSIENT_POOL").ok().as_deref()))
+}
+
+/// Whether a default-on ray tracing switch is on for its value.
+fn rt_default_on(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// The spares' bytes kept, the most: none under streaming pressure or with the card at its
+/// target, 16 MiB on a card under 10 GiB, else 64 MiB.
+fn transient_limit(tight: bool, pressure: u32, figures: Option<crate::cardmem::Figures>) -> u64 {
+    let near_target =
+        figures.is_some_and(|f| f.budget != 0 && f.used.saturating_add(f.reserve()) >= f.target());
+    if pressure != 0 || near_target {
+        0
+    } else if tight {
+        16 << 20
+    } else {
+        64 << 20
+    }
+}
+
+/// Spare buffers of one kind, by their bytes.
+struct TransientSpares<T> {
+    buffers: Vec<(u64, T)>,
+    bytes: u64,
+}
+
+impl<T> TransientSpares<T> {
+    const fn new() -> Self {
+        Self { buffers: Vec::new(), bytes: 0 }
+    }
+
+    /// The smallest spare of `need` bytes or more, but not over four times as large (nor
+    /// 256 KiB).
+    fn take(&mut self, need: u64) -> Option<(u64, T)> {
+        let largest = need.saturating_mul(4).max(256 << 10);
+        let index = self
+            .buffers
+            .iter()
+            .enumerate()
+            .filter(|(_, (cap, _))| (need..=largest).contains(cap))
+            .min_by_key(|(_, (cap, _))| *cap)
+            .map(|(i, _)| i)?;
+        let spare = self.buffers.swap_remove(index);
+        self.bytes -= spare.0;
+        Some(spare)
+    }
+
+    /// Keeps `buffer` of `cap` bytes, if there is room under `limit` (and fewer than 32);
+    /// else gives it back.
+    fn put(&mut self, cap: u64, buffer: T, limit: u64) -> Option<T> {
+        if self.buffers.len() >= 32 || cap > limit.saturating_sub(self.bytes) {
+            return Some(buffer);
+        }
+        self.bytes += cap;
+        self.buffers.push((cap, buffer));
+        None
+    }
+}
+
+type TransientPools<T> = [TransientSpares<T>; 3];
+static TRANSIENT_POOLS: Mutex<TransientPools<ID3D12Resource>> = Mutex::new([const { TransientSpares::new() }; 3]);
+
+/// All spares let go of when `limit` is 0, released with the lock let go.
+fn drain_transients<T>(pools: &Mutex<TransientPools<T>>, limit: u64) {
+    if limit != 0 {
+        return;
+    }
+    let drained = {
+        let mut pools = pools.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *pools, [const { TransientSpares::new() }; 3])
+    };
+    drop(drained);
+}
+
+/// The spares' limit now, the spares let go of if it is 0 (also from the host's sweep, for
+/// when no builds come).
+pub(crate) fn trim_transients() -> u64 {
+    if !transient_pool_enabled() {
+        return 0;
+    }
+    let limit = transient_limit(tight_vram(), crate::cardmem::pressure_level(), crate::cardmem::figures());
+    drain_transients(&TRANSIENT_POOLS, limit);
+    limit
+}
+
+/// A build's temporary buffer: back to its spares when dropped (by the list that holds it,
+/// at its reset), if it may be kept.
+struct TransientUav {
+    kind: TransientKind,
+    /// Its bytes; 0 for one that is not kept (too large, or made under pressure).
+    cap: u64,
+    buffer: Option<ID3D12Resource>,
+}
+
+impl TransientUav {
+    fn take(kind: TransientKind, size: u64) -> Option<Self> {
+        let need = size.max(256).checked_next_multiple_of(256)?;
+        let limit = trim_transients();
+        let poolable = need <= limit.min(32 << 20);
+        if poolable
+            && let Some((cap, buffer)) =
+                TRANSIENT_POOLS.lock().unwrap_or_else(|e| e.into_inner())[kind as usize].take(need)
+        {
+            return Some(Self { kind, cap, buffer: Some(buffer) });
+        }
+        // On the 64 KiB a heap's piece takes anyway.
+        let cap = if poolable { need.next_multiple_of(64 << 10) } else { need };
+        let what = match kind {
+            TransientKind::Scratch => "ray tracing scratch",
+            TransientKind::Decoded => "ray tracing decoded inputs",
+            TransientKind::Instances => "ray tracing instances",
+        };
+        // A kept input buffer decays to the common state after its list and is promoted at its
+        // next write; scratch is only ever in unordered access.
+        let state = if poolable && !matches!(kind, TransientKind::Scratch) {
+            D3D12_RESOURCE_STATE_COMMON
+        } else {
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+        };
+        let resource = buffer(cap, state, what)?;
+        Some(Self { kind, cap: if poolable { cap } else { 0 }, buffer: Some(resource) })
+    }
+
+    fn resource(&self) -> &ID3D12Resource {
+        self.buffer.as_ref().expect("a live ray tracing temporary")
+    }
+
+    /// Held by `list` until its reset, after its last run.
+    fn hold(self, list: &HostList) -> ID3D12Resource {
+        let resource = self.resource().clone();
+        list.hold(Box::new(self));
+        resource
+    }
+}
+
+impl Drop for TransientUav {
+    fn drop(&mut self) {
+        if self.cap == 0 {
+            return;
+        }
+        let limit = trim_transients();
+        if limit != 0
+            && let Some(buffer) = self.buffer.take()
+        {
+            let excess =
+                TRANSIENT_POOLS.lock().unwrap_or_else(|e| e.into_inner())[self.kind as usize].put(self.cap, buffer, limit);
+            drop(excess);
+        }
+    }
+}
+
+#[cfg(test)]
+mod transient_tests {
+    use super::*;
+
+    #[test]
+    fn the_pool_is_on_by_default_with_an_explicit_opt_out() {
+        assert!(rt_default_on(None));
+        assert!(rt_default_on(Some("1")));
+        for value in ["0", " off ", "FALSE", "No"] {
+            assert!(!rt_default_on(Some(value)));
+        }
+    }
+
+    #[test]
+    fn spares_count_their_bytes_and_the_smallest_fit_is_used_again() {
+        let mib = 1u64 << 20;
+        for (tight, expected) in [(true, 16 * mib), (false, 64 * mib)] {
+            let limit = transient_limit(tight, 0, None);
+            assert_eq!(limit, expected);
+            let mut spares = TransientSpares::new();
+            assert_eq!(spares.put(limit / 2, 1, limit), None);
+            assert_eq!(spares.put(limit / 4, 2, limit), None);
+            assert_eq!(spares.put(limit / 4, 3, limit), None);
+            assert_eq!(spares.put(256, 4, limit), Some(4));
+            assert_eq!(spares.take(256), None, "no spare far larger than asked");
+            assert_eq!(spares.take(limit / 4), Some((limit / 4, 2)));
+            assert_eq!(spares.take(limit / 4 + 1), Some((limit / 2, 1)));
+            assert_eq!(spares.bytes, limit / 4);
+        }
+        let mut tiny = TransientSpares::new();
+        for i in 0..32 {
+            assert_eq!(tiny.put(64 << 10, i, 16 * mib), None);
+        }
+        assert_eq!(tiny.put(64 << 10, 32, 16 * mib), Some(32));
+    }
+
+    #[test]
+    fn pressure_or_the_card_at_its_target_lets_every_spare_go() {
+        let mut f = crate::cardmem::Figures { budget: 8 << 30, system: 8 << 30, used: 0 };
+        f.used = f.target() - f.reserve() - 1;
+        let limit = transient_limit(true, 0, Some(f));
+        assert_eq!(limit, 16 << 20);
+        let pools = Mutex::new([const { TransientSpares::new() }; 3]);
+        for pool in pools.lock().unwrap().iter_mut() {
+            assert_eq!(pool.put(limit, (), limit), None);
+        }
+        drain_transients(&pools, limit);
+        assert!(pools.lock().unwrap().iter().all(|p| p.bytes == limit));
+        assert_eq!(transient_limit(false, 1, None), 0);
+        f.used += 1;
+        assert_eq!(transient_limit(true, 0, Some(f)), 0);
+        drain_transients(&pools, 0);
+        assert!(pools.lock().unwrap().iter().all(|p| p.buffers.is_empty() && p.bytes == 0));
+    }
 }
 
 /// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
@@ -4661,8 +4885,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     if decoded > 0
-        && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
+        && let Some(out) = TransientUav::take(TransientKind::Decoded, decoded)
     {
+        // (`CMAC_RT_TRANSIENT_POOL`: held by the list, back to the spares at its reset.)
+        let out = out.hold(l);
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
@@ -4736,7 +4962,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // No room for its instance array: the top level gets no host structure.
             continue;
         };
-        let Some(out) = buffer(u64::from(job.count) * 64, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing instances")
+        let Some(out) = TransientUav::take(TransientKind::Instances, u64::from(job.count) * 64).map(|out| out.hold(l))
         else {
             continue;
         };
@@ -5114,7 +5340,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let scratch = if scratch_len == 0 {
         None
     } else {
-        let Some(scratch) = buffer(scratch_len, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch") else {
+        let Some(scratch) = TransientUav::take(TransientKind::Scratch, scratch_len).map(|scratch| scratch.hold(l)) else {
             // The structures stay mapped but unbuilt this time: they are taken out.
             let mut m = map();
             for (_, k, _) in &descs {

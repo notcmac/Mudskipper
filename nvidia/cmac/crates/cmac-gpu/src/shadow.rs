@@ -169,6 +169,13 @@ pub(crate) struct Shadow {
     held: crate::finals::Held,
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
+    /// The GPU address of `buffer`'s start: `gpu` but for a copy that is
+    /// a slice of a packed slab (`crate::directslab`), which begins further in.
+    buffer_gpu: u64,
+    /// Of a copy that is a slice of a packed slab: the slice's bytes and its
+    /// hold (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5;
+    /// `CMAC_FED_DIRECT`, 2026-12-20).
+    direct_slab: Option<(u64, Arc<crate::directslab::DirectLease>)>,
     /// Whether it fell back to the PC's memory for want of room on the card, and when it was
     /// last bound read-only: for the placement mover (`crate::cardmem::placeline`, vodka
     /// 64253c8, 2026-12-10).
@@ -2288,18 +2295,18 @@ impl Drop for Shadow {
         }
         if self.uploaded.is_some() {
             UPLOADED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            UPLOADED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            UPLOADED_LIVE[1].fetch_sub(self.copy_width(), Ordering::Relaxed);
         } else if self.fed {
             // Not among the copies of memory the GPU owns.
         } else if self.owned {
             OWNED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            OWNED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            OWNED_LIVE[1].fetch_sub(self.copy_width(), Ordering::Relaxed);
             if window {
                 OWNED_LIVE[2].fetch_sub(1, Ordering::Relaxed);
             }
             if self.taken {
                 TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-                TAKEN_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+                TAKEN_LIVE[1].fetch_sub(self.copy_width(), Ordering::Relaxed);
             }
         } else if self.card.is_none() && !window && !self.mapped && self.len.next_multiple_of(1 << 16) < card_least() {
             SMALL[0].fetch_sub(1, Ordering::Relaxed);
@@ -2666,7 +2673,28 @@ fn advance_whole_stamp(whole_at: &AtomicU64, frame: u64) -> bool {
 impl Shadow {
     /// The host GPU address of a title address inside the buffer.
     pub(crate) fn gpu(&self, address: u64) -> u64 {
+        // Every view finds its address here or in `offset`: one being made
+        // holds the slice it names (`crate::directslab::capture_view_lease`).
+        if let Some((_, lease)) = &self.direct_slab {
+            crate::directslab::note_view_lease(lease);
+        }
         self.gpu + (address - self.start)
+    }
+
+    /// The slice's hold of a copy that is one of a packed slab, as is (no
+    /// view's capture).
+    pub(crate) fn direct_lease(&self) -> Option<&Arc<crate::directslab::DirectLease>> {
+        self.direct_slab.as_ref().map(|(_, lease)| lease)
+    }
+
+    /// Where the copy begins in `buffer`: 0 but for a slice of a packed slab.
+    pub(crate) fn base_offset(&self) -> u64 {
+        self.gpu - self.buffer_gpu
+    }
+
+    /// The bytes of `buffer` the copy has: its slice, or its length on 64 KiB.
+    fn copy_width(&self) -> u64 {
+        self.direct_slab.as_ref().map_or_else(|| self.len.next_multiple_of(1 << 16), |(width, _)| *width)
     }
 
     /// The title memory the copy is of: its start and length.
@@ -2674,9 +2702,10 @@ impl Shadow {
         (self.start, self.len)
     }
 
-    /// The offset of a title address in the copy, if it lies in it.
+    /// The offset in `buffer` of a title address, if it lies in the copy
+    /// (from the copy's start in it, [`Shadow::base_offset`]).
     pub(crate) fn offset_in(&self, address: u64) -> Option<u64> {
-        address.checked_sub(self.start).filter(|&at| at < self.len)
+        address.checked_sub(self.start).filter(|&at| at < self.len).map(|at| self.base_offset() + at)
     }
 
     /// Bytes from a title address to the buffer's end.
@@ -2689,7 +2718,7 @@ impl Shadow {
     /// [`Shadow::uploaded_copy`]), so a view the host wants on 256 bytes
     /// has room past the title's last byte.
     pub(crate) fn room(&self, address: u64) -> u64 {
-        let width = if self.owned { self.len.next_multiple_of(1 << 16) } else { self.len };
+        let width = if self.owned { self.copy_width() } else { self.len };
         (self.start + width).saturating_sub(address)
     }
 
@@ -2750,9 +2779,14 @@ impl Shadow {
         self.window
     }
 
-    /// Offset of a title address from the buffer's start.
+    /// Offset of a title address from the start of `buffer` (past
+    /// [`Shadow::base_offset`]; a view made of it holds its slice, as in
+    /// [`Shadow::gpu`]).
     pub(crate) fn offset(&self, address: u64) -> u64 {
-        address - self.start
+        if let Some((_, lease)) = &self.direct_slab {
+            crate::directslab::note_view_lease(lease);
+        }
+        self.base_offset() + (address - self.start)
     }
 
     /// Brings `len` bytes at `address` up to date when `list` is submitted,
@@ -2859,7 +2893,9 @@ impl Shadow {
         *self.host_shape.get_or_init(|| {
             // SAFETY: a live buffer.
             let d = unsafe { self.buffer.GetDesc() };
-            (d.Width, d.Flags)
+            // A slice's views end at the slice's end, not the slab's.
+            let end = self.direct_slab.as_ref().map_or(d.Width, |(width, _)| self.base_offset() + *width);
+            (end, d.Flags)
         })
     }
 
@@ -2905,8 +2941,19 @@ impl Shadow {
             readback: None,
             held: Default::default(),
             slab: None,
+            buffer_gpu: gpu,
+            direct_slab: None,
             place: crate::cardmem::placeline::Mark::new(),
         }
+    }
+
+    /// A copy that is `slice` of a packed slab (`crate::directslab`), of
+    /// memory the GPU owns: zeroed; no CPU writes it but the slab's cutting.
+    fn direct_copy(start: u64, len: u64, slice: crate::directslab::DirectAlloc) -> Shadow {
+        let mut shadow = Shadow::new(slice.buffer, std::ptr::null_mut(), slice.gpu, start, len);
+        shadow.buffer_gpu = slice.gpu - slice.base_offset;
+        shadow.direct_slab = Some((slice.alloc_len, slice.lease));
+        shadow
     }
 
     /// The host copy object of a buffer of pieces (`crate::pieces`):
@@ -2962,38 +3009,60 @@ impl Shadow {
             }
             buffer
         });
-        // Else placed with other copies (`crate::ownedslab`), zeroed as a
-        // committed buffer is (a reused slot is cleared ahead of the next
-        // submission's uploads and lists).
-        let mut slab = None;
-        let pooled = pooled.or_else(|| {
-            let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
-            slab = Some(placed);
-            Some(buffer)
-        });
-        let buffer = match pooled {
-            Some(buffer) => buffer,
-            None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
-                .or_else(|| host()?.owned_title_buffer(size, None))?,
+        let taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        let readback = if taken { crate::copyback::readbacks::of(start as usize, len as usize) } else { None };
+        // A small copy of a taken buffer, not of the alias pool's nor read
+        // back (whose ranges are taken from 0): a slice of a packed slab
+        // (`crate::directslab`, `CMAC_FED_DIRECT`; vodka 0.8.1,
+        // skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+        let direct = if pooled.is_none()
+            && taken
+            && len <= crate::directslab::MAX_PAYLOAD
+            && crate::regions::pool_range_of(start as usize).is_none()
+        {
+            crate::directslab::alloc(crate::directslab::PoolKind::Taken, len, readback.is_some())
+        } else {
+            None
         };
-        crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
-        // SAFETY: a live buffer.
-        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-        let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
+        let mut shadow = match direct {
+            Some(slice) => Shadow::direct_copy(start, len, slice),
+            None => {
+                // Else placed with other copies (`crate::ownedslab`), zeroed as a
+                // committed buffer is (a reused slot is cleared ahead of the next
+                // submission's uploads and lists).
+                let mut slab = None;
+                let pooled = pooled.or_else(|| {
+                    let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
+                    slab = Some(placed);
+                    Some(buffer)
+                });
+                let buffer = match pooled {
+                    Some(buffer) => buffer,
+                    None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
+                        .or_else(|| host()?.owned_title_buffer(size, None))?,
+                };
+                crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
+                // SAFETY: a live buffer.
+                let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+                let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
+                shadow.slab = slab;
+                shadow
+            }
+        };
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.owned = true;
-        shadow.slab = slab;
-        shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        shadow.taken = taken;
+        shadow.readback = readback;
+        let width = shadow.copy_width();
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
-        OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
+        OWNED_LIVE[1].fetch_add(width, Ordering::Relaxed);
         if window {
             OWNED_LIVE[2].fetch_add(1, Ordering::Relaxed);
         }
-        if shadow.taken {
+        if taken {
             TAKEN_LIVE[0].fetch_add(1, Ordering::Relaxed);
-            TAKEN_LIVE[1].fetch_add(size, Ordering::Relaxed);
-            shadow.readback = crate::copyback::readbacks::of(start as usize, len as usize);
+            TAKEN_LIVE[1].fetch_add(width, Ordering::Relaxed);
         }
         tracing::trace!(
             start = format_args!("{start:#x}"),
@@ -3165,6 +3234,25 @@ impl Shadow {
     /// before: they are made zeroed and a place in them is used once.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>, zeroed: bool) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
+        // A small one, not of the alias pool nor read back: a slice of a
+        // packed slab, made zeroed (`crate::directslab`, `CMAC_FED_DIRECT`;
+        // vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+        if len <= crate::directslab::MAX_PAYLOAD
+            && crate::regions::pool_range_of(object.start).is_none()
+            && let Some(slice) = crate::directslab::alloc(
+                crate::directslab::PoolKind::Uploaded,
+                len,
+                crate::copyback::readbacks::of(object.start, object.len).is_some(),
+            )
+        {
+            let mut shadow = Shadow::direct_copy(start, len, slice);
+            *shadow.watched.get_mut() = NOT_WATCHED;
+            shadow.owned = true;
+            shadow.uploaded = Some(object);
+            UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
+            UPLOADED_LIVE[1].fetch_add(shadow.copy_width(), Ordering::Relaxed);
+            return Some(shadow);
+        }
         let size = len.next_multiple_of(1 << 16);
         let host = host()?;
         let committed = || host.uav_buffer(crate::hostmem::Pool::Copies, size);
@@ -5085,9 +5173,11 @@ pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
-    /// Where in `copy` the bytes go: 0, but for a buffer object's upload cut
-    /// to what changed (`CMAC_OBJECT_SPANS`, [`owned_upload_span`]), whose
-    /// `tail` is 0 (2026-12-18).
+    /// Where in `copy.buffer` the bytes go: the copy's start
+    /// ([`Shadow::base_offset`], 0 but for a slice of a packed slab), and
+    /// past it for a buffer object's upload cut to what changed
+    /// (`CMAC_OBJECT_SPANS`, [`owned_upload_span`]), whose `tail` is 0
+    /// (2026-12-18, 2026-12-20).
     pub(crate) at: u64,
     pub(crate) len: u64,
     /// Bytes of `copy` past `len` the caller fills with zeros in the same
@@ -5118,6 +5208,9 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
 });
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
+    // Packed slabs' slices whose wait is over, and empty slabs (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+    crate::directslab::reclaim();
     let released = match OWNED_SENDS.try_lock() {
         Ok(mut sends) => sends.staging.trim(finished, now),
         Err(_) => return,
@@ -5394,7 +5487,7 @@ fn owned_upload_span(shadow: &Arc<Shadow>) -> bool {
                     copy: shadow.clone(),
                     upload,
                     offset,
-                    at: from as u64,
+                    at: shadow.base_offset() + from as u64,
                     len: (to - from) as u64,
                     tail: 0,
                     arena,
@@ -5625,7 +5718,7 @@ fn owned_upload_held(
     // copy's first use.
     let first = shadow.unzeroed && !shadow.tail_zeroed.swap(true, Ordering::Relaxed);
     let tail = if first { unfilled_tail(shadow.host_shape().0, len) } else { 0 };
-    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: 0, len, tail, arena });
+    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: shadow.base_offset(), len, tail, arena });
     OWNED_WAITING.store(true, Ordering::Release);
 }
 

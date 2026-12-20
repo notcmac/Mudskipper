@@ -56,6 +56,15 @@ const TARGET_SLOTS: u32 = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
 /// by their place; a clear and a layer pass make one view and record it at
 /// once. The heaps are released when the thread ends; the host device,
 /// static, outlives them.
+/// How card memory the CPU maps is made ([`Host::card_mapped_buffer`]).
+#[derive(Clone, Copy)]
+enum MappedKind {
+    /// `D3D12_HEAP_TYPE_GPU_UPLOAD`.
+    GpuUpload,
+    /// NVAPI CPU-visible video memory (`CMAC_CVV`).
+    Cvv,
+}
+
 struct TargetViews {
     rtvs: ID3D12DescriptorHeap,
     dsvs: ID3D12DescriptorHeap,
@@ -1985,6 +1994,9 @@ fn sweep() {
     crate::shadow::let_go_idle();
     // Idle copy slabs (`crate::ownedslab`; vodka 0.8.1 f6426ea).
     crate::ownedslab::sweep();
+    // The ray tracing builds' spare temporaries, let go of under pressure (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, 82200c5; `CMAC_RT_TRANSIENT_POOL`, 2026-12-20).
+    crate::rt::trim_transients();
     // The card's idle spare heap of buffers, on a card under 10 GiB at the
     // target (`CMAC_SPARE_TRIM`; from vodka (skuza-oss/vodka,
     // GPL-3.0-or-later) 4880fc4, 2026-12-10).
@@ -11470,13 +11482,14 @@ impl Host {
                     to: &send.copy.buffer,
                     from: &send.upload,
                     offset: send.offset,
-                    // (0 but for `CMAC_OBJECT_SPANS`, 2026-12-18.)
+                    // (The copy's start in its buffer, but for `CMAC_OBJECT_SPANS`, 2026-12-18; a
+                    // packed slab's slice begins further in, `crate::directslab`, 2026-12-20.)
                     at: send.at,
                     len: send.len,
                 });
                 // (A copy has a tail to fill only where there are zeros.)
                 if let Some(zeros) = zeros {
-                    for (at, len) in zero_pieces(send.len, send.tail) {
+                    for (at, len) in zero_pieces(send.at + send.len, send.tail) {
                         copies.push(CopyRef { class, to: &send.copy.buffer, from: zeros, offset: 0, at, len });
                     }
                 }
@@ -11550,7 +11563,7 @@ impl Host {
                     ..Default::default()
                 }]);
                 for send in &owned {
-                    list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
+                    list.CopyBufferRegion(&send.copy.buffer, send.at, &send.upload, send.offset, send.len);
                 }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -11601,13 +11614,14 @@ impl Host {
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
                     offset: send.offset,
-                    // (0 but for `CMAC_OBJECT_SPANS`, 2026-12-18.)
+                    // (The copy's start in its buffer, but for `CMAC_OBJECT_SPANS`, 2026-12-18; a
+                    // packed slab's slice begins further in, `crate::directslab`, 2026-12-20.)
                     at: send.at,
                     len: send.len,
                 });
                 // (A copy has a tail to fill only where there are zeros.)
                 if let Some(zeros) = zeros {
-                    for (at, len) in zero_pieces(send.len, send.tail) {
+                    for (at, len) in zero_pieces(send.at + send.len, send.tail) {
                         let (to, from) = (send.copy.buffer.clone(), zeros.clone());
                         copies.push(CopyUp { class, to, from, offset: 0, at, len });
                     }
@@ -11641,7 +11655,7 @@ impl Host {
                 list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
                 // In the order they were made: a later one holds later bytes.
                 for send in &owned {
-                    list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
+                    list.CopyBufferRegion(&send.copy.buffer, send.at, &send.upload, send.offset, send.len);
                 }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -24614,13 +24628,32 @@ impl Host {
         size: u64,
         uav: bool,
     ) -> Option<(ID3D12Resource, *mut u8)> {
-        #[derive(Clone, Copy)]
-        enum Kind {
-            GpuUpload,
-            Cvv,
-        }
-        static KIND: OnceLock<Option<Kind>> = OnceLock::new();
-        let kind = (*KIND.get_or_init(|| {
+        self.mapped_buffer(pool, size, uav, false)
+    }
+
+    /// Whether [`Host::card_mapped_buffer`] makes its buffers in a
+    /// `D3D12_HEAP_TYPE_GPU_UPLOAD` heap (not NVAPI CPU-visible memory, nor
+    /// none at all).
+    pub(crate) fn gpu_upload_heaps(&self) -> bool {
+        matches!(self.mapped_kind(), Some(MappedKind::GpuUpload))
+    }
+
+    /// A 4 MiB-class slab of card memory the CPU maps for
+    /// `crate::directslab`, which shaders may write: made with the enhanced
+    /// barrier API (`CreateCommittedResource3`, no layout for a buffer), so
+    /// one copy may read and write two disjoint ranges of it (two copies
+    /// packed in the same slab). Only in a `GPU_UPLOAD` heap and on an
+    /// `ID3D12Device10`; `None` elsewhere. From vodka 0.8.1
+    /// (skuza-oss/vodka, GPL-3.0-or-later) 82200c5, its `direct_slab_buffer`
+    /// (2026-12-20).
+    pub(crate) fn direct_slab_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        self.mapped_buffer(Pool::Copies, size, true, true)
+    }
+
+    /// How card memory the CPU maps is made, asked once.
+    fn mapped_kind(&self) -> Option<MappedKind> {
+        static KIND: OnceLock<Option<MappedKind>> = OnceLock::new();
+        *KIND.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -24633,7 +24666,7 @@ impl Host {
             if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
                 tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
                 crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
-                Some(Kind::GpuUpload)
+                Some(MappedKind::GpuUpload)
             } else if self.is_discrete_nvidia()
                 && let Some(total) = crate::nvapi::cpu_visible_vidmem(&self.device)
             {
@@ -24646,7 +24679,7 @@ impl Host {
                         "card memory the CPU maps"
                     );
                     crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB BAR1)"));
-                    Some(Kind::Cvv)
+                    Some(MappedKind::Cvv)
                 } else {
                     let mib = total >> 20;
                     tracing::info!(
@@ -24662,7 +24695,22 @@ impl Host {
                 crate::nvapi::note_status("off or unavailable");
                 None
             }
-        }))?;
+        })
+    }
+
+    /// [`Host::card_mapped_buffer_as`]; `enhanced`: made as
+    /// [`Host::direct_slab_buffer`] makes it (a `GPU_UPLOAD` heap and an
+    /// `ID3D12Device10` only).
+    fn mapped_buffer(&self, pool: Pool, size: u64, uav: bool, enhanced: bool) -> Option<(ID3D12Resource, *mut u8)> {
+        let kind = self.mapped_kind()?;
+        let enhanced = if enhanced {
+            if !matches!(kind, MappedKind::GpuUpload) {
+                return None;
+            }
+            Some(self.device.cast::<ID3D12Device10>().ok()?)
+        } else {
+            None
+        };
         let reported_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -24681,8 +24729,31 @@ impl Host {
         let mut data = std::ptr::null_mut();
         // SAFETY: plain creation and mapping of a CPU-visible buffer.
         let made = unsafe {
-            let created = match kind {
-                Kind::GpuUpload => self.device.CreateCommittedResource(
+            let created = match (kind, &enhanced) {
+                (MappedKind::GpuUpload, Some(device)) => {
+                    let desc = D3D12_RESOURCE_DESC1 {
+                        Dimension: desc.Dimension,
+                        Width: desc.Width,
+                        Height: desc.Height,
+                        DepthOrArraySize: desc.DepthOrArraySize,
+                        MipLevels: desc.MipLevels,
+                        SampleDesc: desc.SampleDesc,
+                        Layout: desc.Layout,
+                        Flags: desc.Flags,
+                        ..Default::default()
+                    };
+                    device.CreateCommittedResource3(
+                        &reported_heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_BARRIER_LAYOUT_UNDEFINED,
+                        None,
+                        None,
+                        None,
+                        &mut buffer,
+                    )
+                }
+                (MappedKind::GpuUpload, None) => self.device.CreateCommittedResource(
                     &reported_heap,
                     D3D12_HEAP_FLAG_NONE,
                     &desc,
@@ -24690,7 +24761,7 @@ impl Host {
                     None,
                     &mut buffer,
                 ),
-                Kind::Cvv => {
+                (MappedKind::Cvv, _) => {
                     let heap = crate::nvapi::create_cpu_visible_heap(&self.device, size);
                     match heap {
                         Ok(heap) => {
