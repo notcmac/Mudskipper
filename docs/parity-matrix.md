@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1980 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1369, diagnostic 286, unclassified 0.
+1984 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1373, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -274,6 +274,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_COPY_MEMO` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card On by default since 2026-12-12 late evening through CMAC_SPEED_PACK (=0 off), the user: "review swtiches and anymore we need to turn on". |
 | `MUD_COPY_MODE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/copystat.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_COPY_OVER_TITLE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_COPY_SLAB_BINS` | engine-specific: opt-in (1) size-binned bump heaps for cmac's GPU-owned copies when slot reuse is off (cmac-gpu ownedslab.rs, vodka 0.8.1 f5377c8 |
+| - | `CMAC_COPY_SLAB_BUDGET` | engine-specific: opt-in (1) gate on the card's target before cmac makes a copy slab heap (cmac-gpu ownedslab.rs, vodka 0.8.1 41441a0, 2026-12-20); Mudskipper has no switch of that name |
+| - | `CMAC_COPY_SLAB_REUSE` | engine-specific: freed slots of cmac's GPU-owned copy slabs are handed out again, cleared on the copy queue first; on unless 0 or off (cmac-gpu ownedslab.rs, vodka 0.8.1 f6426ea/41441a0, 2026-12-20); Mudskipper has no switch of that name |
 | - | `CMAC_COPY_STAGING_PLACED` | engine-specific: the CMAC Engine places a copy's staging buffer in its pooled card heaps instead of a committed buffer, off unless 1 (cmac-gpu list.rs, LarpCity |
 | - | `CMAC_CORES` | counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06) (word ccd0 cmac only, MiniXS c057e8c, 2026-12-11) |
 | - | `CMAC_CORESX` | diagnostic: a sample name in the warm manifest's test (a name longer than CMAC_CORES still counts), no switch (cmac-gpu pipeline/manifest.rs, MiniXS c057e8c, 2026-12-11); tests only |
@@ -778,6 +781,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_LAUNCH_STEPS` | - | diagnostic: the jobs the launcher ran before the game with their seconds, for the game's line of launch times (apps/mudskipper/src/launcher.rs launch_step, crates/mudskipper-gpu/src/launch.rs; the loading review, 2026-12-12) |
 | - | `CMAC_LAYOUT_CACHE` | engine-specific: cmac keeps the console texture layouts it works out in 1,024 bounded shards, on unless 0 (cmac-gpu resource.rs, vodka 0.8.0 a389ba2 after joshdude/PengVIn 9293224, 2026-12-19); cmac only |
 | `MUD_LAZY_COMPARE_MB` | - | diagnostic |
+| - | `CMAC_LAZY_DEPTH_TWINS` | engine-specific: cmac makes a depth-stencil texture's depth plane twin at the first unordered access view of that plane instead of with the texture; on unless 0 or off (cmac-gpu resource.rs, vodka 0.8.1 82200c5, 2026-12-20); Mudskipper has no switch of that name |
 | - | `CMAC_LAZY_PIPELINES` | engine-specific: delay optional pipeline work (2026-12-17) |
 | `MUD_LAZY_PRELUDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_LAZY_TEXTURES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
