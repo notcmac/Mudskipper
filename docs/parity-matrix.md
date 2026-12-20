@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1971 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1360, diagnostic 286, unclassified 0.
+1972 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1361, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -996,6 +996,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_OPT_SKIP_UNTOUCHED_LISTS` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_OPT_VIEW_MIRROR` | counterpart: MUD_VIEW_MIRROR (S5, checked 2026-12-06) |
 | - | `CMAC_OPUS` | engine-specific: cmac decodes Opus with vendored libopus 1.5.2, pure to go back to opus-pure (cmac-hle apu.rs, vodka); cmac only (2026-12-10) |
+| - | `CMAC_OPUS_AVX2_SILK` | engine-specific: rollback (=0/off) of the Opus decoder's runtime-dispatched AVX2 SILK/CELT kernels and SILK 3x FIR, on by default as vodka 0.8.1's LARP_OPUS_AVX2_SILK (cmac-opus lib.rs; 2026-12-20) |
 | - | `CMAC_OPUS_SRC` | diagnostic: a build-script path to libopus' sources for cmac-opus, the vendored copy by default (crates/cmac-opus build.rs, 2026-12-10) |
 | `MUD_OUR_LIGHT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient/gi.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OUR_LIGHT_EVERY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient/front.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
