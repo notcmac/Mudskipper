@@ -1648,6 +1648,24 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
         }
+        // A mip hold is the layer's own unguarded memory until it lands: a
+        // file is read straight into it, with no staging copy. A failed read
+        // may leave a prefix, but a failed landing uploads nothing. From
+        // vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 7971c01, after
+        // EmanuelErnesto's larp-more-better#219 (GPL-3.0-or-later).
+        if options & MEMORY_SOURCE == 0 && matches!(into, Some(Destination::Buffer(_))) {
+            check_file_range(request).map_err(|hr| fail(hr, "reading the plain source"))?;
+            return stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    if !out.is_empty() {
+                        read_into(request, out)?;
+                    }
+                    Ok(size)
+                })
+            })
+            .map(|()| Served::Plain)
+            .map_err(|hr| fail(hr, "copying"));
+        }
         // A file read into a title address is the kernel's write, and the
         // kernel does not fault into the GPU side's guard: a block guarded
         // again between `kernel_write_begins` and the read (the guard over all
@@ -2033,15 +2051,12 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
-/// Reads `request.source`'s file for `source_size` bytes at `offset`.
-///
-/// The range is checked against the file's length first: a request past the
-/// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
-/// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
-fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
-    let size = request.source_size as usize;
-    if size == 0 {
-        return Ok(Vec::new());
+/// Fails a file request whose range runs past the file's end (or overflows)
+/// with [`END_OF_FILE`] before any memory is allocated or written (vodka
+/// 0.8.1, 7971c01: shared by the staged reads and the direct mip reads).
+fn check_file_range(request: &Request) -> Result<(), HRESULT> {
+    if request.source_size == 0 {
+        return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
@@ -2052,6 +2067,20 @@ fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
         .is_none_or(|end| end > file_len)
     {
         return Err(END_OF_FILE);
+    }
+    Ok(())
+}
+
+/// Reads `request.source`'s file for `source_size` bytes at `offset`.
+///
+/// The range is checked against the file's length first: a request past the
+/// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
+/// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
+fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+    check_file_range(request)?;
+    let size = request.source_size as usize;
+    if size == 0 {
+        return Ok(Vec::new());
     }
     let mut bytes = vec![0; size];
     read_into(request, &mut bytes)?;
