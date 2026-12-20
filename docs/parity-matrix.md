@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1977 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1366, diagnostic 286, unclassified 0.
+1978 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1367, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -245,6 +245,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_COMMIT_LOW_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/commit.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_COMMIT_PIECES` | engine-specific: a page-pool mapping Windows will not commit whole is committed in halving pieces down to 1 MiB, off by default (cmac-hle xmem.rs commit, Kelvaroq 8a9b17f/3ae1677 patch 0083, 2026-12-12); cmac only On by default since 2026-12-12 evening (=0 off), the user: "if they will increase fps turn them on". |
 | `MUD_COMMIT_VALVE` | `CMAC_COMMIT_VALVE` | twin |
+| - | `CMAC_COMPACT_TRANSIENT_CACHE` | engine-specific: CMAC_TRIAL_TABLES keeps its transient lists in one compact slab, on unless 0 (cmac-gpu draw.rs, vodka 0.8.1 bd4b7c7's LARP_COMPACT_TRANSIENT_CACHE); cmac only (2026-12-20) |
 | - | `CMAC_COMPARE_OWN_CALL` | hardware-only: the compare of card copies goes in its own ExecuteCommandLists call, on with an AMD card (cmac-gpu host.rs, larp-amd; RX 6000 device loss after loading); AMD cards only |
 | `MUD_COMPARE_QUEUE` | - | engine-specific: the AMD engine's copies in the card's memory (crates/mudskipper-gpu/src/host/compare_queue.rs): the compare after a submission's lists on a compute queue of its own, which signals the host fence, so the drawing queue does not change into it; off by default, MUD_AB can pick it; for the 0.10-0.25 ms gap before each compare (3-4 a frame), all of it the change into the first list of ours after the title's last (MUD_CARD_PROBES=3, recording 092151, 2026-12-11); verdict 2026-12-11: kept off, slower (native A/B play-1796993752: card 22.66 ms against 21.81, frame 24.33 against 22.56; the hand-offs between the queues cost more than the drain) |
 | `MUD_COMPARE_SKIP_RING` | - | engine-specific: the AMD engine's copies in the card's memory (crates/mudskipper-gpu/src/host/card_plan.rs skip_ring_on): ranges the shaders may write that lie wholly in the title's per-frame constant ring (final from a list's close to the page's reuse, the decompile plan ch. 8 §3) are left out of the compare after the lists, and a submission left with nothing to compare gets no compare list nor the card's 0.1-0.25 ms idle before it; off by default, MUD_AB can pick it (2026-12-12) |

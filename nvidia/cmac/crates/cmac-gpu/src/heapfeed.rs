@@ -775,9 +775,13 @@ fn take(src: usize, dst: *mut u8, len: usize) {
         return;
     }
     count(FAULTED, 1);
-    // SAFETY: `dst` is mapped upload memory of `len` bytes, a piece cut
-    // for this range alone, written only by this thread.
-    let into = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    // SAFETY: `dst` is mapped upload memory or spare scratch capacity of
+    // `len` bytes for this range alone, written only by this thread: zeroed
+    // before a slice is formed over it, so it may start uninitialised.
+    let into = unsafe {
+        std::ptr::write_bytes(dst, 0, len);
+        std::slice::from_raw_parts_mut(dst, len)
+    };
     if !crate::host::read_title(src as *const u8, into) {
         into.fill(0);
     }
@@ -1134,6 +1138,43 @@ struct Shard {
     /// (one shared array took two contended atomic adds a range) and taken
     /// into the frame line ([`line`]).
     counts: [u64; 2 * EVENTS + 6],
+}
+
+impl Shard {
+    /// 2026-12-20. A small write `[from, from + len)` of the heap at `start`
+    /// numbered and snapshotted into `scratch` under this shard's lock,
+    /// appended without zeroing first: false (nothing done) when it is not
+    /// small or the scratch or the writes are full. Its number is taken
+    /// before its bytes are read, as the rest of this tree's ways do. From
+    /// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 5be1e92 `snapshot`.
+    #[inline]
+    fn snapshot(&mut self, index: usize, start: usize, from: usize, len: usize, event: Event) -> bool {
+        if len > SMALL_MAX
+            || self.scratch.len() + len > SHARD_SCRATCH_CAP
+            || self.pending_small.len() >= MAX_PENDING_WRITES
+        {
+            return false;
+        }
+        let seq = next_seq();
+        let scratch_off = self.scratch.len();
+        self.scratch.reserve(len);
+        // SAFETY: `len` bytes of spare capacity, all written by `take`
+        // (zeros on a fault) before the length covers them.
+        unsafe {
+            take(from, self.scratch.as_mut_ptr().add(scratch_off), len);
+            self.scratch.set_len(scratch_off + len);
+        }
+        self.pending_small.push(ShardedSmallWrite {
+            at: (from - start) as u64,
+            seq,
+            scratch_off: scratch_off as u32,
+            len: len as u16,
+            shard: index as u8,
+        });
+        self.counts[2 * event as usize] += 1;
+        self.counts[2 * event as usize + 1] += len as u64;
+        true
+    }
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: whether a shard
@@ -1633,7 +1674,7 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
         cards_own_mine(|own| {
             let own = own?;
             let i = own.partition_point(|&(_, b)| b <= from);
-            own.get(i).is_some_and(|&(a, _)| a < to).then(|| outside(from, to, own).into_iter().collect::<Vec<_>>())
+            own.get(i).is_some_and(|&(a, _)| a < to).then(|| outside(from, to, own))
         })
     } else {
         None
@@ -1646,8 +1687,21 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
         count(REFUSED + 1, (to - from - kept) as u64);
     }
     let (index, shard) = my_shard(shards);
-    let writing = &SHARD_WRITING[index].0;
     let coalesce = shard_coalesce_on();
+    // 2026-12-20. Draw records and other unsplit small writes need neither an
+    // upload piece nor the pending writers and the retry loop: snapshot and
+    // number them under the shard's lock alone (vodka 0.8.1, skuza-oss/vodka,
+    // GPL-3.0-or-later, 5be1e92). A full scratch goes the staging way below.
+    if split.is_none() && coalesce {
+        let mut s = shard.lock().unwrap_or_else(|e| e.into_inner());
+        if s.snapshot(index, start, from, to - from, event) {
+            if !QUEUED.load(Ordering::Relaxed) {
+                QUEUED.store(true, Ordering::Release);
+            }
+            return true;
+        }
+    }
+    let writing = &SHARD_WRITING[index].0;
     let mut made: Option<Made> = None;
     let mut pending: [Option<Pending>; 4] = [const { None }; 4];
     let mut i = 0;
@@ -1670,25 +1724,7 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
                 // card ahead of this one while holding later bytes. And the
                 // writes kept are bounded by count too, as the feed's are
                 // (2026-12-10).
-                if coalesce
-                    && byte_len <= SMALL_MAX
-                    && s.scratch.len() + byte_len <= SHARD_SCRATCH_CAP
-                    && s.pending_small.len() < MAX_PENDING_WRITES
-                {
-                    let seq = next_seq();
-                    let scratch_off = s.scratch.len();
-                    s.scratch.resize(scratch_off + byte_len, 0);
-                    // SAFETY: `scratch` is cached memory of `scratch_off + byte_len` bytes.
-                    take(a, unsafe { s.scratch.as_mut_ptr().add(scratch_off) }, byte_len);
-                    s.pending_small.push(ShardedSmallWrite {
-                        at: (a - start) as u64,
-                        seq,
-                        scratch_off: scratch_off as u32,
-                        len: byte_len as u16,
-                        shard: index as u8,
-                    });
-                    s.counts[2 * event as usize] += 1;
-                    s.counts[2 * event as usize + 1] += byte_len as u64;
+                if coalesce && s.snapshot(index, start, a, byte_len, event) {
                     i += 1;
                     continue;
                 }
@@ -2112,73 +2148,9 @@ pub(crate) fn card_buffer() -> Option<(ID3D12Resource, u64, u64)> {
 
 const OUTSIDE_INLINE: usize = 4;
 
-/// Stack-first storage for the disjoint pieces returned by [`outside`].
-/// `cards_own` holds only frame heaps 4 and 5 (typically 2–4 ranges), so
-/// announcements never heap-allocate under `FEED`.
-struct OutsidePieces {
-    inline: [(usize, usize); OUTSIDE_INLINE],
-    inline_len: usize,
-    spilled: Vec<(usize, usize)>,
-}
-
-impl OutsidePieces {
-    #[inline]
-    fn new() -> Self {
-        Self { inline: [(0, 0); OUTSIDE_INLINE], inline_len: 0, spilled: Vec::new() }
-    }
-
-    #[inline]
-    fn push(&mut self, piece: (usize, usize)) {
-        if self.inline_len < OUTSIDE_INLINE {
-            self.inline[self.inline_len] = piece;
-            self.inline_len += 1;
-        } else {
-            self.spilled.push(piece);
-        }
-    }
-
-    #[cfg(any(feature = "diagnostics", test))]
-    fn iter(&self) -> impl Iterator<Item = &(usize, usize)> {
-        self.inline[..self.inline_len].iter().chain(self.spilled.iter())
-    }
-}
-
-struct OutsideIntoIter {
-    inline: [(usize, usize); OUTSIDE_INLINE],
-    inline_idx: usize,
-    inline_len: usize,
-    spilled: std::vec::IntoIter<(usize, usize)>,
-}
-
-impl Iterator for OutsideIntoIter {
-    type Item = (usize, usize);
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.inline_idx < self.inline_len {
-            let item = self.inline[self.inline_idx];
-            self.inline_idx += 1;
-            Some(item)
-        } else {
-            self.spilled.next()
-        }
-    }
-}
-
-impl IntoIterator for OutsidePieces {
-    type Item = (usize, usize);
-    type IntoIter = OutsideIntoIter;
-
-    #[inline]
-    fn into_iter(self) -> Self::IntoIter {
-        OutsideIntoIter {
-            inline: self.inline,
-            inline_idx: 0,
-            inline_len: self.inline_len,
-            spilled: self.spilled.into_iter(),
-        }
-    }
-}
+/// 2026-12-20. The usual splits inline, with a contiguous slice for staging even when an
+/// announcement spills past four pieces (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 5be1e92).
+type OutsidePieces = smallvec::SmallVec<[(usize, usize); OUTSIDE_INLINE]>;
 
 /// `[from, to)` without the ranges in `skip` (sorted and apart), in order.
 fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> OutsidePieces {
@@ -4000,7 +3972,7 @@ mod tests {
         // Common no-overlap fast path: 0 heap allocation.
         let skip = [(0x1000, 0x2000), (0x5000, 0x6000)];
         let pieces = outside(0x2000, 0x5000, &skip);
-        assert_eq!(pieces.spilled.capacity(), 0);
+        assert!(!pieces.spilled());
         assert_eq!(pieces.into_iter().collect::<Vec<_>>(), vec![(0x2000, 0x5000)]);
 
         // Empty range or fully skipped range.
