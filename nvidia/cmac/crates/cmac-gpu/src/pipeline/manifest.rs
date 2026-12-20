@@ -1021,6 +1021,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_NR.contains(&key.as_str())
         // (vodka 0.8.1's streaming ports, 2026-12-20.)
         && !RUNTIME_ONLY_STREAM081.contains(&key.as_str())
+        // (vodka 0.8.1's CPU hot-path switches, 2026-12-20.)
+        && !RUNTIME_ONLY_CPU081.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1384,6 +1386,7 @@ mod tests {
             .chain(RUNTIME_ONLY_RR)
             .chain(RUNTIME_ONLY_NR)
             .chain(RUNTIME_ONLY_STREAM081)
+            .chain(RUNTIME_ONLY_CPU081)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
