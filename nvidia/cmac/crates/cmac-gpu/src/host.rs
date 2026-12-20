@@ -1861,6 +1861,9 @@ fn sweep() {
     crate::shadow::let_go_idle();
     // Idle copy slabs (`crate::ownedslab`; vodka 0.8.1 f6426ea).
     crate::ownedslab::sweep();
+    // The ray tracing builds' spare temporaries, let go of under pressure (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, 82200c5; `CMAC_RT_TRANSIENT_POOL`, 2026-12-20).
+    crate::rt::trim_transients();
     // The card's idle spare heap of buffers, on a card under 10 GiB at the
     // target (`CMAC_SPARE_TRIM`; from vodka (skuza-oss/vodka,
     // GPL-3.0-or-later) 4880fc4, 2026-12-10).
