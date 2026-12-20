@@ -333,8 +333,12 @@ pub(crate) fn raise_audio_worker() {
 /// command; empty if none would start, and the commands then run where they
 /// are queued (vodka 6afd6b4; a refused start is logged, not a panic on the
 /// title's thread, 2026-12-10).
-fn workers() -> &'static [Mutex<Sender<Job>>] {
-    static WORKERS: OnceLock<Vec<Mutex<Sender<Job>>>> = OnceLock::new();
+// A Sender is already multi-producer: the APU holds its connection lock
+// through dispatch and DSP has one submitter per stream, so the queues need
+// no lock of their own (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
+// apu/workers.rs; 2026-12-20).
+fn workers() -> &'static [Sender<Job>] {
+    static WORKERS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
     WORKERS.get_or_init(|| {
         let mut workers = Vec::new();
         for i in 0..threads() {
@@ -346,7 +350,7 @@ fn workers() -> &'static [Mutex<Sender<Job>>] {
                 }
             });
             match spawned {
-                Ok(_) => workers.push(Mutex::new(tx)),
+                Ok(_) => workers.push(tx),
                 Err(error) => tracing::warn!(%error, "audio decoder: a cmac-apu thread did not start"),
             }
         }
@@ -651,7 +655,7 @@ pub extern "system" fn XApuEnqueueCommand(
         run(job);
     } else {
         // A stream's commands all go to one thread, so they run in order.
-        let sent = workers[stream % workers.len()].lock().unwrap_or_else(|e| e.into_inner()).send(job);
+        let sent = workers[stream % workers.len()].send(job);
         if let Err(back) = sent {
             run(back.0);
         }

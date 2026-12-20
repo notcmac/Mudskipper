@@ -102,6 +102,48 @@ impl NvLatencyResult {
     }
 }
 
+/// 2026-12-20. What the CPU-bound sleep policy reads of a FrameReport
+/// (`super::cpubound`, vodka 0.8.1's `gpu_busy`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) struct Report {
+    pub(super) frame: u64,
+    pub(super) gpu_start: u64,
+    pub(super) gpu_end: u64,
+    /// From `gpu_start` to `gpu_end` without the idle stretches between.
+    pub(super) gpu_active_us: u32,
+    /// From the `gpu_end` of the frame before to this one's.
+    pub(super) gpu_frame_us: u32,
+}
+
+/// The driver's last reports through NVAPI, oldest first: `None` without
+/// the function, `Err` with the status it refused with.
+pub(super) fn busy_reports(api: &Api) -> Option<Result<Vec<Report>, i32>> {
+    static BUFFER: LazyLock<Mutex<Box<NvLatencyResult>>> = LazyLock::new(|| Mutex::new(NvLatencyResult::new()));
+    let get = api.get_latency?;
+    let mut buffer = BUFFER.lock().unwrap_or_else(PoisonError::into_inner);
+    let result: &mut NvLatencyResult = &mut buffer;
+    // SAFETY: exclusive access to an integer-only output buffer, cleared
+    // before the version word is set.
+    unsafe { std::ptr::write_bytes(result as *mut NvLatencyResult, 0, 1) };
+    result.version = version::<NvLatencyResult>();
+    // SAFETY: the process-lifetime host device and exclusive v1 output.
+    let status = unsafe { get(api.device as *mut c_void, result) };
+    if status != 0 {
+        return Some(Err(status));
+    }
+    Some(Ok(result
+        .frame_report
+        .iter()
+        .map(|r| Report {
+            frame: r.timing.frame_id,
+            gpu_start: r.timing.gpu[0],
+            gpu_end: r.timing.gpu[1],
+            gpu_active_us: r.gpu_active_render_time_us,
+            gpu_frame_us: r.gpu_frame_time_us,
+        })
+        .collect()))
+}
+
 fn latency_reports(api: &Api) -> Option<Vec<FrameTiming>> {
     if api.streamline {
         return crate::slfg::reflex_latency_reports();

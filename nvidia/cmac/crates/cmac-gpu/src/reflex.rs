@@ -61,6 +61,9 @@
 // 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
 // Separate driver samples from the normal and scored Reflex paths.
 mod samples;
+// 2026-12-20. The CPU-bound sleep policy (vodka 0.8.1, CMAC_REFLEX_CPU_SLEEP).
+mod cpubound;
+pub(crate) use cpubound::{Load, frame_load};
 pub(crate) use samples::FrameTiming;
 #[cfg(test)]
 pub(crate) use samples::{Cursor, latency_line_for_test};
@@ -189,21 +192,34 @@ pub fn status() -> String {
 /// The mode asked for; at least on while Streamline generates frames,
 /// which needs Reflex.
 fn wanted_now() -> u8 {
-    let wanted = WANTED.load(Relaxed);
-    // 2026-12-11: while XeSS frame generation runs (its own XeLL pacer on Intel's swap chain, which doubles
-    // the presents), the driver's Reflex sleep is paused so the two sleepers do not fight over present counts
-    // that do not match; `CMAC_REFLEX_WITH_XEFG=1` keeps both. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
-    // 79a6612, its issue #224. A fix, so on by default; Reflex is an NVIDIA call, so nothing changes on AMD.
-    if crate::xefg::on() && !reflex_with_xefg() {
-        if wanted != Mode::Off as u8 {
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Relaxed) {
-                tracing::info!("Reflex: paused while XeSS frame generation uses Intel XeLL (CMAC_REFLEX_WITH_XEFG=1 keeps both)");
-            }
+    let (now, paused) = effective_now();
+    if paused && WANTED.load(Relaxed) != Mode::Off as u8 {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!("Reflex: paused while XeSS frame generation uses Intel XeLL (CMAC_REFLEX_WITH_XEFG=1 keeps both)");
         }
-        return Mode::Off as u8;
     }
-    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
+    now
+}
+
+/// The mode given to the driver for `wanted`, and whether Reflex is paused for XeLL: `reserved` while Intel's swap
+/// chain owns (or is starting to own) latency, `force` from `CMAC_REFLEX_WITH_XEFG=1`, `promote` while Streamline's
+/// frame generation needs Reflex. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9: once XeSS FG falls
+/// back to the plain chain, Reflex takes the latest request again.
+fn effective(wanted: u8, reserved: bool, force: bool, promote: bool) -> (u8, bool) {
+    if reserved && !force {
+        (Mode::Off as u8, true)
+    } else if wanted == Mode::Off as u8 && promote {
+        (Mode::On as u8, false)
+    } else {
+        (wanted, false)
+    }
+}
+
+fn effective_now() -> (u8, bool) {
+    let wanted = WANTED.load(Relaxed);
+    let promote = wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0;
+    effective(wanted, crate::xefg::reserves_latency(), reflex_with_xefg(), promote)
 }
 
 /// `CMAC_REFLEX_WITH_XEFG=1`: Reflex is not paused while XeSS frame generation runs ([`wanted_now`]). From vodka
@@ -242,23 +258,7 @@ fn give(wanted: u8) {
         }
         Some(Ok(api)) => {
             let boost = wanted == Mode::Boost as u8;
-            let mut mode = SleepMode {
-                version: version::<SleepMode>(),
-                low_latency: u8::from(on),
-                boost: u8::from(boost),
-                minimum_interval_us: 0,
-                use_markers: 1,
-                use_min_queue_time: 0,
-                reserved: [0; 30],
-            };
-            // SAFETY: the host device and a structure of the version it
-            // names. The mode is the device's: a swap chain made later
-            // takes it.
-            let status = if api.streamline {
-                crate::slfg::reflex_set(u32::from(on) + u32::from(boost))
-            } else {
-                unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
-            };
+            let status = give_mode(api, on, boost);
             if status != 0 {
                 tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
                 false
@@ -274,8 +274,30 @@ fn give(wanted: u8) {
             }
         }
     };
+    // 2026-12-20. Every mode given starts a new generation for the
+    // CPU-bound policy, with its pause lifted (vodka 0.8.1).
+    cpubound::given(LAST.load(Relaxed));
     ACTIVE.store(active, Relaxed);
     GIVEN.store(wanted, Relaxed);
+}
+
+/// Gives the driver its low latency mode `on`, with `boost`: its status.
+/// The mode is the device's: a swap chain made later takes it.
+fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
+    if api.streamline {
+        return crate::slfg::reflex_set(u32::from(on) + u32::from(boost));
+    }
+    let mut mode = SleepMode {
+        version: version::<SleepMode>(),
+        low_latency: u8::from(on),
+        boost: u8::from(boost),
+        minimum_interval_us: 0,
+        use_markers: 1,
+        use_min_queue_time: 0,
+        reserved: [0; 30],
+    };
+    // SAFETY: the host device and a structure of the version it names.
+    unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
 }
 
 /// NVAPI's `nvapi_QueryInterface`.
@@ -435,10 +457,15 @@ static OF_THEIR_OWN: AtomicU64 = AtomicU64::new(0);
 static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
 static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Ticks since the last line that went without the sleep ([cpubound]).
+static UNSLEPT: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
     // 2026-12-15: use the same Reflex ID for cross-thread CPU timing.
     crate::rev5::phase(frame, kind as usize);
+    if matches!(kind, Kind::PresentStart) {
+        cpubound::presented(frame);
+    }
     if api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
@@ -484,7 +511,13 @@ pub fn tick_begin() {
         return;
     };
     let frame = number();
-    if sleep_enabled() {
+    // 2026-12-20. Through NVAPI, the CPU-bound policy may pause the
+    // driver's mode and skip its sleep (`CMAC_REFLEX_CPU_SLEEP`, vodka 0.8.1).
+    let paced = api.streamline || cpubound::pace(api);
+    if sleep_enabled() && !paced {
+        UNSLEPT.fetch_add(1, Relaxed);
+    }
+    if sleep_enabled() && paced {
         let _zone = cmac_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let refused = if api.streamline {
@@ -700,9 +733,11 @@ pub(crate) fn line() {
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
     let longest = LONGEST_US.swap(0, Relaxed);
+    let unslept = UNSLEPT.swap(0, Relaxed);
     if !ACTIVE.load(Relaxed) {
         return;
     }
+    cpubound::auto_line(unslept);
     // 2026-12-15: sample from the periodic meter in diagnostic trials only.
     if crate::rev5::driver() && let Some(s) = samples::latency_since_line() {
         tracing::info!("Rev 6 Reflex driver intervals {s}");
@@ -764,6 +799,20 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallback_applies_latest_request_and_keeps_streamline_promotion() {
+        use super::{Mode, effective};
+        for mode in [Mode::Off, Mode::On, Mode::Boost] {
+            let wanted = mode as u8;
+            assert_eq!(effective(wanted, true, false, false), (Mode::Off as u8, true));
+            assert_eq!(effective(wanted, true, true, false), (wanted, false));
+            for force in [false, true] {
+                assert_eq!(effective(wanted, false, force, false), (wanted, false));
+                assert_eq!(effective(wanted, false, force, true), (wanted.max(Mode::On as u8), false));
+            }
+        }
+    }
+
     use super::parse_sleep_enabled;
 
     #[test]

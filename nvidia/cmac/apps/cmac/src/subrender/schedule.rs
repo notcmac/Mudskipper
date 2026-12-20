@@ -1026,78 +1026,16 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     let split_4way_now = split_3way_now && SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
     let sync_mode = lighting_3way_sync();
     let order_producer = lighting_producer_priority_active(split_3way_now, split_4way_now, sync_mode, a2_first_enabled());
-    if mode != LptMode::Off && room == 0 && order_producer {
-        // No hoist room: avoid dep_sem/EMA scans and ring rewrites on non-lighting
-        // waves, and only swap in place if this wave carries misordered lighting parts.
-        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
-        unsafe {
-            let ring = (base + 0x9C3_BA30) as *mut usize;
-            let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile() as usize;
-            let read_idx = ((base + 0x9C3_BE4C) as *const u32).read_volatile() as usize;
-            let count = ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize;
-            if count > 1 && count <= 120 && (read_idx + count) % 128 == write_idx % 128 {
-                let bounded = (0..count).take_while(|&j| ring.add((read_idx + 1 + j) & 127).read() != 0).count();
-                let pinned = carried.min(bounded);
-                let read_idx = read_idx + pinned;
-                let count = bounded - pinned;
-                let producer_phase = if split_4way_now {
-                    PART_A2_PHASE.addr()
-                } else {
-                    LIGHT_SRC_PHASE.load(Ordering::Acquire)
-                };
-                let mut prod_j = None;
-                let mut b_j = None;
-                let mut c_j = None;
-                for j in 0..count {
-                    let ptr = ring.add((read_idx + 1 + j) % 128).read();
-                    if ptr == 0 {
-                        continue;
-                    }
-                    let phase = (ptr as *const usize).read();
-                    if producer_phase != 0 && phase == producer_phase {
-                        prod_j = Some(j);
-                    } else if phase == PART_B_PHASE.addr() {
-                        b_j = Some(j);
-                    } else if phase == PART_C_PHASE.addr() {
-                        c_j = Some(j);
-                    }
-                }
-                let swap_slots = |a: usize, b: usize| {
-                    let sa = ring.add((read_idx + 1 + a) % 128);
-                    let sb = ring.add((read_idx + 1 + b) % 128);
-                    let ta = sa.read();
-                    sa.write(sb.read());
-                    sb.write(ta);
-                };
-                if let Some(pj) = prod_j {
-                    let c_cand = if sync_mode != ThreeWaySync::None { c_j } else { None };
-                    let earliest = match (b_j, c_cand) {
-                        (Some(bj), Some(cj)) => Some(bj.min(cj)),
-                        (Some(bj), None) => Some(bj),
-                        (None, Some(cj)) => Some(cj),
-                        (None, None) => None,
-                    };
-                    if let Some(ej) = earliest
-                        && ej < pj
-                    {
-                        swap_slots(ej, pj);
-                        if b_j == Some(ej) {
-                            b_j = Some(pj);
-                        } else if c_j == Some(ej) {
-                            c_j = Some(pj);
-                        }
-                    }
-                }
-                if sync_mode == ThreeWaySync::Full
-                    && let (Some(bj), Some(cj)) = (b_j, c_j)
-                    && cj < bj
-                {
-                    swap_slots(cj, bj);
-                }
-            }
-        }
-    } else if mode != LptMode::Off && room > 0 {
-        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
+    // 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4):
+    // injection already queues the producer (Part A, or A2 in four ways)
+    // before its consumers. Without any hoist credits the unpinned suffix
+    // stays FIFO, so avoid scanning every semaphore and rewriting the same
+    // ring under the queue lock.
+    if room == 0 {
+        lpt_flush_pending_wakes();
+        return res;
+    }
+    if mode != LptMode::Off {        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
         unsafe {
             let ring = (base + 0x9C3_BA30) as *mut usize;
             let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile() as usize;

@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1974 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1363, diagnostic 286, unclassified 0.
+1979 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1368, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -387,6 +387,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_DSTORAGE_RETRIES` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dstorage.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DSTORAGE_ROOMY` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dstorage.rs): how many times its capacity a DirectStorage queue holds before the title's enqueue waits for room, 4 by default since 2026-12-10 and 1 as before (the title's thread stood up to a second in a full queue while ours read; same-launch A/B, release, RT on, world seconds: off 42.2 fps median / 39.2 mean, on 45.2 / 47.8, the longest frame 35.5 against 33 ms, the card the same; recording 2026-12-10-041116); cmac has no switch of that name (2026-12-10) |
 | `MUD_DSTORAGE_STAGING_MB` | `CMAC_DSTORAGE_STAGING_MB` | twin |
+| - | `CMAC_DSTORAGE_STARVATION_GUARD` | engine-specific: rollback (=0) of the DirectStorage starvation guard (on 12 threads or fewer, the first worker goes above normal for a read waiting 25 ms, 8 ms for a high queue), on by default as vodka 0.8.1's LARP_DSTORAGE_STARVATION_GUARD (cmac-hle dstorage.rs; 2026-12-20) |
 | `MUD_DSTORAGE_STORE` | - | counterpart: cmac's decoded-result store, always open there (its cap CMAC_DSTORAGE_CACHE_GB); Mudskipper's is ported from it (S5, checked 2026-12-06) |
 | `MUD_DSTORAGE_STORE_CHECK` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dstorage/store.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DSTORAGE_STORE_GB` | - | counterpart: CMAC_DSTORAGE_CACHE_GB, the store's cap (S5, checked 2026-12-06) |
@@ -543,6 +544,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FRAMEGEN_VERSION` | - | counterpart: the launcher (both engines) |
 | `MUD_FRAMEGEN_VIEW` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FRAMEGEN_WIDE_SEARCH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_FRAME_CATCH_UP` | engine-specific: opt-in (=1) for frame-cap polls to take the latest missed tick without replaying the backlog, off by default as vodka 0.8.1's LARP_FRAME_CATCH_UP (cmac-gpu frame.rs; 2026-12-20) |
 | - | `CMAC_FRAME_FILTER` | engine-specific: a change passes over frame sets its range cannot meet, on unless 0 (cmac-gpu descriptor/stage.rs, vodka c446437); cmac only |
 | - | `CMAC_FRAME_GENERATION` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, apps/mudskipper/src/launcher/window.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_FRAME_GENERATOR` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, nvidia/cmac/crates/cmac-game/src/settings.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -999,6 +1001,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_OPT_SKIP_UNTOUCHED_LISTS` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_OPT_VIEW_MIRROR` | counterpart: MUD_VIEW_MIRROR (S5, checked 2026-12-06) |
 | - | `CMAC_OPUS` | engine-specific: cmac decodes Opus with vendored libopus 1.5.2, pure to go back to opus-pure (cmac-hle apu.rs, vodka); cmac only (2026-12-10) |
+| - | `CMAC_OPUS_AVX2_SILK` | engine-specific: rollback (=0/off) of the Opus decoder's runtime-dispatched AVX2 SILK/CELT kernels and SILK 3x FIR, on by default as vodka 0.8.1's LARP_OPUS_AVX2_SILK (cmac-opus lib.rs; 2026-12-20) |
 | - | `CMAC_OPUS_SRC` | diagnostic: a build-script path to libopus' sources for cmac-opus, the vendored copy by default (crates/cmac-opus build.rs, 2026-12-10) |
 | `MUD_OUR_LIGHT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient/gi.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OUR_LIGHT_EVERY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient/front.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1261,6 +1264,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REFLECT_WATER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient.rs, crates/mudskipper-gpu/src/live.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFLECT_WATER_EDGES` | - | hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); cmac, NVIDIA's engine, has no such stand-in: water reflections' edges at night (rainbow shimmer) |
 | `MUD_REFLEX` | `CMAC_REFLEX` | twin |
+| - | `CMAC_REFLEX_CPU_SLEEP` | engine-specific: auto (default) pauses Reflex's driver sleep and low latency mode while the driver's reports show an idle GPU and no waits for it, always/never as named; vodka 0.8.1's LARP_REFLEX_CPU_SLEEP (cmac-gpu reflex/cpubound.rs; 2026-12-20) |
 | - | `CMAC_REFLEX_SLEEP` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_REFLEX_WITH_XEFG` | hardware-only: NVIDIA Reflex stays on while Intel XeSS frame generation runs, off unless 1 (cmac-gpu reflex.rs, vodka 79a6612 |
 | `MUD_REFRESH_AHEAD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1973,6 +1977,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_XMA_REFERENCE` | `CMAC_XMA_REFERENCE` | twin |
 | `MUD_XMA_REFILL` | `CMAC_XMA_REFILL` | twin |
 | `MUD_XMA_SCHEDULE` | - | counterpart: cmac's XMA decoder scheduling (nvidia/cmac cmac-hle modules/audio.rs Slot, step: the mixer's read command takes only a ring lock, one block per voice a round, combined wakes, refill on), always on there; ported on by default in Mudskipper's system layer (crates/mudskipper-hle/src/modules/audio.rs new_schedule), =0 keeps Mudskipper's old scheduling for an A/B (the crackling sound, 2026-12-11) |
+| - | `CMAC_XMA_SIMD` | engine-specific: rollback (=0) of the XMA decoder's SIMD kernels (AVX2+FMA FFT and window, SSE2/AVX2 PCM packing), on by default as vodka 0.8.1's LARP_XMA_SIMD (cmac-formats xma.rs; 2026-12-20) |
 | `MUD_XMA_STREAMS` | `CMAC_XMA_STREAMS` | twin |
 | - | `CMAC_XMEM_FREE_GUARD` | engine-specific: a free of an address that cannot be one of cmac's blocks is left alone, on unless 0 (cmac-hle xmem.rs, MiniXS 60a9e38); cmac's xmem only |
 | `MUD_ZERO_MIP_LOADS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
