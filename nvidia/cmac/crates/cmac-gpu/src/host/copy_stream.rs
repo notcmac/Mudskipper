@@ -108,6 +108,143 @@ fn send(
     copy(first, current.4);
 }
 
+// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 294efd7 "single-flush
+// CopyBatch (G2)": a plan whose copies write disjoint bytes, so one list
+// carries them with no barrier, and the bytes an open list writes.
+
+/// One copy for [`plan`]: destination and source identity, offsets, length
+/// and accounting class.
+pub(super) struct Upload {
+    pub(super) to: usize,
+    pub(super) from: usize,
+    pub(super) at: u64,
+    pub(super) offset: u64,
+    pub(super) len: u64,
+    pub(super) class: usize,
+}
+
+/// The copies of one list: all of them in order (already disjoint), or the
+/// surviving spans of the last writer of each byte ([`super::copy_spans`]).
+pub(super) enum Plan {
+    Direct(usize),
+    Spans(Vec<super::CopySpan>),
+}
+
+/// The destination bytes of the copies in one open list: (buffer, from, to),
+/// sorted, with ranges that touch joined.
+#[derive(Default)]
+pub(super) struct Written(Vec<(usize, u64, u64)>);
+
+impl Written {
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Whether one of `n` uploads writes a byte written already.
+    pub(super) fn meets(&self, n: usize, upload: impl Fn(usize) -> Upload) -> bool {
+        !self.0.is_empty()
+            && (0..n).map(upload).any(|c| {
+                let next = self.0.partition_point(|&(to, _, end)| (to, end) <= (c.to, c.at));
+                c.len != 0
+                    && self.0.get(next).is_some_and(|&(to, from, _)| to == c.to && from < c.at.saturating_add(c.len))
+            })
+    }
+
+    pub(super) fn add(&mut self, n: usize, upload: impl Fn(usize) -> Upload) {
+        self.0.extend((0..n).map(upload).filter(|c| c.len != 0).map(|c| (c.to, c.at, c.at.saturating_add(c.len))));
+        self.0.sort_unstable();
+        self.0.dedup_by(|next, last| {
+            let joined = next.0 == last.0 && next.1 <= last.2;
+            if joined {
+                last.2 = last.2.max(next.2);
+            }
+            joined
+        });
+    }
+}
+
+/// Whether each destination is written in ascending, disjoint ranges (up
+/// to eight destinations interleaved).
+fn ordered(n: usize, upload: &impl Fn(usize) -> Upload) -> bool {
+    let mut ends = [(0usize, 0u64); 8];
+    let mut used = 0;
+    for index in 0..n {
+        let c = upload(index);
+        let Some(end) = c.at.checked_add(c.len) else { return false };
+        if c.len == 0 {
+            return false;
+        }
+        if let Some((_, last)) = ends[..used].iter_mut().find(|(to, _)| *to == c.to) {
+            if c.at < *last {
+                return false;
+            }
+            *last = end;
+        } else {
+            if used == ends.len() {
+                return false;
+            }
+            ends[used] = (c.to, end);
+            used += 1;
+        }
+    }
+    true
+}
+
+pub(super) fn plan(n: usize, upload: impl Fn(usize) -> Upload) -> Plan {
+    if ordered(n, &upload) {
+        Plan::Direct(n)
+    } else {
+        Plan::Spans(super::copy_spans((0..n).map(|i| {
+            let c = upload(i);
+            (c.to, c.at, c.len)
+        })))
+    }
+}
+
+impl Plan {
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::Direct(n) => *n == 0,
+            Self::Spans(spans) => spans.is_empty(),
+        }
+    }
+
+    /// Emits (upload index, destination offset, source offset, length),
+    /// adjacent pieces of the same buffers and class joined.
+    pub(super) fn emit(&self, upload: impl Fn(usize) -> Upload, copy: impl FnMut(usize, u64, u64, u64)) {
+        match self {
+            Self::Direct(n) => emit_uploads((0..*n).map(|i| (i, upload(i))), copy),
+            Self::Spans(spans) => emit_uploads(
+                spans.iter().map(|span| {
+                    let mut c = upload(span.copy);
+                    c.offset += span.from - c.at;
+                    c.at = span.from;
+                    c.len = span.to - span.from;
+                    (span.copy, c)
+                }),
+                copy,
+            ),
+        }
+    }
+}
+
+fn emit_uploads(mut uploads: impl Iterator<Item = (usize, Upload)>, mut copy: impl FnMut(usize, u64, u64, u64)) {
+    let Some((mut first, mut current)) = uploads.next() else { return };
+    for (index, next) in uploads {
+        if (current.to, current.from, current.class) == (next.to, next.from, next.class)
+            && current.at.checked_add(current.len) == Some(next.at)
+            && current.offset.checked_add(current.len) == Some(next.offset)
+            && let Some(length) = current.len.checked_add(next.len)
+        {
+            current.len = length;
+        } else {
+            copy(first, current.at, current.offset, current.len);
+            first = index;
+            current = next;
+        }
+    }
+    copy(first, current.at, current.offset, current.len);
+}
 #[cfg(test)]
 mod tests {
     use super::*;
