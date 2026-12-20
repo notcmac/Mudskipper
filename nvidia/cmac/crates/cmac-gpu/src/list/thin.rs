@@ -1111,9 +1111,19 @@ impl Drop for DemandBoost {
     }
 }
 
+/// `CMAC_THIN_LARGEST`: on by default since 2026-12-20, `0`/`off`/`false`/
+/// `no` turns it off. As in tequila (recompdev/tequila, GPL-3.0) d45889e,
+/// which put its largest-first order back on by default: a fast drive went
+/// from 52 hitches over 65 ms in about 1 min 45 s to 2 in about 55 s there,
+/// the 99th percentile from 84-133 ms to 30-40 ms (2026-12-19, i5-14600KF).
 fn largest_first() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| rev3::enabled("CMAC_THIN_LARGEST"))
+    *ON.get_or_init(|| largest_first_from(std::env::var("CMAC_THIN_LARGEST").ok().as_deref()))
+}
+
+/// [`largest_first`] from the switch's value: on unless turned off.
+fn largest_first_from(setting: Option<&str>) -> bool {
+    !setting.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 /// 2026-12-15: Kovak 0.8.0, following Tequila 0.2.0 (GPL-3.0-or-later).
@@ -3047,5 +3057,17 @@ mod upload_tests {
         // Leaving/dropping the recording must release the pinned ref and free `Dummy`.
         list.thin.leave();
         assert!(dropped.load(Ordering::SeqCst), "pinned COM object must be released when recording ends");
+    }
+}
+
+#[cfg(test)]
+mod largest_first_tests {
+    #[test]
+    fn largest_first_is_on_unless_turned_off() {
+        assert!(super::largest_first_from(None));
+        assert!(super::largest_first_from(Some("1")));
+        for off in ["0", "off", " FALSE ", "no"] {
+            assert!(!super::largest_first_from(Some(off)), "{off}");
+        }
     }
 }
