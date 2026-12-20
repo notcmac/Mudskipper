@@ -898,7 +898,7 @@ impl Recording {
                         // worker handoff. Never block on READY while holding
                         // inner. The next owner sees scheduled=true and the
                         // remaining chunks untouched. Only workers may yield.
-                        if trial && worker && waiting == 0 && !inner.chunks.is_empty()
+                        if (trial || wait_help()) && worker && waiting == 0 && !inner.chunks.is_empty()
                             && early::submitting() && !self.required.load(Acquire)
                             && let Ok(mut ready) = READY.try_lock()
                             && let Some(next) = demand::handoff(&mut ready, self, largest_first())
@@ -1130,6 +1130,21 @@ fn largest_first() -> bool {
 /// [`largest_first`] from the switch's value: on unless turned off.
 fn largest_first_from(setting: Option<&str>) -> bool {
     !setting.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// `CMAC_THIN_WAIT_HELP`: on by default since 2026-12-20, `0`/`off`/`false`/`no` turns it off.
+/// A submission waiting on its lists' translation holds the submitting count until they are
+/// done, as the required-first trial (`CMAC_REV9=demand`) does, so a worker busy on a list
+/// nobody waits for hands it back at its next chunk and takes a waited-for one: the lists are
+/// already marked required and moved to the front of [`READY`]. Off, as before, only the trial
+/// hands off, and the submitter translated the queued batch alone while workers finished
+/// unrelated lists. From tequila (recompdev/tequila, GPL-3.0) 47778a5, "waited-for lists jump
+/// ahead" (2026-12-19), where translation waits made 172 of 199 hitches; adapted to this file's
+/// required-first handoff ([`demand::handoff`]). Its submit-ahead worker wait is not taken
+/// (submit-ahead stays off).
+fn wait_help() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| largest_first_from(std::env::var("CMAC_THIN_WAIT_HELP").ok().as_deref()))
 }
 
 /// 2026-12-15: Kovak 0.8.0, following Tequila 0.2.0 (GPL-3.0-or-later).
@@ -1515,7 +1530,9 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     // Rev 9, 2026-12-16: vodka v0.7.5 list/thin.rs submitted. Point
     // workers at the full unfinished batch before closing the first list.
     // Only the submitting thread accesses the fronts, as in the loop below.
-    if trial {
+    // 2026-12-20: with `CMAC_THIN_WAIT_HELP` (default on) outside the trial
+    // too, so workers hand off unwaited lists ([`wait_help`]; tequila 47778a5).
+    if trial || wait_help() {
         for &l in lists {
             if is_front(l) && let Some(r) = &front(l).recording && !r.done() {
                 submitting.get_or_insert_with(early::begin);
