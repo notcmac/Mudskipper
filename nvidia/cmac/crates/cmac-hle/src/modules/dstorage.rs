@@ -1028,8 +1028,16 @@ impl Lanes {
         // the lane that started the fewest bytes (kept in the R5-3 merge,
         // 2026-12-07).
         let oldest = order_oldest();
+        // On equal service debt the more urgent class goes first, before a
+        // background burst fills staging (tequila, recompdev/tequila,
+        // GPL-3.0, 93ae8fc, 2026-12-19: road textures late at speed).
         let key = |l: &Lane, seq: u64| {
-            (clock[l.class], l.class, if oldest { seq } else { l.clock }, if oldest { 0 } else { seq })
+            (
+                clock[l.class],
+                std::cmp::Reverse(l.class),
+                if oldest { seq } else { l.clock },
+                if oldest { 0 } else { seq },
+            )
         };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
@@ -3007,6 +3015,23 @@ mod queue_tests {
         lanes.submit(id);
     }
 
+    /// tequila 93ae8fc: with equal service debt the urgent read starts first;
+    /// the background one is repaid after.
+    #[test]
+    fn equal_service_prefers_urgent_reads_then_repays_background_work() {
+        let mut lanes = test_lanes(16 << 20);
+        for (id, priority) in [(1, -1), (2, 1), (3, 2)] {
+            lanes.lanes.insert(id, Lane::new(priority, 32));
+            push_read(&mut lanes, id, 1 << 20);
+            push_read(&mut lanes, id, 1 << 20);
+        }
+        for expected in [3, 2, 1] {
+            let job = lanes.start().unwrap();
+            assert_eq!(job.lane, expected);
+            lanes.finish(&job, Ok(()));
+        }
+    }
+
     #[test]
     fn queue_priority_preserves_all_four_console_classes() {
         let classes = [-1, 0, 1, 2].map(|priority| Lane::new(priority, 8).class);
@@ -3025,16 +3050,17 @@ mod queue_tests {
         push_read(&mut lanes, 2, 1 << 20);
         push_read(&mut lanes, 3, 1 << 20);
 
-        // The first high-priority request ties at virtual time zero and starts
-        // before real-time. Once high advances its class clock, real-time must
-        // win before another high lane; the old three-class clamp merged them.
-        let high = lanes.start().expect("high-priority request starts");
-        assert_eq!(high.lane, 1);
-        lanes.finish(&high, Ok(()));
-
-        let realtime = lanes.start().expect("real-time request starts next");
+        // Real-time and high tie at virtual time zero; the more urgent class
+        // starts first (tequila 93ae8fc). Once real-time advances its own
+        // class clock, high must win next, not wait behind a clock it shares
+        // with real-time; the old three-class clamp merged them.
+        let realtime = lanes.start().expect("real-time request starts first");
         assert_eq!(realtime.lane, 3);
         lanes.finish(&realtime, Ok(()));
+
+        let high = lanes.start().expect("high-priority request starts next");
+        assert_eq!(high.lane, 1);
+        lanes.finish(&high, Ok(()));
     }
 
     #[test]

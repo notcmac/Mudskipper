@@ -130,9 +130,20 @@ fn gap(scheduled_left: bool, queued: bool) -> Duration {
 /// only while pipelines are queued (vodka 0.8.1's trial rule; in the world a
 /// re-trim each minute made the driver read its cache back in, larp-dilih
 /// 49d9a7c), or with `CMAC_DRIVER_CACHE_PRESSURE_MB` as before.
-fn retrims(why: Why, queued: bool, short: bool) -> bool {
-    short || (why == Why::Pressure && queued)
+///
+/// Also, under pressure, when the PC has less than [`SEVERE`] available
+/// (`severe`), queued or not: tequila (recompdev/tequila, GPL-3.0) 23e524a,
+/// 2026-12-20, re-trims every 30 s while physical RAM pressure lasts, as
+/// one trim at its onset left a 16 GiB cache view resident for a whole
+/// drive at 187 MB free there. Ours comes at most a look's gap apart
+/// ([`gap`]).
+fn retrims(why: Why, queued: bool, short: bool, severe: bool) -> bool {
+    short || (why == Why::Pressure && (queued || severe))
 }
+
+/// Available memory under which a look under pressure takes the views done
+/// already out again with nothing queued (tequila's 2 GiB pressure line).
+const SEVERE: u64 = 2 << 30;
 
 /// Waits until `deadline` (none: no more scheduled looks), or until two
 /// samples in a row are under `early_mb`, or an uncached pipeline was made,
@@ -257,7 +268,7 @@ fn run(every: u64) {
         let available = crate::host::available_physical_ram().unwrap_or(u64::MAX);
         let queued = crate::pipeline::making() > 0;
         let short = short_of_memory(available, low_mb);
-        let again = retrims(why, queued, short) && found.len() > fresh_views.len();
+        let again = retrims(why, queued, short, available < SEVERE) && found.len() > fresh_views.len();
         let views = if again { found } else { fresh_views };
         if why != Why::Scheduled && !views.is_empty() {
             tracing::info!(
@@ -501,11 +512,20 @@ mod tests {
     /// (vodka 0.8.1's trial rule; 2026-12-19).
     #[test]
     fn views_done_are_retrimmed_under_pressure_while_queued() {
-        assert!(retrims(Why::Pressure, true, false));
-        assert!(!retrims(Why::Pressure, false, false));
-        assert!(!retrims(Why::Burst, true, false));
-        assert!(!retrims(Why::Scheduled, true, false));
-        assert!(retrims(Why::Scheduled, false, true));
+        assert!(retrims(Why::Pressure, true, false, false));
+        assert!(!retrims(Why::Pressure, false, false, false));
+        assert!(!retrims(Why::Burst, true, false, false));
+        assert!(!retrims(Why::Scheduled, true, false, false));
+        assert!(retrims(Why::Scheduled, false, true, false));
+    }
+
+    #[test]
+    fn severe_pressure_retrims_with_nothing_queued() {
+        // tequila 23e524a: under 2 GiB available, again while it lasts.
+        assert!(retrims(Why::Pressure, false, false, true));
+        // Not for a burst or a scheduled look.
+        assert!(!retrims(Why::Burst, false, false, true));
+        assert!(!retrims(Why::Scheduled, false, false, true));
     }
 
     #[test]
