@@ -262,6 +262,11 @@ pub(crate) struct HostHeap {
     /// slot reads it without the lock ([`HostHeap::make_from`],
     /// `CMAC_MAKE_FROM_FAST`) (2026-12-10).
     made_ready: Box<[std::sync::atomic::AtomicU64]>,
+    /// 2026-12-20. By slot, the key a title write may pass over without the
+    /// lock ([`WriteReady`]): a hold can keep `made_ready` and still need
+    /// the next write's `record_as_made`, so this is revoked before every
+    /// locked judgement of the slot and published only after one.
+    write_ready: Box<[WriteReady]>,
     /// Per-slot null descriptor kind (protected by the same stripe)
     /// so repeated `By::Write` buffer views skip redundant `null_for` driver calls.
     null_kind: Box<[std::sync::atomic::AtomicU8]>,
@@ -328,6 +333,64 @@ pub(crate) struct HostHeap {
 /// and no record of another kind can: their generations carry the kind's
 /// bits), and not 0, which is a slot that shows nothing.
 const REMADE_AWAY: u64 = u32::MAX as u64;
+
+/// 2026-12-20. A slot's key a title write may pass over without the lock
+/// ([`HostHeap::make_from`]). From vodka 0.8.1 (skuza-oss/vodka,
+/// GPL-3.0-or-later) ed4d78b.
+#[derive(Default)]
+struct WriteReady(std::sync::atomic::AtomicU64);
+
+impl WriteReady {
+    #[inline]
+    fn revoke(&self) {
+        // Paired read-modify-writes order a copy against a maker that might
+        // otherwise read the previous record, stall, then replace a skipped write.
+        self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    #[inline]
+    fn publish(&self, key: u64) {
+        self.0.store(key, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the record `[tag, i, generation]` is the one the slot was
+    /// made from and judged, still published, and its view alive. If the
+    /// exchange comes first, the maker reads the completed record after it;
+    /// else this misses unless the maker published this very key again.
+    #[inline]
+    fn matches(&self, ready: &std::sync::atomic::AtomicU64, [tag, i, generation]: [u32; 3]) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
+        let key = u64::from(generation) << 32 | u64::from(i);
+        // Only views held by the table and constants: placed views and mip
+        // handles go through the registry's judgement every time.
+        let kind = generation >> super::KIND_SHIFT;
+        tag == VIEW_TAG && key != 0 && key != REMADE_AWAY && (kind == 0 || kind == super::CONSTANT)
+            && ready.load(Acquire) == key
+            && self.0.compare_exchange(key, key, AcqRel, Relaxed).is_ok()
+            && (kind != 0 || super::view_at(i, generation).is_some())
+    }
+}
+
+#[test]
+fn a_write_passes_over_only_a_published_live_key() {
+    let slot = WriteReady::default();
+    let key = 7u64 << 32 | 3;
+    let ready = std::sync::atomic::AtomicU64::new(key);
+    let constant = super::CONSTANT << super::KIND_SHIFT | 7;
+    let record = [VIEW_TAG, 3, constant];
+    let ckey = u64::from(constant) << 32 | 3;
+    let cready = std::sync::atomic::AtomicU64::new(ckey);
+    assert!(!slot.matches(&cready, record));
+    slot.publish(ckey);
+    assert!(slot.matches(&cready, record));
+    assert!(!slot.matches(&cready, [0, 3, constant]));
+    assert!(!slot.matches(&std::sync::atomic::AtomicU64::new(0), record));
+    slot.revoke();
+    assert!(!slot.matches(&cready, record));
+    // A placed view's key is never passed over.
+    slot.publish(key);
+    assert!(!slot.matches(&ready, [VIEW_TAG, 3, super::PLACED << super::KIND_SHIFT | 7]));
+}
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: whether a draw's
 /// look at a slot made and ready takes no lock ([`HostHeap::make_from`];
@@ -826,6 +889,7 @@ impl HostHeap {
             made_ready: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
+            write_ready: (0..count as usize).map(|_| WriteReady::default()).collect(),
             null_kind: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
                 .collect(),
@@ -1769,6 +1833,7 @@ impl HostHeap {
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        self.revoke_write(index);
         let shows = self.kept.raw_matches(index as usize, texture);
         if !shows {
             return false;
@@ -1861,6 +1926,7 @@ impl HostHeap {
                 continue;
             }
             let _stripe = self.made_locks[self.stripes.at(index)].0.lock().unwrap_or_else(|e| e.into_inner());
+            self.revoke_write(index);
             let made = self.made[index as usize].load(std::sync::atomic::Ordering::Relaxed);
             let [tag, i, generation] = super::read_record::<3>(handle(index));
             let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
@@ -1920,7 +1986,15 @@ impl HostHeap {
                 lock.lock().unwrap_or_else(|e| e.into_inner())
             }
         };
+        self.revoke_write(index);
         f()
+    }
+
+    #[inline]
+    fn revoke_write(&self, index: u32) {
+        if let Some(slot) = self.write_ready.get(index as usize) {
+            slot.revoke();
+        }
     }
 
     /// Makes host slot `index` null again, as it is before its view is
@@ -1929,6 +2003,7 @@ impl HostHeap {
         let Some(slot) = self.made.get(index as usize) else {
             return;
         };
+        self.revoke_write(index);
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: not
         // ready before it changes (2026-12-10).
         self.made_ready[index as usize].store(0, std::sync::atomic::Ordering::Release);
@@ -2472,6 +2547,16 @@ impl HostHeap {
             }
             return None;
         }
+        // 2026-12-20. A title write of the record a slot was last judged and
+        // made from, with nothing of the slot changed since, changes nothing:
+        // no lock. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+        // ed4d78b, W4-4 lock-free By::Write.
+        if by == By::Write && matches!(again, Again::No)
+            && let Some(slot) = self.write_ready.get(index as usize)
+            && slot.matches(&self.made_ready[index as usize], super::read_record::<3>(handle))
+        {
+            return None;
+        }
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: a draw's
         // look at a slot that shows its record's view already, made and
         // ready, takes no lock: under it, such a look changes nothing
@@ -2510,6 +2595,8 @@ impl HostHeap {
                 stripe.lock().unwrap_or_else(|e| e.into_inner())
             })
         };
+        // Ineligible on every return below until a judgement publishes it.
+        self.revoke_write(index);
         let prev_made = self.made[index as usize].load(std::sync::atomic::Ordering::Relaxed);
         let [tag, i, generation] = super::read_record::<3>(handle);
         // Generations start at 1, so a made slot's key is never 0.
@@ -2642,6 +2729,7 @@ impl HostHeap {
             // slot for another record is over.
             if !for_draw {
                 crate::texevents::record_as_made(handle);
+                self.write_ready[index as usize].publish(key);
             }
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8, ours
             // here: under the lock a slot made of `key` is made whole (every
@@ -2819,6 +2907,7 @@ impl HostHeap {
             // shown null) (2026-12-10).
             if self.made[index as usize].load(std::sync::atomic::Ordering::Relaxed) == key {
                 self.made_ready[index as usize].store(key, std::sync::atomic::Ordering::Release);
+                self.write_ready[index as usize].publish(key);
             }
         }
         Some(view)
