@@ -110,13 +110,21 @@ pub(crate) const BLOCK: u64 = 64 << 20;
 /// it. (Merged 2026-12-10: upstream's card-size test and vodka's budget test
 /// both choose it.)
 pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
-/// Cards under this have heaps of [`SMALL_CARD_BLOCK`].
-const SMALL_CARD: u64 = 10 << 30;
+/// Whether `bytes` (a card's own memory or a budget; 0: unknown) is a
+/// constrained one: 12 GiB or less. Its texture heaps are [`SMALL_CARD_BLOCK`]
+/// and its card heaps of buffers are `crate::heaps`' medium ones. From tequila
+/// (recompdev/tequila, GPL-3.0) 362809a, 2026-12-20: 32 MiB heaps through
+/// 12 GiB even with room at launch, so the five pools' empty spares stay at
+/// 104 MiB where 64 MiB heaps let them reach 208 MiB. (Before, under 10 GiB.)
+pub(crate) fn compact_budget(bytes: u64) -> bool {
+    bytes != 0 && bytes <= 12 << 30
+}
 
 /// The heap size for a card of `dedicated` bytes of its own memory (0:
-/// unknown, the default) (upstream LarpCity #5690).
+/// unknown, the default) (upstream LarpCity #5690; through 12 GiB since
+/// tequila 362809a, [`compact_budget`]).
 pub(crate) fn block_for(dedicated: u64) -> u64 {
-    if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
+    if compact_budget(dedicated) { SMALL_CARD_BLOCK } else { BLOCK }
 }
 
 /// `CMAC_TEX_POOLS` (default on): the textures that are no targets are
@@ -332,7 +340,9 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // its heaps' bytes (`crate::cardmem` `look`). (vodka ed07de8, 2026-12-10.)
     let segregated = segregated();
     let asked_mb = std::env::var("CMAC_TEX_BLOCK_MB").ok();
-    let tight = segregated && crate::cardmem::tight_budget();
+    // (A budget of 12 GiB or less since tequila 362809a, 2026-12-20: before,
+    // under 10 GiB.)
+    let tight = segregated && crate::cardmem::figures().is_some_and(|f| compact_budget(f.budget));
     // Room for the larger heaps, asked here too, outside the allocator's
     // making (vodka 88d765f, 2026-12-11).
     let roomy = streaming_blocks_on() && streaming_room(crate::cardmem::figures());
@@ -501,7 +511,11 @@ mod tests {
     fn small_cards_get_smaller_heaps() {
         assert_eq!(block_for(6 << 30), SMALL_CARD_BLOCK);
         assert_eq!(block_for(8 << 30), SMALL_CARD_BLOCK);
-        assert_eq!(block_for(12 << 30), BLOCK);
+        // Through 12 GiB since tequila 362809a (2026-12-20).
+        assert_eq!(block_for(10 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_for(12 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_for((12 << 30) + 1), BLOCK);
+        assert!(!compact_budget(0));
         assert_eq!(block_for(0), BLOCK);
         assert_eq!(SMALL_CARD_BLOCK & 0xFFFF, 0);
     }
