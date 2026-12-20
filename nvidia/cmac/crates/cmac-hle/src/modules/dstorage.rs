@@ -1190,12 +1190,24 @@ fn wake_one() -> bool {
 /// waits, so no read is left without a worker.
 fn wake(scheduler: &Scheduler, lanes: &Lanes, reads: usize) {
     if !wake_one() {
-        scheduler.work.notify_all();
+        // 2026-12-20. A submit that added no read while none waits on any
+        // lane (a status-only batch) has nothing for a worker: no broadcast.
+        // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, b9378de),
+        // adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0).
+        if wakes_all(reads, lanes) {
+            scheduler.work.notify_all();
+        }
         return;
     }
     for _ in 0..reads.min(lanes.idle) {
         scheduler.work.notify_one();
     }
+}
+
+/// Whether a broadcast wake has work to offer: reads just added, or a
+/// backlog on any lane.
+fn wakes_all(reads: usize, lanes: &Lanes) -> bool {
+    reads != 0 || lanes.lanes.values().any(|l| !l.reads.is_empty())
 }
 
 impl Lane {
@@ -3044,6 +3056,20 @@ mod queue_tests {
         lanes.submit(id);
     }
 
+    /// vodka 0.8.1 b9378de (tequila 49973e7): a broadcast wakes only for a
+    /// read added or waiting.
+    #[test]
+    fn an_empty_submit_wakes_no_one_unless_reads_wait() {
+        let mut lanes = test_lanes(16 << 20);
+        lanes.lanes.insert(1, Lane::new(0, 8));
+        assert!(!wakes_all(0, &lanes));
+        assert!(wakes_all(1, &lanes));
+        push_read(&mut lanes, 1, 4096);
+        assert!(wakes_all(0, &lanes));
+        let job = lanes.start().unwrap();
+        lanes.finish(&job, Ok(()));
+        assert!(!wakes_all(0, &lanes));
+    }
     /// tequila 93ae8fc: with equal service debt the urgent read starts first;
     /// the background one is repaid after.
     #[test]
