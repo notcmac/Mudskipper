@@ -899,14 +899,12 @@ impl Shader {
         timed(
             &self.quad,
             || {
-                if self.stage != "pixel" || self.translated()?.replaced {
-                    if self.stage == "pixel" {
-                        tracing::warn!(
-                            hash = %self.hash,
-                            "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
-                             mask are drawn whole"
-                        );
-                    }
+                // 2026-12-20: a replaced pixel program's too, from the program's own code (the
+                // container), as an unreplaced one's: a stage keeps the translation it was made
+                // from (`pipeline::host::Stage::translated`, as `CMAC_REPLACE_FALLBACK` does).
+                // Without it, tequila's g-buffer and foliage replacements drew the title's quad
+                // masked draws whole: blocky light under a uv lamp in a southside house.
+                if self.stage != "pixel" {
                     return None;
                 }
                 let Some(container) = self.load_container_vec() else {
