@@ -630,10 +630,12 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
             ("object_detail_distance", "1.5"),
             ("grass_lod", "1.5"),
             ("tree_quality", "high"),
-            ("imposter_quality", "high"),
+            // 2026-12-20 (the owner: "still huge pop in on trees", the card at 92-97%): the
+            // far stand-ins and the textures' sharpening rate at Ultra's, which add no draws.
+            ("imposter_quality", "ultra"),
             ("vehicle_hd_count", "4"),
             ("texture_streaming_quality", "high"),
-            ("texture_upgrades_a_frame", "10"),
+            ("texture_upgrades_a_frame", "20"),
             ("small_cull_threshold", "0.5"),
         ],
         _ => [
