@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1974 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1363, diagnostic 286, unclassified 0.
+1975 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1364, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -385,6 +385,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_DSTORAGE_RETRIES` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dstorage.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DSTORAGE_ROOMY` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dstorage.rs): how many times its capacity a DirectStorage queue holds before the title's enqueue waits for room, 4 by default since 2026-12-10 and 1 as before (the title's thread stood up to a second in a full queue while ours read; same-launch A/B, release, RT on, world seconds: off 42.2 fps median / 39.2 mean, on 45.2 / 47.8, the longest frame 35.5 against 33 ms, the card the same; recording 2026-12-10-041116); cmac has no switch of that name (2026-12-10) |
 | `MUD_DSTORAGE_STAGING_MB` | `CMAC_DSTORAGE_STAGING_MB` | twin |
+| - | `CMAC_DSTORAGE_STARVATION_GUARD` | engine-specific: rollback (=0) of the DirectStorage starvation guard (on 12 threads or fewer, the first worker goes above normal for a read waiting 25 ms, 8 ms for a high queue), on by default as vodka 0.8.1's LARP_DSTORAGE_STARVATION_GUARD (cmac-hle dstorage.rs; 2026-12-20) |
 | `MUD_DSTORAGE_STORE` | - | counterpart: cmac's decoded-result store, always open there (its cap CMAC_DSTORAGE_CACHE_GB); Mudskipper's is ported from it (S5, checked 2026-12-06) |
 | `MUD_DSTORAGE_STORE_CHECK` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dstorage/store.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DSTORAGE_STORE_GB` | - | counterpart: CMAC_DSTORAGE_CACHE_GB, the store's cap (S5, checked 2026-12-06) |
