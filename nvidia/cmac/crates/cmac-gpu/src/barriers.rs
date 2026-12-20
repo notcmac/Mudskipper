@@ -474,34 +474,6 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
 }
 
-/// Transitions all subresources of a `LAYOUT_SHADER_RESOURCE` texture into
-/// `LAYOUT_UNORDERED_ACCESS` for compute writes and back to `LAYOUT_SHADER_RESOURCE`
-/// (vodka 0.8.1 `barriers.rs`, skuza-oss/vodka, GPL-3.0-or-later; Ray
-/// Reconstruction's guide conversion, `crate::rr`, 2026-12-19).
-pub(crate) fn srv_to_uav_around(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> [Texture; 2] {
-    use windows::core::Interface;
-    let resource = texture.as_raw();
-    let sub = [u32::MAX, 0, 0, 0, 0, 0];
-    [
-        Texture {
-            sync: [SYNC_ALL_SHADING, SYNC_COMPUTE_SHADING],
-            access: [ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS],
-            layout: [LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS],
-            resource,
-            sub,
-            flags: 0,
-        },
-        Texture {
-            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
-            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
-            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE],
-            resource,
-            sub,
-            flags: 0,
-        },
-    ]
-}
-
 /// One `Barrier` call of the texture barriers `barriers` into `list`, a
 /// list of the layer's own (nothing for none).
 pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Texture]) {
@@ -1132,16 +1104,6 @@ impl Read {
             // global barrier cannot express a depth-to-colour layout change.
             self.take(Global { sync: r.sync, access: r.access });
             let [from, to] = r.layout;
-            // A depth plane twin made at its first view (`crate::resource::Twin::plane_or_make`):
-            // made here if a view of the plane is registered, whatever list makes its slot,
-            // so the pass out of unordered access draws it into the plane (vodka 0.8.1, 82200c5).
-            if (to == LAYOUT_UNORDERED_ACCESS || from == LAYOUT_UNORDERED_ACCESS)
-                && twin.has_plane()
-                && twin.plane_if_made().is_none()
-                && crate::descriptor::host::has_registered_depth_plane_uav(r.resource)
-            {
-                let _ = twin.plane_or_make();
-            }
             if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
                 self.twins.push((true, at, twin, r.sub));
             } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {

@@ -160,198 +160,69 @@ std::arch::global_asm!(
     // fault on the source; the handler sends such a fault to
     // `cmac_read_in_place_avx2_fault`, which clears the upper vector halves
     // as the normal return does. `CMAC_SAFECOPY_AVX2` (2026-12-10).
-    // 2026-12-20. Stackless, as vodka 0.8.1 (skuza-oss/vodka,
-    // GPL-3.0-or-later) 5be1e92 has it: the Windows x64 arguments stay in
-    // volatile registers, also on the fault exit; 256 bytes an iteration
-    // in store order, with prefetch only inside the source range; then
-    // bounded 128/64/32-byte tails and one overlapping final vector. Entry
-    // is at least 64 bytes (the caller's `len >= 64`), so even a one-byte
-    // remainder has a whole final vector inside the range.
     ".p2align 4",
     ".globl cmac_read_in_place_avx2",
     ".def cmac_read_in_place_avx2; .scl 2; .type 32; .endef",
     ".seh_proc cmac_read_in_place_avx2",
     "cmac_read_in_place_avx2:",
+    "push rdi",
+    ".seh_pushreg rdi",
+    "push rsi",
+    ".seh_pushreg rsi",
     ".seh_endprologue",
+    "mov rdi, rcx",
+    "mov rsi, rdx",
+    "mov rcx, r8",
+    "shr rcx, 7",
+    "jz 3f",
     ".globl cmac_read_in_place_avx2_at",
     "cmac_read_in_place_avx2_at:",
-    "cmp r8, 256",
-    "jb 3f",
-    "2:",
-    "cmp r8, 512",
-    "jb 8f",
-    "prefetcht0 [rdx + 256]",
-    "prefetcht0 [rdx + 384]",
-    "8:",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu ymm1, [rdx + 32]",
-    "vmovdqu ymm2, [rdx + 64]",
-    "vmovdqu ymm3, [rdx + 96]",
-    "vmovdqu [rcx], ymm0",
-    "vmovdqu [rcx + 32], ymm1",
-    "vmovdqu [rcx + 64], ymm2",
-    "vmovdqu [rcx + 96], ymm3",
-    "vmovdqu ymm0, [rdx + 128]",
-    "vmovdqu ymm1, [rdx + 160]",
-    "vmovdqu ymm2, [rdx + 192]",
-    "vmovdqu ymm3, [rdx + 224]",
-    "vmovdqu [rcx + 128], ymm0",
-    "vmovdqu [rcx + 160], ymm1",
-    "vmovdqu [rcx + 192], ymm2",
-    "vmovdqu [rcx + 224], ymm3",
-    "add rdx, 256",
-    "add rcx, 256",
-    "sub r8, 256",
-    "cmp r8, 256",
-    "jae 2b",
-    "test r8, r8",
-    "jz 6f",
-    "3:",
-    "test r8b, 128",
-    "jz 4f",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu ymm1, [rdx + 32]",
-    "vmovdqu ymm2, [rdx + 64]",
-    "vmovdqu ymm3, [rdx + 96]",
-    "vmovdqu [rcx], ymm0",
-    "vmovdqu [rcx + 32], ymm1",
-    "vmovdqu [rcx + 64], ymm2",
-    "vmovdqu [rcx + 96], ymm3",
-    "add rdx, 128",
-    "add rcx, 128",
     "4:",
-    "test r8b, 64",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymm1, ymmword ptr [rsi + 32]",
+    "vmovdqu ymm2, ymmword ptr [rsi + 64]",
+    "vmovdqu ymm3, ymmword ptr [rsi + 96]",
+    "vmovdqu ymmword ptr [rdi], ymm0",
+    "vmovdqu ymmword ptr [rdi + 32], ymm1",
+    "vmovdqu ymmword ptr [rdi + 64], ymm2",
+    "vmovdqu ymmword ptr [rdi + 96], ymm3",
+    "add rsi, 128",
+    "add rdi, 128",
+    "dec rcx",
+    "jnz 4b",
+    "3:",
+    "mov rcx, r8",
+    "and rcx, 127",
+    "shr rcx, 5",
     "jz 5f",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu ymm1, [rdx + 32]",
-    "vmovdqu [rcx], ymm0",
-    "vmovdqu [rcx + 32], ymm1",
-    "add rdx, 64",
-    "add rcx, 64",
+    "1:",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymmword ptr [rdi], ymm0",
+    "add rsi, 32",
+    "add rdi, 32",
+    "dec rcx",
+    "jnz 1b",
     "5:",
-    "test r8b, 32",
-    "jz 7f",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu [rcx], ymm0",
-    "add rdx, 32",
-    "add rcx, 32",
-    "7:",
-    "and r8, 31",
-    "jz 6f",
-    "vmovdqu ymm0, [rdx + r8 - 32]",
-    "vmovdqu [rcx + r8 - 32], ymm0",
-    "6:",
     "vzeroupper",
+    "mov rcx, r8",
+    "and rcx, 31",
+    "shr rcx, 3",
+    "rep movsq",
+    "mov rcx, r8",
+    "and rcx, 7",
+    "rep movsb",
     ".globl cmac_read_in_place_avx2_end",
     "cmac_read_in_place_avx2_end:",
     "xor eax, eax",
+    "pop rsi",
+    "pop rdi",
     "ret",
     ".globl cmac_read_in_place_avx2_fault",
     "cmac_read_in_place_avx2_fault:",
     "vzeroupper",
     "mov eax, 1",
-    "ret",
-    ".seh_endproc",
-);
-
-// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later) 7ce22e1 / 5be1e92:
-// the AVX2 read with two 128-byte halves per loop turn (prefetching the
-// next 256 bytes only while they lie in the source), then one 128, 64 and
-// 32-byte step each as the length's bits ask, then the last 1-31 bytes as
-// one 32-byte move that backs into bytes already copied (the entry is 64
-// bytes or more, so it stays inside the range). The Windows x64 arguments
-// stay in volatile registers, so there is no prologue to undo on a fault:
-// every instruction from `cmac_read_in_place_avx2w` to
-// `cmac_read_in_place_avx2w_end` may fault on the source, and the handler
-// sends such a fault to `cmac_read_in_place_avx2w_fault`.
-// `CMAC_SAFECOPY_AVX2_256` (2026-12-19).
-#[cfg(target_arch = "x86_64")]
-std::arch::global_asm!(
-    ".p2align 4",
-    ".globl cmac_read_in_place_avx2w",
-    ".def cmac_read_in_place_avx2w; .scl 2; .type 32; .endef",
-    ".seh_proc cmac_read_in_place_avx2w",
-    "cmac_read_in_place_avx2w:",
-    ".seh_endprologue",
-    // (A label, not the function's address: an incremental link may give
-    // that as a jump stub.)
-    ".globl cmac_read_in_place_avx2w_start",
-    "cmac_read_in_place_avx2w_start:",
-    "cmp r8, 256",
-    "jb 3f",
-    "2:",
-    "cmp r8, 512",
-    "jb 8f",
-    "prefetcht0 [rdx + 256]",
-    "prefetcht0 [rdx + 384]",
-    "8:",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu ymm1, [rdx + 32]",
-    "vmovdqu ymm2, [rdx + 64]",
-    "vmovdqu ymm3, [rdx + 96]",
-    "vmovdqu [rcx], ymm0",
-    "vmovdqu [rcx + 32], ymm1",
-    "vmovdqu [rcx + 64], ymm2",
-    "vmovdqu [rcx + 96], ymm3",
-    "vmovdqu ymm0, [rdx + 128]",
-    "vmovdqu ymm1, [rdx + 160]",
-    "vmovdqu ymm2, [rdx + 192]",
-    "vmovdqu ymm3, [rdx + 224]",
-    "vmovdqu [rcx + 128], ymm0",
-    "vmovdqu [rcx + 160], ymm1",
-    "vmovdqu [rcx + 192], ymm2",
-    "vmovdqu [rcx + 224], ymm3",
-    "add rdx, 256",
-    "add rcx, 256",
-    "sub r8, 256",
-    "cmp r8, 256",
-    "jae 2b",
-    "test r8, r8",
-    "jz 6f",
-    "3:",
-    "test r8b, 128",
-    "jz 4f",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu ymm1, [rdx + 32]",
-    "vmovdqu ymm2, [rdx + 64]",
-    "vmovdqu ymm3, [rdx + 96]",
-    "vmovdqu [rcx], ymm0",
-    "vmovdqu [rcx + 32], ymm1",
-    "vmovdqu [rcx + 64], ymm2",
-    "vmovdqu [rcx + 96], ymm3",
-    "add rdx, 128",
-    "add rcx, 128",
-    "4:",
-    "test r8b, 64",
-    "jz 5f",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu ymm1, [rdx + 32]",
-    "vmovdqu [rcx], ymm0",
-    "vmovdqu [rcx + 32], ymm1",
-    "add rdx, 64",
-    "add rcx, 64",
-    "5:",
-    "test r8b, 32",
-    "jz 7f",
-    "vmovdqu ymm0, [rdx]",
-    "vmovdqu [rcx], ymm0",
-    "add rdx, 32",
-    "add rcx, 32",
-    "7:",
-    "and r8, 31",
-    "jz 6f",
-    "vmovdqu ymm0, [rdx + r8 - 32]",
-    "vmovdqu [rcx + r8 - 32], ymm0",
-    "6:",
-    "vzeroupper",
-    ".globl cmac_read_in_place_avx2w_end",
-    "cmac_read_in_place_avx2w_end:",
-    "xor eax, eax",
-    "ret",
-    ".globl cmac_read_in_place_avx2w_fault",
-    "cmac_read_in_place_avx2w_fault:",
-    "vzeroupper",
-    "mov eax, 1",
+    "pop rsi",
+    "pop rdi",
     "ret",
     ".seh_endproc",
 );
@@ -391,27 +262,6 @@ unsafe extern "C" {
     static cmac_read_in_place_avx2_at: u8;
     static cmac_read_in_place_avx2_end: u8;
     static cmac_read_in_place_avx2_fault: u8;
-    // From vodka 0.8.0 7ce22e1: the 256-byte AVX2 read, its whole body
-    // (from its entry to its end label) the range that may fault (2026-12-19).
-    /// As `cmac_read_in_place_avx2`, for 64 bytes or more only.
-    fn cmac_read_in_place_avx2w(dst: *mut u8, src: *const u8, len: usize) -> u32;
-    static cmac_read_in_place_avx2w_start: u8;
-    static cmac_read_in_place_avx2w_end: u8;
-    static cmac_read_in_place_avx2w_fault: u8;
-}
-
-/// From vodka 0.8.0 (skuza-oss/vodka, GPL-3.0-or-later) 7ce22e1: whether
-/// the AVX2 reads go through the 256-byte routine
-/// (`cmac_read_in_place_avx2w`; `CMAC_SAFECOPY_AVX2_256`, on unless
-/// `0`/`off`/`false`/`no`) or the 128-byte one as before (2026-12-19).
-#[cfg(target_arch = "x86_64")]
-fn avx2_wide() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("CMAC_SAFECOPY_AVX2_256")
-            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-            .unwrap_or(true)
-    })
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: whether
@@ -463,10 +313,6 @@ unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
         // SAFETY: the caller's.
         unsafe { cmac_read_in_place_small(dst, src, len) }
     } else if len >= 64 && avx2_reads() {
-        if avx2_wide() {
-            // SAFETY: the caller's, and 64 bytes or more.
-            return unsafe { cmac_read_in_place_avx2w(dst, src, len) };
-        }
         // SAFETY: the caller's.
         unsafe { cmac_read_in_place_avx2(dst, src, len) }
     } else {
@@ -499,15 +345,6 @@ fn install() {
             let avx2_end = std::ptr::addr_of!(cmac_read_in_place_avx2_end) as usize;
             if (avx2_at..avx2_end).contains(&rip) {
                 context.Rip = std::ptr::addr_of!(cmac_read_in_place_avx2_fault) as u64;
-                return EXCEPTION_CONTINUE_EXECUTION;
-            }
-            // From vodka 0.8.0 7ce22e1: the 256-byte AVX2 routine pushes
-            // nothing, so a fault anywhere in it goes straight to its
-            // failure return (2026-12-19).
-            let wide_at = std::ptr::addr_of!(cmac_read_in_place_avx2w_start) as usize;
-            let wide_end = std::ptr::addr_of!(cmac_read_in_place_avx2w_end) as usize;
-            if (wide_at..wide_end).contains(&rip) {
-                context.Rip = std::ptr::addr_of!(cmac_read_in_place_avx2w_fault) as u64;
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4774
@@ -809,9 +646,7 @@ mod avx2_tests {
         install();
         let src: Vec<u8> = (0..1024u32).map(|i| (i.wrapping_mul(37) ^ (i >> 3)) as u8).collect();
         for offset in [0usize, 1, 7, 31, 33] {
-            // (2026-12-20: at least 64 bytes, as its one caller guarantees: the
-            // stackless copy ends on one overlapping final vector, 5be1e92.)
-            for len in (64..520).chain([640, 777, 1000 - 33]) {
+            for len in (0..520).chain([640, 777, 1000 - 33]) {
                 if offset + len > src.len() {
                     continue;
                 }
@@ -854,59 +689,6 @@ mod avx2_tests {
         let late = unsafe { base.add(0x1000 - 0x80) };
         assert!(!copy_known(late, dst.as_mut_ptr(), 0x100));
         assert!(copy_known(base, dst.as_mut_ptr(), 0x400));
-        // SAFETY: ours, released whole.
-        unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
-    }
-
-    /// vodka 0.8.0 7ce22e1: the 256-byte routine copies exactly the range
-    /// for every length from 64 bytes, past several loop turns, at odd
-    /// source and destination offsets, and writes nothing around it.
-    #[test]
-    fn avx2_256_exact_tails_across_multiple_blocks() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            return;
-        }
-        install();
-        let src: Vec<u8> = (0..2048u32).map(|i| (i ^ (i >> 7)) as u8).collect();
-        let mut dst = [0xccu8; 2048];
-        for len in 64..=1536 {
-            let from = len % 31;
-            let to = 1 + len % 37;
-            dst.fill(0xcc);
-            // SAFETY: the handler installed, AVX2, 64 bytes or more, and
-            // both buffers hold the whole range.
-            let result = unsafe { cmac_read_in_place_avx2w(dst[to..].as_mut_ptr(), src[from..].as_ptr(), len) };
-            assert_eq!(result, 0);
-            assert_eq!(&dst[to..to + len], &src[from..from + len], "len {len}");
-            assert!(dst[..to].iter().chain(&dst[to + len..]).all(|&b| b == 0xcc), "len {len}");
-        }
-    }
-
-    #[test]
-    fn avx2_256_read_into_a_missing_page_fails() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            return;
-        }
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
-        install();
-        // SAFETY: two pages reserved, the first committed.
-        let base = unsafe { VirtualAlloc(std::ptr::null(), 0x2000, MEM_RESERVE, PAGE_READWRITE) }.cast::<u8>();
-        assert!(!base.is_null());
-        // SAFETY: as above.
-        assert!(!unsafe { VirtualAlloc(base.cast(), 0x1000, MEM_COMMIT, PAGE_READWRITE) }.is_null());
-        let mut dst = vec![0u8; 0x400];
-        for start in [0x1000 - 0x200, 0x1000 - 0x101, 0x1000 - 40, 0x1000 - 1] {
-            // SAFETY: `dst` holds the length; the source runs past the
-            // committed page, which the routine's handler catches.
-            let failed = unsafe { cmac_read_in_place_avx2w(dst.as_mut_ptr(), base.add(start), 0x400) };
-            assert_eq!(failed, 1, "start {start:#x}");
-        }
-        // The tail alone runs into the missing page.
-        // SAFETY: as above.
-        let failed = unsafe { cmac_read_in_place_avx2w(dst.as_mut_ptr(), base.add(0x1000 - 0x60), 0x61) };
-        assert_eq!(failed, 1);
-        // SAFETY: inside the committed page.
-        assert_eq!(unsafe { cmac_read_in_place_avx2w(dst.as_mut_ptr(), base.add(0x1000 - 0x61), 0x61) }, 0);
         // SAFETY: ours, released whole.
         unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
     }

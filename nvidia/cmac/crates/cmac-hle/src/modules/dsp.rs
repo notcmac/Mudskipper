@@ -330,12 +330,8 @@ unsafe impl Send for Job {}
 /// The `cmac-dsp` threads' queues, started on the first asynchronous block;
 /// empty if none would start, and blocks then run where they are submitted
 /// (vodka 6afd6b4; a refused start is logged, 2026-12-10).
-// A Sender is already multi-producer: the APU holds its connection lock
-// through dispatch and DSP has one submitter per stream, so the queues need
-// no lock of their own (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-// apu/workers.rs; 2026-12-20).
-fn workers() -> &'static [Sender<Job>] {
-    static WORKERS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
+fn workers() -> &'static [Mutex<Sender<Job>>] {
+    static WORKERS: OnceLock<Vec<Mutex<Sender<Job>>>> = OnceLock::new();
     WORKERS.get_or_init(|| {
         let mut workers = Vec::new();
         for i in 0..threads() {
@@ -349,7 +345,7 @@ fn workers() -> &'static [Sender<Job>] {
                 }
             });
             match spawned {
-                Ok(_) => workers.push(tx),
+                Ok(_) => workers.push(Mutex::new(tx)),
                 Err(error) => tracing::warn!(%error, "audio DSP: a cmac-dsp thread did not start"),
             }
         }
@@ -582,7 +578,7 @@ pub extern "system" fn XDspSubmitCommand(
         if before != 0 && LATE.fetch_add(1, Ordering::Relaxed) < 5 {
             tracing::debug!(ticket = next, "audio DSP: a block submitted while its stream's last one was still under way");
         }
-        let sent = workers[s.id as usize % workers.len()].send(job);
+        let sent = workers[s.id as usize % workers.len()].lock().unwrap_or_else(|e| e.into_inner()).send(job);
         if let Err(back) = sent {
             run(back.0);
         }

@@ -156,19 +156,10 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         std::ptr::null_mut(),
     );
     // SAFETY: the title passes a NUL-terminated path.
-    let wide = unsafe {
+    let name = unsafe {
         let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        std::slice::from_raw_parts(path, len)
+        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
     };
-    let name = String::from_utf16_lossy(wide);
-    // The add-on data pack's file read instead, if one serves the path
-    // (2026-12-19): the decoded-result store tells it apart from the game's.
-    let addon = super::files::served_by_pack(wide);
-    if super::filetrace::on() {
-        super::filetrace::emit("ds_open", |r| {
-            r.str("path", &name).opt("host", addon.as_deref()).hex("handle", handle as u64).flag("ok", handle as isize != -1);
-        });
-    }
     if handle as isize == -1 {
         let error = std::io::Error::last_os_error();
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
@@ -178,12 +169,8 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let seeks = seek_penalty(&file);
     tracing::debug!(path = name, iid = iid_text(iid), seek_penalty = ?seeks, "dstorage: file opened");
-    let id = store::FileId::of(&name, addon.as_deref(), &file);
-    let mut state = File::new(file, seeks, id);
-    if super::filetrace::on() {
-        state.traced = Some(name.into());
-    }
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+    let id = store::FileId::of(&name, &file);
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, seeks, id));
     put(out, file)
 }
 
@@ -334,9 +321,6 @@ struct File {
     id: Option<store::FileId>,
     /// The file's length, asked of the host once ([`File::len`]).
     len: std::sync::OnceLock<u64>,
-    /// The title's path, kept for the file trace's request lines
-    /// (`CMAC_TRACE_FILES`, 2026-12-19); `None` with the trace off.
-    traced: Option<Box<str>>,
 }
 
 impl File {
@@ -352,7 +336,6 @@ impl File {
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
             len: std::sync::OnceLock::new(),
-            traced: None,
         }
     }
 
@@ -578,7 +561,7 @@ struct Lane {
     /// Submitted, by sequence number: reads not started (with when they
     /// were submitted, and their destination: [`Command::Read`]), status
     /// entries not written, reads running, and failures not yet reported.
-    reads: VecDeque<(u64, QueuedRequest, Submitted, Option<Destination>)>,
+    reads: VecDeque<(u64, QueuedRequest, Stamp, Option<Destination>)>,
     statuses: VecDeque<(u64, Status)>,
     /// Reads running, each with its destination range if it names an
     /// address ([`Request::address_destination`]).
@@ -593,20 +576,8 @@ struct Lane {
 unsafe impl Send for Lane {}
 
 /// A read a worker runs.
-/// When a read was submitted: the diagnostics' stamp, and the instant the
-/// starvation guard ages it by ([`starvation_guard`], 2026-12-20).
-#[derive(Clone, Copy)]
-struct Submitted {
-    stamp: Stamp,
-    at: std::time::Instant,
-}
-
 struct Job {
     lane: u64,
-    /// The lane's priority class and when the read was submitted, for the
-    /// starvation guard ([`urgent_read`]).
-    class: usize,
-    at: std::time::Instant,
     seq: u64,
     request: QueuedRequest,
     /// Its destination ([`Command::Read`]), taken when it has run.
@@ -737,27 +708,16 @@ fn scheduler() -> Option<&'static Scheduler> {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 64))
             .unwrap_or(default_workers);
-        // 2026-12-20. The starvation guard (vodka 0.8.1, 16e2d10): the
-        // automatic pool on 12 threads or fewer, with no dedicated
-        // background cores and no worker count or priority asked for.
-        let guard = starvation_guard(
-            std::env::var("CMAC_DSTORAGE_STARVATION_GUARD").ok().as_deref(),
-            parallelism,
-            crate::modules::placement::cores_bg(),
-            std::env::var_os("CMAC_DSTORAGE_WORKERS").is_some()
-                || std::env::var_os("DARNER_DSTORAGE_WORKERS").is_some()
-                || std::env::var_os("CMAC_DSTORAGE_PRIORITY").is_some(),
-        );
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(move || {
+                    .spawn(|| {
                         // On the spare cores with `CMAC_CORES_BG=1` (nothing otherwise). From
                         // MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c (v2.1.3-rc.1, its
                         // issue #607), 2026-12-11.
                         crate::modules::placement::background_thread();
-                        work(scheduler, guard);
+                        work(scheduler);
                     })
                     .is_ok()
             })
@@ -834,43 +794,8 @@ fn worker_priority(value: Option<&str>) -> i32 {
     }
 }
 
-/// 2026-12-20. `CMAC_DSTORAGE_STARVATION_GUARD` (on unless 0/off/false/no):
-/// on a shared processor of 12 threads or fewer, the first worker raises
-/// itself above normal for a read that waited 25 ms (8 ms for a high or
-/// real-time queue), so streaming is not starved behind the title's
-/// threads, and goes back after it. Only the automatic pool: a worker
-/// count or priority asked for, or dedicated background cores, keep theirs.
-/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 16e2d10, its
-/// 6C/12T DirectStorage starvation guard.
-fn starvation_guard(value: Option<&str>, threads: usize, background: bool, explicit: bool) -> bool {
-    !explicit
-        && threads <= 12
-        && !background
-        && !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-}
-
-/// Whether a read of priority `class` that waited `age` is urgent for the
-/// guard ([`starvation_guard`]).
-fn urgent_read(class: usize, age: std::time::Duration) -> bool {
-    use std::time::Duration;
-    age >= Duration::from_millis(25) || class >= 2 && age >= Duration::from_millis(8)
-}
-
-/// The one worker that holds the guard: the first to start.
-static GUARD_TAKEN: AtomicBool = AtomicBool::new(false);
-
-#[cfg(windows)]
-fn set_priority(priority: i32) -> bool {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-    // SAFETY: the pseudo-handle is this worker.
-    unsafe { SetThreadPriority(GetCurrentThread(), priority) != 0 }
-}
-
 /// A worker: runs the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler, guard: bool) {
-    let guard = guard && !GUARD_TAKEN.swap(true, Ordering::Relaxed);
-    #[cfg(windows)]
-    let base: i32;
+fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
     {
         // (`CMAC_DSTORAGE_PRIORITY`: MiniXS b33d725, 2026-12-10. 2026-12-11: unset is normal, `below` the way
@@ -882,7 +807,6 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
             tracing::info!(priority, asked = value.as_deref().unwrap_or(""), "DirectStorage: worker thread priority (CMAC_DSTORAGE_PRIORITY)");
             priority
         });
-        base = priority;
         // SAFETY: pseudo-handle is valid for the current thread; the priority picked above.
         unsafe {
             windows_sys::Win32::System::Threading::SetThreadPriority(
@@ -902,15 +826,7 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
             continue;
         };
         drop(lanes);
-        #[cfg(windows)]
-        let boosted = guard
-            && urgent_read(job.class, job.at.elapsed())
-            && set_priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_ABOVE_NORMAL);
         lanes = run_job(scheduler, job, execute, cmac_gpu::mips::landed);
-        #[cfg(windows)]
-        if boosted {
-            set_priority(base);
-        }
     }
 }
 
@@ -941,11 +857,7 @@ fn run_job<'a>(
     if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
         let mut lanes = scheduler.lock();
         lanes.release_staging(&mut job);
-        let wake = std::mem::take(&mut lanes.starved);
-        // Woken after the lock is let go, so a woken worker does not wait
-        // on it at once (tequila, recompdev/tequila, GPL-3.0, f519449).
-        drop(lanes);
-        if wake {
+        if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
     }
@@ -1099,16 +1011,8 @@ impl Lanes {
         // the lane that started the fewest bytes (kept in the R5-3 merge,
         // 2026-12-07).
         let oldest = order_oldest();
-        // On equal service debt the more urgent class goes first, before a
-        // background burst fills staging (tequila, recompdev/tequila,
-        // GPL-3.0, 93ae8fc, 2026-12-19: road textures late at speed).
         let key = |l: &Lane, seq: u64| {
-            (
-                clock[l.class],
-                std::cmp::Reverse(l.class),
-                if oldest { seq } else { l.clock },
-                if oldest { 0 } else { seq },
-            )
+            (clock[l.class], l.class, if oldest { seq } else { l.clock }, if oldest { 0 } else { seq })
         };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
@@ -1163,7 +1067,7 @@ impl Lanes {
         };
         let lane = self.lanes.get_mut(&id)?;
         let class = lane.class;
-        let (seq, request, submitted, into) = lane.reads.pop_front()?;
+        let (seq, request, queued, into) = lane.reads.pop_front()?;
         let staging = staging_bytes(&request);
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
@@ -1174,13 +1078,11 @@ impl Lanes {
         lane.clock += size;
         Some(Job {
             lane: id,
-            class,
-            at: submitted.at,
             seq,
             request,
             into,
             staging,
-            queued: submitted.stamp,
+            queued,
         })
     }
 
@@ -1222,17 +1124,12 @@ impl Lanes {
         }
         let now = Stamp::now();
         let mut reads = 0;
-        // Room for the batch at once: no repeated growth of the queue while
-        // the scheduler's lock is held on a cold burst (tequila,
-        // recompdev/tequila, GPL-3.0, f519449).
-        lane.reads.reserve(lane.unsubmitted.len());
-        let submitted = Submitted { stamp: now, at: std::time::Instant::now() };
         for command in lane.unsubmitted.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
                 Command::Read(request, into) => {
-                    lane.reads.push_back((seq, request, submitted, into));
+                    lane.reads.push_back((seq, request, now, into));
                     reads += 1;
                 }
                 Command::Status(mut status) => {
@@ -1268,24 +1165,12 @@ fn wake_one() -> bool {
 /// waits, so no read is left without a worker.
 fn wake(scheduler: &Scheduler, lanes: &Lanes, reads: usize) {
     if !wake_one() {
-        // 2026-12-20. A submit that added no read while none waits on any
-        // lane (a status-only batch) has nothing for a worker: no broadcast.
-        // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, b9378de),
-        // adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0).
-        if wakes_all(reads, lanes) {
-            scheduler.work.notify_all();
-        }
+        scheduler.work.notify_all();
         return;
     }
     for _ in 0..reads.min(lanes.idle) {
         scheduler.work.notify_one();
     }
-}
-
-/// Whether a broadcast wake has work to offer: reads just added, or a
-/// backlog on any lane.
-fn wakes_all(reads: usize, lanes: &Lanes) -> bool {
-    reads != 0 || lanes.lanes.values().any(|l| !l.reads.is_empty())
 }
 
 impl Lane {
@@ -1535,35 +1420,10 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     let Some(&request) = (unsafe { request.as_ref() }) else {
         return;
     };
-    if super::filetrace::on() {
-        trace_request(&request);
-    }
     let into = request
         .address_destination()
         .map(|(at, len)| cmac_gpu::mips::destination(at, len));
     queue(this, Command::Read(QueuedRequest::new(request), into));
-}
-
-/// A request's line in the file trace (`CMAC_TRACE_FILES`), at enqueue: its
-/// file (or a memory source), where and how much it reads, and what it
-/// decodes to.
-fn trace_request(request: &Request) {
-    let path: Option<&str> = request.file_source().and_then(|file| {
-        // SAFETY: a file object we created; the title holds it while its
-        // request is enqueued.
-        unsafe { &*file }.state.traced.as_deref()
-    });
-    let name = text(request.name);
-    super::filetrace::emit("ds_read", |r| {
-        if request.options & MEMORY_SOURCE != 0 {
-            r.str("source", "memory");
-        }
-        r.opt("path", path).num("offset", request.offset).num("size", u64::from(request.source_size));
-        r.num("out", u64::from(request.destination_size)).hex("options", request.options);
-        if !name.is_empty() {
-            r.str("name", &name);
-        }
-    });
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
@@ -1737,24 +1597,6 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         let size = request.source_size as usize;
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
-        }
-        // A mip hold is the layer's own unguarded memory until it lands: a
-        // file is read straight into it, with no staging copy. A failed read
-        // may leave a prefix, but a failed landing uploads nothing. From
-        // vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 7971c01, after
-        // EmanuelErnesto's larp-more-better#219 (GPL-3.0-or-later).
-        if options & MEMORY_SOURCE == 0 && matches!(into, Some(Destination::Buffer(_))) {
-            check_file_range(request).map_err(|hr| fail(hr, "reading the plain source"))?;
-            return stats::timed(Phase::Write, || {
-                into_destination(request, into, size, |out| {
-                    if !out.is_empty() {
-                        read_into(request, out)?;
-                    }
-                    Ok(size)
-                })
-            })
-            .map(|()| Served::Plain)
-            .map_err(|hr| fail(hr, "copying"));
         }
         // A file read into a title address is the kernel's write, and the
         // kernel does not fault into the GPU side's guard: a block guarded
@@ -2141,12 +1983,15 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
-/// Fails a file request whose range runs past the file's end (or overflows)
-/// with [`END_OF_FILE`] before any memory is allocated or written (vodka
-/// 0.8.1, 7971c01: shared by the staged reads and the direct mip reads).
-fn check_file_range(request: &Request) -> Result<(), HRESULT> {
-    if request.source_size == 0 {
-        return Ok(());
+/// Reads `request.source`'s file for `source_size` bytes at `offset`.
+///
+/// The range is checked against the file's length first: a request past the
+/// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
+/// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
+fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+    let size = request.source_size as usize;
+    if size == 0 {
+        return Ok(Vec::new());
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
@@ -2157,20 +2002,6 @@ fn check_file_range(request: &Request) -> Result<(), HRESULT> {
         .is_none_or(|end| end > file_len)
     {
         return Err(END_OF_FILE);
-    }
-    Ok(())
-}
-
-/// Reads `request.source`'s file for `source_size` bytes at `offset`.
-///
-/// The range is checked against the file's length first: a request past the
-/// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
-/// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
-fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
-    check_file_range(request)?;
-    let size = request.source_size as usize;
-    if size == 0 {
-        return Ok(Vec::new());
     }
     let mut bytes = vec![0; size];
     read_into(request, &mut bytes)?;
@@ -2680,7 +2511,6 @@ mod queue_tests {
             no_readers: AtomicBool::new(false),
             id: None,
             len: std::sync::OnceLock::new(),
-            traced: None,
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
@@ -2763,7 +2593,6 @@ mod queue_tests {
             no_readers: AtomicBool::new(false),
             id: None,
             len: std::sync::OnceLock::new(),
-            traced: None,
         };
         assert!(state.reader().is_none());
         assert!(state.no_readers.load(Ordering::Relaxed));
@@ -3134,54 +2963,6 @@ mod queue_tests {
         lanes.submit(id);
     }
 
-    /// vodka 0.8.1 16e2d10: the guard is for the automatic shared pool only,
-    /// and a read is urgent after 25 ms, or 8 ms for a high queue.
-    #[test]
-    fn priority_guard_is_limited_to_the_automatic_shared_pool() {
-        use std::time::Duration;
-        assert!(starvation_guard(None, 12, false, false));
-        assert!(starvation_guard(Some("1"), 8, false, false));
-        for off in ["0", " off ", "FALSE", "no"] {
-            assert!(!starvation_guard(Some(off), 12, false, false));
-        }
-        assert!(!starvation_guard(None, 13, false, false));
-        assert!(!starvation_guard(None, 12, true, false));
-        assert!(!starvation_guard(None, 12, false, true));
-        for (class, ms, urgent) in [(1, 24, false), (1, 25, true), (2, 7, false), (2, 8, true), (3, 8, true), (0, 30, true)] {
-            assert_eq!(urgent_read(class, Duration::from_millis(ms)), urgent, "class {class} {ms} ms");
-        }
-    }
-    /// vodka 0.8.1 b9378de (tequila 49973e7): a broadcast wakes only for a
-    /// read added or waiting.
-    #[test]
-    fn an_empty_submit_wakes_no_one_unless_reads_wait() {
-        let mut lanes = test_lanes(16 << 20);
-        lanes.lanes.insert(1, Lane::new(0, 8));
-        assert!(!wakes_all(0, &lanes));
-        assert!(wakes_all(1, &lanes));
-        push_read(&mut lanes, 1, 4096);
-        assert!(wakes_all(0, &lanes));
-        let job = lanes.start().unwrap();
-        lanes.finish(&job, Ok(()));
-        assert!(!wakes_all(0, &lanes));
-    }
-    /// tequila 93ae8fc: with equal service debt the urgent read starts first;
-    /// the background one is repaid after.
-    #[test]
-    fn equal_service_prefers_urgent_reads_then_repays_background_work() {
-        let mut lanes = test_lanes(16 << 20);
-        for (id, priority) in [(1, -1), (2, 1), (3, 2)] {
-            lanes.lanes.insert(id, Lane::new(priority, 32));
-            push_read(&mut lanes, id, 1 << 20);
-            push_read(&mut lanes, id, 1 << 20);
-        }
-        for expected in [3, 2, 1] {
-            let job = lanes.start().unwrap();
-            assert_eq!(job.lane, expected);
-            lanes.finish(&job, Ok(()));
-        }
-    }
-
     #[test]
     fn queue_priority_preserves_all_four_console_classes() {
         let classes = [-1, 0, 1, 2].map(|priority| Lane::new(priority, 8).class);
@@ -3200,17 +2981,16 @@ mod queue_tests {
         push_read(&mut lanes, 2, 1 << 20);
         push_read(&mut lanes, 3, 1 << 20);
 
-        // Real-time and high tie at virtual time zero; the more urgent class
-        // starts first (tequila 93ae8fc). Once real-time advances its own
-        // class clock, high must win next, not wait behind a clock it shares
-        // with real-time; the old three-class clamp merged them.
-        let realtime = lanes.start().expect("real-time request starts first");
-        assert_eq!(realtime.lane, 3);
-        lanes.finish(&realtime, Ok(()));
-
-        let high = lanes.start().expect("high-priority request starts next");
+        // The first high-priority request ties at virtual time zero and starts
+        // before real-time. Once high advances its class clock, real-time must
+        // win before another high lane; the old three-class clamp merged them.
+        let high = lanes.start().expect("high-priority request starts");
         assert_eq!(high.lane, 1);
         lanes.finish(&high, Ok(()));
+
+        let realtime = lanes.start().expect("real-time request starts next");
+        assert_eq!(realtime.lane, 3);
+        lanes.finish(&realtime, Ok(()));
     }
 
     #[test]

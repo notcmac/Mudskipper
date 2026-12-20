@@ -133,23 +133,6 @@ impl Figures {
     pub(crate) fn reserve(&self) -> u64 {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
-
-    /// Over the budget (a lower launch budget counts; a zero budget is no
-    /// limit). From vodka 0.7.7 for DLSS 5 (`crate::dlss::nr`), 2026-12-19.
-    pub(crate) fn over_budget(&self) -> bool {
-        self.budget != 0 && self.used > self.budget
-    }
-}
-
-/// The card's memory sampled now, after a large allocation, without
-/// touching this frame's accounting (vodka 0.7.7, for `crate::dlss::nr`).
-pub(crate) fn fresh_figures() -> Option<Figures> {
-    let asked = ASKED.load(Relaxed);
-    crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
-    })
 }
 
 /// The least margin between the budget and the target. (A sixteenth of the
@@ -337,8 +320,6 @@ pub(crate) struct Sample {
     pub(crate) pool_milli: u64,
     /// The card's use is past the layer's target.
     pub(crate) card_over: bool,
-    /// The card's use is past its budget (tequila e5c2eaf, 2026-12-20).
-    pub(crate) card_over_budget: bool,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
@@ -346,12 +327,6 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
-/// Frames in a row past the card's budget per raise (tequila e5c2eaf): two,
-/// so one sample past a moving budget raises nothing.
-const OVER_RAISE_FRAMES: u32 = 2;
-/// The least level a raise past the card's budget gives: the nearest band
-/// thinned by one (tequila e5c2eaf).
-const OVER_FIRST_LEVEL: u32 = CARD_OVER_MOST + 1;
 const LOWER_FRAMES: u32 = 450;
 const BOUNCE_FRAMES: u32 = 300;
 const MOST_BOUNCES: u32 = 3;
@@ -373,30 +348,23 @@ impl Pressure {
         // there: much of its use is no streamed texture's (the runtime's,
         // the title's targets and geometry), and thinning the near ones for
         // it would leave them blurred for good. Refusals raise to the top.
-        // Past the card's own budget (tequila, recompdev/tequila, GPL-3.0,
-        // e5c2eaf, 2026-12-20): the nearest band, which level 2 leaves whole,
-        // streams its finest levels into the overrun (a photo mode closing its
-        // field of view took an 8 GB card from 6.3 to 6.6 GB against 6.4). Two
-        // frames in a row raise, to at least the nearest band thinned by one,
-        // and on to the most; a single sample past it raises nothing.
-        let over = s.card_over_budget;
-        let card_pressed = (s.card_over && self.level < CARD_OVER_MOST) || (over && self.level < MOST_PRESSURE);
+        let card_pressed = s.card_over && self.level < CARD_OVER_MOST;
         let pressed = s.refused > 0 || card_pressed;
         if pressed {
             self.calm = 0;
             self.hot += 1;
-            if self.hot >= if over { OVER_RAISE_FRAMES } else { RAISE_FRAMES } && self.level < MOST_PRESSURE {
+            if self.hot >= RAISE_FRAMES && self.level < MOST_PRESSURE {
                 self.hot = 0;
                 if self.since_lower <= BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
                 }
-                self.level = if over { (self.level + 1).max(OVER_FIRST_LEVEL) } else { self.level + 1 };
+                self.level += 1;
                 return Some(self.level);
             }
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || over || (s.card_over && self.level <= CARD_OVER_MOST) {
+        if s.pool_milli >= 900 || (s.card_over && self.level <= CARD_OVER_MOST) {
             // Full but taking what it asks: hold.
             self.calm = 0;
             return None;
@@ -446,9 +414,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let figures = figures();
-    let card_over = figures.is_some_and(|f| f.used > f.target());
-    let card_over_budget = figures.is_some_and(|f| f.over_budget());
+    let card_over = figures().is_some_and(|f| f.used > f.target());
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     // (`is_multiple_of` for this toolchain's clippy, 2026-12-10; upstream #5690.)
     if frame.is_multiple_of(600) {
@@ -462,7 +428,7 @@ pub(crate) fn pressure_tick(frame: u64) {
             "streaming pressure"
         );
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget }) {
+    if let Some(level) = p.step(Sample { refused, pool_milli, card_over }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -473,214 +439,6 @@ pub(crate) fn pressure_tick(frame: u64) {
             "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
              chooses); the nearest keep their detail longest"
         );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The WDDM spill guard. 2026-12-20: from tequila (recompdev/tequila, GPL-3.0)
-// 5ec53af `cardmem.rs` (its b590b18 and Wave C burst rule), which took it after
-// larp-more-better v0.6.3 (GPL-3.0-or-later). Always on, as tequila has it.
-//
-// Past the system's own budget WDDM moves the process's allocations to the PC's
-// memory. Where that lasts ([`SPILL_SUSTAINED_LOOKS`] frames in a row, or
-// [`SPILL_BURST_LOOKS`] for a large overrun) the layer gives back what it holds
-// only as caches, on a thread of its own (`cmac-spill-trim`, [`trim_spill_now`])
-// so no frame or submission waits for the releases, then waits
-// [`SPILL_TRIM_COOLDOWN_LOOKS`] frames before another. Never touches memory the
-// title asked for. Here the caches are this tree's own ([`trim_spill_caches`]):
-// tequila's card_pool, read pool, detile scratch and RT slab trims have no
-// counterpart here.
-
-/// The guard applies from 7 through 17 GiB of dedicated memory (smaller cards
-/// are handled by their tight budgets; larger never get there).
-const SPILL_GUARD_MIN_DEDICATED: u64 = 7 << 30;
-const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
-/// Consecutive looks past the system's budget before the guard acts.
-const SPILL_SUSTAINED_LOOKS: u32 = 12;
-/// Consecutive looks before the guard acts on a burst ([`spill_burst`]).
-const SPILL_BURST_LOOKS: u32 = 2;
-/// The least overrun that counts as a burst.
-const SPILL_BURST_LEAST: u64 = 96 << 20;
-/// Looks between trims while the spill lasts.
-const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
-
-/// Whether `used` is far enough past the system's budget `system` to act within
-/// [`SPILL_BURST_LOOKS`]: a sixty-fourth of the budget, at least
-/// [`SPILL_BURST_LEAST`].
-const fn spill_burst(system: u64, used: u64) -> bool {
-    let least = if system / 64 > SPILL_BURST_LEAST { system / 64 } else { SPILL_BURST_LEAST };
-    used.saturating_sub(system) >= least
-}
-
-const fn spill_guard_eligible(dedicated: u64) -> bool {
-    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated <= SPILL_GUARD_MAX_DEDICATED
-}
-
-/// What one look tells the guard to do.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct WddmSpillAction {
-    /// Say it (once a run).
-    warn: bool,
-    /// Trim now.
-    trim: bool,
-    /// Consecutive looks past the budget.
-    sustained: u32,
-}
-
-impl WddmSpillAction {
-    /// Whether the pools should give back their idle spares: for as long as the
-    /// spill is sustained ([`spill_spares`]).
-    const fn spares(self) -> bool {
-        self.sustained >= SPILL_SUSTAINED_LOOKS
-    }
-}
-
-#[derive(Debug, Default)]
-struct WddmSpillGuard {
-    over_streak: u32,
-    cooldown: u32,
-    warned: bool,
-}
-
-impl WddmSpillGuard {
-    const fn new() -> Self {
-        Self { over_streak: 0, cooldown: 0, warned: false }
-    }
-
-    fn observe(&mut self, dedicated: u64, figures: Figures) -> WddmSpillAction {
-        if !spill_guard_eligible(dedicated) {
-            self.over_streak = 0;
-            return WddmSpillAction::default();
-        }
-        if figures.system > 0 && figures.used > figures.system {
-            self.over_streak = self.over_streak.saturating_add(1);
-            let burst = self.over_streak >= SPILL_BURST_LOOKS && spill_burst(figures.system, figures.used);
-            if burst || self.over_streak >= SPILL_SUSTAINED_LOOKS {
-                let warn = !self.warned;
-                self.warned = true;
-                let trim = self.cooldown == 0;
-                if trim {
-                    self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
-                } else {
-                    self.cooldown -= 1;
-                }
-                return WddmSpillAction { warn, trim, sustained: self.over_streak };
-            }
-        } else {
-            self.over_streak = 0;
-            self.cooldown = self.cooldown.saturating_sub(1);
-        }
-        WddmSpillAction { warn: false, trim: false, sustained: self.over_streak }
-    }
-}
-
-static WDDM_SPILL_GUARD: Mutex<WddmSpillGuard> = Mutex::new(WddmSpillGuard::new());
-static SPILL_TRIM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// While a spill is sustained ([`WddmSpillAction::spares`]).
-static SPILL_SPARES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Trims the guard started since the start.
-static SPILL_TRIMS: AtomicU64 = AtomicU64::new(0);
-/// The frame the guard last looked in.
-static SPILL_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-
-/// Whether a spill past the system's budget is sustained now: the pools give
-/// back their idle spares as they would on a tight card at its target
-/// (`crate::heaps::trim_idle_card_spare`).
-pub(crate) fn spill_spares() -> bool {
-    SPILL_SPARES.load(Relaxed)
-}
-
-/// One look for the guard, once for the title's frame `frame`; called as the
-/// frame begins (`crate::frame`), beside [`pressure_tick`].
-pub(crate) fn spill_tick(frame: u64) {
-    let last = SPILL_FRAME.load(Relaxed);
-    if last == frame || SPILL_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
-        return;
-    }
-    let Some(figures) = figures() else { return };
-    let dedicated = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
-    if !spill_guard_eligible(dedicated) {
-        SPILL_SPARES.store(false, Relaxed);
-        return;
-    }
-    let Ok(mut guard) = WDDM_SPILL_GUARD.try_lock() else { return };
-    let action = guard.observe(dedicated, figures);
-    drop(guard);
-    SPILL_SPARES.store(action.spares(), Relaxed);
-    if action.warn {
-        tracing::warn!(
-            used_mb = figures.used >> 20,
-            budget_mb = figures.system >> 20,
-            dedicated_mb = dedicated >> 20,
-            sustained_looks = action.sustained,
-            "card memory: past the system's budget for {} frames, the system moves allocations to the PC's \
-             memory; trimming the layer's caches off-thread",
-            action.sustained
-        );
-    }
-    if action.trim && trim_spill_now() == SpillTrim::Started {
-        SPILL_TRIMS.fetch_add(1, Relaxed);
-    }
-}
-
-/// Trims the spill guard started since the start.
-pub(crate) fn spill_trims() -> u64 {
-    SPILL_TRIMS.load(Relaxed)
-}
-
-/// Gives back what the layer holds only as caches, each made again when
-/// wanted: idle empty card heaps of buffers, idle buffer shadows, idle command
-/// lists, the spare snapshot memory, idle pooled ray-tracing transients. Never the
-/// title's memory.
-fn trim_spill_caches() {
-    crate::heaps::trim_idle_card_spare();
-    crate::shadow::let_go_idle();
-    crate::list::let_go_idle_lists();
-    crate::cardsend::let_go_spare();
-    // The idle pooled ray-tracing transients (CMAC_RT_TRANSIENT_POOL, 2026-12-20).
-    let _ = crate::rt::trim_transients();
-}
-
-struct SpillTrimRunning;
-
-impl Drop for SpillTrimRunning {
-    fn drop(&mut self) {
-        SPILL_TRIM_RUNNING.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-
-/// What [`trim_spill_now`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpillTrim {
-    Started,
-    StillRunning,
-    NoThread,
-}
-
-/// Starts the spill trim on its own thread (`cmac-spill-trim`), unless one is
-/// still running. Never waits for it.
-pub(crate) fn trim_spill_now() -> SpillTrim {
-    trim_spill_with(trim_spill_caches)
-}
-
-fn trim_spill_with(trim: fn()) -> SpillTrim {
-    if SPILL_TRIM_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return SpillTrim::StillRunning;
-    }
-    let running = SpillTrimRunning;
-    let spawned = std::thread::Builder::new().name("cmac-spill-trim".into()).spawn(move || {
-        let _running = running;
-        let started = Instant::now();
-        trim();
-        tracing::info!("card memory: the spill trim took {} ms", started.elapsed().as_millis());
-    });
-    match spawned {
-        Ok(_) => SpillTrim::Started,
-        Err(e) => {
-            // The closure (and its guard) was dropped with the error.
-            tracing::warn!(error = %e, "card memory: no thread for the spill trim");
-            SpillTrim::NoThread
-        }
     }
 }
 
@@ -721,8 +479,7 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
     // (Less frame generation's room with `CMAC_UPSCALER_ROOM=1`: vodka 9ce1d88, PR #150; 2026-12-10.)
-    // (Less the tight-card reserve: vodka 0.8.1 f5377c8, 2026-12-20.)
-    let cap = copy_cap(f.budget);
+    let cap = placement_cap(f.budget, upscaler_room());
     // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b53f699, by TibixDev (its pull
     // request 727), 2026-12-10: the check and the count are one step, so two threads that
     // place at once cannot both take the last bytes under the limit (a load makes many copies
@@ -763,43 +520,7 @@ fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> b
 /// vodka 64253c8 (`placeline`), 2026-12-10; the cap shared with `may_place` in the merge of the
 /// same day, so the mover never places past what a new copy may.
 fn placement_room() -> u64 {
-    figures().map_or(0, |f| copy_cap(f.budget).saturating_sub(f.used.saturating_add(PLACED_SINCE.load(Relaxed))))
-}
-
-/// `CMAC_COPY_ADMIT_RESERVE_MB`: the room copies leave under four fifths of
-/// the budget on a card under [`SHARE_UNDER`]; unset, 512 MiB (768 MiB with
-/// frames generated), `0` the cap as before. Read once.
-fn copy_admit_reserve() -> Option<u64> {
-    static RESERVE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *RESERVE.get_or_init(|| {
-        std::env::var("CMAC_COPY_ADMIT_RESERVE_MB").ok()?.trim().parse::<u64>().ok().map(|mib| mib.saturating_mul(1 << 20))
-    })
-}
-
-/// The use copies placed on the card may bring it to now ([`copy_placement_cap`]).
-fn copy_cap(budget: u64) -> u64 {
-    let reserve = copy_admit_reserve();
-    let generating = || crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0;
-    let upscaler = upscaler_room() || (reserve != Some(0) && generating());
-    copy_placement_cap(budget, upscaler, reserve)
-}
-
-/// The copy admission limit: on a card under [`SHARE_UNDER`], four fifths of
-/// the budget less a reserve (512 MiB, 768 MiB with frame generation, or
-/// `reserve`), never under half the budget, so a tight card keeps room for
-/// the textures and targets that come after the copies; on a larger card
-/// four fifths as before. An explicit zero is [`placement_cap`] unchanged.
-/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f5377c8 (tight-card
-/// copy admission).
-fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
-    let room = match reserve {
-        Some(0) => return placement_cap(budget, upscaler),
-        Some(bytes) => bytes,
-        None if budget >= SHARE_UNDER => 0,
-        None if upscaler => 768 << 20,
-        None => 512 << 20,
-    };
-    (budget / 10 * 8).saturating_sub(room).max(budget / 2)
+    figures().map_or(0, |f| placement_cap(f.budget, upscaler_room()).saturating_sub(f.used.saturating_add(PLACED_SINCE.load(Relaxed))))
 }
 
 /// What the copies leave on a card under [`SHARE_UNDER`] for frame
@@ -857,19 +578,6 @@ mod placement_tests {
     const GIB: u64 = 1 << 30;
     /// What the system gives a card of 8 GB, about.
     const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
-
-    #[test]
-    fn a_tight_card_reserves_room_for_copies_and_zero_keeps_the_old_cap() {
-        const MIB: u64 = 1 << 20;
-        let plain = EIGHT_GB_BUDGET / 10 * 8;
-        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, None), plain - 512 * MIB);
-        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, true, None), plain - 768 * MIB);
-        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, Some(256 * MIB)), plain - 256 * MIB);
-        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, Some(0)), placement_cap(EIGHT_GB_BUDGET, false));
-        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, true, Some(0)), placement_cap(EIGHT_GB_BUDGET, true));
-        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, Some(u64::MAX)), EIGHT_GB_BUDGET / 2);
-        assert_eq!(copy_placement_cap(16 * GIB, true, None), 16 * GIB / 10 * 8);
-    }
 
     #[test]
     fn a_small_card_keeps_room_for_frame_generation_only_when_asked() {
@@ -1064,7 +772,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB; {} spill trims since the start",
+         placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -1079,7 +787,6 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED],
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
-        spill_trims(),
     )
 }
 
@@ -1088,101 +795,6 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
-
-    // The spill guard's tests, from tequila (recompdev/tequila, GPL-3.0)
-    // 5ec53af, 2026-12-20.
-    #[test]
-    fn the_spill_guard_trims_once_a_spill_lasts_then_cools_down() {
-        const GIB: u64 = 1 << 30;
-        let card = 16 * GIB;
-        let over = Figures { budget: 15 * GIB, system: 15 * GIB, used: 15 * GIB + 1 };
-        let under = Figures { used: 14 * GIB, ..over };
-        let mut g = WddmSpillGuard::new();
-        // Not eligible: 6 GB or 24 GB cards are left to the budget and never spill here.
-        for dedicated in [6 * GIB, 24 * GIB] {
-            for _ in 0..100 {
-                assert_eq!(g.observe(dedicated, over), WddmSpillAction::default());
-            }
-        }
-        // A brief spike does nothing.
-        for _ in 1..SPILL_SUSTAINED_LOOKS {
-            assert!(!g.observe(card, over).trim);
-        }
-        assert_eq!(g.observe(card, under).sustained, 0);
-        for _ in 1..SPILL_SUSTAINED_LOOKS {
-            assert!(!g.observe(card, over).trim);
-        }
-        let first = g.observe(card, over);
-        assert_eq!(first, WddmSpillAction { warn: true, trim: true, sustained: SPILL_SUSTAINED_LOOKS });
-        // Cooling down: no trim for the cooldown, and the warning is said once.
-        for _ in 0..SPILL_TRIM_COOLDOWN_LOOKS {
-            let a = g.observe(card, over);
-            assert!(!a.trim && !a.warn);
-        }
-        assert!(g.observe(card, over).trim, "the spill lasts: trim again after the cooldown");
-        // The spares follow the spill: given back while it lasts, kept once it ends.
-        assert!(g.observe(card, over).spares());
-        assert!(!g.observe(card, under).spares());
-        let mut g = WddmSpillGuard::new();
-        for _ in 1..SPILL_SUSTAINED_LOOKS {
-            assert!(!g.observe(card, over).spares(), "a brief spike keeps the spares");
-        }
-        assert!(g.observe(card, over).spares());
-        for dedicated in [6 * GIB, 24 * GIB] {
-            assert!(!g.observe(dedicated, over).spares());
-        }
-        // A zero system budget is no signal.
-        let mut g = WddmSpillGuard::new();
-        for _ in 0..100 {
-            assert!(!g.observe(card, Figures { budget: 0, system: 0, used: u64::MAX }).trim);
-        }
-    }
-
-    #[test]
-    fn the_spill_guard_trims_a_burst_past_the_budget_within_two_looks() {
-        const GIB: u64 = 1 << 30;
-        let card = 8 * GIB;
-        let budget = 6554_u64 << 20;
-        let burst = Figures { budget, system: budget, used: 6800 << 20 };
-        assert!(spill_burst(budget, burst.used));
-        assert!(!spill_burst(budget, budget + (64 << 20)), "a small overrun is not a burst");
-        assert!(!spill_burst(16 * GIB, 16 * GIB + (200 << 20)), "a sixty-fourth of a large budget");
-        assert!(spill_burst(16 * GIB, 16 * GIB + (256 << 20)));
-        let mut g = WddmSpillGuard::new();
-        assert!(!g.observe(card, burst).trim, "one look is no burst");
-        let a = g.observe(card, burst);
-        assert!(a.trim && a.warn);
-        for _ in 0..SPILL_TRIM_COOLDOWN_LOOKS {
-            assert!(!g.observe(card, burst).trim);
-        }
-        assert!(g.observe(card, burst).trim);
-        let mut g = WddmSpillGuard::new();
-        assert!(!g.observe(card, burst).spares() && !g.observe(card, burst).spares());
-    }
-
-    #[test]
-    fn the_spill_trim_runs_off_thread_one_at_a_time() {
-        static GATE: Mutex<()> = Mutex::new(());
-        static RAN: AtomicU64 = AtomicU64::new(0);
-        fn slow() {
-            let _held = GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            RAN.fetch_add(1, Relaxed);
-        }
-        let held = GATE.lock().unwrap();
-        assert_eq!(trim_spill_with(slow), SpillTrim::Started);
-        assert_eq!(trim_spill_with(slow), SpillTrim::StillRunning, "never two trims at once");
-        drop(held);
-        let t0 = Instant::now();
-        while SPILL_TRIM_RUNNING.load(std::sync::atomic::Ordering::Acquire) {
-            assert!(t0.elapsed() < Duration::from_secs(10));
-            std::thread::yield_now();
-        }
-        assert_eq!(RAN.load(Relaxed), 1);
-        assert_eq!(trim_spill_with(|| {}), SpillTrim::Started);
-        while SPILL_TRIM_RUNNING.load(std::sync::atomic::Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-    }
 
     // Upstream #5653's test (e0697ebf), with this tree's `10` (by the
     // budget) among the automatic values (2026-12-10).
@@ -1246,8 +858,8 @@ mod tests {
         }
     }
 
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false, card_over_budget: false };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, card_over_budget: false };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false };
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -1270,29 +882,11 @@ mod tests {
         assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [2, 2, 2, 2]);
     }
 
-    /// tequila e5c2eaf (2026-12-20): an RTX 4060 8 GB going past its budget
-    /// in photo mode thins the nearest band within two frames, then the most;
-    /// a single sample past it raises nothing, and it holds while past it.
-    #[test]
-    fn a_burst_past_the_budget_thins_the_nearest_band_within_two_frames() {
-        let over = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
-        let between = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false };
-        let mut p = Pressure::default();
-        assert_eq!(p.step(over), None);
-        assert_eq!(p.step(over), Some(OVER_FIRST_LEVEL));
-        assert!(run(&mut p, over, OVER_RAISE_FRAMES - 1).is_empty());
-        assert_eq!(p.step(over), Some(MOST_PRESSURE));
-        assert!(run(&mut p, over, 10_000).is_empty());
-        // Back between the target and the budget: lowered to the card's most, not below.
-        let levels = run(&mut p, between, 1_000_000);
-        assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
-    }
-
     #[test]
     fn a_card_with_room_is_never_thinned() {
         let mut p = Pressure::default();
         assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false, card_over_budget: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false }, 10_000).is_empty());
         assert_eq!(p.level, 0);
     }
 
@@ -1303,12 +897,12 @@ mod tests {
         // Held at the most.
         assert!(run(&mut p, PRESSED, 1000).is_empty());
         // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false, card_over_budget: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false }, 10_000).is_empty());
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [3]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
-        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false }, RAISE_FRAMES), [1]);
+        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true }, RAISE_FRAMES), [1]);
     }
 
     #[test]
@@ -1324,13 +918,13 @@ mod tests {
 
     #[test]
     fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false };
+        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true };
         let mut p = Pressure::default();
         // Raised to the card's most and held there, however long.
         assert_eq!(run(&mut p, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
         // Refusals raise past it; the card past its target alone then
         // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true, card_over_budget: false };
+        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true };
         assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));

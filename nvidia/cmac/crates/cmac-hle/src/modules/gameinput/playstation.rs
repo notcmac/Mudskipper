@@ -1820,7 +1820,7 @@ mod host {
                 }
                 let active = *focused && enabled() && !crate::settings::is_open()
                     && !RELEASING.load(Ordering::Acquire);
-                feedback.wire(native, travel, super::trigger_intensity(), active)
+                feedback.resolve(native, travel, super::trigger_intensity(), active)
             } else {
                 native
             };
@@ -1844,10 +1844,7 @@ mod host {
                 // 2026-12-15: a timeout is not an acknowledgement. Force
                 // a full refresh (including releases), with a bounded rate.
                 let ok = write(handle, wrote, &report);
-                // 2026-12-19: a report that did not go out is sent again on every
-                // pad, not taken as sent (it was, without the pull trial): the
-                // title sends an effect once, so a lost one stayed lost.
-                if ok {
+                if ok || !adaptive {
                     sent = wanted;
                     sent_triggers = wanted_triggers;
                     sent_lightbar = lightbar;

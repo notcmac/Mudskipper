@@ -63,19 +63,6 @@ impl Feedback {
             ),
         }
     }
-
-    /// 2026-12-19. What goes to the pad: [`Feedback::resolve`] while `active`,
-    /// else the title's own effects (`native`) and none of ours. The owner's
-    /// adaptive triggers "sometimes work, sometimes don't": his play of 14:23
-    /// took the title's L2 and R2 effects (kinds 7, 2 and 4) and wrote none in
-    /// six minutes, the focus and menu test having held every one back. Vodka
-    /// 0.8.1 (GPL-3.0-or-later) forwards the title's effects as they come; the
-    /// title stops them itself when it pauses. Our pull curve stays behind the
-    /// test, and an Off strength is no effect at all (`super::triggers`).
-    pub(super) fn wire(&mut self, native: Triggers, travel: [f32; 2], intensity: Intensity, active: bool) -> Triggers {
-        let ours = self.resolve(native, travel, intensity, active);
-        if active || intensity == Intensity::Off { ours } else { native }
-    }
 }
 
 #[cfg(test)]
@@ -145,21 +132,5 @@ mod tests {
         assert_eq!(f.resolve(mute, pull, Intensity::Strong, true), both);
         assert_eq!(f.resolve(real, pull, Intensity::Off, true), mute);
         assert_eq!(f.resolve(real, pull, Intensity::Strong, false), mute);
-    }
-
-    /// 2026-12-19. Out of focus or under the menu, the title's own effect still
-    /// reaches the pad; our pull curve does not, and comes back with focus.
-    #[test]
-    fn the_titles_effects_reach_the_pad_without_focus_and_ours_do_not() {
-        let mut f = Feedback::default();
-        let mute = Triggers::default();
-        let real = Triggers { right: super::super::zone_effect(0x26, 6, 40), ..mute };
-        let pull = [0.6, 0.7];
-        assert_eq!(f.wire(real, pull, Intensity::Strong, false), real);
-        assert_eq!(f.wire(mute, pull, Intensity::Strong, false), mute);
-        let ours = f.wire(mute, pull, Intensity::Strong, true);
-        assert_eq!((ours.left[0], ours.right[0]), (0x21, 0x21));
-        assert_eq!(f.wire(real, pull, Intensity::Off, false), mute);
-        assert_eq!(f.wire(real, pull, Intensity::Off, true), mute);
     }
 }

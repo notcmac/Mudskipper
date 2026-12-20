@@ -805,7 +805,6 @@ pub(crate) fn pipeline(
         let started = Instant::now();
         let pso = create(None)?;
         super::first_use::driver(false, started.elapsed());
-        crate::drivercache::uncached_pipeline_created();
         return Ok(pso);
     }
     pipeline_in(store(), name, kind, create, cached_blob)
@@ -897,9 +896,6 @@ fn pipeline_in<T>(
     COUNTS.without[kind].add(driver);
     note_in_play(false, driver);
     MADE.fetch_add(1, Relaxed);
-    // 2026-12-19: the driver may have mapped its grown cache again (vodka
-    // 0.8.1, GPL-3.0-or-later, `drivercache::uncached_pipeline_created`).
-    crate::drivercache::uncached_pipeline_created();
     crate::host::trail(|| {
         format!(
             "pipeline blobs: made {} in {:.1} ms ({found})",

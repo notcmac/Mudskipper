@@ -124,13 +124,10 @@ impl Heap {
     }
 
     /// The descriptor index of `handle` in this heap, if it lies in it.
-    /// 2026-12-20. A shift, not a division, as vodka 0.8.1 (skuza-oss/vodka,
-    /// GPL-3.0-or-later) f50e8b7 finds it: every step is a power of two.
-    #[inline]
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {
-        let shift = increment_shift(self.desc.kind)?;
+        let step = u64::from(increment(self.desc.kind)?);
         let at = handle.checked_sub(self.start)?;
-        let index = at >> shift;
+        let index = at / step;
         (index < u64::from(self.desc.count)).then_some(index as u32)
     }
 
@@ -514,23 +511,8 @@ impl Drop for Heap {
 
 /// Bytes per descriptor, by heap type (views, samplers, render targets,
 /// depth).
-#[inline]
 fn increment(kind: u32) -> Option<u32> {
     [32, 16, 128, 128].get(kind as usize).copied()
-}
-
-/// [`increment`] as a power of two.
-#[inline]
-fn increment_shift(kind: u32) -> Option<u32> {
-    [5, 4, 7, 7].get(kind as usize).copied()
-}
-
-#[test]
-fn heap_index_shift_matches_the_increment() {
-    for kind in 0..4 {
-        assert_eq!(1u32 << increment_shift(kind).unwrap(), increment(kind).unwrap());
-    }
-    assert_eq!(increment_shift(4), None);
 }
 
 /// Device method.
@@ -1628,11 +1610,7 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// stores it reads the record before or after, never a mix.
 #[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
-// 2026-12-20. 4,096 hashed stripes, as vodka 0.8.1 (skuza-oss/vodka,
-// GPL-3.0-or-later) 8a34cee and 0089284 have them: with 64 by plain
-// modulo, a 64-slot stride made unrelated descriptors 2 KiB apart contend,
-// and slots of different heaps collided systematically.
-const STRIPES: usize = 4096;
+const STRIPES: usize = 64;
 static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
 /// A stripe's word: the writes under way below this, the writes done in
 /// units of it.
@@ -1644,11 +1622,8 @@ const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
 const STRIPE_DONE: u64 = STRIPE_PARKED << 1;
 
 /// The stripe of the record at `handle`: by its 32-byte slot.
-#[inline(always)]
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
-    const _: () = assert!(STRIPES.is_power_of_two());
-    let slot = (handle >> 5) as usize;
-    &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) & (STRIPES - 1)].0
+    &STRIPE[(handle >> 5) as usize % STRIPES].0
 }
 
 /// A write of the record at a handle under way ([`writing`]).
@@ -1777,14 +1752,13 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
     assert_eq!(entries.len(), out.len());
     let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
     let slots = &mut pending[..entries.len()];
-    // 2026-12-20. One pass samples each stripe and reads its slot, as vodka
-    // 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) f50e8b7 fuses its batch.
-    for ((slot, &entry), words) in slots.iter_mut().zip(entries).zip(out.iter_mut()) {
+    for (slot, &entry) in slots.iter_mut().zip(entries) {
         let offset = u64::from(entry & crate::tablefill::INDEX) * 32;
         let handle = table.checked_add(offset).filter(|&p| table != 0 && p <= u64::MAX - 31).unwrap_or(0);
         let counter = stripe(handle);
-        let before = counter.load(Ordering::Acquire);
-        *slot = (handle, counter, before);
+        *slot = (handle, counter, counter.load(Ordering::Acquire));
+    }
+    for (&(handle, _, before), words) in slots.iter().zip(out.iter_mut()) {
         if handle == 0 {
             *words = [0; 4];
         } else if before & STRIPE_WRITERS == 0 {
@@ -1800,91 +1774,6 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
             *words = unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(read_record::<8>(handle)) };
         }
     }
-}
-
-/// 2026-12-20. The records at `handles` (0, or one too near the end of the
-/// address space: zeros), each whole, with one acquire fence a batch of up
-/// to [`TABLE_BATCH`]; a slot a writer met is read again alone. As
-/// [`snapshot_table`], each record is coherent, not the table at one
-/// instant. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
-/// bd4b7c7/f50e8b7 `read_records_handles`.
-// (Kept for callers with initialised room; the stand snapshot takes the uninit form.)
-#[allow(dead_code)]
-pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
-    // SAFETY: `MaybeUninit<T>` has `T`'s layout, and every element is
-    // written with an initialised value only.
-    let out = unsafe { &mut *(std::ptr::from_mut(out) as *mut [std::mem::MaybeUninit<[u64; 4]>]) };
-    read_records_handles_uninit(handles, out);
-}
-
-/// [`read_records_handles`] into room not yet written: every element of
-/// `out` is written on return, so a caller needs no zeroing first.
-pub(crate) fn read_records_handles_uninit(handles: &[u64], out: &mut [std::mem::MaybeUninit<[u64; 4]>]) {
-    read_records_with(handles, out, read_words::<8>);
-}
-
-fn read_records_with(
-    handles: &[u64],
-    out: &mut [std::mem::MaybeUninit<[u64; 4]>],
-    mut load: impl FnMut(u64) -> [u32; 8],
-) {
-    use std::sync::atomic::{Ordering, fence};
-    assert_eq!(handles.len(), out.len());
-    let as_records = |w: [u32; 8]| {
-        // SAFETY: both arrays have identical size and admit every bit pattern.
-        unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(w) }
-    };
-    for (handles, out) in handles.chunks(TABLE_BATCH).zip(out.chunks_mut(TABLE_BATCH)) {
-        let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
-        let slots = &mut pending[..handles.len()];
-        for ((slot, &handle), words) in slots.iter_mut().zip(handles).zip(out.iter_mut()) {
-            let handle = if handle > u64::MAX - 31 { 0 } else { handle };
-            let counter = stripe(handle);
-            let before = counter.load(Ordering::Acquire);
-            *slot = (handle, counter, before);
-            if handle == 0 {
-                words.write([0; 4]);
-            } else if before & STRIPE_WRITERS == 0 {
-                words.write(as_records(load(handle)));
-            } else {
-                // Read again below, alone; written now so all are written.
-                words.write([0; 4]);
-            }
-        }
-        fence(Ordering::Acquire);
-        for (&(handle, counter, before), words) in slots.iter().zip(out.iter_mut()) {
-            if handle != 0 && (before & STRIPE_WRITERS != 0 || counter.load(Ordering::Relaxed) != before) {
-                words.write(as_records(read_record::<8>(handle)));
-            }
-        }
-    }
-}
-
-#[test]
-fn read_records_handles_batches_and_retries_changed_slots() {
-    let data: Vec<[u64; 4]> = (0..40u64).map(|i| [i, i + 1, i + 2, i + 3]).collect();
-    let mut handles: Vec<u64> = data.iter().map(|r| std::ptr::from_ref(r) as u64).collect();
-    handles[3] = 0;
-    handles[5] = u64::MAX;
-    let raced = handles[7];
-    let mut out = vec![std::mem::MaybeUninit::<[u64; 4]>::uninit(); handles.len()];
-    read_records_with(&handles, &mut out, |handle| {
-        if handle == raced {
-            drop(writing(handle));
-            [u32::MAX; 8]
-        } else {
-            read_words(handle)
-        }
-    });
-    // SAFETY: every element is written on return.
-    let out: Vec<[u64; 4]> = out.into_iter().map(|w| unsafe { w.assume_init() }).collect();
-    for (k, record) in out.iter().enumerate() {
-        let want = if k == 3 || k == 5 { [0; 4] } else { data[k] };
-        assert_eq!(*record, want, "record {k}");
-    }
-    let mut again = [[9; 4]; 2];
-    read_records_handles(&handles[..2], &mut again);
-    assert_eq!(again, [data[0], data[1]]);
 }
 
 // 2026-12-17. Force a generation change between the reads and the
@@ -1915,30 +1804,6 @@ fn transient_snapshot_retries_changed_slots() {
 fn read_words<const N: usize>(handle: u64) -> [u32; N] {
     #[cfg(target_arch = "x86_64")]
     if handle.is_multiple_of(16) {
-        // 2026-12-20. A whole record (8) or its header (3) without zeroing
-        // and the chunk loop, as vodka 0.8.1 0089284 reads them.
-        if N == 8 {
-            let p = handle as *const core::arch::x86_64::__m128i;
-            // SAFETY: a 32-byte slot, 16-byte aligned; volatile, so each
-            // 16-byte half is one load.
-            let pair = unsafe { [p.read_volatile(), p.add(1).read_volatile()] };
-            let mut out = std::mem::MaybeUninit::<[u32; N]>::uninit();
-            // SAFETY: `N == 8`: 32 bytes, all written.
-            unsafe {
-                std::ptr::copy_nonoverlapping((&raw const pair).cast::<u32>(), out.as_mut_ptr().cast::<u32>(), 8);
-                return out.assume_init();
-            }
-        }
-        if N == 3 {
-            // SAFETY: the slot's first 16 bytes, aligned; one load.
-            let four: [u32; 4] = unsafe { std::mem::transmute((handle as *const core::arch::x86_64::__m128i).read_volatile()) };
-            let mut out = std::mem::MaybeUninit::<[u32; N]>::uninit();
-            // SAFETY: `N == 3`, all three written.
-            unsafe {
-                std::ptr::copy_nonoverlapping(four.as_ptr(), out.as_mut_ptr().cast::<u32>(), 3);
-                return out.assume_init();
-            }
-        }
         let mut words = [0; N];
         for (k, part) in words.chunks_mut(4).enumerate() {
             // SAFETY: inside the slot (16 bytes at least, 32 for a view's

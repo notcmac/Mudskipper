@@ -44,7 +44,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "vehicle_auto_center",
         store: Store::VehicleAutoCenter,
-        values: &[("1", "menu.choice.on"), ("auto", "After a pause"), ("0", "menu.choice.off")],
+        values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
         first: None,
     },
     Start {
@@ -58,20 +58,20 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "controls",
         store: Store::Menu,
-        values: &[("auto", "Last used"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
+        values: &[("auto", "menu.choice.auto"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
         first: Some("CMAC_CONTROLS"),
     },
     Start {
         key: "prompts",
         store: Store::Menu,
         // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
-        values: &[("auto", "Your controller"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
+        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
         first: Some("CMAC_PROMPTS"),
     },
     Start {
         key: "ds_triggers",
         store: Store::Menu,
-        values: &[("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
         first: Some("CMAC_DS_TRIGGERS"),
     },
     Start {
@@ -102,7 +102,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "ds_haptics",
         store: Store::Menu,
-        values: &[("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
         first: Some("CMAC_DS_HAPTICS"),
     },
     Start {
@@ -119,26 +119,7 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("CMAC_HAPTICS_GAIN_DB"),
     },
-    // A third-party unlocker, at the player's own risk; shown only where it
-    // is installed (`look.rs`), loaded only with Streamline (2026-12-19).
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("CMAC_MFG_UNLOCKER") },
-    // 2026-12-19: DLSS INT8 acceleration for RTX 20 and 30 (vodka 0.7.7,
-    // skuza-oss/vodka, GPL-3.0-or-later, its `dlssInt8` choice), read at the
-    // start; shown only where its runtime is installed (`look.rs`).
-    Start {
-        key: "dlss_int8",
-        store: Store::Menu,
-        values: &[
-            ("off", "menu.choice.off"),
-            ("auto-precision", "look.int8.auto_precision"),
-            ("auto-performance", "look.int8.auto_performance"),
-            ("m-int8", "look.int8.m_precision"),
-            ("m-perf", "look.int8.m_performance"),
-            ("l-int8", "look.int8.l_precision"),
-            ("l-perf", "look.int8.l_performance"),
-        ],
-        first: Some("CMAC_DLSS_INT8"),
-    },
     Start {
         key: "fg_backend",
         store: Store::Menu,
@@ -234,7 +215,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "fsr_version",
         store: Store::Menu,
-        values: &[("", "Best for this card"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
+        values: &[("", "menu.choice.auto"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
         first: Some("CMAC_FSR_VERSION"),
     },
     // 2026-12-18: expose installed XeSS FG via its existing startup switch.

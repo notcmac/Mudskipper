@@ -280,8 +280,6 @@ pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
     super::gameinput::shutdown();
     crate::playtime::checkpoint();
-    // DLSS 5's session marker cleared: a clean end (vodka 0.7.7, 2026-12-19).
-    cmac_gpu::dlss::nr::clean_exit(code as u32);
     host::exit(code)
 }
 
@@ -376,7 +374,6 @@ pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 
         tracing::info!(code, from = %host::callers(), "title: terminates the process");
         crate::playtime::checkpoint();
         super::gameinput::shutdown();
-        cmac_gpu::dlss::nr::clean_exit(code);
     }
     host::terminate_process(process, code)
 }

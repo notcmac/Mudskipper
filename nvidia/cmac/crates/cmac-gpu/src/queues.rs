@@ -168,7 +168,7 @@ static UNTOLD: [[std::sync::atomic::AtomicU64; 2]; 2] = [const { [const { std::s
 /// [`WHY_UNTOLD`] asked by a send of the layer's, by the send's kind (the
 /// `SEND_` places).
 #[cfg(feature = "diagnostics")]
-static UNTOLD_SENDS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+static UNTOLD_SENDS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// The kinds of the layer's sends to the graphics queue that go behind the
 /// compute flights (`crate::host::Host::graphics_send`): the readback
@@ -182,9 +182,6 @@ pub(crate) const SEND_MIP_HANDLES: usize = 2;
 pub(crate) const SEND_OBJECT_TEXTURES: usize = 3;
 pub(crate) const SEND_COPIES: usize = 4;
 pub(crate) const SEND_TILES: usize = 5;
-/// The layer's passes over the picture the title presents (`crate::dlss::nr`,
-/// [`crate::host::Host::run_own_over_picture`]; vodka 0.7.7, 2026-12-19).
-pub(crate) const SEND_LAYER_PASSES: usize = 6;
 
 /// Diagnostics, since the last report, per host queue: of its
 /// submissions against the flights of the other queue the card may still

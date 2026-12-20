@@ -861,7 +861,8 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
         "ray tracing structure",
     )?;
-    let scratch = TransientUav::take(TransientKind::Scratch, info.ScratchDataSizeInBytes)?;
+    let scratch =
+        buffer(info.ScratchDataSizeInBytes.max(256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch")?;
     crate::host::name(&structure, || "host ray tracing: the empty top level".into());
     let list = host.new_list().ok()?;
     let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
@@ -871,239 +872,14 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
             DestAccelerationStructureData: structure.GetGPUVirtualAddress(),
             Inputs: inputs,
             SourceAccelerationStructureData: 0,
-            ScratchAccelerationStructureData: scratch.resource().GetGPUVirtualAddress(),
+            ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
         };
         l4.BuildRaytracingAccelerationStructure(&desc, None);
     }
-    scratch.hold(&list);
+    list.keep(&scratch);
     list.close();
     host.execute(&[&list]);
     Some(structure)
-}
-
-// ---- the builds' temporaries ----
-
-/// What a build's temporary buffer is for: each has spares of its own.
-#[derive(Clone, Copy)]
-enum TransientKind {
-    Scratch,
-    Decoded,
-    Instances,
-}
-
-/// `CMAC_RT_TRANSIENT_POOL`: the builds' scratch, decoded inputs and instance arrays are kept
-/// for the next builds once their list is reset, up to [`transient_limit`] bytes, instead of
-/// made and released for each call. On unless `0`, `off`, `false` or `no`. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) 82200c5 (2026-12-20).
-fn transient_pool_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| rt_default_on(std::env::var("CMAC_RT_TRANSIENT_POOL").ok().as_deref()))
-}
-
-/// Whether a default-on ray tracing switch is on for its value.
-fn rt_default_on(value: Option<&str>) -> bool {
-    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-}
-
-/// The spares' bytes kept, the most: none under streaming pressure or with the card at its
-/// target, 16 MiB on a card under 10 GiB, else 64 MiB.
-fn transient_limit(tight: bool, pressure: u32, figures: Option<crate::cardmem::Figures>) -> u64 {
-    let near_target =
-        figures.is_some_and(|f| f.budget != 0 && f.used.saturating_add(f.reserve()) >= f.target());
-    if pressure != 0 || near_target {
-        0
-    } else if tight {
-        16 << 20
-    } else {
-        64 << 20
-    }
-}
-
-/// Spare buffers of one kind, by their bytes.
-struct TransientSpares<T> {
-    buffers: Vec<(u64, T)>,
-    bytes: u64,
-}
-
-impl<T> TransientSpares<T> {
-    const fn new() -> Self {
-        Self { buffers: Vec::new(), bytes: 0 }
-    }
-
-    /// The smallest spare of `need` bytes or more, but not over four times as large (nor
-    /// 256 KiB).
-    fn take(&mut self, need: u64) -> Option<(u64, T)> {
-        let largest = need.saturating_mul(4).max(256 << 10);
-        let index = self
-            .buffers
-            .iter()
-            .enumerate()
-            .filter(|(_, (cap, _))| (need..=largest).contains(cap))
-            .min_by_key(|(_, (cap, _))| *cap)
-            .map(|(i, _)| i)?;
-        let spare = self.buffers.swap_remove(index);
-        self.bytes -= spare.0;
-        Some(spare)
-    }
-
-    /// Keeps `buffer` of `cap` bytes, if there is room under `limit` (and fewer than 32);
-    /// else gives it back.
-    fn put(&mut self, cap: u64, buffer: T, limit: u64) -> Option<T> {
-        if self.buffers.len() >= 32 || cap > limit.saturating_sub(self.bytes) {
-            return Some(buffer);
-        }
-        self.bytes += cap;
-        self.buffers.push((cap, buffer));
-        None
-    }
-}
-
-type TransientPools<T> = [TransientSpares<T>; 3];
-static TRANSIENT_POOLS: Mutex<TransientPools<ID3D12Resource>> = Mutex::new([const { TransientSpares::new() }; 3]);
-
-/// All spares let go of when `limit` is 0, released with the lock let go.
-fn drain_transients<T>(pools: &Mutex<TransientPools<T>>, limit: u64) {
-    if limit != 0 {
-        return;
-    }
-    let drained = {
-        let mut pools = pools.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::replace(&mut *pools, [const { TransientSpares::new() }; 3])
-    };
-    drop(drained);
-}
-
-/// The spares' limit now, the spares let go of if it is 0 (also from the host's sweep, for
-/// when no builds come).
-pub(crate) fn trim_transients() -> u64 {
-    if !transient_pool_enabled() {
-        return 0;
-    }
-    let limit = transient_limit(tight_vram(), crate::cardmem::pressure_level(), crate::cardmem::figures());
-    drain_transients(&TRANSIENT_POOLS, limit);
-    limit
-}
-
-/// A build's temporary buffer: back to its spares when dropped (by the list that holds it,
-/// at its reset), if it may be kept.
-struct TransientUav {
-    kind: TransientKind,
-    /// Its bytes; 0 for one that is not kept (too large, or made under pressure).
-    cap: u64,
-    buffer: Option<ID3D12Resource>,
-}
-
-impl TransientUav {
-    fn take(kind: TransientKind, size: u64) -> Option<Self> {
-        let need = size.max(256).checked_next_multiple_of(256)?;
-        let limit = trim_transients();
-        let poolable = need <= limit.min(32 << 20);
-        if poolable
-            && let Some((cap, buffer)) =
-                TRANSIENT_POOLS.lock().unwrap_or_else(|e| e.into_inner())[kind as usize].take(need)
-        {
-            return Some(Self { kind, cap, buffer: Some(buffer) });
-        }
-        // On the 64 KiB a heap's piece takes anyway.
-        let cap = if poolable { need.next_multiple_of(64 << 10) } else { need };
-        let what = match kind {
-            TransientKind::Scratch => "ray tracing scratch",
-            TransientKind::Decoded => "ray tracing decoded inputs",
-            TransientKind::Instances => "ray tracing instances",
-        };
-        // A kept input buffer decays to the common state after its list and is promoted at its
-        // next write; scratch is only ever in unordered access.
-        let state = if poolable && !matches!(kind, TransientKind::Scratch) {
-            D3D12_RESOURCE_STATE_COMMON
-        } else {
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-        };
-        let resource = buffer(cap, state, what)?;
-        Some(Self { kind, cap: if poolable { cap } else { 0 }, buffer: Some(resource) })
-    }
-
-    fn resource(&self) -> &ID3D12Resource {
-        self.buffer.as_ref().expect("a live ray tracing temporary")
-    }
-
-    /// Held by `list` until its reset, after its last run.
-    fn hold(self, list: &HostList) -> ID3D12Resource {
-        let resource = self.resource().clone();
-        list.hold(Box::new(self));
-        resource
-    }
-}
-
-impl Drop for TransientUav {
-    fn drop(&mut self) {
-        if self.cap == 0 {
-            return;
-        }
-        let limit = trim_transients();
-        if limit != 0
-            && let Some(buffer) = self.buffer.take()
-        {
-            let excess =
-                TRANSIENT_POOLS.lock().unwrap_or_else(|e| e.into_inner())[self.kind as usize].put(self.cap, buffer, limit);
-            drop(excess);
-        }
-    }
-}
-
-#[cfg(test)]
-mod transient_tests {
-    use super::*;
-
-    #[test]
-    fn the_pool_is_on_by_default_with_an_explicit_opt_out() {
-        assert!(rt_default_on(None));
-        assert!(rt_default_on(Some("1")));
-        for value in ["0", " off ", "FALSE", "No"] {
-            assert!(!rt_default_on(Some(value)));
-        }
-    }
-
-    #[test]
-    fn spares_count_their_bytes_and_the_smallest_fit_is_used_again() {
-        let mib = 1u64 << 20;
-        for (tight, expected) in [(true, 16 * mib), (false, 64 * mib)] {
-            let limit = transient_limit(tight, 0, None);
-            assert_eq!(limit, expected);
-            let mut spares = TransientSpares::new();
-            assert_eq!(spares.put(limit / 2, 1, limit), None);
-            assert_eq!(spares.put(limit / 4, 2, limit), None);
-            assert_eq!(spares.put(limit / 4, 3, limit), None);
-            assert_eq!(spares.put(256, 4, limit), Some(4));
-            assert_eq!(spares.take(256), None, "no spare far larger than asked");
-            assert_eq!(spares.take(limit / 4), Some((limit / 4, 2)));
-            assert_eq!(spares.take(limit / 4 + 1), Some((limit / 2, 1)));
-            assert_eq!(spares.bytes, limit / 4);
-        }
-        let mut tiny = TransientSpares::new();
-        for i in 0..32 {
-            assert_eq!(tiny.put(64 << 10, i, 16 * mib), None);
-        }
-        assert_eq!(tiny.put(64 << 10, 32, 16 * mib), Some(32));
-    }
-
-    #[test]
-    fn pressure_or_the_card_at_its_target_lets_every_spare_go() {
-        let mut f = crate::cardmem::Figures { budget: 8 << 30, system: 8 << 30, used: 0 };
-        f.used = f.target() - f.reserve() - 1;
-        let limit = transient_limit(true, 0, Some(f));
-        assert_eq!(limit, 16 << 20);
-        let pools = Mutex::new([const { TransientSpares::new() }; 3]);
-        for pool in pools.lock().unwrap().iter_mut() {
-            assert_eq!(pool.put(limit, (), limit), None);
-        }
-        drain_transients(&pools, limit);
-        assert!(pools.lock().unwrap().iter().all(|p| p.bytes == limit));
-        assert_eq!(transient_limit(false, 1, None), 0);
-        f.used += 1;
-        assert_eq!(transient_limit(true, 0, Some(f)), 0);
-        drain_transients(&pools, 0);
-        assert!(pools.lock().unwrap().iter().all(|p| p.buffers.is_empty() && p.bytes == 0));
-    }
 }
 
 /// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
@@ -2086,38 +1862,16 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
 
 // ---- the prebuilt structures' buffers ----
 
-/// The size of a [`Slab`] on a card of 10 GiB or more (and where the adapter's size is not
-/// known). Structures are ranges of it on 256 bytes, so a structure costs its own bytes and not
-/// the 64 KiB a buffer of its own is placed on; one slab is one piece of a heap of
-/// `crate::heaps` (made and released without the kernel's allocation).
+/// The size of a [`Slab`]. Structures are ranges of it on 256 bytes, so a structure costs its
+/// own bytes and not the 64 KiB a buffer of its own is placed on; one slab is one piece of a heap of
+/// `crate::heaps` (made and released without the kernel's allocation). Not measured: the sizes
+/// of the prebuilt structures alive (the report gives their bytes against the slabs').
 const SLAB: u64 = 4 << 20;
 
-/// Whether the card has under 10 GiB of its own memory, by the adapter's figure (read once, so
-/// the slabs' geometry never changes in a run).
-fn tight_vram() -> bool {
-    static TIGHT: OnceLock<bool> = OnceLock::new();
-    *TIGHT.get_or_init(|| host().is_some_and(|h| tight_vram_for(h.adapter_memory())))
-}
-
-fn tight_vram_for(dedicated: u64) -> bool {
-    dedicated != 0 && dedicated < 10 << 30
-}
-
-/// A [`Slab`]'s size: 2 MiB on a card under 10 GiB, where a half-used 4 MiB slab is a larger
-/// share of the card, else [`SLAB`]. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
-/// 82200c5 (2 MiB RT slabs for 8 GB cards).
-fn slab_size(tight: bool) -> u64 {
-    if tight { 2 << 20 } else { SLAB }
-}
-
-/// A structure's bytes on 256, the slab it takes, and whether that slab is its own: one over
-/// half a slab would leave the rest of it to smaller ones only (as `crate::pieces` gives a
-/// piece over half a large buffer a buffer of its own). From vodka 0.8.1, 82200c5.
-fn slab_layout(size: u64, regular: u64) -> (u64, u64, bool) {
-    let len = size.max(1).next_multiple_of(256);
-    let own = len > regular / 2;
-    (len, if own { len } else { regular }, own)
-}
+/// A structure over this many bytes has a slab of its own, of its size: one over half a slab
+/// would leave the rest of it to smaller ones only (as `crate::pieces` gives a piece over half
+/// a large buffer a buffer of its own).
+const SLAB_OWN: u64 = SLAB / 2;
 
 /// A buffer of the layer's in the structures' state that prebuilt structures lie in, several to
 /// it, each in a range on 256 bytes (D3D12's alignment of a structure's address) ([`Lease`]).
@@ -2175,11 +1929,11 @@ unsafe impl Send for Lease {}
 
 impl Lease {
     /// A range for a structure of `size` bytes: in the first slab with room, else in a new one;
-    /// over half a slab, a slab of its own. `None` when no buffer could be made (counted).
+    /// over [`SLAB_OWN`] bytes, a slab of its own. `None` when no buffer could be made (counted).
     fn take(size: u64) -> Option<Lease> {
-        let (len, whole, own) = slab_layout(size, slab_size(tight_vram()));
+        let len = size.max(1).next_multiple_of(256);
         let mut s = slabs();
-        let found = if own {
+        let found = if len > SLAB_OWN {
             None
         } else {
             s.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at)))
@@ -2187,7 +1941,8 @@ impl Lease {
         let (id, at) = match found {
             Some(f) => f,
             None => {
-                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false, own)?;
+                let whole = if len > SLAB_OWN { len } else { SLAB };
+                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false, len > SLAB_OWN)?;
                 crate::host::name(&resource, || "host ray tracing: prebuilt structures".into());
                 // SAFETY: a live buffer.
                 let gpu = unsafe { resource.GetGPUVirtualAddress() };
@@ -2235,8 +1990,7 @@ impl Drop for Lease {
 #[cfg(feature = "diagnostics")]
 fn slab_counts() -> (u64, u64, usize, u64, usize) {
     let s = slabs();
-    let regular = slab_size(tight_vram());
-    let own = s.by_id.values().filter(|b| b.len != regular).count();
+    let own = s.by_id.values().filter(|b| b.len != SLAB).count();
     (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum(), own)
 }
 
@@ -2320,10 +2074,7 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool, own: bool) ->
                     crate::sparse::whole(Class::Structures);
                 }
                 // 2026-12-17. The optional fixed heap class applies only to prebuilt slabs.
-                // A shared slab picks its heap by the fixed heap it is a piece of, not by its own
-                // size: two 2 MiB slabs share one (vodka 0.8.1, 82200c5).
-                let heap = if own || size > crate::heaps::FIXED_TILE_HEAP { size } else { crate::heaps::FIXED_TILE_HEAP };
-                let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(heap, own) };
+                let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(size,own) };
                 (buffer_placed(size, STATE, what, kind)?, None)
             }
         };
@@ -2980,8 +2731,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let count = u64::from(count.min(4096));
     // Every description's scratch address (+0x28): each build's range ends where the next of
     // the call begins.
-    let scratches: smallvec::SmallVec<[u64; 16]> =
-        (0..count).map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0)).collect();
+    let scratches: Vec<u64> = (0..count).map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0)).collect();
     let mut jobs = Vec::new();
     for i in 0..count {
         let d = descs as u64 + i * 80;
@@ -3190,79 +2940,9 @@ fn rehydrate_flags(flags: u32, top: bool, enabled: bool) -> u32 {
     if enabled && !top && flags & 0x1 == 0 { flags | ALLOW_COMPACTION } else { flags }
 }
 
-/// Compaction copies recorded per frame at most: vodka v0.7.7's default for a card within its
-/// budget, [PREBUILT_COMPACT_MOST_OVER] over the card's target. A constant, not a switch
-/// (2026-12-17). Since 2026-12-20 a frame's, not each top-level call's: a busy route records 25
-/// calls with top levels a frame, each walking the map under its read lock and adding up to 64
-/// copies of its own (tequila, recompdev/tequila, GPL-3.0, 6dae956 and 5726f39).
+/// Compaction copies recorded per top-level call at most: vodka v0.7.7's default for a card
+/// within its budget. It is a constant, not a switch (2026-12-17).
 const PREBUILT_COMPACT_MOST: usize = 64;
-const PREBUILT_COMPACT_MOST_OVER: usize = 256;
-
-/// The card's use is over its target (a zero budget gives no signal; tequila 6dae956).
-fn compact_over_target(figures: Option<crate::cardmem::Figures>) -> bool {
-    figures.is_some_and(|f| f.budget != 0 && f.used > f.target())
-}
-
-fn compact_most(figures: Option<crate::cardmem::Figures>) -> usize {
-    if compact_over_target(figures) { PREBUILT_COMPACT_MOST_OVER } else { PREBUILT_COMPACT_MOST }
-}
-
-/// Compacted bytes one frame's copies may write (tequila 5726f39): a streaming burst can make
-/// dozens of large bottom levels compactable at once, and the count alone let 64 of them into one
-/// frame. Paced, the copies spread over the next frames; over the card's target four times faster.
-const COMPACT_BYTES: u64 = 16 << 20;
-const COMPACT_BYTES_OVER_TARGET: u64 = 64 << 20;
-
-fn compact_bytes_most(figures: Option<crate::cardmem::Figures>) -> u64 {
-    if compact_over_target(figures) { COMPACT_BYTES_OVER_TARGET } else { COMPACT_BYTES }
-}
-
-/// The compacted bytes a walk may still take ([compact_budget]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CompactBytes {
-    left: u64,
-    /// Nothing was reserved yet this frame: its first copy goes even over left, so a structure
-    /// larger than the whole budget is not starved.
-    fresh: bool,
-}
-
-impl CompactBytes {
-    /// Whether a copy of size compacted bytes fits after spent of them.
-    fn admits(self, spent: u64, size: u64) -> bool {
-        spent.saturating_add(size) <= self.left || (self.fresh && spent == 0)
-    }
-}
-
-/// A frame and the copies and compacted bytes it has spent ([compact_budget]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CompactFrame {
-    frame: u64,
-    copies: usize,
-    bytes: u64,
-}
-
-static COMPACT_FRAME: Mutex<CompactFrame> = Mutex::new(CompactFrame { frame: u64::MAX, copies: 0, bytes: 0 });
-
-/// Reserves the frame's whole remaining budget, copies and bytes; [compact_refund] gives back
-/// what the walk did not take. A copy abandoned for its allocation stays spent.
-fn compact_budget(state: &mut CompactFrame, frame: u64, most: usize, most_bytes: u64) -> (usize, CompactBytes) {
-    if state.frame != frame {
-        *state = CompactFrame { frame, copies: 0, bytes: 0 };
-    }
-    let fresh = state.copies == 0 && state.bytes == 0;
-    let copies = most.saturating_sub(state.copies);
-    let left = most_bytes.saturating_sub(state.bytes);
-    state.copies += copies;
-    state.bytes += left;
-    (copies, CompactBytes { left, fresh })
-}
-
-fn compact_refund(state: &mut CompactFrame, frame: u64, copies: usize, bytes: u64) {
-    if state.frame == frame {
-        state.copies = state.copies.saturating_sub(copies);
-        state.bytes = state.bytes.saturating_sub(bytes);
-    }
-}
 /// Map entries looked at per call at most, from where the last look stopped, so a large map
 /// cannot starve later entries (vodka v0.7.7 `candidates`, 2026-12-17).
 const PREBUILT_WALK: usize = 1024;
@@ -3494,12 +3174,8 @@ fn prebuilt_compactable(s: &Structure) -> Option<u64> {
 /// Up to [`PREBUILT_COMPACT_MOST`] candidates (name, size, range, slot) among at most
 /// [`PREBUILT_WALK`] entries, skipping names with a writer or a copy in flight.
 #[allow(clippy::type_complexity)]
-fn prebuilt_candidates(most: usize, bytes: CompactBytes) -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
+fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
     let mut found = Vec::new();
-    if most == 0 {
-        return found;
-    }
-    let mut spent = 0u64;
     let guard = map_read();
     let Some(m) = guard.as_ref() else { return found };
     let claims = prebuilt_claims();
@@ -3514,15 +3190,8 @@ fn prebuilt_candidates(most: usize, bytes: CompactBytes) -> Vec<(u64, u64, Arc<L
         else {
             continue;
         };
-        // Over the frame's byte allowance: the walk ends here, and the next
-        // frame's starts at this structure (tequila 5726f39).
-        if !bytes.admits(spent, size) {
-            next = name;
-            break;
-        }
-        spent += size;
         found.push((name, size, lease.clone(), slot.clone()));
-        if found.len() == most {
+        if found.len() == PREBUILT_COMPACT_MOST {
             break;
         }
     }
@@ -3669,23 +3338,7 @@ fn land_prebuilt_compactions() {
 /// records new ones (vodka v0.7.7 `compact_prebuilt`, 2026-12-17).
 fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     land_prebuilt_compactions();
-    let frame = crate::frame::current();
-    let figures = crate::cardmem::figures();
-    let (budget, bytes) = compact_budget(
-        &mut COMPACT_FRAME.lock().unwrap_or_else(|e| e.into_inner()),
-        frame,
-        compact_most(figures),
-        compact_bytes_most(figures),
-    );
-    // (no lock held across the walk: it takes the map's and the claims')
-    let found = prebuilt_candidates(budget, bytes);
-    let spent: u64 = found.iter().map(|c| c.1).sum();
-    compact_refund(
-        &mut COMPACT_FRAME.lock().unwrap_or_else(|e| e.into_inner()),
-        frame,
-        budget - found.len(),
-        bytes.left.saturating_sub(spent),
-    );
+    let found = prebuilt_candidates();
     if found.is_empty() {
         return;
     }
@@ -3734,38 +3387,6 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
         crate::host::retire(landing.iter().cloned().map(PrebuiltFinished).collect::<Vec<_>>());
     });
     PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(copies);
-}
-
-#[cfg(test)]
-mod compact_budget_tests {
-    //! tequila 6dae956 / 5726f39: one budget a frame, in copies and bytes.
-    use super::{CompactBytes, CompactFrame, compact_budget, compact_refund};
-
-    #[test]
-    fn prebuilt_compaction_is_bounded_per_frame_not_per_recording() {
-        let mut s = CompactFrame { frame: u64::MAX, copies: 0, bytes: 0 };
-        let (copies, bytes) = compact_budget(&mut s, 7, 64, 16 << 20);
-        assert_eq!((copies, bytes), (64, CompactBytes { left: 16 << 20, fresh: true }));
-        // The first walk took 10 copies of 4 MiB; the rest goes back.
-        compact_refund(&mut s, 7, 54, 12 << 20);
-        let (copies, bytes) = compact_budget(&mut s, 7, 64, 16 << 20);
-        assert_eq!((copies, bytes.left, bytes.fresh), (54, 12 << 20, false));
-        // Spent: a later recording of the frame walks nothing.
-        let (copies, bytes) = compact_budget(&mut s, 7, 64, 16 << 20);
-        assert_eq!((copies, bytes.left), (0, 0));
-        // A new frame starts afresh.
-        assert_eq!(compact_budget(&mut s, 8, 64, 16 << 20).0, 64);
-    }
-
-    #[test]
-    fn a_fresh_frame_admits_one_copy_larger_than_its_bytes() {
-        let fresh = CompactBytes { left: 16 << 20, fresh: true };
-        assert!(fresh.admits(0, 64 << 20));
-        assert!(!fresh.admits(1, 16 << 20));
-        let later = CompactBytes { left: 4 << 20, fresh: false };
-        assert!(later.admits(0, 4 << 20));
-        assert!(!later.admits(0, (4 << 20) + 1));
-    }
 }
 
 #[cfg(test)]
@@ -4164,8 +3785,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         COPIES.with(|c| c.borrow_mut().push((copy, at, len)));
         return Some(job);
     }
-    // Two input buffers an indexed geometry: short builds stay inline.
-    let mut copies = GeometryCopies::new();
+    let mut copies = Vec::new();
     for i in 0..u64::from(count.min(MOST_GEOMETRIES)) {
         match geometry(at + i * 56, &mut copies) {
             Ok((g, decode, positions, transform, seen)) => {
@@ -4282,14 +3902,12 @@ struct Header {
     descs: u64,
 }
 
-/// 2026-12-20. A build's input copies, inline for short ones (vodka 0.8.1, 5be1e92).
-type GeometryCopies = smallvec::SmallVec<[(Arc<crate::shadow::Shadow>, u64, u64); 4]>;
-
 fn header(at: u64) -> Result<Header, Refusal> {
-    // 2026-12-20. Every field is needed: the whole unaligned header in one
-    // guarded read (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 5be1e92).
-    let [kind, flags, count, layout, lo, hi] = read::<[u32; 6]>(at).ok_or(Refusal::Unreadable)?;
-    let descs = u64::from(lo) | (u64::from(hi) << 32);
+    let (Some(kind), Some(flags), Some(count), Some(layout), Some(descs)) =
+        (read::<u32>(at), read::<u32>(at + 4), read::<u32>(at + 8), read::<u32>(at + 12), read::<u64>(at + 16))
+    else {
+        return Err(Refusal::Unreadable);
+    };
     if count > 0 && layout != 0 {
         return Err(Refusal::Layout);
     }
@@ -4325,17 +3943,17 @@ struct Described {
 /// field is not 0, an index buffer where there is an index format, a vertex buffer where there
 /// are vertices) is `stand_in` here, the others 0.
 fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
-    // 2026-12-20. A procedural description need only show its type; a
-    // triangle's other 52 bytes are all needed, read in one guarded read
-    // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 5be1e92).
-    if read::<u32>(g).ok_or(Refusal::Unreadable)? != 0 {
+    let r = |at: u64| read::<u32>(at).ok_or(Refusal::Unreadable);
+    let r64 = |at: u64| read::<u64>(at).ok_or(Refusal::Unreadable);
+    if r(g)? != 0 {
         return Err(Refusal::Procedural);
     }
-    let [flags, transform_lo, transform_hi, index_format, vertex_format, indices, vertices, ib_lo, ib_hi, vb_lo, vb_hi, stride_lo, stride_hi] =
-        read::<[u32; 13]>(g + 4).ok_or(Refusal::Unreadable)?;
-    let pair = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
-    let (transform, ib, vb, stride_word) =
-        (pair(transform_lo, transform_hi), pair(ib_lo, ib_hi), pair(vb_lo, vb_hi), pair(stride_lo, stride_hi));
+    let flags = r(g + 4)?;
+    let transform = r64(g + 8)?;
+    let (index_format, vertex_format) = (r(g + 16)?, r(g + 20)?);
+    let (indices, vertices) = (r(g + 24)?, r(g + 28)?);
+    let (ib, vb) = (r64(g + 32)?, r64(g + 40)?);
+    let stride_word = r64(g + 48)?;
     // The console's stride is the low 15 bits; bit 15 swaps corners 0 and 2 of a packed
     // index buffer's triangles.
     let stride = stride_word & 0x7FFF;
@@ -4572,7 +4190,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
 #[allow(clippy::type_complexity)]
 fn geometry(
     g: u64,
-    copies: &mut GeometryCopies,
+    copies: &mut Vec<(Arc<crate::shadow::Shadow>, u64, u64)>,
 ) -> Result<
     (
         D3D12_RAYTRACING_GEOMETRY_DESC,
@@ -4885,10 +4503,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     if decoded > 0
-        && let Some(out) = TransientUav::take(TransientKind::Decoded, decoded)
+        && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
     {
-        // (`CMAC_RT_TRANSIENT_POOL`: held by the list, back to the spares at its reset.)
-        let out = out.hold(l);
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
@@ -4962,7 +4578,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // No room for its instance array: the top level gets no host structure.
             continue;
         };
-        let Some(out) = TransientUav::take(TransientKind::Instances, u64::from(job.count) * 64).map(|out| out.hold(l))
+        let Some(out) = buffer(u64::from(job.count) * 64, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing instances")
         else {
             continue;
         };
@@ -5340,7 +4956,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let scratch = if scratch_len == 0 {
         None
     } else {
-        let Some(scratch) = TransientUav::take(TransientKind::Scratch, scratch_len).map(|scratch| scratch.hold(l)) else {
+        let Some(scratch) = buffer(scratch_len, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch") else {
             // The structures stay mapped but unbuilt this time: they are taken out.
             let mut m = map();
             for (_, k, _) in &descs {
@@ -5362,7 +4978,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // SAFETY: an open list; the post-build buffer is new, in the common state.
     unsafe { l4.ResourceBarrier(&before) };
     l.note_rt_write();
-    l.used_pipeline_static("[layer: host ray-tracing builds]");
+    l.used_pipeline("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
         write_copies(&ready.copies, l, &jobs, &writes);
@@ -5610,7 +5226,7 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
 /// one dispatch a geometry, from the geometry descriptions as the build takes them (the
 /// decoded indices and positions in place of the console's formats).
 fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, Arc<Range>)]) {
-    l.used_pipeline_static("[layer: position copies]");
+    l.used_pipeline("[layer: position copies]");
     crate::cardzones::own(l, "layer: position copies for the builds");
     copies.triangles.bind(l);
     let align = |a: u64| (a & !15, (a & 15) as u32);
@@ -8065,22 +7681,5 @@ mod live_parts_tests {
         assert!(COUNTS_BYTES >= u64::from(COUNT_DWORDS) * 4);
         assert!(COUNTS_BYTES >= 34000 + u64::from(POSITION_COUNTS) * 4);
         assert_eq!(POSITION_COUNTS_AT * 4, 34000);
-    }
-}
-
-/// vodka 0.8.1 (82200c5): 2 MiB slabs under 10 GiB of card memory, 4 MiB otherwise, and a
-/// structure over half a slab gets one of its own.
-#[cfg(test)]
-#[test]
-fn slab_size_and_dedicated_cutoff_follow_physical_vram() {
-    let gib = 1u64 << 30;
-    for (dedicated, mib) in [(0, 4), (8 * gib, 2), (10 * gib - 1, 2), (10 * gib, 4), (12 * gib, 4)] {
-        let regular = slab_size(tight_vram_for(dedicated));
-        assert_eq!(regular, mib << 20);
-        let half = regular / 2;
-        assert_eq!(slab_layout(1, regular), (256, regular, false));
-        assert_eq!(slab_layout(half, regular), (half, regular, false));
-        assert_eq!(slab_layout(half + 1, regular), (half + 256, half + 256, true));
-        assert_eq!(slab_layout(regular + 1, regular), (regular + 256, regular + 256, true));
     }
 }

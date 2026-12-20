@@ -698,12 +698,6 @@ struct Inner {
 }
 
 impl Recording {
-    /// Words handed over and not translated yet, else chunks (advisory).
-    fn remaining_work(&self) -> u64 {
-        let words = self.pending_words.load(Relaxed);
-        if words != 0 { words } else { self.handed.load(Relaxed).saturating_sub(self.translated.load(Relaxed)) }
-    }
-
     fn new(kind: u32) -> Self {
         Recording {
             kind,
@@ -898,7 +892,7 @@ impl Recording {
                         // worker handoff. Never block on READY while holding
                         // inner. The next owner sees scheduled=true and the
                         // remaining chunks untouched. Only workers may yield.
-                        if (trial || wait_help()) && worker && waiting == 0 && !inner.chunks.is_empty()
+                        if trial && worker && waiting == 0 && !inner.chunks.is_empty()
                             && early::submitting() && !self.required.load(Acquire)
                             && let Ok(mut ready) = READY.try_lock()
                             && let Some(next) = demand::handoff(&mut ready, self, largest_first())
@@ -1022,47 +1016,16 @@ fn threads() -> usize {
     {
         return n.min(MOST_THREADS);
     }
-    if let Some(n) = cores16::count(std::thread::available_parallelism().map_or(8, |n| n.get())) { return n.min(MOST_THREADS); }
-    // 2026-12-19: counted on the frame threads' processors, after vodka
-    // 0.7.7's `threads_for` (skuza-oss/vodka, GPL-3.0-or-later): 2 on six
-    // logical processors or fewer, 3 on eight, half above (at most 8). Ours
-    // gave half of every logical processor the PC has, whatever the
-    // process's affinity: 8 on four cores and eight threads of a larger
-    // processor, crowding the title's own threads.
-    threads_for(crate::frame_logical())
-}
-
-/// The translators for `logical` frame processors. Vodka 0.7.7 gives 2 to
-/// four cores of eight threads; on those (an affinity of four cores and
-/// eight threads, the city sweep, 2026-12-19) 3 scored 41.1 fps, 1% low
-/// 31.3, 0.1% low 29.8, where vodka scored 39.7, 31.0 and 29.4, 2 gave
-/// 37.2, 27.5 and 26.2, and 4 gave 41.6, 26.3 and 21.4.
-fn threads_for(logical: usize) -> usize {
-    if logical <= 6 {
-        return 2;
-    }
-    if logical <= 8 {
-        return 3;
-    }
-    (logical / 2).min(8).min(MOST_THREADS)
-}
-
-#[cfg(test)]
-mod frame_threads_tests {
-    use super::threads_for;
-
-    /// 2026-12-19: half the logical processors above eight (6 on six cores
-    /// and twelve threads: the 6C/12T A/B of vodka 225e47f measured 43.0 fps
-    /// with 6 against 40.8 with 10), 3 on eight, 2 on six or fewer.
-    #[test]
-    fn translators_follow_the_frame_processors() {
-        assert_eq!(threads_for(16), 8);
-        assert_eq!(threads_for(32), 8);
-        assert_eq!(threads_for(12), 6);
-        assert_eq!(threads_for(8), 3);
-        assert_eq!(threads_for(6), 2);
-        assert_eq!(threads_for(4), 2);
-    }
+    let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+    if let Some(n) = cores16::count(cpus) { return n.min(MOST_THREADS); }
+    // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
+    // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
+    // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores
+    // alongside the console title's threads. Half logical cores (6 on 12T, 8 on
+    // 16T+) keeps both title and translator threads off each other's cores.
+    // (From vodka 225e47f, 2026-12-10; larpcity/larp #3863 had all but two, at
+    // most 10 up to 12 logical processors and 8 above.)
+    (cpus / 2).clamp(2, 8)
 }
 
 /// The translator threads' priority: above normal, and out of Windows 11's
@@ -1117,34 +1080,9 @@ impl Drop for DemandBoost {
     }
 }
 
-/// `CMAC_THIN_LARGEST`: on by default since 2026-12-20, `0`/`off`/`false`/
-/// `no` turns it off. As in tequila (recompdev/tequila, GPL-3.0) d45889e,
-/// which put its largest-first order back on by default: a fast drive went
-/// from 52 hitches over 65 ms in about 1 min 45 s to 2 in about 55 s there,
-/// the 99th percentile from 84-133 ms to 30-40 ms (2026-12-19, i5-14600KF).
 fn largest_first() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| largest_first_from(std::env::var("CMAC_THIN_LARGEST").ok().as_deref()))
-}
-
-/// [`largest_first`] from the switch's value: on unless turned off.
-fn largest_first_from(setting: Option<&str>) -> bool {
-    !setting.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-}
-
-/// `CMAC_THIN_WAIT_HELP`: on by default since 2026-12-20, `0`/`off`/`false`/`no` turns it off.
-/// A submission waiting on its lists' translation holds the submitting count until they are
-/// done, as the required-first trial (`CMAC_REV9=demand`) does, so a worker busy on a list
-/// nobody waits for hands it back at its next chunk and takes a waited-for one: the lists are
-/// already marked required and moved to the front of [`READY`]. Off, as before, only the trial
-/// hands off, and the submitter translated the queued batch alone while workers finished
-/// unrelated lists. From tequila (recompdev/tequila, GPL-3.0) 47778a5, "waited-for lists jump
-/// ahead" (2026-12-19), where translation waits made 172 of 199 hitches; adapted to this file's
-/// required-first handoff ([`demand::handoff`]). Its submit-ahead worker wait is not taken
-/// (submit-ahead stays off).
-fn wait_help() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| largest_first_from(std::env::var("CMAC_THIN_WAIT_HELP").ok().as_deref()))
+    *ON.get_or_init(|| rev3::enabled("CMAC_THIN_LARGEST"))
 }
 
 /// 2026-12-15: Kovak 0.8.0, following Tequila 0.2.0 (GPL-3.0-or-later).
@@ -1455,52 +1393,6 @@ pub(crate) fn submitted_as(this: This) -> This {
 // regressed at 64+ queued lists. Consecutive hits now cost one comparison
 // each. A displaced Arc reuses its slot and unrelated entries stay ordered.
 fn promote_ready(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>], idle: bool) -> Option<Arc<Recording>> {
-    let moved = if pending.len() >= BURST_PROMOTE { promote_burst(ready, pending) } else { promote_scan(ready, pending) };
-    // 2026-12-15: leave the expensive head for an idle translator. Take a short
-    // job on the submitting thread. If nobody wakes, normal stealing still drains
-    // this same batch. Never move an unrelated job into the caller's slot.
-    if idle && moved > 1 {
-        WORK.notify_one();
-        ready.remove(moved - 1)
-    } else if moved > 0 {
-        ready.pop_front()
-    } else {
-        None
-    }
-}
-
-/// From this many lists in a submission the promotion is one pass over
-/// [`READY`] ([`promote_burst`]) instead of a search per list.
-const BURST_PROMOTE: usize = 16;
-
-/// [`promote_ready`]'s order in one pass: each queued, unfinished recording
-/// of the batch is ranked by its first place in `pending`, the hits go to
-/// the front in that order and every other entry keeps its order behind
-/// them. The same result as [`promote_scan`], without its search of the
-/// queue for every list of a large batch. From vodka 0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later), f226c2b (#2737, burst promotion).
-fn promote_burst(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]) -> usize {
-    let mut ranks = crate::host::FastMap::default();
-    ranks.reserve(pending.len());
-    for (rank, rec) in pending.iter().enumerate() {
-        ranks.entry(Arc::as_ptr(rec) as usize).or_insert(rank);
-    }
-    let mut slots: Vec<Option<Arc<Recording>>> = vec![None; pending.len()];
-    let mut rest = VecDeque::with_capacity(ready.len());
-    for rec in ready.drain(..) {
-        match ranks.get(&(Arc::as_ptr(&rec) as usize)) {
-            Some(&rank) if !rec.done() && slots[rank].is_none() => slots[rank] = Some(rec),
-            _ => rest.push_back(rec),
-        }
-    }
-    ready.extend(slots.into_iter().flatten());
-    let moved = ready.len();
-    ready.append(&mut rest);
-    moved
-}
-
-/// [`promote_ready`]'s order for a small batch: a search per list.
-fn promote_scan(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]) -> usize {
     let mut moved = 0;
     for rec in pending {
         if moved == ready.len() {
@@ -1516,34 +1408,16 @@ fn promote_scan(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]
         }
         moved += 1;
     }
-    moved
-}
-
-/// vodka 0.8.1 (f226c2b, #2737): the one-pass promotion orders the queue as
-/// the search per list does, duplicates and finished lists included.
-#[test]
-fn burst_promotion_matches_the_scan() {
-    let mut seed = 17usize;
-    let mut random = || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        seed >> 12
-    };
-    for n in [0, 1, 15, 16, 17, 64] {
-        let jobs: Vec<_> = (0..70)
-            .map(|i| {
-                let r = Arc::new(Recording::new(if i % 5 == 0 { 2 } else { 0 }));
-                if i % 7 == 0 {
-                    r.done.store(true, Release);
-                }
-                r
-            })
-            .collect();
-        let pending: Vec<_> = (0..n).map(|_| jobs[random() % 60].clone()).collect();
-        let mut queued = VecDeque::from(jobs[8..].to_vec());
-        queued.rotate_left(random() % 60);
-        let (mut a, mut b) = (queued.clone(), queued);
-        assert_eq!(promote_burst(&mut a, &pending), promote_scan(&mut b, &pending));
-        assert!(a.iter().map(Arc::as_ptr).eq(b.iter().map(Arc::as_ptr)));
+    // 2026-12-15: leave the expensive head for an idle translator. Take a short
+    // job on the submitting thread. If nobody wakes, normal stealing still drains
+    // this same batch. Never move an unrelated job into the caller's slot.
+    if idle && moved > 1 {
+        WORK.notify_one();
+        ready.remove(moved - 1)
+    } else if moved > 0 {
+        ready.pop_front()
+    } else {
+        None
     }
 }
 
@@ -1594,9 +1468,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     // Rev 9, 2026-12-16: vodka v0.7.5 list/thin.rs submitted. Point
     // workers at the full unfinished batch before closing the first list.
     // Only the submitting thread accesses the fronts, as in the loop below.
-    // 2026-12-20: with `CMAC_THIN_WAIT_HELP` (default on) outside the trial
-    // too, so workers hand off unwaited lists ([`wait_help`]; tequila 47778a5).
-    if trial || wait_help() {
+    if trial {
         for &l in lists {
             if is_front(l) && let Some(r) = &front(l).recording && !r.done() {
                 submitting.get_or_insert_with(early::begin);
@@ -1705,18 +1577,13 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             let claimed = if check_ready {
                 let began = rev3::start();
                 let mut ready = held(&READY);
-                // 2026-12-20. Of this batch's queued recordings, take the
-                // smallest: it ends soonest and the workers keep the larger
-                // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 823ce57
-                // and 86f9bf3 steal-smallest).
-                let pos = ready
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| pending.iter().any(|p| Arc::ptr_eq(p, r)))
-                    .min_by_key(|(_, r)| r.remaining_work())
-                    .map(|(pos, _)| pos);
-                let found = pos.and_then(|pos| ready.queue.remove(pos));
+                let mut found = None;
+                for rec in &pending {
+                    if let Some(pos) = ready.queue.iter().position(|r| Arc::ptr_eq(r, rec)) {
+                        found = ready.queue.remove(pos);
+                        break;
+                    }
+                }
                 drop(ready);
                 rev3::elapsed(Metric::LockUs, began);
                 found
@@ -1734,11 +1601,8 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             }
             check_ready = !trial;
             // All remaining recordings are actively running on `cmac-list-*`
-            // threads. 2026-12-20: nothing is sent before the whole batch is
-            // done, so sleep on the one with the most work left: waking for
-            // any other only led to sleeping again. Vodka 0.8.1
-            // (skuza-oss/vodka, GPL-3.0-or-later) 823ce57 `wait_target`.
-            let target = pending.iter().max_by_key(|r| r.remaining_work()).expect("a batch waits only with work pending");
+            // threads; wait briefly on the first one.
+            let target = &pending[0];
             let inner = held(&target.inner);
             if !target.done() {
                 // 2026-12-15: distinguish sleeping from stolen translation.
@@ -3152,17 +3016,5 @@ mod upload_tests {
         // Leaving/dropping the recording must release the pinned ref and free `Dummy`.
         list.thin.leave();
         assert!(dropped.load(Ordering::SeqCst), "pinned COM object must be released when recording ends");
-    }
-}
-
-#[cfg(test)]
-mod largest_first_tests {
-    #[test]
-    fn largest_first_is_on_unless_turned_off() {
-        assert!(super::largest_first_from(None));
-        assert!(super::largest_first_from(Some("1")));
-        for off in ["0", "off", " FALSE ", "no"] {
-            assert!(!super::largest_first_from(Some(off)), "{off}");
-        }
     }
 }

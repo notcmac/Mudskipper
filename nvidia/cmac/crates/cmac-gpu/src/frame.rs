@@ -38,63 +38,10 @@ struct Clock {
     /// The frames shown to each of the title's when the interval was set
     /// (1: no frame generation); a change sets it again (2026-12-08).
     shown: u32,
-    /// 2026-12-20. Per event kind, the start and its tick after a missed
-    /// blocking wait moved that kind's phase ([`flip_rebase`]); `None`
-    /// follows the clock's own.
-    kinds: [Option<(Instant, u64)>; 3],
 }
 
-/// 2026-12-20. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
-/// d6d5bbf), itself adapted from `recompdev/tequila` cbae3eddce (GPL-3.0):
-/// a blocking wait that missed its tick returns at once, then that event
-/// kind's next tick is a full interval away instead of a short catch-up
-/// frame. `CMAC_FLIP_REBASE=0` keeps the fixed grid.
-fn parse_flip_rebase(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| {
-        let v = v.trim();
-        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
-    })
-}
-
-fn flip_rebase() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| parse_flip_rebase(std::env::var("CMAC_FLIP_REBASE").ok().as_deref()))
-}
-
-/// 2026-12-20. `CMAC_FRAME_CATCH_UP=1` (off by default) lets a poll whose
-/// tick has passed take the latest passed tick at once, skipping any
-/// backlog, as vodka 0.8.1's LARP_FRAME_CATCH_UP (skuza-oss/vodka,
-/// GPL-3.0-or-later, 218c354, adapted from HombaGay420 in vodka#4108).
-/// By default a missed tick still needs a time-out that reaches the next.
-fn parse_catch_up(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
-}
-
-fn catch_up() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        let enabled = parse_catch_up(std::env::var("CMAC_FRAME_CATCH_UP").ok().as_deref());
-        if enabled {
-            tracing::info!("frame pacing: CMAC_FRAME_CATCH_UP=1, short waits can take the latest missed tick");
-        }
-        enabled
-    })
-}
-
-/// Whether a wait ends at once on the tick that passed: one has passed
-/// since the last wait for the kind ended, and the time-out reaches the
-/// next one (or catch-up is on).
-fn takes_missed_tick(tick: u64, last: u64, wait: Duration, limit: Duration, catch_up: bool) -> bool {
-    tick > last + 1 && (catch_up || limit >= wait)
-}
-
-/// What is left at `now` of a wait of `wait` planned at `planned_at`: the
-/// deadline is absolute, so time spent before the sleep comes off it.
-fn until_deadline(planned_at: Instant, wait: Duration, now: Instant) -> Duration {
-    planned_at.checked_add(wait).map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(now))
-}
-
-static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);static FRAME: AtomicU64 = AtomicU64::new(0);
+static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
+static FRAME: AtomicU64 = AtomicU64::new(0);
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -283,7 +230,6 @@ fn rebase(clock: &mut Option<Clock>, asked: Duration) {
         asked,
         first,
         shown,
-        kinds: [None; 3],
     });
 }
 
@@ -319,20 +265,8 @@ pub fn current() -> u64 {
 /// wait for it ended on.
 static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-fn kind_index(kind: u32) -> usize {
-    (kind as usize).min(LAST.len() - 1)
-}
-
 fn last(kind: u32) -> &'static AtomicU64 {
-    &LAST[kind_index(kind)]
-}
-
-/// After a blocking wait for `kind` that missed its tick and ended at once
-/// on `tick`: that kind's next tick is a full interval from now.
-fn rebase_kind(kind: u32, tick: u64) {
-    if let Some(c) = clock().as_mut() {
-        c.kinds[kind_index(kind)] = Some((Instant::now(), tick));
-    }
+    &LAST[(kind as usize).min(LAST.len() - 1)]
 }
 
 /// The next tick after now and after the last one a wait for `kind` ended
@@ -352,15 +286,13 @@ fn next_tick(kind: u32) -> (u64, Duration, Duration) {
         asked: SIXTIETH,
         first: 0,
         shown,
-        kinds: [None; 3],
     });
-    let (start, first) = c.kinds[kind_index(kind)].unwrap_or((c.start, c.first));
-    let elapsed = start.elapsed().as_nanos();
+    let elapsed = c.start.elapsed().as_nanos();
     let interval = c.interval;
     let interval_ns = interval.as_nanos().max(1);
     let tick =
-        (first + (elapsed / interval_ns + 1) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
-    let at = u128::from(tick - first) * interval_ns;
+        (c.first + (elapsed / interval_ns + 1) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
+    let at = u128::from(tick - c.first) * interval_ns;
     (
         tick,
         Duration::from_nanos(at.saturating_sub(elapsed) as u64),
@@ -586,10 +518,6 @@ pub(crate) extern "system" fn wait(
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
     let (mut tick, mut wait, interval) = next_tick(kind);
-    // 2026-12-20. Where the planned wait ends, as an instant: the work
-    // before the sleep (the Reflex marker, the counters) no longer moves the
-    // tick later (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9).
-    let planned_at = Instant::now();
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < interval {
@@ -602,36 +530,21 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    // (2026-12-20: or a poll, with `CMAC_FRAME_CATCH_UP=1`, [`catch_up`].)
-    if takes_missed_tick(tick, last(kind).load(Ordering::Relaxed), wait, limit, catch_up()) {
+    if limit >= wait && tick > last(kind).load(Ordering::Relaxed) + 1 {
         tick -= 1;
         wait = Duration::ZERO;
-        // 2026-12-20. And the next tick of this kind a full interval on
-        // (vodka 0.8.1, d6d5bbf; `CMAC_FLIP_REBASE=0` keeps the grid).
-        // Only after a blocking wait, as vodka 218c354 keeps it.
-        if flip_rebase() && limit >= interval {
-            rebase_kind(kind, tick);
-        }
     }
-    // 2026-12-20. End the frame's submission for Reflex before a blocking
-    // pacing wait, as vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
-    // d6d5bbf) and NVIDIA's SDK do.
-    if !origin && limit >= interval && !wait.is_zero() {
-        crate::reflex::submit_end_before_pace();
-    }
-    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
-    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
-    let timed_out = wait > limit;
-    let sleep_from = Instant::now();
-    pace_sleep(until_deadline(planned_at, wait.min(limit), sleep_from));
-    // What the wait really blocked, counted after it (vodka 0.8.1, 0e53bc9).
-    let wait_us = sleep_from.elapsed().as_micros() as u64;
+    let wait_us = wait.min(limit).as_micros() as u64;
     crate::framewaits::slept(wait_us);
     // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
-    let hr = if timed_out {
+    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
+    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
+    let hr = if wait > limit {
+        pace_sleep(limit);
         TIMEOUT
     } else {
+        pace_sleep(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
@@ -639,7 +552,7 @@ pub(crate) extern "system" fn wait(
     {
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
-        add(C::PaceUs, wait_us);
+        add(C::PaceUs, wait.min(limit).as_micros() as u64);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
@@ -649,8 +562,6 @@ pub(crate) extern "system" fn wait(
         cmac_tracy::frame_mark_named!("title frame (origin event)");
         crate::host::tick();
         crate::cardmem::pressure_tick(frame);
-        // The spill guard (tequila 5ec53af, 2026-12-20): always on.
-        crate::cardmem::spill_tick(frame);
         crate::stall::start();
         crate::reflex::submit_begin();
         if !token.is_null() {
@@ -767,53 +678,6 @@ mod timer_tests {
         assert_eq!(spin_finish_for(Some(" 450 ")), us(450));
         assert_eq!(spin_finish_for(Some("0")), Duration::ZERO);
         assert_eq!(spin_finish_for(Some("90000")), us(5000));
-    }
-
-    /// `CMAC_FLIP_REBASE` (vodka 0.8.1's LARP_FLIP_REBASE, 2026-12-20).
-    #[test]
-    fn flip_rebase_is_on_except_an_explicit_opt_out() {
-        assert!(parse_flip_rebase(None));
-        for value in ["1", "on", "true", "", "unknown"] {
-            assert!(parse_flip_rebase(Some(value)), "{value:?}");
-        }
-        for value in ["0", "off", "OFF", "false", "FALSE", " off "] {
-            assert!(!parse_flip_rebase(Some(value)), "{value:?}");
-        }
-    }
-
-    /// `CMAC_FRAME_CATCH_UP` (vodka 0.8.1's LARP_FRAME_CATCH_UP, 218c354):
-    /// only an explicit 1 lets a short poll take a passed tick.
-    #[test]
-    fn missed_ticks_with_short_timeouts_require_explicit_opt_in() {
-        let ms = Duration::from_millis;
-        for (value, enabled) in [
-            (None, false),
-            (Some("0"), false),
-            (Some("true"), false),
-            (Some(""), false),
-            (Some("1"), true),
-            (Some(" 1 "), true),
-        ] {
-            let on = parse_catch_up(value);
-            assert_eq!(on, enabled, "{value:?}");
-            // A poll (no time-out) after a tick passed.
-            assert_eq!(takes_missed_tick(2, 0, ms(1), ms(0), on), enabled);
-            // A blocking wait takes it either way; no tick passed, neither.
-            assert!(takes_missed_tick(2, 0, ms(1), ms(10), on));
-            assert!(!takes_missed_tick(1, 0, ms(1), ms(10), on));
-            assert!(!takes_missed_tick(2, 1, ms(0), ms(0), on));
-        }
-    }
-
-    /// The frame wait's deadline is absolute (vodka 0.8.1, 0e53bc9).
-    #[test]
-    fn deadlines_survive_work_before_the_sleep() {
-        let at = Instant::now();
-        let ms = Duration::from_millis;
-        assert_eq!(until_deadline(at, ms(8), at), ms(8));
-        assert_eq!(until_deadline(at, ms(8), at + ms(3)), ms(5));
-        assert_eq!(until_deadline(at, ms(8), at + ms(9)), Duration::ZERO);
-        assert_eq!(until_deadline(at, Duration::ZERO, at), Duration::ZERO);
     }
 
     #[test]

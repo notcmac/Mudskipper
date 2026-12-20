@@ -93,7 +93,7 @@ const STEP: u64 = 64 << 10;
 /// 15-38 MB free, about 90 MB back to the texture streamer, the frame rate
 /// unchanged (#5692's figures). No texture or budget is lowered: only where
 /// those chunks lie.
-pub(crate) const FIXED_TILE_HEAP: u64 = 4 << 20;
+const FIXED_TILE_HEAP: u64 = 4 << 20;
 
 /// `CMAC_FIXED_TILE_HEAPS` (default on, as vodka has it with no switch; `0` or
 /// `off`: ray tracing's tiles share the card's buffer heaps, as before):
@@ -150,55 +150,27 @@ fn small_board(vendor: u32, dedicated: u64) -> bool {
     vendor == 0x10de && (1..(9 << 30)).contains(&dedicated)
 }
 
-/// The vendor and dedicated memory of the adapter `device` was made on, asked
-/// once (0, 0 where it cannot be asked).
-fn board(device: &ID3D12Device) -> (u32, u64) {
+fn small_card_heaps(device: &ID3D12Device) -> bool {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter3, IDXGIFactory4};
-    static BOARD: std::sync::OnceLock<(u32, u64)> = std::sync::OnceLock::new();
-    *BOARD.get_or_init(|| {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !std::env::var("CMAC_TRIAL_SMALL_HEAPS").is_ok_and(|s| s == "1") {
+            return false;
+        }
         // SAFETY: query only the adapter the live device was created on.
         let desc = unsafe {
             CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
                 .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
                 .and_then(|adapter| adapter.GetDesc1())
         };
-        desc.map_or((0, 0), |d| (d.VendorId, d.DedicatedVideoMemory as u64))
-    })
-}
-
-fn small_card_heaps(device: &ID3D12Device) -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        if !std::env::var("CMAC_TRIAL_SMALL_HEAPS").is_ok_and(|s| s == "1") {
-            return false;
-        }
-        let (vendor, dedicated) = board(device);
-        let on = small_board(vendor, dedicated);
+        let on = desc.is_ok_and(|d| small_board(d.VendorId, d.DedicatedVideoMemory as u64));
         tracing::info!(active = on, "NVIDIA 32 MiB placed buffer heap trial");
         on
     })
 }
 
-/// 2026-12-20. Card heaps of buffers on a card of 12 GiB or less
-/// (`crate::texheap::compact_budget`): half the size, so a heap with a few
-/// buffers left strands half as much and empties sooner. From tequila
-/// (recompdev/tequila, GPL-3.0) 362809a ("smaller ... card buffer heaps
-/// through 12 GiB"), on as tequila has it. Tequila's cards under 10 GiB take
-/// 32 MiB ones; here those stay the opt-in trial's ([`small_card_heaps`]).
-const MEDIUM_CARD_HEAP: u64 = 64 << 20;
-
-fn medium_card_heaps(device: &ID3D12Device) -> bool {
-    crate::texheap::compact_budget(board(device).1)
-}
-
-/// The heap a piece of `len` bytes of `kind` is cut from: [`SMALL_CARD_HEAP`]
-/// with `small`, else [`MEDIUM_CARD_HEAP`] with `medium` (card heaps only).
-fn placement_size(kind: Kind, len: u64, small: bool, medium: bool) -> Option<u64> {
-    let size = match kind {
-        Kind::Card if small => SMALL_CARD_HEAP,
-        Kind::Card if medium => MEDIUM_CARD_HEAP,
-        _ => heap_size_of(kind),
-    };
+fn placement_size(kind: Kind, len: u64, small: bool) -> Option<u64> {
+    let size = if small && kind == Kind::Card { SMALL_CARD_HEAP } else { heap_size_of(kind) };
     (len != 0 && len.is_multiple_of(STEP) && len <= size.min(MOST)).then_some(size)
 }
 
@@ -446,8 +418,7 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     // 2026-12-17. Reject an unplaceable piece before reserving a retry
     // or cutting from a pool. The caller retains its committed fallback.
-    let card = kind == Kind::Card;
-    let size = placement_size(kind, len, card && small_card_heaps(device), card && medium_card_heaps(device))?;
+    let size = placement_size(kind, len, kind == Kind::Card && small_card_heaps(device))?;
     let attempt = match pools()[kind as usize].request(len, Instant::now)? {
         HeapRequest::Existing(heap, number, at) => return Some((heap, number, at)),
         HeapRequest::Grow(attempt) => attempt,
@@ -597,15 +568,9 @@ fn spare_trim_on() -> bool {
 /// takes the heap (and clears its time) or looks for another. No texture or
 /// budget is lowered; the next buffers that need it make a heap again.
 pub(crate) fn trim_idle_card_spare() {
-    // (Or while a spill past the system's budget lasts, on any card the spill
-    // guard watches: `crate::cardmem::spill_spares`, tequila 5ec53af, 2026-12-20.)
-    // (At the target through 12 GiB of budget, or at any streaming pressure,
-    // since tequila 362809a, 2026-12-20: before, under 10 GiB at the target.)
     if !spare_trim_on()
-        || !(crate::cardmem::spill_spares()
-            || crate::cardmem::pressure_level() >= 1
-            || crate::cardmem::figures()
-                .is_some_and(|f| crate::texheap::compact_budget(f.budget) && f.used >= f.target()))
+        || !crate::cardmem::tight_budget()
+        || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target())
     {
         return;
     }
@@ -893,20 +858,16 @@ mod tests {
         assert!(!small_board(0x10de, 0));
         assert!(!small_board(0x1002, 8 << 30));
         assert_eq!(piece_len(u64::MAX), None);
-        assert_eq!(placement_size(Kind::Card, MOST, false, false), Some(HEAP));
-        assert_eq!(placement_size(Kind::Card, MOST, true, false), Some(SMALL_CARD_HEAP));
-        // The trial wins over the medium heaps (tequila 362809a, 2026-12-20).
-        assert_eq!(placement_size(Kind::Card, MOST, true, true), Some(SMALL_CARD_HEAP));
-        assert_eq!(placement_size(Kind::Card, MOST, false, true), Some(MEDIUM_CARD_HEAP));
+        assert_eq!(placement_size(Kind::Card, MOST, false), Some(HEAP));
+        assert_eq!(placement_size(Kind::Card, MOST, true), Some(SMALL_CARD_HEAP));
         for invalid in [0, STEP - 1, MOST + STEP, u64::MAX] {
-            assert_eq!(placement_size(Kind::Card, invalid, true, false), None);
-            assert_eq!(placement_size(Kind::Card, invalid, false, true), None);
+            assert_eq!(placement_size(Kind::Card, invalid, true), None);
         }
         for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
-            assert_eq!(placement_size(kind, STEP, true, true), Some(HEAP));
+            assert_eq!(placement_size(kind, STEP, true), Some(HEAP));
         }
-        assert_eq!(placement_size(Kind::CardTilesFixed, FIXED_TILE_HEAP, true, true), Some(FIXED_TILE_HEAP));
-        assert_eq!(placement_size(Kind::CardTilesFixed, FIXED_TILE_HEAP + STEP, true, true), None);
+        assert_eq!(placement_size(Kind::CardTilesFixed, FIXED_TILE_HEAP, true), Some(FIXED_TILE_HEAP));
+        assert_eq!(placement_size(Kind::CardTilesFixed, FIXED_TILE_HEAP + STEP, true), None);
         let mut pool = Pool {
             heaps: vec![Some(Heap {
                 heap: 18u8, size: SMALL_CARD_HEAP, free: Free::first_taken(SMALL_CARD_HEAP, MOST), empty_since: None,

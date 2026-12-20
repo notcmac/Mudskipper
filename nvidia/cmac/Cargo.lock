@@ -217,7 +217,6 @@ dependencies = [
  "cmac-tracy",
  "larp-shader",
  "mudskipper-menu",
- "smallvec",
  "tracing",
  "windows",
  "windows-sys",

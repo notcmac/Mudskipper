@@ -33,11 +33,6 @@ pub enum Target {
     /// The driver's low latency mode (`cmac_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
-    /// NVIDIA Reflex 2 Frame Warp (`cmac_gpu::framewarp`): 0 off (the default), 1 on.
-    /// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-19.
-    FrameWarp,
-    /// The most Frame Warp turns a frame, in degrees (`cmac_gpu::framewarp::set_reach`).
-    FrameWarpReach,
     /// AMD Radeon Anti-Lag 2 (`cmac_gpu::antilag`): 0 off, 1 on. Taken in
     /// from upstream LarpCity's AMD releases (`release/amd-v1.3.1`, 2026-12-10)
     /// for cmac on an AMD card (the Mudskipper launcher's Engine choice).
@@ -48,15 +43,6 @@ pub enum Target {
     /// The upscaled picture's sharpening (`cmac_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
-    /// DLSS 5 neural rendering (`cmac_gpu::dlss::nr`): 0 off, 1 on (vodka
-    /// 0.7.7, 2026-12-19).
-    NeuralRendering,
-    /// The size the DLSS 5 model works at, as a part of each side: 1, 0.75,
-    /// 0.5 or 0.25.
-    NeuralRenderingScale,
-    /// DLSS Ray Reconstruction in place of Super Resolution
-    /// (`cmac_gpu::rr`): 0 off, 1 on (vodka 0.8.1, 2026-12-19).
-    RayReconstruction,
     /// Live exposure brightness offset in EV (`cmac_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// HDR10 output (`cmac_gpu::hdr`): 0 off, 1 on.
@@ -178,9 +164,6 @@ impl Target {
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
-            Target::NeuralRendering => Some("off"),
-            Target::NeuralRenderingScale => Some("100%"),
-            Target::RayReconstruction => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -191,8 +174,6 @@ impl Target {
             Target::StickSensitivity(_) => Some("100%"),
             Target::StickCurve(_) => Some("linear"),
             Target::Reflex => Some("on"),
-            Target::FrameWarp => Some("off"),
-            Target::FrameWarpReach => Some("1.9"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
@@ -222,14 +203,9 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
-            | Target::FrameWarp
-            | Target::FrameWarpReach
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
-            | Target::NeuralRendering
-            | Target::NeuralRenderingScale
-            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -661,9 +637,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), DittoSR (its folder dittosr beside cmac.exe, or CMAC_DITTOSR_PATH) or Intel XeSS (libxess.dll from the XeSS add-on in Ready Check, or CMAC_XESS_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside cmac.exe, or CMAC_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("xess", 4.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
         when: When::Reset,
         env: Some("CMAC_UPSCALER"),
     },
@@ -754,43 +730,6 @@ pub const SETTINGS: &[Setting] = &[
     // (LarpCity's v1.3.1 HDR rows, hdr, hdr_paper_white and hdr_peak_nits,
     // are left out in the merge of 2026-12-09: HDR stays removed on both
     // engines, Round 5 R5-5, 2026-12-07. cmac_gpu::hdr::ask_* do nothing.)
-    // DLSS 5 neural rendering (vodka 0.7.7, skuza-oss/vodka,
-    // GPL-3.0-or-later, 2026-12-19): the owner, "we need all optional
-    // stuff in the settings both launcher and f1 menu to enable it".
-    Setting {
-        key: "neural_rendering",
-        page: Page::Picture,
-        label: "Neural Rendering (DLSS 5)",
-        about: "Experimental, off by default. NVIDIA's DLSS 5 model redraws the finished picture. Needs DLSS upscaling and the DLSS 5 component from Ready Check. RTX 50 uses NVIDIA's signed model; RTX 20, 30 and 40 use the community openNR build. Costs frame rate.",
-        target: Target::NeuralRendering,
-        choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Now,
-        env: None,
-    },
-    Setting {
-        key: "neural_rendering_scale",
-        page: Page::Picture,
-        label: "Neural Rendering resolution",
-        about: "The size DLSS 5's model works at. Lower is faster but loses fine detail; the picture's own size stays the same.",
-        target: Target::NeuralRenderingScale,
-        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
-        when: When::Now,
-        env: None,
-    },
-    // DLSS Ray Reconstruction (vodka 0.8.1, skuza-oss/vodka,
-    // GPL-3.0-or-later, `crates/larp-game/src/settings.rs`, 2026-12-19): the
-    // owner, "Ray reconstruction should already be in there because that
-    // was an optional add-on". Off by default, as there.
-    Setting {
-        key: "ray_reconstruction",
-        page: Page::Picture,
-        label: "Ray Reconstruction",
-        about: "Uses DLSS to clean up noise and shimmer in ray-traced reflections, shadows and lighting. Needs DLSS upscaling, ray tracing on, a GeForce RTX card and the DLSS Ray Reconstruction component from Ready Check. Uses more video memory.",
-        target: Target::RayReconstruction,
-        choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Now,
-        env: Some("CMAC_RR"),
-    },
     Setting {
         key: "frame_generation",
         page: Page::Picture,
@@ -820,29 +759,6 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("CMAC_REFLEX"),
-    },
-    // NVIDIA Reflex 2 Frame Warp and its reach, from vodka 0.8.1 (skuza-oss/vodka,
-    // GPL-3.0-or-later; 2026-12-19): off by default, as there. Settings only (no
-    // switch of its own), as there; the reach's `CMAC_FRAME_WARP_MAX_DEG` wins.
-    Setting {
-        key: "frame_warp",
-        page: Page::Picture,
-        label: "Reflex 2 Frame Warp",
-        about: "Warps the last frame to your latest mouse or stick movement just before it's shown, so aiming feels more responsive. Needs Reflex. RTX cards with the Frame Warp add-on; pauses while frame generation is on.",
-        target: Target::FrameWarp,
-        choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Now,
-        env: None,
-    },
-    Setting {
-        key: "frame_warp_reach",
-        page: Page::Picture,
-        label: "Frame Warp reach",
-        about: "The most Frame Warp may turn a frame, in degrees (less in third person, in vehicles and at low frame rates). Above 1.9 the screen's edges can smear.",
-        target: Target::FrameWarpReach,
-        choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
-        when: When::Now,
-        env: Some("CMAC_FRAME_WARP_MAX_DEG"),
     },
     // AMD Anti-Lag 2 (upstream LarpCity's AMD releases, 2026-12-10): off by
     // default; on an NVIDIA card or a driver without it, a no-op that says so.

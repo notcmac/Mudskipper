@@ -1261,17 +1261,6 @@ impl Hub {
             // Shape gameplay before the keyboard and mouse are merged.
             sticks::apply(&mut pads, scripted, crate::mousehook::pad_gameplay);
         }
-        // Reflex 2 Frame Warp (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later;
-        // 2026-12-19): no warp while the menu or the pipelines hold the input; the
-        // seat and the shaped right stick, for its aim prediction.
-        cmac_gpu::framewarp::set_menu_locked(blocked);
-        if cmac_gpu::framewarp::active() {
-            cmac_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
-            if !blocked {
-                let (rx, ry) = pads[0].map_or((0.0, 0.0), |p| (p.right_x, p.right_y));
-                cmac_gpu::framewarp::record_stick(rx, ry);
-            }
-        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);
@@ -1418,18 +1407,10 @@ impl State {
 /// the launcher), so SDL always won. `CMAC_DS_TRIGGERS=0` (or
 /// `CMAC_DUALSENSE=0`) keeps SDL for such a pad, as before.
 fn host() -> Box<dyn Source> {
-    // 2026-12-20: whether or not a PlayStation pad is connected yet. Chosen once,
-    // at the start, SDL held a DualSense plugged in after it for the whole run,
-    // and the triggers stayed dead (the owner: "TRIGGER HAPTICS ARE OFF AGAIN ...
-    // they should alwasy be on"; the 18:07 run's pad came 70 s in). Our reader
-    // scans for pads every `SCAN` and reads Xbox pads through XInput; a pad only
-    // SDL knows (Switch, generic) wants `CMAC_DUALSENSE=0`, the launcher's
-    // "PlayStation input: SDL".
     #[cfg(windows)]
-    if playstation::hooks_enabled() {
+    if playstation::hooks_enabled() && playstation::present() {
         tracing::info!(
-            connected = playstation::present(),
-            "host pads: PlayStation pads are read from HID for their adaptive triggers and light bar, not SDL, also when plugged in later (CMAC_DS_TRIGGERS=0 uses SDL)"
+            "host pads: a PlayStation pad is connected: read from HID for its adaptive triggers and light bar, not SDL (CMAC_DS_TRIGGERS=0 uses SDL)"
         );
         return Box::new(host::Host::default());
     }

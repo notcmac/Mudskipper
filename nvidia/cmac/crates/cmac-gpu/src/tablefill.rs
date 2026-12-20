@@ -260,43 +260,24 @@ impl Persistent {
         self.writes.get(i as usize).map_or(0, |w| w.load(Ordering::Acquire))
     }
 
-    /// Whether `[dst, end)` can meet a table at all.
-    #[inline]
-    fn near(&self, dst: u64, end: u64) -> bool {
-        end > self.low && dst < self.high
-    }
-
-    /// The tables `[dst, end)` meets. They are disjoint: from the last that
-    /// begins at or before `dst`.
-    fn met(&self, dst: u64, end: u64) -> impl Iterator<Item = &Table> {
-        let from = self.tables.partition_point(|t| t.start <= dst).saturating_sub(1);
-        self.tables[from..].iter().take_while(move |t| t.start < end).filter(move |t| t.end > dst)
-    }
-
     /// The device wrote the view descriptors `[dst, dst + len)` (bytes): each
     /// persistent table it meets has its count of writes moved.
-    ///
-    /// 2026-12-20. Asked for every view the title makes: the range test stays
-    /// inline and the search sits in [`Self::moved`], as vodka 0.8.1
-    /// (skuza-oss/vodka, GPL-3.0-or-later) aba9afc has it.
-    #[inline]
     fn written(&self, dst: u64, len: u64) {
         if len == 0 {
             return;
         }
         let end = dst.saturating_add(len);
-        if self.near(dst, end) {
-            self.moved(dst, end);
+        if end <= self.low || dst >= self.high {
+            return;
         }
-    }
-
-    /// Moves the count of writes of each table `[dst, end)` meets.
-    #[inline(never)]
-    fn moved(&self, dst: u64, end: u64) {
-        for t in self.met(dst, end) {
-            // Release pairs with `Acquire` in `writes` so table readers
-            // observe descriptor writes committed before the bump.
-            self.writes[t.index as usize].fetch_add(1, Ordering::Release);
+        // Tables are disjoint: from the last that begins at or before `dst`.
+        let from = self.tables.partition_point(|t| t.start <= dst).saturating_sub(1);
+        for t in self.tables[from..].iter().take_while(|t| t.start < end) {
+            if t.end > dst {
+                // Release pairs with `Acquire` in `writes` so table readers
+                // observe descriptor writes committed before the bump.
+                self.writes[t.index as usize].fetch_add(1, Ordering::Release);
+            }
         }
     }
 }
@@ -361,33 +342,28 @@ pub(crate) fn writes(i: u32) -> u64 {
 /// Nothing is done outside a rewrite, and there is none unless list calls are
 /// written down (`CMAC_DEFER_LISTS`). From larpcity/larp #3863 (happyrain01,
 /// Jonas G. Morsch), as in vodka a6ec222 (2026-12-10).
-///
-/// 2026-12-20. Asked for every view the title makes, nearly all outside a
-/// rewrite: only the thread's flag is read inline, the search sits in a
-/// function of its own (vodka 0.8.1 aba9afc, GPL-3.0-or-later).
-#[inline]
 pub(crate) fn will_write(dst: u64, len: u64) {
-    if crate::list::tables_rewriting() {
-        rewrite_will_write(dst, len);
+    if !crate::list::tables_rewriting() {
+        return;
     }
-}
-
-/// [`will_write`] on a thread that rewrites a global table.
-#[inline(never)]
-fn rewrite_will_write(dst: u64, len: u64) {
     // Read now if no draw has yet: else a run's first rewrite takes no lock.
     let Some(p) = persistent() else {
         return;
     };
     let end = dst + len;
-    if p.near(dst, end) {
-        p.met(dst, end).for_each(|t| crate::list::table_writing(t.index));
+    if end <= p.low || dst >= p.high {
+        return;
+    }
+    let from = p.tables.partition_point(|t| t.start <= dst).saturating_sub(1);
+    for t in p.tables[from..].iter().take_while(|t| t.start < end) {
+        if t.end > dst {
+            crate::list::table_writing(t.index);
+        }
     }
 }
 
 /// The device wrote the view descriptors `[dst, dst + len)` (bytes): each
 /// persistent table it meets has its count of writes moved.
-#[inline]
 pub(crate) fn written(dst: u64, len: u64) {
     if let Some(p) = PERSISTENT.get() {
         p.written(dst, len);

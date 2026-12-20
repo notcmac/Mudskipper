@@ -207,9 +207,6 @@ pub(crate) fn init() {
         if !backend_streamline() {
             return;
         }
-        // The DLSS INT8 runtime before Streamline starts NGX (vodka 0.7.7's
-        // `init`, 2026-12-19).
-        crate::streamline::load_dlss_int8();
         match load_and_init() {
             Ok(()) => {}
             Err(why) => {
@@ -236,17 +233,8 @@ fn load_and_init() -> Result<(), String> {
     let loaded = load(&path)?;
     let _ = SL.set(loaded);
     let sl = SL.get().ok_or("Streamline was loaded twice")?;
-    let (model, extra) = crate::dlss::search_folders();
-    let dlss_dir = model.map(PathBuf::from).filter(|d| d.is_dir());
-    let mut search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
-    // NGX keeps the folders of its first init, and Streamline's comes first:
-    // DLSS 5's, Frame Warp's and Ray Reconstruction's folders go here too, or
-    // NGX never finds their runtimes (`crate::dlss::search_folders`, 2026-12-19).
-    for folder in extra.into_iter().map(PathBuf::from).filter(|d| d.is_dir()) {
-        if !search_dirs.iter().any(|d| same_path(d, &folder)) {
-            search_dirs.push(folder);
-        }
-    }
+    let dlss_dir = crate::dlss::model_folder().map(PathBuf::from).filter(|d| d.is_dir());
+    let search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
     let wide_dirs: Vec<Vec<u16>> = search_dirs.iter().map(|p| wide(p)).collect();
     let paths: Vec<*const u16> = wide_dirs.iter().map(|w| w.as_ptr()).collect();
     let log_dir = std::env::var_os("CMAC_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
@@ -833,72 +821,6 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-
-/// Reflex 2 Frame Warp's distortion field under DLSS-G (`crate::framewarp::field`;
-/// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, its `streamline_frame`), adapted:
-/// recorded on the host's present list ([`record_field`]) and tagged with this
-/// present's inputs ([`before_present`]).
-struct WarpField {
-    field: Option<crate::framewarp::field::Field>,
-    /// Recorded for the present about to be made.
-    recorded: bool,
-    /// DLSS-G refused it, or it could not be made: not tried again until a resize.
-    refused: bool,
-}
-
-static WARP_FIELD: Mutex<WarpField> = Mutex::new(WarpField { field: None, recorded: false, refused: false });
-
-fn warp_field() -> std::sync::MutexGuard<'static, WarpField> {
-    WARP_FIELD.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// DLSS-G refused the distortion field (until a resize).
-pub(crate) fn field_refused() -> bool {
-    warp_field().refused
-}
-
-/// Records the distortion field from `rendered` (the frame's view) to
-/// `target` (the warp's) on `list`, for the present about to be made in a
-/// window of `window`. After the first warp a still frame writes a zero field,
-/// never the rotation before it. The field to hold until the list has run,
-/// if one was recorded.
-pub(crate) fn record_field(
-    device: &ID3D12Device,
-    list: &ID3D12GraphicsCommandList,
-    window: [u32; 2],
-    rendered: &crate::dlssfg::View,
-    target: Option<&crate::dlssfg::View>,
-    mvec_scale: [f32; 2],
-) -> Option<crate::framewarp::field::Field> {
-    let mut slot = warp_field();
-    slot.recorded = false;
-    if slot.refused || (target.is_none() && slot.field.is_none()) {
-        return None;
-    }
-    // Keep the old identity alive across replacement so its address cannot
-    // be recycled by the new allocation.
-    let old = slot.field.as_ref().map(|f| f.texture.clone());
-    if let Err(error) = crate::framewarp::field::Field::ensure(&mut slot.field, device, window) {
-        tracing::warn!(%error, "frame warp: could not create the DLSS-G distortion field");
-        slot.refused = true;
-        crate::framewarp::note(crate::framewarp::WarpState::FieldRefused);
-        return None;
-    }
-    crate::framewarp::tag_new(old.as_ref(), slot.field.as_ref().map(|f| &f.texture), |texture| {
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
-        crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, texture);
-    });
-    drop(old);
-    let field = slot.field.clone()?;
-    if !field.record(list, rendered, target.unwrap_or(rendered), mvec_scale) {
-        slot.refused = true;
-        crate::framewarp::note(crate::framewarp::WarpState::FieldRefused);
-        tracing::warn!("frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize");
-        return None;
-    }
-    slot.recorded = true;
-    Some(field)
-}
 static FG_PER: AtomicU32 = AtomicU32::new(1);
 static FG_STATUS: AtomicU32 = AtomicU32::new(0);
 static TAGGED: AtomicU64 = AtomicU64::new(0);
@@ -960,8 +882,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
-    let field_recorded = std::mem::take(&mut warp_field().recorded);
-    let mut kept_field: Option<crate::framewarp::field::Field> = None;
     let tagged = inputs.as_ref().is_some_and(|f| {
         let constants = f.constants(previous_sizes != sizes);
         // SAFETY: constants for this frame and viewport.
@@ -979,40 +899,17 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         // gets a halo in the generated frames (a 2560x1440 swap chain on a
         // 3440x1440 monitor: each vector 1.34x too wide).
         let picture = picture_in(crate::planes::aspect_viewport(size), size);
-        let mut tags = vec![
+        let tags = [
             abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
             abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
             abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
         ];
-        // Frame Warp's distortion field, where the host's present list
-        // recorded one for this present (vodka 0.8.1 0e53bc9 and its
-        // `streamline_frame`): DLSS-G pairs the warped picture with these
-        // unwarped depth and motion vectors through it.
-        let field = warp_field().field.clone().filter(|_| field_recorded);
-        let mut field_resource = field.as_ref().map(|f| abi::Resource::texture(f.texture.as_raw(), crate::framewarp::field::REST.0 as u32));
-        if let (Some(field), Some(resource)) = (&field, field_resource.as_mut()) {
-            tags.push(abi::ResourceTag::new(
-                resource,
-                abi::BUFFER_BIDIRECTIONAL_DISTORTION_FIELD,
-                abi::VALID_UNTIL_PRESENT,
-                abi::Extent::sized(field.size),
-            ));
-        }
         // SAFETY: tags of live textures of ours in their state of rest;
         // the lists that wrote them were submitted before this present.
         let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
         if code != 0 {
             once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
-            if field.is_some() {
-                // As vodka: a field recorded but not taken is not tried again until a resize.
-                warp_field().refused = true;
-                crate::framewarp::note(crate::framewarp::WarpState::FieldRefused);
-                tracing::warn!("frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize");
-            }
             return false;
-        }
-        if let Some(field) = field {
-            kept_field = Some(field);
         }
         once!(
             info,
@@ -1039,9 +936,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-    if let Some(field) = kept_field {
-        state.kept.push(Box::new(field));
-    }
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         let keep_limit = kept_limit(buffers());
@@ -1077,12 +971,6 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         // 2026-12-11: DLSS-G's eWarnOutOfVRAM (39) is a filled state, not a failure: the most it generates
         // is read from it too, instead of falling to one frame (vodka 901ec6c, its v0.5.4 hotfix; vodka issue #205).
         state.most = if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM { s.num_frames_to_generate_max.max(1) } else { 1 };
-        // The MFG Unlocker generates up to 4x whatever DLSS-G reports here
-        // (vodka 0.7.7's `dlssfg`, its #198; 2026-12-19): a count it refuses
-        // is still stepped down below.
-        if crate::streamline::mfg_unlocker_loaded() {
-            state.most = state.most.max(3);
-        }
         tracing::info!(most = state.most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
     }
     // Held to what DLSS-G took before, where it refused more ([`step_down`];
@@ -1235,13 +1123,6 @@ pub(crate) fn dlssg_vsync_supported() -> Option<bool> {
 pub(crate) fn resizing() {
     if !live() {
         return;
-    }
-    {
-        // A new size makes a new field; a refusal is tried again (vodka 0.8.1).
-        let mut slot = warp_field();
-        slot.field = None;
-        slot.recorded = false;
-        slot.refused = false;
     }
     let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());

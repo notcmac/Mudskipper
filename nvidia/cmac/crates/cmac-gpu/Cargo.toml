@@ -21,9 +21,6 @@ cmac-pipeline.workspace = true
 cmac-shader.workspace = true
 # (2026-12-18: vodka 0.7.7's translator, `src/vodka077.rs`, `CMAC_SHADER_TRANSLATOR=vodka077`.)
 larp-shader.workspace = true
-# (2026-12-20: inline lists on the submission path, as vodka 0.8.1 d0456a4; the
-# version Cargo.lock already pins.)
-smallvec = "1.16"
 # (`Win32_System_Diagnostics_ToolHelp`: the driver compiler threads' priority,
 # `CMAC_THROTTLE_NV_COMPILER`, `pipeline/make.rs`; from vodka abd2817, 2026-12-10.)
 # (`Win32_Storage_FileSystem`: the free space a page file can grow into, the

@@ -33,14 +33,6 @@ struct Fence {
     /// Signalled whenever [`set`] publishes a new fence value so null-event
     /// blocking callers of `SetEventOnCompletion` wake without lost signals.
     changed: Condvar,
-    /// The highest value a queue `Signal` of the title's asked this fence for
-    /// ([`asked`]). A null-event wait for a value at or below it is met by
-    /// that signal's [`set`] (the relay sets it once the flights before it
-    /// have landed), so it need not settle every flight in the air. From
-    /// tequila (recompdev/tequila, GPL-3.0) 115680e, 2026-12-19. Our fence
-    /// value never goes back (`set` takes the greater), so unlike there
-    /// nothing lowers it.
-    asked: AtomicU64,
     /// Null-event callers inside the wait on `changed`, so tests can tell
     /// when a waiter has blocked. Changed only while holding `waiters`.
     #[cfg(test)]
@@ -66,7 +58,6 @@ pub(crate) extern "system" fn create(
         flags,
         waiters: Mutex::new(Vec::new()),
         changed: Condvar::new(),
-        asked: AtomicU64::new(0),
         #[cfg(test)]
         blocked: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -184,115 +175,25 @@ extern "system" fn completed(this: This) -> u64 {
 pub(crate) fn value(this: This) -> u64 {
     fence(this).value.load(Ordering::Acquire)
 }
-/// A queue of the title's was asked to signal `this` to `value`
-/// (`crate::framewaits::signalled`, before the call may be held, sent ahead
-/// or put behind flights): whatever happens to it, it reaches [`set`].
-/// From tequila (recompdev/tequila, GPL-3.0) 115680e.
-pub(crate) fn asked(this: This, value: u64) {
-    fence(this).asked.fetch_max(value, Ordering::AcqRel);
-}
-
-/// Whether a queue signal asked for covers `value` (tests elsewhere).
-#[cfg(test)]
-pub(crate) fn covers(this: This, value: u64) -> bool {
-    fence(this).signal_coming(value)
-}
-
-/// How long a null-event wait spins on the value before it settles or
-/// sleeps: a readback whose copy is about to land costs no sleep and wake
-/// (tequila 115680e).
-const NULL_EVENT_SPIN: std::time::Duration = std::time::Duration::from_micros(20);
-
-/// The slices a covered null-event wait sleeps in; after
-/// [`NULL_EVENT_COVERED_MOST`] of covered waiting the flights are settled
-/// all the same (our guard: a signal held behind a wait that is never met
-/// would otherwise leave the waiter where the old settle-first wait was).
-const NULL_EVENT_SLICE: std::time::Duration = std::time::Duration::from_millis(2);
-const NULL_EVENT_COVERED_MOST: std::time::Duration = std::time::Duration::from_millis(250);
-
-/// Spins with `PAUSE` until `ready` holds or `budget` has passed; whether
-/// it held (tequila 115680e).
-pub(crate) fn spin_until(mut ready: impl FnMut() -> bool, budget: std::time::Duration) -> bool {
-    let start = std::time::Instant::now();
-    loop {
-        if ready() {
-            return true;
-        }
-        if start.elapsed() >= budget {
-            return false;
-        }
-        for _ in 0..32 {
-            std::hint::spin_loop();
-        }
-    }
-}
-
 impl Fence {
-    /// Whether a queue signal of the title's already covers `value`: its
-    /// [`set`] wakes the waiter without anything else in the air settled.
-    fn signal_coming(&self, value: u64) -> bool {
-        self.asked.load(Ordering::Acquire) >= value
-    }
-
     /// Blocks until `self.value` reaches at least `value` (`SetEventOnCompletion`
-    /// with a null event handle). When `value` has not been reached yet,
-    /// invokes `drain` once (calls still queued ahead go to the queues),
-    /// spins briefly ([`NULL_EVENT_SPIN`]), and invokes `settle` (every
-    /// flight in the air landed) only when no queue signal covers `value`
-    /// ([`Fence::signal_coming`]): a value moved by a write or a CPU signal.
-    /// A wait a queue signal covers sleeps only until that signal's [`set`],
-    /// not until the flights sent after it land too: a CPU readback wait
-    /// (a scope's or binoculars' zoom) stood behind all work sent since,
-    /// frame times 3-4x there. From tequila (recompdev/tequila, GPL-3.0)
-    /// 115680e, 2026-12-19. Neither closure runs holding `self.waiters`; the
-    /// wait is on `self.changed` under `self.waiters` so signals from
-    /// [`set`] cannot be lost.
-    fn wait_null_event_with(&self, value: u64, drain: impl FnOnce(), settle: impl FnOnce()) -> HRESULT {
+    /// with a null event handle). Invokes `settle` once without holding
+    /// `self.waiters` when `value` has not been reached yet, then waits on
+    /// `self.changed` under `self.waiters` so signals from [`set`] cannot be lost.
+    fn wait_null_event_with(&self, value: u64, settle: impl FnOnce()) -> HRESULT {
         if self.value.load(Ordering::Acquire) >= value {
             return S_OK;
         }
-        drain();
-        if spin_until(|| self.value.load(Ordering::Acquire) >= value, NULL_EVENT_SPIN) {
-            return S_OK;
-        }
-        let mut settle = Some(settle);
-        if !self.signal_coming(value)
-            && let Some(settle) = settle.take()
-        {
-            settle();
-        }
-        let began = std::time::Instant::now();
-        let mut waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        settle();
+        let waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(test)]
         self.blocked.fetch_add(1, Ordering::Relaxed);
-        loop {
-            if settle.is_none() {
-                waiters = self
-                    .changed
-                    .wait_while(waiters, |_| self.value.load(Ordering::Acquire) < value)
-                    .unwrap_or_else(|e| e.into_inner());
-                break;
-            }
-            let (guard, slept) = self
-                .changed
-                .wait_timeout_while(waiters, NULL_EVENT_SLICE, |_| self.value.load(Ordering::Acquire) < value)
-                .unwrap_or_else(|e| e.into_inner());
-            waiters = guard;
-            if !slept.timed_out() {
-                break;
-            }
-            if began.elapsed() >= NULL_EVENT_COVERED_MOST
-                && let Some(settle) = settle.take()
-            {
-                // Settled without holding `waiters`, as before.
-                drop(waiters);
-                settle();
-                waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-            }
-        }
+        let _waiters = self
+            .changed
+            .wait_while(waiters, |_| self.value.load(Ordering::Acquire) < value)
+            .unwrap_or_else(|e| e.into_inner());
         #[cfg(test)]
         self.blocked.fetch_sub(1, Ordering::Relaxed);
-        drop(waiters);
         S_OK
     }
 }
@@ -301,27 +202,17 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     let _zone = cmac_tracy::zone!("fence: SetEventOnCompletion");
     let fence = fence(this);
     if event.is_null() {
-        // With submissions sent to the card and not waited for
-        // (`crate::host::late`) the signal may still be queued ahead
-        // (drained), or behind flights: those are settled only when no queue
-        // signal covers the value; otherwise the relay's landing of the
-        // flights before the signal sets it (tequila 115680e).
-        let late = crate::host::late();
-        return fence.wait_null_event_with(
-            value,
-            || {
-                if late {
-                    // `CMAC_SUBMIT_AHEAD`: what is queued for `cmac-submit-ahead`
-                    // is sent first (vodka c0014e1, GPL-3.0-or-later; 2026-12-11).
-                    crate::submitahead::drain(crate::submitahead::Drain::Fence);
-                }
-            },
-            || {
-                if late {
-                    crate::host::settle_for_fence();
-                }
-            },
-        );
+        return fence.wait_null_event_with(value, || {
+            // With submissions sent to the card and not waited for
+            // (`crate::host::late`) the signal may be behind them: settle
+            // them without holding `fence.waiters` before blocking.
+            if crate::host::late() {
+                // `CMAC_SUBMIT_AHEAD`: what is queued for `cmac-submit-ahead`
+                // is sent first (vodka c0014e1, GPL-3.0-or-later; 2026-12-11).
+                crate::submitahead::drain(crate::submitahead::Drain::Fence);
+                crate::host::settle_for_fence();
+            }
+        });
     }
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     if fence.value.load(Ordering::Acquire) >= value {
@@ -553,7 +444,7 @@ mod tests {
         let f = Arc::new(TestFence::new(0));
         let settle_calls = AtomicUsize::new(0);
         let ptr = f.ptr();
-        let hr = fence(ptr).wait_null_event_with(7, || {}, || {
+        let hr = fence(ptr).wait_null_event_with(7, || {
             settle_calls.fetch_add(1, Ordering::Relaxed);
             set(ptr, 7);
         });
@@ -568,85 +459,12 @@ mod tests {
             let signaller = std::thread::spawn(move || {
                 set(f_s.ptr(), target);
             });
-            let hr = fence(f.ptr()).wait_null_event_with(target, || {}, || {
+            let hr = fence(f.ptr()).wait_null_event_with(target, || {
                 std::thread::yield_now();
             });
             assert_eq!(hr, S_OK);
             signaller.join().unwrap();
         }
-    }
-
-    #[test]
-    fn null_event_covered_by_a_queue_signal_waits_for_it_without_settling() {
-        // tequila 115680e: the scope's readback. The title signalled 5 on a
-        // queue, the signal sits behind flights, and the CPU waits for it:
-        // only that signal's `set` is waited for.
-        let f = Arc::new(TestFence::new(0));
-        asked(f.ptr(), 5);
-        let drained = AtomicUsize::new(0);
-        let f_s = Arc::clone(&f);
-        let signaller = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
-            set(f_s.ptr(), 5);
-        });
-        let hr = fence(f.ptr()).wait_null_event_with(
-            5,
-            || {
-                drained.fetch_add(1, Ordering::Relaxed);
-            },
-            || panic!("settled every flight for a value a queue signal covers"),
-        );
-        assert_eq!(hr, S_OK);
-        assert_eq!(drained.load(Ordering::Relaxed), 1);
-        assert_eq!(value(f.ptr()), 5);
-        signaller.join().unwrap();
-    }
-
-    #[test]
-    fn null_event_settles_when_no_queue_signal_covers_the_value() {
-        let f = TestFence::new(0);
-        asked(f.ptr(), 4);
-        let settled = AtomicUsize::new(0);
-        let ptr = f.ptr();
-        let hr = fence(ptr).wait_null_event_with(6, || {}, || {
-            settled.fetch_add(1, Ordering::Relaxed);
-            set(ptr, 6);
-        });
-        assert_eq!(hr, S_OK);
-        assert_eq!(settled.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn a_covered_wait_left_waiting_settles_after_a_while() {
-        let f = TestFence::new(0);
-        asked(f.ptr(), 9);
-        let settled = AtomicUsize::new(0);
-        let ptr = f.ptr();
-        let hr = fence(ptr).wait_null_event_with(9, || {}, || {
-            settled.fetch_add(1, Ordering::Relaxed);
-            set(ptr, 9);
-        });
-        assert_eq!(hr, S_OK);
-        assert_eq!(settled.load(Ordering::Relaxed), 1);
-        assert!(covers(ptr, 9) && !covers(ptr, 10));
-    }
-
-    #[test]
-    fn null_event_met_by_the_drain_neither_settles_nor_sleeps() {
-        let f = TestFence::new(0);
-        asked(f.ptr(), 3);
-        let ptr = f.ptr();
-        let hr = fence(ptr).wait_null_event_with(3, || set(ptr, 3), || panic!("settled a value already met"));
-        assert_eq!(hr, S_OK);
-    }
-
-    #[test]
-    fn spin_until_ends_at_the_budget() {
-        let began = std::time::Instant::now();
-        assert!(!spin_until(|| false, NULL_EVENT_SPIN));
-        let took = began.elapsed();
-        assert!(took >= NULL_EVENT_SPIN && took < Duration::from_millis(250), "{took:?}");
-        assert!(spin_until(|| true, NULL_EVENT_SPIN));
     }
 
     #[test]

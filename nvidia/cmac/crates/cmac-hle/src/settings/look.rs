@@ -87,44 +87,24 @@ const CHEAT_SECTIONS: [(&str, &[usize]); 4] = [
 /// Mudskipper's F1 menu items ported into cmac's menu, one menu on both
 /// engines): the row's key, as Mudskipper's (`menu.tool.<key>.*` words, shared
 /// by both engines' catalog), in Mudskipper's Tools tab's order.
-// (`addons` since 2026-12-19: the add-on data packs mounted for this run,
-// `crate::modules::addon_data`; shown, and pressed to list them in the log.)
-const TOOL_ROWS: [&str; 5] = ["counters", "vram", "recording", "pipelines", "addons"];
+const TOOL_ROWS: [&str; 4] = ["counters", "vram", "recording", "pipelines"];
 
 /// The Tools tab's sections from Mudskipper's (indices into [`TOOL_ROWS`]),
 /// before the tab's own rows.
-const TOOL_SECTIONS: [(&str, &[usize]); 4] = [
-    ("menu.section.telemetry", &[0, 1]),
-    ("menu.section.recording", &[2]),
-    ("menu.section.caches", &[3]),
-    ("menu.section.addon_data", &[4]),
-];
+const TOOL_SECTIONS: [(&str, &[usize]); 3] =
+    [("menu.section.telemetry", &[0, 1]), ("menu.section.recording", &[2]), ("menu.section.caches", &[3])];
 
-/// A Tools row's button: what pressing it does now (the add-on data row:
-/// how many packs this run reads).
-fn tool_button(i: usize) -> String {
+/// A Tools row's button: what pressing it does now.
+fn tool_button(i: usize) -> &'static str {
     match TOOL_ROWS[i] {
-        "recording" if cmac_gpu::overlay::record::recording() => t("menu.tool.recording.stop").to_owned(),
-        "recording" => t("menu.tool.recording.start").to_owned(),
-        "addons" => match crate::modules::addon_data::mounted().len() {
-            0 => t("menu.tool.addons.none").to_owned(),
-            n => cmac_core::i18n::format("menu.tool.addons.count", &[&n]),
-        },
+        "recording" if cmac_gpu::overlay::record::recording() => t("menu.tool.recording.stop"),
+        "recording" => t("menu.tool.recording.start"),
         key => cmac_core::i18n::text(match key {
             "counters" => "menu.tool.counters.button",
             "vram" => "menu.tool.vram.button",
             _ => "menu.tool.pipelines.button",
-        })
-        .to_owned(),
+        }),
     }
-}
-
-/// The add-on data packs this run reads, a line each (the row's help).
-fn addon_lines() -> Vec<String> {
-    crate::modules::addon_data::mounted()
-        .into_iter()
-        .map(|(name, files, replaces)| cmac_core::i18n::format("menu.tool.addons.pack", &[&name, &files, &replaces]))
-        .collect()
 }
 
 /// Presses a Tools row's button: what it wrote, as the foot's note ("... —
@@ -138,16 +118,6 @@ fn press_tool(i: usize) -> Option<String> {
         }
         "counters" => cmac_gpu::menutools::log_counters(),
         "vram" => cmac_gpu::menutools::log_video_memory(),
-        "addons" => {
-            let lines = addon_lines();
-            if lines.is_empty() {
-                tracing::info!("add-on data: no pack mounted this run");
-            }
-            for line in lines {
-                tracing::info!("add-on data: {line}");
-            }
-            true
-        }
         _ => cmac_gpu::menutools::save_pipelines(),
     };
     done.then(|| cmac_core::i18n::format("menu.tool.written", &[&label]))
@@ -421,41 +391,9 @@ fn shown_key(key: &str) -> bool {
                 })
         });
     }
-    // 2026-12-19, the components audit: each optional component's row only
-    // where it is installed (a saved choice stays reachable so it can be
-    // cleared): Streamline's folder for its backend, the third-party MFG
-    // Unlocker, the DLSS INT8 runtime; and Reflex 2 Frame Warp's `nvngx_latewarp.dll`,
-    // the launcher's Frame Warp add-on (vodka 0.8.1; RTX cards).
-    if let Some(installed) = installed_for(key) {
-        static FOUND: std::sync::OnceLock<[bool; 4]> = std::sync::OnceLock::new();
-        let found = FOUND.get_or_init(|| {
-            [
-                std::env::var_os("CMAC_FG_BACKEND").is_some() || cmac_gpu::slfg::dir().is_some(),
-                std::env::var_os("CMAC_MFG_UNLOCKER").is_some() || cmac_gpu::streamline::mfg_unlocker_path().is_some(),
-                std::env::var_os("CMAC_DLSS_INT8").is_some()
-                    || cmac_gpu::streamline::dlss_int8_dir().is_some_and(|d| cmac_gpu::streamline::dlss_int8_present(&d)),
-                cmac_gpu::framewarp::latewarp_dll_path().is_some(),
-            ]
-        });
-        if !found[installed] {
-            return false;
-        }
-    }
     !rows::HIDDEN.contains(&key)
         && !(AMD_ONLY.contains(&key) && !cmac_gpu::hwinfo::amd_card())
         && !(NVIDIA_ONLY.contains(&key) && !cmac_gpu::card_is_nvidia())
-}
-
-/// The optional component a row needs installed ([`shown_key`]), by its
-/// index there.
-fn installed_for(key: &str) -> Option<usize> {
-    match key {
-        "+fg_backend" => Some(0),
-        "+mfg_unlocker" => Some(1),
-        "+dlss_int8" => Some(2),
-        "frame_warp" | "frame_warp_reach" => Some(3),
-        _ => None,
-    }
 }
 
 /// Rows only an AMD card has (2026-12-11, [`shown_key`]).
@@ -465,23 +403,7 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// driver setting, NVIDIA's shader heap; the same list CMAC for AMD leaves
 /// out (its `look.rs`).
 // 2026-12-18: the filter and preset both belong to the DLSS path.
-// 2026-12-19, the add-ons audit: DLSS 5's two rows too (NVIDIA's model on
-// DLSS's picture; on an Intel card where cmac plays they did nothing); and
-// Reflex 2 Frame Warp's two rows (vodka 0.8.1).
-const NVIDIA_ONLY: [&str; 12] = [
-    "reflex",
-    "frame_warp",
-    "frame_warp_reach",
-    "nvapi_cvv",
-    "*heap",
-    "+fg_backend",
-    "+mfg_unlocker",
-    "+upscaler_sharpener",
-    "+dlss_preset",
-    "+dlss_int8",
-    "neural_rendering",
-    "neural_rendering_scale",
-];
+const NVIDIA_ONLY: [&str; 7] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker", "+upscaler_sharpener", "+dlss_preset"];
 
 /// The parts of options and cheats, every option shown in one of them.
 fn other_parts(s: &State) -> Vec<Part> {
@@ -1537,7 +1459,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             SideLine::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: warn, default: false }
         }
         // A Tools button: its word alone, as the restart's (2026-12-07).
-        Item::Tool(i) => plain(t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(), tool_button(i)),
+        Item::Tool(i) => plain(t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(), tool_button(i).to_owned()),
         Item::Cheat(i) => {
             let (value, values, control) = cheat_values(s, i);
             SideLine::Row {
@@ -1694,7 +1616,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
             t(&format!("menu.tool.{}.about", TOOL_ROWS[i])).to_owned(),
             Vec::new(),
-            if TOOL_ROWS[i] == "addons" { addon_lines() } else { Vec::new() },
+            Vec::new(),
         ),
         Item::Cheat(i) => {
             let cheat = cheat_of(s, i);

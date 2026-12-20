@@ -52,10 +52,6 @@ pub(crate) struct Pending {
     /// priority a thread that waits for it raises ([`boost_maker`]).
     maker: AtomicU32,
     made: OnceLock<Option<HostPipeline>>,
-    /// `made` once a first use is counted, for a lone pointer read; a
-    /// shared one's only, which `SHARED` keeps for good (`super::hot_flags_cache`;
-    /// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 8af762a, 2026-12-20).
-    drawn: super::Published<HostPipeline>,
     /// What identifies it across runs (shader containers and state).
     key: PipelineKey,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -121,7 +117,6 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
-            drawn: Default::default(),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -147,7 +142,6 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
-            drawn: Default::default(),
             key: base.key.quad_key(),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -417,7 +411,6 @@ impl Pending {
             // start and at a later make alike; `super::prebind`, from vodka v0.7.7, 2026-12-18.)
             if let Some(p) = made.as_ref() {
                 super::prebind::record(p);
-                index_pipeline_name(&p.name);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -555,19 +548,6 @@ impl Pending {
     fn lasting(&self) -> bool {
         self.computes()
             || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
-    }
-
-    /// Its graphics state, its base pipeline's for a quad mask variant.
-    fn graphics_state(&self) -> Option<&GraphicsState> {
-        self.graphics.as_deref().or_else(|| self.base.as_deref().and_then(|b| b.graphics.as_deref()))
-    }
-
-    /// Whether a draw with it may go without it while a worker makes it
-    /// ([`goes_without`]): depth-tested colour geometry that is not lasting
-    /// and not in the culling chain. vodka v0.8.1's `is_async_geometry`
-    /// (skuza-oss/vodka, GPL-3.0-or-later), ported 2026-12-19.
-    fn is_async_geometry(&self) -> bool {
-        !self.lasting() && !self.culls() && self.graphics_state().is_some_and(GraphicsState::is_depth_tested_geometry)
     }
 
     /// Its shaders with the title's names for them, from their containers
@@ -746,37 +726,7 @@ fn refresh_drawn_commit_guard() {
     let Some(commit) = SystemCommit::sample() else {
         return;
     };
-    apply_drawn_commit_guard(&commit, avail_phys_bytes());
-}
-
-/// vodka v0.8.1's floor of free physical memory for keeping the pipelines
-/// earlier runs drew (`PRELOAD_DRAWN_FLOOR_BYTES`, 2 GiB), and its margin
-/// above it before they are kept again (`PRELOAD_RECOVERY_MARGIN`, 512 MiB).
-const DRAWN_PHYS_FLOOR_BYTES: u64 = 2 << 30;
-const DRAWN_PHYS_RESUME_BYTES: u64 = DRAWN_PHYS_FLOOR_BYTES + (512 << 20);
-
-/// [`drawn_commit_paused`], and paused too while the PC's free physical
-/// memory is under vodka's floor (resumed from its margin above it): the
-/// commit alone let a 31 GB PC keep pipelines with 1 GB free, the page file
-/// still growing, until Windows paged the game out (2026-12-19, a 4.9 s
-/// freeze). From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `larp-gpu`
-/// `pipeline/make.rs`, `PreloadChecks`, which takes the tighter of commit
-/// and physical), ported 2026-12-19. A reading Windows did not give is not low.
-fn drawn_paused(paused: bool, headroom_bytes: u64, physical: Option<u64>) -> bool {
-    let floor = if paused { DRAWN_PHYS_RESUME_BYTES } else { DRAWN_PHYS_FLOOR_BYTES };
-    drawn_commit_paused(paused, headroom_bytes) || physical.is_some_and(|n| n < floor)
-}
-
-#[cfg(test)]
-#[test]
-fn drawn_retention_pauses_under_vodkas_physical_floor_too() {
-    const GIB: u64 = 1 << 30;
-    assert!(!drawn_paused(false, 36 * GIB, Some(8 * GIB)));
-    assert!(drawn_paused(false, 36 * GIB, Some(GIB)), "1 GB free with the commit fine");
-    assert!(drawn_paused(true, 36 * GIB, Some(2 * GIB + GIB / 4)), "not back before the margin");
-    assert!(!drawn_paused(true, 36 * GIB, Some(3 * GIB)));
-    assert!(drawn_paused(false, 3 * GIB, Some(8 * GIB)), "the commit guard stands");
-    assert!(!drawn_paused(false, 36 * GIB, None));
+    apply_drawn_commit_guard(&commit);
 }
 
 /// Serializes [`refresh_drawn_commit_guard`].
@@ -784,9 +734,9 @@ static GUARD_REFRESH: Mutex<()> = Mutex::new(());
 
 /// The pause or resume [`drawn_commit_paused`] gives for `commit`, said in
 /// the log when it changes. Called with [`GUARD_REFRESH`] held.
-fn apply_drawn_commit_guard(commit: &SystemCommit, physical: Option<u64>) {
+fn apply_drawn_commit_guard(commit: &SystemCommit) {
     let was = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
-    let paused = drawn_paused(was, commit.headroom(), physical);
+    let paused = drawn_commit_paused(was, commit.headroom());
     if paused == was {
         return;
     }
@@ -799,20 +749,18 @@ fn apply_drawn_commit_guard(commit: &SystemCommit, physical: Option<u64>) {
             headroom_mib = commit.headroom() >> 20,
             floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
             resume_mib = DRAWN_RESUME_COMMIT_HEADROOM_BYTES >> 20,
-            free_physical_mib = ?physical.map(|n| n >> 20),
-            "pipelines: Windows commit headroom fell below 4 GiB or free memory below 2 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM until it is back to 6 GiB"
+            "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM until it is back to 6 GiB"
         );
     } else {
         tracing::info!(
             used_mib = commit.used >> 20,
             limit_mib = commit.limit >> 20,
             headroom_mib = commit.headroom() >> 20,
-            free_physical_mib = ?physical.map(|n| n >> 20),
             "pipelines: drawn-pipeline and quad mask variant retention {}",
             if paused {
-                "paused again (Windows commit headroom below 4 GiB or free memory below 2 GiB)"
+                "paused again (Windows commit headroom below 4 GiB)"
             } else {
-                "resumed (Windows commit headroom and free memory back)"
+                "resumed (Windows commit headroom back to 6 GiB or more)"
             }
         );
     }
@@ -936,7 +884,7 @@ fn keeps_shadow_caster(graphics: Option<&super::host::GraphicsState>) -> bool {
     }
     static SEEN: AtomicU64 = AtomicU64::new(0);
     static ROOM: AtomicBool = AtomicBool::new(true);
-    if SEEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) {
+    if SEEN.fetch_add(1, Ordering::Relaxed) % 32 == 0 {
         let room = shadow_room(avail_phys_bytes(), commit_headroom_now());
         if ROOM.swap(room, Ordering::Relaxed) != room {
             tracing::info!(room, floor_mib = SHADOW_FLOOR_BYTES >> 20, "pipelines: depth-only pipelines kept resident (vodka's shadow tier) {}", if room { "again" } else { "no more: under 4 GiB free" });
@@ -1694,29 +1642,12 @@ fn traces_rays(dxil: &[u8]) -> bool {
 /// Non-blocking peek of `p`'s host pipeline: returns `Some` only if already
 /// made, without queuing, waiting, or updating drop state.
 pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
-    p.drawn.get().or_else(|| p.made.get())?.as_ref()
+    p.made.get()?.as_ref()
 }
 
 /// The host pipeline if it is made (or is made within the frame's budget);
-/// queues it on first use. Once made and its first use counted, a shared
-/// one's is read through one pointer (vodka 0.8.1 8af762a, 2026-12-20).
-#[inline(always)]
+/// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
-    if let Some(made) = p.drawn.get() {
-        return made.as_ref();
-    }
-    let out = first_ready(p);
-    if p.asked.load(Ordering::Relaxed) != u64::MAX
-        && let Some(made) = p.made.get()
-    {
-        // SAFETY: only `shared` enables it; `SHARED` keeps that `Arc` for
-        // good, and a made cell is never emptied.
-        unsafe { p.drawn.publish(made) };
-    }
-    out
-}
-
-fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
     // pipeline/make.rs::ready). Already-used objects can return directly.
     // First use still records history, including for a warmed pipeline.
@@ -1796,22 +1727,7 @@ fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     // without the feed from then on: R5-1.5, 2026-12-07, kept in
                     // the R5-3 merge.)
                     if waits_for_all() && !p.gave_up.load(Ordering::Relaxed) {
-                        // vodka v0.8.1: depth-tested colour geometry is not
-                        // waited for; the draw goes without it for a frame or
-                        // two while a worker makes it ([`goes_without`]).
-                        if !goes_without(p.is_async_geometry(), wait_all_graphics()) {
-                            wait_for(p, frame);
-                        } else if let Some(budget) = geometry_wait_budget()
-                            && wait_geometry(p, frame, budget)
-                        {
-                            // Made within the frame's short wait: drawn now, no pop-in.
-                        } else if !ASYNC_TOLD.swap(true, Ordering::Relaxed) {
-                            tracing::info!(
-                                frame,
-                                "pipelines: a depth-tested geometry draw goes without its pipeline while a worker \
-                                 makes it, as vodka v0.8.1 (CMAC_WAIT_PIPELINES=1 waits instead)"
-                            );
-                        }
+                        wait_for(p, frame);
                     } else {
                         wait(p, frame);
                         if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
@@ -1823,131 +1739,6 @@ fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
-}
-
-/// Said once: the first draw that went without its pipeline ([`goes_without`]).
-static ASYNC_TOLD: AtomicBool = AtomicBool::new(false);
-
-/// Whether a draw whose pipeline is not made yet goes without it this frame
-/// instead of waiting, where every other one waits ([`waits_for_all`]):
-/// depth-tested colour geometry (`async_geometry`, [`Pending::is_async_geometry`])
-/// unless `CMAC_WAIT_PIPELINES=1` (`wait_all`). A worker makes it meanwhile
-/// (it was queued as asked for), from its blob in milliseconds mostly, so the
-/// object shows a frame or two late instead of the title's thread making it:
-/// up to ~240 ms a pipeline in play on PCs that release the ones nothing drew
-/// before (under 64 GB). Depth-only passes (the shadow maps and the static
-/// shadow cache, which must not commit with casters missing), fullscreen
-/// lighting, post, UI, the culling chain, compute and the bake still wait.
-/// From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, `larp-gpu`
-/// `pipeline/make.rs`, `wait_until_ready`, `is_async_geometry`,
-/// `LARP_WAIT_PIPELINES`), ported 2026-12-19 for the user's "whatever way
-/// Vodka does their shaders and pipelines, do it in ours".
-fn goes_without(async_geometry: bool, wait_all: bool) -> bool {
-    async_geometry && !wait_all
-}
-
-/// `CMAC_WAIT_PIPELINES=1` (vodka's `LARP_WAIT_PIPELINES` twin): draws of
-/// depth-tested geometry wait for their pipeline as every other one does
-/// ([`goes_without`]). Off unless `1`, spaces around it ignored. Read once.
-fn wait_all_graphics() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("CMAC_WAIT_PIPELINES").is_ok_and(|v| v.trim() == "1");
-        tracing::info!(on, "pipelines: depth-tested geometry draws wait for their pipeline (CMAC_WAIT_PIPELINES)");
-        on
-    })
-}
-
-/// The default of [`geometry_wait_budget`]: 8 ms of a frame, in total.
-const GEOMETRY_WAIT_DEFAULT: Duration = Duration::from_millis(8);
-/// The most [`geometry_wait_budget`] takes, so a typo cannot hold frames.
-const GEOMETRY_WAIT_MOST: Duration = Duration::from_millis(100);
-
-/// How long, in total across a frame's draws, depth-tested geometry waits for
-/// pipelines being made before it goes without them ([`goes_without`]):
-/// `CMAC_PIPELINE_WAIT_MS`, 8 ms unset, `0` none (vodka 0.8.1's skip at once).
-/// A pipeline made again from its blob takes a few milliseconds and is drawn
-/// in its first frame; only a slow new compile is skipped for a frame or two.
-/// The owner saw distant trees pop in at night with no wait at all
-/// (2026-12-19). Runtime only: no pipeline or shader changes.
-fn geometry_wait_budget() -> Option<Duration> {
-    static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let budget = parse_geometry_wait(std::env::var("CMAC_PIPELINE_WAIT_MS").ok().as_deref());
-        tracing::info!(
-            budget_ms = budget.map_or(0, |d| d.as_millis() as u64),
-            "pipelines: depth-tested geometry waits this long per frame for pipelines being made, then goes \
-             without them (CMAC_PIPELINE_WAIT_MS)"
-        );
-        budget
-    })
-}
-
-/// `CMAC_PIPELINE_WAIT_MS` as [`geometry_wait_budget`] reads it: unset or not
-/// a number, the default; `0`, none; else that many ms, at most 100.
-fn parse_geometry_wait(raw: Option<&str>) -> Option<Duration> {
-    match raw.map(str::trim).map(str::parse::<u64>) {
-        Some(Ok(0)) => None,
-        Some(Ok(ms)) => Some(Duration::from_millis(ms).min(GEOMETRY_WAIT_MOST)),
-        None | Some(Err(_)) => Some(GEOMETRY_WAIT_DEFAULT),
-    }
-}
-
-/// What depth-tested geometry has waited of the newest frame's budget.
-static GEOMETRY_SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
-
-/// Waits for a worker to make `p` while the frame's geometry budget lasts
-/// (shared by every thread and draw of the frame, [`run_with_frame_budget`]);
-/// never makes it here. Whether it is made.
-fn wait_geometry(p: &Pending, frame: u64, budget: Duration) -> bool {
-    let _zone = cmac_tracy::zone!("pipeline: geometry wait");
-    run_with_frame_budget(&GEOMETRY_SPENT, budget, frame, |left| until_made(p, left));
-    p.made.get().is_some()
-}
-
-#[cfg(test)]
-#[test]
-fn the_geometry_wait_is_8_ms_unless_set_and_none_at_0() {
-    assert_eq!(parse_geometry_wait(None), Some(Duration::from_millis(8)));
-    assert_eq!(parse_geometry_wait(Some("x")), Some(Duration::from_millis(8)));
-    assert_eq!(parse_geometry_wait(Some(" 0 ")), None);
-    assert_eq!(parse_geometry_wait(Some("3")), Some(Duration::from_millis(3)));
-    assert_eq!(parse_geometry_wait(Some("5000")), Some(Duration::from_millis(100)));
-}
-
-/// The geometry budget is one for the whole frame: draws after it is spent
-/// get nothing, a new frame starts it afresh, and time not used is given back.
-#[cfg(test)]
-#[test]
-fn the_geometry_wait_is_shared_by_the_frames_draws() {
-    let spent: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
-    let budget = Duration::from_millis(8);
-    let mut given = Vec::new();
-    // A draw whose pipeline is made at once gives the budget back.
-    run_with_frame_budget(&spent, budget, 1, |left| given.push(left));
-    // One that waits the whole budget spends it.
-    run_with_frame_budget(&spent, budget, 1, |left| {
-        given.push(left);
-        std::thread::sleep(left);
-    });
-    // The frame's next draw gets nothing: `f` is not called.
-    run_with_frame_budget(&spent, budget, 1, |left| given.push(left));
-    // An older frame's draw gets nothing either; a new frame has it whole.
-    run_with_frame_budget(&spent, budget, 0, |left| given.push(left));
-    run_with_frame_budget(&spent, budget, 2, |left| given.push(left));
-    assert_eq!(given.len(), 3, "{given:?}");
-    assert_eq!(given[0], budget);
-    assert!(given[1] > Duration::from_millis(7), "{given:?}");
-    assert_eq!(given[2], budget);
-}
-
-#[cfg(test)]
-#[test]
-fn only_depth_tested_geometry_goes_without_its_pipeline() {
-    assert!(goes_without(true, false));
-    assert!(!goes_without(true, true), "CMAC_WAIT_PIPELINES=1 waits");
-    assert!(!goes_without(false, false), "shadows, lighting, post, UI, compute and the bake wait");
-    assert!(!goes_without(false, true));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2821,33 +2612,10 @@ fn until_made(p: &Pending, left: Duration) {
 /// the same.
 static SHARED: Mutex<Option<HashMap<PipelineKey, Arc<Pending>>>> = Mutex::new(None);
 
-/// 2026-12-20. The names of made pipelines by [`super::pipeline_id`], for a
-/// list's reports: a weak entry keeps the address's identity and no
-/// pipeline. Indexed before the pipeline is published. From vodka 0.8.1
-/// (skuza-oss/vodka, GPL-3.0-or-later) 8af762a.
-static PIPELINE_NAMES: Mutex<Option<HashMap<u64, std::sync::Weak<str>>>> = Mutex::new(None);
-
-fn index_pipeline_name(name: &Arc<str>) {
-    let mut names = PIPELINE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
-    names.get_or_insert_with(HashMap::new).insert(super::pipeline_id(name), Arc::downgrade(name));
-}
-
-/// A report's lookup: never waits behind a make.
-pub(super) fn pipeline_name(id: u64) -> Option<Arc<str>> {
-    PIPELINE_NAMES.try_lock().ok()?.as_ref()?.get(&id)?.upgrade()
-}
-
 /// The one pipeline with `p`'s key.
-pub(crate) fn shared(mut p: Pending) -> Arc<Pending> {
+pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared
-        .get_or_insert_with(HashMap::new)
-        .entry(p.key)
-        .or_insert_with(|| {
-            p.drawn = super::Published::new(super::hot_flags_cache());
-            Arc::new(p)
-        })
-        .clone()
+    shared.get_or_insert_with(HashMap::new).entry(p.key).or_insert_with(|| Arc::new(p)).clone()
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
@@ -3824,7 +3592,7 @@ fn progress() {
                     // looked at whatever the settings: a quad mask variant's
                     // worker pauses it with drawn-pipeline retention off.
                     if keep_drawn_pipelines_enabled() || DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
-                        apply_drawn_commit_guard(&commit, avail_phys_bytes());
+                        apply_drawn_commit_guard(&commit);
                     }
                 }
             }
@@ -5315,13 +5083,6 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        // 2026-12-19: the driver cache trim before the preload has the driver
-        // read its cache in (vodka 0.8.1, GPL-3.0-or-later, starts its own here:
-        // `drivercache::start` in `workers`). NVIDIA cards only, as at the frame
-        // line's second.
-        if crate::card_is_nvidia() {
-            crate::drivercache::start();
-        }
         let (steady, while_held) = worker_count();
         STEADY.store(steady, Ordering::Relaxed);
         IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).resize(while_held, None);

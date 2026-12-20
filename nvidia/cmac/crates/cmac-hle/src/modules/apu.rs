@@ -251,9 +251,6 @@ struct State {
     /// From vodka 6afd6b4 (2026-12-10): each result in its own slot, done
     /// once the command has run (at once without `CMAC_AUDIO_ASYNC`).
     results: VecDeque<Arc<Slot>>,
-    /// Dequeued slots, filled again by a later command when nothing else holds them
-    /// (tequila, recompdev/tequila, GPL-3.0, 7850bca, 2026-12-20).
-    free: Vec<Arc<Slot>>,
     commands: u32,
     dequeued: u32,
 }
@@ -336,12 +333,8 @@ pub(crate) fn raise_audio_worker() {
 /// command; empty if none would start, and the commands then run where they
 /// are queued (vodka 6afd6b4; a refused start is logged, not a panic on the
 /// title's thread, 2026-12-10).
-// A Sender is already multi-producer: the APU holds its connection lock
-// through dispatch and DSP has one submitter per stream, so the queues need
-// no lock of their own (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-// apu/workers.rs; 2026-12-20).
-fn workers() -> &'static [Sender<Job>] {
-    static WORKERS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
+fn workers() -> &'static [Mutex<Sender<Job>>] {
+    static WORKERS: OnceLock<Vec<Mutex<Sender<Job>>>> = OnceLock::new();
     WORKERS.get_or_init(|| {
         let mut workers = Vec::new();
         for i in 0..threads() {
@@ -353,7 +346,7 @@ fn workers() -> &'static [Sender<Job>] {
                 }
             });
             match spawned {
-                Ok(_) => workers.push(tx),
+                Ok(_) => workers.push(Mutex::new(tx)),
                 Err(error) => tracing::warn!(%error, "audio decoder: a cmac-apu thread did not start"),
             }
         }
@@ -398,13 +391,9 @@ fn run(job: Job) {
 /// vodka 6afd6b4; 2026-12-10).
 fn execute(shared: &Shared, stream: usize, command: Command, before: ApuResult) -> ApuResult {
     let mut result = before;
-    // Each command takes the stream's lock for itself, so a Deactivate gives
-    // its decoder back with it released and a notification takes none
-    // (tequila, recompdev/tequila, GPL-3.0, 7850bca, 2026-12-20).
-    let lock_stream = || shared.streams[stream].lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = shared.streams[stream].lock().unwrap_or_else(|e| e.into_inner());
     match command {
         Command::Activate { channels, start_pitch } => {
-            let mut slot = lock_stream();
             tracing::debug!(stream, channels, process = shared.process, "audio stream activated");
             result.error = if slot.is_some() {
                 ALREADY_ACTIVE
@@ -423,9 +412,7 @@ fn execute(shared: &Shared, stream: usize, command: Command, before: ApuResult) 
         }
         Command::Deactivate => {
             // The decoder goes back to the pool (GIMZZY v3.0.0, vodka b766927).
-            // The stream's lock is let go before the spare decoders' is taken.
-            let old = lock_stream().take();
-            if let Some(Stream { decoder: Some(d), .. }) = old {
+            if let Some(Stream { decoder: Some(d), .. }) = slot.take() {
                 let mut spare = shared.spare.lock().unwrap_or_else(|e| e.into_inner());
                 if spare.len() < shared.streams.len() * 2 {
                     spare.push(d);
@@ -435,13 +422,12 @@ fn execute(shared: &Shared, stream: usize, command: Command, before: ApuResult) 
             opus_log(shared.key(), stream, None);
         }
         Command::Reset { decoder_only } => {
-            if let Some(s) = lock_stream().as_mut() {
+            if let Some(s) = slot.as_mut() {
                 s.reset(decoder_only);
             }
         }
         Command::Notify => {}
         Command::Process(command) => {
-            let mut slot = lock_stream();
             PCM.with_borrow_mut(|pcm| match slot.as_mut() {
                 Some(Stream { decoder: Some(d), converter: None }) => process(d, shared.options, &command, pcm, &mut result),
                 Some(s) => s.convert(shared.options, shared.chunk, &command, pcm, &mut result),
@@ -546,7 +532,6 @@ fn connect(
             // Room for every result the title may have queued at once
             // (GIMZZY v3.0.0, vodka b766927, 2026-12-10).
             results: VecDeque::with_capacity(streams * input.commands_per_stream as usize),
-            free: Vec::with_capacity(streams * input.commands_per_stream as usize),
             commands: 0,
             dequeued: 0,
         }),
@@ -611,7 +596,7 @@ pub extern "system" fn XApuEnqueueCommand(
         _ => None,
     };
     let signal = id.options & SIGNAL != 0;
-    let fresh = Slot {
+    let slot = Arc::new(Slot {
         signal,
         done: AtomicBool::new(false),
         result: Mutex::new(ApuResult {
@@ -627,8 +612,8 @@ pub extern "system" fn XApuEnqueueCommand(
             input_length: 0,
             input: std::ptr::null(),
         }),
-    };
-    let (commands, parsed, idle, slot) = {
+    });
+    let (commands, parsed) = {
         let mut state = lock(connection);
         if state.queued[stream] >= connection.per_stream {
             return QUEUE_FULL;
@@ -636,28 +621,11 @@ pub extern "system" fn XApuEnqueueCommand(
         let Some(parsed) = parsed else {
             return INVALID_COMMAND;
         };
-        // Every earlier command of this stream dequeued, so run.
-        let idle = state.queued[stream] == 0;
         state.queued[stream] += 1;
         state.commands = state.commands.wrapping_add(1);
-        // A dequeued slot is filled again only where no late worker still holds it (Arc::get_mut),
-        // so a command allocates nothing in the steady state (tequila 7850bca).
-        let slot = if let Some(mut slot) = state.free.pop()
-            && let Some(old) = Arc::get_mut(&mut slot)
-        {
-            *old = fresh;
-            slot
-        } else {
-            Arc::new(fresh)
-        };
         state.results.push_back(Arc::clone(&slot));
-        (state.commands, parsed, idle, slot)
+        (state.commands, parsed)
     };
-    // A notification on a stream with nothing outstanding needs no stream
-    // state and passes no decode: it runs here, without a worker's wake
-    // (tequila, recompdev/tequila, GPL-3.0, 7850bca). The connection's
-    // result queue still keeps the order across streams.
-    let inline_notify = idle && matches!(parsed, Command::Notify);
     if !total.is_null() {
         // SAFETY: optional out parameter.
         unsafe { total.write(commands) };
@@ -671,12 +639,12 @@ pub extern "system" fn XApuEnqueueCommand(
         command: parsed,
         slot,
     };
-    let workers = if connection.asynchronous && !inline_notify { workers() } else { &[] };
+    let workers = if connection.asynchronous { workers() } else { &[] };
     if workers.is_empty() {
         run(job);
     } else {
         // A stream's commands all go to one thread, so they run in order.
-        let sent = workers[stream % workers.len()].send(job);
+        let sent = workers[stream % workers.len()].lock().unwrap_or_else(|e| e.into_inner()).send(job);
         if let Err(back) = sent {
             run(back.0);
         }
@@ -793,7 +761,6 @@ impl Stream {
             result.error = E_INVALIDARG;
             return;
         }
-        let mut silent_used = None;
         if input_length > 0 {
             // SAFETY: non-null `input` in the title's connection memory with `input_length > 0`.
             let bytes = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
@@ -814,23 +781,8 @@ impl Stream {
                 None => {
                     let chunks = bytes.as_chunks::<4>().0;
                     let count = chunks.len() / channels;
-                    if count != 0
-                        && converter.can_append_silence(command.target_pitch)
-                        && bytes[..count * channels * 4].iter().all(|&byte| byte == 0)
-                    {
-                        // A unity-rate all-zero run has exactly one frame of
-                        // lookahead, even across commands: kept as a count of
-                        // zero frames until given out or flushed, with no
-                        // conversion (tequila, recompdev/tequila, GPL-3.0,
-                        // 7850bca, 2026-12-20).
-                        let used = converter.input_frames() + count - 1;
-                        converter.input.clear();
-                        converter.input_head = 0;
-                        converter.input.resize(channels, 0.0);
-                        converter.silent_frames += used;
-                        silent_used = Some(used);
-                    } else if options & DEINTERLEAVED_INPUT != 0 && channels == 2 {
-                        converter.input.reserve(count * channels);
+                    converter.input.reserve(count * channels);
+                    if options & DEINTERLEAVED_INPUT != 0 && channels == 2 {
                         for i in 0..count {
                             converter.input.push(f32::from_le_bytes(chunks[i]));
                             converter.input.push(f32::from_le_bytes(chunks[count + i]));
@@ -845,13 +797,12 @@ impl Stream {
                 }
             }
         }
-        let used_here = silent_used.unwrap_or_else(|| {
-            let total_input_frames = converter.input_frames();
-            converter.run(command.target_pitch, command.pitch_ramp).min(total_input_frames)
-        });
+        let total_input_frames = converter.input_frames();
+        let used = converter.run(command.target_pitch, command.pitch_ramp);
+        let used_here = used.min(total_input_frames);
 
         let deinterleaved = options & DEINTERLEAVED_OUTPUT != 0 && channels == 2;
-        let ready = converter.silent_frames + converter.output.len() / channels;
+        let ready = converter.output.len() / channels;
         let flush = command.id.options & FLUSH != 0;
         let mut give = if ready >= chunk { chunk } else if flush { ready } else { 0 };
         // Room: a deinterleaved output has its second channel at `chunk`.
@@ -861,36 +812,20 @@ impl Stream {
         // (checked against `room` above), written as bytes: it need not be
         // aligned.
         let write = |at: usize, v: f32| unsafe { output.add(at * 4).cast::<[u8; 4]>().write_unaligned(v.to_le_bytes()) };
-        // The zero frames kept come first (tequila 7850bca).
-        let zeros = give.min(converter.silent_frames);
-        converter.silent_frames -= zeros;
-        if zeros != 0 {
-            // SAFETY: the same room as `write`. Any gap before the second
-            // channel of a short deinterleaved flush is left untouched.
-            unsafe {
-                if deinterleaved {
-                    output.write_bytes(0, zeros * 4);
-                    output.add(chunk * 4).write_bytes(0, zeros * 4);
-                } else {
-                    output.write_bytes(0, zeros * channels * 4);
-                }
-            }
-        }
-        let rest = give - zeros;
         if deinterleaved {
-            let mut out = converter.output.drain(..rest * 2);
-            for i in 0..rest {
+            let mut out = converter.output.drain(..give * 2);
+            for i in 0..give {
                 if let (Some(l), Some(r)) = (out.next(), out.next()) {
-                    write(zeros + i, l);
-                    write(chunk + zeros + i, r);
+                    write(i, l);
+                    write(chunk + i, r);
                 }
             }
         } else {
-            for (i, sample) in converter.output.drain(..rest * channels).enumerate() {
-                write(zeros * channels + i, sample);
+            for (i, sample) in converter.output.drain(..give * channels).enumerate() {
+                write(i, sample);
             }
         }
-        let left = ready - give;
+        let left = converter.output.len() / channels;
         result.frames = give as u32;
         result.output_length = match (give, deinterleaved) {
             (0, _) => 0,
@@ -929,9 +864,6 @@ struct Converter {
     pos: f64,
     /// Converted frames not given out yet (interleaved).
     output: VecDeque<f32>,
-    /// Zero frames kept before any in `output` (tequila 7850bca's silent
-    /// PCM shortcut, 2026-12-20).
-    silent_frames: usize,
 }
 
 impl Converter {
@@ -941,11 +873,10 @@ impl Converter {
             channels,
             start_pitch,
             pitch: start_pitch,
-            input: Vec::with_capacity(channels),
+            input: Vec::new(),
             input_head: 0,
             pos: 0.0,
             output: VecDeque::new(),
-            silent_frames: 0,
         }
     }
 
@@ -955,19 +886,6 @@ impl Converter {
         self.input_head = 0;
         self.pos = 0.0;
         self.output.clear();
-        self.silent_frames = 0;
-    }
-
-    /// Whether zero input may be kept as a count ([`Self::silent_frames`]):
-    /// at pitch 1 staying 1, with no position between frames, no converted
-    /// frame waiting, and only positive zeros not yet converted (tequila
-    /// 7850bca).
-    fn can_append_silence(&self, target: f32) -> bool {
-        self.pitch == 1.0
-            && target == 1.0
-            && self.pos == 0.0
-            && self.output.is_empty()
-            && self.input[self.input_head..].iter().all(|v| v.to_bits() == 0)
     }
 
     fn input_frames(&self) -> usize {
@@ -1177,8 +1095,6 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     let stream = result.id.stream as usize;
     state.queued[stream] -= 1;
     state.dequeued = state.dequeued.wrapping_add(1);
-    state.free.push(slot);
-    drop(state);
     // SAFETY: the title passes room for one result.
     unsafe { out.write_unaligned(result) };
     S_OK
@@ -1363,98 +1279,6 @@ mod tests {
             start_pitch: pitch,
             processing_length: 0,
             processing: std::ptr::null_mut(),
-        }
-    }
-
-    /// A dequeued result's slot is filled again by the next command, unless
-    /// something still holds it (tequila 7850bca, 2026-12-20).
-    #[test]
-    fn dequeued_slots_are_reused_only_when_unshared() {
-        let (handle, _) = connect(DECODE_OPUS, 0, 0);
-        // SAFETY: the test owns the connection until it disconnects.
-        let connection = unsafe { &*handle };
-        let last = || Arc::as_ptr(lock(connection).results.back().expect("a queued result"));
-        let notify = |sequence| CommandId { sequence, ..id(NOTIFY, 0) };
-        let first = notify(0);
-        assert_eq!(XApuEnqueueCommand(handle, &first, std::ptr::null_mut()), S_OK);
-        let at = last();
-        let mut out = std::mem::MaybeUninit::<ApuResult>::zeroed();
-        assert_eq!(XApuDequeueResult(handle, out.as_mut_ptr()), S_OK);
-        let second = notify(1);
-        assert_eq!(XApuEnqueueCommand(handle, &second, std::ptr::null_mut()), S_OK);
-        assert_eq!(last(), at);
-        // Held elsewhere (a worker still finishing): a fresh slot instead.
-        let held = Arc::clone(lock(connection).results.back().unwrap());
-        assert_eq!(XApuDequeueResult(handle, out.as_mut_ptr()), S_OK);
-        // SAFETY: written by the dequeue.
-        let id = unsafe { out.assume_init() }.id;
-        assert_eq!({ id.sequence }, 1);
-        let third = notify(2);
-        assert_eq!(XApuEnqueueCommand(handle, &third, std::ptr::null_mut()), S_OK);
-        assert_ne!(last(), Arc::as_ptr(&held));
-        assert_eq!(XApuDequeueResult(handle, out.as_mut_ptr()), S_OK);
-        // SAFETY: written by the dequeue.
-        let id = unsafe { out.assume_init() }.id;
-        assert_eq!({ id.sequence }, 2);
-        assert_eq!(XApuDisconnect(handle), S_OK);
-    }
-
-    // From tequila (recompdev/tequila, GPL-3.0) 7850bca.
-    #[test]
-    fn silent_pcm_keeps_lookahead_and_drains_before_audible_input_without_growing_buffers() {
-        for options in [0, DEINTERLEAVED_OUTPUT] {
-            let (handle, base) = connect(CONVERT_PCM, 256, options);
-            let start = activate(0, 2, 1.0);
-            let error = run(handle, (&raw const start).cast()).error;
-            assert_eq!(error, S_OK);
-            let mut cmd = Process {
-                id: id(PROCESS, 0),
-                pitch_ramp: 0.0,
-                target_pitch: 1.0,
-                first_frame: 0,
-                frame_count: 256,
-                input_length: 256 * 8,
-                input: base,
-                output_length: 256 * 8,
-                output: base.wrapping_add(0x10001),
-            };
-            let buffers = || {
-                // SAFETY: the test connection is live while commands run.
-                let slot = unsafe { &*handle }.shared.streams[0].lock().unwrap();
-                let c = slot.as_ref().unwrap().converter.as_ref().unwrap();
-                (c.input.capacity(), c.output.capacity())
-            };
-            let capacity = buffers();
-            for i in 0..8 {
-                let r = run(handle, (&raw const cmd).cast());
-                let (frames, data) = (r.frames, r.state_data);
-                assert_eq!(frames, if i == 0 { 0 } else { 256 });
-                assert_eq!((data & 0xffff, data >> 48), (255, 1));
-                assert_eq!(buffers(), capacity);
-            }
-            // One zero lookahead follows the queued 255. The next flush
-            // should then expose exactly the first two new stereo frames.
-            let samples = [1.0_f32, -1.0, 2.0, -2.0, 3.0, -3.0];
-            // SAFETY: both spans fit in the connection's memory.
-            unsafe { std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), base, 24) };
-            cmd.input_length = 24;
-            let r = run(handle, (&raw const cmd).cast());
-            let frames = r.frames;
-            assert_eq!(frames, 256);
-            // SAFETY: the title output is unaligned but holds 512 floats.
-            let output = cmd.output;
-            let sample = |i: usize| unsafe { output.add(i * 4).cast::<f32>().read_unaligned() };
-            assert!((0..512).all(|i| sample(i) == 0.0));
-            cmd.id.options = FLUSH;
-            cmd.input_length = 0;
-            let frames = run(handle, (&raw const cmd).cast()).frames;
-            assert_eq!(frames, 2);
-            if options == 0 {
-                assert_eq!([sample(0), sample(1), sample(2), sample(3)], samples[..4]);
-            } else {
-                assert_eq!([sample(0), sample(1), sample(256), sample(257)], [1.0, 2.0, -1.0, -2.0]);
-            }
-            assert_eq!(XApuDisconnect(handle), S_OK);
         }
     }
 

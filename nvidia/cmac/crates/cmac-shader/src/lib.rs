@@ -249,14 +249,11 @@ pub const LATER_SWITCHES: &[&str] = &[
     // 2026-12-18. A mesh program of 64, 96 or 128 threads whose lanes never interact declares
     // 32 and loops over its body (`emit::bitcode::opt::mesh_fold`): a gate of its own.
     "CMAC_MESH_FOLD",
-    // 2026-12-19. A comparing instruction's static sampler takes the comparison reduction in
-    // place of the sampler's own (`emit::sampler::StaticSampler::compare_in`): a gate of its own.
-    "CMAC_CMP_SAMPLER_FIX",
 ];
 
 /// The later switches that turn a later feature on; the others of [`LATER_SWITCHES`] only shape
 /// one. On: set, and not empty, `0`, `off`, `false` or `no`.
-pub const LATER_GATES: &[&str] = &["CMAC_PROMOTE_BINDINGS", "CMAC_F16_HOST", "CMAC_MESH_FOLD", "CMAC_CMP_SAMPLER_FIX"];
+pub const LATER_GATES: &[&str] = &["CMAC_PROMOTE_BINDINGS", "CMAC_F16_HOST", "CMAC_MESH_FOLD"];
 
 /// Whether a later switch's value turns it on.
 pub fn later_value_on(value: Option<&str>) -> bool {

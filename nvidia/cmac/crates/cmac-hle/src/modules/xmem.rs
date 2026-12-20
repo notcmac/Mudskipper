@@ -1284,25 +1284,6 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     1
 }
 
-/// Whether an unmap of `n` pages at `base` reaches no view. Views do not
-/// overlap, so only the last view starting below the end can reach into the
-/// range; uncertain ranges take the usual path (vodka 0.8.1, skuza-oss/vodka,
-/// GPL-3.0-or-later, #2826).
-fn empty_clear(physical: &Physical, base: usize, n: usize) -> bool {
-    if n == 0 {
-        return true;
-    }
-    let Some(end) = n.checked_mul(PAGE).and_then(|len| base.checked_add(len)) else {
-        return false;
-    };
-    if base == 0 || !base.is_multiple_of(PAGE) {
-        return false;
-    }
-    physical.views.range(..end).next_back().is_none_or(|(&at, &(size, _))| {
-        size != 0 && at.is_multiple_of(PAGE) && size.is_multiple_of(PAGE) && at.checked_add(size).is_some_and(|to| to <= base)
-    })
-}
-
 /// Maps `n` pages at `address`, in place of what is mapped there; null
 /// `pages` unmaps. Returns `address`, or null if a page or the host fails.
 pub extern "system" fn XMemMapPhysicalPages(
@@ -1318,12 +1299,6 @@ pub extern "system" fn XMemMapPhysicalPages(
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
     let mut physical = physical();
-    // An unmap of a range no view reaches changes nothing: skip the wait for
-    // readers in place and the walk (vodka 0.8.1, skuza-oss/vodka,
-    // GPL-3.0-or-later, #2826 by @fantastic-candy).
-    if pages.is_null() && empty_clear(&physical, base, n) {
-        return address;
-    }
     // Pages already shown where the title maps them are left as they are.
     // Each change of mapping takes whole views away and maps them again,
     // and under Wine each of those holds the lock over the process's memory

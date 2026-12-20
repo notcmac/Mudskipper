@@ -511,9 +511,7 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
     let mut at_value;
     loop {
         at_value = false;
-        // 2026-12-20. Inline for the usual few queues (vodka 0.8.1,
-        // skuza-oss/vodka, GPL-3.0-or-later, d0456a4).
-        let queues = smallvec::SmallVec::<[usize; 4]>::from_slice(&lock(&WAITING));
+        let queues = lock(&WAITING).clone();
         let mut moved = false;
         for q in queues {
             // From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06 (ExzoTikStyle, after #6031): only the
@@ -606,7 +604,7 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                         } else {
                             let _ = after;
                             let ran = {
-                                let runs: smallvec::SmallVec<[&crate::host::HostList; 16]> =
+                                let runs: Vec<&crate::host::HostList> =
                                     order.iter().map(|&i| lists[i].host()).collect();
                                 match crate::host::host() {
                                     Some(host) => {

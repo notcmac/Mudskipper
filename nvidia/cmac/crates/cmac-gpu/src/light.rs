@@ -1558,13 +1558,7 @@ void scrub(uint3 at : SV_DispatchThreadID) {
             n += 1;
         }
     }
-    // 2026-12-19: only a speck, a texel most of whose neighbours are not
-    // green, is a fault. A green area (shallow sea water, lawns) is the
-    // title's own light: it was set to black wherever all 25 were green,
-    // so the sea went dark blue in the traced range around the player and
-    // stayed green beyond it.
-    if (n < 13) return;
-    light[at.xy] = pack(sum / n);
+    light[at.xy] = pack(n > 0 ? sum / n : 0.0);
 }
 "#;
 

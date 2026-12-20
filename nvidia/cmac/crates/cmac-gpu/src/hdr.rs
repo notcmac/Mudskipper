@@ -101,13 +101,6 @@ pub fn hdr_active() -> bool {
     HDR_ACTIVE.load(Ordering::Relaxed)
 }
 
-/// The paper white DLSS 5 neural rendering works to (`crate::dlss::nr`):
-/// the run's own, never a live change, so the model's input and history
-/// keep one exposure (vodka 0.7.7, 2026-12-19).
-pub(crate) fn scene_paper_white() -> f32 {
-    paper_white()
-}
-
 /// SDR UI paper white brightness in nits on an HDR10 output (`CMAC_HDR_PAPER_WHITE`, 80..=500, default 150).
 pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();

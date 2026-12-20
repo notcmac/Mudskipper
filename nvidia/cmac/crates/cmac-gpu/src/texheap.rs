@@ -110,21 +110,13 @@ pub(crate) const BLOCK: u64 = 64 << 20;
 /// it. (Merged 2026-12-10: upstream's card-size test and vodka's budget test
 /// both choose it.)
 pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
-/// Whether `bytes` (a card's own memory or a budget; 0: unknown) is a
-/// constrained one: 12 GiB or less. Its texture heaps are [`SMALL_CARD_BLOCK`]
-/// and its card heaps of buffers are `crate::heaps`' medium ones. From tequila
-/// (recompdev/tequila, GPL-3.0) 362809a, 2026-12-20: 32 MiB heaps through
-/// 12 GiB even with room at launch, so the five pools' empty spares stay at
-/// 104 MiB where 64 MiB heaps let them reach 208 MiB. (Before, under 10 GiB.)
-pub(crate) fn compact_budget(bytes: u64) -> bool {
-    bytes != 0 && bytes <= 12 << 30
-}
+/// Cards under this have heaps of [`SMALL_CARD_BLOCK`].
+const SMALL_CARD: u64 = 10 << 30;
 
 /// The heap size for a card of `dedicated` bytes of its own memory (0:
-/// unknown, the default) (upstream LarpCity #5690; through 12 GiB since
-/// tequila 362809a, [`compact_budget`]).
+/// unknown, the default) (upstream LarpCity #5690).
 pub(crate) fn block_for(dedicated: u64) -> u64 {
-    if compact_budget(dedicated) { SMALL_CARD_BLOCK } else { BLOCK }
+    if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
 }
 
 /// `CMAC_TEX_POOLS` (default on): the textures that are no targets are
@@ -182,20 +174,12 @@ fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedi
 /// changes: only the size of the heaps they are cut from.
 const BLOCK_STREAMING: u64 = 128 << 20;
 
-/// Whether the card has room for [`BLOCK_STREAMING`]: a budget over
-/// [`STREAMING_BUDGET_OVER`] and at least 4 GiB under the layer's target when
-/// the first streamed texture is placed (vodka 88d765f's test, 2026-12-11).
-/// Unknown figures: no.
+/// Whether the card has room for [`BLOCK_STREAMING`]: a budget of 6 GiB or
+/// more and at least 4 GiB under the layer's target when the first streamed
+/// texture is placed (vodka 88d765f's test, 2026-12-11). Unknown figures: no.
 fn streaming_room(figures: Option<crate::cardmem::Figures>) -> bool {
-    figures.is_some_and(|f| f.budget > STREAMING_BUDGET_OVER && f.target().saturating_sub(f.used) >= 4 << 30)
+    figures.is_some_and(|f| f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
 }
-
-/// Since 2026-12-20 a card with a budget of 16 GiB or less keeps [`BLOCK`]
-/// heaps: each of the five pools can keep an empty heap, so 128 MiB heaps let
-/// empty spares reach 416 MiB where 64 MiB ones bound them at 208 MiB, with
-/// the reuse heap kept (tequila, recompdev/tequila, GPL-3.0, b590b18; before,
-/// 6 GiB).
-const STREAMING_BUDGET_OVER: u64 = 16 << 30;
 
 /// `CMAC_TEX_BLOCK_STREAMING` (default on, as vodka 88d765f has it with no
 /// switch; `0` or `off`: [`BLOCK`] as before): whether a card with room
@@ -340,9 +324,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // its heaps' bytes (`crate::cardmem` `look`). (vodka ed07de8, 2026-12-10.)
     let segregated = segregated();
     let asked_mb = std::env::var("CMAC_TEX_BLOCK_MB").ok();
-    // (A budget of 12 GiB or less since tequila 362809a, 2026-12-20: before,
-    // under 10 GiB.)
-    let tight = segregated && crate::cardmem::figures().is_some_and(|f| compact_budget(f.budget));
+    let tight = segregated && crate::cardmem::tight_budget();
     // Room for the larger heaps, asked here too, outside the allocator's
     // making (vodka 88d765f, 2026-12-11).
     let roomy = streaming_blocks_on() && streaming_room(crate::cardmem::figures());
@@ -511,11 +493,7 @@ mod tests {
     fn small_cards_get_smaller_heaps() {
         assert_eq!(block_for(6 << 30), SMALL_CARD_BLOCK);
         assert_eq!(block_for(8 << 30), SMALL_CARD_BLOCK);
-        // Through 12 GiB since tequila 362809a (2026-12-20).
-        assert_eq!(block_for(10 << 30), SMALL_CARD_BLOCK);
-        assert_eq!(block_for(12 << 30), SMALL_CARD_BLOCK);
-        assert_eq!(block_for((12 << 30) + 1), BLOCK);
-        assert!(!compact_budget(0));
+        assert_eq!(block_for(12 << 30), BLOCK);
         assert_eq!(block_for(0), BLOCK);
         assert_eq!(SMALL_CARD_BLOCK & 0xFFFF, 0);
     }
@@ -551,14 +529,11 @@ mod tests {
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: budget });
         assert!(!streaming_room(None));
         assert!(!streaming_room(card(5 << 30, 0)));
-        // 16 GiB or less keeps the 64 MiB heaps (tequila b590b18, 2026-12-20),
-        // the user's 16 GB card included.
-        assert!(!streaming_room(card(7 << 30, 1 << 30)));
-        assert!(!streaming_room(card(15 << 30, 2 << 30)));
-        assert!(!streaming_room(card(16 << 30, 2 << 30)));
-        assert!(streaming_room(card((16 << 30) + 1, 2 << 30)));
-        assert!(streaming_room(card(24 << 30, 4 << 30)));
-        assert!(!streaming_room(card(24 << 30, 21 << 30)));
+        assert!(streaming_room(card(7 << 30, 1 << 30)));
+        assert!(!streaming_room(card(7 << 30, 3 << 30)));
+        assert!(!streaming_room(card(6 << 30, 8 << 30)));
+        // The user's 16 GB card early in a run.
+        assert!(streaming_room(card(15 << 30, 2 << 30)));
         assert_eq!(block_size(None, true, false, BIG, true), BLOCK_STREAMING);
         assert_eq!(block_size(None, false, false, BIG, true), BLOCK_STREAMING);
         assert_eq!(block_size(None, true, true, BIG, true), SMALL_CARD_BLOCK);

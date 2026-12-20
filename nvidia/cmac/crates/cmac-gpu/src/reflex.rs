@@ -61,9 +61,6 @@
 // 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
 // Separate driver samples from the normal and scored Reflex paths.
 mod samples;
-// 2026-12-20. The CPU-bound sleep policy (vodka 0.8.1, CMAC_REFLEX_CPU_SLEEP).
-mod cpubound;
-pub(crate) use cpubound::{Load, frame_load};
 pub(crate) use samples::FrameTiming;
 #[cfg(test)]
 pub(crate) use samples::{Cursor, latency_line_for_test};
@@ -192,34 +189,21 @@ pub fn status() -> String {
 /// The mode asked for; at least on while Streamline generates frames,
 /// which needs Reflex.
 fn wanted_now() -> u8 {
-    let (now, paused) = effective_now();
-    if paused && WANTED.load(Relaxed) != Mode::Off as u8 {
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            tracing::info!("Reflex: paused while XeSS frame generation uses Intel XeLL (CMAC_REFLEX_WITH_XEFG=1 keeps both)");
-        }
-    }
-    now
-}
-
-/// The mode given to the driver for `wanted`, and whether Reflex is paused for XeLL: `reserved` while Intel's swap
-/// chain owns (or is starting to own) latency, `force` from `CMAC_REFLEX_WITH_XEFG=1`, `promote` while Streamline's
-/// frame generation needs Reflex. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9: once XeSS FG falls
-/// back to the plain chain, Reflex takes the latest request again.
-fn effective(wanted: u8, reserved: bool, force: bool, promote: bool) -> (u8, bool) {
-    if reserved && !force {
-        (Mode::Off as u8, true)
-    } else if wanted == Mode::Off as u8 && promote {
-        (Mode::On as u8, false)
-    } else {
-        (wanted, false)
-    }
-}
-
-fn effective_now() -> (u8, bool) {
     let wanted = WANTED.load(Relaxed);
-    let promote = wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0;
-    effective(wanted, crate::xefg::reserves_latency(), reflex_with_xefg(), promote)
+    // 2026-12-11: while XeSS frame generation runs (its own XeLL pacer on Intel's swap chain, which doubles
+    // the presents), the driver's Reflex sleep is paused so the two sleepers do not fight over present counts
+    // that do not match; `CMAC_REFLEX_WITH_XEFG=1` keeps both. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+    // 79a6612, its issue #224. A fix, so on by default; Reflex is an NVIDIA call, so nothing changes on AMD.
+    if crate::xefg::on() && !reflex_with_xefg() {
+        if wanted != Mode::Off as u8 {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::info!("Reflex: paused while XeSS frame generation uses Intel XeLL (CMAC_REFLEX_WITH_XEFG=1 keeps both)");
+            }
+        }
+        return Mode::Off as u8;
+    }
+    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
 }
 
 /// `CMAC_REFLEX_WITH_XEFG=1`: Reflex is not paused while XeSS frame generation runs ([`wanted_now`]). From vodka
@@ -258,7 +242,23 @@ fn give(wanted: u8) {
         }
         Some(Ok(api)) => {
             let boost = wanted == Mode::Boost as u8;
-            let status = give_mode(api, on, boost);
+            let mut mode = SleepMode {
+                version: version::<SleepMode>(),
+                low_latency: u8::from(on),
+                boost: u8::from(boost),
+                minimum_interval_us: 0,
+                use_markers: 1,
+                use_min_queue_time: 0,
+                reserved: [0; 30],
+            };
+            // SAFETY: the host device and a structure of the version it
+            // names. The mode is the device's: a swap chain made later
+            // takes it.
+            let status = if api.streamline {
+                crate::slfg::reflex_set(u32::from(on) + u32::from(boost))
+            } else {
+                unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
+            };
             if status != 0 {
                 tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
                 false
@@ -274,67 +274,8 @@ fn give(wanted: u8) {
             }
         }
     };
-    // 2026-12-20. Every mode given starts a new generation for the
-    // CPU-bound policy, with its pause lifted (vodka 0.8.1).
-    cpubound::given(LAST.load(Relaxed));
     ACTIVE.store(active, Relaxed);
     GIVEN.store(wanted, Relaxed);
-}
-
-/// Gives the driver its low latency mode `on`, with `boost`: its status.
-/// The mode is the device's: a swap chain made later takes it.
-fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
-    if api.streamline {
-        return crate::slfg::reflex_set(u32::from(on) + u32::from(boost));
-    }
-    let mut mode = SleepMode {
-        version: version::<SleepMode>(),
-        low_latency: u8::from(on),
-        boost: u8::from(boost),
-        minimum_interval_us: 0,
-        use_markers: 1,
-        use_min_queue_time: 0,
-        reserved: [0; 30],
-    };
-    // SAFETY: the host device and a structure of the version it names.
-    unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
-}
-
-/// NVAPI's `nvapi_QueryInterface`.
-pub(crate) type Query = unsafe extern "C" fn(u32) -> *mut c_void;
-
-/// NVAPI (`nvapi64.dll`), loaded and initialised: its query export, for
-/// other callers (DLSS 5's driver check, `crate::dlss::nr`). `Err` where
-/// the library or its driver is not there. From vodka 0.7.7, 2026-12-19.
-pub(crate) fn interface() -> Result<Query, String> {
-    static QUERY: OnceLock<Result<Query, String>> = OnceLock::new();
-    QUERY
-        .get_or_init(|| {
-            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-            let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-            // SAFETY: a terminated name.
-            let module = unsafe { LoadLibraryW(name.as_ptr()) };
-            if module.is_null() {
-                return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
-            }
-            // SAFETY: a loaded module and a terminated name.
-            let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()) }
-                .ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
-            // SAFETY: the export is of that signature.
-            let query: Query = unsafe { std::mem::transmute(query) };
-            // SAFETY: as above.
-            let initialize = unsafe { query(INITIALIZE) };
-            if initialize.is_null() {
-                return Err("NVAPI has no NvAPI_Initialize".into());
-            }
-            // SAFETY: NVAPI's initialisation, which takes nothing.
-            let status = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(initialize)() };
-            if status != 0 {
-                return Err(format!("NvAPI_Initialize: status {status}"));
-            }
-            Ok(query)
-        })
-        .clone()
 }
 
 fn load() -> Result<Api, String> {
@@ -428,11 +369,6 @@ type Frame = (u64, bool);
 struct Submitting {
     posted: VecDeque<Frame>,
     current: Option<Frame>,
-    /// 2026-12-20, vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, d6d5bbf):
-    /// the submit thread, and its frame whose submission ended before a
-    /// blocking frame-pacing wait, kept for its present.
-    submit_thread: Option<std::thread::ThreadId>,
-    paced: Option<Frame>,
 }
 
 /// The render thread ends a frame only when the submit thread has made the
@@ -457,15 +393,10 @@ static OF_THEIR_OWN: AtomicU64 = AtomicU64::new(0);
 static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
 static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
-/// Ticks since the last line that went without the sleep ([cpubound]).
-static UNSLEPT: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
     // 2026-12-15: use the same Reflex ID for cross-thread CPU timing.
     crate::rev5::phase(frame, kind as usize);
-    if matches!(kind, Kind::PresentStart) {
-        cpubound::presented(frame);
-    }
     if api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
@@ -511,13 +442,7 @@ pub fn tick_begin() {
         return;
     };
     let frame = number();
-    // 2026-12-20. Through NVAPI, the CPU-bound policy may pause the
-    // driver's mode and skip its sleep (`CMAC_REFLEX_CPU_SLEEP`, vodka 0.8.1).
-    let paced = api.streamline || cpubound::pace(api);
-    if sleep_enabled() && !paced {
-        UNSLEPT.fetch_add(1, Relaxed);
-    }
-    if sleep_enabled() && paced {
+    if sleep_enabled() {
         let _zone = cmac_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let refused = if api.streamline {
@@ -601,57 +526,26 @@ pub(crate) fn submit_begin() {
         let mut submitting = submitting();
         let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
         submitting.current = Some(frame);
-        submitting.paced = None;
-        submitting.submit_thread = Some(std::thread::current().id());
         frame.0
     };
     mark(api, frame, Kind::SubmitStart);
-}
-
-/// 2026-12-20. As vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, d6d5bbf)
-/// and NVIDIA's Reflex SDK have it: the submission ends before the submit
-/// thread's first blocking frame-pacing wait (`crate::frame`), not after it,
-/// so the pacing sleep is not counted as render submission.
-pub(crate) fn submit_end_before_pace() {
-    let Some(api) = api() else { return };
-    let frame = {
-        let mut submitting = submitting();
-        if submitting.submit_thread != Some(std::thread::current().id()) {
-            return;
-        }
-        let Some(current) = submitting.current.take() else { return };
-        submitting.paced = Some(current);
-        current.0
-    };
-    mark(api, frame, Kind::SubmitEnd);
 }
 
 // 2026-12-15: adapted from LarpCity #6864 (1d24bd6, GPL-3.0-or-later).
 // Move the native trial's boundaries past composition. A skipped picture ends
 // submission without claiming a present. Keep the existing frame-generation
 // callbacks, tick rate and normal markers exactly where they were.
-//
-// 2026-12-20: vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, d6d5bbf)
-// marks the present around the title's own swap chain call only. Do the same
-// by default without frame generation (`bracket`): the present markers stand
-// around that call, and a skipped picture claims no present.
 pub(crate) struct Presentation {
     frame: u64,
-    /// Present markers around the swap chain call ([`Presentation::display`]).
-    bracket: bool,
-    /// The trials' boundaries: the submission's end waits for that call too.
-    submit_pending: bool,
+    deferred: bool,
     completed: bool,
 }
 
 impl Presentation {
     pub(crate) fn display<T>(&mut self, call: impl FnOnce() -> T) -> T {
-        if self.bracket && !self.completed {
+        if self.deferred && !self.completed {
             if let Some(api) = api() {
-                if self.submit_pending {
-                    mark(api, self.frame, Kind::SubmitEnd);
-                    self.submit_pending = false;
-                }
+                mark(api, self.frame, Kind::SubmitEnd);
                 mark(api, self.frame, Kind::PresentStart);
             }
             let shown = call();
@@ -664,46 +558,29 @@ impl Presentation {
     }
 
     pub(crate) fn finish(self) {
-        if !self.bracket {
+        if !self.deferred {
             present_end(self.frame);
         } else if !self.completed && let Some(api) = api() {
-            if self.submit_pending {
-                // The trials' boundaries: a skipped picture claims no present.
-                mark(api, self.frame, Kind::SubmitEnd);
-            } else {
-                // A present made on a path without the call's bracket keeps
-                // its markers, as before 2026-12-20.
-                mark(api, self.frame, Kind::PresentStart);
-                present_end(self.frame);
-            }
+            mark(api, self.frame, Kind::SubmitEnd);
         }
     }
 }
 
 pub(crate) fn present_begin() -> Presentation {
-    let Some(api) = api() else { return Presentation { frame: 0, bracket: false, submit_pending: false, completed: false } };
-    // A frame paced before its present has ended its submission already.
-    let ((frame, ticked), ended) = {
-        let mut submitting = submitting();
-        match submitting.paced.take() {
-            Some(paced) => (paced, true),
-            None => (submitting.current.take().unwrap_or_else(|| (number(), false)), false),
-        }
-    };
+    let Some(api) = api() else { return Presentation { frame: 0, deferred: false, completed: false } };
+    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-    // Frame generation presents on its own path: its markers stay here.
-    let bracket = crate::dlssfg::asked_count() == 0 && !crate::slfg::live() && !crate::xefg::on();
     // 2026-12-15: allow the same native boundaries without taking any
-    // timing samples during a measured run.
-    let submit_pending = bracket && !ended && (crate::rev5::markers() || crate::rev5::boundaries());
-    if !ended && !submit_pending {
+    // timing samples during a measured run. Keep generation on its own path.
+    let deferred = (crate::rev5::markers() || crate::rev5::boundaries())
+        && crate::dlssfg::asked_count() == 0
+        && !crate::slfg::live() && !crate::xefg::on();
+    if !deferred {
         mark(api, frame, Kind::SubmitEnd);
-    }
-    if !bracket {
         mark(api, frame, Kind::PresentStart);
     }
     PRESENTING.store(frame, Relaxed);
-    Presentation { frame, bracket, submit_pending, completed: false }
+    Presentation { frame, deferred, completed: false }
 }
 
 /// The number of the frame being presented (0: none, Reflex inactive), for
@@ -733,11 +610,9 @@ pub(crate) fn line() {
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
     let longest = LONGEST_US.swap(0, Relaxed);
-    let unslept = UNSLEPT.swap(0, Relaxed);
     if !ACTIVE.load(Relaxed) {
         return;
     }
-    cpubound::auto_line(unslept);
     // 2026-12-15: sample from the periodic meter in diagnostic trials only.
     if crate::rev5::driver() && let Some(s) = samples::latency_since_line() {
         tracing::info!("Rev 6 Reflex driver intervals {s}");
@@ -799,20 +674,6 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn fallback_applies_latest_request_and_keeps_streamline_promotion() {
-        use super::{Mode, effective};
-        for mode in [Mode::Off, Mode::On, Mode::Boost] {
-            let wanted = mode as u8;
-            assert_eq!(effective(wanted, true, false, false), (Mode::Off as u8, true));
-            assert_eq!(effective(wanted, true, true, false), (wanted, false));
-            for force in [false, true] {
-                assert_eq!(effective(wanted, false, force, false), (wanted, false));
-                assert_eq!(effective(wanted, false, force, true), (wanted.max(Mode::On as u8), false));
-            }
-        }
-    }
-
     use super::parse_sleep_enabled;
 
     #[test]

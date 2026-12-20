@@ -71,25 +71,6 @@ impl Fields {
     }
 }
 
-/// `CMAC_SECONDARY_MIP_BIAS`: the console's secondary sampler LOD bias (word
-/// 12) is added to the primary when host samplers are made. On by default;
-/// `0` / `off` leaves word 12 out. From vodka 0.8.1 (skuza-oss/vodka,
-/// GPL-3.0-or-later), f5377c8 (#1099 by @ilovetoscam).
-fn secondary_bias_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    crate::perf_flags::env_bool(&ON, "CMAC_SECONDARY_MIP_BIAS", "secondary sampler mip bias")
-}
-
-/// The secondary bias is signed 1.4. The title's two fields are combined
-/// before the shared host policy runs, a lone primary (-0 too) kept as is.
-fn level_bias(primary: f32, secondary: f32, use_secondary: bool) -> f32 {
-    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-    let primary = finite(primary);
-    let secondary = if use_secondary { finite(secondary).clamp(-2.0, 31.0 / 16.0) } else { 0.0 };
-    let sum = if secondary == 0.0 { primary } else { primary + secondary };
-    sum.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
-}
-
 /// The console's sampler description (27 words): flags, magnification,
 /// minification, mip and depth filters, filter mode, three address modes,
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
@@ -104,7 +85,7 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         address: [words[6], words[7], words[8]],
         min_lod: f(9),
         max_lod: f(10),
-        bias: level_bias(f(11), f(12), secondary_bias_enabled()),
+        bias: f(11),
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
@@ -284,26 +265,6 @@ impl Sharpen {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// vodka 0.8.1 (#1099): the secondary bias joins the primary, clamped.
-    #[test]
-    fn secondary_bias_joins_the_primary_before_the_host_policy() {
-        for (primary, secondary, expected) in [
-            (0.0f32, -1.5f32, -1.5f32),
-            (-0.25, -2.0, -2.25),
-            (-0.0, -0.0, -0.0),
-            (1.0, 31.0 / 16.0, 2.9375),
-            (1.0, 3.0, 2.9375),
-            (f32::NAN, -4.0, -2.0),
-            (0.5, f32::INFINITY, 0.5),
-            (15.0, 1.0, D3D12_MIP_LOD_BIAS_MAX),
-            (-15.0, -2.0, D3D12_MIP_LOD_BIAS_MIN),
-        ] {
-            assert_eq!(level_bias(primary, secondary, true).to_bits(), expected.to_bits());
-        }
-        assert_eq!(level_bias(-0.0, -1.5, false).to_bits(), (-0.0f32).to_bits());
-        assert_eq!(level_bias(-0.25, -2.0, false).to_bits(), (-0.25f32).to_bits());
-    }
 
     #[test]
     fn sharpening_reaches_anisotropic_samplers_only() {

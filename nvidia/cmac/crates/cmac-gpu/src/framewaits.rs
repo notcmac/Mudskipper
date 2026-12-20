@@ -169,12 +169,8 @@ static FENCES: Mutex<Fences> = Mutex::new(Fences { pending: Vec::new(), sums: Ve
 /// from the pending ones here.
 const PENDING_MOST: usize = 4096;
 
-/// The title called a queue's `Signal` of `fence` to `value`. Always told
-/// to the fence ([`crate::fence::asked`]): a CPU wait for a value the
-/// signal covers then waits for that signal alone, not every flight (from
-/// tequila, recompdev/tequila, GPL-3.0, 115680e).
+/// The title called a queue's `Signal` of `fence` to `value`.
 pub(crate) fn signalled(fence: usize, value: u64) {
-    crate::fence::asked(fence as crate::object::This, value);
     if !crate::cardzones::times() {
         return;
     }

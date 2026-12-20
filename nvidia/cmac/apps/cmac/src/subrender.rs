@@ -541,9 +541,8 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     });
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
-    // 2026-12-20. The scheduler and its splits run by default, as in vodka
-    // 0.8.1; `schedule::run` does no extra work for a group not installed.
-    if schedule::wanted() {
+    // 2026-12-15. No extra work for an unselected trial.
+    if cmac_gpu::rev8::phases() {
         return schedule::run(original, list, b, c, d);
     }
     original(list, b, c, d)
@@ -740,7 +739,7 @@ fn asked(most: usize, small: bool) -> Option<usize> {
             tracing::info!("recording threads: CMAC_SMALL_CPU=1 on a processor of fewer than eight cores; the title keeps its {BUILT}");
             return None;
         }
-        return default_workers(most, cmac_gpu::frame_logical());
+        return (most > BUILT).then_some(most);
     };
     match text.trim().parse::<usize>() {
         Ok(n) if n == BUILT => None,
@@ -750,16 +749,6 @@ fn asked(most: usize, small: bool) -> Option<usize> {
             None
         }
     }
-}
-
-/// The recording threads when none are asked for: half the frame threads'
-/// processors, at least one more than the build's and at most `most` (8 on
-/// sixteen logical processors, 6 on twelve or fewer). From vodka 0.7.7
-/// (skuza-oss/vodka, GPL-3.0-or-later, `subrender.rs` `default_workers`),
-/// 2026-12-19: ours gave every processor `most`, 8 recording threads beside
-/// the translators on a six-core processor.
-fn default_workers(most: usize, logical_frame_threads: usize) -> Option<usize> {
-    (most > BUILT).then(|| (logical_frame_threads / 2).clamp(BUILT + 1, most))
 }
 
 /// Gives the title in the image at `base` the recording threads
@@ -811,7 +800,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
         Ok(replayed) => {
             // 2026-12-15. The added threads must be ready before installing
             // any optional scheduling site. Each group checks its own inputs.
-            if schedule::wanted() {
+            if cmac_gpu::rev8::phases() {
                 schedule::install_lpt_scheduler(blake3_hex, s, base, threads);
             }
             tracing::info!(
@@ -943,12 +932,8 @@ mod tests {
         if std::env::var_os("CMAC_SUBRENDER_WORKERS").is_some() {
             return;
         }
+        assert_eq!(asked(8, false), Some(8));
         assert_eq!(asked(8, true), None);
-        // The default by the frame threads' processors (vodka 0.7.7's, 2026-12-19).
-        assert_eq!(default_workers(8, 16), Some(8));
-        assert_eq!(default_workers(8, 12), Some(6));
-        assert_eq!(default_workers(8, 8), Some(6));
-        assert_eq!(default_workers(BUILT, 16), None);
         assert_eq!(asked(BUILT, false), None);
     }
 

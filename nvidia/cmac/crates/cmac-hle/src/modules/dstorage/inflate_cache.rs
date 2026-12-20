@@ -47,19 +47,14 @@ impl Shard {
 
     // Second chance for frequently zoomed assets. A scan of unrelated world
     // data should evict cold entries first. One order entry per live key.
-    /// The entries evicted are handed back, for the caller to free after the
-    /// shard's lock is gone (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
-    /// d494eb0, #2826: decoded data evicted outside locks).
-    #[must_use]
-    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) -> Vec<Arc<Vec<u8>>> {
-        let mut evicted = Vec::new();
+    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) {
         let cost = value.capacity();
         if cost > budget || self.data.contains_key(&key) {
-            return evicted;
+            return;
         }
         while self.used + cost > budget || self.order.len() >= MAX_ENTRIES {
             let Some(old) = self.order.pop_front() else {
-                return evicted;
+                return;
             };
             if let Some((_, referenced)) = self.data.get_mut(&old)
                 && std::mem::take(referenced)
@@ -69,13 +64,11 @@ impl Shard {
             }
             if let Some((old, _)) = self.data.remove(&old) {
                 self.used -= old.capacity();
-                evicted.push(old);
             }
         }
         self.order.push_back(key);
         self.used += cost;
         self.data.insert(key, (value, false));
-        evicted
     }
 }
 
@@ -103,43 +96,8 @@ fn budget() -> usize {
     })
 }
 
-static CACHE: OnceLock<[Mutex<Shard>; SHARDS]> = OnceLock::new();
-
-/// Gives back the decoded blocks kept here, under memory pressure (copies in
-/// flight own their own references). Each shard is dropped outside its
-/// lock. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), d494eb0 (#2826).
-#[cold]
-fn release_decoded() {
-    if let Some(shards) = CACHE.get() {
-        for shard in shards {
-            let mut guard = shard.lock().unwrap_or_else(|e| e.into_inner());
-            let old = std::mem::take(&mut *guard);
-            drop(guard);
-            drop(old);
-        }
-    }
-}
-
-/// A decode's output of the request's destination size; when the
-/// allocation fails, the decoded blocks kept here are given back and it is
-/// tried once more, else the request fails with `E_OUTOFMEMORY` instead of
-/// aborting the process (vodka 0.8.1, d494eb0, #2826).
-fn allocate_output(
-    request: &Request,
-    mut reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), std::collections::TryReserveError>,
-    release: impl FnOnce(),
-) -> Result<Vec<u8>, HRESULT> {
-    let size = request.destination_size as usize;
-    let mut data = Vec::new();
-    if reserve(&mut data, size).is_err() {
-        release();
-        reserve(&mut data, size).map_err(|_| super::fail(request, super::E_OUTOFMEMORY, "allocating zlib output"))?;
-    }
-    data.resize(size, 0);
-    Ok(data)
-}
-
 fn shard(key: &Key) -> &'static Mutex<Shard> {
+    static CACHE: OnceLock<[Mutex<Shard>; SHARDS]> = OnceLock::new();
     let shards = CACHE.get_or_init(|| std::array::from_fn(|_| Mutex::default()));
     let seed = match key.source {
         Source::File { generation, offset, .. } => offset ^ generation.wrapping_mul(0x9e37_79b9_7f4a_7c15),
@@ -223,24 +181,11 @@ fn serve_with_limit(
     if let Some(data) = hit {
         return Some(Ok(data));
     }
-    // The persistent store next (a file source of 16 KiB or more): a hit is
-    // the stored decode, kept here as well, with no read of the archive and
-    // no inflate (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487:
-    // the RAM cache is probed before the persistent store).
-    let wanted = if memory { None } else { super::store::wanted(request, super::file_id(request)) };
-    if let Some(stored) = wanted.as_ref().and_then(|w| w.get()) {
-        let bytes = stored.bytes();
-        let decoded = Arc::new(bytes[..bytes.len().min(size as usize)].to_vec());
-        drop(stored);
-        let evicted = bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);
-        drop(evicted);
-        return Some(Ok(decoded));
-    }
     // No lock held during I/O, decoding or copying to the title. Cache only
     // successful results, and never remember uninitialised destination tails.
     Some((|| {
         let compressed = super::unpacked_source(request, 0).map_err(|hr| (hr, Vec::new()))?;
-        let mut data = allocate_output(request, Vec::try_reserve_exact, release_decoded).map_err(|hr| (hr, Vec::new()))?;
+        let mut data = vec![0; size as usize];
         // (vodka PR #856: a failure keeps what was decoded, for the
         // destination; 2026-12-12, round 8.)
         let n = match super::inflate_or_partial(&compressed, &mut data) {
@@ -251,16 +196,9 @@ fn serve_with_limit(
             }
         };
         data.truncate(n);
-        // A successful decode goes to the persistent store's writer too.
-        if let Some(wanted) = wanted
-            && let Some(kept) = wanted.keep(&data)
-        {
-            wanted.put(kept);
-        }
 
         let decoded = Arc::new(data);
-        let evicted = bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);
-        drop(evicted);
+        bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);
         Ok(decoded)
     })())
 }
@@ -275,14 +213,14 @@ mod tests {
     fn clock_keeps_hot_entries_and_active_copies_survive_eviction() {
         let mut cache = Shard::default();
         for i in 0..2 {
-            let _ = cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16);
+            cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16);
         }
         let hold = cache.get(&key(0)).unwrap();
-        let _ = cache.insert(key(2), Arc::new(vec![2; 8]), 16);
+        cache.insert(key(2), Arc::new(vec![2; 8]), 16);
         assert!(cache.get(&key(1)).is_none());
         assert!(cache.get(&key(0)).is_some());
         for i in 3..9 {
-            let _ = cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16);
+            cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16);
         }
         assert_eq!(hold.as_slice(), &[0; 8]);
         assert_eq!(cache.used, 16);
@@ -291,12 +229,12 @@ mod tests {
     fn concurrent_misses_cannot_double_charge_or_override_a_value() {
         let mut cache = Shard::default();
         for _ in 0..4 {
-            let _ = cache.insert(key(1), Arc::new(vec![3; 8]), 8);
+            cache.insert(key(1), Arc::new(vec![3; 8]), 8);
         }
         assert_eq!((cache.used, cache.order.len()), (8, 1));
         assert!(cache.get(&key(2)).is_none());
         assert!(cache.get(&Key { size: 7, ..key(1) }).is_none());
-        let _ = cache.insert(key(3), Arc::new(vec![0; 9]), 8);
+        cache.insert(key(3), Arc::new(vec![0; 9]), 8);
         assert!(cache.get(&key(1)).is_some());
         assert_eq!(budget_mb(Some(8)), 0);
     }
@@ -390,40 +328,6 @@ mod tests {
         let (hr, decoded) = serve_with_limit(&req, MIB).unwrap().unwrap_err();
         assert_eq!(hr, super::super::INVALID_DATA);
         assert!(decoded == data);
-    }
-
-    /// vodka 0.8.1 (d494eb0, #2826): one release and one retry, then OOM.
-    #[test]
-    fn allocation_releases_once_and_retries_once_or_returns_oom() {
-        let source = [0u8; 4];
-        let request = memory_request(&source, 4096);
-        for fail_again in [false, true] {
-            let mut attempts = 0;
-            let releases = std::cell::Cell::new(0);
-            let result = allocate_output(
-                &request,
-                |data, size| {
-                    assert_eq!(releases.get(), attempts);
-                    attempts += 1;
-                    let fail = attempts == 1 || fail_again;
-                    data.try_reserve_exact(if fail { usize::MAX } else { size })
-                },
-                || releases.set(releases.get() + 1),
-            );
-            assert_eq!((attempts, releases.get()), (2, 1));
-            if fail_again {
-                assert_eq!(result.unwrap_err(), super::super::E_OUTOFMEMORY);
-            } else {
-                assert_eq!(result.unwrap(), vec![0; 4096]);
-            }
-        }
-        let evicted = {
-            let mut cache = Shard::default();
-            let _ = cache.insert(key(1), Arc::new(vec![1; 8]), 8);
-            cache.insert(key(2), Arc::new(vec![2; 8]), 8)
-        };
-        assert_eq!(evicted.len(), 1);
-        assert_eq!(Arc::strong_count(&evicted[0]), 1);
     }
 
     #[test]
