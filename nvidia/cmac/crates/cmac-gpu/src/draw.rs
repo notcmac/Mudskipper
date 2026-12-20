@@ -1021,7 +1021,8 @@ thread_local! {
     static TEST_STAND_SNAPSHOT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// 2026-12-18. `CMAC_STAND_SNAPSHOT` (off unless `1`). From vodka v0.7.7 `draw.rs` `stand` and
+/// 2026-12-18. `CMAC_STAND_SNAPSHOT` (on since 2026-12-20, as vodka 0.8.1 always takes its
+/// snapshot; `0`/`off`/`false` turns it off). From vodka v0.7.7 `draw.rs` `stand` and
 /// `TableSnapshot::capture` (skuza-oss/vodka, GPL-3.0-or-later): the bind of a persistent
 /// table holds the table's rewrite lock (`crate::list::table_reading`) only while it reads
 /// the table's write count, its layout and the records it will need into a snapshot
@@ -1043,7 +1044,7 @@ fn stand_snapshot() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("CMAC_STAND_SNAPSHOT").is_ok_and(|v| v.trim() == "1");
+        let on = default_on("CMAC_STAND_SNAPSHOT");
         if on {
             tracing::info!(
                 "draw: a persistent table's records are read into a snapshot and its rewrite lock let go before \
