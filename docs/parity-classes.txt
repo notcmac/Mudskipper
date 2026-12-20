@@ -1781,6 +1781,8 @@ CMAC_FRAME_WARP_ORBIT hardware-only: Reflex 2 Frame Warp's orbit share of its pr
 CMAC_FRAME_WARP_PITCH hardware-only: Reflex 2 Frame Warp's stick pitch share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
 CMAC_FRAME_WARP_EDGE_PAD hardware-only: Reflex 2 Frame Warp's mirrored edge margin in pixels, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19)
 CMAC_FRAME_WARP_TRACE diagnostic: Reflex 2 Frame Warp logs its camera prediction each frame (vodka 0.8.1; 2026-12-19)
+CMAC_FRAME_WARP_WITH_FG hardware-only: Reflex 2 Frame Warp also warps under DLSS-G (on unless 0), NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_WITH_FG; 2026-12-20)
+CMAC_FRAME_WARP_FG_FIELD hardware-only: Reflex 2 Frame Warp tags DLSS-G's distortion field (on unless 0), NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_FG_FIELD; 2026-12-20)
 CMAC_LATEWARP_PATH hardware-only: the folder of NVIDIA's nvngx_latewarp.dll for Reflex 2 Frame Warp, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_LATEWARP_PATH; 2026-12-19)
 CMAC_RR hardware-only: DLSS Ray Reconstruction in place of DLSS Super Resolution, on cmac only (vodka 0.8.1's LARP_RR; F1 and settings.ini ray_reconstruction; 2026-12-19)
 CMAC_RR_PATH hardware-only: the folder of NVIDIA's Ray Reconstruction runtime (nvngx_dlssd.dll) Ready Check installs, on cmac only (2026-12-19)

@@ -1495,6 +1495,10 @@ pub(crate) fn submitted(lists: &[This]) {
             Some(None) => {
                 *held(&SUBMITTED) = None;
                 MISSED.store(true, Relaxed);
+                // Frame Warp's predictor starts over across a miss (vodka 0.8.1).
+                if crate::framewarp::active() {
+                    crate::framewarp::missed_present();
+                }
             }
             None => {}
         }
@@ -1545,7 +1549,27 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
 /// (skuza-oss/vodka, GPL-3.0-or-later) `take_for_framewarp`, 2026-12-19.
 pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
     let i = held(&SUBMITTED).take()?;
-    let view = i.camera.as_ref().and_then(|c| View::of(c, &i))?;
+    framewarp_inputs(&i)
+}
+
+/// The same, left in place for Streamline's frame generation, which takes
+/// them at this present (`crate::slfg::before_present`), with the motion
+/// vectors' scale as Streamline has it (over the vectors' size). For Frame
+/// Warp under DLSS-G (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
+/// `streamline_frame`, adapted; 2026-12-20).
+pub(crate) fn peek_for_framewarp() -> Option<(crate::framewarp::WarpFrameInputs, [f32; 2])> {
+    let submitted = held(&SUBMITTED);
+    let i = submitted.as_ref()?;
+    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
+    let mvec_scale = [
+        scale(i.vectors_scale[0]) / i.vectors_size[0].max(1) as f32,
+        scale(i.vectors_scale[1]) / i.vectors_size[1].max(1) as f32,
+    ];
+    Some((framewarp_inputs(i)?, mvec_scale))
+}
+
+fn framewarp_inputs(i: &Inputs) -> Option<crate::framewarp::WarpFrameInputs> {
+    let view = i.camera.as_ref().and_then(|c| View::of(c, i))?;
     Some(crate::framewarp::WarpFrameInputs {
         depth: i.copies.depth.clone(),
         depth_size: i.render,
@@ -1729,7 +1753,7 @@ impl View {
     }
 
     /// This camera's clip space to `other`'s.
-    fn clip_to_clip_of(&self, other: &View) -> M4 {
+    pub(crate) fn clip_to_clip_of(&self, other: &View) -> M4 {
         mul(&mul(&mul(&self.from_clip, &self.to_world), &other.from_world), &other.to_clip)
     }
 
