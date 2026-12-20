@@ -1798,3 +1798,4 @@ CMAC_SUBRENDER_FAST_POP engine-specific: rollback (=0) of the subrender workers'
 CMAC_FLIP_REBASE engine-specific: rollback (=0) of the frame clock's per-kind rebase after a missed blocking wait, on by default as vodka 0.8.1's LARP_FLIP_REBASE (cmac-gpu frame.rs; 2026-12-20)
 CMAC_XMA_SIMD engine-specific: rollback (=0) of the XMA decoder's SIMD kernels (AVX2+FMA FFT and window, SSE2/AVX2 PCM packing), on by default as vodka 0.8.1's LARP_XMA_SIMD (cmac-formats xma.rs; 2026-12-20)
 CMAC_OPUS_AVX2_SILK engine-specific: rollback (=0/off) of the Opus decoder's runtime-dispatched AVX2 SILK/CELT kernels and SILK 3x FIR, on by default as vodka 0.8.1's LARP_OPUS_AVX2_SILK (cmac-opus lib.rs; 2026-12-20)
+CMAC_FRAME_CATCH_UP engine-specific: opt-in (=1) for frame-cap polls to take the latest missed tick without replaying the backlog, off by default as vodka 0.8.1's LARP_FRAME_CATCH_UP (cmac-gpu frame.rs; 2026-12-20)

@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1972 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1361, diagnostic 286, unclassified 0.
+1973 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1362, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -541,6 +541,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FRAMEGEN_VERSION` | - | counterpart: the launcher (both engines) |
 | `MUD_FRAMEGEN_VIEW` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FRAMEGEN_WIDE_SEARCH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_FRAME_CATCH_UP` | engine-specific: opt-in (=1) for frame-cap polls to take the latest missed tick without replaying the backlog, off by default as vodka 0.8.1's LARP_FRAME_CATCH_UP (cmac-gpu frame.rs; 2026-12-20) |
 | - | `CMAC_FRAME_FILTER` | engine-specific: a change passes over frame sets its range cannot meet, on unless 0 (cmac-gpu descriptor/stage.rs, vodka c446437); cmac only |
 | - | `CMAC_FRAME_GENERATION` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, apps/mudskipper/src/launcher/window.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_FRAME_GENERATOR` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, nvidia/cmac/crates/cmac-game/src/settings.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
