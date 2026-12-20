@@ -3116,6 +3116,43 @@ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     }
 }
 
+/// Whether a title's unordered access view of a depth-stencil texture is of its stencil plane:
+/// it names plane 1 or a stencil view format (22, 47).
+fn stencil_uav(desc: &D3D12_UNORDERED_ACCESS_VIEW_DESC) -> bool {
+    // SAFETY: the dimension names the member read.
+    let plane = match desc.ViewDimension {
+        D3D12_UAV_DIMENSION_TEXTURE2D => unsafe { desc.Anonymous.Texture2D.PlaneSlice },
+        D3D12_UAV_DIMENSION_TEXTURE2DARRAY => unsafe { desc.Anonymous.Texture2DArray.PlaneSlice },
+        _ => 0,
+    };
+    plane == 1 || matches!(desc.Format.0, 22 | 47)
+}
+
+/// Whether a live unordered access view of title resource `resource` is registered whose
+/// description `pick` accepts (no description: the whole of plane 0).
+fn registered_uav(resource: usize, pick: impl Fn(Option<&[u32; 10]>) -> bool) -> bool {
+    let views = super::VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    views.by_resource.get(&resource).is_some_and(|indices| {
+        indices.iter().any(|&i| {
+            let Some((view, _)) = views.list.get(i as usize) else { return false };
+            let View::Unordered(r, _, desc) = view else { return false };
+            *r == resource && views.index.get(view) == Some(&i) && pick(desc.as_ref())
+        })
+    })
+}
+
+/// Whether a live unordered access view of `resource` is registered.
+pub(crate) fn has_registered_uav(resource: usize) -> bool {
+    registered_uav(resource, |_| true)
+}
+
+/// Whether a live unordered access view of the depth plane of `resource` (a depth texture with a
+/// stencil plane) is registered: its twin is then made before a barrier into or out of unordered
+/// access is recorded, whatever list makes the view's slot first (vodka 0.8.1, 82200c5).
+pub(crate) fn has_registered_depth_plane_uav(resource: usize) -> bool {
+    registered_uav(resource, |desc| !desc.is_some_and(|words| stencil_uav(&uav_desc(words))))
+}
+
 fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     let mut words = *words;
     words[0] = crate::resource::pc_format(words[0]);
@@ -4440,27 +4477,15 @@ fn twin_uav(
         }
         all
     });
-    // A stencil plane's twin (R8 typeless, 60): the title's view is of the
-    // stencil plane if it names plane 1 or a stencil view format (22, 47).
+    // A stencil plane's twin (R8 typeless, 60), which has one plane.
     if d.Format.0 == 60 {
-        let mut plane = 0;
-        match desc.ViewDimension {
-            D3D12_UAV_DIMENSION_TEXTURE2D => {
-                // SAFETY: the member the dimension names.
-                let mut view = unsafe { desc.Anonymous.Texture2D };
-                plane = std::mem::take(&mut view.PlaneSlice);
-                desc.Anonymous.Texture2D = view;
-            }
-            D3D12_UAV_DIMENSION_TEXTURE2DARRAY => {
-                // SAFETY: the member the dimension names.
-                let mut view = unsafe { desc.Anonymous.Texture2DArray };
-                plane = std::mem::take(&mut view.PlaneSlice);
-                desc.Anonymous.Texture2DArray = view;
-            }
-            _ => {}
-        }
-        if plane != 1 && !matches!(desc.Format.0, 22 | 47) {
+        if !stencil_uav(&desc) {
             return None;
+        }
+        match desc.ViewDimension {
+            D3D12_UAV_DIMENSION_TEXTURE2D => desc.Anonymous.Texture2D.PlaneSlice = 0,
+            D3D12_UAV_DIMENSION_TEXTURE2DARRAY => desc.Anonymous.Texture2DArray.PlaneSlice = 0,
+            _ => {}
         }
         desc.Format.0 = 62;
         return Some(desc);
@@ -6971,4 +6996,23 @@ mod heap_pass_tests {
         named.sort_unstable();
         assert_eq!(named, [9, 11]);
     }
+}
+/// vodka 0.8.1 (82200c5): a view of the stencil plane names plane 1 or a stencil format.
+#[cfg(test)]
+#[test]
+fn stencil_uavs_name_plane_one_or_a_stencil_format() {
+    let mut desc = D3D12_UNORDERED_ACCESS_VIEW_DESC { ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D, ..Default::default() };
+    assert!(!stencil_uav(&desc));
+    desc.Anonymous.Texture2D.PlaneSlice = 1;
+    assert!(stencil_uav(&desc));
+    desc.Anonymous.Texture2D.PlaneSlice = 0;
+    desc.Format = DXGI_FORMAT(47);
+    assert!(stencil_uav(&desc));
+    let mut array = D3D12_UNORDERED_ACCESS_VIEW_DESC { ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2DARRAY, ..Default::default() };
+    array.Anonymous.Texture2DArray.ArraySize = 1;
+    assert!(!stencil_uav(&array));
+    array.Anonymous.Texture2DArray.PlaneSlice = 1;
+    assert!(stencil_uav(&array));
+    assert!(!has_registered_depth_plane_uav(usize::MAX - 7));
+    assert!(!has_registered_uav(usize::MAX - 7));
 }
