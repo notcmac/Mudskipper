@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 63] = [
+const RUNTIME_ONLY: [&str; 64] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
     // 2026-12-19. Whether a draw of depth-tested colour geometry waits for its pipeline or goes
@@ -113,6 +113,7 @@ const RUNTIME_ONLY: [&str; 63] = [
     // 2026-12-20: vodka 0.8.1's LARP_FLIP_REBASE (frame.rs), a pacing knob.
     "CMAC_FLIP_REBASE",
     "CMAC_FRAME_CATCH_UP",
+    "CMAC_REFLEX_CPU_SLEEP",
     // Ours, 2026-12-10: the launcher sets `CMAC_PLAY_COMPILE=1` for play but
     // not for its preload passes, so each threw away the other's manifest
     // and every listed pipeline was translated again in the game. The wait

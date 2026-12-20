@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1973 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1362, diagnostic 286, unclassified 0.
+1974 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1363, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1260,6 +1260,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REFLECT_WATER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient.rs, crates/mudskipper-gpu/src/live.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFLECT_WATER_EDGES` | - | hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); cmac, NVIDIA's engine, has no such stand-in: water reflections' edges at night (rainbow shimmer) |
 | `MUD_REFLEX` | `CMAC_REFLEX` | twin |
+| - | `CMAC_REFLEX_CPU_SLEEP` | engine-specific: auto (default) pauses Reflex's driver sleep and low latency mode while the driver's reports show an idle GPU and no waits for it, always/never as named; vodka 0.8.1's LARP_REFLEX_CPU_SLEEP (cmac-gpu reflex/cpubound.rs; 2026-12-20) |
 | - | `CMAC_REFLEX_SLEEP` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_REFLEX_WITH_XEFG` | hardware-only: NVIDIA Reflex stays on while Intel XeSS frame generation runs, off unless 1 (cmac-gpu reflex.rs, vodka 79a6612 |
 | `MUD_REFRESH_AHEAD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
