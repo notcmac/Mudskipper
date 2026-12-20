@@ -385,8 +385,8 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
 ];
 /// Nor do these, the vodka 0.8.0 ports (skuza-oss/vodka, GPL-3.0-or-later, 2026-12-19): the
 /// oversized dispatches run in parts (`CMAC_SPLIT_MORE`, 9eaebdc, #4224) and the window the swap
-/// chain shows in (`CMAC_TITLE_WINDOW`, 9d732b4, #3996), the alias pool's exact-page tiles
-/// (`CMAC_ALIAS_EXACT_PAGES`) and its copies' barriers (`CMAC_ALIAS_BARRIERS`, both 613d1d9), and the
+/// chain shows in (`CMAC_TITLE_WINDOW`, 9d732b4, #3996), the driver cache's early looks
+/// (`CMAC_DRIVER_CACHE_EARLY_MB`), the
 /// texture layout cache (`CMAC_LAYOUT_CACHE`, a389ba2) and the refreshes' reused lists (`CMAC_REFRESH_SCRATCH`,
 /// b867175), and the 256-byte AVX2 read of title memory (`CMAC_SAFECOPY_AVX2_256`, 7ce22e1)
 /// and the streamed allocator's resting slots (`CMAC_PAGER_SLOT_REST`, c21b51c). How work
