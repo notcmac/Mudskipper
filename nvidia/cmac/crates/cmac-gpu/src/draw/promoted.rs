@@ -486,7 +486,9 @@ pub(super) struct Bundles {
 /// that found no free run of slots (the draw or dispatch is dropped), and binds made with
 /// no run kept (`CMAC_PROMOTE_BUNDLE_FRESH`).
 static BUNDLED: [AtomicU64; BUNDLE_COUNTS] = [const { AtomicU64::new(0) }; BUNDLE_COUNTS];
-const BUNDLE_COUNTS: usize = 7;
+/// (2026-12-19: and binds whose slots lay in a row already, bound where they are; and slots
+/// left uncut of a batch, given back before the next batch was taken.)
+const BUNDLE_COUNTS: usize = 9;
 const B_BOUND: usize = 0;
 const B_FOUND: usize = 1;
 const B_MADE: usize = 2;
@@ -494,6 +496,8 @@ const B_COPIED: usize = 3;
 const B_NULL: usize = 4;
 const B_REFUSED: usize = 5;
 const B_FRESH: usize = 6;
+const B_IN_PLACE: usize = 7;
+const B_TAILS: usize = 8;
 /// The binds of bundles after which the counts are said again (a power of two).
 const BUNDLES_SAID_EVERY: u64 = 1 << 20;
 /// The slots a list takes from the heap at once to cut bundles' runs from (vodka's
@@ -558,6 +562,27 @@ impl Bundles {
         })
     }
 
+    /// 2026-12-19. What is left uncut of the slots the list took, taken out of `dynamic`
+    /// (the list's holds: heap, first, count) and returned to be given back to the heap,
+    /// before the list takes a new batch: the leftover was held until the list's submission
+    /// had run and never used, a whole batch less a run at most for every new batch a list
+    /// took. No run was cut from it (runs are cut from its start), so nothing names it.
+    fn untaken_tail(&mut self, dynamic: &mut Vec<(usize, u32, u32)>) -> Option<(usize, u32, u32)> {
+        let (heap, rest) = std::mem::replace(&mut self.free, (0, 0..0));
+        if rest.is_empty() {
+            return None;
+        }
+        // The hold the leftover ends: the batch it was cut from.
+        let at = dynamic.iter().rposition(|&(of, first, n)| of == heap && first <= rest.start && first + n == rest.end)?;
+        let (_, first, _) = dynamic[at];
+        if rest.start == first {
+            dynamic.remove(at);
+        } else {
+            dynamic[at].2 = rest.start - first;
+        }
+        Some((heap, rest.start, rest.end - rest.start))
+    }
+
     /// Adds the state's counts to the run's, and says the run's each [`BUNDLES_SAID_EVERY`]
     /// binds, and at the first.
     fn tell(&mut self) {
@@ -577,13 +602,33 @@ impl Bundles {
                 from_cache = n(B_FOUND),
                 built = n(B_MADE),
                 views_copied = n(B_COPIED),
+                views_from_cpu_copy = crate::descriptor::host::bundle_sources().0,
+                views_from_visible_heap = crate::descriptor::host::bundle_sources().1,
                 null_views = n(B_NULL),
                 no_free_run = n(B_REFUSED),
                 uncached = n(B_FRESH),
+                in_place = n(B_IN_PLACE),
+                tail_slots_given_back = n(B_TAILS),
                 "promoted bindings: bundles of views bound as one root table so far"
             );
         }
     }
+}
+
+/// 2026-12-19. The first of `slots` where they lie in a row in the heap already (each the one
+/// after the one before): the stage's table is pointed there, with nothing copied and no slot
+/// taken. The slots are those the stage's list names, which show the same views for as long
+/// as the list can bind them ([`Bundles`]), so the run is the copy a bundle would have made.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.8.1, its `contiguous_bundle` (on unless
+/// `LARP_BUNDLE_RUNS` is off there; always here).
+fn in_a_row(slots: &[u32]) -> Option<u32> {
+    let &first = slots.first()?;
+    slots
+        .iter()
+        .enumerate()
+        .all(|(i, &slot)| u32::try_from(i).ok().and_then(|i| first.checked_add(i)) == Some(slot))
+        .then_some(first)
 }
 
 impl State {
@@ -661,11 +706,22 @@ impl State {
                 self.promoted_bundles.counts[B_FOUND] += 1;
                 first
             }
+            // 2026-12-19. Slots in a row already: bound where they are (vodka 0.8.1).
+            None if in_a_row(slots).is_some() => {
+                self.promoted_bundles.counts[B_IN_PLACE] += 1;
+                slots[0]
+            }
             None => {
                 let n = count as u32;
                 let first = match self.promoted_bundles.cut(heap_key, n) {
                     Some(first) => Some(first),
                     None => {
+                        // 2026-12-19. The leftover of the batch before is given back first,
+                        // not held unused until the list has run.
+                        if let Some((heap, first, k)) = self.promoted_bundles.untaken_tail(&mut self.dynamic) {
+                            crate::descriptor::release_dynamic(heap, first, k);
+                            self.promoted_bundles.counts[B_TAILS] += u64::from(k);
+                        }
                         let taken = [RUN_SLOTS_AT_ONCE.max(n), n].into_iter().find_map(|k| Some((host.dynamic(k)?, k)));
                         taken.map(|(first, k)| {
                             self.dynamic.push((heap_key, first, k));
@@ -1105,7 +1161,50 @@ fn below_fits(past: u64, offset: u64, len: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::{At, Placed, Source, State};
-    use super::{Kept, below_fits, meets};
+    use super::{Kept, below_fits, in_a_row, meets};
+
+    // 2026-12-19. A bundle whose slots lie in a row is bound at the first of them, with no
+    // slot taken; any other order, a gap or a slot twice is copied into a run of its own.
+    #[test]
+    fn a_bundle_is_bound_where_its_slots_lie_only_when_they_lie_in_a_row() {
+        assert_eq!(in_a_row(&[7]), Some(7));
+        assert_eq!(in_a_row(&[300_000, 300_001, 300_002]), Some(300_000));
+        assert_eq!(in_a_row(&[]), None);
+        assert_eq!(in_a_row(&[7, 9]), None, "a gap");
+        assert_eq!(in_a_row(&[8, 7]), None, "another order");
+        assert_eq!(in_a_row(&[7, 7]), None, "a slot twice");
+        assert_eq!(in_a_row(&[u32::MAX, 0]), None, "no wrap");
+    }
+
+    // 2026-12-19. When a list takes a new batch of slots for bundles, what it left uncut of
+    // the batch before is taken out of its holds and given back, not held unused until the
+    // list has run; the runs cut before stay held.
+    #[test]
+    fn a_batchs_uncut_tail_is_given_back_before_the_next_batch_and_its_runs_stay_held() {
+        use super::Bundles;
+        let heap = 0x1000usize;
+        let mut b = Bundles::default();
+        let mut dynamic = vec![(heap, 10u32, 16u32), (heap, 200, 64)];
+        b.free = (heap, 200..264);
+        assert_eq!(b.cut(heap, 60), Some(200));
+        // Four left, too few for a run of five: they go back, the 60 cut stay held.
+        assert_eq!(b.cut(heap, 5), None);
+        assert_eq!(b.untaken_tail(&mut dynamic), Some((heap, 260, 4)));
+        assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
+        assert_eq!(b.cut(heap, 1), None, "nothing is left to cut");
+        assert_eq!(b.untaken_tail(&mut dynamic), None, "given back once");
+        // A batch nothing was cut from goes back whole.
+        dynamic.push((heap, 400, 64));
+        b.free = (heap, 400..464);
+        assert_eq!(b.untaken_tail(&mut dynamic), Some((heap, 400, 64)));
+        assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
+        // A leftover no hold ends is not given back (nothing is given back twice).
+        b.free = (heap, 30..40);
+        assert_eq!(b.untaken_tail(&mut dynamic), None);
+        assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
+        b.free = (0x2000, 200..260);
+        assert_eq!(b.untaken_tail(&mut dynamic), None, "another heap's");
+    }
 
     // 2026-12-18. `CMAC_PROMOTE_KEEP_PAST_CHANGES`: a kept answer is dropped by a change of
     // host copies only where the change's span meets the answer's bytes.

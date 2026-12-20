@@ -183,6 +183,18 @@ impl GraphicsState {
         self.depth.DepthEnable.as_bool() && self.depth_format.0 == 20 && self.topology.0 == 3 && self.samples.Count == 1
     }
 
+    /// Whether this pipeline draws depth-tested colour geometry: depth test
+    /// on, a depth target, and at least one colour target. A draw with one
+    /// not made yet can go without it for a frame or two while a worker
+    /// makes it (`super::make::ready`). Depth-only passes (shadow maps, the
+    /// static shadow cache's cascades), fullscreen lighting, post and UI do
+    /// not count. From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+    /// `larp-gpu` `pipeline/host.rs`, `GraphicsState::is_depth_tested_geometry`),
+    /// ported 2026-12-19.
+    pub(crate) fn is_depth_tested_geometry(&self) -> bool {
+        self.depth.DepthEnable.as_bool() && self.depth_format != DXGI_FORMAT_UNKNOWN && self.targets.NumRenderTargets > 0
+    }
+
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
     ///
@@ -873,7 +885,7 @@ pub(crate) struct HostPipeline {
     /// 2026-12-15: optional six-vertex variant. Keep the GS for every other draw.
     pub(crate) tile_pso: Option<ID3D12PipelineState>,
     /// Its shaders, for reports of slow submissions.
-    pub(crate) name: String,
+    pub(crate) name: Arc<str>,
     /// Its depth, stencil, cull and blend state in short, for the frame
     /// listing (empty for compute).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -1579,7 +1591,7 @@ impl HostPipeline {
                 pso,
                 root,
                 stages: bound,
-                name: format!("{shaders:?}"),
+                name: format!("{shaders:?}").into(),
                 slots: 0,
                 inputs: Vec::new().into(),
                 input_ranges: [(0, 0); 32],
@@ -1699,7 +1711,7 @@ impl HostPipeline {
                 pso,
                 root,
                 stages: bound,
-                name: format!("{shaders:?}"),
+                name: format!("{shaders:?}").into(),
                 slots: 0,
                 inputs: Vec::new().into(),
                 input_ranges: [(0, 0); 32],
@@ -1892,7 +1904,7 @@ impl HostPipeline {
             pso,
             root,
             stages: bound,
-            name: format!("{shaders:?}"),
+            name: format!("{shaders:?}").into(),
             slots: g.slots(),
             inputs,
             input_ranges,

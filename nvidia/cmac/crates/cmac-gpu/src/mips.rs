@@ -359,8 +359,9 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// The new levels' pieces detiled from its buffers: one mask per slice,
+    /// a bit for each level detiled ([`PieceMasks`]).
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -601,7 +602,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -1136,11 +1137,92 @@ pub fn landed(into: Destination, ok: bool) {
             |slices| cpu_image_of(slices, &shape, stream),
         );
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        mark_pieces(&mut c.done, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
     });
+}
+
+/// A change's detiled pieces: one mask per slice, a bit for each level
+/// (layouts have at most 16 levels; a volume uses slice 0). From vodka
+/// 0.8.0 a39824e, after skuza-oss/vodka#2764 by fantastic-candy
+/// (GPL-3.0-or-later), in place of a `BTreeSet` of (level, slice) with a
+/// node per piece (2026-12-19).
+type PieceMasks = Vec<u16>;
+
+/// The most slices a mask is kept for: D3D12's array size limit. A piece
+/// of a slice past it is no slice of a layout, and grows nothing.
+const MASK_SLICES: usize = 2048;
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else { continue };
+        let slice = slice as usize;
+        if slice >= MASK_SLICES {
+            continue;
+        }
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+/// The levels `start..end` as bits. An end of 16 or more takes the top bit
+/// in without wrapping.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+/// The pieces of levels `levels` over `slices` slices that `done` lacks.
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = mask.count_ones() as usize * slices as usize;
+    let present: usize = done.iter().take(slices as usize).map(|bits| (bits & mask).count_ones() as usize).sum();
+    expected - present
+}
+
+#[cfg(test)]
+mod piece_mask_tests {
+    use super::*;
+
+    /// The masks count what a set of (level, slice) counts, over gaps,
+    /// repeats, level 15, levels past 15 and 2048 slices.
+    #[test]
+    fn masks_count_missing_pieces_as_a_set_does() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as u32
+        };
+        for _ in 0..200 {
+            let slices = [1, 4, 6, 2048][next(4) as usize];
+            let (mut masks, mut set) = (PieceMasks::new(), BTreeSet::new());
+            for _ in 0..next(300) {
+                let piece = (next(18), next(slices as u64 + 2));
+                mark_pieces(&mut masks, [piece]);
+                set.insert(piece);
+            }
+            let start = next(16);
+            let end = start + next(18 - start as u64);
+            let mips = end.min(16);
+            let want = (start..mips)
+                .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+                .filter(|p| !set.contains(p))
+                .count();
+            assert_eq!(missing_in_range(&masks, (start, mips), slices), want, "{start}..{mips} x {slices}");
+        }
+        assert_eq!(level_mask((15, 16)), 0x8000);
+        assert_eq!(level_mask((0, 16)), u16::MAX);
+        assert_eq!(level_mask((3, 3)), 0);
+        let mut far = PieceMasks::new();
+        mark_pieces(&mut far, [(0, 5000), (16, 0)]);
+        assert!(far.is_empty());
+    }
 }
 
 /// `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`.
@@ -1446,14 +1528,31 @@ fn detile(
         // (Each piece's bytes as a seventh field: vodka 682ed12, 2026-12-11.)
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> =
             parts.iter().filter(|p| p.1 == slice).collect();
-        let detile_parts: Vec<crate::texture::Part> = these
-            .iter()
-            .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
-            .collect();
+        // Level 0 the title's CPU reads is detiled once, into its tight CPU
+        // image, and that copied into the upload rows (vodka 0.8.1, 3377e4e).
+        let mut cpu_image = None;
+        let mut detile_parts: Vec<crate::texture::Part> = Vec::with_capacity(these.len());
+        for &&(mip, _, _, footprint, rows, row_bytes, n) in &these {
+            let part = crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows };
+            if cpu && mip == 0 && shift == 0 && cpu_image.is_none() {
+                // SAFETY: the upload memory holds `n` bytes at this part's
+                // offset, which no other part overlaps.
+                let upload = unsafe {
+                    std::slice::from_raw_parts_mut(data.add(footprint.Offset as usize).cast::<std::mem::MaybeUninit<u8>>(), n as usize)
+                };
+                cpu_image = cpu_mip0(r, bytes, &part, row_bytes, upload);
+                if cpu_image.is_some() {
+                    continue;
+                }
+            }
+            detile_parts.push(part);
+        }
         // 2026-12-15: a single slice can mix fallbacks with CPU-only mips.
         // Trace the former separately in the same order, stopping at the
         // first conversion error just as detile_into does for a batch.
-        let converted = if misses.is_empty() {
+        let converted = if detile_parts.is_empty() {
+            true
+        } else if misses.is_empty() {
             crate::texture::detile_into(r, bytes, data, &detile_parts)
         } else {
             detile_parts.iter().all(|part| {
@@ -1481,8 +1580,11 @@ fn detile(
             f.Offset += at;
             copies.push((sub, f));
         }
-        // The title's CPU reads level 0: a plain image of it, tight rows.
-        if cpu && these.iter().any(|p| p.0 == 0) {
+        // The title's CPU reads level 0: a plain image of it, tight rows
+        // (published only once every level of the slice converted).
+        if let Some(image) = cpu_image {
+            d.cpu.push((slice, image));
+        } else if cpu && these.iter().any(|p| p.0 == 0) {
             let m = &layout.mips[0];
             let row_bytes = m.width as usize * layout.desc.element_bytes as usize;
             let mut image = vec![0u8; row_bytes * m.height as usize];
@@ -1501,6 +1603,48 @@ fn detile(
         d.base = data.wrapping_sub(at as usize).cast_const();
     }
     d
+}
+
+/// A CPU reader needs tight element rows (block rows for BC): level 0 is
+/// detiled once into cached memory, and the same rows are copied into the
+/// upload footprint. Volumes, multisampled and other footprints take the
+/// usual path (`None`). From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+/// 3377e4e, after EmanuelErnesto's larp-more-better#219 (GPL-3.0-or-later).
+fn cpu_mip0(
+    layout: &cmac_formats::texture::Layout,
+    tiled: &[u8],
+    part: &crate::texture::Part,
+    row_bytes: u64,
+    upload: &mut [std::mem::MaybeUninit<u8>],
+) -> Option<Vec<u8>> {
+    let m = layout.mips.first()?;
+    let f = part.footprint.Footprint;
+    let pitch = f.RowPitch as usize;
+    let row = m.width as usize * layout.desc.element_bytes as usize;
+    if layout.desc.dimension == cmac_formats::texture::Dimension::Tex3d
+        || layout.desc.samples != 1
+        || f.Depth != 1
+        || part.rows != m.height
+        || row_bytes != row as u64
+        || pitch < row
+        || m.height == 0
+        || row == 0
+    {
+        return None;
+    }
+    // A copyable footprint need not include padding after its last row.
+    let rows = m.height as usize;
+    let span = (rows - 1).checked_mul(pitch)?.checked_add(row)?;
+    let dst = upload.get_mut(..span)?;
+    let len = row.checked_mul(rows)?;
+    let mut image = vec![0; len];
+    layout.detile(tiled, 0, part.slice, &mut image, row, len).ok()?;
+    for (i, src) in image.chunks_exact(row).enumerate() {
+        let out = &mut dst[i * pitch..i * pitch + row];
+        // SAFETY: `out` and `src` are both `row` bytes and do not overlap.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), out.as_mut_ptr().cast::<u8>(), row) };
+    }
+    Some(image)
 }
 
 // Rev 7, 2026-12-15: adapted from vodka (skuza-oss/vodka, GPL-3.0-or-later)
@@ -1658,10 +1802,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == cmac_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(

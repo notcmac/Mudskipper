@@ -79,7 +79,9 @@ pub(crate) struct Shadow {
     /// whether it is guarded view memory, the asking it was left at, and the hash of its
     /// blocks' epochs then (`crate::watch::region_epoch`), for a refresh that finds
     /// nothing moved to pass over the span without walking `copied`.
-    clean_spans: Mutex<std::collections::HashMap<(usize, usize), (bool, u64, u64)>>,
+    // 2026-12-20. Hashed without SipHash: nothing walks it in hash order (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, b867175, Finesse9x's skuza-oss/vodka#4270).
+    clean_spans: Mutex<crate::host::FastMap<(usize, usize), (bool, u64, u64)>>,
     /// Whether the memory is write-watched: unknown, yes, no; with the striped write
     /// watch also 3, guarded view memory ([`WATCHED_GUARDED`]).
     watched: AtomicU8,
@@ -167,6 +169,13 @@ pub(crate) struct Shadow {
     held: crate::finals::Held,
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
+    /// The GPU address of `buffer`'s start: `gpu` but for a copy that is
+    /// a slice of a packed slab (`crate::directslab`), which begins further in.
+    buffer_gpu: u64,
+    /// Of a copy that is a slice of a packed slab: the slice's bytes and its
+    /// hold (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5;
+    /// `CMAC_FED_DIRECT`, 2026-12-20).
+    direct_slab: Option<(u64, Arc<crate::directslab::DirectLease>)>,
     /// Whether it fell back to the PC's memory for want of room on the card, and when it was
     /// last bound read-only: for the placement mover (`crate::cardmem::placeline`, vodka
     /// 64253c8, 2026-12-10).
@@ -378,9 +387,78 @@ static CARD_ANY_DIRTY: AtomicBool = AtomicBool::new(false);
 static CARD_ACTIVE_SENT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// Reusable scratch buffer for `crate::watch::writes_into` so refreshes
-    /// do not allocate/free a fresh `Vec<(usize, u64)>` on every range check.
-    static WATCH_SCRATCH: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Reusable list ([`Scratch`]) for `crate::watch::writes_into` so refreshes
+    /// do not allocate/free a fresh `Vec<(usize, u64)>` on every range check;
+    /// taken out of its place, not borrowed there, so a use inside another
+    /// finds it empty and works on its own (vodka 0.8.1, skuza-oss/vodka,
+    /// GPL-3.0-or-later, b867175; 2026-12-20, from a `RefCell`).
+    static WATCH_SCRATCH: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+    /// Reusable lists ([`Scratch`]) for the writes a refresh's asking finds
+    /// and for its chunk marks (`CMAC_COLD_SKIP`).
+    static REFRESH_WRITES: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+    static REFRESH_MARKS: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Pages of an asking with their last writes, or marks of 2 MiB chunks.
+type Noted = Vec<(usize, u64)>;
+
+/// Whether refreshes reuse this thread's lists for the writes and marks an
+/// asking finds (`CMAC_REFRESH_SCRATCH`, on unless `0`): vodka 0.8.0,
+/// skuza-oss/vodka#4270 by @Finesse9x. Off: a fresh list each asking, as
+/// before.
+fn refresh_scratch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("CMAC_REFRESH_SCRATCH").as_deref().map(str::trim),
+            Ok("0" | "off" | "false")
+        )
+    })
+}
+
+/// One of this thread's reusable lists, empty when taken (vodka 0.8.0,
+/// skuza-oss/vodka#4270). It is taken out of its place and not borrowed
+/// there: a use inside another use finds the place empty and works on a list
+/// of its own. It goes back emptied, on an unwind too, and without its memory
+/// past `crate::host::KEEP_BYTES`, so one large range is not held for good.
+struct Scratch {
+    list: Noted,
+    home: Option<&'static std::thread::LocalKey<std::cell::Cell<Noted>>>,
+}
+
+impl Scratch {
+    fn take(home: &'static std::thread::LocalKey<std::cell::Cell<Noted>>) -> Self {
+        if !refresh_scratch() {
+            return Self { list: Vec::new(), home: None };
+        }
+        // (A thread that is ending has no place any more.)
+        let list = home.try_with(std::cell::Cell::take).unwrap_or_default();
+        debug_assert!(list.is_empty());
+        Self { list, home: Some(home) }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Noted;
+    fn deref(&self) -> &Noted {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Scratch {
+    fn deref_mut(&mut self) -> &mut Noted {
+        &mut self.list
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        use crate::host::Reuse;
+        let Some(home) = self.home else { return };
+        let mut list = std::mem::take(&mut self.list);
+        list.reuse();
+        let _ = home.try_with(|home| home.set(list));
+    }
 }
 
 /// Since the last frame line: bytes copied to card sides and the ranges
@@ -2217,18 +2295,18 @@ impl Drop for Shadow {
         }
         if self.uploaded.is_some() {
             UPLOADED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            UPLOADED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            UPLOADED_LIVE[1].fetch_sub(self.copy_width(), Ordering::Relaxed);
         } else if self.fed {
             // Not among the copies of memory the GPU owns.
         } else if self.owned {
             OWNED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            OWNED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            OWNED_LIVE[1].fetch_sub(self.copy_width(), Ordering::Relaxed);
             if window {
                 OWNED_LIVE[2].fetch_sub(1, Ordering::Relaxed);
             }
             if self.taken {
                 TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-                TAKEN_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+                TAKEN_LIVE[1].fetch_sub(self.copy_width(), Ordering::Relaxed);
             }
         } else if self.card.is_none() && !window && !self.mapped && self.len.next_multiple_of(1 << 16) < card_least() {
             SMALL[0].fetch_sub(1, Ordering::Relaxed);
@@ -2595,7 +2673,28 @@ fn advance_whole_stamp(whole_at: &AtomicU64, frame: u64) -> bool {
 impl Shadow {
     /// The host GPU address of a title address inside the buffer.
     pub(crate) fn gpu(&self, address: u64) -> u64 {
+        // Every view finds its address here or in `offset`: one being made
+        // holds the slice it names (`crate::directslab::capture_view_lease`).
+        if let Some((_, lease)) = &self.direct_slab {
+            crate::directslab::note_view_lease(lease);
+        }
         self.gpu + (address - self.start)
+    }
+
+    /// The slice's hold of a copy that is one of a packed slab, as is (no
+    /// view's capture).
+    pub(crate) fn direct_lease(&self) -> Option<&Arc<crate::directslab::DirectLease>> {
+        self.direct_slab.as_ref().map(|(_, lease)| lease)
+    }
+
+    /// Where the copy begins in `buffer`: 0 but for a slice of a packed slab.
+    pub(crate) fn base_offset(&self) -> u64 {
+        self.gpu - self.buffer_gpu
+    }
+
+    /// The bytes of `buffer` the copy has: its slice, or its length on 64 KiB.
+    fn copy_width(&self) -> u64 {
+        self.direct_slab.as_ref().map_or_else(|| self.len.next_multiple_of(1 << 16), |(width, _)| *width)
     }
 
     /// The title memory the copy is of: its start and length.
@@ -2603,9 +2702,10 @@ impl Shadow {
         (self.start, self.len)
     }
 
-    /// The offset of a title address in the copy, if it lies in it.
+    /// The offset in `buffer` of a title address, if it lies in the copy
+    /// (from the copy's start in it, [`Shadow::base_offset`]).
     pub(crate) fn offset_in(&self, address: u64) -> Option<u64> {
-        address.checked_sub(self.start).filter(|&at| at < self.len)
+        address.checked_sub(self.start).filter(|&at| at < self.len).map(|at| self.base_offset() + at)
     }
 
     /// Bytes from a title address to the buffer's end.
@@ -2618,7 +2718,7 @@ impl Shadow {
     /// [`Shadow::uploaded_copy`]), so a view the host wants on 256 bytes
     /// has room past the title's last byte.
     pub(crate) fn room(&self, address: u64) -> u64 {
-        let width = if self.owned { self.len.next_multiple_of(1 << 16) } else { self.len };
+        let width = if self.owned { self.copy_width() } else { self.len };
         (self.start + width).saturating_sub(address)
     }
 
@@ -2679,9 +2779,14 @@ impl Shadow {
         self.window
     }
 
-    /// Offset of a title address from the buffer's start.
+    /// Offset of a title address from the start of `buffer` (past
+    /// [`Shadow::base_offset`]; a view made of it holds its slice, as in
+    /// [`Shadow::gpu`]).
     pub(crate) fn offset(&self, address: u64) -> u64 {
-        address - self.start
+        if let Some((_, lease)) = &self.direct_slab {
+            crate::directslab::note_view_lease(lease);
+        }
+        self.base_offset() + (address - self.start)
     }
 
     /// Brings `len` bytes at `address` up to date when `list` is submitted,
@@ -2788,7 +2893,9 @@ impl Shadow {
         *self.host_shape.get_or_init(|| {
             // SAFETY: a live buffer.
             let d = unsafe { self.buffer.GetDesc() };
-            (d.Width, d.Flags)
+            // A slice's views end at the slice's end, not the slab's.
+            let end = self.direct_slab.as_ref().map_or(d.Width, |(width, _)| self.base_offset() + *width);
+            (end, d.Flags)
         })
     }
 
@@ -2834,8 +2941,19 @@ impl Shadow {
             readback: None,
             held: Default::default(),
             slab: None,
+            buffer_gpu: gpu,
+            direct_slab: None,
             place: crate::cardmem::placeline::Mark::new(),
         }
+    }
+
+    /// A copy that is `slice` of a packed slab (`crate::directslab`), of
+    /// memory the GPU owns: zeroed; no CPU writes it but the slab's cutting.
+    fn direct_copy(start: u64, len: u64, slice: crate::directslab::DirectAlloc) -> Shadow {
+        let mut shadow = Shadow::new(slice.buffer, std::ptr::null_mut(), slice.gpu, start, len);
+        shadow.buffer_gpu = slice.gpu - slice.base_offset;
+        shadow.direct_slab = Some((slice.alloc_len, slice.lease));
+        shadow
     }
 
     /// The host copy object of a buffer of pieces (`crate::pieces`):
@@ -2875,47 +2993,76 @@ impl Shadow {
     /// placed before (`crate::ownedslab`), so it is still zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
-        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
-            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap));
+        let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|place| {
+            let buffer = match &place {
+                crate::poolheap::Where::Placed(heap, offset) => {
+                    host()?.owned_title_buffer(size, Some((heap, *offset))).filter(|buffer| crate::poolheap::hold(buffer, heap))
+                }
+                // In tiles (`CMAC_ALIAS_TILED`, from vodka 0.7.7): reserved,
+                // its tiles mapped ahead of the next submission's lists.
+                crate::poolheap::Where::Tiled(heap, tiles) => {
+                    host()?.owned_title_buffer_reserved(size).filter(|buffer| crate::poolheap::map(buffer, heap, tiles))
+                }
+            };
             if buffer.is_none() {
                 crate::poolheap::refused();
             }
             buffer
         });
-        // Else placed with other copies (`crate::ownedslab`), zeroed as a
-        // committed buffer is.
-        let mut slab = None;
-        let pooled = pooled.or_else(|| {
-            let (heap, offset, placed) = crate::ownedslab::place(size)?;
-            let buffer = host()?
-                .owned_title_buffer(size, Some((&heap, offset)))
-                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
-            slab = Some(placed);
-            Some(buffer)
-        });
-        let buffer = match pooled {
-            Some(buffer) => buffer,
-            None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
-                .or_else(|| host()?.owned_title_buffer(size, None))?,
+        let taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        let readback = if taken { crate::copyback::readbacks::of(start as usize, len as usize) } else { None };
+        // A small copy of a taken buffer, not of the alias pool's nor read
+        // back (whose ranges are taken from 0): a slice of a packed slab
+        // (`crate::directslab`, `CMAC_FED_DIRECT`; vodka 0.8.1,
+        // skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+        let direct = if pooled.is_none()
+            && taken
+            && len <= crate::directslab::MAX_PAYLOAD
+            && crate::regions::pool_range_of(start as usize).is_none()
+        {
+            crate::directslab::alloc(crate::directslab::PoolKind::Taken, len, readback.is_some())
+        } else {
+            None
         };
-        crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
-        // SAFETY: a live buffer.
-        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-        let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
+        let mut shadow = match direct {
+            Some(slice) => Shadow::direct_copy(start, len, slice),
+            None => {
+                // Else placed with other copies (`crate::ownedslab`), zeroed as a
+                // committed buffer is (a reused slot is cleared ahead of the next
+                // submission's uploads and lists).
+                let mut slab = None;
+                let pooled = pooled.or_else(|| {
+                    let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
+                    slab = Some(placed);
+                    Some(buffer)
+                });
+                let buffer = match pooled {
+                    Some(buffer) => buffer,
+                    None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
+                        .or_else(|| host()?.owned_title_buffer(size, None))?,
+                };
+                crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
+                // SAFETY: a live buffer.
+                let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+                let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
+                shadow.slab = slab;
+                shadow
+            }
+        };
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.owned = true;
-        shadow.slab = slab;
-        shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        shadow.taken = taken;
+        shadow.readback = readback;
+        let width = shadow.copy_width();
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
-        OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
+        OWNED_LIVE[1].fetch_add(width, Ordering::Relaxed);
         if window {
             OWNED_LIVE[2].fetch_add(1, Ordering::Relaxed);
         }
-        if shadow.taken {
+        if taken {
             TAKEN_LIVE[0].fetch_add(1, Ordering::Relaxed);
-            TAKEN_LIVE[1].fetch_add(size, Ordering::Relaxed);
-            shadow.readback = crate::copyback::readbacks::of(start as usize, len as usize);
+            TAKEN_LIVE[1].fetch_add(width, Ordering::Relaxed);
         }
         tracing::trace!(
             start = format_args!("{start:#x}"),
@@ -3087,6 +3234,25 @@ impl Shadow {
     /// before: they are made zeroed and a place in them is used once.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>, zeroed: bool) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
+        // A small one, not of the alias pool nor read back: a slice of a
+        // packed slab, made zeroed (`crate::directslab`, `CMAC_FED_DIRECT`;
+        // vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+        if len <= crate::directslab::MAX_PAYLOAD
+            && crate::regions::pool_range_of(object.start).is_none()
+            && let Some(slice) = crate::directslab::alloc(
+                crate::directslab::PoolKind::Uploaded,
+                len,
+                crate::copyback::readbacks::of(object.start, object.len).is_some(),
+            )
+        {
+            let mut shadow = Shadow::direct_copy(start, len, slice);
+            *shadow.watched.get_mut() = NOT_WATCHED;
+            shadow.owned = true;
+            shadow.uploaded = Some(object);
+            UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
+            UPLOADED_LIVE[1].fetch_add(shadow.copy_width(), Ordering::Relaxed);
+            return Some(shadow);
+        }
         let size = len.next_multiple_of(1 << 16);
         let host = host()?;
         let committed = || host.uav_buffer(crate::hostmem::Pool::Copies, size);
@@ -3601,8 +3767,8 @@ impl Shadow {
             // of view memory, which is guarded and not write-watched, and
             // those were all of one run's cases: the flights were settled
             // 4-5 times a frame for "0 pages looked at".
-            let Some((now, stale)) = WATCH_SCRATCH.with(|cell| {
-                let mut written = cell.borrow_mut();
+            let Some((now, stale)) = (|| {
+                let mut written = Scratch::take(&WATCH_SCRATCH);
                 let now = crate::watch::writes_into(a, e, &mut written)?;
                 let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
                 let stale: Vec<usize> = written
@@ -3611,7 +3777,7 @@ impl Shadow {
                     .map(|&(page, _)| page)
                     .collect();
                 Some((now, stale))
-            }) else {
+            })() else {
                 MERGE_SETTLES[1].fetch_add(1, Ordering::Relaxed);
                 return true;
             };
@@ -3818,8 +3984,8 @@ impl Shadow {
             if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
                 #[cfg(feature = "diagnostics")]
                 let asking = std::time::Instant::now();
-                let copied_opt = WATCH_SCRATCH.with(|cell| {
-                    let mut written = cell.borrow_mut();
+                let copied_opt = (|| {
+                    let mut written = Scratch::take(&WATCH_SCRATCH);
                     let now = crate::watch::writes_into(first, last, &mut written)?;
                     // With the striped write watch a copy known as guarded view memory (3) keeps
                     // that mark (vodka 7bb2154, 2026-12-10); as before without it.
@@ -3844,7 +4010,7 @@ impl Shadow {
                         self.copy_stale_pieces(&group, span, now, &written)
                     };
                     Some(copied)
-                });
+                })();
                 if let Some(copied) = copied_opt {
                     #[cfg(feature = "diagnostics")]
                     {
@@ -3928,8 +4094,8 @@ impl Shadow {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
             #[cfg(feature = "diagnostics")]
             let asking = std::time::Instant::now();
-            let copied_opt = WATCH_SCRATCH.with(|cell| {
-                let mut written = cell.borrow_mut();
+            let copied_opt = (|| {
+                let mut written = Scratch::take(&WATCH_SCRATCH);
                 let now = crate::watch::writes_into(from, to, &mut written)?;
                 self.watched.store(1, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
@@ -3940,7 +4106,7 @@ impl Shadow {
                     crate::askwhy::asked(from, to, us);
                 }
                 Some(self.copy_stale(from, to, now, &written))
-            });
+            })();
             if let Some(copied) = copied_opt {
                 #[cfg(feature = "diagnostics")]
                 {
@@ -4050,15 +4216,20 @@ impl Shadow {
             }
 
             let skip = cold_skip();
-            let mut marks = Vec::new();
+            // Reused lists (vodka 0.8.0, skuza-oss/vodka#4270; `CMAC_REFRESH_SCRATCH`).
+            let mut written = Scratch::take(&REFRESH_WRITES);
+            let mut marks = Scratch::take(&REFRESH_MARKS);
             #[cfg(feature = "diagnostics")]
             let asking = std::time::Instant::now();
 
             // Known guarded view spans go straight to guards without touching GetWriteWatch.
             if mode == WATCHED_GUARDED {
-                if let Some((now, written)) =
-                    crate::watch::writes_guarded_marked(from, to, skip.then_some(&mut marks))
-                {
+                if let Some(now) = crate::watch::writes_guarded_marked_into(
+                    from,
+                    to,
+                    skip.then_some(&mut *marks),
+                    &mut written,
+                ) {
                     #[cfg(feature = "diagnostics")]
                     {
                         let us = asking.elapsed().as_micros() as u64;
@@ -4085,8 +4256,8 @@ impl Shadow {
                 marks.clear();
             }
 
-            if let Some((now, written)) =
-                crate::watch::writes_marked(from, to, false, skip.then_some(&mut marks))
+            if let Some(now) =
+                crate::watch::writes_marked_into(from, to, false, skip.then_some(&mut *marks), &mut written)
             {
                 self.watched.store(1, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
@@ -4126,9 +4297,12 @@ impl Shadow {
             }
 
             marks.clear();
-            if let Some((now, written)) =
-                crate::watch::writes_guarded_marked(from, to, skip.then_some(&mut marks))
-            {
+            if let Some(now) = crate::watch::writes_guarded_marked_into(
+                from,
+                to,
+                skip.then_some(&mut *marks),
+                &mut written,
+            ) {
                 self.watched.store(WATCHED_GUARDED, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
                 {
@@ -4999,9 +5173,11 @@ pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
-    /// Where in `copy` the bytes go: 0, but for a buffer object's upload cut
-    /// to what changed (`CMAC_OBJECT_SPANS`, [`owned_upload_span`]), whose
-    /// `tail` is 0 (2026-12-18).
+    /// Where in `copy.buffer` the bytes go: the copy's start
+    /// ([`Shadow::base_offset`], 0 but for a slice of a packed slab), and
+    /// past it for a buffer object's upload cut to what changed
+    /// (`CMAC_OBJECT_SPANS`, [`owned_upload_span`]), whose `tail` is 0
+    /// (2026-12-18, 2026-12-20).
     pub(crate) at: u64,
     pub(crate) len: u64,
     /// Bytes of `copy` past `len` the caller fills with zeros in the same
@@ -5032,6 +5208,9 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
 });
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
+    // Packed slabs' slices whose wait is over, and empty slabs (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, 82200c5, 2026-12-20).
+    crate::directslab::reclaim();
     let released = match OWNED_SENDS.try_lock() {
         Ok(mut sends) => sends.staging.trim(finished, now),
         Err(_) => return,
@@ -5308,7 +5487,7 @@ fn owned_upload_span(shadow: &Arc<Shadow>) -> bool {
                     copy: shadow.clone(),
                     upload,
                     offset,
-                    at: from as u64,
+                    at: shadow.base_offset() + from as u64,
                     len: (to - from) as u64,
                     tail: 0,
                     arena,
@@ -5539,7 +5718,7 @@ fn owned_upload_held(
     // copy's first use.
     let first = shadow.unzeroed && !shadow.tail_zeroed.swap(true, Ordering::Relaxed);
     let tail = if first { unfilled_tail(shadow.host_shape().0, len) } else { 0 };
-    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: 0, len, tail, arena });
+    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: shadow.base_offset(), len, tail, arena });
     OWNED_WAITING.store(true, Ordering::Release);
 }
 
@@ -8008,5 +8187,44 @@ mod striped_plan_tests {
         assert_eq!(p3.passed, 32);
         assert_eq!(p3.walked, 32);
         assert_eq!(p3.runs, vec![(dirty_page * PAGE, (dirty_page + 1) * PAGE)]);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    thread_local! {
+        static HOME: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
+    }
+
+    /// vodka 0.8.0 (skuza-oss/vodka#4270): a use inside a use gets a list of
+    /// its own, a list goes back empty with its memory kept, and one grown
+    /// past `KEEP_BYTES` goes back without it.
+    #[test]
+    fn scratch_lists_nest_and_go_back_empty() {
+        if !refresh_scratch() {
+            return;
+        }
+        let kept = {
+            let mut outer = Scratch::take(&HOME);
+            outer.extend([(1, 1), (2, 2)]);
+            {
+                let mut inner = Scratch::take(&HOME);
+                assert!(inner.is_empty());
+                inner.push((3, 3));
+            }
+            assert_eq!(&outer[..], [(1, 1), (2, 2)]);
+            outer.capacity()
+        };
+        let again = Scratch::take(&HOME);
+        assert!(again.is_empty());
+        assert!(again.capacity() >= 1 && again.capacity() <= kept.max(16));
+        drop(again);
+        {
+            let mut big = Scratch::take(&HOME);
+            big.resize(crate::host::KEEP_BYTES / std::mem::size_of::<(usize, u64)>() + 1, (0, 0));
+        }
+        assert_eq!(Scratch::take(&HOME).capacity(), 0);
     }
 }

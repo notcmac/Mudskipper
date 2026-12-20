@@ -224,6 +224,117 @@ struct Heap {
     /// carries the slot is found by while its owner is the record's set.
     /// Null once the slot went back.
     framed: Box<[AtomicPtr<Framed>]>,
+    /// The staging slots' copy in a heap the CPU reads ([`Mirror`]; none with
+    /// `CMAC_STAGED_MIRROR=0` or in a diagnostics build).
+    mirror: Option<Mirror>,
+}
+
+/// 2026-12-19. A CPU-only heap of as many slots as the staging region: each
+/// staged view is made here and then copied to its slot in the shader-visible
+/// heap ([`write_slot`]). A bundle of promoted views copies staged views into
+/// a run of dynamic slots at every bind it does not find kept
+/// (`super::host::HostHeap::copy_views`); copied from the shader-visible heap,
+/// the driver reads write-combined memory one uncached load at a time (in a
+/// city drive about a processor's worth of the list threads' time, in
+/// `CopyDescriptorsSimple`), from here it reads ordinary memory.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.7, its CPU shadow of the
+/// view heap (`ViewShadow` in `larp-gpu`'s `descriptor/host.rs`), here for the
+/// staging slots only: they are the only slots a bundle reads from here, and
+/// this module the only writer of them.
+struct Mirror {
+    /// Held for its slots.
+    _heap: ID3D12DescriptorHeap,
+    cpu: usize,
+    /// A bit a staging slot: set once the mirror holds what the visible slot
+    /// shows, cleared before either is written again.
+    held: Box<[AtomicU64]>,
+}
+
+/// `CMAC_STAGED_MIRROR` (on unless `0`, read once): whether the staging slots
+/// have a [`Mirror`].
+fn mirror_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CMAC_STAGED_MIRROR").map_or(true, |v| v.trim() != "0"))
+}
+
+/// A [`Mirror`] of `slots` slots, if one is wanted and can be made.
+fn mirror_for(slots: u32) -> Option<Mirror> {
+    if cfg!(feature = "diagnostics") || !mirror_on() {
+        // (A diagnostics build names slots by their visible address, `crate::shows`.)
+        return None;
+    }
+    let host = crate::host::host()?;
+    // SAFETY: plain heap creation, not shader-visible.
+    let made = unsafe {
+        host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: slots,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            NodeMask: 0,
+        })
+    };
+    let heap = match made {
+        Ok(heap) => heap,
+        Err(error) => {
+            tracing::warn!(%error, slots, "staged views: no CPU copy of their slots, bundles copy from the visible heap");
+            return None;
+        }
+    };
+    // SAFETY: a live heap.
+    let cpu = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
+    tracing::info!(slots, "staged views: made in a CPU copy of their slots first (CMAC_STAGED_MIRROR)");
+    Some(Mirror { _heap: heap, cpu, held: (0..slots.div_ceil(64)).map(|_| AtomicU64::new(0)).collect() })
+}
+
+/// Writes staging slot `slot` with `write`, given where to write: with a
+/// [`Mirror`], into it and then, if `wrote` says something was written, copied
+/// to the visible slot; without one, into the visible slot.
+fn write_slot<R>(
+    heap: &Heap,
+    slot: u32,
+    write: impl FnOnce(D3D12_CPU_DESCRIPTOR_HANDLE) -> R,
+    wrote: impl FnOnce(&R) -> bool,
+) -> R {
+    let (Some(mirror), Some(host)) = (&heap.mirror, crate::host::host()) else {
+        return write(cpu(heap, slot));
+    };
+    let (word, bit) = ((slot / 64) as usize, 1u64 << (slot % 64));
+    mirror.held[word].fetch_and(!bit, Release);
+    let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: mirror.cpu + slot as usize * heap.step };
+    let made = write(at);
+    if wrote(&made) {
+        // SAFETY: a slot of the mirror just written and its slot of the
+        // visible heap, both this module's to write.
+        unsafe { host.device.CopyDescriptorsSimple(1, cpu(heap, slot), at, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        mirror.held[word].fetch_or(bit, Release);
+    }
+    made
+}
+
+/// Where the mirror holds heap slots `index..index + n`, if they are staging
+/// slots the [`Mirror`] holds every one of.
+pub(crate) fn mirrored(index: u32, n: u32) -> Option<D3D12_CPU_DESCRIPTOR_HANDLE> {
+    let heap = heap()?;
+    let mirror = heap.mirror.as_ref()?;
+    let first = index.checked_sub(heap.base)?;
+    if first.checked_add(n)? > heap.slots {
+        return None;
+    }
+    (first..first + n)
+        .all(|s| mirror.held[(s / 64) as usize].load(Acquire) & (1 << (s % 64)) != 0)
+        .then(|| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: mirror.cpu + first as usize * heap.step })
+}
+
+/// Heap slot `index` is about to be written by someone other than this
+/// module: its mirror, if it is a staging slot, no longer holds it.
+pub(crate) fn mirror_forget(index: u32) {
+    if let Some(heap) = heap()
+        && let Some(mirror) = &heap.mirror
+        && let Some(s) = index.checked_sub(heap.base).filter(|&s| s < heap.slots)
+    {
+        mirror.held[(s / 64) as usize].fetch_and(!(1 << (s % 64)), Release);
+    }
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Heap {}
@@ -258,6 +369,7 @@ pub(crate) fn use_region(
         slots,
         owner: (0..slots).map(|_| AtomicU64::new(0)).collect(),
         framed: (0..slots).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect(),
+        mirror: if REGION.get().is_none() { mirror_for(slots) } else { None },
     });
     if made.is_err() {
         tracing::warn!("staged views: a second shader-visible view heap, the lists of its tables name single slots, not staged views");
@@ -547,6 +659,8 @@ pub(crate) struct Framed {
     /// The host copy it reads, resolved at its making after `stamp` was
     /// taken (as [`Kept::resolved`]).
     resolved: Option<Resolved>,
+    /// As [`Kept::_direct_lease`].
+    _direct_lease: Option<Arc<crate::directslab::DirectLease>>,
     #[cfg(feature = "diagnostics")]
     why: u8,
 }
@@ -622,7 +736,7 @@ impl Drop for Ended {
         {
             for f in &framed {
                 // Per-frame views describe placed memory inline. Their title object is never needed.
-                super::host::null_for(&f.view, cpu(heap, f.slot));
+                write_slot(heap, f.slot, |at| super::host::null_for(&f.view, at), |_| true);
                 super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
                 heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
             }
@@ -991,6 +1105,10 @@ pub(crate) struct Kept {
     /// outside buffers goes only when nothing holds either,
     /// `crate::shadow::let_go_idle`).
     resolved: Option<Resolved>,
+    /// The packed slab's slice its view names (`crate::directslab`): the
+    /// view may outlive its copy, or find another copy when looked up again
+    /// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5; 2026-12-20).
+    _direct_lease: Option<Arc<crate::directslab::DirectLease>>,
     /// Of a texture view: what a use of it finds it to be
     /// (`super::host::TextureUse`), found at its making after `stamp` was
     /// taken and after its host view was made. It stands while the view
@@ -1011,7 +1129,7 @@ impl Drop for Kept {
         {
             // Staged::drop publishes the slot to other threads and retires the resource.
             // Replace the descriptor while we still own both.
-            super::host::null_for_retired(&self.view, cpu(heap, self.staged.slot), resource);
+            write_slot(heap, self.staged.slot, |at| super::host::null_for_retired(&self.view, at, resource), |_| true);
             super::host::write_shift(heap.shifts.as_deref(), self.staged.index, 0);
         }
     }
@@ -1957,7 +2075,6 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         count(N::Direct);
         return Err(Got::Direct(view));
     };
-    let at = cpu(heap, slot);
     // Before the making: a change it does not see comes after.
     let stamp = SEQ.load(SeqCst);
     let null = of_nothing(&view);
@@ -1967,9 +2084,25 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         crate::nullviews::path(crate::nullviews::PATH_LIST);
     }
     // With the bytes its raw view begins early by, for the slot's entry in
-    // the heap's table of shifts.
-    let resource = match super::host::make(&view, at) {
-        Some((resource, shift)) => {
+    // the heap's table of shifts. (The title's own null view: the host's null
+    // view of its kind, staged like any other; `Some(None)` below.)
+    let (made, direct_lease) = crate::directslab::capture_view_lease(|| {
+        write_slot(
+            heap,
+            slot,
+            |at| match super::host::make(&view, at) {
+                Some(made) => Some(Some(made)),
+                None if null => {
+                    super::host::null_for(&view, at);
+                    Some(None)
+                }
+                None => None,
+            },
+            Option::is_some,
+        )
+    });
+    let resource = match made {
+        Some(Some((resource, shift))) => {
             super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, shift);
             #[cfg(feature = "diagnostics")]
             if let Some(resource) = &resource {
@@ -1977,10 +2110,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
             }
             resource
         }
-        // The title's own null view: the host's null view of its kind,
-        // staged like any other.
-        None if null => {
-            super::host::null_for(&view, at);
+        Some(None) => {
             super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, 0);
             None
         }
@@ -2050,6 +2180,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         stamp,
         met: AtomicBool::new(false),
         resolved,
+        _direct_lease: direct_lease,
         texture,
         used: AtomicU64::new(0),
     }))
@@ -2216,7 +2347,9 @@ impl Mine {
             crate::nullviews::clear();
             crate::nullviews::path(crate::nullviews::PATH_LIST);
         }
-        let Some((resource, shift)) = super::host::make(&view, cpu(heap, slot)) else {
+        let (made, direct_lease) =
+            crate::directslab::capture_view_lease(|| write_slot(heap, slot, |at| super::host::make(&view, at), Option::is_some));
+        let Some((resource, shift)) = made else {
             self.slots.push(slot);
             count(N::Refused + refused_kind(&view));
             return Err(Got::Refused(view));
@@ -2242,6 +2375,7 @@ impl Mine {
             range,
             stamp,
             resolved,
+            _direct_lease: direct_lease,
             #[cfg(feature = "diagnostics")]
             why: crate::nullviews::last(),
         };
@@ -3030,6 +3164,7 @@ mod tests {
             stamp: 0,
             met: AtomicBool::new(false),
             resolved: None,
+            _direct_lease: None,
             texture: None,
             used: AtomicU64::new(0),
         })

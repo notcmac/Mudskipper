@@ -51,9 +51,23 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 51] = [
+const RUNTIME_ONLY: [&str; 62] = [
     // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
     "CMAC_LAZY_PIPELINES",
+    // 2026-12-19. Whether a draw of depth-tested colour geometry waits for its pipeline or goes
+    // without it while a worker makes it (vodka v0.8.1's `LARP_WAIT_PIPELINES`): when a pipeline
+    // is used, nothing it is described by.
+    "CMAC_WAIT_PIPELINES",
+    // 2026-12-19. Whether streamed geometry's buffers are whole or tile-mapped (crate::sparse):
+    // where their memory comes from, nothing a pipeline is described by.
+    "CMAC_GEOMETRY_WHOLE",
+    // 2026-12-19. Whether the alias pool's copies are placed or reserved in tiles (crate::poolheap):
+    // where their memory lies, nothing a pipeline is described by.
+    "CMAC_ALIAS_TILED",
+    // 2026-12-19. Where bundles of promoted views are copied from (crate::descriptor::stage), and a
+    // log of every present interval: neither is part of a pipeline's description.
+    "CMAC_STAGED_MIRROR",
+    "CMAC_PRESENT_TIMES",
     // The launcher passes the optional menu path only during actual Play.
     // The first settings file may also need a motion blur field seeded.
     "CMAC_VISE_DIR",
@@ -83,6 +97,15 @@ const RUNTIME_ONLY: [&str; 51] = [
     // pipeline's description, so live A/B of either keeps the manifest.
     "CMAC_DSP_REVERB",
     "CMAC_SUBRENDER_WORKERS",
+    // 2026-12-20: the subrender scheduler's rollbacks (vodka 0.8.1's
+    // LARP_LIGHTING_SPLIT, LARP_P11_SPLIT, LARP_SUBRENDER_FAST_POP; runtime there too).
+    "CMAC_LIGHTING_SPLIT",
+    "CMAC_P11_SPLIT",
+    "CMAC_SUBRENDER_FAST_POP",
+    // 2026-12-20: vodka 0.8.1's LARP_FLIP_REBASE (frame.rs), a pacing knob.
+    "CMAC_FLIP_REBASE",
+    "CMAC_FRAME_CATCH_UP",
+    "CMAC_REFLEX_CPU_SLEEP",
     // Ours, 2026-12-10: the launcher sets `CMAC_PLAY_COMPILE=1` for play but
     // not for its preload passes, so each threw away the other's manifest
     // and every listed pipeline was translated again in the game. The wait
@@ -364,12 +387,61 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
 /// data packs turned off (`CMAC_NO_ADDONS`, `cmac_hle` `addon_data`). Which files the title reads and what is
 /// logged, never a pipeline's description; listed so that a test run with one set keeps the manifest.
 const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"];
+/// Nor do these, the vodka 0.8.0 ports (skuza-oss/vodka, GPL-3.0-or-later, 2026-12-19): the
+/// oversized dispatches run in parts (`CMAC_SPLIT_MORE`, 9eaebdc, #4224) and the window the swap
+/// chain shows in (`CMAC_TITLE_WINDOW`, 9d732b4, #3996), the driver cache's early looks
+/// (`CMAC_DRIVER_CACHE_EARLY_MB`), the
+/// texture layout cache (`CMAC_LAYOUT_CACHE`, a389ba2) and the refreshes' reused lists (`CMAC_REFRESH_SCRATCH`,
+/// b867175), and the 256-byte AVX2 read of title memory (`CMAC_SAFECOPY_AVX2_256`, 7ce22e1)
+/// and the streamed allocator's resting slots (`CMAC_PAGER_SLOT_REST`, c21b51c). How work
+/// is recorded, where memory lies and where the picture is shown, never a pipeline's description.
+const RUNTIME_ONLY_VODKA081: [&str; 8] = [
+    // 2026-12-19. When the driver's mapped shader cache leaves the working set (crate::drivercache,
+    // after vodka 0.8.1): the PC's memory, nothing a pipeline is described by.
+    "CMAC_DRIVER_CACHE_EARLY_MB",
+    "CMAC_SPLIT_MORE",
+    "CMAC_TITLE_WINDOW",
+    "CMAC_LAYOUT_CACHE",
+    "CMAC_REFRESH_SCRATCH",
+    "CMAC_SAFECOPY_AVX2_256",
+    "CMAC_PAGER_SLOT_REST",
+    // 2026-12-20. Whether compacted ray tracing copies and builds take slabs of their own kind
+    // (crate::rt, vodka 0.8.1's LARP_RT_COMPACT_SEGREGATE): where memory lies, nothing a pipeline
+    // is described by.
+    "CMAC_RT_COMPACT_SEGREGATE",
+];
+/// Nor does this (vodka 0.8.1's XeSS upscaler, 2026-12-19): the jitter's sign handed to Intel's
+/// runtime (`CMAC_XESS_JITTER=negate`, `crate::xess`), a value at each dispatch, never a pipeline's description.
+const RUNTIME_ONLY_XESS_SR: [&str; 1] = ["CMAC_XESS_JITTER"];
+/// Nor do DLSS Ray Reconstruction's (`crate::rr`, vodka 0.8.1, 2026-12-19; vodka lists its own as
+/// runtime-only too): the switch, the runtime's folder, the G-buffer map and probe, the preset and the
+/// guides' parts. They choose the upscaler's feature and its own compute pass, never a title pipeline.
+const RUNTIME_ONLY_RR: [&str; 10] = [
+    "CMAC_RR",
+    "CMAC_RR_PATH",
+    "CMAC_RR_GBUFFER",
+    "CMAC_RR_PROBE",
+    "CMAC_RR_PROBE_DIR",
+    "CMAC_RR_PRESET",
+    "CMAC_RR_FRESH_FRAMES",
+    "CMAC_RR_CAMERA",
+    "CMAC_RR_TRANSLATION",
+    "CMAC_RR_HIT",
+];
 /// Nor do DLSS 5 neural rendering's runtime folders (`crate::dlss::nr`, 2026-12-19): where NGX looks
 /// for its signed runtime and the openNR one, never a title pipeline. The launcher passes them on
 /// every RTX card where they are installed, chosen or not, so F1 can turn DLSS 5 on mid-game.
 const RUNTIME_ONLY_NR: [&str; 2] = ["CMAC_NR_PATH", "CMAC_NR_COMPAT_PATH"];
+/// Nor do the DirectStorage store's plain zlib switches (vodka 0.8.1's streaming ports, 2026-12-20):
+/// what the decoded-result store keeps, never a pipeline; the descriptor heap samplers' secondary bias; how many texture threads read uploads; idle lists' indirect buffers' cap; the tight-card copy reserve; the copy slabs' reuse, bins and budget gate; depth plane twins made at first use.
+const RUNTIME_ONLY_STREAM081: [&str; 12] = ["CMAC_FED_DIRECT", "CMAC_RT_TRANSIENT_POOL", "CMAC_LAZY_DEPTH_TWINS", "CMAC_COPY_SLAB_REUSE", "CMAC_COPY_SLAB_BINS", "CMAC_COPY_SLAB_BUDGET", "CMAC_DSTORAGE_STORE_ZLIB", "CMAC_DSTORAGE_ZLIB_CAP_MB", "CMAC_SECONDARY_MIP_BIAS", "CMAC_TEXTURE_THREADS", "CMAC_IDLE_INDIRECT_CAP_MB", "CMAC_COPY_ADMIT_RESERVE_MB"];
+/// Nor do vodka 0.8.1's CPU hot-path switches (2026-12-20): how a recorder keeps its transient
+/// tables (bd4b7c7's `LARP_COMPACT_TRANSIENT_CACHE`, runtime-only there too), never a pipeline.
+const RUNTIME_ONLY_CPU081: [&str; 1] = ["CMAC_COMPACT_TRANSIENT_CACHE"];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
+// Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
+// 2026-12-19): read at the present, no pipeline's description.
+const RUNTIME_ONLY_PREFIXES: [&str; 4] = ["CMAC_PRELOAD_", "CMAC_LOG_", "CMAC_FRAME_WARP_", "CMAC_LATEWARP_PATH"];
 /// Nor do these folders and files, which say where cmac keeps or finds
 /// things outside the title's pipelines: its data, the blobs' folder (which
 /// is in the identity as the folder itself), captures, the input script,
@@ -950,8 +1022,17 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
         // (The file trace and add-on data packs, 2026-12-19.)
         && !RUNTIME_ONLY_ADDON_DATA.contains(&key.as_str())
+        // (The vodka 0.8.0 ports, 2026-12-19.)
+        && !RUNTIME_ONLY_VODKA081.contains(&key.as_str())
+        && !RUNTIME_ONLY_XESS_SR.contains(&key.as_str())
+        // (DLSS Ray Reconstruction's, 2026-12-19.)
+        && !RUNTIME_ONLY_RR.contains(&key.as_str())
         // (DLSS 5's runtime folders, 2026-12-19.)
         && !RUNTIME_ONLY_NR.contains(&key.as_str())
+        // (vodka 0.8.1's streaming ports, 2026-12-20.)
+        && !RUNTIME_ONLY_STREAM081.contains(&key.as_str())
+        // (vodka 0.8.1's CPU hot-path switches, 2026-12-20.)
+        && !RUNTIME_ONLY_CPU081.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1311,7 +1392,12 @@ mod tests {
             .chain(RUNTIME_ONLY_HOST18)
             // (2026-12-19.)
             .chain(RUNTIME_ONLY_ADDON_DATA)
+            .chain(RUNTIME_ONLY_VODKA081)
+            .chain(RUNTIME_ONLY_XESS_SR)
+            .chain(RUNTIME_ONLY_RR)
             .chain(RUNTIME_ONLY_NR)
+            .chain(RUNTIME_ONLY_STREAM081)
+            .chain(RUNTIME_ONLY_CPU081)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
