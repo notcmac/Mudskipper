@@ -630,12 +630,15 @@ pub(crate) fn spill_trims() -> u64 {
 
 /// Gives back what the layer holds only as caches, each made again when
 /// wanted: idle empty card heaps of buffers, idle buffer shadows, idle command
-/// lists, the spare snapshot memory. Never the title's memory.
+/// lists, the spare snapshot memory, idle pooled ray-tracing transients. Never the
+/// title's memory.
 fn trim_spill_caches() {
     crate::heaps::trim_idle_card_spare();
     crate::shadow::let_go_idle();
     crate::list::let_go_idle_lists();
     crate::cardsend::let_go_spare();
+    // The idle pooled ray-tracing transients (CMAC_RT_TRANSIENT_POOL, 2026-12-20).
+    let _ = crate::rt::trim_transient_spares();
 }
 
 struct SpillTrimRunning;

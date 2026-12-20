@@ -244,7 +244,7 @@ const RUNTIME_ONLY_VODKA6_MEM: [&str; 3] = ["CMAC_FIXED_TILE_HEAPS", "CMAC_BARRI
 // 2026-12-15: host scheduling, scratch selection and observation do not
 // change any pipeline description. Keep the same disk cache across trials.
 // 2026-12-15: queue, notification and barrier policies never change shader or pipeline identity.
-const RUNTIME_ONLY_VODKA6_GPU: [&str; 18] = [
+const RUNTIME_ONLY_VODKA6_GPU: [&str; 19] = [
     // 2026-12-15. Rev 5 changes timing, tracing and scheduling only.
     "CMAC_REV5",
     "CMAC_ADAPTIVE_SUBMIT",
@@ -255,6 +255,7 @@ const RUNTIME_ONLY_VODKA6_GPU: [&str; 18] = [
     "CMAC_TRACE_WORK",
     "CMAC_THIN_LARGEST",
     "CMAC_THIN_WAIT_HELP",
+    "CMAC_RT_TRANSIENT_POOL",
     "CMAC_DETILE_DRAIN",
     "CMAC_SUBMIT_AHEAD",
     "CMAC_GPU_DETILE",
