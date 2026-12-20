@@ -1266,26 +1266,29 @@ fn pager_windows() -> cmac_hle::streamed::Windows {
     cmac_hle::streamed::Windows { cpu: read(0), size: read(1), gpu: read(2) }
 }
 
-/// The physical chunks of a resource map as the title lays it out: counts
-/// of virtual and physical chunks at +0 and +1, chunks of 24 bytes
-/// `{source, destination, size}` from +16, the physical ones after the
-/// virtual ones; (destination, size) of each.
+/// Calls (destination, size) for each physical chunk of a resource map,
+/// allocating nothing: counts of virtual and physical chunks at +0 and +1,
+/// chunks of 24 bytes {source, destination, size} from +16, the physical
+/// ones after the virtual ones. (From tequila, recompdev/tequila, GPL-3.0,
+/// f519449: the pager's placements came with a vector each while driving.)
 ///
 /// # Safety
-/// `map` is a resource map the title passed to one of its functions, alive
+/// map is a resource map the title passed to one of its functions, alive
 /// for the call.
-unsafe fn physical_chunks(map: *const u8) -> Vec<(usize, usize)> {
+unsafe fn for_each_physical_chunk(map: *const u8, mut f: impl FnMut(usize, usize)) {
     // SAFETY: by the contract, the header and the chunks it counts.
     unsafe {
         let (virtuals, physicals) = (usize::from(map.read()), usize::from(map.add(1).read()));
-        (virtuals..virtuals + physicals)
-            .map(|i| {
-                let chunk = map.add(16 + 24 * i).cast::<u64>();
-                (chunk.add(1).read_unaligned() as usize, chunk.add(2).read_unaligned() as usize)
-            })
-            .collect()
+        for i in virtuals..virtuals + physicals {
+            let chunk = map.add(16 + 24 * i).cast::<u64>();
+            f(chunk.add(1).read_unaligned() as usize, chunk.add(2).read_unaligned() as usize);
+        }
     }
 }
+
+/// Chunks of a placement read onto the stack ([chunks_placed]); more go
+/// to a vector.
+const STACK_PHYSICAL_CHUNKS: usize = 32;
 
 /// In place of `xmem_pager_writeback_ranges_if_unaliased_q(map)`, with the
 /// layer's allocator in the pager's place (`cmac_gpu::pager`): the map's
@@ -1296,8 +1299,24 @@ unsafe fn physical_chunks(map: *const u8) -> Vec<(usize, usize)> {
 /// address or its loop's counter).
 extern "system" fn chunks_placed(map: *const u8) {
     // SAFETY: the map the title passed, alive for this call.
-    let chunks = unsafe { physical_chunks(map) };
-    cmac_hle::streamed::placed(pager_windows(), &chunks);
+    let count = unsafe { usize::from(map.add(1).read()) };
+    if count <= STACK_PHYSICAL_CHUNKS {
+        let mut chunks = [(0usize, 0usize); STACK_PHYSICAL_CHUNKS];
+        let mut len = 0;
+        // SAFETY: as above; len stays within count.
+        unsafe {
+            for_each_physical_chunk(map, |destination, size| {
+                chunks[len] = (destination, size);
+                len += 1;
+            });
+        }
+        cmac_hle::streamed::placed(pager_windows(), &chunks[..len]);
+    } else {
+        let mut chunks = Vec::with_capacity(count);
+        // SAFETY: as above.
+        unsafe { for_each_physical_chunk(map, |destination, size| chunks.push((destination, size))) };
+        cmac_hle::streamed::placed(pager_windows(), &chunks);
+    }
 }
 
 /// In place of `xmem_stream_free_single_chunk_q(address, size,
@@ -1329,12 +1348,15 @@ extern "system" fn map_released(manager: usize, map: *const u8) -> u64 {
     let original: extern "system" fn(usize, *const u8) -> u64 =
         unsafe { std::mem::transmute(RELEASE_MAP.load(Ordering::Acquire)) };
     // SAFETY: the map the title passed, alive for this call.
-    let (whole, chunks) = unsafe { (map.add(2).cast::<u16>().read_unaligned() != 0, physical_chunks(map)) };
+    let whole = unsafe { map.add(2).cast::<u16>().read_unaligned() != 0 };
     let windows = pager_windows();
-    for (address, size) in chunks {
-        if address != 0 && (whole || size < 0x801) {
-            cmac_hle::streamed::released(windows, address, size, cmac_hle::streamed::Release::InMap);
-        }
+    // SAFETY: as above.
+    unsafe {
+        for_each_physical_chunk(map, |address, size| {
+            if address != 0 && (whole || size < 0x801) {
+                cmac_hle::streamed::released(windows, address, size, cmac_hle::streamed::Release::InMap);
+            }
+        });
     }
     original(manager, map)
 }
