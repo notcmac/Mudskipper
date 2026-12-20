@@ -1188,8 +1188,12 @@ struct Inputs {
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
 
 /// Inputs by the title list their dispatch was recorded into, until that
-/// list is submitted; and whether there are any.
-static PENDING: Mutex<Vec<(usize, Inputs)>> = Mutex::new(Vec::new());
+/// list is submitted; and whether there are any. None: the list's upscaler
+/// dispatch recorded nothing ([`missed_upscale`]).
+static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
+/// A missed dispatch was submitted since the last inputs: the next ones
+/// start anew (vodka 0.8.1 0e53bc9).
+static MISSED: AtomicBool = AtomicBool::new(false);
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The inputs of the dispatch last submitted, until a present takes them.
@@ -1334,12 +1338,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Reflex 2 Frame Warp reads them too (`crate::framewarp`; vodka 0.8.1, 2026-12-19).
     // Read before what is wanted: a change after it makes this recording stale.
     let epoch = INPUT_EPOCH.load(Acquire);
-    if generated_each() == 0
-        && !(crate::slfg::live() && asked() != 0)
-        && !crate::xefg::presents()
-        && crate::dlss::nr::epoch() == 0
-        && !crate::framewarp::wants_inputs()
-    {
+    if !wants_inputs() {
         return;
     }
     let _zone = cmac_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1402,22 +1401,62 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     let key = crate::list::submitted_as(title_list) as usize;
     // Published only while these inputs are still current (vodka 0.8.1 0e53bc9).
     let published = publish_current(&PENDING, &INPUT_EPOCH, epoch, || true, |pending| {
-        // A list may record another upscaler dispatch before it is submitted.
-        pending.retain(|(k, _)| *k != key);
-        if pending.len() >= 8 {
-            pending.remove(0);
-            UNSUBMITTED.fetch_add(1, Relaxed);
+        let mut inputs = inputs;
+        // A list may record another upscaler dispatch before it is submitted;
+        // after a miss on it, or a reset, this one starts anew (vodka 0.8.1
+        // `carry_reset`).
+        if let Some(prior) = take_pending(pending, key) {
+            inputs.reset |= prior.as_ref().is_none_or(|p| p.reset);
         }
-        pending.push((key, inputs));
-        PENDING_ANY.store(true, Relaxed);
+        let cut = inputs.reset;
+        record_pending(pending, key, Some(inputs));
         if let Some((view, consumed)) = warp {
-            crate::framewarp::publish_view(view, consumed);
+            crate::framewarp::publish_view(view.filter(|_| !cut), consumed);
         }
-        false
+        cut
     });
     if published == Publication::Stale {
         STALE.fetch_add(1, Relaxed);
     }
+}
+
+/// Whether anything takes a frame's inputs now: a generator of ours or
+/// Streamline's, Intel's swap chain, DLSS 5 neural rendering or Frame Warp.
+fn wants_inputs() -> bool {
+    generated_each() != 0
+        || (crate::slfg::live() && asked() != 0)
+        || crate::xefg::presents()
+        || crate::dlss::nr::epoch() != 0
+        || crate::framewarp::wants_inputs()
+}
+
+fn record_pending<T>(pending: &mut Vec<(usize, Option<T>)>, key: usize, item: Option<T>) {
+    if pending.len() >= 8 {
+        pending.remove(0);
+        UNSUBMITTED.fetch_add(1, Relaxed);
+    }
+    pending.push((key, item));
+    PENDING_ANY.store(true, Relaxed);
+}
+
+/// The upscaler's dispatch on `title_list` recorded nothing (XeSS refused
+/// it; None: there was no host list to name). An earlier dispatch's inputs
+/// are not this frame's: the list submits a miss, the next inputs start
+/// anew, and Frame Warp learns no motion across it. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9 `missed_upscale`.
+pub(crate) fn missed_upscale(title_list: Option<This>) {
+    let epoch = INPUT_EPOCH.load(Acquire);
+    let key = title_list.filter(|list| !list.is_null()).map_or(0, |list| crate::list::submitted_as(list) as usize);
+    let _ = publish_current(&PENDING, &INPUT_EPOCH, epoch, wants_inputs, |pending| {
+        if key != 0 {
+            let _ = take_pending(pending, key);
+            record_pending(pending, key, None);
+        }
+        if crate::framewarp::active() {
+            crate::framewarp::publish_view(None, crate::framewarp::snapshot_consumed());
+        }
+        true
+    });
 }
 
 fn take_pending<T>(pending: &mut Vec<(usize, T)>, list: usize) -> Option<T> {
@@ -1445,11 +1484,19 @@ pub(crate) fn submitted(lists: &[This]) {
     }
     let mut pending = held(&PENDING);
     for &list in lists {
-        if let Some(mut inputs) = take_pending(&mut pending, list as usize) {
-            let mut submitted = held(&SUBMITTED);
-            // A dispatch no present took: its reset still counts.
-            inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
-            *submitted = Some(inputs);
+        match take_pending(&mut pending, list as usize) {
+            Some(Some(mut inputs)) => {
+                let mut submitted = held(&SUBMITTED);
+                // A dispatch no present took, or a miss since: its reset still counts.
+                inputs.reset |= MISSED.swap(false, Relaxed) || submitted.as_ref().is_some_and(|earlier| earlier.reset);
+                *submitted = Some(inputs);
+            }
+            // A miss: no present takes an earlier frame's inputs for this one.
+            Some(None) => {
+                *held(&SUBMITTED) = None;
+                MISSED.store(true, Relaxed);
+            }
+            None => {}
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
@@ -4642,6 +4689,22 @@ mod fence_tests {
         }
         assert_eq!(publish(8, 0, None), Publication::Accepted { cut: true });
         assert_eq!(*pending.lock().unwrap(), (Some(2), None));
+    }
+
+    #[test]
+    fn a_miss_replaces_only_its_list_and_cuts_what_follows() {
+        use super::{record_pending, take_pending};
+        let mut pending: Vec<(usize, Option<bool>)> = Vec::new();
+        record_pending(&mut pending, 1, Some(false));
+        record_pending(&mut pending, 2, Some(false));
+        let _ = take_pending(&mut pending, 1);
+        record_pending(&mut pending, 1, None);
+        let prior = take_pending(&mut pending, 1);
+        assert_eq!(prior, Some(None));
+        // The dispatch that replaces a miss starts anew.
+        assert!(prior.unwrap().is_none_or(|reset| reset));
+        assert_eq!(take_pending(&mut pending, 2), Some(Some(false)));
+        assert!(pending.is_empty());
     }
 
     #[test]
