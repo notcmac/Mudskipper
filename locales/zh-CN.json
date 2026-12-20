@@ -662,6 +662,8 @@
     "launcher.hub.create": "新建配置",
     "launcher.preset.max_fps": "最高帧率",
     "launcher.preset.undo": "撤销",
+    "launcher.hub.delete": "删除",
+    "launcher.hub.delete_confirm": "删除此已保存的配置？",
     "launcher.hub.required": "必需组件",
     "launcher.hub.needed": "必需",
     "launcher.hub.playing": "游戏中",

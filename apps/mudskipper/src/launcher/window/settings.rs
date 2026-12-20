@@ -528,7 +528,7 @@ fn tools(ui: &mut Ui, [x, y, w]: [i32; 3], cmac: bool, enabled: bool) -> i32 {
 }
 
 /// The profile menu, under its button over the page: New profile, Rename,
-/// Import, Export. A click anywhere else puts it away.
+/// Delete, Import, Export. A click anywhere else puts it away.
 fn profile_menu(ui: &mut Ui, area: Rect, more: Rect, c: &Choices, enabled: bool) {
     let items = profiles::menu_items(c);
     let item_h = 36;

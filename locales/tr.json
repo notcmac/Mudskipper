@@ -662,6 +662,8 @@
     "launcher.hub.create": "Yeni profil",
     "launcher.preset.max_fps": "Maks. FPS",
     "launcher.preset.undo": "Geri al",
+    "launcher.hub.delete": "Sil",
+    "launcher.hub.delete_confirm": "Bu kayıtlı profil silinsin mi?",
     "launcher.hub.required": "Gerekli bileşenler",
     "launcher.hub.needed": "Gerekli",
     "launcher.hub.playing": "Oynanıyor",

@@ -662,6 +662,8 @@
     "launcher.hub.create": "Nowy profil",
     "launcher.preset.max_fps": "Maks. FPS",
     "launcher.preset.undo": "Cofnij",
+    "launcher.hub.delete": "Usuń",
+    "launcher.hub.delete_confirm": "Usunąć ten zapisany profil?",
     "launcher.hub.required": "Wymagane składniki",
     "launcher.hub.needed": "Wymagane",
     "launcher.hub.playing": "W grze",
