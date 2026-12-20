@@ -838,6 +838,22 @@ fn layer_value_in(text: &str, key: &str) -> Option<String> {
 mod layer_tests {
     use super::{LAYER_KEYS, SETTINGS, file, layer_value, layer_value_in, menu_value};
 
+    /// The launcher's choices without a variable reach a new file at the
+    /// first start (2026-12-19): options and values of the menu only.
+    #[test]
+    fn a_new_file_takes_the_seeded_options_it_knows() {
+        let text = super::seeded(
+            &file::default_text(),
+            "rt_local_shadows=low; object_detail_distance=1.5;tree_quality=nonsense;no_such_key=1;broken",
+        );
+        let kept = file::File::parse(&text);
+        let value = |key: &str| kept.entries().find(|e| e.key == key).map(|e| e.value.to_owned());
+        assert_eq!(value("rt_local_shadows").as_deref(), Some("low"));
+        assert_eq!(value("object_detail_distance").as_deref(), Some("1.5"));
+        assert_ne!(value("tree_quality").as_deref(), Some("nonsense"));
+        assert!(value("no_such_key").is_none());
+    }
+
     #[test]
     fn a_layer_key_is_read_as_written_whatever_its_section() {
         let text = "[picture]\nresolution = default\n\n[layer]\npipeline_cache_dir = D:\\cmac cache\\pipelines ; mine\n";
@@ -1049,6 +1065,20 @@ fn startup_options(path: &Path, file: &file::File) -> Vec<Opt> {
     opts
 }
 
+/// A new settings file's `text` with the options in `seeds` (`key=value`
+/// pairs parted by `;`) set: only keys of [`SETTINGS`] with one of their own
+/// values (by text), the rest passed over (2026-12-19, `CMAC_SEED_SETTINGS`).
+fn seeded(text: &str, seeds: &str) -> String {
+    let mut first = file::File::parse(text);
+    for (key, value) in seeds.split(';').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim(), v.trim())) {
+        let Some(s) = SETTINGS.iter().find(|s| s.key == key) else { continue };
+        if s.choices.iter().any(|c| c.text.eq_ignore_ascii_case(value)) {
+            first.set(s.key, value, s.page);
+        }
+    }
+    first.text()
+}
+
 pub fn load(path: PathBuf) {
     // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
     cmac_gpu::on_alt_enter(keep_display_mode);
@@ -1067,6 +1097,13 @@ pub fn load(path: PathBuf) {
                 let mut first = file::File::parse(&text);
                 first.set(s.key, &value, s.page);
                 text = first.text();
+            }
+            // 2026-12-19. The launcher's choices that have no variable of
+            // their own (the ray tracing levels, the NVIDIA shadow fix, the
+            // detail distances) as `key=value;...`: before, they reached the
+            // file only at the second start.
+            if let Ok(seeds) = std::env::var("CMAC_SEED_SETTINGS") {
+                text = seeded(&text, &seeds);
             }
             FRESH.store(true, Ordering::Relaxed);
             match save(&path, &text) {
