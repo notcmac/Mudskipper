@@ -2960,13 +2960,11 @@ impl Shadow {
             buffer
         });
         // Else placed with other copies (`crate::ownedslab`), zeroed as a
-        // committed buffer is.
+        // committed buffer is (a reused slot is cleared ahead of the next
+        // submission's uploads and lists).
         let mut slab = None;
         let pooled = pooled.or_else(|| {
-            let (heap, offset, placed) = crate::ownedslab::place(size)?;
-            let buffer = host()?
-                .owned_title_buffer(size, Some((&heap, offset)))
-                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+            let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
             slab = Some(placed);
             Some(buffer)
         });
