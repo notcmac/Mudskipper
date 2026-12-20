@@ -1247,6 +1247,17 @@ fn publish_current<T>(
 /// By generator ([`Generator::index`]).
 static GENERATED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static PRESENTED: AtomicU64 = AtomicU64::new(0);
+// The presentation outcomes of our own presents (vodka 0.8.1, skuza-oss/vodka,
+// GPL-3.0-or-later, 0e53bc9): every call, the generated pictures among those
+// that succeeded, the calls that returned a status (occluded and the like) or
+// an error, the pictures a resize let go, and the title's own pictures that
+// did not reach the window.
+static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static GENERATED_PRESENTED: AtomicU64 = AtomicU64::new(0);
+static STATUS: AtomicU64 = AtomicU64::new(0);
+static ERRORS: AtomicU64 = AtomicU64::new(0);
+static CANCELED: AtomicU64 = AtomicU64::new(0);
+static UNDELIVERED: AtomicU64 = AtomicU64::new(0);
 static TITLE_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// By generator.
 static FAILED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -2490,19 +2501,41 @@ impl Presenting {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
         }
+        let kept = matches!(shown, Shown::Kept);
         if ran {
-            self.present(host);
+            let hr = self.present(host, !kept);
+            if kept && hr != 0 {
+                UNDELIVERED.fetch_add(1, Relaxed);
+            }
+        } else if kept {
+            UNDELIVERED.fetch_add(1, Relaxed);
         }
     }
 
-    fn present(&self, host: &Host) {
+    /// Presents our swap chain's current buffer; the call's result.
+    fn present(&self, host: &Host, generated: bool) -> i32 {
         let _zone = cmac_tracy::zone!("frame generation: swap chain Present");
         // Serialize Present against concurrent GRAPHICS queue submissions
         // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
         // (`nvwgf2umx.dll` crash #4785 / #2568).
-        if crate::host::presented(host.present_swap_chain(&self.swap_chain, self.tearing)) {
+        let hr = host.present_swap_chain(&self.swap_chain, self.tearing);
+        ATTEMPTS.fetch_add(1, Relaxed);
+        match hr.0 {
+            0 if generated => {
+                GENERATED_PRESENTED.fetch_add(1, Relaxed);
+            }
+            n if n > 0 => {
+                STATUS.fetch_add(1, Relaxed);
+            }
+            n if n < 0 => {
+                ERRORS.fetch_add(1, Relaxed);
+            }
+            _ => {}
+        }
+        if crate::host::presented(hr) {
             PRESENTED.fetch_add(1, Relaxed);
         }
+        hr.0
     }
 
     /// The title's next frame is here: of what still waits, the generated
@@ -3703,6 +3736,7 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     if let Some(p) = &mut old {
         p.mid.observe.clear();
         DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+        CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
         p.waiting.clear();
         p.anchor = None;
         p.anew = true;
@@ -3739,6 +3773,7 @@ pub(crate) fn before_resize() {
     let Some(p) = presenting.as_mut() else { return };
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+    CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
     p.anchor = None;
     p.anew = true;
@@ -3893,10 +3928,28 @@ fn pacer() {
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-    if generated_each() == 0 && TITLE_FRAMES.load(Relaxed) == 0 {
+    // Telemetry observes only: never polls a fence or waits behind a presenter.
+    // A stopped side stays visible until its work drains (vodka 0.8.1 0e53bc9).
+    let holds = PRESENTING.try_lock().ok().map(|p| p.as_ref().map_or(0, |p| p.retiring.len()));
+    if generated_each() == 0
+        && TITLE_FRAMES.load(Relaxed) == 0
+        && holds == Some(0)
+        && [&ATTEMPTS, &CANCELED, &UNDELIVERED].iter().all(|n| n.load(Relaxed) == 0)
+    {
         return;
     }
     let take = |v: &AtomicU64| v.swap(0, Relaxed) as f64;
+    tracing::debug!(
+        ?holds,
+        attempts = take(&ATTEMPTS),
+        generated_successes = take(&GENERATED_PRESENTED),
+        statuses = take(&STATUS),
+        errors = take(&ERRORS),
+        resize_canceled = take(&CANCELED),
+        undelivered = take(&UNDELIVERED),
+        stale_dispatches = STALE.swap(0, Relaxed),
+        "frame generation: presentation outcomes"
+    );
     let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
     let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
     for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
