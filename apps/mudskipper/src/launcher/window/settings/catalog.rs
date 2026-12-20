@@ -161,7 +161,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
     KeyRow { key: "CMAC_NO_TEARING", label: "Allow tearing", help: "Lower input delay. Turn it off if the screen tears.", values: &[("", "launcher.value.on"), ("1", "launcher.value.off")] },
     KeyRow { key: "CMAC_D3D12_DRED", label: "GPU crash details", help: "Logs extra crash details for bug reports. Slightly lowers the frame rate.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
-    KeyRow { key: "CMAC_DUALSENSE", label: "PlayStation input", help: "DualSense works for most pads. Try SDL if yours is not found.", values: &[("", "DualSense"), ("0", "SDL")] },
+    KeyRow { key: "CMAC_DUALSENSE", label: "PlayStation input", help: "DualSense reads PlayStation pads with their adaptive triggers, plugged in before or after the game starts. Choose SDL for a Switch or other pad it does not find.", values: &[("", "DualSense"), ("0", "SDL")] },
     KeyRow {
         key: "CMAC_GAME_LANGUAGE",
         label: "launcher.hub.game_language",

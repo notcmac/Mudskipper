@@ -2517,6 +2517,12 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         Own::Play => {
             if with(|s| usable(What::Play, &s.choices, s.progress.is_some())).unwrap_or(false) {
                 play_menu::forget();
+                // (Not over a run already on its way: a press then cancels it.)
+                let idle = with(|s| s.progress.is_none()).unwrap_or(true);
+                let maker = with(|s| s.choices.maker).unwrap_or(Maker::NvidiaRtx);
+                if idle && !cfg!(test) && !hub::before_play(window, maker) {
+                    return;
+                }
                 act(window, What::Play);
             }
         }
