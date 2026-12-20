@@ -40,6 +40,33 @@ struct Clock {
     shown: u32,
 }
 
+/// 2026-12-20. `CMAC_FRAME_CATCH_UP=1` (off by default) lets a poll whose
+/// tick has passed take the latest passed tick at once, skipping any
+/// backlog, as vodka 0.8.1's LARP_FRAME_CATCH_UP (skuza-oss/vodka,
+/// GPL-3.0-or-later, 218c354, adapted from HombaGay420 in vodka#4108).
+/// By default a missed tick still needs a time-out that reaches the next.
+fn parse_catch_up(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+fn catch_up() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled = parse_catch_up(std::env::var("CMAC_FRAME_CATCH_UP").ok().as_deref());
+        if enabled {
+            tracing::info!("frame pacing: CMAC_FRAME_CATCH_UP=1, short waits can take the latest missed tick");
+        }
+        enabled
+    })
+}
+
+/// Whether a wait ends at once on the tick that passed: one has passed
+/// since the last wait for the kind ended, and the time-out reaches the
+/// next one (or catch-up is on).
+fn takes_missed_tick(tick: u64, last: u64, wait: Duration, limit: Duration, catch_up: bool) -> bool {
+    tick > last + 1 && (catch_up || limit >= wait)
+}
+
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
 
@@ -530,7 +557,8 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    if limit >= wait && tick > last(kind).load(Ordering::Relaxed) + 1 {
+    // (2026-12-20: or a poll, with `CMAC_FRAME_CATCH_UP=1`, [`catch_up`].)
+    if takes_missed_tick(tick, last(kind).load(Ordering::Relaxed), wait, limit, catch_up()) {
         tick -= 1;
         wait = Duration::ZERO;
     }
@@ -678,6 +706,30 @@ mod timer_tests {
         assert_eq!(spin_finish_for(Some(" 450 ")), us(450));
         assert_eq!(spin_finish_for(Some("0")), Duration::ZERO);
         assert_eq!(spin_finish_for(Some("90000")), us(5000));
+    }
+
+    /// `CMAC_FRAME_CATCH_UP` (vodka 0.8.1's LARP_FRAME_CATCH_UP, 218c354):
+    /// only an explicit 1 lets a short poll take a passed tick.
+    #[test]
+    fn missed_ticks_with_short_timeouts_require_explicit_opt_in() {
+        let ms = Duration::from_millis;
+        for (value, enabled) in [
+            (None, false),
+            (Some("0"), false),
+            (Some("true"), false),
+            (Some(""), false),
+            (Some("1"), true),
+            (Some(" 1 "), true),
+        ] {
+            let on = parse_catch_up(value);
+            assert_eq!(on, enabled, "{value:?}");
+            // A poll (no time-out) after a tick passed.
+            assert_eq!(takes_missed_tick(2, 0, ms(1), ms(0), on), enabled);
+            // A blocking wait takes it either way; no tick passed, neither.
+            assert!(takes_missed_tick(2, 0, ms(1), ms(10), on));
+            assert!(!takes_missed_tick(1, 0, ms(1), ms(10), on));
+            assert!(!takes_missed_tick(2, 1, ms(0), ms(0), on));
+        }
     }
 
     #[test]
