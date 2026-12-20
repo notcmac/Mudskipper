@@ -757,6 +757,117 @@ fn copy_runs(copies: &[CopyRef<'_>]) -> Vec<Vec<usize>> {
     })
 }
 
+/// One copy's surviving destination bytes, `[from, to)` ([`copy_spans`]).
+#[derive(Clone, Copy)]
+struct CopySpan {
+    copy: usize,
+    from: u64,
+    to: u64,
+}
+
+/// The last copy to write each destination byte. `places` gives each copy's
+/// destination buffer, offset and length in the order taken; sources are
+/// staging memory no copy writes and destinations are buffers of their
+/// own. The spans write disjoint bytes in destination order, so one list
+/// carries them with no barrier ([`CopyBatch`]). (From vodka 0.8.1,
+/// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 "single-flush CopyBatch".)
+fn copy_spans(places: impl ExactSizeIterator<Item = (usize, u64, u64)>) -> Vec<CopySpan> {
+    let mut starts = Vec::with_capacity(places.len());
+    starts.extend(
+        places
+            .enumerate()
+            .filter_map(|(index, (buffer, at, len))| (len != 0).then_some((buffer, at, index, at.saturating_add(len)))),
+    );
+    starts.sort_unstable();
+    let mut spans: Vec<CopySpan> = Vec::with_capacity(starts.len());
+    let mut active = std::collections::BinaryHeap::new();
+    for buffer in starts.chunk_by(|a, b| a.0 == b.0) {
+        active.clear();
+        let mut next = buffer.iter().peekable();
+        let mut at = buffer[0].1;
+        loop {
+            while let Some(&&(_, from, index, end)) = next.peek() {
+                if from > at {
+                    break;
+                }
+                active.push((index, end));
+                next.next();
+            }
+            while active.peek().is_some_and(|&(_, end)| end <= at) {
+                active.pop();
+            }
+            let chosen = active.peek().copied();
+            let boundary = next.peek().map(|s| s.1);
+            let Some((copy, end)) = chosen else {
+                let Some(from) = boundary else { break };
+                at = from;
+                continue;
+            };
+            let to = boundary.map_or(end, |from| from.min(end));
+            if let Some(last) = spans.last_mut()
+                && last.copy == copy
+                && last.to == at
+            {
+                last.to = to;
+            } else {
+                spans.push(CopySpan { copy, from: at, to });
+            }
+            at = to;
+        }
+    }
+    spans
+}
+
+/// One copy-queue list shared by the copies sent ahead of a submission:
+/// each record's own overlaps resolve to the last writer
+/// ([`copy_stream::plan`]); a record that writes a byte the open list
+/// writes already sends the list first, since copies in one list have no
+/// order. Sent by [`Host::flush_copies`]. (From vodka 0.8.1,
+/// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 "single-flush CopyBatch".)
+struct CopyBatch {
+    open: Option<Small>,
+    counts: [u64; 2 * COPY_CLASSES],
+    written: copy_stream::Written,
+}
+
+/// Bytes worth a copy list of their own while the submission is prepared.
+const EARLY_COPY_BYTES: u64 = 2 << 20;
+
+impl CopyBatch {
+    fn new() -> Self {
+        Self { open: None, counts: [0; 2 * COPY_CLASSES], written: copy_stream::Written::default() }
+    }
+
+    fn pending_bytes(&self) -> u64 {
+        self.counts.iter().skip(1).step_by(2).sum()
+    }
+
+    /// Whether the open list holds enough to go now.
+    fn flush_early(&self) -> bool {
+        self.pending_bytes() >= EARLY_COPY_BYTES
+    }
+}
+
+#[test]
+fn copy_spans_keep_the_last_writer_of_each_byte() {
+    // Buffer 1: copy 0 writes 0..10, copy 1 writes 4..6 over it, copy 2
+    // writes 8..12. Buffer 2: copy 3 writes 0..4, copy 4 all of it again.
+    let places = [(1, 0, 10), (1, 4, 2), (1, 8, 4), (2, 0, 4), (2, 0, 4)];
+    let spans: Vec<_> = copy_spans(places.into_iter()).iter().map(|s| (s.copy, s.from, s.to)).collect();
+    assert_eq!(spans, [(0, 0, 4), (1, 4, 6), (0, 6, 8), (2, 8, 12), (4, 0, 4)]);
+}
+
+fn copy_upload(c: &CopyRef<'_>) -> copy_stream::Upload {
+    copy_stream::Upload {
+        to: c.to.as_raw() as usize,
+        from: c.from.as_raw() as usize,
+        at: c.at,
+        offset: c.offset,
+        len: c.len,
+        class: c.class as usize,
+    }
+}
+
 #[derive(Default)]
 struct GenSpans {
     gen_id: u32,
@@ -11625,6 +11736,14 @@ impl Host {
             return;
         }
         let opt = crate::perf_flags::opt_copy_batch();
+        // Copy batching on: one list, its copies' overlaps resolved to the
+        // last writer, no runs and no barriers ([`CopyBatch`]).
+        if opt {
+            let mut batch = CopyBatch::new();
+            self.record_copies(&mut batch, number, copies);
+            self.flush_copies(&mut batch, number);
+            return;
+        }
         let info = |i: usize| {
             let c = &copies[i];
             (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at, c.offset, c.len, c.class as usize)
@@ -11727,6 +11846,68 @@ impl Host {
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
             COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// `copies` into `batch`'s open list (opened if none), sent first if
+    /// they write a byte it writes already, and sent after them where it
+    /// holds [`EARLY_COPY_BYTES`] (vodka 0.8.1, 294efd7).
+    fn record_copies(&self, batch: &mut CopyBatch, number: u64, copies: &[CopyRef<'_>]) {
+        if copies.is_empty() {
+            return;
+        }
+        let upload = |i: usize| copy_upload(&copies[i]);
+        if batch.written.meets(copies.len(), upload) {
+            self.flush_copies(batch, number);
+        }
+        let plan = copy_stream::plan(copies.len(), upload);
+        if plan.is_empty() {
+            return;
+        }
+        let (_, list) = batch
+            .open
+            .get_or_insert_with(|| self.copy_list().unwrap_or_else(|| fail(format_args!("no list for the copy queue"))));
+        let counts = &mut batch.counts;
+        crate::submitzones::host(|| {
+            plan.emit(upload, |i, at, offset, len| {
+                let c = &copies[i];
+                // SAFETY: the list is open; the caller keeps both buffers
+                // until submission `number` has finished.
+                unsafe { list.CopyBufferRegion(c.to, at, c.from, offset, len) };
+                counts[2 * c.class as usize] += 1;
+                counts[2 * c.class as usize + 1] += len;
+            });
+        });
+        batch.written.add(copies.len(), upload);
+        if batch.flush_early() {
+            self.flush_copies(batch, number);
+        }
+    }
+
+    /// `batch`'s open list, closed and sent to the copy queue ahead of
+    /// submission `number`; the fence is signalled behind it with the
+    /// submission's other copies ([`Host::signal_copies`]).
+    fn flush_copies(&self, batch: &mut CopyBatch, number: u64) {
+        let Some((lease, list)) = batch.open.take() else { return };
+        batch.written.clear();
+        // SAFETY: an open copy list on its own lease, kept below.
+        let sent = unsafe {
+            crate::submitzones::host(|| -> windows::core::Result<()> {
+                list.Close()?;
+                self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                Ok(())
+            })
+        };
+        if let Err(e) = sent {
+            fail(format_args!("copies could not be sent on the copy queue ({e})"));
+        }
+        keep_copy(number, (lease, list));
+        for (counter, count) in COPY_COUNTS.iter().zip(std::mem::take(&mut batch.counts)) {
+            if count != 0 {
+                counter.fetch_add(count, Ordering::Relaxed);
+            }
+        }
+        COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
+        COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
     }
 
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
