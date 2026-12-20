@@ -1915,27 +1915,109 @@ pub fn reflex(blake3_hex: &str, base: usize) {
 
 /// The two functions that bind a global block's shared table, as they
 /// were; where the title's byte per block is and how many blocks there are;
-/// the lock one thread holds while a block's table is rewritten; first
-/// binds that took the lock, and those of them that found another thread
-/// holding it.
+/// first binds that took a block's write lock, and those of them that found
+/// another rewrite running.
 static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
-static GLOBAL_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// One reader/writer lock per global block (the title has 62), each on its
+/// own cache line.
+#[repr(align(64))]
+struct BlockGate(std::sync::RwLock<()>);
+
+/// Per-block bind gate, from vodka 0.8.0/0.8.1 (skuza-oss/vodka,
+/// GPL-3.0-or-later, `apps/larp/src/hooks.rs` `GlobalTableGate`; 2026-12-20,
+/// in place of one lock for every block).
+///
+/// A bind whose block's byte is set takes only its block's read lock, so
+/// binds of different blocks on the recording threads never meet on one
+/// lock. A rewrite holds the outer `writer` (one rewrite at a time, and the
+/// only holder of the deferred lists' table locks, `cmac_hle::thin_drain`)
+/// and its block's write lock: a bind of that block waits for the rewrite to
+/// end instead of reading a half-written table. A nested bind (a setter
+/// binding another block) takes that block's write lock without the writer.
+struct GlobalTableGate {
+    // A setter can bind other blocks and take several deferred-list table
+    // locks in any order. Only one outer rewrite may do that at once.
+    writer: std::sync::Mutex<()>,
+    blocks: [BlockGate; 64],
+}
+
+static GLOBAL_TABLE_GATE: GlobalTableGate = GlobalTableGate::new();
 thread_local! {
-    /// This thread is inside a bind that holds the lock (a block's setter
-    /// may bind another block).
-    static GLOBAL_TABLE_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The blocks this thread's binds hold for writing, its own and its
+    /// setters' parents'.
+    static GLOBAL_TABLE_INSIDE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl GlobalTableGate {
+    const fn new() -> Self {
+        Self { writer: std::sync::Mutex::new(()), blocks: [const { BlockGate(std::sync::RwLock::new(())) }; 64] }
+    }
+
+    #[inline]
+    fn bind<D, R>(&self, index: usize, written: impl Fn() -> bool, drain: impl FnOnce() -> D, bind: impl FnOnce() -> R) -> R {
+        let stripe = index % self.blocks.len();
+        let gate = &self.blocks[stripe].0;
+        let bit = 1u64 << stripe;
+        let inside = GLOBAL_TABLE_INSIDE.get();
+        if inside & bit != 0 {
+            return bind();
+        }
+        // A setter can set the byte before it returns; its write unlock
+        // publishes the table to this read lock. Never keep a positive answer
+        // across calls: the same byte is used again every frame. Once set it
+        // stays set until the title drains recording, so the address-only
+        // bind itself needs neither lock.
+        let probe = gate.read().unwrap_or_else(|e| e.into_inner());
+        let ready = written();
+        drop(probe);
+        if ready {
+            return bind();
+        }
+        // Never wait for the writer while holding a block: the current setter
+        // may need it. Check again under the writer before draining, and let
+        // it go before a losing caller binds.
+        let writer = (inside == 0).then(|| match self.writer.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let waited = GLOBAL_TABLE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
+                if waited.is_power_of_two() {
+                    tracing::debug!(
+                        "global tables: a frame's first bind found another rewrite running {waited} times so far, of {} \
+                         first binds",
+                        GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
+                    );
+                }
+                self.writer.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        });
+        if written() {
+            drop(writer);
+            return bind();
+        }
+        GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+        let exclusive = gate.write().unwrap_or_else(|e| e.into_inner());
+        let drained = writer.as_ref().map(|_| drain());
+        GLOBAL_TABLE_INSIDE.set(inside | bit);
+        let result = bind();
+        GLOBAL_TABLE_INSIDE.set(inside);
+        drop(drained);
+        drop(exclusive);
+        drop(writer);
+        result
+    }
 }
 
 /// In place of `desc_global_table_bind_gfx_q(context, block)` and
 /// `desc_global_table_bind_compute_q(context, block)`: the function, with
-/// one thread at a time in it while the block's byte says its table is not
-/// written this frame. The first thread rewrites the table and sets the
-/// byte; the others wait, find the byte set and bind the address alone, so
-/// no thread rewrites a table that another already records draws from
-/// (`cmac_game::hooks::GlobalTables`). A bind that finds the byte set
-/// takes no lock: the byte is set after the last entry is written.
+/// the block's table rewritten by one thread at a time while its byte says
+/// it is not written this frame ([`GlobalTableGate`]). The first thread
+/// rewrites the table and sets the byte; the others find the byte set and
+/// bind the address alone, so no thread rewrites a table that another
+/// already records draws from (`cmac_game::hooks::GlobalTables`).
 ///
 /// The title takes no lock here: two threads that find the byte clear both
 /// rewrite the table, and a rewrite first writes the entry of the render
@@ -1944,45 +2026,114 @@ thread_local! {
 /// every rewrite; the layer reads them as each draw is recorded
 /// (`cmac_gpu` `table_lists`), where a draw on one thread met another
 /// thread's rewrite and read that entry as null for one frame.
+///
+/// Lists written down (`CMAC_DEFER_LISTS`): the tables the rewrite writes are
+/// kept from the draws being translated until it ends (`cmac_hle::thin_drain`,
+/// from larpcity/larp #3863, Jonas G. Morsch and happyrain01, as in vodka
+/// a6ec222; 2026-12-10).
 fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     // SAFETY: the function as it was, two integer arguments.
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(GLOBAL_TABLE_BINDS[N].load(Ordering::Acquire)) };
     let index = block as u32 as usize;
-    let written = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
-        // SAFETY: the title's array of a byte per block, in its image.
-        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
-    if written || GLOBAL_TABLE_INSIDE.get() {
-        return original(context, block);
-    }
-    let held = match GLOBAL_TABLE_LOCK.try_lock() {
-        Ok(held) => held,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            let waited = GLOBAL_TABLE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
-            if waited.is_power_of_two() {
-                tracing::debug!(
-                    "global tables: a frame's first bind found another thread in one {waited} times so far, of {} \
-                     first binds",
-                    GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
+    GLOBAL_TABLE_GATE.bind(
+        index,
+        || {
+            index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Acquire)
+                // SAFETY: the title's array of a byte per block, in its image;
+                // cleared by the title between frames, so read anew each time.
+                && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1
+                    != 0
+        },
+        cmac_hle::thin_drain,
+        || original(context, block),
+    )
+}
+
+#[cfg(test)]
+mod global_table_tests {
+    //! From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) `global_table_tests`.
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn six_binders_publish_once_per_reset_even_when_the_byte_repeats() {
+        let gate = GlobalTableGate::new();
+        let barrier = Barrier::new(6);
+        let written = AtomicBool::new(false);
+        let payload = AtomicUsize::new(0);
+        let drains = AtomicUsize::new(0);
+        let failures = AtomicUsize::new(0);
+        let run = |worker| {
+            for frame in 1..=128 {
+                barrier.wait();
+                if worker == 0 {
+                    written.store(false, Ordering::Relaxed);
+                    payload.store(0, Ordering::Relaxed);
+                }
+                barrier.wait();
+                let seen = gate.bind(
+                    61,
+                    || written.load(Ordering::Relaxed),
+                    || drains.fetch_add(1, Ordering::Relaxed),
+                    || {
+                        if !written.load(Ordering::Relaxed) {
+                            written.store(true, Ordering::Relaxed);
+                            std::thread::yield_now();
+                            payload.store(frame, Ordering::Relaxed);
+                        }
+                        payload.load(Ordering::Relaxed)
+                    },
                 );
+                if seen != frame {
+                    failures.fetch_add(1, Ordering::Relaxed);
+                }
             }
-            GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-        }
-    };
-    GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
-    // Lists written down (`CMAC_DEFER_LISTS`): the tables the rewrite writes
-    // are kept from the draws being translated until it ends. Under the lock
-    // above: one rewrite at a time takes the tables' locks. Nothing is taken
-    // with the switch off. (From larpcity/larp #3863, Jonas G. Morsch and
-    // happyrain01, as in vodka a6ec222; 2026-12-10.)
-    let drained = cmac_hle::thin_drain();
-    GLOBAL_TABLE_INSIDE.set(true);
-    let result = original(context, block);
-    GLOBAL_TABLE_INSIDE.set(false);
-    drop(drained);
-    drop(held);
-    result
+        };
+        std::thread::scope(|scope| {
+            for worker in 0..6 {
+                scope.spawn(move || run(worker));
+            }
+        });
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+        assert_eq!(drains.load(Ordering::Relaxed), 128);
+    }
+
+    #[test]
+    fn nested_rewrite_covers_both_stripes_and_leaves_other_blocks_available() {
+        let gate = GlobalTableGate::new();
+        let never_drain = || panic!("unexpected second drain");
+        gate.bind(1, || false, || (), || {
+            gate.bind(2, || false, never_drain, || {
+                assert!(gate.blocks[1].0.try_read().is_err());
+                assert!(gate.blocks[2].0.try_read().is_err());
+                gate.bind(1, || panic!("already held"), never_drain, || ());
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        gate.bind(3, || true, never_drain, || {
+                            assert!(gate.writer.try_lock().is_err());
+                            assert!(gate.blocks[3].0.try_write().is_ok());
+                        })
+                    });
+                });
+            });
+        });
+        assert_eq!(GLOBAL_TABLE_INSIDE.get(), 0);
+        assert!(gate.writer.try_lock().is_ok());
+    }
+
+    #[test]
+    fn losing_binder_rechecks_and_runs_address_only_bind_outside_writer() {
+        let gate = GlobalTableGate::new();
+        let probes = AtomicUsize::new(0);
+        gate.bind(
+            5,
+            || probes.fetch_add(1, Ordering::Relaxed) != 0,
+            || panic!("completed block drained twice"),
+            || assert!(gate.writer.try_lock().is_ok()),
+        );
+        assert_eq!(probes.load(Ordering::Relaxed), 2);
+    }
 }
 
 extern "system" fn global_table_bound_gfx(context: u64, block: u64) -> u64 {
