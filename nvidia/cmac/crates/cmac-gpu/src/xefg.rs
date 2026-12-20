@@ -229,6 +229,20 @@ pub(crate) fn reserves_latency() -> bool {
 static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
 
+/// The multiplier XeSS FG runs at where it is below the one asked for (Intel caps cards of other makers at
+/// 2x); 0 otherwise. Set with the startup's outcome ([`activate`]; vodka 0.8.1, skuza-oss/vodka,
+/// GPL-3.0-or-later, 0e53bc9).
+static CAPPED_TO: AtomicU32 = AtomicU32::new(0);
+
+/// If XeSS FG was clamped below the multiplier asked for: `(asked, running)`.
+pub(crate) fn capped() -> Option<(u32, u32)> {
+    if !presents() {
+        return None;
+    }
+    let cap = CAPPED_TO.load(Relaxed);
+    (cap > 0 && asked() > cap).then(|| (asked(), cap))
+}
+
 /// For the overlay: XeSS FG's version and the multiplier while it generates.
 pub(crate) fn status() -> Option<(String, u32)> {
     if !presents() {
@@ -426,15 +440,16 @@ pub(crate) fn swap_chain(
         return None;
     }
     let mut slot = held();
-    activate(asked(), &STARTUP, &SHOWN_EACH, &mut slot, || build(factory, device, queue, hwnd, desc))
+    activate(asked(), &STARTUP, &CAPPED_TO, &SHOWN_EACH, &mut slot, || build(factory, device, queue, hwnd, desc))
 }
 
 /// With the startup lock held: the running state and the overlay's count are set before readers can see the
-/// final state, on success and on the plain fallback alike (vodka 0.8.1 0e53bc9; it also publishes a capped
-/// multiplier, which this tree does not show).
+/// final state, on success and on the plain fallback alike, with the multiplier it was capped to (vodka 0.8.1
+/// 0e53bc9).
 fn activate<C, R>(
     requested: u32,
     state: &AtomicU8,
+    capped: &AtomicU32,
     shown: &AtomicU32,
     slot: &mut Option<R>,
     attempt: impl FnOnce() -> Result<(C, R, u32), String>,
@@ -443,14 +458,16 @@ fn activate<C, R>(
         return None;
     }
     match attempt() {
-        Ok((chain, running, _multiplier)) => {
+        Ok((chain, running, multiplier)) => {
             *slot = Some(running);
             shown.store(0, Relaxed);
+            capped.store(if multiplier < requested { multiplier } else { 0 }, Relaxed);
             state.store(Startup::Active as u8, Release);
             Some(chain)
         }
         Err(why) => {
             shown.store(0, Relaxed);
+            capped.store(0, Relaxed);
             tracing::warn!(why, "XeSS frame generation declined the swap chain, using plain presentation");
             state.store(Startup::PlainFallback as u8, Release);
             None
@@ -769,10 +786,11 @@ mod tests {
         let stages = ["load", "latency", "mode", "create", "binding", "init", "fetch", "null", "properties", "unsupported", "interpolation", "cast", "success"];
         for (failure, &stage) in stages.iter().enumerate() {
             let state = AtomicU8::new(Startup::Pending as u8);
+            let cap = AtomicU32::new(0);
             let shown = AtomicU32::new(7);
             let mut slot = None;
             let unreachable: fn() -> Result<(u32, (), u32), String> = || panic!();
-            assert_eq!(activate(0, &state, &shown, &mut slot, unreachable), None);
+            assert_eq!(activate(0, &state, &cap, &shown, &mut slot, unreachable), None);
             assert_eq!(state.load(Acquire), Startup::Pending as u8);
             let attempt = || {
                 let step = |name| checked(name, if name == stage { -1 } else { SUCCESS });
@@ -784,18 +802,20 @@ mod tests {
                 let generation = Owned(2usize as Handle, destroy);
                 for name in &stages[4..12] {
                     step(name)?;
+                    assert_eq!(cap.load(Relaxed), 0);
                 }
                 generation.transfer();
                 latency.transfer();
                 Ok((42, (), 2))
             };
-            let result = activate(4, &state, &shown, &mut slot, attempt);
+            let result = activate(4, &state, &cap, &shown, &mut slot, attempt);
             let ok = stage == "success";
             assert_eq!(result, ok.then_some(42));
             assert_eq!(slot.is_some(), ok);
             assert_eq!(shown.load(Relaxed), 0);
+            assert_eq!(cap.load(Relaxed), if ok { 2 } else { 0 });
             assert_eq!(phase(true, state.load(Acquire)), if ok { Startup::Active } else { Startup::PlainFallback });
-            assert_eq!(activate(4, &state, &shown, &mut slot, unreachable), None);
+            assert_eq!(activate(4, &state, &cap, &shown, &mut slot, unreachable), None);
             let expected: &[usize] = match failure {
                 2..=3 => &[1],
                 4..=11 => &[2, 1],
