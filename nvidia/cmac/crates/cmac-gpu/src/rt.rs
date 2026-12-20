@@ -1862,16 +1862,38 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
 
 // ---- the prebuilt structures' buffers ----
 
-/// The size of a [`Slab`]. Structures are ranges of it on 256 bytes, so a structure costs its
-/// own bytes and not the 64 KiB a buffer of its own is placed on; one slab is one piece of a heap of
-/// `crate::heaps` (made and released without the kernel's allocation). Not measured: the sizes
-/// of the prebuilt structures alive (the report gives their bytes against the slabs').
+/// The size of a [`Slab`] on a card of 10 GiB or more (and where the adapter's size is not
+/// known). Structures are ranges of it on 256 bytes, so a structure costs its own bytes and not
+/// the 64 KiB a buffer of its own is placed on; one slab is one piece of a heap of
+/// `crate::heaps` (made and released without the kernel's allocation).
 const SLAB: u64 = 4 << 20;
 
-/// A structure over this many bytes has a slab of its own, of its size: one over half a slab
-/// would leave the rest of it to smaller ones only (as `crate::pieces` gives a piece over half
-/// a large buffer a buffer of its own).
-const SLAB_OWN: u64 = SLAB / 2;
+/// Whether the card has under 10 GiB of its own memory, by the adapter's figure (read once, so
+/// the slabs' geometry never changes in a run).
+fn tight_vram() -> bool {
+    static TIGHT: OnceLock<bool> = OnceLock::new();
+    *TIGHT.get_or_init(|| host().is_some_and(|h| tight_vram_for(h.adapter_memory())))
+}
+
+fn tight_vram_for(dedicated: u64) -> bool {
+    dedicated != 0 && dedicated < 10 << 30
+}
+
+/// A [`Slab`]'s size: 2 MiB on a card under 10 GiB, where a half-used 4 MiB slab is a larger
+/// share of the card, else [`SLAB`]. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
+/// 82200c5 (2 MiB RT slabs for 8 GB cards).
+fn slab_size(tight: bool) -> u64 {
+    if tight { 2 << 20 } else { SLAB }
+}
+
+/// A structure's bytes on 256, the slab it takes, and whether that slab is its own: one over
+/// half a slab would leave the rest of it to smaller ones only (as `crate::pieces` gives a
+/// piece over half a large buffer a buffer of its own). From vodka 0.8.1, 82200c5.
+fn slab_layout(size: u64, regular: u64) -> (u64, u64, bool) {
+    let len = size.max(1).next_multiple_of(256);
+    let own = len > regular / 2;
+    (len, if own { len } else { regular }, own)
+}
 
 /// A buffer of the layer's in the structures' state that prebuilt structures lie in, several to
 /// it, each in a range on 256 bytes (D3D12's alignment of a structure's address) ([`Lease`]).
@@ -1929,11 +1951,11 @@ unsafe impl Send for Lease {}
 
 impl Lease {
     /// A range for a structure of `size` bytes: in the first slab with room, else in a new one;
-    /// over [`SLAB_OWN`] bytes, a slab of its own. `None` when no buffer could be made (counted).
+    /// over half a slab, a slab of its own. `None` when no buffer could be made (counted).
     fn take(size: u64) -> Option<Lease> {
-        let len = size.max(1).next_multiple_of(256);
+        let (len, whole, own) = slab_layout(size, slab_size(tight_vram()));
         let mut s = slabs();
-        let found = if len > SLAB_OWN {
+        let found = if own {
             None
         } else {
             s.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at)))
@@ -1941,8 +1963,7 @@ impl Lease {
         let (id, at) = match found {
             Some(f) => f,
             None => {
-                let whole = if len > SLAB_OWN { len } else { SLAB };
-                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false, len > SLAB_OWN)?;
+                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false, own)?;
                 crate::host::name(&resource, || "host ray tracing: prebuilt structures".into());
                 // SAFETY: a live buffer.
                 let gpu = unsafe { resource.GetGPUVirtualAddress() };
@@ -1990,7 +2011,8 @@ impl Drop for Lease {
 #[cfg(feature = "diagnostics")]
 fn slab_counts() -> (u64, u64, usize, u64, usize) {
     let s = slabs();
-    let own = s.by_id.values().filter(|b| b.len != SLAB).count();
+    let regular = slab_size(tight_vram());
+    let own = s.by_id.values().filter(|b| b.len != regular).count();
     (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum(), own)
 }
 
@@ -2074,7 +2096,10 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool, own: bool) ->
                     crate::sparse::whole(Class::Structures);
                 }
                 // 2026-12-17. The optional fixed heap class applies only to prebuilt slabs.
-                let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(size,own) };
+                // A shared slab picks its heap by the fixed heap it is a piece of, not by its own
+                // size: two 2 MiB slabs share one (vodka 0.8.1, 82200c5).
+                let heap = if own || size > crate::heaps::FIXED_TILE_HEAP { size } else { crate::heaps::FIXED_TILE_HEAP };
+                let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(heap, own) };
                 (buffer_placed(size, STATE, what, kind)?, None)
             }
         };
@@ -7681,5 +7706,22 @@ mod live_parts_tests {
         assert!(COUNTS_BYTES >= u64::from(COUNT_DWORDS) * 4);
         assert!(COUNTS_BYTES >= 34000 + u64::from(POSITION_COUNTS) * 4);
         assert_eq!(POSITION_COUNTS_AT * 4, 34000);
+    }
+}
+
+/// vodka 0.8.1 (82200c5): 2 MiB slabs under 10 GiB of card memory, 4 MiB otherwise, and a
+/// structure over half a slab gets one of its own.
+#[cfg(test)]
+#[test]
+fn slab_size_and_dedicated_cutoff_follow_physical_vram() {
+    let gib = 1u64 << 30;
+    for (dedicated, mib) in [(0, 4), (8 * gib, 2), (10 * gib - 1, 2), (10 * gib, 4), (12 * gib, 4)] {
+        let regular = slab_size(tight_vram_for(dedicated));
+        assert_eq!(regular, mib << 20);
+        let half = regular / 2;
+        assert_eq!(slab_layout(1, regular), (256, regular, false));
+        assert_eq!(slab_layout(half, regular), (half, regular, false));
+        assert_eq!(slab_layout(half + 1, regular), (half + 256, half + 256, true));
+        assert_eq!(slab_layout(regular + 1, regular), (regular + 256, regular + 256, true));
     }
 }
