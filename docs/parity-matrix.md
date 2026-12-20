@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1973 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1362, diagnostic 286, unclassified 0.
+1976 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1365, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -273,6 +273,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_COPY_MEMO` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card On by default since 2026-12-12 late evening through CMAC_SPEED_PACK (=0 off), the user: "review swtiches and anymore we need to turn on". |
 | `MUD_COPY_MODE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/copystat.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_COPY_OVER_TITLE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_COPY_SLAB_BINS` | engine-specific: opt-in (1) size-binned bump heaps for cmac's GPU-owned copies when slot reuse is off (cmac-gpu ownedslab.rs, vodka 0.8.1 f5377c8 |
+| - | `CMAC_COPY_SLAB_BUDGET` | engine-specific: opt-in (1) gate on the card's target before cmac makes a copy slab heap (cmac-gpu ownedslab.rs, vodka 0.8.1 41441a0, 2026-12-20); Mudskipper has no switch of that name |
+| - | `CMAC_COPY_SLAB_REUSE` | engine-specific: freed slots of cmac's GPU-owned copy slabs are handed out again, cleared on the copy queue first; on unless 0 or off (cmac-gpu ownedslab.rs, vodka 0.8.1 f6426ea/41441a0, 2026-12-20); Mudskipper has no switch of that name |
 | - | `CMAC_COPY_STAGING_PLACED` | engine-specific: the CMAC Engine places a copy's staging buffer in its pooled card heaps instead of a committed buffer, off unless 1 (cmac-gpu list.rs, LarpCity |
 | - | `CMAC_CORES` | counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06) (word ccd0 cmac only, MiniXS c057e8c, 2026-12-11) |
 | - | `CMAC_CORESX` | diagnostic: a sample name in the warm manifest's test (a name longer than CMAC_CORES still counts), no switch (cmac-gpu pipeline/manifest.rs, MiniXS c057e8c, 2026-12-11); tests only |

@@ -1872,6 +1872,8 @@ fn sweep() {
     crate::pipeline::save_lists_soon();
     crate::commit::sample();
     crate::shadow::let_go_idle();
+    // Idle copy slabs (`crate::ownedslab`; vodka 0.8.1 f6426ea).
+    crate::ownedslab::sweep();
     // The card's idle spare heap of buffers, on a card under 10 GiB at the
     // target (`CMAC_SPARE_TRIM`; from vodka (skuza-oss/vodka,
     // GPL-3.0-or-later) 4880fc4, 2026-12-10).
@@ -11437,6 +11439,25 @@ impl Host {
     /// so far go out first here, which holds those of every copy taken (a
     /// piece takes its chunks before its bytes are queued), and the copy
     /// queue goes behind them ([`Host::copies_behind_tiles`]).
+    /// Ahead of submission `number`'s uploads and lists: the clears of
+    /// reused copy slots (`crate::ownedslab`), on the copy queue in a send
+    /// of their own, so an upload into the slot sent after them lands on
+    /// the cleared bytes. From vodka 0.8.1 (skuza-oss/vodka,
+    /// GPL-3.0-or-later), f6426ea (copy slabs' GPU zero-fill).
+    fn slab_zeros_send(&self, number: u64) {
+        if !crate::ownedslab::zeros_waiting() {
+            return;
+        }
+        let zeros = crate::ownedslab::take_pending_zeros();
+        let Some(source) = crate::ownedslab::zero_source() else { return };
+        let copies: Vec<CopyUp> = zeros
+            .into_iter()
+            .map(|(to, len)| CopyUp { class: CopyClass::Taken, to, from: source.clone(), offset: 0, at: 0, len })
+            .collect();
+        self.copy_send(number, &copies);
+        retire(copies);
+    }
+
     fn pieces_send(&self, number: u64) {
         let _zone = cmac_tracy::zone!("pieces_send");
         let copies = crate::pieces::take();
@@ -14752,6 +14773,8 @@ impl Host {
         }
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
+        // Reused copy slots' clears ahead of every upload of this submission.
+        self.slab_zeros_send(this_submission);
         if !crate::perf_flags::opt_copy_batch() {
             timing16.enter(6);
             crate::submitzones::to(crate::submitzones::Place::PiecesSend);
@@ -14805,6 +14828,8 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         timing16.enter(8);
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
+        // A slot reused since the clears above: cleared ahead of its uploads.
+        self.slab_zeros_send(this_submission);
         if crate::perf_flags::opt_copy_batch() {
             self.small_and_heap_send(this_submission);
         } else {
