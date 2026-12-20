@@ -71,7 +71,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "ds_triggers",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        values: &[("1", "menu.choice.on"), ("0", "menu.choice.off")],
         first: Some("CMAC_DS_TRIGGERS"),
     },
     Start {
@@ -102,7 +102,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "ds_haptics",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        values: &[("1", "menu.choice.on"), ("0", "menu.choice.off")],
         first: Some("CMAC_DS_HAPTICS"),
     },
     Start {

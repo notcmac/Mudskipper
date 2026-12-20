@@ -97,7 +97,10 @@ pub(in super::super) struct KeyRow {
     pub values: &'static [(&'static str, &'static str)],
 }
 
-const AUTO_OFF_ON: &[(&str, &str)] = &[("", "menu.choice.auto"), ("0", "launcher.value.off"), ("1", "launcher.value.on")];
+// On or off, no Auto (2026-12-20, the owner: "remove auto on all the settings its either on or
+// off"): not set shows as what the engine does then.
+const OFF_ON: &[(&str, &str)] = &[("", "launcher.value.off"), ("1", "launcher.value.on")];
+const ON_OFF: &[(&str, &str)] = &[("", "launcher.value.on"), ("0", "launcher.value.off")];
 const DENSITY: &[(&str, &str)] = &[
     ("", "menu.choice.auto"),
     ("0", "0%"),
@@ -118,8 +121,8 @@ const LIGHTBAR: [&str; 6] = ["look.lightbar.blue", "look.lightbar.red", "look.li
 /// controls until 2026-12-18, `profiles.rs`; the Advanced ones are vodka
 /// 0.7.7's Advanced fields by cmac's names, `process/environment.rs`.)
 pub(in super::super) const KEYS: &[KeyRow] = &[
-    KeyRow { key: "CMAC_VSYNC", label: "look.start.vsync.label", help: "Waits for the screen so the picture never tears.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_ULTRAWIDE", label: "Ultrawide", help: "Widens the picture for 21:9 and wider screens.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_VSYNC", label: "look.start.vsync.label", help: "Waits for the screen so the picture never tears.", values: OFF_ON },
+    KeyRow { key: "CMAC_ULTRAWIDE", label: "Ultrawide", help: "Widens the picture for 21:9 and wider screens.", values: OFF_ON },
     KeyRow {
         key: "CMAC_TEXTURE_DETAIL",
         label: "setting.texture_quality.label",
@@ -149,12 +152,12 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow { key: "CMAC_CROWD_DENSITY", label: "Crowd density", help: "Fewer people take load off the processor in busy areas.", values: DENSITY },
     KeyRow { key: "CMAC_TRAFFIC_DENSITY", label: "Traffic density", help: "Fewer moving and parked cars take load off the processor in busy areas.", values: DENSITY },
-    KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "Blurs fast movement.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "Softens what is out of focus.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_AIM_VIGNETTE", label: "Aim and speed vignette", help: "Darkens the corners while you aim or drive fast.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "Blurs fast movement.", values: ON_OFF },
+    KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "Softens what is out of focus.", values: ON_OFF },
+    KeyRow { key: "CMAC_AIM_VIGNETTE", label: "Aim and speed vignette", help: "Darkens the corners while you aim or drive fast.", values: ON_OFF },
     // 2026-12-19, vodka 0.8.1's Effects rows (cmac's switches since 2026-12-10).
-    KeyRow { key: "CMAC_DARK_EDGES", label: "Dark screen edges", help: "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_HEAT_HAZE", label: "Heat haze", help: "Shimmer above hot roads and engines.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_DARK_EDGES", label: "Dark screen edges", help: "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on.", values: ON_OFF },
+    KeyRow { key: "CMAC_HEAT_HAZE", label: "Heat haze", help: "Shimmer above hot roads and engines.", values: ON_OFF },
     // 2026-12-19, vodka 0.8.1's Overlays, Controller and Advanced switches
     // that cmac has: not set is the engine's own.
     KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
@@ -180,9 +183,9 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
             ("ru", "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}"),
         ],
     },
-    KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: AUTO_OFF_ON },
-    KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: AUTO_OFF_ON },
-    KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "Try this if the weather stops changing.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
+    KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
+    KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "Try this if the weather stops changing.", values: OFF_ON },
     KeyRow {
         key: "CMAC_PROMPTS",
         label: "launcher.hub.prompts",
@@ -196,7 +199,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "How hard a DualSense's triggers push back.",
         values: &[("", "menu.choice.auto"), ("strong", "look.intensity.strong"), ("medium", "look.intensity.medium"), ("weak", "look.intensity.weak"), ("off", "launcher.value.off")],
     },
-    KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "A DualSense's triggers push back.", values: AUTO_OFF_ON },
+    KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "A DualSense's triggers push back.", values: ON_OFF },
     KeyRow {
         key: "CMAC_DS_LIGHTBAR",
         label: "look.start.ds_lightbar.label",
@@ -218,8 +221,8 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "The colour of a DualSense's light bar.",
         values: &[("", "menu.choice.auto"), ("000000", LIGHTBAR[5]), ("0000ff", LIGHTBAR[0]), ("red", LIGHTBAR[1]), ("amber", LIGHTBAR[2]), ("magenta", LIGHTBAR[3]), ("white", LIGHTBAR[4])],
     },
-    KeyRow { key: "CMAC_DS_HAPTICS", label: "DualSense haptics", help: "Rumble through a DualSense's own haptics.", values: &[("", "menu.choice.auto"), ("1", "launcher.value.on"), ("0", "launcher.value.off")] },
-    KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "Writes a dump file when the game crashes, for a bug report.", values: AUTO_OFF_ON },
+    KeyRow { key: "CMAC_DS_HAPTICS", label: "DualSense haptics", help: "Rumble through a DualSense's own haptics.", values: ON_OFF },
+    KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "Writes a dump file when the game crashes, for a bug report.", values: ON_OFF },
     // (2026-12-19: vodka 0.8.1's presets, M to A; F1 takes each, `dlss_preset`.)
     KeyRow {
         key: "CMAC_DLSS_PRESET",

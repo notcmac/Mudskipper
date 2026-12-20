@@ -1090,7 +1090,7 @@ mod tests {
         let mut c = Choices { maker: Maker::NvidiaRtx, exe: "x.exe".into(), extra: "MUD_KEEP=1".into(), ..Choices::default() };
         let d = catalog::defaults(&c);
         catalog::set(Id::Row(What::Borderless), 0, &mut c);
-        catalog::set(Id::Key("CMAC_VSYNC"), 2, &mut c);
+        catalog::set(Id::Key("CMAC_VSYNC"), 1, &mut c);
         catalog::set(Id::Ini("water_reflection_quality"), 1, &mut c);
         assert!(changed(Id::Row(What::Borderless), &c, &d) && changed(Id::Key("CMAC_VSYNC"), &c, &d));
         let mut quality = c.clone();
