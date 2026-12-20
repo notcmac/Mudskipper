@@ -391,7 +391,7 @@ const RUNTIME_ONLY_HOST18: [&str; 17] = [
 /// b867175), and the 256-byte AVX2 read of title memory (`CMAC_SAFECOPY_AVX2_256`, 7ce22e1)
 /// and the streamed allocator's resting slots (`CMAC_PAGER_SLOT_REST`, c21b51c). How work
 /// is recorded, where memory lies and where the picture is shown, never a pipeline's description.
-const RUNTIME_ONLY_VODKA081: [&str; 7] = [
+const RUNTIME_ONLY_VODKA081: [&str; 8] = [
     // 2026-12-19. When the driver's mapped shader cache leaves the working set (crate::drivercache,
     // after vodka 0.8.1): the PC's memory, nothing a pipeline is described by.
     "CMAC_DRIVER_CACHE_EARLY_MB",
@@ -401,6 +401,10 @@ const RUNTIME_ONLY_VODKA081: [&str; 7] = [
     "CMAC_REFRESH_SCRATCH",
     "CMAC_SAFECOPY_AVX2_256",
     "CMAC_PAGER_SLOT_REST",
+    // 2026-12-20. Whether compacted ray tracing copies and builds take slabs of their own kind
+    // (crate::rt, vodka 0.8.1's LARP_RT_COMPACT_SEGREGATE): where memory lies, nothing a pipeline
+    // is described by.
+    "CMAC_RT_COMPACT_SEGREGATE",
 ];
 /// Nor does this (vodka 0.8.1's XeSS upscaler, 2026-12-19): the jitter's sign handed to Intel's
 /// runtime (`CMAC_XESS_JITTER=negate`, `crate::xess`), a value at each dispatch, never a pipeline's description.

@@ -611,6 +611,11 @@ impl Runs {
         None
     }
 
+    /// Whether a run of `len` bytes is free (2026-12-20, vodka 0.8.1's `can_fit`).
+    fn can_fit(&self, len: u64) -> bool {
+        self.free.values().any(|&free| free >= len)
+    }
+
     /// Take `len` bytes from the first run that fits.
     fn take(&mut self, len: u64) -> Option<u64> {
         // No search needed on an unfragmented buffer.
@@ -2126,6 +2131,10 @@ struct Slab {
     gpu: u64,
     len: u64,
     free: Runs,
+    /// A slab of one structure over half a slab ([`slab_layout`]).
+    own: bool,
+    /// Holds compacted copies (2026-12-20, [`segregate_slabs`]); else builds.
+    compacted: bool,
     /// Bytes leased.
     used: u64,
 }
@@ -2173,15 +2182,46 @@ struct Lease {
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Lease {}
 
+/// 2026-12-20. Whether compacted copies and builds take slabs of their own kind
+/// (`CMAC_RT_COMPACT_SEGREGATE`, on unless `0`/`off`/`false`/`no`, as vodka ships its
+/// `LARP_RT_COMPACT_SEGREGATE`). A build's range is short-lived (a compaction gives it back
+/// once its copy lands); in the same slab as long-lived compacted copies it holds the whole
+/// slab after the copy. Kept apart, and each range put in the busiest slab of its kind with
+/// room, the build slabs empty and go. Read once.
+///
+/// Ported from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 07bf934 (its C2 compaction,
+/// `segregate_slabs` in `larp-gpu`'s `rt.rs`).
+fn segregate_slabs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| segregate_asked(std::env::var("CMAC_RT_COMPACT_SEGREGATE").ok().as_deref()))
+}
+
+fn segregate_asked(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// Of the slabs `s`, the busiest (most bytes leased) not [`Slab::own`] of kind `compacted` with
+/// a free run of `len` bytes, so quieter slabs drain ([`segregate_slabs`]).
+fn pick_slab(s: &BTreeMap<u64, Slab>, len: u64, compacted: bool) -> Option<u64> {
+    s.iter()
+        .filter(|(_, b)| !b.own && b.compacted == compacted && b.len - b.used >= len && b.free.can_fit(len))
+        .max_by_key(|(_, b)| b.used)
+        .map(|(&id, _)| id)
+}
+
 impl Lease {
-    /// A range for a structure of `size` bytes: in the first slab with room, else in a new one;
-    /// over half a slab, a slab of its own. `None` when no buffer could be made (counted).
-    fn take(size: u64) -> Option<Lease> {
+    /// A range for a structure of `size` bytes ([`pick_slab`]), else in a new slab; over half
+    /// a slab, a slab of its own. `compacted`: the range holds a compacted copy, which stays,
+    /// not a build. `None` when no buffer could be made (counted).
+    fn take(size: u64, compacted: bool) -> Option<Lease> {
         let (len, whole, own) = slab_layout(size, slab_size(tight_vram()));
         let mut s = slabs();
         let found = if own {
             None
+        } else if segregate_slabs() {
+            pick_slab(&s.by_id, len, compacted).and_then(|id| s.by_id.get_mut(&id)?.free.take(len).map(|at| (id, at)))
         } else {
+            // (Off: the first slab with room, of either kind, as 2.0 did.)
             s.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at)))
         };
         let (id, at) = match found {
@@ -2195,7 +2235,7 @@ impl Lease {
                 let at = free.take(len)?;
                 let id = s.next;
                 s.next += 1;
-                s.by_id.insert(id, Slab { resource, gpu, len: whole, free, used: 0 });
+                s.by_id.insert(id, Slab { resource, gpu, len: whole, free, own, compacted, used: 0 });
                 C[C_SLABS_MADE].fetch_add(1, Ordering::Relaxed);
                 (id, at)
             }
@@ -2235,8 +2275,7 @@ impl Drop for Lease {
 #[cfg(feature = "diagnostics")]
 fn slab_counts() -> (u64, u64, usize, u64, usize) {
     let s = slabs();
-    let regular = slab_size(tight_vram());
-    let own = s.by_id.values().filter(|b| b.len != regular).count();
+    let own = s.by_id.values().filter(|b| b.own).count();
     (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum(), own)
 }
 
@@ -3594,7 +3633,7 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     let mut taken = Vec::with_capacity(found.len());
     for (name, size, old, slot) in found {
         // (may make a slab: neither the map's lock nor the claims are held here)
-        let Some(new) = Lease::take(size) else {
+        let Some(new) = Lease::take(size, true) else {
             PREBUILT_ABANDONED.fetch_add(1, Ordering::Relaxed);
             break;
         };
@@ -3814,7 +3853,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     let (resource, gpu, span, lease) = match placement {
         Placement::Block(block, span) => (block, dest, span, None),
         Placement::Slab => {
-            let Some(lease) = Lease::take(size).map(Arc::new) else {
+            let Some(lease) = Lease::take(size, compact.is_some()).map(Arc::new) else {
                 map().as_mut().and_then(|m| gone(m, dest));
                 return;
             };
@@ -5005,7 +5044,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
                         Some((s.3, s.4, s.5))
                     }
-                    None => Lease::take(info.ResultDataMaxSizeInBytes)
+                    None => Lease::take(info.ResultDataMaxSizeInBytes, false)
                         .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
                 },
             };
@@ -7935,6 +7974,19 @@ mod live_parts_tests {
     }
 }
 
+/// 2026-12-20. `CMAC_RT_COMPACT_SEGREGATE` is on unless turned off (vodka 0.8.1's
+/// `rt_default_on`).
+#[cfg(test)]
+#[test]
+fn slab_segregation_is_on_unless_turned_off() {
+    assert!(segregate_asked(None));
+    for on in ["1", "on", "", "yes"] {
+        assert!(segregate_asked(Some(on)), "{on:?}");
+    }
+    for off in ["0", "off", " OFF ", "false", "no"] {
+        assert!(!segregate_asked(Some(off)), "{off:?}");
+    }
+}
 /// vodka 0.8.1 (82200c5): 2 MiB slabs under 10 GiB of card memory, 4 MiB otherwise, and a
 /// structure over half a slab gets one of its own.
 #[cfg(test)]
