@@ -460,7 +460,10 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
         Id::Key(key) => {
             let Some(row) = key_row(key) else { return (Vec::new(), 0) };
             let kept = profiles::extra(c, key).unwrap_or("");
-            let at = row.values.iter().position(|(v, _)| v.eq_ignore_ascii_case(kept)).unwrap_or(0);
+            // A value kept another way (1 for 100%, 0 for Full; presets and older files)
+            // shows where the same number stands, else as not set (2026-12-20).
+            let same = |v: &str| v.eq_ignore_ascii_case(kept) || (!v.is_empty() && v.parse::<f64>().ok().zip(kept.parse::<f64>().ok()).is_some_and(|(a, b)| a == b));
+            let at = row.values.iter().position(|(v, _)| same(v)).or_else(|| row.values.iter().position(|(v, _)| v.is_empty())).unwrap_or(0);
             (row.values.iter().map(|(_, shown)| t(shown).to_owned()).collect(), at)
         }
         Id::Ini(key) => {
@@ -493,7 +496,11 @@ pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
     match id {
         Id::Row(_) => options(id, defaults).1,
         Id::Ini(key) => ini_shown(key),
-        // (Not set: the engine's own; the launcher's own, off.)
+        // Not set: the engine's own, wherever it stands in the list (2026-12-20: with no
+        // Auto row, 100% sits last in Draw distance and the densities; taking the first
+        // value reset them to 20% and 0%, no cars or people).
+        Id::Key(key) => key_row(key).and_then(|row| row.values.iter().position(|(v, _)| v.is_empty())).unwrap_or(0),
+        // (The launcher's own, off.)
         _ => 0,
     }
 }

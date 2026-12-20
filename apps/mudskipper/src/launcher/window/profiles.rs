@@ -187,10 +187,10 @@ fn preset(c: &mut Choices, index: usize) {
     }
     if nv {
         for (name, values) in [
-            ("CMAC_TEXTURE_DETAIL", ["1", "0", "0", "0"]),
-            ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", "1"]),
-            ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", "1"]),
-            ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", "1"]),
+            ("CMAC_TEXTURE_DETAIL", ["1", "", "", ""]),
+            ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", ""]),
+            ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", ""]),
+            ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", ""]),
         ] {
             set(c, name, values[index]);
         }
@@ -735,7 +735,8 @@ mod tests {
         assert_eq!(extra(&c, "CMAC_TRAFFIC_DENSITY"), Some("0.75"));
         assert_eq!(extra(&c, "CMAC_DEPTH_OF_FIELD"), None);
         preset(&mut c, 3);
-        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("1"));
+        // (Quality's 100% is the engine's own: not set, 2026-12-20.)
+        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), None);
         assert_eq!(c.fsr, 1);
     }
 
