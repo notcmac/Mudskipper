@@ -16,6 +16,46 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 
+/// What a slot keeps alive for the view it shows: the host resource, and of
+/// a slice of a packed slab (`crate::directslab`) the slice, which a slot
+/// may name after its copy is gone or another copy took its place (vodka
+/// 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5, its `KeptResource`;
+/// 2026-12-20).
+#[derive(Clone)]
+pub(crate) struct KeptResource {
+    resource: ID3D12Resource,
+    direct_lease: Option<std::sync::Arc<crate::directslab::DirectLease>>,
+}
+
+impl KeptResource {
+    pub(crate) fn new(resource: ID3D12Resource, direct_lease: Option<std::sync::Arc<crate::directslab::DirectLease>>) -> Self {
+        Self { resource, direct_lease }
+    }
+
+    pub(crate) fn plain(resource: ID3D12Resource) -> Self {
+        Self::new(resource, None)
+    }
+
+    /// Whether this is `resource` and, of a slab, the slice `lease`.
+    pub(crate) fn matches(&self, resource: &ID3D12Resource, lease: Option<&std::sync::Arc<crate::directslab::DirectLease>>) -> bool {
+        use windows::core::Interface;
+        self.resource.as_raw() == resource.as_raw()
+            && match (self.direct_lease.as_ref(), lease) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl std::ops::Deref for KeptResource {
+    type Target = ID3D12Resource;
+
+    fn deref(&self) -> &ID3D12Resource {
+        &self.resource
+    }
+}
+
 mod stripes;
 use stripes::{Stripes, mode_from};
 
@@ -189,31 +229,36 @@ impl<T: Clone> KeptSlots<T> {
     }
 }
 
-impl KeptSlots<ID3D12Resource> {
+impl KeptSlots<KeptResource> {
     fn raw_matches(&self, index: usize, texture: &ID3D12Resource) -> bool {
         use windows::core::Interface;
         self.with_slot(index, |slot| {
-            slot.as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
+            slot.as_ref().is_some_and(|kept| kept.resource.as_raw() == texture.as_raw())
         })
         .unwrap_or(false)
     }
 
-    fn replace_if_different_raw(&self, index: usize, resource: &ID3D12Resource) -> Option<ID3D12Resource> {
+    fn replace_if_different_raw(&self, index: usize, resource: &ID3D12Resource) -> Option<KeptResource> {
         use windows::core::Interface;
         self.with_slot(index, |slot| {
-            if slot.as_ref().is_some_and(|kept| kept.as_raw() == resource.as_raw()) {
+            if slot.as_ref().is_some_and(|kept| kept.resource.as_raw() == resource.as_raw()) {
                 None
             } else {
-                slot.replace(resource.clone())
+                slot.replace(KeptResource::plain(resource.clone()))
             }
         })
         .flatten()
     }
 
+    /// Whether slot `index` keeps `resource` and, of a slab, its slice `lease`.
+    fn matches(&self, index: usize, resource: &ID3D12Resource, lease: Option<&std::sync::Arc<crate::directslab::DirectLease>>) -> Option<bool> {
+        self.with_slot(index, |slot| slot.as_ref().map(|kept| kept.matches(resource, lease))).flatten()
+    }
+
     #[cfg(feature = "diagnostics")]
     fn raw_ptr(&self, index: usize) -> Option<usize> {
         use windows::core::Interface;
-        self.with_slot(index, |slot| slot.as_ref().map(|r| r.as_raw() as usize))
+        self.with_slot(index, |slot| slot.as_ref().map(|r| r.resource.as_raw() as usize))
             .flatten()
     }
 }
@@ -274,7 +319,7 @@ pub(crate) struct HostHeap {
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
-    kept: KeptSlots<ID3D12Resource>,
+    kept: KeptSlots<KeptResource>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset). (From vodka 468eb24: a bit a slot,
     /// [`DynamicSlots`], 2026-12-10.)
@@ -1900,7 +1945,15 @@ impl HostHeap {
     /// What title slot `index` keeps alive.
     #[cfg(test)]
     pub(crate) fn kept_by(&self, index: u32) -> Option<ID3D12Resource> {
-        self.kept.get_cloned(index as usize)
+        self.kept.get_cloned(index as usize).map(|kept| kept.resource)
+    }
+
+    /// Whether slot `index` shows `copy`'s buffer, and of a slice of a
+    /// packed slab its slice; `None` if it shows no resource. (A copy made
+    /// in place of the one a slot shows, of the same title buffer, may be
+    /// another slice of the same slab: the slot reads the old slice.)
+    pub(crate) fn shows_copy(&self, index: u32, copy: &crate::shadow::Shadow) -> Option<bool> {
+        self.kept.matches(index as usize, &copy.buffer, copy.direct_lease())
     }
 
     /// The title slots that have to let go of a resource placed in one of
@@ -1919,7 +1972,7 @@ impl HostHeap {
             // (This tree's kept slots: the lock-free bit first, then a copy under the slot's stripe, 2026-12-12.)
             let placed = self.kept.keeps(index as usize) && self.kept.get_cloned(index as usize).is_some_and(|kept| {
                 *asked
-                    .entry(windows::core::Interface::as_raw(&kept) as usize)
+                    .entry(windows::core::Interface::as_raw(&kept.resource) as usize)
                     .or_insert_with(|| crate::poolheap::heap_of(&kept).is_some_and(|heap| heaps.contains(&heap)))
             });
             if !placed {
@@ -1942,7 +1995,7 @@ impl HostHeap {
     /// ([`HostHeap::lets_go`]): which heap's it let go of. No submission in
     /// flight may read the slot.
     pub(crate) fn remake_placed_in(&self, index: u32, handle: u64, heaps: &[usize]) -> Option<usize> {
-        let shown = || self.kept.get_cloned(index as usize);
+        let shown = || self.kept.get_cloned(index as usize).map(|kept| kept.resource);
         let before = shown()?;
         let heap = crate::poolheap::heap_of(&before)?;
         let which = heaps.iter().position(|&h| h == heap)?;
@@ -2246,7 +2299,7 @@ impl HostHeap {
 
     /// Makes slot `index` (a single slot of a list) from `view`, a null view if the host cannot: the host resource it
     /// shows, for the list to hold.
-    pub(crate) fn make_held(&self, index: u32, view: &View) -> Option<ID3D12Resource> {
+    pub(crate) fn make_held(&self, index: u32, view: &View) -> Option<KeptResource> {
         #[cfg(feature = "diagnostics")]
         {
             crate::nullviews::clear();
@@ -2254,10 +2307,10 @@ impl HostHeap {
         }
         // A sampler's record in a view heap is never made (`sampler_in_views`):
         // the null-view path below covers it.
-        let kept = if !self.sampler && sampler_in_views(view, "a slot made for a list") {
-            None
+        let (kept, lease) = if !self.sampler && sampler_in_views(view, "a slot made for a list") {
+            (None, None)
         } else {
-            make(view, self.cpu(index))
+            crate::directslab::capture_view_lease(|| make(view, self.cpu(index)))
         };
         if kept.is_none() {
             null_for(view, self.cpu(index));
@@ -2270,7 +2323,8 @@ impl HostHeap {
         if let Some(Some(resource)) = &kept {
             crate::host::shown_after_let_go(resource, index, "held by a list");
         }
-        kept.flatten()
+        // (The list holds the slab's slice the view names with the buffer.)
+        kept.flatten().map(|resource| KeptResource::new(resource, lease))
     }
 
     /// Makes slot `index` (as [`HostHeap::make_held`]) a null view of the
@@ -2281,10 +2335,10 @@ impl HostHeap {
     }
 
     /// Slot `index` now views `resource` (or nothing of the host's).
-    fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
+    fn keep(&self, index: u32, resource: Option<KeptResource>) {
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
-            crate::host::shown_after_let_go(resource, index, "kept by the slot");
+            crate::host::shown_after_let_go(&resource.resource, index, "kept by the slot");
         }
         if let Some(old) = self.kept.replace(index as usize, resource) {
             // A running submission may still read the old resource through
@@ -2832,7 +2886,9 @@ impl HostHeap {
                 n::clear();
                 n::path(if for_draw { n::PATH_DRAW } else { n::PATH_WRITTEN });
             }
-            // With the bytes a raw buffer view begins early by.
+            // With the bytes a raw buffer view begins early by, and the slab
+            // slice a buffer view names (`crate::directslab`).
+            let mut lease = None;
             let kept = if later {
                 None
             } else if let Some(title) = super::structure_address(&view) {
@@ -2865,7 +2921,9 @@ impl HostHeap {
             } else if !self.sampler && sampler_in_views(&view, "a title slot mirrored") {
                 None
             } else {
-                make(&view, self.cpu(index))
+                let (made, named) = crate::directslab::capture_view_lease(|| make(&view, self.cpu(index)));
+                lease = named;
+                made
             };
             let mut skip_keep_none = false;
             if kept.is_none() && !self.sampler {
@@ -2900,7 +2958,7 @@ impl HostHeap {
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
             if !skip_keep_none {
-                self.keep(index, kept.flatten());
+                self.keep(index, kept.flatten().map(|resource| KeptResource::new(resource, lease)));
             }
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: ready
             // once made of `key` whole (not a slot left for later or
@@ -2921,7 +2979,7 @@ impl HostHeap {
         self.kept
             .with_slot(index as usize, |slot| {
                 slot.as_ref()
-                    .map(|shown| windows::core::Interface::as_raw(shown) == windows::core::Interface::as_raw(buffer))
+                    .map(|shown| windows::core::Interface::as_raw(&shown.resource) == windows::core::Interface::as_raw(buffer))
             })
             .flatten()
     }
@@ -3541,7 +3599,7 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
 /// land past the view. Dropped on the host (and read back as zeros), their
 /// blocks were never rebuilt and kept the fog and clouds of two frames before:
 /// squares in the sky while the camera turns.
-const VIEW_SLACK: u64 = 4096;
+pub(crate) const VIEW_SLACK: u64 = 4096;
 
 /// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
 fn with_slack(count: u32, element: u64) -> u32 {
