@@ -2209,7 +2209,8 @@ fn start_switch(compile_first: bool, made_in_game: bool) -> Option<(&'static str
 /// unless their mark covers them, as [`preload`] decides, with those of them
 /// that have no blob on disk.
 fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, force: bool) -> super::countdown::Plan {
-    let workers = std::thread::available_parallelism().map_or(4, |n| (n.get() * 3 / 4).max(1));
+    // (Every processor, as the engine's preparation since 2026-12-20.)
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 24));
     let pipelines = own.join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let fast = c.maker == Maker::NvidiaRtx && c.prepare_mode == 2;

@@ -4660,8 +4660,16 @@ fn resolve_asked_workers(
 // vodka v0.7.7 (GPL-3.0-or-later). Both stages and their progress display
 // read the same physical and commit guard. Always let one worker drain.
 fn preparation_limit(logical: usize, ram: Option<u64>, free: Option<u64>, headroom: Option<u64>) -> (usize, usize) {
-    let target = (logical.saturating_mul(3) / 4).clamp(1, 24);
-    let max = target.min(memory_cap(ram));
+    // Every processor before play since 2026-12-20 (the owner: 16 workers on a
+    // 16-thread PC, where three quarters gave 12), and 16 on a 32 GB PC, where
+    // the memory cap gave 12; nothing else runs then, and the waits below
+    // still hold workers back while memory is short.
+    let target = logical.clamp(1, 24);
+    let cap = match ram {
+        Some(gb) if (25..=32).contains(&gb) => 16,
+        _ => memory_cap(ram),
+    };
+    let max = target.min(cap);
     let workers = if waits_critical(1, free, headroom, false) {
         1
     } else if waits_for_phys(2, free, false) {
@@ -4709,12 +4717,14 @@ pub fn preparation_progress(made: u64, of: u64) {
 #[cfg(test)]
 #[test]
 fn preparation_scales_then_yields_under_pressure() {
-    for (logical, expected) in [(1, 1), (6, 4), (8, 6), (16, 12), (64, 24)] {
+    for (logical, expected) in [(1, 1), (6, 6), (8, 8), (16, 16), (64, 24)] {
         assert_eq!(preparation_limit(logical, Some(96), None, None), (expected, expected));
     }
-    assert_eq!(preparation_limit(16, Some(16), None, None), (4, 12));
-    assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 12));
-    assert_eq!(preparation_limit(16, Some(64), None, Some(0)), (1, 12));
+    // The owner's PC: 16 threads, 31 GiB.
+    assert_eq!(preparation_limit(16, Some(31), None, None), (16, 16));
+    assert_eq!(preparation_limit(16, Some(16), None, None), (4, 16));
+    assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 16));
+    assert_eq!(preparation_limit(16, Some(64), None, Some(0)), (1, 16));
 }
 
 /// How many workers make pipelines: three quarters of the logical
