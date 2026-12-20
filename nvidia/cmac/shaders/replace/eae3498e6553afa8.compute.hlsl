@@ -134,21 +134,15 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 
         if ((val & 1u) != 0u)
         {
-            const uint flag8 = (flags >> 8u) & 1u;
+            const uint flag8 = (flags >> 4u) & 16u;
             const bool b10   = ((val >> 10u) & 1u) != 0u;
             const bool b11   = ((val >> 11u) & 1u) != 0u;
-            const bool condX = (((val & 16u) | flag8) != 0u) && ((val & 512u) == 0u);
+            const bool condX = ((val | flag8) & 528u) == 16u;
 
-            uint clsA;
-            if ((val & 2u) == 0u)
-            {
-                clsA = (b11 ? 9u : 0u) + (b10 ? 6u : (condX ? 3u : 1u));
-            }
-            else
-            {
-                clsA = (b11 ? 9u : 0u) + (b10 ? (condX ? 5u : 4u) : (condX ? 2u : 0u));
-            }
-            mask = 1u << clsA;
+            // Select one-hot bins directly, then shift into the upper bank.
+            const uint bit1Clear = b10 ? 64u : (condX ? 8u : 2u);
+            const uint bit1Set = b10 ? (condX ? 32u : 16u) : (condX ? 4u : 1u);
+            mask = ((val & 2u) == 0u ? bit1Clear : bit1Set) << (b11 ? 9u : 0u);
 
             if ((val & 8196u) != 0u)
             {
@@ -164,12 +158,12 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
     uint waveMask = WaveActiveBitOr(mask);
     while (waveMask != 0u)
     {
-        uint bin = firstbitlow(waveMask);
-        waveMask &= waveMask - 1u;
-        uint cnt = WaveActiveCountBits((mask & (1u << bin)) != 0u);
+        uint bit = waveMask & (0u - waveMask);
+        waveMask ^= bit;
+        uint cnt = WaveActiveCountBits((mask & bit) != 0u);
         if (WaveIsFirstLane())
         {
-            InterlockedAdd(g_counts[bin], cnt);
+            InterlockedAdd(g_counts[firstbitlow(bit)], cnt);
         }
     }
 

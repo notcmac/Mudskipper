@@ -115,6 +115,9 @@
 
 #include "view_heap_layout.hlsli"
 
+// Two-query facing walk: Adapted from NEAT v0.2.0 (clemthohere/NEAT-Xbox-compatibility-layer), GPL-3.0-or-later.
+#include "facing_walk.hlsli"
+
 static uint _564;
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -935,47 +938,31 @@ void comp_main()
                     uint _6676;
                     bool _6712;
                     {
-                        bool _1160;
-                        float _1161;
-                        bool _1162;
-                        float _1163;
-                        float _1164;
-                        uint _1165;
-                        uint _1166;
-                        uint _1167;
-                        uint _1168;
+                        bool _1160 = false;
+                        float _1161 = 0.0f;
+                        bool _1162 = false;
+                        float _1163 = 0.0f;
+                        float _1164 = 0.0f;
+                        uint _1165 = 0u;
+                        uint _1166 = 0u;
+                        uint _1167 = 0u;
+                        uint _1168 = 0u;
                         if (_1116)
                         {
-                            uint _1146 = _1085.CommittedStatus();
-                            float _1148 = _1085.CommittedRayT();
-                            bool _1149 = _1085.CommittedTriangleFrontFace();
-                            float2 _1151 = _1085.CommittedTriangleBarycentrics();
-                            float2 _1153 = _1085.CommittedTriangleBarycentrics();
-                            uint _1155 = _1085.CommittedInstanceContributionToHitGroupIndex();
-                            uint _1156 = _1085.CommittedInstanceIndex();
-                            uint _1157 = _1085.CommittedGeometryIndex();
-                            uint _1159 = _1085.CommittedPrimitiveIndex();
-                            _1160 = _1146 == 1u;
-                            _1161 = _1148;
-                            _1162 = _1149;
-                            _1163 = _1151.x;
-                            _1164 = _1153.y;
-                            _1165 = _1155;
-                            _1166 = _1156;
-                            _1167 = _1157 << 8u;
-                            _1168 = _1159;
+                            _1160 = _1085.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                            _1161 = _1085.CommittedRayT();
                         }
-                        else
+                        [branch]
+                        if (_1160)
                         {
-                            _1160 = false;
-                            _1161 = 0.0f;
-                            _1162 = false;
-                            _1163 = 0.0f;
-                            _1164 = 0.0f;
-                            _1165 = 0u;
-                            _1166 = 0u;
-                            _1167 = 0u;
-                            _1168 = 0u;
+                            float2 _1151 = _1085.CommittedTriangleBarycentrics();
+                            _1162 = _1085.CommittedTriangleFrontFace();
+                            _1163 = _1151.x;
+                            _1164 = _1151.y;
+                            _1165 = _1085.CommittedInstanceContributionToHitGroupIndex();
+                            _1166 = _1085.CommittedInstanceIndex();
+                            _1167 = _1085.CommittedGeometryIndex() << 8u;
+                            _1168 = _1085.CommittedPrimitiveIndex();
                         }
                         uint _1174 = _1160 ? _1167 : 0u;
                         uint _1178 = uint(_1160);
@@ -1886,47 +1873,31 @@ void comp_main()
                             uint _6543;
                             bool _6720;
                             {
-                                bool _1768;
-                                float _1769;
-                                bool _1770;
-                                float _1771;
-                                float _1772;
-                                uint _1773;
-                                uint _1774;
-                                uint _1775;
-                                uint _1776;
+                                bool _1768 = false;
+                                float _1769 = 0.0f;
+                                bool _1770 = false;
+                                float _1771 = 0.0f;
+                                float _1772 = 0.0f;
+                                uint _1773 = 0u;
+                                uint _1774 = 0u;
+                                uint _1775 = 0u;
+                                uint _1776 = 0u;
                                 if (_1727)
                                 {
-                                    uint _1755 = _1696.CommittedStatus();
-                                    float _1757 = _1696.CommittedRayT();
-                                    bool _1758 = _1696.CommittedTriangleFrontFace();
-                                    float2 _1759 = _1696.CommittedTriangleBarycentrics();
-                                    float2 _1761 = _1696.CommittedTriangleBarycentrics();
-                                    uint _1763 = _1696.CommittedInstanceContributionToHitGroupIndex();
-                                    uint _1764 = _1696.CommittedInstanceIndex();
-                                    uint _1765 = _1696.CommittedGeometryIndex();
-                                    uint _1767 = _1696.CommittedPrimitiveIndex();
-                                    _1768 = _1755 == 1u;
-                                    _1769 = _1757;
-                                    _1770 = _1758;
-                                    _1771 = _1759.x;
-                                    _1772 = _1761.y;
-                                    _1773 = _1763;
-                                    _1774 = _1764;
-                                    _1775 = _1765 << 8u;
-                                    _1776 = _1767;
+                                    _1768 = _1696.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                                    _1769 = _1696.CommittedRayT();
                                 }
-                                else
+                                [branch]
+                                if (_1768)
                                 {
-                                    _1768 = false;
-                                    _1769 = 0.0f;
-                                    _1770 = false;
-                                    _1771 = 0.0f;
-                                    _1772 = 0.0f;
-                                    _1773 = 0u;
-                                    _1774 = 0u;
-                                    _1775 = 0u;
-                                    _1776 = 0u;
+                                    float2 _1759 = _1696.CommittedTriangleBarycentrics();
+                                    _1770 = _1696.CommittedTriangleFrontFace();
+                                    _1771 = _1759.x;
+                                    _1772 = _1759.y;
+                                    _1773 = _1696.CommittedInstanceContributionToHitGroupIndex();
+                                    _1774 = _1696.CommittedInstanceIndex();
+                                    _1775 = _1696.CommittedGeometryIndex() << 8u;
+                                    _1776 = _1696.CommittedPrimitiveIndex();
                                 }
                                 uint _1782 = _1768 ? _1775 : 0u;
                                 uint _1785 = uint(_1768);
@@ -3790,21 +3761,31 @@ void comp_main()
                     }
                     _66[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                     bool _4418 = (((((!(isnan(_476) || isnan(_476))) && (!(isnan(_478) || isnan(_478)))) && (!(isnan(_481) || isnan(_481)))) && (!(isnan(_759) || isnan(_759)))) && (!(isnan(_769) || isnan(_769)))) && (!(isnan(_726) || isnan(_726)));
-                    if (_4418)
+                    // Facing walk (facing_walk.hlsli): two opaque queries; the walk runs only for the lanes they do not answer.
+                    // F is read only as X > F and B < F, on a hit or a capped lane; X = asfloat(_2124).
+                    bool cap_ok3 = 4294967295u >= 65535u;
+                    float x3 = asfloat(_2124);
+                    FacingFast ff3 = facing_walk_needed();
+                    if (_4418 && cap_ok3)
+                    {
+                        ff3 = facing_fast(_53, float3(_476, _478, _481), float3(_759, _769, _726), 10000.0f, 1176256512u, true, facing_band_end(x3, 1176256512u, 10000.0f), false);
+                    }
+                    bool walk3 = facing_walks(_4418, ff3);
+                    if (walk3)
                     {
                         RayDesc _8ident = {float3(_476, _478, _481), 0.0f, float3(_759, _769, _726), 10000.0f};
                         // Site 3 (console entry 0x4070): structure view 1, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0xff; its candidate body runs in the Proceed() loop.
                         _4389.TraceRayInline(_53, 2u | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 255u, _8ident);
                     }
                     uint _4423;
-                    _4423 = 1176256512u;
+                    _4423 = facing_front0(ff3, 1176256512u);
                     uint _4424;
                     uint site3_count = 0u;
                     uint site3_cap = 0u;
                     for (;;)
                     {
                         bool _4426;
-                        if (_4418)
+                        if (walk3)
                         {
                             bool _4425 = _4389.Proceed();
                             _4426 = _4425;
@@ -3844,12 +3825,17 @@ void comp_main()
                     {
                         bool _4432;
                         float _4433;
-                        if (_4418)
+                        if (walk3)
                         {
                             uint _4429 = _4389.CommittedStatus();
                             float _4431 = _4389.CommittedRayT();
                             _4432 = _4429 == 1u;
                             _4433 = _4431;
+                        }
+                        else if (_4418)
+                        {
+                            _4432 = ff3.hit;
+                            _4433 = ff3.t;
                         }
                         else
                         {
