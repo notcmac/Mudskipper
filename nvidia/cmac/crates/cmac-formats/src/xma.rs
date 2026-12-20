@@ -371,35 +371,70 @@ fn next_frame_indexed(data: &[u8], start: usize, end: usize, known_index: Option
 
 // Bitstream reading inside a frame.
 
+// 2026-12-20. The 64-bit bit reservoir of vodka (skuza-oss/vodka,
+// GPL-3.0-or-later, fcffdc1, as its v0.8.1 has it): one 32-bit refill per
+// 32 bits read instead of an unaligned 8-byte load at every peek.
 struct Bits<'a> {
     data: &'a [u8],
-    pos: usize,
+    // The input is virtually zero-padded past EOF. Counting those bytes too
+    // keeps consumed() exact even for repeated reads beyond a truncated frame.
+    byte_pos: usize,
+    cache: u64,
+    avail: u32,
+    // Logical frame limit, independent of the bytes visible to peek32().
     end: usize,
 }
 
-impl Bits<'_> {
+impl<'a> Bits<'a> {
+    fn new(data: &'a [u8], end: usize) -> Self {
+        Self { data, byte_pos: 0, cache: 0, avail: 0, end }
+    }
+
     #[inline(always)]
-    fn peek32(&self) -> u32 {
-        let byte = self.pos >> 3;
-        let shift = self.pos & 7;
-        if let Some(chunk) = self.data.get(byte..byte + 8) {
-            let raw = u64::from_be_bytes(chunk.try_into().unwrap());
-            ((raw << shift) >> 32) as u32
-        } else {
-            self.peek32_tail(byte, shift)
-        }
+    fn refill(&mut self) {
+        debug_assert!(self.avail <= 32);
+        let word = match self.data.get(self.byte_pos..self.byte_pos + 4) {
+            Some(bytes) => u32::from_be_bytes(bytes.try_into().unwrap()),
+            None => self.tail(),
+        };
+        // Unread bits occupy the high end, with zeros below them.
+        self.cache |= u64::from(word) << (32 - self.avail);
+        self.byte_pos += 4;
+        self.avail += 32;
     }
 
     #[cold]
-    #[inline(never)]
-    fn peek32_tail(&self, byte: usize, shift: usize) -> u32 {
-        let mut buf = [0u8; 8];
-        if let Some(tail) = self.data.get(byte..) {
-            let n = tail.len().min(8);
-            buf[..n].copy_from_slice(&tail[..n]);
+    fn tail(&self) -> u32 {
+        let bytes = self.data.get(self.byte_pos..).unwrap_or_default();
+        let mut word = [0; 4];
+        word[..bytes.len()].copy_from_slice(bytes);
+        u32::from_be_bytes(word)
+    }
+
+    #[inline(always)]
+    fn peek32(&mut self) -> u32 {
+        if self.avail < 32 {
+            self.refill();
         }
-        let raw = u64::from_be_bytes(buf);
-        ((raw << shift) >> 32) as u32
+        (self.cache >> 32) as u32
+    }
+
+    #[inline(always)]
+    fn consume(&mut self, n: u32) {
+        debug_assert!(n <= 32 && n <= self.avail);
+        self.cache <<= n;
+        self.avail -= n;
+    }
+
+    fn skip(&mut self, n: usize) {
+        let pos = self.consumed() + n;
+        self.byte_pos = pos / 8;
+        self.cache = 0;
+        self.avail = 0;
+        if pos % 8 != 0 {
+            self.refill();
+            self.consume((pos % 8) as u32);
+        }
     }
 
     #[inline(always)]
@@ -407,8 +442,11 @@ impl Bits<'_> {
         if n == 0 {
             return 0;
         }
-        let v = self.peek32() >> (32 - n);
-        self.pos += n as usize;
+        if self.avail < n {
+            self.refill();
+        }
+        let v = (self.cache >> (64 - n)) as u32;
+        self.consume(n);
         v
     }
 
@@ -423,25 +461,31 @@ impl Bits<'_> {
     }
 
     fn consumed(&self) -> usize {
-        self.pos
+        self.byte_pos * 8 - self.avail as usize
     }
 
     fn overread(&self) -> bool {
-        self.pos > self.end
+        self.consumed() > self.end
     }
 }
-
-/// First-level VLC lookup width in bits (2048 entries x 4 bytes = 8 KiB/table).
+/// First-level VLC lookup width in bits (2048 entries x 2 bytes = 4 KiB/table).
+/// 2026-12-20. Packed to 16-bit primaries, a vec4 table by index and a
+/// run-level read that takes the sign with the code, from vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later, 16e2d10 and a093b0d).
 const VLC_PRIMARY_BITS: usize = 11;
-const VLC_SUBTABLE_FLAG: u32 = 0x8000_0000;
-const VLC_SYM_BIAS: i32 = 128;
+const VLC_SUBTABLE_FLAG: u16 = 0x8000;
+const VLC_SYM_BIAS: i32 = 60;
 
 /// A two-level O(1) prefix code table built like FFmpeg's `ff_vlc_init_from_lengths`:
 /// codes are handed out in table order, each the next free one of its length.
 struct Vlc {
-    /// Packed primary entries: leaf `(len << 24) | ((sym + VLC_SYM_BIAS) & 0x00ff_ffff)`,
-    /// or subtable `VLC_SUBTABLE_FLAG | (sub_bits << 24) | (base & 0x00ff_ffff)`.
-    primary: [u32; 1 << VLC_PRIMARY_BITS],
+    // A leaf holds five length bits and ten biased symbol bits. For vec4
+    // the symbol is an index since the packed vector can exceed ten bits
+    // ([`Vlc::read_vec4`]). A set high bit selects metadata for a longer
+    // prefix instead.
+    primary: [u16; 1 << VLC_PRIMARY_BITS],
+    sub_meta: Vec<(u32, u8)>,
+    /// Subtable entries: `(len << 24) | ((sym + VLC_SYM_BIAS) & 0x00ff_ffff)`.
     sub: Vec<u32>,
     #[cfg(test)]
     codes: Vec<(u32, u8, i32)>,
@@ -455,7 +499,8 @@ impl Vlc {
             codes.push((code as u32, len, symbol));
             code += 1 << (32 - len);
         }
-        let mut primary = [0u32; 1 << VLC_PRIMARY_BITS];
+        let mut primary = [0u16; 1 << VLC_PRIMARY_BITS];
+        let mut sub_meta = Vec::new();
         let mut sub = Vec::new();
         let pack_leaf = |sym: i32, len: u8| -> u32 {
             debug_assert!(len > 0 && len < 64);
@@ -478,7 +523,11 @@ impl Vlc {
                 1u64 << 32
             };
             if next_start >= hi {
-                *slot = pack_leaf(codes[idx].2, codes[idx].1);
+                let (_, len, symbol) = codes[idx];
+                let biased = symbol + VLC_SYM_BIAS;
+                assert!((1..=VLC_PRIMARY_BITS).contains(&usize::from(len)));
+                assert!((0..1024).contains(&biased));
+                *slot = (u16::from(len) << 10) | biased as u16;
                 continue;
             }
             let mut j = idx;
@@ -507,32 +556,63 @@ impl Vlc {
                 sub[base + a..base + b].fill(entry);
                 k += 1;
             }
-            *slot = VLC_SUBTABLE_FLAG | ((sub_bits as u32) << 24) | (base as u32);
+            assert!(sub_meta.len() < usize::from(VLC_SUBTABLE_FLAG));
+            *slot = VLC_SUBTABLE_FLAG | sub_meta.len() as u16;
+            sub_meta.push((u32::try_from(base).unwrap(), sub_bits as u8));
         }
         Vlc {
             primary,
+            sub_meta,
             sub,
             #[cfg(test)]
             codes,
         }
     }
 
+    #[cold]
+    fn read_sub(&self, v: u32, index: usize) -> (u32, i32) {
+        let (base, width) = self.sub_meta[index];
+        let suffix = (v << VLC_PRIMARY_BITS) >> (32 - u32::from(width));
+        let e = self.sub[base as usize + suffix as usize];
+        (e >> 24, (e & 0x00ff_ffff) as i32 - VLC_SYM_BIAS)
+    }
+
+    #[inline(always)]
+    fn lookup(&self, v: u32) -> (u32, i32) {
+        // The top eleven bits always index the 2048-entry primary.
+        let e = self.primary[(v >> (32 - VLC_PRIMARY_BITS)) as usize];
+        if e & VLC_SUBTABLE_FLAG == 0 {
+            (u32::from(e >> 10), i32::from(e & 1023) - VLC_SYM_BIAS)
+        } else {
+            self.read_sub(v, usize::from(e & !VLC_SUBTABLE_FLAG))
+        }
+    }
+
     #[inline(always)]
     fn read(&self, bits: &mut Bits) -> i32 {
-        let v = bits.peek32();
-        let p = (v >> (32 - VLC_PRIMARY_BITS)) as usize;
-        let mut e = self.primary[p];
-        if e & VLC_SUBTABLE_FLAG != 0 {
-            let sub_bits = (e >> 24) & 0x7f;
-            let base = (e & 0x00ff_ffff) as usize;
-            let idx = ((v << VLC_PRIMARY_BITS) >> (32 - sub_bits)) as usize;
-            e = self.sub[base + idx];
-        }
-        bits.pos += (e >> 24) as usize;
-        (e & 0x00ff_ffff) as i32 - VLC_SYM_BIAS
+        let (len, sym) = self.lookup(bits.peek32());
+        bits.consume(len);
+        sym
+    }
+
+    /// The vec4 table, built by index: the packed vector it stands for.
+    #[inline(always)]
+    fn read_vec4(&self, bits: &mut Bits) -> i32 {
+        i32::from(VEC4_SYMS[self.read(bits) as usize]) - 1
+    }
+
+    // Both run-level alphabets leave room in peek32 for the following
+    // sign. Consume both together so the next lookup only depends on one
+    // reservoir shift. Escape and end-of-block have no inline sign.
+    #[inline(always)]
+    fn read_run(&self, bits: &mut Bits) -> (usize, bool) {
+        let word = bits.peek32();
+        let (len, code) = self.lookup(word);
+        debug_assert!(len < 32);
+        bits.consume(len + u32::from(code > 1));
+        (code as usize, (word << len) >> 31 == 0)
     }
 }
-
 struct Codes {
     scale: Vlc,
     scale_rl: Vlc,
@@ -555,7 +635,7 @@ fn codes() -> &'static Codes {
                 Vlc::new(COEF0_SYMS.iter().zip(COEF0_LENS).map(|(&s, l)| (s as i32, l))),
                 pairs(&COEF1, 0),
             ],
-            vec4: Vlc::new(VEC4_SYMS.iter().zip(VEC4_LENS).map(|(&s, l)| (s as i32 - 1, l))),
+            vec4: Vlc::new(VEC4_LENS.into_iter().enumerate().map(|(i, l)| (i as i32, l))),
             vec2: pairs(&VEC2, -1),
             vec1: pairs(&VEC1, 0),
         }
@@ -1056,14 +1136,10 @@ impl Decoder {
     /// Decodes one frame (`frame.data`, `frame.bits`) and appends
     /// `FRAME_SAMPLES` interleaved samples per channel to `out`.
     pub fn decode(&mut self, data: &[u8], bits: usize, out: &mut Vec<i16>) -> Result<(), Error> {
-        let mut b = Bits {
-            data,
-            pos: 0,
-            // Past the data there are only zeros to read. A count beyond it
-            // would never let a stereo tile header overread, and its loop
-            // takes no subframe on zero bits, so it would spin for good.
-            end: bits.min(data.len().saturating_mul(8)),
-        };
+        // Past the data there are only zeros to read. A count beyond it
+        // would never let a stereo tile header overread, and its loop
+        // takes no subframe on zero bits, so it would spin for good.
+        let mut b = Bits::new(data, bits.min(data.len().saturating_mul(8)));
         let len = b.read(LENGTH_BITS) as usize;
         let result = self.frame(&mut b, len);
         if result.is_err() {
@@ -1283,7 +1359,7 @@ impl Decoder {
         let mut num_zeros = 0;
         while (self.transmit_num_vec_coeffs || !rl_mode) && cur + 3 < ch.num_vec_coeffs {
             let mut vals = [0u32; 4];
-            let idx = codes.vec4.read(b);
+            let idx = codes.vec4.read_vec4(b);
             if idx < 0 {
                 for i in (0..4).step_by(2) {
                     let idx = codes.vec2.read(b);
@@ -1330,11 +1406,10 @@ impl Decoder {
             let mask = subframe_len - 1;
             let mut offset = cur;
             while offset < subframe_len {
-                let code = codes.coef[table].read(b);
+                let (code, negative) = codes.coef[table].read_run(b);
                 if code > 1 {
-                    offset += run[code as usize] as usize;
-                    let negative = !b.bit();
-                    let v = level[code as usize];
+                    offset += run[code] as usize;
+                    let v = level[code];
                     ch.coeffs[offset & mask] = if negative { -v } else { v };
                 } else if code == 1 {
                     break;
@@ -1463,7 +1538,7 @@ impl Decoder {
                 let len = b.read(4);
                 fill = b.read(len) as usize + 1;
             }
-            b.pos += fill;
+            b.skip(fill);
         }
         if b.bit() {
             return Err(Error("reserved bit"));
@@ -1500,7 +1575,7 @@ impl Decoder {
             if step == -32 || step == 31 {
                 let negative = step == -32;
                 let mut quant = 0;
-                while b.pos + 5 < b.end {
+                while b.consumed() + 5 < b.end {
                     step = b.read(5) as i32;
                     if step != 31 {
                         break;
@@ -1530,7 +1605,7 @@ impl Decoder {
 
         for i in 0..self.channels_for_cur_subframe {
             let c = self.channel_indexes[i];
-            if self.ch[c].transmit_coefs && b.pos < b.end {
+            if self.ch[c].transmit_coefs && b.consumed() < b.end {
                 self.coefficients(b, c)?;
             } else {
                 self.ch[c].coeffs[..subframe_len].fill(0.0);
@@ -1929,13 +2004,9 @@ mod tests {
                 let i = t.codes.partition_point(|entry| entry.0 <= v) - 1;
                 let (_, exp_len, exp_sym) = t.codes[i];
                 let data = v.to_be_bytes();
-                let mut bits = Bits {
-                    data: &data,
-                    pos: 0,
-                    end: 32,
-                };
+                let mut bits = Bits::new(&data, 32);
                 let got_sym = t.read(&mut bits);
-                assert_eq!((got_sym, bits.pos), (exp_sym, exp_len as usize), "v={v:#010x}");
+                assert_eq!((got_sym, bits.consumed()), (exp_sym, exp_len as usize), "v={v:#010x}");
             }
         }
     }
@@ -1985,7 +2056,10 @@ mod tests {
         put_at(&mut frame, &mut bw, 0xffff_ffff, bands as u32);
         let &(c0_end, c0_end_len, _) = c.coef[0].codes.iter().find(|c| c.2 == 1).unwrap();
         let &(c0_nz, c0_nz_len, _) = c.coef[0].codes.iter().find(|c| c.2 > 1).unwrap();
-        let &(v4_nz, v4_nz_len, v4_sym) = c.vec4.codes.iter().find(|c| c.2 > 0).unwrap();
+        // The vec4 table is built by index (2026-12-20): its packed vector.
+        let vec4_sym = |index: i32| i32::from(VEC4_SYMS[index as usize]) - 1;
+        let &(v4_nz, v4_nz_len, v4_index) = c.vec4.codes.iter().find(|c| vec4_sym(c.2) > 0).unwrap();
+        let v4_sym = vec4_sym(v4_index);
         let nz_v4: u32 = [0, 4, 8, 12].into_iter().filter(|sh| (v4_sym >> sh) & 0xf != 0).count() as u32;
         for _ in 0..2 {
             put_at(&mut frame, &mut bw, 0, 1); // table=0
@@ -2008,7 +2082,7 @@ mod tests {
     #[test]
     fn stereo_fixture_declares_the_coded_payload_and_two_trailer_bits() {
         let (mut decoder, frame, bits) = stereo_frame();
-        let mut reader = Bits { data: &frame, pos: 0, end: bits };
+        let mut reader = Bits::new(&frame, bits);
         let declared = reader.read(LENGTH_BITS) as usize;
         assert_eq!(declared, bits);
         decoder.frame(&mut reader, declared).unwrap();
@@ -2189,11 +2263,8 @@ mod tests {
             let mut sum = 0i64;
             let started = std::time::Instant::now();
             for step in 0..vlc_iters {
-                let mut b = Bits {
-                    data: &vlc_buf,
-                    pos: (step * 17) % ((vlc_buf.len() - 8) * 8),
-                    end: vlc_buf.len() * 8,
-                };
+                let mut b = Bits::new(&vlc_buf, vlc_buf.len() * 8);
+                b.skip((step * 17) % ((vlc_buf.len() - 8) * 8));
                 for t in tables {
                     sum = sum.wrapping_add(i64::from(t.read(&mut b)));
                 }
