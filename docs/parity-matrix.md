@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1966 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1355, diagnostic 286, unclassified 0.
+1970 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1359, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -501,6 +501,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_FLIGHT_MOUSE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_FLIP_ON_CARD` | - | engine-specific: on by default since 2026-12-15 (`0` turns it off; it took the flicker out of ray-traced reflections in the user's drives, about 1% of the frame time); the AMD engine's flip events are a clock (crates/mudskipper-gpu/src/frame.rs); with it the title's flip wait for frame F-L (before each PresentX) also waits until our card has run that frame's present (crates/mudskipper-gpu/src/frame/flip.rs; the decompile plan's R1.2, ch. 8 P2), the console's guarantee for the title's per-frame buffers; the in-between frames of our frame generation do not count; cmac has no such switch; off by default, MUD_AB can pick it (2026-12-11) |
 | `MUD_FLIP_ON_CARD_MS` | - | engine-specific: MUD_FLIP_ON_CARD's longest wait for the card in milliseconds (1 to 1000, 100 by default); 30 time-outs in a row stop the wait for the run (crates/mudskipper-gpu/src/frame/flip.rs, 2026-12-11) |
+| - | `CMAC_FLIP_REBASE` | engine-specific: rollback (=0) of the frame clock's per-kind rebase after a missed blocking wait, on by default as vodka 0.8.1's LARP_FLIP_REBASE (cmac-gpu frame.rs; 2026-12-20) |
 | `MUD_FOLD_BARRIER_LISTS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/lean.rs): a game list holding only barriers is not sent, its barriers recorded at its place in a state list of ours, off by default (95 of 186 game lists a frame held only barriers; measured in one release launch with MUD_AB, 2026-12-10: about 13 lists a frame saved net and the frame 1.4 ms slower, so left off); cmac has no such state lists and no switch of that name (2026-12-10) |
 | `MUD_FOLD_DUMP` | - | diagnostic |
 | - | `CMAC_FOLD_SENDS` | engine-specific: cmac's own lists sent ahead of a graphics submission go in the title's ExecuteCommandLists call instead of one call each (cmac-gpu foldsends.rs and host.rs, from wizardslop ca05808), on unless 0; cmac's host submission only, Mudskipper's not compared yet (2026-12-10) |
@@ -804,6 +805,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_LIBRARY_SAVE_IDLE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_LIBRARY_STORE_LATER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/library.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_LIBRARY_TRIM` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/library.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_LIGHTING_SPLIT` | engine-specific: rollback (=0) of the subrender scheduler's lighting split, on by default as vodka 0.8.1's LARP_LIGHTING_SPLIT (apps/cmac subrender/schedule.rs; 2026-12-20) |
 | - | `CMAC_LIGHT_AMBIENT` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/light.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_LIGHT_AMBIENT_AIR` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/light.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_LIGHT_AMBIENT_ALPHA` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/light.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1012,6 +1014,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_OWNERLESS_VIEWS` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_OWN_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs): with MUD_SHOW_FILLED_ONLY, a slot whose texture's host copy was never written is shown from a written copy of the texture where there is one (the copy its flip's upload went into, or the copy the texture's replaced), made from the very copy looked at though the texture gets another while it is made, and made again from the texture's copy once that is written; on by default, 0 holds such slots gray as before (Test 14 of 2026-12-10: 8,000-10,400 slots gray in the first 30 s, flips held whose upload went into a copy replaced since); cmac has no switch of that name (2026-12-10) |
 | `MUD_OWN_WRITES_DUE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): read backs and texture backs written into title memory once a list has run make the textures its texture pass uploaded there due again; cmac has no such pass and no switch of that name (2026-12-09) |
+| - | `CMAC_P11_SPLIT` | engine-specific: rollback (=0) of the subrender scheduler's Phase 11 split, on by default as vodka 0.8.1's LARP_P11_SPLIT (apps/cmac subrender/schedule.rs; 2026-12-20) |
 | - | `CMAC_PACE_EVEN` | engine-specific: off unless 1; the title's presents evened out: a present sent ahead is called no sooner than a share of the median of the last such intervals after the one before it, the wait standing after the frame's last list went to the card (cmac-gpu pace.rs, frame.rs, host.rs, 2026-12-18); no clock the title reads is touched, the same picture; cmac only |
 | - | `CMAC_PACE_EVEN_PCT` | engine-specific: with CMAC_PACE_EVEN, the share of the median interval a present waits for, a percentage from 50 to 100 in place of the built-in one (cmac-gpu pace.rs, 2026-12-18); cmac only |
 | - | `CMAC_PACK_COPIES` | hardware-only: cmac packs small host copies four to a heap on an AMD card under a 10 GB budget (cmac-gpu copyheaps.rs, upstream LarpCity |
@@ -1578,6 +1581,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SUBMIT_PREP_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/prep.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SUBMIT_PREP_THREADS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/prep.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SUBMIT_SCOPES` | engine-specific: cmac's host submission cut where a fence group's scopes change (LarpCity |
+| - | `CMAC_SUBRENDER_FAST_POP` | engine-specific: rollback (=0) of the subrender workers' cached fast pop, on by default as vodka 0.8.1's LARP_SUBRENDER_FAST_POP (apps/cmac subrender/schedule.rs; 2026-12-20) |
 | - | `CMAC_SUBRENDER_WORKERS` | counterpart: MUD_RECORD_THREADS (S5, checked 2026-12-06) |
 | - | `CMAC_SWAP_BUFFERS` | engine-specific: cmac's swap-chain buffer count, 3 while frame generation is asked for, else 2 (cmac-gpu host.rs, larp-amd pull request 384); cmac only |
 | `MUD_SWEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
