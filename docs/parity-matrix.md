@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1967 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1356, diagnostic 286, unclassified 0.
+1968 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1357, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -142,7 +142,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_BIG_KEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/bigalloc.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_BIG_VIEW_NULL` | engine-specific: a buffer view by element ending past 4 GiB is made null, on unless 0 (cmac-gpu byteviews.rs, MiniXS 3112463, larp-amd 05e4140, larpcity/larp 59e84336, 2026-12-11); cmac only |
 | `MUD_BIND_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| - | `CMAC_BIND_SPARE_TRIM` | engine-specific: release retired bind spares under pressure (2026-12-17) |
+| - | `CMAC_BIND_SPARE_TRIM` | engine-specific: release retired bind spares under pressure (2026-12-17); on by default with cold-window trims since 2026-12-20 (vodka 0.8.1 f226c2b), 0 or off keeps them |
 | - | `CMAC_BINK_SKIP_PACED` | engine-specific: with CMAC_SKIP_BINK=all, a skipped looping movie's waits are answered at its own frame rate, on unless 0 (cmac-hle, larpcity forge BeegSchmooze 6668ffde, issue |
 | `MUD_BINK_SOUND_LOG` | - | diagnostic |
 | `MUD_BLANK_READS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs, draw.rs, texture.rs, texture/ahead.rs), diagnostics builds only: a draw's texture table entry that shows the gray stand-in, a null view, or a host copy whose last upload read title memory that reads as zeros (or whose largest level did, 2026-12-11), as the draw reads it, is counted by kind (gray or null, format, dimension, address 0, memory mapped) and by the program that reads it, the first 64 said whole and the most common every ten seconds; off by default (2026-12-10: black cars, a dark coat over car paint, parts of cars gone); cmac has no switch of that name (2026-12-10) |
@@ -649,6 +649,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_HUD_PLACEMENT` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_HUD_SCALE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_IDLE_BY_COMMIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_IDLE_INDIRECT_CAP_MB` | engine-specific: the most bytes of indirect-argument buffers over 64 KiB cmac's idle host lists keep, 32 MiB (16 on a card under 10 GiB) unless set, 0 no cap (cmac-gpu list.rs, vodka 0.8.1 f226c2b, 2026-12-20); Mudskipper has no switch of that name |
 | `MUD_IDLE_LAZY` | - | engine-specific: the AMD engine's host lists (crates/mudskipper-gpu/src/list.rs, 2026-12-10): lists that ran wait for their next use without an allocator; on by default since 2026-12-10 (0: off); the user's drives Test 4 (without) and Test 5 (with, play-1796882112): allocators 1,017 to 787, made new 262,214 to 5,756; cmac's lists are its own |
 | `MUD_IMAGE_WATCH` | - | diagnostic |
 | - | `CMAC_IME_DETACH` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |

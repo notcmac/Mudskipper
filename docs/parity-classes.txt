@@ -1696,7 +1696,7 @@ CMAC_RT_SLAB_HEAPS engine-specific: isolate pooled ray tracing structures (2026-
 CMAC_RT_COMPACT_PREBUILT engine-specific: compact completed static BLAS after fence retirement (2026-12-17)
 CMAC_REQUIRED_INLINE engine-specific: keep required recording on the caller (2026-12-17)
 CMAC_FEED_SHORT_WAIT engine-specific: park sooner during heap feedback polling (2026-12-17)
-CMAC_BIND_SPARE_TRIM engine-specific: release retired bind spares under pressure (2026-12-17)
+CMAC_BIND_SPARE_TRIM engine-specific: release retired bind spares under pressure (2026-12-17); on by default with cold-window trims since 2026-12-20 (vodka 0.8.1 f226c2b), 0 or off keeps them
 CMAC_TRIAL_CORES engine-specific: trial physical core accounting (2026-12-17)
 CMAC_DRIVER_WARM engine-specific: prefetch mapped driver cache views (2026-12-17)
 CMAC_PREP_TIMELINE engine-specific: stage history for slow submissions (2026-12-17)
@@ -1793,3 +1793,4 @@ CMAC_DSTORAGE_STORE_ZLIB engine-specific: cmac's decoded-result store keeps plai
 CMAC_DSTORAGE_ZLIB_CAP_MB engine-specific: the plain zlib entries' own cap in cmac's decoded-result store, 8192 MiB unless set (cmac-hle dstorage/store.rs, vodka 0.8.1 2475487, 2026-12-20); Mudskipper's store is its own
 CMAC_SECONDARY_MIP_BIAS engine-specific: cmac adds the console sampler's secondary LOD bias (word 12) to the primary for descriptor heap samplers, on unless 0 or off (cmac-gpu sampler.rs, vodka 0.8.1 f5377c8, #1099, 2026-12-20); Mudskipper has no switch of that name
 CMAC_TEXTURE_THREADS engine-specific: how many texture threads read cmac's queued texture uploads, 1 to 8 (2 up to 16 logical processors, 3 or 4 above), each upload routed by a SplitMix64 hash of its page (cmac-gpu texevents.rs, vodka 0.8.1 f95c0ab, vodka-rdna #99, 2026-12-20); Mudskipper has no switch of that name
+CMAC_IDLE_INDIRECT_CAP_MB engine-specific: the most bytes of indirect-argument buffers over 64 KiB cmac's idle host lists keep, 32 MiB (16 on a card under 10 GiB) unless set, 0 no cap (cmac-gpu list.rs, vodka 0.8.1 f226c2b, 2026-12-20); Mudskipper has no switch of that name
