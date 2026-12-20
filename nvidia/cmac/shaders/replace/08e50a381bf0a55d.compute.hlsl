@@ -99,9 +99,6 @@
 
 #include "view_heap_layout.hlsli"
 
-// Two-query facing walk: Adapted from NEAT v0.2.0 (clemthohere/NEAT-Xbox-compatibility-layer), GPL-3.0-or-later.
-#include "facing_walk.hlsli"
-
 static uint _591;
 static bool _19957;
 
@@ -5288,19 +5285,6 @@ void comp_main()
                                             float rq_tmax = asfloat(_14404);
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
-                                                // Facing walk (facing_walk.hlsli): two opaque queries; the walk runs only for the lanes they do not answer.
-                                                // F is read only as X > F and B < F, on a hit or a capped lane; X = table row +720 .x + _12911 (_17118).
-                                                bool cap_ok3 = _1005 >= 65535u;
-                                                uint xs3 = asuint(asfloat(table_lists.Load<uint>((_574 >> 2u) * 4 + 0)));
-                                                bool xc3 = (xs3 >> 31u) != 0u;
-                                                float x3 = asfloat(heap_ByteAddressBuffer(min((xc3 ? 606783u : xs3), 999999u)).Load<uint>((min(((xc3 ? (xs3 << 4u) : 0u) + 720u), 2147483584u) >> 2u) * 4 + 0)) + _12911;
-                                                FacingFast ff3 = facing_walk_needed();
-                                                if (cap_ok3)
-                                                {
-                                                    ff3 = facing_fast(scene1, rq_o, rq_d, rq_tmax, 1176256512u, true, facing_band_end(x3, 1176256512u, rq_tmax), false);
-                                                }
-                                                if (facing_walks(true, ff3))
-                                                {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                 RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 rq.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 255u, rq_ray);
@@ -5336,13 +5320,6 @@ void comp_main()
                                                 {
                                                     rq3_hit = true;
                                                     rq3_t = rq.CommittedRayT();
-                                                }
-                                                }
-                                                else
-                                                {
-                                                    _14406 = ff3.front;
-                                                    rq3_hit = ff3.hit;
-                                                    rq3_t = ff3.t;
                                                 }
                                             }
                                             // At X: the committed t or t max, the nearest front t, the iteration count (the loop's), the triangle pointer
