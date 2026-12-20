@@ -230,7 +230,7 @@ fn cached_layout(
 }
 
 /// [`texture_layout`], shared: the cached layout ([`cached_layout`]).
-fn shared_texture_layout(desc: &ResourceDesc) -> Option<std::sync::Arc<texture::Texture>> {
+pub(crate) fn shared_texture_layout(desc: &ResourceDesc) -> Option<std::sync::Arc<texture::Texture>> {
     static LAYOUTS: [std::sync::RwLock<LayoutShard>; LAYOUT_SHARDS] =
         [const { std::sync::RwLock::new(LayoutShard::new()) }; LAYOUT_SHARDS];
     let key = layout_key(desc)?;
@@ -3521,7 +3521,7 @@ pub(crate) fn placed_layout(desc: &[u32; 14]) -> Option<texture::Layout> {
     if d.dimension == BUFFER {
         return None;
     }
-    let t = texture_layout(&d)?;
+    let t = shared_texture_layout(&d)?;
     Some(t.planes.first()?.layout.clone())
 }
 
@@ -3994,7 +3994,7 @@ pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
         return placed_bytes(desc);
     }
     let whole = placed_bytes(desc)?;
-    let Some(t) = texture_layout(&d).filter(|t| t.planes.len() == 1) else {
+    let Some(t) = shared_texture_layout(&d).filter(|t| t.planes.len() == 1) else {
         return Some(whole);
     };
     let bytes = t.planes[0].layout.bytes_from(first);

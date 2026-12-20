@@ -1825,7 +1825,7 @@ pub(crate) fn drawn_object(resource: crate::object::This) {
     let (width, height, slices, mips, format) = desc.brief();
     let tex = || crate::texlevels::Tex {
         address: memory as u64,
-        bytes: crate::resource::texture_layout(&desc).and_then(|t| t.planes.first().map(|p| p.layout.size)).unwrap_or(0),
+        bytes: crate::resource::shared_texture_layout(&desc).and_then(|t| t.planes.first().map(|p| p.layout.size)).unwrap_or(0),
         width,
         height,
         slices,
@@ -3912,7 +3912,7 @@ fn feed_made(
             o.fed.get(&key).filter(|f| std::ptr::eq(f.host.as_ptr(), Arc::as_ptr(&host))).map(|f| f.layout.clone())
         });
         let layout = known.or_else(|| {
-            let layout = crate::resource::texture_layout(&t.desc)?.planes.first()?.layout.clone();
+            let layout = crate::resource::shared_texture_layout(&t.desc)?.planes.first()?.layout.clone();
             if layout.desc.swizzle.xor() {
                 return None;
             }
