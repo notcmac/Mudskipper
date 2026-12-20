@@ -5194,14 +5194,61 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
 /// Places of a list's `held_lately`.
 const HELD_LATELY: usize = 8;
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: places of a
-/// list's `used_lately` ([`HostList::uses`]), and the place of a copy
-/// there (2026-12-10).
-const USED_LATELY: usize = 8;
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: sets of a
+/// list's `used_lately` ([`HostList::uses`]), and the set of a copy there
+/// (2026-12-10); 64 sets of two ways since 2026-12-20 (vodka 0.8.1
+/// 294efd7 `UsedSet`), from 8 places of one.
+const USED_LATELY_SETS: usize = 64;
 
 #[inline(always)]
-fn used_lately_slot(copy: usize) -> usize {
-    ((copy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as usize
+fn used_lately_set(copy: usize) -> usize {
+    ((copy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize
+}
+
+/// 2026-12-20. Two ways of `used_lately`: a copy's last use, never two for
+/// one copy. A use that is not kept forgets only that copy's, so a
+/// colliding copy's stays. Written under `named`'s lock; read without it,
+/// the copy checked on both sides of the use (vodka 0.8.1, skuza-oss/vodka,
+/// GPL-3.0-or-later, 294efd7).
+#[derive(Default)]
+struct UsedSet {
+    copy: [std::sync::atomic::AtomicUsize; 2],
+    wanted: [std::sync::atomic::AtomicU32; 2],
+    next: std::sync::atomic::AtomicU8,
+}
+
+impl UsedSet {
+    #[inline(always)]
+    fn hit(&self, copy: usize, wanted: u32) -> bool {
+        (0..2).any(|i| {
+            self.copy[i].load(Ordering::Acquire) == copy
+                && self.wanted[i].load(Ordering::Acquire) == wanted
+                && self.copy[i].load(Ordering::Acquire) == copy
+        })
+    }
+
+    #[inline]
+    fn update(&self, copy: usize, wanted: Option<u32>) {
+        let keys = self.copy.each_ref().map(|k| k.load(Ordering::Relaxed));
+        let found = keys.iter().position(|&key| key == copy);
+        if let Some(i) = found {
+            self.copy[i].store(0, Ordering::Release);
+        }
+        let Some(wanted) = wanted else { return };
+        let i = found
+            .or_else(|| keys.iter().position(|&k| k == 0))
+            .unwrap_or_else(|| usize::from(self.next.load(Ordering::Relaxed) & 1));
+        self.copy[i].store(0, Ordering::Release);
+        self.wanted[i].store(wanted, Ordering::Release);
+        self.copy[i].store(copy, Ordering::Release);
+        self.next.store((1 - i) as u8, Ordering::Relaxed);
+    }
+
+    fn clear(&self) {
+        for key in &self.copy {
+            key.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0208882: whether
@@ -5392,8 +5439,7 @@ pub(crate) struct HostList {
     /// finds the copy before and after the states finds them its own; the
     /// copy is held in `named` until [`HostList::clear`] empties both
     /// (2026-12-10).
-    used_lately_copy: [std::sync::atomic::AtomicUsize; USED_LATELY],
-    used_lately_wanted: [std::sync::atomic::AtomicU32; USED_LATELY],
+    used_lately: [UsedSet; USED_LATELY_SETS],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
     scratch: Touched<Scratch>,
@@ -10832,8 +10878,7 @@ impl Host {
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
-                used_lately_copy: Default::default(),
-                used_lately_wanted: Default::default(),
+                used_lately: std::array::from_fn(|_| UsedSet::default()),
                 scratch: Touched::default(),
                 named: Touched::default(),
                 entries: Touched::default(),
@@ -15796,8 +15841,8 @@ impl HostList {
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the
             // last uses go with the copies `named` held (2026-12-10). (They
             // are noted under `named`'s lock: none where it was not taken.)
-            for u in &self.used_lately_copy {
-                u.store(0, Ordering::Relaxed);
+            for set in &self.used_lately {
+                set.clear();
             }
         }
         if let Some(mut entries) = self.entries.if_touched() {
@@ -15881,12 +15926,8 @@ impl HostList {
         // copy-back, or diagnostics builds (2026-12-10).
         let copy_ptr = std::sync::Arc::as_ptr(copy) as usize;
         let cacheable = !cfg!(feature = "diagnostics") && uses_mru() && copy.rest().is_none() && !crate::copyback::writes(legal);
-        let slot = used_lately_slot(copy_ptr);
-        if cacheable
-            && self.used_lately_copy[slot].load(Ordering::Acquire) == copy_ptr
-            && self.used_lately_wanted[slot].load(Ordering::Acquire) == wanted
-            && self.used_lately_copy[slot].load(Ordering::Acquire) == copy_ptr
-        {
+        let set = &self.used_lately[used_lately_set(copy_ptr)];
+        if cacheable && set.hit(copy_ptr, wanted) {
             return false;
         }
         if copy.rest().is_some() {
@@ -15915,11 +15956,7 @@ impl HostList {
             n.write |= write;
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: noted
             // as the copy's last use, under the lock (2026-12-10).
-            self.used_lately_copy[slot].store(0, Ordering::Release);
-            if cacheable {
-                self.used_lately_wanted[slot].store(wanted, Ordering::Release);
-                self.used_lately_copy[slot].store(copy_ptr, Ordering::Release);
-            }
+            set.update(copy_ptr, cacheable.then_some(wanted));
             (before, new)
         };
         // Diagnostics: what the title's barriers say of the texture where
@@ -26075,8 +26112,7 @@ pub(crate) mod pix_test_support {
             deferred: Mutex::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
-            used_lately_copy: Default::default(),
-            used_lately_wanted: Default::default(),
+            used_lately: std::array::from_fn(|_| UsedSet::default()),
             scratch: Touched::default(),
             named: Touched::default(),
             entries: Touched::default(),
@@ -26636,6 +26672,31 @@ fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() ->
         f()
     } else {
         f()
+    }
+}
+
+#[cfg(test)]
+mod used_lately_tests {
+    use super::{UsedSet, used_lately_set};
+
+    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 294efd7.
+    #[test]
+    fn used_lately_keeps_two_colliding_reads_and_invalidates_only_the_writer() {
+        let a = 0x1000;
+        let mut collisions = (a + 16..).step_by(16).filter(|&p| used_lately_set(p) == used_lately_set(a));
+        let (b, c) = (collisions.next().unwrap(), collisions.next().unwrap());
+        let set = UsedSet::default();
+        set.update(a, Some(1));
+        set.update(b, Some(2));
+        assert!(set.hit(a, 1) && set.hit(b, 2));
+        set.update(c, Some(3));
+        assert!(!set.hit(a, 1) && set.hit(b, 2) && set.hit(c, 3));
+        set.update(b, Some(4));
+        assert!(!set.hit(b, 2) && set.hit(b, 4));
+        set.update(b, None);
+        assert!(!set.hit(b, 4) && set.hit(c, 3));
+        set.clear();
+        assert!(!set.hit(c, 3));
     }
 }
 
