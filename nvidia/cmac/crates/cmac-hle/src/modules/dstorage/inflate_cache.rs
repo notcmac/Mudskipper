@@ -181,6 +181,18 @@ fn serve_with_limit(
     if let Some(data) = hit {
         return Some(Ok(data));
     }
+    // The persistent store next (a file source of 16 KiB or more): a hit is
+    // the stored decode, kept here as well, with no read of the archive and
+    // no inflate (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487:
+    // the RAM cache is probed before the persistent store).
+    let wanted = if memory { None } else { super::store::wanted(request, super::file_id(request)) };
+    if let Some(stored) = wanted.as_ref().and_then(|w| w.get()) {
+        let bytes = stored.bytes();
+        let decoded = Arc::new(bytes[..bytes.len().min(size as usize)].to_vec());
+        drop(stored);
+        bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);
+        return Some(Ok(decoded));
+    }
     // No lock held during I/O, decoding or copying to the title. Cache only
     // successful results, and never remember uninitialised destination tails.
     Some((|| {
@@ -196,6 +208,12 @@ fn serve_with_limit(
             }
         };
         data.truncate(n);
+        // A successful decode goes to the persistent store's writer too.
+        if let Some(wanted) = wanted
+            && let Some(kept) = wanted.keep(&data)
+        {
+            wanted.put(kept);
+        }
 
         let decoded = Arc::new(data);
         bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);

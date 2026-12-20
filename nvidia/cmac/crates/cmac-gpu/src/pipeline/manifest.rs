@@ -429,6 +429,9 @@ const RUNTIME_ONLY_RR: [&str; 10] = [
 /// for its signed runtime and the openNR one, never a title pipeline. The launcher passes them on
 /// every RTX card where they are installed, chosen or not, so F1 can turn DLSS 5 on mid-game.
 const RUNTIME_ONLY_NR: [&str; 2] = ["CMAC_NR_PATH", "CMAC_NR_COMPAT_PATH"];
+/// Nor do the DirectStorage store's plain zlib switches (vodka 0.8.1's streaming ports, 2026-12-20):
+/// what the decoded-result store keeps, never a pipeline.
+const RUNTIME_ONLY_STREAM081: [&str; 2] = ["CMAC_DSTORAGE_STORE_ZLIB", "CMAC_DSTORAGE_ZLIB_CAP_MB"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -1020,6 +1023,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_RR.contains(&key.as_str())
         // (DLSS 5's runtime folders, 2026-12-19.)
         && !RUNTIME_ONLY_NR.contains(&key.as_str())
+        // (vodka 0.8.1's streaming ports, 2026-12-20.)
+        && !RUNTIME_ONLY_STREAM081.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1383,6 +1388,7 @@ mod tests {
             .chain(RUNTIME_ONLY_XESS_SR)
             .chain(RUNTIME_ONLY_RR)
             .chain(RUNTIME_ONLY_NR)
+            .chain(RUNTIME_ONLY_STREAM081)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

@@ -1,6 +1,8 @@
 //! The decoded-result store: the bytes a BCPack request with a file source
 //! decoded to, kept across runs so that the same request again is a read
-//! of the store and a copy, with no inflate and no BCPack decode.
+//! of the store and a copy, with no inflate and no BCPack decode. Plain zlib
+//! requests of 16 KiB or more are kept as well, under their own 8 GiB cap
+//! (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487).
 //!
 //! An entry is keyed by what decides its bytes: the file as the title
 //! opened it (its path, size and modification time), the source offset and
@@ -63,6 +65,14 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
+/// Plain zlib requests (no BCPack) are kept too, from this destination size
+/// up, under their own cap of [`DEFAULT_ZLIB_CAP_MB`] (`CMAC_DSTORAGE_ZLIB_CAP_MB`;
+/// `CMAC_DSTORAGE_STORE_ZLIB=0` keeps BCPack only). Smaller reads cost more
+/// to look up and read back than to inflate. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later), 2475487 "persist plain-ZLIB
+/// dstorage store with 8 GiB cap".
+const ZLIB_STORE_MIN_BYTES: u32 = 16 * 1024;
+const DEFAULT_ZLIB_CAP_MB: u64 = 8192;
 /// What the store leaves free on its drive: the rest of the cache, the
 /// logs and a page file on the same drive need room too, and a full drive
 /// fails far from the store (#5223).
@@ -89,6 +99,10 @@ static STATE: AtomicU8 = AtomicU8::new(OFF);
 /// Cleared when a write fails or the cap is reached: nothing more is stored.
 static WRITING: AtomicBool = AtomicBool::new(true);
 static FULL: AtomicBool = AtomicBool::new(false);
+/// The plain zlib entries' cap reached (BCPack entries still go in).
+static FULL_ZLIB: AtomicBool = AtomicBool::new(false);
+/// Bytes of the data file held by plain zlib records.
+static ZLIB_BYTES: AtomicU64 = AtomicU64::new(0);
 static PENDING: AtomicU64 = AtomicU64::new(0);
 
 // Counts since the last report (the last two are the store's size).
@@ -139,6 +153,8 @@ type IndexMap = HashMap<Key, Loc, BuildHasherDefault<KeyHasher>>;
 struct Store {
     data: PathBuf,
     cap: u64,
+    /// The plain zlib records' own cap ([`DEFAULT_ZLIB_CAP_MB`]).
+    zlib_cap: u64,
     /// By the exact 48-byte request key: where the entry's data record is.
     index: RwLock<IndexMap>,
     queue: Mutex<VecDeque<Entry>>,
@@ -150,6 +166,7 @@ impl Store {
         Self {
             data: dir.join("data.bin"),
             cap,
+            zlib_cap: DEFAULT_ZLIB_CAP_MB << 20,
             index: RwLock::new(IndexMap::default()),
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
@@ -187,6 +204,18 @@ fn parse_cap_bytes(raw: Option<&str>) -> u64 {
         .saturating_mul(1 << 30)
 }
 
+fn parse_zlib_cap_bytes(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_ZLIB_CAP_MB)
+        .saturating_mul(1 << 20)
+}
+
+/// Whether plain zlib requests are stored (`CMAC_DSTORAGE_STORE_ZLIB=0`: no).
+fn store_zlib_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("CMAC_DSTORAGE_STORE_ZLIB").map_or(true, |v| v.trim() != "0"))
+}
+
 /// Disables further writes and drops any queued entries under `store.queue`'s
 /// lock so no racing producer can push an entry after the queue is cleared.
 fn stop_writing_with(store: &Store, writing: &AtomicBool) {
@@ -221,7 +250,8 @@ fn enqueue_entry(store: &Store, writing: &AtomicBool, entry: Entry) -> bool {
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
     let cap = parse_cap_bytes(std::env::var("CMAC_DSTORAGE_CACHE_GB").ok().as_deref());
-    let store = Store::new(&dir, cap);
+    let mut store = Store::new(&dir, cap);
+    store.zlib_cap = parse_zlib_cap_bytes(std::env::var("CMAC_DSTORAGE_ZLIB_CAP_MB").ok().as_deref());
     if STORE.set(store).is_err() {
         return;
     }
@@ -382,6 +412,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     let whole = (index_len - HEADER) as usize / INDEX_RECORD;
     let mut map = IndexMap::with_capacity_and_hasher(whole, Default::default());
     let (mut data_end, mut bad) = (HEADER, 0u64);
+    let mut zlib_bytes = 0u64;
     let mut chunk = vec![0u8; INDEX_CHUNK_RECORDS.min(whole.max(1)) * INDEX_RECORD];
     let mut remaining = whole;
     let mut at = HEADER;
@@ -406,6 +437,9 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
                 continue;
             }
             let key = Key(record[..KEY].try_into().unwrap_or([0; KEY]));
+            if key.plain_zlib() {
+                zlib_bytes = zlib_bytes.saturating_add(loc.record_len());
+            }
             // A later record of a key (one stored again after a bad read) wins.
             map.insert(key, loc);
             data_end = data_end.max(loc.offset + loc.record_len());
@@ -422,11 +456,14 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     }
     ENTRIES.store(map.len() as u64, Relaxed);
     DATA_END.store(data_end, Relaxed);
+    ZLIB_BYTES.store(zlib_bytes, Relaxed);
     tracing::info!(
         dir = %dir.display(),
         entries = map.len(),
         mb = data_end >> 20,
         cap_gb = store.cap >> 30,
+        zlib_mb = zlib_bytes >> 20,
+        zlib_cap_mb = store.zlib_cap >> 20,
         bad_records = bad,
         torn_index_bytes = index_len - index_end,
         unindexed_data_bytes = data_len - data_end,
@@ -445,6 +482,7 @@ enum WriteOutcome {
     Stored,
     Duplicate,
     OverCap,
+    OverZlibCap,
     Oversized,
 }
 
@@ -470,7 +508,15 @@ fn append_entry(
         len,
         crc: zlib_rs::crc32::crc32(0, bytes),
     };
-    if files.data_end.saturating_add(loc.record_len()) > store.cap {
+    // Each kind under its own cap: plain zlib under `zlib_cap`, BCPack (the
+    // rest of the data) under `cap` (vodka 0.8.1, 2475487).
+    let plain_zlib = entry.key.plain_zlib();
+    let zlib_bytes = ZLIB_BYTES.load(Relaxed);
+    if plain_zlib {
+        if zlib_bytes.saturating_add(loc.record_len()) > store.zlib_cap {
+            return Ok(WriteOutcome::OverZlibCap);
+        }
+    } else if files.data_end.saturating_sub(zlib_bytes).saturating_add(loc.record_len()) > store.cap {
         return Ok(WriteOutcome::OverCap);
     }
     let head_len = RECORD_HEAD + entry.path.len();
@@ -505,6 +551,9 @@ fn append_entry(
     }
     files.data_end += loc.record_len();
     files.index_end += INDEX_RECORD as u64;
+    if plain_zlib {
+        ZLIB_BYTES.fetch_add(loc.record_len(), Relaxed);
+    }
     let entries = {
         let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
         index.insert(entry.key, loc);
@@ -561,6 +610,15 @@ fn write(store: &Store, mut files: Files) {
                     tracing::debug!(
                         cap_gb = store.cap >> 30,
                         "dstorage store: full (CMAC_DSTORAGE_CACHE_GB); nothing more is stored"
+                    );
+                }
+                OVER_CAP.fetch_add(1, Relaxed);
+            }
+            Ok(WriteOutcome::OverZlibCap) => {
+                if !FULL_ZLIB.swap(true, Relaxed) {
+                    tracing::debug!(
+                        cap_mb = store.zlib_cap >> 20,
+                        "dstorage store: plain zlib entries at their cap (CMAC_DSTORAGE_ZLIB_CAP_MB); BCPack goes on"
                     );
                 }
                 OVER_CAP.fetch_add(1, Relaxed);
@@ -631,10 +689,17 @@ impl Hash for Key {
 }
 
 impl Key {
+    /// A plain zlib entry's key: its last word holds only ZLIB (vodka 0.8.1).
+    fn plain_zlib(&self) -> bool {
+        u32::from_le_bytes(self.0[44..48].try_into().unwrap_or_default()) == ZLIB as u32
+    }
+
     fn of(file: &FileId, request: &Request) -> Key {
         let mut key = [0u8; KEY];
         let decoding = request.options & (ZLIB | BCPACK);
-        let intermediate = if decoding & ZLIB != 0 { request.intermediate_size } else { 0 };
+        // The size between the stages only with both (a plain zlib request's
+        // is not part of its bytes); BCPack keys are as before.
+        let intermediate = if decoding & ZLIB != 0 && decoding & BCPACK != 0 { request.intermediate_size } else { 0 };
         let words = [file.path_hash, file.size, file.time, request.offset];
         for (i, w) in words.iter().enumerate() {
             key[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
@@ -654,11 +719,16 @@ pub(crate) struct Wanted<'a> {
 }
 
 /// The store's interest in a request: a BCPack request (with or without
-/// zlib) from a file the store can tell apart, while the store is open.
-/// zlib alone is not stored: its inflate is a small part of the requests'
-/// time, and a hit would read more bytes than the source it saves.
+/// zlib), or a plain zlib one of at least [`ZLIB_STORE_MIN_BYTES`], from a
+/// file the store can tell apart, while the store is open. (Plain zlib was
+/// left out before; vodka 0.8.1 keeps it under its own cap, 2475487.)
 pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
-    if request.options & BCPACK == 0 {
+    let bcpack = request.options & BCPACK != 0;
+    let plain_zlib = !bcpack
+        && request.options & ZLIB != 0
+        && request.destination_size >= ZLIB_STORE_MIN_BYTES
+        && store_zlib_enabled();
+    if !bcpack && !plain_zlib {
         return None;
     }
     match STATE.load(Acquire) {
@@ -839,7 +909,7 @@ impl Wanted<'_> {
         if !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED {
             return None;
         }
-        if FULL.load(Relaxed) {
+        if if self.key.plain_zlib() { FULL_ZLIB.load(Relaxed) } else { FULL.load(Relaxed) } {
             OVER_CAP.fetch_add(1, Relaxed);
             return None;
         }
@@ -1033,6 +1103,34 @@ mod tests {
             path: file.path.clone(),
             bytes: Kept(payload),
         }
+    }
+
+    /// vodka 0.8.1 (2475487): a plain zlib key is told apart from a BCPack
+    /// one and leaves the size between the stages out; BCPack keys keep it.
+    #[test]
+    fn plain_zlib_key_is_distinct_from_bcpack_and_ignores_intermediate_size() {
+        let file = fake_file(r"G:\Data\Zlib.rpf");
+        let request = |options: u64, intermediate_size: u32| Request {
+            options,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: 64 << 10,
+            source: std::ptr::null(),
+            offset: 4096,
+            source_size: 32 << 10,
+            intermediate_size,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let zlib = Key::of(&file, &request(ZLIB, 1));
+        assert!(zlib.plain_zlib());
+        assert!(zlib == Key::of(&file, &request(ZLIB, 2)));
+        let both = Key::of(&file, &request(ZLIB | BCPACK, 1));
+        assert!(!both.plain_zlib() && !Key::of(&file, &request(BCPACK, 0)).plain_zlib());
+        assert!(both != Key::of(&file, &request(ZLIB | BCPACK, 2)));
+        assert!(zlib != both);
+        assert_eq!(parse_zlib_cap_bytes(None), 8192 << 20);
+        assert_eq!(parse_zlib_cap_bytes(Some(" 16 ")), 16 << 20);
     }
 
     /// A pack's file of the same size and time as the game's (a hard link,
