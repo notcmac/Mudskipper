@@ -613,7 +613,7 @@ pub extern "system" fn XApuEnqueueCommand(
             input: std::ptr::null(),
         }),
     });
-    let (commands, parsed) = {
+    let (commands, parsed, idle) = {
         let mut state = lock(connection);
         if state.queued[stream] >= connection.per_stream {
             return QUEUE_FULL;
@@ -621,11 +621,18 @@ pub extern "system" fn XApuEnqueueCommand(
         let Some(parsed) = parsed else {
             return INVALID_COMMAND;
         };
+        // Every earlier command of this stream dequeued, so run.
+        let idle = state.queued[stream] == 0;
         state.queued[stream] += 1;
         state.commands = state.commands.wrapping_add(1);
         state.results.push_back(Arc::clone(&slot));
-        (state.commands, parsed)
+        (state.commands, parsed, idle)
     };
+    // A notification on a stream with nothing outstanding needs no stream
+    // state and passes no decode: it runs here, without a worker's wake
+    // (tequila, recompdev/tequila, GPL-3.0, 7850bca). The connection's
+    // result queue still keeps the order across streams.
+    let inline_notify = idle && matches!(parsed, Command::Notify);
     if !total.is_null() {
         // SAFETY: optional out parameter.
         unsafe { total.write(commands) };
@@ -639,7 +646,7 @@ pub extern "system" fn XApuEnqueueCommand(
         command: parsed,
         slot,
     };
-    let workers = if connection.asynchronous { workers() } else { &[] };
+    let workers = if connection.asynchronous && !inline_notify { workers() } else { &[] };
     if workers.is_empty() {
         run(job);
     } else {
