@@ -5671,6 +5671,8 @@ pub(crate) struct HostList {
     /// (`rt::record_jobs` or `rt::copied`), for cross-queue ordering in [`Touch`].
     rt_read: std::sync::atomic::AtomicBool,
     rt_write: std::sync::atomic::AtomicBool,
+    /// Ray-tracing writes noted ([`HostList::rt_write_epoch`]); never reset.
+    rt_write_epoch: std::sync::atomic::AtomicU64,
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
@@ -11038,6 +11040,7 @@ impl Host {
                 indirect_args: Mutex::default(),
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
+                rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
@@ -16024,6 +16027,16 @@ impl HostList {
     pub(crate) fn note_rt_write(&self) {
         self.rt_write.store(true, Ordering::Relaxed);
         self.dirty.store(true, Ordering::Relaxed);
+        self.rt_write_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 2026-12-20. How many ray-tracing writes the list has noted: a
+    /// consumer compares it to tell a structure write since (vodka 0.8.1,
+    /// skuza-oss/vodka, GPL-3.0-or-later, 294efd7 `rt_write_epoch`).
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn rt_write_epoch(&self) -> u64 {
+        self.rt_write_epoch.load(Ordering::Relaxed)
     }
 
     /// A command of the title's about to be recorded uses title texture
@@ -17473,7 +17486,11 @@ impl HostList {
         if !had_deferred {
             return false;
         }
+        STEP_GAP.with(|g| *g.borrow_mut() = TakenGap::default());
         for step in &self.deferred().copies {
+            if !matches!(step, Step::Copy(..) | Step::Fill(..)) {
+                STEP_GAP.with(|g| *g.borrow_mut() = TakenGap::default());
+            }
             // The profiler's zone of the step, by kind (fine zones).
             let _zone = if cmac_tracy::fine() {
                 use cmac_tracy::location as at;
@@ -17938,6 +17955,45 @@ impl Batch {
 /// reports an unmapped page instead of faulting. Asking `VirtualQuery` first
 /// cost about 2 ms per copy in the title's big pools (it walks the page
 /// tables to the region's end), which made copies run at 100-200 MB/s.
+/// 2026-12-20. The taken-free gap the last copy step's source lay in, with
+/// the ownership epoch it was found at ([`crate::regions::taken_epoch`]):
+/// a run of copies from one place asks the taken table once, not each.
+/// Emptied at every step that is not a copy or fill. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) 294efd7 and 75441f2.
+#[derive(Default)]
+struct TakenGap(Option<(u64, usize, usize)>);
+
+impl TakenGap {
+    /// Whether `[src, src + len)` touches no taken buffer.
+    #[inline]
+    fn clean(&mut self, src: usize, len: usize) -> bool {
+        // Sampled before the lookup: a change after it tags the gap stale.
+        let epoch = crate::regions::taken_epoch();
+        self.allows(src, len, epoch, crate::regions::taken_gap)
+    }
+
+    #[inline]
+    fn allows(&mut self, src: usize, len: usize, epoch: u64, lookup: impl FnOnce(usize, usize) -> Option<(usize, usize)>) -> bool {
+        if let Some((generation, lo, hi)) = self.0
+            && generation == epoch
+            && epoch & 1 == 0
+            && src >= lo
+            && src.saturating_add(len) <= hi
+        {
+            return true;
+        }
+        let gap = lookup(src, len);
+        self.0 = gap.map(|(lo, hi)| (epoch, lo, hi));
+        gap.is_some()
+    }
+}
+
+thread_local! {
+    /// This thread's [`TakenGap`] for the copy steps it runs
+    /// ([`HostList::run_deferred`] empties it at a step of another kind).
+    static STEP_GAP: std::cell::RefCell<TakenGap> = std::cell::RefCell::new(TakenGap::default());
+}
+
 #[track_caller]
 pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
     let _zone = cmac_tracy::zone_fine!("copy of title memory");
@@ -17954,7 +18010,13 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     }
     // A source in a buffer the GPU owns (`crate::wcheap`): its bytes there
     // are not the GPU's; counted by reader.
-    if crate::regions::touches_taken(src as usize, len) {
+    // (2026-12-20: through the step run's gap, [`TakenGap`].)
+    let clean = STEP_GAP
+        .try_with(|gap| gap.try_borrow_mut().map(|mut g| g.clean(src as usize, len)).ok())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| !crate::regions::touches_taken(src as usize, len));
+    if !clean {
         crate::regions::stale_read(src as usize, len, std::panic::Location::caller());
     }
     if len == 0 {
@@ -26259,6 +26321,7 @@ pub(crate) mod pix_test_support {
             indirect_args: Mutex::default(),
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
+            rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
             repeat: std::sync::atomic::AtomicU8::new(0),
             hudless: std::sync::atomic::AtomicU64::new(0),
             card_fills: Mutex::default(),
@@ -26795,6 +26858,27 @@ fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() ->
         f()
     } else {
         f()
+    }
+}
+
+#[cfg(test)]
+mod taken_gap_tests {
+    use super::TakenGap;
+
+    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 294efd7.
+    #[test]
+    fn deferred_gap_needs_matching_epoch_and_contained_range() {
+        let mut gap = TakenGap::default();
+        assert!(gap.allows(20, 8, 2, |_, _| Some((10, 40))));
+        assert!(gap.allows(10, 30, 2, |_, _| panic!("cache hit")));
+        assert!(!gap.allows(10, 31, 2, |_, _| None));
+        assert!(gap.allows(20, 8, 2, |_, _| Some((10, 40))));
+        assert!(!gap.allows(20, 8, 4, |_, _| None));
+        assert!(gap.allows(20, 8, 4, |_, _| Some((10, 40))));
+        assert!(!gap.allows(9, 8, 4, |_, _| None));
+        // An epoch caught mid-change is never reused.
+        assert!(gap.allows(20, 8, 5, |_, _| Some((10, 40))));
+        assert!(!gap.allows(20, 8, 5, |_, _| None));
     }
 }
 
