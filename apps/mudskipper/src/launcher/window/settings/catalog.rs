@@ -925,5 +925,6 @@ fn ini_shown(key: &str) -> usize {
     if cfg!(test) {
         return 0;
     }
-    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or(0)
+    // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
+    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
 }
