@@ -4393,7 +4393,8 @@ mod tests {
         let nv = Choices { maker: Maker::NvidiaRtx, fsr: 2, framegen: true, dlss: true, ..Choices::default() };
         let rows = settings_rows(&nv);
         let value = |name: &str| rows.iter().find(|r| r.0 == name).map(|r| r.1.clone()).unwrap_or_default();
-        assert_eq!((value("Upscaler").as_str(), value("Reflex").as_str()), ("DLSS Balanced", "Off"));
+        // (Reflex on by default with the CMAC profile, 2026-12-20.)
+        assert_eq!((value("Upscaler").as_str(), value("Reflex").as_str()), ("DLSS Balanced", "On"));
         assert!(rows.iter().all(|r| r.0 != "Renderer" && r.0 != "Game threads" && r.0 != "Console"));
         assert!(settings_rows(&Choices { series_s: true, ..nv.clone() }).len() <= 8);
         assert!(found_rows(&nv).len() <= 8);

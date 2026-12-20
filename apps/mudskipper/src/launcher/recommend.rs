@@ -390,7 +390,8 @@ mod tests {
     /// Where Mudskipper's engine plays (AMD), textures are told, not set.
     #[test]
     fn mudskippers_engine_has_no_texture_detail() {
-        let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
+        // (Nothing typed in Extra: the CMAC profile's default types textures, 2026-12-20.)
+        let mut c = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
         let a = advice(&c, "AMD Radeon RX 6600", Some(6 * GB), Some(1080));
         assert!(a.lines.iter().any(|l| l.unmapped));
         apply(&mut c, &a);

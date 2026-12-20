@@ -3118,7 +3118,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let shaders = dir.path().join("cmac-engine").join("0123456789abcdef").join("shader-replace");
             let cmac = Cmac { exe: shaders.with_file_name("cmac.exe"), shaders: shaders.clone() };
-            let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            // (Nothing typed in Extra: the CMAC profile's default types CMAC_DLSS_PRESET, 2026-12-20.)
+            let c = Choices { maker: Maker::NvidiaRtx, extra: String::new(), ..Choices::default() };
             assert_eq!(trial_mode(&c).as_deref(), Some(DEFAULT_TRIAL));
             let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
             let get = |k: &str| env.get(k).map(String::as_str);
@@ -4126,8 +4127,8 @@ mod tests {
         // (The ordinary launch: the default NVIDIA mode sets Reflex itself, 2026-12-18.)
         let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
-        // (Reflex off by default since 2026-12-20, the owner's word.)
-        assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("off"));
+        // (Reflex on by default again with the CMAC profile, 2026-12-20, the owner's word.)
+        assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
         let (line, then) = off_nvidia_line();

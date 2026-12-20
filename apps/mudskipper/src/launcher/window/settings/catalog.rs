@@ -491,11 +491,30 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
     }
 }
 
+/// The typed default of `key`: the CMAC profile's ([`launcher::choices::CMAC_EXTRA`]),
+/// not the player's own Extra, which [`defaults`] carries for the rest.
+fn typed_default(key: &str) -> Option<&'static str> {
+    launcher::choices::CMAC_EXTRA
+        .split("; ")
+        .filter_map(|part| part.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
+}
+
 /// The value it has with the defaults: what "changed" and Reset compare with.
 pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
     match id {
         Id::Row(_) => options(id, defaults).1,
-        Id::Ini(key) => ini_shown(key),
+        // (The defaults' own value where they type one: the CMAC profile's, 2026-12-20.)
+        Id::Ini(key) => experimental::field(key)
+            .and_then(|f| {
+                let v = typed_default(&format!("{}{key}", experimental::PREFIX))?;
+                f.values.iter().position(|x| x.eq_ignore_ascii_case(v))
+            })
+            .unwrap_or_else(|| ini_shown(key)),
+        Id::Key(key) if typed_default(key).is_some() => key_row(key)
+            .and_then(|row| row.values.iter().position(|(v, _)| Some(*v) == typed_default(key)))
+            .unwrap_or(0),
         // Not set: the engine's own, wherever it stands in the list (2026-12-20: with no
         // Auto row, 100% sits last in Draw distance and the densities; taking the first
         // value reset them to 20% and 0%, no cars or people).
@@ -914,7 +933,8 @@ mod tests {
             assert_eq!(options(e.id, &changed).1, default_of(e.id, &d), "{:?}", e.id);
         }
         assert!(changed.extra.contains("MUD_KEEP=1"), "{}", changed.extra);
-        assert!(!changed.extra.contains("ini.") && !changed.extra.contains("CMAC_VSYNC"), "{}", changed.extra);
+        // (The CMAC profile's typed defaults come back with it since 2026-12-20.)
+        assert!(!changed.extra.contains("CMAC_VSYNC") && !changed.extra.contains("ini.water_reflection_quality"), "{}", changed.extra);
     }
 }
 

@@ -42,7 +42,8 @@ pub(super) enum Action {
 
 /// The presets, then Custom ([`CUSTOM`]); saved profiles follow.
 /// Max FPS first since 2026-12-19 (vodka 0.8.0's four presets).
-const CHOICES: [&str; 5] = [
+const CHOICES: [&str; 6] = [
+    "CMAC",
     "launcher.preset.max_fps",
     "launcher.settings.tab.performance",
     "menu.choice.balanced",
@@ -175,7 +176,37 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // Max FPS alone, and frame generation 2x. Like vodka's, they leave the console
 // profile to its own row. On Mudskipper's engine, which has no draw distance or
 // densities, Max FPS takes the game's Medium levels.
+/// The CMAC profile (2026-12-20, the owner: "the current settings that are in my
+/// launcher, make them default and make it a default profile called CMAC"): the
+/// owner's settings of that evening, first of the presets and the launcher's
+/// defaults ([`crate::launcher::choices::CMAC_EXTRA`]).
+pub(super) fn cmac_profile(c: &mut Choices) {
+    c.fsr = 1;
+    c.framegen = false;
+    c.framegen_times = 2;
+    c.dlss = c.maker == Maker::NvidiaRtx;
+    c.reflex = 1;
+    c.ray_tracing = true;
+    c.rt_level = 2;
+    c.draw = 0;
+    c.graphics = super::super::choices::CONSOLE_GRAPHICS;
+    for part in super::super::choices::CMAC_EXTRA.split("; ") {
+        if let Some((k, v)) = part.split_once('=') {
+            set(c, k, v);
+        }
+    }
+}
+
+/// The preset `index` of [`CHOICES`]: CMAC first, then vodka's four.
 fn preset(c: &mut Choices, index: usize) {
+    if index == 0 {
+        cmac_profile(c);
+    } else {
+        vodka_preset(c, index - 1);
+    }
+}
+
+fn vodka_preset(c: &mut Choices, index: usize) {
     let nv = cmac::chosen(c);
     let index = index.min(3);
     c.fsr = [3, 2, 1, 1][index];
@@ -722,7 +753,8 @@ mod tests {
             extra: "SECRET=test; cmac_draw_scale = 1".into(),
             ..Choices::default()
         };
-        preset(&mut c, 1);
+        // (Indexes past CMAC, the first preset since 2026-12-20: 2 is Performance.)
+        preset(&mut c, 2);
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.7"));
         assert_eq!(extra(&c, "SECRET"), Some("test"));
         assert_eq!(c.fsr, 2);
@@ -731,10 +763,10 @@ mod tests {
         assert!(!text.contains("SECRET"));
         assert_eq!(Picture::decode(&text), Some(("one".into(), p)));
         assert!(Picture::decode(&format!("{text}exe=other\n")).is_none());
-        preset(&mut c, 2);
+        preset(&mut c, 3);
         assert_eq!(extra(&c, "CMAC_TRAFFIC_DENSITY"), Some("0.75"));
         assert_eq!(extra(&c, "CMAC_DEPTH_OF_FIELD"), None);
-        preset(&mut c, 3);
+        preset(&mut c, 4);
         // (Quality's 100% is the engine's own: not set, 2026-12-20.)
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), None);
         assert_eq!(c.fsr, 1);
@@ -747,7 +779,8 @@ mod tests {
     #[test]
     fn max_fps_is_lighter_than_performance() {
         let mut c = Choices { maker: Maker::NvidiaRtx, series_s: false, ..Choices::default() };
-        preset(&mut c, 0);
+        // (Max FPS is 1 since CMAC went first, 2026-12-20.)
+        preset(&mut c, 1);
         assert_eq!(c.fsr, 3);
         assert!(!c.series_s, "a preset leaves the console alone");
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.5"));
@@ -761,9 +794,9 @@ mod tests {
             assert_eq!(selected(&list, &c), n, "preset {n}");
         }
         let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        preset(&mut amd, 0);
+        preset(&mut amd, 1);
         assert_eq!(amd.graphics, 1);
-        assert_eq!(selected(&list, &amd), 0);
+        assert_eq!(selected(&list, &amd), 1);
     }
 
     /// The PS5 Pro is the Series X with the Pro's levels, each one cmac

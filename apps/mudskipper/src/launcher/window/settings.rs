@@ -1102,6 +1102,6 @@ mod tests {
         reset(&mut quality, Some(Group::Experimental)).unwrap();
         assert!(!changed(Id::Ini("water_reflection_quality"), &quality, &d));
         assert_eq!(quality.exe, "x.exe");
-        assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini."), "{}", quality.extra);
+        assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini.water_reflection_quality"), "{}", quality.extra);
     }
 }
