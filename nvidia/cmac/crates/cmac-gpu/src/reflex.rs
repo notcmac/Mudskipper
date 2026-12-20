@@ -61,6 +61,9 @@
 // 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
 // Separate driver samples from the normal and scored Reflex paths.
 mod samples;
+// 2026-12-20. The CPU-bound sleep policy (vodka 0.8.1, CMAC_REFLEX_CPU_SLEEP).
+mod cpubound;
+pub(crate) use cpubound::{Load, frame_load};
 pub(crate) use samples::FrameTiming;
 #[cfg(test)]
 pub(crate) use samples::{Cursor, latency_line_for_test};
@@ -242,23 +245,7 @@ fn give(wanted: u8) {
         }
         Some(Ok(api)) => {
             let boost = wanted == Mode::Boost as u8;
-            let mut mode = SleepMode {
-                version: version::<SleepMode>(),
-                low_latency: u8::from(on),
-                boost: u8::from(boost),
-                minimum_interval_us: 0,
-                use_markers: 1,
-                use_min_queue_time: 0,
-                reserved: [0; 30],
-            };
-            // SAFETY: the host device and a structure of the version it
-            // names. The mode is the device's: a swap chain made later
-            // takes it.
-            let status = if api.streamline {
-                crate::slfg::reflex_set(u32::from(on) + u32::from(boost))
-            } else {
-                unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
-            };
+            let status = give_mode(api, on, boost);
             if status != 0 {
                 tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
                 false
@@ -274,8 +261,30 @@ fn give(wanted: u8) {
             }
         }
     };
+    // 2026-12-20. Every mode given starts a new generation for the
+    // CPU-bound policy, with its pause lifted (vodka 0.8.1).
+    cpubound::given(LAST.load(Relaxed));
     ACTIVE.store(active, Relaxed);
     GIVEN.store(wanted, Relaxed);
+}
+
+/// Gives the driver its low latency mode `on`, with `boost`: its status.
+/// The mode is the device's: a swap chain made later takes it.
+fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
+    if api.streamline {
+        return crate::slfg::reflex_set(u32::from(on) + u32::from(boost));
+    }
+    let mut mode = SleepMode {
+        version: version::<SleepMode>(),
+        low_latency: u8::from(on),
+        boost: u8::from(boost),
+        minimum_interval_us: 0,
+        use_markers: 1,
+        use_min_queue_time: 0,
+        reserved: [0; 30],
+    };
+    // SAFETY: the host device and a structure of the version it names.
+    unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
 }
 
 /// NVAPI's `nvapi_QueryInterface`.
@@ -430,10 +439,15 @@ static OF_THEIR_OWN: AtomicU64 = AtomicU64::new(0);
 static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
 static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Ticks since the last line that went without the sleep ([cpubound]).
+static UNSLEPT: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
     // 2026-12-15: use the same Reflex ID for cross-thread CPU timing.
     crate::rev5::phase(frame, kind as usize);
+    if matches!(kind, Kind::PresentStart) {
+        cpubound::presented(frame);
+    }
     if api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
@@ -479,7 +493,13 @@ pub fn tick_begin() {
         return;
     };
     let frame = number();
-    if sleep_enabled() {
+    // 2026-12-20. Through NVAPI, the CPU-bound policy may pause the
+    // driver's mode and skip its sleep (`CMAC_REFLEX_CPU_SLEEP`, vodka 0.8.1).
+    let paced = api.streamline || cpubound::pace(api);
+    if sleep_enabled() && !paced {
+        UNSLEPT.fetch_add(1, Relaxed);
+    }
+    if sleep_enabled() && paced {
         let _zone = cmac_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let refused = if api.streamline {
@@ -647,9 +667,11 @@ pub(crate) fn line() {
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
     let longest = LONGEST_US.swap(0, Relaxed);
+    let unslept = UNSLEPT.swap(0, Relaxed);
     if !ACTIVE.load(Relaxed) {
         return;
     }
+    cpubound::auto_line(unslept);
     // 2026-12-15: sample from the periodic meter in diagnostic trials only.
     if crate::rev5::driver() && let Some(s) = samples::latency_since_line() {
         tracing::info!("Rev 6 Reflex driver intervals {s}");

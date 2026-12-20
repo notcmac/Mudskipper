@@ -3442,11 +3442,12 @@ pub(crate) const HITCH_PSO_WAIT: usize = 9;
 static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Adds `us` microseconds to the hitch line's `slot` (nothing with the line
-/// off). Vodka 360e65a, 2026-12-11.
+/// Adds `us` microseconds to the hitch line's `slot`. Vodka 360e65a,
+/// 2026-12-11. (2026-12-20: counted with the line off too, as vodka 0.8.1
+/// does: `crate::reflex::frame_load` reads the frame's waits.)
 #[inline]
 pub(crate) fn note_hitch_us(slot: usize, us: u64) {
-    if us > 0 && hitch_threshold_us() != 0 {
+    if us > 0 {
         HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
     }
 }
@@ -3491,6 +3492,16 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     // (2026-12-18).
     crate::thinhitch::present(interval);
     let thresh = hitch_threshold_us();
+    let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    // 2026-12-20. The frame's waits for Reflex's CPU-bound sleep policy
+    // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later; `CMAC_REFLEX_CPU_SLEEP`).
+    if before.is_some() {
+        crate::reflex::frame_load(crate::reflex::Load {
+            gpu_wait_us: h_us[HITCH_GPU_WAIT],
+            present_us: h_us[HITCH_PRESENT],
+            paced_us: h_us[HITCH_FRAME_WAIT],
+        });
+    }
     if thresh == 0 {
         // `CMAC_FRAME_TRACE` (a measurement, `crate::frametrace`): the
         // present's line, its sums 0 with the hitch line off (2026-12-18).
@@ -3499,7 +3510,6 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
         }
         return;
     }
-    let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     // `CMAC_FRAME_TRACE` (a measurement): the present's line (2026-12-18).
     if crate::frametrace::on() {
         crate::frametrace::present(now, interval, &h_us, submissions_flying());
