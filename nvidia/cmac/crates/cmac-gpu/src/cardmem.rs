@@ -513,7 +513,8 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
     // (Less frame generation's room with `CMAC_UPSCALER_ROOM=1`: vodka 9ce1d88, PR #150; 2026-12-10.)
-    let cap = placement_cap(f.budget, upscaler_room());
+    // (Less the tight-card reserve: vodka 0.8.1 f5377c8, 2026-12-20.)
+    let cap = copy_cap(f.budget);
     // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b53f699, by TibixDev (its pull
     // request 727), 2026-12-10: the check and the count are one step, so two threads that
     // place at once cannot both take the last bytes under the limit (a load makes many copies
@@ -554,7 +555,43 @@ fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> b
 /// vodka 64253c8 (`placeline`), 2026-12-10; the cap shared with `may_place` in the merge of the
 /// same day, so the mover never places past what a new copy may.
 fn placement_room() -> u64 {
-    figures().map_or(0, |f| placement_cap(f.budget, upscaler_room()).saturating_sub(f.used.saturating_add(PLACED_SINCE.load(Relaxed))))
+    figures().map_or(0, |f| copy_cap(f.budget).saturating_sub(f.used.saturating_add(PLACED_SINCE.load(Relaxed))))
+}
+
+/// `CMAC_COPY_ADMIT_RESERVE_MB`: the room copies leave under four fifths of
+/// the budget on a card under [`SHARE_UNDER`]; unset, 512 MiB (768 MiB with
+/// frames generated), `0` the cap as before. Read once.
+fn copy_admit_reserve() -> Option<u64> {
+    static RESERVE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RESERVE.get_or_init(|| {
+        std::env::var("CMAC_COPY_ADMIT_RESERVE_MB").ok()?.trim().parse::<u64>().ok().map(|mib| mib.saturating_mul(1 << 20))
+    })
+}
+
+/// The use copies placed on the card may bring it to now ([`copy_placement_cap`]).
+fn copy_cap(budget: u64) -> u64 {
+    let reserve = copy_admit_reserve();
+    let generating = || crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0;
+    let upscaler = upscaler_room() || (reserve != Some(0) && generating());
+    copy_placement_cap(budget, upscaler, reserve)
+}
+
+/// The copy admission limit: on a card under [`SHARE_UNDER`], four fifths of
+/// the budget less a reserve (512 MiB, 768 MiB with frame generation, or
+/// `reserve`), never under half the budget, so a tight card keeps room for
+/// the textures and targets that come after the copies; on a larger card
+/// four fifths as before. An explicit zero is [`placement_cap`] unchanged.
+/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f5377c8 (tight-card
+/// copy admission).
+fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
+    let room = match reserve {
+        Some(0) => return placement_cap(budget, upscaler),
+        Some(bytes) => bytes,
+        None if budget >= SHARE_UNDER => 0,
+        None if upscaler => 768 << 20,
+        None => 512 << 20,
+    };
+    (budget / 10 * 8).saturating_sub(room).max(budget / 2)
 }
 
 /// What the copies leave on a card under [`SHARE_UNDER`] for frame
@@ -612,6 +649,19 @@ mod placement_tests {
     const GIB: u64 = 1 << 30;
     /// What the system gives a card of 8 GB, about.
     const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
+
+    #[test]
+    fn a_tight_card_reserves_room_for_copies_and_zero_keeps_the_old_cap() {
+        const MIB: u64 = 1 << 20;
+        let plain = EIGHT_GB_BUDGET / 10 * 8;
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, None), plain - 512 * MIB);
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, true, None), plain - 768 * MIB);
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, Some(256 * MIB)), plain - 256 * MIB);
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, Some(0)), placement_cap(EIGHT_GB_BUDGET, false));
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, true, Some(0)), placement_cap(EIGHT_GB_BUDGET, true));
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, Some(u64::MAX)), EIGHT_GB_BUDGET / 2);
+        assert_eq!(copy_placement_cap(16 * GIB, true, None), 16 * GIB / 10 * 8);
+    }
 
     #[test]
     fn a_small_card_keeps_room_for_frame_generation_only_when_asked() {

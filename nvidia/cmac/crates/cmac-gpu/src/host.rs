@@ -5247,6 +5247,52 @@ fn list_touched() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_LIST_TOUCHED", "a list's reset passes over what its recording never locked")
 }
 
+/// The pipelines a list binds, by id ([`crate::pipeline::pipeline_id`]),
+/// one u64 a bind; layers of ours (not made pipelines) kept apart at their
+/// places. Names are looked up only for a report. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab (2026-12-20).
+#[derive(Default)]
+struct PipelineIds {
+    ids: Vec<u64>,
+    labels: Vec<(usize, &'static str)>,
+}
+
+impl PipelineIds {
+    #[inline]
+    fn used(&mut self, name: &std::sync::Arc<str>) {
+        self.ids.push(crate::pipeline::pipeline_id(name));
+    }
+
+    fn used_static(&mut self, name: &'static str) {
+        if !self.labels.iter().any(|&(_, l)| l == name) {
+            let at = self.ids.len() + self.labels.len();
+            self.labels.push((at, name));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.labels.clear();
+    }
+
+    /// In bind order, a name unavailable when its pipeline is gone.
+    fn resolve(&self, mut lookup: impl FnMut(u64) -> Option<std::sync::Arc<str>>) -> Vec<std::sync::Arc<str>> {
+        let mut names = Vec::with_capacity(self.ids.len() + self.labels.len());
+        for &id in &self.ids {
+            names.push(lookup(id).unwrap_or_else(|| "unavailable".into()));
+        }
+        for &(at, label) in &self.labels {
+            names.insert(at.min(names.len()), label.into());
+        }
+        names
+    }
+
+    /// The set the reports showed before: sorted, each once.
+    fn names(&self) -> std::collections::BTreeSet<String> {
+        self.resolve(crate::pipeline::pipeline_name).iter().map(|n| n.to_string()).collect()
+    }
+}
+
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf, its `HostList`
 /// dirty mask, by another means: a lock of a list's that notes it was
 /// taken, so that [`HostList::clear`] passes over what a recording never
@@ -5421,7 +5467,7 @@ pub(crate) struct HostList {
     /// list's is `None` once given back: it holds nothing to run then.
     leases: Mutex<[Option<crate::allocators::Lease>; 3]>,
     /// The pipelines the list binds, for reports of slow submissions.
-    pipelines: Touched<std::collections::BTreeSet<String>>,
+    pipelines: Touched<PipelineIds>,
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted, and after
     /// it what the clamp notes about mesh records. In memory the CPU maps.
@@ -6393,13 +6439,62 @@ fn bind_idle_limit(room: Option<u64>) -> u64 {
     }
 }
 
+/// `CMAC_BIND_SPARE_TRIM`: idle Bind scratch is trimmed (on; `0` or `off`:
+/// kept up to [`SPARE_MOST`] as before). On by default since vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later), whose `LARP_BIND_SPARE_TRIM` is.
+fn bind_spare_trim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_BIND_SPARE_TRIM", "idle Bind scratch trim")
+}
+
+/// How the card stands for [`Spare::trim_cold`], from the last sample (no lock
+/// waited for).
+fn trim_pressure() -> TrimPressure {
+    match crate::cardmem::last_figures() {
+        Some(f) if f.over_budget() => TrimPressure::OverBudget,
+        Some(f) if f.used > f.target() => TrimPressure::Target,
+        _ => TrimPressure::Calm,
+    }
+}
+
 /// 2026-12-17. A nonblocking sample avoids taking a budget lock under SPARE.
 fn trial_idle_limit() -> u64 {
-    static TRIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*TRIM.get_or_init(|| std::env::var("CMAC_BIND_SPARE_TRIM").as_deref() == Ok("1")) {
+    if !bind_spare_trim() {
         return SPARE_MOST;
     }
     bind_idle_limit(crate::cardmem::last_figures().map(|f| f.target().saturating_sub(f.used)))
+}
+
+/// vodka 0.8.1 (f226c2b): calm, only what stayed cold two windows goes, the
+/// last cold one kept, above the floor; under pressure one window will do.
+#[test]
+fn cold_bind_spares_go_after_two_calm_windows_or_one_under_pressure() {
+    const MIB: u64 = 1 << 20;
+    let mut spare: Spare<u32> = Spare::new();
+    for i in 0..12 {
+        assert!(spare.give(i, 4 * MIB, u64::MAX).is_none());
+    }
+    // The first windows only measure: nothing was seen kept before them.
+    assert!(spare.trim_cold(CALM_WINDOW, TrimPressure::Calm).is_empty());
+    assert!(spare.trim_cold(2 * CALM_WINDOW, TrimPressure::Calm).is_empty());
+    // Two cold windows (12 kept throughout): 11 cold, 16 MiB at most, 4 chunks.
+    let removed = spare.trim_cold(3 * CALM_WINDOW, TrimPressure::Calm);
+    assert_eq!(removed.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(spare.bytes, 8 * 4 * MIB);
+    // Too soon for another window.
+    assert!(spare.trim_cold(3 * CALM_WINDOW + 1, TrimPressure::OverBudget).is_empty());
+    // Hot use: all but one taken in the window, nothing is cold.
+    for _ in 0..7 {
+        spare.take(4 * MIB).unwrap();
+    }
+    for i in 0..7 {
+        assert!(spare.give(100 + i, 4 * MIB, u64::MAX).is_none());
+    }
+    assert!(spare.trim_cold(3 * CALM_WINDOW + PRESSURE_WINDOW, TrimPressure::Target).is_empty());
+    // The floor: under pressure, 8 MiB stays over the budget.
+    let removed = spare.trim_cold(3 * CALM_WINDOW + 2 * PRESSURE_WINDOW, TrimPressure::OverBudget);
+    assert_eq!(removed.len(), 4);
+    assert_eq!(spare.bytes, 4 * 4 * MIB);
 }
 
 #[test]
@@ -6458,18 +6553,73 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bo
 struct Spare<T> {
     kept: Vec<(T, u64)>,
     bytes: u64,
+    /// The fewest things kept since the window began (those never taken in
+    /// it are cold), the same of the window before, and the frame it began.
+    min_kept: usize,
+    prev_min: usize,
+    window_frame: u64,
 }
+
+/// How the card's memory stands for a cold trim of [`SPARE`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TrimPressure {
+    Calm,
+    Target,
+    OverBudget,
+}
+
+/// Frames in a cold-trim window: calm, and at or over the target.
+const CALM_WINDOW: u64 = 120;
+const PRESSURE_WINDOW: u64 = 45;
 
 impl<T> Spare<T> {
     const fn new() -> Self {
-        Spare { kept: Vec::new(), bytes: 0 }
+        Spare { kept: Vec::new(), bytes: 0, min_kept: 0, prev_min: 0, window_frame: 0 }
     }
 
     /// A kept thing of `size` bytes, the one given last.
     fn take(&mut self, size: u64) -> Option<T> {
         let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
         self.bytes -= size;
-        Some(self.kept.remove(at).0)
+        let thing = self.kept.remove(at).0;
+        self.min_kept = self.min_kept.min(self.kept.len());
+        Some(thing)
+    }
+
+    /// Once a window has passed: the things no list took in it (calm: in it
+    /// and the one before) go from the cold end, the last of them kept, at
+    /// most 16 MiB a window and never under a floor of 16 MiB (8 MiB over
+    /// the budget). Returned for the caller to free outside the lock. From
+    /// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f226c2b and
+    /// 6cf4b1b (two-window cold Bind trim).
+    fn trim_cold(&mut self, frame: u64, level: TrimPressure) -> Vec<(T, u64)> {
+        let pressure = level != TrimPressure::Calm;
+        let window = if pressure { PRESSURE_WINDOW } else { CALM_WINDOW };
+        let mut removed = Vec::new();
+        if frame.saturating_sub(self.window_frame) < window {
+            return removed;
+        }
+        let floor: u64 = if level == TrimPressure::OverBudget { 8 << 20 } else { 16 << 20 };
+        let mut budget = self.bytes.saturating_sub(floor).min(16 << 20);
+        let cold = if pressure { self.min_kept } else { self.prev_min.min(self.min_kept) };
+        let n = cold.saturating_sub(1).min(self.kept.len());
+        let mut taken = 0;
+        while taken < n {
+            let size = self.kept[taken].1;
+            if size > budget {
+                break;
+            }
+            budget -= size;
+            taken += 1;
+        }
+        removed.extend(self.kept.drain(..taken));
+        for (_, size) in &removed {
+            self.bytes -= size;
+        }
+        self.prev_min = self.min_kept.saturating_sub(taken);
+        self.min_kept = self.kept.len();
+        self.window_frame = frame;
+        removed
     }
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
@@ -6521,8 +6671,18 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     // 2026-12-17. Under pressure release at most four idle chunks per
     // return. Move COM drops out of the pool lock along with normal drops.
     let limit = trial_idle_limit();
+    let cold = bind_spare_trim().then(|| (crate::frame::current(), trim_pressure()));
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((frame, level)) = cold {
+            for (chunk, size) in spare.trim_cold(frame, level) {
+                for index in [1, 3] {
+                    ALIVE[index].fetch_sub(1, Ordering::Relaxed);
+                    ALIVE[index + 1].fetch_sub(size, Ordering::Relaxed);
+                }
+                freed.push(chunk);
+            }
+        }
         for _ in 0..4 {
             if spare.bytes <= limit { break; }
             let Some((chunk, size)) = spare.kept.pop() else { break };
@@ -9136,7 +9296,7 @@ fn say_blocked_copy(list: &HostList, dst: usize, src: usize, len: usize, by_copy
         .filter(|&&(_, a, b)| a < src + len && src < b || a < dst + len && dst < b)
         .map(|&(o, a, b)| format!("{a:#x}..{b:#x} by {o:#x}"))
         .collect();
-    let pipelines: Vec<String> = list.pipelines.lock().unwrap_or_else(|e| e.into_inner()).iter().take(4).cloned().collect();
+    let pipelines: Vec<String> = list.pipeline_names().into_iter().take(4).collect();
     tracing::debug!(
         dst = format_args!("{dst:#x}"),
         src = format_args!("{src:#x}"),
@@ -15060,7 +15220,7 @@ impl Host {
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
                 .iter()
-                .flat_map(|l| l.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flat_map(|l| l.pipeline_names())
                 .collect();
             let text = format!("{} lists, pipelines {pipelines:?}", runs.len());
             text.chars().take(1200).collect()
@@ -15069,7 +15229,7 @@ impl Host {
         if gpu > std::time::Duration::from_millis(250) {
             let pipelines: std::collections::BTreeSet<String> = runs
                 .iter()
-                .flat_map(|l| l.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flat_map(|l| l.pipeline_names())
                 .collect();
             tracing::warn!(ms = gpu.as_millis(), lists = runs.len(), ?pipelines, "host submission: slow, over 250 ms");
         }
@@ -15078,7 +15238,7 @@ impl Host {
             // Flights sent ahead were settled before this submission was
             // sent: the card stood in one of these lists.
             for (n, run) in runs.iter().enumerate() {
-                let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let pipelines = run.pipeline_names();
                 tracing::error!("the submission at the removal, list {n} of {}: pipelines {pipelines:?}", runs.len());
             }
             fail(format_args!(
@@ -15281,7 +15441,7 @@ impl Host {
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
                     } else if let Some(r) = run {
-                        let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+                        let pipelines = r.pipeline_names();
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
                     }
                 }
@@ -16269,12 +16429,22 @@ impl HostList {
             && self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    /// Notes a pipeline the list binds.
-    pub(crate) fn used_pipeline(&self, name: &str) {
-        let mut pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
-        if !pipelines.contains(name) {
-            pipelines.insert(name.to_owned());
-        }
+    /// Notes a pipeline the list binds: its id alone, its name looked up
+    /// only for a report (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
+    /// ab4dbab, 2026-12-20).
+    pub(crate) fn used_pipeline(&self, name: &std::sync::Arc<str>) {
+        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).used(name);
+    }
+
+    /// Notes a layer of ours the list records, in its place among the
+    /// pipelines; once a list.
+    pub(crate) fn used_pipeline_static(&self, name: &'static str) {
+        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).used_static(name);
+    }
+
+    /// The names of the pipelines the list binds, for a report.
+    fn pipeline_names(&self) -> std::collections::BTreeSet<String> {
+        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).names()
     }
 
     fn deferred(&self) -> std::sync::MutexGuard<'_, Deferred> {
@@ -16853,6 +17023,20 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COMMON,
             )]);
         }
+    }
+
+    /// The bytes of the list's clamped indirect-argument buffer (0: none).
+    pub(crate) fn indirect_bytes(&self) -> u64 {
+        self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(_, cap)| *cap)
+    }
+
+    /// Takes the list's indirect-argument buffer if it is larger than `hot`
+    /// bytes, for the caller to free outside its locks; the next clamp makes
+    /// a buffer again. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
+    /// f226c2b (idle indirect trims).
+    pub(crate) fn take_oversized_indirect(&self, hot: u64) -> Option<(ID3D12Resource, u64)> {
+        let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|(_, cap)| *cap > hot) { slot.take() } else { None }
     }
 
     /// A device-local unordered-access buffer of at least `size` bytes for
@@ -17786,7 +17970,7 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
         let _ = (i, noted);
         for (k, &n) in f.order.iter().enumerate() {
             let Some(list) = f.lists.get(n).map(crate::list::Detached::host) else { continue };
-            let pipelines = list.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let pipelines = list.pipeline_names();
             #[cfg(feature = "diagnostics")]
             let notes = list.notes.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(feature = "diagnostics")]
@@ -17846,7 +18030,7 @@ fn unfinished_flights() {
 fn say_unfinished(held: &[&HostList], submission: u64) {
     tracing::warn!(lists = held.len(), submission, "host submission: not finished after 5 s; its lists follow");
     for (n, run) in held.iter().enumerate() {
-        let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pipelines = run.pipeline_names();
         let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
         tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
         // (all of them: the one the card stopped in may be the
@@ -26473,6 +26657,37 @@ fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() ->
     }
 }
 
+#[cfg(test)]
+mod pipeline_ids_tests {
+    use super::PipelineIds;
+    use std::sync::Arc;
+
+    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab.
+    #[test]
+    fn pipeline_ids_resolve_only_for_reports_and_keep_static_label_positions() {
+        let a: Arc<str> = "[vertex abc]".into();
+        let b: Arc<str> = "[compute def]".into();
+        let mut held = PipelineIds::default();
+        held.used(&a);
+        held.used_static("[layer: first]");
+        held.used_static("[layer: second]");
+        held.used(&b);
+        held.used_static("[layer: first]");
+        assert_eq!((Arc::strong_count(&a), Arc::strong_count(&b)), (1, 1));
+        let ids = [crate::pipeline::pipeline_id(&a), crate::pipeline::pipeline_id(&b)];
+        assert_eq!(held.ids, ids);
+        let resolved = held.resolve(|id| (id == ids[0]).then(|| a.clone()));
+        assert!(Arc::ptr_eq(&resolved[0], &a));
+        assert_eq!(
+            resolved.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            ["[vertex abc]", "[layer: first]", "[layer: second]", "unavailable"]
+        );
+        // These names never entered the index of made pipelines.
+        assert!(held.names().contains("unavailable"));
+        held.clear();
+        assert!(held.names().is_empty());
+    }
+}
 #[cfg(test)]
 mod graphics_queue_lock_tests {
     use super::with_graphics_lock_for;
