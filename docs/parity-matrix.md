@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1985 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1374, diagnostic 286, unclassified 0.
+1987 rows: twin 149, counterpart 72, hardware-only 99, engine-specific 1374, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -559,11 +559,13 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_FRAME_TRACE` | engine-specific: a measurement only, off unless it names a file; a line a present for how evenly frames come and what the submitting thread waited for, written by a thread of its own (cmac-gpu frametrace.rs, 2026-12-18); cmac only |
 | `MUD_FRAME_WAITS` | - | counterpart: CMAC_CARD_TIMES (the frame-waits part of it, cmac-gpu framewaits.rs, ported 2026-12-06 for R2-B1; Mudskipper has no card-zone times) |
 | - | `CMAC_FRAME_WARP_EDGE_PAD` | hardware-only: Reflex 2 Frame Warp's mirrored edge margin in pixels, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_FG_FIELD` | hardware-only: Reflex 2 Frame Warp tags DLSS-G's distortion field (on unless 0), NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_FG_FIELD; 2026-12-20) |
 | - | `CMAC_FRAME_WARP_INPUT_DELAY_MS` | hardware-only: Reflex 2 Frame Warp's input delay tuning, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
 | - | `CMAC_FRAME_WARP_MAX_DEG` | hardware-only: Reflex 2 Frame Warp's reach in degrees, NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_MAX_DEG; 2026-12-19) |
 | - | `CMAC_FRAME_WARP_ORBIT` | hardware-only: Reflex 2 Frame Warp's orbit share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
 | - | `CMAC_FRAME_WARP_PITCH` | hardware-only: Reflex 2 Frame Warp's stick pitch share of its prediction, NVIDIA RTX only, on cmac only (vodka 0.8.1; 2026-12-19) |
 | - | `CMAC_FRAME_WARP_TRACE` | diagnostic: Reflex 2 Frame Warp logs its camera prediction each frame (vodka 0.8.1; 2026-12-19) |
+| - | `CMAC_FRAME_WARP_WITH_FG` | hardware-only: Reflex 2 Frame Warp also warps under DLSS-G (on unless 0), NVIDIA RTX only, on cmac only (vodka 0.8.1's LARP_FRAME_WARP_WITH_FG; 2026-12-20) |
 | `MUD_FRESH_WHY` | - | diagnostic: `1`: every host pipeline that took 100 ms or more to make (compiled, not from the driver's cache) is said, the first 200, with its programs, whether a draw asked for it and whether it was started at its creation (the early list), whether the book knew its key before the run, whether warm-done.txt lists it as made for this run's fingerprint and which fingerprint the warm last made, the run's fingerprint and the other processes of this executable (crates/mudskipper-gpu/src/pipeline/fresh.rs, make.rs, known.rs known_before), diagnostics builds only (2026-12-11: the 355 and 156 ms compile freezes of drive 1); cmac has no switch of that name (2026-12-11) |
 | `MUD_FSR_4K` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/fsr_4k.rs, apps/mudskipper/src/launcher/choices.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_FSR_AUTO_EXPOSURE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |

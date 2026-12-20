@@ -37,7 +37,8 @@
 //! generated on a list of ours and the first is shown at once; the others
 //! and the title's own picture, kept in a texture of ours, are shown at
 //! even steps of the title's frame time by a thread of ours ([`pacer`]).
-//! The title's present call never waits for any of it.
+//! At 2x an early next present waits for the kept picture's time before reusing
+//! its textures (vodka 0.8.1's cadence); at 3x and 4x it never waits.
 //!
 //! Where the title presents more planes than its picture (`crate::planes`:
 //! its interface, of another size), frames are generated from the picture
@@ -313,9 +314,14 @@ pub fn status() -> String {
     // `CMAC_XESS_FG`): the menu's frame generation rows wait for a run without it. (From larp-amd
     // d4dbf22, 2026-12-10; its English lines made locale texts here.)
     if crate::xefg::presents() {
-        return match crate::xefg::status() {
+        let said = match crate::xefg::status() {
             Some((version, shown)) => cmac_core::i18n::format("status.fg_xess_active", &[&version, &shown]),
             None => cmac_core::i18n::text("status.fg_xess_waiting").to_owned(),
+        };
+        // The multiplier Intel capped it to, where lower than asked (vodka 0.8.1 0e53bc9).
+        return match crate::xefg::capped() {
+            Some((asked, cap)) => format!("{said} {}", cmac_core::i18n::format("status.fg_xess_capped", &[&asked, &cap])),
+            None => said,
         };
     }
     let asked = asked();
@@ -1186,6 +1192,9 @@ struct Inputs {
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+/// A copy pair was made or kept since the last trim: [`clean_idle_inputs`]
+/// looks at the slot again (vodka 0.8.1's `TRIM`).
+static TRIM: AtomicBool = AtomicBool::new(false);
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any. None: the list's upscaler
@@ -1242,6 +1251,17 @@ fn publish_current<T>(
 /// By generator ([`Generator::index`]).
 static GENERATED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static PRESENTED: AtomicU64 = AtomicU64::new(0);
+// The presentation outcomes of our own presents (vodka 0.8.1, skuza-oss/vodka,
+// GPL-3.0-or-later, 0e53bc9): every call, the generated pictures among those
+// that succeeded, the calls that returned a status (occluded and the like) or
+// an error, the pictures a resize let go, and the title's own pictures that
+// did not reach the window.
+static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static GENERATED_PRESENTED: AtomicU64 = AtomicU64::new(0);
+static STATUS: AtomicU64 = AtomicU64::new(0);
+static ERRORS: AtomicU64 = AtomicU64::new(0);
+static CANCELED: AtomicU64 = AtomicU64::new(0);
+static UNDELIVERED: AtomicU64 = AtomicU64::new(0);
 static TITLE_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// By generator.
 static FAILED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -1297,6 +1317,8 @@ fn input_copies(epoch: u64, depth: &ID3D12Resource, vectors: &ID3D12Resource) ->
     let (vectors_desc, vectors_key) = describe(vectors);
     // Not made or kept for a recording whose inputs were let go meanwhile.
     let mut slot = current_inputs(&COPIES, &INPUT_EPOCH, epoch)?;
+    // Armed before reuse or allocation, failed or stale recordings included.
+    TRIM.store(true, Release);
     if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
         return Some(copies.clone());
     }
@@ -1495,6 +1517,10 @@ pub(crate) fn submitted(lists: &[This]) {
             Some(None) => {
                 *held(&SUBMITTED) = None;
                 MISSED.store(true, Relaxed);
+                // Frame Warp's predictor starts over across a miss (vodka 0.8.1).
+                if crate::framewarp::active() {
+                    crate::framewarp::missed_present();
+                }
             }
             None => {}
         }
@@ -1545,7 +1571,27 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
 /// (skuza-oss/vodka, GPL-3.0-or-later) `take_for_framewarp`, 2026-12-19.
 pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
     let i = held(&SUBMITTED).take()?;
-    let view = i.camera.as_ref().and_then(|c| View::of(c, &i))?;
+    framewarp_inputs(&i)
+}
+
+/// The same, left in place for Streamline's frame generation, which takes
+/// them at this present (`crate::slfg::before_present`), with the motion
+/// vectors' scale as Streamline has it (over the vectors' size). For Frame
+/// Warp under DLSS-G (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
+/// `streamline_frame`, adapted; 2026-12-20).
+pub(crate) fn peek_for_framewarp() -> Option<(crate::framewarp::WarpFrameInputs, [f32; 2])> {
+    let submitted = held(&SUBMITTED);
+    let i = submitted.as_ref()?;
+    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
+    let mvec_scale = [
+        scale(i.vectors_scale[0]) / i.vectors_size[0].max(1) as f32,
+        scale(i.vectors_scale[1]) / i.vectors_size[1].max(1) as f32,
+    ];
+    Some((framewarp_inputs(i)?, mvec_scale))
+}
+
+fn framewarp_inputs(i: &Inputs) -> Option<crate::framewarp::WarpFrameInputs> {
+    let view = i.camera.as_ref().and_then(|c| View::of(c, i))?;
     Some(crate::framewarp::WarpFrameInputs {
         depth: i.copies.depth.clone(),
         depth_size: i.render,
@@ -1609,6 +1655,33 @@ pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
         *submitted = None;
     }
     found
+}
+
+/// Lets go of the input copy slot when nothing takes a frame's inputs any
+/// more and no list or present holds the pair: never waits for the slot
+/// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9 `trim_copies`,
+/// adapted to this tree's single slot). Tried again while the pair is held.
+fn clean_idle_inputs() {
+    if !TRIM.load(Acquire) || wants_inputs() || wanted().1 != 0 {
+        return;
+    }
+    let epoch = INPUT_EPOCH.load(Acquire);
+    trim_copies(&COPIES, &TRIM, || INPUT_EPOCH.load(Acquire) == epoch && !wants_inputs() && wanted().1 == 0);
+}
+
+fn trim_copies<T>(slot: &Mutex<Option<Arc<T>>>, retry: &AtomicBool, idle: impl FnOnce() -> bool) {
+    let mut slot = match slot.try_lock() {
+        Ok(slot) => slot,
+        Err(std::sync::TryLockError::WouldBlock) => return,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+    };
+    if !idle() {
+        return;
+    }
+    let detached = slot.take_if(|pair| Arc::strong_count(pair) == 1);
+    retry.store(slot.is_some(), Release);
+    drop(slot);
+    drop(detached);
 }
 
 /// Neural rendering turned off: our copies go where nothing else uses them.
@@ -1729,7 +1802,7 @@ impl View {
     }
 
     /// This camera's clip space to `other`'s.
-    fn clip_to_clip_of(&self, other: &View) -> M4 {
+    pub(crate) fn clip_to_clip_of(&self, other: &View) -> M4 {
         mul(&mul(&mul(&self.from_clip, &self.to_world), &other.from_world), &other.to_clip)
     }
 
@@ -1983,6 +2056,77 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
 
 /// Everything the presenting side has, under one lock: the thread that
 /// presents the title's frames and [`pacer`] take turns.
+// 2x pacing, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9
+// (`Cadence`). At 2x the title's own picture follows the generated one by
+// half the title's interval from when that one's Present was entered, a
+// generated picture is shown only where it keeps the pair evenly spaced, and
+// warm-up, focus loss or a step over 100 ms present the real frame alone.
+// The layer's 3x and 4x keep their own steps and anchor, and the midframe
+// pacer (`CMAC_FG_MIDFRAME`), none of which vodka has.
+#[derive(Default)]
+struct Cadence {
+    arrival: Option<Instant>,
+    interval: Option<Duration>,
+    /// When the title's own picture was last presented, and whether it was
+    /// the pair of a generated one.
+    kept: Option<Instant>,
+    paired: bool,
+}
+
+impl Cadence {
+    /// The title presents at `now`: the step since its last present, none on
+    /// warm-up, out of focus or after a step over 100 ms.
+    fn arrive(&mut self, now: Instant, focused: bool) -> Option<Duration> {
+        if !focused {
+            *self = Self::default();
+            return None;
+        }
+        let step = now.saturating_duration_since(self.arrival.replace(now)?);
+        if step > Duration::from_millis(100) {
+            *self = Self { arrival: Some(now), ..Self::default() };
+            return None;
+        }
+        let sample = step.max(Duration::from_millis(4));
+        self.interval = Some(self.interval.map_or(sample, |prev| (prev + sample) / 2));
+        Some(step)
+    }
+
+    /// Whether a generated picture shown at `now` keeps the spacing.
+    fn permit(&self, now: Instant, caught_up: bool) -> bool {
+        let Some(interval) = self.interval else { return false };
+        if caught_up {
+            return false;
+        }
+        let Some(kept) = self.kept else { return true };
+        let elapsed = now.saturating_duration_since(kept);
+        let tolerance = interval / 4;
+        // A real-only recovery breaks the pair. Its next arrival may be a
+        // full interval later, so only enforce the lower bound in that case.
+        elapsed >= tolerance && (!self.paired || elapsed <= interval - tolerance)
+    }
+
+    fn earliest_real(&self) -> Option<Instant> {
+        self.kept?.checked_add(self.interval? / 4)
+    }
+}
+
+fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
+    // SAFETY: query the live chain and compare window handles without taking focus.
+    unsafe {
+        swap_chain.GetHwnd().ok().is_none_or(|hwnd| {
+            let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+            fg.0.is_null() || fg == hwnd
+        })
+    }
+}
+
+fn wait_for_picture(at: Instant) {
+    let remaining = at.saturating_duration_since(Instant::now());
+    if !remaining.is_zero() {
+        std::thread::sleep(remaining);
+    }
+}
+
 // Fence safety, from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 0e53bc9
 // (deferred retirement adapted from @fantastic-candy's #2918). A removed device
 // reads u64::MAX from every fence: that completes no work, even at sent zero,
@@ -2100,6 +2244,10 @@ struct Presenting {
     anchor: Option<(u64, Instant)>,
     /// Closed-loop GPU-work-midpoint pacer for single-queue 2x FG (`CMAC_FG_MIDFRAME`).
     mid: Midframe,
+    /// 2x pacing (vodka 0.8.1's `Cadence`), and whether a generated picture
+    /// was presented since the title's own last was.
+    cadence: Cadence,
+    pair_open: bool,
 }
 
 static MIDFRAME_LISTS: AtomicUsize = AtomicUsize::new(0);
@@ -2289,6 +2437,8 @@ impl Presenting {
             failures: 0,
             anchor: None,
             mid: Midframe::new(),
+            cadence: Cadence::default(),
+            pair_open: false,
         })
     }
 
@@ -2405,8 +2555,8 @@ impl Presenting {
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
-    fn show(&mut self, host: &Host, shown: Shown) {
-        let Some(pictures) = self.pictures.clone() else { return };
+    fn show(&mut self, host: &Host, shown: Shown) -> Option<(Instant, i32)> {
+        let Some(pictures) = self.pictures.clone() else { return None };
         let source = match shown {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
@@ -2416,7 +2566,7 @@ impl Presenting {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
             self.swap_chain.GetBuffer::<ID3D12Resource>(index)
         };
-        let Ok(back) = back else { return };
+        let Ok(back) = back else { return None };
         let (size, format) = self.window;
         // Copied where it has the window's size, drawn stretched where not.
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
@@ -2461,38 +2611,98 @@ impl Presenting {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
         }
-        if ran {
-            self.present(host);
+        let kept = matches!(shown, Shown::Kept);
+        if !ran {
+            if kept {
+                UNDELIVERED.fetch_add(1, Relaxed);
+                self.pair_open = false;
+            }
+            return None;
         }
+        let entered = Instant::now();
+        let hr = self.present(host, !kept);
+        if kept {
+            if hr != 0 {
+                UNDELIVERED.fetch_add(1, Relaxed);
+            }
+            self.cadence.kept = Some(entered);
+            self.cadence.paired = std::mem::take(&mut self.pair_open) && hr == 0;
+        } else if hr == 0 {
+            self.pair_open = true;
+        }
+        Some((entered, hr))
     }
 
-    fn present(&self, host: &Host) {
+    fn reset_cadence(&mut self) {
+        self.cadence = Cadence::default();
+        self.pair_open = false;
+    }
+
+    /// The title's own picture alone, no sooner than a quarter interval after
+    /// the last (vodka 0.8.1's `real_only`); history starts anew.
+    fn real_only(&mut self, host: &Host) {
+        self.anew = true;
+        self.earlier = None;
+        if let Some(at) = self.cadence.earliest_real() {
+            wait_for_picture(at);
+        }
+        self.pair_open = false;
+        let _ = self.show(host, Shown::Kept);
+    }
+
+    /// Presents our swap chain's current buffer; the call's result.
+    fn present(&self, host: &Host, generated: bool) -> i32 {
         let _zone = cmac_tracy::zone!("frame generation: swap chain Present");
         // Serialize Present against concurrent GRAPHICS queue submissions
         // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
         // (`nvwgf2umx.dll` crash #4785 / #2568).
-        if crate::host::presented(host.present_swap_chain(&self.swap_chain, self.tearing)) {
+        let hr = host.present_swap_chain(&self.swap_chain, self.tearing);
+        ATTEMPTS.fetch_add(1, Relaxed);
+        match hr.0 {
+            0 if generated => {
+                GENERATED_PRESENTED.fetch_add(1, Relaxed);
+            }
+            n if n > 0 => {
+                STATUS.fetch_add(1, Relaxed);
+            }
+            n if n < 0 => {
+                ERRORS.fetch_add(1, Relaxed);
+            }
+            _ => {}
+        }
+        if crate::host::presented(hr) {
             PRESENTED.fetch_add(1, Relaxed);
         }
+        hr.0
     }
 
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
-    fn catch_up(&mut self, host: &Host) {
+    /// At 2x (vodka 0.8.1 0e53bc9) the kept picture is shown at its time,
+    /// waited for: the next present would reuse its textures. True if the
+    /// title's own picture was shown here.
+    fn catch_up(&mut self, host: &Host) -> bool {
         MIDFRAME_TARGET.store(0, Release);
         self.anchor = None;
+        let paced = generated_each() == 1 && self.cadence.interval.is_some();
         let waiting = std::mem::take(&mut self.waiting);
-        for (_, shown) in waiting {
+        let mut caught_up = false;
+        for (due, shown) in waiting {
             match shown {
                 Shown::Generated(_) => {
                     DROPPED.fetch_add(1, Relaxed);
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
-                    self.show(host, Shown::Kept);
+                    if paced {
+                        wait_for_picture(due);
+                    }
+                    let _ = self.show(host, Shown::Kept);
+                    caught_up = true;
                 }
             }
         }
+        caught_up
     }
 
     /// Waits until every list of ours has run, for at most 2 s ([`preflight`]).
@@ -3248,6 +3458,7 @@ fn switch(
             p.anew = true;
             p.earlier = None;
             p.failures = 0;
+            p.reset_cadence();
             STOPPED.store(false, Relaxed);
         }
         None => {
@@ -3311,10 +3522,12 @@ pub(crate) fn present(
     }
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
-        // Off: a stopped presenting side goes once its lists have run.
+        // Off: a stopped presenting side goes once its lists have run, and
+        // input copies nothing takes any more are let go.
         if STOPPED.load(Relaxed) {
             drop_finished(&mut held(&PRESENTING));
         }
+        clean_idle_inputs();
         return false;
     }
     let mut presenting = held(&PRESENTING);
@@ -3327,14 +3540,17 @@ pub(crate) fn present(
     let Some(p) = presenting.as_mut() else { return false };
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
+        p.reset_cadence();
     }
     // (A frame that steps aside below records no list of ours.)
     p.land();
     // What still waits is shown in the window as it was when it was made.
-    p.catch_up(host);
+    let caught_up = p.catch_up(host);
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
+    // 2x: vodka 0.8.1's cadence; none for 3x and 4x.
+    let cadence = (each == 1).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
         // Half the last step and half the one before: one long frame does
@@ -3350,10 +3566,22 @@ pub(crate) fn present(
         passed_over();
         p.anew = true;
         p.earlier = None;
+        // 2x: no sooner than a quarter interval after the last real picture.
+        if each == 1 && let Some(at) = p.cadence.earliest_real() {
+            wait_for_picture(at);
+        }
+        p.cadence.paired = false;
         false
     };
     if plain {
         return aside(p, &STEPPED_ASIDE);
+    }
+    if cadence == Some(None) {
+        // Warm-up, focus or a discontinuity: the real frame alone (vodka 0.8.1).
+        passed_over();
+        p.anew = true;
+        p.earlier = None;
+        return false;
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
@@ -3619,9 +3847,13 @@ pub(crate) fn present(
             }
         }
         // The title's picture is in ours: shown from there, once.
-        p.anew = true;
-        p.earlier = None;
-        p.show(host, Shown::Kept);
+        if each == 1 {
+            p.real_only(host);
+        } else {
+            p.anew = true;
+            p.earlier = None;
+            let _ = p.show(host, Shown::Kept);
+        }
         // Nothing generated for it: counted for the frame cap (2026-12-09).
         passed_over();
         return true;
@@ -3634,10 +3866,54 @@ pub(crate) fn present(
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     crate::host::frames_generated();
+    // 2x (vodka 0.8.1's cadence): the generated picture only where it keeps
+    // the pair evenly spaced, and the title's own half an interval after it.
+    if each == 1 && let Some(interval) = p.cadence.interval {
+        if !p.cadence.permit(Instant::now(), caught_up) {
+            DROPPED.fetch_add(1, Relaxed);
+            p.real_only(host);
+            return true;
+        }
+        let before = p.sent;
+        let first = p.show(host, Shown::Generated(0));
+        let due = match first {
+            Some((entered, 0)) => entered.checked_add(interval / 2),
+            _ => None,
+        };
+        let Some(due) = due else {
+            DROPPED.fetch_add(1, Relaxed);
+            if let Some((_, hr)) = first
+                && hr > 0
+            {
+                // Occlusion and other statuses are ambiguous: not replayed.
+                UNDELIVERED.fetch_add(1, Relaxed);
+                p.anew = true;
+                p.earlier = None;
+            } else {
+                p.real_only(host);
+            }
+            return true;
+        };
+        if midframe_on() {
+            let prev = MIDFRAME_LISTS.swap(0, Relaxed);
+            let target = p.mid.arm_for_next_frame(prev, each);
+            if p.sent > before {
+                p.mid.push_observe(p.sent, true, false);
+                MIDFRAME_TARGET.store(target, Release);
+            } else {
+                MIDFRAME_TARGET.store(0, Release);
+            }
+        }
+        p.anchor = None;
+        p.waiting.push_back((due, Shown::Kept));
+        drop(presenting);
+        WAITING.notify_one();
+        return true;
+    }
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
     let before = p.sent;
-    p.show(host, Shown::Generated(0));
+    let _ = p.show(host, Shown::Generated(0));
     if midframe_on() {
         let prev = MIDFRAME_LISTS.swap(0, Relaxed);
         let target = p.mid.arm_for_next_frame(prev, each);
@@ -3674,7 +3950,9 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     if let Some(p) = &mut old {
         p.mid.observe.clear();
         DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+        CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
         p.waiting.clear();
+        p.reset_cadence();
         p.anchor = None;
         p.anew = true;
         p.earlier = None;
@@ -3710,7 +3988,9 @@ pub(crate) fn before_resize() {
     let Some(p) = presenting.as_mut() else { return };
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+    CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
+    p.reset_cadence();
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
@@ -3864,10 +4144,28 @@ fn pacer() {
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-    if generated_each() == 0 && TITLE_FRAMES.load(Relaxed) == 0 {
+    // Telemetry observes only: never polls a fence or waits behind a presenter.
+    // A stopped side stays visible until its work drains (vodka 0.8.1 0e53bc9).
+    let holds = PRESENTING.try_lock().ok().map(|p| p.as_ref().map_or(0, |p| p.retiring.len()));
+    if generated_each() == 0
+        && TITLE_FRAMES.load(Relaxed) == 0
+        && holds == Some(0)
+        && [&ATTEMPTS, &CANCELED, &UNDELIVERED].iter().all(|n| n.load(Relaxed) == 0)
+    {
         return;
     }
     let take = |v: &AtomicU64| v.swap(0, Relaxed) as f64;
+    tracing::debug!(
+        ?holds,
+        attempts = take(&ATTEMPTS),
+        generated_successes = take(&GENERATED_PRESENTED),
+        statuses = take(&STATUS),
+        errors = take(&ERRORS),
+        resize_canceled = take(&CANCELED),
+        undelivered = take(&UNDELIVERED),
+        stale_dispatches = STALE.swap(0, Relaxed),
+        "frame generation: presentation outcomes"
+    );
     let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
     let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
     for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
@@ -4705,6 +5003,64 @@ mod fence_tests {
         assert!(prior.unwrap().is_none_or(|reset| reset));
         assert_eq!(take_pending(&mut pending, 2), Some(Some(false)));
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn idle_copies_are_trimmed_only_when_free_and_never_waited_for() {
+        use super::{AtomicBool, Relaxed, trim_copies};
+        let retry = AtomicBool::new(true);
+        let pair = Arc::new(7);
+        let weak = Arc::downgrade(&pair);
+        let slot = Mutex::new(Some(pair.clone()));
+        trim_copies(&slot, &retry, || true);
+        assert!(retry.load(Relaxed), "held by a list: kept, and tried again");
+        drop(pair);
+        let guard = slot.lock().unwrap();
+        trim_copies(&slot, &retry, || panic!("a held slot is not waited for"));
+        drop(guard);
+        trim_copies(&slot, &retry, || false);
+        assert!(weak.upgrade().is_some(), "wanted again: kept");
+        trim_copies(&slot, &retry, || true);
+        assert!(weak.upgrade().is_none());
+        assert!(!retry.load(Relaxed));
+    }
+
+    #[test]
+    fn pause_focus_and_recovery_reseed_the_estimate() {
+        use super::Cadence;
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut cadence = Cadence::default();
+        assert_eq!(cadence.arrive(at(0), true), None, "warm-up");
+        assert_eq!(cadence.arrive(at(20), true), Some(Duration::from_millis(20)));
+        assert_eq!(cadence.interval, Some(Duration::from_millis(20)));
+        assert_eq!(cadence.arrive(at(40), false), None, "out of focus");
+        assert_eq!(cadence.interval, None);
+        assert_eq!(cadence.arrive(at(60), true), None, "warm-up again");
+        assert_eq!(cadence.arrive(at(200), true), None, "a step over 100 ms");
+        assert_eq!(cadence.interval, None);
+        assert_eq!(cadence.arrive(at(216), true), Some(Duration::from_millis(16)));
+    }
+
+    #[test]
+    fn a_generated_picture_keeps_the_pair_evenly_spaced() {
+        use super::Cadence;
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let interval = Duration::from_millis(20);
+        let mut cadence = Cadence { interval: Some(interval), ..Cadence::default() };
+        assert!(cadence.permit(at(0), false), "no real picture yet");
+        assert!(!cadence.permit(at(0), true), "caught up: real only");
+        cadence.kept = Some(at(0));
+        cadence.paired = true;
+        assert!(!cadence.permit(at(4), false), "under a quarter interval");
+        assert!(cadence.permit(at(5), false));
+        assert!(cadence.permit(at(15), false));
+        assert!(!cadence.permit(at(16), false), "past three quarters of a paired interval");
+        cadence.paired = false;
+        assert!(cadence.permit(at(30), false), "after a real-only frame only the lower bound holds");
+        assert_eq!(cadence.earliest_real(), Some(at(5)));
+        assert!(!Cadence::default().permit(at(0), false), "no interval: real only");
     }
 
     #[test]
