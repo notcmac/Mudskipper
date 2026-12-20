@@ -456,8 +456,15 @@ pub(crate) static FREED_SLOTS: [std::sync::atomic::AtomicU64; 2] = [const { std:
 /// Bytes per element of a buffer view, as the console's descriptor holds
 /// them for indexed reads (structured: the stride; raw: 1, the index is the
 /// byte; typed: the format's); `None` if `view` is not a buffer view.
+#[cfg(test)]
 fn view_stride(view: &View) -> Option<u32> {
-    let (stride, raw, format) = view_elements(view)?;
+    stride_from_elements(view_elements(view))
+}
+
+/// [`view_stride`] from the view's elements ([`view_elements`]), decoded
+/// once by the caller (from tequila, recompdev/tequila, GPL-3.0, 519c817).
+fn stride_from_elements(elements: Option<(u32, bool, u32)>) -> Option<u32> {
+    let (stride, raw, format) = elements?;
     Some(if stride > 0 {
         stride
     } else if raw {
@@ -471,9 +478,15 @@ fn view_stride(view: &View) -> Option<u32> {
 /// format (`cmac_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into
 /// the stride; 0 for any other view. (VIctory 4243a96a, by cool_fox
 /// 9a6c829d6.)
+#[cfg(test)]
 fn view_kind(view: &View) -> u32 {
+    kind_from_elements(view_elements(view))
+}
+
+/// [`view_kind`] from the view's elements ([`view_elements`]).
+fn kind_from_elements(elements: Option<(u32, bool, u32)>) -> u32 {
     use cmac_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
-    match view_elements(view) {
+    match elements {
         // R32G32B32A32, R32G32B32, R16G16B16A16, R32G32, R10G10B10A2,
         // R8G8B8A8, R16G16, R32, R8G8, R16, R8: UINT, then SINT.
         Some((0, false, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62)) => VIEW_INTEGER,
@@ -2048,11 +2061,13 @@ impl HostHeap {
             _ => {}
         }
         let opt = crate::perf_flags::opt_view_mirror();
-        let stride = view.and_then(view_stride);
+        // The view's elements decoded once for both (tequila 519c817).
+        let elements = view.and_then(view_elements);
+        let stride = stride_from_elements(elements);
         // The stride, and in the bits above `VIEW_STRIDE_BITS` whether the
         // view is a typed one of an integer format (its d16 accesses move
         // bits); readers of the stride mask them off.
-        let kind = view.map_or(0, view_kind);
+        let kind = kind_from_elements(elements);
         let stride_val = stride.unwrap_or(0) | kind;
         if let Some((_, _, data)) = &self.strides
             && index < cmac_shader::emit::SLOT_STRIDES_COUNT
@@ -3138,11 +3153,9 @@ pub(crate) fn buffer_copy_by(view: &View) -> Option<((crate::shadow::Found, u64,
 pub(crate) fn buffer_copy_watched(
     view: &View,
 ) -> Option<(Option<((crate::shadow::Found, u64, u64), (u64, u64))>, (u64, u64))> {
-    let (address, len) = buffer_range(view)?;
-    if len == 0 {
-        return None;
-    }
-    let extent = buffer_extent(view);
+    let ((address, len), extent) = buffer_range_and_extent_with(view, |r| {
+        crate::resource::buffer_bytes(r as crate::object::This).map(|(data, width)| (data as usize, width))
+    })?;
     let end = address.saturating_add(len);
     let watch = extent.map_or((address, end), |(base, width)| {
         (base.min(address), base.saturating_add(width.max(1)).max(end))
@@ -3157,6 +3170,55 @@ pub(crate) fn buffer_copy_watched(
     }
     let found = crate::shadow::found(address, len).map(|shadow| ((shadow, address, len), (address, len)));
     Some((found, watch))
+}
+
+/// [`buffer_range`] and [`buffer_extent`] of `view` in one pass, with the
+/// buffer's bytes (`crate::resource::buffer_bytes`, by `buffer_bytes`)
+/// looked up once, not twice, and a placed view's range worked out once;
+/// `None` for other views and empty ranges. From tequila
+/// (recompdev/tequila, GPL-3.0) 519c817, 2026-12-18.
+fn buffer_range_and_extent_with<B>(view: &View, buffer_bytes: B) -> Option<((u64, u64), Option<(u64, u64)>)>
+where
+    B: FnOnce(usize) -> Option<(usize, u64)>,
+{
+    match view {
+        View::Shader(r, Some(desc)) => {
+            let (data, width) = buffer_bytes(*r)?;
+            let base = data as u64;
+            let d = srv_desc(desc);
+            let element = element_size(&d);
+            // SAFETY: a buffer view's union member.
+            let buffer = unsafe { d.Anonymous.Buffer };
+            let len = u64::from(buffer.NumElements) * element;
+            (len != 0).then_some(((base + buffer.FirstElement * element, len), Some((base, width))))
+        }
+        View::Unordered(r, _, Some(desc)) => {
+            let (data, width) = buffer_bytes(*r)?;
+            let base = data as u64;
+            let (address, len) = unordered_range(base, desc)?;
+            (len != 0).then_some(((address, len), Some((base, width))))
+        }
+        View::Placed(unordered, resource, desc) if resource[0] == 1 => {
+            let base = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+            let words: &[u32; 10] = desc[..10].try_into().ok()?;
+            let (address, len) = if *unordered {
+                unordered_range(base, words)?
+            } else {
+                let d = srv_desc(words);
+                let element = element_size(&d);
+                // SAFETY: a buffer view's union member.
+                let buffer = unsafe { d.Anonymous.Buffer };
+                (base + buffer.FirstElement * element, u64::from(buffer.NumElements) * element)
+            };
+            if len == 0 {
+                return None;
+            }
+            let width = u64::from(resource[4]) | u64::from(resource[5]) << 32;
+            let end = address.saturating_add(len);
+            Some(((address, len), Some((base, crate::shadow::view_extent(base, width, end)))))
+        }
+        _ => None,
+    }
 }
 
 /// [`buffer_range`] of an unordered access view of memory at `base`.
@@ -5338,6 +5400,46 @@ mod tests {
         let word = view_stride(&uav(59, 0, 0)).unwrap_or(0) | view_kind(&uav(59, 0, 0));
         assert_eq!(word & VIEW_STRIDE_BITS, 2, "R16_SINT's stride under the marks");
         assert_eq!(VIEW_STRIDE_BITS & (VIEW_INTEGER | VIEW_SIGNED), 0);
+    }
+
+    /// tequila 519c817: the range and extent of a buffer view in one pass
+    /// look the buffer's bytes up once and give what the two did.
+    #[test]
+    fn buffer_range_and_extent_resolves_buffer_bytes_once() {
+        // SRV: format, dimension (buffer), mapping, first element (u64),
+        // count, stride, flags.
+        let srv = View::Shader(7, Some([0, 1, 0x1688, 0, 2, 0, 5, 16, 0, 0]));
+        let mut lookups = 0usize;
+        let out = buffer_range_and_extent_with(&srv, |r| {
+            lookups += 1;
+            assert_eq!(r, 7);
+            Some((0x10_0000, 0x1000))
+        });
+        assert_eq!(lookups, 1);
+        assert_eq!(out, Some(((0x10_0020, 80), Some((0x10_0000, 0x1000)))));
+        // UAV: format, dimension (buffer), first element (u64), count, stride.
+        let uav = |count| View::Unordered(9, 0, Some([0, 1, 1, 0, count, 8, 0, 0, 0, 0]));
+        lookups = 0;
+        let out = buffer_range_and_extent_with(&uav(4), |_| {
+            lookups += 1;
+            Some((0x20_0000, 0x400))
+        });
+        assert_eq!(lookups, 1);
+        assert_eq!(out, Some(((0x20_0008, 32), Some((0x20_0000, 0x400)))));
+        // An empty view: nothing.
+        assert_eq!(buffer_range_and_extent_with(&uav(0), |_| Some((0x20_0000, 0x400))), None);
+        // No buffer: nothing.
+        assert_eq!(buffer_range_and_extent_with(&uav(4), |_| None), None);
+        // A placed view: as `buffer_range` and `buffer_extent` give it.
+        let mut resource = [0u32; 14];
+        resource[0] = 1;
+        resource[4] = 0x1000;
+        let mut desc = [0u32; 16];
+        desc[..10].copy_from_slice(&[0, 1, 0x1688, 0, 2, 0, 5, 16, 0, 0]);
+        desc[10] = 0x30_0000;
+        let placed = View::Placed(false, resource, desc);
+        let out = buffer_range_and_extent_with(&placed, |_| panic!("a placed view has its address"));
+        assert_eq!(out, Some((buffer_range(&placed).unwrap(), buffer_extent(&placed))));
     }
 
     /// A null unordered buffer view is of the kind the view it stands for
