@@ -380,9 +380,12 @@ static CARD_ANY_DIRTY: AtomicBool = AtomicBool::new(false);
 static CARD_ACTIVE_SENT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// Reusable scratch buffer for `crate::watch::writes_into` so refreshes
-    /// do not allocate/free a fresh `Vec<(usize, u64)>` on every range check.
-    static WATCH_SCRATCH: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Reusable list ([`Scratch`]) for `crate::watch::writes_into` so refreshes
+    /// do not allocate/free a fresh `Vec<(usize, u64)>` on every range check;
+    /// taken out of its place, not borrowed there, so a use inside another
+    /// finds it empty and works on its own (vodka 0.8.1, skuza-oss/vodka,
+    /// GPL-3.0-or-later, b867175; 2026-12-20, from a `RefCell`).
+    static WATCH_SCRATCH: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
     /// Reusable lists ([`Scratch`]) for the writes a refresh's asking finds
     /// and for its chunk marks (`CMAC_COLD_SKIP`).
     static REFRESH_WRITES: std::cell::Cell<Noted> = const { std::cell::Cell::new(Vec::new()) };
@@ -3678,8 +3681,8 @@ impl Shadow {
             // of view memory, which is guarded and not write-watched, and
             // those were all of one run's cases: the flights were settled
             // 4-5 times a frame for "0 pages looked at".
-            let Some((now, stale)) = WATCH_SCRATCH.with(|cell| {
-                let mut written = cell.borrow_mut();
+            let Some((now, stale)) = (|| {
+                let mut written = Scratch::take(&WATCH_SCRATCH);
                 let now = crate::watch::writes_into(a, e, &mut written)?;
                 let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
                 let stale: Vec<usize> = written
@@ -3688,7 +3691,7 @@ impl Shadow {
                     .map(|&(page, _)| page)
                     .collect();
                 Some((now, stale))
-            }) else {
+            })() else {
                 MERGE_SETTLES[1].fetch_add(1, Ordering::Relaxed);
                 return true;
             };
@@ -3895,8 +3898,8 @@ impl Shadow {
             if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
                 #[cfg(feature = "diagnostics")]
                 let asking = std::time::Instant::now();
-                let copied_opt = WATCH_SCRATCH.with(|cell| {
-                    let mut written = cell.borrow_mut();
+                let copied_opt = (|| {
+                    let mut written = Scratch::take(&WATCH_SCRATCH);
                     let now = crate::watch::writes_into(first, last, &mut written)?;
                     // With the striped write watch a copy known as guarded view memory (3) keeps
                     // that mark (vodka 7bb2154, 2026-12-10); as before without it.
@@ -3921,7 +3924,7 @@ impl Shadow {
                         self.copy_stale_pieces(&group, span, now, &written)
                     };
                     Some(copied)
-                });
+                })();
                 if let Some(copied) = copied_opt {
                     #[cfg(feature = "diagnostics")]
                     {
@@ -4005,8 +4008,8 @@ impl Shadow {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
             #[cfg(feature = "diagnostics")]
             let asking = std::time::Instant::now();
-            let copied_opt = WATCH_SCRATCH.with(|cell| {
-                let mut written = cell.borrow_mut();
+            let copied_opt = (|| {
+                let mut written = Scratch::take(&WATCH_SCRATCH);
                 let now = crate::watch::writes_into(from, to, &mut written)?;
                 self.watched.store(1, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
@@ -4017,7 +4020,7 @@ impl Shadow {
                     crate::askwhy::asked(from, to, us);
                 }
                 Some(self.copy_stale(from, to, now, &written))
-            });
+            })();
             if let Some(copied) = copied_opt {
                 #[cfg(feature = "diagnostics")]
                 {

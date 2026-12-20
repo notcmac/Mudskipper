@@ -1031,7 +1031,8 @@ thread_local! {
     static TEST_STAND_SNAPSHOT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// 2026-12-18. `CMAC_STAND_SNAPSHOT` (off unless `1`). From vodka v0.7.7 `draw.rs` `stand` and
+/// 2026-12-18. `CMAC_STAND_SNAPSHOT` (on since 2026-12-20, as vodka 0.8.1 always takes its
+/// snapshot; `0`/`off`/`false` turns it off). From vodka v0.7.7 `draw.rs` `stand` and
 /// `TableSnapshot::capture` (skuza-oss/vodka, GPL-3.0-or-later): the bind of a persistent
 /// table holds the table's rewrite lock (`crate::list::table_reading`) only while it reads
 /// the table's write count, its layout and the records it will need into a snapshot
@@ -1053,7 +1054,7 @@ fn stand_snapshot() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("CMAC_STAND_SNAPSHOT").is_ok_and(|v| v.trim() == "1");
+        let on = default_on("CMAC_STAND_SNAPSHOT");
         if on {
             tracing::info!(
                 "draw: a persistent table's records are read into a snapshot and its rewrite lock let go before \
@@ -1108,6 +1109,41 @@ impl StandSnap {
         }
     }
 
+    /// [`StandSnap::take`] of every `(slot, handle)` (handle 0: past the heap's end), their
+    /// records read in batches of [`crate::descriptor::TABLE_BATCH`] with one fence each
+    /// into room not zeroed first (2026-12-20, vodka 0.8.1 bd4b7c7).
+    fn take_all(&mut self, slots: impl Iterator<Item = (u32, u64)>) {
+        use crate::descriptor::TABLE_BATCH;
+        let mut ks = [0u32; TABLE_BATCH];
+        let mut handles = [0u64; TABLE_BATCH];
+        let mut n = 0;
+        let flush = |this: &mut Self, ks: &[u32], handles: &[u64]| {
+            let mut read = [const { std::mem::MaybeUninit::<[u64; 4]>::uninit() }; TABLE_BATCH];
+            let read = &mut read[..handles.len()];
+            crate::descriptor::read_records_handles_uninit(handles, read);
+            for (&k, record) in ks.iter().zip(read.iter()) {
+                // SAFETY: every element is written by the read.
+                this.records[k as usize] = unsafe { record.assume_init() };
+            }
+        };
+        for (k, handle) in slots {
+            let Some(bits) = self.have.get_mut(k as usize / 64) else { continue };
+            if *bits & 1 << (k % 64) != 0 {
+                continue;
+            }
+            *bits |= 1 << (k % 64);
+            (ks[n], handles[n]) = (k, handle);
+            n += 1;
+            if n == TABLE_BATCH {
+                flush(self, &ks, &handles);
+                n = 0;
+            }
+        }
+        if n > 0 {
+            flush(self, &ks[..n], &handles[..n]);
+        }
+    }
+
     /// Where the record of slot `k` is read: in the snapshot, marked so for the readers
     /// ([`SNAPPED`]); at `handle` without a snapshot.
     fn at(&self, k: u32, handle: u64) -> u64 {
@@ -1128,6 +1164,28 @@ impl StandSnap {
     fn halves(&self) -> Option<&[Option<[u64; 4]>]> {
         self.on.then_some(&self.halves[..])
     }
+}
+
+#[test]
+fn stand_snap_takes_all_in_batches_once_a_slot() {
+    // 2026-12-20 (vodka 0.8.1 bd4b7c7's batched capture).
+    let data: Vec<[u64; 4]> = (0..70u64).map(|i| [i; 4]).collect();
+    let mut snap = StandSnap::default();
+    snap.begin(80);
+    snap.records[5] = [7; 4];
+    snap.take(5, None);
+    let at = |k: u32| std::ptr::from_ref(&data[k as usize]) as u64;
+    snap.take_all((0..70).map(|k| (k, if k == 9 { 0 } else { at(k) })).chain([(5, at(5)), (200, at(1))]));
+    for k in 0..70u32 {
+        let want = match k {
+            5 => [0; 4],
+            9 => [0; 4],
+            _ => data[k as usize],
+        };
+        assert_eq!(snap.records[k as usize], want, "slot {k}");
+        assert_ne!(snap.at(k, 1), 1);
+    }
+    assert_eq!(snap.at(75, 1), 1);
 }
 
 /// The 32 bytes of the record at `handle`, never parts of two writes
@@ -8234,10 +8292,22 @@ impl State {
         // slots.
         let capture = |snap: &mut StandSnap, built: &Built, count: usize, all: bool, some: bool| {
             snap.begin(count);
-            let mut take = |k: u32| snap.take(k, title(k).map(|_| handle(k)));
             if all {
-                built.entries.iter().for_each(|&e| take(e & tablefill::INDEX));
-            } else if some {
+                // 2026-12-20. Every entry's record in batches of one fence,
+                // read into room not zeroed first (vodka 0.8.1, skuza-oss/vodka,
+                // GPL-3.0-or-later, bd4b7c7 `TableSnapshot::capture`).
+                snap.take_all(built.entries.iter().map(|&e| {
+                    let k = e & tablefill::INDEX;
+                    (k, title(k).map_or(0, |_| handle(k)))
+                }));
+                snap.halves.extend(halves.iter().map(|&dword| {
+                    let at = table + u64::from(dword / 8) * 32;
+                    heap.index(at).is_some().then(|| record_whole(at))
+                }));
+                return;
+            }
+            let mut take = |k: u32| snap.take(k, title(k).map(|_| handle(k)));
+            if some {
                 let named = |k: u32| built.at.get(k as usize).is_some_and(|&i| i != 0);
                 for (at, &word) in reads.bits.iter().enumerate() {
                     let mut bits = word;
