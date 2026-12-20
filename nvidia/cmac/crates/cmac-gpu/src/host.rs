@@ -6393,13 +6393,62 @@ fn bind_idle_limit(room: Option<u64>) -> u64 {
     }
 }
 
+/// `CMAC_BIND_SPARE_TRIM`: idle Bind scratch is trimmed (on; `0` or `off`:
+/// kept up to [`SPARE_MOST`] as before). On by default since vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later), whose `LARP_BIND_SPARE_TRIM` is.
+fn bind_spare_trim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_BIND_SPARE_TRIM", "idle Bind scratch trim")
+}
+
+/// How the card stands for [`Spare::trim_cold`], from the last sample (no lock
+/// waited for).
+fn trim_pressure() -> TrimPressure {
+    match crate::cardmem::last_figures() {
+        Some(f) if f.over_budget() => TrimPressure::OverBudget,
+        Some(f) if f.used > f.target() => TrimPressure::Target,
+        _ => TrimPressure::Calm,
+    }
+}
+
 /// 2026-12-17. A nonblocking sample avoids taking a budget lock under SPARE.
 fn trial_idle_limit() -> u64 {
-    static TRIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*TRIM.get_or_init(|| std::env::var("CMAC_BIND_SPARE_TRIM").as_deref() == Ok("1")) {
+    if !bind_spare_trim() {
         return SPARE_MOST;
     }
     bind_idle_limit(crate::cardmem::last_figures().map(|f| f.target().saturating_sub(f.used)))
+}
+
+/// vodka 0.8.1 (f226c2b): calm, only what stayed cold two windows goes, the
+/// last cold one kept, above the floor; under pressure one window will do.
+#[test]
+fn cold_bind_spares_go_after_two_calm_windows_or_one_under_pressure() {
+    const MIB: u64 = 1 << 20;
+    let mut spare: Spare<u32> = Spare::new();
+    for i in 0..12 {
+        assert!(spare.give(i, 4 * MIB, u64::MAX).is_none());
+    }
+    // The first windows only measure: nothing was seen kept before them.
+    assert!(spare.trim_cold(CALM_WINDOW, TrimPressure::Calm).is_empty());
+    assert!(spare.trim_cold(2 * CALM_WINDOW, TrimPressure::Calm).is_empty());
+    // Two cold windows (12 kept throughout): 11 cold, 16 MiB at most, 4 chunks.
+    let removed = spare.trim_cold(3 * CALM_WINDOW, TrimPressure::Calm);
+    assert_eq!(removed.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(spare.bytes, 8 * 4 * MIB);
+    // Too soon for another window.
+    assert!(spare.trim_cold(3 * CALM_WINDOW + 1, TrimPressure::OverBudget).is_empty());
+    // Hot use: all but one taken in the window, nothing is cold.
+    for _ in 0..7 {
+        spare.take(4 * MIB).unwrap();
+    }
+    for i in 0..7 {
+        assert!(spare.give(100 + i, 4 * MIB, u64::MAX).is_none());
+    }
+    assert!(spare.trim_cold(3 * CALM_WINDOW + PRESSURE_WINDOW, TrimPressure::Target).is_empty());
+    // The floor: under pressure, 8 MiB stays over the budget.
+    let removed = spare.trim_cold(3 * CALM_WINDOW + 2 * PRESSURE_WINDOW, TrimPressure::OverBudget);
+    assert_eq!(removed.len(), 4);
+    assert_eq!(spare.bytes, 4 * 4 * MIB);
 }
 
 #[test]
@@ -6458,18 +6507,73 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bo
 struct Spare<T> {
     kept: Vec<(T, u64)>,
     bytes: u64,
+    /// The fewest things kept since the window began (those never taken in
+    /// it are cold), the same of the window before, and the frame it began.
+    min_kept: usize,
+    prev_min: usize,
+    window_frame: u64,
 }
+
+/// How the card's memory stands for a cold trim of [`SPARE`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TrimPressure {
+    Calm,
+    Target,
+    OverBudget,
+}
+
+/// Frames in a cold-trim window: calm, and at or over the target.
+const CALM_WINDOW: u64 = 120;
+const PRESSURE_WINDOW: u64 = 45;
 
 impl<T> Spare<T> {
     const fn new() -> Self {
-        Spare { kept: Vec::new(), bytes: 0 }
+        Spare { kept: Vec::new(), bytes: 0, min_kept: 0, prev_min: 0, window_frame: 0 }
     }
 
     /// A kept thing of `size` bytes, the one given last.
     fn take(&mut self, size: u64) -> Option<T> {
         let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
         self.bytes -= size;
-        Some(self.kept.remove(at).0)
+        let thing = self.kept.remove(at).0;
+        self.min_kept = self.min_kept.min(self.kept.len());
+        Some(thing)
+    }
+
+    /// Once a window has passed: the things no list took in it (calm: in it
+    /// and the one before) go from the cold end, the last of them kept, at
+    /// most 16 MiB a window and never under a floor of 16 MiB (8 MiB over
+    /// the budget). Returned for the caller to free outside the lock. From
+    /// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later), f226c2b and
+    /// 6cf4b1b (two-window cold Bind trim).
+    fn trim_cold(&mut self, frame: u64, level: TrimPressure) -> Vec<(T, u64)> {
+        let pressure = level != TrimPressure::Calm;
+        let window = if pressure { PRESSURE_WINDOW } else { CALM_WINDOW };
+        let mut removed = Vec::new();
+        if frame.saturating_sub(self.window_frame) < window {
+            return removed;
+        }
+        let floor: u64 = if level == TrimPressure::OverBudget { 8 << 20 } else { 16 << 20 };
+        let mut budget = self.bytes.saturating_sub(floor).min(16 << 20);
+        let cold = if pressure { self.min_kept } else { self.prev_min.min(self.min_kept) };
+        let n = cold.saturating_sub(1).min(self.kept.len());
+        let mut taken = 0;
+        while taken < n {
+            let size = self.kept[taken].1;
+            if size > budget {
+                break;
+            }
+            budget -= size;
+            taken += 1;
+        }
+        removed.extend(self.kept.drain(..taken));
+        for (_, size) in &removed {
+            self.bytes -= size;
+        }
+        self.prev_min = self.min_kept.saturating_sub(taken);
+        self.min_kept = self.kept.len();
+        self.window_frame = frame;
+        removed
     }
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
@@ -6521,8 +6625,18 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     // 2026-12-17. Under pressure release at most four idle chunks per
     // return. Move COM drops out of the pool lock along with normal drops.
     let limit = trial_idle_limit();
+    let cold = bind_spare_trim().then(|| (crate::frame::current(), trim_pressure()));
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((frame, level)) = cold {
+            for (chunk, size) in spare.trim_cold(frame, level) {
+                for index in [1, 3] {
+                    ALIVE[index].fetch_sub(1, Ordering::Relaxed);
+                    ALIVE[index + 1].fetch_sub(size, Ordering::Relaxed);
+                }
+                freed.push(chunk);
+            }
+        }
         for _ in 0..4 {
             if spare.bytes <= limit { break; }
             let Some((chunk, size)) = spare.kept.pop() else { break };
@@ -16853,6 +16967,20 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COMMON,
             )]);
         }
+    }
+
+    /// The bytes of the list's clamped indirect-argument buffer (0: none).
+    pub(crate) fn indirect_bytes(&self) -> u64 {
+        self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(_, cap)| *cap)
+    }
+
+    /// Takes the list's indirect-argument buffer if it is larger than `hot`
+    /// bytes, for the caller to free outside its locks; the next clamp makes
+    /// a buffer again. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later),
+    /// f226c2b (idle indirect trims).
+    pub(crate) fn take_oversized_indirect(&self, hot: u64) -> Option<(ID3D12Resource, u64)> {
+        let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|(_, cap)| *cap > hot) { slot.take() } else { None }
     }
 
     /// A device-local unordered-access buffer of at least `size` bytes for

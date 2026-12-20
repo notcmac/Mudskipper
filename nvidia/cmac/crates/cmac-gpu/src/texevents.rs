@@ -1142,27 +1142,64 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
+/// How many texture threads read the queued uploads: `CMAC_TEXTURE_THREADS`
+/// (1 to 8), else 2 up to 16 logical processors and a sixth of them (3 or 4)
+/// above. From vodka (skuza-oss/vodka, GPL-3.0-or-later) `texture_threads`
+/// and `mips::pool_workers`, ported with 0.8.1's reader sharding (2026-12-20).
+fn texture_threads(logical: usize, setting: Option<&str>) -> usize {
+    setting
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|n| (1..=8).contains(n))
+        .unwrap_or(if logical <= 16 { 2 } else { (logical / 6).clamp(3, 4) })
+}
+
+/// The texture thread for an upload at `address`: a SplitMix64 finalizer on
+/// its page number, so aligned strides spread across the threads while every
+/// event for a page keeps the same thread (and its order). From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later), f95c0ab, after ending3729's
+/// vodka-rdna #99.
+fn shard_index(address: u64, count: usize) -> usize {
+    if count <= 1 {
+        return 0;
+    }
+    let mut x = address >> 12;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) as usize % count
+}
+
+/// Hands `late` to its texture thread ([`shard_index`]), the threads started
+/// at the first one ([`texture_threads`]). Without a thread the drain reads it.
 fn send_late(late: &Arc<Late>) {
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
-    let thread = THREAD.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
-            }
-        };
-        match std::thread::Builder::new().name("cmac-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
+    type Senders = Vec<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>;
+    static THREADS: OnceLock<Senders> = OnceLock::new();
+    let threads = THREADS.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(8, std::num::NonZeroUsize::get);
+        let count = texture_threads(logical, std::env::var("CMAC_TEXTURE_THREADS").ok().as_deref());
+        let mut senders = Vec::with_capacity(count);
+        for i in 0..count {
+            let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
+            let work = move || {
+                crate::host::frame_thread();
+                for late in receive {
+                    read_late(&late, false);
+                }
+            };
+            let name = if i == 0 { "cmac-textures".to_owned() } else { format!("cmac-textures-{i}") };
+            match std::thread::Builder::new().name(name).spawn(work) {
+                Ok(_) => senders.push(Mutex::new(send)),
+                Err(e) => tracing::warn!("texture events: texture thread {i} not started: {e}"),
             }
         }
+        if senders.is_empty() {
+            tracing::warn!("texture events: no texture thread, the drains read the textures' bytes");
+        } else {
+            tracing::info!(threads = senders.len(), "texture events: texture threads (CMAC_TEXTURE_THREADS)");
+        }
+        senders
     });
-    if let Some(send) = thread {
+    // Routed over the threads that started only.
+    if let Some(send) = threads.get(shard_index(late.address, threads.len())) {
         let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
     }
 }
@@ -1686,13 +1723,71 @@ const WATCH_FRAMES: u64 = 8;
 /// Textures looked at in one pass, at most.
 const WATCH_MOST: usize = 256;
 
-/// The starts of the entries whose last read lacked levels ([`filled_watch`]).
-static LACKING: Mutex<std::collections::BTreeSet<u64>> = Mutex::new(std::collections::BTreeSet::new());
+/// A watch of an entry whose last read lacked levels: the serial names the
+/// registry's event, the generation the exact read (a refill can arm the
+/// same entry again while a pass looks at its pages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Watch {
+    serial: u64,
+    generation: u64,
+}
+
+/// The watched entries, by start, and where the last pass stopped: each pass
+/// takes the next [`WATCH_MOST`] after it, wrapping, so every watch is
+/// looked at within one rotation (before, the first 256 by address were the
+/// only ones ever looked at). From vodka 0.8.1 (skuza-oss/vodka,
+/// GPL-3.0-or-later), f5377c8 (rotating texture checks).
+struct Watches {
+    entries: BTreeMap<u64, Watch>,
+    generation: u64,
+    after: u64,
+}
+
+impl Watches {
+    const fn new() -> Self {
+        Self { entries: BTreeMap::new(), generation: 0, after: u64::MAX }
+    }
+
+    fn arm(&mut self, address: u64, serial: u64) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.insert(address, Watch { serial, generation: self.generation });
+    }
+
+    fn batch(&mut self) -> Vec<(u64, Watch)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let batch: Vec<_> = self
+            .entries
+            .range((Excluded(self.after), Unbounded))
+            .chain(self.entries.range(..=self.after))
+            .take(WATCH_MOST)
+            .map(|(&address, &watch)| (address, watch))
+            .collect();
+        if let Some(&(last, _)) = batch.last() {
+            self.after = last;
+        }
+        batch
+    }
+
+    fn finish(&mut self, address: u64, watch: Watch) {
+        if self.entries.get(&address) == Some(&watch) {
+            self.entries.remove(&address);
+        }
+    }
+
+    fn rearm_if(&mut self, address: u64, expected: Watch, serial: u64) {
+        if self.entries.get(&address) == Some(&expected) {
+            self.arm(address, serial);
+        }
+    }
+}
+
+/// The entries whose last read lacked levels ([`filled_watch`]).
+static LACKING: Mutex<Watches> = Mutex::new(Watches::new());
 /// Since the start: reads that lacked levels, slots made again for a change
 /// of the first level with bytes, reads again for levels come since.
 static FILLED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-fn lacking() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<u64>> {
+fn lacking() -> std::sync::MutexGuard<'static, Watches> {
     LACKING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -1707,7 +1802,15 @@ fn filled_read(late: &Late, before: u32) {
     let (held, end) = (late.shape.held, late.shape.base + late.shape.levels);
     let now = late.hosted.present.load(Relaxed);
     if now != held {
-        lacking().insert(late.address);
+        // Registry before the watches' lock. A cancelled read never replaces
+        // the watch of a new texture at the same address.
+        with_registry(|r| {
+            if let Some(e) = r.entries.get(&late.address)
+                && Arc::ptr_eq(&e.hosted, &late.hosted)
+            {
+                lacking().arm(late.address, e.serial);
+            }
+        });
         let n = FILLED[0].fetch_add(1, Relaxed) + 1;
         if n.is_power_of_two() {
             tracing::info!(
@@ -1731,6 +1834,13 @@ fn filled_read(late: &Late, before: u32) {
     with_queue(|q| q.remakes.extend(slots));
 }
 
+/// A watch reads again only a texture read before, with no read queued (the
+/// next drain reads it), whose levels there now start before its present
+/// ones; title memory is not looked at otherwise (vodka 0.8.1, f5377c8).
+fn retry_needed(present: u32, queued: u32, complete: impl FnOnce() -> u32) -> bool {
+    present != NEVER_READ && queued == 0 && complete() < present
+}
+
 /// Every [`WATCH_FRAMES`] frames (at a drain): the entries whose last read
 /// lacked levels are looked at again, and one with more levels there now
 /// is read again, as an event of the same view would ([`placed`]). From
@@ -1742,29 +1852,45 @@ fn filled_watch() {
     if frame < last + WATCH_FRAMES || LAST.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
-    let addresses: Vec<u64> = lacking().iter().copied().take(WATCH_MOST).collect();
+    let addresses = lacking().batch();
     let mut done = Vec::new();
-    for address in addresses {
-        let Some((shape, hosted)) = with_registry(|r| r.entries.get(&address).map(|e| (e.shape.clone(), e.hosted.clone())))
-        else {
-            done.push(address);
+    for (address, watch) in addresses {
+        let mut keep_watch = false;
+        let Some((shape, hosted)) = with_registry(|r| match r.entries.get(&address) {
+            Some(e) if e.serial == watch.serial => Some((e.shape.clone(), e.hosted.clone())),
+            Some(e) => {
+                // A refill bumped the serial before its read ended: armed
+                // again with the new serial while levels still lack.
+                let present = e.hosted.present.load(Relaxed);
+                if present != NEVER_READ && present != e.shape.held {
+                    lacking().rearm_if(address, watch, e.serial);
+                    keep_watch = true;
+                }
+                None
+            }
+            None => None,
+        }) else {
+            if !keep_watch {
+                done.push((address, watch));
+            }
             continue;
         };
         let present = hosted.present.load(Relaxed);
         if present == shape.held {
-            done.push(address);
+            done.push((address, watch));
             continue;
         }
         // (Not read yet, or a read queued: that read notes the levels.)
-        if present == NEVER_READ || hosted.queued.load(Relaxed) > 0 {
-            continue;
-        }
-        if complete_from(address, &shape) >= present {
+        if !retry_needed(present, hosted.queued.load(Relaxed), || complete_from(address, &shape)) {
             continue;
         }
         let _one = EVENT.lock().unwrap_or_else(|e| e.into_inner());
         with_registry(|r| {
-            if !r.entries.get(&address).is_some_and(|e| Arc::ptr_eq(&e.hosted, &hosted)) {
+            if !r.entries.get(&address).is_some_and(|e| e.serial == watch.serial && Arc::ptr_eq(&e.hosted, &hosted))
+                || hosted.queued.load(Relaxed) != 0
+                || hosted.present.load(Relaxed) != present
+                || lacking().entries.get(&address) != Some(&watch)
+            {
                 return;
             }
             FILLED[2].fetch_add(1, Relaxed);
@@ -1776,8 +1902,8 @@ fn filled_watch() {
     }
     if !done.is_empty() {
         let mut l = lacking();
-        for address in done {
-            l.remove(&address);
+        for (address, watch) in done {
+            l.finish(address, watch);
         }
     }
 }
@@ -5634,6 +5760,35 @@ fn record_last_set(player: usize, set: u32, frame: u64) -> Option<u32> {
 mod tests {
     use super::*;
 
+    /// vodka 0.8.1 (f95c0ab, vodka-rdna #99): a page keeps its thread, and
+    /// aligned strides spread across the threads.
+    #[test]
+    fn texture_shards_keep_a_page_and_spread_aligned_addresses() {
+        assert_eq!(texture_threads(12, None), 2);
+        assert_eq!(texture_threads(32, None), 4);
+        assert_eq!(texture_threads(18, None), 3);
+        assert_eq!(texture_threads(12, Some(" 6 ")), 6);
+        for invalid in ["0", "9", "bogus"] {
+            assert_eq!(texture_threads(12, Some(invalid)), 2);
+        }
+        assert_eq!(shard_index(u64::MAX, 0), 0);
+        assert_eq!(shard_index(u64::MAX, 8), 1);
+        for count in 1..=8 {
+            for page in [0, 0x1000, 0x1000_0000, 1 << 48, u64::MAX & !0xfff] {
+                let index = shard_index(page, count);
+                assert!(index < count);
+                assert_eq!(shard_index(page + 0xfff, count), index);
+            }
+        }
+        for expected in [&[10, 6][..], &[6, 5, 5], &[6, 2, 4, 4], &[0, 1, 2, 2, 6, 1, 2, 2]] {
+            let mut hits = vec![0; expected.len()];
+            for i in 0..16 {
+                hits[shard_index(0x1000_0000 + i * 0x1_0000, expected.len())] += 1;
+            }
+            assert_eq!(hits, expected);
+        }
+    }
+
     // Upstream #3732's tests (ZerefDragnee1l, d23c56e4 and f090aee3; ported 2026-12-10).
 
     /// A read released after it reserved, across a drain and a new
@@ -5818,7 +5973,58 @@ mod slots_showing_batch_tests {
 #[cfg(test)]
 mod filled_tests {
     use super::shown_from_levels;
-    use super::{NEVER_READ, NONE_THERE};
+    use super::{NEVER_READ, NONE_THERE, WATCH_MOST, Watches, retry_needed};
+
+    /// vodka 0.8.1 (f5377c8): every watch is looked at within one rotation.
+    #[test]
+    fn every_watch_is_polled_within_one_rotation() {
+        assert!(!retry_needed(NEVER_READ, 0, || unreachable!()));
+        assert!(!retry_needed(1, 1, || unreachable!()));
+        assert!(retry_needed(1, 0, || 0));
+        assert!(!retry_needed(1, 0, || 1));
+        for n in [257usize, 513] {
+            let mut watches = Watches::new();
+            for i in 1..=n as u64 {
+                watches.arm(i, i);
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..n.div_ceil(WATCH_MOST) {
+                let batch = watches.batch();
+                let unique: std::collections::BTreeSet<_> = batch.iter().map(|p| p.0).collect();
+                assert_eq!((unique.len(), batch.len()), (WATCH_MOST, WATCH_MOST));
+                seen.extend(unique);
+            }
+            assert_eq!(seen.len(), n);
+        }
+    }
+
+    #[test]
+    fn a_stale_finish_or_rearm_never_drops_a_newer_watch() {
+        let mut watches = Watches::new();
+        watches.arm(0, 1);
+        watches.arm(u64::MAX, 2);
+        let batch = watches.batch();
+        assert_eq!(batch.len(), 2);
+        watches.finish(0, batch[0].1);
+        assert!(!watches.entries.contains_key(&0));
+        watches.arm(0, 3);
+        watches.arm(u64::MAX, 2);
+        for (address, old) in batch {
+            watches.finish(address, old);
+        }
+        assert_eq!(watches.entries[&0].serial, 3);
+        assert_eq!(watches.entries[&u64::MAX].serial, 2);
+        let original = watches.entries[&0];
+        watches.rearm_if(0, original, 4);
+        let updated = watches.entries[&0];
+        assert_eq!(updated.serial, 4);
+        watches.finish(0, original);
+        assert_eq!(watches.entries.get(&0), Some(&updated));
+        watches.arm(0, 5);
+        let newer = watches.entries[&0];
+        watches.rearm_if(0, original, 6);
+        assert_eq!(watches.entries.get(&0), Some(&newer));
+    }
 
     #[test]
     fn views_start_at_the_first_level_with_bytes() {
