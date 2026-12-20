@@ -313,9 +313,14 @@ pub fn status() -> String {
     // `CMAC_XESS_FG`): the menu's frame generation rows wait for a run without it. (From larp-amd
     // d4dbf22, 2026-12-10; its English lines made locale texts here.)
     if crate::xefg::presents() {
-        return match crate::xefg::status() {
+        let said = match crate::xefg::status() {
             Some((version, shown)) => cmac_core::i18n::format("status.fg_xess_active", &[&version, &shown]),
             None => cmac_core::i18n::text("status.fg_xess_waiting").to_owned(),
+        };
+        // The multiplier Intel capped it to, where lower than asked (vodka 0.8.1 0e53bc9).
+        return match crate::xefg::capped() {
+            Some((asked, cap)) => format!("{said} {}", cmac_core::i18n::format("status.fg_xess_capped", &[&asked, &cap])),
+            None => said,
         };
     }
     let asked = asked();
