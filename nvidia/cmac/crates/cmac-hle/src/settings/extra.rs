@@ -44,7 +44,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "vehicle_auto_center",
         store: Store::VehicleAutoCenter,
-        values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
+        values: &[("1", "menu.choice.on"), ("auto", "After a pause"), ("0", "menu.choice.off")],
         first: None,
     },
     Start {
@@ -58,14 +58,14 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "controls",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
+        values: &[("auto", "Last used"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
         first: Some("CMAC_CONTROLS"),
     },
     Start {
         key: "prompts",
         store: Store::Menu,
         // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
+        values: &[("auto", "Your controller"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
         first: Some("CMAC_PROMPTS"),
     },
     Start {
@@ -234,7 +234,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "fsr_version",
         store: Store::Menu,
-        values: &[("", "menu.choice.auto"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
+        values: &[("", "Best for this card"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
         first: Some("CMAC_FSR_VERSION"),
     },
     // 2026-12-18: expose installed XeSS FG via its existing startup switch.

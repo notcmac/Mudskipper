@@ -102,7 +102,6 @@ pub(in super::super) struct KeyRow {
 const OFF_ON: &[(&str, &str)] = &[("", "launcher.value.off"), ("1", "launcher.value.on")];
 const ON_OFF: &[(&str, &str)] = &[("", "launcher.value.on"), ("0", "launcher.value.off")];
 const DENSITY: &[(&str, &str)] = &[
-    ("", "menu.choice.auto"),
     ("0", "0%"),
     ("0.1", "10%"),
     ("0.25", "25%"),
@@ -111,7 +110,7 @@ const DENSITY: &[(&str, &str)] = &[
     ("0.65", "65%"),
     ("0.75", "75%"),
     ("0.85", "85%"),
-    ("1", "100%"),
+    ("", "100%"),
     ("1.25", "125%"),
     ("1.5", "150%"),
 ];
@@ -127,7 +126,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         key: "CMAC_TEXTURE_DETAIL",
         label: "setting.texture_quality.label",
         help: "How sharp textures are. Lower uses less video memory.",
-        values: &[("", "menu.choice.auto"), ("0", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
+        values: &[("", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
     },
     // (2026-12-19: every step cmac's F1 offers, `cmac-game` `DRAW_SCALE` and
     // `DENSITY_SCALE`, as vodka 0.8.1's launcher offers its definitions' all.)
@@ -136,7 +135,6 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         label: "Draw distance",
         help: "How far objects and grass keep their detail. Below 100% the game also hides more small objects.",
         values: &[
-            ("", "menu.choice.auto"),
             ("0.2", "20%"),
             ("0.3", "30%"),
             ("0.4", "40%"),
@@ -145,7 +143,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
             ("0.7", "70%"),
             ("0.8", "80%"),
             ("0.9", "90%"),
-            ("1", "100%"),
+            ("", "100%"),
             ("1.25", "125%"),
             ("1.5", "150%"),
         ],
@@ -163,13 +161,13 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
     KeyRow { key: "CMAC_NO_TEARING", label: "Allow tearing", help: "Lower input delay. Turn it off if the screen tears.", values: &[("", "launcher.value.on"), ("1", "launcher.value.off")] },
     KeyRow { key: "CMAC_D3D12_DRED", label: "GPU crash details", help: "Logs extra crash details for bug reports. Slightly lowers the frame rate.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
-    KeyRow { key: "CMAC_DUALSENSE", label: "PlayStation input", help: "Auto works for most pads. Try SDL if yours is not found.", values: &[("", "menu.choice.auto"), ("0", "SDL")] },
+    KeyRow { key: "CMAC_DUALSENSE", label: "PlayStation input", help: "DualSense works for most pads. Try SDL if yours is not found.", values: &[("", "DualSense"), ("0", "SDL")] },
     KeyRow {
         key: "CMAC_GAME_LANGUAGE",
         label: "launcher.hub.game_language",
         help: "The game's own language, text and speech.",
         values: &[
-            ("", "menu.choice.auto"),
+            ("", "Windows"),
             ("en", "English"),
             ("de", "Deutsch"),
             ("es", "Espa\u{f1}ol"),
@@ -190,14 +188,14 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         key: "CMAC_PROMPTS",
         label: "launcher.hub.prompts",
         help: "The button pictures the game shows.",
-        values: &[("", "menu.choice.auto"), ("keys", "look.prompts.keys"), ("xbox", "Xbox"), ("playstation", "PlayStation")],
+        values: &[("", "Your controller"), ("keys", "look.prompts.keys"), ("xbox", "Xbox"), ("playstation", "PlayStation")],
     },
-    KeyRow { key: "MUD_PROMPTS", label: "launcher.hub.prompts", help: "The button pictures the game shows.", values: &[("", "menu.choice.auto"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
+    KeyRow { key: "MUD_PROMPTS", label: "launcher.hub.prompts", help: "The button pictures the game shows.", values: &[("", "Your controller"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
     KeyRow {
         key: "CMAC_DS_TRIGGER_STRENGTH",
         label: "look.start.ds_trigger_strength.label",
         help: "How hard a DualSense's triggers push back.",
-        values: &[("", "menu.choice.auto"), ("strong", "look.intensity.strong"), ("medium", "look.intensity.medium"), ("weak", "look.intensity.weak"), ("off", "launcher.value.off")],
+        values: &[("", "look.intensity.strong"), ("medium", "look.intensity.medium"), ("weak", "look.intensity.weak"), ("off", "launcher.value.off")],
     },
     KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "A DualSense's triggers push back.", values: ON_OFF },
     KeyRow {
@@ -205,8 +203,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         label: "look.start.ds_lightbar.label",
         help: "The colour of a DualSense's light bar.",
         values: &[
-            ("", "menu.choice.auto"),
-            ("dynamic", "look.lightbar.dynamic"),
+            ("", "look.lightbar.dynamic"),
             ("off", LIGHTBAR[5]),
             ("blue", LIGHTBAR[0]),
             ("red", LIGHTBAR[1]),
@@ -219,7 +216,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         key: "MUD_DS_LIGHTBAR",
         label: "look.start.ds_lightbar.label",
         help: "The colour of a DualSense's light bar.",
-        values: &[("", "menu.choice.auto"), ("000000", LIGHTBAR[5]), ("0000ff", LIGHTBAR[0]), ("red", LIGHTBAR[1]), ("amber", LIGHTBAR[2]), ("magenta", LIGHTBAR[3]), ("white", LIGHTBAR[4])],
+        values: &[("", "look.lightbar.dynamic"), ("000000", LIGHTBAR[5]), ("0000ff", LIGHTBAR[0]), ("red", LIGHTBAR[1]), ("amber", LIGHTBAR[2]), ("magenta", LIGHTBAR[3]), ("white", LIGHTBAR[4])],
     },
     KeyRow { key: "CMAC_DS_HAPTICS", label: "DualSense haptics", help: "Rumble through a DualSense's own haptics.", values: ON_OFF },
     KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "Writes a dump file when the game crashes, for a bug report.", values: ON_OFF },
@@ -227,14 +224,14 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_DLSS_PRESET",
         label: "DLSS preset",
-        help: "Changes how DLSS rebuilds the picture. Leave it on Auto if unsure.",
-        values: &[("", "menu.choice.auto"), ("M", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
+        help: "Changes how DLSS rebuilds the picture. Leave it on M if unsure.",
+        values: &[("", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
     },
-    KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "menu.choice.auto"), ("rcas", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
-    KeyRow { key: "CMAC_MIP_BIAS", label: "Texture sharpness", help: "Sharper textures at a distance, at some cost to shimmer.", values: &[("", "menu.value.default"), ("auto", "menu.choice.auto"), ("-0.5", "\u{2212}0.5"), ("-1", "\u{2212}1")] },
-    KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "menu.choice.auto"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
-    KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "menu.choice.auto"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
-    KeyRow { key: "CMAC_DSTORAGE_CACHE_GB", label: "Load cache size", help: "Disk space kept for decoded game data between runs.", values: &[("", "menu.choice.auto"), ("2", "2 GB"), ("4", "4 GB"), ("8", "8 GB"), ("16", "16 GB")] },
+    KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
+    KeyRow { key: "CMAC_MIP_BIAS", label: "Texture sharpness", help: "Sharper textures at a distance, at some cost to shimmer.", values: &[("", "menu.value.default"), ("auto", "Match upscaler"), ("-0.5", "\u{2212}0.5"), ("-1", "\u{2212}1")] },
+    KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "By processor"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
+    KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "By card"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
+    KeyRow { key: "CMAC_DSTORAGE_CACHE_GB", label: "Load cache size", help: "Disk space kept for decoded game data between runs.", values: &[("2", "2 GB"), ("4", "4 GB"), ("8", "8 GB"), ("16", "16 GB"), ("", "256 GB")] },
     // (`CMAC_MFG_UNLOCKER`'s typed row left on 2026-12-19 for the unlocker's
     // own row, `What::MfgUnlocker`: CMAC looked only for `mfg\winmm.dll`, so
     // Ready Check's copy was never loaded.)
@@ -469,8 +466,10 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
         Id::Ini(key) => {
             let Some(f) = experimental::field(key) else { return (Vec::new(), 0) };
             let kept = profiles::extra(c, &format!("{}{key}", experimental::PREFIX)).unwrap_or("").to_ascii_lowercase();
-            let at = f.values.iter().position(|v| *v == kept).map_or(0, |n| n + 1);
-            (std::iter::once(t("menu.choice.auto").to_owned()).chain(f.values.iter().map(|v| (*v).to_owned())).collect(), at)
+            // No Auto (2026-12-20, the owner: "remove auto on all the settings"): not set
+            // shows what F1 holds now ([`ini_shown`]).
+            let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key));
+            (f.values.iter().map(|v| (*v).to_owned()).collect(), at)
         }
         Id::Start(key) => {
             let values = experimental::STARTS.iter().find(|(k, _)| *k == key).map_or(&[][..], |(_, v)| v);
@@ -493,6 +492,7 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
 pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
     match id {
         Id::Row(_) => options(id, defaults).1,
+        Id::Ini(key) => ini_shown(key),
         // (Not set: the engine's own; the launcher's own, off.)
         _ => 0,
     }
@@ -525,7 +525,8 @@ pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
             }
         }
         Id::Ini(key) => {
-            let value = experimental::field(key).and_then(|f| n.checked_sub(1).and_then(|n| f.values.get(n))).copied().unwrap_or("");
+            // (What F1 holds already is no choice of the launcher's: not set.)
+            let value = if n == ini_shown(key) { "" } else { experimental::field(key).and_then(|f| f.values.get(n)).copied().unwrap_or("") };
             profiles::set(c, &format!("{}{key}", experimental::PREFIX), value);
         }
         Id::Start(key) => {
@@ -908,4 +909,14 @@ mod tests {
         assert!(changed.extra.contains("MUD_KEEP=1"), "{}", changed.extra);
         assert!(!changed.extra.contains("ini.") && !changed.extra.contains("CMAC_VSYNC"), "{}", changed.extra);
     }
+}
+
+/// Where an F1 row the launcher has no value for stands: what cmac's settings file
+/// holds for `key` now, else the first value (2026-12-20: no Auto row).
+fn ini_shown(key: &str) -> usize {
+    let Some(f) = experimental::field(key) else { return 0 };
+    if cfg!(test) {
+        return 0;
+    }
+    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or(0)
 }

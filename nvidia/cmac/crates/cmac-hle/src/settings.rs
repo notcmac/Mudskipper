@@ -652,7 +652,9 @@ fn display_choice(target: Target, text: &str) -> String {
         "full" => Some("menu.choice.full"),
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
-        "auto" => Some("menu.choice.auto"),
+        // No "Auto" shown (2026-12-20, the owner: "remove auto on all the settings"): the one
+        // F1 choice with this word, performance alerts, says what it does.
+        "auto" => return "When needed".to_owned(),
         "always" => Some("menu.choice.always"),
         // The upscaler's and frame generator's choices showed as typed
         // ("dlss", "mvfg"): names now, the same in every language, and the

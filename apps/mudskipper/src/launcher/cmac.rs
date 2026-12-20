@@ -1767,6 +1767,21 @@ fn cap_of_rate(rate: &str) -> Option<String> {
     Some(if r == 0.0 { super::choices::UNCAPPED.to_owned() } else { format!("{:.3}", 1000.0 / r) })
 }
 
+/// What F1 holds for `key` in cmac's settings file, for the launcher's F1 rows
+/// that have no value of their own (2026-12-20: no Auto row). The file is read at
+/// most every two seconds: the page asks at every paint.
+pub(crate) fn menu_value(key: &str) -> Option<String> {
+    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+    let mut kept = TEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
+        let text = super::home()
+            .ok()
+            .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f).ok()))
+            .unwrap_or_default();
+        *kept = Some((std::time::Instant::now(), text));
+    }
+    kept.as_ref().and_then(|(_, text)| ini_value(text, key))
+}
 /// `key`'s value in `text` (cmac's settings file: `key = value` lines in
 /// sections, `;` and `#` comments), trimmed; none without the key
 /// (2026-12-11, [`follow_menu`]).
