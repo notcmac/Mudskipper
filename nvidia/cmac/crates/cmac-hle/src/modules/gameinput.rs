@@ -1407,10 +1407,18 @@ impl State {
 /// the launcher), so SDL always won. `CMAC_DS_TRIGGERS=0` (or
 /// `CMAC_DUALSENSE=0`) keeps SDL for such a pad, as before.
 fn host() -> Box<dyn Source> {
+    // 2026-12-20: whether or not a PlayStation pad is connected yet. Chosen once,
+    // at the start, SDL held a DualSense plugged in after it for the whole run,
+    // and the triggers stayed dead (the owner: "TRIGGER HAPTICS ARE OFF AGAIN ...
+    // they should alwasy be on"; the 18:07 run's pad came 70 s in). Our reader
+    // scans for pads every `SCAN` and reads Xbox pads through XInput; a pad only
+    // SDL knows (Switch, generic) wants `CMAC_DUALSENSE=0`, the launcher's
+    // "PlayStation input: SDL".
     #[cfg(windows)]
-    if playstation::hooks_enabled() && playstation::present() {
+    if playstation::hooks_enabled() {
         tracing::info!(
-            "host pads: a PlayStation pad is connected: read from HID for its adaptive triggers and light bar, not SDL (CMAC_DS_TRIGGERS=0 uses SDL)"
+            connected = playstation::present(),
+            "host pads: PlayStation pads are read from HID for their adaptive triggers and light bar, not SDL, also when plugged in later (CMAC_DS_TRIGGERS=0 uses SDL)"
         );
         return Box::new(host::Host::default());
     }
