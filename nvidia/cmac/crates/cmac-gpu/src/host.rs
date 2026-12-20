@@ -23030,8 +23030,8 @@ impl Host {
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
-            // Frame Warp's path under frame generation is not ported (vodka's
-            // `streamline_frame` warp): it pauses, and F1 says why.
+            // Frame Warp does not warp under the layer's own (FSR-style)
+            // frame generation, as in vodka 0.8.1: it pauses, and F1 says why.
             crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
             p.meter.frame(p.hwnd);
             return Some(false);
@@ -23070,15 +23070,60 @@ impl Host {
             // Reflex 2 Frame Warp's direct path (vodka 0.8.1, skuza-oss/vodka,
             // GPL-3.0-or-later; 2026-12-19): the HUD-less picture turned toward the
             // newest mouse or stick aim, before the interface planes go over it
-            // unwarped. Not under frame generation (Streamline's or Intel's), nor
-            // when the picture is drawn scaled to the window.
+            // unwarped. Not under Intel's frame generation, nor when the picture
+            // is drawn scaled to the window. Under Streamline's DLSS-G the warp
+            // goes into the picture DLSS-G generates from, with the distortion
+            // field tagged beside the frame's inputs (vodka 0.8.1's
+            // `streamline_frame` path, adapted to `crate::slfg`; 2026-12-20).
             let warped = if crate::framewarp::active() {
-                if (streamline && crate::dlssfg::asked() != 0) || crate::xefg::presents() {
+                let dlssg = streamline && crate::dlssfg::asked() != 0;
+                if crate::xefg::presents() {
                     crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
                     None
                 } else if !whole {
                     crate::framewarp::note(crate::framewarp::WarpState::Stretched);
                     None
+                } else if dlssg {
+                    let refused = crate::slfg::field_refused();
+                    match crate::framewarp::generation_path(refused) {
+                        None => {
+                            crate::framewarp::note(if refused {
+                                crate::framewarp::WarpState::FieldRefused
+                            } else {
+                                crate::framewarp::WarpState::BlockedByFg
+                            });
+                            None
+                        }
+                        Some(path) => crate::dlssfg::peek_for_framewarp().and_then(|(inputs, mvec_scale)| {
+                            let mut work = crate::framewarp::WarpWork::default();
+                            let target = crate::framewarp::record_warp(
+                                self,
+                                list,
+                                shown,
+                                [width, height],
+                                format,
+                                &inputs,
+                                path,
+                                &mut work,
+                            );
+                            let field = (path == crate::framewarp::WarpPath::RotationField)
+                                .then(|| {
+                                    crate::slfg::record_field(
+                                        &self.device,
+                                        list,
+                                        [width, height],
+                                        &inputs.view,
+                                        target.as_ref(),
+                                        mvec_scale,
+                                    )
+                                })
+                                .flatten();
+                            let use_it = crate::framewarp::use_warped_picture(path, target.is_some(), field.is_some());
+                            let output = work.output.clone().filter(|_| use_it);
+                            copy.hold(Box::new((inputs.depth, work, field)));
+                            output
+                        }),
+                    }
                 } else {
                     crate::dlssfg::take_for_framewarp().and_then(|inputs| {
                         let mut work = crate::framewarp::WarpWork::default();
