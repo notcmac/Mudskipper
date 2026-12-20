@@ -411,6 +411,7 @@ impl Pending {
             // start and at a later make alike; `super::prebind`, from vodka v0.7.7, 2026-12-18.)
             if let Some(p) = made.as_ref() {
                 super::prebind::record(p);
+                index_pipeline_name(&p.name);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -2796,6 +2797,22 @@ fn until_made(p: &Pending, left: Duration) {
 /// gets the one queued or made already, and so does a second creation of
 /// the same.
 static SHARED: Mutex<Option<HashMap<PipelineKey, Arc<Pending>>>> = Mutex::new(None);
+
+/// 2026-12-20. The names of made pipelines by [`super::pipeline_id`], for a
+/// list's reports: a weak entry keeps the address's identity and no
+/// pipeline. Indexed before the pipeline is published. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) 8af762a.
+static PIPELINE_NAMES: Mutex<Option<HashMap<u64, std::sync::Weak<str>>>> = Mutex::new(None);
+
+fn index_pipeline_name(name: &Arc<str>) {
+    let mut names = PIPELINE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    names.get_or_insert_with(HashMap::new).insert(super::pipeline_id(name), Arc::downgrade(name));
+}
+
+/// A report's lookup: never waits behind a make.
+pub(super) fn pipeline_name(id: u64) -> Option<Arc<str>> {
+    PIPELINE_NAMES.try_lock().ok()?.as_ref()?.get(&id)?.upgrade()
+}
 
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {

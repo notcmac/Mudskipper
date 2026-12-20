@@ -5247,6 +5247,52 @@ fn list_touched() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_LIST_TOUCHED", "a list's reset passes over what its recording never locked")
 }
 
+/// The pipelines a list binds, by id ([`crate::pipeline::pipeline_id`]),
+/// one u64 a bind; layers of ours (not made pipelines) kept apart at their
+/// places. Names are looked up only for a report. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab (2026-12-20).
+#[derive(Default)]
+struct PipelineIds {
+    ids: Vec<u64>,
+    labels: Vec<(usize, &'static str)>,
+}
+
+impl PipelineIds {
+    #[inline]
+    fn used(&mut self, name: &std::sync::Arc<str>) {
+        self.ids.push(crate::pipeline::pipeline_id(name));
+    }
+
+    fn used_static(&mut self, name: &'static str) {
+        if !self.labels.iter().any(|&(_, l)| l == name) {
+            let at = self.ids.len() + self.labels.len();
+            self.labels.push((at, name));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.labels.clear();
+    }
+
+    /// In bind order, a name unavailable when its pipeline is gone.
+    fn resolve(&self, mut lookup: impl FnMut(u64) -> Option<std::sync::Arc<str>>) -> Vec<std::sync::Arc<str>> {
+        let mut names = Vec::with_capacity(self.ids.len() + self.labels.len());
+        for &id in &self.ids {
+            names.push(lookup(id).unwrap_or_else(|| "unavailable".into()));
+        }
+        for &(at, label) in &self.labels {
+            names.insert(at.min(names.len()), label.into());
+        }
+        names
+    }
+
+    /// The set the reports showed before: sorted, each once.
+    fn names(&self) -> std::collections::BTreeSet<String> {
+        self.resolve(crate::pipeline::pipeline_name).iter().map(|n| n.to_string()).collect()
+    }
+}
+
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf, its `HostList`
 /// dirty mask, by another means: a lock of a list's that notes it was
 /// taken, so that [`HostList::clear`] passes over what a recording never
@@ -5421,7 +5467,7 @@ pub(crate) struct HostList {
     /// list's is `None` once given back: it holds nothing to run then.
     leases: Mutex<[Option<crate::allocators::Lease>; 3]>,
     /// The pipelines the list binds, for reports of slow submissions.
-    pipelines: Touched<std::collections::BTreeSet<String>>,
+    pipelines: Touched<PipelineIds>,
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted, and after
     /// it what the clamp notes about mesh records. In memory the CPU maps.
@@ -9250,7 +9296,7 @@ fn say_blocked_copy(list: &HostList, dst: usize, src: usize, len: usize, by_copy
         .filter(|&&(_, a, b)| a < src + len && src < b || a < dst + len && dst < b)
         .map(|&(o, a, b)| format!("{a:#x}..{b:#x} by {o:#x}"))
         .collect();
-    let pipelines: Vec<String> = list.pipelines.lock().unwrap_or_else(|e| e.into_inner()).iter().take(4).cloned().collect();
+    let pipelines: Vec<String> = list.pipeline_names().into_iter().take(4).collect();
     tracing::debug!(
         dst = format_args!("{dst:#x}"),
         src = format_args!("{src:#x}"),
@@ -15174,7 +15220,7 @@ impl Host {
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
                 .iter()
-                .flat_map(|l| l.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flat_map(|l| l.pipeline_names())
                 .collect();
             let text = format!("{} lists, pipelines {pipelines:?}", runs.len());
             text.chars().take(1200).collect()
@@ -15183,7 +15229,7 @@ impl Host {
         if gpu > std::time::Duration::from_millis(250) {
             let pipelines: std::collections::BTreeSet<String> = runs
                 .iter()
-                .flat_map(|l| l.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flat_map(|l| l.pipeline_names())
                 .collect();
             tracing::warn!(ms = gpu.as_millis(), lists = runs.len(), ?pipelines, "host submission: slow, over 250 ms");
         }
@@ -15192,7 +15238,7 @@ impl Host {
             // Flights sent ahead were settled before this submission was
             // sent: the card stood in one of these lists.
             for (n, run) in runs.iter().enumerate() {
-                let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let pipelines = run.pipeline_names();
                 tracing::error!("the submission at the removal, list {n} of {}: pipelines {pipelines:?}", runs.len());
             }
             fail(format_args!(
@@ -15395,7 +15441,7 @@ impl Host {
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
                     } else if let Some(r) = run {
-                        let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+                        let pipelines = r.pipeline_names();
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
                     }
                 }
@@ -16383,12 +16429,22 @@ impl HostList {
             && self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    /// Notes a pipeline the list binds.
-    pub(crate) fn used_pipeline(&self, name: &str) {
-        let mut pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
-        if !pipelines.contains(name) {
-            pipelines.insert(name.to_owned());
-        }
+    /// Notes a pipeline the list binds: its id alone, its name looked up
+    /// only for a report (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
+    /// ab4dbab, 2026-12-20).
+    pub(crate) fn used_pipeline(&self, name: &std::sync::Arc<str>) {
+        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).used(name);
+    }
+
+    /// Notes a layer of ours the list records, in its place among the
+    /// pipelines; once a list.
+    pub(crate) fn used_pipeline_static(&self, name: &'static str) {
+        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).used_static(name);
+    }
+
+    /// The names of the pipelines the list binds, for a report.
+    fn pipeline_names(&self) -> std::collections::BTreeSet<String> {
+        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).names()
     }
 
     fn deferred(&self) -> std::sync::MutexGuard<'_, Deferred> {
@@ -17914,7 +17970,7 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
         let _ = (i, noted);
         for (k, &n) in f.order.iter().enumerate() {
             let Some(list) = f.lists.get(n).map(crate::list::Detached::host) else { continue };
-            let pipelines = list.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let pipelines = list.pipeline_names();
             #[cfg(feature = "diagnostics")]
             let notes = list.notes.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(feature = "diagnostics")]
@@ -17974,7 +18030,7 @@ fn unfinished_flights() {
 fn say_unfinished(held: &[&HostList], submission: u64) {
     tracing::warn!(lists = held.len(), submission, "host submission: not finished after 5 s; its lists follow");
     for (n, run) in held.iter().enumerate() {
-        let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pipelines = run.pipeline_names();
         let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
         tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
         // (all of them: the one the card stopped in may be the
@@ -26601,6 +26657,37 @@ fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() ->
     }
 }
 
+#[cfg(test)]
+mod pipeline_ids_tests {
+    use super::PipelineIds;
+    use std::sync::Arc;
+
+    // From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab.
+    #[test]
+    fn pipeline_ids_resolve_only_for_reports_and_keep_static_label_positions() {
+        let a: Arc<str> = "[vertex abc]".into();
+        let b: Arc<str> = "[compute def]".into();
+        let mut held = PipelineIds::default();
+        held.used(&a);
+        held.used_static("[layer: first]");
+        held.used_static("[layer: second]");
+        held.used(&b);
+        held.used_static("[layer: first]");
+        assert_eq!((Arc::strong_count(&a), Arc::strong_count(&b)), (1, 1));
+        let ids = [crate::pipeline::pipeline_id(&a), crate::pipeline::pipeline_id(&b)];
+        assert_eq!(held.ids, ids);
+        let resolved = held.resolve(|id| (id == ids[0]).then(|| a.clone()));
+        assert!(Arc::ptr_eq(&resolved[0], &a));
+        assert_eq!(
+            resolved.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            ["[vertex abc]", "[layer: first]", "[layer: second]", "unavailable"]
+        );
+        // These names never entered the index of made pipelines.
+        assert!(held.names().contains("unavailable"));
+        held.clear();
+        assert!(held.names().is_empty());
+    }
+}
 #[cfg(test)]
 mod graphics_queue_lock_tests {
     use super::with_graphics_lock_for;

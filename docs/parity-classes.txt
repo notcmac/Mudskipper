@@ -1702,6 +1702,7 @@ CMAC_DRIVER_WARM engine-specific: prefetch mapped driver cache views (2026-12-17
 CMAC_PREP_TIMELINE engine-specific: stage history for slow submissions (2026-12-17)
 CMAC_TRIAL_STAGED engine-specific: bounded buffer table memo (2026-12-17)
 CMAC_TRIAL_TABLES engine-specific: exact transient descriptor reuse (2026-12-17)
+CMAC_COMPACT_TRANSIENT_CACHE engine-specific: CMAC_TRIAL_TABLES keeps its transient lists in one compact slab, on unless 0 (cmac-gpu draw.rs, vodka 0.8.1 bd4b7c7's LARP_COMPACT_TRANSIENT_CACHE); cmac only (2026-12-20)
 CMAC_TRIAL_TRANSLATE engine-specific: compare a replacement shader family with translation (2026-12-17)
 CMAC_PRELOAD_STAGE engine-specific: select preparation phase (2026-12-17)
 CMAC_LAZY_PIPELINES engine-specific: delay optional pipeline work (2026-12-17)
