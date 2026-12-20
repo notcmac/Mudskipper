@@ -79,7 +79,9 @@ pub(crate) struct Shadow {
     /// whether it is guarded view memory, the asking it was left at, and the hash of its
     /// blocks' epochs then (`crate::watch::region_epoch`), for a refresh that finds
     /// nothing moved to pass over the span without walking `copied`.
-    clean_spans: Mutex<std::collections::HashMap<(usize, usize), (bool, u64, u64)>>,
+    // 2026-12-20. Hashed without SipHash: nothing walks it in hash order (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, b867175, Finesse9x's skuza-oss/vodka#4270).
+    clean_spans: Mutex<crate::host::FastMap<(usize, usize), (bool, u64, u64)>>,
     /// Whether the memory is write-watched: unknown, yes, no; with the striped write
     /// watch also 3, guarded view memory ([`WATCHED_GUARDED`]).
     watched: AtomicU8,
