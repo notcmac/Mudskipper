@@ -274,6 +274,8 @@ pub(super) struct Kept {
     /// code's reads, with zeros after them (title address, the bytes of the view copied, the
     /// end of the code's reads): kept and dropped as `raws` is.
     padded: crate::host::FastMap<(u64, u32, u32), u64>,
+    /// 2026-12-20. The card copies with zeros the list made, against [`CARD_PADS_MOST`].
+    card_pads: u32,
     raw_counts: [u64; RAW_COUNTS],
 }
 
@@ -339,6 +341,7 @@ impl Kept {
         self.lying.clear();
         self.raws.clear();
         self.padded.clear();
+        self.card_pads = 0;
         self.tell();
     }
 
@@ -1004,7 +1007,32 @@ impl State {
         // 2026-12-19, later: the copies with zeros are opt-in (`CMAC_PROMOTE_PAD=1`). On by
         // default they were about 26,000 card copies a second in the owner's city run
         // (copied_with_zeros 779,118 in 30 s) and the frame rate fell to 34-38 fps from 50-59.
-        if have < end && pad_short_views() {
+        // 2026-12-20 (the owner: the blue lamp's light "blocky shimmery" indoors again with the
+        // copies off): the bytes with zeros after them, written by the CPU into the list's
+        // upload memory, for a buffer object's copy, whose bytes the list uploads from the
+        // title's memory as it records (`Shadow::uploaded`): no card copy and no barriers,
+        // which were the cost. Others are copied on the card as before, up to
+        // `CARD_PADS_MOST` a list, then read on in their copy as before.
+        // `CMAC_PROMOTE_PAD=0` turns both off; `=1` lifts the cap.
+        if have < end && pad_mode() != PadMode::Off {
+            let short = if len < end { RAW_PAST } else { RAW_SHORT };
+            if copy.uploaded()
+                && let Some((gpu, data)) = list.scratch(end)
+            {
+                // SAFETY: `address` is the title's mapped memory, `have` bytes of it the
+                // view's (not the null page, checked above); `data` is `end` bytes of upload
+                // memory the list holds until it is reset, `have <= end`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(address as *const u8, data, have as usize);
+                    std::ptr::write_bytes(data.add(have as usize), 0, (end - have) as usize);
+                }
+                self.promoted_kept.raw_counts[short] += 1;
+                self.promoted_kept.raw_counts[RAW_PADDED] += 1;
+                return Ok(gpu);
+            }
+        }
+        let card_pad = pad_mode() == PadMode::All || (pad_mode() == PadMode::Capped && self.promoted_kept.card_pads < CARD_PADS_MOST);
+        if have < end && card_pad {
             let short = if len < end { RAW_PAST } else { RAW_SHORT };
             let padded_key = (address, have as u32, end as u32);
             if let Some(&gpu) = self.promoted_kept.padded.get(&padded_key) {
@@ -1014,6 +1042,7 @@ impl State {
             }
             copy.refresh(list, address, have, Ask::sized(Who::TableSrv, have));
             if let Some(gpu) = list.card_padded(copy, address, have, end) {
+                self.promoted_kept.card_pads += 1;
                 self.promoted_kept.raw_counts[short] += 1;
                 self.promoted_kept.raw_counts[RAW_PADDED] += 1;
                 // (A buffer object's copy is asked at every use, as below.)
@@ -1036,7 +1065,7 @@ impl State {
         }
         // (Without the copies with zeros, as before 2026-12-19: a copy that ends before the
         // reads is not bound; a view shorter than them reads on in its host copy.)
-        if have < end && !pad_short_views() && copy.left(address) < end {
+        if have < end && !card_pad && copy.left(address) < end {
             return Err(RAW_SHORT);
         }
         let gpu = copy.gpu(address);
@@ -1417,9 +1446,26 @@ mod tests {
     }
 }
 
-/// `CMAC_PROMOTE_PAD=1`: a promoted raw root view shorter than its code's reads is bound in a
-/// card copy with zeros after its bytes (2026-12-19; off by default for its cost, see above).
-fn pad_short_views() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CMAC_PROMOTE_PAD").is_ok_and(|v| v.trim() == "1"))
+/// How a promoted raw root view shorter than its code's reads gets zeros after its bytes
+/// (`CMAC_PROMOTE_PAD`, see `promoted_srv`): unset, written by the CPU for buffer objects and
+/// copied on the card up to [`CARD_PADS_MOST`] a list (2026-12-20); `1`, every one copied
+/// (2026-12-19's cost); `0`, none, reading on in the copy (the shimmer).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PadMode {
+    Off,
+    Capped,
+    All,
+}
+
+/// The card copies with zeros a list makes with `CMAC_PROMOTE_PAD` unset: a bound on their
+/// barriers (the 2026-12-19 run made about 26,000 a second).
+const CARD_PADS_MOST: u32 = 48;
+
+fn pad_mode() -> PadMode {
+    static MODE: std::sync::OnceLock<PadMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("CMAC_PROMOTE_PAD").ok().as_deref().map(str::trim) {
+        Some("0") => PadMode::Off,
+        Some("1") => PadMode::All,
+        _ => PadMode::Capped,
+    })
 }
