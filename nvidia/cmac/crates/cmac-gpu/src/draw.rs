@@ -628,7 +628,7 @@ type InputKey = ((u64, u64), u64, u64, u32);
 
 /// The host resource of a view made at a single slot of a list's own
 /// ([`State::held`]).
-struct HeldResource(#[allow(dead_code)] ID3D12Resource);
+struct HeldResource(#[allow(dead_code)] crate::descriptor::host::KeptResource);
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for HeldResource {}
 
@@ -6416,7 +6416,22 @@ impl State {
                     }
                     // The copy the slot shows (`buffer_copy`), not the one
                     // the view's range alone would find.
-                    crate::descriptor::host::buffer_copy_watched(view).map(|(found, watch)| {
+                    let picked = crate::descriptor::host::buffer_copy_watched(view);
+                    // A slot made of a record that names the same view still
+                    // shows the copy it was made from: where the copy found
+                    // now is a slice of a packed slab and the slot shows
+                    // another slice (or buffer), the slot is made again from
+                    // it, else its reads would miss what is brought up to
+                    // date below. (vodka 0.8.1, skuza-oss/vodka,
+                    // GPL-3.0-or-later, 82200c5, its heap pass's
+                    // `cached_copy`; for slab slices alone here, 2026-12-20.)
+                    if let Some((Some(((shadow, ..), _)), _)) = &picked
+                        && shadow.direct_lease().is_some()
+                        && host.shows_copy(index, shadow) == Some(false)
+                    {
+                        host.remake(index, handle, crate::descriptor::host::By::Draw);
+                    }
+                    picked.map(|(found, watch)| {
                         let copy = found.map(|((shadow, address, len), _)| {
                             #[cfg(feature = "diagnostics")]
                             if host.shows(index, &shadow.buffer) == Some(false) {

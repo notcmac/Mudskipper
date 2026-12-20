@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1978 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1367, diagnostic 286, unclassified 0.
+1979 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1368, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -457,6 +457,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FAULT_BOOK_AT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/faultbook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FAULT_NOTES_LATE` | - | diagnostic |
 | `MUD_FAULT_NOTES_ONCE` | - | engine-specific: Mudskipper's translator writes a block's notes of title-memory pages without a copy behind one branch (emit/lower.rs note_faults_once), off by default for an A/B on the RX 7900 XTX; cmac here has no switch of that name (2026-12-10) |
+| - | `CMAC_FED_DIRECT` | engine-specific: small buffer objects' and taken memory's host copies packed as 1536-byte slices of 4 MiB slabs of card memory the CPU maps (GPU_UPLOAD); on by default on cards with under 10 GiB of dedicated memory, 1 on any card, 0 or off off (cmac-gpu directslab.rs, vodka 0.8.1 82200c5, 2026-12-20); Mudskipper has no switch of that name |
 | - | `CMAC_FEED_EARLY_KB` | engine-specific: a number of kibibytes from 64 to 65536: how much must be queued before the fed heap's copies are sent early, in place of the built-in size (cmac-gpu heapfeed.rs, 2026-12-18); cmac only |
 | - | `CMAC_FEED_EARLY_LIVE` | engine-specific: off unless 1; the fed graphics heap's copies also go to the copy queue early while earlier submissions are still on the card (cmac-gpu host.rs, heapfeed.rs, 2026-12-18); when a copy runs changes, not its bytes or the order of copies; cmac only |
 | - | `CMAC_FEED_SHORT_WAIT` | engine-specific: park sooner during heap feedback polling (2026-12-17) |
