@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1968 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1357, diagnostic 286, unclassified 0.
+1969 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1358, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -262,6 +262,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CONTROLS` | `CMAC_CONTROLS` | twin |
 | - | `CMAC_CONTROLS_INI` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/mouse.rs, nvidia/cmac/crates/cmac-hle/src/settings/extra.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_COPIES_IN_PLACE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/place.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_COPY_ADMIT_RESERVE_MB` | engine-specific: the room title-memory copies leave under four fifths of the budget on a card under 10 GiB, 512 MiB (768 with frame generation) unless set, 0 the old cap (cmac-gpu cardmem.rs, vodka 0.8.1 f5377c8, 2026-12-20); Mudskipper has no switch of that name |
 | `MUD_COPY_ASK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_COPY_BACK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texback.rs copy_back; list.rs copy_resource and copy_texture_region; host.rs texture_back): what a list's copy writes into a title texture the title fills and that lies in title memory is copied back into that memory once the list has run, tiled in the console's layout, and the texture pass told, so views the title placed at the same memory (textures picked by index) read the copied texels instead of zeros; off by default, A/B-able with MUD_AB (2026-12-10: the default ambient volume, 1x1 RGBA8 3D, read as black, cars black on their shaded sides); cmac has no switch of that name (2026-12-10) |
 | `MUD_COPY_BACK_KB` | - | engine-specific: the most KiB a texture MUD_COPY_BACK copies back takes (64 by default; crates/mudskipper-gpu/src/texback.rs copy_back_most); cmac has no switch of that name (2026-12-10) |
