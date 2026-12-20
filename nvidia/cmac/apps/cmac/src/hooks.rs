@@ -1266,7 +1266,7 @@ fn pager_windows() -> cmac_hle::streamed::Windows {
     cmac_hle::streamed::Windows { cpu: read(0), size: read(1), gpu: read(2) }
 }
 
-/// Calls (destination, size) for each physical chunk of a resource map,
+/// Calls `f(destination, size)` for each physical chunk of a resource map,
 /// allocating nothing: counts of virtual and physical chunks at +0 and +1,
 /// chunks of 24 bytes {source, destination, size} from +16, the physical
 /// ones after the virtual ones. (From tequila, recompdev/tequila, GPL-3.0,
@@ -1921,10 +1921,47 @@ static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2]
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-/// One reader/writer lock per global block (the title has 62), each on its
-/// own cache line.
+/// One reader/writer lock per global block (the title has 62), with an
+/// even/odd rewrite count on the same cache line: a bind of a block already
+/// written checks the count instead of taking the read lock, so binds of hot
+/// blocks across recording threads do not bounce the lock's line on every
+/// draw (tequila, recompdev/tequila, GPL-3.0, f519449, 2026-12-20).
 #[repr(align(64))]
-struct BlockGate(std::sync::RwLock<()>);
+struct BlockGate {
+    lock: std::sync::RwLock<()>,
+    seq: AtomicU64,
+}
+
+/// Makes a block's rewrite count odd while a rewrite holds it, and the next
+/// even count when it ends (also on an unwind) (tequila f519449).
+struct SeqGuard<'a>(&'a AtomicU64, u64);
+
+impl<'a> SeqGuard<'a> {
+    #[inline]
+    fn enter(seq: &'a AtomicU64) -> Self {
+        // Only the exclusive writer changes seq; SeqCst orders the odd
+        // mark before any write of the title's to the byte or the table.
+        let previous = seq.fetch_add(1, Ordering::SeqCst);
+        Self(seq, previous.wrapping_add(2))
+    }
+}
+
+impl Drop for SeqGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.store(self.1, Ordering::Release);
+    }
+}
+
+/// Restores this thread's held blocks when a bind ends, also on an unwind.
+struct InsideGuard(u64);
+
+impl Drop for InsideGuard {
+    #[inline]
+    fn drop(&mut self) {
+        GLOBAL_TABLE_INSIDE.set(self.0);
+    }
+}
 
 /// Per-block bind gate, from vodka 0.8.0/0.8.1 (skuza-oss/vodka,
 /// GPL-3.0-or-later, `apps/larp/src/hooks.rs` `GlobalTableGate`; 2026-12-20,
@@ -1953,24 +1990,38 @@ thread_local! {
 
 impl GlobalTableGate {
     const fn new() -> Self {
-        Self { writer: std::sync::Mutex::new(()), blocks: [const { BlockGate(std::sync::RwLock::new(())) }; 64] }
+        Self {
+            writer: std::sync::Mutex::new(()),
+            blocks: [const { BlockGate { lock: std::sync::RwLock::new(()), seq: AtomicU64::new(0) } }; 64],
+        }
     }
 
     #[inline]
     fn bind<D, R>(&self, index: usize, written: impl Fn() -> bool, drain: impl FnOnce() -> D, bind: impl FnOnce() -> R) -> R {
         let stripe = index % self.blocks.len();
-        let gate = &self.blocks[stripe].0;
+        let gate = &self.blocks[stripe];
         let bit = 1u64 << stripe;
         let inside = GLOBAL_TABLE_INSIDE.get();
         if inside & bit != 0 {
             return bind();
+        }
+        // Fast path (tequila f519449): no rewrite running (the count even)
+        // and the byte set, the count unchanged after the byte was read: bind
+        // with no lock. A rewrite that sets the byte before its table is
+        // whole makes the count odd first, so it falls to the read lock.
+        let s1 = gate.seq.load(Ordering::Acquire);
+        if s1 & 1 == 0 && written() {
+            std::sync::atomic::fence(Ordering::Acquire);
+            if gate.seq.load(Ordering::Acquire) == s1 {
+                return bind();
+            }
         }
         // A setter can set the byte before it returns; its write unlock
         // publishes the table to this read lock. Never keep a positive answer
         // across calls: the same byte is used again every frame. Once set it
         // stays set until the title drains recording, so the address-only
         // bind itself needs neither lock.
-        let probe = gate.read().unwrap_or_else(|e| e.into_inner());
+        let probe = gate.lock.read().unwrap_or_else(|e| e.into_inner());
         let ready = written();
         drop(probe);
         if ready {
@@ -1999,12 +2050,15 @@ impl GlobalTableGate {
             return bind();
         }
         GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
-        let exclusive = gate.write().unwrap_or_else(|e| e.into_inner());
+        let exclusive = gate.lock.write().unwrap_or_else(|e| e.into_inner());
+        let seq = SeqGuard::enter(&gate.seq);
         let drained = writer.as_ref().map(|_| drain());
         GLOBAL_TABLE_INSIDE.set(inside | bit);
+        let held = InsideGuard(inside);
         let result = bind();
-        GLOBAL_TABLE_INSIDE.set(inside);
+        drop(held);
         drop(drained);
+        drop(seq);
         drop(exclusive);
         drop(writer);
         result
@@ -2105,14 +2159,14 @@ mod global_table_tests {
         let never_drain = || panic!("unexpected second drain");
         gate.bind(1, || false, || (), || {
             gate.bind(2, || false, never_drain, || {
-                assert!(gate.blocks[1].0.try_read().is_err());
-                assert!(gate.blocks[2].0.try_read().is_err());
+                assert!(gate.blocks[1].lock.try_read().is_err());
+                assert!(gate.blocks[2].lock.try_read().is_err());
                 gate.bind(1, || panic!("already held"), never_drain, || ());
                 std::thread::scope(|scope| {
                     scope.spawn(|| {
                         gate.bind(3, || true, never_drain, || {
                             assert!(gate.writer.try_lock().is_err());
-                            assert!(gate.blocks[3].0.try_write().is_ok());
+                            assert!(gate.blocks[3].lock.try_write().is_ok());
                         })
                     });
                 });
@@ -2120,6 +2174,102 @@ mod global_table_tests {
         });
         assert_eq!(GLOBAL_TABLE_INSIDE.get(), 0);
         assert!(gate.writer.try_lock().is_ok());
+    }
+
+    // From tequila (recompdev/tequila, GPL-3.0) f519449.
+    #[test]
+    fn global_table_fast_path_recovers_seq_on_panic_and_never_tears_under_churn() {
+        let gate = GlobalTableGate::new();
+        // Verify SeqGuard and InsideGuard restore state even if a rewrite panics.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gate.bind(4, || false, || (), || panic!("synthetic rewrite panic"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(GLOBAL_TABLE_INSIDE.get(), 0);
+        assert_eq!(gate.blocks[4].seq.load(Ordering::Acquire) & 1, 0);
+        // After panic, `lock` is poisoned (not held) and readers on the fast
+        // path still skip the RwLock cleanly (`Poisoned`, never `WouldBlock`).
+        gate.bind(4, || true, || panic!("no drain"), || {
+            assert!(matches!(
+                gate.blocks[4].lock.try_write(),
+                Err(std::sync::TryLockError::Poisoned(_))
+            ));
+        });
+        // On a healthy rewritten stripe, the fast path leaves the lock free.
+        gate.bind(5, || false, || (), || ());
+        gate.bind(5, || true, || panic!("no drain"), || {
+            assert!(gate.blocks[5].lock.try_write().is_ok());
+        });
+
+        // Hammer concurrent resets and reads across 6 threads on one hot stripe.
+        // Between frames the barrier models the title's recording drain before
+        // clearing `written`; during each frame, 5 readers race the writer
+        // setting `written = true` mid-rewrite and then hammer the lock-free
+        // fast path after the writer publishes.
+        let barrier = Barrier::new(6);
+        let written = AtomicBool::new(false);
+        let entry = AtomicUsize::new(0);
+        let torn = AtomicUsize::new(0);
+        let gate_ref = &gate;
+        let barrier_ref = &barrier;
+        let written_ref = &written;
+        let entry_ref = &entry;
+        let torn_ref = &torn;
+        std::thread::scope(|scope| {
+            for worker in 0..6usize {
+                scope.spawn(move || {
+                    for frame in 1..=256usize {
+                        barrier_ref.wait();
+                        if worker == 0 {
+                            written_ref.store(false, Ordering::Release);
+                            entry_ref.store(0, Ordering::Relaxed);
+                        }
+                        barrier_ref.wait();
+                        if worker == 0 {
+                            gate_ref.bind(9, || written_ref.load(Ordering::Relaxed), || (), || {
+                                if !written_ref.load(Ordering::Relaxed) {
+                                    entry_ref.store(0, Ordering::Relaxed);
+                                    written_ref.store(true, Ordering::Release);
+                                    std::thread::yield_now();
+                                    entry_ref.store(frame, Ordering::Release);
+                                }
+                            });
+                        } else {
+                            let observed = gate_ref.bind(
+                                9,
+                                || written_ref.load(Ordering::Relaxed),
+                                || (),
+                                || {
+                                    if !written_ref.load(Ordering::Relaxed) {
+                                        entry_ref.store(0, Ordering::Relaxed);
+                                        written_ref.store(true, Ordering::Release);
+                                        std::thread::yield_now();
+                                        entry_ref.store(frame, Ordering::Release);
+                                    }
+                                    entry_ref.load(Ordering::Acquire)
+                                },
+                            );
+                            if observed != frame {
+                                torn_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        barrier_ref.wait();
+                        // Post-publish fast path: every reader must see `frame` without draining or locking.
+                        let observed = gate_ref.bind(
+                            9,
+                            || written_ref.load(Ordering::Relaxed),
+                            || panic!("unexpected drain on written block"),
+                            || entry_ref.load(Ordering::Acquire),
+                        );
+                        if observed != frame {
+                            torn_ref.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(torn.load(Ordering::Relaxed), 0);
+        assert_eq!(gate.blocks[9].seq.load(Ordering::Acquire) & 1, 0);
     }
 
     #[test]
