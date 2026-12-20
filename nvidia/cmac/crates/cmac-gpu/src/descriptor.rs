@@ -1802,6 +1802,89 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
     }
 }
 
+/// 2026-12-20. The records at `handles` (0, or one too near the end of the
+/// address space: zeros), each whole, with one acquire fence a batch of up
+/// to [`TABLE_BATCH`]; a slot a writer met is read again alone. As
+/// [`snapshot_table`], each record is coherent, not the table at one
+/// instant. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+/// bd4b7c7/f50e8b7 `read_records_handles`.
+pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
+    // SAFETY: `MaybeUninit<T>` has `T`'s layout, and every element is
+    // written with an initialised value only.
+    let out = unsafe { &mut *(std::ptr::from_mut(out) as *mut [std::mem::MaybeUninit<[u64; 4]>]) };
+    read_records_handles_uninit(handles, out);
+}
+
+/// [`read_records_handles`] into room not yet written: every element of
+/// `out` is written on return, so a caller needs no zeroing first.
+pub(crate) fn read_records_handles_uninit(handles: &[u64], out: &mut [std::mem::MaybeUninit<[u64; 4]>]) {
+    read_records_with(handles, out, read_words::<8>);
+}
+
+fn read_records_with(
+    handles: &[u64],
+    out: &mut [std::mem::MaybeUninit<[u64; 4]>],
+    mut load: impl FnMut(u64) -> [u32; 8],
+) {
+    use std::sync::atomic::{Ordering, fence};
+    assert_eq!(handles.len(), out.len());
+    let as_records = |w: [u32; 8]| {
+        // SAFETY: both arrays have identical size and admit every bit pattern.
+        unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(w) }
+    };
+    for (handles, out) in handles.chunks(TABLE_BATCH).zip(out.chunks_mut(TABLE_BATCH)) {
+        let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
+        let slots = &mut pending[..handles.len()];
+        for ((slot, &handle), words) in slots.iter_mut().zip(handles).zip(out.iter_mut()) {
+            let handle = if handle > u64::MAX - 31 { 0 } else { handle };
+            let counter = stripe(handle);
+            let before = counter.load(Ordering::Acquire);
+            *slot = (handle, counter, before);
+            if handle == 0 {
+                words.write([0; 4]);
+            } else if before & STRIPE_WRITERS == 0 {
+                words.write(as_records(load(handle)));
+            } else {
+                // Read again below, alone; written now so all are written.
+                words.write([0; 4]);
+            }
+        }
+        fence(Ordering::Acquire);
+        for (&(handle, counter, before), words) in slots.iter().zip(out.iter_mut()) {
+            if handle != 0 && (before & STRIPE_WRITERS != 0 || counter.load(Ordering::Relaxed) != before) {
+                words.write(as_records(read_record::<8>(handle)));
+            }
+        }
+    }
+}
+
+#[test]
+fn read_records_handles_batches_and_retries_changed_slots() {
+    let data: Vec<[u64; 4]> = (0..40u64).map(|i| [i, i + 1, i + 2, i + 3]).collect();
+    let mut handles: Vec<u64> = data.iter().map(|r| std::ptr::from_ref(r) as u64).collect();
+    handles[3] = 0;
+    handles[5] = u64::MAX;
+    let raced = handles[7];
+    let mut out = vec![std::mem::MaybeUninit::<[u64; 4]>::uninit(); handles.len()];
+    read_records_with(&handles, &mut out, |handle| {
+        if handle == raced {
+            drop(writing(handle));
+            [u32::MAX; 8]
+        } else {
+            read_words(handle)
+        }
+    });
+    // SAFETY: every element is written on return.
+    let out: Vec<[u64; 4]> = out.into_iter().map(|w| unsafe { w.assume_init() }).collect();
+    for (k, record) in out.iter().enumerate() {
+        let want = if k == 3 || k == 5 { [0; 4] } else { data[k] };
+        assert_eq!(*record, want, "record {k}");
+    }
+    let mut again = [[9; 4]; 2];
+    read_records_handles(&handles[..2], &mut again);
+    assert_eq!(again, [data[0], data[1]]);
+}
+
 // 2026-12-17. Force a generation change between the reads and the
 // shared fence. A torn sample must lose even for repeated sparse indices.
 #[test]
