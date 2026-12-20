@@ -1191,7 +1191,38 @@ struct Inputs {
     nr_epoch: u64,
 }
 
-static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+/// 2026-12-20. The pool of input copy pairs: a pair no list, pending input or
+/// present holds (no share outside the pool) is written again; else another
+/// is taken, up to [`COPY_SLOTS`]. One pair for every frame let a frame's
+/// copy overwrite the pair a list recorded ahead, a submitted frame's inputs
+/// or a pacer's hold still read. From vodka 0.8.1 (skuza-oss/vodka,
+/// GPL-3.0-or-later) da4549a, its `COPIES` pool, `COPY_SLOTS` and
+/// `copy_slot` (the 12-slot ring since its 0.5.2).
+const COPY_SLOTS: usize = 12;
+static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
+
+#[derive(Debug, PartialEq, Eq)]
+enum CopySlot {
+    Reuse(usize),
+    Replace(usize),
+    New,
+}
+
+/// Which slot of `pool` a pair of copies `fits` goes in: an idle one that
+/// fits as it is, else an idle one made again, else a new one while the pool
+/// has room; `None` when every slot is held.
+fn copy_slot<T>(pool: &[Arc<T>], fits: impl Fn(&T) -> bool) -> Option<CopySlot> {
+    let mut idle = None;
+    for (index, copies) in pool.iter().enumerate() {
+        if Arc::strong_count(copies) == 1 {
+            if fits(copies) {
+                return Some(CopySlot::Reuse(index));
+            }
+            idle = Some(index);
+        }
+    }
+    idle.map(CopySlot::Replace).or_else(|| (pool.len() < COPY_SLOTS).then_some(CopySlot::New))
+}
 /// A copy pair was made or kept since the last trim: [`clean_idle_inputs`]
 /// looks at the slot again (vodka 0.8.1's `TRIM`).
 static TRIM: AtomicBool = AtomicBool::new(false);
@@ -1316,12 +1347,14 @@ fn input_copies(epoch: u64, depth: &ID3D12Resource, vectors: &ID3D12Resource) ->
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
     // Not made or kept for a recording whose inputs were let go meanwhile.
-    let mut slot = current_inputs(&COPIES, &INPUT_EPOCH, epoch)?;
+    let mut pool = current_inputs(&COPIES, &INPUT_EPOCH, epoch)?;
     // Armed before reuse or allocation, failed or stale recordings included.
     TRIM.store(true, Release);
-    if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
-        return Some(copies.clone());
-    }
+    let replace = match copy_slot(&pool, |c| c.made_for == [depth_key, vectors_key])? {
+        CopySlot::Reuse(index) => return Some(pool[index].clone()),
+        CopySlot::Replace(index) => Some(index),
+        CopySlot::New => None,
+    };
     // As the title's, less what only its own use needs: a copy is written
     // by copies and read by the feature.
     let like = |mut desc: D3D12_RESOURCE_DESC| {
@@ -1340,7 +1373,11 @@ fn input_copies(epoch: u64, depth: &ID3D12Resource, vectors: &ID3D12Resource) ->
         motion_vectors = format_args!("{}x{} format {}", vectors_key.0, vectors_key.1, vectors_key.2),
         "frame generation: copies of the frame's depth and motion vectors made"
     );
-    *slot = Some(made.clone());
+    if let Some(index) = replace {
+        pool[index] = made.clone();
+    } else {
+        pool.push(made.clone());
+    }
     Some(made)
 }
 
@@ -1657,10 +1694,10 @@ pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
     found
 }
 
-/// Lets go of the input copy slot when nothing takes a frame's inputs any
-/// more and no list or present holds the pair: never waits for the slot
-/// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9 `trim_copies`,
-/// adapted to this tree's single slot). Tried again while the pair is held.
+/// Lets go of the input copy pairs when nothing takes a frame's inputs any
+/// more and no list or present holds them: never waits for the pool
+/// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9 `trim_copies`).
+/// Tried again while a pair is held.
 fn clean_idle_inputs() {
     if !TRIM.load(Acquire) || wants_inputs() || wanted().1 != 0 {
         return;
@@ -1669,18 +1706,18 @@ fn clean_idle_inputs() {
     trim_copies(&COPIES, &TRIM, || INPUT_EPOCH.load(Acquire) == epoch && !wants_inputs() && wanted().1 == 0);
 }
 
-fn trim_copies<T>(slot: &Mutex<Option<Arc<T>>>, retry: &AtomicBool, idle: impl FnOnce() -> bool) {
-    let mut slot = match slot.try_lock() {
-        Ok(slot) => slot,
+fn trim_copies<T>(pool: &Mutex<Vec<Arc<T>>>, retry: &AtomicBool, idle: impl FnOnce() -> bool) {
+    let mut pool = match pool.try_lock() {
+        Ok(pool) => pool,
         Err(std::sync::TryLockError::WouldBlock) => return,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
     };
     if !idle() {
         return;
     }
-    let detached = slot.take_if(|pair| Arc::strong_count(pair) == 1);
-    retry.store(slot.is_some(), Release);
-    drop(slot);
+    let detached: Vec<Arc<T>> = pool.extract_if(.., |pair| Arc::strong_count(pair) == 1).collect();
+    retry.store(!pool.is_empty(), Release);
+    drop(pool);
     drop(detached);
 }
 
@@ -1688,7 +1725,7 @@ fn trim_copies<T>(slot: &Mutex<Option<Arc<T>>>, retry: &AtomicBool, idle: impl F
 pub(crate) fn release_nr_inputs() {
     if generated_each() == 0 && !crate::slfg::live() && !crate::xefg::presents() && !crate::framewarp::active() {
         *held(&SUBMITTED) = None;
-        *held(&COPIES) = None;
+        held(&COPIES).clear();
     }
 }
 
@@ -3421,7 +3458,7 @@ fn forget_inputs() {
         PENDING_ANY.store(false, Relaxed);
     }
     *held(&SUBMITTED) = None;
-    *held(&COPIES) = None;
+    held(&COPIES).clear();
 }
 
 /// Takes up `wanted`, the generator and count asked for, at this present
@@ -5011,7 +5048,7 @@ mod fence_tests {
         let retry = AtomicBool::new(true);
         let pair = Arc::new(7);
         let weak = Arc::downgrade(&pair);
-        let slot = Mutex::new(Some(pair.clone()));
+        let slot = Mutex::new(vec![pair.clone()]);
         trim_copies(&slot, &retry, || true);
         assert!(retry.load(Relaxed), "held by a list: kept, and tried again");
         drop(pair);
@@ -5023,6 +5060,21 @@ mod fence_tests {
         trim_copies(&slot, &retry, || true);
         assert!(weak.upgrade().is_none());
         assert!(!retry.load(Relaxed));
+    }
+
+    // 2026-12-20. vodka 0.8.1's pool: only a slot nothing else holds is
+    // written again, a fitting one first; a new one while there is room.
+    #[test]
+    fn input_copy_pool_uses_only_idle_slots() {
+        use super::{COPY_SLOTS, CopySlot, copy_slot};
+        let pool: Vec<_> = (0..COPY_SLOTS).map(Arc::new).collect();
+        let mut in_flight = pool.clone();
+        assert_eq!(copy_slot(&pool[..COPY_SLOTS - 1], |_| true), Some(CopySlot::New));
+        assert_eq!(copy_slot(&pool, |_| true), None);
+        let last = COPY_SLOTS - 1;
+        in_flight.pop();
+        assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
+        assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
     }
 
     #[test]
