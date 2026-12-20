@@ -134,6 +134,54 @@ fn extract_entry_name(container: &[u8]) -> Option<&str> {
     std::str::from_utf8(&container[start..end]).ok()
 }
 
+/// 2026-12-20. Whether the hot flags are cached: a shared shader's
+/// translation published for a lone pointer read ([`Published`]), whether
+/// any pipeline is to be skipped in one byte, a list's recording state under
+/// one lock (`crate::host`), and the card zones' state in one byte.
+/// `CMAC_HOT_FLAGS_CACHE`, on unless `0`; read only when a cache is made,
+/// never on a hit. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+/// 8af762a's `LARP_HOT_FLAGS_CACHE`.
+pub(crate) fn hot_flags_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("CMAC_HOT_FLAGS_CACHE").is_some_and(|v| v == "0"))
+}
+
+/// 2026-12-20. A pointer to a `OnceLock`'s result once it is made (a
+/// failure included), not owning it: only a cell that never moves and is
+/// never emptied may be published, as a shared shader's in [`SHADERS`]
+/// (never removed). From vodka 0.8.1 8af762a.
+struct Published<T> {
+    ptr: std::sync::atomic::AtomicPtr<Option<T>>,
+    enabled: bool,
+}
+
+impl<T> Published<T> {
+    fn new(enabled: bool) -> Self {
+        Self { ptr: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()), enabled }
+    }
+
+    #[inline(always)]
+    fn get(&self) -> Option<&Option<T>> {
+        // SAFETY: only a permanent cell is published ([`Published::publish`]);
+        // Acquire pairs with its Release, and null is none yet.
+        unsafe { self.ptr.load(std::sync::atomic::Ordering::Acquire).as_ref() }
+    }
+
+    /// SAFETY: when enabled, `result` must be a made cell's that never moves
+    /// or is emptied and lives as long as `self`.
+    unsafe fn publish(&self, result: &Option<T>) {
+        if self.enabled {
+            self.ptr.store(std::ptr::from_ref(result).cast_mut(), std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+impl<T> Default for Published<T> {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
 /// A shader container a title passed, shared by every pipeline with the
 /// same bytes.
 pub(crate) struct Shader {
@@ -146,6 +194,9 @@ pub(crate) struct Shader {
     container: Mutex<Option<Vec<u8>>>,
     persisted: std::sync::atomic::AtomicBool,
     translated: OnceLock<Option<Translated>>,
+    /// `translated` once made, for a lone pointer read ([`hot_flags_cache`];
+    /// shared shaders only, which stay in [`SHADERS`] for good).
+    translation: Published<Translated>,
     /// The translation alone, without its replacement: made only when the
     /// host refuses a pipeline that used the replacement
     /// ([`Shader::unreplaced_translated`], `CMAC_REPLACE_FALLBACK`). From
@@ -394,6 +445,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 container: Mutex::new(Some(bytes.to_vec())),
                 persisted: std::sync::atomic::AtomicBool::new(false),
                 translated: OnceLock::new(),
+                translation: Published::new(hot_flags_cache()),
                 // (Made only after a refusal: vodka 490597c, 2026-12-10.)
                 unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
@@ -535,6 +587,8 @@ impl Shader {
             container: Mutex::new(None),
             persisted: std::sync::atomic::AtomicBool::new(false),
             translated: OnceLock::new(),
+            // (A test's shader is not in `SHADERS`: never published.)
+            translation: Published::new(false),
             // (Made only after a refusal: vodka 490597c, 2026-12-10.)
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
@@ -611,8 +665,25 @@ impl Shader {
     }
 
     /// The translation, made on first use; a shader that does not
-    /// translate is logged once.
+    /// translate is logged once. Once made, a shared shader's is read
+    /// through one pointer ([`Published`]; vodka 0.8.1 8af762a, 2026-12-20).
+    #[inline(always)]
     pub(crate) fn translated(&self) -> Option<&Translated> {
+        if let Some(t) = self.translation.get() {
+            return t.as_ref();
+        }
+        let out = self.translated_cell();
+        if let Some(result) = self.translated.get() {
+            // SAFETY: only `shader_hashed` enables publication, and
+            // `SHADERS` keeps that `Arc` for good; the cell is never emptied.
+            unsafe { self.translation.publish(result) };
+        }
+        out
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn translated_cell(&self) -> Option<&Translated> {
         let out = timed(
             &self.translated,
             || {
@@ -977,6 +1048,8 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Mutex::new(None),
         persisted: std::sync::atomic::AtomicBool::new(true),
         translated,
+        // (A standalone stage can move: never published, 8af762a.)
+        translation: Published::new(false),
         // (Ours, never replaced: no fallback; vodka 490597c, 2026-12-10.)
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
@@ -1306,11 +1379,23 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
+#[inline(always)]
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
+    // 2026-12-20. Whether no pipeline is to be skipped, in one byte (1 none,
+    // 2 some): the cell still orders every read of the hashes (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, 8af762a).
+    static HAS_SKIPPED_SHADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    if HAS_SKIPPED_SHADERS.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+        return None;
+    }
     let hashes = HASHES.get_or_init(|| {
         let value = std::env::var("CMAC_SKIP_PIPELINES").unwrap_or_default();
-        parse_skip_hashes(&value)
+        let hashes = parse_skip_hashes(&value);
+        if hot_flags_cache() {
+            HAS_SKIPPED_SHADERS.store(if hashes.is_empty() { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+        }
+        hashes
     });
     // A pipeline of the culling chain is never skipped (`CMAC_CULL_FIRST`;
     // from vodka 64253c8, ported 2026-12-10).
@@ -1321,6 +1406,25 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
         .map(|shader| shader.hash.as_str())
+}
+
+#[test]
+fn hot_flags_follow_the_runtime_switch_and_preserve_terminal_results() {
+    // From vodka 0.8.1 8af762a (2026-12-20).
+    let enabled = std::env::var_os("CMAC_HOT_FLAGS_CACHE").as_deref() != Some(std::ffi::OsStr::new("0"));
+    assert_eq!(hot_flags_cache(), enabled);
+    static SUCCESS: Option<u32> = Some(42);
+    static FAILURE: Option<u32> = None;
+    for result in [&SUCCESS, &FAILURE] {
+        for cache in [false, true] {
+            let slot = Published::new(cache);
+            assert!(slot.get().is_none());
+            // SAFETY: each slot publishes one immutable static value.
+            unsafe { slot.publish(result) };
+            assert_eq!(slot.get().is_some(), cache);
+            assert!(std::ptr::eq(slot.get().unwrap_or(result), result));
+        }
+    }
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {
