@@ -674,8 +674,12 @@ const OWN_MEMORY_TRIALS: &[&str] = &["CMAC_BIND_SPARE_TRIM"];
 /// 2026-12-19 (the owner: "turn it off on 16 gig ones too. Just make it universal ...
 /// so I can see what they see"). Blocks were seen on 12 GB and sometimes 16 GB cards,
 /// so every card runs vodka 0.8.1's memory layout.
-fn keeps_memory_trials(_card: Option<(&str, u64)>) -> bool {
-    false
+/// (Since 2026-12-20, the owner: "On for 16 GB+ only": a card with 16 GB or
+/// more, which reports a little under 16 GiB, keeps them and the packed
+/// local-light shadow traces, [`PLAY_REV9`]'s `shadows`, as the 2.0-era runs
+/// had; the blocks were seen mostly on 12 GB cards.)
+fn keeps_memory_trials(card: Option<(&str, u64)>) -> bool {
+    card.is_some_and(|(_, bytes)| bytes >= 15 << 30)
 }
 
 /// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
@@ -1112,7 +1116,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
                 // 2026-12-19: an ordinary Play keeps the game's own local-light
                 // shadow traces ([`PLAY_REV9`]); a named benchmark still pins
                 // the rig's packed ones.
-                let value = if !pins && name == "CMAC_REV9" { PLAY_REV9 } else { value };
+                let value = if !pins && !memory_trials && name == "CMAC_REV9" { PLAY_REV9 } else { value };
                 set(name, value.to_owned(), "NVIDIA benchmark trial");
             }
         }
@@ -3756,7 +3760,9 @@ mod tests {
             let c = Choices { maker: Maker::NvidiaRtx, extra: extra.into(), ..Choices::default() };
             cmac_env(&c, &none, Path::new(""), Path::new("")).0.get("CMAC_REV9").cloned()
         };
-        assert_eq!(rev9("").as_deref(), Some(PLAY_REV9));
+        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let own = if keeps_memory_trials(card) { "demand,shadows,lead" } else { PLAY_REV9 };
+        assert_eq!(rev9("").as_deref(), Some(own));
         assert!(!PLAY_REV9.contains("shadows"));
         assert_eq!(rev9("MUD_NV_TRIAL=r16-promoted").as_deref(), Some("demand,shadows,lead"));
         assert_eq!(rev9("CMAC_REV9=demand,shadows,lead").as_deref(), Some("demand,shadows,lead"));
@@ -3869,14 +3875,19 @@ mod tests {
     /// 2026-12-19. No card keeps the engine's own memory trials in the default
     /// mode; every card runs vodka 0.8.1's memory layout.
     #[test]
-    fn no_card_keeps_the_own_memory_trials() {
+    fn only_16_gb_cards_keep_the_own_memory_trials() {
         const GIB: u64 = 1 << 30;
         for card in [
             ("NVIDIA GeForce RTX 5070 Ti", 16_303 << 20),
+            ("NVIDIA GeForce RTX 5070 Ti", 15_995 << 20),
             ("NVIDIA GeForce RTX 5090", 32 * GIB),
+            ("NVIDIA GeForce RTX 4080", 16 * GIB),
+        ] {
+            assert!(keeps_memory_trials(Some(card)), "{card:?}");
+        }
+        for card in [
             ("NVIDIA GeForce RTX 4060", 8 * GIB),
             ("NVIDIA GeForce RTX 4070", 12 * GIB),
-            ("NVIDIA GeForce RTX 4080", 16 * GIB),
             ("NVIDIA GeForce RTX 5060", 8 * GIB),
             ("NVIDIA GeForce RTX 5070", 12 * GIB),
         ] {
