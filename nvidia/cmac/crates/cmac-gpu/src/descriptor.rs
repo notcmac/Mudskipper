@@ -1808,6 +1808,8 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
 /// [`snapshot_table`], each record is coherent, not the table at one
 /// instant. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
 /// bd4b7c7/f50e8b7 `read_records_handles`.
+// (Kept for callers with initialised room; the stand snapshot takes the uninit form.)
+#[allow(dead_code)]
 pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
     // SAFETY: `MaybeUninit<T>` has `T`'s layout, and every element is
     // written with an initialised value only.
