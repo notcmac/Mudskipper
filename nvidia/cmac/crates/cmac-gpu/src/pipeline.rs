@@ -1217,6 +1217,20 @@ pub(crate) fn hint(this: This) {
 /// The host pipeline of a title pipeline; `None` if one of its shaders does
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
+/// 2026-12-20. A process-local id for a host pipeline's name, for a list's
+/// reports: the name's address, a key only, never read through or kept on
+/// disk. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 8af762a.
+#[inline(always)]
+pub(crate) fn pipeline_id(name: &Arc<str>) -> u64 {
+    name.as_ptr() as u64
+}
+
+/// The name of [`pipeline_id`] `id`, looked up only for a report; `None`
+/// when its pipeline is gone or the index is busy (from 8af762a).
+pub(crate) fn pipeline_name(id: u64) -> Option<Arc<str>> {
+    make::pipeline_name(id)
+}
+
 pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;

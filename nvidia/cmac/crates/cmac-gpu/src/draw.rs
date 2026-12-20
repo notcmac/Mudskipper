@@ -1440,7 +1440,7 @@ mod slow {
                 return;
             }
             let ms = NANOS.get().map(|n| n as f64 / 1e6);
-            let name = crate::pipeline::host_pipeline(self.pipeline as crate::object::This).map_or("", |p| p.name.as_str());
+            let name = crate::pipeline::host_pipeline(self.pipeline as crate::object::This).map_or("", |p| &*p.name);
             tracing::info!(
                 kind = self.kind,
                 ms = format_args!("{:.2}", whole as f64 / 1e6),
