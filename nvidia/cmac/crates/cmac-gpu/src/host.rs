@@ -5294,6 +5294,176 @@ fn list_touched() -> bool {
     crate::perf_flags::env_bool(&ON, "CMAC_LIST_TOUCHED", "a list's reset passes over what its recording never locked")
 }
 
+// 2026-12-20. A list's recording state: under one lock with
+// `CMAC_HOT_FLAGS_CACHE` on (its default), a field's access then one lock
+// of the same line where it was a lock a field; else a lock each, each
+// emptied at a reset only if taken since ([`Touched`]), as before. From
+// vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) ab4dbab (`Recording`).
+// A field's guard is never held while another field is taken (audited at
+// the port: the card constants' guard is let go before the card reads),
+// and the list's `deferred` keeps a lock of its own: steps it runs under
+// its guard call into the list.
+macro_rules! recording_fields {
+    ($($(#[$doc:meta])* $field:ident: $ty:ty,)*) => {
+        #[derive(Default)]
+        struct HostListRecord {
+            $($(#[$doc])* $field: $ty,)*
+        }
+
+        #[derive(Default)]
+        struct SplitRecord {
+            $($field: Touched<$ty>,)*
+        }
+
+        impl Recording {
+            $(
+                #[inline(always)]
+                fn $field(&self) -> FieldGuard<'_, $ty> {
+                    match self {
+                        Self::Single(record) => {
+                            let mut guard = record.lock().unwrap_or_else(|e| e.into_inner());
+                            let field = std::ptr::from_mut(&mut guard.$field);
+                            FieldGuard::Single(guard, field)
+                        }
+                        Self::Split(record) => FieldGuard::Split(record.$field.lock().unwrap_or_else(|e| e.into_inner())),
+                    }
+                }
+            )*
+        }
+    };
+}
+
+recording_fields! {
+    /// The list's scratch memory ([`HostList::scratch_at`]).
+    scratch: Scratch,
+    /// The title textures the list names, by host copy: by a use of a
+    /// command of the title's ([`HostList::uses`]) or by a barrier of the
+    /// title's ([`HostList::stated`]). The list moves none of them itself
+    /// (`crate::barriers`): what it reads and writes is for the order
+    /// between the host queues ([`Touch`]). Holding the copies keeps every
+    /// texture the list names alive until it is reset, even if the title
+    /// releases the resource first.
+    named: FastMap<usize, Named>,
+    /// The layouts the list's title barriers leave their textures in, in
+    /// recorded order: host copy, subresource range, host layout. Applied
+    /// to the textures when the list is submitted
+    /// ([`HostList::layouts_submitted`]).
+    entries: Vec<(std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32)>,
+    /// The textures of the layer's own that the list has out of their
+    /// resting state now, each with the state it is in
+    /// ([`HostList::own_use`]): back there before the list closes.
+    away: Vec<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
+    /// The twins of depth textures the list's commands name
+    /// ([`HostList::holds_twin`]), by twin.
+    twins: FastMap<usize, std::sync::Arc<crate::resource::Twin>>,
+    /// The pipelines the list binds, for reports of slow submissions.
+    pipelines: PipelineIds,
+    /// A device-local buffer constant buffer views of the list read, filled by copies on the
+    /// card ([`HostList::card_constants`]): the buffer, the bytes used, and whether it is in
+    /// the constant buffer state (it decays to the common state when a submission has run).
+    card_constants: Option<(ID3D12Resource, u64, bool)>,
+    /// What those copies read: the host copy (its pointer) and the title
+    /// addresses (from, to), for the order between the host queues
+    /// ([`Touch`]).
+    card_reads: Vec<(usize, usize, usize)>,
+}
+
+enum Recording {
+    Single(Mutex<HostListRecord>),
+    Split(SplitRecord),
+}
+
+/// One field of a [`Recording`], locked: the whole record's lock and the
+/// field in it, or the field's own lock.
+enum FieldGuard<'a, T> {
+    // (The guard is held for its lock; the field is reached through the pointer.)
+    #[allow(dead_code)]
+    Single(std::sync::MutexGuard<'a, HostListRecord>, *mut T),
+    Split(std::sync::MutexGuard<'a, T>),
+}
+
+impl<T> std::ops::Deref for FieldGuard<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        match self {
+            // SAFETY: a field of the record this guard holds locked, taken
+            // from the guard; valid while it is held, reached only through it.
+            Self::Single(_, field) => unsafe { &**field },
+            Self::Split(guard) => guard,
+        }
+    }
+}
+
+impl<T> std::ops::DerefMut for FieldGuard<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        match self {
+            // SAFETY: as in `deref`, with this guard borrowed mutably.
+            Self::Single(_, field) => unsafe { &mut **field },
+            Self::Split(guard) => guard,
+        }
+    }
+}
+
+/// What [`Recording::reset`] does to the fields that need more than emptying.
+struct RecordReset<'a> {
+    named: &'a mut dyn FnMut(&mut FastMap<usize, Named>),
+    card_constants: &'a mut dyn FnMut(&mut Option<(ID3D12Resource, u64, bool)>),
+    scratch: &'a mut dyn FnMut(&mut Scratch),
+}
+
+impl Recording {
+    fn new(single: bool) -> Self {
+        if single { Self::Single(Mutex::default()) } else { Self::Split(SplitRecord::default()) }
+    }
+
+    /// The list's reset ([`HostList::clear`]): with one lock, every field
+    /// under it once; else each field only if its lock was taken since.
+    fn reset(&self, with: RecordReset<'_>) {
+        match self {
+            Self::Single(record) => {
+                let mut r = record.lock().unwrap_or_else(|e| e.into_inner());
+                let r = &mut *r;
+                (with.named)(&mut r.named);
+                r.entries.clear();
+                r.away.clear();
+                r.twins.clear();
+                r.pipelines.clear();
+                r.card_reads.clear();
+                (with.card_constants)(&mut r.card_constants);
+                (with.scratch)(&mut r.scratch);
+            }
+            Self::Split(r) => {
+                if let Some(mut named) = r.named.if_touched() {
+                    (with.named)(&mut named);
+                }
+                if let Some(mut entries) = r.entries.if_touched() {
+                    entries.clear();
+                }
+                if let Some(mut away) = r.away.if_touched() {
+                    away.clear();
+                }
+                if let Some(mut twins) = r.twins.if_touched() {
+                    twins.clear();
+                }
+                if let Some(mut pipelines) = r.pipelines.if_touched() {
+                    pipelines.clear();
+                }
+                if let Some(mut card_reads) = r.card_reads.if_touched() {
+                    card_reads.clear();
+                }
+                if let Some(mut constants) = r.card_constants.if_touched() {
+                    (with.card_constants)(&mut constants);
+                }
+                if let Some(mut scratch) = r.scratch.if_touched() {
+                    (with.scratch)(&mut scratch);
+                }
+            }
+        }
+    }
+}
+
 /// The pipelines a list binds, by id ([`crate::pipeline::pipeline_id`]),
 /// one u64 a bind; layers of ours (not made pipelines) kept apart at their
 /// places. Names are looked up only for a report. From vodka 0.8.1
@@ -5452,24 +5622,10 @@ pub(crate) struct HostList {
     used_lately: [UsedSet; USED_LATELY_SETS],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
-    scratch: Touched<Scratch>,
-    /// The title textures the list names, by host copy: by a use of a
-    /// command of the title's ([`HostList::uses`]) or by a barrier of the
-    /// title's ([`HostList::stated`]). The list moves none of them itself
-    /// (`crate::barriers`): what it reads and writes is for the order
-    /// between the host queues ([`Touch`]). Holding the copies keeps every
-    /// texture the list names alive until it is reset, even if the title
-    /// releases the resource first.
-    named: Touched<FastMap<usize, Named>>,
-    /// The layouts the list's title barriers leave their textures in, in
-    /// recorded order: host copy, subresource range, host layout. Applied
-    /// to the textures when the list is submitted
-    /// ([`HostList::layouts_submitted`]).
-    entries: Touched<Vec<(std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32)>>,
-    /// The textures of the layer's own that the list has out of their
-    /// resting state now, each with the state it is in
-    /// ([`HostList::own_use`]): back there before the list closes.
-    away: Touched<Vec<(std::sync::Arc<crate::resource::HostTexture>, u32)>>,
+    /// The list's recording state behind one lock, or a lock each
+    /// ([`Recording`]; `CMAC_HOT_FLAGS_CACHE`): its scratch, named copies,
+    /// entries, copies away, twins, pipelines and card constants.
+    record: Recording,
     /// True when `away` may be non-empty, so `own_back` skips locking `away`
     /// on lists that never moved an owned texture.
     has_away: std::sync::atomic::AtomicBool,
@@ -5485,9 +5641,6 @@ pub(crate) struct HostList {
     /// by `clear()`, so `reset()` skips a redundant second `clear()` on lists
     /// already cleared in `release()`.
     dirty: std::sync::atomic::AtomicBool,
-    /// The twins of depth textures the list's commands name
-    /// ([`HostList::holds_twin`]), by twin.
-    twins: Touched<FastMap<usize, std::sync::Arc<crate::resource::Twin>>>,
     /// The pass that draws a depth plane's twin into the plane was
     /// recorded and left the list with its own heap, graphics root
     /// signature, pipeline, target, viewport, scissor and topology
@@ -5512,8 +5665,6 @@ pub(crate) struct HostList {
     /// is opened again, given back ([`HostList::release`]) or dropped. The
     /// list's is `None` once given back: it holds nothing to run then.
     leases: Mutex<[Option<crate::allocators::Lease>; 3]>,
-    /// The pipelines the list binds, for reports of slow submissions.
-    pipelines: Touched<PipelineIds>,
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted, and after
     /// it what the clamp notes about mesh records. In memory the CPU maps.
@@ -5525,14 +5676,6 @@ pub(crate) struct HostList {
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
-    /// A device-local buffer constant buffer views of the list read, filled by copies on the card ([`HostList::card_constants`]):
-    /// the buffer, the bytes used, and whether it is in the constant buffer
-    /// state (it decays to the common state when a submission has run).
-    card_constants: Touched<Option<(ID3D12Resource, u64, bool)>>,
-    /// What those copies read: the host copy (its pointer) and the title
-    /// addresses (from, to), for the order between the host queues
-    /// ([`Touch`]).
-    card_reads: Touched<Vec<(usize, usize, usize)>>,
     /// Whether this list recorded ray-tracing traversal reads (`rt::structure`
     /// or `rt::heap_structures`) or acceleration-structure/positions writes
     /// (`rt::record_jobs` or `rt::copied`), for cross-queue ordering in [`Touch`].
@@ -8108,7 +8251,7 @@ impl Touch {
         for list in runs {
             t.rt_read |= list.rt_read.load(Ordering::Relaxed);
             t.rt_write |= list.rt_write.load(Ordering::Relaxed);
-            for (&key, n) in list.named.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            for (&key, n) in list.record.named().iter() {
                 t.textures.entry(key).or_insert(TexUse { write: false, bracket: false }).write |= n.write;
             }
             {
@@ -8135,7 +8278,7 @@ impl Touch {
                 add(&mut t.writes, Arc::as_ptr(shadow) as usize, *address, *address + *len);
                 add(&mut t.steps, Arc::as_ptr(from) as usize, *address, *address + *len);
             }
-            for &(shadow, from, end) in list.card_reads.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            for &(shadow, from, end) in list.record.card_reads().iter() {
                 add(&mut t.steps, shadow, from, end);
             }
         }
@@ -10889,27 +11032,20 @@ impl Host {
                 held_lately: Default::default(),
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
                 used_lately: std::array::from_fn(|_| UsedSet::default()),
-                scratch: Touched::default(),
-                named: Touched::default(),
-                entries: Touched::default(),
-                away: Touched::default(),
+                record: Recording::new(crate::pipeline::hot_flags_cache()),
                 has_away: std::sync::atomic::AtomicBool::new(false),
                 has_barrier: std::sync::atomic::AtomicBool::new(false),
                 title: false,
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
-                twins: Touched::default(),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
                 texture_writes: std::sync::atomic::AtomicU64::new(0),
                 prelude,
                 behind: OnceLock::new(),
                 leases: Mutex::new([lease, None, None]),
-                pipelines: Touched::default(),
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
-                card_constants: Touched::default(),
-                card_reads: Touched::default(),
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
@@ -14779,7 +14915,7 @@ impl Host {
                 // Include reads that needed no barrier. A skipped list never
                 // runs, so its names cannot end an execution scope.
                 {
-                    let named = list.named.lock().unwrap_or_else(|e| e.into_inner());
+                    let named = list.record.named();
                     scopes.title(first, named.iter().map(|(&key, n)| (key, n.none)));
                 }
                 list.layouts_submitted();
@@ -15823,55 +15959,44 @@ impl HostList {
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: each of
         // the list's locks below is taken and emptied only if the last
         // recording took it ([`Touched`]) (2026-12-10).
-        if let Some(mut named) = self.named.if_touched() {
-            named.clear();
-            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the
-            // last uses go with the copies `named` held (2026-12-10). (They
-            // are noted under `named`'s lock: none where it was not taken.)
-            for set in &self.used_lately {
-                set.clear();
-            }
-        }
-        if let Some(mut entries) = self.entries.if_touched() {
-            entries.clear();
-        }
-        if let Some(mut away) = self.away.if_touched() {
-            away.clear();
-        }
+        // 2026-12-20: all of them under one lock when the recording state
+        // is grouped ([`Recording`], vodka 0.8.1 ab4dbab).
+        self.record.reset(RecordReset {
+            named: &mut |named| {
+                named.clear();
+                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the
+                // last uses go with the copies `named` held (2026-12-10). (They
+                // are noted under `named`'s lock: none where it was not taken.)
+                for set in &self.used_lately {
+                    set.clear();
+                }
+            },
+            card_constants: &mut |constants| {
+                if let Some(c) = constants.as_mut() {
+                    // Every submission of the list has run: the buffer is free, and
+                    // in the common state again.
+                    (c.1, c.2) = (0, false);
+                }
+            },
+            scratch: &mut |scratch| {
+                (scratch.current, scratch.used) = (0, 0);
+                // Every submission of the list has run: nothing reads its
+                // scratch memory any more, and the next list to ask takes it.
+                give_chunks(std::mem::take(&mut scratch.chunks));
+            },
+        });
         self.has_away.store(false, Ordering::Relaxed);
         self.has_barrier.store(false, Ordering::Relaxed);
         self.dirty.store(false, Ordering::Relaxed);
-        if let Some(mut twins) = self.twins.if_touched() {
-            twins.clear();
-        }
         self.pass_state.store(false, Ordering::Relaxed);
-        if let Some(mut pipelines) = self.pipelines.if_touched() {
-            pipelines.clear();
-        }
-        if let Some(mut card_reads) = self.card_reads.if_touched() {
-            card_reads.clear();
-        }
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
-        if let Some(mut constants) = self.card_constants.if_touched()
-            && let Some(c) = constants.as_mut()
-        {
-            // Every submission of the list has run: the buffer is free, and
-            // in the common state again.
-            (c.1, c.2) = (0, false);
-        }
         if let Some(mut notes) = self.notes.if_touched() {
             notes.clear();
         }
         self.pix_depth.store(0, Ordering::Relaxed);
-        if let Some(mut scratch) = self.scratch.if_touched() {
-            (scratch.current, scratch.used) = (0, 0);
-            // Every submission of the list has run: nothing reads its
-            // scratch memory any more, and the next list to ask takes it.
-            give_chunks(std::mem::take(&mut scratch.chunks));
-        }
     }
 
     /// Notes that this list recorded a ray-tracing traversal read so cross-queue
@@ -15932,7 +16057,7 @@ impl HostList {
         let write = wanted & WRITE_STATES != 0;
         let class = use_class(wanted);
         let (before, _new) = {
-            let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+            let mut named = self.record.named();
             let n = named.entry(copy_ptr).or_insert_with(|| Named::of(copy));
             let before = std::mem::replace(&mut n.last, class);
             if before != class {
@@ -15981,7 +16106,7 @@ impl HostList {
     /// for the diagnostics that read a texture inside the list.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn last_use(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> Option<u32> {
-        let named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+        let named = self.record.named();
         named.get(&(std::sync::Arc::as_ptr(copy) as usize)).map(|n| n.last).filter(|&last| last != 0)
     }
 
@@ -16003,20 +16128,20 @@ impl HostList {
         terminal: bool,
     ) {
         {
-            let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+            let mut named = self.record.named();
             let n = named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy));
             n.write |= written;
             n.none[0] |= barrier.sync[0] == crate::barriers::SYNC_NONE;
             n.none[1] |= terminal;
         }
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).push((copy.clone(), barrier.sub, barrier.layout[1]));
+        self.record.entries().push((copy.clone(), barrier.sub, barrier.layout[1]));
     }
 
     /// The list is submitted, in the title's order: its textures are in
     /// the layouts its barriers leave them in
     /// (`crate::resource::HostTexture::stated`).
     fn layouts_submitted(&self) {
-        for (copy, sub, layout) in self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        for (copy, sub, layout) in self.record.entries().iter() {
             copy.stated(*sub, *layout);
         }
     }
@@ -16044,7 +16169,7 @@ impl HostList {
     ) -> Option<u32> {
         let initial = copy.layout_of(subresource)?;
         let shape = copy.shape();
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = self.record.entries();
         let relevant = entries.iter().filter_map(|(held, sub, stated)| {
             std::sync::Arc::ptr_eq(held, copy).then_some((*sub, *stated))
         });
@@ -16061,7 +16186,7 @@ impl HostList {
         let wanted = legal_for(copy.flags(), wanted);
         let to = if wanted & !rest == 0 { rest } else { wanted };
         let from = {
-            let mut away = self.away.lock().unwrap_or_else(|e| e.into_inner());
+            let mut away = self.record.away();
             let at = away.iter().position(|(c, _)| std::sync::Arc::ptr_eq(c, copy));
             let from = at.map_or(rest, |at| away[at].1);
             match at {
@@ -16086,7 +16211,7 @@ impl HostList {
         if crate::perf_flags::opt_list_reuse() && !self.has_away.swap(false, Ordering::Relaxed) {
             return;
         }
-        let away = std::mem::take(&mut *self.away.lock().unwrap_or_else(|e| e.into_inner()));
+        let away = std::mem::take(&mut *self.record.away());
         let barriers: Vec<D3D12_RESOURCE_BARRIER> = away
             .iter()
             .filter_map(|(copy, state)| {
@@ -16103,7 +16228,7 @@ impl HostList {
     /// The list's commands name the twin of a depth texture (a view of it,
     /// a copy): held until the list is reset, whatever the title releases.
     pub(crate) fn holds_twin(&self, twin: &std::sync::Arc<crate::resource::Twin>) {
-        self.twins.lock().unwrap_or_else(|e| e.into_inner()).entry(std::sync::Arc::as_ptr(twin) as usize).or_insert_with(|| twin.clone());
+        self.record.twins().entry(std::sync::Arc::as_ptr(twin) as usize).or_insert_with(|| twin.clone());
     }
 
     /// Records the copy of the subresources `sub` of depth texture `depth`
@@ -16137,7 +16262,7 @@ impl HostList {
         }
         self.holds_twin(twin);
         if !colour {
-            let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+            let mut named = self.record.named();
             named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
         }
         crate::cardzones::own(self, "layer: depth textures and their twins");
@@ -16451,7 +16576,7 @@ impl HostList {
                 return false;
             }
         }
-        self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        self.record.named().is_empty()
     }
 
     /// Whether nothing recorded since the list was opened does any work
@@ -16463,25 +16588,25 @@ impl HostList {
     fn skippable_after_steps(&self) -> bool {
         !self.has_barrier.load(Ordering::Relaxed)
             && !self.queries.has_work()
-            && self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+            && self.record.named().is_empty()
     }
 
     /// Notes a pipeline the list binds: its id alone, its name looked up
     /// only for a report (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
     /// ab4dbab, 2026-12-20).
     pub(crate) fn used_pipeline(&self, name: &std::sync::Arc<str>) {
-        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).used(name);
+        self.record.pipelines().used(name);
     }
 
     /// Notes a layer of ours the list records, in its place among the
     /// pipelines; once a list.
     pub(crate) fn used_pipeline_static(&self, name: &'static str) {
-        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).used_static(name);
+        self.record.pipelines().used_static(name);
     }
 
     /// The names of the pipelines the list binds, for a report.
     fn pipeline_names(&self) -> std::collections::BTreeSet<String> {
-        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).names()
+        self.record.pipelines().names()
     }
 
     fn deferred(&self) -> std::sync::MutexGuard<'_, Deferred> {
@@ -16565,7 +16690,7 @@ impl HostList {
         }
         let zeros = if pad == 0 { None } else { Some(host.zeros()?) };
         let room = (len + pad).next_multiple_of(256);
-        let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = self.record.card_constants();
         if c.is_none() {
             let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
             name(&buffer, || "list constants on the card".into());
@@ -16602,13 +16727,16 @@ impl HostList {
             }
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;
-            self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
-                std::ptr::from_ref(shadow) as usize,
-                address as usize,
-                (address + len) as usize,
-            ));
-            Some((buffer.clone(), at))
         }
+        let out = (buffer.clone(), at);
+        // (Let go first: with the state grouped, one lock holds both.)
+        drop(c);
+        self.record.card_reads().push((
+            std::ptr::from_ref(shadow) as usize,
+            address as usize,
+            (address + len) as usize,
+        ));
+        Some(out)
     }
 
     /// [`copy_late`], at a title buffer copy the submission's plan takes to
@@ -16653,7 +16781,7 @@ impl HostList {
     /// The scratch chunk of this list in a GPU upload heap that holds
     /// `[dst, dst + len)`, and the offset there ([`fill_late`]).
     fn fill_chunk(&self, dst: usize, len: usize) -> Option<(ID3D12Resource, u64)> {
-        let s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let s = self.record.scratch();
         s.chunks
             .iter()
             .find(|(c, size)| c.card && c.data <= dst && dst + len <= c.data + *size as usize)
@@ -16896,7 +17024,7 @@ impl HostList {
             windows::core::InterfaceRef::from_raw(std::ptr::NonNull::new_unchecked(buffer.as_raw()))
         };
         let host = host()?;
-        let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.record.scratch();
         let len = len.max(1).checked_next_multiple_of(ALIGN)?;
         if len > SCRATCH_CHUNK {
             let (buffer, data, _) = scratch_buffer(host, len)?;
@@ -16904,6 +17032,8 @@ impl HostList {
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
             let place = place.then(|| (lent(&buffer), 0));
+            // (Let go before the steps' lock: one lock with the state grouped.)
+            drop(s);
             self.deferred().hold_upload(buffer, len);
             return Some((place, gpu, data));
         }
@@ -16931,7 +17061,7 @@ impl HostList {
     /// The bytes of scratch chunks the list holds now (after a reset:
     /// none).
     pub(crate) fn scratch_kept(&self) -> u64 {
-        let scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let scratch = self.record.scratch();
         scratch.chunks.iter().map(|c| c.1).sum()
     }
 
@@ -26131,27 +26261,20 @@ pub(crate) mod pix_test_support {
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
             used_lately: std::array::from_fn(|_| UsedSet::default()),
-            scratch: Touched::default(),
-            named: Touched::default(),
-            entries: Touched::default(),
-            away: Touched::default(),
+            record: Recording::new(crate::pipeline::hot_flags_cache()),
             has_away: std::sync::atomic::AtomicBool::new(false),
             has_barrier: std::sync::atomic::AtomicBool::new(false),
             title: false,
             dirty: std::sync::atomic::AtomicBool::new(false),
-            twins: Touched::default(),
             pass_state: std::sync::atomic::AtomicBool::new(false),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
             prelude: OnceLock::new(),
             behind: OnceLock::new(),
             leases: Mutex::new([None, None, None]),
-            pipelines: Touched::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
             indirect_args: Mutex::default(),
-            card_constants: Touched::default(),
-            card_reads: Touched::default(),
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
@@ -26690,6 +26813,39 @@ fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() ->
         f()
     } else {
         f()
+    }
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::{RecordReset, Recording};
+
+    // 2026-12-20 (vodka 0.8.1 ab4dbab): both forms keep each field, and a
+    // reset empties them all; with one lock, fields are taken in turn.
+    #[test]
+    fn grouped_and_split_recording_keep_fields_and_reset() {
+        for single in [true, false] {
+            let record = Recording::new(single);
+            record.card_reads().push((1, 2, 3));
+            record.pipelines().used_static("[layer]");
+
+            {
+                let reads = record.card_reads();
+                assert_eq!(reads.len(), 1);
+            }
+            assert_eq!(record.card_reads()[0], (1, 2, 3));
+            let mut named_reset = 0;
+            record.reset(RecordReset {
+                named: &mut |_| named_reset += 1,
+                card_constants: &mut |c| assert!(c.is_none()),
+                scratch: &mut |_| {},
+            });
+            assert!(record.card_reads().is_empty());
+            assert!(record.pipelines().names().is_empty());
+
+            // One lock: the named map is reset each time; a lock each: only if taken.
+            assert_eq!(named_reset, usize::from(single));
+        }
     }
 }
 
