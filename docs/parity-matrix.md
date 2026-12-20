@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1984 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1373, diagnostic 286, unclassified 0.
+1985 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1374, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1719,6 +1719,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_THIN_SPLIT_HALF` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list/split.rs): with MUD_THIN_SPLIT, segments of half the size, split points every MUD_THIN_SPLIT_CALLS / 2 calls (1,250), to see whether the lists reach the line sooner still (with 2,500 the longest list of the user's drive play-1796934104 still took 13.1 ms to translate); only where the lists are split changes, nothing drawn; off by default; A/B-able; its walk play-1796941715 (2 phases of each, cut short at 165 s): no gain, the frame +0.3 ± 0.7 ms with the scene held level, the slowest 1% of frames 3-5 ms longer, the title 1.3 ms later to the line with twice the segments (13.7 against 6.1 a frame); kept off; cmac has no switch of that name (2026-12-10) |
 | `MUD_THIN_THREADS` | `CMAC_THIN_THREADS` | twin |
 | `MUD_THIN_URGENT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list/thin.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_THIN_WAIT_HELP` | engine-specific: on by default since 2026-12-20, 0 turns it off, as tequila 47778a5 (GPL-3.0) has it. A submission waiting on translation lets workers hand off lists nobody waits for and take its own (list/thin.rs, 2026-12-20) |
 | - | `CMAC_THIN_WRITER_PRIORITY` | engine-specific: off unless set; a title thread rewriting a persistent table runs above normal from its first table lock to the rewrite's end (cmac-gpu list/thin.rs, from vodka v0.7.7 elevate_writer, which has no switch for it, 2026-12-18) |
 | `MUD_THREAD_DIMENSIONS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_THROTTLE_NV_COMPILER` | hardware-only: lowers D3D12's and NVIDIA's compiler threads once the title plays, off by default (vodka abd2817, 2d1dc51, 9ac7af7); NVIDIA cards only (2026-12-10) |

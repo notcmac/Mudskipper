@@ -82,8 +82,19 @@ const IDLE_US: u64 = 2_000_000;
 /// GPL-3.0-or-later, 7132b81 "0.5s over-budget sparse unmap").
 const PRESSURE_IDLE_US: u64 = 500_000;
 
+/// At streaming pressure 2, short of the budget, a chunk stands a second: pressure can linger at
+/// the margin after a burst, and a second still serves a quick reversal (tequila,
+/// recompdev/tequila, GPL-3.0, b590b18, 2026-12-20).
+const MARGIN_IDLE_US: u64 = 1_000_000;
+
 fn idle_timeout_for(level: u32, over_budget: impl FnOnce() -> bool) -> u64 {
-    if level >= 3 || over_budget() { PRESSURE_IDLE_US } else { IDLE_US }
+    if level >= 3 || over_budget() {
+        PRESSURE_IDLE_US
+    } else if level == 2 {
+        MARGIN_IDLE_US
+    } else {
+        IDLE_US
+    }
 }
 
 /// The idle time after which a chunk is unmapped now: [`PRESSURE_IDLE_US`] at
@@ -775,7 +786,9 @@ mod span_tests {
     #[test]
     fn sparse_idle_timeout_shortens_under_over_budget_pressure() {
         assert_eq!(idle_timeout_for(0, || false), 2_000_000);
-        assert_eq!(idle_timeout_for(2, || false), 2_000_000);
+        assert_eq!(idle_timeout_for(1, || false), 2_000_000);
+        assert_eq!(idle_timeout_for(2, || false), 1_000_000);
+        assert_eq!(idle_timeout_for(2, || true), 500_000);
         assert_eq!(idle_timeout_for(0, || true), 500_000);
         assert_eq!(idle_timeout_for(3, || unreachable!()), 500_000);
         assert_eq!(idle_timeout_for(4, || unreachable!()), 500_000);

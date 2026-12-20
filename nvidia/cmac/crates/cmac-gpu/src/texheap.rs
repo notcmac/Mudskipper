@@ -174,12 +174,20 @@ fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedi
 /// changes: only the size of the heaps they are cut from.
 const BLOCK_STREAMING: u64 = 128 << 20;
 
-/// Whether the card has room for [`BLOCK_STREAMING`]: a budget of 6 GiB or
-/// more and at least 4 GiB under the layer's target when the first streamed
-/// texture is placed (vodka 88d765f's test, 2026-12-11). Unknown figures: no.
+/// Whether the card has room for [`BLOCK_STREAMING`]: a budget over
+/// [`STREAMING_BUDGET_OVER`] and at least 4 GiB under the layer's target when
+/// the first streamed texture is placed (vodka 88d765f's test, 2026-12-11).
+/// Unknown figures: no.
 fn streaming_room(figures: Option<crate::cardmem::Figures>) -> bool {
-    figures.is_some_and(|f| f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
+    figures.is_some_and(|f| f.budget > STREAMING_BUDGET_OVER && f.target().saturating_sub(f.used) >= 4 << 30)
 }
+
+/// Since 2026-12-20 a card with a budget of 16 GiB or less keeps [`BLOCK`]
+/// heaps: each of the five pools can keep an empty heap, so 128 MiB heaps let
+/// empty spares reach 416 MiB where 64 MiB ones bound them at 208 MiB, with
+/// the reuse heap kept (tequila, recompdev/tequila, GPL-3.0, b590b18; before,
+/// 6 GiB).
+const STREAMING_BUDGET_OVER: u64 = 16 << 30;
 
 /// `CMAC_TEX_BLOCK_STREAMING` (default on, as vodka 88d765f has it with no
 /// switch; `0` or `off`: [`BLOCK`] as before): whether a card with room
@@ -529,11 +537,14 @@ mod tests {
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: budget });
         assert!(!streaming_room(None));
         assert!(!streaming_room(card(5 << 30, 0)));
-        assert!(streaming_room(card(7 << 30, 1 << 30)));
-        assert!(!streaming_room(card(7 << 30, 3 << 30)));
-        assert!(!streaming_room(card(6 << 30, 8 << 30)));
-        // The user's 16 GB card early in a run.
-        assert!(streaming_room(card(15 << 30, 2 << 30)));
+        // 16 GiB or less keeps the 64 MiB heaps (tequila b590b18, 2026-12-20),
+        // the user's 16 GB card included.
+        assert!(!streaming_room(card(7 << 30, 1 << 30)));
+        assert!(!streaming_room(card(15 << 30, 2 << 30)));
+        assert!(!streaming_room(card(16 << 30, 2 << 30)));
+        assert!(streaming_room(card((16 << 30) + 1, 2 << 30)));
+        assert!(streaming_room(card(24 << 30, 4 << 30)));
+        assert!(!streaming_room(card(24 << 30, 21 << 30)));
         assert_eq!(block_size(None, true, false, BIG, true), BLOCK_STREAMING);
         assert_eq!(block_size(None, false, false, BIG, true), BLOCK_STREAMING);
         assert_eq!(block_size(None, true, true, BIG, true), SMALL_CARD_BLOCK);

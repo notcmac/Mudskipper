@@ -2966,9 +2966,79 @@ fn rehydrate_flags(flags: u32, top: bool, enabled: bool) -> u32 {
     if enabled && !top && flags & 0x1 == 0 { flags | ALLOW_COMPACTION } else { flags }
 }
 
-/// Compaction copies recorded per top-level call at most: vodka v0.7.7's default for a card
-/// within its budget. It is a constant, not a switch (2026-12-17).
+/// Compaction copies recorded per frame at most: vodka v0.7.7's default for a card within its
+/// budget, [PREBUILT_COMPACT_MOST_OVER] over the card's target. A constant, not a switch
+/// (2026-12-17). Since 2026-12-20 a frame's, not each top-level call's: a busy route records 25
+/// calls with top levels a frame, each walking the map under its read lock and adding up to 64
+/// copies of its own (tequila, recompdev/tequila, GPL-3.0, 6dae956 and 5726f39).
 const PREBUILT_COMPACT_MOST: usize = 64;
+const PREBUILT_COMPACT_MOST_OVER: usize = 256;
+
+/// The card's use is over its target (a zero budget gives no signal; tequila 6dae956).
+fn compact_over_target(figures: Option<crate::cardmem::Figures>) -> bool {
+    figures.is_some_and(|f| f.budget != 0 && f.used > f.target())
+}
+
+fn compact_most(figures: Option<crate::cardmem::Figures>) -> usize {
+    if compact_over_target(figures) { PREBUILT_COMPACT_MOST_OVER } else { PREBUILT_COMPACT_MOST }
+}
+
+/// Compacted bytes one frame's copies may write (tequila 5726f39): a streaming burst can make
+/// dozens of large bottom levels compactable at once, and the count alone let 64 of them into one
+/// frame. Paced, the copies spread over the next frames; over the card's target four times faster.
+const COMPACT_BYTES: u64 = 16 << 20;
+const COMPACT_BYTES_OVER_TARGET: u64 = 64 << 20;
+
+fn compact_bytes_most(figures: Option<crate::cardmem::Figures>) -> u64 {
+    if compact_over_target(figures) { COMPACT_BYTES_OVER_TARGET } else { COMPACT_BYTES }
+}
+
+/// The compacted bytes a walk may still take ([compact_budget]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CompactBytes {
+    left: u64,
+    /// Nothing was reserved yet this frame: its first copy goes even over left, so a structure
+    /// larger than the whole budget is not starved.
+    fresh: bool,
+}
+
+impl CompactBytes {
+    /// Whether a copy of size compacted bytes fits after spent of them.
+    fn admits(self, spent: u64, size: u64) -> bool {
+        spent.saturating_add(size) <= self.left || (self.fresh && spent == 0)
+    }
+}
+
+/// A frame and the copies and compacted bytes it has spent ([compact_budget]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CompactFrame {
+    frame: u64,
+    copies: usize,
+    bytes: u64,
+}
+
+static COMPACT_FRAME: Mutex<CompactFrame> = Mutex::new(CompactFrame { frame: u64::MAX, copies: 0, bytes: 0 });
+
+/// Reserves the frame's whole remaining budget, copies and bytes; [compact_refund] gives back
+/// what the walk did not take. A copy abandoned for its allocation stays spent.
+fn compact_budget(state: &mut CompactFrame, frame: u64, most: usize, most_bytes: u64) -> (usize, CompactBytes) {
+    if state.frame != frame {
+        *state = CompactFrame { frame, copies: 0, bytes: 0 };
+    }
+    let fresh = state.copies == 0 && state.bytes == 0;
+    let copies = most.saturating_sub(state.copies);
+    let left = most_bytes.saturating_sub(state.bytes);
+    state.copies += copies;
+    state.bytes += left;
+    (copies, CompactBytes { left, fresh })
+}
+
+fn compact_refund(state: &mut CompactFrame, frame: u64, copies: usize, bytes: u64) {
+    if state.frame == frame {
+        state.copies = state.copies.saturating_sub(copies);
+        state.bytes = state.bytes.saturating_sub(bytes);
+    }
+}
 /// Map entries looked at per call at most, from where the last look stopped, so a large map
 /// cannot starve later entries (vodka v0.7.7 `candidates`, 2026-12-17).
 const PREBUILT_WALK: usize = 1024;
@@ -3200,8 +3270,12 @@ fn prebuilt_compactable(s: &Structure) -> Option<u64> {
 /// Up to [`PREBUILT_COMPACT_MOST`] candidates (name, size, range, slot) among at most
 /// [`PREBUILT_WALK`] entries, skipping names with a writer or a copy in flight.
 #[allow(clippy::type_complexity)]
-fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
+fn prebuilt_candidates(most: usize, bytes: CompactBytes) -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
     let mut found = Vec::new();
+    if most == 0 {
+        return found;
+    }
+    let mut spent = 0u64;
     let guard = map_read();
     let Some(m) = guard.as_ref() else { return found };
     let claims = prebuilt_claims();
@@ -3216,8 +3290,15 @@ fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
         else {
             continue;
         };
+        // Over the frame's byte allowance: the walk ends here, and the next
+        // frame's starts at this structure (tequila 5726f39).
+        if !bytes.admits(spent, size) {
+            next = name;
+            break;
+        }
+        spent += size;
         found.push((name, size, lease.clone(), slot.clone()));
-        if found.len() == PREBUILT_COMPACT_MOST {
+        if found.len() == most {
             break;
         }
     }
@@ -3364,7 +3445,23 @@ fn land_prebuilt_compactions() {
 /// records new ones (vodka v0.7.7 `compact_prebuilt`, 2026-12-17).
 fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     land_prebuilt_compactions();
-    let found = prebuilt_candidates();
+    let frame = crate::frame::current();
+    let figures = crate::cardmem::figures();
+    let (budget, bytes) = compact_budget(
+        &mut COMPACT_FRAME.lock().unwrap_or_else(|e| e.into_inner()),
+        frame,
+        compact_most(figures),
+        compact_bytes_most(figures),
+    );
+    // (no lock held across the walk: it takes the map's and the claims')
+    let found = prebuilt_candidates(budget, bytes);
+    let spent: u64 = found.iter().map(|c| c.1).sum();
+    compact_refund(
+        &mut COMPACT_FRAME.lock().unwrap_or_else(|e| e.into_inner()),
+        frame,
+        budget - found.len(),
+        bytes.left.saturating_sub(spent),
+    );
     if found.is_empty() {
         return;
     }
@@ -3413,6 +3510,38 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
         crate::host::retire(landing.iter().cloned().map(PrebuiltFinished).collect::<Vec<_>>());
     });
     PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(copies);
+}
+
+#[cfg(test)]
+mod compact_budget_tests {
+    //! tequila 6dae956 / 5726f39: one budget a frame, in copies and bytes.
+    use super::{CompactBytes, CompactFrame, compact_budget, compact_refund};
+
+    #[test]
+    fn prebuilt_compaction_is_bounded_per_frame_not_per_recording() {
+        let mut s = CompactFrame { frame: u64::MAX, copies: 0, bytes: 0 };
+        let (copies, bytes) = compact_budget(&mut s, 7, 64, 16 << 20);
+        assert_eq!((copies, bytes), (64, CompactBytes { left: 16 << 20, fresh: true }));
+        // The first walk took 10 copies of 4 MiB; the rest goes back.
+        compact_refund(&mut s, 7, 54, 12 << 20);
+        let (copies, bytes) = compact_budget(&mut s, 7, 64, 16 << 20);
+        assert_eq!((copies, bytes.left, bytes.fresh), (54, 12 << 20, false));
+        // Spent: a later recording of the frame walks nothing.
+        let (copies, bytes) = compact_budget(&mut s, 7, 64, 16 << 20);
+        assert_eq!((copies, bytes.left), (0, 0));
+        // A new frame starts afresh.
+        assert_eq!(compact_budget(&mut s, 8, 64, 16 << 20).0, 64);
+    }
+
+    #[test]
+    fn a_fresh_frame_admits_one_copy_larger_than_its_bytes() {
+        let fresh = CompactBytes { left: 16 << 20, fresh: true };
+        assert!(fresh.admits(0, 64 << 20));
+        assert!(!fresh.admits(1, 16 << 20));
+        let later = CompactBytes { left: 4 << 20, fresh: false };
+        assert!(later.admits(0, 4 << 20));
+        assert!(!later.admits(0, (4 << 20) + 1));
+    }
 }
 
 #[cfg(test)]
