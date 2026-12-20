@@ -4126,7 +4126,8 @@ mod tests {
         // (The ordinary launch: the default NVIDIA mode sets Reflex itself, 2026-12-18.)
         let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
-        assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
+        // (Reflex off by default since 2026-12-20, the owner's word.)
+        assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("off"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
         let (line, then) = off_nvidia_line();

@@ -680,13 +680,14 @@ impl Default for Choices {
             fg_backend: 0,
             mfg_unlocker: false,
             int8: 0,
-            draw: 1,
+            // 2026-12-20 (the owner: "reflex off, all settings for graphics just console"):
+            draw: 0,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
             cap: UNCAPPED.into(),
             // Reflex on, as the launcher always set it on an RTX card; the
             // performance panel off at the start (2026-12-08).
-            reflex: 1,
+            reflex: 0,
             // AMD Anti-Lag 2 on, as Mudskipper's engine has had it since
             // 2026-12-06 (LarpCity's AMD releases start it off; the row drives
             // both engines, 2026-12-10).
