@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1970 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1359, diagnostic 286, unclassified 0.
+1971 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1360, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1969,6 +1969,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_XMA_REFERENCE` | `CMAC_XMA_REFERENCE` | twin |
 | `MUD_XMA_REFILL` | `CMAC_XMA_REFILL` | twin |
 | `MUD_XMA_SCHEDULE` | - | counterpart: cmac's XMA decoder scheduling (nvidia/cmac cmac-hle modules/audio.rs Slot, step: the mixer's read command takes only a ring lock, one block per voice a round, combined wakes, refill on), always on there; ported on by default in Mudskipper's system layer (crates/mudskipper-hle/src/modules/audio.rs new_schedule), =0 keeps Mudskipper's old scheduling for an A/B (the crackling sound, 2026-12-11) |
+| - | `CMAC_XMA_SIMD` | engine-specific: rollback (=0) of the XMA decoder's SIMD kernels (AVX2+FMA FFT and window, SSE2/AVX2 PCM packing), on by default as vodka 0.8.1's LARP_XMA_SIMD (cmac-formats xma.rs; 2026-12-20) |
 | `MUD_XMA_STREAMS` | `CMAC_XMA_STREAMS` | twin |
 | - | `CMAC_XMEM_FREE_GUARD` | engine-specific: a free of an address that cannot be one of cmac's blocks is left alone, on unless 0 (cmac-hle xmem.rs, MiniXS 60a9e38); cmac's xmem only |
 | `MUD_ZERO_MIP_LOADS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
