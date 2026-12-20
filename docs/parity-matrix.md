@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1965 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1354, diagnostic 286, unclassified 0.
+1966 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1355, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1433,6 +1433,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SCRUB_WHY` | - | diagnostic: Mudskipper's translator names on stderr where the legacy products' factors MUD_LEGACY_SCRUB leaves may become no number (crates/mudskipper-shader/src/emit/bitcode/opt/scrub.rs; 2026-12-11) |
 | - | `CMAC_SDL_PATH` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/sdl.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SDL_PLUG_SCAN` | engine-specific: the CMAC Engine lists game pads every 8 ms instead of every 1 ms tick, off unless 1 (cmac-hle gameinput/sdl.rs, LarpCity |
+| - | `CMAC_SECONDARY_MIP_BIAS` | engine-specific: cmac adds the console sampler's secondary LOD bias (word 12) to the primary for descriptor heap samplers, on unless 0 or off (cmac-gpu sampler.rs, vodka 0.8.1 f5377c8, |
 | `MUD_SECTION_WINDOW` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SEED_SETTINGS` | engine-specific: the launcher's settings without a variable, put into CMAC's new settings file at the first start (2026-12-19; Mudskipper's engine reads the launcher's menu file itself) |
 | - | `CMAC_SEND_AS_PREPARED` | engine-specific: cmac sends a heavy title submission in groups as each is prepared (vodka 64253c8 by GIMZZY, 0208882, 9ac7af7), on unless 0; cmac's host submission only (2026-12-10) |
