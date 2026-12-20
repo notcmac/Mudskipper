@@ -609,6 +609,8 @@ pub(crate) extern "system" fn wait(
         cmac_tracy::frame_mark_named!("title frame (origin event)");
         crate::host::tick();
         crate::cardmem::pressure_tick(frame);
+        // The spill guard (tequila 5ec53af, 2026-12-20): always on.
+        crate::cardmem::spill_tick(frame);
         crate::stall::start();
         crate::reflex::submit_begin();
         if !token.is_null() {

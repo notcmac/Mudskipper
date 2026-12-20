@@ -568,9 +568,11 @@ fn spare_trim_on() -> bool {
 /// takes the heap (and clears its time) or looks for another. No texture or
 /// budget is lowered; the next buffers that need it make a heap again.
 pub(crate) fn trim_idle_card_spare() {
+    // (Or while a spill past the system's budget lasts, on any card the spill
+    // guard watches: `crate::cardmem::spill_spares`, tequila 5ec53af, 2026-12-20.)
     if !spare_trim_on()
-        || !crate::cardmem::tight_budget()
-        || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target())
+        || !(crate::cardmem::spill_spares()
+            || (crate::cardmem::tight_budget() && crate::cardmem::figures().is_some_and(|f| f.used >= f.target())))
     {
         return;
     }

@@ -476,6 +476,211 @@ pub(crate) fn pressure_tick(frame: u64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The WDDM spill guard. 2026-12-20: from tequila (recompdev/tequila, GPL-3.0)
+// 5ec53af `cardmem.rs` (its b590b18 and Wave C burst rule), which took it after
+// larp-more-better v0.6.3 (GPL-3.0-or-later). Always on, as tequila has it.
+//
+// Past the system's own budget WDDM moves the process's allocations to the PC's
+// memory. Where that lasts ([`SPILL_SUSTAINED_LOOKS`] frames in a row, or
+// [`SPILL_BURST_LOOKS`] for a large overrun) the layer gives back what it holds
+// only as caches, on a thread of its own (`cmac-spill-trim`, [`trim_spill_now`])
+// so no frame or submission waits for the releases, then waits
+// [`SPILL_TRIM_COOLDOWN_LOOKS`] frames before another. Never touches memory the
+// title asked for. Here the caches are this tree's own ([`trim_spill_caches`]):
+// tequila's card_pool, read pool, detile scratch and RT slab trims have no
+// counterpart here.
+
+/// The guard applies from 7 through 17 GiB of dedicated memory (smaller cards
+/// are handled by their tight budgets; larger never get there).
+const SPILL_GUARD_MIN_DEDICATED: u64 = 7 << 30;
+const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
+/// Consecutive looks past the system's budget before the guard acts.
+const SPILL_SUSTAINED_LOOKS: u32 = 12;
+/// Consecutive looks before the guard acts on a burst ([`spill_burst`]).
+const SPILL_BURST_LOOKS: u32 = 2;
+/// The least overrun that counts as a burst.
+const SPILL_BURST_LEAST: u64 = 96 << 20;
+/// Looks between trims while the spill lasts.
+const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
+
+/// Whether `used` is far enough past the system's budget `system` to act within
+/// [`SPILL_BURST_LOOKS`]: a sixty-fourth of the budget, at least
+/// [`SPILL_BURST_LEAST`].
+const fn spill_burst(system: u64, used: u64) -> bool {
+    let least = if system / 64 > SPILL_BURST_LEAST { system / 64 } else { SPILL_BURST_LEAST };
+    used.saturating_sub(system) >= least
+}
+
+const fn spill_guard_eligible(dedicated: u64) -> bool {
+    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated <= SPILL_GUARD_MAX_DEDICATED
+}
+
+/// What one look tells the guard to do.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WddmSpillAction {
+    /// Say it (once a run).
+    warn: bool,
+    /// Trim now.
+    trim: bool,
+    /// Consecutive looks past the budget.
+    sustained: u32,
+}
+
+impl WddmSpillAction {
+    /// Whether the pools should give back their idle spares: for as long as the
+    /// spill is sustained ([`spill_spares`]).
+    const fn spares(self) -> bool {
+        self.sustained >= SPILL_SUSTAINED_LOOKS
+    }
+}
+
+#[derive(Debug, Default)]
+struct WddmSpillGuard {
+    over_streak: u32,
+    cooldown: u32,
+    warned: bool,
+}
+
+impl WddmSpillGuard {
+    const fn new() -> Self {
+        Self { over_streak: 0, cooldown: 0, warned: false }
+    }
+
+    fn observe(&mut self, dedicated: u64, figures: Figures) -> WddmSpillAction {
+        if !spill_guard_eligible(dedicated) {
+            self.over_streak = 0;
+            return WddmSpillAction::default();
+        }
+        if figures.system > 0 && figures.used > figures.system {
+            self.over_streak = self.over_streak.saturating_add(1);
+            let burst = self.over_streak >= SPILL_BURST_LOOKS && spill_burst(figures.system, figures.used);
+            if burst || self.over_streak >= SPILL_SUSTAINED_LOOKS {
+                let warn = !self.warned;
+                self.warned = true;
+                let trim = self.cooldown == 0;
+                if trim {
+                    self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
+                } else {
+                    self.cooldown -= 1;
+                }
+                return WddmSpillAction { warn, trim, sustained: self.over_streak };
+            }
+        } else {
+            self.over_streak = 0;
+            self.cooldown = self.cooldown.saturating_sub(1);
+        }
+        WddmSpillAction { warn: false, trim: false, sustained: self.over_streak }
+    }
+}
+
+static WDDM_SPILL_GUARD: Mutex<WddmSpillGuard> = Mutex::new(WddmSpillGuard::new());
+static SPILL_TRIM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// While a spill is sustained ([`WddmSpillAction::spares`]).
+static SPILL_SPARES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Trims the guard started since the start.
+static SPILL_TRIMS: AtomicU64 = AtomicU64::new(0);
+/// The frame the guard last looked in.
+static SPILL_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Whether a spill past the system's budget is sustained now: the pools give
+/// back their idle spares as they would on a tight card at its target
+/// (`crate::heaps::trim_idle_card_spare`).
+pub(crate) fn spill_spares() -> bool {
+    SPILL_SPARES.load(Relaxed)
+}
+
+/// One look for the guard, once for the title's frame `frame`; called as the
+/// frame begins (`crate::frame`), beside [`pressure_tick`].
+pub(crate) fn spill_tick(frame: u64) {
+    let last = SPILL_FRAME.load(Relaxed);
+    if last == frame || SPILL_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let Some(figures) = figures() else { return };
+    let dedicated = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
+    if !spill_guard_eligible(dedicated) {
+        SPILL_SPARES.store(false, Relaxed);
+        return;
+    }
+    let Ok(mut guard) = WDDM_SPILL_GUARD.try_lock() else { return };
+    let action = guard.observe(dedicated, figures);
+    drop(guard);
+    SPILL_SPARES.store(action.spares(), Relaxed);
+    if action.warn {
+        tracing::warn!(
+            used_mb = figures.used >> 20,
+            budget_mb = figures.system >> 20,
+            dedicated_mb = dedicated >> 20,
+            sustained_looks = action.sustained,
+            "card memory: past the system's budget for {} frames, the system moves allocations to the PC's \
+             memory; trimming the layer's caches off-thread",
+            action.sustained
+        );
+    }
+    if action.trim && trim_spill_now() == SpillTrim::Started {
+        SPILL_TRIMS.fetch_add(1, Relaxed);
+    }
+}
+
+/// Trims the spill guard started since the start.
+pub(crate) fn spill_trims() -> u64 {
+    SPILL_TRIMS.load(Relaxed)
+}
+
+/// Gives back what the layer holds only as caches, each made again when
+/// wanted: idle empty card heaps of buffers, idle buffer shadows, idle command
+/// lists, the spare snapshot memory. Never the title's memory.
+fn trim_spill_caches() {
+    crate::heaps::trim_idle_card_spare();
+    crate::shadow::let_go_idle();
+    crate::list::let_go_idle_lists();
+    crate::cardsend::let_go_spare();
+}
+
+struct SpillTrimRunning;
+
+impl Drop for SpillTrimRunning {
+    fn drop(&mut self) {
+        SPILL_TRIM_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// What [`trim_spill_now`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpillTrim {
+    Started,
+    StillRunning,
+    NoThread,
+}
+
+/// Starts the spill trim on its own thread (`cmac-spill-trim`), unless one is
+/// still running. Never waits for it.
+pub(crate) fn trim_spill_now() -> SpillTrim {
+    trim_spill_with(trim_spill_caches)
+}
+
+fn trim_spill_with(trim: fn()) -> SpillTrim {
+    if SPILL_TRIM_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return SpillTrim::StillRunning;
+    }
+    let running = SpillTrimRunning;
+    let spawned = std::thread::Builder::new().name("cmac-spill-trim".into()).spawn(move || {
+        let _running = running;
+        let started = Instant::now();
+        trim();
+        tracing::info!("card memory: the spill trim took {} ms", started.elapsed().as_millis());
+    });
+    match spawned {
+        Ok(_) => SpillTrim::Started,
+        Err(e) => {
+            // The closure (and its guard) was dropped with the error.
+            tracing::warn!(error = %e, "card memory: no thread for the spill trim");
+            SpillTrim::NoThread
+        }
+    }
+}
+
 /// The streaming pressure's level now, for the menu and the panel.
 pub fn pressure_level() -> u32 {
     PRESSURE_LEVEL.load(Relaxed) as u32
@@ -856,7 +1061,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB",
+         placed {} on 4 KiB, {} MB less than at 64 KiB; {} spill trims since the start",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -871,6 +1076,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED],
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
+        spill_trims(),
     )
 }
 
@@ -879,6 +1085,101 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+
+    // The spill guard's tests, from tequila (recompdev/tequila, GPL-3.0)
+    // 5ec53af, 2026-12-20.
+    #[test]
+    fn the_spill_guard_trims_once_a_spill_lasts_then_cools_down() {
+        const GIB: u64 = 1 << 30;
+        let card = 16 * GIB;
+        let over = Figures { budget: 15 * GIB, system: 15 * GIB, used: 15 * GIB + 1 };
+        let under = Figures { used: 14 * GIB, ..over };
+        let mut g = WddmSpillGuard::new();
+        // Not eligible: 6 GB or 24 GB cards are left to the budget and never spill here.
+        for dedicated in [6 * GIB, 24 * GIB] {
+            for _ in 0..100 {
+                assert_eq!(g.observe(dedicated, over), WddmSpillAction::default());
+            }
+        }
+        // A brief spike does nothing.
+        for _ in 1..SPILL_SUSTAINED_LOOKS {
+            assert!(!g.observe(card, over).trim);
+        }
+        assert_eq!(g.observe(card, under).sustained, 0);
+        for _ in 1..SPILL_SUSTAINED_LOOKS {
+            assert!(!g.observe(card, over).trim);
+        }
+        let first = g.observe(card, over);
+        assert_eq!(first, WddmSpillAction { warn: true, trim: true, sustained: SPILL_SUSTAINED_LOOKS });
+        // Cooling down: no trim for the cooldown, and the warning is said once.
+        for _ in 0..SPILL_TRIM_COOLDOWN_LOOKS {
+            let a = g.observe(card, over);
+            assert!(!a.trim && !a.warn);
+        }
+        assert!(g.observe(card, over).trim, "the spill lasts: trim again after the cooldown");
+        // The spares follow the spill: given back while it lasts, kept once it ends.
+        assert!(g.observe(card, over).spares());
+        assert!(!g.observe(card, under).spares());
+        let mut g = WddmSpillGuard::new();
+        for _ in 1..SPILL_SUSTAINED_LOOKS {
+            assert!(!g.observe(card, over).spares(), "a brief spike keeps the spares");
+        }
+        assert!(g.observe(card, over).spares());
+        for dedicated in [6 * GIB, 24 * GIB] {
+            assert!(!g.observe(dedicated, over).spares());
+        }
+        // A zero system budget is no signal.
+        let mut g = WddmSpillGuard::new();
+        for _ in 0..100 {
+            assert!(!g.observe(card, Figures { budget: 0, system: 0, used: u64::MAX }).trim);
+        }
+    }
+
+    #[test]
+    fn the_spill_guard_trims_a_burst_past_the_budget_within_two_looks() {
+        const GIB: u64 = 1 << 30;
+        let card = 8 * GIB;
+        let budget = 6554_u64 << 20;
+        let burst = Figures { budget, system: budget, used: 6800 << 20 };
+        assert!(spill_burst(budget, burst.used));
+        assert!(!spill_burst(budget, budget + (64 << 20)), "a small overrun is not a burst");
+        assert!(!spill_burst(16 * GIB, 16 * GIB + (200 << 20)), "a sixty-fourth of a large budget");
+        assert!(spill_burst(16 * GIB, 16 * GIB + (256 << 20)));
+        let mut g = WddmSpillGuard::new();
+        assert!(!g.observe(card, burst).trim, "one look is no burst");
+        let a = g.observe(card, burst);
+        assert!(a.trim && a.warn);
+        for _ in 0..SPILL_TRIM_COOLDOWN_LOOKS {
+            assert!(!g.observe(card, burst).trim);
+        }
+        assert!(g.observe(card, burst).trim);
+        let mut g = WddmSpillGuard::new();
+        assert!(!g.observe(card, burst).spares() && !g.observe(card, burst).spares());
+    }
+
+    #[test]
+    fn the_spill_trim_runs_off_thread_one_at_a_time() {
+        static GATE: Mutex<()> = Mutex::new(());
+        static RAN: AtomicU64 = AtomicU64::new(0);
+        fn slow() {
+            let _held = GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            RAN.fetch_add(1, Relaxed);
+        }
+        let held = GATE.lock().unwrap();
+        assert_eq!(trim_spill_with(slow), SpillTrim::Started);
+        assert_eq!(trim_spill_with(slow), SpillTrim::StillRunning, "never two trims at once");
+        drop(held);
+        let t0 = Instant::now();
+        while SPILL_TRIM_RUNNING.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        assert_eq!(RAN.load(Relaxed), 1);
+        assert_eq!(trim_spill_with(|| {}), SpillTrim::Started);
+        while SPILL_TRIM_RUNNING.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
 
     // Upstream #5653's test (e0697ebf), with this tree's `10` (by the
     // budget) among the automatic values (2026-12-10).
