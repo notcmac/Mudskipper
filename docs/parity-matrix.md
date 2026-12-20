@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1974 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1363, diagnostic 286, unclassified 0.
+1975 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1364, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -649,6 +649,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_HOST_TEXTURES_AHEAD` | - | engine-specific: the AMD engine's host copies of title textures (crates/mudskipper-gpu/src/resource.rs, 2026-12-10): a target's, depth's or written texture's host copy made by a thread of ours as soon as the title creates it, not on its first use on a list's thread; off by default (on for an hour on 2026-12-10, it made the alias pool's targets ahead before that pool laid them out and filled the card in Test 23; those are left to their first use since, and so are depth textures: some 300 lights' shadow maps, about 700 MB with their twins, most never used by a scene); at the world entry of recording 130249 155 such copies took 320 ms of MakeResident there; in recording 142933 1,195 were made ahead, all before the entry, which took 637 ms against 1,467; cmac makes its own |
 | `MUD_HOST_TEXTURES_AHEAD_MB` | - | engine-specific: with MUD_HOST_TEXTURES_AHEAD (crates/mudskipper-gpu/src/resource.rs, 2026-12-10), the largest texture made ahead, in MB (64 by default); cmac makes its own |
 | `MUD_HOST_WAVE` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/main.rs, apps/mudskipper/src/translate/host_wave.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_HOT_FLAGS_CACHE` | engine-specific: cached hot flags (a shared shader's translation and a made pipeline read through one pointer, the skip list's and the card times' one-byte answers), on unless 0 (cmac-gpu pipeline.rs, make.rs, cardzones.rs; vodka 0.8.1 8af762a's LARP_HOT_FLAGS_CACHE); cmac only (2026-12-20) |
 | - | `CMAC_HUD_PLACEMENT` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `CMAC_HUD_SCALE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_IDLE_BY_COMMIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

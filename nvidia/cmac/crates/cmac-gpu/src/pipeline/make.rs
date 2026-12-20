@@ -52,6 +52,10 @@ pub(crate) struct Pending {
     /// priority a thread that waits for it raises ([`boost_maker`]).
     maker: AtomicU32,
     made: OnceLock<Option<HostPipeline>>,
+    /// `made` once a first use is counted, for a lone pointer read; a
+    /// shared one's only, which `SHARED` keeps for good (`super::hot_flags_cache`;
+    /// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 8af762a, 2026-12-20).
+    drawn: super::Published<HostPipeline>,
     /// What identifies it across runs (shader containers and state).
     key: PipelineKey,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -117,6 +121,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
+            drawn: Default::default(),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -142,6 +147,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
+            drawn: Default::default(),
             key: base.key.quad_key(),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -1688,12 +1694,29 @@ fn traces_rays(dxil: &[u8]) -> bool {
 /// Non-blocking peek of `p`'s host pipeline: returns `Some` only if already
 /// made, without queuing, waiting, or updating drop state.
 pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
-    p.made.get()?.as_ref()
+    p.drawn.get().or_else(|| p.made.get())?.as_ref()
 }
 
 /// The host pipeline if it is made (or is made within the frame's budget);
-/// queues it on first use.
+/// queues it on first use. Once made and its first use counted, a shared
+/// one's is read through one pointer (vodka 0.8.1 8af762a, 2026-12-20).
+#[inline(always)]
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    if let Some(made) = p.drawn.get() {
+        return made.as_ref();
+    }
+    let out = first_ready(p);
+    if p.asked.load(Ordering::Relaxed) != u64::MAX
+        && let Some(made) = p.made.get()
+    {
+        // SAFETY: only `shared` enables it; `SHARED` keeps that `Arc` for
+        // good, and a made cell is never emptied.
+        unsafe { p.drawn.publish(made) };
+    }
+    out
+}
+
+fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
     // pipeline/make.rs::ready). Already-used objects can return directly.
     // First use still records history, including for a warmed pipeline.
@@ -2815,9 +2838,16 @@ pub(super) fn pipeline_name(id: u64) -> Option<Arc<str>> {
 }
 
 /// The one pipeline with `p`'s key.
-pub(crate) fn shared(p: Pending) -> Arc<Pending> {
+pub(crate) fn shared(mut p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key).or_insert_with(|| Arc::new(p)).clone()
+    shared
+        .get_or_insert_with(HashMap::new)
+        .entry(p.key)
+        .or_insert_with(|| {
+            p.drawn = super::Published::new(super::hot_flags_cache());
+            Arc::new(p)
+        })
+        .clone()
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
