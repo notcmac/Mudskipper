@@ -5789,7 +5789,14 @@ impl State {
             // is one this bind set, alive as it was then.
             unsafe { self.sent.again(list, compute) };
         }
-        if crate::pipeline::host::static_ranges() && (compute || p.mesh || p.stages.iter().any(|s| s.translated().stores)) {
+        // 2026-12-20. Only a stage that stores, or a replaced one, may write: a read-only
+        // dispatch or mesh draw no longer makes every later bind send its static arguments
+        // again. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) f50e8b7 gates its
+        // `bump_indirect_epoch` the same way.
+        if crate::pipeline::host::static_ranges() && p.stages.iter().any(|s| {
+            let t = s.translated();
+            t.stores || t.replaced
+        }) {
             data_written(list);
         }
         true
