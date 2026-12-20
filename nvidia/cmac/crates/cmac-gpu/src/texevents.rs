@@ -1231,6 +1231,19 @@ fn ahead(used: Option<u64>, spares: usize, making: bool) -> bool {
 }
 
 impl Queue {
+    /// The uploads queued after `read`, the last one a drain read (its
+    /// place and event), or all of them if the queue was taken since (the
+    /// event checked by identity). Uploads are only appended until taken
+    /// whole. From tequila (recompdev/tequila, GPL-3.0) 93ae8fc.
+    fn after_read(&self, read: &Option<(usize, Arc<Late>)>) -> &[Pending] {
+        if let Some((last, event)) = read
+            && self.uploads.get(*last).is_some_and(|p| Arc::ptr_eq(&p.late, event))
+        {
+            return &self.uploads[last + 1..];
+        }
+        &self.uploads
+    }
+
     /// Whether the next arena is to be made ahead now (`CMAC_UPLOAD_ARENA_AHEAD`), and if so marks it
     /// being made (vodka a3afc7a, 2026-12-12).
     fn make_ahead(&mut self) -> bool {
@@ -4192,24 +4205,31 @@ pub(crate) fn take() -> Option<Drained> {
     if filled_on() {
         filled_watch();
     }
+    // One look under the queue's lock a round, and each round looks only at
+    // the uploads queued after the last one the drain read: uploads are
+    // only appended until taken whole, and a read leaves an upload read or
+    // dropped, never waiting again. (From tequila, recompdev/tequila,
+    // GPL-3.0, 93ae8fc, 2026-12-19: during a streaming burst every round
+    // scanned the whole queue twice.)
+    let mut read: Option<(usize, Arc<Late>)> = None;
     let (pending, mirrors, unbind, remakes) = loop {
-        let unread: Vec<Arc<Late>> = with_queue(|q| {
-            let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
-            q.uploads.iter().filter(unread).map(|p| p.late.clone()).collect()
-        });
-        for late in &unread {
-            read_late(late, true);
-        }
         let taken = with_queue(|q| {
-            if q.uploads.iter().any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading)) {
-                return None;
+            let unread: Vec<Arc<Late>> = q
+                .after_read(&read)
+                .iter()
+                .filter(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading))
+                .map(|p| p.late.clone())
+                .collect();
+            if !unread.is_empty() {
+                let last = q.uploads.len() - 1;
+                return Err((unread, (last, q.uploads[last].late.clone())));
             }
             if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() && q.remakes.is_empty() {
-                return Some(None);
+                return Ok(None);
             }
             // (The bytes to 0, and the epoch on: upstream #3732, 2026-12-10.)
             q.taken();
-            Some(Some((
+            Ok(Some((
                 std::mem::take(&mut q.uploads),
                 std::mem::take(&mut q.mirrors),
                 std::mem::take(&mut q.unbind),
@@ -4217,8 +4237,13 @@ pub(crate) fn take() -> Option<Drained> {
             )))
         });
         match taken {
-            Some(taken) => break taken?,
-            None => continue,
+            Ok(taken) => break taken?,
+            Err((unread, through)) => {
+                for late in &unread {
+                    read_late(late, true);
+                }
+                read = Some(through);
+            }
         }
     };
     add(DRAINS, 1);
