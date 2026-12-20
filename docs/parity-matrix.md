@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1976 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1365, diagnostic 286, unclassified 0.
+1977 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1366, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -777,6 +777,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_LAUNCH_STEPS` | - | diagnostic: the jobs the launcher ran before the game with their seconds, for the game's line of launch times (apps/mudskipper/src/launcher.rs launch_step, crates/mudskipper-gpu/src/launch.rs; the loading review, 2026-12-12) |
 | - | `CMAC_LAYOUT_CACHE` | engine-specific: cmac keeps the console texture layouts it works out in 1,024 bounded shards, on unless 0 (cmac-gpu resource.rs, vodka 0.8.0 a389ba2 after joshdude/PengVIn 9293224, 2026-12-19); cmac only |
 | `MUD_LAZY_COMPARE_MB` | - | diagnostic |
+| - | `CMAC_LAZY_DEPTH_TWINS` | engine-specific: cmac makes a depth-stencil texture's depth plane twin at the first unordered access view of that plane instead of with the texture; on unless 0 or off (cmac-gpu resource.rs, vodka 0.8.1 82200c5, 2026-12-20); Mudskipper has no switch of that name |
 | - | `CMAC_LAZY_PIPELINES` | engine-specific: delay optional pipeline work (2026-12-17) |
 | `MUD_LAZY_PRELUDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_LAZY_TEXTURES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
