@@ -1191,6 +1191,9 @@ struct Inputs {
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+/// A copy pair was made or kept since the last trim: [`clean_idle_inputs`]
+/// looks at the slot again (vodka 0.8.1's `TRIM`).
+static TRIM: AtomicBool = AtomicBool::new(false);
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any. None: the list's upscaler
@@ -1313,6 +1316,8 @@ fn input_copies(epoch: u64, depth: &ID3D12Resource, vectors: &ID3D12Resource) ->
     let (vectors_desc, vectors_key) = describe(vectors);
     // Not made or kept for a recording whose inputs were let go meanwhile.
     let mut slot = current_inputs(&COPIES, &INPUT_EPOCH, epoch)?;
+    // Armed before reuse or allocation, failed or stale recordings included.
+    TRIM.store(true, Release);
     if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
         return Some(copies.clone());
     }
@@ -1649,6 +1654,33 @@ pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
         *submitted = None;
     }
     found
+}
+
+/// Lets go of the input copy slot when nothing takes a frame's inputs any
+/// more and no list or present holds the pair: never waits for the slot
+/// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9 `trim_copies`,
+/// adapted to this tree's single slot). Tried again while the pair is held.
+fn clean_idle_inputs() {
+    if !TRIM.load(Acquire) || wants_inputs() || wanted().1 != 0 {
+        return;
+    }
+    let epoch = INPUT_EPOCH.load(Acquire);
+    trim_copies(&COPIES, &TRIM, || INPUT_EPOCH.load(Acquire) == epoch && !wants_inputs() && wanted().1 == 0);
+}
+
+fn trim_copies<T>(slot: &Mutex<Option<Arc<T>>>, retry: &AtomicBool, idle: impl FnOnce() -> bool) {
+    let mut slot = match slot.try_lock() {
+        Ok(slot) => slot,
+        Err(std::sync::TryLockError::WouldBlock) => return,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+    };
+    if !idle() {
+        return;
+    }
+    let detached = slot.take_if(|pair| Arc::strong_count(pair) == 1);
+    retry.store(slot.is_some(), Release);
+    drop(slot);
+    drop(detached);
 }
 
 /// Neural rendering turned off: our copies go where nothing else uses them.
@@ -3373,10 +3405,12 @@ pub(crate) fn present(
     }
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
-        // Off: a stopped presenting side goes once its lists have run.
+        // Off: a stopped presenting side goes once its lists have run, and
+        // input copies nothing takes any more are let go.
         if STOPPED.load(Relaxed) {
             drop_finished(&mut held(&PRESENTING));
         }
+        clean_idle_inputs();
         return false;
     }
     let mut presenting = held(&PRESENTING);
@@ -4787,6 +4821,26 @@ mod fence_tests {
         assert!(prior.unwrap().is_none_or(|reset| reset));
         assert_eq!(take_pending(&mut pending, 2), Some(Some(false)));
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn idle_copies_are_trimmed_only_when_free_and_never_waited_for() {
+        use super::{AtomicBool, Relaxed, trim_copies};
+        let retry = AtomicBool::new(true);
+        let pair = Arc::new(7);
+        let weak = Arc::downgrade(&pair);
+        let slot = Mutex::new(Some(pair.clone()));
+        trim_copies(&slot, &retry, || true);
+        assert!(retry.load(Relaxed), "held by a list: kept, and tried again");
+        drop(pair);
+        let guard = slot.lock().unwrap();
+        trim_copies(&slot, &retry, || panic!("a held slot is not waited for"));
+        drop(guard);
+        trim_copies(&slot, &retry, || false);
+        assert!(weak.upgrade().is_some(), "wanted again: kept");
+        trim_copies(&slot, &retry, || true);
+        assert!(weak.upgrade().is_none());
+        assert!(!retry.load(Relaxed));
     }
 
     #[test]
