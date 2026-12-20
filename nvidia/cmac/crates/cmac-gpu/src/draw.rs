@@ -1788,12 +1788,23 @@ struct Counts {
     objects: u64,
 }
 
+/// 2026-12-20. On unless set to `0`, `off` or `false`: vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) runs its staged memo, transient
+/// table cache and bundle caches by default (its `opt_flag`).
+fn default_on(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| !matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+}
 // 2026-12-17, A5. Adapted from vodka v0.7.7 crates/larp-gpu/src/draw.rs
 // StagedMemo (GPL-3.0-or-later). This engine has no texture publication
 // counter, so only ordinary buffer records can hit. Placed and mip records
 // also need the carried words. Never cache misses, view owners, readability
 // or raw byte offsets. The list still pays every read it owes.
-const STAGED_MEMO_LEN: usize = 512;
+//
+// 2026-12-20. Two ways a set, 256 sets (the same 512 entries), with a
+// most-recent bit a set, as vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+// bd4b7c7 has its memo: two hot records of one set no longer evict each
+// other at every other look-up.
+const STAGED_MEMO_SETS: usize = 256;
 
 #[derive(Clone, Copy, Default)]
 struct StagedSlot {
@@ -1812,7 +1823,9 @@ struct StagedScope {
 }
 
 struct StagedMemo {
-    entries: [StagedSlot; STAGED_MEMO_LEN],
+    entries: [[StagedSlot; 2]; STAGED_MEMO_SETS],
+    /// By set, the way looked up or written last.
+    mru: [u64; STAGED_MEMO_SETS / 64],
     epoch: u32,
     scope: StagedScope,
 }
@@ -1821,7 +1834,7 @@ impl StagedMemo {
     fn enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            let on = std::env::var("CMAC_TRIAL_STAGED").is_ok_and(|s| s == "1");
+            let on = default_on("CMAC_TRIAL_STAGED");
             if on {
                 tracing::info!("NVIDIA staged buffer lookup trial enabled");
             }
@@ -1830,15 +1843,27 @@ impl StagedMemo {
     }
 
     fn new(scope: StagedScope) -> Self {
-        Self { entries: [StagedSlot::default(); STAGED_MEMO_LEN], epoch: 1, scope }
+        Self { entries: [[StagedSlot::default(); 2]; STAGED_MEMO_SETS], mru: [0; STAGED_MEMO_SETS / 64], epoch: 1, scope }
     }
 
     fn invalidate(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
-            self.entries.fill(StagedSlot::default());
+            self.entries.fill([StagedSlot::default(); 2]);
             self.epoch = 1;
         }
+    }
+
+    #[inline(always)]
+    fn mru_way(&self, set: usize) -> usize {
+        ((self.mru[set >> 6] >> (set & 63)) & 1) as usize
+    }
+
+    #[inline(always)]
+    fn set_mru(&mut self, set: usize, way: usize) {
+        let bit = 1u64 << (set & 63);
+        let word = &mut self.mru[set >> 6];
+        *word = (*word & !bit) | if way == 1 { bit } else { 0 };
     }
 
     #[inline]
@@ -1851,7 +1876,7 @@ impl StagedMemo {
 
     #[inline]
     fn index(key: u64) -> usize {
-        (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - STAGED_MEMO_LEN.ilog2())) as usize
+        (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - STAGED_MEMO_SETS.ilog2())) as usize
     }
 
     #[inline]
@@ -1867,13 +1892,27 @@ impl StagedMemo {
             return lookup();
         }
         let key = (u64::from(record.generation) << 32) | u64::from(record.i);
-        let entry = &mut self.entries[Self::index(key)];
-        if entry.epoch == self.epoch && entry.key == key {
-            return Some(crate::descriptor::stage::Quick { index: entry.slot, texture: false, carried: false });
+        let set = Self::index(key);
+        let epoch = self.epoch;
+        let ways = &self.entries[set];
+        if let Some(way) = (0..2).find(|&w| ways[w].epoch == epoch && ways[w].key == key) {
+            let slot = ways[way].slot;
+            self.set_mru(set, way);
+            return Some(crate::descriptor::stage::Quick { index: slot, texture: false, carried: false });
         }
         let quick = lookup()?;
         if !quick.texture && !quick.carried && key != 0 {
-            *entry = StagedSlot { key, slot: quick.index, epoch: self.epoch };
+            // An expired way first, else the one used least lately.
+            let ways = &self.entries[set];
+            let way = if ways[0].epoch != epoch {
+                0
+            } else if ways[1].epoch != epoch {
+                1
+            } else {
+                self.mru_way(set) ^ 1
+            };
+            self.entries[set][way] = StagedSlot { key, slot: quick.index, epoch };
+            self.set_mru(set, way);
         }
         Some(quick)
     }
@@ -1915,7 +1954,7 @@ impl TransientTables {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
             // Diagnostics must run the complete per-entry validation.
-            let on = !cfg!(feature = "diagnostics") && std::env::var("CMAC_TRIAL_TABLES").is_ok_and(|s| s == "1");
+            let on = !cfg!(feature = "diagnostics") && default_on("CMAC_TRIAL_TABLES");
             if on {
                 tracing::info!("NVIDIA transient buffer table trial enabled");
             }
@@ -2027,7 +2066,7 @@ impl BundleWords {
     fn enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            let on = std::env::var("CMAC_TRIAL_BUNDLES").is_ok_and(|s| s == "1");
+            let on = default_on("CMAC_TRIAL_BUNDLES");
             if on {
                 tracing::info!("NVIDIA packed table scratch reuse trial enabled");
             }
@@ -5780,7 +5819,14 @@ impl State {
             // is one this bind set, alive as it was then.
             unsafe { self.sent.again(list, compute) };
         }
-        if crate::pipeline::host::static_ranges() && (compute || p.mesh || p.stages.iter().any(|s| s.translated().stores)) {
+        // 2026-12-20. Only a stage that stores, or a replaced one, may write: a read-only
+        // dispatch or mesh draw no longer makes every later bind send its static arguments
+        // again. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) f50e8b7 gates its
+        // `bump_indirect_epoch` the same way.
+        if crate::pipeline::host::static_ranges() && p.stages.iter().any(|s| {
+            let t = s.translated();
+            t.stores || t.replaced
+        }) {
             data_written(list);
         }
         true
@@ -10865,6 +10911,14 @@ mod tests {
         let hash = |i: u32| StagedMemo::index(2u64 << 32 | u64::from(i));
         let other = (2..4096).find(|&i| hash(i) == hash(a.i)).unwrap();
         assert_eq!(memo.resolve(&record(other, 2), 0, || query(27)).unwrap().index, 27);
+        // 2026-12-20. Two ways a set: both stay, and a third evicts the one
+        // used least lately.
+        assert_eq!(memo.resolve(&a, 0, || panic!("expected hit")).unwrap().index, 15);
+        let third = (other + 1..8192).find(|&i| hash(i) == hash(a.i)).unwrap();
+        assert_eq!(memo.resolve(&record(third, 2), 0, || query(33)).unwrap().index, 33);
+        assert!(memo.resolve(&record(other, 2), 0, || None).is_none());
+        assert_eq!(memo.resolve(&a, 0, || panic!("expected hit")).unwrap().index, 15);
+        memo.invalidate();
         assert!(memo.resolve(&a, 0, || None).is_none());
         for generation in [1 << 30, 2 << 30, 3 << 30] {
             let placed = record(3, generation);

@@ -744,13 +744,20 @@ impl Registry {
         let at = address(desc);
         let mut words = [0; 10];
         words.copy_from_slice(&desc[..10]);
-        self.by_handle.insert(handle, Shown { address: at, key: crate::resource::placed_desc_key(resource), view: words });
+        // Counted before it is there ([`shown`]).
+        SHOWN.more(handle);
+        if self.by_handle.insert(handle, Shown { address: at, key: crate::resource::placed_desc_key(resource), view: words }).is_some() {
+            SHOWN.less(handle);
+        }
         self.by_address.entry(at).or_default().push((handle, hosted.clone()));
     }
 
     fn forget_slot(&mut self, handle: u64) {
-        self.lingering.remove(&handle);
+        if self.lingering.remove(&handle).is_some() {
+            SHOWN.less(handle);
+        }
         let Some(Shown { address: at, .. }) = self.by_handle.remove(&handle) else { return };
+        SHOWN.less(handle);
         if let Some(slots) = self.by_address.get_mut(&at) {
             slots.retain(|(h, _)| *h != handle);
             if slots.is_empty() {
@@ -795,6 +802,111 @@ fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     let mut g = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Registry::default))
 }
+
+/// 2026-12-20. Which title slots the registry may know, asked without its
+/// lock ([`unshown`], [`not_shown`]). Most slots made again or made null
+/// never showed a texture of the registry, and each took the lock to find
+/// that out. Adapted from vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+/// be442fa, QuantumOracle's skuza-oss/vodka#4088.
+///
+/// Each bucket counts the entries of `by_handle` and `lingering` whose slot
+/// falls in it, and the [`Claim`]s of a [`hold`] about to take the lock. A
+/// count is raised before its entry goes in and lowered after it is out, so
+/// it is never below the entries there are; a bucket read as 0 says no slot
+/// of it is in a map and no thread that may note one holds the lock. A test
+/// registry of its own counts here too: that only leaves buckets in use.
+mod shown {
+    use std::sync::atomic::{AtomicU16, Ordering};
+
+    /// With 10,000 slots in tables of 24 spread over a heap, 74 % of 32,768
+    /// buckets (64 KiB) stay empty.
+    const BITS: u32 = 15;
+
+    pub(super) struct Filter([AtomicU16; 1 << BITS]);
+
+    /// Until dropped, the bucket of its slot does not read 0.
+    pub(super) struct Claim<'a> {
+        filter: &'a Filter,
+        handle: u64,
+    }
+
+    impl Drop for Claim<'_> {
+        fn drop(&mut self) {
+            self.filter.less(self.handle);
+        }
+    }
+
+    /// A bucket that reached the top stays there: looked up under the lock
+    /// from then on.
+    const fn one_more(count: u16) -> u16 {
+        count.saturating_add(1)
+    }
+
+    /// (From 0, which no removal can find: the count is wrong, so the bucket
+    /// stays in use for good.)
+    const fn one_less(count: u16) -> u16 {
+        match count {
+            0 | u16::MAX => u16::MAX,
+            n => n - 1,
+        }
+    }
+
+    const fn bucket(handle: u64) -> usize {
+        (handle.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (u64::BITS - BITS)) as usize
+    }
+
+    impl Filter {
+        pub(super) const fn new() -> Self {
+            Self([const { AtomicU16::new(0) }; 1 << BITS])
+        }
+
+        /// Whether the slot at `handle` may be in a map, or come to one under
+        /// a lock taken already: never no for one that is or does.
+        #[inline]
+        pub(super) fn may_have(&self, handle: u64) -> bool {
+            self.0[bucket(handle)].load(Ordering::Acquire) != 0
+        }
+
+        /// To be called before the registry's lock is taken.
+        pub(super) fn claim(&self, handle: u64) -> Claim<'_> {
+            self.more(handle);
+            Claim { filter: self, handle }
+        }
+
+        pub(super) fn more(&self, handle: u64) {
+            let _ = self.0[bucket(handle)].fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| Some(one_more(n)));
+        }
+
+        pub(super) fn less(&self, handle: u64) {
+            let _ = self.0[bucket(handle)].fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| Some(one_less(n)));
+        }
+    }
+
+    #[test]
+    fn a_count_at_either_end_never_says_the_slot_is_absent() {
+        assert_eq!((one_more(0), one_more(1), one_less(2), one_less(1)), (1, 2, 1, 0));
+        assert_eq!(one_more(u16::MAX - 1), u16::MAX);
+        assert_eq!((one_more(u16::MAX), one_less(u16::MAX)), (u16::MAX, u16::MAX));
+        assert_eq!((one_less(0), one_more(one_less(0))), (u16::MAX, u16::MAX));
+    }
+
+    #[test]
+    fn a_claim_or_an_entry_keeps_the_bucket_in_use() {
+        let filter = Box::new(Filter::new());
+        let handle = 0x1234_5000;
+        assert!(!filter.may_have(handle));
+        let claim = filter.claim(handle);
+        assert!(filter.may_have(handle));
+        filter.more(handle);
+        drop(claim);
+        assert!(filter.may_have(handle));
+        filter.less(handle);
+        assert!(!filter.may_have(handle));
+    }
+}
+
+/// [`REGISTRY`]'s ([`shown`]).
+static SHOWN: shown::Filter = shown::Filter::new();
 
 /// An upload waiting for a drain.
 struct Pending {
@@ -1726,7 +1838,7 @@ pub(crate) fn drawn_object(resource: crate::object::This) {
     let (width, height, slices, mips, format) = desc.brief();
     let tex = || crate::texlevels::Tex {
         address: memory as u64,
-        bytes: crate::resource::texture_layout(&desc).and_then(|t| t.planes.first().map(|p| p.layout.size)).unwrap_or(0),
+        bytes: crate::resource::shared_texture_layout(&desc).and_then(|t| t.planes.first().map(|p| p.layout.size)).unwrap_or(0),
         width,
         height,
         slices,
@@ -2110,12 +2222,16 @@ fn from_level(w: &mut [u32; 10], base: u32, held: u32, levels: u32) -> bool {
 /// judged, was not made of it (the host had no memory for it, or the view
 /// does not fit it): it reads null and shows no texture of the registry.
 pub(crate) fn unshown(handle: u64) {
-    with_registry(|r| r.forget_slot(handle));
+    if SHOWN.may_have(handle) {
+        with_registry(|r| r.forget_slot(handle));
+    }
 }
 
 /// The title slot at `handle` shows no texture of the registry any more.
 pub(crate) fn not_shown(handle: u64) {
-    with_registry(|r| r.forget_slot(handle));
+    if SHOWN.may_have(handle) {
+        with_registry(|r| r.forget_slot(handle));
+    }
     not_held(handle);
 }
 
@@ -2424,6 +2540,8 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
     }
     let address = address(desc);
     let new_key = crate::resource::placed_desc_key(resource);
+    // Before the lock is taken, and until it is let go ([`shown`]).
+    let claim = SHOWN.claim(handle);
     let (texture, found) = with_registry(|r| {
         // What the slot is made of if it is made: read under the lock the
         // decision is taken under.
@@ -2506,6 +2624,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
         }
         (texture, Ok((new, class, early, keep, diag)))
     });
+    drop(claim);
     let mut held = if HOLDING.load(Relaxed) > 0 { Some(held()) } else { None };
     let (new, class, early, keep, diag) = match found {
         Ok(found) => found,
@@ -2710,8 +2829,8 @@ pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
     LINGERING.fetch_sub(over.len() as u64, Relaxed);
     with_registry(|r| {
         over.retain(|(handle, hosted)| {
-            if r.lingering.get(handle).is_some_and(|(_, h)| Arc::ptr_eq(h, hosted)) {
-                r.lingering.remove(handle);
+            if r.lingering.get(handle).is_some_and(|(_, h)| Arc::ptr_eq(h, hosted)) && r.lingering.remove(handle).is_some() {
+                SHOWN.less(*handle);
             }
             // One made again since shows what the registry records for it:
             // another texture, or this one again (a slot freed and given to
@@ -3117,8 +3236,12 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
         let mut unbind = Vec::new();
         for a in addresses {
             for (handle, hosted) in r.by_address.remove(&a).unwrap_or_default() {
-                if let Some(shown) = r.by_handle.remove(&handle) {
-                    r.lingering.insert(handle, (shown, hosted.clone()));
+                // Moved: the bucket never reads 0 meanwhile. Two entries of
+                // the slot become one ([`shown`]).
+                if let Some(shown) = r.by_handle.remove(&handle)
+                    && r.lingering.insert(handle, (shown, hosted.clone())).is_some()
+                {
+                    SHOWN.less(handle);
                 }
                 unbind.push((handle, hosted));
             }
@@ -3802,7 +3925,7 @@ fn feed_made(
             o.fed.get(&key).filter(|f| std::ptr::eq(f.host.as_ptr(), Arc::as_ptr(&host))).map(|f| f.layout.clone())
         });
         let layout = known.or_else(|| {
-            let layout = crate::resource::texture_layout(&t.desc)?.planes.first()?.layout.clone();
+            let layout = crate::resource::shared_texture_layout(&t.desc)?.planes.first()?.layout.clone();
             if layout.desc.swizzle.xor() {
                 return None;
             }

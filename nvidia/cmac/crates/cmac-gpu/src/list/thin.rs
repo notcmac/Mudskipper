@@ -698,6 +698,12 @@ struct Inner {
 }
 
 impl Recording {
+    /// Words handed over and not translated yet, else chunks (advisory).
+    fn remaining_work(&self) -> u64 {
+        let words = self.pending_words.load(Relaxed);
+        if words != 0 { words } else { self.handed.load(Relaxed).saturating_sub(self.translated.load(Relaxed)) }
+    }
+
     fn new(kind: u32) -> Self {
         Recording {
             kind,
@@ -1618,13 +1624,18 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             let claimed = if check_ready {
                 let began = rev3::start();
                 let mut ready = held(&READY);
-                let mut found = None;
-                for rec in &pending {
-                    if let Some(pos) = ready.queue.iter().position(|r| Arc::ptr_eq(r, rec)) {
-                        found = ready.queue.remove(pos);
-                        break;
-                    }
-                }
+                // 2026-12-20. Of this batch's queued recordings, take the
+                // smallest: it ends soonest and the workers keep the larger
+                // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 823ce57
+                // and 86f9bf3 steal-smallest).
+                let pos = ready
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| pending.iter().any(|p| Arc::ptr_eq(p, r)))
+                    .min_by_key(|(_, r)| r.remaining_work())
+                    .map(|(pos, _)| pos);
+                let found = pos.and_then(|pos| ready.queue.remove(pos));
                 drop(ready);
                 rev3::elapsed(Metric::LockUs, began);
                 found
@@ -1642,8 +1653,11 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             }
             check_ready = !trial;
             // All remaining recordings are actively running on `cmac-list-*`
-            // threads; wait briefly on the first one.
-            let target = &pending[0];
+            // threads. 2026-12-20: nothing is sent before the whole batch is
+            // done, so sleep on the one with the most work left: waking for
+            // any other only led to sleeping again. Vodka 0.8.1
+            // (skuza-oss/vodka, GPL-3.0-or-later) 823ce57 `wait_target`.
+            let target = pending.iter().max_by_key(|r| r.remaining_work()).expect("a batch waits only with work pending");
             let inner = held(&target.inner);
             if !target.done() {
                 // 2026-12-15: distinguish sleeping from stolen translation.
