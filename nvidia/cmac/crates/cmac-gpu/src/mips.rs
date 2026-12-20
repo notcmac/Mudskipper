@@ -1927,6 +1927,7 @@ impl Store {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(FROM_KEPT, 1);
+            Self::forget_look_if_empty(&self.kept, &mut self.looked, &mut self.limit);
         } else {
             add(FROM_SHOWN, 1);
         }
@@ -1948,6 +1949,7 @@ impl Store {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
+            Self::forget_look_if_empty(&self.kept, &mut self.looked, &mut self.limit);
         }
         self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
         true
@@ -2034,6 +2036,15 @@ impl Store {
         }
     }
 
+    /// With nothing kept any more (reuse, a trim, a newer texture), the next
+    /// keep looks at the card again, in this frame too, not keeping the last
+    /// scene's limit (tequila, recompdev/tequila, GPL-3.0, 4b02d59).
+    fn forget_look_if_empty(kept: &BTreeMap<u64, Name>, looked: &mut u64, limit: &mut Option<u64>) {
+        if kept.is_empty() {
+            *looked = u64::MAX;
+            *limit = None;
+        }
+    }
     /// The least recently kept texture leaves the store (counted): its
     /// bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
