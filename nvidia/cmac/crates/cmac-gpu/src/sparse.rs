@@ -78,6 +78,35 @@ const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
+/// The same under memory pressure: half a second (vodka 0.8.1, skuza-oss/vodka,
+/// GPL-3.0-or-later, 7132b81 "0.5s over-budget sparse unmap").
+const PRESSURE_IDLE_US: u64 = 500_000;
+
+fn idle_timeout_for(level: u32, over_budget: impl FnOnce() -> bool) -> u64 {
+    if level >= 3 || over_budget() { PRESSURE_IDLE_US } else { IDLE_US }
+}
+
+/// The idle time after which a chunk is unmapped now: [`PRESSURE_IDLE_US`] at
+/// streaming pressure 3 or more or while the card is over its budget, else
+/// [`IDLE_US`]. A calm answer is kept for the frame (at most 50 ms) so that a
+/// submission does not take the card figures' lock each time.
+fn idle_timeout_us() -> u64 {
+    idle_timeout_for(crate::cardmem::pressure_level(), || {
+        thread_local! {
+            static CALM: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+        }
+        let frame = crate::frame::current();
+        let now = crate::host::now_us();
+        if CALM.get().is_some_and(|(last, until)| frame == last && now < until) {
+            return false;
+        }
+        let over = crate::cardmem::figures().is_some_and(|f| f.over_budget());
+        if !over {
+            CALM.set(Some((frame, now + 50_000)));
+        }
+        over
+    })
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -555,6 +584,8 @@ pub(crate) fn send(host: &crate::host::Host) {
         return;
     }
     let now = crate::host::now_us();
+    // Asked before the registry's lock (the card figures take their own).
+    let idle_us = idle_timeout_us();
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
@@ -587,7 +618,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
         while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
+            if at + idle_us > now {
                 break;
             }
             idle.pop_front();
@@ -739,7 +770,16 @@ pub(crate) fn counts(class: Class) -> Counts {
 #[cfg(test)]
 mod span_tests {
     // (2026-12-11, round 3 upstream sync: upstream #5848's wine_no_sparse test joins ours.)
-    use super::{geometry_whole_asked, geometry_whole_fits, round_up_to_chunk, span_chunks, tiles_after_copies_for, wine_no_sparse};
+    use super::{geometry_whole_asked, geometry_whole_fits, idle_timeout_for, round_up_to_chunk, span_chunks, tiles_after_copies_for, wine_no_sparse};
+
+    #[test]
+    fn sparse_idle_timeout_shortens_under_over_budget_pressure() {
+        assert_eq!(idle_timeout_for(0, || false), 2_000_000);
+        assert_eq!(idle_timeout_for(2, || false), 2_000_000);
+        assert_eq!(idle_timeout_for(0, || true), 500_000);
+        assert_eq!(idle_timeout_for(3, || unreachable!()), 500_000);
+        assert_eq!(idle_timeout_for(4, || unreachable!()), 500_000);
+    }
 
     #[test]
     fn geometry_whole_switch_reads_on_off_and_leaves_the_rest_to_the_card() {
