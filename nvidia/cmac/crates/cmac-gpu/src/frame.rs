@@ -38,6 +38,27 @@ struct Clock {
     /// The frames shown to each of the title's when the interval was set
     /// (1: no frame generation); a change sets it again (2026-12-08).
     shown: u32,
+    /// 2026-12-20. Per event kind, the start and its tick after a missed
+    /// blocking wait moved that kind's phase ([`flip_rebase`]); `None`
+    /// follows the clock's own.
+    kinds: [Option<(Instant, u64)>; 3],
+}
+
+/// 2026-12-20. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+/// d6d5bbf), itself adapted from `recompdev/tequila` cbae3eddce (GPL-3.0):
+/// a blocking wait that missed its tick returns at once, then that event
+/// kind's next tick is a full interval away instead of a short catch-up
+/// frame. `CMAC_FLIP_REBASE=0` keeps the fixed grid.
+fn parse_flip_rebase(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim();
+        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+    })
+}
+
+fn flip_rebase() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| parse_flip_rebase(std::env::var("CMAC_FLIP_REBASE").ok().as_deref()))
 }
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
@@ -230,6 +251,7 @@ fn rebase(clock: &mut Option<Clock>, asked: Duration) {
         asked,
         first,
         shown,
+        kinds: [None; 3],
     });
 }
 
@@ -265,8 +287,20 @@ pub fn current() -> u64 {
 /// wait for it ended on.
 static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+fn kind_index(kind: u32) -> usize {
+    (kind as usize).min(LAST.len() - 1)
+}
+
 fn last(kind: u32) -> &'static AtomicU64 {
-    &LAST[(kind as usize).min(LAST.len() - 1)]
+    &LAST[kind_index(kind)]
+}
+
+/// After a blocking wait for `kind` that missed its tick and ended at once
+/// on `tick`: that kind's next tick is a full interval from now.
+fn rebase_kind(kind: u32, tick: u64) {
+    if let Some(c) = clock().as_mut() {
+        c.kinds[kind_index(kind)] = Some((Instant::now(), tick));
+    }
 }
 
 /// The next tick after now and after the last one a wait for `kind` ended
@@ -286,13 +320,15 @@ fn next_tick(kind: u32) -> (u64, Duration, Duration) {
         asked: SIXTIETH,
         first: 0,
         shown,
+        kinds: [None; 3],
     });
-    let elapsed = c.start.elapsed().as_nanos();
+    let (start, first) = c.kinds[kind_index(kind)].unwrap_or((c.start, c.first));
+    let elapsed = start.elapsed().as_nanos();
     let interval = c.interval;
     let interval_ns = interval.as_nanos().max(1);
     let tick =
-        (c.first + (elapsed / interval_ns + 1) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
-    let at = u128::from(tick - c.first) * interval_ns;
+        (first + (elapsed / interval_ns + 1) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
+    let at = u128::from(tick - first) * interval_ns;
     (
         tick,
         Duration::from_nanos(at.saturating_sub(elapsed) as u64),
@@ -533,6 +569,17 @@ pub(crate) extern "system" fn wait(
     if limit >= wait && tick > last(kind).load(Ordering::Relaxed) + 1 {
         tick -= 1;
         wait = Duration::ZERO;
+        // 2026-12-20. And the next tick of this kind a full interval on
+        // (vodka 0.8.1, d6d5bbf; `CMAC_FLIP_REBASE=0` keeps the grid).
+        if flip_rebase() {
+            rebase_kind(kind, tick);
+        }
+    }
+    // 2026-12-20. End the frame's submission for Reflex before a blocking
+    // pacing wait, as vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+    // d6d5bbf) and NVIDIA's SDK do.
+    if !origin && limit >= interval && !wait.is_zero() {
+        crate::reflex::submit_end_before_pace();
     }
     let wait_us = wait.min(limit).as_micros() as u64;
     crate::framewaits::slept(wait_us);
@@ -678,6 +725,18 @@ mod timer_tests {
         assert_eq!(spin_finish_for(Some(" 450 ")), us(450));
         assert_eq!(spin_finish_for(Some("0")), Duration::ZERO);
         assert_eq!(spin_finish_for(Some("90000")), us(5000));
+    }
+
+    /// `CMAC_FLIP_REBASE` (vodka 0.8.1's LARP_FLIP_REBASE, 2026-12-20).
+    #[test]
+    fn flip_rebase_is_on_except_an_explicit_opt_out() {
+        assert!(parse_flip_rebase(None));
+        for value in ["1", "on", "true", "", "unknown"] {
+            assert!(parse_flip_rebase(Some(value)), "{value:?}");
+        }
+        for value in ["0", "off", "OFF", "false", "FALSE", " off "] {
+            assert!(!parse_flip_rebase(Some(value)), "{value:?}");
+        }
     }
 
     #[test]

@@ -1792,3 +1792,4 @@ CMAC_RR_HIT hardware-only: DLSS Ray Reconstruction's specular hit distance off (
 CMAC_LIGHTING_SPLIT engine-specific: rollback (=0) of the subrender scheduler's lighting split, on by default as vodka 0.8.1's LARP_LIGHTING_SPLIT (apps/cmac subrender/schedule.rs; 2026-12-20)
 CMAC_P11_SPLIT engine-specific: rollback (=0) of the subrender scheduler's Phase 11 split, on by default as vodka 0.8.1's LARP_P11_SPLIT (apps/cmac subrender/schedule.rs; 2026-12-20)
 CMAC_SUBRENDER_FAST_POP engine-specific: rollback (=0) of the subrender workers' cached fast pop, on by default as vodka 0.8.1's LARP_SUBRENDER_FAST_POP (apps/cmac subrender/schedule.rs; 2026-12-20)
+CMAC_FLIP_REBASE engine-specific: rollback (=0) of the frame clock's per-kind rebase after a missed blocking wait, on by default as vodka 0.8.1's LARP_FLIP_REBASE (cmac-gpu frame.rs; 2026-12-20)

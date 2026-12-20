@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1966 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1355, diagnostic 286, unclassified 0.
+1967 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1356, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -499,6 +499,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_FLIGHT_MOUSE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_FLIP_ON_CARD` | - | engine-specific: on by default since 2026-12-15 (`0` turns it off; it took the flicker out of ray-traced reflections in the user's drives, about 1% of the frame time); the AMD engine's flip events are a clock (crates/mudskipper-gpu/src/frame.rs); with it the title's flip wait for frame F-L (before each PresentX) also waits until our card has run that frame's present (crates/mudskipper-gpu/src/frame/flip.rs; the decompile plan's R1.2, ch. 8 P2), the console's guarantee for the title's per-frame buffers; the in-between frames of our frame generation do not count; cmac has no such switch; off by default, MUD_AB can pick it (2026-12-11) |
 | `MUD_FLIP_ON_CARD_MS` | - | engine-specific: MUD_FLIP_ON_CARD's longest wait for the card in milliseconds (1 to 1000, 100 by default); 30 time-outs in a row stop the wait for the run (crates/mudskipper-gpu/src/frame/flip.rs, 2026-12-11) |
+| - | `CMAC_FLIP_REBASE` | engine-specific: rollback (=0) of the frame clock's per-kind rebase after a missed blocking wait, on by default as vodka 0.8.1's LARP_FLIP_REBASE (cmac-gpu frame.rs; 2026-12-20) |
 | `MUD_FOLD_BARRIER_LISTS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/lean.rs): a game list holding only barriers is not sent, its barriers recorded at its place in a state list of ours, off by default (95 of 186 game lists a frame held only barriers; measured in one release launch with MUD_AB, 2026-12-10: about 13 lists a frame saved net and the frame 1.4 ms slower, so left off); cmac has no such state lists and no switch of that name (2026-12-10) |
 | `MUD_FOLD_DUMP` | - | diagnostic |
 | - | `CMAC_FOLD_SENDS` | engine-specific: cmac's own lists sent ahead of a graphics submission go in the title's ExecuteCommandLists call instead of one call each (cmac-gpu foldsends.rs and host.rs, from wizardslop ca05808), on unless 0; cmac's host submission only, Mudskipper's not compared yet (2026-12-10) |

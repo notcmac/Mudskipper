@@ -406,6 +406,11 @@ type Frame = (u64, bool);
 struct Submitting {
     posted: VecDeque<Frame>,
     current: Option<Frame>,
+    /// 2026-12-20, vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, d6d5bbf):
+    /// the submit thread, and its frame whose submission ended before a
+    /// blocking frame-pacing wait, kept for its present.
+    submit_thread: Option<std::thread::ThreadId>,
+    paced: Option<Frame>,
 }
 
 /// The render thread ends a frame only when the submit thread has made the
@@ -563,26 +568,57 @@ pub(crate) fn submit_begin() {
         let mut submitting = submitting();
         let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
         submitting.current = Some(frame);
+        submitting.paced = None;
+        submitting.submit_thread = Some(std::thread::current().id());
         frame.0
     };
     mark(api, frame, Kind::SubmitStart);
+}
+
+/// 2026-12-20. As vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, d6d5bbf)
+/// and NVIDIA's Reflex SDK have it: the submission ends before the submit
+/// thread's first blocking frame-pacing wait (`crate::frame`), not after it,
+/// so the pacing sleep is not counted as render submission.
+pub(crate) fn submit_end_before_pace() {
+    let Some(api) = api() else { return };
+    let frame = {
+        let mut submitting = submitting();
+        if submitting.submit_thread != Some(std::thread::current().id()) {
+            return;
+        }
+        let Some(current) = submitting.current.take() else { return };
+        submitting.paced = Some(current);
+        current.0
+    };
+    mark(api, frame, Kind::SubmitEnd);
 }
 
 // 2026-12-15: adapted from LarpCity #6864 (1d24bd6, GPL-3.0-or-later).
 // Move the native trial's boundaries past composition. A skipped picture ends
 // submission without claiming a present. Keep the existing frame-generation
 // callbacks, tick rate and normal markers exactly where they were.
+//
+// 2026-12-20: vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, d6d5bbf)
+// marks the present around the title's own swap chain call only. Do the same
+// by default without frame generation (`bracket`): the present markers stand
+// around that call, and a skipped picture claims no present.
 pub(crate) struct Presentation {
     frame: u64,
-    deferred: bool,
+    /// Present markers around the swap chain call ([`Presentation::display`]).
+    bracket: bool,
+    /// The trials' boundaries: the submission's end waits for that call too.
+    submit_pending: bool,
     completed: bool,
 }
 
 impl Presentation {
     pub(crate) fn display<T>(&mut self, call: impl FnOnce() -> T) -> T {
-        if self.deferred && !self.completed {
+        if self.bracket && !self.completed {
             if let Some(api) = api() {
-                mark(api, self.frame, Kind::SubmitEnd);
+                if self.submit_pending {
+                    mark(api, self.frame, Kind::SubmitEnd);
+                    self.submit_pending = false;
+                }
                 mark(api, self.frame, Kind::PresentStart);
             }
             let shown = call();
@@ -595,29 +631,46 @@ impl Presentation {
     }
 
     pub(crate) fn finish(self) {
-        if !self.deferred {
+        if !self.bracket {
             present_end(self.frame);
         } else if !self.completed && let Some(api) = api() {
-            mark(api, self.frame, Kind::SubmitEnd);
+            if self.submit_pending {
+                // The trials' boundaries: a skipped picture claims no present.
+                mark(api, self.frame, Kind::SubmitEnd);
+            } else {
+                // A present made on a path without the call's bracket keeps
+                // its markers, as before 2026-12-20.
+                mark(api, self.frame, Kind::PresentStart);
+                present_end(self.frame);
+            }
         }
     }
 }
 
 pub(crate) fn present_begin() -> Presentation {
-    let Some(api) = api() else { return Presentation { frame: 0, deferred: false, completed: false } };
-    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let Some(api) = api() else { return Presentation { frame: 0, bracket: false, submit_pending: false, completed: false } };
+    // A frame paced before its present has ended its submission already.
+    let ((frame, ticked), ended) = {
+        let mut submitting = submitting();
+        match submitting.paced.take() {
+            Some(paced) => (paced, true),
+            None => (submitting.current.take().unwrap_or_else(|| (number(), false)), false),
+        }
+    };
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
+    // Frame generation presents on its own path: its markers stay here.
+    let bracket = crate::dlssfg::asked_count() == 0 && !crate::slfg::live() && !crate::xefg::on();
     // 2026-12-15: allow the same native boundaries without taking any
-    // timing samples during a measured run. Keep generation on its own path.
-    let deferred = (crate::rev5::markers() || crate::rev5::boundaries())
-        && crate::dlssfg::asked_count() == 0
-        && !crate::slfg::live() && !crate::xefg::on();
-    if !deferred {
+    // timing samples during a measured run.
+    let submit_pending = bracket && !ended && (crate::rev5::markers() || crate::rev5::boundaries());
+    if !ended && !submit_pending {
         mark(api, frame, Kind::SubmitEnd);
+    }
+    if !bracket {
         mark(api, frame, Kind::PresentStart);
     }
     PRESENTING.store(frame, Relaxed);
-    Presentation { frame, deferred, completed: false }
+    Presentation { frame, bracket, submit_pending, completed: false }
 }
 
 /// The number of the frame being presented (0: none, Reflex inactive), for
