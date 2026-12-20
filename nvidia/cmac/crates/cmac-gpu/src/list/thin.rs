@@ -1430,6 +1430,52 @@ pub(crate) fn submitted_as(this: This) -> This {
 // regressed at 64+ queued lists. Consecutive hits now cost one comparison
 // each. A displaced Arc reuses its slot and unrelated entries stay ordered.
 fn promote_ready(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>], idle: bool) -> Option<Arc<Recording>> {
+    let moved = if pending.len() >= BURST_PROMOTE { promote_burst(ready, pending) } else { promote_scan(ready, pending) };
+    // 2026-12-15: leave the expensive head for an idle translator. Take a short
+    // job on the submitting thread. If nobody wakes, normal stealing still drains
+    // this same batch. Never move an unrelated job into the caller's slot.
+    if idle && moved > 1 {
+        WORK.notify_one();
+        ready.remove(moved - 1)
+    } else if moved > 0 {
+        ready.pop_front()
+    } else {
+        None
+    }
+}
+
+/// From this many lists in a submission the promotion is one pass over
+/// [`READY`] ([`promote_burst`]) instead of a search per list.
+const BURST_PROMOTE: usize = 16;
+
+/// [`promote_ready`]'s order in one pass: each queued, unfinished recording
+/// of the batch is ranked by its first place in `pending`, the hits go to
+/// the front in that order and every other entry keeps its order behind
+/// them. The same result as [`promote_scan`], without its search of the
+/// queue for every list of a large batch. From vodka 0.8.1 (skuza-oss/vodka,
+/// GPL-3.0-or-later), f226c2b (#2737, burst promotion).
+fn promote_burst(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]) -> usize {
+    let mut ranks = crate::host::FastMap::default();
+    ranks.reserve(pending.len());
+    for (rank, rec) in pending.iter().enumerate() {
+        ranks.entry(Arc::as_ptr(rec) as usize).or_insert(rank);
+    }
+    let mut slots: Vec<Option<Arc<Recording>>> = vec![None; pending.len()];
+    let mut rest = VecDeque::with_capacity(ready.len());
+    for rec in ready.drain(..) {
+        match ranks.get(&(Arc::as_ptr(&rec) as usize)) {
+            Some(&rank) if !rec.done() && slots[rank].is_none() => slots[rank] = Some(rec),
+            _ => rest.push_back(rec),
+        }
+    }
+    ready.extend(slots.into_iter().flatten());
+    let moved = ready.len();
+    ready.append(&mut rest);
+    moved
+}
+
+/// [`promote_ready`]'s order for a small batch: a search per list.
+fn promote_scan(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>]) -> usize {
     let mut moved = 0;
     for rec in pending {
         if moved == ready.len() {
@@ -1445,16 +1491,34 @@ fn promote_ready(ready: &mut VecDeque<Arc<Recording>>, pending: &[Arc<Recording>
         }
         moved += 1;
     }
-    // 2026-12-15: leave the expensive head for an idle translator. Take a short
-    // job on the submitting thread. If nobody wakes, normal stealing still drains
-    // this same batch. Never move an unrelated job into the caller's slot.
-    if idle && moved > 1 {
-        WORK.notify_one();
-        ready.remove(moved - 1)
-    } else if moved > 0 {
-        ready.pop_front()
-    } else {
-        None
+    moved
+}
+
+/// vodka 0.8.1 (f226c2b, #2737): the one-pass promotion orders the queue as
+/// the search per list does, duplicates and finished lists included.
+#[test]
+fn burst_promotion_matches_the_scan() {
+    let mut seed = 17usize;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 12
+    };
+    for n in [0, 1, 15, 16, 17, 64] {
+        let jobs: Vec<_> = (0..70)
+            .map(|i| {
+                let r = Arc::new(Recording::new(if i % 5 == 0 { 2 } else { 0 }));
+                if i % 7 == 0 {
+                    r.done.store(true, Release);
+                }
+                r
+            })
+            .collect();
+        let pending: Vec<_> = (0..n).map(|_| jobs[random() % 60].clone()).collect();
+        let mut queued = VecDeque::from(jobs[8..].to_vec());
+        queued.rotate_left(random() % 60);
+        let (mut a, mut b) = (queued.clone(), queued);
+        assert_eq!(promote_burst(&mut a, &pending), promote_scan(&mut b, &pending));
+        assert!(a.iter().map(Arc::as_ptr).eq(b.iter().map(Arc::as_ptr)));
     }
 }
 
