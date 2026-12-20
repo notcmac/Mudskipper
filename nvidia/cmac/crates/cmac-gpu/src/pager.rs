@@ -1356,6 +1356,7 @@ impl Drop for WaiterGuard<'_> {
 /// the pool budget or arena room is exhausted (`g_xmem_pager_lock` contention
 /// and core burn). Must be called AFTER dropping [`Locked`] and [`state()`].
 /// Wakes immediately when [`free_map`] advances the matching signal.
+#[cfg_attr(not(test), allow(dead_code))]
 fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait: impl FnOnce()) {
     if backoff.is_zero() {
         return;
@@ -1381,12 +1382,54 @@ fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait
     kind.wait_timeout_with_hook(epoch, backoff, on_enter_wait);
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn backoff_refusal_with(kind: RefusalKind, backoff: Duration) {
     backoff_refusal_with_hook(kind, backoff, || {});
 }
 
+/// Streak past which a refusal parks; between [`REFUSAL_SPIN_THRESHOLD`] and
+/// this it only yields (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later,
+/// 41441a0 "bound pager refusal spin", after RussianSanta12's larpcity/larp#6659).
+const REFUSAL_YIELD_THRESHOLD: u32 = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefusalBackoff {
+    Spin,
+    Yield,
+    Park,
+}
+
+fn refusal_backoff(streak: u32) -> RefusalBackoff {
+    match streak {
+        ..=REFUSAL_SPIN_THRESHOLD => RefusalBackoff::Spin,
+        ..=REFUSAL_YIELD_THRESHOLD => RefusalBackoff::Yield,
+        _ => RefusalBackoff::Park,
+    }
+}
+
+/// A short burst returns at once, a longer one yields without parking the
+/// title thread for a timer tick, and sustained pressure parks up to
+/// [`REFUSAL_BACKOFF`] (woken early by a matching [`free_map`]).
 fn backoff_refusal(kind: RefusalKind) {
-    backoff_refusal_with(kind, REFUSAL_BACKOFF);
+    let epoch = kind.epoch();
+    let idx = kind.spin_index();
+    let streak = REFUSAL_SPIN.with(|cell| {
+        let mut spins = cell.borrow_mut();
+        let spin = &mut spins[idx];
+        if spin.streak == 0 || spin.epoch != epoch {
+            spin.epoch = epoch;
+            spin.streak = 1;
+        } else {
+            spin.streak = spin.streak.saturating_add(1);
+        }
+        spin.streak
+    });
+    REFUSAL_SPIN_ACTIVE.set(true);
+    match refusal_backoff(streak) {
+        RefusalBackoff::Spin => {}
+        RefusalBackoff::Yield => std::thread::yield_now(),
+        RefusalBackoff::Park => kind.wait_timeout_with_hook(epoch, REFUSAL_BACKOFF, || {}),
+    }
 }
 
 /// In place of `xmem_pager_alloc_resource_map(cmds, map)`: every chunk of
@@ -2803,6 +2846,17 @@ mod tests {
         }
         TEST_WRITING.store(0, Relaxed);
         assert_eq!(TEST_USED.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn sustained_refusal_yields_before_it_parks() {
+        assert_eq!(refusal_backoff(16), RefusalBackoff::Spin);
+        for count in [17, 64] {
+            assert_eq!(refusal_backoff(count), RefusalBackoff::Yield);
+        }
+        for count in [65, 100_000, u32::MAX] {
+            assert_eq!(refusal_backoff(count), RefusalBackoff::Park);
+        }
     }
 
     #[test]
