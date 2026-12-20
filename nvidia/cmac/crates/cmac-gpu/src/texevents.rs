@@ -1030,27 +1030,64 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
+/// How many texture threads read the queued uploads: `CMAC_TEXTURE_THREADS`
+/// (1 to 8), else 2 up to 16 logical processors and a sixth of them (3 or 4)
+/// above. From vodka (skuza-oss/vodka, GPL-3.0-or-later) `texture_threads`
+/// and `mips::pool_workers`, ported with 0.8.1's reader sharding (2026-12-20).
+fn texture_threads(logical: usize, setting: Option<&str>) -> usize {
+    setting
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|n| (1..=8).contains(n))
+        .unwrap_or(if logical <= 16 { 2 } else { (logical / 6).clamp(3, 4) })
+}
+
+/// The texture thread for an upload at `address`: a SplitMix64 finalizer on
+/// its page number, so aligned strides spread across the threads while every
+/// event for a page keeps the same thread (and its order). From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later), f95c0ab, after ending3729's
+/// vodka-rdna #99.
+fn shard_index(address: u64, count: usize) -> usize {
+    if count <= 1 {
+        return 0;
+    }
+    let mut x = address >> 12;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) as usize % count
+}
+
+/// Hands `late` to its texture thread ([`shard_index`]), the threads started
+/// at the first one ([`texture_threads`]). Without a thread the drain reads it.
 fn send_late(late: &Arc<Late>) {
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
-    let thread = THREAD.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
-            }
-        };
-        match std::thread::Builder::new().name("cmac-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
+    type Senders = Vec<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>;
+    static THREADS: OnceLock<Senders> = OnceLock::new();
+    let threads = THREADS.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(8, std::num::NonZeroUsize::get);
+        let count = texture_threads(logical, std::env::var("CMAC_TEXTURE_THREADS").ok().as_deref());
+        let mut senders = Vec::with_capacity(count);
+        for i in 0..count {
+            let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
+            let work = move || {
+                crate::host::frame_thread();
+                for late in receive {
+                    read_late(&late, false);
+                }
+            };
+            let name = if i == 0 { "cmac-textures".to_owned() } else { format!("cmac-textures-{i}") };
+            match std::thread::Builder::new().name(name).spawn(work) {
+                Ok(_) => senders.push(Mutex::new(send)),
+                Err(e) => tracing::warn!("texture events: texture thread {i} not started: {e}"),
             }
         }
+        if senders.is_empty() {
+            tracing::warn!("texture events: no texture thread, the drains read the textures' bytes");
+        } else {
+            tracing::info!(threads = senders.len(), "texture events: texture threads (CMAC_TEXTURE_THREADS)");
+        }
+        senders
     });
-    if let Some(send) = thread {
+    // Routed over the threads that started only.
+    if let Some(send) = threads.get(shard_index(late.address, threads.len())) {
         let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
     }
 }
@@ -5485,6 +5522,35 @@ fn record_last_set(player: usize, set: u32, frame: u64) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// vodka 0.8.1 (f95c0ab, vodka-rdna #99): a page keeps its thread, and
+    /// aligned strides spread across the threads.
+    #[test]
+    fn texture_shards_keep_a_page_and_spread_aligned_addresses() {
+        assert_eq!(texture_threads(12, None), 2);
+        assert_eq!(texture_threads(32, None), 4);
+        assert_eq!(texture_threads(18, None), 3);
+        assert_eq!(texture_threads(12, Some(" 6 ")), 6);
+        for invalid in ["0", "9", "bogus"] {
+            assert_eq!(texture_threads(12, Some(invalid)), 2);
+        }
+        assert_eq!(shard_index(u64::MAX, 0), 0);
+        assert_eq!(shard_index(u64::MAX, 8), 1);
+        for count in 1..=8 {
+            for page in [0, 0x1000, 0x1000_0000, 1 << 48, u64::MAX & !0xfff] {
+                let index = shard_index(page, count);
+                assert!(index < count);
+                assert_eq!(shard_index(page + 0xfff, count), index);
+            }
+        }
+        for expected in [&[10, 6][..], &[6, 5, 5], &[6, 2, 4, 4], &[0, 1, 2, 2, 6, 1, 2, 2]] {
+            let mut hits = vec![0; expected.len()];
+            for i in 0..16 {
+                hits[shard_index(0x1000_0000 + i * 0x1_0000, expected.len())] += 1;
+            }
+            assert_eq!(hits, expected);
+        }
+    }
 
     // Upstream #3732's tests (ZerefDragnee1l, d23c56e4 and f090aee3; ported 2026-12-10).
 

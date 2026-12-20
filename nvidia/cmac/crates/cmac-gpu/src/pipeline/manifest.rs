@@ -430,8 +430,8 @@ const RUNTIME_ONLY_RR: [&str; 10] = [
 /// every RTX card where they are installed, chosen or not, so F1 can turn DLSS 5 on mid-game.
 const RUNTIME_ONLY_NR: [&str; 2] = ["CMAC_NR_PATH", "CMAC_NR_COMPAT_PATH"];
 /// Nor do the DirectStorage store's plain zlib switches (vodka 0.8.1's streaming ports, 2026-12-20):
-/// what the decoded-result store keeps, never a pipeline; and the descriptor heap samplers' secondary bias.
-const RUNTIME_ONLY_STREAM081: [&str; 3] = ["CMAC_DSTORAGE_STORE_ZLIB", "CMAC_DSTORAGE_ZLIB_CAP_MB", "CMAC_SECONDARY_MIP_BIAS"];
+/// what the decoded-result store keeps, never a pipeline; the descriptor heap samplers' secondary bias; how many texture threads read uploads.
+const RUNTIME_ONLY_STREAM081: [&str; 4] = ["CMAC_DSTORAGE_STORE_ZLIB", "CMAC_DSTORAGE_ZLIB_CAP_MB", "CMAC_SECONDARY_MIP_BIAS", "CMAC_TEXTURE_THREADS"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.

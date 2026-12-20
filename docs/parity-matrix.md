@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1966 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1355, diagnostic 286, unclassified 0.
+1967 rows: twin 149, counterpart 72, hardware-only 97, engine-specific 1356, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1676,6 +1676,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TEXTURE_STAGE_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): the most ms a texture pass stages, 4 by default since 2026-12-10 (250 before; measured with STAGE_MB 96 and CATCHUP off, see MUD_TEXTURE_STAGE_MB); the other engine has no switch of that name |
 | `MUD_TEXTURE_STORE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texstore.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_SWEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_TEXTURE_THREADS` | engine-specific: how many texture threads read cmac's queued texture uploads, 1 to 8 (2 up to 16 logical processors, 3 or 4 above), each upload routed by a SplitMix64 hash of its page (cmac-gpu texevents.rs, vodka 0.8.1 f95c0ab, vodka-rdna |
 | `MUD_TEXTURE_TIERS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): the texture pass's bytes a frame in two tiers, slots written or noticed this frame or the last before background work, off by default; cmac has no such pass and no switch of that name (2026-12-10) |
 | - | `CMAC_TEX_BLOCK_MB` | engine-specific: overrides CMAC_TEX_POOLS' largest heap size (cmac-gpu texheap.rs, vodka); cmac only (2026-12-10) |
 | - | `CMAC_TEX_BLOCK_STREAMING` | engine-specific: cmac's streamed textures' heaps are 128 MiB instead of 64 on a card with a 6 GiB budget or more and 4 GiB under its target, on unless 0; no texture or budget is lowered (cmac-gpu texheap.rs, vodka v0.6.0 88d765f, round 6, 2026-12-11); cmac only |
