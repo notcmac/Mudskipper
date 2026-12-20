@@ -1313,6 +1313,8 @@ CMAC_DSP_REVERB engine-specific: bypasses cmac's own CPU convolution reverb (its
 # cmac's switches from the merge of its main, its v1.3.1 release candidate and community fixes (2026-12-09); NVIDIA only, the AMD engine left alone (another developer's).
 CMAC_COMMIT engine-specific: cmac's build stamp of its source revision (apps/cmac build.rs); Mudskipper's launcher stamps its own build (2026-12-09)
 CMAC_COMMIT_BUILT engine-specific: cmac's build stamp of the revision it was built from (apps/cmac build.rs; 2026-12-09)
+CMAC_RUNTIME_DIR engine-specific: the folder cmac's release build takes SDL3.dll and D3D12\D3D12Core.dll from (apps/cmac build.rs, 2026-12-20); Mudskipper's engine has no such build-time files
+CMAC_RUNTIME_FETCH engine-specific: cmac's release build downloads SDL3 3.4.20 and the Agility SDK 1.620.2 runtime beside cmac.exe unless 0 (apps/cmac build.rs, 2026-12-20); Mudskipper's launcher packs what cmac's build leaves
 CMAC_HOST_FLOAT hardware-only: NVIDIA shader float fast paths (FMax/FMin, med3, legacy_mul; cmac main #484), on by default on an NVIDIA card (the code's default; "off by default" here until 2026-12-12 late evening was wrong); NVIDIA only, AMD engine left alone (2026-12-09)
 CMAC_HOST_NVIDIA engine-specific: an override for cmac's offline `cmac translate` command only (apps/cmac translate.rs; 2026-12-09)
 CMAC_INPUT_SCRIPT_2 diagnostic: a made-up variable of a cmac-gpu manifest test (pipeline/manifest.rs; 2026-12-09)

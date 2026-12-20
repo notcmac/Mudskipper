@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1984 rows: twin 149, counterpart 72, hardware-only 98, engine-specific 1372, diagnostic 286, unclassified 0.
+1986 rows: twin 149, counterpart 72, hardware-only 98, engine-specific 1374, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1420,6 +1420,8 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_RT_WORK_CHUNKS` | - | engine-specific: the builds' work buffers in quarter steps of a power of two and carved per host list from one chunk each for inputs and scratch, off by default (crates/mudskipper-gpu/src/rt/work.rs, 2026-12-10) |
 | `MUD_RT_WORK_REUSE` | - | engine-specific: on by default (0: off; A/B-able with MUD_AB), a builder call's work buffers (decoded inputs, scratch) taken again by a later builder call on the same D3D12 list once its builds are recorded and the buffers are back in the common state, instead of a buffer each call held until the list is reset; the same builds, ordered by the transitions out of the common state; the loading's rehydration bursts lifted the structure buffers to 1.7-2.2 GB for a moment in every run of 2026-12-12 (crates/mudskipper-gpu/src/rt/work.rs reuse_on, done_with; rt/builds.rs record); cmac has no switch of that name |
 | `MUD_RT_WORK_TRIM` | - | engine-specific: on by default, the idle work buffers of host ray tracing's builds past 64 MiB are let go at each recorder line too, not only when one is made (crates/mudskipper-gpu/src/rt/work.rs, 2026-12-10) |
+| - | `CMAC_RUNTIME_DIR` | engine-specific: the folder cmac's release build takes SDL3.dll and D3D12\D3D12Core.dll from (apps/cmac build.rs, 2026-12-20); Mudskipper's engine has no such build-time files |
+| - | `CMAC_RUNTIME_FETCH` | engine-specific: cmac's release build downloads SDL3 3.4.20 and the Agility SDK 1.620.2 runtime beside cmac.exe unless 0 (apps/cmac build.rs, 2026-12-20); Mudskipper's launcher packs what cmac's build leaves |
 | `MUD_RUN_GUARD` | `CMAC_RUN_GUARD` | twin |
 | - | `CMAC_SAFECOPY_AVX2` | engine-specific: cmac reads title memory in place of 64 bytes or more with a 128-byte AVX2 routine (cmac-gpu safecopy.rs, vodka); cmac's safe copy only (2026-12-10) |
 | - | `CMAC_SAFECOPY_AVX2_256` | engine-specific: cmac's reads of title memory in place of more than 1 KiB use vodka's 256-byte AVX2 routine with an overlapping last vector, on unless 0 (cmac-gpu safecopy.rs cmac_read_in_place_avx2w, vodka 0.8.0 7ce22e1 / 5be1e92, 2026-12-19); cmac only |
