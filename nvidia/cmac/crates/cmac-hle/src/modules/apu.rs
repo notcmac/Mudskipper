@@ -251,6 +251,9 @@ struct State {
     /// From vodka 6afd6b4 (2026-12-10): each result in its own slot, done
     /// once the command has run (at once without `CMAC_AUDIO_ASYNC`).
     results: VecDeque<Arc<Slot>>,
+    /// Dequeued slots, filled again by a later command when nothing else holds them
+    /// (tequila, recompdev/tequila, GPL-3.0, 7850bca, 2026-12-20).
+    free: Vec<Arc<Slot>>,
     commands: u32,
     dequeued: u32,
 }
@@ -532,6 +535,7 @@ fn connect(
             // Room for every result the title may have queued at once
             // (GIMZZY v3.0.0, vodka b766927, 2026-12-10).
             results: VecDeque::with_capacity(streams * input.commands_per_stream as usize),
+            free: Vec::with_capacity(streams * input.commands_per_stream as usize),
             commands: 0,
             dequeued: 0,
         }),
@@ -596,7 +600,7 @@ pub extern "system" fn XApuEnqueueCommand(
         _ => None,
     };
     let signal = id.options & SIGNAL != 0;
-    let slot = Arc::new(Slot {
+    let fresh = Slot {
         signal,
         done: AtomicBool::new(false),
         result: Mutex::new(ApuResult {
@@ -612,8 +616,8 @@ pub extern "system" fn XApuEnqueueCommand(
             input_length: 0,
             input: std::ptr::null(),
         }),
-    });
-    let (commands, parsed, idle) = {
+    };
+    let (commands, parsed, idle, slot) = {
         let mut state = lock(connection);
         if state.queued[stream] >= connection.per_stream {
             return QUEUE_FULL;
@@ -625,8 +629,18 @@ pub extern "system" fn XApuEnqueueCommand(
         let idle = state.queued[stream] == 0;
         state.queued[stream] += 1;
         state.commands = state.commands.wrapping_add(1);
+        // A dequeued slot is filled again only where no late worker still holds it (Arc::get_mut),
+        // so a command allocates nothing in the steady state (tequila 7850bca).
+        let slot = if let Some(mut slot) = state.free.pop()
+            && let Some(old) = Arc::get_mut(&mut slot)
+        {
+            *old = fresh;
+            slot
+        } else {
+            Arc::new(fresh)
+        };
         state.results.push_back(Arc::clone(&slot));
-        (state.commands, parsed, idle)
+        (state.commands, parsed, idle, slot)
     };
     // A notification on a stream with nothing outstanding needs no stream
     // state and passes no decode: it runs here, without a worker's wake
@@ -1102,6 +1116,8 @@ pub extern "system" fn XApuDequeueResult(handle: *mut Connection, out: *mut ApuR
     let stream = result.id.stream as usize;
     state.queued[stream] -= 1;
     state.dequeued = state.dequeued.wrapping_add(1);
+    state.free.push(slot);
+    drop(state);
     // SAFETY: the title passes room for one result.
     unsafe { out.write_unaligned(result) };
     S_OK
@@ -1287,6 +1303,39 @@ mod tests {
             processing_length: 0,
             processing: std::ptr::null_mut(),
         }
+    }
+
+    /// A dequeued result's slot is filled again by the next command, unless
+    /// something still holds it (tequila 7850bca, 2026-12-20).
+    #[test]
+    fn dequeued_slots_are_reused_only_when_unshared() {
+        let (handle, _) = connect(DECODE_OPUS, 0, 0);
+        // SAFETY: the test owns the connection until it disconnects.
+        let connection = unsafe { &*handle };
+        let last = || Arc::as_ptr(lock(connection).results.back().expect("a queued result"));
+        let notify = |sequence| CommandId { sequence, ..id(NOTIFY, 0) };
+        let first = notify(0);
+        assert_eq!(XApuEnqueueCommand(handle, &first, std::ptr::null_mut()), S_OK);
+        let at = last();
+        let mut out = std::mem::MaybeUninit::<ApuResult>::zeroed();
+        assert_eq!(XApuDequeueResult(handle, out.as_mut_ptr()), S_OK);
+        let second = notify(1);
+        assert_eq!(XApuEnqueueCommand(handle, &second, std::ptr::null_mut()), S_OK);
+        assert_eq!(last(), at);
+        // Held elsewhere (a worker still finishing): a fresh slot instead.
+        let held = Arc::clone(lock(connection).results.back().unwrap());
+        assert_eq!(XApuDequeueResult(handle, out.as_mut_ptr()), S_OK);
+        // SAFETY: written by the dequeue.
+        let id = unsafe { out.assume_init() }.id;
+        assert_eq!({ id.sequence }, 1);
+        let third = notify(2);
+        assert_eq!(XApuEnqueueCommand(handle, &third, std::ptr::null_mut()), S_OK);
+        assert_ne!(last(), Arc::as_ptr(&held));
+        assert_eq!(XApuDequeueResult(handle, out.as_mut_ptr()), S_OK);
+        // SAFETY: written by the dequeue.
+        let id = unsafe { out.assume_init() }.id;
+        assert_eq!({ id.sequence }, 2);
+        assert_eq!(XApuDisconnect(handle), S_OK);
     }
 
     /// Float PCM converted at pitch 1 comes out in whole outputs of the
