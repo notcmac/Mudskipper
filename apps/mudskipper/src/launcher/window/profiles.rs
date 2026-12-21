@@ -18,6 +18,8 @@ pub(super) enum Action {
     Pick(usize),
     Create,
     Rename,
+    /// A saved profile's file deleted, after a yes (2026-12-20).
+    Delete,
     Import,
     Export,
     Rebuild,
@@ -42,7 +44,8 @@ pub(super) enum Action {
 
 /// The presets, then Custom ([`CUSTOM`]); saved profiles follow.
 /// Max FPS first since 2026-12-19 (vodka 0.8.0's four presets).
-const CHOICES: [&str; 5] = [
+const CHOICES: [&str; 6] = [
+    "CMAC",
     "launcher.preset.max_fps",
     "launcher.settings.tab.performance",
     "menu.choice.balanced",
@@ -175,7 +178,37 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // Max FPS alone, and frame generation 2x. Like vodka's, they leave the console
 // profile to its own row. On Mudskipper's engine, which has no draw distance or
 // densities, Max FPS takes the game's Medium levels.
+/// The CMAC profile (2026-12-20, the owner: "the current settings that are in my
+/// launcher, make them default and make it a default profile called CMAC"): the
+/// owner's settings of that evening, first of the presets and the launcher's
+/// defaults ([`crate::launcher::choices::CMAC_EXTRA`]).
+pub(super) fn cmac_profile(c: &mut Choices) {
+    c.fsr = 1;
+    c.framegen = false;
+    c.framegen_times = 2;
+    c.dlss = c.maker == Maker::NvidiaRtx;
+    c.reflex = 1;
+    c.ray_tracing = true;
+    c.rt_level = 2;
+    c.draw = 0;
+    c.graphics = super::super::choices::CONSOLE_GRAPHICS;
+    for part in super::super::choices::CMAC_EXTRA.split("; ") {
+        if let Some((k, v)) = part.split_once('=') {
+            set(c, k, v);
+        }
+    }
+}
+
+/// The preset `index` of [`CHOICES`]: CMAC first, then vodka's four.
 fn preset(c: &mut Choices, index: usize) {
+    if index == 0 {
+        cmac_profile(c);
+    } else {
+        vodka_preset(c, index - 1);
+    }
+}
+
+fn vodka_preset(c: &mut Choices, index: usize) {
     let nv = cmac::chosen(c);
     let index = index.min(3);
     c.fsr = [3, 2, 1, 1][index];
@@ -187,10 +220,10 @@ fn preset(c: &mut Choices, index: usize) {
     }
     if nv {
         for (name, values) in [
-            ("CMAC_TEXTURE_DETAIL", ["1", "0", "0", "0"]),
-            ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", "1"]),
-            ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", "1"]),
-            ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", "1"]),
+            ("CMAC_TEXTURE_DETAIL", ["1", "", "", ""]),
+            ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", ""]),
+            ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", ""]),
+            ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", ""]),
         ] {
             set(c, name, values[index]);
         }
@@ -488,7 +521,7 @@ pub(super) fn own(action: Action) -> Own {
 /// 2026-12-18, the launcher revamp. The presets and profiles in one slim
 /// row (vodka 0.7.7's settings header, `settings-shell.ts`): Performance,
 /// Balanced, Quality and Custom side by side, the profile in use between
-/// two arrows beside them, and New profile, Rename, Import and Export in
+/// two arrows beside them, and New profile, Rename, Delete, Import and Export in
 /// the menu behind the last button ([`menu_items`]). Returns that button's
 /// place, for the menu to open under it.
 pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> Rect {
@@ -521,15 +554,33 @@ pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) 
 }
 
 /// The profile menu's entries: their names, what they do, and whether they
-/// can be used now (Rename only for a saved profile).
-pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 4] {
+/// can be used now (Rename and Delete only for a saved profile).
+pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 5] {
     let saved = LIST.with_borrow(|l| selected(l, c) > CUSTOM);
     [
         (t("launcher.hub.create"), Action::Create, true),
         (t("launcher.hub.rename"), Action::Rename, saved),
+        (t("launcher.hub.delete"), Action::Delete, saved),
         (t("look.share.import.label"), Action::Import, true),
         (t("look.share.export.label"), Action::Export, true),
     ]
+}
+
+/// The saved profile `c` is now, if it is one.
+fn saved_of<'l>(l: &'l List, c: &Choices) -> Option<&'l Named> {
+    selected(l, c).checked_sub(CUSTOM + 1).and_then(|i| l.saved.get(i))
+}
+
+/// Deletes the saved profile at `path`: only a profile file of `dir`'s own
+/// (the launcher's profiles folder), never anything else.
+fn delete(dir: &Path, path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        path.parent() == Some(dir) && path.extension().is_some_and(|x| x == "mudprofile") && read_profile(path).is_some(),
+        "{}",
+        t("launcher.hub.invalid")
+    );
+    fs::remove_file(path)?;
+    Ok(())
 }
 
 // 2026-12-17. Use generated file names, including exports. A profile name
@@ -599,12 +650,9 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             };
             let picture = Picture::capture(&c);
             if a == Action::Rename {
-                let path = LIST.with_borrow(|l| {
-                    selected(l, &c)
-                        .checked_sub(4)
-                        .and_then(|i| l.saved.get(i))
-                        .map(|p| p.path.clone())
-                });
+                // (The saved profiles' place after the presets and Custom:
+                // it was a stale 4 from when there were three presets.)
+                let path = LIST.with_borrow(|l| saved_of(l, &c).map(|p| p.path.clone()));
                 if let Some(path) = path
                     && read_profile(&path).is_some()
                 {
@@ -614,6 +662,21 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 create(&profiles, &name, &picture)?;
             }
             refresh();
+            return Ok(());
+        }
+        Action::Delete => {
+            let Some((path, name)) = LIST.with_borrow(|l| saved_of(l, &c).map(|p| (p.path.clone(), p.name.clone()))) else {
+                return Ok(());
+            };
+            if !yes(window, &format!("{}\n\n{name}", t("launcher.hub.delete_confirm"))) {
+                return Ok(());
+            }
+            delete(&profiles, &path)?;
+            refresh();
+            // The settings stay as they are: no longer a saved profile's,
+            // they are Custom's now (or a preset's, where they match one).
+            LIST.with_borrow_mut(|l| l.custom = Some(Picture::capture(&c)));
+            status(window, &format!("{}: {name}", t("launcher.hub.delete")));
             return Ok(());
         }
         Action::Import => {
@@ -722,7 +785,8 @@ mod tests {
             extra: "SECRET=test; cmac_draw_scale = 1".into(),
             ..Choices::default()
         };
-        preset(&mut c, 1);
+        // (Indexes past CMAC, the first preset since 2026-12-20: 2 is Performance.)
+        preset(&mut c, 2);
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.7"));
         assert_eq!(extra(&c, "SECRET"), Some("test"));
         assert_eq!(c.fsr, 2);
@@ -731,11 +795,12 @@ mod tests {
         assert!(!text.contains("SECRET"));
         assert_eq!(Picture::decode(&text), Some(("one".into(), p)));
         assert!(Picture::decode(&format!("{text}exe=other\n")).is_none());
-        preset(&mut c, 2);
+        preset(&mut c, 3);
         assert_eq!(extra(&c, "CMAC_TRAFFIC_DENSITY"), Some("0.75"));
         assert_eq!(extra(&c, "CMAC_DEPTH_OF_FIELD"), None);
-        preset(&mut c, 3);
-        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("1"));
+        preset(&mut c, 4);
+        // (Quality's 100% is the engine's own: not set, 2026-12-20.)
+        assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), None);
         assert_eq!(c.fsr, 1);
     }
 
@@ -746,7 +811,8 @@ mod tests {
     #[test]
     fn max_fps_is_lighter_than_performance() {
         let mut c = Choices { maker: Maker::NvidiaRtx, series_s: false, ..Choices::default() };
-        preset(&mut c, 0);
+        // (Max FPS is 1 since CMAC went first, 2026-12-20.)
+        preset(&mut c, 1);
         assert_eq!(c.fsr, 3);
         assert!(!c.series_s, "a preset leaves the console alone");
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.5"));
@@ -760,9 +826,32 @@ mod tests {
             assert_eq!(selected(&list, &c), n, "preset {n}");
         }
         let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        preset(&mut amd, 0);
+        preset(&mut amd, 1);
         assert_eq!(amd.graphics, 1);
-        assert_eq!(selected(&list, &amd), 0);
+        assert_eq!(selected(&list, &amd), 1);
+    }
+
+    /// Delete removes a saved profile's own file, and nothing that is not
+    /// one in the profiles folder; the menu offers it.
+    #[test]
+    fn delete_removes_only_a_saved_profile() {
+        let root = std::env::temp_dir().join(format!("mudskipper-delete-{}", std::process::id()));
+        let dir = root.join("profiles");
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 2);
+        let p = Picture::capture(&c);
+        assert!(Picture::decode(&p.encode("gone")).is_some());
+        let path = create(&dir, "gone", &p).unwrap();
+        let other = root.join("elsewhere.mudprofile");
+        fs::write(&other, p.encode("kept")).unwrap();
+        let stray = dir.join("notes.txt");
+        fs::write(&stray, "kept").unwrap();
+        assert!(delete(&dir, &other).is_err() && other.is_file(), "outside the profiles folder");
+        assert!(delete(&dir, &stray).is_err() && stray.is_file(), "not a profile");
+        delete(&dir, &path).unwrap();
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&root);
+        assert!(menu_items(&Choices::default()).iter().any(|(_, a, _)| *a == Action::Delete));
     }
 
     /// The PS5 Pro is the Series X with the Pro's levels, each one cmac

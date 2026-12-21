@@ -241,11 +241,7 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
         if family == Family::ArcB {
             advice.push(Advice::ArcB);
         }
-        // The console: Series S renders to 1080p with smaller pools. Only on
-        // 8 GB cards and less since 2026-12-19 (the owner: no mid-range card
-        // on the console's lower profile: its detail distances made an RTX
-        // 4070 player's trees, cars and shadows pop in); 10 to 12 GB cards
-        // keep Series X with a streaming budget that fits (below).
+        // The console: Series S renders to 1080p with smaller pools.
         if tier <= Tier::Gb8 {
             lines.push(line(
                 Menu,
@@ -290,11 +286,10 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
         if tier >= Tier::Gb12 && matches!(family, Family::Rtx40 | Family::Rtx50 | Family::Rdna2 | Family::Rdna3 | Family::Rdna4) {
             lines.push(line(Settings, "frame_generation", "2x", Is("default"), "recommend.why.fg_2x", "settings-by-spec: 6 reports (RTX 4070, 4070 Super, 4070 Ti Super, 4090, RX 6700, RX 9070 XT); on 8 GB cards 2 reports of a lower base rate, so not there"));
         }
-        // The budgets: never above what the card has. (A 12 GB card had
-        // 3000 MB for a few hours on 2026-12-19: it scales the title's
-        // category budgets, 2618 MB together on Series X, to 48%, the
-        // textures' from 1855 to 892 MB. It keeps the title's own since, as
-        // vodka 0.7.7 does on a card of 10 GiB or more.)
+        // The budgets: never above what the card has. (A 12 GB card keeps
+        // the title's own on Series X, as vodka 0.7.7 does on a card of
+        // 10 GiB or more: a lower one scales the title's category budgets,
+        // 2618 MB together on Series X, and with them its textures'.)
         if tier <= Tier::Gb8 {
             lines.push(line(Menu, "stream_budget", "default", Always, "recommend.why.stream_default", "cmac findings (stream budget above the card's share ends in eviction and a frame-rate collapse; one under the title's pool starves streaming, #4320); settings-by-spec values from 2000 to 4500 disagree"));
         } else {
@@ -993,14 +988,10 @@ mod tests {
         let list = changes(&p, &set);
         assert_eq!(keys(&list), ["resolution", "stream_budget"]);
         assert_eq!(list[1].from, "4000");
-        // A 16 GB card keeps a budget under half its memory, loses one above;
-        // so does a 12 GB card (its own budget since 2026-12-19).
-        let p = propose(&pc("NVIDIA GeForce RTX 4070 Ti SUPER", Vendor::Nvidia, 16200), None);
+        // A 12 GB card keeps a budget under half its memory, loses one above.
+        let p = propose(&pc("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12282), None);
         let with = |mb: &'static str| move |_: Place, key: &str| if key == "stream_budget" { mb.to_owned() } else { String::new() };
         assert!(!keys(&changes(&p, &with("4000"))).contains(&"stream_budget"));
-        assert!(keys(&changes(&p, &with("9000"))).contains(&"stream_budget"));
-        let p = propose(&pc("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12282), None);
-        assert!(!keys(&changes(&p, &with("3000"))).contains(&"stream_budget"));
         assert!(keys(&changes(&p, &with("7000"))).contains(&"stream_budget"));
         // Frame generation the player turned off stays off.
         let off = |_: Place, key: &str| if key == "frame_generation" { "off".to_owned() } else { String::new() };

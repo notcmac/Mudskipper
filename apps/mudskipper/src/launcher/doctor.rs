@@ -129,7 +129,14 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
     for part in c.extra.split([';', '\n']).map(str::trim).filter(|p| !p.is_empty()) {
         let named = part.split_once('=').map(|(k, _)| k.trim()).filter(|k| {
             // (`CMAC_`, the CMAC Engine's switch names, and since 2026-12-12 its old prefix, `super::legacy`.)
-            mudskipper_core::names::setting(k).is_some() || k.to_ascii_uppercase().starts_with("CMAC_") || super::legacy::switch(&k.to_ascii_uppercase()).is_some()
+            // (And the launcher's own kept F1 values, `ini.` and `start.`: its Experimental
+            // and other F1 rows, 2026-12-20; flagged and taken out before.)
+            let lower = k.to_ascii_lowercase();
+            lower.starts_with("ini.")
+                || lower.starts_with("start.")
+                || mudskipper_core::names::setting(k).is_some()
+                || k.to_ascii_uppercase().starts_with("CMAC_")
+                || super::legacy::switch(&k.to_ascii_uppercase()).is_some()
         });
         if named.is_some() {
             kept.push(part);

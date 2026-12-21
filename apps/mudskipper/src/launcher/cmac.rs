@@ -630,10 +630,12 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
             ("object_detail_distance", "1.5"),
             ("grass_lod", "1.5"),
             ("tree_quality", "high"),
-            ("imposter_quality", "high"),
+            // 2026-12-20 (the owner: "still huge pop in on trees", the card at 92-97%): the
+            // far stand-ins and the textures' sharpening rate at Ultra's, which add no draws.
+            ("imposter_quality", "ultra"),
             ("vehicle_hd_count", "4"),
             ("texture_streaming_quality", "high"),
-            ("texture_upgrades_a_frame", "10"),
+            ("texture_upgrades_a_frame", "20"),
             ("small_cull_threshold", "0.5"),
         ],
         _ => [
@@ -672,8 +674,12 @@ const OWN_MEMORY_TRIALS: &[&str] = &["CMAC_BIND_SPARE_TRIM"];
 /// 2026-12-19 (the owner: "turn it off on 16 gig ones too. Just make it universal ...
 /// so I can see what they see"). Blocks were seen on 12 GB and sometimes 16 GB cards,
 /// so every card runs vodka 0.8.1's memory layout.
-fn keeps_memory_trials(_card: Option<(&str, u64)>) -> bool {
-    false
+/// (Since 2026-12-20, the owner: "On for 16 GB+ only": a card with 16 GB or
+/// more, which reports a little under 16 GiB, keeps them and the packed
+/// local-light shadow traces, [`PLAY_REV9`]'s `shadows`, as the 2.0-era runs
+/// had; the blocks were seen mostly on 12 GB cards.)
+fn keeps_memory_trials(card: Option<(&str, u64)>) -> bool {
+    card.is_some_and(|(_, bytes)| bytes >= 15 << 30)
 }
 
 /// The mode the next RTX Play uses ([`DEFAULT_TRIAL`]); `None` for the
@@ -913,9 +919,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "CMAC_SHARPENING", "the sharpening chosen");
     // Detail distance (2026-12-19, players on RTX 40 cards: "lots of pop in
     // ... trees and foliage ... cars", shadows loading in beside a fast
-    // car): the game's own distances, or further ([`draw_settings`]). The
-    // game's own by default since later that day, as vodka 0.8.1
-    // (skuza-oss/vodka, GPL-3.0-or-later) leaves them: High still popped in.
+    // car): the game's own distances, or further ([`draw_settings`]).
     for (key, value) in draw_settings(c.draw) {
         to_menu(key, value, "", "the detail distance chosen");
     }
@@ -1112,7 +1116,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
                 // 2026-12-19: an ordinary Play keeps the game's own local-light
                 // shadow traces ([`PLAY_REV9`]); a named benchmark still pins
                 // the rig's packed ones.
-                let value = if !pins && name == "CMAC_REV9" { PLAY_REV9 } else { value };
+                let value = if !pins && !memory_trials && name == "CMAC_REV9" { PLAY_REV9 } else { value };
                 set(name, value.to_owned(), "NVIDIA benchmark trial");
             }
         }
@@ -1769,6 +1773,21 @@ fn cap_of_rate(rate: &str) -> Option<String> {
     Some(if r == 0.0 { super::choices::UNCAPPED.to_owned() } else { format!("{:.3}", 1000.0 / r) })
 }
 
+/// What F1 holds for `key` in cmac's settings file, for the launcher's F1 rows
+/// that have no value of their own (2026-12-20: no Auto row). The file is read at
+/// most every two seconds: the page asks at every paint.
+pub(crate) fn menu_value(key: &str) -> Option<String> {
+    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+    let mut kept = TEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
+        let text = super::home()
+            .ok()
+            .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f).ok()))
+            .unwrap_or_default();
+        *kept = Some((std::time::Instant::now(), text));
+    }
+    kept.as_ref().and_then(|(_, text)| ini_value(text, key))
+}
 /// `key`'s value in `text` (cmac's settings file: `key = value` lines in
 /// sections, `;` and `#` comments), trimmed; none without the key
 /// (2026-12-11, [`follow_menu`]).
@@ -2190,7 +2209,8 @@ fn start_switch(compile_first: bool, made_in_game: bool) -> Option<(&'static str
 /// unless their mark covers them, as [`preload`] decides, with those of them
 /// that have no blob on disk.
 fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, force: bool) -> super::countdown::Plan {
-    let workers = std::thread::available_parallelism().map_or(4, |n| (n.get() * 3 / 4).max(1));
+    // (Every processor, as the engine's preparation since 2026-12-20.)
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 24));
     let pipelines = own.join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let fast = c.maker == Maker::NvidiaRtx && c.prepare_mode == 2;
@@ -3103,7 +3123,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let shaders = dir.path().join("cmac-engine").join("0123456789abcdef").join("shader-replace");
             let cmac = Cmac { exe: shaders.with_file_name("cmac.exe"), shaders: shaders.clone() };
-            let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            // (Nothing typed in Extra: the CMAC profile's default types CMAC_DLSS_PRESET, 2026-12-20.)
+            let c = Choices { maker: Maker::NvidiaRtx, extra: String::new(), ..Choices::default() };
             assert_eq!(trial_mode(&c).as_deref(), Some(DEFAULT_TRIAL));
             let (env, _, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
             let get = |k: &str| env.get(k).map(String::as_str);
@@ -3740,7 +3761,9 @@ mod tests {
             let c = Choices { maker: Maker::NvidiaRtx, extra: extra.into(), ..Choices::default() };
             cmac_env(&c, &none, Path::new(""), Path::new("")).0.get("CMAC_REV9").cloned()
         };
-        assert_eq!(rev9("").as_deref(), Some(PLAY_REV9));
+        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let own = if keeps_memory_trials(card) { "demand,shadows,lead" } else { PLAY_REV9 };
+        assert_eq!(rev9("").as_deref(), Some(own));
         assert!(!PLAY_REV9.contains("shadows"));
         assert_eq!(rev9("MUD_NV_TRIAL=r16-promoted").as_deref(), Some("demand,shadows,lead"));
         assert_eq!(rev9("CMAC_REV9=demand,shadows,lead").as_deref(), Some("demand,shadows,lead"));
@@ -3853,14 +3876,19 @@ mod tests {
     /// 2026-12-19. No card keeps the engine's own memory trials in the default
     /// mode; every card runs vodka 0.8.1's memory layout.
     #[test]
-    fn no_card_keeps_the_own_memory_trials() {
+    fn only_16_gb_cards_keep_the_own_memory_trials() {
         const GIB: u64 = 1 << 30;
         for card in [
             ("NVIDIA GeForce RTX 5070 Ti", 16_303 << 20),
+            ("NVIDIA GeForce RTX 5070 Ti", 15_995 << 20),
             ("NVIDIA GeForce RTX 5090", 32 * GIB),
+            ("NVIDIA GeForce RTX 4080", 16 * GIB),
+        ] {
+            assert!(keeps_memory_trials(Some(card)), "{card:?}");
+        }
+        for card in [
             ("NVIDIA GeForce RTX 4060", 8 * GIB),
             ("NVIDIA GeForce RTX 4070", 12 * GIB),
-            ("NVIDIA GeForce RTX 4080", 16 * GIB),
             ("NVIDIA GeForce RTX 5060", 8 * GIB),
             ("NVIDIA GeForce RTX 5070", 12 * GIB),
         ] {
@@ -4111,6 +4139,7 @@ mod tests {
         // (The ordinary launch: the default NVIDIA mode sets Reflex itself, 2026-12-18.)
         let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+        // (Reflex on by default again with the CMAC profile, 2026-12-20, the owner's word.)
         assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");

@@ -466,8 +466,7 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 /// out (its `look.rs`).
 // 2026-12-18: the filter and preset both belong to the DLSS path.
 // 2026-12-19, the add-ons audit: DLSS 5's two rows too (NVIDIA's model on
-// DLSS's picture; on an Intel card where cmac plays they did nothing); and
-// Reflex 2 Frame Warp's two rows (vodka 0.8.1).
+// DLSS's picture; on an Intel card where cmac plays they did nothing).
 const NVIDIA_ONLY: [&str; 12] = [
     "reflex",
     "frame_warp",

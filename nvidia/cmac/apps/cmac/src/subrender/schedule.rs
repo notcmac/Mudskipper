@@ -1,5 +1,6 @@
-//! 2026-12-15. Opt-in subrender scheduling adapted from vodka v0.7.5
-//! at 926b76c, apps/larp/src/subrender.rs, GPL-3.0-or-later.
+//! 2026-12-15. Subrender scheduling adapted from vodka v0.7.5
+//! at 926b76c, apps/larp/src/subrender.rs, GPL-3.0-or-later. On by default
+//! since 2026-12-20 with vodka 0.8.1's split hardening (see `wanted`).
 //! Adopt the private viewport, dependency wait and cleanup fixes from
 //! vodka PR #3051 (4328c11, GPL-3.0-or-later) for the lighting and P11 races.
 //! The phase splits and ready-aware scheduling originate in larp-more-better
@@ -14,11 +15,33 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, A
 
 // 2026-12-15. Local settings for the verified split path. Keep two FIFO
 // workers free, including when a machine has fewer recording workers.
+//
+// 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4)
+// turns fast pop and the hardened lighting and Phase 11 splits on, each
+// with its own rollback switch. Keep the same three rollbacks here.
+fn rollback(name: &str) -> bool {
+    let var = match name {
+        "LIGHTING_SPLIT" => std::env::var("CMAC_LIGHTING_SPLIT"),
+        "P11_SPLIT" => std::env::var("CMAC_P11_SPLIT"),
+        "SUBRENDER_FAST_POP" => std::env::var("CMAC_SUBRENDER_FAST_POP"),
+        _ => return false,
+    };
+    !default_on(var.ok().as_deref())
+}
+
+fn default_on(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+}
+
 fn profile(name: &str) -> Result<&'static str, ()> {
+    if rollback(name) {
+        return Ok("0");
+    }
     match name {
         "SUBRENDER_LPT" => Ok("dynamic"),
         "LPT_HOIST_DEP" => Ok("cap6"),
-        "SUBRENDER_FAST_POP" | "SUBRENDER_A2_FIRST" | "LIGHTING_PROF" => Ok("0"),
+        "SUBRENDER_FAST_POP" => Ok("1"),
+        "SUBRENDER_A2_FIRST" | "LIGHTING_PROF" => Ok("0"),
         "SUBRENDER_BOOST_PRIORITY" => Ok("1"),
         "LIGHTING_3WAY_SYNC" => Ok("past46"),
         "LIGHTING_SPLIT_4WAY" if LPT_THREADS.load(Ordering::Relaxed) < 8 => Ok("0"),
@@ -27,6 +50,15 @@ fn profile(name: &str) -> Result<&'static str, ()> {
         | "LIGHTING_SPLIT_3WAY" | "LIGHTING_SPLIT_4WAY" | "P11_SPLIT" => Ok("1"),
         _ => Err(()),
     }
+}
+
+/// 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4)
+/// runs its subrender scheduler and the hardened lighting and Phase 11
+/// splits by default. Run this port by default too: the `phases` trial bit
+/// of `CMAC_REV8` still selects it, and each group keeps its own rollback
+/// (`CMAC_LIGHTING_SPLIT`, `CMAC_P11_SPLIT`, `CMAC_SUBRENDER_FAST_POP`).
+pub(super) fn wanted() -> bool {
+    true
 }
 
 // 2026-12-15. Only installed schedules enter this branch. Confirm a
@@ -213,7 +245,43 @@ const SITE_LIGHT_49B: CallSitePatch = CallSitePatch { name: "light_at_49b", rva:
 const SITE_LIGHT_63B4: CallSitePatch = CallSitePatch { name: "light_at_63b4", rva: 0x015B_63B4, expected: [0xE8, 0x27, 0xBF, 0xD1, 0x03] };
 const SITE_LIGHT_4E: CallSitePatch = CallSitePatch { name: "light_at_4e", rva: 0x015B_644A, expected: [0xE8, 0x01, 0x36, 0xDB, 0xFE] };
 
-const LIGHT_2WAY_TARGET_CHECKS: [ByteCheck; 3] = [
+// 2026-12-20. Mirror filter weights across split lighting, vodka #3543 by
+// @CHampppppppp via vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 7fc1ea0).
+const SITE_MIRROR_WEIGHTS: CallSitePatch =
+    CallSitePatch { name: "mirror_weights", rva: 0x025E_852E, expected: [0xE8, 0x2D, 0x4F, 0x85, 0x02] };
+// Both mirror helpers are short wrappers. Check each entire entry, including
+// the final jump, before installing any part of the lighting split.
+const MIRROR_UPLOAD: ByteCheck = ByteCheck {
+    name: "mirror weights upload",
+    rva: 0x04E3_D460,
+    expected: &[0x48, 0x81, 0xC1, 0x80, 0x27, 0x01, 0x00, 0xE9, 0x54, 0xA4, 0x1F, 0xFB],
+};
+const MIRROR_NOTIFY: ByteCheck = ByteCheck {
+    name: "mirror weights notify",
+    rva: 0x04DA_8E20,
+    expected: &[0x0F, 0xB7, 0xD2, 0x41, 0xB1, 0x01, 0xC1, 0xEA, 0x02, 0xE9, 0xE2, 0xDC, 0x25, 0xFB],
+};
+const LIGHT_2WAY_TARGET_CHECKS: [ByteCheck; 7] = [
+    MIRROR_UPLOAD,
+    MIRROR_NOTIFY,
+    // The title uploads the 48-byte mirror constants from the stack, then
+    // notifies the context with the returned pointer and clears its slot flag.
+    ByteCheck {
+        name: "mirror weights upload arguments",
+        rva: 0x025E_851B,
+        expected: &[
+            0x4C, 0x8D, 0x44, 0x24, 0x20, 0x41, 0xB9, 0x30, 0x00, 0x00, 0x00,
+            0x89, 0xF2, 0xC1, 0xEB, 0x02, 0x48, 0x89, 0xF9,
+        ],
+    },
+    ByteCheck {
+        name: "mirror weights notify and clear",
+        rva: 0x025E_8533,
+        expected: &[
+            0x48, 0x89, 0xF9, 0x89, 0xF2, 0x49, 0x89, 0xC0, 0xE8, 0xE0, 0x08, 0x7C, 0x02,
+            0x66, 0xC7, 0x84, 0x5F, 0xC0, 0x70, 0x00, 0x00, 0x00, 0x00,
+        ],
+    },
     ByteCheck { name: "lighting body", rva: 0x015B_4AB0, expected: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54] },
     // `lea rcx, [rbx + 0x780]; mov qword ptr [rsp + 0x98], rcx` immediately before `SITE_LIGHT_VP` (`0x15b4b3a`).
     ByteCheck {
@@ -380,7 +448,23 @@ const LIGHT_4WAY_TARGET_CHECKS: [ByteCheck; 2] = [
 const GCTX_RT_ACTIVE_OFFSET: usize = 0x1237C;
 const SITE_P11_58: CallSitePatch = CallSitePatch { name: "p11_at_58", rva: 0x0125_8B62, expected: [0xE8, 0xE9, 0x0E, 0x11, 0xFF] };
 const SITE_P11_6D: CallSitePatch = CallSitePatch { name: "p11_at_6d", rva: 0x0125_90BA, expected: [0xE8, 0x91, 0x09, 0x11, 0xFF] };
-const P11_TARGET_CHECKS: [ByteCheck; 4] = [
+const P11_TARGET_CHECKS: [ByteCheck; 7] = [
+    // 2026-12-20. Part B's scene colour UAV request (`p11_track_scene_uav`,
+    // vodka #3186 by @iPixzl via vodka 0.8.1, GPL-3.0-or-later): the UAV
+    // getter, the tracker, and the title's own request in B
+    // (0x1259248..0x1259295) whose arguments it copies.
+    ByteCheck { name: "p11 scene UAV getter", rva: 0x0542_5710, expected: &[0x48, 0x8B, 0x05, 0x41, 0x04, 0x24, 0x02, 0xC3] },
+    ByteCheck { name: "p11 track request", rva: 0x04DB_CE00, expected: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53] },
+    ByteCheck {
+        name: "p11 scene UAV request",
+        rva: 0x0125_9248,
+        expected: &[
+            0x49, 0x8B, 0x3F, 0xE8, 0xC0, 0xC4, 0x1C, 0x04, 0x48, 0x85, 0xC0, 0x74, 0x40, 0x4C, 0x8B, 0x40, 0x08, 0x41, 0x0F, 0xB7, 0x48, 0x12, 0xFF,
+            0xC9, 0x66, 0x3B, 0x0D, 0x51, 0xA8, 0x6E, 0x09, 0x73, 0x2C, 0x0F, 0xB7, 0x48, 0x16, 0x4C, 0x8D, 0x4C, 0x24, 0x48, 0xB2, 0x01, 0x66, 0x41,
+            0x89, 0x49, 0x04, 0x48, 0x89, 0xF9, 0x8B, 0x40, 0x12, 0x41, 0x89, 0x01, 0xC6, 0x87, 0xA4, 0x21, 0x01, 0x00, 0x01, 0x66, 0xC7, 0x44, 0x24,
+            0x20, 0x05, 0x01, 0xE8, 0x6B, 0x3B, 0xB6, 0x03,
+        ],
+    },
     ByteCheck { name: "p11 body", rva: 0x0125_8AE0, expected: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57] },
     ByteCheck { name: "p11 0x6d target", rva: 0x0125_90B2, expected: &[0x49, 0x8B, 0x0F, 0xBA, 0x6D, 0x00, 0x00, 0x00] },
     // `0x1259370: call 0x200f610` (clears `tls[0x12b8]`, `tls[0x972]`, `0x9c3b750[worker]`,
@@ -504,7 +588,7 @@ const EMA_WRITE_DONE: u64 = 1 << 16;
 fn fast_pop_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     CREDIT_HOOKS_READY.load(Ordering::Relaxed)
-        && *ENABLED.get_or_init(|| profile("SUBRENDER_FAST_POP") == Ok("1"))
+        && *ENABLED.get_or_init(|| profile("SUBRENDER_FAST_POP") == Ok("1") && lpt_dynamic_pop_enabled())
 }
 
 fn a2_first_enabled() -> bool {
@@ -624,6 +708,16 @@ fn segment_prefix_bound(cached: u64, wave: u64, head: usize) -> Option<u32> {
     (distance(head) < distance(end)).then_some((cached & 0xffff) as u32)
 }
 
+// 2026-12-20. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+// The low 16 bits count concurrent EMA writers. The packed bound has
+// room for 27 bits of completed updates and the 7-bit queue tail.
+// Each wave clears SEGMENT_BOUND, so a wrapped stamp cannot reuse an old bound.
+fn segment_stamp(revision: u64, write_idx: u32) -> Option<u64> {
+    let completed = (revision / EMA_WRITE_DONE) & ((1 << 27) - 1);
+    let stamp = completed << 7 | u64::from(write_idx & 127);
+    revision.is_multiple_of(EMA_WRITE_DONE).then_some(stamp)
+}
+
 /// Orders a wave slice of `(task_ptr, weight_us, fifo_index)` into `out`
 /// according to `mode` and hoist `limit`, returning the number of hoisted tasks
 /// placed ahead of the FIFO remainder.
@@ -634,66 +728,49 @@ fn segment_prefix_bound(cached: u64, wave: u64, head: usize) -> Option<u32> {
 fn lpt_schedule_wave(tasks: &[(usize, u32, u8)], mode: LptMode, limit: usize, out: &mut [usize]) -> usize {
     let count = tasks.len();
     debug_assert!(count <= 128 && out.len() >= count);
-    match mode {
+    // 2026-12-20. Bounded selection from vodka 0.8.1 (skuza-oss/vodka,
+    // GPL-3.0-or-later, 86feda4): at most six credits in a wave. Keep just
+    // the winning FIFO indices in the output prefix while scanning, instead
+    // of sorting up to 128 heavy tasks under the queue mutex. Insert after
+    // ties, so equal weights keep their FIFO order.
+    let threshold = match mode {
         LptMode::Off => {
-            for j in 0..count {
-                out[j] = tasks[j].0;
+            for (dst, task) in out.iter_mut().zip(tasks) {
+                *dst = task.0;
             }
-            0
+            return 0;
         }
-        LptMode::Dynamic | LptMode::All => {
-            let mut heavy: [(usize, u32, u8); 128] = [(0, 0, 0); 128];
-            let mut heavy_n = 0usize;
-            for j in 0..count {
-                if tasks[j].1 >= LPT_HEAVY_US {
-                    heavy[heavy_n] = tasks[j];
-                    heavy_n += 1;
-                }
-            }
-            heavy[..heavy_n].sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-            let take_n = heavy_n.min(limit);
-            let mut chosen = [false; 128];
-            let mut out_len = 0usize;
-            for j in 0..take_n {
-                chosen[heavy[j].2 as usize] = true;
-                out[out_len] = heavy[j].0;
-                out_len += 1;
-            }
-            for j in 0..count {
-                if !chosen[j] {
-                    out[out_len] = tasks[j].0;
-                    out_len += 1;
-                }
-            }
-            take_n
+        LptMode::TopN(_) => 1,
+        LptMode::Dynamic | LptMode::All => LPT_HEAVY_US,
+    };
+    let mut selected = 0;
+    for (j, &(_, weight, _)) in tasks.iter().enumerate() {
+        if weight < threshold {
+            continue;
         }
-        LptMode::TopN(_) => {
-            let mut chosen = [false; 128];
-            let mut out_len = 0usize;
-            for _ in 0..limit.min(count) {
-                let mut best_j: Option<usize> = None;
-                let mut best_w = 0u32;
-                for j in 0..count {
-                    if !chosen[j] && tasks[j].1 > best_w {
-                        best_w = tasks[j].1;
-                        best_j = Some(j);
-                    }
-                }
-                let Some(bj) = best_j else { break };
-                chosen[bj] = true;
-                out[out_len] = tasks[bj].0;
-                out_len += 1;
-            }
-            let initial = out_len;
-            for j in 0..count {
-                if !chosen[j] {
-                    out[out_len] = tasks[j].0;
-                    out_len += 1;
-                }
-            }
-            initial
+        let mut pos = selected;
+        while pos > 0 && weight > tasks[out[pos - 1]].1 {
+            pos -= 1;
+        }
+        if pos < limit {
+            selected = (selected + 1).min(limit);
+            out.copy_within(pos..selected - 1, pos + 1);
+            out[pos] = j;
         }
     }
+    let mut chosen = 0u128;
+    for index in &mut out[..selected] {
+        chosen |= 1u128 << *index;
+        *index = tasks[*index].0;
+    }
+    let mut next = selected;
+    for (j, task) in tasks.iter().enumerate() {
+        if chosen & (1u128 << j) == 0 {
+            out[next] = task.0;
+            next += 1;
+        }
+    }
+    selected
 }
 
 thread_local! {
@@ -875,7 +952,10 @@ fn lpt_flush_pending_wakes() {
     unsafe {
         let set_event: extern "system" fn(usize) -> usize = std::mem::transmute(base + 0x5930);
         for slot in &LPT_PENDING_EVENTS[..n.min(16)] {
-            let ev = slot.swap(0, Ordering::Relaxed);
+            // Only Render consumes this prefix. Resetting the length
+            // already retired it, and the next push overwrites the slot
+            // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+            let ev = slot.load(Ordering::Relaxed);
             if ev != 0 {
                 set_event(ev);
             }
@@ -920,9 +1000,13 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     if pending == 0 || base == 0 {
         return res;
     }
-    let previous_pops = LPT_WAVE_POPS.swap(0, Ordering::AcqRel);
+    // Both the reset and every pop run inside the same title queue
+    // mutex. The active-credit counter also has out-of-lock completions
+    // and still requires atomic read-modify-write (vodka 0.8.1, 86feda4).
+    let previous_pops = LPT_WAVE_POPS.load(Ordering::Relaxed);
+    LPT_WAVE_POPS.store(0, Ordering::Relaxed);
     let credit_tracking = CREDIT_HOOKS_READY.load(Ordering::Relaxed);
-    let fast = fast_pop_enabled() && lpt_dynamic_pop_enabled();
+    let fast = fast_pop_enabled();
     let workers = wave_workers(pending, LPT_THREADS.load(Ordering::Relaxed));
     let (room, carried) = begin_wave_credits(
         &ACTIVE_DYN_HOISTED,
@@ -942,78 +1026,16 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     let split_4way_now = split_3way_now && SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
     let sync_mode = lighting_3way_sync();
     let order_producer = lighting_producer_priority_active(split_3way_now, split_4way_now, sync_mode, a2_first_enabled());
-    if mode != LptMode::Off && room == 0 && order_producer {
-        // No hoist room: avoid dep_sem/EMA scans and ring rewrites on non-lighting
-        // waves, and only swap in place if this wave carries misordered lighting parts.
-        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
-        unsafe {
-            let ring = (base + 0x9C3_BA30) as *mut usize;
-            let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile() as usize;
-            let read_idx = ((base + 0x9C3_BE4C) as *const u32).read_volatile() as usize;
-            let count = ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize;
-            if count > 1 && count <= 120 && (read_idx + count) % 128 == write_idx % 128 {
-                let bounded = (0..count).take_while(|&j| ring.add((read_idx + 1 + j) & 127).read() != 0).count();
-                let pinned = carried.min(bounded);
-                let read_idx = read_idx + pinned;
-                let count = bounded - pinned;
-                let producer_phase = if split_4way_now {
-                    PART_A2_PHASE.addr()
-                } else {
-                    LIGHT_SRC_PHASE.load(Ordering::Acquire)
-                };
-                let mut prod_j = None;
-                let mut b_j = None;
-                let mut c_j = None;
-                for j in 0..count {
-                    let ptr = ring.add((read_idx + 1 + j) % 128).read();
-                    if ptr == 0 {
-                        continue;
-                    }
-                    let phase = (ptr as *const usize).read();
-                    if producer_phase != 0 && phase == producer_phase {
-                        prod_j = Some(j);
-                    } else if phase == PART_B_PHASE.addr() {
-                        b_j = Some(j);
-                    } else if phase == PART_C_PHASE.addr() {
-                        c_j = Some(j);
-                    }
-                }
-                let swap_slots = |a: usize, b: usize| {
-                    let sa = ring.add((read_idx + 1 + a) % 128);
-                    let sb = ring.add((read_idx + 1 + b) % 128);
-                    let ta = sa.read();
-                    sa.write(sb.read());
-                    sb.write(ta);
-                };
-                if let Some(pj) = prod_j {
-                    let c_cand = if sync_mode != ThreeWaySync::None { c_j } else { None };
-                    let earliest = match (b_j, c_cand) {
-                        (Some(bj), Some(cj)) => Some(bj.min(cj)),
-                        (Some(bj), None) => Some(bj),
-                        (None, Some(cj)) => Some(cj),
-                        (None, None) => None,
-                    };
-                    if let Some(ej) = earliest
-                        && ej < pj
-                    {
-                        swap_slots(ej, pj);
-                        if b_j == Some(ej) {
-                            b_j = Some(pj);
-                        } else if c_j == Some(ej) {
-                            c_j = Some(pj);
-                        }
-                    }
-                }
-                if sync_mode == ThreeWaySync::Full
-                    && let (Some(bj), Some(cj)) = (b_j, c_j)
-                    && cj < bj
-                {
-                    swap_slots(cj, bj);
-                }
-            }
-        }
-    } else if mode != LptMode::Off && room > 0 {
-        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
+    // 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later, 86feda4):
+    // injection already queues the producer (Part A, or A2 in four ways)
+    // before its consumers. Without any hoist credits the unpinned suffix
+    // stays FIFO, so avoid scanning every semaphore and rewriting the same
+    // ring under the queue lock.
+    if room == 0 {
+        lpt_flush_pending_wakes();
+        return res;
+    }
+    if mode != LptMode::Off {        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
         unsafe {
             let ring = (base + 0x9C3_BA30) as *mut usize;
             let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile() as usize;
@@ -1157,7 +1179,10 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                 grant_initial_credits(&ACTIVE_DYN_HOISTED, &INITIAL_HOISTS, initial as u32, credit_tracking);
 
                 for j in 0..count {
-                    ring.add((read_idx + 1 + j) % 128).write(out[j]);
+                    // Rewrite only the slots that moved (vodka 0.8.1, 86feda4).
+                    if tasks[j].0 != out[j] {
+                        ring.add((read_idx + 1 + j) % 128).write(out[j]);
+                    }
                 }
             }
         }
@@ -1197,6 +1222,12 @@ unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool, weigh_blocked
         } else {
             0
         };
+        // Most phases already have a weight. Skip the second split-source
+        // lookup and three frame flag loads while holding the queue lock
+        // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+        if ema != 0 {
+            return (ready, hoistable, ema);
+        }
         let fn_rva = fn_ptr.wrapping_sub(base);
         let w = lpt_resolve_weight(
             ema,
@@ -1230,7 +1261,6 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
     // SAFETY: we exclusively hold `queue_mutex` right before `0x43c42b1` pops `ring[(read_idx + 1) % 128]`.
     unsafe {
         let count = ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize;
-        let fast = fast_pop_enabled();
         if count == 0 {
             return res;
         }
@@ -1242,7 +1272,8 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
             return res;
         }
 
-        let pop_idx = LPT_WAVE_POPS.fetch_add(1, Ordering::Relaxed);
+        let pop_idx = LPT_WAVE_POPS.load(Ordering::Relaxed);
+        LPT_WAVE_POPS.store(pop_idx.wrapping_add(1), Ordering::Relaxed);
         match pop_credit(
             pop_idx,
             INITIAL_HOISTS.load(Ordering::Relaxed),
@@ -1263,10 +1294,6 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let use_ema = matches!(lpt_mode(), LptMode::Dynamic | LptMode::All);
         let (allow_dep, _, _) = hoist_dep_cfg();
         let head_phase = (head_ptr as *const usize).read();
-        let revision = WEIGHT_REVISION.load(Ordering::Acquire);
-        // The head runs next either way: its real readiness decides whether
-        // it is skipped, not whether it could itself have been hoisted.
-        let (head_ready, _, head_w) = lpt_eval_phase(head_phase, base, use_ema, fast, allow_dep);
         let split_3way_now = SPLIT_3WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
         let split_4way_now = split_3way_now && SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
         let sync_mode = lighting_3way_sync();
@@ -1280,12 +1307,23 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let b = PART_B_PHASE.addr();
         let c = if sync_mode != ThreeWaySync::None { PART_C_PHASE.addr() } else { 0 };
         let is_consumer = |phase: usize| phase == b || (c != 0 && phase == c);
-        let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile() as u64 & 127;
-        let stamp = (revision / EMA_WRITE_DONE) << 7 | write_idx;
-        let stable_bound = fast && revision.is_multiple_of(EMA_WRITE_DONE) && stamp < (1 << 34);
-        if stable_bound
+        // 2026-12-20. Vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+        // 86feda4): while a producer can override a weight-based pick, a
+        // bound alone cannot skip the scan. Avoid the extra reads and
+        // blocked weights.
+        let cache = if !favor_producer && fast_pop_enabled() {
+            let revision = WEIGHT_REVISION.load(Ordering::Acquire);
+            let write_idx = ((base + 0x9C3_BE48) as *const u32).read_volatile();
+            segment_stamp(revision, write_idx).map(|stamp| (revision, stamp))
+        } else {
+            None
+        };
+        // The head runs next either way: its real readiness decides whether
+        // it is skipped. Its weight only matters when it is ready; a cached
+        // bound covers the tail, including tasks that may become ready later.
+        let (head_ready, _, head_w) = lpt_eval_phase(head_phase, base, use_ema, false, allow_dep);
+        if let Some((revision, stamp)) = cache
             && head_ready
-            && !favor_producer
             && let Some(bound) = segment_prefix_bound(SEGMENT_BOUND.load(Ordering::Relaxed), stamp, slot0)
             && (bound < DYN_HEAVY_US || bound <= head_w)
             && revision == WEIGHT_REVISION.load(Ordering::Acquire)
@@ -1306,7 +1344,7 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
                 break;
             }
             let phase = (ptr as *const usize).read();
-            let (_, hoistable, w) = lpt_eval_phase(phase, base, use_ema, fast, allow_dep);
+            let (_, hoistable, w) = lpt_eval_phase(phase, base, use_ema, cache.is_some(), allow_dep);
             bound = bound.max(w);
             if hoistable {
                 if favor_producer && producer != 0 && phase == producer {
@@ -1319,7 +1357,7 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
                 }
             }
         }
-        if stable_bound
+        if let Some((revision, stamp)) = cache
             && revision == WEIGHT_REVISION.load(Ordering::Acquire)
             && let Ok(bound) = u16::try_from(bound)
         {
@@ -1607,7 +1645,10 @@ fn is_split_source(src: &AtomicUsize, phase: usize) -> bool {
 /// most once per injection, never for another instance of the same function.
 #[inline]
 fn take_split_source(src: &AtomicUsize, phase: usize) -> bool {
-    phase != 0 && src.compare_exchange(phase, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    // Most tasks are unrelated. Avoid two locked compare-exchanges on
+    // every such task. Only the exact source still needs an atomic claim
+    // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+    is_split_source(src, phase) && src.compare_exchange(phase, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
 }
 
 /// Logs (rate-limited) a frame that stayed unsplit because the previous
@@ -1730,6 +1771,10 @@ fn light_sync_reset() -> u64 {
     PART_A_DONE_FAST.store(false, Ordering::Release);
     PART_B_DONE_FAST.store(false, Ordering::Release);
     // A waiter of an older epoch (none once the set has drained) must see it.
+    // 2026-12-20. Notify after unlocking, as vodka 0.8.1 (skuza-oss/vodka,
+    // GPL-3.0-or-later, 86feda4) does, so a woken waiter never blocks again
+    // on the lock still held here.
+    drop(g);
     LIGHT_SYNC.1.notify_all();
     epoch
 }
@@ -1740,6 +1785,7 @@ fn light_signal_past_46() {
     }
     let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
     g.1 = true;
+    drop(g);
     LIGHT_SYNC.1.notify_all();
 }
 
@@ -1749,9 +1795,15 @@ fn light_signal_past_47() {
         return;
     }
     let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
+    // Past46 waiters only need this fallback if the earlier marker was
+    // skipped. Full waits require both completions (vodka 0.8.1, 86feda4).
+    let missed_46 = !g.1;
     g.1 = true;
     g.2 = true;
-    LIGHT_SYNC.1.notify_all();
+    drop(g);
+    if missed_46 || lighting_3way_sync() == ThreeWaySync::Past47 {
+        LIGHT_SYNC.1.notify_all();
+    }
 }
 
 fn light_signal_part_a_done() {
@@ -1764,6 +1816,7 @@ fn light_signal_part_a_done() {
     g.1 = true;
     g.2 = true;
     g.3 = true;
+    drop(g);
     LIGHT_SYNC.1.notify_all();
 }
 
@@ -1773,7 +1826,12 @@ fn light_signal_part_b_done() {
     }
     let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
     g.4 = true;
-    LIGHT_SYNC.1.notify_all();
+    // Only a Full Part C wait needs B; it also needs A (vodka 0.8.1, 86feda4).
+    let both_done = g.3;
+    drop(g);
+    if both_done && lighting_3way_sync() == ThreeWaySync::Full {
+        LIGHT_SYNC.1.notify_all();
+    }
 }
 
 fn light_wait_past_46() {
@@ -1796,13 +1854,12 @@ fn light_wait_past_46() {
 }
 
 fn light_wait_part_c() {
+    // 2026-12-20. A Part C never runs unsynchronized: no wait asked turns
+    // the three-way split off (`allow_three_way`), and a stray None waits
+    // for past 46 (vodka 0.8.1, f202b48).
     let mode = lighting_3way_sync();
-    if mode == ThreeWaySync::None {
-        return;
-    }
     let ready_fast = || match mode {
-        ThreeWaySync::None => true,
-        ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
+        ThreeWaySync::None | ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
         ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
         ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
     };
@@ -1813,8 +1870,7 @@ fn light_wait_part_c() {
         let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
         while g.0 == my_epoch
             && !match mode {
-                ThreeWaySync::None => true,
-                ThreeWaySync::Past46 => g.1,
+                ThreeWaySync::None | ThreeWaySync::Past46 => g.1,
                 ThreeWaySync::Past47 => g.2,
                 ThreeWaySync::Full => g.3 && g.4,
             }
@@ -2035,6 +2091,7 @@ fn p11_sync_reset(already_ready: bool) {
     P11_EPOCH.store(g.0, Ordering::Release);
     P11_READY_FAST.store(already_ready, Ordering::Release);
     // A waiter of an older epoch (none once the set has drained) must see it.
+    drop(g);
     P11_SYNC.1.notify_all();
 }
 
@@ -2044,6 +2101,7 @@ fn p11_signal_ready() {
     }
     let mut g = P11_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
     g.1 = true;
+    drop(g);
     P11_SYNC.1.notify_all();
 }
 
@@ -2352,8 +2410,45 @@ extern "C" fn on_p11_at_58(this_ptr: usize) -> usize {
         bind_cbv_1();
         bind_cbv_2();
         bind_gi_cbv();
+        if gctx != 0 {
+            let scene_uav: extern "system" fn() -> usize = std::mem::transmute(base + 0x0542_5710);
+            let track: TrackScene = std::mem::transmute(base + 0x04DB_CE00);
+            let limit = *((base + 0x0A94_3AB8) as *const u16);
+            p11_track_scene_uav(gctx, scene_uav(), limit, track);
+        }
     }
     base + 0x0125_90B2
+}
+
+type TrackScene = extern "system" fn(usize, u8, usize, *const u8, u16);
+
+/// 2026-12-20. Adapted from @iPixzl's vodka #3186 (e3c339c), as vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later, f202b48) has it.
+/// The sky dispatch at 0x1185f13 writes scene colour without tracking it.
+/// Its preceding UAV request (0x93d998) ends up on A's list. Repeat the
+/// title's request at 0x1259248 on B so the list fixup cannot move the
+/// later UAV-to-RT transition ahead of the sky.
+///
+/// # Safety
+/// B's list is open, gctx is its context, and view is null or the live
+/// scene UAV. The byte-checked tracker consumes the range during this call.
+unsafe fn p11_track_scene_uav(gctx: usize, view: usize, limit: u16, track: TrackScene) {
+    if view == 0 {
+        return;
+    }
+    // SAFETY: the view, texture and context layouts are checked at
+    // 0x1259248..0x1259295 before the Phase 11 hooks can be installed.
+    unsafe {
+        let tex = *((view + 8) as *const usize);
+        if tex == 0 || (*((tex + 0x12) as *const u16)).wrapping_sub(1) >= limit {
+            return;
+        }
+        let mut range = 0u64;
+        let bytes = (&raw mut range).cast::<u8>();
+        std::ptr::copy_nonoverlapping((view + 0x12) as *const u8, bytes, 6);
+        *((gctx + 0x121A4) as *mut u8) = 1;
+        track(gctx, 1, tex, bytes, 0x105);
+    }
 }
 
 /// Replicates `0x4addf0` (`EndRenderTargets`): clears `gctx + 0x1237c` from 1
@@ -2435,11 +2530,97 @@ extern "system" fn light_at_48(ctx: usize, marker_id: u32) -> u64 {
     f(ctx, marker_id)
 }
 
+// 2026-12-20. Vodka #3543 by @CHampppppppp, as vodka 0.8.1 (skuza-oss/vodka,
+// GPL-3.0-or-later, 7fc1ea0) has it.
+// The mirror setup at 0x15b5532 uploads the temporal filter weights to
+// A's (four-way: A2's) context. The resolve at 0x15b621b runs on B.
+// Carry just the constants across the existing past-46 handoff. The upload
+// allocation and descriptor belong to their worker and cannot be shared.
+const MIRROR_BYTES: usize = 48;
+type UploadConstants = extern "system" fn(usize, u32, *const u8, usize) -> usize;
+type NotifyConstants = extern "system" fn(usize, u32, usize);
+
+#[derive(Clone, Copy)]
+struct MirrorWeights {
+    epoch: u64,
+    id: u32,
+    bytes: [u8; MIRROR_BYTES],
+}
+
+static MIRROR_WEIGHTS: Mutex<Option<MirrorWeights>> = Mutex::new(None);
+
+impl MirrorWeights {
+    fn capture(role: u8, epoch: u64, id: u32, data: &[u8]) -> Option<Self> {
+        // Same global CBV array as bind_static_cbv. Only A/A2 run this setup.
+        if !matches!(role, 1 | 4) || id == 0 || (id >> 2) >= (0x70C0 - 0x5540) / 8 {
+            return None;
+        }
+        Some(Self { epoch, id, bytes: data.try_into().ok()? })
+    }
+
+    fn take_for(pending: &mut Option<Self>, epoch: u64) -> Option<Self> {
+        pending.take().filter(|w| w.epoch == epoch)
+    }
+
+    /// SAFETY: gctx is B's active context. The two functions must implement
+    /// the title's upload and notification ABI checked at 0x25e851b..0x25e854a.
+    unsafe fn bind(&self, gctx: usize, upload: UploadConstants, notify: NotifyConstants) {
+        let slot = (self.id >> 2) as usize;
+        let data = upload(gctx, self.id, self.bytes.as_ptr(), MIRROR_BYTES);
+        notify(gctx, self.id, data);
+        // SAFETY: same global id and context layout as the original upload.
+        unsafe { ((gctx + 0x70C0 + slot * 2) as *mut u16).write(0) };
+    }
+}
+
+fn record_mirror_weights(role: u8, id: u32, data: &[u8]) {
+    if let Some(weights) = MirrorWeights::capture(role, TLS_LIGHT_EPOCH.with(Cell::get), id, data) {
+        *MIRROR_WEIGHTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(weights);
+    }
+}
+
+/// Replaces `0x25e852e: call 0x4e3d460` (the mirror weights upload).
+extern "system" fn light_mirror_weights(ctx: usize, id: u32, src: *const u8, len: usize) -> usize {
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    // SAFETY: the original call and its stack source are checked before installation.
+    let upload: UploadConstants = unsafe { std::mem::transmute(base + MIRROR_UPLOAD.rva) };
+    let role = TLS_LIGHT_ROLE.with(Cell::get);
+    if role != 0 && len == MIRROR_BYTES && !src.is_null() {
+        // SAFETY: the checked caller initializes the entire block at rsp + 0x20.
+        let data = unsafe { std::slice::from_raw_parts(src, len) };
+        record_mirror_weights(role, id, data);
+    }
+    upload(ctx, id, src, len)
+}
+
+fn take_mirror_weights() -> Option<MirrorWeights> {
+    if TLS_LIGHT_ROLE.with(Cell::get) != 2 {
+        return None;
+    }
+    light_wait_past_46();
+    let epoch = TLS_LIGHT_EPOCH.with(Cell::get);
+    MirrorWeights::take_for(&mut MIRROR_WEIGHTS.lock().unwrap_or_else(|e| e.into_inner()), epoch)
+}
+
+fn bind_mirror_weights(weights: MirrorWeights) {
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    // SAFETY: called on B's worker inside the mirror block with live TLS.
+    unsafe {
+        let gctx = *((read_tls_base() + 0x12A8) as *const usize);
+        if gctx != 0 {
+            let upload: UploadConstants = std::mem::transmute(base + MIRROR_UPLOAD.rva);
+            let notify: NotifyConstants = std::mem::transmute(base + MIRROR_NOTIFY.rva);
+            weights.bind(gctx, upload, notify);
+        }
+    }
+}
+
 /// Replaces `0x15b6207: call 0x3298510` (`49b`). Part B waits for `PAST_46`
-/// before `0x25eed00` could touch ping-pong history `0x076b9000`.
+/// before `0x25eed00` could touch ping-pong history `0x076b9000`, then binds
+/// the mirror filter weights A / A2 uploaded to its own context.
 extern "system" fn light_at_49b(a: usize, b: usize, c: usize, d: usize) -> u64 {
-    if TLS_LIGHT_ROLE.with(Cell::get) == 2 {
-        light_wait_past_46();
+    if let Some(weights) = take_mirror_weights() {
+        bind_mirror_weights(weights);
     }
     // SAFETY: `base + 0x0329_8510` is the byte-verified `49b` target.
     let f: extern "system" fn(usize, usize, usize, usize) -> u64 =
@@ -3126,6 +3307,7 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
                         &[
                             (SITE_LIGHT_VP, call(cmac_light_vp as *const () as usize)),
                             (SITE_LIGHT_3F, jump(cmac_light_at_3f as *const () as usize)),
+                            (SITE_MIRROR_WEIGHTS, call(light_mirror_weights as *const () as usize)),
                             (SITE_LIGHT_47, call(light_at_47 as *const () as usize)),
                             (SITE_LIGHT_49, jump(cmac_light_at_49 as *const () as usize)),
                             (SITE_LIGHT_49B, call(light_at_49b as *const () as usize)),
@@ -3283,6 +3465,156 @@ unsafe fn install_sites(base: usize, sites: &[(CallSitePatch, SiteHook)]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-20. The tests below to `split_defaults_...` are vodka 0.8.1's
+    // (skuza-oss/vodka, GPL-3.0-or-later, 86feda4 and 7fc1ea0), adapted.
+    #[test]
+    fn split_defaults_have_independent_kill_switches() {
+        assert!(default_on(None));
+        for v in ["1", " TrUe ", "on", "\tYES\n", "", "unknown"] {
+            assert!(default_on(Some(v)));
+        }
+        for v in ["0", " off ", "FaLsE", "\tNO\n"] {
+            assert!(!default_on(Some(v)));
+        }
+        assert!(wanted());
+    }
+
+    #[test]
+    fn bounded_selection_matches_stable_sort_across_all_wave_sizes() {
+        for count in 0..=128usize {
+            let tasks: Vec<(usize, u32, u8)> = (0..count)
+                .map(|j| (j + 1, [0, 1199, 1200, 1600, 0, 7000, 1200][(j * 3 + count) % 7], j as u8))
+                .collect();
+            for (mode, threshold) in [(LptMode::Dynamic, 1200), (LptMode::All, 1200), (LptMode::TopN(6), 1)] {
+                for limit in 0..=6 {
+                    let mut sorted: Vec<_> = tasks.iter().copied().filter(|t| t.1 >= threshold).collect();
+                    sorted.sort_by_key(|t| std::cmp::Reverse(t.1));
+                    sorted.truncate(limit);
+                    let mut expected: Vec<_> = sorted.iter().map(|t| t.0).collect();
+                    expected.extend(tasks.iter().filter(|t| !sorted.contains(t)).map(|t| t.0));
+                    let mut out = [0; 128];
+                    assert_eq!(lpt_schedule_wave(&tasks, mode, limit, &mut out[..count]), sorted.len());
+                    assert_eq!(out[..count], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_pop_requires_a_stable_weight_revision_and_same_queue_tail() {
+        let revision = 3 * EMA_WRITE_DONE;
+        let stamp = segment_stamp(revision, 127).unwrap();
+        assert_eq!(segment_stamp(revision + 1, 127), None);
+        assert_eq!(segment_stamp(revision + EMA_WRITE_DONE + 1, 127), None);
+        let cached = stamp << 30 | 120 << 23 | 127 << 16 | 2500;
+        assert_eq!(segment_prefix_bound(cached, stamp, 123), Some(2500));
+        for next in [segment_stamp(revision, 0), segment_stamp(revision + EMA_WRITE_DONE, 127)] {
+            assert_eq!(segment_prefix_bound(cached, next.unwrap(), 123), None);
+        }
+        let wrap = (1 << 27) * EMA_WRITE_DONE;
+        assert_eq!(segment_stamp(wrap - EMA_WRITE_DONE, 127), Some((1 << 34) - 1));
+        assert_eq!(segment_stamp(wrap, 127), Some(127));
+    }
+
+    #[test]
+    fn mirror_weights_are_copied_once_for_the_current_split() {
+        for role in [1, 4] {
+            let mut src = std::array::from_fn::<u8, MIRROR_BYTES, _>(|i| i as u8);
+            let original = src;
+            let mut pending = MirrorWeights::capture(role, 23, 9, &src);
+            src.fill(0);
+            let weights = MirrorWeights::take_for(&mut pending, 23).unwrap();
+            assert_eq!(weights.id, 9);
+            assert_eq!(weights.bytes, original);
+            assert!(MirrorWeights::take_for(&mut pending, 23).is_none());
+            // B skipped the mirror block last frame. Never reuse the old taps.
+            let mut skipped = Some(weights);
+            assert!(MirrorWeights::take_for(&mut skipped, 24).is_none());
+        }
+        let data = [0; MIRROR_BYTES];
+        for role in [0, 2, 3] {
+            assert!(MirrorWeights::capture(role, 23, 9, &data).is_none());
+        }
+        assert!(MirrorWeights::capture(1, 23, 0, &data).is_none());
+        assert!(MirrorWeights::capture(1, 23, u32::MAX, &data).is_none());
+        assert!(MirrorWeights::capture(1, 23, 9, &data[..47]).is_none());
+    }
+
+    #[test]
+    fn mirror_checks_cover_the_upload_block_and_resolve_their_targets() {
+        let before = LIGHT_2WAY_TARGET_CHECKS.iter().find(|c| c.rva == 0x025E_851B).unwrap();
+        let after = LIGHT_2WAY_TARGET_CHECKS.iter().find(|c| c.rva == 0x025E_8533).unwrap();
+        assert_eq!(before.rva + before.expected.len(), SITE_MIRROR_WEIGHTS.rva);
+        assert_eq!(SITE_MIRROR_WEIGHTS.rva + 5, after.rva);
+        assert_eq!(after.expected[8], 0xE8);
+        let rel = i32::from_le_bytes(after.expected[9..13].try_into().unwrap());
+        assert_eq!((after.rva + 13).wrapping_add_signed(rel as isize), MIRROR_NOTIFY.rva);
+        let rel = i32::from_le_bytes(SITE_MIRROR_WEIGHTS.expected[1..5].try_into().unwrap());
+        assert_eq!((SITE_MIRROR_WEIGHTS.rva + 5).wrapping_add_signed(rel as isize), MIRROR_UPLOAD.rva);
+    }
+
+    #[test]
+    fn mirror_weights_reupload_and_notify_the_consuming_context() {
+        extern "system" fn upload(ctx: usize, id: u32, src: *const u8, size: usize) -> usize {
+            // SAFETY: the fixture reserves the first 64 bytes for the call trace.
+            unsafe {
+                (ctx as *mut u32).write(id);
+                if size == MIRROR_BYTES {
+                    std::ptr::copy_nonoverlapping(src, (ctx + 16) as *mut u8, size);
+                }
+            }
+            ctx + 16
+        }
+        extern "system" fn notify(ctx: usize, id: u32, data: usize) {
+            // SAFETY: as in upload, the trace is in the fixture's first 64 bytes.
+            unsafe {
+                ((ctx + 4) as *mut u32).write(id);
+                ((ctx + 8) as *mut usize).write(data);
+            }
+        }
+        let mut context = vec![u64::MAX; 0x7100 / 8];
+        let ctx = context.as_mut_ptr() as usize;
+        let weights = MirrorWeights::capture(4, 23, 9, &[0xAB; MIRROR_BYTES]).unwrap();
+        // SAFETY: context covers the slot flags and is live throughout both calls.
+        unsafe { weights.bind(ctx, upload, notify) };
+        assert_eq!(context[0], 9 | (9 << 32));
+        assert_eq!(context[1], (ctx + 16) as u64);
+        assert_eq!(&context[2..8], &[0xABAB_ABAB_ABAB_ABAB; 6]);
+        assert_eq!(context[0x70C0 / 8], 0xFFFF_0000_FFFF_FFFF);
+    }
+
+    #[test]
+    fn p11_scene_tracking_uses_view_range_and_valid_texture_ids_only() {
+        extern "system" fn record(ctx: usize, write: u8, tex: usize, range: *const u8, code: u16) {
+            // SAFETY: the test context starts with four aligned scratch words.
+            unsafe {
+                let saved = ctx as *mut [usize; 4];
+                *saved = [tex, write as usize, code as usize, range.cast::<u64>().read_unaligned() as usize];
+            }
+        }
+        let mut context = vec![0usize; 0x12200 / 8];
+        let ctx = context.as_mut_ptr() as usize;
+        let mut texture = [0u16; 10];
+        let tex = texture.as_mut_ptr() as usize;
+        let mut view = [0usize, 0, 0x0605_0403_0201_FFFF];
+        let vp = view.as_mut_ptr() as usize;
+        // SAFETY: the fixtures cover every field in the verified request.
+        unsafe {
+            p11_track_scene_uav(ctx, 0, 7, record);
+            p11_track_scene_uav(ctx, vp, 7, record);
+            *((vp + 8) as *mut usize) = tex;
+            for id in [0, 8, u16::MAX] {
+                *((tex + 0x12) as *mut u16) = id;
+                p11_track_scene_uav(ctx, vp, 7, record);
+            }
+            assert!(context.iter().all(|&word| word == 0));
+            *((tex + 0x12) as *mut u16) = 7;
+            p11_track_scene_uav(ctx, vp, 7, record);
+            assert_eq!(context[..4], [tex, 1, 0x105, 0x0605_0403_0201]);
+            assert_eq!(*((ctx + 0x121A4) as *const u8), 1);
+        }
+    }
 
     #[test]
     fn lpt_mode_and_hoist_dep_parsing_defaults_and_opt_out() {

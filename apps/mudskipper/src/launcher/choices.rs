@@ -190,15 +190,7 @@ pub(super) const CONSOLE_GRAPHICS: usize = 2;
 /// `defaults` (since 2026-12-10; a file without it was saved under the
 /// defaults before), which [`graphics_moved_once`] reads. Dates compare as
 /// text.
-const DEFAULTS_OF: &str = "2026-12-19";
-
-/// Whether a saved file's Detail distance moves to Console on reading: held
-/// at High, the old default, and saved under the defaults before Console
-/// became the default ([`DRAW`], 2026-12-19). One move: a file saved since
-/// says so ([`DEFAULTS_OF`]), and what it holds stands.
-fn draw_moved_once(saved: Option<&str>, defaults: Option<&str>) -> bool {
-    saved == Some(DRAW[1].0) && defaults.is_none_or(|d| d < "2026-12-19")
-}
+const DEFAULTS_OF: &str = "2026-12-12";
 
 /// Whether a saved file's graphics move to the game's own levels (the
 /// Series X ones) on reading: held at the old default, medium, and saved
@@ -212,17 +204,8 @@ fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>)
 /// How far the game draws its detail where the NVIDIA engine plays (`nv_draw`;
 /// 2026-12-19, players on RTX 40 cards: trees, grass, cars and props popping
 /// in, and their shadows with them). Console is the game's own distances;
-/// High and Ultra push them out ([`super::cmac::draw_settings`]).
-///
-/// Console by default since 2026-12-19 (the owner: "even in my custom runs
-/// there is still bad pop in", on High, beside vodka 0.8.1 with none). Vodka
-/// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) writes none of these eight
-/// fields by default, so the title runs at its own values (the "own values"
-/// line of a play log): object and grass distance 1, small-object cull 1,
-/// trees and imposters medium, two high-detail cars, texture streaming medium
-/// at five upgrades a frame. High asked the console-tuned streamer for half
-/// again the distance (about 2.25 times the area) and twice the upgrades, and
-/// the LOD hold forced 1.5 over the 1.0 the title's LOD start-up stores.
+/// High and Ultra push them out ([`super::cmac::draw_settings`]). High by
+/// default.
 pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "High"), ("ultra", "Ultra")];
 
 /// DLSS 5 neural rendering where the NVIDIA engine plays on an RTX card
@@ -340,8 +323,7 @@ pub(super) struct Choices {
     pub mfg_unlocker: bool,
     /// DLSS INT8 acceleration ([`INT8`]): 0 off.
     pub int8: usize,
-    /// Draw distance ([`DRAW`]): 0, Console, by default (2026-12-19; High
-    /// before).
+    /// Draw distance ([`DRAW`]): 1, High, by default.
     pub draw: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
@@ -667,6 +649,12 @@ pub(super) const CAPS: [(&str, &str); 7] = [
 /// No frame cap: cmac's default (every card but AMD's), 2026-12-06.
 pub(super) const UNCAPPED: &str = "0.000";
 
+/// The CMAC profile's typed settings (2026-12-20, the owner's of that evening): the
+/// launcher's default Extra settings and the CMAC preset's (`window::profiles`), less the
+/// one-sample screen-space reflections and with ray-traced moving shadows off: both
+/// shimmered (the AMD engine's MUD_RT_UNTRACED_SHADOWS took the same flicker out).
+pub(super) const CMAC_EXTRA: &str = "CMAC_WEATHER_FIX=1; ini.sync_interval=1; ini.shadow_particle_shadows=off; ini.shadow_grass_shadows=low; ini.lens_flares_screen_res_div_exponent=3; ini.rt_dynamic_shadows=off; ini.hair_simulation_quality=medium; CMAC_TEXTURE_DETAIL=1; CMAC_DRAW_SCALE=0.9; CMAC_CROWD_DENSITY=0.85; CMAC_TRAFFIC_DENSITY=0.85; CMAC_DLSS_PRESET=K";
+
 impl Default for Choices {
     fn default() -> Self {
         Choices {
@@ -680,7 +668,7 @@ impl Default for Choices {
             // 2026-12-07: keep the previous build's switch settings on both
             // engines. (HDR, on there too, is no choice since Round 5's R5-5,
             // 2026-12-07.)
-            fsr: 2,
+            fsr: 1,
             fsr4: true,
             dlss: false,
             maker: Maker::Amd,
@@ -698,6 +686,7 @@ impl Default for Choices {
             fg_backend: 0,
             mfg_unlocker: false,
             int8: 0,
+            // 2026-12-20 (the owner: "reflex off, all settings for graphics just console"):
             draw: 0,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
@@ -739,13 +728,12 @@ impl Default for Choices {
             fresh_game: false,
             import_save: false,
             import_from: String::new(),
-            extra: String::new(),
+            extra: CMAC_EXTRA.into(),
         }
     }
 }
 
 impl Choices {
-    /// The defaults for this PC ([`Choices::for_pc`]), from what it has.
     pub(super) fn for_this_pc() -> Choices {
         static LIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let like = *LIKE.get_or_init(mudskipper_hle::pc_like_the_tuned_one);
@@ -944,7 +932,7 @@ impl Choices {
         let mut c = if cfg!(test) { Choices::default() } else { Choices::for_this_pc() };
         let on = |key: &str, unset: bool| own.get(key).map_or(unset, |v| v == "1");
         c.exe = own.get("exe").cloned().unwrap_or_default();
-        c.extra = own.get("extra").cloned().unwrap_or_default();
+        c.extra = own.get("extra").cloned().unwrap_or_else(|| c.extra.clone());
         // (`amd_engine`, Home's Engine choice on an AMD card, is no longer
         // read: CMAC for AMD removed 2026-12-11.)
         c.framegen_times = match own.get("framegen_times").map(String::as_str) {
@@ -996,12 +984,6 @@ impl Choices {
         // Cmac's sharpening (2026-12-13: in the menu's file before, as the
         // AMD engine's, which has none since).
         c.draw = own.get("nv_draw").and_then(|v| DRAW.iter().position(|(k, _)| k == v)).unwrap_or(c.draw);
-        // High, the old default, moves once to Console, the default since
-        // 2026-12-19 ([`draw_moved_once`]); the F1 menu's eight fields follow
-        // at the next Play, as the choice handed on changed.
-        if draw_moved_once(own.get("nv_draw").map(String::as_str), own.get("defaults").map(String::as_str)) {
-            c.draw = 0;
-        }
         c.neural = own.get("nv_neural").and_then(|v| NEURAL.iter().position(|(k, _)| k == v)).unwrap_or(c.neural);
         // The optional components' rows (2026-12-19, the components audit).
         c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
@@ -1506,7 +1488,8 @@ mod tests {
         assert_eq!(Choices::read(&four.own(), &four.menu("")).framegen_times, 4);
         // Files from before: the methods' keys are let go.
         let old = Choices::read("framegen_motion=1\nframegen_3=1\n", "");
-        assert_eq!(old, Choices::default());
+        // (Extra aside: no `extra` line reads it empty, 2026-12-20.)
+        assert_eq!(Choices { extra: Choices::default().extra, ..old }, Choices::default());
     }
 
     #[test]
@@ -1583,15 +1566,7 @@ mod tests {
         assert!(graphics_moved_once(&ours, Some("medium"), Some("2026-12-10")), "Mudskipper's medium of before");
         assert!(!graphics_moved_once(&ours, Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
         assert!(!graphics_moved_once(&ours, Some("high"), Some("2026-12-10")), "chosen: stands");
-        assert!(nvidia.own().contains(&format!("\ndefaults={DEFAULTS_OF}\n")));
-        // Detail distance (2026-12-19): Console by default, High of before
-        // moved once, a choice saved since kept.
-        assert_eq!(Choices::default().draw, 0);
-        assert!(draw_moved_once(Some("high"), None));
-        assert!(draw_moved_once(Some("high"), Some("2026-12-12")));
-        assert!(!draw_moved_once(Some("high"), Some(DEFAULTS_OF)), "saved since: stands");
-        assert!(!draw_moved_once(Some("ultra"), Some("2026-12-12")), "chosen: stands");
-        assert!(!draw_moved_once(None, None));
+        assert!(nvidia.own().contains("\ndefaults=2026-12-12\n"));
         // (Mud's Larp-on-AMD case left out: that choice is gone since
         // 2026-12-11, 5428f6e.)
         // Read back where Mudskipper plays: the launcher's file or F1's
@@ -1974,7 +1949,9 @@ mod tests {
         let menu = c.menu("cheats=1\nfsr_profile=quality\n");
         assert!(menu.contains("cheats=1\n"), "the menu's other settings stay: {menu}");
         assert_eq!(Choices::read(&c.own(), &menu), c);
-        assert_eq!(Choices::read("", ""), Choices::default());
+        // (Extra aside: a file with no `extra` line reads it empty, not the CMAC
+        // profile's default, 2026-12-20.)
+        assert_eq!(Choices { extra: Choices::default().extra, ..Choices::read("", "") }, Choices::default());
         // No engine choice is saved any more (CMAC for AMD removed, 2026-12-11).
         assert!(!c.own().contains("amd_engine="));
     }
@@ -2095,13 +2072,14 @@ mod tests {
         let c = Choices { fsr: 1, framegen: true, ..Choices::default() };
         let s = c.settings(false);
         assert_eq!(s["MUD_FSR_4K"], "quality");
-        // (Frame generation off by default since 2026-12-18.)
+        // (Frame generation off by default since 2026-12-18; Quality the default
+        // since the CMAC profile, 2026-12-20.)
         let d = Choices::default().settings(false);
-        assert_eq!((d["MUD_FSR_4K"].as_str(), d.get("MUD_FSR_FRAMEGEN").map(String::as_str), d.get("MUD_FRAMEGEN_VECTORS")), ("balanced", Some("0"), None));
+        assert_eq!((d["MUD_FSR_4K"].as_str(), d.get("MUD_FSR_FRAMEGEN").map(String::as_str), d.get("MUD_FRAMEGEN_VECTORS")), ("quality", Some("0"), None));
         let d = Choices { framegen: true, ..Choices::default() }.settings(false);
         assert_eq!(
             (d["MUD_FSR_4K"].as_str(), d["MUD_FSR_FRAMEGEN"].as_str(), d["MUD_FRAMEGEN_VECTORS"].as_str()),
-            ("balanced", "1", "1")
+            ("quality", "1", "1")
         );
         assert_eq!(s["MUD_FSR_VERSION"], "4");
         assert_eq!(s["MUD_FSR_FRAMEGEN"], "1");

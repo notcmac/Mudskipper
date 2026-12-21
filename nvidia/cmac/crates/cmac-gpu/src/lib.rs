@@ -75,6 +75,7 @@ mod warm_views;
 mod poolheap;
 mod placedrt;
 mod ownedslab;
+mod directslab;
 mod copyheaps;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.

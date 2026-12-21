@@ -1132,6 +1132,16 @@ impl Read {
             // global barrier cannot express a depth-to-colour layout change.
             self.take(Global { sync: r.sync, access: r.access });
             let [from, to] = r.layout;
+            // A depth plane twin made at its first view (`crate::resource::Twin::plane_or_make`):
+            // made here if a view of the plane is registered, whatever list makes its slot,
+            // so the pass out of unordered access draws it into the plane (vodka 0.8.1, 82200c5).
+            if (to == LAYOUT_UNORDERED_ACCESS || from == LAYOUT_UNORDERED_ACCESS)
+                && twin.has_plane()
+                && twin.plane_if_made().is_none()
+                && crate::descriptor::host::has_registered_depth_plane_uav(r.resource)
+            {
+                let _ = twin.plane_or_make();
+            }
             if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
                 self.twins.push((true, at, twin, r.sub));
             } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {

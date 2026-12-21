@@ -132,6 +132,25 @@ fn cmac_pack() {
     }
     listed.sort();
     let complete = files.iter().all(|(_, p)| p.is_file()) && !listed.is_empty();
+    // 2026-12-20. A cmac release build with `cmac.exe` but without its runtime
+    // files or shaders (they were copied in by hand before cmac's build
+    // script fetched them) gave a launcher without cmac, and NVIDIA cards
+    // played Mudskipper's engine with only this warning said. A release
+    // launcher now stops there; with no `cmac.exe` at all it is built
+    // without cmac as before (the CI runner's Mudskipper-only build).
+    if !off && !complete && files[0].1.is_file() && std::env::var("PROFILE").as_deref() == Ok("release") {
+        let missing: Vec<String> = files
+            .iter()
+            .filter(|(_, p)| !p.is_file())
+            .map(|(name, _)| name.clone())
+            .chain(listed.is_empty().then(|| "shader-replace/*".to_owned()))
+            .collect();
+        panic!(
+            "{} has cmac.exe but not {}: rebuild cmac (cargo build --release in nvidia/cmac), or set MUD_CMAC_PACK=0 to build without cmac",
+            target.display(),
+            missing.join(", ")
+        );
+    }
     if off || !complete {
         if !off {
             println!(

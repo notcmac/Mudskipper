@@ -548,12 +548,15 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         let title = if p.steps > 1 { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() };
         ui.c.text(&title, [x + 20, top, w - 130, 20], 14, 600, INK, LINE);
         let done = p.total > 0 && p.done >= p.total;
-        let percent = (p.done.min(p.total) * 100).checked_div(p.total).map_or_else(|| t("launcher.ready.working").to_owned(), |pct| format!("{pct}%"));
+        // (The fill and its percent glide between the engine's few reports a
+        // second at the screen's pace, 2026-12-20: they jumped to each one.)
+        let ratio = (p.total > 0).then(|| ui.glide(kit::key("job-progress", 0), p.done.min(p.total) as f32 / p.total as f32));
+        let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));
         ui.c.text(&percent, [x + w - 110, top, 110, 20], 14, 700, if done { kit::TEAL } else { ROSE_BRIGHT }, LINE | DT_RIGHT);
-        let ratio = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
         ui.progress([x, top + 27, w, 8], ratio, done);
         ui.c.text(&p.detail, [x, top + 40, w, 20], 13, 400, SUBTEXT, LINE);
     } else {
+        ui.glide_end(kit::key("job-progress", 0));
         let top = bottom + 11;
         let (line, tone) = line_now(checks);
         let working = BUSY.load(Ordering::Acquire) && !PLAYING.load(Ordering::Acquire);

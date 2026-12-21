@@ -16,6 +16,46 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 
+/// What a slot keeps alive for the view it shows: the host resource, and of
+/// a slice of a packed slab (`crate::directslab`) the slice, which a slot
+/// may name after its copy is gone or another copy took its place (vodka
+/// 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5, its `KeptResource`;
+/// 2026-12-20).
+#[derive(Clone)]
+pub(crate) struct KeptResource {
+    resource: ID3D12Resource,
+    direct_lease: Option<std::sync::Arc<crate::directslab::DirectLease>>,
+}
+
+impl KeptResource {
+    pub(crate) fn new(resource: ID3D12Resource, direct_lease: Option<std::sync::Arc<crate::directslab::DirectLease>>) -> Self {
+        Self { resource, direct_lease }
+    }
+
+    pub(crate) fn plain(resource: ID3D12Resource) -> Self {
+        Self::new(resource, None)
+    }
+
+    /// Whether this is `resource` and, of a slab, the slice `lease`.
+    pub(crate) fn matches(&self, resource: &ID3D12Resource, lease: Option<&std::sync::Arc<crate::directslab::DirectLease>>) -> bool {
+        use windows::core::Interface;
+        self.resource.as_raw() == resource.as_raw()
+            && match (self.direct_lease.as_ref(), lease) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl std::ops::Deref for KeptResource {
+    type Target = ID3D12Resource;
+
+    fn deref(&self) -> &ID3D12Resource {
+        &self.resource
+    }
+}
+
 mod stripes;
 use stripes::{Stripes, mode_from};
 
@@ -189,31 +229,36 @@ impl<T: Clone> KeptSlots<T> {
     }
 }
 
-impl KeptSlots<ID3D12Resource> {
+impl KeptSlots<KeptResource> {
     fn raw_matches(&self, index: usize, texture: &ID3D12Resource) -> bool {
         use windows::core::Interface;
         self.with_slot(index, |slot| {
-            slot.as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
+            slot.as_ref().is_some_and(|kept| kept.resource.as_raw() == texture.as_raw())
         })
         .unwrap_or(false)
     }
 
-    fn replace_if_different_raw(&self, index: usize, resource: &ID3D12Resource) -> Option<ID3D12Resource> {
+    fn replace_if_different_raw(&self, index: usize, resource: &ID3D12Resource) -> Option<KeptResource> {
         use windows::core::Interface;
         self.with_slot(index, |slot| {
-            if slot.as_ref().is_some_and(|kept| kept.as_raw() == resource.as_raw()) {
+            if slot.as_ref().is_some_and(|kept| kept.resource.as_raw() == resource.as_raw()) {
                 None
             } else {
-                slot.replace(resource.clone())
+                slot.replace(KeptResource::plain(resource.clone()))
             }
         })
         .flatten()
     }
 
+    /// Whether slot `index` keeps `resource` and, of a slab, its slice `lease`.
+    fn matches(&self, index: usize, resource: &ID3D12Resource, lease: Option<&std::sync::Arc<crate::directslab::DirectLease>>) -> Option<bool> {
+        self.with_slot(index, |slot| slot.as_ref().map(|kept| kept.matches(resource, lease))).flatten()
+    }
+
     #[cfg(feature = "diagnostics")]
     fn raw_ptr(&self, index: usize) -> Option<usize> {
         use windows::core::Interface;
-        self.with_slot(index, |slot| slot.as_ref().map(|r| r.as_raw() as usize))
+        self.with_slot(index, |slot| slot.as_ref().map(|r| r.resource.as_raw() as usize))
             .flatten()
     }
 }
@@ -262,6 +307,11 @@ pub(crate) struct HostHeap {
     /// slot reads it without the lock ([`HostHeap::make_from`],
     /// `CMAC_MAKE_FROM_FAST`) (2026-12-10).
     made_ready: Box<[std::sync::atomic::AtomicU64]>,
+    /// 2026-12-20. By slot, the key a title write may pass over without the
+    /// lock ([`WriteReady`]): a hold can keep `made_ready` and still need
+    /// the next write's `record_as_made`, so this is revoked before every
+    /// locked judgement of the slot and published only after one.
+    write_ready: Box<[WriteReady]>,
     /// Per-slot null descriptor kind (protected by the same stripe)
     /// so repeated `By::Write` buffer views skip redundant `null_for` driver calls.
     null_kind: Box<[std::sync::atomic::AtomicU8]>,
@@ -269,7 +319,7 @@ pub(crate) struct HostHeap {
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
-    kept: KeptSlots<ID3D12Resource>,
+    kept: KeptSlots<KeptResource>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset). (From vodka 468eb24: a bit a slot,
     /// [`DynamicSlots`], 2026-12-10.)
@@ -328,6 +378,64 @@ pub(crate) struct HostHeap {
 /// and no record of another kind can: their generations carry the kind's
 /// bits), and not 0, which is a slot that shows nothing.
 const REMADE_AWAY: u64 = u32::MAX as u64;
+
+/// 2026-12-20. A slot's key a title write may pass over without the lock
+/// ([`HostHeap::make_from`]). From vodka 0.8.1 (skuza-oss/vodka,
+/// GPL-3.0-or-later) ed4d78b.
+#[derive(Default)]
+struct WriteReady(std::sync::atomic::AtomicU64);
+
+impl WriteReady {
+    #[inline]
+    fn revoke(&self) {
+        // Paired read-modify-writes order a copy against a maker that might
+        // otherwise read the previous record, stall, then replace a skipped write.
+        self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    #[inline]
+    fn publish(&self, key: u64) {
+        self.0.store(key, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the record `[tag, i, generation]` is the one the slot was
+    /// made from and judged, still published, and its view alive. If the
+    /// exchange comes first, the maker reads the completed record after it;
+    /// else this misses unless the maker published this very key again.
+    #[inline]
+    fn matches(&self, ready: &std::sync::atomic::AtomicU64, [tag, i, generation]: [u32; 3]) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
+        let key = u64::from(generation) << 32 | u64::from(i);
+        // Only views held by the table and constants: placed views and mip
+        // handles go through the registry's judgement every time.
+        let kind = generation >> super::KIND_SHIFT;
+        tag == VIEW_TAG && key != 0 && key != REMADE_AWAY && (kind == 0 || kind == super::CONSTANT)
+            && ready.load(Acquire) == key
+            && self.0.compare_exchange(key, key, AcqRel, Relaxed).is_ok()
+            && (kind != 0 || super::view_at(i, generation).is_some())
+    }
+}
+
+#[test]
+fn a_write_passes_over_only_a_published_live_key() {
+    let slot = WriteReady::default();
+    let key = 7u64 << 32 | 3;
+    let ready = std::sync::atomic::AtomicU64::new(key);
+    let constant = super::CONSTANT << super::KIND_SHIFT | 7;
+    let record = [VIEW_TAG, 3, constant];
+    let ckey = u64::from(constant) << 32 | 3;
+    let cready = std::sync::atomic::AtomicU64::new(ckey);
+    assert!(!slot.matches(&cready, record));
+    slot.publish(ckey);
+    assert!(slot.matches(&cready, record));
+    assert!(!slot.matches(&cready, [0, 3, constant]));
+    assert!(!slot.matches(&std::sync::atomic::AtomicU64::new(0), record));
+    slot.revoke();
+    assert!(!slot.matches(&cready, record));
+    // A placed view's key is never passed over.
+    slot.publish(key);
+    assert!(!slot.matches(&ready, [VIEW_TAG, 3, super::PLACED << super::KIND_SHIFT | 7]));
+}
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: whether a draw's
 /// look at a slot made and ready takes no lock ([`HostHeap::make_from`];
@@ -826,6 +934,7 @@ impl HostHeap {
             made_ready: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
+            write_ready: (0..count as usize).map(|_| WriteReady::default()).collect(),
             null_kind: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
                 .collect(),
@@ -1769,6 +1878,7 @@ impl HostHeap {
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        self.revoke_write(index);
         let shows = self.kept.raw_matches(index as usize, texture);
         if !shows {
             return false;
@@ -1835,7 +1945,15 @@ impl HostHeap {
     /// What title slot `index` keeps alive.
     #[cfg(test)]
     pub(crate) fn kept_by(&self, index: u32) -> Option<ID3D12Resource> {
-        self.kept.get_cloned(index as usize)
+        self.kept.get_cloned(index as usize).map(|kept| kept.resource)
+    }
+
+    /// Whether slot `index` shows `copy`'s buffer, and of a slice of a
+    /// packed slab its slice; `None` if it shows no resource. (A copy made
+    /// in place of the one a slot shows, of the same title buffer, may be
+    /// another slice of the same slab: the slot reads the old slice.)
+    pub(crate) fn shows_copy(&self, index: u32, copy: &crate::shadow::Shadow) -> Option<bool> {
+        self.kept.matches(index as usize, &copy.buffer, copy.direct_lease())
     }
 
     /// The title slots that have to let go of a resource placed in one of
@@ -1854,13 +1972,14 @@ impl HostHeap {
             // (This tree's kept slots: the lock-free bit first, then a copy under the slot's stripe, 2026-12-12.)
             let placed = self.kept.keeps(index as usize) && self.kept.get_cloned(index as usize).is_some_and(|kept| {
                 *asked
-                    .entry(windows::core::Interface::as_raw(&kept) as usize)
+                    .entry(windows::core::Interface::as_raw(&kept.resource) as usize)
                     .or_insert_with(|| crate::poolheap::heap_of(&kept).is_some_and(|heap| heaps.contains(&heap)))
             });
             if !placed {
                 continue;
             }
             let _stripe = self.made_locks[self.stripes.at(index)].0.lock().unwrap_or_else(|e| e.into_inner());
+            self.revoke_write(index);
             let made = self.made[index as usize].load(std::sync::atomic::Ordering::Relaxed);
             let [tag, i, generation] = super::read_record::<3>(handle(index));
             let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
@@ -1876,7 +1995,7 @@ impl HostHeap {
     /// ([`HostHeap::lets_go`]): which heap's it let go of. No submission in
     /// flight may read the slot.
     pub(crate) fn remake_placed_in(&self, index: u32, handle: u64, heaps: &[usize]) -> Option<usize> {
-        let shown = || self.kept.get_cloned(index as usize);
+        let shown = || self.kept.get_cloned(index as usize).map(|kept| kept.resource);
         let before = shown()?;
         let heap = crate::poolheap::heap_of(&before)?;
         let which = heaps.iter().position(|&h| h == heap)?;
@@ -1920,7 +2039,15 @@ impl HostHeap {
                 lock.lock().unwrap_or_else(|e| e.into_inner())
             }
         };
+        self.revoke_write(index);
         f()
+    }
+
+    #[inline]
+    fn revoke_write(&self, index: u32) {
+        if let Some(slot) = self.write_ready.get(index as usize) {
+            slot.revoke();
+        }
     }
 
     /// Makes host slot `index` null again, as it is before its view is
@@ -1929,6 +2056,7 @@ impl HostHeap {
         let Some(slot) = self.made.get(index as usize) else {
             return;
         };
+        self.revoke_write(index);
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: not
         // ready before it changes (2026-12-10).
         self.made_ready[index as usize].store(0, std::sync::atomic::Ordering::Release);
@@ -2171,7 +2299,7 @@ impl HostHeap {
 
     /// Makes slot `index` (a single slot of a list) from `view`, a null view if the host cannot: the host resource it
     /// shows, for the list to hold.
-    pub(crate) fn make_held(&self, index: u32, view: &View) -> Option<ID3D12Resource> {
+    pub(crate) fn make_held(&self, index: u32, view: &View) -> Option<KeptResource> {
         #[cfg(feature = "diagnostics")]
         {
             crate::nullviews::clear();
@@ -2179,10 +2307,10 @@ impl HostHeap {
         }
         // A sampler's record in a view heap is never made (`sampler_in_views`):
         // the null-view path below covers it.
-        let kept = if !self.sampler && sampler_in_views(view, "a slot made for a list") {
-            None
+        let (kept, lease) = if !self.sampler && sampler_in_views(view, "a slot made for a list") {
+            (None, None)
         } else {
-            make(view, self.cpu(index))
+            crate::directslab::capture_view_lease(|| make(view, self.cpu(index)))
         };
         if kept.is_none() {
             null_for(view, self.cpu(index));
@@ -2195,7 +2323,8 @@ impl HostHeap {
         if let Some(Some(resource)) = &kept {
             crate::host::shown_after_let_go(resource, index, "held by a list");
         }
-        kept.flatten()
+        // (The list holds the slab's slice the view names with the buffer.)
+        kept.flatten().map(|resource| KeptResource::new(resource, lease))
     }
 
     /// Makes slot `index` (as [`HostHeap::make_held`]) a null view of the
@@ -2206,10 +2335,10 @@ impl HostHeap {
     }
 
     /// Slot `index` now views `resource` (or nothing of the host's).
-    fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
+    fn keep(&self, index: u32, resource: Option<KeptResource>) {
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
-            crate::host::shown_after_let_go(resource, index, "kept by the slot");
+            crate::host::shown_after_let_go(&resource.resource, index, "kept by the slot");
         }
         if let Some(old) = self.kept.replace(index as usize, resource) {
             // A running submission may still read the old resource through
@@ -2472,6 +2601,16 @@ impl HostHeap {
             }
             return None;
         }
+        // 2026-12-20. A title write of the record a slot was last judged and
+        // made from, with nothing of the slot changed since, changes nothing:
+        // no lock. From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later)
+        // ed4d78b, W4-4 lock-free By::Write.
+        if by == By::Write && matches!(again, Again::No)
+            && let Some(slot) = self.write_ready.get(index as usize)
+            && slot.matches(&self.made_ready[index as usize], super::read_record::<3>(handle))
+        {
+            return None;
+        }
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: a draw's
         // look at a slot that shows its record's view already, made and
         // ready, takes no lock: under it, such a look changes nothing
@@ -2510,6 +2649,8 @@ impl HostHeap {
                 stripe.lock().unwrap_or_else(|e| e.into_inner())
             })
         };
+        // Ineligible on every return below until a judgement publishes it.
+        self.revoke_write(index);
         let prev_made = self.made[index as usize].load(std::sync::atomic::Ordering::Relaxed);
         let [tag, i, generation] = super::read_record::<3>(handle);
         // Generations start at 1, so a made slot's key is never 0.
@@ -2642,6 +2783,7 @@ impl HostHeap {
             // slot for another record is over.
             if !for_draw {
                 crate::texevents::record_as_made(handle);
+                self.write_ready[index as usize].publish(key);
             }
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8, ours
             // here: under the lock a slot made of `key` is made whole (every
@@ -2744,7 +2886,9 @@ impl HostHeap {
                 n::clear();
                 n::path(if for_draw { n::PATH_DRAW } else { n::PATH_WRITTEN });
             }
-            // With the bytes a raw buffer view begins early by.
+            // With the bytes a raw buffer view begins early by, and the slab
+            // slice a buffer view names (`crate::directslab`).
+            let mut lease = None;
             let kept = if later {
                 None
             } else if let Some(title) = super::structure_address(&view) {
@@ -2777,7 +2921,9 @@ impl HostHeap {
             } else if !self.sampler && sampler_in_views(&view, "a title slot mirrored") {
                 None
             } else {
-                make(&view, self.cpu(index))
+                let (made, named) = crate::directslab::capture_view_lease(|| make(&view, self.cpu(index)));
+                lease = named;
+                made
             };
             let mut skip_keep_none = false;
             if kept.is_none() && !self.sampler {
@@ -2812,13 +2958,14 @@ impl HostHeap {
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
             if !skip_keep_none {
-                self.keep(index, kept.flatten());
+                self.keep(index, kept.flatten().map(|resource| KeptResource::new(resource, lease)));
             }
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 43d60e8: ready
             // once made of `key` whole (not a slot left for later or
             // shown null) (2026-12-10).
             if self.made[index as usize].load(std::sync::atomic::Ordering::Relaxed) == key {
                 self.made_ready[index as usize].store(key, std::sync::atomic::Ordering::Release);
+                self.write_ready[index as usize].publish(key);
             }
         }
         Some(view)
@@ -2832,7 +2979,7 @@ impl HostHeap {
         self.kept
             .with_slot(index as usize, |slot| {
                 slot.as_ref()
-                    .map(|shown| windows::core::Interface::as_raw(shown) == windows::core::Interface::as_raw(buffer))
+                    .map(|shown| windows::core::Interface::as_raw(&shown.resource) == windows::core::Interface::as_raw(buffer))
             })
             .flatten()
     }
@@ -3025,6 +3172,43 @@ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
             .cast::<D3D12_SHADER_RESOURCE_VIEW_DESC>()
             .read_unaligned()
     }
+}
+
+/// Whether a title's unordered access view of a depth-stencil texture is of its stencil plane:
+/// it names plane 1 or a stencil view format (22, 47).
+fn stencil_uav(desc: &D3D12_UNORDERED_ACCESS_VIEW_DESC) -> bool {
+    // SAFETY: the dimension names the member read.
+    let plane = match desc.ViewDimension {
+        D3D12_UAV_DIMENSION_TEXTURE2D => unsafe { desc.Anonymous.Texture2D.PlaneSlice },
+        D3D12_UAV_DIMENSION_TEXTURE2DARRAY => unsafe { desc.Anonymous.Texture2DArray.PlaneSlice },
+        _ => 0,
+    };
+    plane == 1 || matches!(desc.Format.0, 22 | 47)
+}
+
+/// Whether a live unordered access view of title resource `resource` is registered whose
+/// description `pick` accepts (no description: the whole of plane 0).
+fn registered_uav(resource: usize, pick: impl Fn(Option<&[u32; 10]>) -> bool) -> bool {
+    let views = super::VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    views.by_resource.get(&resource).is_some_and(|indices| {
+        indices.iter().any(|&i| {
+            let Some((view, _)) = views.list.get(i as usize) else { return false };
+            let View::Unordered(r, _, desc) = view else { return false };
+            *r == resource && views.index.get(view) == Some(&i) && pick(desc.as_ref())
+        })
+    })
+}
+
+/// Whether a live unordered access view of `resource` is registered.
+pub(crate) fn has_registered_uav(resource: usize) -> bool {
+    registered_uav(resource, |_| true)
+}
+
+/// Whether a live unordered access view of the depth plane of `resource` (a depth texture with a
+/// stencil plane) is registered: its twin is then made before a barrier into or out of unordered
+/// access is recorded, whatever list makes the view's slot first (vodka 0.8.1, 82200c5).
+pub(crate) fn has_registered_depth_plane_uav(resource: usize) -> bool {
+    registered_uav(resource, |desc| !desc.is_some_and(|words| stencil_uav(&uav_desc(words))))
 }
 
 fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -3415,7 +3599,7 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
 /// land past the view. Dropped on the host (and read back as zeros), their
 /// blocks were never rebuilt and kept the fog and clouds of two frames before:
 /// squares in the sky while the camera turns.
-const VIEW_SLACK: u64 = 4096;
+pub(crate) const VIEW_SLACK: u64 = 4096;
 
 /// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
 fn with_slack(count: u32, element: u64) -> u32 {
@@ -4351,27 +4535,15 @@ fn twin_uav(
         }
         all
     });
-    // A stencil plane's twin (R8 typeless, 60): the title's view is of the
-    // stencil plane if it names plane 1 or a stencil view format (22, 47).
+    // A stencil plane's twin (R8 typeless, 60), which has one plane.
     if d.Format.0 == 60 {
-        let mut plane = 0;
-        match desc.ViewDimension {
-            D3D12_UAV_DIMENSION_TEXTURE2D => {
-                // SAFETY: the member the dimension names.
-                let mut view = unsafe { desc.Anonymous.Texture2D };
-                plane = std::mem::take(&mut view.PlaneSlice);
-                desc.Anonymous.Texture2D = view;
-            }
-            D3D12_UAV_DIMENSION_TEXTURE2DARRAY => {
-                // SAFETY: the member the dimension names.
-                let mut view = unsafe { desc.Anonymous.Texture2DArray };
-                plane = std::mem::take(&mut view.PlaneSlice);
-                desc.Anonymous.Texture2DArray = view;
-            }
-            _ => {}
-        }
-        if plane != 1 && !matches!(desc.Format.0, 22 | 47) {
+        if !stencil_uav(&desc) {
             return None;
+        }
+        match desc.ViewDimension {
+            D3D12_UAV_DIMENSION_TEXTURE2D => desc.Anonymous.Texture2D.PlaneSlice = 0,
+            D3D12_UAV_DIMENSION_TEXTURE2DARRAY => desc.Anonymous.Texture2DArray.PlaneSlice = 0,
+            _ => {}
         }
         desc.Format.0 = 62;
         return Some(desc);
@@ -6882,4 +7054,23 @@ mod heap_pass_tests {
         named.sort_unstable();
         assert_eq!(named, [9, 11]);
     }
+}
+/// vodka 0.8.1 (82200c5): a view of the stencil plane names plane 1 or a stencil format.
+#[cfg(test)]
+#[test]
+fn stencil_uavs_name_plane_one_or_a_stencil_format() {
+    let mut desc = D3D12_UNORDERED_ACCESS_VIEW_DESC { ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D, ..Default::default() };
+    assert!(!stencil_uav(&desc));
+    desc.Anonymous.Texture2D.PlaneSlice = 1;
+    assert!(stencil_uav(&desc));
+    desc.Anonymous.Texture2D.PlaneSlice = 0;
+    desc.Format = DXGI_FORMAT(47);
+    assert!(stencil_uav(&desc));
+    let mut array = D3D12_UNORDERED_ACCESS_VIEW_DESC { ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2DARRAY, ..Default::default() };
+    array.Anonymous.Texture2DArray.ArraySize = 1;
+    assert!(!stencil_uav(&array));
+    array.Anonymous.Texture2DArray.PlaneSlice = 1;
+    assert!(stencil_uav(&array));
+    assert!(!has_registered_depth_plane_uav(usize::MAX - 7));
+    assert!(!has_registered_uav(usize::MAX - 7));
 }
