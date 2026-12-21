@@ -34,7 +34,9 @@
 - **Fixes:** no square blocks in shadows on RTX 40 and 50 cards, no blocky light under UV lamps, no dark open water, and DualSense triggers always on.
 - **Launcher:** recommended settings for your card, Trim to fit under the video memory meter, delete saved profiles, a component check and first-run note on Play, no more Auto settings, a smooth progress bar and two new skins.
 
-Full list: [release notes for 2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
+**2.1.1 hotfix:** the pause map is no longer cut off on ultrawide screens, and lamp shadows no longer break into blocks when Local shadows is above Low (NVIDIA).
+
+Full list: [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 ## How fast
 
 Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, same settings, recorded with MSI Afterburner over five to six minutes:
@@ -115,7 +117,7 @@ Press **F1** in the game. Four pages, the same on both engines (only settings th
 
 ## Get playing
 
-1. Download **`Mudskipper-2.1.0-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+1. Download **`Mudskipper-2.1.1-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
 2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
 3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
 4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.
