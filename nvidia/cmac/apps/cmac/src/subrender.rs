@@ -541,8 +541,9 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     });
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
-    // 2026-12-15. No extra work for an unselected trial.
-    if cmac_gpu::rev8::phases() {
+    // 2026-12-20. The scheduler and its splits run by default, as in vodka
+    // 0.8.1; `schedule::run` does no extra work for a group not installed.
+    if schedule::wanted() {
         return schedule::run(original, list, b, c, d);
     }
     original(list, b, c, d)
@@ -810,7 +811,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
         Ok(replayed) => {
             // 2026-12-15. The added threads must be ready before installing
             // any optional scheduling site. Each group checks its own inputs.
-            if cmac_gpu::rev8::phases() {
+            if schedule::wanted() {
                 schedule::install_lpt_scheduler(blake3_hex, s, base, threads);
             }
             tracing::info!(

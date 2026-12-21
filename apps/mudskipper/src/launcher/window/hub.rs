@@ -55,6 +55,8 @@ pub(super) fn init(window: HWND, c: &Choices) {
     if let Result::Ok(root) = home() {
         FIRST.store(!root.join("ready-check-v2.txt").exists(), Ordering::Release);
     }
+    // The components' look early (2026-12-20), so a press of Play knows what is missing.
+    super::super::addons::look(window, c.maker, false);
     // VISE's kit in place early (2026-12-18), so the Mods page shows it.
     std::thread::spawn(library::vise_ready);
     library::refresh(c);
@@ -385,4 +387,57 @@ fn show(window: HWND, text: &str, buttons: u32, input: Option<String>) -> (i32, 
     }
     again(window);
     result
+}
+
+/// Before a press of Play starts it (2026-12-20, the owner): a warning when the
+/// recommended components are not all in place or Ready Check was never run
+/// (Yes opens the page, No plays anyway), and, the first Play of each install or
+/// update, that the first run may stutter while it warms up. Whether to go on.
+pub(super) fn before_play(window: HWND, maker: Maker) -> bool {
+    let Result::Ok(root) = home() else { return true };
+    let view = super::super::addons::view();
+    let missing: Vec<&str> = view.recommended.iter().filter(|r| r.status != super::super::addons::Status::Verified).map(|r| r.title).collect();
+    let checked = root.join("ready-check-v2.txt").exists();
+    if (view.known && !missing.is_empty()) || !checked {
+        let mut text = String::from("Before you play\n\n");
+        if view.known && !missing.is_empty() {
+            text.push_str(&format!(
+                "These recommended components are not installed: {}. Without them the game may not start, or may run slower.\n\n",
+                missing.join(", ")
+            ));
+        }
+        if !checked {
+            text.push_str("Ready Check has not been run on this PC yet. It finds the usual causes of crashes and low frame rates and fixes them.\n\n");
+        }
+        text.push_str("Open Ready Check now? (No plays anyway.)");
+        if question(window, &text, MB_YESNO) == IDYES {
+            if let Result::Ok(h) = home() {
+                let _ = std::fs::create_dir_all(&h);
+                let _ = std::fs::write(h.join("ready-check-v2.txt"), b"seen\n");
+            }
+            switch_page(window, if view.known && !missing.is_empty() { Page::Runtimes } else { Page::Checks });
+            super::super::addons::look(window, maker, true);
+            return false;
+        }
+    }
+    // Once per install or update: the launcher's own build, by its file's time.
+    let stamp = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::metadata(exe).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let mark = root.join("first-run-warned.txt");
+    if std::fs::read_to_string(&mark).ok().is_some_and(|s| s.trim() == stamp.to_string()) {
+        return true;
+    }
+    let text = "First run: please read\n\n\
+        The very first time you play after installing or updating, the game may stutter, hitch or show \
+        glitches while it builds and warms up its shaders, pipelines and caches. This is normal.\n\n\
+        Run around for a few minutes, then quit and start the game again: it should be smooth from then on.\n\n\
+        The more you play, the better the frame rate and stability get, as more of the game is warmed up.";
+    let _ = question(window, text, MB_OK);
+    let _ = std::fs::create_dir_all(&root);
+    let _ = std::fs::write(&mark, stamp.to_string());
+    true
 }

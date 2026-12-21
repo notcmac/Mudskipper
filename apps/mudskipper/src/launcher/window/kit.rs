@@ -293,6 +293,28 @@ pub(super) fn meet(a: Rect, b: Rect) -> Option<Rect> {
 /// the first half and falls over the second ([`Ui::progress`]).
 const SHEEN_BAND: i32 = 56;
 
+/// How quickly a progress bar's fill closes on its target ([`Ui::glide`]):
+/// the time over which about two thirds of the way is covered.
+const GLIDE_TAU_MS: f32 = 220.0;
+/// A target this far under the last one is a new job or step: the fill
+/// starts again from there instead of holding where it was.
+const GLIDE_RESTART: f32 = 0.2;
+
+/// One paint of a glide ([`Ui::glide`]): from `(shown, goal, at)` with a new
+/// `target` at `now`, what is shown and where it heads.
+fn glide_step((shown, goal, at): (f32, f32, u64), target: f32, now: u64) -> (f32, f32) {
+    if target < goal - GLIDE_RESTART {
+        return (target, target);
+    }
+    let goal = goal.max(target);
+    // (A long gap between paints, the window hidden or the clock stalled,
+    // moves no further than a tenth of a second would.)
+    let gone = now.saturating_sub(at).min(100) as f32;
+    let shown = shown + (goal - shown) * (1.0 - (-gone / GLIDE_TAU_MS).exp());
+    // (Close enough is there: the timer stops.)
+    if goal - shown < 0.001 { (goal, goal) } else { (shown, goal) }
+}
+
 /// A box `w` by `h` in the middle of `of` up and down, at its right edge.
 pub(super) fn centred(of: Rect, w: i32, h: i32) -> Rect {
     [of[0] + of[2] - w, of[1] + (of[3] - h) / 2, w, h]
@@ -451,6 +473,9 @@ pub(super) enum Motion {
 #[derive(Default)]
 pub(super) struct Tables {
     anims: HashMap<u64, Anim>,
+    /// The progress bars' gliding fills ([`Ui::glide`]): what is shown,
+    /// where it heads, and the paint it was last moved at.
+    glides: HashMap<u64, (f32, f32, u64)>,
     scrolls: HashMap<&'static str, Scroll>,
     seen: HashMap<u64, u64>,
     regions: Vec<Region>,
@@ -938,6 +963,35 @@ impl<'a> Ui<'a> {
         if !self.t.instant {
             self.slow();
         }
+    }
+
+    /// A progress bar's fill `key` gliding towards `target` (0.0 to 1.0) at
+    /// the screen's pace (2026-12-20, the owner: the preparation bar moved
+    /// like 2 fps, jumping to each ratio the engine reported a few times a
+    /// second). It closes on the target smoothly from wherever it is and
+    /// never goes back, unless the target falls by [`GLIDE_RESTART`] or
+    /// more (a new job or step): it starts from there then. The window ticks
+    /// about 60 times a second while it catches up. Seen first, or with
+    /// Windows' "show animations" off, it is at its target at once.
+    pub(super) fn glide(&mut self, key: u64, target: f32) -> f32 {
+        let target = target.clamp(0.0, 1.0);
+        let now = self.now;
+        if self.t.instant {
+            self.t.glides.insert(key, (target, target, now));
+            return target;
+        }
+        let g = self.t.glides.entry(key).or_insert((target, target, now));
+        let (shown, goal) = glide_step(*g, target, now);
+        *g = (shown, goal, now);
+        if shown < goal {
+            self.steady();
+        }
+        shown
+    }
+
+    /// The fill `key` is gone (its job over): the next one starts afresh.
+    pub(super) fn glide_end(&mut self, key: u64) {
+        self.t.glides.remove(&key);
     }
 
     /// Whether `value` is another than the one given for `key` at the last
@@ -1650,6 +1704,35 @@ mod tests {
                 (value, tables.motion())
             })
             .collect()
+    }
+
+    /// A progress bar's fill glides: at its first ratio at once, then towards
+    /// each new one frame by frame at about 60 frames a second, never back
+    /// for a small fall, from the start again for a new step, and the timer
+    /// stops once it is there. With Windows' animations off it jumps.
+    #[test]
+    fn a_progress_fill_glides_to_each_ratio() {
+        let c = Canvas::new(std::ptr::null_mut(), std::ptr::null_mut());
+        let mut t = Tables::default();
+        let bar = key("glide-test", 1);
+        let paint = |t: &mut Tables, target: f32, now: u64| {
+            let mut ui = Ui::new(&c, t, now);
+            let value = ui.glide(bar, target);
+            ui.finish();
+            (value, t.motion())
+        };
+        assert_eq!(paint(&mut t, 0.2, 1_000), (0.2, Motion::Still), "first seen: at once");
+        let mut seen = vec![];
+        for n in 0..=120 {
+            seen.push(paint(&mut t, 0.6, 1_016 + n * 16));
+        }
+        assert!(seen[0].0 > 0.2 && seen[0].0 < 0.3 && seen[0].1 == Motion::Steady, "on its way: {seen:?}");
+        assert!(seen.windows(2).all(|w| w[1].0 >= w[0].0 && w[1].0 <= 0.6), "never back, never past: {seen:?}");
+        assert_eq!(*seen.last().unwrap(), (0.6, Motion::Still), "there, and the timer stops");
+        assert_eq!(paint(&mut t, 0.55, 3_000).0, 0.6, "a small fall: held");
+        assert_eq!(paint(&mut t, 0.05, 3_016), (0.05, Motion::Still), "a new step: from its start");
+        t.instant = true;
+        assert_eq!(paint(&mut t, 0.9, 3_032), (0.9, Motion::Still), "reduced motion: a jump");
     }
 
     /// The motion timing through a paint (2026-12-10, the launcher rework's

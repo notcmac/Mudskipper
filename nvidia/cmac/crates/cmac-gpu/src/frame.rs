@@ -40,8 +40,40 @@ struct Clock {
     shown: u32,
 }
 
-static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
-static FRAME: AtomicU64 = AtomicU64::new(0);
+/// 2026-12-20. `CMAC_FRAME_CATCH_UP=1` (off by default) lets a poll whose
+/// tick has passed take the latest passed tick at once, skipping any
+/// backlog, as vodka 0.8.1's LARP_FRAME_CATCH_UP (skuza-oss/vodka,
+/// GPL-3.0-or-later, 218c354, adapted from HombaGay420 in vodka#4108).
+/// By default a missed tick still needs a time-out that reaches the next.
+fn parse_catch_up(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+fn catch_up() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled = parse_catch_up(std::env::var("CMAC_FRAME_CATCH_UP").ok().as_deref());
+        if enabled {
+            tracing::info!("frame pacing: CMAC_FRAME_CATCH_UP=1, short waits can take the latest missed tick");
+        }
+        enabled
+    })
+}
+
+/// Whether a wait ends at once on the tick that passed: one has passed
+/// since the last wait for the kind ended, and the time-out reaches the
+/// next one (or catch-up is on).
+fn takes_missed_tick(tick: u64, last: u64, wait: Duration, limit: Duration, catch_up: bool) -> bool {
+    tick > last + 1 && (catch_up || limit >= wait)
+}
+
+/// What is left at `now` of a wait of `wait` planned at `planned_at`: the
+/// deadline is absolute, so time spent before the sleep comes off it.
+fn until_deadline(planned_at: Instant, wait: Duration, now: Instant) -> Duration {
+    planned_at.checked_add(wait).map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(now))
+}
+
+static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);static FRAME: AtomicU64 = AtomicU64::new(0);
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -518,6 +550,10 @@ pub(crate) extern "system" fn wait(
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
     let (mut tick, mut wait, interval) = next_tick(kind);
+    // 2026-12-20. Where the planned wait ends, as an instant: the work
+    // before the sleep (the Reflex marker, the counters) no longer moves the
+    // tick later (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9).
+    let planned_at = Instant::now();
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < interval {
@@ -530,21 +566,24 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    if limit >= wait && tick > last(kind).load(Ordering::Relaxed) + 1 {
+    // (2026-12-20: or a poll, with `CMAC_FRAME_CATCH_UP=1`, [`catch_up`].)
+    if takes_missed_tick(tick, last(kind).load(Ordering::Relaxed), wait, limit, catch_up()) {
         tick -= 1;
         wait = Duration::ZERO;
     }
-    let wait_us = wait.min(limit).as_micros() as u64;
+    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
+    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
+    let timed_out = wait > limit;
+    let sleep_from = Instant::now();
+    pace_sleep(until_deadline(planned_at, wait.min(limit), sleep_from));
+    // What the wait really blocked, counted after it (vodka 0.8.1, 0e53bc9).
+    let wait_us = sleep_from.elapsed().as_micros() as u64;
     crate::framewaits::slept(wait_us);
     // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
-    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
-    // 6f93247b, ported 2026-12-10; `CMAC_FRAME_TIMER=0` sleeps as before.)
-    let hr = if wait > limit {
-        pace_sleep(limit);
+    let hr = if timed_out {
         TIMEOUT
     } else {
-        pace_sleep(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
@@ -552,7 +591,7 @@ pub(crate) extern "system" fn wait(
     {
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
-        add(C::PaceUs, wait.min(limit).as_micros() as u64);
+        add(C::PaceUs, wait_us);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
@@ -678,6 +717,41 @@ mod timer_tests {
         assert_eq!(spin_finish_for(Some(" 450 ")), us(450));
         assert_eq!(spin_finish_for(Some("0")), Duration::ZERO);
         assert_eq!(spin_finish_for(Some("90000")), us(5000));
+    }
+
+    /// `CMAC_FRAME_CATCH_UP` (vodka 0.8.1's LARP_FRAME_CATCH_UP, 218c354):
+    /// only an explicit 1 lets a short poll take a passed tick.
+    #[test]
+    fn missed_ticks_with_short_timeouts_require_explicit_opt_in() {
+        let ms = Duration::from_millis;
+        for (value, enabled) in [
+            (None, false),
+            (Some("0"), false),
+            (Some("true"), false),
+            (Some(""), false),
+            (Some("1"), true),
+            (Some(" 1 "), true),
+        ] {
+            let on = parse_catch_up(value);
+            assert_eq!(on, enabled, "{value:?}");
+            // A poll (no time-out) after a tick passed.
+            assert_eq!(takes_missed_tick(2, 0, ms(1), ms(0), on), enabled);
+            // A blocking wait takes it either way; no tick passed, neither.
+            assert!(takes_missed_tick(2, 0, ms(1), ms(10), on));
+            assert!(!takes_missed_tick(1, 0, ms(1), ms(10), on));
+            assert!(!takes_missed_tick(2, 1, ms(0), ms(0), on));
+        }
+    }
+
+    /// The frame wait's deadline is absolute (vodka 0.8.1, 0e53bc9).
+    #[test]
+    fn deadlines_survive_work_before_the_sleep() {
+        let at = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(until_deadline(at, ms(8), at), ms(8));
+        assert_eq!(until_deadline(at, ms(8), at + ms(3)), ms(5));
+        assert_eq!(until_deadline(at, ms(8), at + ms(9)), Duration::ZERO);
+        assert_eq!(until_deadline(at, Duration::ZERO, at), Duration::ZERO);
     }
 
     #[test]

@@ -212,7 +212,7 @@ fn pool<H: Sync>(threads: usize, host: Option<&H>, work: impl Fn(Option<&H>) + S
 /// How many threads translate (`jobs`, else every one of `logical`
 /// processors). With `pipelines` each also has the host driver compile,
 /// which commits memory of its own: at most as many as a run's workers
-/// (three quarters of the processors, 2 to 24; an explicit `jobs` 1 to 24),
+/// (every processor, 2 to 24, since 2026-12-20, the owner: 16 workers on a 16-thread PC; an explicit `jobs` 1 to 24),
 /// and of those what the commit headroom allows (`slots`,
 /// `cmac_gpu::pipeline::compile_slots`). At least one. From vodka 9ce1d88,
 /// PR #153 (2026-12-10).
@@ -220,7 +220,7 @@ fn worker_threads(jobs: Option<usize>, logical: usize, pipelines: bool, slots: i
     if !pipelines {
         return jobs.unwrap_or(logical).max(1);
     }
-    let wanted = jobs.map_or_else(|| (logical * 3 / 4).clamp(2, 24), |j| j.clamp(1, 24));
+    let wanted = jobs.map_or_else(|| logical.clamp(2, 24), |j| j.clamp(1, 24));
     slots(wanted).clamp(1, wanted)
 }
 
@@ -272,7 +272,8 @@ mod one_host_tests {
         assert_eq!(worker_threads(Some(5), 32, false, |_| 1), 5);
         // With pipelines: the runtime's worker count at most, then the commit headroom's slots.
         assert_eq!(worker_threads(None, 32, true, |n| n), 24);
-        assert_eq!(worker_threads(None, 8, true, |n| n), 6);
+        assert_eq!(worker_threads(None, 8, true, |n| n), 8);
+        assert_eq!(worker_threads(None, 16, true, |n| n), 16);
         assert_eq!(worker_threads(None, 32, true, |n| n.min(3)), 3);
         assert_eq!(worker_threads(Some(64), 32, true, |n| n.min(4)), 4);
         // An explicit --jobs is held to 24 workers at most too.

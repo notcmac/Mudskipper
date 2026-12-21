@@ -123,9 +123,30 @@ pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler di
 /// Whether the card's time is summed by what ran (`CMAC_CARD_TIMES` on, in
 /// the switch words of `cmac_core::switch`: `set CMAC_CARD_TIMES=0 && ...`
 /// stores `"0 "`, which is off).
+/// 2026-12-20: once known, answered by one byte (1 off, 2 on) with no
+/// `OnceLock` check, unless `CMAC_HOT_FLAGS_CACHE=0` (vodka 0.8.1,
+/// skuza-oss/vodka, GPL-3.0-or-later, 8af762a).
+#[inline(always)]
 pub(crate) fn times() -> bool {
+    static CARDZONES_STATE: AtomicU8 = AtomicU8::new(0);
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cmac_core::switch::on("CMAC_CARD_TIMES"))
+    match CARDZONES_STATE.load(Ordering::Relaxed) {
+        0 => times_init(&CARDZONES_STATE, &ON),
+        state => state == 2,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn times_init(state: &AtomicU8, on: &OnceLock<bool>) -> bool {
+    *on.get_or_init(|| {
+        let enabled = cmac_core::switch::on("CMAC_CARD_TIMES");
+        // Nothing depends on it: the byte is the whole answer.
+        if crate::pipeline::hot_flags_cache() {
+            state.store(1 + u8::from(enabled), Ordering::Relaxed);
+        }
+        enabled
+    })
 }
 
 // 2026-12-15: sample whole recordings, not every Nth draw. A timestamp
@@ -395,19 +416,21 @@ fn marked(
     scope: Option<&'static str>,
     name: Cow<'static, str>,
 ) {
+    // (Read once a mark: vodka 0.8.1 8af762a, 2026-12-20.)
+    let limit = limit();
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
         m.on = times() || sparse() || cmac_tracy::connected();
         if m.on && m.stamps.is_none() {
-            m.stamps = stamps(limit() as u32 + 2);
+            m.stamps = stamps(limit as u32 + 2);
             m.on = m.stamps.is_some();
         }
     }
     if !m.on {
         return;
     }
-    if m.marks.len() == limit() {
+    if m.marks.len() == limit {
         if sparse() {
             // No close query or resolve for a partial recording.
             m.on = false;
@@ -1420,16 +1443,26 @@ pub(crate) fn last_costs() -> Option<Costs> {
 const DRAWS: &str = "draws: ";
 
 /// What a pipeline's work goes under: its programs, each by [`program`]
-/// and joined by " + ". Made once per pipeline and kept.
+/// and joined by " + ". Made once per pipeline and kept, written straight
+/// into one string with no list of names first (vodka 0.8.1 8af762a,
+/// 2026-12-20).
 pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, str> {
     Cow::Borrowed(p.card_name.get_or_init(|| {
-        let programs: Vec<Cow<'static, str>> = p.stages.iter().map(|s| program(s.shader.stage, &s.shader.hash)).collect();
-        let text = match (p.compute, programs.is_empty()) {
-            (true, true) => "dispatches".to_owned(),
-            (true, false) => programs.join(" + "),
-            (false, true) => "draws".to_owned(),
-            (false, false) => format!("{DRAWS}{}", programs.join(" + ")),
-        };
+        if p.stages.is_empty() {
+            return if p.compute { "dispatches" } else { "draws" };
+        }
+        let names = program_names();
+        let timed = times() || sparse();
+        let mut text = String::with_capacity(DRAWS.len() + 32 * p.stages.len());
+        if !p.compute {
+            text.push_str(DRAWS);
+        }
+        for (i, s) in p.stages.iter().enumerate() {
+            if i != 0 {
+                text.push_str(" + ");
+            }
+            append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
+        }
         Box::leak(text.into_boxed_str())
     }))
 }
@@ -1438,9 +1471,27 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
 /// (`CMAC_SHADER_NAMES`: a file of lines `hash<TAB>name`, read once),
 /// else its stage and hash. With the sums on, the stage and hash follow a
 /// name: the sums are read to find a program by.
+#[allow(dead_code)]
 pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
+    let mut text = String::new();
+    append_program(&mut text, program_names(), stage, hash, times() || sparse());
+    Cow::Owned(text)
+}
+
+/// [`program`] written onto `text`.
+fn append_program(text: &mut String, names: &std::collections::HashMap<String, String>, stage: &str, hash: &str, timed: bool) {
+    use std::fmt::Write;
+    match names.get(hash) {
+        Some(name) if timed => write!(text, "{name} [{stage} {hash}]").unwrap(),
+        Some(name) => text.push_str(name),
+        None => write!(text, "{stage} {hash}").unwrap(),
+    }
+}
+
+/// The names file's names by hash, read once.
+fn program_names() -> &'static std::collections::HashMap<String, String> {
     static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
-    let names = NAMES.get_or_init(|| {
+    NAMES.get_or_init(|| {
         let text = std::env::var_os("CMAC_SHADER_NAMES").and_then(|path| std::fs::read_to_string(path).ok());
         text.iter()
             .flat_map(|t| t.lines())
@@ -1450,12 +1501,22 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
                 (!name.is_empty()).then(|| (hash.to_owned(), name.to_owned()))
             })
             .collect()
-    });
-    match names.get(hash) {
-        Some(name) if times() || sparse() => Cow::Owned(format!("{name} [{stage} {hash}]")),
-        Some(name) => Cow::Owned(name.clone()),
-        None => Cow::Owned(format!("{stage} {hash}")),
-    }
+    })
+}
+
+#[test]
+fn times_matches_the_once_lock_with_or_without_the_cache() {
+    // From vodka 0.8.1 8af762a (2026-12-20).
+    let expected = cmac_core::switch::on("CMAC_CARD_TIMES");
+    let state = AtomicU8::new(0);
+    let on = OnceLock::new();
+    assert_eq!(times_init(&state, &on), expected);
+    let byte = if crate::pipeline::hot_flags_cache() { 1 + u8::from(expected) } else { 0 };
+    assert_eq!(state.load(Ordering::Relaxed), byte);
+    assert_eq!(times(), expected);
+    let mut text = String::new();
+    append_program(&mut text, &std::collections::HashMap::new(), "pixel", "ab", false);
+    assert_eq!(text, "pixel ab");
 }
 
 #[cfg(test)]

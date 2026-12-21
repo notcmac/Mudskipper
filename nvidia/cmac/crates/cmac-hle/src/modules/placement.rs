@@ -480,7 +480,7 @@ const MIN_BACKGROUND_THREADS: u32 = 4;
 /// as a change of where threads run, the parity rule), read once. From MiniXS
 /// (Androtim/MiniXS, GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, its issue #607;
 /// 2026-12-11.
-fn cores_bg() -> bool {
+pub(crate) fn cores_bg() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cmac_core::switch::on("CMAC_CORES_BG"))
 }

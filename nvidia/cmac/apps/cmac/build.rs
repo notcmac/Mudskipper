@@ -94,8 +94,151 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
         resources();
+        runtime_files();
     }
     replacements();
+}
+
+/// A runtime file cmac loads from beside `cmac.exe`, and where a build takes
+/// it from.
+struct Runtime {
+    /// Its path beside the program, with `/`.
+    name: &'static str,
+    /// The archive it comes in.
+    url: &'static str,
+    /// Its path in that archive.
+    entry: &'static str,
+    /// Its SHA-256, lowercase hex.
+    sha256: &'static str,
+}
+
+/// 2026-12-20. Microsoft's Agility SDK runtime (`D3D12\D3D12Core.dll`, which
+/// `src/agility.rs` asks for at the version it exports, 620) and SDL3
+/// (`SDL3.dll`, `cmac-hle` `gameinput/sdl.rs`). The launcher packs both with
+/// `cmac.exe` from `target/release` (`apps/mudskipper/build.rs` `cmac_pack`),
+/// and packs none of cmac's files where one is missing. They were only ever
+/// copied there by hand (`nvidia/cmac-port-notes.md`), so a fresh checkout's
+/// release build had `cmac.exe` alone and its launcher was built without
+/// cmac: NVIDIA cards played Mudskipper's engine. The same releases and
+/// hashes as the launcher's Ready Check components (vodka 0.7.7's catalogue).
+const RUNTIMES: [Runtime; 2] = [
+    Runtime {
+        name: "D3D12/D3D12Core.dll",
+        url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+        entry: "build/native/bin/x64/D3D12Core.dll",
+        sha256: "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0",
+    },
+    Runtime {
+        name: "SDL3.dll",
+        url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
+        entry: "SDL3.dll",
+        sha256: "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40",
+    },
+];
+
+/// Puts [`RUNTIMES`] beside the program in a release build's folder
+/// (`target/release`, or `target/<triple>/release`) where one is missing:
+/// from the folder `CMAC_RUNTIME_DIR` names (each by its path there, or by
+/// its file name alone), else from `target/runtime-cache`, else downloaded
+/// into that cache, checked against its SHA-256 (`CMAC_RUNTIME_FETCH=0`: no
+/// download). A file already there is kept. A release build that cannot get
+/// one stops; other builds say so and go on (cmac then takes Windows' own
+/// D3D12 runtime and reads pads through XInput and HID only).
+fn runtime_files() {
+    println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_DIR");
+    println!("cargo:rerun-if-env-changed=CMAC_RUNTIME_FETCH");
+    if std::env::var("PROFILE").as_deref() != Ok("release") {
+        return;
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    // `<profile folder>/build/cmac-<hash>/out`.
+    let Some(folder) = out.ancestors().nth(3).map(Path::to_path_buf) else {
+        panic!("{}: no profile folder above the build script's output", out.display());
+    };
+    let named = std::env::var_os("CMAC_RUNTIME_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+    let fetch = !std::env::var("CMAC_RUNTIME_FETCH").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+    let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target").join("runtime-cache");
+    let mut failed = Vec::new();
+    for runtime in &RUNTIMES {
+        let to = runtime.name.split('/').fold(folder.clone(), |path, part| path.join(part));
+        // Deleting it runs this again.
+        println!("cargo:rerun-if-changed={}", to.display());
+        if to.is_file() {
+            continue;
+        }
+        let file_name = runtime.name.rsplit('/').next().expect("a file name");
+        let from = match named.as_ref().and_then(|dir| {
+            [runtime.name.split('/').fold(dir.clone(), |path, part| path.join(part)), dir.join(file_name)]
+                .into_iter()
+                .find(|p| p.is_file())
+        }) {
+            Some(from) => Ok(from),
+            None => cached(runtime, &cache, fetch),
+        };
+        let placed = from.and_then(|from| {
+            std::fs::create_dir_all(to.parent().expect("a folder"))
+                .and_then(|()| std::fs::copy(&from, &to))
+                .map(drop)
+                .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
+        });
+        if let Err(e) = placed {
+            failed.push(format!("{}: {e}", runtime.name));
+        }
+    }
+    if !failed.is_empty() {
+        panic!(
+            "cmac's runtime files are not beside cmac.exe in {}, so the launcher would be built without cmac:\n{}\n\
+             Name a folder holding them in CMAC_RUNTIME_DIR, or let the build download them (CMAC_RUNTIME_FETCH unset)",
+            folder.display(),
+            failed.join("\n")
+        );
+    }
+}
+
+/// `runtime` from the cache, downloaded into it first where it is not there
+/// and `fetch` allows: the archive is fetched, its entry taken out and its
+/// SHA-256 checked by Windows PowerShell (no crate for it here); only a file
+/// that matches is renamed into the cache, so one there is a checked one.
+fn cached(runtime: &Runtime, cache: &Path, fetch: bool) -> Result<PathBuf, String> {
+    let file_name = runtime.name.rsplit('/').next().expect("a file name");
+    let dir = cache.join(&runtime.sha256[..16]);
+    let path = dir.join(file_name);
+    if path.is_file() {
+        return Ok(path);
+    }
+    if !fetch {
+        return Err(format!("not in {} and CMAC_RUNTIME_FETCH=0", dir.display()));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let archive = dir.join("archive.zip.part");
+    let part = dir.join(format!("{file_name}.part"));
+    let script = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+        Invoke-WebRequest -UseBasicParsing -Uri $env:RUNTIME_FETCH_URL -OutFile $env:RUNTIME_FETCH_ARCHIVE; \
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+        $zip = [IO.Compression.ZipFile]::OpenRead($env:RUNTIME_FETCH_ARCHIVE); \
+        try { $entry = $zip.GetEntry($env:RUNTIME_FETCH_ENTRY); if (-not $entry) { throw ('no ' + $env:RUNTIME_FETCH_ENTRY + ' in the archive') }; \
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $env:RUNTIME_FETCH_PART, $true) } finally { $zip.Dispose() }; \
+        Remove-Item -LiteralPath $env:RUNTIME_FETCH_ARCHIVE; \
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $env:RUNTIME_FETCH_PART).Hash";
+    let run = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("RUNTIME_FETCH_URL", runtime.url)
+        .env("RUNTIME_FETCH_ARCHIVE", &archive)
+        .env("RUNTIME_FETCH_ENTRY", runtime.entry)
+        .env("RUNTIME_FETCH_PART", &part)
+        .output()
+        .map_err(|e| format!("powershell.exe did not start ({e})"))?;
+    if !run.status.success() {
+        return Err(format!("downloading {} failed: {}", runtime.url, String::from_utf8_lossy(&run.stderr).trim()));
+    }
+    let hash = String::from_utf8_lossy(&run.stdout).trim().to_ascii_lowercase();
+    if hash != runtime.sha256 {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{} from {} has SHA-256 {hash}, not {}", runtime.entry, runtime.url, runtime.sha256));
+    }
+    std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// The program's own resources, as Mudskipper's build script makes them for

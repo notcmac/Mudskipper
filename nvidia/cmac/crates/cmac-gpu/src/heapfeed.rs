@@ -2356,12 +2356,22 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
         }
     }
     {
-        let mut shared = CARDS_OWN.write().unwrap_or_else(|e| e.into_inner());
-        // Told at every frame flip, mostly the same: kept, so the threads' copies stay good.
-        if shared.as_deref() != Some(&joined) {
-            *shared = Some(Arc::new(joined.clone()));
-            CARDS_OWN_GEN.fetch_add(1, Ordering::Release);
+        // 2026-12-20. Told at every frame flip, mostly unchanged: a shared
+        // read finds that without the write lock or the feed's mutex, as
+        // vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 86feda4 has it.
+        let shared = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner());
+        if shared.as_deref() == Some(&joined) {
+            return;
         }
+    }
+    {
+        let mut shared = CARDS_OWN.write().unwrap_or_else(|e| e.into_inner());
+        // Kept when the same, so the threads' copies stay good.
+        if shared.as_deref() == Some(&joined) {
+            return;
+        }
+        *shared = Some(Arc::new(joined.clone()));
+        CARDS_OWN_GEN.fetch_add(1, Ordering::Release);
     }
     CARDS_OWN_ANY.store(!joined.is_empty(), Ordering::Release);
     feed().cards_own = joined;

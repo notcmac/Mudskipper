@@ -25,9 +25,11 @@
 //! RTX card and `nvngx_latewarp.dll`, which the launcher's add-on
 //! `dlss-latewarp` puts in the DLSS folder). Ported: the direct path, which
 //! warps the HUD-less picture at the present before the HUD is drawn over it.
-//! Not ported yet: vodka's warp under DLSS frame generation (its
-//! `dlssfg::streamline_frame` path and the distortion field `framewarp/field.rs`);
-//! with frame generation on, the warp pauses and says so (`WarpState::BlockedByFg`).
+//! Its warp under DLSS frame generation (vodka's `dlssfg::streamline_frame`
+//! path and the distortion field, [`field`]) followed on 2026-12-20, adapted:
+//! here the warp and the field are recorded on the host's present list, and
+//! Streamline's tags (`crate::slfg`) carry the field. Under FSR or XeSS frame
+//! generation the warp pauses and says so (`WarpState::BlockedByFg`).
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -43,6 +45,7 @@ use windows::core::Interface;
 use crate::dlssfg::View;
 use crate::host::Host;
 
+pub(crate) mod field;
 mod margin;
 
 /// NVIDIA NGX Feature ID 15 (`NVSDK_NGX_Feature_Reserved15` = Reflex 2 Latewarp).
@@ -110,9 +113,7 @@ impl CameraTuning {
 }
 
 /// An on/off environment switch: `0|off|false|no` and `1|on|true|yes`.
-/// Anything else (or unset) keeps `default`. (Vodka's frame generation
-/// switches read it; only its tests here.)
-#[cfg(test)]
+/// Anything else (or unset) keeps `default`.
 fn switch(value: Option<&str>, default: bool) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()) {
         Some(v) if matches!(v.as_str(), "0" | "off" | "false" | "no") => false,
@@ -122,6 +123,9 @@ fn switch(value: Option<&str>, default: bool) -> bool {
 }
 
 /// Tunables (initialized once from `CMAC_FRAME_WARP_*`, live-updatable).
+/// On unless `CMAC_FRAME_WARP_WITH_FG` disables it: with DLSS-G running and this
+/// off, no warp is ever recorded (vodka 0.8.1's `LARP_FRAME_WARP_WITH_FG`).
+static WITH_FG: AtomicBool = AtomicBool::new(true);
 /// Default 1.9 deg keeps `nvngx_latewarp.dll` on its clean single-pass gather kernel (<2.0 deg).
 const DEFAULT_REACH_DEG: f32 = 1.9;
 static MAX_DEG_BITS: AtomicU32 = AtomicU32::new(DEFAULT_REACH_DEG.to_bits());
@@ -170,7 +174,7 @@ pub(crate) enum WarpState {
     MissingDll = 2,
     /// NGX or feature 15 failed (sticky for this session).
     NgxFailed = 3,
-    /// Frame generation presents the frame (the warp under it is not ported yet).
+    /// FSR or XeSS frame generation, or `CMAC_FRAME_WARP_WITH_FG=0` under DLSS-G.
     BlockedByFg = 4,
     /// Streamline refused the distortion field (until resize).
     FieldRefused = 5,
@@ -278,8 +282,8 @@ pub fn init_from_env() {
 fn camera_tuning() -> &'static CameraTuning {
     ENV_INIT.get_or_init(|| {
         TRACE.store(std::env::var("CMAC_FRAME_WARP_TRACE").as_deref() == Ok("1"), Ordering::Relaxed);
-        // (Vodka's `LARP_FRAME_WARP_WITH_FG` and `LARP_FRAME_WARP_FG_FIELD`
-        // steer its warp under frame generation, which is not ported yet.)
+        let with_fg = std::env::var("CMAC_FRAME_WARP_WITH_FG").ok();
+        WITH_FG.store(switch(with_fg.as_deref(), true), Ordering::Relaxed);
         if let Ok(v) = std::env::var("CMAC_FRAME_WARP_MAX_DEG")
             && let Ok(deg) = v.trim().parse::<f32>()
             && deg.is_finite()
@@ -296,6 +300,8 @@ fn camera_tuning() -> &'static CameraTuning {
         let pitch = std::env::var("CMAC_FRAME_WARP_PITCH").ok();
         let tuning = CameraTuning::parse(orbit.as_deref(), pitch.as_deref());
         tracing::info!(
+            with_fg = WITH_FG.load(Ordering::Relaxed),
+            fg_field = fg_field(),
             orbit = tuning.orbit,
             stick_pitch = tuning.stick_pitch,
             edge_pad = edge_pad(),
@@ -347,18 +353,62 @@ pub(crate) fn wants_inputs() -> bool {
     active() && backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed)).is_none()
 }
 
-/// Where a warp runs. Vodka 0.8.1 also warps under DLSS frame generation
-/// (`FrameGeneration`, `RotationField`); that path is not ported yet, so here
-/// the warp pauses while frame generation presents.
+/// Whether Frame Warp also warps the picture while DLSS FG / MFG is on.
+#[inline]
+pub(crate) fn with_fg_active() -> bool {
+    active() && WITH_FG.load(Ordering::Relaxed)
+}
+
+/// Where a warp runs: straight to the window, or under DLSS frame generation
+/// with or without the distortion field. The field describes a rotation
+/// around the eye; a translated view needs depth-dependent disocclusion
+/// handling and cannot use it. (Vodka 0.8.1.)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WarpPath {
     Direct,
+    FrameGeneration,
+    RotationField,
 }
 
 impl WarpPath {
-    fn radius(self, radius: f64) -> f64 {
-        radius
+    pub(crate) fn for_generation(field: bool, refused: bool) -> Option<Self> {
+        match (field, refused) {
+            (false, _) => Some(Self::FrameGeneration),
+            (true, false) => Some(Self::RotationField),
+            (true, true) => None,
+        }
     }
+
+    fn radius(self, radius: f64) -> f64 {
+        if self == Self::RotationField { 0.0 } else { radius }
+    }
+}
+
+/// The path under DLSS frame generation, if any: none with
+/// `CMAC_FRAME_WARP_WITH_FG=0`, or once DLSS-G refused the field.
+pub(crate) fn generation_path(refused: bool) -> Option<WarpPath> {
+    if !with_fg_active() {
+        return None;
+    }
+    WarpPath::for_generation(fg_field(), refused)
+}
+
+/// DLSS-G bidirectional distortion field (`CMAC_FRAME_WARP_FG_FIELD`, on unless
+/// `0|off|false|no`). Without it DLSS-G pairs a warped picture with unwarped
+/// depth and motion vectors.
+fn fg_field() -> bool {
+    static FIELD: OnceLock<bool> = OnceLock::new();
+    *FIELD.get_or_init(|| switch(std::env::var("CMAC_FRAME_WARP_FG_FIELD").ok().as_deref(), true))
+}
+
+/// A field describes this frame's warp only. An unsuccessful warp can still
+/// have recorded GPU work, but its output must never reach either picture.
+pub(crate) fn use_warped_picture(path: WarpPath, warped: bool, recorded: bool) -> bool {
+    warped
+        && match path {
+            WarpPath::Direct | WarpPath::FrameGeneration => true,
+            WarpPath::RotationField => recorded,
+        }
 }
 /// Default mirrored margin per edge, in output pixels.
 const DEFAULT_EDGE_PAD: u32 = 96;
@@ -384,6 +434,8 @@ fn edge_pad() -> u32 {
 pub(crate) struct OverlayStats {
     /// Why the last frame was (not) warped.
     pub(crate) state: WarpState,
+    /// `CMAC_FRAME_WARP_WITH_FG` (distinguishes the reasons for [`WarpState::BlockedByFg`]).
+    pub(crate) with_fg: bool,
     pub(crate) gpu_us: u64,
     pub(crate) age_ms: f32,
     pub(crate) warp_deg: f32,
@@ -393,6 +445,7 @@ impl OverlayStats {
     fn now() -> Self {
         Self {
             state: current_state(),
+            with_fg: WITH_FG.load(Ordering::Relaxed),
             gpu_us: u64::from(LAST_GPU_US.load(Ordering::Relaxed)),
             age_ms: LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0,
             warp_deg: LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0,
@@ -404,7 +457,10 @@ impl OverlayStats {
         match self.state {
             WarpState::MissingDll => "nvngx_latewarp.dll missing (Launcher -> Get Runtimes or copy to dlss/)".to_owned(),
             WarpState::NgxFailed => "NVIDIA Reflex 2 unavailable: NGX feature 15 failed (see log)".to_owned(),
-            WarpState::BlockedByFg => "Paused: frame generation is on (turn it off to warp)".to_owned(),
+            WarpState::BlockedByFg if !self.with_fg => {
+                "Paused: frame generation is on and CMAC_FRAME_WARP_WITH_FG=0".to_owned()
+            }
+            WarpState::BlockedByFg => "Paused: FSR/XeSS frame generation (use DLSS or turn it off)".to_owned(),
             WarpState::FieldRefused => "Paused: DLSS-G refused the distortion field (until resize)".to_owned(),
             WarpState::Stretched => "Paused: picture stretched to the window".to_owned(),
             WarpState::CalibratingMouse => "NVIDIA Reflex 2 (calibrating mouse...)".to_owned(),
@@ -1116,8 +1172,6 @@ pub(crate) fn publish_view(view: Option<View>, c: ConsumedInput) {
 
 /// A submitted miss reached presentation. An abandoned recording or an
 /// earlier miss superseded on the same present does not take this path.
-// Called by vodka's warp under frame generation, which is not ported yet.
-#[allow(dead_code)]
 pub(crate) fn missed_present() {
     POSE.lock().unwrap_or_else(|e| e.into_inner()).missed_present();
 }
@@ -1688,7 +1742,7 @@ impl<F: PartialEq> Gate<F> {
 }
 
 struct Ticket {
-    // Read by `bind_private` (frame generation path, not ported yet).
+    // Read by `bind_private` (vodka's own-list DLSS-G path; here every warp is on the host's list).
     #[allow(dead_code)]
     serial: u64,
     _heap: ID3D12QueryHeap,
@@ -1751,7 +1805,7 @@ impl GpuTimer {
         Some(Self { heap, readback, freq, pending: None })
     }
 
-    fn reserve(&mut self, serial: u64, path: WarpPath, generation: u64) -> Option<Arc<Ticket>> {
+    fn reserve(&mut self, serial: u64, _path: WarpPath, generation: u64) -> Option<Arc<Ticket>> {
         if let Some(sample) = &self.pending {
             if !sample.abandoned() {
                 return None;
@@ -1769,11 +1823,10 @@ impl GpuTimer {
             serial,
             generation,
             publish: false,
-            gate: if path == WarpPath::Direct {
-                Gate::Direct { before: crate::host::started() }
-            } else {
-                Gate::Reserved
-            },
+            // Every path is recorded on the host's present list here (vodka
+            // records its DLSS-G warp on a list of its own, `Gate::Reserved`
+            // until `bind_private`): the host's flight numbers prove it ran.
+            gate: Gate::Direct { before: crate::host::started() },
         });
         Some(ticket)
     }
@@ -1845,7 +1898,7 @@ pub(crate) struct WarpWork {
 }
 
 impl WarpWork {
-    // Called by vodka's warp under frame generation, which is not ported yet.
+    // Vodka's own-list DLSS-G path; here every warp is on the host's list (eserve).
     #[allow(dead_code)]
     pub(crate) fn bind_private(&self, fence: &ID3D12Fence, sent: u64, ran: bool) {
         let Some(ticket) = &self.ticket else { return };
@@ -1871,7 +1924,7 @@ fn with_timer(f: impl FnOnce(&mut GpuTimer)) {
     }
 }
 
-// Called by vodka's warp under frame generation, which is not ported yet.
+// Vodka's own-list DLSS-G path; here every warp is on the host's list (eserve).
 #[allow(dead_code)]
 pub(crate) fn finish_private(fence: &ID3D12Fence, finished: u64) {
     with_timer(|timer| {
@@ -2104,6 +2157,11 @@ pub(crate) fn record_warp(
     work: &mut WarpWork,
 ) -> Option<View> {
     if mode() == Mode::Off {
+        return None;
+    }
+    if path != WarpPath::Direct && !WITH_FG.load(Ordering::Relaxed) {
+        SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+        note(WarpState::BlockedByFg);
         return None;
     }
 
@@ -2364,7 +2422,16 @@ mod tests {
 
     #[test]
     fn experimental_paths_preserve_default_and_reject_failed_fields() {
+        assert_eq!(WarpPath::for_generation(false, false), Some(WarpPath::FrameGeneration));
+        assert_eq!(WarpPath::for_generation(true, false), Some(WarpPath::RotationField));
+        assert_eq!(WarpPath::for_generation(true, true), None);
         assert_eq!(WarpPath::Direct.radius(2.0), 2.0);
+        assert_eq!(WarpPath::FrameGeneration.radius(2.0), 2.0);
+        assert_eq!(WarpPath::RotationField.radius(2.0), 0.0);
+        assert!(use_warped_picture(WarpPath::FrameGeneration, true, false));
+        assert!(!use_warped_picture(WarpPath::RotationField, true, false));
+        assert!(use_warped_picture(WarpPath::RotationField, true, true));
+        assert!(!use_warped_picture(WarpPath::Direct, false, true));
         // Unset or not a whole number: the 96 px default. Explicit 0 disables.
         for value in [None, Some(""), Some("-96"), Some("NaN"), Some("bad")] {
             assert_eq!(margin_pixels(value), 96, "{value:?}");
@@ -2459,7 +2526,7 @@ mod tests {
     #[test]
     fn telemetry_never_claims_calibration_when_blocked_or_failed() {
         let stats = |state| OverlayStats {
-            state, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0,
+            state, with_fg: true, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0,
         };
         for state in [
             WarpState::MissingDll, WarpState::NgxFailed, WarpState::BlockedByFg, WarpState::FieldRefused,
@@ -2472,14 +2539,16 @@ mod tests {
         assert!(stats(WarpState::CalibratingMouse).status().contains("calibrating mouse"));
         assert!(stats(WarpState::MissingDll).status().contains("nvngx_latewarp.dll"));
         assert!(stats(WarpState::NgxFailed).status().contains("NGX feature 15 failed"));
-        assert!(stats(WarpState::BlockedByFg).status().contains("frame generation"));
+        assert!(stats(WarpState::BlockedByFg).status().contains("FSR/XeSS"));
+        let env_off = OverlayStats { with_fg: false, ..stats(WarpState::BlockedByFg) };
+        assert!(env_off.status().contains("CMAC_FRAME_WARP_WITH_FG=0"));
         let ready_after_warp = OverlayStats { gpu_us: 120, age_ms: 9.5, warp_deg: 0.4, ..stats(WarpState::Ready) };
         assert!(ready_after_warp.status().contains("ready"));
         let warped = OverlayStats { state: WarpState::Active, ..ready_after_warp };
         assert!(warped.status().contains("120 us GPU"));
         // Vodka's F10 status row is 74 columns wide; kept as the limit for F1.
         let widest = OverlayStats { gpu_us: 50_000, age_ms: 100.0, warp_deg: 15.0, ..warped };
-        for s in (0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }) {
+        for s in (0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
             assert!(s.status().chars().count() <= 74, "{}", s.status());
         }
         for v in 0..=8 {

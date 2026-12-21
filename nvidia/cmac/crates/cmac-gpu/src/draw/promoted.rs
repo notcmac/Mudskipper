@@ -270,10 +270,6 @@ pub(super) struct Kept {
     /// each stands for a refresh the list asked for those bytes, or its hold of a copy whose
     /// card buffer is the layer's. And the state's counts of such binds ([`RAWS`]).
     raws: crate::host::FastMap<(u64, u32), u64>,
-    /// 2026-12-19. Where the list copied the bytes of a raw root view that ends before the
-    /// code's reads, with zeros after them (title address, the bytes of the view copied, the
-    /// end of the code's reads): kept and dropped as `raws` is.
-    padded: crate::host::FastMap<(u64, u32, u32), u64>,
     raw_counts: [u64; RAW_COUNTS],
 }
 
@@ -285,7 +281,6 @@ impl Kept {
             self.counts[DROP_WRITE] += self.ranges.len() as u64;
             self.ranges.clear();
             self.raws.clear();
-            self.padded.clear();
         }
     }
 
@@ -305,7 +300,7 @@ impl Kept {
     /// the answers whose bytes meet a change are (2026-12-18).
     fn moved(&mut self, same_list: bool, from: u64, to: u64) {
         let had = self.ranges.len() + self.lying.len();
-        let changes = if same_list && had + self.raws.len() + self.padded.len() != 0 && keep_past_changes() {
+        let changes = if same_list && had + self.raws.len() != 0 && keep_past_changes() {
             crate::descriptor::stage::changes_in(from, to).filter(|c| c.len() <= CHANGES_MOST)
         } else {
             None
@@ -315,13 +310,11 @@ impl Kept {
                 self.ranges.retain(|&range, _| !meets(range, &changes));
                 self.lying.retain(|&range, _| !meets(range, &changes));
                 self.raws.retain(|&range, _| !meets(range, &changes));
-                self.padded.retain(|&(at, len, _), _| !meets((at, len), &changes));
             }
             None => {
                 self.ranges.clear();
                 self.lying.clear();
                 self.raws.clear();
-                self.padded.clear();
             }
         }
         self.counts[if same_list { DROP_CHANGE } else { DROP_SCOPE }] += (had - self.ranges.len() - self.lying.len()) as u64;
@@ -338,7 +331,6 @@ impl Kept {
         self.ranges.clear();
         self.lying.clear();
         self.raws.clear();
-        self.padded.clear();
         self.tell();
     }
 
@@ -406,13 +398,11 @@ fn tell_tables(counts: [u64; 3]) {
 /// 2026-12-18. Binds of buffer views of tables as raw root views
 /// ([`State::bind_promoted_srvs`], `CMAC_PROMOTE_ROOT_SRVS`): all of them; then those bound at
 /// their bytes, and of those the ones a list had kept and the ones of a view shorter than the
-/// code's reads (2026-12-19: its bytes copied with zeros after them, [`RAW_PADDED`]; else bound
-/// in its host copy, where the reads past it read on); then those that read zeros: no record or
-/// a view of nothing, another kind of view, bytes that could not be had, and a host copy that
-/// ends before the code's reads do (2026-12-19: counted also where its bytes were copied with
-/// zeros after them, which then reads only past them as zeros).
+/// code's reads (bound all the same: the reads past it stay in its host copy); then those that
+/// read zeros: no record or a view of nothing, another kind of view, bytes that could not be
+/// had, and a host copy that ends before the code's reads do.
 static RAWS: [AtomicU64; RAW_COUNTS] = [const { AtomicU64::new(0) }; RAW_COUNTS];
-const RAW_COUNTS: usize = 9;
+const RAW_COUNTS: usize = 8;
 const RAW_ALL: usize = 0;
 const RAW_AT: usize = 1;
 const RAW_KEPT: usize = 2;
@@ -421,9 +411,6 @@ const RAW_NULL: usize = 4;
 const RAW_OTHER: usize = 5;
 const RAW_MISSED: usize = 6;
 const RAW_SHORT: usize = 7;
-/// 2026-12-19. Of those shorter than the code's reads (either way): the ones whose bytes
-/// were copied on the card with zeros after them, as the title's view reads them.
-const RAW_PADDED: usize = 8;
 
 /// Adds a state's counts of such binds to the run's, and says the run's each time the binds
 /// pass a doubling from 2^16 on.
@@ -444,7 +431,6 @@ fn tell_raws(counts: [u64; RAW_COUNTS]) {
             other_views = n(RAW_OTHER),
             missed = n(RAW_MISSED),
             copy_shorter_than_reads = n(RAW_SHORT),
-            copied_with_zeros = n(RAW_PADDED),
             "promoted bindings: buffer views bound as raw root views so far"
         );
     }
@@ -879,11 +865,10 @@ impl State {
     /// made on (`crate::descriptor::host::buffer_copy`), brought up to date for the list as
     /// that view's use is ([`super::readable`]), but only as far as the code reads. A root view
     /// has no end, and every read of these views is at an offset fixed in the code, below
-    /// `end`: where the title's view, or its host copy, is shorter than that, the bytes it has
-    /// are copied on the card with zeros after them up to `end` (2026-12-19), as the title's
-    /// view and the unpromoted read read them; only where no such copy can be made is the view
-    /// bound in its host copy (the reads past it read on there) or, if the copy ends before
-    /// them, at the buffer of zeros.
+    /// `end`: where the title's view is shorter than that the view is bound all the same if
+    /// its host copy reaches that far (the reads past the view stay inside the copy and read
+    /// what follows the view there, as the list's form of bytes named by their place reads
+    /// them; the console reads zeros), and reads zeros if the copy ends before them.
     ///
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its promoted root shader
     /// resource views (`promoted_srv_gpu` in `larp-gpu`'s `draw.rs`), after @frizzynero's
@@ -991,56 +976,23 @@ impl State {
         if at != address || copy.offset_in(address).is_none() {
             return Err(RAW_MISSED);
         }
-        // 2026-12-19. The view, or its host copy, ends before the code's reads: the view's
-        // bytes the copy has, then zeros up to the reads' end, copied on the card in the list's
-        // order (`HostList::card_padded`). The title's view reads zeros past its last byte (the
-        // console bounds an untyped view by its records, and the host's view of it, made by
-        // `crate::descriptor::host` on the view's own dwords, by its elements), and that is
-        // what the unpromoted read has. Bound in the copy, the reads past the view read what
-        // follows it there, another object's bytes that change from frame to frame (lit
-        // surfaces shimmered indoors); a copy that ended before them read zeros for all of the
-        // view, its own bytes too.
-        let have = len.min(copy.left(address));
-        if have < end {
-            let short = if len < end { RAW_PAST } else { RAW_SHORT };
-            let padded_key = (address, have as u32, end as u32);
-            if let Some(&gpu) = self.promoted_kept.padded.get(&padded_key) {
-                self.promoted_kept.raw_counts[RAW_KEPT] += 1;
-                self.promoted_kept.raw_counts[short] += 1;
-                return Ok(gpu);
-            }
-            copy.refresh(list, address, have, Ask::sized(Who::TableSrv, have));
-            if let Some(gpu) = list.card_padded(copy, address, have, end) {
-                self.promoted_kept.raw_counts[short] += 1;
-                self.promoted_kept.raw_counts[RAW_PADDED] += 1;
-                // (A buffer object's copy is asked at every use, as below.)
-                if !copy.uploaded() {
-                    self.promoted_kept.padded.insert(padded_key, gpu);
-                }
-                return Ok(gpu);
-            }
-            // (No room on the card for the copy: as before, in the copy where it reaches.)
-            if copy.left(address) < end {
-                return Err(RAW_SHORT);
-            }
-            once!(
-                address = format_args!("{address:#x}"),
-                len,
-                end,
-                "promoted bindings: a raw root view's buffer view is shorter than the code's reads and no copy with zeros \
-                 could be made, which read on in its host copy"
-            );
+        if copy.left(address) < end {
+            return Err(RAW_SHORT);
         }
         let gpu = copy.gpu(address);
         // (The shift is in units of 4 bytes.)
         if gpu & 3 != 0 {
             return Err(RAW_MISSED);
         }
-        // (2026-12-19: as far as the code reads, where that is past the view.)
-        let asked = if len < end { end } else { need };
-        copy.refresh(list, address, asked, Ask::sized(Who::TableSrv, asked));
+        copy.refresh(list, address, need, Ask::sized(Who::TableSrv, need));
         if len < end {
             self.promoted_kept.raw_counts[RAW_PAST] += 1;
+            once!(
+                address = format_args!("{address:#x}"),
+                len,
+                end,
+                "promoted bindings: a raw root view's buffer view is shorter than the code's reads, which read on in its host copy"
+            );
         } else if !copy.uploaded() {
             // (A buffer object's copy is asked at every use: a write lock that opens on the
             // object later in the list is noted by the ask, `Shadow::owned_use`.)
@@ -1252,22 +1204,6 @@ mod tests {
         assert_eq!(dynamic, vec![(heap, 10, 16), (heap, 200, 60)]);
         b.free = (0x2000, 200..260);
         assert_eq!(b.untaken_tail(&mut dynamic), None, "another heap's");
-    }
-
-    // 2026-12-19. Where the list copied a short raw view's bytes with zeros after them is
-    // kept and dropped as the other answers: not past a bind that may write, nor a clear.
-    #[test]
-    fn a_short_raw_views_copy_with_zeros_is_dropped_as_the_other_answers() {
-        let mut kept = Kept::default();
-        kept.bind(false);
-        kept.padded.insert((0x4b9e_5680, 20, 24), 0x9000);
-        kept.bind(true);
-        assert_eq!(kept.padded.get(&(0x4b9e_5680, 20, 24)), Some(&0x9000), "the writing bind reads it");
-        kept.bind(false);
-        assert!(kept.padded.is_empty(), "not past the bind that may write");
-        kept.padded.insert((0x4b9e_5680, 20, 24), 0x9000);
-        kept.clear();
-        assert!(kept.padded.is_empty());
     }
 
     // 2026-12-18. `CMAC_PROMOTE_KEEP_PAST_CHANGES`: a kept answer is dropped by a change of

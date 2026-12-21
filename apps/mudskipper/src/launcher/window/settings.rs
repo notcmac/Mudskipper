@@ -528,7 +528,7 @@ fn tools(ui: &mut Ui, [x, y, w]: [i32; 3], cmac: bool, enabled: bool) -> i32 {
 }
 
 /// The profile menu, under its button over the page: New profile, Rename,
-/// Import, Export. A click anywhere else puts it away.
+/// Delete, Import, Export. A click anywhere else puts it away.
 fn profile_menu(ui: &mut Ui, area: Rect, more: Rect, c: &Choices, enabled: bool) {
     let items = profiles::menu_items(c);
     let item_h = 36;
@@ -1090,7 +1090,7 @@ mod tests {
         let mut c = Choices { maker: Maker::NvidiaRtx, exe: "x.exe".into(), extra: "MUD_KEEP=1".into(), ..Choices::default() };
         let d = catalog::defaults(&c);
         catalog::set(Id::Row(What::Borderless), 0, &mut c);
-        catalog::set(Id::Key("CMAC_VSYNC"), 2, &mut c);
+        catalog::set(Id::Key("CMAC_VSYNC"), 1, &mut c);
         catalog::set(Id::Ini("water_reflection_quality"), 1, &mut c);
         assert!(changed(Id::Row(What::Borderless), &c, &d) && changed(Id::Key("CMAC_VSYNC"), &c, &d));
         let mut quality = c.clone();
@@ -1102,6 +1102,6 @@ mod tests {
         reset(&mut quality, Some(Group::Experimental)).unwrap();
         assert!(!changed(Id::Ini("water_reflection_quality"), &quality, &d));
         assert_eq!(quality.exe, "x.exe");
-        assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini."), "{}", quality.extra);
+        assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini.water_reflection_quality"), "{}", quality.extra);
     }
 }

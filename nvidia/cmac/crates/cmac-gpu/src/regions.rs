@@ -384,6 +384,22 @@ impl OwnedIndex {
         meeting(&self.read().map, at, end).next().is_some()
     }
 
+    /// 2026-12-20. The taken-free gap holding `[address, address + len)`:
+    /// `(lo, hi)` with `lo <= address` and `address + len <= hi`, bounded by
+    /// the taken buffers around it (0 below the first, `usize::MAX` above the
+    /// last); `None` if the range itself touches a taken buffer. From vodka
+    /// 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 294efd7.
+    fn taken_gap(&self, address: usize, len: usize) -> Option<(usize, usize)> {
+        let end = address.saturating_add(len.max(1));
+        let map = &self.read().map;
+        if meeting(map, address, end).any(|r| r.2 == Owner::Taken) {
+            return None;
+        }
+        let lo = map.range(..address).rev().find(|(_, v)| v.1 == Owner::Taken).map(|(_, v)| v.0).unwrap_or(0);
+        let hi = map.range(address..).find(|(_, v)| v.1 == Owner::Taken).map(|(&s, _)| s).unwrap_or(usize::MAX);
+        Some((lo, hi))
+    }
+
     #[inline]
     fn touches_taken(&self, at: usize, len: usize) -> bool {
         let end = at.saturating_add(len.max(1));
@@ -894,6 +910,20 @@ pub(crate) fn touches_owned(at: usize, len: usize) -> bool {
 #[inline]
 pub(crate) fn touches_taken(at: usize, len: usize) -> bool {
     OWNED.touches_taken(at, len)
+}
+
+/// 2026-12-20. The number every ownership change moves (the fast table's
+/// seqlock): sampled before a [`taken_gap`] is looked up and compared at
+/// each reuse of it, so a gap kept across a take or release is not used.
+/// From vodka 0.8.1 (skuza-oss/vodka, GPL-3.0-or-later) 75441f2.
+#[inline]
+pub(crate) fn taken_epoch() -> u64 {
+    OWNED.fast.seq.load(Acquire)
+}
+
+/// [`OwnedIndex::taken_gap`] of the title's index (vodka 0.8.1 294efd7).
+pub(crate) fn taken_gap(address: usize, len: usize) -> Option<(usize, usize)> {
+    OWNED.taken_gap(address, len)
 }
 
 /// Holds off ownership changes during a diagnostic preview of CPU bytes.
@@ -2597,4 +2627,23 @@ mod tests {
             old_dt.as_secs_f64() / new_dt.as_secs_f64(),
         );
     }
+
+#[test]
+fn taken_epoch_advances_and_gaps_are_bounded_by_taken_buffers() {
+    // 2026-12-20, from vodka 0.8.1 75441f2 / 294efd7.
+    let base = usize::MAX - 0x40_0000;
+    let mut epoch = taken_epoch();
+    for start in [base, base + 0x2000] {
+        assert!(take(start, 0x100));
+        assert_ne!(taken_epoch(), epoch);
+        epoch = taken_epoch();
+    }
+    assert_eq!(taken_gap(base + 0x1000, 0x10), Some((base + 0x100, base + 0x2000)));
+    assert_eq!(taken_gap(base + 0x80, 0x10), None);
+    for start in [base, base + 0x2000] {
+        assert!(untake(start));
+        assert_ne!(taken_epoch(), epoch);
+        epoch = taken_epoch();
+    }
+}
 }

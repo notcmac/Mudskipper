@@ -659,6 +659,8 @@ pub(crate) struct Framed {
     /// The host copy it reads, resolved at its making after `stamp` was
     /// taken (as [`Kept::resolved`]).
     resolved: Option<Resolved>,
+    /// As [`Kept::_direct_lease`].
+    _direct_lease: Option<Arc<crate::directslab::DirectLease>>,
     #[cfg(feature = "diagnostics")]
     why: u8,
 }
@@ -1103,6 +1105,10 @@ pub(crate) struct Kept {
     /// outside buffers goes only when nothing holds either,
     /// `crate::shadow::let_go_idle`).
     resolved: Option<Resolved>,
+    /// The packed slab's slice its view names (`crate::directslab`): the
+    /// view may outlive its copy, or find another copy when looked up again
+    /// (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 82200c5; 2026-12-20).
+    _direct_lease: Option<Arc<crate::directslab::DirectLease>>,
     /// Of a texture view: what a use of it finds it to be
     /// (`super::host::TextureUse`), found at its making after `stamp` was
     /// taken and after its host view was made. It stands while the view
@@ -2080,19 +2086,21 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     // With the bytes its raw view begins early by, for the slot's entry in
     // the heap's table of shifts. (The title's own null view: the host's null
     // view of its kind, staged like any other; `Some(None)` below.)
-    let made = write_slot(
-        heap,
-        slot,
-        |at| match super::host::make(&view, at) {
-            Some(made) => Some(Some(made)),
-            None if null => {
-                super::host::null_for(&view, at);
-                Some(None)
-            }
-            None => None,
-        },
-        Option::is_some,
-    );
+    let (made, direct_lease) = crate::directslab::capture_view_lease(|| {
+        write_slot(
+            heap,
+            slot,
+            |at| match super::host::make(&view, at) {
+                Some(made) => Some(Some(made)),
+                None if null => {
+                    super::host::null_for(&view, at);
+                    Some(None)
+                }
+                None => None,
+            },
+            Option::is_some,
+        )
+    });
     let resource = match made {
         Some(Some((resource, shift))) => {
             super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, shift);
@@ -2172,6 +2180,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         stamp,
         met: AtomicBool::new(false),
         resolved,
+        _direct_lease: direct_lease,
         texture,
         used: AtomicU64::new(0),
     }))
@@ -2338,7 +2347,9 @@ impl Mine {
             crate::nullviews::clear();
             crate::nullviews::path(crate::nullviews::PATH_LIST);
         }
-        let Some((resource, shift)) = write_slot(heap, slot, |at| super::host::make(&view, at), Option::is_some) else {
+        let (made, direct_lease) =
+            crate::directslab::capture_view_lease(|| write_slot(heap, slot, |at| super::host::make(&view, at), Option::is_some));
+        let Some((resource, shift)) = made else {
             self.slots.push(slot);
             count(N::Refused + refused_kind(&view));
             return Err(Got::Refused(view));
@@ -2364,6 +2375,7 @@ impl Mine {
             range,
             stamp,
             resolved,
+            _direct_lease: direct_lease,
             #[cfg(feature = "diagnostics")]
             why: crate::nullviews::last(),
         };
@@ -3152,6 +3164,7 @@ mod tests {
             stamp: 0,
             met: AtomicBool::new(false),
             resolved: None,
+            _direct_lease: None,
             texture: None,
             used: AtomicU64::new(0),
         })

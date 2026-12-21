@@ -2062,6 +2062,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 reset,
             };
             let Ok(recorded) = crate::xess::dispatch(xess, list, state, &asked) else {
+                // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 0e53bc9.)
+                crate::dlssfg::missed_upscale(Some(title_list));
                 return;
             };
             code = FFX_OK;
@@ -2087,6 +2089,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         });
         if !ran {
             xess.skipped();
+            crate::dlssfg::missed_upscale(None);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
                 tracing::warn!(

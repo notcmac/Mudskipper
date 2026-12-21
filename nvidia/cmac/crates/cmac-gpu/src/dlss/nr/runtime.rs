@@ -76,12 +76,8 @@ fn workstation_card(model: &[&str]) -> Option<Card> {
             "PRO",
             "500" | "1000" | "2000" | "3000" | "4000" | "4500" | "5000" | "6000",
             "BLACKWELL",
-        ] | [
-            "PRO",
-            "500" | "1000" | "2000" | "3000" | "4000" | "4500" | "5000" | "6000",
-            "BLACKWELL",
-            "GENERATION",
-        ] => Some(Card::Blackwell),
+            tail @ ..,
+        ] if matches!(tail, [] | ["GENERATION"]) => Some(Card::Blackwell),
         _ => None,
     }
 }

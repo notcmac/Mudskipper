@@ -93,7 +93,7 @@ const STEP: u64 = 64 << 10;
 /// 15-38 MB free, about 90 MB back to the texture streamer, the frame rate
 /// unchanged (#5692's figures). No texture or budget is lowered: only where
 /// those chunks lie.
-const FIXED_TILE_HEAP: u64 = 4 << 20;
+pub(crate) const FIXED_TILE_HEAP: u64 = 4 << 20;
 
 /// `CMAC_FIXED_TILE_HEAPS` (default on, as vodka has it with no switch; `0` or
 /// `off`: ray tracing's tiles share the card's buffer heaps, as before):

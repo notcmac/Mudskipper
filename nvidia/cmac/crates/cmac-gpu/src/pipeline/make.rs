@@ -52,6 +52,10 @@ pub(crate) struct Pending {
     /// priority a thread that waits for it raises ([`boost_maker`]).
     maker: AtomicU32,
     made: OnceLock<Option<HostPipeline>>,
+    /// `made` once a first use is counted, for a lone pointer read; a
+    /// shared one's only, which `SHARED` keeps for good (`super::hot_flags_cache`;
+    /// vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 8af762a, 2026-12-20).
+    drawn: super::Published<HostPipeline>,
     /// What identifies it across runs (shader containers and state).
     key: PipelineKey,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -117,6 +121,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
+            drawn: Default::default(),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -142,6 +147,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
+            drawn: Default::default(),
             key: base.key.quad_key(),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -411,6 +417,7 @@ impl Pending {
             // start and at a later make alike; `super::prebind`, from vodka v0.7.7, 2026-12-18.)
             if let Some(p) = made.as_ref() {
                 super::prebind::record(p);
+                index_pipeline_name(&p.name);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -1687,12 +1694,29 @@ fn traces_rays(dxil: &[u8]) -> bool {
 /// Non-blocking peek of `p`'s host pipeline: returns `Some` only if already
 /// made, without queuing, waiting, or updating drop state.
 pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
-    p.made.get()?.as_ref()
+    p.drawn.get().or_else(|| p.made.get())?.as_ref()
 }
 
 /// The host pipeline if it is made (or is made within the frame's budget);
-/// queues it on first use.
+/// queues it on first use. Once made and its first use counted, a shared
+/// one's is read through one pointer (vodka 0.8.1 8af762a, 2026-12-20).
+#[inline(always)]
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    if let Some(made) = p.drawn.get() {
+        return made.as_ref();
+    }
+    let out = first_ready(p);
+    if p.asked.load(Ordering::Relaxed) != u64::MAX
+        && let Some(made) = p.made.get()
+    {
+        // SAFETY: only `shared` enables it; `SHARED` keeps that `Arc` for
+        // good, and a made cell is never emptied.
+        unsafe { p.drawn.publish(made) };
+    }
+    out
+}
+
+fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
     // pipeline/make.rs::ready). Already-used objects can return directly.
     // First use still records history, including for a warmed pipeline.
@@ -2797,10 +2821,33 @@ fn until_made(p: &Pending, left: Duration) {
 /// the same.
 static SHARED: Mutex<Option<HashMap<PipelineKey, Arc<Pending>>>> = Mutex::new(None);
 
+/// 2026-12-20. The names of made pipelines by [`super::pipeline_id`], for a
+/// list's reports: a weak entry keeps the address's identity and no
+/// pipeline. Indexed before the pipeline is published. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) 8af762a.
+static PIPELINE_NAMES: Mutex<Option<HashMap<u64, std::sync::Weak<str>>>> = Mutex::new(None);
+
+fn index_pipeline_name(name: &Arc<str>) {
+    let mut names = PIPELINE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    names.get_or_insert_with(HashMap::new).insert(super::pipeline_id(name), Arc::downgrade(name));
+}
+
+/// A report's lookup: never waits behind a make.
+pub(super) fn pipeline_name(id: u64) -> Option<Arc<str>> {
+    PIPELINE_NAMES.try_lock().ok()?.as_ref()?.get(&id)?.upgrade()
+}
+
 /// The one pipeline with `p`'s key.
-pub(crate) fn shared(p: Pending) -> Arc<Pending> {
+pub(crate) fn shared(mut p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key).or_insert_with(|| Arc::new(p)).clone()
+    shared
+        .get_or_insert_with(HashMap::new)
+        .entry(p.key)
+        .or_insert_with(|| {
+            p.drawn = super::Published::new(super::hot_flags_cache());
+            Arc::new(p)
+        })
+        .clone()
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
@@ -4613,8 +4660,16 @@ fn resolve_asked_workers(
 // vodka v0.7.7 (GPL-3.0-or-later). Both stages and their progress display
 // read the same physical and commit guard. Always let one worker drain.
 fn preparation_limit(logical: usize, ram: Option<u64>, free: Option<u64>, headroom: Option<u64>) -> (usize, usize) {
-    let target = (logical.saturating_mul(3) / 4).clamp(1, 24);
-    let max = target.min(memory_cap(ram));
+    // Every processor before play since 2026-12-20 (the owner: 16 workers on a
+    // 16-thread PC, where three quarters gave 12), and 16 on a 32 GB PC, where
+    // the memory cap gave 12; nothing else runs then, and the waits below
+    // still hold workers back while memory is short.
+    let target = logical.clamp(1, 24);
+    let cap = match ram {
+        Some(gb) if (25..=32).contains(&gb) => 16,
+        _ => memory_cap(ram),
+    };
+    let max = target.min(cap);
     let workers = if waits_critical(1, free, headroom, false) {
         1
     } else if waits_for_phys(2, free, false) {
@@ -4662,12 +4717,14 @@ pub fn preparation_progress(made: u64, of: u64) {
 #[cfg(test)]
 #[test]
 fn preparation_scales_then_yields_under_pressure() {
-    for (logical, expected) in [(1, 1), (6, 4), (8, 6), (16, 12), (64, 24)] {
+    for (logical, expected) in [(1, 1), (6, 6), (8, 8), (16, 16), (64, 24)] {
         assert_eq!(preparation_limit(logical, Some(96), None, None), (expected, expected));
     }
-    assert_eq!(preparation_limit(16, Some(16), None, None), (4, 12));
-    assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 12));
-    assert_eq!(preparation_limit(16, Some(64), None, Some(0)), (1, 12));
+    // The owner's PC: 16 threads, 31 GiB.
+    assert_eq!(preparation_limit(16, Some(31), None, None), (16, 16));
+    assert_eq!(preparation_limit(16, Some(16), None, None), (4, 16));
+    assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 16));
+    assert_eq!(preparation_limit(16, Some(64), None, Some(0)), (1, 16));
 }
 
 /// How many workers make pipelines: three quarters of the logical
