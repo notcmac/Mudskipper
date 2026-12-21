@@ -5,6 +5,8 @@ members = ["crates/*", "apps/*", "xtask"]
 exclude = ["tests/fixtures"]
 
 [workspace.package]
+# 2.1.1 since 2026-12-21 (the owner: "when done push and release 2.1.1 hotfix"): the ultrawide pause map and the
+# blocks in ray traced lamp shadows, NVIDIA engine.
 # 2.1.0 since 2026-12-19 (the owner: "update it all to 2.1"): vodka 0.8.0 and 0.8.1's engine and launcher
 # ports, the tequila and vodka-rdna fixes, card-by-card recommended settings and the new Saves page.
 # 2.0.0 since 2026-12-18 evening (the owner: "let's go 2.0 ... change all the launchers to 2.0"): the AMD
@@ -30,7 +32,7 @@ exclude = ["tests/fixtures"]
 # engine, the clothing and hitch fixes, newest cmac, MiniXS and vodka). 1.3.0 since 2026-12-10 (CMAC on AMD
 # cards, the Info tab, the best-settings sheet); the launcher shows v1.3. (1.1.1 since 2026-12-08 evening: "release 1.1.1", cmac's newest
 # code, the RAM and shader heap fixes; 1.1.0 earlier that day: "release 1.1"; 1.0.0 before: "change launcher to v1.0".)
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
