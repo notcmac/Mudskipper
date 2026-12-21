@@ -27,15 +27,15 @@
 
 ## What's new in 2.1
 
-- **Recommended settings for your card.** The launcher reads your graphics card and its memory and suggests the settings that suit it, card by card. Nothing changes until you press Apply.
-- **New launcher features:** a Max FPS preset with Undo, a PS5 Pro console profile, Trim to fit under the video memory meter, a Detail distance setting, two new skins, a clearer Saves page with your backups, and a check for ray tracing turned off in NVIDIA's driver.
-- **No freezes for pipelines in the game.** Play prepares every pipeline first, and one press of Play goes from shaders to pipelines to the game.
-- **New for RTX cards:** DLSS Ray Reconstruction and Reflex 2 Frame Warp; and Intel XeSS as an upscaler on every card.
-- **Fewer stutters on 32 GB PCs:** NVIDIA's shader cache no longer fills the memory while the game loads.
-- **Engine fixes from the open-source projects for this title** (vodka 0.8, tequila, vodka-rdna): fixes for square blocks from shared video memory and for flashing pedestrians, less video memory on 8 GB cards, steadier texture streaming on 8 to 12 GB cards, and faster play on 4-core processors.
+- **Built on the 2.0 NVIDIA engine,** the fastest in our tests, with the newer engine work on top: smarter video memory use, faster texture streaming, lighter processor work per frame, smoother frame generation and new optimised shaders.
+- **A CMAC profile,** tuned settings that look like the console and run well, now the default. Plus Max FPS, Performance, Balanced and Quality presets with Undo, and a PS5 Pro console profile.
+- **New for RTX cards:** DLSS Ray Reconstruction, Reflex 2 Frame Warp and DLSS 5; Intel XeSS as an upscaler; MFG Unlocker and DLSS INT8 support.
+- **Faster first start:** shaders and pipelines are prepared with every processor thread, and everything is ready before the game opens.
+- **Fixes:** no square blocks in shadows on RTX 40 and 50 cards, no blocky light under UV lamps, no dark open water, and DualSense triggers always on.
+- **Launcher:** recommended settings for your card, Trim to fit under the video memory meter, delete saved profiles, a component check and first-run note on Play, no more Auto settings, a smooth progress bar and two new skins.
 
 Full list: [release notes for 2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
-### How fast
+## How fast
 
 Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, same settings, recorded with MSI Afterburner over five to six minutes:
 
@@ -84,8 +84,8 @@ Mudskipper's own engine, built for Radeon cards:
 </p>
 
 - **Ready Check** looks over your PC for the usual causes of crashes and low frame rates (driver, page file, shader cache, Windows settings). It explains what it found and offers a fix, changes nothing until you say so, and anything it changes can be undone.
-- **Prep and play** prepares every shader before the game opens, with a realistic time left for your PC.
-- **Settings** with search, presets and profiles, and a meter for how much video memory the game gets. Each engine shows only the settings it uses.
+- **Prep and play** prepares every shader and pipeline before the game opens, with one progress bar for all of it.
+- **Settings** with search, presets and profiles you can save, rename and delete, and a meter for how much video memory the game gets. Each engine shows only the settings it uses.
 - **Saves** are backed up before every Play (the newest 10 are kept). Import a save or start fresh in a click.
 - **Mods**: turn VISE, its plugins and scripts on or off. `.dll` and `.asi` mods in a `mods` folder load with the game.
 - **Console and bug reports**: watch the game's live output, and make a bug report zip with your Windows user and computer names taken out.
@@ -128,6 +128,7 @@ Running the setup again updates or repairs your install. Your saves, settings an
 ### Extra settings
 
 Engine switches go in the text box at the bottom of **Settings > Advanced**, as `NAME=value`, separated by `; ` (for example `MUD_SKIP_INTRO=1`). Every switch of both engines is listed in [docs/parity-matrix.md](docs/parity-matrix.md), explained in [docs/reference.md](docs/reference.md) (AMD) and [nvidia/cmac/docs/environment-variables.md](nvidia/cmac/docs/environment-variables.md) (NVIDIA).
+
 ## Keys in the game
 
 | Key | What it does |
@@ -156,6 +157,7 @@ Engine switches go in the text box at the bottom of **Settings > Advanced**, as 
 | Low frame rate | Pick a faster upscaler setting (DLSS or FSR Balanced) or lower ray tracing. Your card's best settings are in `BEST-SETTINGS.txt`. |
 
 To report a bug, press `F4` when it happens, make the launcher's bug report (**Settings**, **Console**, **Bug report**: a zip on your Desktop), and attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose). What each crash code means: [docs/crash-guide.md](docs/crash-guide.md). For quick help, ask on [Discord](https://discord.com/invite/UjhwgXUuue).
+
 ## Build it yourself
 
 You can build `mudskipper.exe` from this repository yourself. You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`) and Visual Studio Build Tools with "Desktop development with C++".
