@@ -168,7 +168,7 @@ pub use lower::promote::{
     PROMOTED_CBV_BASE, PROMOTED_SHAPE_RAW, PROMOTED_TABLE_SPACE, ROOT_SIGNATURE_DWORDS, USER_PROMOTED_ROWS, USER_PROMOTED_SHIFTS,
     promote_bindings_enabled, promote_bindings_switch, promote_rows_enabled, root_dwords_of, stage_root_cap, with_promotion,
     with_rows, with_table_views, promote_room_enabled, with_room, BUNDLE_MOST, PROMOTED_BUNDLED, promote_bundle_enabled, table_view_dwords, with_bundle,
-    PROMOTED_SRV_BASE, PROMOTED_SRVS_MOST, promote_root_srvs_enabled, with_root_srvs,
+    PROMOTED_SRV_BASE, PROMOTED_SRVS_MOST, promote_root_srvs_enabled, with_root_srvs, UNPROMOTED,
 };
 
 thread_local! {
