@@ -1526,7 +1526,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                     } else {
                         None
                     };
-                    let legacy = legacy_ui_size(active);
+                    let legacy = legacy_ui_size(active.or(cmac_core::ULTRAWIDE_UI.get().copied()));
                     write(block, 0x63C, Kind::U32, f64::from(legacy.0));
                     write(block, 0x640, Kind::U32, f64::from(legacy.1));
                 }
@@ -1927,7 +1927,9 @@ unsafe fn hand_over(manager: usize) {
 }
 
 /// Resolves the legacy UI surface size (`+0x63C/+0x640`) for sub-4K outputs.
-/// Only uses a virtual HUD layout when `ultrawide_output` actually installed one;
+/// Only uses a virtual HUD layout when `ultrawide_output` actually installed one,
+/// or the interface size of VI-Ultrawide's edits when they are in
+/// (`cmac_core::ULTRAWIDE_UI`, whose pause map is drawn to that size);
 /// standard sub-4K Series X/S outputs (`2560x1440`, `1920x1080`, `1664x936`, `1280x720`)
 /// use `(3840, 2160)` to match the patched UI memory pool.
 fn legacy_ui_size(active_virtual: Option<(u32, u32)>) -> (u32, u32) {

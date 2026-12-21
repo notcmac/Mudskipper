@@ -24,7 +24,7 @@
 #[allow(clippy::all)]
 mod patches;
 
-pub use patches::{HUD_MEM, PAGES_MEM, Patch, Plan, Read, Refused, plan};
+pub use patches::{HUD_MEM, PAGES_MEM, Patch, Plan, Read, Refused, plan, ui_size};
 
 /// What is asked of the edits.
 #[derive(Debug, Clone, Default, PartialEq)]
