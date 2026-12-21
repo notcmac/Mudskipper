@@ -505,7 +505,19 @@ fn hud_k(o: &Options) -> Option<f64> {
     // 4K proportions (ui_scale), then hud_scale on top: 0.8 = 20% smaller. The UI target
     // can't be wider or taller than 16384 (the largest 2D texture), so very wide screens get a slightly larger UI.
     let k = (ui_scale(rx, ry) / o.hud_scale.unwrap_or(1.0)).min(16384.0 / rx.max(ry) as f64);
-    ((k - 1.0).abs() > 1e-3).then_some(k)
+    if (k - 1.0).abs() > 1e-3 {
+        return Some(k);
+    }
+    // VI-Ultrawide v0.1.11 (b97f616): at a size 2160 high that is not 16:9 (5120x2160) the UI needed no scale, and the
+    // pause map's cursor ring drifted to the right. 1% smaller takes the scaled path, which keeps the ring centred.
+    (rx as u64 * 9 != ry as u64 * 16).then_some(1.01)
+}
+
+/// The size the UI is laid out at when the edits scale it: the output's times [`hud_k`]. `None`: not scaled.
+pub fn ui_size(o: &Options) -> Option<(u32, u32)> {
+    let (w, h) = o.res?;
+    let r = |v: f64| v.round() as u32;
+    hud_k(o).map(|k| (r(w as f64 * k), r(h as f64 * k)))
 }
 
 /// Tiny assembler: bytes at RVA `at`, rel32 to RVAs or to labels resolved by `done`.
@@ -556,16 +568,14 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize) -> (Vec<u8>, Vec<Patch>) {
     a.b("58c3").l("chk_y").b("58c3");
     // HUD_UPDATE entry: hud/minimap wrappers run the original with this thread's id in a free slot.
     let upd = "5657534883ec30";
-    // Pause map overlays (see pause_map) were given the target map size ((w, h) on Series X, (3840, 2160) on CNF
-    // Series S) before their movie existed: while the movie viewport (movie +0xa8, ints) is still the scaled size,
-    // flag the viewport for re-apply (+0xcc |= 0x40).
+    // Pause map overlays (see pause_map) were given the target map size ((w, h), Series X only) before their movie
+    // existed: while the movie viewport (movie +0xa8, ints) is still the scaled size, flag the viewport for re-apply
+    // (+0xcc |= 0x40).
     let (sw, sh) = (r(w as f64 * k), r(h as f64 * k));
     let pair = |x: u32, y: u32| (x as f32).to_bits() as u64 | ((y as f32).to_bits() as u64) << 32;
     a.l("upd").b("4c8b91a0000000").b("49bb").c.extend(pair(w, h).to_le_bytes());
-    a.cmp0(SERIES_S_UI).j("0f84", "upd_chk")
-        .cmp_b(SETTINGS_APPLY, 0x41).j("0f84", "upd_hash")
-        .b("49bb").c.extend(pair(3840, 2160).to_le_bytes());
-    a.l("upd_chk").b("4d39da").j("0f85", "upd_hash") // mov r10, [rcx+0xa0]; cmp r10, r11; jne
+    a.cmp0(SERIES_S_UI).j("0f85", "upd_hash")
+        .b("4d39da").j("0f85", "upd_hash") // mov r10, [rcx+0xa0]; cmp r10, r11; jne
         .b("4c8b91c0000000").b("4d85d2").j("0f84", "upd_hash").b("49bb").c.extend((sw as u64 | (sh as u64) << 32).to_le_bytes());
     a.b("4d399aa8000000").j("0f85", "upd_hash").b("8089cc00000040"); // cmp [movie+0xa8], (sw, sh) ints; jne; or byte [rcx+0xcc], 0x40
     a.l("upd_hash").hud_hash(true, "upd_hud", "upd_orig")
@@ -630,11 +640,16 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize) -> (Vec<u8>, Vec<Patch>) {
 // (map zoomed about the top-left, player at K x the centre). Fix: the camera window and the overlay movies get the
 // native size when they were handed the scaled UI size, and the cursor keeps its UI position in 16:9-stage px (+0x140
 // of the cursor, which the ring's UI binding reads) while every game reader of it gets camera (native) px.
-/// Set on Series S, where the UI (pause map included) is drawn into its own plane: UI-sized, scaled to the screen.
+/// Set on Series S, and on Series X at an output chosen below 4K, where the UI (pause map included) is drawn into its
+/// own plane: UI-sized, scaled to the screen. The map keeps the UI size there.
+///
+/// VI-Ultrawide v0.1.9 took the map to 3840x2160 instead where `frame_settings_mgr_apply` (+0x1d70c40) is detoured, as
+/// a sign of a fork that forces a 3840x2160 UI. The CMAC Engine detours it only to write its settings in, so with
+/// Ultrawide on the map got a 3840 wide window in a 5160 wide plane: at 3440x1440 the terrain stopped at 74% of the
+/// screen and its last column was smeared over the rest (a player's RTX 4070 Ti, 2026-12-21; VI-Ultrawide's issues 12
+/// and 21). That test is gone, and the plane is asked for at the UI's size (`cmac_core::ULTRAWIDE_UI`), after
+/// skuza-oss/vodka PR 2510 and DavidAlexIlie's PR 1794 (GPL-3.0-or-later).
 const SERIES_S_UI: usize = 0xA9438F4;
-/// `frame_settings_mgr_apply` (stock prologue `41 57`: push r15). Forks like CNF detour it to force `uiResolution` to
-/// 3840x2160 on Series S, in which case the pause map overlays project in 3840x2160 instead of the scaled UI size.
-const SETTINGS_APPLY: usize = 0x1D70C40;
 const MAP_CAM: (usize, &str) = (0xACA563, "c4e36921c310"); // vinsertps xmm0, xmm2, xmm3, 0x10: SetWindow (w, h)
 const MAP_OVERLAYS: (usize, &str) = (0x2A60E7D, "c4e34121f610"); // vinsertps xmm6, xmm7, xmm6, 0x10: overlay size
 const MAP_WINDOW: (usize, &str) = (0x1833EA0, "5657534883ec50"); // map window from the UI size (pause map) or constants
@@ -677,21 +692,15 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
         j.resize(bytes.len() / 2, 0x90);
         p.push((site, hex(bytes), j));
     };
-    // The original vinsertps, then xmm0 / xmm6 low pair (sw, sh) -> (w, h) on Series X; on Series S keep (sw, sh)
-    // unless the fork detoured SETTINGS_APPLY to force 3840x2160 (CNF), in which case map to (3840, 2160).
-    for (site, x, sx, set, done) in [
-        (MAP_CAM, 0, "cam_s", "cam_set", "cam_done"),
-        (MAP_OVERLAYS, 6, "ovl_s", "ovl_set", "ovl_done"),
-    ] {
+    // The original vinsertps, then xmm0 / xmm6 low pair (sw, sh) -> (w, h) on Series X; on Series S keep (sw, sh).
+    for (site, x, done) in [(MAP_CAM, 0, "cam_done"), (MAP_OVERLAYS, 6, "ovl_done")] {
         hook(a, site);
         a.b(site.1).b("9c5051").b(if x == 0 { "c4e1f97ec0" } else { "c4e1f97ef0" }) // pushfq; push rax; push rcx; vmovq rax, xmm
             .b("48b9").c.extend(pair(sw, sh).to_le_bytes());
         a.b("4839c8").j("0f85", done) // cmp rax, rcx; jne done
-            .cmp0(SERIES_S_UI).j("0f85", sx)
+            .cmp0(SERIES_S_UI).j("0f85", done)
             .b("48b8").c.extend(pair(w, h).to_le_bytes());
-        a.j("e9", set).l(sx).cmp_b(SETTINGS_APPLY, 0x41).j("0f84", done)
-            .b("48b8").c.extend(pair(3840, 2160).to_le_bytes());
-        a.l(set).b(if x == 0 { "c4e3f922c000" } else { "c4e3c922f000" }).l(done).b("59589d").b("e9").to(site.0 + site.1.len() / 2);
+        a.b(if x == 0 { "c4e3f922c000" } else { "c4e3c922f000" }).l(done).b("59589d").b("e9").to(site.0 + site.1.len() / 2);
     }
     // Store: UI px -> 16:9-stage px (3840x2160, shown at scale s and offset o). Map renderer and readers: stage px -> camera px.
     hook(a, CURSOR_X);
@@ -699,23 +708,19 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
     hook(a, CURSOR_Y);
     a.b("c5fa104b04").j("c5f25c0d", "map_oy").j("c5f2590d", "map_is").b("e9").to(CURSOR_Y.0 + 5);
     hook(a, CURSOR_DRAW);
-    // Camera px = stage px + offset, times (w/sw, h/sh) on Series X; on Series S keep UI px unless CNF forced 3840x2160.
-    a.b("c5fb1006").j("c5f85905", "map_s").j("c5f85805", "map_o").b("9c").cmp0(SERIES_S_UI).j("0f85", "draw_s")
-        .j("c5f85905", "map_f").j("e9", "draw_done")
-        .l("draw_s").cmp_b(SETTINGS_APPLY, 0x41).j("0f84", "draw_done").j("c5f85905", "map_fs")
+    // Camera px = stage px + offset, times (w/sw, h/sh) on Series X; on Series S keep UI px.
+    a.b("c5fb1006").j("c5f85905", "map_s").j("c5f85805", "map_o").b("9c").cmp0(SERIES_S_UI).j("0f85", "draw_done")
+        .j("c5f85905", "map_f")
         .l("draw_done").b("9d").b("488d542440c5f82902").b("e9").to(CURSOR_DRAW.0 + 13);
-    const READ_S: [(&str, &str); 5] = [
-        ("rd_s0", "rd_d0"), ("rd_s1", "rd_d1"), ("rd_s2", "rd_d2"), ("rd_s3", "rd_d3"), ("rd_s4", "rd_d4"),
-    ];
+    const READ_DONE: [&str; 5] = ["rd_d0", "rd_d1", "rd_d2", "rd_d3", "rd_d4"];
     for (i, (site, bytes, x, cam)) in CURSOR_READS.into_iter().enumerate() {
         hook(a, (site, bytes));
         a.b(bytes).j(if x == 0 { "c5f85905" } else { "c5c85935" }, "map_s").j(if x == 0 { "c5f85805" } else { "c5c85835" }, "map_o");
         if cam {
             let mul = if x == 0 { "c5f85905" } else { "c5c85935" };
-            a.b("9c").cmp0(SERIES_S_UI).j("0f85", READ_S[i].0)
-                .j(mul, "map_f").j("e9", READ_S[i].1)
-                .l(READ_S[i].0).cmp_b(SETTINGS_APPLY, 0x41).j("0f84", READ_S[i].1).j(mul, "map_fs")
-                .l(READ_S[i].1).b("9d");
+            a.b("9c").cmp0(SERIES_S_UI).j("0f85", READ_DONE[i])
+                .j(mul, "map_f")
+                .l(READ_DONE[i]).b("9d");
         }
         a.b("e9").to(site + 8);
     }
@@ -727,10 +732,7 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
         .b("4c8b93349a0100").b("49bb").c.extend(pair(sw, sh).to_le_bytes()); // mov r10, [rbx+0x19a34]; mov r11, (sw, sh)
     a.b("4d39da").j("0f85", "mw_done") // cmp r10, r11; jne done
         .b("48ba").c.extend(pair(w, h).to_le_bytes());
-    a.cmp0(SERIES_S_UI).j("0f84", "mw_set")
-        .cmp_b(SETTINGS_APPLY, 0x41).j("0f84", "mw_done")
-        .b("48ba").c.extend(pair(3840, 2160).to_le_bytes());
-    a.l("mw_set");
+    a.cmp0(SERIES_S_UI).j("0f85", "mw_done");
     for (off, next) in [("28990100", "mw_n1"), ("80990100", "mw_done")] {
         a.b("488b8b").b(off).b("4885c9").j("0f84", next) // mov rcx, [rbx+0x198f0+0x38 / 0x90]; test rcx, rcx; jz
             .b("4c3999a0000000").j("0f85", next) // cmp [rcx+0xa0], r11; jne
@@ -747,8 +749,6 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
     a.c.extend([0; 8]);
     a.l("map_f");
     for v in [w as f64 / sw as f64, h as f64 / sh as f64, 1.0, 1.0] { a.c.extend(f32b(v)); }
-    a.l("map_fs");
-    for v in [3840.0 / sw as f64, 2160.0 / sh as f64, 1.0, 1.0] { a.c.extend(f32b(v)); }
     // Below 16:9 (or a UI under 2160 high) the stage is shown smaller than 3840x2160: the cursor ring sat at s x its spot.
     let s = (sw as f64).min(sh as f64 * 16.0 / 9.0) / 3840.0;
     a.l("map_s");
@@ -1042,6 +1042,27 @@ mod tests {
         // in-place edits, not hooks
         let cam = |a: &usize| MAP_CAM_SIZE.iter().any(|m| m.0 == *a) || HUD_DEPTH.iter().any(|d| d.0 == *a);
         assert!(p.iter().all(|(a, old, new)| old.len() == new.len() && *a < at && (cam(a) || new[0] == 0xe9)));
+    }
+
+    /// The pause map's stubs hold two sizes, the output's and the UI's, and never the 3840x2160 of a fork that
+    /// forces it: that window was 74% of the map at 3440x1440 (2026-12-21).
+    #[test]
+    fn the_pause_map_is_never_cut_to_a_16_9_window() {
+        let pair = |w: u32, h: u32| [(w as f32).to_le_bytes(), (h as f32).to_le_bytes()].concat();
+        for (w, h, ui) in [(3440, 1440, (5160, 2160)), (2560, 1080, (5120, 2160)), (5120, 1440, (7680, 2160))] {
+            let o = options((w, h), None, false);
+            assert_eq!(ui_size(&o), Some(ui));
+            let (c, _) = hud_stubs(w, h, hud_k(&o).unwrap(), 0xB100000);
+            let has = |size: &[u8]| c.windows(8).any(|b| b == size);
+            assert!(has(&pair(w, h)) && has(&pair(ui.0, ui.1)) && !has(&pair(3840, 2160)), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_wide_output_2160_high_takes_the_scaled_ui() {
+        let k = |res| hud_k(&options(res, None, false));
+        assert_eq!((k((5120, 2160)), k((3840, 2160)), k((7680, 4320))), (Some(1.01), None, None));
+        assert_eq!(k((3440, 1440)), Some(1.5));
     }
 
     #[test]

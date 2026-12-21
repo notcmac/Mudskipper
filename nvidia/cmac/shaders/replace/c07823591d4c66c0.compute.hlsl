@@ -1586,7 +1586,10 @@ void comp_main()
     {
         _5311 = xch[_5307];
     }
-    precise float _5349 = asfloat(_5311) + asfloat(_5305);
+    // The nine samples' average (skuza-oss/vodka 951bb66, by Zedjones in its PR 4057, GPL-3.0-or-later;
+    // 2026-12-21): the sum reached 9 where the 6 bits below hold 0..1, and ran over into the bits beside
+    // them: blocks in the shadows of lamps with ray traced local shadows above Low.
+    precise float _5349 = (asfloat(_5311) + asfloat(_5305)) * (1.0f / 9.0f);
     uint _5351 = _4915 ? asuint(_5349) : _4854;
     precise float _5357 = 0.5f + asfloat(_1103 ? (_4852 ? _1077 : (_1103 ? asuint((_4839 || (_4845 == 0.0f)) ? 0.0f : _4846) : _4805)) : _4805);
     uint _5371 = _1103 ? ((_926 ? false : (0.0f == asfloat(_4826))) ? 0u : (_1103 ? uint(asfloat(_1103 ? asuint(_5357) : _5351)) : _5351)) : _5351;

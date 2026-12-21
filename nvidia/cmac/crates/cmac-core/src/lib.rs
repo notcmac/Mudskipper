@@ -21,3 +21,8 @@ pub use policy::{PolicyError, ensure_outside_repo};
 
 /// Native ultrawide output selected and verified by the runner before GPU startup.
 pub static NATIVE_OUTPUT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// The size VI-Ultrawide's edits lay the interface out at, set once they are
+/// all written (`apps/cmac` `ultrawide`): the size the title's interface plane
+/// is asked for at an output below 4K, which its pause map is drawn to.
+pub static ULTRAWIDE_UI: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();

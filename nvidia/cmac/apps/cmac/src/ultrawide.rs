@@ -169,6 +169,9 @@ pub unsafe fn apply(base: usize, size: usize, res: (u32, u32)) -> anyhow::Result
             .map_err(|e| anyhow::anyhow!("ultrawide: the edit at title+{at:#x} was not written ({e}); the title is part edited and is not started"))?;
     }
     if plan.left_out.is_empty() {
+        if let Some(ui) = cmac_ultrawide::ui_size(&o) {
+            let _ = cmac_core::ULTRAWIDE_UI.set(ui);
+        }
         println!("ultrawide      game {}: {} edits written for {}x{}", plan.version, plan.patches.len(), res.0, res.1);
     } else {
         println!(
