@@ -103,6 +103,19 @@ pub fn translates(container: &[u8]) -> bool {
     !["vertex", "pixel", "compute", "mesh"].iter().any(|stage| crate::shader_replace::has(hash, stage))
 }
 
+/// 2026-12-21. Whether the program of `container` is one of the two sun-tile compute
+/// programs that keep their form without promoted bindings
+/// (`cmac_shader::emit::UNPROMOTED`): promoted, they draw black 16x16 blocks in the sun's
+/// shadows (vodka #2122, #2171; seen on RTX 40 cards). vodka guards them in its layer
+/// (`sun_tile_lean_compute_guard`), not in the translator kept here, so the caller has to.
+pub(crate) fn keeps_unpromoted(container: &[u8]) -> bool {
+    kept_unpromoted(&blake3::hash(container).to_hex()[..16])
+}
+
+fn kept_unpromoted(hash: &str) -> bool {
+    u64::from_str_radix(hash, 16).is_ok_and(|h| cmac_shader::emit::UNPROMOTED.contains(&h))
+}
+
 /// Gives vodka's translator the host as this tree's translator has it: the vendor once, the
 /// wave size and the view heap's limits whenever they differ (they are set when the host and
 /// its view heap are made, which is before any translation).
@@ -496,6 +509,16 @@ pub fn offline(container: &[u8]) -> Result<Vec<Offline>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_sun_tile_programs_and_no_other_keep_their_unpromoted_form() {
+        for hash in ["2f03a2df10503cef", "9991e29feaa26e3e"] {
+            assert!(kept_unpromoted(hash), "{hash}");
+        }
+        for hash in ["191ecaed66eea3b1", "67353810417f6c19", "0000000000000000", ""] {
+            assert!(!kept_unpromoted(hash), "{hash}");
+        }
+    }
 
     #[test]
     fn what_the_record_has_no_place_for_reads_back_from_an_entry() {
