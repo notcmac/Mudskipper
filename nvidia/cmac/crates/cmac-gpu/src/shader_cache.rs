@@ -292,6 +292,14 @@ pub(crate) fn vodka_strips(container: &[u8]) -> Strips {
 /// effects left out, the rules by hash and the diagnostics mark that go into the entry's key
 /// are that translator's own (vodka's `shader_cache::translation`).
 fn vodka_translation(container: &[u8], quad_masked: bool, unpromoted: bool) -> Result<HostShader, String> {
+    // 2026-12-21. The two sun-tile programs never take the promoted form (black blocks in the
+    // sun's shadows). An entry of another name, so none cached before is read again.
+    let guarded = crate::vodka077::keeps_unpromoted(container);
+    if guarded {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("sun-tile guard active: the two sun shadow programs use unpromoted bindings"));
+    }
+    let unpromoted = unpromoted || guarded;
     let id = match (quad_masked, unpromoted) {
         (false, false) => "vodka077.dxil",
         (true, false) => "vodka077-quad-mask.dxil",
