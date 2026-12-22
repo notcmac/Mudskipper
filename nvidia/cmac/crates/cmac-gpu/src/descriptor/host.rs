@@ -681,7 +681,13 @@ pub(crate) fn probe_view_limit() {
             made.map(drop)
         };
         let missing_wide_variants = crate::shader_replace::missing_wide_variants();
-        let (views, uncapped_probe_hresult) = if missing_wide_variants == 0 {
+        // 2026-12-22 (one engine for both makers): `CMAC_VIEW_HEAP`. An AMD card holds
+        // [`PORTABLE_VIEWS`] unless `uncapped` is asked, as larp-amd (45cc4f6), MiniXS (4997a46:
+        // "a black picture on RDNA 3") and upstream's AMD release all cap it; the 2M heap was live
+        // in both 2026-12-11 AMD losses. Any other card keeps the probe (NVIDIA's driver refuses
+        // the larger heap, so it holds 1,000,000 as before) unless `portable` is asked.
+        let wants_uncapped = view_heap_uncapped(host.is_amd(), std::env::var("CMAC_VIEW_HEAP").ok().as_deref());
+        let (views, uncapped_probe_hresult) = if wants_uncapped && missing_wide_variants == 0 {
             match fits(UNCAPPED_VIEWS) {
                 Ok(()) => (UNCAPPED_VIEWS, None),
                 Err(error) => (PORTABLE_VIEWS, Some(error.code())),
@@ -692,6 +698,7 @@ pub(crate) fn probe_view_limit() {
         tracing::info!(
             views,
             missing_wide_variants,
+            asked = if wants_uncapped { "uncapped" } else { "portable" },
             uncapped_probe_hresult = ?uncapped_probe_hresult,
             "host view heaps: hold {views} views, view indices are clamped to the null slot at the end from the first \
              shader on"
@@ -705,6 +712,29 @@ pub(crate) fn probe_view_limit() {
         );
         cmac_shader::emit::set_view_title_limit(end);
     });
+}
+
+/// Whether the host view heaps may take [`UNCAPPED_VIEWS`] (still probed) on a card that is AMD's
+/// or not (`amd`) with `CMAC_VIEW_HEAP` as `value`: `uncapped` yes, `portable` no, else (unset or
+/// another word) not on AMD and yes elsewhere (2026-12-22).
+fn view_heap_uncapped(amd: bool, value: Option<&str>) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("uncapped") => true,
+        Some("portable") => false,
+        _ => !amd,
+    }
+}
+
+/// The view heap is portable on AMD unless asked, and as before elsewhere (2026-12-22).
+#[cfg(test)]
+#[test]
+fn an_amd_card_holds_the_portable_view_heap_unless_asked() {
+    assert!(!view_heap_uncapped(true, None));
+    assert!(!view_heap_uncapped(true, Some("portable")));
+    assert!(view_heap_uncapped(true, Some(" Uncapped ")));
+    assert!(view_heap_uncapped(false, None));
+    assert!(view_heap_uncapped(false, Some("other")));
+    assert!(!view_heap_uncapped(false, Some("portable")));
 }
 
 /// The dynamic slots of a view heap: single slots a list takes for a constant view or a view that is not
