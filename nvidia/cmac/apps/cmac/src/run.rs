@@ -46,6 +46,18 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    // The black box (Mudskipper's recorder, one session file a run in
+    // `%LOCALAPPDATA%\mudskipper\blackbox`; `MUD_BB=0` turns it off;
+    // 2026-12-22): from here on, on runs that play the title only.
+    if execute {
+        let profile = if cfg!(feature = "diagnostics") { "diag" } else if cfg!(debug_assertions) { "debug" } else { "release" };
+        let ours = format!("cmac {} ({}) {profile}", crate::header::build_name(), crate::header::commit());
+        cmac_gpu::blackbox::start(&cmac_gpu::blackbox::RunInfo {
+            build: &ours,
+            game_hash: &hash,
+            game_build: build.map_or("unknown", |b| b.label),
+        });
+    }
 
     let title_dir = title_dir(exe);
     // A missing manifest leaves id 0 and no storage quota.
@@ -478,6 +490,8 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     drop(_title_watchdog);
     println!("title exited with {code}");
+    // The black box's last second and the run's report (2026-12-22).
+    cmac_gpu::blackbox::stop();
     Ok(())
 }
 

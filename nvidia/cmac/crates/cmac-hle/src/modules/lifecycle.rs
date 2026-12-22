@@ -581,6 +581,8 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // The black box written out with its report before the process ends (2026-12-22).
+    cmac_gpu::blackbox::stop();
     crate::playtime::checkpoint();
     // Release any stiff DualSense triggers and stop pad rumble before terminating.
     super::gameinput::shutdown();

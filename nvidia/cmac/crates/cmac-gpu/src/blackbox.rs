@@ -1,0 +1,498 @@
+//! The black box in the CMAC Engine (2026-12-22, one engine for both card
+//! makers): Mudskipper's always-on recorder (`mudskipper-blackbox`,
+//! `docs/blackbox.md`) fed from the counters this engine already keeps, so
+//! nothing is timed twice. Started once at the run's start ([`start`], from
+//! `apps/cmac` `run`), one frame record a title present ([`frame`], from the
+//! host's frame meter, beside the F2 recording's), F4 marks ([`mark_f4`]),
+//! stopped at the end with its HTML report ([`stop`]). The same session files
+//! (`%LOCALAPPDATA%\mudskipper\blackbox\session-*.bb`), columns, event codes
+//! and switches (`MUD_BB`, `MUD_BB_MB`, `MUD_BB_DISK_MB`, `MUD_BB_SYNC`,
+//! `MUD_BB_LOG_TARGETS`) as Mudskipper's AMD engine, so `mudskipper report`
+//! and the test scripts read either engine's runs.
+//!
+//! Where the columns come from (the F2 recording's own sources):
+//! - frame time: the time between the title's presents, taken here;
+//! - card time: the frame less the card's idle time (`host::frame_clocks`,
+//!   the card clock), as the F2 recording's `card` figure;
+//! - submit and line time: the submitting thread's preparing and waiting
+//!   (`host::frame_clocks`), the F2 recording's `submit` figure;
+//! - draws and dispatches (`draw::drawn`, `draw::dispatched`), presents
+//!   (`overlay::perf::presents`), pipelines made (`pipeline::host_counts`);
+//! - the card's memory as the host's memory look last read it
+//!   ([`note_video_memory`]), the process's RAM once a second on `mud-bb`.
+//!
+//! Each frame costs a handful of atomic loads and one ring write; the lock
+//! taken is this module's own and only the present path takes it.
+
+use mudskipper_blackbox::{self as bb, Col, FrameRec, flags};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Instant;
+
+/// What the run knows of itself at its start (`apps/cmac` `run`).
+pub struct RunInfo<'a> {
+    /// Our build (version and profile).
+    pub build: &'a str,
+    /// The game program's hash and its build's name (`unknown` where not known).
+    pub game_hash: &'a str,
+    pub game_build: &'a str,
+}
+
+/// The columns this engine leaves 0 for want of a source (the report names
+/// them, `bb.columns_without_source`): the AMD engine's own systems.
+const NO_SOURCE: [Col; 10] = [
+    Col::WaitQueueUs,
+    Col::WaitTitleUs,
+    Col::WaitMemoryUs,
+    Col::Uploads,
+    Col::UploadBytes,
+    Col::ShadersCompiled,
+    Col::VramOurs,
+    Col::TitleMainCpuUs,
+    Col::TitleRenderCpuUs,
+    Col::StallUs,
+];
+
+// ---- the hitch line's waits (`host::hitch_line`) ----
+
+/// The frame's waits as the hitch line took them at its present
+/// (`host::HITCH_*` slots, µs; stored whole each present, so a reading is
+/// the last frame's): the black box's wait columns come from these, not a
+/// timer of their own.
+static WAITS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+/// `host::hitch_line`: the frame's waits by slot, as it swapped them out.
+pub(crate) fn note_waits(us: &[u64; 10]) {
+    for (a, v) in WAITS.iter().zip(us) {
+        a.store(*v, Relaxed);
+    }
+}
+
+/// Starts the black box (once; `MUD_BB=0`: not), with the PC in the
+/// header, the builds as meta, and every `MUD_*`/`CMAC_*` switch set as a
+/// setting event. Nothing here can stop the run: a failure is a log line.
+pub fn start(info: &RunInfo<'_>) {
+    let mut cfg = bb::Config::from_env(info.build);
+    if !cfg.enabled {
+        tracing::info!("black box: off (MUD_BB=0)");
+        return;
+    }
+    cfg.pc.extend(pc());
+    let switches = cfg.switches.clone();
+    match bb::start(cfg) {
+        Ok(Some(path)) => {
+            bb::set_meta("engine", "cmac");
+            bb::set_meta("game.hash", info.game_hash);
+            bb::set_meta("game.build", info.game_build);
+            bb::set_meta("exe.build", info.build);
+            if let Some(id) = exe_id() {
+                bb::set_meta("exe.id", &id);
+            }
+            let none: Vec<&str> = NO_SOURCE.iter().map(|c| c.name()).collect();
+            bb::set_meta("bb.columns_without_source", &none.join(","));
+            for (name, value) in &switches {
+                bb::setting(name, value);
+            }
+            bb::on_tick(Box::new(tick));
+            // The online detectors (verdicts while the run goes on).
+            mudskipper_blackbox::detect::install_online();
+            // A killed run's report, written a minute in.
+            report_missing_later();
+            tracing::info!(path = %path.display(), switches = switches.len(), "black box: session file {}", path.display());
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "black box: not started"),
+    }
+}
+
+/// Writes what is left, stops the writer and writes the run's HTML report
+/// beside its session file (the run's end; once, later calls do nothing).
+pub fn stop() {
+    static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !bb::running() || STOPPED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    if let Some(line) = status_line() {
+        tracing::info!("{line} (stopping)");
+    }
+    bb::stop();
+    match mudskipper_blackbox::report::write_latest() {
+        Ok(Some(page)) => tracing::info!(path = %page.display(), "black box: report {}", page.display()),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "black box: report not written"),
+    }
+}
+
+/// The host GPU failed (device removed or hung): the loss as the AMD
+/// engine's `device_lost_context` event (event 14: reason, fences, frame;
+/// this engine names the reason in the note), then the session is ended and
+/// reported before the process ends.
+pub fn failed(what: &str) {
+    if bb::running() {
+        bb::event_note(bb::EventKind::DeviceLostContext, bb::StrId::NONE, [0, 0, 0, u64::from(bb::current_frame())], what);
+        stop();
+    }
+}
+
+// ---- the counters ----
+
+/// The card's memory as the host's memory look last read it: the budget of
+/// its own memory, its use, the use of the PC's shared memory.
+static VIDEO_MEMORY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The process's private commit and working set, read once a second on `mud-bb`.
+static RAM: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The host's memory look (`Host::sample_video_memory`).
+pub(crate) fn note_video_memory(budget: u64, in_use: u64, shared_in_use: u64) {
+    VIDEO_MEMORY[0].store(budget, Relaxed);
+    VIDEO_MEMORY[1].store(in_use, Relaxed);
+    VIDEO_MEMORY[2].store(shared_in_use, Relaxed);
+}
+
+/// Every counter and gauge a frame record comes from, as read at once.
+/// Counters may start again from 0 (the frame meter's line empties the
+/// clocks): one found lower than before counts whole.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Raw {
+    /// The submitting thread preparing, and waiting for the card; the card
+    /// idle (µs, `host::frame_clocks`).
+    pub(crate) prepared_us: u64,
+    pub(crate) waited_us: u64,
+    pub(crate) idle_us: u64,
+    pub(crate) draws: u64,
+    pub(crate) dispatches: u64,
+    pub(crate) presents: u64,
+    pub(crate) pipelines_made: u64,
+    pub(crate) vram_budget: u64,
+    pub(crate) vram_in_use: u64,
+    pub(crate) vram_shared: u64,
+    pub(crate) ram_commit: u64,
+    pub(crate) ram_working: u64,
+    pub(crate) recording: bool,
+    pub(crate) menu: bool,
+    /// The frame's waits by the hitch line's slot (`host::HITCH_*`, µs; a
+    /// frame's own, not counters).
+    pub(crate) waits: [u64; 10],
+}
+
+impl Raw {
+    /// Everything now.
+    fn now() -> Raw {
+        let [prepared_us, waited_us, idle_us] = crate::host::frame_clocks();
+        Raw {
+            prepared_us,
+            waited_us,
+            idle_us,
+            draws: crate::draw::drawn(),
+            dispatches: crate::draw::dispatched(),
+            presents: crate::overlay::perf::presents(),
+            pipelines_made: crate::pipeline::host_counts()[0],
+            vram_budget: VIDEO_MEMORY[0].load(Relaxed),
+            vram_in_use: VIDEO_MEMORY[1].load(Relaxed),
+            vram_shared: VIDEO_MEMORY[2].load(Relaxed),
+            ram_commit: RAM[0].load(Relaxed),
+            ram_working: RAM[1].load(Relaxed),
+            recording: crate::overlay::record::recording(),
+            menu: crate::overlay::middle_shown(),
+            waits: WAITS.each_ref().map(|a| a.load(Relaxed)),
+        }
+    }
+}
+
+/// A frame at least this long (µs) and [`HITCH_TIMES`] the typical is a
+/// hitch (as the F2 recording's).
+const HITCH_US: u64 = 50_000;
+const HITCH_TIMES: f64 = 1.6;
+
+/// Turns readings into frame records: the reading before, the frames so
+/// far, the typical frame.
+#[derive(Default)]
+pub(crate) struct Filler {
+    before: Option<Raw>,
+    frame: u64,
+    typical_us: f64,
+}
+
+impl Filler {
+    /// The record of a frame `frame_us` long whose reading at its end is
+    /// `now` (the first frame's changes are 0). Pure but for `self`.
+    pub(crate) fn fill(&mut self, now: &Raw, frame_us: u64, out: &mut FrameRec) {
+        *out = FrameRec::ZERO;
+        self.frame += 1;
+        let b = self.before.unwrap_or(*now);
+        self.before = Some(*now);
+        let d = |is: u64, was: u64| if is >= was { is - was } else { is };
+        let (prepared, waited) = (d(now.prepared_us, b.prepared_us), d(now.waited_us, b.waited_us));
+        out.set(Col::Frame, self.frame);
+        out.set(Col::FrameUs, frame_us);
+        out.set(Col::CardUs, frame_us.saturating_sub(d(now.idle_us, b.idle_us)));
+        out.set(Col::SubmitUs, prepared + waited);
+        out.set(Col::LineWorkUs, prepared);
+        out.set(Col::WaitFenceUs, waited);
+        out.set(Col::Draws, d(now.draws, b.draws));
+        out.set(Col::Dispatches, d(now.dispatches, b.dispatches));
+        out.set(Col::Presents, d(now.presents, b.presents));
+        out.set(Col::ShadersMade, d(now.pipelines_made, b.pipelines_made));
+        // (The hitch line's slots, the frame's own: the submission lock
+        // before preparing; waits for a pipeline being made, the report's
+        // compile cause; the translation workers and the fed heap; the
+        // swap chain's Present call. The frame pacing's and Reflex's sleeps
+        // and frame generation's present stay out: they are no hold-up.)
+        use crate::host::{HITCH_HEAPFEED, HITCH_PRE_PREP, HITCH_PRESENT, HITCH_PSO_WAIT, HITCH_THIN_WAIT};
+        out.set(Col::WaitLockUs, now.waits[HITCH_PRE_PREP]);
+        out.set(Col::CompileUs, now.waits[HITCH_PSO_WAIT]);
+        out.set(Col::WaitOtherUs, now.waits[HITCH_THIN_WAIT] + now.waits[HITCH_HEAPFEED]);
+        out.set(Col::PresentCallUs, now.waits[HITCH_PRESENT]);
+        out.set(Col::VramBudget, now.vram_budget);
+        out.set(Col::VramInUse, now.vram_in_use);
+        out.set(Col::VramPcShared, now.vram_shared);
+        out.set(Col::RamPrivate, now.ram_working);
+        out.set(Col::RamCommit, now.ram_commit);
+        if now.ram_commit > 0 {
+            out.set(Col::RamCommitLessCard, now.ram_commit.saturating_sub(now.vram_in_use));
+        }
+        let mut f = 0;
+        if now.recording {
+            f |= flags::RECORDING;
+        }
+        if now.menu {
+            f |= flags::OUR_MENU;
+        }
+        if frame_us > 0 {
+            let t = self.typical_us;
+            let us = frame_us as f64;
+            if t > 0.0 && frame_us >= HITCH_US && us >= HITCH_TIMES * t {
+                f |= flags::HITCH;
+            } else {
+                self.typical_us = if t > 0.0 { t + (us - t) * 0.05 } else { us };
+            }
+        }
+        out.set(Col::Flags, f);
+    }
+}
+
+/// The reading before, the frames' filler and the last present's time.
+struct State {
+    filler: Filler,
+    last: Option<Instant>,
+    rec: FrameRec,
+    /// The UI-only screens' rolling window (loading screens, the title's menus).
+    ui: bb::schema::ui_only::Tracker,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// One of the title's frames reached the host's present (the frame meter,
+/// beside the F2 recording's): its record.
+pub(crate) fn frame() {
+    if !bb::running() {
+        return;
+    }
+    let now = Instant::now();
+    let raw = Raw::now();
+    let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let s = s.get_or_insert_with(State::new);
+    let frame_us = s.last.map_or(0, |l| now.duration_since(l).as_micros() as u64);
+    s.last = Some(now);
+    bb::frame(s.record(&raw, frame_us));
+}
+
+impl State {
+    fn new() -> State {
+        State { filler: Filler::default(), last: None, rec: FrameRec::ZERO, ui: bb::schema::ui_only::Tracker::default() }
+    }
+
+    /// The frame's record from its reading, flagged (for the black box).
+    fn record(&mut self, raw: &Raw, frame_us: u64) -> &FrameRec {
+        self.filler.fill(raw, frame_us, &mut self.rec);
+        // (Loading screens and the title's UI-only screens flagged LOADING,
+        // so the rates, lows and hitches count the game's frames only.)
+        if self.ui.push(self.rec.get(Col::Draws), self.rec.get(Col::Dispatches)) {
+            self.rec.set(Col::Flags, self.rec.get(Col::Flags) | flags::LOADING);
+        }
+        &self.rec
+    }
+}
+
+/// F4 (`crate::overlay::record::mark`): a mark in the black box too, so its
+/// marks line up with the recording's.
+pub(crate) fn mark_f4() {
+    bb::mark("F4", 1);
+}
+
+/// The stall watcher's report (`crate::stall::say`: no frame for seconds):
+/// a `stall` event (event 9: the gap since the last frame record, the
+/// threads named, class 1 = the watcher's) with its lines as the note, and
+/// the session written out at once, as a hung run may never stop it.
+pub(crate) fn stall(head: &str, lines: &[String]) {
+    if !bb::running() {
+        return;
+    }
+    let gap_us = STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|s| s.last)
+        .map_or(0, |l| l.elapsed().as_micros() as u64);
+    let note = std::iter::once(head).chain(lines.iter().map(String::as_str)).collect::<Vec<_>>().join("\n");
+    bb::event_note(bb::EventKind::Stall, bb::intern("stall watcher"), [gap_us, lines.len() as u64, 1, 0], &note);
+    bb::flush();
+}
+
+/// `black box: session file …, N frames, M events, X MB …`.
+fn status_line() -> Option<String> {
+    let path = bb::session_path()?;
+    let s = bb::stats().unwrap_or_default();
+    Some(format!(
+        "black box: session file {}, {} frames, {} events, {:.1} MB; put on the disk {} times (MUD_BB_SYNC), worst {:.1} ms, {} of 50 ms or more",
+        path.display(),
+        s.frames,
+        s.events,
+        s.bytes_written as f64 / f64::from(1u32 << 20),
+        s.syncs,
+        s.sync_max_us as f64 / 1000.0,
+        s.syncs_slow
+    ))
+}
+
+/// On `mud-bb` after each write: the RAM gauges; the status line once a minute.
+fn tick(t: &bb::Tick<'_>) {
+    static SAID_AT: AtomicU64 = AtomicU64::new(0);
+    if let Some((private, working)) = private_and_working() {
+        RAM[0].store(private, Relaxed);
+        RAM[1].store(working, Relaxed);
+    }
+    let minute = t.now_us / 60_000_000;
+    if minute > SAID_AT.load(Relaxed) {
+        SAID_AT.store(minute, Relaxed);
+        if let Some(line) = status_line() {
+            tracing::info!("{line}");
+        }
+    }
+}
+
+/// The process's private commit and working set, bytes.
+fn private_and_working() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    // SAFETY: our own process and a sized structure.
+    (unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0)
+        .then_some((c.PagefileUsage as u64, c.WorkingSetSize as u64))
+}
+
+/// The running program's size and write time: which build ran, cheaply.
+fn exe_id() -> Option<String> {
+    let m = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{} bytes, written {at}", m.len()))
+}
+
+/// The report of the previous run if it has none (its process was killed
+/// before its stop wrote one), on a thread of its own at the lowest
+/// priority, a minute after the start.
+fn report_missing_later() {
+    let _ = std::thread::Builder::new().name("mud-bb-report".into()).spawn(|| {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+        // SAFETY: the calling thread's own priority.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let Some(dir) = bb::session_path().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) else { return };
+        match mudskipper_blackbox::report::write_missing(&dir, bb::session_name()) {
+            Ok(Some(page)) => tracing::info!(path = %page.display(), "black box: the previous run's report (it ended without one) {}", page.display()),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "black box: the previous run's report not written"),
+        }
+    });
+}
+
+/// The PC for the header: the card of the most memory (name, VRAM, driver),
+/// the CPU, the RAM, Windows, the card's scheduling and the compositor.
+fn pc() -> Vec<(String, String)> {
+    let mut pc = Vec::new();
+    if let Some((name, vram, driver)) = card() {
+        pc.push(("gpu".to_owned(), name));
+        pc.push(("vram_mb".to_owned(), (vram >> 20).to_string()));
+        pc.push(("driver".to_owned(), driver));
+    }
+    pc.push(("cpu_name".to_owned(), crate::overlay::specs::cpu_name()));
+    let (total, _) = crate::overlay::specs::ram_now();
+    if total > 0 {
+        pc.push(("ram_mb".to_owned(), (total >> 20).to_string()));
+    }
+    pc.push(("os".to_owned(), crate::overlay::specs::os_text()));
+    pc.push(("hags".to_owned(), hags().map_or_else(|| "unknown".to_owned(), |on| if on { "on" } else { "off" }.to_owned())));
+    pc.push(("dwm".to_owned(), dwm_text()));
+    pc
+}
+
+/// Hardware-accelerated GPU scheduling (`HwSchMode` 2: on), if the system says.
+fn hags() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide("SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers"), wide("HwSchMode"));
+    let mut v = 0u32;
+    let mut size = 4u32;
+    // SAFETY: names that live across the call and a u32's room.
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut v).cast(), &mut size)
+    };
+    (r == 0).then_some(v == 2)
+}
+
+/// Whether the desktop compositor (`dwm.exe`) runs.
+fn dwm_text() -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: a process snapshot of our own, walked with a sized entry and
+    // closed before returning.
+    let seen = unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap as isize == -1 {
+            return "unknown".to_owned();
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut seen = false;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            if String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case("dwm.exe") {
+                seen = true;
+                break;
+            }
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+        seen
+    };
+    if seen { "dwm.exe running".to_owned() } else { "not seen".to_owned() }
+}
+
+/// The card of the most memory, asked without a device: name, bytes of its
+/// own memory, the user-mode driver's version.
+fn card() -> Option<(String, u64, String)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS, IDXGIDevice, IDXGIFactory4};
+    use windows::core::Interface as _;
+    // SAFETY: plain DXGI calls on a factory of our own.
+    unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        let (adapter, desc) = (0..)
+            .map_while(|i| factory.EnumAdapters1(i).ok())
+            .filter_map(|a| a.GetDesc1().ok().map(|d| (a, d)))
+            .filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+            .max_by_key(|(_, d)| d.DedicatedVideoMemory)?;
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let umd = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok();
+        Some((
+            String::from_utf16_lossy(&desc.Description[..len]).trim().to_owned(),
+            desc.DedicatedVideoMemory as u64,
+            umd.map_or_else(|| "unknown".to_owned(), |v| crate::overlay::specs::driver_text(v as u64, desc.VendorId)),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

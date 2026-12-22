@@ -470,6 +470,8 @@ pub(crate) fn say(why: &str) {
             }
         }
     }
+    // (The black box's `stall` event, written out at once, 2026-12-22.)
+    crate::blackbox::stall(&head, &lines);
     tracing::warn!("{head}");
     for line in &lines {
         tracing::warn!("  stall: {line}");

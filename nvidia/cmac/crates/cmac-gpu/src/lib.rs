@@ -63,6 +63,9 @@ pub mod cardmem;
 mod cardsend;
 mod commit;
 mod peakmem;
+/// The black box (Mudskipper's recorder, `mudskipper-blackbox`; 2026-12-22): one frame record a
+/// present from the counters above, marks, stalls, the session's report at the end.
+pub mod blackbox;
 /// What the title's compute lists hold that a true compute queue could not run, counted
 /// (`CMAC_ASYNC_COMPUTE=report`; why vodka's fb9c548 is not ported as it is; 2026-12-10).
 mod computecheck;
