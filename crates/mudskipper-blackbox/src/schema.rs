@@ -826,6 +826,56 @@ pub mod standin_ran {
     pub const KEPT: u64 = 1 << 4;
 }
 
+/// The bits of [`EventKind::MouseYield`]'s `reasons`: why the direct mouse
+/// camera gave way (lane inputa, 2026-12-22; the title's flags and HUD
+/// components as larp-more-better v0.8.1 (GPL-3.0) reads them).
+pub mod yield_bits {
+    /// The title's front end (start screens, loading) is up.
+    pub const FRONTEND: u64 = 1 << 0;
+    /// The player paused the title.
+    pub const USER_PAUSE: u64 = 1 << 1;
+    /// A menu paused the title.
+    pub const MENU_PAUSE: u64 = 1 << 2;
+    /// The system paused the title.
+    pub const SYS_PAUSE: u64 = 1 << 3;
+    /// No local player (loading).
+    pub const NO_PLAYER: u64 = 1 << 4;
+    /// The pause menu's HUD component is shown.
+    pub const PAUSE_MENU: u64 = 1 << 5;
+    /// The shop menu's HUD component is shown.
+    pub const SHOP_MENU: u64 = 1 << 6;
+    /// The weapon / equipment / radio wheel is open.
+    pub const RADIAL: u64 = 1 << 7;
+    /// The title turned its look off on the look block (a minigame).
+    pub const LOOK_LOCKED: u64 = 1 << 8;
+    /// The mouse steers a stick (Alt held, a drag, aircraft).
+    pub const MOUSE_ON_STICK: u64 = 1 << 9;
+    /// The mouse is not captured, or keyboard and mouse are off.
+    pub const NOT_CAPTURED: u64 = 1 << 10;
+    /// The title has not asked for the camera lately (the map, a cutscene).
+    pub const NOT_ASKED: u64 = 1 << 11;
+
+    /// The reasons in words, for the report.
+    pub fn words(bits: u64) -> String {
+        let names = [
+            (FRONTEND, "front end"),
+            (USER_PAUSE, "paused"),
+            (MENU_PAUSE, "menu pause"),
+            (SYS_PAUSE, "system pause"),
+            (NO_PLAYER, "no player"),
+            (PAUSE_MENU, "pause menu"),
+            (SHOP_MENU, "shop menu"),
+            (RADIAL, "weapon wheel"),
+            (LOOK_LOCKED, "look off (minigame)"),
+            (MOUSE_ON_STICK, "mouse on a stick"),
+            (NOT_CAPTURED, "not captured"),
+            (NOT_ASKED, "camera not asked"),
+        ];
+        let said: Vec<&str> = names.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
+        if said.is_empty() { "none".into() } else { said.join(", ") }
+    }
+}
+
 /// Columns in the frame record.
 pub const COLS: usize = COUNTERS.len();
 
@@ -3757,6 +3807,25 @@ event_kinds! {
     /// dropped)`, `wheel` `pack_u32x2(clears while the weapon wheel was open,
     /// counts dropped)`, `gap_us` the longest look gap that dropped counts.
     MouseDrops = 664, "mouse_drops", ["stale", "unlock", "wheel", "gap_us"];
+    /// Lane inputa (one engine, 2026-12-22; the cmac engine's `mousehook`,
+    /// ported from larp-more-better v0.8.1 (GPL-3.0)): each time the direct
+    /// mouse camera gives way (the mouse goes to the right stick or nowhere)
+    /// or takes the camera back. `state` 1 gave way, 0 back to the camera;
+    /// `reasons` the bits why ([`yield_bits`](crate::schema::yield_bits)); `held_us` how long the state
+    /// before lasted; `counts` the mouse counts dropped at the change.
+    /// `aux`: 1 with `CMAC_MOUSE_PORT` (the title's UI read every poll).
+    MouseYield = 665, "mouse_yield", ["state", "reasons", "held_us", "counts"];
+    /// Lane inputa (one engine, 2026-12-22, ported from larp-more-better
+    /// v0.8.1 (GPL-3.0)): mixed input (`CMAC_MIXED_INPUT`: pad, keyboard
+    /// and mouse at once, no mode flip), once at the first poll and at each
+    /// change of the device used last. `mode` `pack_u32x2(1 mixed input on,
+    /// the controls mode: 0 auto, 1 keyboard and mouse, 2 pad)`; `source`
+    /// `pack_u32x2(the device now, the one before)` (1 keyboard and mouse, 2
+    /// pad, 3 PlayStation pad, 4 Nintendo pad, 0 none); `changes` changes
+    /// so far; `mapped` `pack_u32x2(1 the keyboard drives the pad now,
+    /// hand-offs of the keyboard mapping so far)`. At most 10 a second (the
+    /// counts stay whole).
+    InputMix = 666, "input_mix", ["mode", "source", "changes", "mapped"];
     /// Lane d02-input (swarm 6, 2026-12-22), with `MUD_INPUT_COUNTERS`
     /// (system layer's `input_counters::tick`, from the input poll): once a
     /// second while a keyboard counter moved. `strip` `pack_u32x2(keys taken
