@@ -6007,6 +6007,82 @@ pub(crate) const STAMPS: u32 = 4096;
 /// A marker's text and the host range its command reads.
 type Note = (String, Option<(u64, u64)>);
 
+/// With `CMAC_D3D12_DRED`: the marker texts of every host list submitted, by the list's
+/// address, kept until the list is reset for reuse (it has retired). A removal found by a
+/// thread whose own lists are not the one that stopped (an earlier submission still on the
+/// card) names that list's commands from here (2026-12-22: an RX 7900 XTX hang printed "no
+/// marker" for every command, its list not among the removal's runs).
+static SUBMITTED_NOTES: Mutex<Vec<(usize, std::sync::Arc<Vec<Note>>)>> = Mutex::new(Vec::new());
+
+/// The most lists [`SUBMITTED_NOTES`] keeps (oldest dropped first): far more than are ever in
+/// flight.
+const SUBMITTED_NOTES_MOST: usize = 512;
+
+/// Keeps `notes` as list `raw`'s ([`SUBMITTED_NOTES`]), replacing what an earlier submission of
+/// it left.
+fn keep_submitted_notes(raw: usize, notes: Vec<Note>) {
+    let mut kept = SUBMITTED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    keep_notes_in(&mut kept, raw, notes);
+}
+
+fn keep_notes_in(kept: &mut Vec<(usize, std::sync::Arc<Vec<Note>>)>, raw: usize, notes: Vec<Note>) {
+    kept.retain(|e| e.0 != raw);
+    if kept.len() >= SUBMITTED_NOTES_MOST {
+        kept.remove(0);
+    }
+    kept.push((raw, std::sync::Arc::new(notes)));
+}
+
+/// List `raw` has retired (reset for reuse): its kept marker texts go.
+fn forget_submitted_notes(raw: usize) {
+    let mut kept = SUBMITTED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|e| e.0 != raw);
+}
+
+/// The marker texts kept for list `raw` at its submission.
+fn submitted_notes(raw: usize) -> Option<std::sync::Arc<Vec<Note>>> {
+    let kept = SUBMITTED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.iter().rev().find(|e| e.0 == raw).map(|e| e.1.clone())
+}
+
+#[cfg(test)]
+mod submitted_notes_tests {
+    use super::{Note, keep_notes_in, marker_texts};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCH, D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT, D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
+    };
+
+    /// A resubmitted list keeps only its newest texts; the oldest list goes past the bound.
+    #[test]
+    fn kept_notes_replace_by_list_and_stay_bounded() {
+        let mut kept = Vec::new();
+        keep_notes_in(&mut kept, 1, vec![("a".into(), None)]);
+        keep_notes_in(&mut kept, 2, vec![("b".into(), None)]);
+        keep_notes_in(&mut kept, 1, vec![("c".into(), None)]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept.iter().find(|e| e.0 == 1).map(|e| e.1[0].0.as_str()), Some("c"));
+        for raw in 10..10 + super::SUBMITTED_NOTES_MOST {
+            keep_notes_in(&mut kept, raw, Vec::new());
+        }
+        assert_eq!(kept.len(), super::SUBMITTED_NOTES_MOST);
+        assert!(!kept.iter().any(|e| e.0 == 2));
+    }
+
+    /// The k-th marker command takes the k-th text (the hung list's shape: marker, EI, marker, dispatch).
+    #[test]
+    fn marker_texts_line_up_with_marker_commands() {
+        let history = [
+            D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
+            D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT,
+            D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
+            D3D12_AUTO_BREADCRUMB_OP_DISPATCH,
+        ];
+        let notes: Vec<Note> = vec![("program 1250dc0656b3c091".into(), None), ("program fb515ca95d694c18".into(), None)];
+        let m = marker_texts(&history, &notes, None);
+        assert_eq!(m, vec![(0, "program 1250dc0656b3c091".to_owned()), (2, "program fb515ca95d694c18".to_owned())]);
+    }
+}
+
 /// What a title list submitted holds beside its host list
 /// (`crate::list`'s `taking`).
 #[derive(Clone, Copy, Default)]
@@ -15638,6 +15714,14 @@ impl Host {
         #[cfg(not(feature = "diagnostics"))]
         let groups = call_groups(&lists, check_at);
         crate::submitzones::to(crate::submitzones::Place::Sync);
+        // With `CMAC_D3D12_DRED`: each list's marker texts, kept until it retires, so a
+        // removal found later by another submission still names its commands.
+        if dred_on() {
+            for r in runs.iter() {
+                let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                keep_submitted_notes(r.list.as_raw() as usize, notes);
+            }
+        }
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
         // Behind every copy the copy queue was sent so far, as above.
@@ -15977,19 +16061,20 @@ impl Host {
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
                     // The k-th marker command is the k-th note.
-                    let markers: Vec<(u32, String)> = run.map_or_else(Vec::new, |r| {
-                        let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-                        history
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
-                            .zip(notes.iter())
-                            .map(|((at, _), (note, range))| {
-                                let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
-                                (at as u32, format!("{note}{}", place.unwrap_or_default()))
-                            })
-                            .collect()
-                    });
+                    // A list not among `runs` (an earlier submission still on the card): the
+                    // texts kept at its submission ([`SUBMITTED_NOTES`], 2026-12-22).
+                    let kept = if run.is_none() { list.and_then(|l| submitted_notes(l as usize)) } else { None };
+                    let markers: Vec<(u32, String)> = match (run, &kept) {
+                        (Some(r), _) => {
+                            let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
+                            marker_texts(history, &notes, fault_va)
+                        }
+                        (None, Some(notes)) => {
+                            text.push_str(" (its marker texts as kept at its submission)");
+                            marker_texts(history, notes, fault_va)
+                        }
+                        (None, None) => Vec::new(),
+                    };
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
                     } else if let Some(r) = run {
@@ -16366,6 +16451,9 @@ impl HostList {
         self.hudless.store(0, Ordering::Relaxed);
         if let Some(mut notes) = self.notes.if_touched() {
             notes.clear();
+        }
+        if dred_on() {
+            forget_submitted_notes(self.list.as_raw() as usize);
         }
         self.pix_depth.store(0, Ordering::Relaxed);
     }
@@ -25169,6 +25257,22 @@ fn breadcrumb_progress(progress: &[String], fault_va: Option<u64>) -> String {
         ""
     };
     format!("; breadcrumbs (done/count, list) {progress:?}{note}")
+}
+
+/// The marker commands of a breadcrumb `history` with their texts: the k-th
+/// `SETMARKER` is the k-th of `notes`, with where `fault_va` lies against the
+/// range it reads.
+fn marker_texts(history: &[D3D12_AUTO_BREADCRUMB_OP], notes: &[Note], fault_va: Option<u64>) -> Vec<(u32, String)> {
+    history
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
+        .zip(notes.iter())
+        .map(|((at, _), (note, range))| {
+            let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
+            (at as u32, format!("{note}{}", place.unwrap_or_default()))
+        })
+        .collect()
 }
 
 /// Where the faulting address `va` lies against a range `(start, bytes)` a
