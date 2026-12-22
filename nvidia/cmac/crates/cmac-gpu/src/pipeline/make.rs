@@ -4875,7 +4875,19 @@ fn worker_count() -> (usize, usize) {
     // NVIDIA and Intel keep the counts above. Slower to make a whole set of pipelines there.
     let rdna4 = !crate::host::on_wine()
         && crate::host::host().and_then(|h| h.amd_generation()) == Some(crate::amdgen::AmdGen::Rdna4);
-    let cap = if numeric { None } else { rdna4_worker_cap(std::env::var("CMAC_PRELOAD_RDNA4_CAP").ok().as_deref(), rdna4) };
+    // 2026-12-22 (one engine for both makers): at most [`AMD_WORKERS`] on any other native AMD
+    // card, as upstream LarpCity's AMD release capped them (its #208, `amdxc64` crashes with many
+    // pipelines made at once); a number asked for (`CMAC_PRELOAD_THREADS=12`) still passes.
+    let amd_below_rdna4 = !rdna4
+        && !crate::host::on_wine()
+        && crate::host::host().is_some_and(|h| h.is_amd());
+    let cap = if numeric {
+        None
+    } else if amd_below_rdna4 {
+        Some(AMD_WORKERS)
+    } else {
+        rdna4_worker_cap(std::env::var("CMAC_PRELOAD_RDNA4_CAP").ok().as_deref(), rdna4)
+    };
     let (workers, while_held) = match cap {
         Some(cap) => (workers.min(cap), while_held.min(cap)),
         None => (workers, while_held),
@@ -4897,6 +4909,10 @@ fn worker_count() -> (usize, usize) {
 /// The default pipeline workers on a native Windows RDNA 4 card (MiniXS's `WIN_AMD_BUSY_CAP`,
 /// e7a8ae4, c7ae275; 2026-12-11).
 const RDNA4_WORKERS: usize = 4;
+
+/// The most pipeline workers on a native Windows AMD card older than RDNA 4, unless a number
+/// is asked: upstream LarpCity's AMD release's cap (2026-12-22, one engine for both makers).
+const AMD_WORKERS: usize = 8;
 
 /// The most workers of each count on a native Windows RDNA 4 card (`rdna4`), from
 /// `CMAC_PRELOAD_RDNA4_CAP` (`asked`): unset or empty, [`RDNA4_WORKERS`]; `0`/`off`/`false`/`no`,
@@ -6066,11 +6082,13 @@ fn amd_leave_out() -> &'static [String] {
         let Some(host) = crate::host::host().filter(|h| h.is_amd()) else {
             return Vec::new();
         };
-        let rx9000 = host.amd_generation() == Some(crate::amdgen::AmdGen::Rdna4);
-        let list = amd_leave_out_list(std::env::var("CMAC_AMD_LEAVE_OUT").ok().as_deref(), rx9000);
+        // 2026-12-22 (one engine for both makers): an RX 7000 too, as larp-more-better leaves it
+        // out on RDNA 3 and 4 (the audit of 2026-12-22); `CMAC_AMD_LEAVE_OUT=off` draws it.
+        let rdna3_or_4 = matches!(host.amd_generation(), Some(crate::amdgen::AmdGen::Rdna3 | crate::amdgen::AmdGen::Rdna4));
+        let list = amd_leave_out_list(std::env::var("CMAC_AMD_LEAVE_OUT").ok().as_deref(), rdna3_or_4);
         if !list.is_empty() {
             tracing::info!(
-                rx9000,
+                rdna3_or_4,
                 "pipelines left out on this AMD card (their draws and dispatches are skipped; CMAC_AMD_LEAVE_OUT): {}",
                 list.iter().map(|h| format!("{h} ({})", amd_leave_out_why(h))).collect::<Vec<_>>().join("; ")
             );
@@ -6083,7 +6101,7 @@ fn amd_leave_out() -> &'static [String] {
 fn amd_leave_out_why(hash: &str) -> &'static str {
     match hash {
         AMD_MESH_RX9000 => {
-            "AMD: the RX 9000 driver lost the device at this mesh program's dispatch (CMAC_AMD_LEAVE_OUT=off draws it)"
+            "AMD: the RX 9000 driver lost the device at this mesh program's dispatch; left out on RX 7000 too since 2026-12-22 (CMAC_AMD_LEAVE_OUT=off draws it)"
         }
         AMD_MESH_ASKED => "AMD: named in CMAC_AMD_LEAVE_OUT (mesh program of a second crash record)",
         _ => "AMD: named in CMAC_AMD_LEAVE_OUT",
