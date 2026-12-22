@@ -454,6 +454,9 @@ const RUNTIME_ONLY_STREAM081: [&str; 12] = ["CMAC_FED_DIRECT", "CMAC_RT_TRANSIEN
 /// Nor do vodka 0.8.1's CPU hot-path switches (2026-12-20): how a recorder keeps its transient
 /// tables (bd4b7c7's `LARP_COMPACT_TRANSIENT_CACHE`, runtime-only there too), never a pipeline.
 const RUNTIME_ONLY_CPU081: [&str; 1] = ["CMAC_COMPACT_TRANSIENT_CACHE"];
+/// Nor do the input port's switches (lane inputa, 2026-12-22, from larp-more-better v0.8.1): the mouse
+/// camera's feel and mixed input, read in `cmac_hle`'s input module, never a pipeline.
+const RUNTIME_ONLY_INPUT_PORT: [&str; 3] = ["CMAC_MOUSE_PORT", "CMAC_MOUSE_CAMERA_SMOOTH", "CMAC_MIXED_INPUT"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -1055,6 +1058,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_STREAM081.contains(&key.as_str())
         // (vodka 0.8.1's CPU hot-path switches, 2026-12-20.)
         && !RUNTIME_ONLY_CPU081.contains(&key.as_str())
+        // (The input port's, lane inputa, 2026-12-22.)
+        && !RUNTIME_ONLY_INPUT_PORT.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }

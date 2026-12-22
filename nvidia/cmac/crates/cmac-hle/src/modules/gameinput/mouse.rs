@@ -114,6 +114,19 @@ pub(crate) fn raw_thread_wanted() -> bool {
     }
 }
 
+/// The raw input thread's outcome for the black box (event 661: state, priority code, µs to its
+/// answer, the failure's words); `None` before the mouse was registered (lane inputa, 2026-12-22).
+pub(crate) fn raw_thread_report() -> Option<(u64, u64, u64, Option<String>)> {
+    #[cfg(windows)]
+    {
+        raw_thread::report()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6003 (dc23d758, the fix of #5954), 2026-12-11
 // (round 5 upstream sync): one packed word in place of `RAW_DX`/`RAW_DY`, so a poll never splits
 // one diagonal packet. This tree's own `add_raw_report` (the title's window and vodka's raw input
@@ -3708,6 +3721,26 @@ fn is_move_vk(cfg: &Bindings, vk: u8) -> bool {
     [&cfg.move_up, &cfg.move_down, &cfg.move_left, &cfg.move_right].iter().any(|v| v.contains(&vk))
 }
 
+/// With mixed input (`CMAC_MIXED_INPUT`), whether held key `vk` makes the keyboard the device used
+/// last: a move key while held, another bound key only at its fresh press, so a held key that is
+/// not a move key (push to talk) never flips the prompts back while the pad is used. Ported from
+/// larp-more-better v0.8.1 (GPL-3.0) `triggers_kbm_switch` (its #66); lane inputa, 2026-12-22.
+pub(super) fn triggers_kbm_switch(vk: u8, newly_pressed: bool) -> bool {
+    let cfg = load_config();
+    triggers_kbm_switch_in(&cfg, vk, newly_pressed)
+}
+
+fn triggers_kbm_switch_in(cfg: &Bindings, vk: u8, newly_pressed: bool) -> bool {
+    if is_move_vk(cfg, vk) {
+        return true;
+    }
+    newly_pressed
+        && (cfg.buttons.iter().any(|&(bound, _)| bound == vk)
+            || cfg.focus_vks.contains(&vk)
+            || [cfg.left_trigger_vk, cfg.right_trigger_vk, cfg.handbrake_vk].contains(&vk)
+            || [&cfg.walk_vks, &cfg.horn_vks, &cfg.radio_vks, &cfg.headlights_vks].iter().any(|vks| vks.contains(&vk)))
+}
+
 /// Whether `vk` names a mouse button (Mouse1..Mouse5), not a keyboard key.
 fn is_mouse_vk(vk: u8) -> bool {
     matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
@@ -4252,6 +4285,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     MAP_OPEN_HINT.store(map_open, Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
+    // The title's menus and pause for the direct camera's give-way, and the black box's mouse
+    // events (lane inputa, 2026-12-22).
+    crate::mousehook::poll_yield();
 
     let mb = polled_mouse_buttons(captured);
 
@@ -4262,7 +4298,13 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     } else {
         crate::vehicle::Seat::None
     };
-    let driving = crate::vehicle::keyboard_driving() && seat == crate::vehicle::Seat::Driver;
+    // With `CMAC_MOUSE_PORT=1` the driving keys give way to the title's pause, menus and shop (the
+    // handbrake, lean and pedals keep their on-foot binds there), as larp-more-better v0.8.1 does
+    // (its `SeatContext::ui_or_wheel`, #114: refuelling and in-car menus). The weapon wheel keeps
+    // this engine's own handling below.
+    let driving = crate::vehicle::keyboard_driving()
+        && seat == crate::vehicle::Seat::Driver
+        && !(crate::mousehook::port_on() && crate::mousehook::title_ui_open());
     let flying = cfg.flight.any() && seat == crate::vehicle::Seat::AircraftPilot;
     let flight_mouse = flying && captured && !map_open && FLIGHT_MOUSE.load(Ordering::Relaxed);
 
@@ -4613,6 +4655,22 @@ mod tests {
             virtual_key: vk,
             ..Default::default()
         }
+    }
+
+    /// Mixed input (lane inputa, 2026-12-22, from larp-more-better v0.8.1's #66 test): a move key
+    /// switches while held, a bound key only at its press, an unbound key never.
+    #[test]
+    fn mixed_input_switches_to_the_keyboard_on_move_keys_and_fresh_bound_presses_only() {
+        let cfg = build_bindings(&HashMap::new());
+        let w = cfg.move_up[0];
+        assert!(triggers_kbm_switch_in(&cfg, w, true));
+        assert!(triggers_kbm_switch_in(&cfg, w, false), "a held move key switches back");
+        let bound = cfg.buttons[0].0;
+        assert!(!is_move_vk(&cfg, bound));
+        assert!(triggers_kbm_switch_in(&cfg, bound, true));
+        assert!(!triggers_kbm_switch_in(&cfg, bound, false), "a held bound key does not flap the source");
+        let unbound = (0x70..=0x87u8).find(|vk| !cfg.buttons.iter().any(|&(b, _)| b == *vk)).expect("an unbound F key");
+        assert!(!triggers_kbm_switch_in(&cfg, unbound, true));
     }
 
     #[test]

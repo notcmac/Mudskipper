@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-2048 rows: twin 155, counterpart 79, hardware-only 99, engine-specific 1421, diagnostic 287, unclassified 0.
+2048 rows: twin 152, counterpart 79, hardware-only 99, engine-specific 1425, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -766,7 +766,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_KEPT_MIPS_CEILING` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none (LarpCity upstream |
 | - | `CMAC_KEPT_MIPS_MB` | hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none, so there is nothing to bound (LarpCity upstream |
 | - | `CMAC_KEYBOARD_DRIVING` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/mouse.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| `MUD_KEYS` | `CMAC_KEYS` | twin |
+| `MUD_KEYS` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs): scripted keys at set seconds or held over spans (`<from>-<to>:<key>`), and since 2026-12-10 sticks (`LeftStickUp`, `RightStickRight*0.5`, ...) for test runs that walk or turn the camera; the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_KEY_BASELINE_CRATES` | diagnostic: the crates folder of a clean export CMAC_KEY_BASELINE_PRINT reads its sources from (nvidia/cmac/crates/cmac-shader/tests/key_baseline.rs; tests only, 2026-12-17) |
 | - | `CMAC_KEY_BASELINE_PRINT` | diagnostic: the translator key's baseline test prints its table of digests instead of comparing it (nvidia/cmac/crates/cmac-shader/tests/key_baseline.rs; tests only, 2026-12-17) |
 | `MUD_KNOWN_HOLES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -879,7 +879,6 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_LOD_SCALE` | - | engine-specific: read in Mudskipper's loader (crates/mudskipper-loader/src/lod_scale.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_LOG` | `CMAC_LOG` | twin |
 | `MUD_LOG_FILE` | `CMAC_LOG_FILE` | twin |
-| - | `CMAC_LOG_PLAIN` | diagnostic |
 | `MUD_LONGEST_FIRST` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_LOOP_EXIT` | - | counterpart: CMAC_LOOP_EXIT of the LarpCity-derived AMD builds (larp-amd, ReVictory-RDNA3 emit/lower.rs folded_latch, from cool_fox 6becc5fc2), ported off by default for an A/B on the RX 7900 XTX; the cmac copy here (nvidia/cmac, NVIDIA cards) has no such switch (2026-12-09) On by default since 2026-12-09 (=0 off), after the in-game card-time A/B and picture check at native 1440p. |
 | `MUD_LOOP_LIMITS` | - | engine-specific: Mudskipper's shader translator bounds translated loops (crates/mudskipper-shader/src/emit/mod.rs loop_limits, lower.rs count_ahead): unset or `stage` as before (128 passes in pixel programs, 256 in vertex and mesh programs, 4,096 in compute), `wide` 2^20 in every stage, `console` no count at all as the console runs them; part of the translation (2026-12-12, the translator review: the limits cut loops the console finishes); cmac has no translator |
@@ -946,15 +945,18 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_MIP_BIAS` | `CMAC_MIP_BIAS` | twin |
 | `MUD_MIRROR_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MIRROR_CACHE_MORE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs made_view_with): the thread's cache of made views (MUD_MIRROR_CACHE) also serves textures' shader views made on the translating threads (kept while the texture's host copy, its serial, base and prefilled levels and its first level shown are the same) and constant buffers' views (kept as buffers' are, while no copy in their memory changed); the same descriptor copied instead of made; on by default since 2026-12-10, 0 turns it off, A/B-able (the waste survey W5, docs/amd-upgrade/plan-waste.md: R-W1 of 2026-12-10 found 11,000-19,000 constant buffers' and 5,000-6,000 textures' views made a frame with no cache; the lead's walk A/B of 2026-12-10, play-1796920551, scene held level by draws: the translating threads' time -1.21 ± 0.51 ms a frame, the slowest list -1.08 ± 0.37 ms, the submitting thread's stand at lists being translated -0.26 ± 0.02 ms a frame, the frame -0.16 ± 0.05 ms); cmac has no switch of that name (2026-12-10) |
+| - | `CMAC_MIXED_INPUT` | engine-specific: pad, keyboard and mouse at once in CMAC_CONTROLS=auto, no mode flip, off by default (cmac-hle gameinput.rs, larp-more-better v0.8.1 LARP_MIXED_INPUT, lane inputa, 2026-12-22); cmac only |
 | - | `CMAC_MMCSS_RELAY` | engine-specific: cmac's relay and lander threads raised by processor count (vodka 7bb2154, a89d025, f57e5a4); Mudskipper has no such threads (2026-12-10); vodka v0.6.0 f66e98a's above-normal default everywhere is not taken (the existing default kept, 2026-12-11), =0 gives it |
 | - | `CMAC_MOTION_BLUR` | engine-specific: pass the shared motion setting to the NVIDIA engine (2026-12-17) |
 | - | `CMAC_MOUSE_CAMERA` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_MOUSE_CAMERA_SENS` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_MOUSE_CAMERA_SMOOTH` | engine-specific: the direct camera's motion smoother alone (auto, off, 0.35..1), off by default, auto with CMAC_MOUSE_PORT (cmac-hle mousehook.rs, larp-more-better v0.8.1, lane inputa, 2026-12-22); the AMD engine's overhaul branch has its twin (MOUSE_CAMERA_SMOOTH there); cmac only here |
 | `MUD_MOUSE_CLICK_LOCK` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_CURVE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_DEADZONE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_DEVICE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_INVERT_Y` | `CMAC_MOUSE_INVERT_Y` | twin |
+| - | `CMAC_MOUSE_PORT` | engine-specific: the direct mouse camera at larp-more-better v0.8.1's feel (smoother, fading hold, 350 ms live, same-tick share, raw thread at the highest priority) and its give-way to the title's menus and pause, off by default (cmac-hle mousehook.rs, lane inputa, 2026-12-22); the AMD engine's overhaul branch has its twin (MOUSE_PORT there); cmac only here |
 | `MUD_MOUSE_RAW` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_MOUSE_RAW_THREAD` | engine-specific: raw mouse input read on a thread of its own, on with an NVIDIA card (cmac-hle gameinput/mouse.rs, vodka 79a6612, 2026-12-11); cmac only |
 | `MUD_MOUSE_SENS` | `CMAC_MOUSE_SENS` | twin |
@@ -1279,7 +1281,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_RECORD_THREADS` | - | counterpart: CMAC_SUBRENDER_WORKERS, more recording threads than the title's build has (S5, checked 2026-12-06) |
 | - | `CMAC_RECORD_TOGGLE_GB` | diagnostic |
 | - | `CMAC_RECT_STRIP` | engine-specific: rectangle lists drawn as a geometry shader strip, on unless 0 (cmac-shader emit/rect.rs, vodka 513dffb, 2026-12-10); cmac's translator only |
-| `MUD_REC_AUTO` | `CMAC_REC_AUTO` | twin |
+| `MUD_REC_AUTO` | - | diagnostic |
 | `MUD_REC_FLASH_AT` | - | diagnostic: the AMD engine's Shift+F11 frame recorder (F11 alone until 2026-12-11; crates/mudskipper-gpu/src/flashrec.rs) begins by itself that many seconds after the first frame and ends that many seconds later (<s>,<s>), for test runs with nobody at the keyboard (2026-12-09) |
 | `MUD_REC_FOLDER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/flashrec.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REC_GB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/flashrec.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1791,7 +1793,6 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TIMELINE_AT` | - | diagnostic |
 | `MUD_TIMELINE_FRAMES` | - | diagnostic |
 | `MUD_TIMER_LOG` | - | diagnostic |
-| `MUD_TIME_OF_DAY` | `CMAC_TIME_OF_DAY` | twin |
 | `MUD_TITLE_ANY_MASK` | - | engine-specific: a thread of the title's that names no processor (its "any" mask, ~(-1 << (n & 31)) at title+0x1ad0ef0, which is 0 where the PC has 32 logical processors and which the system takes as all 32) stands for the console's 0-13, or 8-13 at "time critical" (the Fake Audio Mixer, a watchdog), so the title's other placement rules (MUD_TITLE_SLOW_CORES) place it instead of letting it run on the line's fast core (crates/mudskipper-gpu/src/cores.rs console_named; the decompile plan's R1.11 for a processor with two kinds of cores); cmac places the title's threads its own way (placement.rs) and has no switch of that name; off by default, MUD_AB can pick it (2026-12-12) |
 | `MUD_TITLE_CBV_ALIGN` | `CMAC_TITLE_CBV_ALIGN` | twin |
 | `MUD_TITLE_COMMIT_ON_TOUCH` | - | engine-specific: the title's GPU-reached memory reserved and committed page by page at first touch (crates/mudskipper-hle/src/modules/xmem/touch.rs, 2026-12-10), with what the kernel or the card uses committed first; on by default since 2026-12-10 (0: off): a scripted walk with host RT (play-1796930645 against play-1796928821) committed 2,213 MB of it against 4,367, no access violation, the private commit less the card's own memory about 2 GB lower (15.3 GB median); cmac's memory is its own |
@@ -1905,7 +1906,6 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_VIEW_INLINE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_VIEW_LIMIT` | `CMAC_VIEW_LIMIT` | twin |
 | `MUD_VIEW_MIRROR` | - | counterpart: CMAC_OPT_VIEW_MIRROR (descriptor/host/view_mirror.rs is after cmac's; S5, checked 2026-12-06) |
-| - | `CMAC_VIEW_PROBE` | diagnostic |
 | `MUD_VIEW_THREADS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/land.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_VISE_DIR` | engine-specific: pass the shared local menu path to the NVIDIA engine for Play (2026-12-17): VISE beside the launcher, else %LOCALAPPDATA%\mudskipper\VISE where the launcher puts the kit it carries (2026-12-18) |
 | `MUD_VISE_PACK` | - | engine-specific: build time only, `0` leaves VISE's kit out of mudskipper.exe (apps/mudskipper/build.rs vise_pack, 2026-12-18); the launcher carries it for both engines, so cmac has no twin |

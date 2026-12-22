@@ -717,8 +717,12 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 547, name: "mouse_look", run: mouse::mouse_look },
     Detector { id: 548, name: "mouse_drops", run: mouse::mouse_drops },
     Detector { id: 549, name: "input_poll", run: mouse::input_poll },
+    // Lane inputa (one engine, 2026-12-22): the direct camera's give-way to menus, pause and the wheel (event 665) and
+    // mixed input (666), in the design's free 550/551.
+    Detector { id: 550, name: "mouse_yield", run: mouse::mouse_yield },
+    Detector { id: 551, name: "input_mix", run: mouse::input_mix },
     // Lane d02-input (2026-12-22): the keyboard strip and extra actions (event 667), controls.ini reloads and imports
-    // (668, 669). The design's 550/551 (mouse) are lane d01's 546-549 and stay unused.
+    // (668, 669).
     Detector { id: 552, name: "kbm_strip", run: input_feel::kbm_strip },
     Detector { id: 553, name: "controls_state", run: input_feel::controls_state },
     // D04 lows toolkit (2026-12-22): events 673-678. Frames over 18.2 ms (55 fps) and 20.0 ms (the 50 fps fallback) labelled

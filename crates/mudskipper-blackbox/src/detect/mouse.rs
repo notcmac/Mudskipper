@@ -354,6 +354,141 @@ pub fn input_poll(view: &View<'_>) -> Vec<Verdict> {
     vec![v]
 }
 
+/// Changes of the direct camera's give-way within [`WINDOW_S`] that count as
+/// flapping (the camera handed off and back several times a second).
+const FLAP_CHANGES: usize = 20;
+
+/// The most changes of one kind within any [`WINDOW_S`] window of `events`.
+fn densest(events: &[&EventRec]) -> usize {
+    let span = (WINDOW_S * 1e6) as u64;
+    let mut best = 0;
+    let mut lo = 0;
+    for hi in 0..events.len() {
+        while events[hi].us.saturating_sub(events[lo].us) >= span {
+            lo += 1;
+        }
+        best = best.max(hi + 1 - lo);
+    }
+    best
+}
+
+/// `mouse_yield` (550, lane inputa 2026-12-22): when the direct camera gave
+/// way to the title's menus, pause, the weapon wheel or a minigame, from event
+/// 665.
+pub fn mouse_yield(view: &View<'_>) -> Vec<Verdict> {
+    use crate::schema::yield_bits;
+    let events: Vec<&EventRec> = view.events_of(EventKind::MouseYield).collect();
+    if events.is_empty() {
+        return Vec::new();
+    }
+    let gave: Vec<&EventRec> = events.iter().copied().filter(|e| e.p[0] == 1).collect();
+    let mut reasons = 0u64;
+    let mut by_reason = std::collections::BTreeMap::<u64, usize>::new();
+    for e in &gave {
+        reasons |= e.p[1];
+        for bit in 0..12 {
+            if e.p[1] & (1 << bit) != 0 {
+                *by_reason.entry(1 << bit).or_default() += 1;
+            }
+        }
+    }
+    // A state 0 event's `held_us` is the time the camera was given away.
+    let away_us = events.iter().filter(|e| e.p[0] == 0).map(|e| e.p[2]).max().unwrap_or(0);
+    let dropped: u64 = events.iter().map(|e| e.p[3]).sum();
+    let flap = densest(&events);
+    let counts: Vec<String> =
+        by_reason.iter().map(|(bit, n)| format!("{} {n}", yield_bits::words(*bit))).collect();
+    let mut out = Vec::new();
+    let mut v = Verdict::new(
+        Severity::Info,
+        format!(
+            "mouse yield: the direct camera gave way {} time(s) ({}), longest {:.1} s, {dropped} counts dropped at the changes",
+            gave.len(),
+            if counts.is_empty() { "none".into() } else { counts.join(", ") },
+            away_us as f64 / 1e6
+        ),
+    );
+    v.what = "While the title shows its menus, pause, the weapon wheel or a minigame, the mouse goes to the right stick (or \
+              nowhere) instead of the camera, as larp-more-better v0.8.1 does; CMAC_MOUSE_PORT=1 reads the title's UI every poll \
+              so the hand-off is at once."
+        .into();
+    v.cause = format!("the title's state: {}", yield_bits::words(reasons));
+    v.confidence = 0.8;
+    cite(&mut v, &events);
+    v.key = "input:mouse_yield".into();
+    out.push(v);
+    if flap >= FLAP_CHANGES {
+        let mut f = Verdict::new(
+            Severity::Warning,
+            format!("mouse yield_flap: the direct camera changed hands {flap} times within {WINDOW_S:.0} s"),
+        );
+        f.what = "The camera gave way and took the mouse back several times a second: the turn stutters or jumps.".into();
+        f.cause = "a give-way check that flickers (a HUD component or the look block read between states)".into();
+        f.next.push("read the reasons of the cited events; try CMAC_MOUSE_PORT=0 to compare".into());
+        f.confidence = 0.6;
+        cite(&mut f, &events);
+        f.key = "input:yield_flap".into();
+        out.push(f);
+    }
+    out
+}
+
+/// A device code of event 666 in words.
+fn device_words(code: u64) -> &'static str {
+    match code {
+        1 => "keyboard and mouse",
+        2 => "pad",
+        3 => "PlayStation pad",
+        4 => "Nintendo pad",
+        _ => "none",
+    }
+}
+
+/// `input_mix` (551, lane inputa 2026-12-22): mixed input and the device
+/// used last, from event 666.
+pub fn input_mix(view: &View<'_>) -> Vec<Verdict> {
+    let events: Vec<&EventRec> = view.events_of(EventKind::InputMix).collect();
+    let Some(last) = events.last() else { return Vec::new() };
+    let [mixed, mode] = unpack_u32x2(last.p[0]);
+    let [now, _] = unpack_u32x2(last.p[1]);
+    let changes = last.p[2];
+    let [_, handoffs] = unpack_u32x2(last.p[3]);
+    let mode_words = match mode {
+        1 => "keyboard and mouse",
+        2 => "pad",
+        _ => "auto",
+    };
+    let pads_used = events.iter().any(|e| matches!(unpack_u32x2(e.p[1])[0], 2..=4));
+    let kbm_used = events.iter().any(|e| unpack_u32x2(e.p[1])[0] == 1);
+    // Without mixed input an auto session flips the keyboard's mapping off for
+    // each pad burst: the mode flip the switch removes.
+    let flips = mixed == 0 && mode == 0 && pads_used && kbm_used && handoffs >= 2;
+    let mut v = Verdict::new(
+        if flips { Severity::Warning } else { Severity::Info },
+        format!(
+            "input mix: mixed input {}, controls {mode_words}, last device {}, {changes} device change(s), {handoffs} hand-off(s) of \
+             the keyboard mapping",
+            if mixed == 1 { "on" } else { "off" },
+            device_words(now)
+        ),
+    );
+    v.what = "CMAC_MIXED_INPUT=1 (ported from larp-more-better v0.8.1) keeps keyboard, mouse and pad live at once: a pad press \
+              no longer takes the keyboard's mapping away for 300 ms."
+        .into();
+    v.cause = if flips {
+        "both a pad and the keyboard were used with mixed input off: each pad burst switched the keyboard off".into()
+    } else {
+        "the input as used".into()
+    };
+    if flips {
+        v.next.push("try CMAC_MIXED_INPUT=1 for a pad and keyboard together".into());
+    }
+    v.confidence = 0.7;
+    cite(&mut v, &events);
+    v.key = "input:input_mix".into();
+    vec![v]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +602,48 @@ mod tests {
         assert_eq!(input_poll(&view(&late))[0].severity, Severity::Warning);
         let costly = [ev(1, EventKind::InputPoll, 0, [8000, pack_u32x2(8000, 9000), pack_u32x2(250, 150_000), pack_u32x2(0, 2000)])];
         assert_eq!(input_poll(&view(&costly))[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn yield_counts_reasons_and_warns_on_flapping() {
+        use crate::schema::yield_bits::{PAUSE_MENU, RADIAL, USER_PAUSE};
+        assert!(mouse_yield(&view(&[])).is_empty());
+        let calm = [
+            ev(1, EventKind::MouseYield, 1, [1, USER_PAUSE | PAUSE_MENU, 5_000_000, 12]),
+            ev(2, EventKind::MouseYield, 1, [0, 0, 3_000_000, 0]),
+            ev(3, EventKind::MouseYield, 1, [1, RADIAL, 9_000_000, 0]),
+        ];
+        let v = mouse_yield(&view(&calm));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].title.contains("gave way 2 time(s)"), "{}", v[0].title);
+        assert!(v[0].title.contains("paused 1") && v[0].title.contains("weapon wheel 1"), "{}", v[0].title);
+        assert!(v[0].title.contains("longest 3.0 s, 12 counts"), "{}", v[0].title);
+        // 24 changes 50 ms apart: flapping.
+        let flap: Vec<EventRec> = (0..24)
+            .map(|i| EventRec { id: i + 1, us: 1_000_000 + i * 50_000, kind: EventKind::MouseYield as u16, p: [i % 2, RADIAL, 50_000, 0], ..Default::default() })
+            .collect();
+        let v = mouse_yield(&view(&flap));
+        assert!(v.iter().any(|v| v.key == "input:yield_flap" && v.severity == Severity::Warning));
+    }
+
+    #[test]
+    fn mix_warns_when_auto_flips_without_mixed_input() {
+        assert!(input_mix(&view(&[])).is_empty());
+        let flips = [
+            ev(1, EventKind::InputMix, 0, [pack_u32x2(0, 0), pack_u32x2(1, 0), 1, pack_u32x2(1, 0)]),
+            ev(2, EventKind::InputMix, 0, [pack_u32x2(0, 0), pack_u32x2(2, 1), 2, pack_u32x2(0, 1)]),
+            ev(3, EventKind::InputMix, 0, [pack_u32x2(0, 0), pack_u32x2(1, 2), 3, pack_u32x2(1, 2)]),
+        ];
+        let v = input_mix(&view(&flips));
+        assert_eq!(v[0].severity, Severity::Warning, "{}", v[0].title);
+        assert!(v[0].title.contains("mixed input off, controls auto, last device keyboard and mouse, 3 device change(s), 2 hand-off"), "{}", v[0].title);
+        let mixed = [
+            ev(1, EventKind::InputMix, 0, [pack_u32x2(1, 0), pack_u32x2(2, 1), 1, pack_u32x2(1, 0)]),
+            ev(2, EventKind::InputMix, 0, [pack_u32x2(1, 0), pack_u32x2(1, 2), 2, pack_u32x2(1, 0)]),
+        ];
+        let v = input_mix(&view(&mixed));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].title.contains("mixed input on"), "{}", v[0].title);
     }
 }
