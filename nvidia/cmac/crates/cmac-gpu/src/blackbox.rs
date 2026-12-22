@@ -134,6 +134,47 @@ pub fn failed(what: &str) {
     }
 }
 
+// ---- the translator's second try with 32-lane forms (AMD) ----
+
+/// The host is made (`host.rs`, the card's vendor known): on an AMD card of 64-lane waves the
+/// translator's second try with 32-lane forms (`CMAC_WAVE32_RETRY`, `cmac_shader::emit`) is
+/// armed; each one is logged and recorded ([`wave32_retry`]). The meta
+/// `shader.wave32_retry` says whether it is armed (on an AMD card only; nothing on NVIDIA).
+pub(crate) fn wave32_retry_start(is_amd: bool) {
+    cmac_shader::emit::set_wave32_retry_note(wave32_retry);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::wave32_retry_armed();
+    tracing::info!(
+        armed,
+        switch = cmac_shader::emit::WAVE32_RETRY_SWITCH,
+        "translator: second try with 32-lane forms for programs the 64-lane forms do not translate: {}",
+        if armed { "on" } else { "off" }
+    );
+    bb::set_meta("shader.wave32_retry", if armed { "on" } else { "off" });
+}
+
+/// One second try (`cmac_shader::emit::Wave32Retry`): a log line, a `log_event` (level 3,
+/// target `cmac_shader::wave32_retry`, the program and the errors in the note) and the meta
+/// `shader.wave32_retries` (`tries N, translated N, failed N`) updated.
+fn wave32_retry(r: &cmac_shader::emit::Wave32Retry) {
+    let c = r.counts;
+    let program = format!("{:016x}", r.program);
+    let message = match &r.second {
+        None => format!("program {program}: translated with 32-lane forms (64-lane forms: {})", r.first),
+        Some(second) => format!("program {program}: not translated with 32-lane forms either ({second}; 64-lane forms: {})", r.first),
+    };
+    // (info, not warn, for both: a warning would reach the black box a second time through the
+    // log layer; the program's own failure is warned where its translation is asked for.)
+    tracing::info!(program, tries = c.tries, translated = c.translated, failed = c.failed, "translator second try: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"wave32_retry", &[u8::from(r.translated)]]);
+        bb::log_event(3, "cmac_shader::wave32_retry", shape, &message);
+        bb::set_meta("shader.wave32_retries", &format!("tries {}, translated {}, failed {}", c.tries, c.translated, c.failed));
+    }
+}
+
 // ---- the counters ----
 
 /// The card's memory as the host's memory look last read it: the budget of

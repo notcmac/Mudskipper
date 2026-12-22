@@ -938,6 +938,12 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
         hash.update(b"translator vodka077");
         hash.update(&crate::vodka077::key());
     }
+    // 2026-12-22. And an AMD card's second try with 32-lane forms while it is armed
+    // (`CMAC_WAVE32_RETRY`), as `build` takes it in. Nothing where it is not (every NVIDIA card).
+    if let Some(retry) = cmac_shader::emit::wave32_retry_key() {
+        hash.update(b"wave32_retry:");
+        hash.update(&retry);
+    }
     *hash.finalize().as_bytes()
 }
 

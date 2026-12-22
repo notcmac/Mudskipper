@@ -79,6 +79,7 @@ fn registered() -> Vec<&'static str> {
     all.extend_from_slice(cmac_shader::aux_sources());
     // (2026-12-17: the sources of the later switches, keyed only while one is on.)
     all.extend_from_slice(cmac_shader::later_sources());
+    all.extend_from_slice(cmac_shader::amd_sources());
     all
 }
 
