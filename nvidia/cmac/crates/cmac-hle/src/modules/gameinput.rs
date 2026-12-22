@@ -38,6 +38,8 @@ mod ps5_trigger;
 // The wheel as a scope's zoom (MiniXS c3edca5, LarpCity PR #3931; 2026-12-10).
 mod scopezoom;
 mod script;
+// The stand-in pad's scripted presses, `CMAC_KEYS` (2026-12-22, from Mudskipper's `MUD_KEYS`).
+mod keys;
 mod sdl;
 mod stats;
 // 2026-12-18: physical stick controls are shared with the live F1 settings.

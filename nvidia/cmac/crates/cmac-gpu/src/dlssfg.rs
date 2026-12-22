@@ -1397,6 +1397,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Reflex 2 Frame Warp reads them too (`crate::framewarp`; vodka 0.8.1, 2026-12-19).
     // Read before what is wanted: a change after it makes this recording stale.
     let epoch = INPUT_EPOCH.load(Acquire);
+    // (The test scripts' view line, `CMAC_VIEW_PROBE`; 2026-12-22.)
+    crate::testtools::dispatched(d.fov, d.render);
     if !wants_inputs() {
         return;
     }
