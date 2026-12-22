@@ -115,6 +115,8 @@ pub mod ffx;
 pub mod fsr;
 mod fsrfg;
 mod mvfg;
+/// GDFG, Mudskipper's AMD engine's frame generation as a generator of [`dlssfg`] (ported from Mudskipper's AMD engine).
+mod gdfg;
 // Intel XeSS frame generation (`CMAC_XESS_FG`, from larp-amd e1a7de8; 2026-12-10).
 mod xefg;
 // Intel XeSS super resolution as an upscaler (`CMAC_UPSCALER=xess`, from vodka 0.8.1; 2026-12-19).
