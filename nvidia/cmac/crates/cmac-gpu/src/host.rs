@@ -14733,6 +14733,27 @@ impl Host {
         Ok(())
     }
 
+    /// [`Host::run_own`], the graphics queue first told to wait on the card for `after` (a fence of
+    /// another queue of ours and its value): GDFG's compute lane (`crate::dlssfg`'s `gdfg_side`, lane
+    /// gdfg2), whose pictures the list reads. (2026-12-22.)
+    pub(crate) fn run_own_after(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+        after: (&ID3D12Fence, u64),
+    ) -> windows::core::Result<()> {
+        self.send_held(crate::foldsends::n::FLUSH_OWN);
+        // SAFETY: a closed list, our queue and the callers' fences.
+        self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
+            queue.Wait(after.0, after.1)?;
+            queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+            queue.Signal(fence, value)
+        })?;
+        self.card_mark(crate::queues::GRAPHICS, ClockMark::Private(fence.clone(), value));
+        Ok(())
+    }
+
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late`]): not waited for, settled with the
     /// others. `textures` are the title textures the copy or plane draws
