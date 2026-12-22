@@ -76,7 +76,7 @@ pub(crate) fn info() -> Option<&'static Info> {
 
 /// The driver's version: the four parts, and NVIDIA's own number after
 /// them (`32.0.15.6614 (566.14)`).
-fn driver_text(v: u64, vendor: u32) -> String {
+pub(crate) fn driver_text(v: u64, vendor: u32) -> String {
     let parts = [v >> 48, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF];
     let mut text = format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
     if vendor == 0x10DE {
@@ -87,7 +87,7 @@ fn driver_text(v: u64, vendor: u32) -> String {
 }
 
 /// The CPU's name from CPUID, as people say it.
-fn cpu_name() -> String {
+pub(crate) fn cpu_name() -> String {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::__cpuid;
@@ -117,7 +117,7 @@ fn cpu_name() -> String {
 }
 
 /// Windows as its settings name it: `Windows 11 Pro 24H2 (26100.2605)`.
-fn os_text() -> String {
+pub(crate) fn os_text() -> String {
     let product = registry_text("ProductName").unwrap_or_else(|| "Windows".to_owned());
     let build: u32 = registry_text("CurrentBuildNumber").and_then(|b| b.trim().parse().ok()).unwrap_or(0);
     // (Windows 11 still calls itself Windows 10 there.)

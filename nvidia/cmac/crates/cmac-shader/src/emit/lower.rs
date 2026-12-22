@@ -5716,6 +5716,12 @@ pub fn host_uses_wave32() -> bool {
     if LANE_PAIRS.get() {
         return false;
     }
+    // cmac-key:added-begin
+    // (2026-12-22: an AMD card's second try with 32-lane forms, `super::wave32_retry`.)
+    if super::wave32_retry::forced() {
+        return true;
+    }
+    // cmac-key:added-end
     #[cfg(test)]
     if let Some(wave32) = TEST_HOST_WAVE32.get() {
         return wave32;

@@ -10,9 +10,9 @@ Thanks for wanting to help. Forks, pull requests, translations and bug reports a
 
 | Folder | What is in it |
 |---|---|
-| `apps/mudskipper` | The launcher, and the program that runs the game |
-| `crates/` | Mudskipper's own engine (AMD cards): graphics, shader translation, loader, runtime services, the shared menu |
-| `nvidia/cmac` | The CMAC Engine: the engine NVIDIA cards (and every card but AMD's) play, started from LarpCity's open-source engine. It is a Cargo workspace of its own. |
+| `apps/mudskipper` | The launcher, which starts the CMAC Engine |
+| `crates/` | What the launcher and the CMAC Engine share: the menus, the black box, settings and logging. (Mudskipper's own AMD engine was here until 2026-12-22.) |
+| `nvidia/cmac` | The CMAC Engine: the engine every card plays, started from LarpCity's open-source engine. It is a Cargo workspace of its own. |
 | `docs/` | The documentation; [docs/README.md](docs/README.md) is its index |
 | `xtask/` | The repository's own checks |
 
@@ -51,7 +51,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- A new `MUD_*` or `CMAC_*` switch needs its twin in the other engine, or a line in `docs/parity-classes.txt` saying why it has none. Then run `cargo xtask switches --parity` to rewrite `docs/parity-matrix.md`.
+- A `MUD_*` switch a document names must be read somewhere in the Rust sources (`cargo test -p xtask` checks it).
 - New text that players see goes in all nine files in `locales/`.
 - Do not claim a check passed unless you ran it and it passed.
 

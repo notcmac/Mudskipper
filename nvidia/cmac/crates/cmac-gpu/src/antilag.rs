@@ -100,6 +100,17 @@ impl Api {
     }
 }
 
+impl Api {
+    /// The SDK's `Update` with data of another version (`APIData_v2`: [`ApiDataV2`]).
+    fn update_raw(&self, data: *mut c_void) -> HRESULT {
+        // SAFETY: as [`Api::update`]; `data` is the caller's, live through the call.
+        unsafe {
+            let vtbl = *(self.0 as *const *const Vtbl);
+            ((*vtbl).update)(self.0, data)
+        }
+    }
+}
+
 impl Drop for Api {
     fn drop(&mut self) {
         // SAFETY: `Api` owns the one reference AmdExtD3DCreateInterface handed
@@ -169,7 +180,8 @@ fn wanted() -> bool {
 ///   for (`slfg::live() && dlssfg::asked_count() != 0`), since that backend
 ///   generates at each present without a count of ours.
 fn fg_enabled() -> bool {
-    crate::dlssfg::generated_each() != 0
+    // (GDFG with its marks asked for keeps Anti-Lag 2 on, as the AMD engine did: [`gdfg_keeps_on`].)
+    (crate::dlssfg::generated_each() != 0 && !gdfg_keeps_on())
         || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
         // Intel's XeSS frame generation swap chain presents and paces with its own latency
         // library (`crate::xefg`; from larp-amd e1a7de8, 2026-12-10).
@@ -277,9 +289,115 @@ pub fn tick_start() {
     GIVEN.store(mode, Relaxed);
 }
 
+// ---- Lane gdfg2 (2026-12-22): frame generation's marks with GDFG, ported from Mudskipper's AMD engine ----
+
+/// The header's `APIData_v2`: frame generation's marks (the flags below),
+/// the frame's index always 0 as the header gives it (the AMD engine's).
+#[repr(C)]
+struct ApiDataV2 {
+    size: u32,
+    version: u32,
+    flags: u32,
+    frame: u64,
+    reserved: [u64; 19],
+}
+const _: () = assert!(std::mem::size_of::<ApiDataV2>() == 176 && std::mem::offset_of!(ApiDataV2, frame) == 16);
+
+/// `APIData_v2::Flags`: `signalFgFrameType`, `isInterpolatedFrame` and
+/// `signalEndOfFrameIdx`.
+const SIGNAL_FG_FRAME_TYPE: u32 = 1 << 2;
+const IS_INTERPOLATED: u32 = 1 << 3;
+const SIGNAL_END_OF_FRAME: u32 = 1 << 5;
+
+impl ApiDataV2 {
+    fn new(flags: u32) -> ApiDataV2 {
+        ApiDataV2 { size: std::mem::size_of::<ApiDataV2>() as u32, version: 2, flags, frame: 0, reserved: [0; 19] }
+    }
+}
+
+/// `CMAC_GDFG_ANTILAG_MARKS=1` (or the AMD engine's `MUD_ANTILAG_FG_MARKS=1`; off by default): with
+/// Anti-Lag 2 asked for and GDFG generating, Anti-Lag 2 stays on (as it did with the AMD engine's own frame
+/// generation) and the driver is given the header's two frame generation marks, which it asks for while
+/// frames are generated: `MarkEndOfFrameRendering` once the title's frame is submitted, at its present
+/// ([`gdfg_end_of_rendering`]), and `SetFrameGenFrameType` just before each of our presents, generated
+/// or real ([`gdfg_frame_type`]). Other generators: as before (Anti-Lag 2 off while they generate).
+pub(crate) fn gdfg_marks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = |name: &str| std::env::var(name).ok().is_some_and(|v| matches!(v.trim(), "1" | "on"));
+        let on = asked("CMAC_GDFG_ANTILAG_MARKS") || asked("MUD_ANTILAG_FG_MARKS");
+        if on {
+            tracing::info!("Anti-Lag 2: on with GDFG, with frame generation's marks (CMAC_GDFG_ANTILAG_MARKS)");
+        }
+        if mudskipper_blackbox::running() {
+            mudskipper_blackbox::setting("gdfg.antilag_marks", if on { "1" } else { "0" });
+        }
+        on
+    })
+}
+
+/// GDFG generates and its marks are asked for: Anti-Lag 2 does not yield to it.
+fn gdfg_keeps_on() -> bool {
+    gdfg_marks() && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Gdfg)
+}
+
+/// Marks sent since the last [`gdfg_marks_window`]: frame ends, generated frames' types, real frames'
+/// types, and those the driver refused.
+static MARKS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+const MARK_END: usize = 0;
+const MARK_GENERATED: usize = 1;
+const MARK_REAL: usize = 2;
+const MARK_REFUSED: usize = 3;
+
+/// The marks counted since the last call, if any were (for the black box's `gdfg_marks`).
+pub(crate) fn gdfg_marks_window() -> Option<[u64; 4]> {
+    let counts = MARKS.each_ref().map(|m| m.swap(0, Relaxed));
+    counts.iter().any(|&n| n != 0).then_some(counts)
+}
+
+/// Sends the mark `flags`, counted as `kind`, where Anti-Lag 2 runs now (the driver last given
+/// [`MODE_ON`]). A refusal is counted and said once (a driver without the header's version 2 data).
+fn mark(flags: u32, kind: usize) {
+    if !gdfg_keeps_on() {
+        return;
+    }
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    if GIVEN.load(Relaxed) != MODE_ON {
+        return;
+    }
+    let Some(api) = api(false) else { return };
+    let mut data = ApiDataV2::new(flags);
+    let hr = api.update_raw((&raw mut data).cast());
+    // S_OK and S_FALSE are both success.
+    if hr.0 == 0 || hr.0 == 1 {
+        MARKS[kind].fetch_add(1, Relaxed);
+    } else {
+        MARKS[MARK_REFUSED].fetch_add(1, Relaxed);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(?hr, flags, "Anti-Lag 2: the driver refused a frame generation mark (GDFG; said once)"));
+    }
+}
+
+/// The title's frame is submitted and about to be presented through GDFG.
+pub(crate) fn gdfg_end_of_rendering() {
+    mark(SIGNAL_END_OF_FRAME, MARK_END);
+}
+
+/// One of our presents is about to be made: of a generated picture (`true`) or the title's own.
+pub(crate) fn gdfg_frame_type(generated: bool) {
+    mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 }, if generated { MARK_GENERATED } else { MARK_REAL });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{set, should_run, wanted};
+
+    #[test]
+    fn the_marks_are_the_headers_v2() {
+        let data = super::ApiDataV2::new(super::SIGNAL_FG_FRAME_TYPE | super::IS_INTERPOLATED);
+        assert_eq!((data.size, data.version, data.flags, data.frame), (176, 2, 12, 0));
+        assert_eq!(super::SIGNAL_END_OF_FRAME, 32);
+    }
 
     #[test]
     fn antilag2_starts_off_is_asked_and_yields_to_framegen() {

@@ -138,6 +138,15 @@ fn build() -> &'static [u8; 32] {
         // And which clean-up passes ran over the translated code.
         hash.update(&cmac_shader::emit::shader_opt().to_le_bytes());
         // cmac-key:added-begin
+        // 2026-12-22. An AMD card's second try with 32-lane forms (`CMAC_WAVE32_RETRY`): its code
+        // and that it is armed, only where it is (an AMD card of 64-lane waves, the switch not
+        // off), so an NVIDIA card's keys stay as they were.
+        if let Some(retry) = cmac_shader::emit::wave32_retry_key() {
+            hash.update(b"wave32_retry:");
+            hash.update(&retry);
+        }
+        // cmac-key:added-end
+        // cmac-key:added-begin
         // 2026-12-17. And the later switches (`cmac_shader::LATER_SWITCHES`: promoted bindings and
         // what follows them, from vodka 0.7.2) while one of them is on: nothing while none is, and
         // the sources above are then hashed without the code added for them

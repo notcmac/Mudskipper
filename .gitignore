@@ -49,7 +49,8 @@
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/mudskipper-formats/src/bcpack-tables.bin
+# (At crates/mudskipper-formats/src until that crate went with the AMD engine, 2026-12-22.)
+!/bin/bcpack-tables.bin
 *.dat
 *.pak
 *.dds

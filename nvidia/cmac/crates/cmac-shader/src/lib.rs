@@ -286,6 +286,13 @@ pub fn later_sources() -> &'static [&'static str] {
     &[include_str!("emit/lower/promote.rs"), include_str!("emit/bitcode/opt/mesh_fold.rs")]
 }
 
+/// 2026-12-22. The source files of the AMD card's second try with 32-lane forms
+/// (`CMAC_WAVE32_RETRY`): not in [`sources`], so an NVIDIA card's keys do not move for them;
+/// keyed by `emit::wave32_retry_key` while the retry is armed (an AMD card of 64-lane waves).
+pub fn amd_sources() -> &'static [&'static str] {
+    &[include_str!("emit/wave32_retry.rs")]
+}
+
 /// What the keys take in beside the sources and [`SWITCHES`] while a later switch is on: every
 /// later switch as set, and the later sources' code. `None` with all of them off: the keys are
 /// then the ones they were.

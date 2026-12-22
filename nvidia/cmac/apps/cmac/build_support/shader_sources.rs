@@ -64,3 +64,32 @@ pub(crate) fn mentions(
     }
     false
 }
+
+/// The attribute that keeps a function out of line in the DXIL.
+pub(crate) const NOINLINE: &str = "[noinline]";
+
+/// The folder (under `target/shader-replace`) of the AMD builds of the
+/// replacements whose source has [`NOINLINE`]: each compiled from [`inlined`]
+/// (with its own `heap-2097152/`), read only on an AMD card (`cmac-gpu`
+/// `shader_replace`, `CMAC_AMD_INLINED`).
+pub(crate) const AMD_INLINED_DIR: &str = "amd-inlined";
+
+/// `text` with every [`NOINLINE`] left out (a comment in its place, so the
+/// lines stay where they were), and how many there were. Ported from
+/// Mudskipper's AMD engine (`crates/mudskipper-gpu/build.rs`, `inlined`),
+/// 2026-12-22. LarpCity #6234 keeps the shadow queries' walks as `[noinline]`
+/// functions with `out` arguments, so the DXIL keeps them as calls that pass
+/// pointers. NVIDIA's compiler takes that; AMD's does not ("Unknown pointer
+/// operation encountered during ParseAddress") and the driver removes the
+/// device (0x887A0020) as it makes the pipeline. Without the attribute dxc
+/// inlines them: the same results, a larger program.
+pub(crate) fn inlined(text: &str) -> (String, usize) {
+    let n = text.matches(NOINLINE).count();
+    if n == 0 {
+        return (text.to_owned(), 0);
+    }
+    (
+        text.replace(NOINLINE, "/* noinline attribute left out: AMD's compiler takes no out-of-line calls (build.rs) */"),
+        n,
+    )
+}

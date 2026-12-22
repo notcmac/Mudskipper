@@ -56,7 +56,7 @@ thread_local! {
 /// The packs as they are on disk now; `c` says which engine plays (for its
 /// off switch, `CMAC_NO_ADDONS` or `MUD_NO_ADDONS`).
 pub(super) fn refresh(c: &Choices) {
-    let switch = if super::super::cmac::chosen(c) { "CMAC_NO_ADDONS" } else { "MUD_NO_ADDONS" };
+    let switch = "CMAC_NO_ADDONS";
     let forced = c
         .settings(false)
         .get(switch)

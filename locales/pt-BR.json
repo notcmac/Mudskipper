@@ -2217,6 +2217,7 @@
     "status.fg_fsr_active": "FSR gera {0} para cada quadro ({1}x), por {2}.",
     "status.fg_most": "O máximo é {0}x.",
     "status.fg_mvfg_active": "MVFG gera {0} para cada quadro ({1}x).",
+    "status.fg_gdfg_active": "GDFG gera {0} para cada quadro ({1}x).",
     "status.fg_needs_upscaler": "Precisa do upscaler da camada (DLSS ou FSR) ativado.",
     "status.fg_next_present": "{0}: será aplicado na próxima apresentação do jogo.",
     "status.fg_xess_active": "XeSS {0} gera quadros ({1}x). Estas linhas não fazem nada nesta sessão.",

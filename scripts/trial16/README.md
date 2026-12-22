@@ -10,7 +10,7 @@ Use PowerShell at the repository root with the usual Windows SDK and Rust prereq
 $nv = 'nvidia\cmac'
 $tables = "$nv\crates\cmac-formats\src\bcpack-tables.bin"
 if (!(Test-Path -LiteralPath $tables)) {
-    Copy-Item -LiteralPath 'crates\mudskipper-formats\src\bcpack-tables.bin' -Destination $tables
+    Copy-Item -LiteralPath 'bin\bcpack-tables.bin' -Destination $tables
 }
 $env:CMAC_BUILD = 'nv-16-trial-20261217-01'
 Push-Location $nv

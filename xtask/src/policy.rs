@@ -40,7 +40,7 @@ const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/cmac/"];
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "crates/mudskipper-formats/src/bcpack-tables.bin",
+        "bin/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
     ),
     (

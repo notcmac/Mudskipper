@@ -9,8 +9,8 @@
 //!   (`PLAY_NOW`, as the question's Play now); they are made as it goes, so
 //!   it may hitch and stutter while they build.
 //! - **Play without mods**: this start loads no mods, VISE plugins or
-//!   scripts (`CMAC_NO_MODS=1` on the NVIDIA engine, `MUD_NO_MODS=1` on
-//!   Mudskipper's), for this start only; nothing is moved or saved.
+//!   scripts (`CMAC_NO_MODS=1`), for this start only; nothing is moved or
+//!   saved.
 //! - **Mods**: the Mods page, to choose what loads (vodka's "Mods").
 //!
 //! (vodka's "Prepare shaders only" is Settings > Advanced's Translate and
@@ -90,7 +90,7 @@ pub(super) fn forget() {
 /// start alone (the choices kept are not changed).
 pub(super) fn for_this_start(mut c: super::Choices) -> super::Choices {
     if WITHOUT_MODS.swap(false, Ordering::AcqRel) {
-        let switch = if super::super::cmac::chosen(&c) { "CMAC_NO_MODS=1" } else { "MUD_NO_MODS=1" };
+        let switch = "CMAC_NO_MODS=1";
         c.extra = if c.extra.trim().is_empty() { switch.to_owned() } else { format!("{};{switch}", c.extra.trim()) };
     }
     c

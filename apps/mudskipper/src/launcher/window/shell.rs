@@ -161,7 +161,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
 /// processor and the memory, as the launcher found them (Home's detected
 /// hardware in short). Each a name and a value; amber where none was found.
 pub(super) fn your_pc(s: &State) -> Vec<(String, String, u32)> {
-    use mudskipper_hle::maker::{self, gigabytes};
+    use crate::launcher::pc::{self as maker, gigabytes};
     let pc = maker::pc();
     let mut rows = Vec::new();
     let card = pc.card.as_ref().map(|(_, name, memory)| (name.clone(), gigabytes(*memory).to_string()));
@@ -500,12 +500,13 @@ pub(super) fn seen(s: &State) -> Seen {
 /// upscaler's follow, as its last look found them (or the pictures'
 /// sample): the engine the next run plays, and NVIDIA DLSS where `dlss`,
 /// else AMD FidelityFX (2026-12-10, the shell's joins).
+#[cfg_attr(not(test), allow(unused_variables))]
 fn rows(s: &State, dlss: bool) -> [Option<Level>; 2] {
     #[cfg(test)]
     if let Some(sample) = s.sample {
         return sample.rows;
     }
-    let engine = if super::super::cmac::chosen(&s.choices) { Id::Cmac } else { Id::Mudskipper };
+    let engine = Id::Cmac;
     let upscaler = if dlss { Id::Dlss } else { Id::FidelityFx };
     [runtimes::level_of(engine), runtimes::level_of(upscaler)]
 }

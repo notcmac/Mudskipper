@@ -2,7 +2,7 @@
 //! Inspired by vodka 0.7.7 (GPL-3.0-or-later). A background pass cannot
 //! execute the title, change the player's settings, or seed any saves.
 
-use super::{BTreeMap, Cmac, HWND, Maker, Mark, Path, Result};
+use super::{BTreeMap, Cmac, HWND, Mark, Path, Result};
 use crate::launcher::{self, Choices, Progress, compile, window};
 use std::fs::File;
 use std::io::Write as _;
@@ -38,8 +38,7 @@ pub(in crate::launcher) fn preparing_early() -> bool {
 }
 
 fn enabled(c: &Choices) -> bool {
-    c.maker == Maker::NvidiaRtx
-        && super::chosen(c)
+    super::prepares_offline(c.maker)
         && !c
             .settings(false)
             .get("MUD_CMAC_PRELOAD")
@@ -423,6 +422,7 @@ pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::Stage
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::Maker;
 
     // 2026-12-17. Verify the child contract without spawning the game or
     // writing the player's cache. The caller deliberately supplies a bad
@@ -464,9 +464,10 @@ mod tests {
         assert_ne!(stamp(&c, false), shaders);
         c.extra = "MUD_CMAC_PRELOAD=0".to_owned();
         assert!(!enabled(&c));
+        // 2026-12-22: an AMD card prepares its shaders too (one engine for both makers).
         c.maker = Maker::Amd;
         c.extra.clear();
-        assert!(!enabled(&c));
+        assert!(enabled(&c));
     }
 
     #[test]

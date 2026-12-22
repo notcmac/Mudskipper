@@ -171,6 +171,7 @@ name = "cmac-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mudskipper-blackbox",
  "mudskipper-menu",
  "thiserror",
  "tracing",
@@ -216,6 +217,7 @@ dependencies = [
  "cmac-shader",
  "cmac-tracy",
  "larp-shader",
+ "mudskipper-blackbox",
  "mudskipper-menu",
  "smallvec",
  "tracing",
@@ -238,6 +240,7 @@ dependencies = [
  "cmac-opus",
  "cmac-pe",
  "cmac-tracy",
+ "mudskipper-blackbox",
  "mudskipper-menu",
  "opus-pure",
  "tracing",
@@ -449,6 +452,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
 dependencies = [
  "libmimalloc-sys",
+]
+
+[[package]]
+name = "mudskipper-blackbox"
+version = "2.1.3"
+dependencies = [
+ "windows-sys",
+ "zlib-rs",
 ]
 
 [[package]]

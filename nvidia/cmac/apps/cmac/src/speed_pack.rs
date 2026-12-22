@@ -107,6 +107,16 @@ fn off_word(value: &str) -> bool {
     ["", "0", "off", "false", "no"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
 }
 
+/// What the speed pack set, as `NAME=value, …`; `off` where `CMAC_SPEED_PACK` turned it off, `none`
+/// where each of its switches was given on its own (2026-12-22, for the black box's memory paths).
+pub(crate) fn summary() -> String {
+    match PACKED.get() {
+        Some(packed) if !packed.is_empty() => packed.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(", "),
+        _ if std::env::var(SPEED_PACK_SWITCH).is_ok_and(|v| off_word(&v)) => "off".to_owned(),
+        _ => "none".to_owned(),
+    }
+}
+
 /// Says in the log what the speed pack set (once the log exists).
 pub(crate) fn report() {
     match PACKED.get() {

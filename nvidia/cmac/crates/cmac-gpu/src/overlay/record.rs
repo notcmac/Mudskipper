@@ -277,6 +277,8 @@ pub fn stop() {
 
 /// F4: a mark at this moment ("something happened here").
 pub fn mark() {
+    // (The black box marks every F4, recording or not, 2026-12-22.)
+    crate::blackbox::mark_f4();
     if !recording() {
         return;
     }
@@ -348,6 +350,8 @@ pub(crate) fn corner() -> Vec<String> {
 
 /// One of the title's frames reached the host's present.
 pub(crate) fn frame() {
+    // (The test scripts' automatic recording and view line, 2026-12-22.)
+    crate::testtools::frame();
     if super::script::active() {
         super::script::tick();
     }

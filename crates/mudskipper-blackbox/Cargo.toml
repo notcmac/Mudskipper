@@ -1,0 +1,20 @@
+[package]
+name = "mudskipper-blackbox"
+description = "The black box: an always-on recorder of per-frame counters and typed events, its session files and their reader (2026-12-18)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zlib-rs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

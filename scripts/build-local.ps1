@@ -23,18 +23,18 @@ if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
     throw "Build succeeded but the expected executable was not found: $exePath"
 }
 
-# What the exe carries (2026-12-14): the cleanup below removes the
-# shader-replace folder beside it, so the AMD ray tracing shaders must be
-# packed inside (v1.5.4 shipped without them). MUD_RT_PACK=0 left them out on
-# purpose: then only listed.
+# What the exe carries (2026-12-22, one engine for AMD and NVIDIA): the cmac
+# pack, which plays on every card, and the FidelityFX pack it upscales with on
+# an AMD card, must be inside. MUD_CMAC_PACK=0 left cmac out on purpose: then
+# only listed.
 $listed = Join-Path ([System.IO.Path]::GetTempPath()) "mudskipper-packs-$PID.txt"
 $errors = Join-Path ([System.IO.Path]::GetTempPath()) "mudskipper-packs-errors-$PID.txt"
-$packArgs = if ($env:MUD_RT_PACK -eq '0') { @('packs') } else { @('packs', '--require', 'rt') }
+$packArgs = if ($env:MUD_CMAC_PACK -eq '0') { @('packs') } else { @('packs', '--require', 'cmac,fsr') }
 $packs = Start-Process -FilePath $exePath -ArgumentList $packArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
 Get-Content -LiteralPath $listed, $errors
 Remove-Item -LiteralPath $listed, $errors -Force -ErrorAction SilentlyContinue
 if ($packs.ExitCode -ne 0) {
-    throw "Built without the AMD ray tracing shaders packed in (mudskipper.exe packs --require rt): see the build's warnings; cleanup was skipped."
+    throw "Built without the cmac or FidelityFX pack (mudskipper.exe packs --require cmac,fsr): see the build's warnings; cleanup was skipped."
 }
 
 $targetItem = Get-Item -LiteralPath $targetPath -Force

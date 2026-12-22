@@ -1,5 +1,5 @@
-//! The start-up advisor (`MUD_NO_ADVISOR=1` silences it): memory that runs
-//! below its rated speed, said once when Mudskipper starts the game.
+//! The advisor: memory that runs
+//! below its rated speed, said by the launcher's doctor and checks.
 //!
 //! The master plan's G3, added 2026-12-06 as the twin of larp's advisor
 //! (`nvidia\larp\apps\larp\src\advisor.rs`, `LARP_NO_ADVISOR`, GPL-3.0 as
@@ -82,19 +82,6 @@ pub(crate) fn ram_text(speed: Option<(u16, u16)>) -> Option<String> {
          firmware (BIOS) settings. Turning it on there makes the game, its shader translation and its pipeline \
          compiles faster."
     ))
-}
-
-/// Says what was found, once, at the start of a run (`MUD_NO_ADVISOR=1`:
-/// nothing).
-#[cfg(windows)]
-pub(crate) fn check() {
-    if std::env::var("MUD_NO_ADVISOR").is_ok_and(|v| v.trim() == "1") {
-        return;
-    }
-    if let Some(text) = ram_text(ram_below_rated()) {
-        tracing::warn!("advisor (MUD_NO_ADVISOR=1: silent): {text}");
-        eprintln!("{text}");
-    }
 }
 
 #[cfg(test)]
