@@ -50,6 +50,20 @@ unsafe impl Sync for Ring {}
 
 static RING: OnceLock<Option<Ring>> = OnceLock::new();
 
+/// Requests recorded now are not timed: on GDFG's compute lane (`CMAC_GDFG_ASYNC`, lane gdfg2) where its queue's
+/// timestamps tick at another rate than the graphics queue's, which the ring's sums are read in ([`untimed`]).
+static UNTIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Requests recorded from now on are timed (`false`) or not ([`UNTIMED`]).
+pub(crate) fn untimed(on: bool) {
+    UNTIMED.store(on, Relaxed);
+}
+
+/// The graphics queue's timestamp rate, which the ring is read in (none: no host).
+pub(crate) fn graphics_frequency() -> Option<u64> {
+    crate::host::host()?.graphics_timestamp_frequency()
+}
+
 /// Whether the card's time is taken: the black box records, or `CMAC_GDFG_TIMES` is set.
 pub(crate) fn on() -> bool {
     mudskipper_blackbox::running() || said_on()
@@ -94,7 +108,7 @@ fn ring() -> Option<&'static Ring> {
 /// A timestamp ahead of work of ours in `list` (open; when timing, [`on`]); [`ring_end`] after it, and
 /// [`ring_read`] once the list has run.
 pub(crate) fn ring_begin(list: &ID3D12GraphicsCommandList, what: &'static str) -> Option<RingStamp> {
-    if !on() {
+    if !on() || UNTIMED.load(Relaxed) {
         return None;
     }
     let ring = ring()?;

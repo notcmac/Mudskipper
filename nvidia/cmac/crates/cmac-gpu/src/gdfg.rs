@@ -46,6 +46,8 @@
 //! > cannot store to) is not made: the real frame is shown alone.
 
 pub(crate) mod costs;
+/// Gap frames (`CMAC_GDFG_GAPS`; ported from Mudskipper's AMD engine, its `gapframe.rs`).
+pub(crate) mod gapframe;
 pub(crate) mod live;
 mod shim;
 
@@ -534,11 +536,10 @@ fn light_sums_size(frame: [u32; 2]) -> [u32; 2] {
 /// Asks for a shot ([`shoot`]).
 static SHOOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The `[` key: every debug view of the next in-between frame made from the
+/// The `[` key in the AMD engine, Ctrl+F12 in cmac (`CMAC_GDFG_SHOT_KEY`, `crate::dlssfg`'s GDFG side): every debug view of the next in-between frame made from the
 /// game's motion saved as PNG files, with both real frames, its in-between
 /// frame as shown and the new method's with and without its depth checks
 /// (`%LOCALAPPDATA%\mudskipper\shots\<date-time>`, beside the recordings).
-#[allow(dead_code)] // (No key for it in cmac yet.)
 pub(crate) fn shoot() {
     SHOOT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -2137,7 +2138,6 @@ pub(crate) fn stash(g: &GameMotion) -> bool {
 /// A stash of the game's motion as a gap frame reads it (`crate::gapframe`):
 /// its texture (in a state compute shaders read), the share of it used,
 /// whether depth is larger near, and whether it holds log2 of nearness.
-#[allow(dead_code)] // (For the gap frames, a follow-up in cmac.)
 pub(crate) struct StashRead {
     pub tex: ID3D12Resource,
     pub share: [f32; 2],
@@ -2149,7 +2149,6 @@ pub(crate) struct StashRead {
 /// back to the state the stash pass leaves it in after), under the
 /// interpolator's lock; `None` without that stash (another frame's since,
 /// or none made). For the gap frames (`crate::gapframe`).
-#[allow(dead_code)] // (For the gap frames, a follow-up in cmac.)
 pub(crate) fn with_stash<R>(list: &ID3D12GraphicsCommandList, game: u64, record: impl FnOnce(&StashRead) -> R) -> Option<R> {
     let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
     let Some(Ok(interp)) = slot.as_mut() else {
@@ -2183,6 +2182,15 @@ pub(crate) const MOST: u32 = 3;
 /// in-between frames are recorded together, on `crate::dlssfg`'s list, from
 /// its copies of the upscaler dispatch's depth and motion vectors).
 static GAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The last generation's prepare pass, if its game motion was stashed (0: not): what a gap frame after
+/// that frame reads ([`gapframe`], through [`with_stash`]).
+static LAST_STASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`LAST_STASHED`].
+pub(crate) fn last_stashed() -> u64 {
+    LAST_STASHED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// What `crate::dlssfg` gives GDFG for one of the title's frames: what it
 /// gives its other generators ([`crate::mvfg::Frame`]), with the HUD-less
@@ -2262,6 +2270,7 @@ impl Context {
             transparency: None,
             camera: f.camera,
         });
+        LAST_STASHED.store(if stashed { game } else { 0 }, std::sync::atomic::Ordering::Relaxed);
         let request = Request {
             list,
             frame: f.picture,

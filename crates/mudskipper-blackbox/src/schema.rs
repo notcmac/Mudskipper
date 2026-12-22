@@ -4204,6 +4204,35 @@ event_kinds! {
     /// bits), `copy` `pack_u32x2(the copy queue's last signalled value, the
     /// compute queue's calls)`. `aux` the window's frames (at most 0x3fff).
     SubmitCounts = 861, "submit_counts", ["per_frame_x10", "calls", "fences", "copy"];
+    /// Lane gdfg2 (2026-12-22; the CMAC engine's GDFG side, ported from the
+    /// AMD engine's `host::multi` gap frames): gap frames (`CMAC_GDFG_GAPS`
+    /// or `MUD_FG_GAP_FILL`) over a window of about five seconds: `shown`
+    /// gap frames shown (not counted as frame generation), `came_first` the
+    /// title's next frame ready while one was made, `not_made` the passes
+    /// declined (no stash of the game's motion, a format the card cannot
+    /// store), `without` real frames shown without what one is made from (no
+    /// HUD-less picture, a reset). `aux` the late line ×100 (1.25: 125).
+    GdfgGaps = 870, "gdfg_gaps", ["shown", "came_first", "not_made", "without"];
+    /// Lane gdfg2: GDFG's frame pacing over a window of about five seconds,
+    /// as the AMD engine's `Spacing` line: `shown` pictures shown by the
+    /// pacer, how far each step was off its due step in µs (`off_mean_us`,
+    /// `off_p95_us`, `off_max_us`). `aux` bit 0 the AMD engine's pacing
+    /// (`CMAC_GDFG_PACE`, ready first), bit 1 made on the compute lane
+    /// (`CMAC_GDFG_ASYNC`).
+    GdfgPace = 871, "gdfg_pace", ["shown", "off_mean_us", "off_p95_us", "off_max_us"];
+    /// Lane gdfg2: GDFG's in-between frames on a compute queue of their own
+    /// (`CMAC_GDFG_ASYNC` / `MUD_FRAMEGEN_ASYNC`), over a window of about
+    /// five seconds: `jobs` made there, `late` not made within two title
+    /// frames (shown without them), how long after the title's present they
+    /// were made, the median and the most (`made_p50_us`, `made_max_us`).
+    /// `aux` the queue's type (2 compute; 0 a direct queue, when the card
+    /// would give no compute queue).
+    GdfgLane = 872, "gdfg_lane", ["jobs", "late", "made_p50_us", "made_max_us"];
+    /// Lane gdfg2: Anti-Lag 2's frame generation marks with GDFG
+    /// (`CMAC_GDFG_ANTILAG_MARKS` / `MUD_ANTILAG_FG_MARKS`), counts over a
+    /// window of about five seconds: `ends` end-of-frame marks, `generated`
+    /// and `real` frame types, `refused` marks the driver refused.
+    GdfgMarks = 873, "gdfg_marks", ["ends", "generated", "real", "refused"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
