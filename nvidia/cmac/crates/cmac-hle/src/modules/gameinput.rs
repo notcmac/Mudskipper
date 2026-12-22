@@ -339,13 +339,28 @@ impl PadActivity {
 
     fn gone(&self, slot: usize) { self.0[slot].store(0, Ordering::Relaxed); }
 
+    /// A pad pressed something within its 300 ms window.
+    fn any_recent(&self, now: u64) -> bool {
+        self.0.iter().any(|until| now < until.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
     fn maps_keys(&self, mode: mouse::ControlsMode, ever_used: bool, now: u64) -> bool {
-        match mode {
-            mouse::ControlsMode::Auto => !self.0.iter().any(|until| now < until.load(Ordering::Relaxed)),
-            mouse::ControlsMode::Mnk => true,
-            // Preserve the legacy keyboard stand-in in pad mode.
-            mouse::ControlsMode::Pad => !ever_used,
-        }
+        mixed_maps_keys(mode, false, self.any_recent(now), ever_used)
+    }
+}
+
+/// Whether the keyboard and mouse drive the pad: always with keyboard and mouse controls; in
+/// pad controls only until a pad was used (the legacy keyboard stand-in); in auto while no pad
+/// pressed anything for 300 ms, or always with mixed input (`CMAC_MIXED_INPUT`, no mode flip:
+/// pad, keyboard and mouse at once, ported from larp-more-better v0.8.1 (GPL-3.0)
+/// `mixed_maps_keys`; lane inputa, 2026-12-22).
+fn mixed_maps_keys(mode: mouse::ControlsMode, mixed: bool, pad_recent: bool, ever_used: bool) -> bool {
+    match mode {
+        mouse::ControlsMode::Auto => mixed || !pad_recent,
+        mouse::ControlsMode::Mnk => true,
+        // Preserve the legacy keyboard stand-in in pad mode.
+        mouse::ControlsMode::Pad => !ever_used,
     }
 }
 
@@ -360,7 +375,122 @@ fn observe_host_pad(slot: usize, pad: &PadState) {
 }
 
 fn maps_keys() -> bool {
-    ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
+    mixed_maps_keys(mouse::controls_mode(), mixed_input_enabled(), ACTIVITY.any_recent(now()), HOST_PAD_USED.load(Ordering::Relaxed))
+}
+
+/// Mixed input (`CMAC_MIXED_INPUT=1`; off by default, this engine's mode flip kept until the
+/// user's feel check): with `CMAC_CONTROLS=auto` a pad press no longer takes the keyboard's
+/// mapping away for 300 ms, so a held pad stick, the keys and the mouse all count at once, and a
+/// held key that is not a move key (push to talk) no longer flips the prompts back to the keyboard
+/// while the pad is used. Ported from larp-more-better v0.8.1 (GPL-3.0) `LARP_MIXED_INPUT` (its
+/// #66); lane inputa, 2026-12-22.
+static MIXED_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether mixed input is on ([`MIXED_INPUT`]: 0 not read yet, 1 off, 2 on).
+pub(crate) fn mixed_input_enabled() -> bool {
+    match MIXED_INPUT.load(Ordering::Relaxed) {
+        0 => {
+            let on = cmac_core::switch::on("CMAC_MIXED_INPUT");
+            MIXED_INPUT.store(1 + u8::from(on), Ordering::Relaxed);
+            on
+        }
+        v => v == 2,
+    }
+}
+
+/// Event 666 (`input_mix`) between polls: whether it was told, the device and mapping last told,
+/// the changes and hand-offs so far, and the events of the current second (at most 10).
+#[derive(Debug, Default)]
+struct MixTrack {
+    told: bool,
+    source: u64,
+    mapped: bool,
+    changes: u64,
+    handoffs: u64,
+    second: u64,
+    in_second: u32,
+}
+
+impl MixTrack {
+    /// A poll's mixed-input switch, controls mode code, device used last and keyboard mapping at
+    /// `now_us`: event 666's payload at the first poll and at each change (counts stay whole when
+    /// the 10-a-second cap drops one).
+    fn step(&mut self, mixed: bool, mode: u64, source: u64, mapped: bool, now_us: u64) -> Option<[u64; 4]> {
+        use mudskipper_blackbox::payload::pack_u32x2;
+        let first = !self.told;
+        let source_changed = !first && source != self.source;
+        let mapped_changed = !first && mapped != self.mapped;
+        self.changes += u64::from(source_changed);
+        self.handoffs += u64::from(mapped_changed);
+        let before = std::mem::replace(&mut self.source, source);
+        self.mapped = mapped;
+        self.told = true;
+        if !(first || source_changed || mapped_changed) {
+            return None;
+        }
+        let second = now_us / 1_000_000;
+        if second != self.second {
+            self.second = second;
+            self.in_second = 0;
+        }
+        self.in_second += 1;
+        (self.in_second <= 10).then(|| {
+            [pack_u32x2(u64::from(mixed), mode), pack_u32x2(source, before), self.changes, pack_u32x2(u64::from(mapped), self.handoffs)]
+        })
+    }
+}
+
+static MIX: Mutex<MixTrack> = Mutex::new(MixTrack { told: false, source: 0, mapped: false, changes: 0, handoffs: 0, second: 0, in_second: 0 });
+
+/// From the poll: event 666 at the first poll the black box runs for and at each change.
+fn tell_mix(mapped: bool) {
+    if !mudskipper_blackbox::running() {
+        return;
+    }
+    let mode = match mouse::controls_mode() {
+        mouse::ControlsMode::Auto => 0,
+        mouse::ControlsMode::Mnk => 1,
+        mouse::ControlsMode::Pad => 2,
+    };
+    let source = u64::from(LAST_INPUT.load(Ordering::Relaxed));
+    let told = lock(&MIX).step(mixed_input_enabled(), mode, source, mapped, now());
+    if let Some(p) = told {
+        mudskipper_blackbox::event(mudskipper_blackbox::EventKind::InputMix, p);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mixed_input_keeps_the_keyboard_mapped_in_auto_and_changes_nothing_else() {
+    use mouse::ControlsMode::{Auto, Mnk, Pad};
+    // From larp-more-better v0.8.1's `mixed_input_env_deadzone_and_auto_switching_contract`.
+    assert!(mixed_maps_keys(Mnk, true, true, true));
+    assert!(mixed_maps_keys(Auto, true, true, true));
+    assert!(mixed_maps_keys(Auto, true, false, false));
+    assert!(!mixed_maps_keys(Pad, true, false, true));
+    assert!(mixed_maps_keys(Pad, true, false, false));
+    // Off: this engine's own (the mode flip in auto).
+    assert!(mixed_maps_keys(Mnk, false, true, true));
+    assert!(!mixed_maps_keys(Pad, false, false, true));
+    assert!(!mixed_maps_keys(Auto, false, true, true));
+    assert!(mixed_maps_keys(Auto, false, false, true));
+}
+
+#[cfg(test)]
+#[test]
+fn the_input_mix_is_told_at_the_start_and_each_change_at_most_ten_a_second() {
+    use mudskipper_blackbox::payload::pack_u32x2;
+    let mut t = MixTrack::default();
+    assert_eq!(t.step(true, 0, 0, true, 1_000), Some([pack_u32x2(1, 0), 0, 0, pack_u32x2(1, 0)]));
+    assert_eq!(t.step(true, 0, 0, true, 2_000), None);
+    assert_eq!(t.step(true, 0, 2, true, 3_000), Some([pack_u32x2(1, 0), pack_u32x2(2, 0), 1, pack_u32x2(1, 0)]));
+    assert_eq!(t.step(false, 0, 2, false, 4_000), Some([pack_u32x2(0, 0), pack_u32x2(2, 2), 1, pack_u32x2(0, 1)]));
+    // Flapping: the 11th event in a second is dropped, its count kept.
+    for i in 0..20u64 {
+        t.step(false, 0, 1 + (i % 2), false, 2_000_000 + i);
+    }
+    assert_eq!(t.changes, 21);
+    assert_eq!(t.step(false, 0, 1, false, 3_000_000).map(|p| p[2]), Some(22));
 }
 
 #[cfg(test)]
@@ -1098,6 +1228,8 @@ struct State {
     pending: Vec<Event>,
     /// Device callbacks running now: token and thread.
     running: Vec<(u64, ThreadId)>,
+    /// The keys held at the last poll, for mixed input's fresh presses (lane inputa, 2026-12-22).
+    prev_vks: Vec<u8>,
 }
 
 pub struct Hub {
@@ -1153,6 +1285,7 @@ impl Hub {
                 callbacks: Vec::new(),
                 pending: Vec::new(),
                 running: Vec::new(),
+                prev_vks: Vec::new(),
             }),
             returned: Condvar::new(),
         }));
@@ -1325,10 +1458,20 @@ impl State {
         if blocked {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
-        } else if !keys.is_empty() {
-            mouse::note_kbm_activity();
         }
-        if !keys.is_empty() {
+        // With mixed input, the keys count as used only for a move key held or a bound key's fresh
+        // press while no pad is pressed (larp-more-better v0.8.1's `triggers_kbm_switch`), so a held
+        // push-to-talk key does not flip the prompts back while the pad is used.
+        let keys_used = if mixed_input_enabled() && !keys.is_empty() {
+            let pad_now = pads.iter().flatten().any(PadState::pressed);
+            !pad_now && keys.iter().any(|k| mouse::triggers_kbm_switch(k.virtual_key, !self.prev_vks.contains(&k.virtual_key)))
+        } else {
+            !keys.is_empty()
+        };
+        self.prev_vks.clear();
+        self.prev_vks.extend(keys.iter().map(|k| k.virtual_key));
+        if keys_used {
+            mouse::note_kbm_activity();
             note_input(LastInput::KeyboardMouse);
         }
         let any_pad = pads.iter().any(Option::is_some);
@@ -1338,6 +1481,7 @@ impl State {
             // must not all become one turn of the camera on hand-off.
             mouse::discard_motion();
         }
+        tell_mix(mapped);
         let typed = if mapped { fallback(&keys) } else { PadState::default() };
         let capture = mapped && mouse::mouse_captured();
         let fallback = (!any_pad).then(PadState::default);

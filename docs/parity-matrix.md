@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-2045 rows: twin 152, counterpart 79, hardware-only 99, engine-specific 1422, diagnostic 286, unclassified 0.
+2048 rows: twin 152, counterpart 79, hardware-only 99, engine-specific 1425, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -945,15 +945,18 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_MIP_BIAS` | `CMAC_MIP_BIAS` | twin |
 | `MUD_MIRROR_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MIRROR_CACHE_MORE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs made_view_with): the thread's cache of made views (MUD_MIRROR_CACHE) also serves textures' shader views made on the translating threads (kept while the texture's host copy, its serial, base and prefilled levels and its first level shown are the same) and constant buffers' views (kept as buffers' are, while no copy in their memory changed); the same descriptor copied instead of made; on by default since 2026-12-10, 0 turns it off, A/B-able (the waste survey W5, docs/amd-upgrade/plan-waste.md: R-W1 of 2026-12-10 found 11,000-19,000 constant buffers' and 5,000-6,000 textures' views made a frame with no cache; the lead's walk A/B of 2026-12-10, play-1796920551, scene held level by draws: the translating threads' time -1.21 ± 0.51 ms a frame, the slowest list -1.08 ± 0.37 ms, the submitting thread's stand at lists being translated -0.26 ± 0.02 ms a frame, the frame -0.16 ± 0.05 ms); cmac has no switch of that name (2026-12-10) |
+| - | `CMAC_MIXED_INPUT` | engine-specific: pad, keyboard and mouse at once in CMAC_CONTROLS=auto, no mode flip, off by default (cmac-hle gameinput.rs, larp-more-better v0.8.1 LARP_MIXED_INPUT, lane inputa, 2026-12-22); cmac only |
 | - | `CMAC_MMCSS_RELAY` | engine-specific: cmac's relay and lander threads raised by processor count (vodka 7bb2154, a89d025, f57e5a4); Mudskipper has no such threads (2026-12-10); vodka v0.6.0 f66e98a's above-normal default everywhere is not taken (the existing default kept, 2026-12-11), =0 gives it |
 | - | `CMAC_MOTION_BLUR` | engine-specific: pass the shared motion setting to the NVIDIA engine (2026-12-17) |
 | - | `CMAC_MOUSE_CAMERA` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_MOUSE_CAMERA_SENS` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_MOUSE_CAMERA_SMOOTH` | engine-specific: the direct camera's motion smoother alone (auto, off, 0.35..1), off by default, auto with CMAC_MOUSE_PORT (cmac-hle mousehook.rs, larp-more-better v0.8.1, lane inputa, 2026-12-22); the AMD engine's overhaul branch has its twin (MOUSE_CAMERA_SMOOTH there); cmac only here |
 | `MUD_MOUSE_CLICK_LOCK` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_CURVE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_DEADZONE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_DEVICE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_INVERT_Y` | `CMAC_MOUSE_INVERT_Y` | twin |
+| - | `CMAC_MOUSE_PORT` | engine-specific: the direct mouse camera at larp-more-better v0.8.1's feel (smoother, fading hold, 350 ms live, same-tick share, raw thread at the highest priority) and its give-way to the title's menus and pause, off by default (cmac-hle mousehook.rs, lane inputa, 2026-12-22); the AMD engine's overhaul branch has its twin (MOUSE_PORT there); cmac only here |
 | `MUD_MOUSE_RAW` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_MOUSE_RAW_THREAD` | engine-specific: raw mouse input read on a thread of its own, on with an NVIDIA card (cmac-hle gameinput/mouse.rs, vodka 79a6612, 2026-12-11); cmac only |
 | `MUD_MOUSE_SENS` | `CMAC_MOUSE_SENS` | twin |
