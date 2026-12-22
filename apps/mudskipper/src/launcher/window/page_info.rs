@@ -292,7 +292,7 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
     at + 8 - y
 }
 
-/// What is new in this release (2026-12-18, 1.6, then 2.0 the same day, the user: "update the
+/// What is new in this release (2.1.3 since 2026-12-21; 2026-12-18, 1.6, then 2.0 the same day, the user: "update the
 /// info tab in laucnher too were going for full release"): the version as
 /// the card's tag, then a line for each headline, two columns wide where
 /// the card has the room. Returns the card's height.
@@ -300,12 +300,14 @@ fn news(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     let version = super::version();
     let at = title(ui, paint, [x, y, w], Icon::Bolt, t("launcher.info.heading.new"), Some(version));
     const LINES: [(Icon, &str); 6] = [
-        (Icon::Bolt, "launcher.info.new.engine"),
-        (Icon::Checklist, "launcher.info.new.launcher"),
-        (Icon::Layers, "launcher.info.new.vise"),
-        (Icon::Settings, "launcher.info.new.f1"),
-        (Icon::Check, "launcher.info.new.rt"),
-        (Icon::Home, "launcher.info.new.extras"),
+        // 2026-12-21, the owner: as the Discord post, no flicker claim, no
+        // settings turned down, no F4 line.
+        (Icon::Checklist, "launcher.info.new.profiles"),
+        (Icon::Settings, "launcher.info.new.presets"),
+        (Icon::Home, "launcher.info.new.owned"),
+        (Icon::Check, "launcher.info.new.session"),
+        (Icon::Bolt, "launcher.info.new.prep"),
+        (Icon::Layers, "launcher.info.new.crashes"),
     ];
     let col_w = (w - 2 * PAD - GAP) / 2;
     let mut bottom = at;

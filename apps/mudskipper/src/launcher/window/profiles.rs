@@ -2,6 +2,7 @@
 //! graphics values only. A profile can never target a path, load an
 //! extension, queue save changes or inject free-form launch overrides.
 use super::super::cmac;
+use super::super::choices::DRAW;
 use super::*;
 use kit::{INK, mix, with_alpha};
 use std::cell::RefCell;
@@ -16,6 +17,11 @@ pub(super) static MINIMISE: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum Action {
     Pick(usize),
+    /// The settings shown saved into the profile in use, or into the CMAC one;
+    /// a preset saved over set back to the launcher's own (2026-12-21).
+    Save,
+    MakeCmac,
+    ResetProfile,
     Create,
     Rename,
     /// A saved profile's file deleted, after a yes (2026-12-20).
@@ -134,7 +140,7 @@ pub(super) fn console(c: &mut Choices, at: usize) {
     } else if was {
         for (k, v) in PRO {
             if extra(c, &pro_key(k)) == Some(v) {
-                set(c, &pro_key(k), "");
+                set(c, &pro_key(k), shipped(&pro_key(k)));
             }
         }
     }
@@ -192,6 +198,8 @@ pub(super) fn cmac_profile(c: &mut Choices) {
     c.rt_level = 2;
     c.draw = 0;
     c.graphics = super::super::choices::CONSOLE_GRAPHICS;
+    // Full textures: a level chosen before goes.
+    set(c, "CMAC_TEXTURE_DETAIL", "");
     for part in super::super::choices::CMAC_EXTRA.split("; ") {
         if let Some((k, v)) = part.split_once('=') {
             set(c, k, v);
@@ -227,10 +235,43 @@ fn vodka_preset(c: &mut Choices, index: usize) {
         ] {
             set(c, name, values[index]);
         }
+        // 2026-12-21, the owner: Max FPS, Performance and Balanced take the CMAC profile's
+        // lighter levels of the game's own settings ([`lighter`]); Quality the game's own,
+        // as vodka's.
+        for (key, value) in lighter() {
+            set(c, key, if index < 3 { value } else { "" });
+        }
     } else if index == 0 {
         c.graphics = 1;
     }
 }
+
+/// The CMAC profile's lighter levels of the game's own picture settings (`ini.*` of
+/// [`crate::launcher::choices::CMAC_EXTRA`], less the frame pacing's `sync_interval`).
+fn lighter() -> impl Iterator<Item = (&'static str, &'static str)> {
+    super::super::choices::CMAC_EXTRA
+        .split("; ")
+        .filter_map(|p| p.split_once('='))
+        .filter(|(k, _)| k.starts_with("ini.") && *k != "ini.sync_interval")
+}
+
+/// A new profile (2026-12-21, the owner: "every new custom profile"): each of [`lighter`]'s
+/// settings at its lighter level where `c` has none chosen, where cmac plays. Whether any
+/// was set.
+fn with_lighter(c: &mut Choices) -> bool {
+    if !cmac::chosen(c) {
+        return false;
+    }
+    let mut any = false;
+    for (key, value) in lighter() {
+        if extra(c, key).is_none() {
+            set(c, key, value);
+            any = true;
+        }
+    }
+    any
+}
+
 fn options(key: &str) -> &'static [&'static str] {
     match key {
         "CMAC_TEXTURE_DETAIL" => &["", "0", "1", "2"],
@@ -277,6 +318,24 @@ struct Picture {
     fields: [usize; 14],
     overrides: [usize; 9],
     cap: String,
+    /// How far the detail is drawn (2026-12-21; `None` from a file saved
+    /// before, which leaves it as it is).
+    draw: Option<usize>,
+    /// The Experimental group's values (2026-12-21), where cmac plays: only
+    /// the game's own picture settings, never the player's (the sticks, the
+    /// views). `None` from a file saved before, or on Mudskipper's engine:
+    /// left as they are.
+    ini: Option<Vec<(&'static str, String)>>,
+}
+
+/// The game's own picture settings a profile carries.
+fn carried() -> impl Iterator<Item = &'static cmac::experimental::Field> {
+    cmac::experimental::ALL.iter().chain(cmac::experimental::PICTURE)
+}
+
+/// The CMAC profile's own value of `key`, or none.
+fn shipped(key: &str) -> &'static str {
+    super::super::choices::CMAC_EXTRA.split("; ").filter_map(|p| p.split_once('=')).find(|(k, _)| *k == key).map_or("", |(_, v)| v)
 }
 
 impl Picture {
@@ -285,8 +344,9 @@ impl Picture {
             fields: [
                 c.series_s as _,
                 c.fsr,
-                c.fsr4 as _,
-                c.dlss as _,
+                // (Each as this card has it, or a profile would never match itself.)
+                (c.fsr4 && c.maker == Maker::Amd) as _,
+                (c.dlss && c.maker == Maker::NvidiaRtx) as _,
                 c.framegen as _,
                 c.framegen_times as _,
                 c.reflex,
@@ -300,6 +360,10 @@ impl Picture {
             ],
             overrides: KEYS.map(|k| index(c, k)),
             cap: c.cap.clone(),
+            draw: Some(c.draw),
+            ini: cmac::chosen(c).then(|| {
+                cmac::experimental::chosen(&c.extra).into_iter().filter(|(k, _)| carried().any(|f| f.key == *k)).collect()
+            }),
         }
     }
 
@@ -335,13 +399,27 @@ impl Picture {
         c.graphics = graphics;
         c.antilag = anti != 0;
         c.cap.clone_from(&self.cap);
+        c.draw = self.draw.unwrap_or(c.draw);
         if cmac::chosen(c) {
             for (key, n) in KEYS.into_iter().zip(self.overrides) {
-                set(c, key, options(key)[n]);
+                // (A value typed by hand that no row offers has no place of its
+                // own: it stays while the profile has the same.)
+                if index(c, key) != n {
+                    set(c, key, options(key)[n]);
+                }
+            }
+            if let Some(ini) = &self.ini {
+                for f in carried() {
+                    let kept = ini.iter().find(|(k, _)| *k == f.key).map_or("", |(_, v)| v);
+                    if extra(c, &pro_key(f.key)).unwrap_or("") != kept {
+                        set(c, &pro_key(f.key), kept);
+                    }
+                }
             }
         }
     }
-
+    /// The file: the first layout's numbers and cap, then a `key=value` line
+    /// each for what came since (2026-12-21).
     fn encode(&self, name: &str) -> String {
         let numbers = self
             .fields
@@ -350,14 +428,28 @@ impl Picture {
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(" ");
-        format!("Mudskipper graphics 1\n{name}\n{numbers}\n{}\n", self.cap)
+        let mut out = format!("Mudskipper graphics 2\n{name}\n{numbers}\n{}\n", self.cap);
+        if let Some(draw) = self.draw {
+            out.push_str(&format!("draw={draw}\n"));
+        }
+        if let Some(ini) = &self.ini {
+            out.push_str("experimental=1\n");
+            for (k, v) in ini {
+                out.push_str(&format!("{}{k}={v}\n", cmac::experimental::PREFIX));
+            }
+        }
+        out
     }
 
+    /// A file of either layout; none where anything in it is not a graphics
+    /// value the launcher offers.
     fn decode(text: &str) -> Option<(String, Self)> {
         let mut lines = text.lines();
-        if lines.next()? != "Mudskipper graphics 1" {
-            return None;
-        }
+        let later = match lines.next()? {
+            "Mudskipper graphics 1" => false,
+            "Mudskipper graphics 2" => true,
+            _ => return None,
+        };
         let name = lines.next()?.trim();
         if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
             return None;
@@ -372,9 +464,25 @@ impl Picture {
         if cap.len() > 16
             || !cap.chars().all(|c| c.is_ascii_digit() || c == '.')
             || !(0.0..=1000.).contains(&cap.parse::<f64>().ok()?)
-            || lines.next().is_some()
         {
             return None;
+        }
+        let (mut draw, mut ini) = (None, None);
+        for line in lines {
+            let (key, value) = line.split_once('=').filter(|_| later)?;
+            match key {
+                "draw" if draw.is_none() => draw = Some(value.parse::<usize>().ok().filter(|&n| n < DRAW.len())?),
+                "experimental" if value == "1" && ini.is_none() => ini = Some(Vec::new()),
+                _ => {
+                    let key = key.strip_prefix(cmac::experimental::PREFIX)?;
+                    let field = carried().find(|f| f.key == key && f.values.contains(&value))?;
+                    let ini = ini.as_mut()?;
+                    if ini.iter().any(|(k, _)| *k == field.key) {
+                        return None;
+                    }
+                    ini.push((field.key, value.to_owned()));
+                }
+            }
         }
         let bounds = [
             2,
@@ -407,11 +515,12 @@ impl Picture {
                 fields: numbers[..14].try_into().ok()?,
                 overrides: numbers[14..].try_into().ok()?,
                 cap: cap.to_owned(),
+                draw,
+                ini,
             },
         ))
     }
 }
-
 struct Named {
     path: PathBuf,
     name: String,
@@ -423,11 +532,17 @@ struct Named {
 struct Undo {
     picture: Picture,
     pro: Vec<String>,
+    /// The profile in use before it ([`List::base`]).
+    base: Option<String>,
 }
 
 impl Undo {
     fn capture(c: &Choices) -> Undo {
-        Undo { picture: Picture::capture(c), pro: PRO.iter().map(|(k, _)| extra(c, &pro_key(k)).unwrap_or("").to_owned()).collect() }
+        Undo {
+            picture: Picture::capture(c),
+            pro: PRO.iter().map(|(k, _)| extra(c, &pro_key(k)).unwrap_or("").to_owned()).collect(),
+            base: None,
+        }
     }
 
     fn apply(&self, c: &mut Choices) {
@@ -441,15 +556,100 @@ impl Undo {
 #[derive(Default)]
 struct List {
     saved: Vec<Named>,
+    /// A preset the player saved their own settings over (2026-12-21), by its
+    /// place in [`CHOICES`]; Reset profile gives the launcher's own back.
+    over: [Option<Picture>; CUSTOM],
     custom: Option<Picture>,
-    active: Option<(usize, Picture)>,
+    /// The profile in use, by [`key_at`]'s names: it stays the one in use
+    /// while its settings are changed, until another is picked (2026-12-21).
+    base: Option<String>,
     undo: Option<Undo>,
+}
+
+/// The presets' names in files ([`BASE_FILE`], [`preset_file`]).
+const IDS: [&str; CUSTOM] = ["cmac", "max_fps", "performance", "balanced", "quality"];
+/// Which profile is in use, in the launcher's folder.
+const BASE_FILE: &str = "profile-in-use.txt";
+/// What Custom holds, in the launcher's folder.
+const CUSTOM_FILE: &str = "custom.mudprofile";
+
+/// The file of the player's own settings saved over the preset `index`.
+fn preset_file(profiles: &Path, index: usize) -> PathBuf {
+    profiles.join("presets").join(format!("{}.mudprofile", IDS[index]))
+}
+
+/// The name kept for the profile `index`: a preset's, Custom's or a saved
+/// profile's file.
+fn key_at(l: &List, index: usize) -> Option<String> {
+    match index {
+        n if n < CUSTOM => Some(IDS[n].to_owned()),
+        CUSTOM => Some("custom".to_owned()),
+        n => Some(format!("saved:{}", l.saved.get(n - CUSTOM - 1)?.path.file_name()?.to_str()?)),
+    }
+}
+
+/// The place of the profile kept as `key`, while there is one.
+fn at_key(l: &List, key: &str) -> Option<usize> {
+    (0..=CUSTOM + l.saved.len()).find(|&n| key_at(l, n).as_deref() == Some(key))
+}
+
+/// The profile `index` put into `c`; Custom as it was left.
+fn put(l: &List, c: &mut Choices, index: usize) {
+    match index {
+        n if n < CUSTOM => match &l.over[n] {
+            Some(own) => own.apply(c),
+            None => preset(c, n),
+        },
+        CUSTOM => {
+            if let Some(custom) = &l.custom {
+                custom.apply(c);
+            }
+        }
+        n => {
+            if let Some(saved) = l.saved.get(n - CUSTOM - 1) {
+                saved.picture.apply(c);
+            }
+        }
+    }
+}
+
+/// Whether `c` is the profile `index` to the letter.
+fn is_at(l: &List, c: &Choices, index: usize) -> bool {
+    let mut copy = c.clone();
+    put(l, &mut copy, index);
+    Picture::capture(&copy) == Picture::capture(c)
+}
+
+/// Keeps which profile is in use, for the next start too.
+fn keep_base(root: &Path, base: Option<&str>) {
+    let _ = match base {
+        Some(base) => fs::write(root.join(BASE_FILE), base),
+        None => fs::remove_file(root.join(BASE_FILE)),
+    };
 }
 
 /// Keeps what `c` is now, for Undo, before a preset or the console profile
 /// changes it.
 pub(super) fn keep_for_undo(c: &Choices) {
-    LIST.with_borrow_mut(|l| l.undo = Some(Undo::capture(c)));
+    LIST.with_borrow_mut(|l| l.undo = Some(Undo { base: l.base.clone(), ..Undo::capture(c) }));
+}
+/// The CMAC profile in use, saved over with `c`, or a saved one named
+/// `name`; neither for the pictures after (`None`).
+#[cfg(test)]
+pub(super) fn use_for_test(c: Option<&Choices>, name: Option<&str>) {
+    LIST.with_borrow_mut(|l| {
+        l.over[0] = None;
+        l.saved.clear();
+        l.base = None;
+        let Some(c) = c else { return };
+        let picture = Picture::capture(c);
+        if let Some(name) = name {
+            l.saved.push(Named { path: PathBuf::from("test.mudprofile"), name: name.to_owned(), picture });
+        } else {
+            l.over[0] = Some(picture);
+        }
+        l.base = key_at(l, if name.is_some() { CUSTOM + 1 } else { 0 });
+    });
 }
 
 /// Nothing to take back (the pictures after Undo's own).
@@ -461,7 +661,7 @@ thread_local! {static LIST:RefCell<List>=RefCell::new(List::default());}
 
 fn read_profile(path: &Path) -> Option<(String, Picture)> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 4096 {
+    if !meta.is_file() || meta.len() > 16384 {
         return None;
     }
     Picture::decode(&fs::read_to_string(path).ok()?)
@@ -488,32 +688,40 @@ pub(super) fn refresh() {
         }
     }
     saved.sort_by(|a, b| a.path.cmp(&b.path));
+    let over = std::array::from_fn(|n| read_profile(&preset_file(&h.join("profiles"), n)).map(|(_, p)| p));
+    let custom = read_profile(&h.join(CUSTOM_FILE)).map(|(_, p)| p);
+    let base = fs::read_to_string(h.join(BASE_FILE)).ok().map(|s| s.trim().to_owned());
     LIST.with_borrow_mut(|l| {
         l.saved = saved;
-        l.active = None;
+        l.over = over;
+        l.custom = custom.or_else(|| l.custom.take());
+        l.base = base.filter(|b| at_key(l, b).is_some());
     });
 }
 
-fn selected(l: &List, c: &Choices) -> usize {
-    let now = Picture::capture(c);
-    if let Some((index, p)) = &l.active
-        && *p == now
-    {
-        return *index;
+/// The profile in use, and whether its settings were changed since it was
+/// picked or saved. One picked stays the one in use while its settings are
+/// changed (2026-12-21, the owner: "make the CMAC template editable"); with
+/// none picked, the one the settings are, else Custom.
+fn in_use(l: &List, c: &Choices) -> (usize, bool) {
+    if let Some(index) = l.base.as_deref().and_then(|b| at_key(l, b)) {
+        return (index, index != CUSTOM && !is_at(l, c, index));
     }
-    if let Some(i) = l.saved.iter().position(|p| p.picture == now) {
-        return i + CUSTOM + 1;
-    }
-    for i in 0..CUSTOM {
-        let mut copy = c.clone();
-        preset(&mut copy, i);
-        if Picture::capture(&copy) == now {
-            return i;
-        }
-    }
-    CUSTOM
+    let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| is_at(l, c, n));
+    (saved.or_else(|| (0..CUSTOM).find(|&n| is_at(l, c, n))).unwrap_or(CUSTOM), false)
 }
 
+fn selected(l: &List, c: &Choices) -> usize {
+    in_use(l, c).0
+}
+
+/// The name shown of the profile `index`.
+fn title(l: &List, index: usize) -> String {
+    match index.checked_sub(CUSTOM + 1).and_then(|n| l.saved.get(n)) {
+        Some(saved) => saved.name.clone(),
+        None => t(CHOICES[index.min(CUSTOM)]).to_owned(),
+    }
+}
 pub(super) fn own(action: Action) -> Own {
     Own::Hub(hub::Action::Profile(action))
 }
@@ -553,11 +761,59 @@ pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) 
     more
 }
 
+/// The height of [`tools`]' row.
+pub(super) const TOOLS_H: i32 = 34;
+
+/// 2026-12-21 (the owner: "make that easier to do. You know, to edit, delete,
+/// add profiles"). Under the presets: the profile in use and whether it was
+/// changed, and what can be done with it, in plain sight: Save changes (into
+/// the presets too, the CMAC one with them), New profile, and Rename and
+/// Delete for a saved profile or Reset profile for a preset saved over.
+pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) {
+    let (index, changed, name, over) = LIST.with_borrow(|l| {
+        let (index, changed) = in_use(l, c);
+        (index, changed, title(l, index), l.over.get(index).is_some_and(Option::is_some))
+    });
+    let mut right = x + w;
+    let mut button = |label: &'static str, icon: Option<kit::Icon>, action: Action, main: bool| {
+        let mut b = if main { kit::Button::primary(t(label)) } else { kit::Button::quiet(t(label)) }.enabled(enabled);
+        if let Some(icon) = icon {
+            b = b.icon(icon);
+        }
+        let bw = ui.button_w(&b);
+        ui.button([right - bw, y, bw, TOOLS_H], &b, Hit::Own(own(action)));
+        right -= bw + 6;
+    };
+    if index > CUSTOM {
+        button("launcher.hub.delete", None, Action::Delete, false);
+        button("launcher.hub.rename", None, Action::Rename, false);
+    } else if over {
+        button("launcher.profile.reset", Some(kit::Icon::Refresh), Action::ResetProfile, false);
+    }
+    button("launcher.hub.create", None, Action::Create, index == CUSTOM);
+    if changed {
+        // (Picked again: as it was saved, and Undo has the changes.)
+        button("launcher.profile.discard", None, Action::Pick(index), false);
+        button("launcher.profile.save", None, Action::Save, true);
+    }
+    let text = if changed {
+        tf("launcher.profile.changed", &[&name])
+    } else if index == CUSTOM {
+        t("launcher.profile.custom").to_owned()
+    } else {
+        tf("launcher.profile.in_use", &[&name])
+    };
+    let colour = if changed { kit::AMBER } else { kit::SUBTEXT };
+    ui.c.text(&text, [x + 4, y, (right - x - 12).max(0), TOOLS_H], 13, 600, colour, kit::LINE);
+}
+
 /// The profile menu's entries: their names, what they do, and whether they
 /// can be used now (Rename and Delete only for a saved profile).
-pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 5] {
-    let saved = LIST.with_borrow(|l| selected(l, c) > CUSTOM);
+pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 6] {
+    let index = LIST.with_borrow(|l| selected(l, c));
+    let saved = index > CUSTOM;
     [
+        (t("launcher.profile.make_cmac"), Action::MakeCmac, index != 0),
         (t("launcher.hub.create"), Action::Create, true),
         (t("launcher.hub.rename"), Action::Rename, saved),
         (t("launcher.hub.delete"), Action::Delete, saved),
@@ -565,7 +821,6 @@ pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 5] {
         (t("look.share.export.label"), Action::Export, true),
     ]
 }
-
 /// The saved profile `c` is now, if it is one.
 fn saved_of<'l>(l: &'l List, c: &Choices) -> Option<&'l Named> {
     selected(l, c).checked_sub(CUSTOM + 1).and_then(|i| l.saved.get(i))
@@ -613,25 +868,50 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Pick(n) => {
             LIST.with_borrow_mut(|l| {
-                if selected(l, &c) == CUSTOM {
-                    l.custom = Some(Picture::capture(&c));
+                let (index, changed) = in_use(l, &c);
+                // What is left behind and saved nowhere is Custom's: always from
+                // Custom itself, and from a changed profile while Custom holds
+                // nothing (Undo has it either way).
+                if n != CUSTOM && index == CUSTOM || changed && l.custom.is_none() {
+                    let left = Picture::capture(&c);
+                    let _ = fs::write(root.join(CUSTOM_FILE), left.encode("Custom"));
+                    l.custom = Some(left);
                 }
-                l.undo = Some(Undo::capture(&c));
-                match n {
-                    n if n < CUSTOM => preset(&mut c, n),
-                    CUSTOM => {
-                        if let Some(custom) = &l.custom {
-                            custom.apply(&mut c)
-                        }
-                    }
-                    _ => {
-                        if let Some(saved) = l.saved.get(n - CUSTOM - 1) {
-                            saved.picture.apply(&mut c)
-                        }
-                    }
-                }
-                l.active = Some((n, Picture::capture(&c)));
+                l.undo = Some(Undo { base: l.base.clone(), ..Undo::capture(&c) });
+                put(l, &mut c, n);
+                l.base = key_at(l, n);
+                keep_base(&root, l.base.as_deref());
             });
+        }
+        // The settings shown saved into the profile in use, or into CMAC's.
+        Action::Save | Action::MakeCmac => {
+            let picture = Picture::capture(&c);
+            let index = if a == Action::MakeCmac { 0 } else { LIST.with_borrow(|l| selected(l, &c)) };
+            let (path, name) = LIST.with_borrow(|l| match index.checked_sub(CUSTOM + 1).and_then(|n| l.saved.get(n)) {
+                Some(saved) => (saved.path.clone(), saved.name.clone()),
+                None => (preset_file(&profiles, index.min(CUSTOM - 1)), title(l, index)),
+            });
+            if index == CUSTOM {
+                return Ok(());
+            }
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::write(&path, picture.encode(if index < CUSTOM { IDS[index] } else { &name }))?;
+            keep_base(&root, LIST.with_borrow(|l| key_at(l, index)).as_deref());
+            refresh();
+            status(window, &tf("launcher.profile.saved", &[&name]));
+            return Ok(());
+        }
+        Action::ResetProfile => {
+            let index = LIST.with_borrow(|l| selected(l, &c));
+            if index >= CUSTOM || !yes(window, t("launcher.profile.reset_confirm")) {
+                return Ok(());
+            }
+            fs::remove_file(preset_file(&profiles, index))?;
+            keep_for_undo(&c);
+            refresh();
+            preset(&mut c, index);
         }
         Action::Trim => {
             let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
@@ -642,25 +922,27 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Undo => {
             let Some(undo) = LIST.with_borrow_mut(|l| l.undo.take()) else { return Ok(()) };
             undo.apply(&mut c);
-            LIST.with_borrow_mut(|l| l.active = None);
+            keep_base(&root, undo.base.as_deref());
+            LIST.with_borrow_mut(|l| l.base = undo.base);
         }
-        Action::Create | Action::Rename => {
-            let Some(name) = hub::name(window, t("launcher.hub.name")) else {
-                return Ok(());
-            };
-            let picture = Picture::capture(&c);
-            if a == Action::Rename {
-                // (The saved profiles' place after the presets and Custom:
-                // it was a stale 4 from when there were three presets.)
-                let path = LIST.with_borrow(|l| saved_of(l, &c).map(|p| p.path.clone()));
-                if let Some(path) = path
-                    && read_profile(&path).is_some()
-                {
-                    fs::write(path, picture.encode(&name))?;
-                }
-            } else {
-                create(&profiles, &name, &picture)?;
+        Action::Create => {
+            let Some(name) = hub::name(window, t("launcher.hub.name")) else { return Ok(()) };
+            // (With the lighter levels where none is chosen, 2026-12-21: [`with_lighter`].)
+            let before = c.clone();
+            if with_lighter(&mut c) {
+                keep_for_undo(&before);
             }
+            let path = create(&profiles, &name, &Picture::capture(&c))?;
+            keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
+            refresh();
+            status(window, &tf("launcher.profile.saved", &[&name]));
+        }
+        // (Its name alone since 2026-12-21: Save changes keeps the settings.)
+        Action::Rename => {
+            let Some(path) = LIST.with_borrow(|l| saved_of(l, &c).map(|p| p.path.clone())) else { return Ok(()) };
+            let Some((was, picture)) = read_profile(&path) else { return Ok(()) };
+            let Some(name) = hub::name_from(window, t("launcher.hub.name"), &was) else { return Ok(()) };
+            fs::write(path, picture.encode(&name))?;
             refresh();
             return Ok(());
         }
@@ -672,10 +954,10 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
             delete(&profiles, &path)?;
-            refresh();
             // The settings stay as they are: no longer a saved profile's,
-            // they are Custom's now (or a preset's, where they match one).
-            LIST.with_borrow_mut(|l| l.custom = Some(Picture::capture(&c)));
+            // they are a preset's where they match one, else Custom's.
+            keep_base(&root, None);
+            refresh();
             status(window, &format!("{}: {name}", t("launcher.hub.delete")));
             return Ok(());
         }
@@ -696,20 +978,15 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             ) {
                 return Ok(());
             }
-            create(&profiles, &name, &picture)?;
+            let path = create(&profiles, &name, &picture)?;
+            keep_for_undo(&c);
             picture.apply(&mut c);
+            keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
         }
         Action::Export => {
             if let Some(dir) = pick_folder(window, t("look.share.export.label")) {
-                let name = LIST.with_borrow(|l| {
-                    let i = selected(l, &c);
-                    if i <= CUSTOM {
-                        t(CHOICES[i]).to_owned()
-                    } else {
-                        l.saved[i - CUSTOM - 1].name.clone()
-                    }
-                });
+                let name = LIST.with_borrow(|l| title(l, selected(l, &c)));
                 let file = create(Path::new(&dir), &name, &Picture::capture(&c))?;
                 status(window, &file.display().to_string());
             }
@@ -747,11 +1024,12 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         // (The page's own, `act`.)
         Action::Open(_) | Action::Changed | Action::Menu => return Ok(()),
-    }    show(window, c);
+    }
+    show(window, c);
     saved(window);
     if matches!(
         a,
-        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::Undo | Action::Trim | Action::Import | Action::ResetAll | Action::ResetGroup(_)
+        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::ResetProfile | Action::Undo | Action::Trim | Action::Import | Action::ResetAll | Action::ResetGroup(_)
     ) {
         refresh_cache(window);
     }
@@ -818,6 +1096,32 @@ mod tests {
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.5"));
         assert_eq!(extra(&c, "CMAC_CROWD_DENSITY"), Some("0.4"));
         assert_eq!(extra(&c, "CMAC_TEXTURE_DETAIL"), Some("1"));
+        // The CMAC profile's lighter levels on Max FPS, Performance and Balanced; the game's
+        // own on Quality (2026-12-21).
+        assert!(lighter().count() >= 10);
+        for n in 1..=4 {
+            let mut p = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            preset(&mut p, n);
+            for (key, value) in lighter() {
+                assert_eq!(extra(&p, key), (n < 4).then_some(value), "preset {n}: {key}");
+            }
+            assert_eq!(extra(&p, "ini.sync_interval"), Some("1"), "preset {n}: left as it was");
+        }
+        // A new profile: the lighter levels where none is chosen, a choice kept.
+        let mut q = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut q, 4);
+        set(&mut q, "ini.mirror_quality", "high");
+        assert!(with_lighter(&mut q));
+        assert_eq!(extra(&q, "ini.mirror_quality"), Some("high"));
+        assert_eq!(extra(&q, "ini.water_simulation_quality"), Some("medium"));
+        assert!(!with_lighter(&mut q), "all set: nothing more");
+        let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
+        assert!(!with_lighter(&mut amd), "Mudskipper's engine has no such settings");
+        // The CMAC profile's are full, a level down of before taken out (2026-12-21).
+        let mut full = c.clone();
+        preset(&mut full, 0);
+        assert_eq!(extra(&full, "CMAC_TEXTURE_DETAIL"), None);
+        assert_eq!(extra(&Choices::default(), "CMAC_TEXTURE_DETAIL"), None);
         let p = Picture::capture(&c);
         assert_eq!(Picture::decode(&p.encode("max")), Some(("max".into(), p)));
         let list = List::default();
@@ -852,6 +1156,62 @@ mod tests {
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&root);
         assert!(menu_items(&Choices::default()).iter().any(|(_, a, _)| *a == Action::Delete));
+    }
+
+    /// 2026-12-21. The profile picked stays the one in use while its settings
+    /// are changed, and says so; the CMAC one can be saved over and given back;
+    /// a profile carries the Experimental levels, and an old file still reads
+    /// and leaves them alone.
+    #[test]
+    fn profiles_are_edited_in_place_and_carry_the_experimental_levels() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, extra: "SECRET=test; ini.rain_fix=on".into(), ..Choices::default() };
+        if !cmac::chosen(&c) {
+            return;
+        }
+        let mut list = List::default();
+        put(&list, &mut c, 0);
+        assert_eq!(in_use(&list, &c), (0, false));
+        assert_eq!(extra(&c, "ini.mirror_quality"), Some("medium"));
+        list.base = key_at(&list, 0);
+        set(&mut c, "ini.mirror_quality", "low");
+        c.fsr = 2;
+        assert_eq!(in_use(&list, &c), (0, true), "changed, and still CMAC");
+        // Saved over: no longer changed, and what CMAC gives from now on.
+        list.over[0] = Some(Picture::capture(&c));
+        assert_eq!(in_use(&list, &c), (0, false));
+        put(&list, &mut c, 4);
+        list.base = key_at(&list, 4);
+        assert_eq!((in_use(&list, &c), c.fsr), ((4, false), 1));
+        put(&list, &mut c, 0);
+        assert_eq!((extra(&c, "ini.mirror_quality"), c.fsr), (Some("low"), 2));
+        assert_eq!((extra(&c, "SECRET"), extra(&c, "ini.rain_fix")), (Some("test"), Some("on")), "never a profile's");
+        // The file: read back whole, and nothing in it but graphics values.
+        let p = Picture::capture(&c);
+        let text = p.encode("mine");
+        assert!(!text.contains("SECRET") && !text.contains("rain_fix"), "{text}");
+        assert_eq!(Picture::decode(&text), Some(("mine".into(), p.clone())));
+        for bad in ["ini.rain_fix=on", "ini.mirror_quality=low", "ini.water_quality=best", "ini.nothing=1", "draw=99", "SECRET=x", "word"] {
+            assert!(Picture::decode(&format!("{text}{bad}\n")).is_none(), "{bad}");
+        }
+        // The first layout, as saved before: it matches whatever they are.
+        let first = text.lines().take(4).collect::<Vec<_>>().join("\n").replace("graphics 2", "graphics 1") + "\n";
+        let (name, old) = Picture::decode(&first).unwrap();
+        assert_eq!((name.as_str(), &old.ini, old.draw), ("mine", &None, None));
+        list.saved.push(Named { path: PathBuf::from("a.mudprofile"), name, picture: old });
+        list.base = key_at(&list, CUSTOM + 1);
+        assert_eq!(list.base.as_deref(), Some("saved:a.mudprofile"));
+        set(&mut c, "ini.mirror_quality", "high");
+        assert_eq!(in_use(&list, &c), (CUSTOM + 1, false));
+        // Its file gone: whatever the settings are, never a wrong name.
+        list.saved.clear();
+        assert_eq!(in_use(&list, &c), (CUSTOM, false));
+        // Undo puts the experimental levels back too.
+        let before = Undo::capture(&c);
+        list.over[0] = None;
+        put(&list, &mut c, 0);
+        assert_eq!(extra(&c, "ini.mirror_quality"), Some("medium"));
+        before.apply(&mut c);
+        assert_eq!(extra(&c, "ini.mirror_quality"), Some("high"));
     }
 
     /// The PS5 Pro is the Series X with the Pro's levels, each one cmac

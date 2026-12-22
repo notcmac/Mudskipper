@@ -323,6 +323,9 @@ pub(super) struct Choices {
     pub mfg_unlocker: bool,
     /// DLSS INT8 acceleration ([`INT8`]): 0 off.
     pub int8: usize,
+    /// The paid extras the player owns ([`OWNED`], in its order): both off
+    /// until the player says so on Home (2026-12-21).
+    pub owned: [bool; 2],
     /// Draw distance ([`DRAW`]): 1, High, by default.
     pub draw: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
@@ -649,11 +652,47 @@ pub(super) const CAPS: [(&str, &str); 7] = [
 /// No frame cap: cmac's default (every card but AMD's), 2026-12-06.
 pub(super) const UNCAPPED: &str = "0.000";
 
+/// The game's paid extras a player can say they own: the choice's key in the
+/// launcher's file and the store's id (vodka's `owned` list in
+/// `process/environment.rs`, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-21).
+/// The Ultimate Edition, then the Vice City Pack.
+pub(super) const OWNED: [(&str, &str); 2] = [("owned_ultimate", "9PN4LLBR8RCH"), ("owned_vice_city", "9PLVSSH8849X")];
+
 /// The CMAC profile's typed settings (2026-12-20, the owner's of that evening): the
 /// launcher's default Extra settings and the CMAC preset's (`window::profiles`), less the
 /// one-sample screen-space reflections and with ray-traced moving shadows off: both
 /// shimmered (the AMD engine's MUD_RT_UNTRACED_SHADOWS took the same flicker out).
-pub(super) const CMAC_EXTRA: &str = "CMAC_WEATHER_FIX=1; ini.sync_interval=1; ini.shadow_particle_shadows=off; ini.shadow_grass_shadows=low; ini.lens_flares_screen_res_div_exponent=3; ini.rt_dynamic_shadows=off; ini.hair_simulation_quality=medium; CMAC_TEXTURE_DETAIL=1; CMAC_DRAW_SCALE=0.9; CMAC_CROWD_DENSITY=0.85; CMAC_TRAFFIC_DENSITY=0.85; CMAC_DLSS_PRESET=K";
+/// Textures are full again since 2026-12-21 (the owner: "put the textures back"): one level
+/// down halved their sharpness.
+pub(super) const CMAC_EXTRA: &str = "CMAC_WEATHER_FIX=1; ini.sync_interval=1; ini.shadow_particle_shadows=off; ini.shadow_grass_shadows=low; ini.lens_flares_screen_res_div_exponent=3; ini.rt_dynamic_shadows=off; ini.hair_simulation_quality=medium; ini.water_simulation_quality=medium; ini.water_surface_wave_sim_quality=medium; ini.particle_lighting_quality=medium; ini.deepsurface_quality=medium; ini.mirror_quality=medium; ini.shadow_alpha_tinted_shadows=off; CMAC_DRAW_SCALE=0.9; CMAC_CROWD_DENSITY=0.85; CMAC_TRAFFIC_DENSITY=0.85; CMAC_DLSS_PRESET=K";
+
+/// The levels that joined [`CMAC_EXTRA`] on 2026-12-21 (the owner: "if they won't have
+/// any major impact on graphic fidelity, but they will have an impact on FPS, do that for
+/// me and make that like an auto thing"): each one step down from the game's own.
+const CUTS: [(&str, &str); 6] = [
+    ("ini.water_simulation_quality", "medium"),
+    ("ini.water_surface_wave_sim_quality", "medium"),
+    ("ini.particle_lighting_quality", "medium"),
+    ("ini.deepsurface_quality", "medium"),
+    ("ini.mirror_quality", "medium"),
+    ("ini.shadow_alpha_tinted_shadows", "off"),
+];
+/// The line of the launcher's file that says [`CUTS`] were given to it: once
+/// only, so that one set back by the player stays so.
+const CUTS_OF: (&str, &str) = ("cuts", "2026-12-21");
+
+/// A file saved before [`CUTS`]: each added where nothing is chosen for it.
+fn cuts_once(extra: &str) -> String {
+    let has = |key: &str| extra.split([';', '\n']).filter_map(|p| p.split_once('=')).any(|(k, _)| k.trim().eq_ignore_ascii_case(key));
+    let mut out = extra.trim().trim_end_matches(';').to_owned();
+    for (key, value) in CUTS.into_iter().filter(|(key, _)| !has(key)) {
+        if !out.is_empty() {
+            out.push_str("; ");
+        }
+        out.push_str(&format!("{key}={value}"));
+    }
+    out
+}
 
 impl Default for Choices {
     fn default() -> Self {
@@ -685,6 +724,7 @@ impl Default for Choices {
             xess_sr: false,
             fg_backend: 0,
             mfg_unlocker: false,
+            owned: [false; 2],
             int8: 0,
             // 2026-12-20 (the owner: "reflex off, all settings for graphics just console"):
             draw: 0,
@@ -989,6 +1029,9 @@ impl Choices {
         c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
         c.fg_backend = own.get("nv_fg_backend").and_then(|v| FG_BACKEND.iter().position(|(k, _)| k == v)).unwrap_or(c.fg_backend);
         c.mfg_unlocker = on("nv_mfg_unlocker", c.mfg_unlocker);
+        for (n, (key, _)) in OWNED.iter().enumerate() {
+            c.owned[n] = on(key, c.owned[n]);
+        }
         c.xess_sr = on("nv_xess_sr", c.xess_sr);
         c.int8 = own.get("nv_dlss_int8").and_then(|v| INT8.iter().position(|(k, _)| k == v)).unwrap_or(c.int8);
         c.sharpen = own.get("nv_sharpen").and_then(|v| SHARPEN.iter().position(|(k, _)| k == v)).unwrap_or(c.sharpen);
@@ -1036,6 +1079,10 @@ impl Choices {
             if let Some(n) = menu.get("framegen_times").and_then(|v| v.trim().parse::<u8>().ok()).filter(|n| (2..=4).contains(n)) {
                 c.framegen_times = n;
             }
+        }
+        // Once, where cmac plays: the lighter levels of 2026-12-21 ([`CUTS`]).
+        if !c.plays_mudskipper() && own.contains_key("extra") && !own.contains_key(CUTS_OF.0) {
+            c.extra = cuts_once(&c.extra);
         }
         // A file saved under older defaults holds medium because it was the
         // default then: moved once to the game's own levels, the default
@@ -1132,6 +1179,8 @@ impl Choices {
             ("nv_xess_fg", XESS_FG[self.xess_fg.min(XESS_FG.len() - 1)].0),
             ("nv_fg_backend", FG_BACKEND[self.fg_backend.min(FG_BACKEND.len() - 1)].0),
             ("nv_mfg_unlocker", bit(self.mfg_unlocker)),
+            (OWNED[0].0, bit(self.owned[0])),
+            (OWNED[1].0, bit(self.owned[1])),
             ("nv_xess_sr", bit(self.xess_sr)),
             ("nv_dlss_int8", INT8[self.int8.min(INT8.len() - 1)].0),
             ("nv_draw", DRAW[self.draw.min(DRAW.len() - 1)].0),
@@ -1141,6 +1190,7 @@ impl Choices {
             ("extra", self.extra.as_str()),
             // The defaults this file was saved under (2026-12-10).
             ("defaults", DEFAULTS_OF),
+            CUTS_OF,
         ];
         all.iter().map(|(k, v)| format!("{k}={}\n", v.replace(['\r', '\n'], " "))).collect()
     }
@@ -1246,6 +1296,9 @@ impl Choices {
         if diagnostics {
             set(DRED, "light");
         }
+        if let Some(ids) = self.owned_ids() {
+            set("MUD_OWNED", &ids);
+        }
         // (Named always, so what the menu saved for a next start does not
         // go before what is chosen here. FSR 4K is Series X only.)
         set("MUD_FSR_4K", if fsr_on { PROFILES[self.fsr].0 } else { "0" });
@@ -1313,6 +1366,13 @@ impl Choices {
         }
         out.extend(extra(&self.extra));
         out
+    }
+
+    /// The store ids of the extras the player says they own, as both engines'
+    /// `MUD_OWNED` and `CMAC_OWNED` take them; none where none is on.
+    pub(super) fn owned_ids(&self) -> Option<String> {
+        let ids: Vec<&str> = OWNED.iter().zip(self.owned).filter_map(|((_, id), on)| on.then_some(*id)).collect();
+        (!ids.is_empty()).then(|| ids.join(","))
     }
 
     pub(super) fn safe(&self) -> bool {
@@ -1573,6 +1633,13 @@ mod tests {
         // next-start row at medium under older defaults moves once; saved
         // since, it stands.
         assert_eq!(Choices::read("graphics=medium\ndefaults=2026-12-10\n", "").graphics, CONSOLE_GRAPHICS);
+        // The lighter levels of 2026-12-21: each once, none over a choice, all the CMAC profile's.
+        let old = cuts_once("CMAC_VSYNC=1; ini.mirror_quality=ultra;");
+        assert!(old.starts_with("CMAC_VSYNC=1; ini.mirror_quality=ultra; ini.water_simulation_quality=medium; "), "{old}");
+        assert_eq!(old.matches("mirror_quality").count(), 1);
+        assert_eq!(cuts_once(&old), old);
+        assert_eq!(cuts_once(CMAC_EXTRA), CMAC_EXTRA);
+        assert!(ours.own().contains("\ncuts=2026-12-21\n"), "said in the file: not given twice");
         assert_eq!(Choices::read("graphics=console\ndefaults=2026-12-10\n", "graphics=medium\n").graphics, CONSOLE_GRAPHICS);
         assert_eq!(Choices::read("graphics=medium\ndefaults=2026-12-12\n", "graphics=medium\n").graphics, 1);
         assert_eq!(Choices::read("graphics=high\ndefaults=2026-12-10\n", "graphics=high\n").graphics, 3);
@@ -1893,6 +1960,17 @@ mod tests {
         }
     }
 
+    /// Neither extra is claimed until the player turns it on (2026-12-21).
+    #[test]
+    fn only_the_extras_turned_on_are_handed_over() {
+        let ids = |owned| Choices { owned, ..Choices::default() }.settings(false).get("MUD_OWNED").cloned();
+        assert_eq!(Choices::default().owned, [false; 2]);
+        assert_eq!(ids([false, false]), None);
+        assert_eq!(ids([true, false]).as_deref(), Some("9PN4LLBR8RCH"));
+        assert_eq!(ids([false, true]).as_deref(), Some("9PLVSSH8849X"));
+        assert_eq!(ids([true, true]).as_deref(), Some("9PN4LLBR8RCH,9PLVSSH8849X"));
+    }
+
     #[test]
     fn what_is_chosen_is_kept() {
         let c = Choices {
@@ -1912,6 +1990,7 @@ mod tests {
             xess_sr: true,
             fg_backend: 1,
             mfg_unlocker: true,
+            owned: [true, false],
             int8: 3,
             draw: 1,
             cap: "16.667".into(),

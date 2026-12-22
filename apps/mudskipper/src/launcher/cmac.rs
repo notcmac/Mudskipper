@@ -732,19 +732,20 @@ fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
 
 // 2026-12-17. The selector only overrides a single RTX Play. The
 // active label must not follow the user into an ordinary launch.
+// 2026-12-21: the release's own version in front (the owner: it said 2.1 on 2.1.3).
 pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
     match trial_mode(c)?.as_str() {
         // (2026-12-18: unnamed, the frame cap is the player's own.)
-        "r16-play" if !trial_named(c) => Some("2.1  /  13d Play"),
-        "r16-play" => Some("2.1  /  13d Play  ·  uncapped"),
-        "r16-promoted" if !trial_named(c) => Some("2.1  /  13d Promoted"),
-        "r16-promoted" => Some("2.1  /  13d Promoted  ·  uncapped"),
-        "r16-best" => Some("2.1  /  3 Combined  ·  uncapped"),
-        "r16-control" => Some("2.1  /  1 Control  ·  uncapped"),
-        "r16-queue" => Some("2.1  /  2 Queue  ·  uncapped"),
-        "r16-trace" => Some("2.1  /  9 Diagnostics"),
-        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some("2.1  /  RTX trial  ·  uncapped"),
+        "r16-play" if !trial_named(c) => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Play")),
+        "r16-play" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Play  ·  uncapped")),
+        "r16-promoted" if !trial_named(c) => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Promoted")),
+        "r16-promoted" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Promoted  ·  uncapped")),
+        "r16-best" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  3 Combined  ·  uncapped")),
+        "r16-control" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  1 Control  ·  uncapped")),
+        "r16-queue" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  2 Queue  ·  uncapped")),
+        "r16-trace" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  9 Diagnostics")),
+        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  RTX trial  ·  uncapped")),
         _ => None,
     }
 }
@@ -818,6 +819,9 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     set("CMAC_DATA_DIR", own.join("data").to_string_lossy().into_owned(), "CMAC's own saves, first copied from Mudskipper's");
     set("CMAC_SHADER_REPLACE", cmac.shaders.to_string_lossy().into_owned(), "CMAC's replacement shaders");
     set("CMAC_FSR_PATH", fsr.to_string_lossy().into_owned(), "FidelityFX 2.4.0, the launcher's copy");
+    if let Some(ids) = c.owned_ids() {
+        set("CMAC_OWNED", ids, "the extras turned on as owned on Home");
+    }
     // One settings store for the launcher and both engines (plan UI-2,
     // 2026-12-07): with MUD_SETTINGS_STORE=1 cmac keeps its settings there too.
     if mudskipper_menu::store::asked("MUD_SETTINGS_STORE") {

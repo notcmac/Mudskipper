@@ -17,7 +17,10 @@
 //! - **the game's row** along the bottom of the page, under all of it:
 //!   "Choose your game" (numbered, one sentence on what to pick, Browse)
 //!   until the game is chosen, then a quiet "Game chosen" line with where it
-//!   is and a "Change".
+//!   is and a "Change";
+//! - **the extras**, right above that row (2026-12-21, the owner: "make it
+//!   easily visible ... like the home screen"): a switch each for the Ultimate
+//!   Edition and the Vice City Pack, off until the player says they own it.
 //!
 //! Reworked 2026-12-11 (the user: "put the game chosen to bottom; remove
 //! everything is in place ready to play thing, too messy"): the big line of
@@ -38,7 +41,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK};
 
 use super::super::choices::Choices;
-use super::kit::{AMBER, BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, TEAL, Ui, with_alpha};
+use super::kit::{AMBER, BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Ui, with_alpha};
 
 // The numbers of the page's clickable places (`click` gets them back).
 /// Browse for the game, and "Change" once it is chosen.
@@ -46,6 +49,9 @@ const BROWSE: u32 = 1;
 /// The updater's button (2026-12-18): Check for updates, Install, Retry or
 /// Restart now, as the updater stands.
 const UPDATE: u32 = 2;
+/// The extras' switches (2026-12-21): this and the next, in `OWNED`'s order.
+const EXTRA: u32 = 4;
+const EXTRA_LAST: u32 = EXTRA + 1;
 // (2, "Change" on the "Next run" card, went with the card to the left panel
 // on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
 // the line of state, went with that line, 2026-12-11; 10 and 11, the engine
@@ -83,8 +89,9 @@ const UPDATE_ABOVE: i32 = 14;
 const UPDATE_H: i32 = 36;
 /// The engine's version on the NVIDIA engine's tag (2026-12-18, the owner:
 /// "NVIDIA engine · 2.1", without the trial's mode; 2.0 since 2026-12-18,
-/// the owner: "let's go 2.0").
-const NV_VERSION: &str = "2.1";
+/// the owner: "let's go 2.0"). The release's own since 2026-12-21 (the owner: it said 2.1 on
+/// 2.1.3).
+const NV_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
@@ -93,6 +100,10 @@ const DONE_H: i32 = 48;
 /// between it and what stands above it, and under it (above the bottom bar).
 const ROW_ABOVE: i32 = 20;
 const ROW_BELOW: i32 = 24;
+/// The extras' card above the game's row (2026-12-21): its height and the room
+/// between the two.
+const EXTRAS_H: i32 = 56;
+const EXTRAS_GAP: i32 = 12;
 
 /// Everything the page shows, gathered once per paint ([`View::of`]; the
 /// tests make it by hand for every state). (The line of state, its colour
@@ -112,6 +123,10 @@ struct View {
     update: Updater,
     /// The last session, beside the game's row (2026-12-18, `super::session`).
     session: Option<super::session::Session>,
+    /// The extras the player says they own, and whether the switches can be
+    /// used now (not while something runs: a change is not kept then).
+    owned: [bool; 2],
+    owned_enabled: bool,
 }
 
 /// Where the launcher's own update stands, for the updater under the hero
@@ -166,6 +181,8 @@ impl View {
             theme: c.theme_tune,
             update: Updater::now(),
             session: super::session::last(),
+            owned: c.owned,
+            owned_enabled: !super::BUSY.load(std::sync::atomic::Ordering::Acquire),
         }
         .sampled()
     }
@@ -173,7 +190,7 @@ impl View {
     /// The window's pictures show a last session (no log is read in tests).
     #[cfg(test)]
     fn sampled(self) -> View {
-        let session = super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, low: Some(40.0) };
+        let session = super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, shown: Some(107.2), low: Some(40.0) };
         View { session: self.session.or(Some(session)), ..self }
     }
 
@@ -232,6 +249,8 @@ struct Layout {
     x: i32,
     column_w: i32,
     stack: Stack,
+    /// The extras' card, right above the game's row.
+    extras: Rect,
     /// The game's row.
     row: Rect,
 }
@@ -242,8 +261,9 @@ fn layout(area: Rect, row_h: i32) -> Layout {
     let [ax, ay, aw, ah] = area;
     let (x, w) = (ax + PAGE_PAD, aw - 2 * PAGE_PAD);
     let row = [x, ay + ah - ROW_BELOW - row_h, w, row_h];
-    let room = row[1] - ROW_ABOVE - ay;
-    Layout { x, column_w: w, stack: stack(ay, room), row }
+    let extras = [x, row[1] - EXTRAS_GAP - EXTRAS_H, w, EXTRAS_H];
+    let room = extras[1] - ROW_ABOVE - ay;
+    Layout { x, column_w: w, stack: stack(ay, room), extras, row }
 }
 
 #[cfg(test)]
@@ -290,6 +310,7 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) {
 
     hero(ui, l.x, l.column_w, &l.stack, v);
     updater(ui, l.x + l.column_w / 2, l.stack.update, &v.update);
+    extras(ui, l.extras, v);
     match (&v.session, with_session) {
         (Some(session), true) => {
             let [x, y, w, h] = l.row;
@@ -301,9 +322,31 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) {
     }
 }
 
+/// The game's paid extras in `at` (2026-12-21): what the card is for on the
+/// left, then each one's name and its switch on the right.
+fn extras(ui: &mut Ui, at: Rect, v: &View) {
+    let [x, y, w, h] = at;
+    ui.c.round_argb(at, RADIUS, 0x08ffffff);
+    ui.c.stroke_round_argb(at, RADIUS, 1.0, 0x14ffffff);
+    ui.icon(Icon::Add, [x + 16, y, 22, h], 14, ROSE);
+    let names = [t("launcher.home.owned.ultimate"), t("launcher.home.owned.vice_city")];
+    let mut right = x + w - 18;
+    for (n, name) in names.into_iter().enumerate().rev() {
+        right -= SWITCH_W;
+        ui.switch([right, y + (h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], v.owned[n], v.owned_enabled, super::kit::Hit::Page(EXTRA + n as u32));
+        let name_w = ui.c.text_width(name, 13, 600);
+        right -= 12 + name_w;
+        line(ui, name, [right, y - 1, name_w + 2, h], 13, 600, if v.owned[n] { INK } else { SUBTEXT }, LINE);
+        right -= 30;
+    }
+    let (left, room) = (x + 50, right - x - 50);
+    line(ui, t("launcher.home.owned.title"), [left, y + 8, room, 20], 13, 600, INK, LINE);
+    line(ui, t("launcher.home.owned.sub"), [left, y + 28, room, 20], 12, 400, DIM, LINE);
+}
+
 /// The last session's card's height and its widest (2026-12-18).
 const SESSION_H: i32 = 64;
-const SESSION_W: i32 = 440;
+const SESSION_W: i32 = 480;
 
 /// The last session (2026-12-18, `super::session`): when it began, then how
 /// long it ran, its average frame rate and its slowest 5%, as the engine
@@ -318,10 +361,22 @@ fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session) {
     let title = t("launcher.home.session.title");
     let title_w = ui.c.text_width(title, 13, 600);
     line(ui, title, [left, y + 11, title_w + 2, 20], 13, 600, SUBTEXT, LINE);
-    line(ui, &s.began, [left + title_w + 10, y + 12, room - title_w - 10, 20], 12, 400, FAINT, LINE);
     let minutes = s.seconds / 60;
     let played = if minutes >= 60 { tf("launcher.home.session.hours", &[&(minutes / 60), &(minutes % 60)]) } else { tf("launcher.home.session.minutes", &[&minutes.max(1)]) };
-    let mut parts = vec![played, tf("launcher.home.session.average", &[&format!("{:.0}", s.average)])];
+    // With frame generation the time goes beside the date, and the line under
+    // it tells the frames drawn from those shown (2026-12-21).
+    let mut when = s.began.clone();
+    let mut parts = match s.shown {
+        Some(shown) => {
+            when = format!("{when}  \u{b7}  {played}");
+            vec![
+                tf("launcher.home.session.drawn", &[&format!("{:.0}", s.average)]),
+                tf("launcher.home.session.shown", &[&format!("{shown:.0}")]),
+            ]
+        }
+        None => vec![played, tf("launcher.home.session.average", &[&format!("{:.0}", s.average)])],
+    };
+    line(ui, &when, [left + title_w + 10, y + 12, room - title_w - 10, 20], 12, 400, FAINT, LINE);
     if let Some(low) = s.low {
         parts.push(tf("launcher.home.session.low", &[&format!("{low:.0}")]));
     }
@@ -550,6 +605,14 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     match id {
         BROWSE => super::browse(window),
         UPDATE => super::update_pressed(window),
+        EXTRA | EXTRA_LAST => {
+            if super::BUSY.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let n = (id - EXTRA) as usize;
+            super::with(|s| s.choices.owned[n] = !s.choices.owned[n]);
+            super::saved(window);
+        }
         _ => {}
     }
 }
@@ -731,7 +794,6 @@ mod tests {
     /// engine choice's halves went with CMAC for AMD, 2026-12-11: no region
     /// of theirs is left, `the_samples_show_what_they_say`.)
     fn check(name: &str, area: Rect, v: &View, tables: &Tables, cut: &[String]) {
-        let _ = v;
         let regions = tables.regions();
         for (n, r) in regions.iter().enumerate() {
             assert_eq!(meet(r.at, area), Some(r.at), "{name}: {r:?} lies outside the page");
@@ -740,6 +802,8 @@ mod tests {
             }
         }
         assert!(has(tables, BROWSE), "{name}");
+        // (The extras' switches, 2026-12-21: there in every state but while something runs.)
+        assert!((0..2).all(|n| has(tables, EXTRA + n) == v.owned_enabled), "{name}: the extras");
         let browse = regions.iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at[1]).unwrap_or_default();
         for r in regions.iter().filter(|r| r.hit != Hit::Page(BROWSE)) {
             assert!(r.at[1] + r.at[3] <= browse, "{name}: {r:?} stands below the game's row");
@@ -757,11 +821,14 @@ mod tests {
             all.push((format!("{card}-ready"), view(maker, true)));
             all.push((format!("{card}-choose"), view(maker, false)));
             // The last session beside the game (2026-12-18).
-            let session = super::super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, low: Some(40.0) };
+            let session = super::super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, shown: Some(107.2), low: Some(40.0) };
             all.push((format!("{card}-session"), View { session: Some(session), ..view(maker, true) }));
             // (The Series S's own state, the longest "Next run", went with
             // the card to the left panel, 2026-12-11.)
         }
+        // The extras on, and while something runs (2026-12-21).
+        all.push(("extras-on".into(), View { owned: [true, true], ..view(Maker::NvidiaRtx, true) }));
+        all.push(("extras-running".into(), View { owned: [true, false], owned_enabled: false, ..view(Maker::NvidiaRtx, true) }));
         // The updater in each of its states (2026-12-18).
         for (name, update) in [
             ("idle", Updater::Idle),
@@ -806,7 +873,8 @@ mod tests {
             let [row_x, row_y, row_w, h] = l.row;
             assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - ROW_BELOW, row_h), "{l:?}: at the page's bottom");
             assert_eq!(row_w, AREA[2] - 2 * PAGE_PAD, "{l:?}: the whole width");
-            assert!(l.stack.end + ROW_ABOVE <= row_y, "{l:?}: the column above it");
+            assert_eq!(l.extras, [row_x, row_y - EXTRAS_GAP - EXTRAS_H, row_w, EXTRAS_H], "{l:?}: the extras between");
+            assert!(l.stack.end + ROW_ABOVE <= l.extras[1], "{l:?}: the column above them");
             assert!(l.stack.top >= AREA[1] + 4, "{l:?}");
             // The column is the page's width: the logo in the page's middle.
             assert_eq!((l.x, l.column_w), (row_x, row_w), "{l:?}: centred");
@@ -816,7 +884,7 @@ mod tests {
         // the room above the row.
         let roomy = layout(AREA, DONE_H);
         assert_eq!(roomy.stack.side, LOGO_MOST);
-        let room = roomy.row[1] - ROW_ABOVE - AREA[1];
+        let room = roomy.extras[1] - ROW_ABOVE - AREA[1];
         assert_eq!(roomy.stack.top - AREA[1], AREA[1] + room - roomy.stack.end, "in the middle, up and down");
         // The lines follow each other, none over another.
         for s in [roomy.stack, layout(AREA, 80).stack, stack(0, 400)] {
@@ -853,7 +921,7 @@ mod tests {
         // removed), and "Next run" with its way to Settings is the left
         // panel's since the same day: Home's only place is Browse.
         // (And the updater's button since 2026-12-18.)
-        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE)));
+        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST)));
         for n in 0..=3 {
             sample(n);
             let (tables, _) = picture(&format!("home-sample-{n}"), None, AREA, Of::Choices(&amd));

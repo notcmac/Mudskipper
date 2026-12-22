@@ -318,7 +318,12 @@ pub(super) fn question(window: HWND, text: &str, buttons: u32) -> i32 {
 }
 
 pub(super) fn name(window: HWND, label: &str) -> Option<String> {
-    let (id, s) = show(window, label, MB_OKCANCEL, Some(String::new()));
+    name_from(window, label, "")
+}
+
+/// As [`name`], with `now` in the box to start from (2026-12-21).
+pub(super) fn name_from(window: HWND, label: &str, now: &str) -> Option<String> {
+    let (id, s) = show(window, label, MB_OKCANCEL, Some(now.to_owned()));
     s.map(|s| s.trim().to_owned())
         .filter(|s| id == IDOK && !s.is_empty())
 }
