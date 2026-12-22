@@ -240,6 +240,7 @@ dependencies = [
  "cmac-opus",
  "cmac-pe",
  "cmac-tracy",
+ "mudskipper-blackbox",
  "mudskipper-menu",
  "opus-pure",
  "tracing",

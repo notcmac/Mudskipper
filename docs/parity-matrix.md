@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-2045 rows: twin 152, counterpart 79, hardware-only 99, engine-specific 1422, diagnostic 286, unclassified 0.
+2048 rows: twin 152, counterpart 80, hardware-only 99, engine-specific 1424, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -151,6 +151,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_BIG_DIRECT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/bigalloc.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BIG_KEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/bigalloc.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_BIG_VIEW_NULL` | engine-specific: a buffer view by element ending past 4 GiB is made null, on unless 0 (cmac-gpu byteviews.rs, MiniXS 3112463, larp-amd 05e4140, larpcity/larp 59e84336, 2026-12-11); cmac only |
+| - | `CMAC_BINDINGS_INI` | engine-specific: cmac reads the other format's bindings.ini under controls.ini (ported from larp-more-better v0.8.1, 2026-12-22, off by default); the AMD engine's MUD_CONTROLS_IMPORT imports the same file into its sectioned controls.ini instead |
 | `MUD_BIND_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_BIND_SPARE_TRIM` | engine-specific: release retired bind spares under pressure (2026-12-17); on by default with cold-window trims since 2026-12-20 (vodka 0.8.1 f226c2b), 0 or off keeps them |
 | - | `CMAC_BINK_SKIP_PACED` | engine-specific: with CMAC_SKIP_BINK=all, a skipped looping movie's waits are answered at its own frame rate, on unless 0 (cmac-hle, larpcity forge BeegSchmooze 6668ffde, issue |
@@ -275,6 +276,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_CONTAINER_INDEX` | engine-specific: off unless 1; a shader container read back from the file of created shaders is found through the file's index, one seek and one container hashed, where the scan reads the file from its start (cmac-gpu pipeline.rs, pipeline/created.rs, 2026-12-18); the same bytes, each answer checked against its hash; cmac only |
 | `MUD_CONTROLS` | `CMAC_CONTROLS` | twin |
 | - | `CMAC_CONTROLS_INI` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/mouse.rs, nvidia/cmac/crates/cmac-hle/src/settings/extra.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_CONTROLS_WATCH` | counterpart: MUD_CONTROLS_WATCH (the AMD engine's live controls.ini, overhaul/main lane p3-kbm-b2); cmac reads either name (ported from larp-more-better v0.8.1, 2026-12-22, off by default) |
 | `MUD_COPIES_IN_PLACE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/place.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_COPY_ADMIT_RESERVE_MB` | engine-specific: the room title-memory copies leave under four fifths of the budget on a card under 10 GiB, 512 MiB (768 with frame generation) unless set, 0 the old cap (cmac-gpu cardmem.rs, vodka 0.8.1 f5377c8, 2026-12-20); Mudskipper has no switch of that name |
 | `MUD_COPY_ASK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1538,6 +1540,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_SHARPENER` | hardware-only: the filter that sharpens DLSS's picture, rcas (vodka's default) or nis on an AMD card, nis/rcas/cas (cmac-gpu sharpen.rs, vodka 69079db, 2026-12-11); DLSS is on cmac only, its strength is CMAC_SHARPENING's |
 | - | `CMAC_SHARPENING` | engine-specific: cmac's sharpening of the upscaled picture (cmac-gpu sharpen.rs), set from the launcher's Sharpening row where cmac plays; Mudskipper's own engine has no sharpening since 2026-12-13 (removed at the user's word), the upscaling as the game asks |
 | - | `CMAC_SHED_DXIL` | engine-specific: translations' host code is let go after the start and read back from the shader cache, off by default (cmac-gpu pipeline.rs, MiniXS 179d80e); cmac only |
+| - | `CMAC_SHIFT_SPRINT_TOGGLE` | engine-specific: cmac's Shift sprint toggle (ported from larp-more-better v0.8.1, 2026-12-22, off by default; also `shift_sprint_toggle` in controls.ini); the AMD engine has no such part |
 | `MUD_SHOWN_FIND` | - | diagnostic: about once a second the view heap's host slots made from a view of a texture at the addresses named (placed there, or an object whose memory starts there) are counted, with how many of them the title holds another record in now, and the first 32 said with the title's view there now, the queue's entry and whether a table read them lately (crates/mudskipper-gpu/src/descriptor/host.rs shown_find), diagnostics builds only (2026-12-11: what shows the 1x1 zero cube no title slot names); cmac has no switch of that name (2026-12-11) |
 | `MUD_SHOWN_STANDIN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SHOW_AFTER` | - | diagnostic |
