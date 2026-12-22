@@ -1101,8 +1101,17 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm
         presence::set_enabled(presence::wanted(c));
         presence::playing()
     } else { None };
+    // An AMD card plays cmac alone (2026-12-22, one engine for both makers):
+    // one cmac cannot run on, or a launcher without cmac's files, stops here
+    // with why, instead of falling back to Mudskipper's AMD engine.
+    if let Some(why) = cmac::amd_cannot_play(c) {
+        anyhow::bail!(why);
+    }
     if cmac::chosen(c) {
         match cmac::find(&here) {
+            Err(why) if c.maker == choices::Maker::Amd => {
+                anyhow::bail!("The CMAC engine's files were not found, and an AMD card plays it alone: {why}")
+            }
             Ok(engine) if job == Job::Play => {
                 back_up_saves(c, &home, true);
                 // The saves choice after the backup (2026-12-12, `saves`).
@@ -1750,7 +1759,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     // (An AMD card's Engine choice, 2026-12-10, went with CMAC for AMD on
     // 2026-12-11: an AMD card plays Mudskipper's engine alone.)
     let engine = if cmac::chosen(&c) {
-        "cmac (every card but AMD's)"
+        "cmac (every card, AMD's too since 2026-12-22)"
     } else if c.plays_mudskipper() {
         "Mudskipper (an AMD card)"
     } else {

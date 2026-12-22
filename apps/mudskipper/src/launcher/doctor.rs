@@ -680,15 +680,17 @@ mod tests {
     #[test]
     fn other_programs_that_push_the_choices_past_the_aim_are_told() {
         use crate::launcher::choices::Maker;
-        // An AMD card of 16 GB at 4K fits the aim with the card to itself
-        // (12 GB of 12.1); 1 GB held by others puts it past.
+        // 2026-12-22. An AMD card on cmac's plan (one engine for both makers):
+        // 8 GB at 1080p fits the aim with the card to itself; 1 GB held by
+        // others puts it past. 16 GB at 4K has room for that 1 GB.
         let amd = Choices { maker: Maker::Amd, output: 3, ray_tracing: false, ..Choices::default() };
-        assert!(past_the_aim(&amd, 16_303, 1_024));
-        assert!(!past_the_aim(&amd, 16_303, 0), "nothing held");
-        // An 8 GB card at 1080p does not fit with nothing held: the others
-        // are not what stands in the way (`before_play` tells that one).
         let small = Choices { output: 1, ..amd.clone() };
-        assert!(!past_the_aim(&small, 8_176, 1_024));
+        assert!(past_the_aim(&small, 8_176, 1_024));
+        assert!(!past_the_aim(&small, 8_176, 0), "nothing held");
+        assert!(!past_the_aim(&amd, 16_303, 1_024), "room enough");
+        // A 6 GB card at 1080p does not fit with nothing held: the others
+        // are not what stands in the way (`before_play` tells that one).
+        assert!(!past_the_aim(&small, 6_144, 1_024));
         // Without the switch the old rule holds: 1 GB of others is not told.
         let users = [("Discord.exe".to_owned(), 1u64 << 30)];
         if !sharing_aim(&amd) {

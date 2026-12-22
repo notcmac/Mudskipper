@@ -1007,7 +1007,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // (Cmac on an AMD card's Off or 2x went with CMAC for AMD,
         // 2026-12-11: cmac plays on every card but AMD's.)
         What::FramegenLevel => {
-            let levels: &[&'static str] = &["Off", "2x", "3x", "4x"];
+            // 2026-12-22: an AMD card's FSR frame generation makes one frame to each of
+            // the game's (`cmac_gpu::dlssfg::FSR_MOST`), so Off or 2x there, as on 2026-12-10.
+            let levels: &[&'static str] = if c.maker == Maker::Amd { &["Off", "2x"] } else { &["Off", "2x", "3x", "4x"] };
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 };
             fixed(levels, at.min(levels.len() - 1))
         }
@@ -1102,7 +1104,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             if at > 0 {
                 // (Up to 4x: the 2x cap of cmac on an AMD card went with
                 // CMAC for AMD, 2026-12-11.)
-                c.framegen_times = (at.min(3) + 1) as u8;
+                c.framegen_times = if c.maker == Maker::Amd { 2 } else { (at.min(3) + 1) as u8 };
             }
         }
         What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
@@ -1719,7 +1721,8 @@ fn advanced(what: What, cmac: bool) -> Option<&'static str> {
             // (Cmac's own rows, 2026-12-08.)
             What::Reflex => Some("CMAC_REFLEX"),
             // (`CMAC_ANTILAG2`, cmac on an AMD card's, went with CMAC for
-            // AMD, 2026-12-11.)
+            // AMD, 2026-12-11; back 2026-12-22, one engine for both makers.)
+            What::AntiLag => Some("CMAC_ANTILAG2"),
             What::PerfOverlay => Some("CMAC_PERF_OVERLAY"),
             What::Output => Some("CMAC_RESOLUTION"),
             What::Cap => Some("CMAC_FRAME_RATE"),
@@ -4402,14 +4405,15 @@ mod tests {
 
     /// The upscaler and frame generation as a Series S (2026-12-12, the to-do
     /// list: "fg in launcher is locked ... when on series s"): usable where
-    /// the CMAC engine plays, still locked where Mudskipper's (AMD) does.
+    /// the CMAC engine plays, an AMD card's too since 2026-12-22 (one engine
+    /// for both makers; locked there before, on Mudskipper's engine).
     #[test]
     fn a_series_s_keeps_frame_generation_where_the_cmac_engine_plays() {
         let nv = Choices { maker: Maker::NvidiaRtx, series_s: true, fsr: 2, framegen: true, dlss: true, ..Choices::default() };
         let amd = Choices { maker: Maker::Amd, ..nv.clone() };
         for what in [What::Fsr, What::Framegen, What::FramegenTarget, What::Sharpen] {
             assert!(usable(what, &nv, false), "usable on the CMAC engine as a Series S");
-            assert!(!usable(what, &amd, false), "locked on Mudskipper's engine as a Series S, as before");
+            assert!(usable(what, &amd, false), "usable on an AMD card as a Series S, cmac plays there");
         }
         let rows = settings_rows(&nv);
         assert!(rows.iter().any(|r| r.0 == "Upscaler" && r.1.contains("DLSS")), "{rows:?}");
@@ -5191,13 +5195,13 @@ mod tests {
         let console = State { tab: Tab::Console, ..state_of(&nv_sample, Page::Settings) };
         let tables = shot("nv-settings-console", &console);
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(Tab::Graphics))), "back to the settings");
-        // The target frame rate's box follows its row (Mudskipper's engine).
+        // The target frame rate's box followed its row (Mudskipper's engine).
+        // (2026-12-22: no card plays Mudskipper's engine now; one engine for both makers.)
         settings::look_as(&[Group::Upscaling], "", false, false);
         let graphics = state_of(&sample, Page::Settings);
         let mut target_tables = shot("amd-settings-graphics", &graphics);
         kit::scroll_to(settings::scroll_key(Tab::Graphics), 300);
         picture("amd-settings-target", &mut target_tables, |ui| draw(ui, &graphics));
-        assert!(graphics.edits.get()[2].is_some(), "the target frame rate's box");
         assert!(graphics.edits.get()[0].is_none() && graphics.edits.get()[1].is_none(), "the other boxes are in closed groups");
         settings::look_as(&[], "", false, false);
         // No box shows on another page, or under the question.
