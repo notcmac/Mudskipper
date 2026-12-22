@@ -1,6 +1,6 @@
 [package]
 name = "mudskipper"
-description = "Command-line front end: inspect, census, convert, run."
+description = "The launcher: starts the CMAC Engine on every card; config, doctor, packs, zip-logs, report."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,16 +11,6 @@ publish.workspace = true
 # The settings store shared with cmac (2026-12-07, plan UI-2).
 mudskipper-menu.workspace = true
 mudskipper-core.workspace = true
-mudskipper-pe.workspace = true
-mudskipper-loader.workspace = true
-mudskipper-hle.workspace = true
-mudskipper-shader = { workspace = true, features = ["host"] }
-mudskipper-game.workspace = true
-# Directly, not only through `mudskipper-hle` (2026-12-14): its build script
-# (`links`) then runs before ours and names the folder of host ray tracing's
-# compiled replacement shaders, which `build.rs` packs into this program
-# (`rt_pack`); `main` tells its `rt::replace` where they are unpacked.
-mudskipper-gpu.workspace = true
 # The black box's report and importer (`mudskipper report`, 2026-12-18).
 mudskipper-blackbox.workspace = true
 anyhow.workspace = true
@@ -29,8 +19,7 @@ blake3.workspace = true
 # 2026-12-08: packed small so the exe is about a third of its 214 MB).
 lzma-rust2.workspace = true
 # Deflates the bug report's zip (`src/ziplogs.rs`, 2026-12-11, the user:
-# "compressed size so not too big"); already the workspace's, for the game's
-# own packages (`mudskipper-game`).
+# "compressed size so not too big").
 zlib-rs.workspace = true
 memchr.workspace = true
 clap.workspace = true
@@ -110,18 +99,10 @@ lzma-rust2 = { workspace = true, features = ["encoder"] }
 tempfile.workspace = true
 
 [features]
-# NVIDIA's Aftermath on Windows (`mudskipper-gpu` `aftermath.rs`,
-# `MUD_AFTERMATH`; cmac's twin, U8, 2026-12-07): built only when asked for
-# (`--features aftermath`).
-aftermath = ["mudskipper-hle/aftermath"]
-# Debug-level logs and the debugging switches (frame capture, stack dumps,
-# the host debug layer, scripted keys). Off in a plain release build.
-diagnostics = [
-    "mudskipper-core/diagnostics",
-    "mudskipper-hle/diagnostics",
-    "mudskipper-loader/diagnostics",
-    "mudskipper-shader/diagnostics",
-]
+# Debug-level logs and the launcher's diagnostics rows. Off in a plain
+# release build. (The AMD engine's debugging switches and its `aftermath`
+# feature went with that engine on 2026-12-22; cmac has its own.)
+diagnostics = ["mudskipper-core/diagnostics"]
 
 [lints]
 workspace = true
