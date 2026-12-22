@@ -1,5 +1,6 @@
-//! What the launcher's window chooses, and the settings a run gets for it:
-//! those of `scripts/play.ps1` (a test holds the two to each other).
+//! What the launcher's window chooses, and the settings a run gets for it.
+//! (`scripts/play.ps1`, whose settings a test held these to, went with the
+//! AMD engine on 2026-12-22.)
 
 use std::collections::BTreeMap;
 
@@ -260,14 +261,9 @@ pub(super) const SHARPEN: [(&str, &str); 11] = [
 ];
 const FAST_SOFT: Set =
     &[("MUD_INDIRECT_BATCH_WIDE", "1"), ("MUD_CLAMP_SCAN", "1"), ("MUD_JOIN_SEND", "1")];
-/// The script's `-Cbv` and `-Memory`, which the launcher does not offer.
-#[cfg(test)]
-const CBV: Set = &[("MUD_PORT_CBV", "1")];
 const STREAM: Set = &[("MUD_TITLE_STREAM_RING", "32"), ("MUD_TITLE_TEX_JOB_CAPS", "2")];
 const SOFT: Set =
     &[("MUD_SOFT_PAGES", "1"), ("MUD_SOFT_TITLE_MAPS", "2"), ("MUD_SOFT_WRITE_PAGES", "1")];
-#[cfg(test)]
-const MEMORY: Set = &[("MUD_POOL_BLOCK_MB", "32"), ("MUD_POOL_EVACUATE", "1")];
 /// Of a diagnostics build, with and without the fast set.
 const DRED: &str = "MUD_D3D12_DRED";
 
@@ -1418,22 +1414,6 @@ mod tests {
         assert!(!c.ultrawide_asked());
     }
 
-    /// Every `MUD_NAME = 'value'` of play.ps1's code.
-    fn script() -> std::collections::BTreeSet<(String, String)> {
-        let text = include_str!("../../../../scripts/play.ps1");
-        let code: String = text.lines().filter(|l| !l.trim_start().starts_with('#')).map(|l| format!("{l}\n")).collect();
-        let mut out = std::collections::BTreeSet::new();
-        for part in code.split("MUD_").skip(1) {
-            let name: String = part.chars().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_').collect();
-            let rest = part[name.len()..].trim_start();
-            if let Some(value) = rest.strip_prefix('=').map(str::trim_start).and_then(|r| r.strip_prefix('\'')) {
-                let value = value.split('\'').next().unwrap_or("");
-                out.insert((format!("MUD_{name}"), value.to_owned()));
-            }
-        }
-        out
-    }
-
     /// Frame generation is by the game's motion vectors alone: only with
     /// frame generation on, two or three frames for one, kept between runs.
     #[test]
@@ -1551,34 +1531,6 @@ mod tests {
         assert_eq!(Choices::read(&ours.own(), &ours.menu("")).graphics, CONSOLE_GRAPHICS, "a round trip");
         let medium = Choices { graphics: 1, ..ours.clone() };
         assert_eq!(Choices::read(&medium.own(), &medium.menu("")).graphics, 1, "medium chosen and saved: stands");
-    }
-
-    #[test]
-    fn the_settings_are_those_of_the_script() {
-        let mut ours: std::collections::BTreeSet<(String, String)> = [
-            BASE,
-            SAFE,
-            NOT_SAFE,
-            RAY_TRACING,
-            BORDERLESS,
-            FRAMEGEN,
-            FAST,
-            FAST_SOFT,
-            GPU_OPT,
-            SLOW_CORES,
-            MEDIUM_GRAPHICS,
-            LOW_GRAPHICS,
-            HIGH_GRAPHICS,
-            CBV,
-            STREAM,
-            SOFT,
-            MEMORY,
-        ]
-        .iter()
-        .flat_map(|set| set.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())))
-        .collect();
-        ours.insert((DRED.into(), "light".into()));
-        assert_eq!(ours, script());
     }
 
     /// The labels give the render size for the chosen output.

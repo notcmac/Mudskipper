@@ -50,11 +50,13 @@ game files, proprietary assets, build output, or generated executables to Git.
 
 - Release build: `cargo build --locked --release -p mudskipper`
 - Diagnostics build: `cargo build --locked --profile diag -p mudskipper --features diagnostics`
+  (debug-level launcher logs; the engine, `nvidia/cmac`, has its own diagnostics build)
 - Workspace tests: `cargo test --workspace --locked`
 - Asset policy: `cargo xtask policy` (or `cargo xtask policy --staged` for staged files)
-- Switch parity matrix: `cargo xtask switches --parity` rewrites `docs/parity-matrix.md`; a new
-  unpaired `MUD_*`/`CMAC_*` switch needs its twin or a line in `docs/parity-classes.txt`, or the
-  xtask test fails
+- Documented switches: a `MUD_*` name in a Markdown file (release notes and `nvidia/` aside)
+  must be read by some Rust source, or the xtask test fails
+- The engine: `nvidia/cmac` is its own workspace (`cargo build --locked --release -p cmac` there);
+  build it before the release build so `mudskipper.exe` packs it
 
 This is a Windows Rust workspace. CI does not run by itself: since 2026-12-07 it
 runs only when started by hand (Actions -> CI -> Run workflow), because the

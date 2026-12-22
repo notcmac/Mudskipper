@@ -836,6 +836,16 @@ pub(in super::super) fn defaults(c: &Choices) -> Choices {
     Choices { exe: c.exe.clone(), maker: c.maker, cpu: c.cpu, fresh_game: c.fresh_game, import_save: c.import_save, import_from: c.import_from.clone(), extra: c.extra.clone(), owned: c.owned, ..base }
 }
 
+/// Where an F1 row the launcher has no value for stands: what cmac's settings file
+/// holds for `key` now, else the first value (2026-12-20: no Auto row).
+fn ini_shown(key: &str) -> usize {
+    let Some(f) = experimental::field(key) else { return 0 };
+    if cfg!(test) {
+        return 0;
+    }
+    // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
+    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -934,15 +944,4 @@ mod tests {
         // (The CMAC profile's typed defaults come back with it since 2026-12-20.)
         assert!(!changed.extra.contains("CMAC_VSYNC") && !changed.extra.contains("ini.water_reflection_quality"), "{}", changed.extra);
     }
-}
-
-/// Where an F1 row the launcher has no value for stands: what cmac's settings file
-/// holds for `key` now, else the first value (2026-12-20: no Auto row).
-fn ini_shown(key: &str) -> usize {
-    let Some(f) = experimental::field(key) else { return 0 };
-    if cfg!(test) {
-        return 0;
-    }
-    // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
-    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
 }

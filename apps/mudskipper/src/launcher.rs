@@ -1,8 +1,7 @@
 //! The launcher: what `mudskipper.exe` shows when it is started without
 //! arguments (from Explorer, next to the game). It chooses what a run gets
-//! ([`choices`]), translates shaders and warms pipelines, and starts the game;
-//! each of these is this same executable with the arguments
-//! `scripts/play.ps1` gives it.
+//! ([`choices`]), has the CMAC Engine prepare its shaders and pipelines, and
+//! starts the game with it (`cmac.exe`, on every card since 2026-12-22).
 
 /// The saves, backed up before every Play (2026-12-10).
 mod backup;

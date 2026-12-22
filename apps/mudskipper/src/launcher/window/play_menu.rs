@@ -9,8 +9,8 @@
 //!   (`PLAY_NOW`, as the question's Play now); they are made as it goes, so
 //!   it may hitch and stutter while they build.
 //! - **Play without mods**: this start loads no mods, VISE plugins or
-//!   scripts (`CMAC_NO_MODS=1` on the NVIDIA engine, `MUD_NO_MODS=1` on
-//!   Mudskipper's), for this start only; nothing is moved or saved.
+//!   scripts (`CMAC_NO_MODS=1`), for this start only; nothing is moved or
+//!   saved.
 //! - **Mods**: the Mods page, to choose what loads (vodka's "Mods").
 //!
 //! (vodka's "Prepare shaders only" is Settings > Advanced's Translate and
