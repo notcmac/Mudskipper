@@ -270,6 +270,7 @@ pub mod start_loss;
 pub mod fg_camera;
 // Lane bb3 (2026-12-22): the CMAC engine's submission shape and counts; a lost card's live suspects (events 860, 861).
 pub mod submit_shape;
+pub mod gdfg_side;
 
 use history::{History, Second};
 
@@ -785,6 +786,8 @@ pub const DETECTORS: &[Detector] = &[
     // Lane bb3 (2026-12-22): a lost card's live submission ports in the audit's order, with Extra-box lines (events 860,
     // 861; lane amdon's mem.* meta where noted).
     Detector { id: 860, name: "submit_suspects", run: submit_shape::submit_suspects },
+    // Lane gdfg2 (2026-12-22): GDFG's pacing, gap frames, compute lane and Anti-Lag 2 marks (events 870-873).
+    Detector { id: 870, name: "gdfg_side", run: gdfg_side::gdfg_side },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

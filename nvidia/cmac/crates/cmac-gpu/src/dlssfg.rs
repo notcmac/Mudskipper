@@ -100,6 +100,10 @@ use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
+/// GDFG's side of the presenting: the AMD engine's pacing, gap frames, compute lane, Anti-Lag 2 marks and
+/// shot key, for [`Generator::Gdfg`] alone (lane gdfg2; ported from Mudskipper's AMD engine).
+mod gdfg_side;
+
 /// `NVSDK_NGX_Feature_FrameGeneration`.
 const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
 
@@ -1966,6 +1970,8 @@ impl Drop for NgxFeature {
 enum Shown {
     Generated(usize),
     Kept,
+    /// A gap frame of GDFG's ([`gdfg_side`]): never waits to be shown, never counted as generated.
+    Gap,
 }
 
 /// A late pacer cannot display pictures at deadlines already passed.
@@ -2255,7 +2261,8 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 fn drop_finished(presenting: &mut Option<Presenting>) {
     if presenting.as_mut().is_some_and(|p| {
         p.land();
-        p.reap() >= p.sent
+        // (And GDFG's compute lane done with what it was given, `gdfg_side`.)
+        p.reap() >= p.sent && p.gdfg.reap_lane()
     }) {
         *presenting = None;
         STOPPED.store(false, Relaxed);
@@ -2311,6 +2318,8 @@ struct Presenting {
     /// was presented since the title's own last was.
     cadence: Cadence,
     pair_open: bool,
+    /// GDFG's side ([`gdfg_side`]): untouched with any other generator.
+    gdfg: gdfg_side::Side,
 }
 
 static MIDFRAME_LISTS: AtomicUsize = AtomicUsize::new(0);
@@ -2503,6 +2512,7 @@ impl Presenting {
             mid: Midframe::new(),
             cadence: Cadence::default(),
             pair_open: false,
+            gdfg: gdfg_side::Side::default(),
         })
     }
 
@@ -2565,6 +2575,9 @@ impl Presenting {
             }
         };
         let own = &mut self.lists[index];
+        // GDFG's compute lane ([`gdfg_side`]): its last frame's pictures back
+        // to their states of rest first, once the lane has made them.
+        let back = self.gdfg.lane_back.take();
         // SAFETY: the list's last run has finished; `record` records into
         // an open list; the list is closed before it runs.
         let ran = unsafe {
@@ -2572,22 +2585,33 @@ impl Presenting {
                 own.allocator.Reset()?;
                 own.list.Reset(&own.allocator, None)?;
                 own.zones.begin(&own.list, name);
+                if let Some(back) = &back {
+                    back.record(&own.list);
+                }
                 record(&own.list, &own.zones);
                 own.zones.close(host, &own.list);
                 own.list.Close()?;
                 let Some(next) = next_signal(self.sent) else {
                     crate::host::fail(format_args!("frame generation: fence values exhausted at {}", self.sent));
                 };
-                host.run_own(&own.list, &self.fence, next)
+                match &back {
+                    Some(back) => host.run_own_after(&own.list, &self.fence, next, back.after()),
+                    None => host.run_own(&own.list, &self.fence, next),
+                }
             })()
         };
         match ran {
             Ok(()) => {
                 self.sent += 1;
                 own.sent = self.sent;
+                if let Some(back) = back {
+                    self.retire(back.into_held());
+                }
                 true
             }
             Err(e) => {
+                // (Not run: the pictures are put back by the next list.)
+                self.gdfg.lane_back = back;
                 own.zones.not_sent();
                 tracing::warn!(error = %e, "frame generation: a list of ours did not run");
                 false
@@ -2621,9 +2645,14 @@ impl Presenting {
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) -> Option<(Instant, i32)> {
         let Some(pictures) = self.pictures.clone() else { return None };
+        let gap = match shown {
+            Shown::Gap => Some(self.gdfg.gap_texture()?),
+            _ => None,
+        };
         let source = match shown {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
+            Shown::Gap => gap.as_ref()?,
         };
         // SAFETY: our swap chain.
         let back = unsafe {
@@ -2683,16 +2712,26 @@ impl Presenting {
             }
             return None;
         }
+        // (A gap frame is neither the title's nor generated: never counted
+        // as frame generation, `gdfg_side`.)
+        let generated = matches!(shown, Shown::Generated(_));
+        let gdfg = running() == Some(Generator::Gdfg);
+        if gdfg && shown != Shown::Gap {
+            crate::antilag::gdfg_frame_type(generated);
+        }
         let entered = Instant::now();
-        let hr = self.present(host, !kept);
+        let hr = self.present(host, generated);
         if kept {
             if hr != 0 {
                 UNDELIVERED.fetch_add(1, Relaxed);
             }
             self.cadence.kept = Some(entered);
             self.cadence.paired = std::mem::take(&mut self.pair_open) && hr == 0;
-        } else if hr == 0 {
+        } else if generated && hr == 0 {
             self.pair_open = true;
+        }
+        if gdfg && hr == 0 {
+            self.gdfg.shown(entered, kept, shown == Shown::Gap);
         }
         Some((entered, hr))
     }
@@ -2748,7 +2787,11 @@ impl Presenting {
     fn catch_up(&mut self, host: &Host) -> bool {
         MIDFRAME_TARGET.store(0, Release);
         self.anchor = None;
-        let paced = generated_each() == 1 && self.cadence.interval.is_some();
+        // (GDFG's own pacing: a frame's pictures not yet timed are let go
+        // with it; the title's present never waits for its picture's time,
+        // as in the AMD engine, `gdfg_side`.)
+        self.gdfg.gate = None;
+        let paced = generated_each() == 1 && self.cadence.interval.is_some() && !gdfg_side::Side::paces();
         let waiting = std::mem::take(&mut self.waiting);
         let mut caught_up = false;
         for (due, shown) in waiting {
@@ -2764,6 +2807,7 @@ impl Presenting {
                     let _ = self.show(host, Shown::Kept);
                     caught_up = true;
                 }
+                Shown::Gap => {}
             }
         }
         caught_up
@@ -2773,6 +2817,12 @@ impl Presenting {
     /// A removed device ends the run; a timeout is the caller's to handle.
     /// Things held for lists that ran are let go.
     fn settle(&mut self) -> Result<Finished, ResizeError> {
+        // (GDFG's compute lane first, and its frame's untimed pictures let
+        // go: `gdfg_side`.)
+        self.gdfg.gate = None;
+        if !gdfg_side::settle_lane(self, Duration::from_secs(2)) {
+            tracing::warn!("frame generation: GDFG's compute lane still ran after 2 s");
+        }
         let start = Instant::now();
         let deadline = start.checked_add(Duration::from_secs(2)).unwrap_or(start);
         let sent = self.sent;
@@ -3630,6 +3680,18 @@ pub(crate) fn present(
     p.land();
     // What still waits is shown in the window as it was when it was made.
     let caught_up = p.catch_up(host);
+    // GDFG's side (`gdfg_side`): Anti-Lag 2's end-of-frame mark, the shot
+    // key, the pacing's lines, and how far a gap frame shown since the last
+    // picture carried it on.
+    let gdfg = generator == Generator::Gdfg;
+    let gap_ahead = if gdfg {
+        crate::antilag::gdfg_end_of_rendering();
+        gdfg_side::poll_shot_key();
+        p.gdfg.say(gdfg_side::lane_ready(host));
+        p.gdfg.newer()
+    } else {
+        None
+    };
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
@@ -3647,6 +3709,9 @@ pub(crate) fn present(
         // not double the next frame's steps.
         let step = clamp_step(p.step);
         p.interval = (p.interval + step) / 2;
+        if gdfg {
+            p.gdfg.frame_time(p.step);
+        }
     }
     let inputs = held(&SUBMITTED).take();
     // Why this frame is presented as it is, if it is.
@@ -3740,6 +3805,16 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() { hudless } else { None };
+    // GDFG on its compute lane, and our copy of the picture without the
+    // interface for the lane and the gap frames (`gdfg_side`). Deferred: the
+    // in-between frames are made on the lane after this list.
+    let lane = gdfg && gdfg_side::lane_ready(host);
+    let hudless_copy = if gdfg && (lane || gdfg_side::gaps_on()) {
+        hudless.as_ref().and_then(|h| p.gdfg.hudless_copy(h, size))
+    } else {
+        None
+    };
+    let mut deferred = false;
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -3786,6 +3861,22 @@ pub(crate) fn present(
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                     )]);
                 }
+                // (GDFG: our copy of it, read by the lane or a gap frame
+                // after this one's picture; at rest as a shader's read.)
+                if let (Some(hudless), Some(copy)) = (&hudless, &hudless_copy) {
+                    let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                    list.ResourceBarrier(&[
+                        transition(hudless, read, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                        transition(copy, read, D3D12_RESOURCE_STATE_COPY_DEST),
+                    ]);
+                    list.CopyResource(copy, hudless);
+                    list.ResourceBarrier(&[
+                        transition(hudless, D3D12_RESOURCE_STATE_COPY_SOURCE, read),
+                        transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, read),
+                    ]);
+                }
+                let to_lane = lane && matches!(feature.of, Of::Gdfg(_));
+                deferred = to_lane;
                 zones.mark(list, feature.made_for.generator.card_name());
                 match &feature.of {
                     Of::Ngx(ngx) => {
@@ -3869,6 +3960,8 @@ pub(crate) fn present(
                         };
                         failure = context.generate(list, &frame).err();
                     }
+                    // (On the lane: made there after this list.)
+                    Of::Gdfg(_) if to_lane => {}
                     Of::Gdfg(context) => {
                         // (The picture without the interface, where taken,
                         // is in the state of a shader's read here.)
@@ -3893,7 +3986,11 @@ pub(crate) fn present(
                     .iter()
                     .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
                     .collect();
-                list.ResourceBarrier(&to_show);
+                // (On the lane: the lane's pictures stay as it takes them,
+                // put back by our next list, `gdfg_side::LaneBack`.)
+                if !to_lane {
+                    list.ResourceBarrier(&to_show);
+                }
                 if let Some(hudless) = &hudless {
                     list.ResourceBarrier(&[transition(
                         hudless,
@@ -3902,11 +3999,62 @@ pub(crate) fn present(
                     )]);
                 }
             }
-            list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
+            if !deferred {
+                list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
+            }
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), hudless_copy.clone())));
+    // GDFG on its compute lane (`gdfg_side`): the in-between frames made
+    // there, behind this list's copy, while the title's next frame is drawn;
+    // where the lane takes nothing, on the graphics queue after all.
+    let mut lane_gate = None;
+    if deferred
+        && ran
+        && let Some(feature) = &feature
+        && let Of::Gdfg(context) = &feature.of
+    {
+        let frame = crate::gdfg::Frame {
+            depth: &inputs.copies.depth,
+            vectors: &inputs.copies.vectors,
+            picture: &pictures.kept,
+            outputs: &pictures.generated,
+            hudless: hudless_copy.as_ref(),
+            render: inputs.render,
+            grid: inputs.vectors_size,
+            vectors_scale: inputs.vectors_scale,
+            camera: inputs.gdfg_camera,
+            depth_inverted: inputs.depth_inverted,
+            reset,
+        };
+        let keep = Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone()));
+        match gdfg_side::to_lane(p, host, context, &frame, keep) {
+            Some((result, fence, value)) => {
+                failure = result.err();
+                lane_gate = Some((fence, value));
+            }
+            None => {
+                let mut made_here = Err("a list of ours did not run".to_owned());
+                let ran_here = p.run(host, CARD_KEPT, |list, _| {
+                    made_here = context.generate(list, &frame);
+                    let mut back: Vec<_> = pictures
+                        .generated
+                        .iter()
+                        .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
+                        .collect();
+                    back.push(transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST));
+                    // SAFETY: an open list of ours; our pictures as the list before left them.
+                    unsafe { list.ResourceBarrier(&back) };
+                });
+                if !ran_here {
+                    made_here = Err("a list of ours did not run".to_owned());
+                }
+                failure = made_here.err();
+                p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone())));
+            }
+        }
+    }
     match made {
         Some(Some(new)) => {
             if let Some(old) = p.feature.replace(new) {
@@ -3974,6 +4122,18 @@ pub(crate) fn present(
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     crate::host::frames_generated();
+    // GDFG with the AMD engine's pacing (`gdfg_side`): the frame's pictures
+    // shown once the card has made them, a step apart, none sooner than a
+    // step after the last; a gap frame may follow the title's own.
+    if gdfg && gdfg_side::pace_on() {
+        p.gdfg.gap_source(crate::gdfg::last_stashed(), hudless_copy.clone(), reset);
+        let on_lane = lane_gate.is_some();
+        let gate = lane_gate.unwrap_or_else(|| (p.fence.clone(), p.sent));
+        gdfg_side::queue(p, each, now, gate, on_lane, gap_ahead);
+        drop(presenting);
+        WAITING.notify_one();
+        return true;
+    }
     // 2x (vodka 0.8.1's cadence): the generated picture only where it keeps
     // the pair evenly spaced, and the title's own half an interval after it.
     if each == 1 && let Some(interval) = p.cadence.interval {
@@ -4155,6 +4315,12 @@ fn pacer() {
             if midframe_on() {
                 p.mid.drain_completed(&p.fence);
             }
+        }
+        // GDFG's side (`gdfg_side`): a frame's pictures timed once the card
+        // has made them, and a gap frame where the title's next is late.
+        if let Some(wait) = presenting.as_mut().and_then(|p| gdfg_side::tick(p, host)) {
+            presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
+            continue;
         }
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that
