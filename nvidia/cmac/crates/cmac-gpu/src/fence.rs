@@ -185,6 +185,10 @@ impl Fence {
             return S_OK;
         }
         settle();
+        // (Named for the stall watcher, and timed for the black box's named
+        // waits while it records: the title's thread blocked on the card;
+        // 2026-12-22.)
+        let _noted = crate::stall::doing(crate::stall::Doing::TitleFenceWait, value);
         let waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(test)]
         self.blocked.fetch_add(1, Ordering::Relaxed);
