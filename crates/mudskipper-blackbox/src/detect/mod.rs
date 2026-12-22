@@ -266,6 +266,8 @@ pub mod rt_commit;
 pub mod stalls;
 // Lane start-loss (2026-12-22): host ray tracing's builder setup, the startup card loss's window, the present fallback (events 760-763).
 pub mod start_loss;
+// Lane gdfgcam (2026-12-22): frame generation's camera from the velocity pass in the CMAC engine (event 850).
+pub mod fg_camera;
 
 use history::{History, Second};
 
@@ -772,6 +774,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 640, name: "rt_setup", run: start_loss::rt_setup },
     Detector { id: 641, name: "start_loss_window", run: start_loss::start_loss_window },
     Detector { id: 642, name: "present_fallback", run: start_loss::present_fallback },
+    // Lane gdfgcam (2026-12-22): frame generation's camera read, refused, taken and missed (event 850).
+    Detector { id: 850, name: "fg_camera", run: fg_camera::fg_camera },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

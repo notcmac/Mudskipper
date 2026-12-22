@@ -114,6 +114,8 @@ pub mod slfg;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
+// GDFG: the title's camera from its velocity pass (`MUD_FRAMEGEN_CAMERA`), ported from Mudskipper's AMD engine (2026-12-22).
+pub mod fgcamera;
 mod mvfg;
 /// GDFG, Mudskipper's AMD engine's frame generation as a generator of [`dlssfg`] (ported from Mudskipper's AMD engine).
 mod gdfg;
