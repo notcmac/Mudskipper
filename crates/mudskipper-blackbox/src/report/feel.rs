@@ -20,6 +20,30 @@ use crate::schema::{Col, FrameRec};
 /// The window's length (session µs of frame time).
 pub const WINDOW_US: u64 = 5_000_000;
 
+/// A stutter (lane v154-lows, 2026-12-22: the user's "frames well over
+/// their neighbours"): a frame at least [`STUTTER_TIMES`] the median of its
+/// neighbours (up to [`STUTTER_SIDE`] following frames on each side, in the
+/// same run of following frames, at least two of them) and at least
+/// [`STUTTER_OVER_US`] longer than it. A steady 30 fps is no stutter; one
+/// 33 ms frame in a 16 ms run is.
+pub const STUTTER_TIMES: f64 = 2.0;
+/// The least a stutter is over its neighbours' median (µs).
+pub const STUTTER_OVER_US: u64 = 8_000;
+/// Neighbours looked at on each side.
+pub const STUTTER_SIDE: usize = 4;
+
+/// Whether a frame of `us` is a stutter beside its neighbours' times
+/// `around` (the frame itself not among them; sorted here). Pure.
+pub fn is_stutter(us: u64, around: &mut [u64]) -> bool {
+    if around.len() < 2 {
+        return false;
+    }
+    around.sort_unstable();
+    let mid = around.len() / 2;
+    let median = if around.len().is_multiple_of(2) { (around[mid - 1] + around[mid]) / 2 } else { around[mid] };
+    us as f64 >= STUTTER_TIMES * median as f64 && us.saturating_sub(median) >= STUTTER_OVER_US
+}
+
 /// The numbers.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Feel {
@@ -39,6 +63,9 @@ pub struct Feel {
     pub jump_p99_ms: f64,
     /// Pairs of following frames counted.
     pub pairs: u64,
+    /// Stutters ([`is_stutter`]) and the longest of them (ms; 0: none).
+    pub stutters: u64,
+    pub stutter_worst_ms: f64,
 }
 
 /// Whether `b` follows `a`: the very next frame (none left out between
@@ -63,6 +90,17 @@ pub fn of(fs: &[&FrameRec]) -> Feel {
         while end < fs.len() && follows(fs[end - 1], fs[end]) {
             jumps.push(times[end].abs_diff(times[end - 1]));
             end += 1;
+        }
+        // (Stutters: each frame against its neighbours in the run.)
+        let mut around = Vec::with_capacity(2 * STUTTER_SIDE);
+        for j in start..end {
+            around.clear();
+            around.extend_from_slice(&times[j.saturating_sub(STUTTER_SIDE).max(start)..j]);
+            around.extend_from_slice(&times[j + 1..(j + 1 + STUTTER_SIDE).min(end)]);
+            if is_stutter(times[j], &mut around) {
+                out.stutters += 1;
+                out.stutter_worst_ms = out.stutter_worst_ms.max(times[j] as f64 / 1000.0);
+            }
         }
         let (mut i, mut sum) = (start, 0u64);
         for j in start..end {
@@ -156,6 +194,31 @@ mod tests {
         assert_eq!(x.pairs, 399 + 132);
         assert_eq!(x.jump_p99_ms, 0.0, "the 20 ms step across the gap is no pair");
         assert_eq!(of(&[]), Feel::default());
+    }
+
+    #[test]
+    fn stutters_are_frames_well_over_their_neighbours() {
+        // A 16 ms run with one 33 ms frame, two 40 ms frames side by side,
+        // a 24 ms frame (1.5x: no stutter) and a 30 fps stretch (steady: none).
+        let mut v: Vec<FrameRec> = (0..300).map(|n| f(n, 16_000)).collect();
+        v[50] = f(50, 33_000);
+        v[100] = f(100, 40_000);
+        v[101] = f(101, 40_000);
+        v[150] = f(150, 24_000);
+        for (n, r) in v.iter_mut().enumerate().skip(200) {
+            *r = f(n as u64, 33_000);
+        }
+        let fs: Vec<&FrameRec> = v.iter().collect();
+        let x = of(&fs);
+        assert_eq!(x.stutters, 3, "{x:?}");
+        assert!((x.stutter_worst_ms - 40.0).abs() < 1e-9);
+        // No neighbours across a break.
+        let w = [f(0, 16_000), f(1, 16_000), f(2, 60_000), f(10, 60_000), f(11, 60_000), f(12, 60_000)];
+        let fs: Vec<&FrameRec> = w.iter().collect();
+        assert_eq!(of(&fs).stutters, 1, "frame 10's run has no 16 ms neighbours");
+        assert!(!is_stutter(60_000, &mut [16_000]), "one neighbour is too few");
+        assert!(is_stutter(14_000, &mut [5_000, 6_000, 7_000]), "2.3x and 8 ms over");
+        assert!(!is_stutter(13_000, &mut [5_000, 6_000, 7_000]), "7 ms over is not enough");
     }
 
     #[test]

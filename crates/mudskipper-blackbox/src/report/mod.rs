@@ -214,6 +214,13 @@ pub struct Summary {
     /// The rate at the 99th percentile frame time (the overlay's definition).
     pub low1_fps: f64,
     pub low01_fps: f64,
+    /// The highest frame rate: of the shortest counted frame (`max_fps`),
+    /// and at the 1st percentile frame time (`high1_fps`, the "1% high",
+    /// which one odd short frame does not move). Lane v154-lows.
+    pub max_fps: f64,
+    pub high1_fps: f64,
+    /// Frames well over their neighbours (`feel::is_stutter`), a minute.
+    pub stutters_per_min: f64,
     pub longest_ms: f64,
     pub longest_frame: u64,
     pub hitches: u64,
@@ -246,6 +253,27 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// The user's numbers of every run in one line (lane v154-lows): `0.1%
+    /// low 41.2 fps · 1% low 52.0 · mean 61.8 · highest 142.9 (1% high
+    /// 75.1) · 12 stutters · 2 hitches (frames of 50 ms or more) · 310
+    /// frames over 18.2 ms (2.10%) · 120 over 20.0 ms (0.81%)`.
+    pub fn user_numbers(&self) -> String {
+        format!(
+            "0.1% low {:.1} fps · 1% low {:.1} · mean {:.1} · highest {:.1} (1% high {:.1}) · {} stutters · {} hitches (frames of 50 ms or more) · {} frames over 18.2 ms ({:.2}%) · {} over 20.0 ms ({:.2}%)",
+            self.low01_fps,
+            self.low1_fps,
+            self.mean_fps,
+            self.max_fps,
+            self.high1_fps,
+            self.feel.stutters,
+            self.over_50,
+            self.over_18_2,
+            self.over_18_2_pct,
+            self.over_20,
+            self.over_20_pct
+        )
+    }
+
     /// `menu open: N frames, X s, Y hitches (left out)`; empty without.
     pub fn menu_text(&self) -> String {
         if self.menu_frames == 0 {
@@ -610,6 +638,9 @@ fn summary(frames: &[FrameRec], hitches: usize) -> Summary {
         p999_ms: ms(at(&times, 0.999)),
         low1_fps: fps(at(&times, 0.99)),
         low01_fps: fps(at(&times, 0.999)),
+        max_fps: fps(times[0]),
+        high1_fps: fps(at(&times, 0.01)),
+        stutters_per_min: if seconds > 0.0 { feel.stutters as f64 * 60.0 / seconds } else { 0.0 },
         longest_ms: ms(longest.0),
         longest_frame: longest.1,
         hitches: hitches as u64,
