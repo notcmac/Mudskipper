@@ -49,6 +49,9 @@ mod playstation;
 mod rainrange;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
+// The black box's run report (2026-12-18, `mudskipper report`; 2026-12-22 for the
+// CMAC Engine's sessions too, same folder and format).
+mod report;
 mod package_scan;
 mod run;
 /// No warm or compile process beside a play run (the master plan's S1.3c,
@@ -315,6 +318,11 @@ enum Command {
     Observe {
         what: String,
     },
+    /// The black box's run report (2026-12-18): one self-contained HTML page
+    /// of a session (verdicts, frame time, hitches by cause, memory, texture
+    /// problems, marks), `--md`/`--json` too, or `--compare A B`; an old run
+    /// log with `--import <play.log>`.
+    Report(report::Args),
 }
 
 impl Command {
@@ -644,6 +652,7 @@ fn main() -> Result<()> {
         Command::Packs { require } => launcher::packs(&require),
         Command::ZipLogs => ziplogs::run(),
         Command::Observe { what } => support::observe(&what),
+        Command::Report(args) => report::run(args),
     }
 }
 

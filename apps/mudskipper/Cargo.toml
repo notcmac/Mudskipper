@@ -21,6 +21,8 @@ mudskipper-game.workspace = true
 # compiled replacement shaders, which `build.rs` packs into this program
 # (`rt_pack`); `main` tells its `rt::replace` where they are unpacked.
 mudskipper-gpu.workspace = true
+# The black box's report and importer (`mudskipper report`, 2026-12-18).
+mudskipper-blackbox.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 # Unpacks the files this program carries (`src/launcher/cmac/pack.rs`,
