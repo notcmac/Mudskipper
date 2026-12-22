@@ -5140,6 +5140,9 @@ fn create() -> windows::core::Result<Host> {
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
         cmac_shader::emit::set_host_amd(is_amd);
+        // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
+        // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
+        crate::blackbox::wave32_retry_start(is_amd);
         // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f and 39da78c, by
         // larp-amd-fix (2026-12-10). The RX 6000 workaround (`CMAC_HEAP_NONUNIFORM`): by the
         // card's generation, its PCI device id (`crate::amdgen`), where the table knows it; else
