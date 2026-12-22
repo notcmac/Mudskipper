@@ -615,6 +615,12 @@ impl Bundles {
     }
 }
 
+/// Binds of bundles that found no free run of slots so far: each a draw or dispatch dropped
+/// (2026-12-21, for the F2 recording's skipped draws).
+pub(crate) fn refused_runs() -> u64 {
+    BUNDLED[B_REFUSED].load(Relaxed)
+}
+
 /// 2026-12-19. The first of `slots` where they lie in a row in the heap already (each the one
 /// after the one before): the stage's table is pointed there, with nothing copied and no slot
 /// taken. The slots are those the stage's list names, which show the same views for as long

@@ -2084,6 +2084,30 @@ pub(crate) fn holds(at: u64, len: u64) -> bool {
     end != 0 && at >= RANGE[0].load(Ordering::Acquire) && at.saturating_add(len) <= end
 }
 
+/// Whether title memory `[at, at + len)` meets a range the card alone writes ([`cards_own`]):
+/// title memory does not hold those bytes, the card buffer does (2026-12-21; the test vodka's
+/// promoted constants make, skuza-oss/vodka, GPL-3.0-or-later).
+pub(crate) fn touches_cards_own(at: u64, len: u64) -> bool {
+    if !CARDS_OWN_ANY.load(Ordering::Acquire) {
+        return false;
+    }
+    let (from, to) = (at as usize, at.saturating_add(len) as usize);
+    cards_own_mine(|own| own.is_some_and(|own| meets_sorted(own, from, to)))
+}
+
+/// Whether `[from, to)` meets one of the sorted, disjoint ranges `own`.
+fn meets_sorted(own: &[(usize, usize)], from: usize, to: usize) -> bool {
+    own.get(own.partition_point(|&(_, b)| b <= from)).is_some_and(|&(a, _)| a < to)
+}
+
+#[test]
+fn a_range_meets_the_cards_own_only_where_they_share_bytes() {
+    let own = [(0x1000, 0x2000), (0x3000, 0x4000)];
+    assert!(!meets_sorted(&own, 0, 0x1000) && !meets_sorted(&own, 0x2000, 0x3000) && !meets_sorted(&own, 0x4000, 0x5000));
+    assert!(meets_sorted(&own, 0xFFF, 0x1001) && meets_sorted(&own, 0x3FFF, 0x5000) && meets_sorted(&own, 0x3100, 0x3110));
+    assert!(!meets_sorted(&[], 0, usize::MAX));
+}
+
 /// The fed heap's copy once its card buffer is made, with no lock: it is
 /// made once and never let go (the feed holds it for the run), so what
 /// is made on its buffer or answers with it needs no count of its own.

@@ -72,12 +72,19 @@ impl Fields {
 }
 
 /// `CMAC_SECONDARY_MIP_BIAS`: the console's secondary sampler LOD bias (word
-/// 12) is added to the primary when host samplers are made. On by default;
-/// `0` / `off` leaves word 12 out. From vodka 0.8.1 (skuza-oss/vodka,
+/// 12) is added to the primary when host samplers are made. Off unless set to
+/// `1`, `on`, `true` or `yes` since 2026-12-21, as vodka has it since a08bdd9
+/// (#3853): added to the title's own (already negative) bias it made fine
+/// repeating textures shimmer in motion. From vodka 0.8.1 (skuza-oss/vodka,
 /// GPL-3.0-or-later), f5377c8 (#1099 by @ilovetoscam).
 fn secondary_bias_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    crate::perf_flags::env_bool(&ON, "CMAC_SECONDARY_MIP_BIAS", "secondary sampler mip bias")
+    *ON.get_or_init(|| {
+        let value = std::env::var("CMAC_SECONDARY_MIP_BIAS").unwrap_or_default().trim().to_ascii_lowercase();
+        let on = matches!(value.as_str(), "1" | "on" | "true" | "yes");
+        tracing::info!(on, "secondary sampler mip bias (CMAC_SECONDARY_MIP_BIAS)");
+        on
+    })
 }
 
 /// The secondary bias is signed 1.4. The title's two fields are combined

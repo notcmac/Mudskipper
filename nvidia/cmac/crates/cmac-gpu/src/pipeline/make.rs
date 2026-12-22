@@ -1691,6 +1691,38 @@ fn traces_rays(dxil: &[u8]) -> bool {
         .is_some_and(|flags| u64::from_le_bytes(flags) & TIER_1_1 != 0)
 }
 
+/// Where the quad mask variant of a title pipeline stands (`super::quad_pipeline`).
+/// (2026-12-21, vodka da0e088, skuza-oss/vodka, GPL-3.0-or-later.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuadVariant {
+    /// A draw asked for it and it is still being made.
+    Pending,
+    Ready,
+    /// It cannot be made, or no draw has asked for it: nothing to wait for.
+    Unavailable,
+}
+
+/// Where the quad mask variant of a title pipeline stands, without asking for it: a caller
+/// that waits for it must have asked (`super::quad_pipeline`). Every variant asked for ends
+/// ready or unavailable ([`Pending::make_with`]).
+pub(crate) fn quad_variant(this: crate::object::This) -> QuadVariant {
+    if this.is_null() {
+        return QuadVariant::Unavailable;
+    }
+    super::pipeline(this).quad.get().map_or(QuadVariant::Unavailable, |p| p.quad_variant())
+}
+
+impl Pending {
+    fn quad_variant(&self) -> QuadVariant {
+        match self.made.get() {
+            Some(Some(_)) => QuadVariant::Ready,
+            Some(None) => QuadVariant::Unavailable,
+            None if self.asked.load(Ordering::Relaxed) == u64::MAX => QuadVariant::Unavailable,
+            None => QuadVariant::Pending,
+        }
+    }
+}
+
 /// Non-blocking peek of `p`'s host pipeline: returns `Some` only if already
 /// made, without queuing, waiting, or updating drop state.
 pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
@@ -1724,7 +1756,7 @@ fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         && p.asked.load(Ordering::Relaxed) != u64::MAX
         && let Some(made) = p.made.get()
     {
-        return made.as_ref();
+        return counted(p, made.as_ref());
     }
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
@@ -1822,7 +1854,25 @@ fn first_ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
         }
     }
-    p.made.get()?.as_ref()
+    counted(p, p.made.get().and_then(Option::as_ref))
+}
+
+/// Draws and dispatches that went without their pipeline so far (2026-12-21): the F2
+/// recording says them each second, so a mark can be matched to objects left out. A quad
+/// variant is not counted: its draw falls back to its base pipeline.
+static DRAWS_WITHOUT: AtomicU64 = AtomicU64::new(0);
+
+/// [`DRAWS_WITHOUT`] so far.
+pub(crate) fn draws_without_pipeline() -> u64 {
+    DRAWS_WITHOUT.load(Ordering::Relaxed)
+}
+
+/// `made`, counted in [`DRAWS_WITHOUT`] where there is none.
+fn counted<'a>(p: &Pending, made: Option<&'a HostPipeline>) -> Option<&'a HostPipeline> {
+    if made.is_none() && p.base.is_none() {
+        DRAWS_WITHOUT.fetch_add(1, Ordering::Relaxed);
+    }
+    made
 }
 
 /// Said once: the first draw that went without its pipeline ([`goes_without`]).
@@ -1846,16 +1896,23 @@ fn goes_without(async_geometry: bool, wait_all: bool) -> bool {
     async_geometry && !wait_all
 }
 
-/// `CMAC_WAIT_PIPELINES=1` (vodka's `LARP_WAIT_PIPELINES` twin): draws of
+/// `CMAC_WAIT_PIPELINES` (vodka's `LARP_WAIT_PIPELINES` twin): draws of
 /// depth-tested geometry wait for their pipeline as every other one does
-/// ([`goes_without`]). Off unless `1`, spaces around it ignored. Read once.
+/// ([`goes_without`]). Off unless `1`, spaces around it ignored; read once. (On by
+/// default for one build on 2026-12-21: the owner, \"it's stuttering like fuck\", had it
+/// put back.)
 fn wait_all_graphics() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("CMAC_WAIT_PIPELINES").is_ok_and(|v| v.trim() == "1");
+        let on = wait_all_of(std::env::var("CMAC_WAIT_PIPELINES").ok().as_deref());
         tracing::info!(on, "pipelines: depth-tested geometry draws wait for their pipeline (CMAC_WAIT_PIPELINES)");
         on
     })
+}
+
+/// [`wait_all_graphics`] of the switch's text: on only with `1`.
+fn wait_all_of(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim() == "1")
 }
 
 /// The default of [`geometry_wait_budget`]: 8 ms of a frame, in total.
@@ -1946,6 +2003,9 @@ fn the_geometry_wait_is_shared_by_the_frames_draws() {
 fn only_depth_tested_geometry_goes_without_its_pipeline() {
     assert!(goes_without(true, false));
     assert!(!goes_without(true, true), "CMAC_WAIT_PIPELINES=1 waits");
+    // Going without is the default; only 1 waits.
+    assert!(wait_all_of(Some("1")) && wait_all_of(Some(" 1 ")));
+    assert!(!wait_all_of(None) && !wait_all_of(Some("0")) && !wait_all_of(Some(" ")));
     assert!(!goes_without(false, false), "shadows, lighting, post, UI, compute and the bake wait");
     assert!(!goes_without(false, true));
 }
@@ -5111,9 +5171,14 @@ fn nv_compiler_priority_for(value: Option<&str>) -> i32 {
     value.and_then(|v| v.trim().parse::<i32>().ok()).map_or(-1, |p| p.clamp(-15, 0))
 }
 
+/// Whether the launcher's preparation runs: pipelines are made and no title (2026-12-21).
+pub(crate) fn preparing() -> bool {
+    PREPARATION_POOL.load(Ordering::Relaxed) != 0
+}
+
 /// Whether the title builds pipelines in bulk now (held at its menu, or
 /// building its render phases): the driver's compiler at normal then.
-fn bulk_building() -> bool {
+pub(crate) fn bulk_building() -> bool {
     // (the startup compile, not the input gate: vodka b419376, 2026-12-12)
     startup_active() || AT_PHASES.load(Ordering::Relaxed)
 }

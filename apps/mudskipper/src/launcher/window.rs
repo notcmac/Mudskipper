@@ -5169,6 +5169,21 @@ mod tests {
             let tables = shot(&format!("{prefix}-settings-undo-pro"), &state_of(&pro, Page::Settings));
             controls_lie_clear(&tables, "undo-pro");
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
+            // 2026-12-21: CMAC saved over and changed again, and a saved profile
+            // changed, with their buttons; as saved, nothing to save.
+            settings::look_as(&[], "", false, false);
+            let has = |tables: &Tables, a: profiles::Action| tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(a))));
+            super::profiles::use_for_test(Some(c), None);
+            let tables = shot(&format!("{prefix}-settings-profile-changed"), &state_of(&pro, Page::Settings));
+            controls_lie_clear(&tables, "profile changed");
+            assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::ResetProfile) && has(&tables, profiles::Action::Create), "{prefix}");
+            super::profiles::use_for_test(Some(c), Some("Rainy night drive"));
+            let tables = shot(&format!("{prefix}-settings-profile-saved"), &state_of(&pro, Page::Settings));
+            controls_lie_clear(&tables, "profile saved");
+            assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Rename) && has(&tables, profiles::Action::Delete), "{prefix}");
+            let tables = shot(&format!("{prefix}-settings-profile-same"), &state);
+            assert!(!has(&tables, profiles::Action::Save), "{prefix}: nothing changed");
+            super::profiles::use_for_test(None, None);
             super::profiles::forget_undo();
             settings::look_as(&[], "", false, false);
         }

@@ -399,7 +399,14 @@ const RUNTIME_ONLY_ADDON_DATA: [&str; 2] = ["CMAC_TRACE_FILES", "CMAC_NO_ADDONS"
 /// b867175), and the 256-byte AVX2 read of title memory (`CMAC_SAFECOPY_AVX2_256`, 7ce22e1)
 /// and the streamed allocator's resting slots (`CMAC_PAGER_SLOT_REST`, c21b51c). How work
 /// is recorded, where memory lies and where the picture is shown, never a pipeline's description.
-const RUNTIME_ONLY_VODKA081: [&str; 10] = [
+const RUNTIME_ONLY_VODKA081: [&str; 13] = [
+    // 2026-12-21. The add-ons the player owns (cmac-hle xstore.rs, vodka's LARP_OWNED): what the store
+    // answers, never a pipeline's description.
+    "CMAC_OWNED",
+    // 2026-12-21. When the constants a table names in the fed heap are taken (vodka c29e142 and
+    // 85f9322), and one thread at a time for a pipeline's first set (vodka 42d8d12).
+    "CMAC_FRAME_FILLS_AT_CLOSE",
+    "CMAC_PSO_FIRST_BIND_LOCK",
     // 2026-12-19. The alias pool's exact-page tiles (`CMAC_ALIAS_EXACT_PAGES`) and its copies'
     // barriers (`CMAC_ALIAS_BARRIERS`, both vodka 0.8.0 613d1d9): where memory lies and how copies
     // are fenced, never a pipeline's description.

@@ -30,7 +30,7 @@ cmac-tracy.workspace = true
 tracing.workspace = true
 # Win32_System_Threading: the named mutexes of the run guard (`run_guard.rs`,
 # the master plan's S1.3c, 2026-12-06).
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

@@ -2092,8 +2092,11 @@ const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
 const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
-// after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
-// its list table leaves those methods unimplemented, so they are not written down).
+/// A copy into a hair colour table with the title's bytes in the words after it, read at the
+/// title's call (2026-12-21, vodka 2d2073b; there in a box of its own).
+const COPY_TEXTURE_SNAPSHOT: u64 = after(19);
+// (UAV clears and discards: vodka records them where the list has them. Not in this line: its
+// list table leaves those methods unimplemented, so they are not written down.)
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -2507,6 +2510,15 @@ extern "system" fn copy_texture_region(
         f.retain((*src).resource);
     }
     let boxed = !source_box.is_null();
+    // SAFETY: checked non-null; the title passes copy locations.
+    if let Some(taken) = unsafe { super::snapshot_hair_footprint(&*dst, &*src) } {
+        f.put_with(
+            COPY_TEXTURE_SNAPSHOT,
+            &[u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32, taken.len() as u64],
+            &[bytes_of(dst, 1), bytes_of(src, 1), bytes_of(source_box, usize::from(boxed)), &taken],
+        );
+        return;
+    }
     f.put_with(
         COPY_TEXTURE,
         &[u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32],
@@ -2643,6 +2655,26 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                     at(w, 3 + RECORD, n),
                 );
             }
+            COPY_TEXTURE_SNAPSHOT => {
+                let step = size_of::<CopyLocation>().div_ceil(8);
+                let boxed = (w[1] >> 32) as usize;
+                let from = 3 + 2 * step + boxed * size_of::<[u32; 6]>().div_ceil(8);
+                let len = w[2] as usize;
+                // SAFETY: the words after the box hold the bytes (`copy_texture_region`).
+                let taken = w
+                    .get(from..from + len.div_ceil(8))
+                    .map(|words| unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), len) });
+                super::copy_texture_region_snapshot(
+                    list,
+                    at_or(w, 3),
+                    w[0] as u32,
+                    (w[0] >> 32) as u32,
+                    w[1] as u32,
+                    at_or(w, 3 + step),
+                    at(w, 3 + 2 * step, boxed),
+                    taken,
+                );
+            }
             COPY_TEXTURE => {
                 let step = size_of::<CopyLocation>().div_ceil(8);
                 let boxed = (w[1] >> 32) as usize;
@@ -2689,6 +2721,7 @@ fn call_names() -> Vec<&'static str> {
         "COPY_TEXTURE",
         "TABLE",
         "ROOT_VIEW",
+        "COPY_TEXTURE_SNAPSHOT",
     ]);
     names
 }
@@ -2702,7 +2735,8 @@ fn the_calls_names_stand_at_their_numbers() {
     assert_eq!(names[RESET as usize], "RESET");
     assert_eq!(names[TABLE as usize], "TABLE");
     assert_eq!(names[ROOT_VIEW as usize], "ROOT_VIEW");
-    assert_eq!(names.len(), ROOT_VIEW as usize + 1);
+    assert_eq!(names[COPY_TEXTURE_SNAPSHOT as usize], "COPY_TEXTURE_SNAPSHOT");
+    assert_eq!(names.len(), COPY_TEXTURE_SNAPSHOT as usize + 1);
     assert!(names.len() <= crate::thinhitch::OPS);
 }
 

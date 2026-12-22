@@ -835,7 +835,7 @@ pub(in super::super) fn defaults(c: &Choices) -> Choices {
     // (This PC's are worked out once: the page asks at every paint.)
     static PC: std::sync::OnceLock<Choices> = std::sync::OnceLock::new();
     let base = if cfg!(test) { Choices::default().for_maker(c.maker) } else { PC.get_or_init(Choices::for_this_pc).clone() };
-    Choices { exe: c.exe.clone(), maker: c.maker, cpu: c.cpu, fresh_game: c.fresh_game, import_save: c.import_save, import_from: c.import_from.clone(), extra: c.extra.clone(), ..base }
+    Choices { exe: c.exe.clone(), maker: c.maker, cpu: c.cpu, fresh_game: c.fresh_game, import_save: c.import_save, import_from: c.import_from.clone(), extra: c.extra.clone(), owned: c.owned, ..base }
 }
 
 #[cfg(test)]

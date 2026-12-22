@@ -2,7 +2,10 @@ use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{E_ABORT, E_INVALIDARG};
 
-use super::{Fallback, GraphicsState, with_rect_fallback};
+use windows::Win32::Graphics::Direct3D12::D3D12_RASTERIZER_DESC;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D24_UNORM_S8_UINT;
+
+use super::{D16_S8, Fallback, GraphicsState, d16_bias, d16_bias_on, with_rect_fallback};
 
 /// A state with one input element per record: `[semantic_index, format,
 /// input_slot, aligned_byte_offset, input_slot_class, instance_data_step_rate]`.
@@ -364,5 +367,33 @@ fn hoisted_user_data_takes_the_first_root_indices_in_stage_order() {
         assert_eq!(p.ShaderVisibility, visibility);
         // SAFETY: `ParameterType` is `32BIT_CONSTANTS`.
         assert_eq!(unsafe { p.Anonymous.Constants.Num32BitValues }, dwords);
+    }
+}
+
+// 2026-12-21. The title's bias on its 16-bit depth counts 24-bit steps on the host, whichever of
+// the two subobjects comes first; on a 24-bit depth of its own it stays (larp-more-better v0.8.1).
+#[test]
+fn a_16_bit_depth_bias_counts_24_bit_steps_in_either_stream_order() {
+    assert_eq!([0, 2, -4, i32::MAX, i32::MIN].map(d16_bias), [0, 512, -1024, i32::MAX, i32::MIN]);
+    #[repr(C)]
+    struct Raster {
+        kind: u32,
+        desc: D3D12_RASTERIZER_DESC,
+    }
+    let raster = Raster { kind: 10, desc: D3D12_RASTERIZER_DESC { DepthBias: -4, SlopeScaledDepthBias: 1.5, ..Default::default() } };
+    assert_eq!(std::mem::offset_of!(Raster, desc), 4);
+    let (d16, d24) = ([16u32, D16_S8], [16u32, 45]);
+    let parts: [(u32, *const u8); 2] = [(raster.kind, std::ptr::from_ref(&raster).cast()), (16, d16.as_ptr().cast())];
+    for order in [parts, [parts[1], parts[0]]] {
+        let mut g = GraphicsState::default();
+        for (kind, at) in order {
+            // SAFETY: whole subobjects of their kinds.
+            assert!(unsafe { g.read(kind, at) });
+        }
+        assert_eq!(g.depth_format, DXGI_FORMAT_D24_UNORM_S8_UINT);
+        assert_eq!((g.rasterizer.DepthBias, g.rasterizer.SlopeScaledDepthBias), (if d16_bias_on() { -1024 } else { -4 }, 1.5));
+        // SAFETY: as above.
+        assert!(unsafe { g.read(16, d24.as_ptr().cast()) });
+        assert_eq!(g.rasterizer.DepthBias, -4);
     }
 }
