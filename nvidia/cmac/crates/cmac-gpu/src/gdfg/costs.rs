@@ -1,6 +1,6 @@
 //! GDFG's card time (ported from Mudskipper's AMD engine, its `host::costs` ring as frame generation used it): a
 //! pair of timestamps around each request's in-between frames ([`FRAMEGEN_OURS`]) and, with `MUD_FG_PASS_TIMES`
-//! (or `CMAC_GDFG_PASS_TIMES`), around each pass, read back once the list has surely run ([`ring_read`], eight
+//! around each pass, read back once the list has surely run ([`ring_read`], eight
 //! requests on). Timed while the black box records or `CMAC_GDFG_TIMES` is set ([`on`]).
 //!
 //! The sums go to the black box as the AMD engine's `card_part` event (305) of the part `ours_framegen`, a window

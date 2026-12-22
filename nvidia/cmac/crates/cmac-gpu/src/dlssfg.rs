@@ -1199,6 +1199,9 @@ struct Inputs {
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+    /// GDFG's camera: the velocity pass's of this dispatch ([`crate::fgcamera::take`], the AMD engine's rule:
+    /// taken at the upscaler dispatch), where read (`MUD_FRAMEGEN_CAMERA`; on by default on an AMD card only).
+    gdfg_camera: Option<crate::fgcamera::Camera>,
     /// The mouse and stick input the title had used by this dispatch, for Frame Warp
     /// ([`crate::framewarp`], vodka 0.8.1).
     consumed: crate::framewarp::ConsumedInput,
@@ -1461,6 +1464,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        gdfg_camera: if crate::fgcamera::wanted() { crate::fgcamera::take(d.render, d.jitter) } else { None },
         consumed: crate::framewarp::snapshot_consumed(),
         serial,
         nr_epoch,
@@ -3875,7 +3879,7 @@ pub(crate) fn present(
                             render: inputs.render,
                             grid: inputs.vectors_size,
                             vectors_scale: inputs.vectors_scale,
-                            jitter: inputs.jitter,
+                            camera: inputs.gdfg_camera,
                             depth_inverted: inputs.depth_inverted,
                             reset,
                         };
@@ -4966,6 +4970,7 @@ mod card_time_tests {
             "layer: FSR frame generation",
             "layer: MVFG frame generation",
             "layer: DittoSR frame generation",
+            "layer: GDFG frame generation",
             "layer: frame generation's copies of the title's picture",
             "layer: frame generation's pictures into the window",
         ];

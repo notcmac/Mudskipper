@@ -4,7 +4,7 @@
 //! (or the generator number 5), the F1 menu's generator row, or the launcher's.
 //!
 //! What the AMD engine's own notes say of it, kept below as they were (its names: `crate::live` is
-//! [`live`] here, `crate::host::costs` [`costs`], `crate::fgcamera` [`camera`]; `crate::framegen`,
+//! [`live`] here, `crate::host::costs` [`costs`], `crate::fgcamera` is cmac's own port of it; `crate::framegen`,
 //! `crate::hudfirst` and `crate::host::multi` are the AMD engine's present path, which in cmac is
 //! [`crate::dlssfg`]'s, so the lane and the gap frames there are not here):
 //!
@@ -45,7 +45,6 @@
 //! > cannot be done (an output without unordered access, a format the card
 //! > cannot store to) is not made: the real frame is shown alone.
 
-pub(crate) mod camera;
 pub(crate) mod costs;
 pub(crate) mod live;
 mod shim;
@@ -241,7 +240,7 @@ struct Stashed {
     /// Its depth as log2 of nearness ([`depth_log_on_here`]).
     log_depth: bool,
     /// The title's camera for its frame (`crate::fgcamera`), if read.
-    camera: Option<crate::gdfg::camera::Camera>,
+    camera: Option<crate::fgcamera::Camera>,
 }
 
 /// Tiles for the largest motions in them, 32 pixels a side of the picture
@@ -455,7 +454,7 @@ impl Cams {
 
     /// The next slot with this frame's camera `c` and the last frame's `b`
     /// (and the fourth vector after them: 1, 0, 0, 0); its card address.
-    fn put(&mut self, c: &crate::gdfg::camera::Camera, b: &crate::gdfg::camera::Camera) -> u64 {
+    fn put(&mut self, c: &crate::fgcamera::Camera, b: &crate::fgcamera::Camera) -> u64 {
         let slot = self.next;
         self.next = if self.next + 1 >= CAM_SLOTS { 1 } else { self.next + 1 };
         let mut words = [0f32; 52];
@@ -597,7 +596,7 @@ pub(crate) struct GameMotion<'a> {
     pub reactive: Option<(&'a ID3D12Resource, D3D12_RESOURCE_STATES)>,
     pub transparency: Option<(&'a ID3D12Resource, D3D12_RESOURCE_STATES)>,
     /// The title's camera for this frame (`crate::fgcamera`), if read.
-    pub camera: Option<crate::gdfg::camera::Camera>,
+    pub camera: Option<crate::fgcamera::Camera>,
 }
 
 /// The unsigned format the stencil plane of a depth resource of `format` is
@@ -2206,7 +2205,9 @@ pub(crate) struct Frame<'a> {
     pub render: [u32; 2],
     pub grid: [u32; 2],
     pub vectors_scale: [f32; 2],
-    pub jitter: [f32; 2],
+    /// The title's camera as its velocity pass drew this frame ([`crate::fgcamera::take`] at the upscaler
+    /// dispatch), where read.
+    pub camera: Option<crate::fgcamera::Camera>,
     pub depth_inverted: bool,
     pub reset: bool,
 }
@@ -2234,7 +2235,7 @@ impl Context {
         if mudskipper_blackbox::running() {
             mudskipper_blackbox::setting(
                 "gdfg.context",
-                &format!("{}x{} format {} render {}x{} cameras {}", size[0], size[1], format.0, render[0], render[1], camera::take(render, [0.0; 2]).is_some()),
+                &format!("{}x{} format {} render {}x{} cameras {}", size[0], size[1], format.0, render[0], render[1], crate::fgcamera::on()),
             );
         }
         Ok(Context { size })
@@ -2259,7 +2260,7 @@ impl Context {
             inverted: f.depth_inverted,
             reactive: None,
             transparency: None,
-            camera: camera::take(f.render, f.jitter),
+            camera: f.camera,
         });
         let request = Request {
             list,
