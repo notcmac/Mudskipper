@@ -2798,6 +2798,8 @@ impl Presenting {
             match shown {
                 Shown::Generated(_) => {
                     DROPPED.fetch_add(1, Relaxed);
+                    // (GDFG: let go unshown, for its `gdfg_shown` line.)
+                    self.gdfg.let_go(1);
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
@@ -3622,6 +3624,11 @@ fn switch(
         generator.name(),
         wanted + 1
     );
+    // GDFG's passes built now on a thread of their own, not at its first
+    // context (that stalled the title's present 12 s; lane gdfgfix).
+    if generator == Generator::Gdfg {
+        crate::gdfg::prepare();
+    }
     wanted
 }
 
@@ -4121,6 +4128,9 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
+    if gdfg {
+        p.gdfg.generated_for();
+    }
     crate::host::frames_generated();
     // GDFG with the AMD engine's pacing (`gdfg_side`): the frame's pictures
     // shown once the card has made them, a step apart, none sooner than a
@@ -4139,6 +4149,9 @@ pub(crate) fn present(
     if each == 1 && let Some(interval) = p.cadence.interval {
         if !p.cadence.permit(Instant::now(), caught_up) {
             DROPPED.fetch_add(1, Relaxed);
+            if gdfg {
+                p.gdfg.let_go(1);
+            }
             p.real_only(host);
             return true;
         }

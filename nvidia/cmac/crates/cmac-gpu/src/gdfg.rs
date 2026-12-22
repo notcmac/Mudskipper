@@ -1,6 +1,6 @@
 //! GDFG, game data frame generation: Mudskipper's AMD engine's own frame generation (its `interp.rs`, ported
 //! from Mudskipper's AMD engine; the same passes, the same shader to the byte, `gdfg/gdfg.hlsl`), as the fifth of
-//! [`crate::dlssfg`]'s generators ([`Context`]). Not the default anywhere: chosen by `CMAC_FRAME_GENERATOR=gdfg`
+//! [`crate::dlssfg`]'s generators ([`Context`]). The default generator where DLSS cannot generate (2026-12-22); else chosen by `CMAC_FRAME_GENERATOR=gdfg`
 //! (or the generator number 5), the F1 menu's generator row, or the launcher's.
 //!
 //! What the AMD engine's own notes say of it, kept below as they were (its names: `crate::live` is
@@ -160,8 +160,77 @@ fn compiled(name: &'static str, entry: PCSTR) -> windows::core::Result<std::sync
     Ok(code)
 }
 
+/// Every pass's bytecode compiled at once, each on a thread of its own (lane gdfgfix, 2026-12-22): one
+/// after another the system's compiler took some 12 s for the 14 passes at the first context (a hitch of
+/// that length in the first run); the compiler is free-threaded.
+fn compile_all() -> windows::core::Result<()> {
+    let results: Vec<windows::core::Result<()>> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..ENTRIES.len())
+            .map(|i| {
+                scope.spawn(move || {
+                    let (name, entry) = ENTRIES[i];
+                    compiled(name, entry).map(|_| ())
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(windows::core::Error::empty()))).collect()
+    });
+    results.into_iter().collect()
+}
+
+/// A build of the interpolator ahead of its first use is running ([`prepare`]).
+static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// GDFG was switched on: its passes are compiled and the interpolator built on a thread of its own now,
+/// before the first frame wants them (once a run; lane gdfgfix, 2026-12-22: made at the first context it
+/// stalled the title's present 12 s). Said with how long it took, and to the black box.
+pub(crate) fn prepare() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if INTERP.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return;
+        }
+        WARMING.store(true, std::sync::atomic::Ordering::Release);
+        let spawned = std::thread::Builder::new().name("cmac-gdfg-prepare".into()).spawn(|| {
+            let began = std::time::Instant::now();
+            let made = crate::host::host().ok_or(()).and_then(|h| {
+                Interp::new(&h.device).map_err(|e| tracing::error!(error = %e, "GDFG frame generation: the passes did not build"))
+            });
+            let ms = began.elapsed().as_secs_f64() * 1e3;
+            let built = made.is_ok();
+            {
+                let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(made);
+                }
+            }
+            WARMING.store(false, std::sync::atomic::Ordering::Release);
+            tracing::info!(
+                ms = format_args!("{ms:.0}"),
+                built,
+                "GDFG frame generation: its passes built ahead of the first frame, on a thread of their own"
+            );
+            if mudskipper_blackbox::running() {
+                mudskipper_blackbox::setting("gdfg.prepared_ms", &format!("{ms:.0}"));
+            }
+        });
+        if spawned.is_err() {
+            WARMING.store(false, std::sync::atomic::Ordering::Release);
+        }
+    });
+}
+
+/// Waits for [`prepare`]'s build while one runs (at most 30 s), so it is not made twice.
+fn wait_prepared() {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while WARMING.load(std::sync::atomic::Ordering::Acquire) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// The passes compiled for `device`.
 pub(crate) fn compile(device: &ID3D12Device) -> windows::core::Result<(ID3D12RootSignature, Vec<ID3D12PipelineState>)> {
+    compile_all()?;
     let mut root: Option<ID3D12RootSignature> = None;
     let mut made = Vec::new();
     for (name, entry) in ENTRIES {
@@ -2097,6 +2166,7 @@ static INTERP: Mutex<Option<Result<Interp, ()>>> = Mutex::new(None);
 /// Records `r`'s in-between frames with ours; false: the request is
 /// left to FSR's interpolation (not made, or not possible for it).
 pub(crate) fn generate(r: &Request) -> bool {
+    wait_prepared();
     let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
         let made = crate::host::host().ok_or(()).and_then(|h| {
@@ -2122,6 +2192,7 @@ pub(crate) fn generate(r: &Request) -> bool {
 /// `g.frame` ([`stash_wanted`]); false: nothing recorded (FSR's
 /// interpolation then makes them).
 pub(crate) fn stash(g: &GameMotion) -> bool {
+    wait_prepared();
     let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
         let made = crate::host::host().ok_or(()).and_then(|h| {
@@ -2231,6 +2302,7 @@ impl Context {
     /// GDFG for pictures of `size` (`format`) from inputs of `render`: the
     /// passes built (once for the run), or why not.
     pub(crate) fn make(size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2]) -> Result<Context, String> {
+        wait_prepared();
         let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             let host = crate::host::host().ok_or("no host device")?;
