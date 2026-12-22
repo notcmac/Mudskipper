@@ -1693,6 +1693,31 @@ pub(crate) struct CopyLocation {
     footprint: crate::resource::PlacedFootprint,
 }
 
+const COPY_FOOTPRINT: u32 = 1;
+
+/// 2026-12-21. The title's bytes behind a copy into a hair colour table, for a list whose
+/// calls are written down and translated later: read where the title makes the call, as it may
+/// reuse the buffer before the translation. None for every other copy (vodka 2d2073b,
+/// skuza-oss/vodka, GPL-3.0-or-later).
+pub(super) fn snapshot_hair_footprint(dst: &CopyLocation, src: &CopyLocation) -> Option<Vec<u8>> {
+    if src.kind != COPY_FOOTPRINT
+        || !crate::hairtables::read_at_recording(dst.kind == COPY_FOOTPRINT, dst.resource as usize)
+    {
+        return None;
+    }
+    let bytes = src.footprint.bytes()?;
+    let len = usize::try_from(bytes).ok()?;
+    let data = buffer_range(src.resource, src.footprint.offset, bytes)?;
+    if crate::regions::owned(data as usize, len) {
+        return None;
+    }
+    let mut taken = Vec::new();
+    taken.try_reserve_exact(len).ok()?;
+    taken.resize(len, 0);
+    crate::host::fill_at_recording(taken.as_mut_ptr(), data, len);
+    Some(taken)
+}
+
 /// Texture to texture on the GPU; buffer to texture through an upload
 /// buffer filled at submission. Texture to buffer (read back) is not done
 /// yet.
@@ -1705,10 +1730,26 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    copy_texture_region_snapshot(this, dst, x, y, z, src, source_box, None);
+}
+
+/// [`copy_texture_region`], with the title's bytes if they were taken at its call
+/// ([`snapshot_hair_footprint`]).
+#[allow(clippy::too_many_arguments)] // the method's own arguments, and the bytes
+pub(super) fn copy_texture_region_snapshot(
+    this: This,
+    dst: *const CopyLocation,
+    x: u32,
+    y: u32,
+    z: u32,
+    src: *const CopyLocation,
+    source_box: *const [u32; 6],
+    snapshot: Option<&[u8]>,
+) {
     let _zone = cmac_tracy::zone_fine!("list: copy texture region");
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
-    const FOOTPRINT: u32 = 1;
+    const FOOTPRINT: u32 = COPY_FOOTPRINT;
     // SAFETY: the title passes both locations (null is tolerated).
     let (Some(list), Some(&dst), Some(&src)) = (host_list(this), unsafe { dst.as_ref() }, unsafe {
         src.as_ref()
@@ -1774,7 +1815,15 @@ extern "system" fn copy_texture_region(
             };
             // The list owns this mapped D3D12 upload buffer. Wine can report
             // its address as MEM_FREE, so use the host-upload path.
-            list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            if let Some(taken) = snapshot.filter(|s| s.len() as u64 == bytes) {
+                // SAFETY: `staging` is a new upload block of `bytes` bytes of this list's.
+                unsafe { std::ptr::copy_nonoverlapping(taken.as_ptr(), staging, taken.len()) };
+            } else if crate::hairtables::read_at_recording(dst.kind == FOOTPRINT, dst.resource as usize) {
+                // The title may reuse the source for next frame's rows before submission.
+                list.fill_now(staging, data, bytes as usize);
+            } else {
+                list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            }
             (buffer, 0)
         };
         from.resource = buffer.as_raw().cast_const().cast();

@@ -3040,6 +3040,14 @@ fn hide_cursor_if_over(hwnd: windows_sys::Win32::Foundation::HWND) {
     }
 }
 
+/// Whether Ctrl is down now.
+#[cfg(windows)]
+fn ctrl_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+    // SAFETY: a plain query.
+    unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) < 0 }
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -3392,7 +3400,8 @@ pub fn handle_window_message(
             false
         }
         wm::WM_KEYDOWN => {
-            // F10 releases mouse capture cleanly (and re-captures on close); F5 toggles force on-foot mode,
+            // F10 releases mouse capture cleanly (and re-captures on close); Ctrl+F5 toggles
+            // force on-foot mode (F5 alone until 2026-12-21, which also shows the PC's specs),
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
@@ -3407,9 +3416,9 @@ pub fn handle_window_message(
                 && !menu_open
                 && !REBIND_CAPTURING.load(Ordering::Relaxed)
             {
-                if wparam == 0x74 /* VK_F5 */ {
+                if wparam == 0x74 /* VK_F5 */ && ctrl_down() {
                     let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, Ordering::SeqCst);
-                    tracing::info!(active = next, "mouse: force on-foot mode toggled (F5)");
+                    tracing::info!(active = next, "mouse: force on-foot mode toggled (Ctrl+F5)");
                     return true;
                 } else if wparam == 0x75 /* VK_F6 */ {
                     if is_captured() {
@@ -3604,7 +3613,7 @@ fn is_mouse_vk(vk: u8) -> bool {
     matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
 }
 
-/// `F5` temporarily overrides `keyboard_driving` back to on-foot bindings
+/// `Ctrl+F5` temporarily overrides `keyboard_driving` back to on-foot bindings
 /// (useful in scripted vehicle seats where the game expects normal prompts).
 static FORCE_ON_FOOT_MODE: AtomicBool = AtomicBool::new(false);
 

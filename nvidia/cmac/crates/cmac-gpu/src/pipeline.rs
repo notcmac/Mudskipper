@@ -1754,9 +1754,11 @@ mod make;
 // Play while compiling (`CMAC_PLAY_COMPILE`; S2.3, 2026-12-07).
 mod play_compile;
 pub(crate) use make::frame_presented;
+pub(crate) use make::{bulk_building, draws_without_pipeline, preparing};
 mod manifest;
 // A kept pipeline set once on a list of ours before play (`CMAC_PSO_PREBIND`; from vodka v0.7.7,
 // 2026-12-18).
+mod firstbind;
 mod prebind;
 pub(crate) mod samplers;
 

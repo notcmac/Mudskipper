@@ -31,6 +31,9 @@ pub(super) struct Session {
     pub(super) seconds: i64,
     /// Its play's frames over its play's time ([`of_log`]).
     pub(super) average: f64,
+    /// The same with the frames frame generation added, where it ran for most of the
+    /// play (2026-12-21, the owner took the drawn rate for a wrong one).
+    pub(super) shown: Option<f64>,
     /// The 5th percentile of the play's five-second rates, where there are enough.
     pub(super) low: Option<f64>,
 }
@@ -132,6 +135,13 @@ fn stamp_seconds(line: &str) -> Option<f64> {
     Some(whole + fraction)
 }
 
+/// The engine's line of the frames shown a second with frame generation, right
+/// after its stats line (cmac's `host.rs`, 2026-12-21).
+fn shown_of(line: &str) -> Option<f64> {
+    const SAYS: &str = "shown with frame generation: ";
+    line.get(line.find(SAYS)? + SAYS.len()..)?.split(' ').next()?.parse().ok().filter(|v: &f64| v.is_finite() && *v > 0.0)
+}
+
 /// The session in a run's output `log`, begun at `began`. Only play counts
 /// ([`is_play`]): menus, pauses and loading screens ran at 300 to 1,000 fps
 /// and made a card of "122 fps average" from 30 to 50 fps of play (the
@@ -143,6 +153,9 @@ pub(super) fn of_log(log: &str, began: &str) -> Option<Session> {
     let mut previous = None::<f64>;
     let (mut frames, mut time) = (0.0, 0.0);
     let mut rates = Vec::new();
+    // The frames shown, and over how much of the play they were generated; the
+    // reading last counted (its drawn frames and span), for the line after it.
+    let (mut shown, mut generated, mut counted) = (0.0, 0.0, None::<(f64, f64)>);
     for raw in log.lines() {
         let line = crate::support::plain(raw);
         if let Some(at) = crate::support::stamp(&line) {
@@ -156,11 +169,18 @@ pub(super) fn of_log(log: &str, began: &str) -> Option<Session> {
                 _ => READING_SECONDS,
             };
             previous = at.or(previous);
+            counted = is_play(fps, draws).then_some((fps * span, span));
             if is_play(fps, draws) {
+                shown += fps * span;
                 frames += fps * span;
                 time += span;
                 rates.push(fps);
             }
+        } else if let Some(rate) = shown_of(&line)
+            && let Some((drawn, span)) = counted.take()
+        {
+            shown += rate * span - drawn;
+            generated += span;
         }
     }
     if rates.len() < LEAST || time <= 0.0 {
@@ -171,7 +191,7 @@ pub(super) fn of_log(log: &str, began: &str) -> Option<Session> {
         rates.sort_by(f64::total_cmp);
         rates[(rates.len() - 1) * 5 / 100]
     });
-    Some(Session { began: began.to_owned(), seconds: (last? - first?).max(0), average, low })
+    Some(Session { began: began.to_owned(), seconds: (last? - first?).max(0), average, shown: (generated * 2.0 > time).then_some(shown / time), low })
 }
 
 #[cfg(test)]
@@ -240,6 +260,21 @@ mod tests {
         assert!((s.average - frames / 160.0).abs() < 1e-6, "{}", s.average);
         assert!(s.average < 50.0, "no menu in it: {}", s.average);
         assert_eq!(s.low, Some(30.0));
+        assert_eq!(s.shown, None, "no frame generation");
+        // With it: each reading's shown frames, menus' never counted.
+        let mut with = owner_line("10:00.000000", 900.0, 12) + "\n2026-12-19T16:10:00.1Z  INFO cmac_gpu::host: shown with frame generation: 1800.0 a second (2 for each of the title's)\n";
+        for n in 0..30 {
+            with.push_str(&owner_line(&format!("{}:{:02}.000000", 11 + n * 5 / 60, (n * 5) % 60), 50.0, 5_000));
+            with.push('\n');
+            // (Off for five of the readings: those count as drawn.)
+            if n >= 5 {
+                with.push_str("2026-12-19T16:11:00.1Z  INFO cmac_gpu::host: shown with frame generation: 100.0 a second (2 for each of the title's)\n");
+            }
+        }
+        let s = of_log(&with, "x").expect("a card");
+        assert!((s.average - 50.0).abs() < 1e-9);
+        let shown = s.shown.expect("generated for most of it");
+        assert!(shown > 80.0 && shown < 95.0, "{shown}");
         // Menus alone: no card.
         let menus: String = (0..20).map(|n| owner_line(&format!("{}:{:02}.0", 20 + n * 5 / 60, (n * 5) % 60), 900.0, 12) + "\n").collect();
         assert_eq!(of_log(&menus, "x"), None);

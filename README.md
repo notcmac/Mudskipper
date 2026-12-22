@@ -34,18 +34,22 @@
 - **Fixes:** no blocky light under UV lamps, no dark open water, and DualSense triggers always on.
 - **Launcher:** recommended settings for your card, Trim to fit under the video memory meter, delete saved profiles, a component check and first-run note on Play, no more Auto settings, a smooth progress bar and two new skins.
 
+**2.1.3:** profiles you can edit in place (the presets too), a few more frames from Max FPS, Performance and Balanced, two switches on Home for the Ultimate Edition and the Vice City Pack, quieter card recommendations, faster shader preparation where NVIDIA's shader cache has grown big, and two crash fixes.
+
 **2.1.2 hotfix:** a fix for black square blocks in sun shadows, reported mostly on RTX 40 cards (NVIDIA). Still waiting on confirmation from affected players.
 
 **2.1.1 hotfix:** the pause map is no longer cut off on ultrawide screens, and lamp shadows no longer break into blocks when Local shadows is above Low (NVIDIA).
 
-Full list: [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
+Full list: [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 ## How fast
 
-Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, same settings, recorded with MSI Afterburner over five to six minutes:
+Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, recorded with MSI Afterburner over five to six minutes:
 
 | Build | Average | 1% low | 0.1% low |
 |---|---|---|---|
-| **Mudskipper 2.0 (NVIDIA engine)** | **53.6 fps** | **28.7** | **22.8** |
+| **Mudskipper 2.1.3 (NVIDIA engine)** | **56.2 fps** | **28.3** | **23.0** |
+| Mudskipper 2.1.2 | 50.8 fps | 27.4 | 21.1 |
+| Mudskipper 2.0 | 53.6 fps | 28.7 | 22.8 |
 | Another open-source port, average of its four runs | 50.7 fps | 22.8 | 16.1 |
 | Mudskipper development builds, a week earlier | about 45 fps | about 26 | about 14 |
 
@@ -119,7 +123,7 @@ Press **F1** in the game. Four pages, the same on both engines (only settings th
 
 ## Get playing
 
-1. Download **`Mudskipper-2.1.2-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+1. Download **`Mudskipper-2.1.3-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
 2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
 3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
 4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.

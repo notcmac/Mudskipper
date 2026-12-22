@@ -389,7 +389,7 @@ fn sse4a(code: &[u8], xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
-unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     if info.is_null() {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -399,6 +399,13 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    // The title's frame batch pool ran empty (2026-12-21, `frame_batch_take`).
+    // SAFETY: the system passed a non-null record and context above.
+    if unsafe { (*pointers.ExceptionRecord).ExceptionCode } == EXCEPTION_BREAKPOINT
+        && crate::frame_batch_take::recover(unsafe { &*pointers.ExceptionRecord }, unsafe { &mut *(*info).ContextRecord })
+    {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passed a non-null exception record above.
     if unsafe { (*pointers.ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {

@@ -2268,6 +2268,8 @@ struct Presenting {
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
+    /// The usual time between two presents ([`history_gap`]).
+    usual: Option<Duration>,
     /// The time between the title's last two presents.
     step: Duration,
     failures: u32,
@@ -2470,6 +2472,7 @@ impl Presenting {
             interval: Duration::from_micros(33_333),
             earlier: None,
             anew: true,
+            usual: None,
             step: Duration::from_micros(33_333),
             failures: 0,
             anchor: None,
@@ -3590,6 +3593,12 @@ pub(crate) fn present(
     let cadence = (each == 1).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
+        // After a hitch the earlier frame is no neighbour of this one (2026-12-21; the
+        // Streamline side does the same, [`streamline_frame`]).
+        if history_gap(&mut p.usual, p.step) {
+            p.anew = true;
+            p.earlier = None;
+        }
         // Half the last step and half the one before: one long frame does
         // not double the next frame's steps.
         let step = clamp_step(p.step);
@@ -4286,6 +4295,38 @@ struct StreamlineCamera {
 /// before had no usable frame, `Some(None)` when its frame had no camera.
 static SL_EARLIER: Mutex<Option<Option<View>>> = Mutex::new(None);
 
+/// When the last frame was given to Streamline, and the usual time between two.
+static SL_PACE: Mutex<(Option<Instant>, Option<Duration>)> = Mutex::new((None, None));
+
+/// Whether `interval` since the last frame breaks the history frame generation works from:
+/// over 100 ms, or over three usual ones. The usual one starts anew after a break, so a frame
+/// rate that changed for good does not keep breaking it. Without this the picture made after
+/// a hitch mixed two far apart. (2026-12-21, vodka a73b329, skuza-oss/vodka, adapted from
+/// larp-more-better v0.8.0 b72e757d06, both GPL-3.0-or-later.)
+fn history_gap(usual: &mut Option<Duration>, interval: Duration) -> bool {
+    if interval > Duration::from_millis(100) || usual.is_some_and(|step| interval > step * 3) {
+        *usual = None;
+        return true;
+    }
+    if !interval.is_zero() {
+        *usual = Some(usual.map_or(interval, |step| (step * 7 + interval) / 8));
+    }
+    false
+}
+
+#[test]
+fn a_gap_breaks_the_history_past_either_limit_and_the_usual_step_starts_anew() {
+    let ms = Duration::from_millis;
+    let mut usual = None;
+    assert!(!history_gap(&mut usual, ms(0)) && usual.is_none());
+    assert!(!history_gap(&mut usual, ms(16)) && !history_gap(&mut usual, ms(48)));
+    assert_eq!(usual, Some(ms(20)));
+    assert!(history_gap(&mut usual, ms(61)) && usual.is_none());
+    assert!(!history_gap(&mut usual, ms(40)) && !history_gap(&mut usual, ms(100)));
+    assert!(history_gap(&mut usual, ms(101)) && history_gap(&mut usual, ms(200)));
+    assert!(!history_gap(&mut usual, ms(16)) && usual == Some(ms(16)));
+}
+
 /// `CMAC_SLFG_NO_CAMERA=1`: Streamline's frame generation is given identity
 /// clip-to-clip transforms and a camera at the origin, as from #590 to
 /// v1.3.0-rc.1, whatever the title's camera is.
@@ -4588,7 +4629,15 @@ fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
         }
     };
     let view = if streamline_without_camera() { None } else { inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) };
-    let (camera, anew) = streamline_camera(held(&SL_EARLIER).replace(view), view);
+    let gap = {
+        let mut pace = held(&SL_PACE);
+        let now = Instant::now();
+        let last = pace.0.replace(now);
+        last.is_some_and(|last| history_gap(&mut pace.1, now.saturating_duration_since(last)))
+    };
+    // After a hitch the earlier frame is no neighbour of this one.
+    let earlier = held(&SL_EARLIER).replace(view).filter(|_| !gap);
+    let (camera, anew) = streamline_camera(earlier, view);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     Some(ForStreamline {
         depth: inputs.copies.depth.clone(),

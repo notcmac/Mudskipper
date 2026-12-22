@@ -335,34 +335,36 @@ fn has_undo() -> bool {
     SAMPLE.load(Ordering::Relaxed) == 3
 }
 
-/// "Recommended settings for lower-end PCs": vodka's settings for the
-/// card's video memory. Its height.
+/// "Recommended settings for your card": the table's settings for the card. Its height.
+/// Smaller and quieter since 2026-12-21 (the owner: players should pick their own settings;
+/// shown, not pushed): lines of 30, no warning colour, and Apply a plain button.
 fn low_card(ui: &mut Ui, x: i32, y: i32, w: i32, a: &Advice) -> i32 {
+    const LINE_H: i32 = 30;
     let n = a.to_apply();
     let apply = tf("launcher.lowend.apply", &[&n]);
-    let buttons: Vec<(&str, Icon, bool, bool, u32)> = if n > 0 { vec![(apply.as_str(), Icon::Check, true, !running(), LOW_APPLY)] } else { Vec::new() };
+    let buttons: Vec<(&str, Icon, bool, bool, u32)> = if n > 0 { vec![(apply.as_str(), Icon::Check, false, !running(), LOW_APPLY)] } else { Vec::new() };
     let summary = a.summary();
     let text_w = w - 2 * PAD;
     let about = t("launcher.lowend.about");
-    let about_h = ui.c.text_height(about, text_w, 13, 400);
-    let summary_h = ui.c.text_height(&summary, text_w, 13, 400);
-    let total = 18 + BUTTON_H + 6 + summary_h + 4 + about_h + 12 + 44 * a.lines.len() as i32 + 10;
+    let about_h = ui.c.text_height(about, text_w, 12, 400);
+    let summary_h = ui.c.text_height(&summary, text_w, 12, 400);
+    let total = 14 + BUTTON_H + 4 + summary_h + 2 + about_h + 8 + LINE_H * a.lines.len() as i32 + 8;
     ui.card([x, y, w, total]);
-    let tag = if a.lines.is_empty() || n == 0 { (t("launcher.lowend.tag_ok"), Tone::Good) } else { (t("launcher.lowend.tag"), Tone::Warn) };
-    title_row(ui, x, y + 18, w, t("launcher.recommend.title"), Some(tag), &buttons);
-    let mut at = y + 18 + BUTTON_H + 6;
-    ui.c.text(&summary, [x + PAD, at, text_w, summary_h], 13, 400, kit::SUBTEXT, DT_WORDBREAK);
-    at += summary_h + 4;
-    ui.c.text(about, [x + PAD, at, text_w, about_h], 13, 400, kit::DIM, DT_WORDBREAK);
-    at += about_h + 12;
+    let tag = if a.lines.is_empty() || n == 0 { (t("launcher.lowend.tag_ok"), Tone::Good) } else { (t("launcher.lowend.tag"), Tone::Idle) };
+    title_row(ui, x, y + 14, w, t("launcher.recommend.title"), Some(tag), &buttons);
+    let mut at = y + 14 + BUTTON_H + 4;
+    ui.c.text(&summary, [x + PAD, at, text_w, summary_h], 12, 400, kit::SUBTEXT, DT_WORDBREAK);
+    at += summary_h + 2;
+    ui.c.text(about, [x + PAD, at, text_w, about_h], 12, 400, kit::DIM, DT_WORDBREAK);
+    at += about_h + 8;
     for line in &a.lines {
         ui.hairline(x + PAD, at, text_w);
-        let tone = if line.unmapped { Tone::Idle } else if line.matches { Tone::Good } else { Tone::Warn };
-        ui.dot(x + PAD + 7, at + 22, tone, false);
-        ui.c.text(line.name, [x + PAD + 22, at + 11, 260, 22], 14, 600, kit::INK, LINE);
+        let tone = if line.unmapped || !line.matches { Tone::Idle } else { Tone::Good };
+        ui.dot(x + PAD + 7, at + LINE_H / 2, tone, false);
+        ui.c.text(line.name, [x + PAD + 22, at + 5, 240, 20], 13, 600, kit::INK, LINE);
         let value = if line.unmapped { line.now.clone() } else { format!("{}  \u{2192}  {}", line.now, line.wanted) };
-        ui.c.text(&value, [x + PAD + 290, at + 11, text_w - 290, 22], 13, 400, if line.unmapped { kit::DIM } else { kit::SUBTEXT }, LINE);
-        at += 44;
+        ui.c.text(&value, [x + PAD + 270, at + 5, text_w - 270, 20], 12, 400, if line.unmapped { kit::DIM } else { kit::SUBTEXT }, LINE);
+        at += LINE_H;
     }
     total
 }

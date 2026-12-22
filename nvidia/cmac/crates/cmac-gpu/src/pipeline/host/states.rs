@@ -95,6 +95,9 @@ impl GraphicsState {
             blend,
             sample_mask,
             rasterizer,
+            // (In `rasterizer`, which holds the bias the host is given.)
+            title_bias: _,
+            d16: _,
             depth,
             depth_bounds,
             inputs,

@@ -1646,6 +1646,12 @@ fn skip_game_taa() -> bool {
     })
 }
 
+/// `CMAC_ALLOW_TAA_OFF=1` ([`effective_block_value`]).
+fn allow_taa_off() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CMAC_ALLOW_TAA_OFF").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// Whether `key` is the TAA field and is skipped now ([`skip_game_taa`]).
 fn taa_skipped(key: &str) -> bool {
     key == "taa" && skip_game_taa() && cmac_gpu::dlss::external_active()
@@ -1653,7 +1659,17 @@ fn taa_skipped(key: &str) -> bool {
 
 /// The value the block takes for `key`: the one chosen, else 0 for a
 /// skipped TAA ([`skip_game_taa`]), else none (the title's own).
-fn effective_block_value(key: &str, explicit: Option<f64>, external_upscaler: bool, skip_taa: bool) -> Option<f64> {
+///
+/// 2026-12-21: a TAA chosen off gives way to the title's own (`title`, or its
+/// default) while an external upscaler runs: the title moves its camera by
+/// less than a pixel each frame only with TAA on, and without that DLSS, FSR
+/// and XeSS have nothing new to build a sharp picture from. The choice itself
+/// is kept. After vodka 8c0a147 (larp-more-better v0.8.0, GPL-3.0-or-later);
+/// `CMAC_ALLOW_TAA_OFF=1` lets it be off.
+fn effective_block_value(key: &str, explicit: Option<f64>, external_upscaler: bool, skip_taa: bool, title: Option<f64>) -> Option<f64> {
+    if key == "taa" && explicit == Some(0.0) && external_upscaler && !skip_taa && !allow_taa_off() {
+        return Some(title.filter(|&v| v > 0.0).unwrap_or(1.0));
+    }
     if explicit.is_some() {
         return explicit;
     }
@@ -1701,7 +1717,7 @@ pub unsafe fn applying(block: *mut u8) {
         if o.def.key == "frame_rate" {
             cmac_gpu::frame::cap(o.written().map(|v| v as u32));
         }
-        match effective_block_value(o.def.key, o.written(), external_upscaler, skip_taa) {
+        match effective_block_value(o.def.key, o.written(), external_upscaler, skip_taa, o.title.or(Some(was))) {
             // A field the draw distance scale sets keeps the title's value read before
             // the scale was first written in (from vodka 225e47f, 2026-12-10).
             None if !first
@@ -1881,7 +1897,7 @@ unsafe fn hand_over(manager: usize) {
             // A typed value over the choice (the frame-rate cap's custom row,
             // 2026-12-12, [`Opt::typed`]).
             && let Some(v) =
-                effective_block_value(o.def.key, o.typed.or_else(|| pick.map(|i| o.def.choices[i].value)), external_upscaler, skip_taa)
+                effective_block_value(o.def.key, o.typed.or_else(|| pick.map(|i| o.def.choices[i].value)), external_upscaler, skip_taa, o.title)
                     .or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
@@ -1951,12 +1967,18 @@ mod our_tests {
     /// (Upstream b76c36ced's test, for the opt-in form; 2026-12-07.)
     #[test]
     fn taa_skip_follows_the_upscaler_and_a_chosen_value() {
-        assert_eq!(effective_block_value("taa", None, true, true), Some(0.0));
-        assert_eq!(effective_block_value("taa", None, false, true), None);
-        assert_eq!(effective_block_value("taa", None, true, false), None);
-        assert_eq!(effective_block_value("taa", Some(1.0), true, true), Some(1.0));
-        assert_eq!(effective_block_value("taa", Some(2.0), true, true), Some(2.0));
-        assert_eq!(effective_block_value("sharpen", None, true, true), None);
+        assert_eq!(effective_block_value("taa", None, true, true, Some(2.0)), Some(0.0));
+        assert_eq!(effective_block_value("taa", None, false, true, Some(2.0)), None);
+        assert_eq!(effective_block_value("taa", None, true, false, Some(2.0)), None);
+        assert_eq!(effective_block_value("taa", Some(1.0), true, true, Some(2.0)), Some(1.0));
+        assert_eq!(effective_block_value("taa", Some(2.0), true, true, Some(1.0)), Some(2.0));
+        // Off, under an upscaler: the title's own, or its default; off as chosen without one.
+        assert_eq!(effective_block_value("taa", Some(0.0), true, false, Some(2.0)), Some(2.0));
+        assert_eq!(effective_block_value("taa", Some(0.0), true, false, Some(0.0)), Some(1.0));
+        assert_eq!(effective_block_value("taa", Some(0.0), true, false, None), Some(1.0));
+        assert_eq!(effective_block_value("taa", Some(0.0), false, false, Some(2.0)), Some(0.0));
+        assert_eq!(effective_block_value("motion_blur", Some(0.0), true, false, Some(1.0)), Some(0.0));
+        assert_eq!(effective_block_value("sharpen", None, true, true, None), None);
     }
 
     /// vodka's scale variables (skuza-oss/vodka, GPL-3.0-or-later, 225e47f;

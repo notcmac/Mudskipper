@@ -1250,6 +1250,17 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         taa.queued = Some(None);
         QUEUED.store(true, std::sync::atomic::Ordering::Release);
     }
+    // A TAA chosen off is sent again too: whether it holds follows the
+    // upscaler (`super::effective_block_value`, 2026-12-21).
+    if def.target == Target::Upscaler
+        && s.live
+        && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
+        && taa.queued.is_none()
+        && taa.written() == Some(0.0)
+    {
+        taa.queued = Some(taa.running);
+        QUEUED.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.

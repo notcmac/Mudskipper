@@ -193,15 +193,17 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Stream(None),
             Set::Textures(0),
         ]),
-        // 16 GB and more: Series X with the game's own budget, rays High
-        // (Low on a slower card, never Off: above).
+        // 16 GB and more: Series X with the game's own budget, rays Medium (Low on a
+        // slower card, never Off: above) and the detail distance High (2026-12-21, the
+        // owner: High rays and Ultra detail on a 5070 Ti would cost players too much
+        // of their frame rate; they were High and Ultra).
         _ => out.extend([
             Set::Console(false),
             at_1440(true),
             Set::Upscaler(if card.slow { 2 } else { 1 }),
-            Set::RayTracing(if card.slow { 1 } else { 3 }),
+            Set::RayTracing(if card.slow { 1 } else { 2 }),
             Set::FrameGen(if fg_dlss { 2 } else { 1 }),
-            Set::Draw(if card.slow { 1 } else { 2 }),
+            Set::Draw(1),
             Set::Stream(None),
             Set::Textures(0),
         ]),
@@ -359,8 +361,12 @@ mod tests {
         assert!(sets("RTX 4070", 12).contains(&Set::Output(2)));
         assert!(sets("RTX 4070", 12).contains(&Set::FrameGen(2)));
         assert!(sets("RTX 3080", 10).contains(&Set::FrameGen(1)));
-        // 16 GB: rays High, the game's own budget.
-        assert!(sets("RTX 5070 Ti", 16).contains(&Set::RayTracing(3)));
+        // 16 GB: rays Medium and detail High, never Ultra (2026-12-21), the game's own budget.
+        for (name, gb) in [("RTX 5070 Ti", 16), ("RTX 4080", 16), ("RTX 4090", 24), ("RTX 5090", 32)] {
+            let s = sets(name, gb);
+            assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(1)), "{name}");
+            assert!(!s.contains(&Set::RayTracing(3)) && !s.contains(&Set::Draw(2)), "{name}");
+        }
         // No RTX card of 10 GB or more is told to turn rays Off (every ray
         // misses then: no reflections in windows).
         for (name, gb) in [("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {

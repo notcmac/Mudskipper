@@ -341,8 +341,9 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     ui.button([x + w - rw, y, rw, 36], &reset, own(Action::ResetAll));
     // The presets and profiles, one slim row.
     let more = profiles::bar(ui, c, [x, y + 46, w], enabled);
+    profiles::tools(ui, c, [x, y + 88, w], enabled);
 
-    let view = [x - 12, y + 96, w + 28, h - 96];
+    let view = [x - 12, y + 132, w + 28, h - 132];
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + 6 + drop;
     let mut any = false;
@@ -498,7 +499,8 @@ fn header(ui: &mut Ui, group: Group, [x, y, w]: [i32; 3], open: bool, n_changed:
         ui.tag(tag_x, y + (H - 6 - 20) / 2, &word, Tone::Accent);
         ui.button([back_x, y + 14, back_w, H - 34], &back, own(Action::ResetGroup(group)));
         right = back_x;
-    }    ui.c.text(summary, [x + 4, y + 29, right - x - 16, 18], 13, 400, DIM, LINE);
+    }
+    ui.c.text(summary, [x + 4, y + 29, right - x - 16, 18], 13, 400, DIM, LINE);
     H
 }
 
@@ -532,7 +534,7 @@ fn tools(ui: &mut Ui, [x, y, w]: [i32; 3], cmac: bool, enabled: bool) -> i32 {
 fn profile_menu(ui: &mut Ui, area: Rect, more: Rect, c: &Choices, enabled: bool) {
     let items = profiles::menu_items(c);
     let item_h = 36;
-    let w = 210;
+    let w = 330;
     let at = [more[0] + more[2] - w, more[1] + more[3] + 6, w, items.len() as i32 * item_h + 12];
     ui.hit(area, own(Action::Menu));
     ui.c.round_argb([at[0] + 2, at[1] + 4, at[2], at[3]], 12, 0x40000000);

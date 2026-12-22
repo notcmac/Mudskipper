@@ -23,7 +23,7 @@ use windows::core::Interface;
 
 use crate::host::HostList;
 use crate::object::This;
-use crate::pipeline::host::HostPipeline;
+use crate::pipeline::host::{HostPipeline, QuadVariant};
 use crate::tablefill::Described;
 
 // 2026-12-15: isolate the optional one-walk sampler lookup from view-table binding.
@@ -495,6 +495,9 @@ pub(crate) struct State {
     /// What the mask does to a draw with the host pipeline at this address
     /// ([`State::quad_class`]), until the title sets a mask or a pipeline.
     quad_classed: Option<(usize, Quad)>,
+    /// The host list has empty scissor rectangles in place of the title's, for a draw whose
+    /// quad mask variant is being made ([`State::quad_scissors`]; 2026-12-21, vodka da0e088).
+    quad_hidden: bool,
     /// The pixels of the quad the draw being bound enables, for its pixel
     /// stage's dword (`cmac_shader::emit::USER_QUAD_MASK`).
     quad_bits: u32,
@@ -3017,6 +3020,19 @@ fn table_constants(
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
             return Some(Constants::At(shadow.buffer.clone(), offset));
         }
+        // 2026-12-21. Bytes the card alone writes are not in title memory: they are copied on
+        // the card (as vodka's promoted constants are, skuza-oss/vodka, GPL-3.0-or-later). The
+        // fill below read whatever title memory still held there.
+        if crate::heapfeed::touches_cards_own(address, u64::from(size)) {
+            shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
+            if let Some((buffer, at)) = list.card_constants_at(&shadow, address, u64::from(size)) {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!("constants in the card's own part of the frame heaps, off 256 bytes: copied on the card")
+                });
+                return Some(Constants::At(buffer, at));
+            }
+        }
         #[cfg(feature = "diagnostics")]
         drawstat::add(drawstat::CONSTANTS_NOT_VIEWED, 1);
     }
@@ -4242,7 +4258,7 @@ macro_rules! once {
 
 // 2026-12-17: a stage's promoted constant views at a bind (`CMAC_PROMOTE_BINDINGS`, from vodka
 // 0.7.2). Declared here, below `once!`, which it uses.
-mod promoted;
+pub(crate) mod promoted;
 pub(crate) use promoted::PROMOTED_ROWS_WORDS;
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
@@ -4468,6 +4484,7 @@ impl State {
             depth_bounds,
             quad_mask,
             quad_classed,
+            quad_hidden,
             quad_bits,
             #[cfg(feature = "diagnostics")]
             quad_unused,
@@ -4549,6 +4566,7 @@ impl State {
         *depth_bounds = None;
         *quad_mask = None;
         *quad_classed = None;
+        *quad_hidden = false;
         *quad_bits = 0;
         #[cfg(feature = "diagnostics")]
         {
@@ -4710,14 +4728,45 @@ impl State {
         Quad::Pixels(pixels, fields.iter().any(|&f| f != 0 && f != all))
     }
 
+    /// Asks for the bound pipeline's quad mask variant: the variant, and where it stands for
+    /// this draw. One made just after the ask is still pending to the draw that goes without
+    /// it. (2026-12-21, with the hiding below from vodka, skuza-oss/vodka, GPL-3.0-or-later,
+    /// da0e088, itself adapted from recompdev/tequila e3a51c1 and e39ba54.)
+    fn ask_quad_variant<'p>(&self) -> (Option<&'p HostPipeline>, QuadVariant) {
+        let this = self.pipeline as This;
+        match crate::pipeline::quad_pipeline(this) {
+            Some(v) => (Some(v), QuadVariant::Ready),
+            None => match crate::pipeline::host::quad_variant(this) {
+                QuadVariant::Unavailable => (None, QuadVariant::Unavailable),
+                QuadVariant::Pending | QuadVariant::Ready => (None, QuadVariant::Pending),
+            },
+        }
+    }
+
+    /// The scissor rectangles the host list must be given before a draw whose pixels are to be
+    /// hidden, or not: as many empty ones as the title set, or the title's again after a
+    /// hidden draw. None if it has the right ones. The draw is recorded for what its first
+    /// stage stores. A title that set no rectangles has none to put back: nothing is hidden.
+    fn quad_scissors(&mut self, hidden: bool) -> Option<&[RECT]> {
+        static EMPTY: [RECT; 16] = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 16];
+        let hidden = hidden && !self.scissors.is_empty();
+        if self.quad_hidden == hidden {
+            return None;
+        }
+        self.quad_hidden = hidden;
+        Some(if hidden { &EMPTY[..self.scissors.len().min(EMPTY.len())] } else { &self.scissors })
+    }
+
     /// Whether a draw with resolved pipeline `p` has a quad sample mask that
-    /// enables no pixel and a first stage that stores nothing (skipped without
+    /// enables no pixel (or one, while the variant that leaves out the others is
+    /// being made: [`hidden_while_pending`]) and a first stage that stores nothing (skipped without
     /// recording, dropping, or notifying occlusion queries).
     fn is_masked_out(&mut self, p: &HostPipeline) -> bool {
         if self.quad_mask.is_none() {
             return false;
         }
-        let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
+        let class = self.quad_class(p);
+        let out = (matches!(class, Quad::Pixels(0, _)) || hidden_while_pending(class, || self.ask_quad_variant().1))
             && !p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images);
         #[cfg(feature = "diagnostics")]
         if out {
@@ -4746,14 +4795,16 @@ impl State {
     /// its quad mask variant (`crate::pipeline::quad_pipeline`) when the quad
     /// sample mask leaves out pixels of the quad, with their bits for its
     /// pixel stage; `p` itself otherwise, and while the variant is being made
-    /// or when it cannot be (drawn whole, as without the mask).
-    fn quad_pipeline<'p>(&mut self, p: &'p HostPipeline) -> &'p HostPipeline {
+    /// or when it cannot be (drawn whole, as without the mask). And whether the
+    /// draw's pixels are to be hidden ([`hidden_while_pending`]).
+    fn quad_pipeline<'p>(&mut self, p: &'p HostPipeline) -> (&'p HostPipeline, bool) {
         #[cfg(feature = "diagnostics")]
         if self.quad_mask.is_some() {
             self.quad_used();
         }
-        let Quad::Pixels(pixels, _partial) = self.quad_class(p) else {
-            return p;
+        let class = self.quad_class(p);
+        let Quad::Pixels(pixels, _partial) = class else {
+            return (p, false);
         };
         #[cfg(feature = "diagnostics")]
         {
@@ -4762,18 +4813,19 @@ impl State {
                 quad_count(QuadN::Partial, 1);
             }
         }
-        match crate::pipeline::quad_pipeline(self.pipeline as This) {
+        match self.ask_quad_variant() {
             // (the same geometry stage, or none, as the draw was checked for)
-            Some(v) if v.rects == p.rects && v.mesh == p.mesh => {
+            (Some(v), _) if v.rects == p.rects && v.mesh == p.mesh => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
                 self.quad_bits = pixels;
-                v
+                (v, false)
             }
-            _ => {
+            (_, variant) => {
+                let hidden = hidden_while_pending(class, || variant);
                 #[cfg(feature = "diagnostics")]
-                quad_count(QuadN::Whole, 1);
-                p
+                quad_count(if hidden { QuadN::Skipped } else { QuadN::Whole }, 1);
+                (p, hidden)
             }
         }
     }
@@ -5009,7 +5061,8 @@ impl State {
     }
 
     fn cache_scissors(&mut self, rects: &[RECT]) -> bool {
-        if !self.scissors.is_empty() && rects_eq(&self.scissors, rects) {
+        // (Not after a hidden draw: the host list has empty ones, `State::quad_scissors`.)
+        if !std::mem::take(&mut self.quad_hidden) && !self.scissors.is_empty() && rects_eq(&self.scissors, rects) {
             return false;
         }
         self.scissors.clear();
@@ -5110,6 +5163,8 @@ impl State {
         self.input_vertex = None;
         self.input_index = None;
         self.host_vertex.list = None;
+        // (The title's scissor rectangles are set below.)
+        self.quad_hidden = false;
         if self.targets_set {
             self.targets_viewed(list);
         } else {
@@ -5288,6 +5343,19 @@ impl State {
         ready
     }
 
+    /// Remember the two colour textures bound by the hair resolve.
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note_with(|| {
+                crate::hairtables::VIEWS_AT.map(|at| {
+                    let handle = first.checked_add(at)?;
+                    self.heap_of(handle)?;
+                    crate::descriptor::view(handle)
+                })
+            });
+        }
+    }
+
     /// The bound heap holding `handle`.
     fn heap_of(&self, handle: u64) -> Option<&'static crate::descriptor::Heap> {
         self.heap_index(handle).map(|(heap, _)| heap)
@@ -5387,13 +5455,17 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
-        let p = self.quad_pipeline(p);
+        let (p, hidden) = self.quad_pipeline(p);
         *tile &= p.tile_pso.is_some() && p.rects && !mesh && !indexed && self.topology == RECTANGLES;
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
         let bound = self.bind_variant(list, p, false, *tile);
         drop(timed);
         if !bound {
             return Prepare::Dropped;
+        }
+        // After the bind, which can give a continued list the title's own.
+        if let Some(rects) = self.quad_scissors(hidden) {
+            crate::draw::scissors(list, rects);
         }
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Inputs);
         let inputs = self.input_buffers(list, p.slots, indexed);
@@ -5666,8 +5738,12 @@ impl State {
             // ahead, `CMAC_PSO_PREBIND`: `crate::pipeline::real_bind`, 2026-12-18.)
             let since = crate::thinhitch::on().then(std::time::Instant::now);
             let timed = crate::thinhitch::part(crate::thinhitch::Part::SetPipeline);
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(selected) };
+            // (The first one of a pipeline alone, `crate::pipeline::firstbind`, 2026-12-21.)
+            let set = || {
+                // SAFETY: an open list and a live pipeline.
+                unsafe { l.SetPipelineState(selected) };
+            };
+            if *selected == p.pso { p.first_bind.run(selected.as_raw() as usize, set) } else { set() }
             drop(timed);
             last_set::done(noted);
             if let Some(since) = since {
@@ -6749,6 +6825,9 @@ impl State {
         if !p.compute {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
+        }
+        if p.hair_resolve {
+            self.note_hair_tables();
         }
         // (`CMAC_THIN_HITCH_MS`, a measurement, for diagnosis: the parts of a slow dispatch, 2026-12-18.)
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
@@ -9805,6 +9884,9 @@ impl State {
             ));
             return Prepare::Dropped;
         }
+        if kind == DISPATCH && p.hair_resolve {
+            self.note_hair_tables();
+        }
         // (`CMAC_THIN_HITCH_MS`, a measurement, 2026-12-18: an indirect execution's records
         // found, brought up to date and clamped; its bind where it is a dispatch's; the
         // driver's call. The rig's slow lists hold their time in indirect dispatches and in
@@ -10918,6 +11000,51 @@ fn viewports_eq(a: &[D3D12_VIEWPORT], b: &[D3D12_VIEWPORT]) -> bool {
                 && x.MinDepth.to_bits() == y.MinDepth.to_bits()
                 && x.MaxDepth.to_bits() == y.MaxDepth.to_bits()
         })
+}
+
+/// Whether a draw's pixels are hidden until its quad mask variant is made. Without the
+/// variant the draw shows every pixel of the quad. The title fades things in and out by this
+/// mask, so one that should hardly show flashed in whole. Only at one pixel of four or none,
+/// where leaving it out is closer to the mask than drawing it whole, and only while the
+/// variant is on its way: a draw whose variant cannot be made would never show. (2026-12-21,
+/// vodka da0e088, skuza-oss/vodka, GPL-3.0-or-later.)
+fn hidden_while_pending(class: Quad, variant: impl FnOnce() -> QuadVariant) -> bool {
+    matches!(class, Quad::Pixels(pixels, _) if pixels.count_ones() <= 1) && variant() == QuadVariant::Pending
+}
+
+#[cfg(test)]
+mod faint_fade_tests {
+    use super::*;
+
+    #[test]
+    fn a_nearly_masked_draw_is_hidden_only_while_its_variant_is_being_made() {
+        use QuadVariant::{Pending, Ready, Unavailable};
+        for variant in [Pending, Ready, Unavailable] {
+            for pixels in 0..16u32 {
+                let few = matches!(pixels, 0 | 1 | 2 | 4 | 8);
+                assert_eq!(hidden_while_pending(Quad::Pixels(pixels, false), || variant), few && variant == Pending);
+            }
+            assert!(!hidden_while_pending(Quad::Whole, || variant));
+        }
+    }
+
+    #[test]
+    fn a_hidden_draw_gives_the_titles_scissors_back_afterwards() {
+        let title = [RECT { left: 1, top: 2, right: 300, bottom: 400 }, RECT { left: 5, top: 6, right: 70, bottom: 80 }];
+        let mut s = State::default();
+        assert!(s.quad_scissors(true).is_none(), "none set: nothing to put back, nothing hidden");
+        assert!(s.cache_scissors(&title) && !s.cache_scissors(&title));
+        assert!(s.quad_scissors(false).is_none());
+        let empty = s.quad_scissors(true).unwrap().to_vec();
+        assert_eq!(empty.len(), title.len());
+        assert!(empty.iter().all(|r| r.right <= r.left && r.bottom <= r.top));
+        assert!(s.quad_scissors(true).is_none(), "the host list has them");
+        assert!(rects_eq(s.quad_scissors(false).unwrap(), &title));
+        // The same rectangles set again after a hidden draw go through, once.
+        s.quad_scissors(true).unwrap();
+        assert!(s.cache_scissors(&title) && !s.cache_scissors(&title));
+        assert!(s.quad_scissors(false).is_none());
+    }
 }
 
 fn rects_eq(a: &[RECT], b: &[RECT]) -> bool {

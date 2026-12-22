@@ -68,6 +68,11 @@ fn add(i: usize, n: u64) {
 #[derive(Default)]
 pub(crate) struct AtClose {
     fills: Vec<Fill>,
+    /// Title memory of the fed heap the list's own steps copy into, as (start, bytes).
+    written: Vec<(usize, usize)>,
+    /// The fills to sample at the close, and what the close took of them ([`SAMPLED`]).
+    sample: Vec<(usize, usize)>,
+    samples: Vec<(usize, Vec<u8>)>,
     #[cfg(feature = "diagnostics")]
     kept: Vec<u8>,
     /// (source, bytes, offset in `kept`).
@@ -75,14 +80,70 @@ pub(crate) struct AtClose {
     copied: Vec<(usize, usize, usize)>,
 }
 
+/// 2026-12-21. Whether title memory `[src, src + len)` is a part of the fed graphics heap the
+/// title writes from the CPU, outside the transient pool: its frame heaps and pools. Constants
+/// there that no root view can show where they lie (off 256 bytes, with a translator that adds
+/// no rows) were filled at the submission. The title may have reused the memory by then, and
+/// the draw read another object's constants for a frame: seen as black and white flashes on
+/// clothes and foliage. vodka found it (skuza-oss/vodka, GPL-3.0-or-later, c29e142) and copies
+/// the bytes on the card; here they are taken at the list's close, as the transient pool's
+/// are, with no barrier added to the list. `CMAC_FRAME_FILLS_AT_CLOSE=0` takes them at the
+/// submission as before.
+fn frame_memory(src: usize, len: usize) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_FRAME_FILLS_AT_CLOSE", "constants of the frame heaps are taken at the list's close")
+        && crate::heapfeed::holds(src as u64, len as u64)
+        && !crate::heapfeed::touches_cards_own(src as u64, len as u64)
+}
+
+/// 2026-12-21. One fill in this many of the frame heaps' is compared with its source at the
+/// submission: how often the bytes there had changed since the close.
+const SAMPLED: u64 = 64;
+static FRAME_FILLS: AtomicU64 = AtomicU64::new(0);
+static FRAME_CHANGED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether two ranges, as (start, bytes), share a byte.
+fn share(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.0.saturating_add(b.1) && b.0 < a.0.saturating_add(a.1)
+}
+
 impl AtClose {
+    /// The list copies into title memory `[dst, dst + len)` at its submission: a fill from
+    /// there keeps its place among those steps.
+    pub(crate) fn copied_into(&mut self, dst: usize, len: usize) {
+        if crate::heapfeed::holds(dst as u64, len as u64) {
+            self.written.push((dst, len));
+        }
+    }
+
+    /// At the submission: the sampled fills' sources against what the close took of them.
+    pub(crate) fn sampled(&mut self) {
+        for (src, taken) in self.samples.drain(..) {
+            let mut now = vec![0u8; taken.len()];
+            crate::host::copy_mapped(now.as_mut_ptr(), src as *const u8, now.len(), false);
+            if now != taken {
+                let n = FRAME_CHANGED.fetch_add(1, Relaxed) + 1;
+                if n.is_power_of_two() {
+                    tracing::info!(
+                        sampled_changed = n,
+                        fills = FRAME_FILLS.load(Relaxed),
+                        one_in = SAMPLED,
+                        "frame constants: the title had changed them between the list's close and its submission \
+                         (the close's bytes are used; said at powers of two)"
+                    );
+                }
+            }
+        }
+    }
+
     /// Whether a fill of `len` bytes from `src` (made by `from`) is held for
     /// the close, then held; else it stays a step of the submission.
     pub(crate) fn hold(&mut self, dst: usize, src: usize, len: usize, from: crate::host::StepFrom) -> bool {
         if from != crate::host::StepFrom::FillTable {
             return false;
         }
-        if !crate::regions::in_execute_read(src, len) {
+        let frame = !crate::regions::in_execute_read(src, len);
+        if frame && (!frame_memory(src, len) || self.written.iter().any(|&w| share(w, (src, len)))) {
             #[cfg(feature = "diagnostics")]
             {
                 add(at::LEFT_ELSEWHERE, 1);
@@ -92,6 +153,9 @@ impl AtClose {
             return false;
         }
         self.fills.push((dst, src, len));
+        if frame && FRAME_FILLS.fetch_add(1, Relaxed).is_multiple_of(SAMPLED) {
+            self.sample.push((src, len));
+        }
         true
     }
 
@@ -101,6 +165,13 @@ impl AtClose {
     pub(crate) fn run(&mut self, closed: bool) {
         if self.fills.is_empty() {
             return;
+        }
+        for (src, len) in self.sample.drain(..) {
+            if closed {
+                let mut taken = vec![0u8; len];
+                crate::host::copy_mapped(taken.as_mut_ptr(), src as *const u8, len, false);
+                self.samples.push((src, taken));
+            }
         }
         let _zone = cmac_tracy::zone!("list: fills of table constant views at the close");
         #[cfg(feature = "diagnostics")]
@@ -226,6 +297,9 @@ impl AtClose {
     pub(crate) fn reuse(&mut self) {
         use crate::host::Reuse;
         self.fills.reuse();
+        self.written.clear();
+        self.sample.clear();
+        self.samples.clear();
         #[cfg(feature = "diagnostics")]
         {
             self.kept.reuse();
@@ -333,7 +407,19 @@ fn source_bounds(fills: &[Fill]) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod source_bounds_tests {
-    use super::{Fill, retry_groups, source_bounds};
+    use super::{Fill, retry_groups, share, source_bounds};
+
+    // 2026-12-21. A fill from memory the list itself copies into stays a step of the
+    // submission, behind that copy: any byte shared, none at the ends.
+    #[test]
+    fn ranges_share_only_the_bytes_both_hold() {
+        assert!(share((0x1000, 0x100), (0x10FF, 1)));
+        assert!(share((0x1000, 0x100), (0xF00, 0x101)));
+        assert!(share((0x1000, 0x100), (0x1040, 16)));
+        assert!(!share((0x1000, 0x100), (0x1100, 16)));
+        assert!(!share((0x1000, 0x100), (0xF00, 0x100)));
+        assert!(!share((usize::MAX - 4, 16), (0, 16)), "no wrap of the end");
+    }
 
     /// Rev 7, 2026-12-15. An overflowing range must not qualify as an
     /// empty or fully covered source, even in a one-element subgroup.

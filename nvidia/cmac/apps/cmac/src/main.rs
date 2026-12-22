@@ -28,6 +28,7 @@ macro_rules! eprintln {
 
 mod advisor;
 mod agility;
+mod batch_contexts;
 mod census;
 // The CMAC speed pack (2026-12-12).
 mod speed_pack;

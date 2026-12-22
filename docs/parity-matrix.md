@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1989 rows: twin 149, counterpart 72, hardware-only 99, engine-specific 1376, diagnostic 286, unclassified 0.
+1994 rows: twin 150, counterpart 72, hardware-only 99, engine-specific 1380, diagnostic 286, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -50,6 +50,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_ALLOCATOR_TRIM` | `CMAC_ALLOCATOR_TRIM` | twin |
 | `MUD_ALLOCATOR_TRIM_S` | `CMAC_ALLOCATOR_TRIM_S` | twin |
 | - | `CMAC_ALLOW_NO_RT` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `CMAC_ALLOW_TAA_OFF` | engine-specific: cmac keeps the title's TAA, and with it the camera's jitter, while DLSS, FSR or XeSS upscales though TAA was chosen off; 1 lets it be off (cmac-hle settings.rs, vodka 8c0a147, 2026-12-21); Mudskipper writes no such field of the title |
 | `MUD_ALPHA_TO_COVERAGE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALT_ENTER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/window_mode.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/ambient.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -300,6 +301,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CUT_WRITES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CVT_MAX_NAN` | - | engine-specific: Mudskipper's translator writes v_cvt_u32_f32 without its NaN test, the clamp's FMax with 0 giving 0 for a NaN as the console does (emit/valu.rs, emit/lower.rs cvt_max_nan_on), on by default since 2026-12-10 (`0` or `off` keeps the test): with MUD_REORDERED_GUARDS (F5, recordings 175014 against 180253, the same scene at about 4,200 draws) the game's commands 16.10 to 15.85 ms a frame, about 1.85 % less a dispatch over 23 programs; cmac here has no switch of that name (2026-12-10) |
 | - | `CMAC_CVV` | hardware-only: NVAPI CPU-visible VRAM on NVIDIA cards (plan V-3: hidden on the other card maker; checked 2026-12-07) |
+| - | `CMAC_D16_BIAS` | engine-specific: the title's depth bias rescaled for 16-bit shadow maps in cmac's pipelines (cmac-gpu pipeline, larp-more-better v0.8.1, 2026-12-21), on unless 0; Mudskipper has no switch of that name |
 | `MUD_D3D12_ADAPTER` | `CMAC_D3D12_ADAPTER` | twin |
 | `MUD_D3D12_BACKGROUND` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_D3D12_DEBUG` | `CMAC_D3D12_DEBUG` | twin |
@@ -549,6 +551,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FRAMEGEN_VIEW` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FRAMEGEN_WIDE_SEARCH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_FRAME_CATCH_UP` | engine-specific: opt-in (=1) for frame-cap polls to take the latest missed tick without replaying the backlog, off by default as vodka 0.8.1's LARP_FRAME_CATCH_UP (cmac-gpu frame.rs; 2026-12-20) |
+| - | `CMAC_FRAME_FILLS_AT_CLOSE` | engine-specific: cmac takes the constants a list's tables name when the list closes instead of at its submission (cmac-gpu fillclose.rs and heapfeed.rs, vodka c29e142 and 85f9322, 2026-12-21), on unless 0; Mudskipper has no fed heap |
 | - | `CMAC_FRAME_FILTER` | engine-specific: a change passes over frame sets its range cannot meet, on unless 0 (cmac-gpu descriptor/stage.rs, vodka c446437); cmac only |
 | - | `CMAC_FRAME_GENERATION` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, apps/mudskipper/src/launcher/window.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_FRAME_GENERATOR` | engine-specific: read in cmac (apps/mudskipper/src/launcher/cmac.rs, nvidia/cmac/crates/cmac-game/src/settings.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1025,6 +1028,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_OVERLAY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OVERLAY_SCALE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OVERLAY_SHOTS` | - | diagnostic |
+| `MUD_OWNED` | `CMAC_OWNED` | twin |
 | - | `CMAC_OWNERLESS_VIEWS` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_OWN_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs): with MUD_SHOW_FILLED_ONLY, a slot whose texture's host copy was never written is shown from a written copy of the texture where there is one (the copy its flip's upload went into, or the copy the texture's replaced), made from the very copy looked at though the texture gets another while it is made, and made again from the texture's copy once that is written; on by default, 0 holds such slots gray as before (Test 14 of 2026-12-10: 8,000-10,400 slots gray in the first 30 s, flips held whose upload went into a copy replaced since); cmac has no switch of that name (2026-12-10) |
 | `MUD_OWN_WRITES_DUE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs): read backs and texture backs written into title memory once a list has run make the textures its texture pass uploaded there due again; cmac has no such pass and no switch of that name (2026-12-09) |
@@ -1188,6 +1192,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_PROMOTE_TABLE_SRVS` | engine-specific: with CMAC_PROMOTE_BINDINGS, the textures and typed buffers a stage loads at fixed places of its tables are read by register, each a root descriptor table of one view bound at the slot the table's list has for it, in place of a read of the list and an index into the view heap (1 or all, cs, ps, or program hashes; off unless set; changes the translations; cmac-shader emit/lower/promote.rs, emit/shader.rs, cmac-gpu pipeline/host.rs, draw/promoted.rs; from vodka's LARP_PROMOTE_TABLE_SRVS without its raw buffers); cmac only (2026-12-18) |
 | - | `CMAC_PROMOTE_TIMES` | engine-specific: a diagnostic, off unless 1: one bind in 256 on each recording thread is timed, whole and by its parts for the promoted bindings (the tables' lists, the table views, the constant views, the bundle and raw views), and the averages in nanoseconds a bind are said every 16,384 timed binds; nothing is bound differently and no key changes (cmac-gpu draw/promoted.rs times); cmac only (2026-12-18) |
 | `MUD_PROMPTS` | `CMAC_PROMPTS` | twin |
+| - | `CMAC_PSO_FIRST_BIND_LOCK` | engine-specific: one thread at a time makes a pipeline's first SetPipelineState on NVIDIA's driver (cmac-gpu pipeline/firstbind.rs, vodka 42d8d12, 2026-12-21), on unless 0; Mudskipper plays on AMD cards |
 | - | `CMAC_PSO_PREBIND` | engine-specific: a trial, off unless 1; a kept host pipeline is set once on a list of ours that is closed and never sent, on the thread that made it, so that the driver's work at a pipeline's first use may be done before a draw finds it (cmac-gpu pipeline/prebind.rs, from vodka v0.7.7 LARP_PSO_PREBIND, fitted to this tree, 2026-12-18); nothing is submitted, the same picture |
 | `MUD_PSO_SIZES` | - | engine-specific: the AMD engine's host pipelines (crates/mudskipper-gpu/src/pipeline/host.rs, 2026-12-10): their cached blobs measured as they are made, for the card's memory line; cmac's pipelines are its own |
 | - | `CMAC_PS_KEEP_WATERFALL` | hardware-only: cmac's translator keeps the console's pixel-shader waterfall loops, on only on an AMD card without native barycentrics (RDNA 1) as LarpCity |
@@ -1453,7 +1458,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SCRUB_WHY` | - | diagnostic: Mudskipper's translator names on stderr where the legacy products' factors MUD_LEGACY_SCRUB leaves may become no number (crates/mudskipper-shader/src/emit/bitcode/opt/scrub.rs; 2026-12-11) |
 | - | `CMAC_SDL_PATH` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/sdl.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SDL_PLUG_SCAN` | engine-specific: the CMAC Engine lists game pads every 8 ms instead of every 1 ms tick, off unless 1 (cmac-hle gameinput/sdl.rs, LarpCity |
-| - | `CMAC_SECONDARY_MIP_BIAS` | engine-specific: cmac adds the console sampler's secondary LOD bias (word 12) to the primary for descriptor heap samplers, on unless 0 or off (cmac-gpu sampler.rs, vodka 0.8.1 f5377c8, |
+| - | `CMAC_SECONDARY_MIP_BIAS` | engine-specific: cmac adds the console sampler's secondary LOD bias (word 12) to the primary for descriptor heap samplers, off unless 1 or on since 2026-12-21 (vodka a08bdd9: it shimmered) (cmac-gpu sampler.rs, vodka 0.8.1 f5377c8, |
 | `MUD_SECTION_WINDOW` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_SEED_SETTINGS` | engine-specific: the launcher's settings without a variable, put into CMAC's new settings file at the first start (2026-12-19; Mudskipper's engine reads the launcher's menu file itself) |
 | - | `CMAC_SEND_AS_PREPARED` | engine-specific: cmac sends a heavy title submission in groups as each is prepared (vodka 64253c8 by GIMZZY, 0208882, 9ac7af7), on unless 0; cmac's host submission only (2026-12-10) |

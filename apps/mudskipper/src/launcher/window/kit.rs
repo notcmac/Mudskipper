@@ -1357,7 +1357,7 @@ impl<'a> Ui<'a> {
 
     /// A choice of a few, side by side in `at` ([`CHOICE_H`] high); the one
     /// chosen is filled, and the fill slides when another is chosen.
-    /// `hit_of` gives each option's region.
+    /// `hit_of` gives each option's region. A `chosen` past the last fills none.
     pub(super) fn segmented(&mut self, at: Rect, options: &[&str], chosen: usize, enabled: bool, hit_of: impl Fn(usize) -> Hit) {
         if options.is_empty() || !self.visible(at[1], at[3]) {
             return;
@@ -1372,12 +1372,14 @@ impl<'a> Ui<'a> {
             places.push([x, at[1] + 3, w + spare, at[3] - 6]);
             x += w + spare;
         }
-        let chosen = chosen.min(options.len() - 1);
+        let filled = chosen.min(options.len() - 1);
         let id = key_of("choice", hit_of(0));
-        let px_ = self.anim(id, places[chosen][0] as f32, SWITCH_MS);
-        let pw = self.anim(id ^ 1, places[chosen][2] as f32, SWITCH_MS);
-        let pill = [px_.round() as i32, places[chosen][1], pw.round() as i32, places[chosen][3]];
-        if enabled {
+        let px_ = self.anim(id, places[filled][0] as f32, SWITCH_MS);
+        let pw = self.anim(id ^ 1, places[filled][2] as f32, SWITCH_MS);
+        let pill = [px_.round() as i32, places[filled][1], pw.round() as i32, places[filled][3]];
+        if filled != chosen {
+            // (None of them: a saved profile beside the presets.)
+        } else if enabled {
             self.c.gradient_h_argb(pill, BUTTON_RADIUS - 2, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
         } else {
             self.c.round_argb(pill, BUTTON_RADIUS - 2, 0x1cffffff);
