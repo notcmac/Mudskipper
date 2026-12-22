@@ -268,6 +268,7 @@ pub mod stalls;
 pub mod start_loss;
 // Lane gdfgcam (2026-12-22): frame generation's camera from the velocity pass in the CMAC engine (event 850).
 pub mod fg_camera;
+pub mod gdfg_side;
 
 use history::{History, Second};
 
@@ -780,6 +781,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 642, name: "present_fallback", run: start_loss::present_fallback },
     // Lane gdfgcam (2026-12-22): frame generation's camera read, refused, taken and missed (event 850).
     Detector { id: 850, name: "fg_camera", run: fg_camera::fg_camera },
+    // Lane gdfg2 (2026-12-22): GDFG's pacing, gap frames, compute lane and Anti-Lag 2 marks (events 870-873).
+    Detector { id: 870, name: "gdfg_side", run: gdfg_side::gdfg_side },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
