@@ -4093,6 +4093,16 @@ event_kinds! {
     /// drawing queue (the guard off: the known device-loss recipe),
     /// `slot` the presenter's list slot (`u64::MAX`: none).
     PresentFallback = 763, "present_fallback", ["count", "frame", "dropped", "slot"];
+    /// Lane gdfgcam (2026-12-22; the CMAC engine's `fgcamera`, ported from
+    /// the AMD engine, which kept no such counts): frame generation's camera
+    /// from the title's velocity pass (`MUD_FRAMEGEN_CAMERA`), the first read
+    /// at once, then at most once a second, all counts so far: `read`
+    /// velocity passes whose constants made a camera, `refused` those that
+    /// did not (wrong size, unreadable, in a buffer the card owns, not the
+    /// layout), `taken` upscaler dispatches that took a matching camera,
+    /// `missed` dispatches that found none. `aux` bit 0 an AMD card, bit 1
+    /// the first read.
+    FgCamera = 850, "fg_camera", ["read", "refused", "taken", "missed"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
