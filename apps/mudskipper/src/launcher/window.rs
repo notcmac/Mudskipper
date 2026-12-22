@@ -97,7 +97,7 @@ mod hub;
 pub(super) mod library;
 // 2026-12-19. Add-on data packs, drawn on the Mods page.
 mod addon_packs;
-mod profiles;
+pub(super) mod profiles;
 mod controls;
 /// The launcher's five skins (2026-12-18, the launcher revamp).
 mod skin;
@@ -1285,6 +1285,31 @@ fn pick_folder_tree(window: HWND, title: &str) -> Option<String> {
 
 /// Whether it can be used: some need the upscaler, some nothing running
 /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
+/// A stepper row's choice `at` made in `c` ([`choose`]), as the page's arrows and
+/// segments make it; the Extra box's new text where the choice changed `c.extra`.
+/// (2026-12-22, the user on an RX 7900 XTX: PS5 Pro "can't pick it". The Console
+/// row's Pro writes its levels into `extra`, and [`saved`] reads `extra` back from
+/// the Extra box: the box still held the old text, so the levels went and the row
+/// showed the Series X again, on every card.) The console row is one of Undo's, as
+/// on the profile menu's path.
+fn pick(what: What, at: usize, c: &mut Choices) -> Option<String> {
+    if what == What::Console {
+        profiles::keep_for_undo(c);
+    }
+    let before = c.extra.clone();
+    choose(what, at, c);
+    (c.extra != before).then(|| c.extra.clone())
+}
+
+/// After [`pick`]: the Extra box given the choice's new text (`extra`) before the
+/// choices are kept from the boxes ([`saved`]).
+fn picked(window: HWND, extra: Option<String>) {
+    if let Some(extra) = extra {
+        set_text(window, EXTRA, &extra);
+    }
+    saved(window);
+}
+
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     // The upscaler and frame generation stay usable as a Series S where the
     // CMAC engine plays (2026-12-12, the to-do list: "fg in launcher is locked
@@ -2451,18 +2476,18 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         // arrow, or the right mouse button on either).
         Own::Step(what, back) => {
             if with(|s| usable(what, &s.choices, s.progress.is_some())).unwrap_or(false) {
-                with(|s| {
+                let extra = with(|s| {
                     let (all, at) = values(what, &s.choices);
                     let len = all.len().max(1);
-                    choose(what, if back || right { (at + len - 1) % len } else { (at + 1) % len }, &mut s.choices);
+                    pick(what, if back || right { (at + len - 1) % len } else { (at + 1) % len }, &mut s.choices)
                 });
-                saved(window);
+                picked(window, extra.flatten());
             }
         }
         Own::Pick(what, n) => {
             if with(|s| usable(what, &s.choices, s.progress.is_some())).unwrap_or(false) {
-                with(|s| choose(what, usize::from(n), &mut s.choices));
-                saved(window);
+                let extra = with(|s| pick(what, usize::from(n), &mut s.choices));
+                picked(window, extra.flatten());
             }
         }
         Own::Do(what) => {
@@ -2585,9 +2610,15 @@ fn look_again(window: HWND, game_moved: bool) {
 static DRAG: Mutex<Option<(&'static str, i32)>> = Mutex::new(None);
 
 fn text(window: HWND, id: i32) -> String {
-    let mut buffer = vec![0u16; 4096];
+    // (All of it: the Extra box can pass 4,096 characters with the PS5 Pro's
+    // levels and a few typed settings; it was cut there before 2026-12-22.)
+    // SAFETY: a control of our window.
+    let control = unsafe { GetDlgItem(window, id) };
+    // SAFETY: as above.
+    let len = usize::try_from(unsafe { GetWindowTextLengthW(control) }).unwrap_or(0);
+    let mut buffer = vec![0u16; len.max(4095) + 1];
     // SAFETY: a control of our window, and the buffer's length.
-    let n = unsafe { GetWindowTextW(GetDlgItem(window, id), buffer.as_mut_ptr(), buffer.len() as i32) };
+    let n = unsafe { GetWindowTextW(control, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..n.max(0) as usize])
 }
 
@@ -4295,6 +4326,50 @@ mod tests {
         // One of the menu's own is shown, and left by the next press.
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
+    }
+
+    /// 2026-12-22, the user on an RX 7900 XTX: PS5 Pro "can't pick it". The page's
+    /// pick goes through [`pick`], the Extra box takes what it returns ([`picked`]),
+    /// and [`saved`] keeps the choices with `extra` read back from that box
+    /// ([`chosen`]) into `launcher.txt`. The Pro stays picked after the round trip, on
+    /// both makers; with the box left as it was (before the fix) it was gone.
+    #[test]
+    fn the_ps5_pro_stays_picked_through_the_extra_box_and_launcher_txt() {
+        for maker in [Maker::Amd, Maker::NvidiaRtx] {
+            for start in [0, 1] {
+                let mut c = Choices::default().for_maker(maker);
+                choose(What::Console, start, &mut c);
+                // The Extra box as `show` left it.
+                let mut a_box = c.extra.clone();
+                // A step forward from the Series S, or a pick of the third segment.
+                let at = if start == 1 { (values(What::Console, &c).1 + 1) % 3 } else { 2 };
+                let extra = pick(What::Console, at, &mut c);
+                assert_eq!(at, 2, "{maker:?}");
+                // Before: the box kept its text and `chosen` took it back.
+                let mut lost = c.clone();
+                lost.extra = a_box.trim().to_owned();
+                assert!(!profiles::pro_active(&lost), "{maker:?}: the stale box loses the Pro");
+                // `picked`: the box gets the new text; `chosen` reads it back.
+                a_box = extra.expect("the Pro's levels change Extra");
+                c.extra = a_box.trim().to_owned();
+                // Kept in `launcher.txt` and read again.
+                let read = Choices::read(&c.own(), &c.menu(""));
+                assert!(profiles::pro_active(&read), "{maker:?} from {start}: {}", read.extra);
+                assert_eq!(values(What::Console, &read).1, 2, "{maker:?}: the row shows PS5 Pro");
+                assert!(!read.series_s);
+                // Every one of the Pro's levels reaches cmac's settings file.
+                let ini = super::super::cmac::experimental::chosen(&read.extra);
+                for (k, v) in profiles::PRO {
+                    assert!(ini.iter().any(|(key, value)| *key == k && value == v), "{maker:?}: {k}={v}");
+                }
+                // And back to the Series X: the Pro's levels go.
+                let extra = pick(What::Console, 0, &mut c.clone());
+                assert!(extra.is_some(), "{maker:?}: leaving the Pro changes Extra too");
+            }
+        }
+        // A pick that changes nothing typed leaves the box alone.
+        let mut c = Choices::default();
+        assert_eq!(pick(What::Cap, 1, &mut c), None);
     }
 
     /// The sort of ray tracing's row (2026-12-13): the user's three, in
