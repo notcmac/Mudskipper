@@ -535,6 +535,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if !amd_rt_replace() {
         hash.update(b"amd-rt-replacements-left-out");
     }
+    // (2026-12-22: and the AMD builds without out-of-line calls taken, an AMD card's default;
+    // likewise only then.)
+    if amd_inlined() {
+        hash.update(b"amd-inlined-replacements-v1");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -609,6 +614,9 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain(["rev9-shadows", "rev9-shadows/heap-2097152"].into_iter().filter(|_| crate::rev9::shadows()))
     // 2026-12-18. The promoted forms and their declarations, only with `CMAC_PROMOTE_REPLACED`.
     .chain([PROMOTED_DIR].into_iter().filter(|_| promote_replaced()))
+    // 2026-12-22. The AMD builds without out-of-line calls, only where they are read (an AMD
+    // card, `CMAC_AMD_INLINED` not off): an NVIDIA run's identity stays what it was.
+    .chain([AMD_INLINED_DIR, AMD_INLINED_WIDE_DIR].into_iter().filter(|_| amd_inlined()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -785,6 +793,174 @@ fn larp_amd_474s_seven_ray_replacements_are_left_out_only_when_off() {
     assert!(!crate::hwinfo::switch_on_unless_amd(None, || true));
     assert!(crate::hwinfo::switch_on_unless_amd(Some("1"), || true));
     assert!(!crate::hwinfo::switch_on_unless_amd(Some("0"), || false));
+}
+
+/// 2026-12-22 (one engine for both makers). The folder of the AMD builds of the replacements whose
+/// source has `[noinline]` (`apps/cmac/build.rs`, `amd_inlined_copy`; ported from Mudskipper's AMD
+/// engine, `crates/mudskipper-gpu/build.rs` `inlined`), and its wide heap's. Those sources keep
+/// their query walks as out-of-line functions with `out` arguments (LarpCity #6234), so the DXIL
+/// holds calls that pass pointers. AMD's driver compiler takes none: on an RX 7900 XTX it printed
+/// "Unknown pointer operation encountered during ParseAddress" while making these programs'
+/// pipelines and the device was removed (0x887A0020) at the start of every run, RT on or off (the
+/// warm catalog makes them either way). The AMD builds are the same sources with the attribute left
+/// out, so dxc inlines the walks: the same results, a larger program.
+const AMD_INLINED_DIR: &str = "amd-inlined";
+const AMD_INLINED_WIDE_DIR: &str = "amd-inlined/heap-2097152";
+
+/// The replacements whose shipped source has `[noinline]` (a test checks the list against
+/// `shaders/replace`): on an AMD card each is taken from [`AMD_INLINED_DIR`], and where that build
+/// is missing it is left out and the title's program, as translated, runs (as larp-more-better,
+/// which ships no replacements, runs all three), never the build with the calls.
+const AMD_NEEDS_INLINED: [&str; 3] = ["1250dc0656b3c091", "fb515ca95d694c18", "ffd9788ba9fec033"];
+
+
+/// Whether the AMD builds without out-of-line calls are taken: on an AMD card unless
+/// `CMAC_AMD_INLINED=0` (or `off`), which keeps the builds with the calls, for an A/B; never on
+/// another card. Read once (2026-12-22).
+fn amd_inlined() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        amd_inlined_for(crate::hwinfo::amd_card(), || cmac_core::switch::on_unless_off("CMAC_AMD_INLINED"))
+    })
+}
+
+/// [`amd_inlined`] with the card and the switch given; the switch is read only on an AMD card.
+fn amd_inlined_for(amd: bool, switch: impl FnOnce() -> bool) -> bool {
+    amd && switch()
+}
+
+/// What an AMD build means for replacement `hash` of `stage`: taken where there is one; else left
+/// out where its source has out-of-line calls ([`AMD_NEEDS_INLINED`]); else the file as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AmdInlined {
+    Take,
+    LeaveOut,
+    Keep,
+}
+
+fn amd_inlined_choice(hash: &str, stage: &str, has_build: bool) -> AmdInlined {
+    if has_build {
+        AmdInlined::Take
+    } else if stage == "compute" && AMD_NEEDS_INLINED.iter().any(|h| h.eq_ignore_ascii_case(hash)) {
+        AmdInlined::LeaveOut
+    } else {
+        AmdInlined::Keep
+    }
+}
+
+/// On an AMD card ([`amd_inlined`]): each replacement with a build in [`AMD_INLINED_DIR`] takes it
+/// (its wide heap's from [`AMD_INLINED_WIDE_DIR`]; none there, none on the wide heap); one of
+/// [`AMD_NEEDS_INLINED`] without one is left out. The other variant builds of a replacement taken
+/// so (`-Od`, atlas, tile list, counters, GI) are from the source with the calls and are dropped.
+/// Said once in the log and as the black box's meta `shader.amd_inlined` (2026-12-22).
+fn take_amd_inlined(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !amd_inlined() {
+        if crate::hwinfo::amd_card() {
+            tracing::warn!(
+                "shader replacements: CMAC_AMD_INLINED=0, the builds with out-of-line calls are used on this AMD card \
+                 (the driver removed the device making them, 0x887A0020)"
+            );
+            mudskipper_blackbox::set_meta("shader.amd_inlined", "off (CMAC_AMD_INLINED=0)");
+        }
+        return;
+    }
+    let mut taken = Vec::new();
+    let mut left_out = Vec::new();
+    files.retain(|(hash, stage), file| {
+        let Some(fname) = file.path.file_name().map(ToOwned::to_owned) else {
+            return true;
+        };
+        let path = dir.join(AMD_INLINED_DIR).join(&fname);
+        let build = load_variant(&path, file, "AMD inlined", refused);
+        match amd_inlined_choice(hash, stage, build.is_some()) {
+            AmdInlined::Take => {
+                let mut build = build.expect("checked");
+                build.wide = file.wide.as_deref().and_then(|wide| {
+                    load_variant(&dir.join(AMD_INLINED_WIDE_DIR).join(&fname), wide, "AMD inlined wide", refused)
+                        .map(Box::new)
+                });
+                build.promoted = file.promoted.take();
+                *file = build;
+                taken.push(hash.clone());
+                true
+            }
+            AmdInlined::LeaveOut => {
+                left_out.push(hash.clone());
+                false
+            }
+            AmdInlined::Keep => true,
+        }
+    });
+    taken.sort();
+    left_out.sort();
+    tracing::info!(
+        used = taken.len(),
+        left_out = left_out.len(),
+        programs = ?taken,
+        missing = ?left_out,
+        "shader replacements: the AMD builds without out-of-line calls ([noinline] left out) are used on this card; one \
+         without its build is left out and runs as translated (CMAC_AMD_INLINED=0 for the builds with the calls)"
+    );
+    mudskipper_blackbox::set_meta(
+        "shader.amd_inlined",
+        &format!("used={} left_out={} ({})", taken.len(), left_out.len(), taken.join(",")),
+    );
+    if !left_out.is_empty() {
+        mudskipper_blackbox::set_meta("shader.amd_inlined_missing", &left_out.join(","));
+    }
+}
+
+// 2026-12-22. The list names exactly the shipped sources with `[noinline]`, and an AMD build is
+// taken where there is one, the build with the calls never.
+#[cfg(test)]
+#[test]
+fn amd_takes_the_inlined_builds_and_leaves_out_one_without() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let mut with: Vec<String> = std::fs::read_dir(&sources)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "hlsl"))
+        .filter(|p| std::fs::read_to_string(p).unwrap().contains("[noinline]"))
+        .map(|p| p.file_name().unwrap().to_str().unwrap().split('.').next().unwrap().to_owned())
+        .collect();
+    with.sort();
+    let mut listed: Vec<String> = AMD_NEEDS_INLINED.iter().map(|h| (*h).to_owned()).collect();
+    listed.sort();
+    assert_eq!(with, listed, "AMD_NEEDS_INLINED must name every shipped source with [noinline]");
+    for h in AMD_NEEDS_INLINED {
+        assert_eq!(amd_inlined_choice(h, "compute", true), AmdInlined::Take);
+        assert_eq!(amd_inlined_choice(h, "compute", false), AmdInlined::LeaveOut);
+        assert_eq!(amd_inlined_choice(&h.to_ascii_uppercase(), "compute", false), AmdInlined::LeaveOut);
+        assert_eq!(amd_inlined_choice(h, "pixel", false), AmdInlined::Keep);
+    }
+    assert_eq!(amd_inlined_choice(LOCAL_LIGHT_MARCH, "compute", false), AmdInlined::Keep);
+    assert_eq!(amd_inlined_choice(LOCAL_LIGHT_MARCH, "compute", true), AmdInlined::Take);
+    // Never on another card (the switch is not even read); on AMD the switch decides.
+    assert!(!amd_inlined_for(false, || panic!("not read off AMD")));
+    assert!(amd_inlined_for(true, || true));
+    assert!(!amd_inlined_for(true, || false));
+}
+
+// 2026-12-22. The build's AMD builds of the three, both heaps, load and differ from the builds
+// with the calls, with the same bindings.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_inlined_installed_builds_load_beside_the_others() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    for h in AMD_NEEDS_INLINED {
+        let name = format!("{h}.compute.dxil");
+        for (base_dir, amd_dir) in [(root.clone(), root.join(AMD_INLINED_DIR)), (root.join("heap-2097152"), root.join(AMD_INLINED_WIDE_DIR))] {
+            let (_, base) = load(&base_dir.join(&name)).unwrap();
+            let mut refused = 0;
+            let amd = load_variant(&amd_dir.join(&name), &base, "AMD inlined", &mut refused).expect("AMD build");
+            assert_eq!(refused, 0);
+            assert!(!amd.digest_set && !base.digest_set);
+            assert_ne!(amd.bytes, base.bytes, "{h}");
+            assert_eq!(amd.bindings, base.bindings, "{h}");
+        }
+    }
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1 ("Restore nightclub lighting", its
@@ -1156,6 +1332,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         }
     }
     attach_variants(dir, &mut files, &mut refused);
+    // 2026-12-22. On an AMD card, the builds without out-of-line calls ([`AMD_INLINED_DIR`]).
+    take_amd_inlined(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

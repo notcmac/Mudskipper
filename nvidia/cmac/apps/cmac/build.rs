@@ -398,7 +398,11 @@ fn dxc() -> PathBuf {
 }
 
 /// One file compiled; written beside the output and renamed, so a reader
-/// never sees half a file, and on failure the old output stays.
+/// never sees half a file, and on failure the old output stays. `includes`
+/// names a folder dxc also looks in for a quoted include (2026-12-22: the AMD
+/// builds compile a copy of the source kept in `OUT_DIR`, whose includes stay
+/// in `shaders/replace`).
+#[allow(clippy::too_many_arguments)]
 fn compile(
     dxc: &Path,
     from: &Path,
@@ -407,6 +411,7 @@ fn compile(
     heap_size: Option<u32>,
     opt_flag: &str,
     defines: &[&str],
+    includes: Option<&Path>,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
@@ -434,6 +439,9 @@ fn compile(
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
         command.arg(format!("-DCMAC_VIEW_HEAP_SIZE={size}u"));
+    }
+    if let Some(dir) = includes {
+        command.arg("-I").arg(dir);
     }
     let run = command
         .arg(from)
@@ -509,6 +517,23 @@ fn replacement_lock(path: &Path) -> std::fs::File {
 #[cfg(not(windows))]
 fn replacement_lock(_path: &Path) {}
 
+/// The copy of replacement `name`'s `source` without `[noinline]` that its AMD builds compile
+/// (2026-12-22, [`shader_sources::inlined`]), in `OUT_DIR/amd-inlined`, written only when what it
+/// holds changes (so its time stays); `None` for a source without `[noinline]`.
+fn amd_inlined_copy(source: &str, name: &str) -> Option<PathBuf> {
+    let (text, n) = shader_sources::inlined(source);
+    if n == 0 {
+        return None;
+    }
+    let dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join(shader_sources::AMD_INLINED_DIR);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let copy = dir.join(format!("{name}.hlsl"));
+    if std::fs::read_to_string(&copy).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&copy, &text).unwrap_or_else(|e| panic!("{}: {e}", copy.display()));
+    }
+    Some(copy)
+}
+
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
@@ -569,8 +594,13 @@ fn replacements() {
     include = include.max(modified(&Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs")));
     let mut failed: Vec<String> = Vec::new();
     // (the last: a variant's own define, `SHADOW_ATLAS`, the tile list or `CMAC_RT_COUNTS=1`, 2026-12-10)
+    // (2026-12-22: the source owned, for the AMD builds' copies in `OUT_DIR`, [`amd_inlined_copy`])
     #[allow(clippy::type_complexity)]
-    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str, Option<&'static str>)> = Vec::new();
+    let mut jobs: Vec<(PathBuf, PathBuf, &'static str, Option<u32>, &'static str, Option<&'static str>)> = Vec::new();
+    // 2026-12-22. The AMD builds (`amd-inlined/`, [`shader_sources::inlined`]): the outputs the
+    // sources with `[noinline]` have there; any other `.dxil` there is removed below.
+    let amd_dir = out.join(shader_sources::AMD_INLINED_DIR);
+    let mut amd_wanted: Vec<PathBuf> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -693,7 +723,40 @@ fn replacements() {
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile, heap_size, opt_flag, variant_define));
+            jobs.push((path.clone(), to, profile, heap_size, opt_flag, variant_define));
+        }
+        // 2026-12-22 (one engine for both makers). A source with `[noinline]` is also compiled
+        // for AMD cards from a copy without it (ported from Mudskipper's AMD engine,
+        // `crates/mudskipper-gpu/build.rs` `inlined`): AMD's compiler takes no out-of-line
+        // calls, and the driver removes the device as it makes the pipeline (0x887A0020,
+        // `shaders/replace/README.md`). Into `amd-inlined/` (and its `heap-2097152/`), which only
+        // an AMD card reads; the outputs beside the others stay as they were.
+        if let Some(copy) = amd_inlined_copy(&source, name) {
+            let builds = [(amd_dir.clone(), uses_layout.then_some(1_000_000))]
+                .into_iter()
+                .chain(uses_layout.then(|| (amd_dir.join("heap-2097152"), Some(2_097_152))));
+            for (dir, heap_size) in builds {
+                std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+                let to = dir.join(format!("{name}.dxil"));
+                amd_wanted.push(to.clone());
+                let copied = modified(&copy);
+                if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include && Some(made) >= copied) {
+                    continue;
+                }
+                jobs.push((copy.clone(), to, profile, heap_size, "-O3", None));
+            }
+        }
+    }
+    // An AMD build whose source has no `[noinline]` now (or no source) is removed, so an AMD
+    // card never takes an old program in place of the replacement (2026-12-22).
+    for dir in [amd_dir.clone(), amd_dir.join("heap-2097152")] {
+        for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if path.extension().is_some_and(|e| e == "dxil")
+                && !amd_wanted.contains(&path)
+                && let Err(e) = std::fs::remove_file(&path)
+            {
+                failed.push(format!("{}: {e} (an AMD build whose source has no [noinline])", path.display()));
+            }
         }
     }
     // 2026-12-15: one shared vertex variant for verified direct tile draws.
@@ -711,7 +774,7 @@ fn replacements() {
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         let to = dir.join("25ebc92075b62822.vertex.dxil");
         if !modified(&to).is_some_and(|made| Some(made) >= modified(&tiles) && Some(made) >= include) {
-            jobs.push((&tiles, to, "vs_6_6", size, "-O3", mode));
+            jobs.push((tiles.clone(), to, "vs_6_6", size, "-O3", mode));
         }
     }
     // 2026-12-18. The promoted forms of replacements (`shaders/promoted`, from vodka,
@@ -748,7 +811,7 @@ fn replacements() {
         }
         let to = promoted_out.join(format!("{name}.dxil"));
         if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
-            jobs.push((path.as_path(), to, profile, None, "-O3", None));
+            jobs.push((path.clone(), to, profile, None, "-O3", None));
         }
     }
     if !jobs.is_empty() {
@@ -763,11 +826,15 @@ fn replacements() {
                 scope.spawn(|| {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(from, ref to, profile, heap_size, opt_flag, variant_define)) = jobs.get(index) else {
+                        let Some(&(ref from, ref to, profile, heap_size, opt_flag, variant_define)) = jobs.get(index) else {
                             break;
                         };
-                        // (the variant's own define, if any, 2026-12-10)
-                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, variant_define.as_slice()) {
+                        // (the variant's own define, if any, 2026-12-10; an AMD build's copy in
+                        // `OUT_DIR` finds its includes in the sources' folder, 2026-12-22)
+                        let includes = (!from.starts_with(&shaders)).then_some(sources.as_path());
+                        if let Err(e) =
+                            compile(&compiler, from, to, profile, heap_size, opt_flag, variant_define.as_slice(), includes)
+                        {
                             compile_failed.lock().unwrap().push((index, e));
                         }
                     }

@@ -43,6 +43,15 @@ compiles these sources for AMD cards' host ray tracing, therefore builds them fr
 `[noinline]` left out (`crates/mudskipper-gpu/build.rs`, `inlined`), so dxc inlines the walks as
 before the port. Keep that step when a sync brings more out-of-line functions.
 
+Since 2026-12-22 cmac runs on AMD cards too and does the same (ported from Mudskipper's AMD engine):
+`apps/cmac/build.rs` compiles every source here that has `[noinline]` a second time from a copy
+without it, into `target/shader-replace/amd-inlined/` (and its `heap-2097152/`). On an AMD card
+`cmac-gpu` `shader_replace` takes those builds; NVIDIA cards keep the builds with the calls, and their
+bytes and cache keys are unchanged. `AMD_NEEDS_INLINED` there lists the sources with `[noinline]` (a
+test fails when it does not match this folder); one of them without its AMD build is left out on AMD
+and runs as translated. `CMAC_AMD_INLINED=0` takes the builds with the calls on AMD, for an A/B only.
+The black box keeps what was taken as the meta `shader.amd_inlined`.
+
 ## Descriptor heap layouts
 
 Include `view_heap_layout.hlsli` for the null slot, title view limit and shared heap view slot. The build
