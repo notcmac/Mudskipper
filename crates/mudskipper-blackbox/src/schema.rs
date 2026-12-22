@@ -4175,6 +4175,35 @@ event_kinds! {
     /// `missed` dispatches that found none. `aux` bit 0 an AMD card, bit 1
     /// the first read.
     FgCamera = 850, "fg_camera", ["read", "refused", "taken", "missed"];
+    /// Lane bb3 (2026-12-22, one engine for both makers; the CMAC engine's
+    /// `blackbox::shape`): the submission shape, at the first present and
+    /// again whenever it changes, and once more when the card is lost. Each
+    /// port's state as the engine resolved it (its own reader, not the
+    /// variable): `live` bit i set when port i of
+    /// [`crate::detect::submit_shape::PORTS`] is in effect (the audit's
+    /// order: send as prepared, fold sends, early heap feed, GPU detile,
+    /// barrier merge, mip waves, reused marks, scoped present release,
+    /// submit scopes, MMCSS relay), bit [`crate::detect::submit_shape::BIT_RT_HOST`]
+    /// host ray tracing on (`CMAC_RT` not off), bit
+    /// [`crate::detect::submit_shape::BIT_AMD_RT_REPLACE`] the seven
+    /// ray-walking replacements in use; `known` the same bits for the states
+    /// read (a later port's reader not yet reached, or not in the build,
+    /// leaves its bit 0); `shader_opt` the translator's effective
+    /// `CMAC_SHADER_OPT` passes (low 32 bits; bit 32: the switch was set);
+    /// `detail` `pack_u32x2(send as prepared's mode: 0 off, 1 report, 2
+    /// live; the relay's priority: 0 MMCSS, 1 above normal, 2 unchanged)`.
+    /// `aux` bit 0 an AMD card, bit 1 the card was lost (the last, from the
+    /// loss). Note: the states as `NAME=on|off` lines.
+    SubmitShape = 860, "submit_shape", ["live", "known", "shader_opt", "detail"];
+    /// Lane bb3: the submission counts, once a second on `mud-bb` and once
+    /// when the card is lost (counted where the host calls the queues):
+    /// `per_frame_x10` `pack_u32x2(ExecuteCommandLists calls ×10 a frame,
+    /// fence signals ×10 a frame)`, `calls` `pack_u32x2(the drawing queue's
+    /// calls, the copy queue's)` in the window, `fences` `pack_u32x2(the
+    /// drawing queue's last signalled value, the compute queue's)` (low 32
+    /// bits), `copy` `pack_u32x2(the copy queue's last signalled value, the
+    /// compute queue's calls)`. `aux` the window's frames (at most 0x3fff).
+    SubmitCounts = 861, "submit_counts", ["per_frame_x10", "calls", "fences", "copy"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

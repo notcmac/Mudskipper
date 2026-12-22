@@ -268,6 +268,8 @@ pub mod stalls;
 pub mod start_loss;
 // Lane gdfgcam (2026-12-22): frame generation's camera from the velocity pass in the CMAC engine (event 850).
 pub mod fg_camera;
+// Lane bb3 (2026-12-22): the CMAC engine's submission shape and counts; a lost card's live suspects (events 860, 861).
+pub mod submit_shape;
 
 use history::{History, Second};
 
@@ -780,6 +782,9 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 642, name: "present_fallback", run: start_loss::present_fallback },
     // Lane gdfgcam (2026-12-22): frame generation's camera read, refused, taken and missed (event 850).
     Detector { id: 850, name: "fg_camera", run: fg_camera::fg_camera },
+    // Lane bb3 (2026-12-22): a lost card's live submission ports in the audit's order, with Extra-box lines (events 860,
+    // 861; lane amdon's mem.* meta where noted).
+    Detector { id: 860, name: "submit_suspects", run: submit_shape::submit_suspects },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
