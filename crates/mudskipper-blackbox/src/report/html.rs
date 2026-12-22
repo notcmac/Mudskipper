@@ -714,6 +714,8 @@ pub fn page(r: &Report) -> String {
         "<h3>Distribution</h3><p class=\"sub\">mean {:.2} ms · median {:.2} · 99th percentile {:.2} ms (1% low {:.1} fps) · 99.9th {:.2} ms (0.1% low {:.1} fps) · card mean {:.2} ms · slower than 45 fps {:.1}% of frames</p>",
         s.mean_ms, s.median_ms, s.p99_ms, s.low1_fps, s.p999_ms, s.low01_fps, s.card_mean_ms, s.slower_than_45_pct
     );
+    // (The user's numbers every run; lane v154-lows.)
+    let _ = write!(o, "<p class=\"sub\">{}</p>", esc(&s.user_numbers()));
     let f = &s.feel;
     let _ = write!(
         o,

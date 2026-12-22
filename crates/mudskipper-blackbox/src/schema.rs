@@ -4040,6 +4040,9 @@ event_kinds! {
     /// named)`, `watch` `pack_u32x2(the watcher's looks, fences dropped
     /// unwatched for room)`. `aux` the frames.
     StallWaitsMore = 782, "stall_waits_more", ["given", "longest", "stalls", "watch"];
+    // (The CMAC Engine, 2026-12-22, lane bb2: 781 and 782 once per hitch
+    // frame with the text "cmac named waits", its named-wait groups in
+    // 781's four fields; `detect::stalls::cmac_named_waits` reads them.)
     /// Lane name-stalls (the GPU crate's `asknames`, every build), about
     /// once a second when any thread waited at the write-watch asking's
     /// places: `ranges` `pack_u32x2(waits for pages another thread asks

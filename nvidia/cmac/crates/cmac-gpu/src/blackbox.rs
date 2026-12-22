@@ -21,10 +21,20 @@
 //! - the card's memory as the host's memory look last read it
 //!   ([`note_video_memory`]), the process's RAM once a second on `mud-bb`.
 //!
+//! Lane bb2 (2026-12-22) adds: the card by pass from `crate::cardzones`
+//! with `CMAC_CARD_TIMES` (the `card_*`/`lane_speed_card_*` columns and
+//! `card_part` events, [`cardpass`]); the named waits of the stall
+//! watcher's slots (`crate::stall::take_named`) as `stall_waits` events on
+//! hitch frames ([`hitch_waits`]); worst frames (event 405,
+//! [`worst_frame`]); the bench window `MUD_BENCH_RUN` ([`bench`]).
+//!
 //! Each frame costs a handful of atomic loads and one ring write; the lock
 //! taken is this module's own and only the present path takes it.
 
 use mudskipper_blackbox::{self as bb, Col, FrameRec, flags};
+
+mod bench;
+pub(crate) mod cardpass;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
@@ -90,6 +100,8 @@ pub fn start(info: &RunInfo<'_>) {
             }
             let none: Vec<&str> = NO_SOURCE.iter().map(|c| c.name()).collect();
             bb::set_meta("bb.columns_without_source", &none.join(","));
+            // (What the four fields of this engine's `stall_waits` events are.)
+            bb::set_meta("stall_waits.groups", &crate::stall::NAMED_GROUPS.join(","));
             for (name, value) in &switches {
                 bb::setting(name, value);
             }
@@ -134,6 +146,30 @@ pub fn failed(what: &str) {
     }
 }
 
+// ---- the card by pass (`crate::cardzones`, `CMAC_CARD_TIMES`) ----
+
+/// [`Raw::card`]'s length and the places of the timed total and the time
+/// between lists after the passes.
+const TIMED: usize = cardpass::PASSES.len();
+const BETWEEN: usize = TIMED + 1;
+const CARD_GAUGES: usize = BETWEEN + 1;
+static CARD: [AtomicU64; CARD_GAUGES] = [const { AtomicU64::new(0) }; CARD_GAUGES];
+
+/// `crate::cardzones::report`'s window (every frame line, about 5 s): its
+/// means go into every frame record until the next, and each part with
+/// time is a `card_part` event (305: µs a frame, stretches ×10 a frame,
+/// kinds of work, the window's frames).
+pub(crate) fn note_card(w: cardpass::Window) {
+    for (a, v) in CARD.iter().zip(w.passes) {
+        a.store(v, Relaxed);
+    }
+    CARD[TIMED].store(w.timed, Relaxed);
+    CARD[BETWEEN].store(w.between, Relaxed);
+    for (part, [us, x10, kinds]) in w.parts {
+        bb::event_with(bb::EventKind::CardPart, part as u16, bb::StrId::NONE, [us, x10, kinds, w.frames]);
+    }
+}
+
 // ---- the counters ----
 
 /// The card's memory as the host's memory look last read it: the budget of
@@ -173,6 +209,10 @@ pub(crate) struct Raw {
     /// The frame's waits by the hitch line's slot (`host::HITCH_*`, µs; a
     /// frame's own, not counters).
     pub(crate) waits: [u64; 10],
+    /// The card by pass, its timed and between-lists time (µs a frame, the
+    /// last `CMAC_CARD_TIMES` window's; all 0 while not measured): by
+    /// [`cardpass::PASSES`], then timed, then between.
+    pub(crate) card: [u64; CARD_GAUGES],
 }
 
 impl Raw {
@@ -195,6 +235,7 @@ impl Raw {
             recording: crate::overlay::record::recording(),
             menu: crate::overlay::middle_shown(),
             waits: WAITS.each_ref().map(|a| a.load(Relaxed)),
+            card: CARD.each_ref().map(|a| a.load(Relaxed)),
         }
     }
 }
@@ -268,6 +309,16 @@ impl Filler {
             }
         }
         out.set(Col::Flags, f);
+        // (The card by pass, the AMD engine's `MUD_SHADER_COSTS` columns:
+        // only while `CMAC_CARD_TIMES` measured, the bench's `passes_ms`
+        // counting the frames with a timed total.)
+        if now.card[TIMED] > 0 {
+            for (c, v) in cardpass::PASSES.iter().zip(now.card) {
+                out.set(*c, v);
+            }
+            out.set(Col::CardTimedUs, now.card[TIMED]);
+            out.set(Col::CardBetweenListsUs, now.card[BETWEEN]);
+        }
     }
 }
 
@@ -278,28 +329,122 @@ struct State {
     rec: FrameRec,
     /// The UI-only screens' rolling window (loading screens, the title's menus).
     ui: bb::schema::ui_only::Tracker,
+    /// Our menu shown in this frame and the [`worst::BEFORE`] before it.
+    menus: [bool; worst::BEFORE + 1],
 }
+
+use mudskipper_blackbox::detect::worst;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 /// One of the title's frames reached the host's present (the frame meter,
-/// beside the F2 recording's): its record.
+/// beside the F2 recording's): its record; on a hitch frame the named waits
+/// (781/782), on a game frame of 80 ms or more the worst frame (405). The
+/// bench window (`MUD_BENCH_RUN`) looks first, black box or not, as its
+/// log lines are read by the test scripts.
 pub(crate) fn frame() {
+    bench::tick();
     if !bb::running() {
         return;
     }
     let now = Instant::now();
     let raw = Raw::now();
+    let named = crate::stall::take_named();
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let s = s.get_or_insert_with(State::new);
     let frame_us = s.last.map_or(0, |l| now.duration_since(l).as_micros() as u64);
     s.last = Some(now);
+    s.menus.rotate_right(1);
+    s.menus[0] = raw.menu;
+    let menu = s.menus.iter().any(|&m| m);
     bb::frame(s.record(&raw, frame_us));
+    // (After the record, so the events carry its frame.)
+    if let Some([waits, more]) = hitch_waits(&s.rec, &named) {
+        let text = bb::intern(NAMED_WAITS);
+        bb::event_with(bb::EventKind::StallWaits, 1, text, waits);
+        bb::event_with(bb::EventKind::StallWaitsMore, 1, text, more);
+    }
+    if let Some((aux, p)) = worst_frame(&s.rec, menu) {
+        bb::event_with(bb::EventKind::WorstFrame, aux, bb::StrId::NONE, p);
+    }
+}
+
+/// The text of this engine's `stall_waits` events (the detector tells them
+/// from the AMD engine's by it).
+pub(crate) const NAMED_WAITS: &str = "cmac named waits";
+
+/// On a game frame flagged a hitch: the named waits that ended in it
+/// (`crate::stall::take_named`) as events 781 and 782, the AMD engine's
+/// numbers with this engine's groups. 781: per group of
+/// [`crate::stall::NAMED_GROUPS`] (our line's card waits, the title's fence
+/// waits, the line of flights, pipelines) `pack_u32x2(waits, µs)`. 782:
+/// `given` `pack_u32x2(waits, the frame µs)`, `longest`
+/// `pack_u32x2(the longest wait µs, its stall::Doing)`, `stalls`
+/// `pack_u32x2(1, 1 if the named waits are a fifth of the frame or more)`,
+/// `watch` `pack_u32x2(card µs, line work µs)`. Pure.
+pub(crate) fn hitch_waits(rec: &FrameRec, named: &([[u64; 2]; 4], [u64; 2])) -> Option<[[u64; 4]; 2]> {
+    let f = rec.get(Col::Flags);
+    if f & flags::HITCH == 0 || f & flags::LOADING != 0 {
+        return None;
+    }
+    let pack = bb::payload::pack_u32x2;
+    let (groups, longest) = named;
+    let frame_us = rec.get(Col::FrameUs);
+    let n: u64 = groups.iter().map(|g| g[0]).sum();
+    let us: u64 = groups.iter().map(|g| g[1]).sum();
+    let waits = groups.map(|[n, us]| pack(n, us));
+    let more = [
+        pack(n, frame_us),
+        pack(longest[0], longest[1]),
+        pack(1, u64::from(us * 5 >= frame_us)),
+        pack(rec.get(Col::CardUs), rec.get(Col::LineWorkUs)),
+    ];
+    Some([waits, more])
+}
+
+/// A game frame of [`worst::WORST_US`] or more: event 405's `aux` and
+/// payload, as the AMD engine's `worstframe` sends it (ported from
+/// Mudskipper's AMD engine). This engine has no count of new memory made
+/// resident or of the menus' bytes sent (0), no present lateness: the gap
+/// is the frame less our present path (submission, the lock, the swap
+/// chain's call), and "held" our line's waits for the lock and the card.
+/// Pure.
+pub(crate) fn worst_frame(rec: &FrameRec, menu: bool) -> Option<(u16, [u64; 4])> {
+    let frame_us = rec.get(Col::FrameUs);
+    if rec.get(Col::Flags) & flags::LOADING != 0 || frame_us < worst::WORST_US {
+        return None;
+    }
+    let ms = |us: u64| us as f64 / 1000.0;
+    let ours = rec.get(Col::SubmitUs) + rec.get(Col::WaitLockUs) + rec.get(Col::PresentCallUs);
+    let gap_us = frame_us.saturating_sub(ours);
+    let held_us = rec.get(Col::WaitLockUs) + rec.get(Col::WaitFenceUs);
+    let inputs = worst::Inputs {
+        frame: ms(frame_us),
+        card: ms(rec.get(Col::CardUs)),
+        gap: ms(gap_us),
+        held: ms(held_us),
+        line: ms(rec.get(Col::LineWorkUs)),
+        resident: 0.0,
+        menu,
+        pager: 0,
+        compile: ms(rec.get(Col::CompileUs)),
+        stall: 0.0,
+    };
+    let cause = worst::cause_of(&inputs);
+    let pack = bb::payload::pack_u32x2;
+    let aux = (u16::from(menu) * worst::AUX_MENU) | ((cause as u16) << 8);
+    Some((aux, [pack(frame_us, rec.get(Col::CardUs)), pack(gap_us, held_us), pack(rec.get(Col::LineWorkUs), 0), pack(0, 0)]))
 }
 
 impl State {
     fn new() -> State {
-        State { filler: Filler::default(), last: None, rec: FrameRec::ZERO, ui: bb::schema::ui_only::Tracker::default() }
+        State {
+            filler: Filler::default(),
+            last: None,
+            rec: FrameRec::ZERO,
+            ui: bb::schema::ui_only::Tracker::default(),
+            menus: [false; worst::BEFORE + 1],
+        }
     }
 
     /// The frame's record from its reading, flagged (for the black box).
