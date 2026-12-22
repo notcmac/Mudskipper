@@ -434,7 +434,7 @@ MUD_FRAMEGEN_HUDLESS engine-specific: read in Mudskipper's GPU host (crates/muds
 MUD_FG_TARGET_PROBE diagnostic: a probe that logs the draws into targets of the presented picture's size, in order, for two frames (2026-12-12)
 MUD_FG_PROGRAM_PROBE diagnostic: a probe that logs the textures each named program reads and writes, for frame generation's game data (2026-12-12)
 MUD_FRAMEGEN_STATIC engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/interp.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (2026-12-12)
-MUD_FRAMEGEN_CAMERA engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/fgcamera.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (2026-12-12)
+MUD_FRAMEGEN_CAMERA engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/fgcamera.rs, crates/mudskipper-gpu/src/overlay/record.rs), and since 2026-12-22 under the same MUD_ name in cmac's port (nvidia/cmac/crates/cmac-gpu/src/fgcamera.rs, default on only on an AMD card); cmac has no CMAC_ switch of that name (2026-12-12)
 MUD_FRAMEGEN_STENCIL_LOG diagnostic: a probe that logs which stencil bits the title's programs write, for frame generation's stencil classes (2026-12-12)
 MUD_FRAMEGEN_UI_LAYER engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/framegen.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (2026-12-12)
 MUD_FRAMEGEN_HUD_FIRST engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/hudfirst.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b)
