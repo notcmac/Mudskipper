@@ -21,5 +21,5 @@ The parts that matter most:
 
 ## What is not a bug
 
-- Mods in a `mods` folder (`.dll`, `.asi`) are loaded on purpose, on both engines, as other mod loaders do. Only put mods there that you trust. Setting `MUD_NO_MODS=1` (AMD) or `CMAC_NO_MODS=1` (NVIDIA) in Extra settings turns mod loading off.
+- Mods in a `mods` folder (`.dll`, `.asi`) are loaded on purpose, by the engine, as other mod loaders do. Only put mods there that you trust. Setting `CMAC_NO_MODS=1` in Extra settings turns mod loading off.
 - Windows Defender or another antivirus flagging the release is usually a false alarm: the file is not signed and carries other programs inside it. You can always [build it yourself](README.md#build-it-yourself) from this source.

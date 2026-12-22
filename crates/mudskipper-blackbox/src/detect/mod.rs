@@ -132,10 +132,6 @@ pub mod crowding;
 pub mod late;
 // The write journal's cold blocks against the stale textures (lane rw-coldon, 2026-12-20).
 pub mod cold_blocks;
-// What the translator's tight bits took off the costliest programs (lane rw-lean, 2026-12-20).
-pub mod shader_lean;
-// The guard selects and loop counters the console's EXEC masking left in the costliest programs (lane rw-spill, 2026-12-20).
-pub mod shader_guards;
 // The pager's changes on the game's threads against ours (lane rw-pager, 2026-12-20).
 pub mod pager_threads;
 // The blocks of textures packed by copies on the card (lane rw-pack, 2026-12-20).
@@ -150,8 +146,6 @@ pub mod slab_ceil;
 pub mod drawcpu;
 // Windows into blocks before buffers of their own (lane rw-loose, 2026-12-21).
 pub mod window_loose;
-// The legacy-product tests dropped by their uses in the costliest programs (lane rw-exact, 2026-12-21).
-pub mod shader_uses;
 // The draw stream our lists give the card: the same pipeline set again (lane rw-draws, 2026-12-21).
 pub mod draw_stream;
 // Memory spent to save work on the big card and the PC with RAM to spare (lane rw-big, 2026-12-21).
@@ -202,8 +196,6 @@ pub mod title_crit;
 pub mod m_line;
 /// Lane fx-line (2026-12-22): the line's budget and the early preparing (events 567, 568).
 pub mod line_budget;
-// What the translator did to programs: folded chains, split joins (step 3 lane s3-shaders, 2026-12-21).
-pub mod tuned;
 // Our menu's frames apart; the run's conditions (lane m-report, 2026-12-22).
 pub mod conditions;
 // The run's scene conditions; whether two runs compare (lane fx-report, 2026-12-22, design C12 B1).
@@ -216,8 +208,6 @@ pub mod titleguard;
 // Four ports from larp-more-better: the sampler census, the 16-bit depth bias, device-removed data, the out-of-memory
 // give-back (lane r-gpu, 2026-12-22).
 pub mod rgpu;
-// The translator's per-program rules (lane r-xlate, 2026-12-22).
-pub mod xlate;
 // MUD_FINALS_TAKE, finals remaps, probe P0 (window refresh split) and A0 (command allocators) (lane r-finals, 2026-12-22).
 pub mod finals_probe;
 pub mod gate;
@@ -289,6 +279,12 @@ pub struct Detector {
 /// stale GPU data 60-69, the card lost 70-79, RT stand-ins and skips 80-89,
 /// RT accuracy 90-99, the CPU lane 100-109; swarm 6 D11's memory and
 /// streaming 580-589; the card's clocks 590.
+///
+/// Retired with Mudskipper's own AMD engine and its shader translator
+/// (2026-12-22; never reuse the ids): 208 `shader_lean`, 215 `shader_guards`,
+/// 235 `shader_uses`, 361 `phi_table`, 390 `join_tree`, 471 `class_short`,
+/// 486-488 `xlate_*`. Their events were the AMD translator's alone; the
+/// event kinds stay in the schema so older session files still read.
 pub const DETECTORS: &[Detector] = &[
     Detector { id: 1, name: "vram_collapse", run: memory::vram_collapse },
     Detector { id: 2, name: "memory_targets", run: memory::targets },
@@ -453,8 +449,6 @@ pub const DETECTORS: &[Detector] = &[
     // Lane rw-gaps2 (2026-12-20): the gaps before the game's lists by what opens them (event 311), lists sent empty (event 312).
     Detector { id: 204, name: "list_gap_opens", run: boundaries::list_gap_opens },
     Detector { id: 205, name: "sent_empty", run: boundaries::sent_empty },
-    // Lane rw-lean (2026-12-20): the costliest programs' DXIL without and with MUD_SHADER_TIGHT (event 315).
-    Detector { id: 208, name: "shader_lean", run: shader_lean::shader_lean },
     // Lane rw-pager (2026-12-20): the pager's changes on the game's threads against ours (event 316).
     Detector { id: 209, name: "pager_threads", run: pager_threads::pager_threads },
     // Lane rw-cores (2026-12-20): the title late while ours crowd the fast cores (events 318-320); processor time by kind.
@@ -463,8 +457,6 @@ pub const DETECTORS: &[Detector] = &[
     // Lane rw-pack (2026-12-20): the blocks of textures packed by copies on the card (event 321, MUD_POOL_COMPACT).
     Detector { id: 212, name: "pool_compact", run: pack::pool_compact },
     Detector { id: 213, name: "pool_pinners", run: pack::pool_pinners },
-    // Lane rw-spill (2026-12-20): the guard selects and loop counters left in the costliest programs (event 325).
-    Detector { id: 215, name: "shader_guards", run: shader_guards::shader_guards },
     // Lane rw-churn (2026-12-20): the churn of the blocks of textures (event 330) and its fixes (event 331).
     Detector { id: 220, name: "texture_churn", run: churn::texture_churn },
     Detector { id: 221, name: "churn_fixes", run: churn::churn_fixes },
@@ -480,8 +472,6 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 240, name: "target_memo", run: drawcpu::target_memo },
     // Lane rw-loose (2026-12-21): windows into blocks before buffers of their own (event 370).
     Detector { id: 260, name: "window_blocks_first", run: window_loose::window_blocks_first },
-    // Lane rw-exact (2026-12-21): the legacy tests dropped by their uses in the costliest programs (event 345).
-    Detector { id: 235, name: "shader_uses", run: shader_uses::shader_uses },
     // Lane rw-draws (2026-12-21): pipeline changes to a pipeline made the same (event 380, MUD_PSO_SAME_SKIP).
     Detector { id: 270, name: "pso_same", run: draw_stream::pso_same },
     // Lane rw-big (2026-12-21): the card cache sized from the budget (event 385), the big RT bin (event 386), the pager's big warm pool (event 387), copies made again soon kept (event 388), the textures' big shelf (event 389).
@@ -564,10 +554,6 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 542, name: "indirect_place_exact", run: rt_counts::indirect_place_exact },
     // Lane s3-line2: the refreshes in front waited for by copy (event 479, MUD_FRONT_BY_COPY).
     Detector { id: 369, name: "front_by_copy", run: s3_line::front_by_copy },
-    // Step 3 lane s3-shaders (2026-12-21): chains of tests folded into selects (event 472, MUD_SHADER_PHI_TABLE).
-    Detector { id: 361, name: "phi_table", run: tuned::phi_table },
-    // Step 3 lane s3-shaders (2026-12-21): wide joins made trees of two-way joins (event 500, MUD_SHADER_JOIN_TREE).
-    Detector { id: 390, name: "join_tree", run: tuned::join_tree },
     // Lane s3-freeze (2026-12-21): RT whole buffers made anew near the budget, why the bin gave none (event 507, MUD_RT_BIN_FIT).
     Detector { id: 397, name: "rt_bin_fit", run: vram_bin::rt_bin_fit },
     // Lane s3-rtlease (2026-12-21): who holds RT slab leases of structures gone, binds' holds at their list's fence (event 513, MUD_RT_LEASE_FENCE).
@@ -625,10 +611,6 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 500, name: "dred_mode", run: rgpu::dred_mode },
     Detector { id: 501, name: "commit_give_back", run: rgpu::commit_give_back },
     Detector { id: 502, name: "r_gpu_state", run: rgpu::r_gpu_state },
-    // Lane r-xlate (2026-12-22): the translator's per-program rules (events 600-602).
-    Detector { id: 486, name: "xlate_rules", run: xlate::xlate_rules },
-    Detector { id: 487, name: "xlate_water_rayid", run: xlate::xlate_water_rayid },
-    Detector { id: 488, name: "xlate_rules_unseen", run: xlate::xlate_rules_unseen },
     // Lane r-gate (2026-12-22): the stated-layout counter, the gate of the barrier pass-through (events 617, 618, 620,
     // MUD_STATED_LAYOUTS), and the census of the title's occlusion queries (619, MUD_QUERY_CENSUS).
     Detector { id: 503, name: "stated_layouts", run: gate::stated_layouts },
@@ -660,8 +642,6 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 457, name: "submit_prep", run: line_budget::submit_prep },
     // Lane b-fix1 (2026-12-22): the frame waits' sleeps to an absolute deadline, how late they woke (event 580).
     Detector { id: 470, name: "frame_wakes", run: frame_wakes::frame_wakes },
-    // Lane b-fix1 (2026-12-22): v_cmp_class of constant masks lowered to one to three integer operations (event 581).
-    Detector { id: 471, name: "class_short", run: tuned::class_short },
     // Lane fx-fix1 (2026-12-22): what the RAM aim costs and what room the PC has (events 582-585), for its lift.
     Detector { id: 472, name: "ram_aim_churn", run: ram_aim::ram_aim_churn },
     // Lane r-rtheap (2026-12-22): RT whole buffers as pieces of heaps that stay (events 621-622, MUD_RT_HEAP_PIECES) and

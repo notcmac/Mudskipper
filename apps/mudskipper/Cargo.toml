@@ -1,6 +1,6 @@
 [package]
 name = "mudskipper"
-description = "Command-line front end: inspect, census, convert, run."
+description = "The launcher: starts the CMAC Engine on every card; config, doctor, packs, zip-logs, report."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,16 +11,6 @@ publish.workspace = true
 # The settings store shared with cmac (2026-12-07, plan UI-2).
 mudskipper-menu.workspace = true
 mudskipper-core.workspace = true
-mudskipper-pe.workspace = true
-mudskipper-loader.workspace = true
-mudskipper-hle.workspace = true
-mudskipper-shader = { workspace = true, features = ["host"] }
-mudskipper-game.workspace = true
-# Directly, not only through `mudskipper-hle` (2026-12-14): its build script
-# (`links`) then runs before ours and names the folder of host ray tracing's
-# compiled replacement shaders, which `build.rs` packs into this program
-# (`rt_pack`); `main` tells its `rt::replace` where they are unpacked.
-mudskipper-gpu.workspace = true
 # The black box's report and importer (`mudskipper report`, 2026-12-18).
 mudskipper-blackbox.workspace = true
 anyhow.workspace = true
@@ -29,8 +19,7 @@ blake3.workspace = true
 # 2026-12-08: packed small so the exe is about a third of its 214 MB).
 lzma-rust2.workspace = true
 # Deflates the bug report's zip (`src/ziplogs.rs`, 2026-12-11, the user:
-# "compressed size so not too big"); already the workspace's, for the game's
-# own packages (`mudskipper-game`).
+# "compressed size so not too big").
 zlib-rs.workspace = true
 memchr.workspace = true
 clap.workspace = true
@@ -60,6 +49,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    # The card users' counter (`launcher\pc.rs` `card_users`, from the AMD engine, 2026-12-22).
+    "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -83,10 +74,12 @@ windows-sys = { workspace = true, features = [
 # The game's sound level for the fish's glow (`launcher\music.rs`,
 # 2026-12-12, the user: "glows in line with music"): Windows' per-app audio
 # meters, the volume mixer's own, through COM. Already the workspace's (the
-# engine's audio recorder in `mudskipper-hle` uses the same features).
+# AMD engine's audio recorder used the same features until 2026-12-22).
 # (And the launcher's opening tune, 2026-12-12: Media Foundation decodes its
 # MP3, SHCreateMemStream holds it, PlaySound plays it.)
 windows = { workspace = true, features = [
+    # The card the engine draws on (`launcher\pc.rs`, from the AMD engine, 2026-12-22).
+    "Win32_Graphics_Dxgi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Media_MediaFoundation",
@@ -106,18 +99,10 @@ lzma-rust2 = { workspace = true, features = ["encoder"] }
 tempfile.workspace = true
 
 [features]
-# NVIDIA's Aftermath on Windows (`mudskipper-gpu` `aftermath.rs`,
-# `MUD_AFTERMATH`; cmac's twin, U8, 2026-12-07): built only when asked for
-# (`--features aftermath`).
-aftermath = ["mudskipper-hle/aftermath"]
-# Debug-level logs and the debugging switches (frame capture, stack dumps,
-# the host debug layer, scripted keys). Off in a plain release build.
-diagnostics = [
-    "mudskipper-core/diagnostics",
-    "mudskipper-hle/diagnostics",
-    "mudskipper-loader/diagnostics",
-    "mudskipper-shader/diagnostics",
-]
+# Debug-level logs and the launcher's diagnostics rows. Off in a plain
+# release build. (The AMD engine's debugging switches and its `aftermath`
+# feature went with that engine on 2026-12-22; cmac has its own.)
+diagnostics = ["mudskipper-core/diagnostics"]
 
 [lints]
 workspace = true

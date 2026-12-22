@@ -25,7 +25,10 @@ In any form (files, string literals, fixtures, snapshots, docs):
 
 ## The exceptions
 
-`crates/mudskipper-formats/src/bcpack-tables.bin` (about 78 KB): the constant
+`bin/bcpack-tables.bin` (about 78 KB; in `crates/mudskipper-formats/src` until
+that crate went with the AMD engine on 2026-12-22, and copied by hand to the
+git-ignored `nvidia/cmac/crates/cmac-formats/src/bcpack-tables.bin` to build
+the CMAC Engine): the constant
 tables of the BCPack format (entropy models, index rank tables, control
 codes, per-format dictionaries). A BCPack stream cannot be decoded without
 exactly these tables and they cannot be derived, so they ship with Mudskipper

@@ -980,8 +980,8 @@ fn colour(rgb: u32) -> COLORREF {
 /// 2026-12-19): where cmac plays, with the XeSS component Ready Check
 /// installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it
 /// the row's line points to Ready Check (`settings::catalog::why`).
-pub(super) fn xess_sr_offered(c: &Choices) -> bool {
-    super::cmac::chosen(c) && super::addons::installed("xess").is_some()
+pub(super) fn xess_sr_offered(_c: &Choices) -> bool {
+    super::addons::installed("xess").is_some()
 }
 
 /// The texts a [`Kind::Step`] goes through, and which is shown.
@@ -991,7 +991,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // Where cmac plays, from native down ([`NV_LADDER`], 2026-12-08, the
         // user: "make the upscaler say this, 1 is naitive, 2 is performace 3
         // is balanced etc etc").
-        What::Fsr if !c.plays_mudskipper() => (
+        What::Fsr => (
             NV_LADDER
                 .iter()
                 .map(|&p| {
@@ -1019,17 +1019,12 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // with CMAC for AMD, 2026-12-11.)
         What::AntiLag => fixed(&ANTILAG.map(|(_, name)| name), usize::from(c.antilag)),
         What::PerfOverlay => fixed(&PERF_OVERLAY.map(|(.., name)| name), c.perf_overlay.min(PERF_OVERLAY.len() - 1)),
-        // Ultra Quality where cmac plays; DLSS's names where it upscales (2026-12-07, the user's word).
-        What::Fsr => {
-            let n = profiles_for(c);
-            ((0..n).map(|at| fsr_label(at, c.output_in_effect(), c.uses_dlss())).collect(), c.fsr.min(n - 1))
-        }
         What::FsrVersion => {
             let (mut names, at) = match c.maker {
                 Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
                 Maker::NvidiaRtx => {
-                    let ready = mudskipper_hle::modules::dlss::folder()
-                        .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
+                    let ready = crate::launcher::pc::dlss::folder()
+                        .is_some_and(|d| crate::launcher::pc::dlss::missing(&d).is_empty());
                     let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
                     fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
                 }
@@ -1057,7 +1052,6 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         }
         What::MediumGraphics => fixed(&GRAPHICS.map(|(_, name, _)| name), c.graphics.min(GRAPHICS.len() - 1)),
         // Levels where cmac plays, Off / On on an AMD card (2026-12-06).
-        What::RayTracing if c.plays_mudskipper() => fixed(&["Off", "On"], usize::from(c.ray_tracing)),
         What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
         // The sort of ray tracing (2026-12-13): a value of F1's the three do
         // not name shows as its nearest.
@@ -1071,10 +1065,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::Draw => fixed(&super::choices::DRAW.map(|(_, name)| name), c.draw.min(super::choices::DRAW.len() - 1)),
         // PS5 Pro where cmac plays (2026-12-19, vodka 0.8.0's console
         // profile): the Series X with the Pro's levels (`profiles::PRO`).
-        What::Console if super::cmac::chosen(c) => {
-            fixed(&["Xbox Series X", "Xbox Series S", "PS5 Pro"], if profiles::pro_active(c) { 2 } else { usize::from(c.series_s) })
-        }
-        What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
+        What::Console => fixed(&["Xbox Series X", "Xbox Series S", "PS5 Pro"], if profiles::pro_active(c) { 2 } else { usize::from(c.series_s) }),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
             match CAPS.iter().position(|(v, _)| near(v)) {
@@ -1096,8 +1087,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
 fn choose(what: What, at: usize, c: &mut Choices) {
     match what {
         // (Cmac's order, [`NV_LADDER`], 2026-12-08.)
-        What::Fsr if !c.plays_mudskipper() => c.fsr = NV_LADDER[at.min(NV_LADDER.len() - 1)],
-        What::Fsr => c.fsr = at.min(profiles_for(c) - 1),
+        What::Fsr => c.fsr = NV_LADDER[at.min(NV_LADDER.len() - 1)],
         // Off, or the frames shown to each of the game's (2026-12-08).
         What::FramegenLevel => {
             c.framegen = at > 0;
@@ -1125,10 +1115,6 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::FramegenTimes => c.framegen_times = 2 + at.min(2) as u8,
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
         What::MediumGraphics => c.graphics = at.min(GRAPHICS.len() - 1),
-        What::RayTracing if c.plays_mudskipper() => {
-            c.ray_tracing = at == 1;
-            c.rt_level = if c.ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
-        }
         What::RayTracing => {
             c.rt_level = at.min(RT_LEVELS.len() - 1);
             c.ray_tracing = c.rt_level > 0;
@@ -1306,21 +1292,19 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     // and unable to use when on series s ... make sure you can change and not
     // greyed out"): it runs DLSS and its frame generation with the Series S
     // console (`cmac::cmac_env`, since 2026-12-06), so only the rows were
-    // locked. Mudskipper's engine (AMD cards) keeps them off as a Series S,
-    // as before. (`chosen` is asked only on the Series S.)
-    let console_allows = || !c.series_s || super::cmac::chosen(c);
+    // locked (every card since 2026-12-22, one engine for both makers).
     match what {
-        What::Fsr => console_allows(),
-        What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0 && console_allows(),
+        What::Fsr => true,
+        What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0,
         // DLSS 5 runs on DLSS's picture: an RTX card upscaling by DLSS.
         // (With a DLSS 5 runtime installed in Ready Check since 2026-12-19,
         // the add-ons audit, as the other components' rows: without one the
         // engine has nothing to load. Its line says what to install.)
-        What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && console_allows() && super::cmac::neural_installed(),
+        What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && super::cmac::neural_installed(),
         // The optional components' rows (2026-12-19): each with its
         // component installed in Ready Check, on a card it works on, with
         // what it needs on (as `cmac::menu_component_choices` hands them).
-        What::XessFg => super::cmac::chosen(c) && c.fsr != 0 && console_allows() && super::addons::installed("xess").is_some(),
+        What::XessFg => c.fsr != 0 && super::addons::installed("xess").is_some(),
         What::FgBackend => c.maker == Maker::NvidiaRtx && super::addons::installed("streamline").is_some(),
         What::MfgUnlocker => {
             c.maker == Maker::NvidiaRtx
@@ -1334,17 +1318,17 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
                 && !super::cmac::this_card_runs_dlss_g()
                 && c.fsr != 0
                 && c.uses_dlss()
-                && console_allows()
+               
                 && super::addons::installed("dlss-int8").is_some()
         }
-        What::Draw => super::cmac::chosen(c),
+        What::Draw => true,
         // (Reflex is NVIDIA's: an RTX card's alone, 2026-12-08.)
         What::Reflex => c.maker == Maker::NvidiaRtx,
         // (AMD Anti-Lag 2: an AMD card's, 2026-12-10.)
         What::AntiLag => c.maker == Maker::Amd,
         // (The engine row, 2026-12-10, went with CMAC for AMD, 2026-12-11.)
         // (As a Series S too where the CMAC engine plays, 2026-12-12, above.)
-        What::FramegenTimes | What::FramegenTarget => c.fsr != 0 && c.framegen && console_allows(),
+        What::FramegenTimes | What::FramegenTarget => c.fsr != 0 && c.framegen,
         // (Not while an update is put in place, 2026-12-10.)
         What::Play => (!BUSY.load(Ordering::Acquire) || has_progress) && !super::update::installing(),
         // (Never while updates are off, `update::LIVE`, 2026-12-10.)
@@ -1370,7 +1354,7 @@ pub(super) struct Found {
 pub(super) fn found() -> &'static Found {
     static FOUND: OnceLock<Found> = OnceLock::new();
     FOUND.get_or_init(|| {
-        use mudskipper_hle::maker;
+        use crate::launcher::pc as maker;
         let pc = maker::pc();
         let mut line = format!("Detected: {}", maker::found());
         if !pc.cpu.may_use_e_cores() {
@@ -1390,7 +1374,7 @@ pub(super) fn found() -> &'static Found {
 /// every engine since 2026-12-10 (the user: "make the detected hardware for
 /// amd the same as what it says for nvidia just the amd equivalent").
 fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    use mudskipper_hle::maker::{self, gigabytes};
+    use crate::launcher::pc::{self as maker, gigabytes};
     let pc = maker::pc();
     let mut rows: Vec<(String, String, u32)> = Vec::new();
     match &pc.card {
@@ -1445,7 +1429,7 @@ fn short_cpu(name: &str) -> String {
 /// Streamline's DLSS files beside the program: whether all are there, the
 /// folder, and the ones missing.
 fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
-    use mudskipper_hle::modules::dlss;
+    use crate::launcher::pc::dlss;
     match dlss::folder() {
         Some(dir) => {
             let lacking = dlss::missing(&dir);
@@ -1464,7 +1448,7 @@ fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
 fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // (The upscaler as a Series S too where the CMAC engine plays, which runs
     // it there; 2026-12-12, as in `usable`.)
-    let fsr_on = c.fsr != 0 && (!c.series_s || super::cmac::chosen(c));
+    let fsr_on = c.fsr != 0;
     let mut rows: Vec<(String, String, u32)> = Vec::new();
     // What upscales with the profile in one ("DLSS Balanced", "FSR 4
     // Balanced"), teal where it is the card's own (DLSS, FSR 4 on AMD).
@@ -1505,8 +1489,6 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // (`memory::plan`).
     let rt_col = if !c.ray_tracing {
         DIM
-    } else if c.plays_mudskipper() && super::memory::this_pc(c, &[]).is_some_and(|p| p.rt_fits == 0) {
-        AMBER
     } else {
         ROSE
     };
@@ -1527,7 +1509,7 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
         // why everything is to make again, how many and about how long, at
         // the rate the compile question uses.
         CacheHealth::NeedsWork(c) if c.driver_cache_lost && c.shaders_fresh => {
-            let rate = home().map_or_else(|_| 1.0, |h| compile::rate(&h, compile::Engine::Mudskipper).0);
+            let rate = home().map_or_else(|_| 1.0, |h| compile::rate(&h, compile::Engine::Cmac).0);
             let minutes = compile::minutes(c.known_missing as u64, rate).ceil().max(1.0) as u64;
             (tf("launcher.cache.driver_lost", &[&fmt_num(c.known_missing), &minutes.to_string()]), AMBER)
         }
@@ -1552,11 +1534,8 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 /// an AMD card's own words, 2026-12-10, went with CMAC for AMD on
 /// 2026-12-11.)
 fn engine_tag(c: &Choices) -> &'static str {
-    if super::cmac::chosen(c) {
-        t("launcher.engine.nvidia")
-    } else {
-        t("launcher.engine.amd")
-    }
+    let _ = c;
+    t("launcher.engine.nvidia")
 }
 
 
@@ -1587,11 +1566,7 @@ fn version() -> &'static str {
 /// plan UI-11: it stood under Play's help; the Settings page shows it with the
 /// launch overrides).
 fn passes(c: &Choices) -> String {
-    let passed: Vec<String> = if super::cmac::chosen(c) {
-        super::cmac::passed(c)
-    } else {
-        c.settings(cfg!(feature = "diagnostics")).into_iter().map(|(k, v)| format!("{k}={v}")).collect()
-    };
+    let passed: Vec<String> = super::cmac::passed(c);
     if passed.is_empty() { String::new() } else { tf("launcher.passes", &[&passed.join(", ")]) }
 }
 
@@ -2640,15 +2615,9 @@ pub(super) fn cache_updated(window: HWND, health: CacheHealth) {
     again(window);
 }
 
-/// Whether the game plays on cmac's engine with the choices shown (every
-/// card but an AMD one, `cmac::chosen`; 2026-12-08).
-fn cmac_plays(window: HWND) -> bool {
-    super::cmac::chosen(&chosen(window))
-}
-
 /// What Translate says on cmac's engine (2026-12-08): it has nothing to do.
 fn cmac_translates() -> &'static str {
-    "Nothing to translate on the NVIDIA engine: it translates the game's shaders itself as the game asks for them, \
+    "Nothing to translate on the CMAC Engine: it translates the game's shaders itself as the game asks for them, \
      and keeps them. Warm Used makes its pipelines ahead."
 }
 
@@ -2692,7 +2661,7 @@ const DECLINED: &str = "checks-declined.txt";
 /// picks the fixes (Yes), the choices as set (No: not asked again for the
 /// same ones) or going back (Cancel: `None`).
 fn checked(window: HWND, c: Choices) -> Option<Choices> {
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
     // (`fixed` no longer changed here since the RAM tier's check went, 2026-12-08.)
     let (mut found, fixed) = doctor::before_play(&c, card);
     // Other programs holding the card's memory (2026-12-06: Discord and its
@@ -3113,7 +3082,7 @@ fn bug_report(window: HWND) {
             })
             .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap_or_default();
-        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+        let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
         match crate::ziplogs::bug_report(&card, &doctor) {
             Result::Ok(zip) => {
                 let path = zip.to_string_lossy().replace('/', "\\");
@@ -3170,7 +3139,7 @@ fn act(window: HWND, what: What) {
         What::DlssFiles => {
             let filter = format!("NVIDIA Streamline (sl.interposer.dll)\0sl.interposer.dll\0{}\0*.*\0", t("launcher.pick.all_files"));
             let Some(picked) = pick_file(window, &filter, t("launcher.pick.dlss_title")) else { return };
-            let Some(folder) = mudskipper_hle::modules::dlss::folder() else {
+            let Some(folder) = crate::launcher::pc::dlss::folder() else {
                 return say(window, t("launcher.say.no_dlss_folder"));
             };
             match copy_dlss_files(Path::new(&picked), &folder) {
@@ -3185,12 +3154,11 @@ fn act(window: HWND, what: What) {
         // has nothing to do there (cmac translates as the game asks), which
         // is now said; Warm makes cmac's pipelines ahead (`cmac::warm`), or
         // says they are all made.
-        What::Shaders if cmac_plays(window) => return status(window, cmac_translates()),
-        What::Warm | What::WarmAll if cmac_plays(window) && cmac_all_made().is_some() => {
+        What::Shaders => return status(window, cmac_translates()),
+        What::Warm | What::WarmAll if cmac_all_made().is_some() => {
             let all = cmac_all_made().unwrap_or_default();
             return status(window, &format!("All {all} of the game's pipelines are made on this PC: nothing to warm."));
         }
-        What::Shaders => vec![Job::Shaders],
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
         // 2026-12-17. Only explicit foreground jobs can be cancelled here.
@@ -3210,7 +3178,6 @@ fn act(window: HWND, what: What) {
         // (On cmac, Play alone: its start makes the pipelines first, and the
         // translate and warm steps before it were passed over anyway,
         // 2026-12-08.)
-        What::Play if with(|s| s.choices.prepare).unwrap_or(false) && !cmac_plays(window) => vec![Job::Shaders, Job::Warm, Job::Play],
         What::Play => vec![Job::Play],
         _ => return,
     };
@@ -3279,13 +3246,13 @@ fn act(window: HWND, what: What) {
     // pipelines at the game's menu for four and a half minutes, with hitches
     // in play after. Only Play settings' explicit "Play now" leaves them out.
     if jobs.contains(&Job::Play) && how == Some(play_menu::NOW) {
-        if cmac_plays(window) && !BUSY.load(Ordering::Acquire) {
+        if !BUSY.load(Ordering::Acquire) {
             PLAY_NOW.store(true, Ordering::Release);
         }
         return start(window, jobs, c);
     }
     if jobs.contains(&Job::Play)
-        && let Some(question) = compile_question(&c, with(|s| s.cache).unwrap_or(CacheHealth::Checking))
+        && let Some(question) = compile_question(&c)
     {
         return compile_first(window, question.engine, jobs, c);
     }
@@ -3333,10 +3300,7 @@ fn play_choice(window: HWND, n: u8) {
 /// pipeline warmed before the run; cmac's start as it is (its preload
 /// passes are part of it). PLAY NOW is shown beside CANCEL meanwhile.
 fn compile_first(window: HWND, engine: compile::Engine, jobs: Vec<Job>, c: Choices) {
-    let jobs = match engine {
-        compile::Engine::Mudskipper => vec![Job::Shaders, Job::WarmAll, Job::Play],
-        compile::Engine::Cmac => jobs,
-    };
+    let _ = engine;
     with(|s| s.compile.first = true);
     start(window, jobs, c);
 }
@@ -5085,9 +5049,9 @@ mod tests {
         let tables = shot("state-ask-cmac", &ask(compile::Engine::Cmac, 60_619, 94.9, false, no_room, false));
         assert_eq!(asks(&tables), [0, 2, ASK_EXPLAIN as u8], "Play now is not offered: not there to click");
         let mut tables = Tables::with_hot(Hit::Own(Own::Ask(1)));
-        picture("state-ask-mudskipper", &mut tables, |ui| draw(ui, &ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, false)));
+        picture("state-ask-mudskipper", &mut tables, |ui| draw(ui, &ask(compile::Engine::Cmac, 81_900, 11.6, true, None, false)));
         assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
-        let tables = shot("state-ask-steps", &ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, true));
+        let tables = shot("state-ask-steps", &ask(compile::Engine::Cmac, 81_900, 11.6, true, None, true));
         assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
         let tables = shot("state-offer", &offer(None));
         assert_eq!(asks(&tables), [0, 1, ASK_EXPLAIN as u8], "Turn it on, Not now and the link");
@@ -5100,7 +5064,7 @@ mod tests {
         // search, the settings changed, the profile menu, and the console.
         use settings::Group;
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
-            let cmac = super::super::cmac::chosen(c);
+            let cmac = true;
             let state = state_of(c, Page::Settings);
             settings::look_as(&[], "", false, false);
             let name = format!("{prefix}-settings");
@@ -5208,7 +5172,7 @@ mod tests {
         let home = state_of(&sample, Page::Home);
         shot("amd-home", &home);
         assert_eq!(home.edits.get(), [None; 4]);
-        let asked = State { tab: Tab::Tools, ..ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, false) };
+        let asked = State { tab: Tab::Tools, ..ask(compile::Engine::Cmac, 81_900, 11.6, true, None, false) };
         let asked = State { page: Page::Settings, ..asked };
         shot("state-ask-over-settings", &asked);
         assert_eq!(asked.edits.get(), [None; 4]);

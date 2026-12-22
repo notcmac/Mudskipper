@@ -224,7 +224,7 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
     let Some(bytes) = vram.filter(|&v| v > 0) else {
         return Advice { vram_gb, card: name.to_owned(), lines: Vec::new() };
     };
-    let cmac = super::cmac::chosen(c);
+    let cmac = true;
     let rtx = c.maker == Maker::NvidiaRtx;
     let on_off = |on: bool| t(if on { "launcher.lowend.on" } else { "launcher.lowend.off" }).to_owned();
     let upscaler = |fsr: usize| -> String {
@@ -385,7 +385,7 @@ mod tests {
         let a = advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440));
         assert!(a.to_apply() > 0);
         assert!(!a.summary().contains("launcher."));
-        if super::super::cmac::chosen(&c) {
+        {
             apply(&mut c, &a);
             assert!(!c.series_s);
             assert!(c.extra.contains("MUD_X=1") && !c.extra.contains("start.stream_budget") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
@@ -401,9 +401,6 @@ mod tests {
         // (Nothing typed in Extra: the CMAC profile's default types textures, 2026-12-20.)
         let mut c = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
         let a = advice(&c, "AMD Radeon RX 6600", Some(6 * GB), Some(1080));
-        if !super::super::cmac::chosen(&c) {
-            return;
-        }
         assert!(!a.lines.iter().any(|l| l.unmapped));
         apply(&mut c, &a);
         assert!(c.series_s);
