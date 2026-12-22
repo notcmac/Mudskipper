@@ -5137,7 +5137,17 @@ fn create() -> windows::core::Result<Host> {
         // Mudskipper launcher's Engine choice); nothing changes for another vendor's card.
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
+        // 2026-12-22 (one engine for both makers): an AMD host's translator passes default to
+        // upstream's AMD set (`cmac_shader::emit::AMD_SHADER_OPT`), which needs the vendor said
+        // before the passes are first read: logged here, with a warning where they were not.
+        let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        let passes = cmac_shader::emit::shader_opt();
+        if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
+            tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
+        } else {
+            tracing::info!(passes = format!("{passes:#x}"), amd = is_amd, "translator passes (CMAC_SHADER_OPT; an AMD host's default 0x7f)");
+        }
         // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f and 39da78c, by
         // larp-amd-fix (2026-12-10). The RX 6000 workaround (`CMAC_HEAP_NONUNIFORM`): by the
         // card's generation, its PCI device id (`crate::amdgen`), where the table knows it; else
