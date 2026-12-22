@@ -4233,6 +4233,15 @@ event_kinds! {
     /// window of about five seconds: `ends` end-of-frame marks, `generated`
     /// and `real` frame types, `refused` marks the driver refused.
     GdfgMarks = 873, "gdfg_marks", ["ends", "generated", "real", "refused"];
+    /// Lane gdfgfix: what GDFG's presenting side put on the screen over a
+    /// window of about five seconds: `generated` in-between pictures shown,
+    /// `kept` the title's own pictures shown, `let_go` in-between pictures
+    /// made for a frame but let go unshown (the title's next frame came first,
+    /// or a true hitch), `frames` the title's frames generated for. `aux` bit
+    /// 0 the AMD engine's pacing (`CMAC_GDFG_PACE`). With frames generated
+    /// for and no in-between picture shown, frame generation shows nothing
+    /// of its own (the first run's bug: about 30 shown a second of 30).
+    GdfgShown = 874, "gdfg_shown", ["generated", "kept", "let_go", "frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

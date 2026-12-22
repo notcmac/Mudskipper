@@ -20355,7 +20355,10 @@ impl Meter {
             // counts the title's own frames alone.
             let each = crate::overlay::perf::shown_each();
             if each > 1 {
-                tracing::info!("shown with frame generation: {:.1} a second ({each} for each of the title's)", fps * f64::from(each));
+                tracing::info!(
+                    "shown with frame generation: {:.1} a second ({each} for each of the title's)",
+                    crate::overlay::perf::shown_rate_for_line(fps, each)
+                );
             }
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
                 let line = card_memory_line(groups);

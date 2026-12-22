@@ -3,7 +3,7 @@
 //! ([`super::Presenting`]) does not, ported from Mudskipper's AMD engine for [`Generator::Gdfg`] alone. Each
 //! is behind a switch; with any other generator nothing here runs, and NVIDIA's paths are as they were.
 //!
-//! - The AMD engine's pacing, "ready first" (`CMAC_GDFG_PACE`, on with GDFG unless `0`): a frame's pictures
+//! - The AMD engine's pacing, "ready first" (`CMAC_GDFG_PACE=1`; off by default since lane gdfgfix, see [`pace_on`]): a frame's pictures
 //!   wait until the card has made its in-between frames (the fence behind them, [`Gate`]); then the first is
 //!   shown at once, none sooner than a step after the last picture shown (the step the title's averaged
 //!   frame time over the pictures a frame shows), with the AMD engine's room and catch-up ([`shown_at`]);
@@ -67,11 +67,20 @@ fn said(name: &str, on: impl std::fmt::Display, what: &str) {
     }
 }
 
-/// `CMAC_GDFG_PACE`: the AMD engine's ready-first pacing for GDFG's pictures (on unless `0` or `off`).
+/// `CMAC_GDFG_PACE`: the AMD engine's ready-first pacing for GDFG's pictures (off unless `1` or `on`).
+///
+/// Off by default since lane gdfgfix (2026-12-22): in the first in-game run (2x, ray tracing, the card
+/// busy) it showed no in-between picture at all. It waits on the processor for the card to have made a
+/// frame's in-between pictures, and the card runs about a frame behind the title's present, so they were
+/// made 30 to 43 ms after it, after the title's next present (33 ms) had come; that present let them go
+/// (cmac keeps one set of pictures, the next frame's copy reuses it; the AMD engine kept a set for each
+/// frame in the air), so only the title's own picture was shown: about 30 a second of 30. cmac's own
+/// pacer sends the in-between picture's present at once, behind its making on the graphics queue (the
+/// card keeps the order), as it does for MVFG.
 pub(super) fn pace_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = flag(value(&["CMAC_GDFG_PACE"]).as_deref(), true);
+        let on = flag(value(&["CMAC_GDFG_PACE"]).as_deref(), false);
         said("gdfg.pace", u8::from(on), "the AMD engine's pacing, ready first");
         on
     })
@@ -208,6 +217,15 @@ fn spread(values: &[f32]) -> [f32; 4] {
     [at(0.1), at(0.5), at(0.9), *sorted.last().unwrap_or(&0.0)]
 }
 
+/// Frames generated for in a window before "none shown" is said.
+const SHOWN_FRAMES_LEAST: u64 = 30;
+
+/// Frame generation ran for frames enough and showed fewer in-between pictures than a tenth of them (the
+/// first in-game run: none, about 30 shown a second of 30). Pure.
+fn nothing_shown(generated: u64, frames: u64) -> bool {
+    frames >= SHOWN_FRAMES_LEAST && generated * 10 < frames
+}
+
 fn millis(d: Duration) -> f32 {
     d.as_secs_f32() * 1e3
 }
@@ -224,6 +242,12 @@ struct Spacing {
     /// Per frame: how long after the title's present its in-between pictures were made.
     made_after: Vec<f32>,
     jobs: u64,
+    /// In-between pictures shown, the title's own shown, in-between pictures made for a frame but let go
+    /// unshown, and the title's frames generated for (lane gdfgfix: the black box's `gdfg_shown`).
+    generated: u64,
+    kept: u64,
+    let_go: u64,
+    frames: u64,
 }
 
 impl Spacing {
@@ -567,6 +591,11 @@ impl Side {
     pub(super) fn shown(&mut self, at: Instant, kept: bool, gap: bool) {
         self.last_shown = Some(at);
         self.spacing.shown(at, self.step);
+        if kept {
+            self.spacing.kept += 1;
+        } else if !gap {
+            self.spacing.generated += 1;
+        }
         if kept && !gap {
             self.filled = None;
             self.last = self.gap_next.take().map(|source| LastReal { source, at, step: self.step });
@@ -574,6 +603,16 @@ impl Side {
                 self.without += 1;
             }
         }
+    }
+
+    /// `n` in-between pictures made (or queued) for a frame were let go unshown.
+    pub(super) fn let_go(&mut self, n: u64) {
+        self.spacing.let_go += n;
+    }
+
+    /// The title's frame was generated for.
+    pub(super) fn generated_for(&mut self) {
+        self.spacing.frames += 1;
     }
 
     /// The texture a [`Shown::Gap`] shows.
@@ -602,8 +641,33 @@ impl Side {
             s.jobs,
             s.late,
         );
+        tracing::info!(
+            "GDFG shown ({}): {} in-between pictures and {} of the title's own in {:.1} s, {} in-between pictures let go \
+             unshown, for {} frames generated for",
+            if pace_on() { "the AMD engine's pacing" } else { "cmac's pacer" },
+            s.generated,
+            s.kept,
+            since.elapsed().as_secs_f64(),
+            s.let_go,
+            s.frames,
+        );
+        if nothing_shown(s.generated, s.frames) {
+            tracing::warn!(
+                generated = s.generated,
+                frames = s.frames,
+                let_go = s.let_go,
+                "GDFG: frame generation showed none of its in-between pictures (the screen shows the title's frames alone){}",
+                if pace_on() { "; CMAC_GDFG_PACE=0 for cmac's own pacer" } else { "" }
+            );
+        }
         let us = |ms: f32| (f64::from(ms) * 1e3) as u64;
         if mudskipper_blackbox::running() {
+            mudskipper_blackbox::event_with(
+                EventKind::GdfgShown,
+                u16::from(pace_on()),
+                StrId::NONE,
+                [s.generated, s.kept, s.let_go, s.frames],
+            );
             let aux = u16::from(pace_on()) | (u16::from(on_lane) << 1);
             mudskipper_blackbox::event_with(EventKind::GdfgPace, aux, StrId::NONE, [s.shown, us(mean), us(p95), us(most)]);
             if on_lane {
@@ -673,6 +737,7 @@ pub(super) fn queue(p: &mut Presenting, each: u32, now: Instant, gate: (ID3D12Fe
         }
     }
     DROPPED.fetch_add(left_out, Relaxed);
+    side.let_go(left_out);
     p.waiting.push_back((later, Shown::Kept));
     p.anchor = None;
     side.gate = Some(Gate { fence: gate.0, value: gate.1, at: now, step: side.step, on_lane });
@@ -713,6 +778,7 @@ pub(super) fn tick(p: &mut Presenting, host: &Host) -> Option<Duration> {
             let before = p.waiting.len();
             p.waiting.retain(|(_, shown)| *shown == Shown::Kept);
             DROPPED.fetch_add((before - p.waiting.len()) as u64, Relaxed);
+            side.let_go((before - p.waiting.len()) as u64);
             for (at, _) in p.waiting.iter_mut() {
                 *at = now;
             }
@@ -941,6 +1007,21 @@ mod tests {
         assert_eq!(still_ahead(1, Some(0.5)).count(), 0);
         assert_eq!(still_ahead(1, Some(0.2)).collect::<Vec<_>>(), [0]);
         assert_eq!(still_ahead(3, Some(1.0)).count(), 0);
+    }
+
+    #[test]
+    fn none_shown_is_told_only_with_frames_enough() {
+        assert!(nothing_shown(0, 150));
+        assert!(nothing_shown(14, 150));
+        assert!(!nothing_shown(15, 150));
+        assert!(!nothing_shown(0, 29));
+        let mut side = Side::default();
+        side.shown(Instant::now(), false, false);
+        side.shown(Instant::now(), true, false);
+        side.shown(Instant::now(), false, true);
+        side.let_go(2);
+        side.generated_for();
+        assert_eq!((side.spacing.generated, side.spacing.kept, side.spacing.let_go, side.spacing.frames), (1, 1, 2, 1));
     }
 
     #[test]

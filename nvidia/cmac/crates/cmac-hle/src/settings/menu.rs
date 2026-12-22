@@ -358,7 +358,9 @@ pub(super) fn hidden_choice(def: &cmac_game::settings::Setting, index: usize, se
     let other_makers = matches!(def.target, Target::Upscaler | Target::FrameGenerator)
         && pick(index).and_then(|i| def.choices.get(i)).is_some_and(|c| match c.text {
             "dlss" => !card.nvidia,
-            "fsr" => card.nvidia && if matches!(def.target, Target::Upscaler) { card.dlss_upscales } else { card.dlss_generates },
+            // (FSR's frame generation is offered on no card since 2026-12-22, the user: "we only want our
+            // frame gen and dlss frame gen"; reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
+            "fsr" => !matches!(def.target, Target::Upscaler) || (card.nvidia && card.dlss_upscales),
             _ => false,
         });
     index != set && (native_on_s || other_makers)
@@ -441,8 +443,8 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     assert_eq!(at, 0, "once round");
     assert_eq!(step_offered(&on_s, 0, false), *on_s.last().unwrap());
     assert_eq!(step_offered(&[], 3, true), 3);
-    // No other row loses a choice.
-    for other in cmac_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode") {
+    // No other row loses a choice (the frame generator loses FSR's on every card since 2026-12-22).
+    for other in cmac_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode" && s.key != "frame_generator") {
         assert_eq!(offered_of(other, 0, true, card).len(), other.choices.len() + 1, "{}", other.key);
     }
 }
@@ -465,14 +467,23 @@ fn each_makers_choices_are_offered_on_that_makers_card() {
     for key in ["upscaler", "frame_generator"] {
         // DLSS on an NVIDIA card only.
         assert!(has(key, rtx_50, "dlss") && has(key, gtx, "dlss"), "{key}");
-        assert!(!has(key, other, "dlss") && has(key, other, "fsr"), "{key}");
+        assert!(!has(key, other, "dlss"), "{key}");
         // FSR on an RTX 40 or 50 card: neither.
         assert!(!has(key, rtx_50, "fsr"), "{key}");
-        // A GTX card keeps FSR for both.
-        assert!(has(key, gtx, "fsr"), "{key}");
     }
-    // An RTX 20 or 30 card: DLSS upscales, FSR generates.
-    assert!(!has("upscaler", rtx_30, "fsr") && has("frame_generator", rtx_30, "fsr"));
+    // FSR upscales on an AMD and a GTX card; its frame generation is offered on none (2026-12-22),
+    // GDFG on every card.
+    assert!(has("upscaler", other, "fsr") && has("upscaler", gtx, "fsr"));
+    for card in [rtx_50, rtx_30, gtx, other] {
+        assert!(!has("frame_generator", card, "fsr"), "{card:?}");
+        assert!(has("frame_generator", card, "gdfg"), "{card:?}");
+    }
+    // An RTX 20 or 30 card: DLSS upscales.
+    assert!(!has("upscaler", rtx_30, "fsr"));
+    // A frame generator of FSR set in the file stays shown until another is chosen.
+    let fg = def("frame_generator");
+    let fsr_fg = index(fg.choices.iter().position(|c| c.text == "fsr"));
+    assert!(offered_of(fg, fsr_fg, false, other).contains(&fsr_fg));
     // The choice set in the file stays shown.
     let up = def("upscaler");
     let fsr = index(up.choices.iter().position(|c| c.text == "fsr"));

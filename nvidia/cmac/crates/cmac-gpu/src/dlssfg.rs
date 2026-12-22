@@ -148,7 +148,7 @@ pub enum Generator {
     /// DittoSR's, through its runtime, on the same path as AMD's.
     Ditto,
     /// Mudskipper's AMD engine's own, from the title's motion vectors, depth and camera ([`crate::gdfg`]; GDFG,
-    /// game data frame generation): its passes and shader as there. Never the default (`CMAC_FRAME_GENERATOR=gdfg`).
+    /// game data frame generation): its passes and shader as there. The default where DLSS cannot generate (an AMD card; 2026-12-22).
     Gdfg,
 }
 
@@ -263,8 +263,7 @@ pub fn dlss_generates() -> bool {
     can(Generator::Dlss)
 }
 
-/// The generator [`ask_generator`] named; unless it named one, DLSS where it
-/// can generate, else FSR where it can.
+/// The generator [`ask_generator`] named; unless it named one, [`auto_choice`].
 fn chosen() -> Generator {
     match ASKED_GENERATOR.load(Relaxed) {
         1 => Generator::Dlss,
@@ -272,9 +271,16 @@ fn chosen() -> Generator {
         3 => Generator::Mvfg,
         4 => Generator::Ditto,
         5 => Generator::Gdfg,
-        _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
-        _ => Generator::Dlss,
+        _ => auto_choice(can(Generator::Dlss), can(Generator::Gdfg)),
     }
+}
+
+/// The generator with none named: DLSS where it can generate (an NVIDIA RTX 40 or 50 card), else GDFG
+/// where it can (any card: an AMD card's), else DLSS (its reason said). Never FSR's frame generation
+/// (2026-12-22, the user: "we dont want fsr frame gen ... we only want our frame gen and dlss frame
+/// gen"); FSR's is had only by naming it (`CMAC_FRAME_GENERATOR=fsr`). Pure.
+fn auto_choice(dlss: bool, gdfg: bool) -> Generator {
+    if !dlss && gdfg { Generator::Gdfg } else { Generator::Dlss }
 }
 
 /// The generator that generates when frames are asked for, and the most
@@ -286,8 +292,8 @@ pub fn offered() -> Result<(Generator, u32), String> {
     let generator = chosen();
     offered_by(generator).map(|most| (generator, most)).map_err(|why| {
         if ASKED_GENERATOR.load(Relaxed) == 0 {
-            let fsr = offered_by(Generator::Fsr).err().unwrap_or_default();
-            format!("DLSS: {why}; FSR: {fsr}")
+            let gdfg = offered_by(Generator::Gdfg).err().unwrap_or_default();
+            format!("DLSS: {why}; GDFG: {gdfg}")
         } else {
             format!("{}: {why}", generator.name())
         }
@@ -303,7 +309,7 @@ pub fn ask(count: u32) -> u32 {
 }
 
 /// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR, 5 GDFG; `None`: the
-/// default, DLSS where it can generate, else FSR), from any thread at any
+/// default, DLSS where it can generate, else GDFG), from any thread at any
 /// time; taken at the title's next present.
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(generator_number(which), Relaxed);
@@ -2002,6 +2008,16 @@ fn a_generator_outside_one_to_five_is_the_default() {
     }
 }
 
+/// With none named: DLSS where it can, else GDFG, never FSR's frame generation (2026-12-22, the user).
+#[cfg(test)]
+#[test]
+fn the_default_generator_is_dlss_else_gdfg_never_fsr() {
+    assert_eq!(auto_choice(true, true), Generator::Dlss);
+    assert_eq!(auto_choice(true, false), Generator::Dlss);
+    assert_eq!(auto_choice(false, true), Generator::Gdfg);
+    assert_eq!(auto_choice(false, false), Generator::Dlss);
+}
+
 // Upstream #2577 (release/v1.3.1 rc.4, taken 2026-12-10): from 4x up the title's
 // own picture keeps its deadline and the generated ones are fitted before it.
 /// From 4× up (three or more pictures waiting), shifting every pending
@@ -2798,6 +2814,8 @@ impl Presenting {
             match shown {
                 Shown::Generated(_) => {
                     DROPPED.fetch_add(1, Relaxed);
+                    // (GDFG: let go unshown, for its `gdfg_shown` line.)
+                    self.gdfg.let_go(1);
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
@@ -3416,7 +3434,7 @@ fn to_try(
     (generator == Generator::Dlss).then(|| {
         format!(
             "another version of nvngx_dlssg.dll in {} ({}), or another generator: \
-             CMAC_FRAME_GENERATOR=fsr, mvfg or ditto, or the layer's menu (with none named, FSR takes over where it \
+             CMAC_FRAME_GENERATOR=gdfg, mvfg or ditto, or the layer's menu (with none named, GDFG takes over where it \
              can)",
             models_place(folder_named),
             dlssg_version()
@@ -3480,11 +3498,11 @@ mod give_up_tests {
             "{said}"
         );
         assert!(
-            said.contains("with none named, FSR takes over where it can"),
+            said.contains("with none named, GDFG takes over where it can"),
             "{said}"
         );
         assert!(
-            said.contains("CMAC_FRAME_GENERATOR=fsr, mvfg or ditto"),
+            said.contains("CMAC_FRAME_GENERATOR=gdfg, mvfg or ditto"),
             "{said}"
         );
     }
@@ -3622,6 +3640,11 @@ fn switch(
         generator.name(),
         wanted + 1
     );
+    // GDFG's passes built now on a thread of their own, not at its first
+    // context (that stalled the title's present 12 s; lane gdfgfix).
+    if generator == Generator::Gdfg {
+        crate::gdfg::prepare();
+    }
     wanted
 }
 
@@ -4121,6 +4144,9 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
+    if gdfg {
+        p.gdfg.generated_for();
+    }
     crate::host::frames_generated();
     // GDFG with the AMD engine's pacing (`gdfg_side`): the frame's pictures
     // shown once the card has made them, a step apart, none sooner than a
@@ -4139,6 +4165,9 @@ pub(crate) fn present(
     if each == 1 && let Some(interval) = p.cadence.interval {
         if !p.cadence.permit(Instant::now(), caught_up) {
             DROPPED.fetch_add(1, Relaxed);
+            if gdfg {
+                p.gdfg.let_go(1);
+            }
             p.real_only(host);
             return true;
         }
