@@ -5145,10 +5145,20 @@ fn create() -> windows::core::Result<Host> {
         // Mudskipper launcher's Engine choice); nothing changes for another vendor's card.
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
+        // 2026-12-22 (one engine for both makers): an AMD host's translator passes default to
+        // upstream's AMD set (`cmac_shader::emit::AMD_SHADER_OPT`), which needs the vendor said
+        // before the passes are first read: logged here, with a warning where they were not.
+        let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
         // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
         // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
         crate::blackbox::wave32_retry_start(is_amd);
+        let passes = cmac_shader::emit::shader_opt();
+        if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
+            tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
+        } else {
+            tracing::info!(passes = format!("{passes:#x}"), amd = is_amd, "translator passes (CMAC_SHADER_OPT; an AMD host's default 0x7f)");
+        }
         // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f and 39da78c, by
         // larp-amd-fix (2026-12-10). The RX 6000 workaround (`CMAC_HEAP_NONUNIFORM`): by the
         // card's generation, its PCI device id (`crate::amdgen`), where the table knows it; else
@@ -24443,6 +24453,16 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
     }
 
+    /// Whether the active adapter is an AMD card of its own memory (4 GiB or more dedicated, so not
+    /// a Ryzen's integrated Radeon, which reports a small carve-out). 2026-12-22, one engine for
+    /// both makers: the pipelines' keep-all default takes it as it takes a discrete NVIDIA card.
+    pub(crate) fn is_discrete_amd(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| d.VendorId == 0x1002 && d.DedicatedVideoMemory >= 4 << 30)
+    }
+
     /// Whether the active adapter is a native Windows NVIDIA Blackwell GPU
     /// (used to scope `#249`'s `ptxas` OOM workaround away from Ada/Ampere `#1201`).
     pub(crate) fn is_nvidia_blackwell(&self) -> bool {
@@ -24690,6 +24710,7 @@ impl Host {
             };
             if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
                 tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
+                crate::blackbox::note_memory_path("mapped_memory", "GPU_UPLOAD");
                 crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
                 Some(MappedKind::GpuUpload)
             } else if self.is_discrete_nvidia()
@@ -24704,6 +24725,7 @@ impl Host {
                         "card memory the CPU maps"
                     );
                     crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB BAR1)"));
+                    crate::blackbox::note_memory_path("mapped_memory", "NVAPI CVV");
                     Some(MappedKind::Cvv)
                 } else {
                     let mib = total >> 20;
@@ -24717,6 +24739,7 @@ impl Host {
                 }
             } else {
                 tracing::info!(supported = false, "card memory the CPU maps");
+                crate::blackbox::note_memory_path("mapped_memory", "none (plain upload heaps)");
                 crate::nvapi::note_status("off or unavailable");
                 None
             }

@@ -1115,8 +1115,9 @@ mod tests {
         assert_eq!(extra(&q, "ini.mirror_quality"), Some("high"));
         assert_eq!(extra(&q, "ini.water_simulation_quality"), Some("medium"));
         assert!(!with_lighter(&mut q), "all set: nothing more");
-        let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        assert!(!with_lighter(&mut amd), "Mudskipper's engine has no such settings");
+        // 2026-12-22. An AMD card plays cmac too (one engine for both makers).
+        let mut amd = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
+        assert!(with_lighter(&mut amd), "cmac's lighter levels on an AMD card too");
         // The CMAC profile's are full, a level down of before taken out (2026-12-21).
         let mut full = c.clone();
         preset(&mut full, 0);
@@ -1129,9 +1130,12 @@ mod tests {
             preset(&mut c, n);
             assert_eq!(selected(&list, &c), n, "preset {n}");
         }
+        // 2026-12-22. Max FPS on an AMD card is cmac's, as on any other (the
+        // game's Medium levels were Mudskipper's engine's).
         let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
         preset(&mut amd, 1);
-        assert_eq!(amd.graphics, 1);
+        assert_eq!(extra(&amd, "CMAC_DRAW_SCALE"), Some("0.5"));
+        assert!(!amd.dlss);
         assert_eq!(selected(&list, &amd), 1);
     }
 

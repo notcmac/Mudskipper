@@ -57,6 +57,9 @@ pub fn run(
             game_hash: &hash,
             game_build: build.map_or("unknown", |b| b.label),
         });
+        // 2026-12-22. The speed pack's set, a memory path of its own (`CMAC_TIGHT_ALIGNMENT`,
+        // `CMAC_PLACE_MOVE` among them), for a lost card's report.
+        cmac_gpu::blackbox::note_memory_path("speed_pack", &crate::speed_pack::summary());
     }
 
     let title_dir = title_dir(exe);

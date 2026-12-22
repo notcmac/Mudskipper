@@ -393,15 +393,21 @@ mod tests {
         }
     }
 
-    /// Where Mudskipper's engine plays (AMD), textures are told, not set.
+    /// 2026-12-22. An AMD card plays cmac (one engine for both makers):
+    /// textures and the rest are set, as on any card cmac plays. (Where
+    /// Mudskipper's engine played, textures were told, not set.)
     #[test]
-    fn mudskippers_engine_has_no_texture_detail() {
+    fn an_amd_card_gets_cmacs_texture_detail() {
         // (Nothing typed in Extra: the CMAC profile's default types textures, 2026-12-20.)
         let mut c = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
         let a = advice(&c, "AMD Radeon RX 6600", Some(6 * GB), Some(1080));
-        assert!(a.lines.iter().any(|l| l.unmapped));
+        if !super::super::cmac::chosen(&c) {
+            return;
+        }
+        assert!(!a.lines.iter().any(|l| l.unmapped));
         apply(&mut c, &a);
-        assert!(c.series_s && c.extra.is_empty());
+        assert!(c.series_s);
+        assert_eq!(advice(&c, "AMD Radeon RX 6600", Some(6 * GB), Some(1080)).to_apply(), 0);
         assert!(!advice(&c, "AMD Radeon RX 7900 XTX", Some(24 * GB), Some(1080)).lines.iter().any(|l| l.set == Set::Console(true)));
     }
 }

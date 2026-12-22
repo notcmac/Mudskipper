@@ -992,7 +992,8 @@ mod tests {
     /// Each card and engine has its own rows, and none that means nothing
     /// there: Reflex and the DLSS files on an NVIDIA RTX card alone, Anti-Lag
     /// 2 on an AMD card, Mudskipper's renderer and shader cache only where
-    /// its engine plays.
+    /// its engine plays (on no card since 2026-12-22: an AMD card plays cmac,
+    /// one engine for both makers).
     #[test]
     fn each_card_and_engine_has_its_own_rows() {
         let nvidia = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
@@ -1002,13 +1003,14 @@ mod tests {
         let g = rows(Tab::Graphics, &nvidia);
         assert!(g.contains(&What::Reflex) && g.contains(&What::FramegenLevel));
         assert!(!g.contains(&What::AntiLag) && !g.contains(&What::Framegen) && !g.contains(&What::FramegenTarget));
+        // 2026-12-22. An AMD card: cmac's rows, with Anti-Lag 2 and no Reflex or DLSS 5.
         let g = rows(Tab::Graphics, &amd);
-        assert!(g.contains(&What::AntiLag) && g.contains(&What::Framegen) && g.contains(&What::FramegenTimes) && g.contains(&What::FramegenTarget));
-        assert!(!g.contains(&What::Reflex) && !g.contains(&What::FramegenLevel));
+        assert!(g.contains(&What::AntiLag) && g.contains(&What::FramegenLevel));
+        assert!(!g.contains(&What::Framegen) && !g.contains(&What::FramegenTimes) && !g.contains(&What::FramegenTarget));
+        assert!(!g.contains(&What::Reflex) && !g.contains(&What::Neural));
         let g = rows(Tab::Graphics, &other);
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::AntiLag), "neither maker's own on another card");
-        assert!(!rows(Tab::Graphics, &amd).contains(&What::Sharpen));
-        for c in [&nvidia, &other] {
+        for c in [&nvidia, &amd, &other] {
             assert!(rows(Tab::Graphics, c).contains(&What::Sharpen), "{:?}", c.maker);
         }
         for c in [&nvidia, &amd, &other] {
@@ -1018,14 +1020,10 @@ mod tests {
             }
         }
 
-        // The sort of ray tracing: where Mudskipper plays, just under Ray
-        // tracing and only while it is on; never where cmac plays.
-        assert!(!rows(Tab::Graphics, &amd).contains(&What::RtParts), "hidden with ray tracing off");
-        let amd_rt = Choices { ray_tracing: true, ..amd.clone() };
-        let g = rows(Tab::Graphics, &amd_rt);
-        let at = g.iter().position(|w| *w == What::RayTracing).unwrap();
-        assert_eq!(g.get(at + 1), Some(&What::RtParts));
-        for c in [&nvidia, &other] {
+        // The sort of ray tracing: where Mudskipper played, just under Ray
+        // tracing and only while it was on; never where cmac plays.
+        // (2026-12-22: no card plays Mudskipper's engine now; one engine for both makers.)
+        for c in [&nvidia, &amd, &other] {
             for (ray_tracing, rt_level) in [(true, 3), (false, 0)] {
                 let c = Choices { ray_tracing, rt_level, ..(*c).clone() };
                 assert!(!rows(Tab::Graphics, &c).contains(&What::RtParts), "{:?}", c.maker);
@@ -1033,9 +1031,10 @@ mod tests {
         }
 
         // Advanced.
+        // (Mudskipper's renderer, shader cache and warm-up rows were an AMD card's.)
+        // (2026-12-22: no card plays Mudskipper's engine now; one engine for both makers.)
         let p = rows(Tab::Performance, &amd);
-        assert!(p.contains(&What::Fast) && p.contains(&What::Safe) && p.contains(&What::Log) && !p.contains(&What::PerfOverlay));
-        assert!(p.contains(&What::Shaders) && p.contains(&What::Warm) && p.contains(&What::WarmAll) && p.contains(&What::Prepare));
+        assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
         let p = rows(Tab::Performance, &nvidia);
         assert!(p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));

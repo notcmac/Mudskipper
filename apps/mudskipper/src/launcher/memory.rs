@@ -292,13 +292,14 @@ mod tests {
         assert!(trim(&amd, 8_176).is_none(), "nothing helps: told, not changed");
     }
 
+    /// 2026-12-22. An AMD card gets cmac's plan, as any card cmac plays
+    /// (one engine for both makers); Mudskipper's, told and not set, went.
     #[test]
-    fn an_amd_card_is_told_not_set() {
+    fn an_amd_card_gets_cmacs_plan() {
         let c = Choices { maker: Maker::Amd, output: 1, ray_tracing: false, ..Choices::default() };
         let p = plan(&c, 8_176, 0);
-        assert_eq!(p.textures_mb, None);
-        assert!(!p.fits);
-        assert!(advice(&c, &p).contains("lower output"));
+        assert_eq!(p, plan(&Choices { maker: Maker::Other, ..c.clone() }, 8_176, 0));
+        assert!(p.textures_mb.is_some() && p.fits, "{p:?}");
         let big = plan(&Choices { output: 3, ..c }, 24_560, 0);
         assert!(big.fits && big.rt_fits == 3, "{big:?}");
     }

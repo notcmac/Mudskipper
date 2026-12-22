@@ -40,7 +40,6 @@ pub(crate) fn signalled(q: usize, value: u64) {
 static AMD_RT_REPLACE: AtomicU8 = AtomicU8::new(0);
 
 /// The seven ray-walking replacements are used (`on`) or left out, as their reader resolved it.
-#[allow(dead_code)] // (Called by lane amdon's reader once merged.)
 pub(crate) fn note_amd_rt_replace(on: bool) {
     AMD_RT_REPLACE.store(if on { 2 } else { 1 }, Relaxed);
 }

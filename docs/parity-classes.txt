@@ -1822,6 +1822,7 @@ CMAC_ALLOW_TAA_OFF engine-specific: cmac keeps the title's TAA, and with it the 
 CMAC_D16_BIAS engine-specific: the title's depth bias rescaled for 16-bit shadow maps in cmac's pipelines (cmac-gpu pipeline, larp-more-better v0.8.1, 2026-12-21), on unless 0; Mudskipper has no switch of that name
 CMAC_FRAME_FILLS_AT_CLOSE engine-specific: cmac takes the constants a list's tables name when the list closes instead of at its submission (cmac-gpu fillclose.rs and heapfeed.rs, vodka c29e142 and 85f9322, 2026-12-21), on unless 0; Mudskipper has no fed heap
 CMAC_PSO_FIRST_BIND_LOCK engine-specific: one thread at a time makes a pipeline's first SetPipelineState on NVIDIA's driver (cmac-gpu pipeline/firstbind.rs, vodka 42d8d12, 2026-12-21), on unless 0; Mudskipper plays on AMD cards
+CMAC_AMD_RT_REPLACE hardware-only: larp-amd 4.7.4's seven ray-walking compute replacements left out on an AMD card (cmac-gpu shader_replace.rs AMD_LEFT_OUT; 1 puts them back, 0 leaves them out on any card; one engine for both makers, 2026-12-22); Mudskipper's AMD engine has its own RT shaders
 
 # The black box (crates/mudskipper-blackbox, 2026-12-22): one recorder for both engines, so its own switches are
 # shared, and the AMD engine's switch names its detectors read from a session's settings are no switch of either engine here.
@@ -1882,3 +1883,4 @@ CMAC_MOUSE_PORT engine-specific: the direct mouse camera at larp-more-better v0.
 CMAC_MOUSE_CAMERA_SMOOTH engine-specific: the direct camera's motion smoother alone (auto, off, 0.35..1), off by default, auto with CMAC_MOUSE_PORT (cmac-hle mousehook.rs, larp-more-better v0.8.1, lane inputa, 2026-12-22); the AMD engine's overhaul branch has its twin (MOUSE_CAMERA_SMOOTH there); cmac only here
 CMAC_MIXED_INPUT engine-specific: pad, keyboard and mouse at once in CMAC_CONTROLS=auto, no mode flip, off by default (cmac-hle gameinput.rs, larp-more-better v0.8.1 LARP_MIXED_INPUT, lane inputa, 2026-12-22); cmac only
 CMAC_GDFG_TIMES diagnostic: GDFG's card time of its in-between frames (and each pass with MUD_FG_PASS_TIMES=1) said on the log every two seconds; it is timed anyway while the black box records (nvidia/cmac/crates/cmac-gpu/src/gdfg/costs.rs, 2026-12-22)
+CMAC_VIEW_HEAP hardware-only: the host view heaps on an AMD card hold 1,000,000 views (portable) unless uncapped is asked, as larp-amd, MiniXS and upstream's AMD release hold them; elsewhere the probe as before (cmac-gpu descriptor/host.rs, one engine for both makers, 2026-12-22); Mudskipper's AMD engine sizes its own heaps
