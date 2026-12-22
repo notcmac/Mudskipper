@@ -35,6 +35,7 @@ use mudskipper_blackbox::{self as bb, Col, FrameRec, flags};
 
 mod bench;
 pub(crate) mod cardpass;
+pub(crate) mod shape;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
@@ -140,6 +141,8 @@ pub fn stop() {
 /// this engine names the reason in the note), then the session is ended and
 /// reported before the process ends.
 pub fn failed(what: &str) {
+    // (Lane bb3: the last submission counts and shape, events 861 and 860, before the loss.)
+    shape::at_loss();
     if bb::running() {
         bb::event_note(bb::EventKind::DeviceLostContext, bb::StrId::NONE, [0, 0, 0, u64::from(bb::current_frame())], what);
         stop();
@@ -358,6 +361,8 @@ pub(crate) fn frame() {
     s.menus[0] = raw.menu;
     let menu = s.menus.iter().any(|&m| m);
     bb::frame(s.record(&raw, frame_us));
+    // (Lane bb3: the submission shape at the first present, event 860.)
+    shape::presented();
     // (After the record, so the events carry its frame.)
     if let Some([waits, more]) = hitch_waits(&s.rec, &named) {
         let text = bb::intern(NAMED_WAITS);
@@ -502,6 +507,7 @@ fn status_line() -> Option<String> {
 
 /// On `mud-bb` after each write: the RAM gauges; the status line once a minute.
 fn tick(t: &bb::Tick<'_>) {
+    shape::tick();
     static SAID_AT: AtomicU64 = AtomicU64::new(0);
     if let Some((private, working)) = private_and_working() {
         RAM[0].store(private, Relaxed);
