@@ -429,6 +429,7 @@ dependencies = [
  "clap",
  "lzma-rust2",
  "memchr",
+ "mudskipper-blackbox",
  "mudskipper-core",
  "mudskipper-game",
  "mudskipper-gpu",
@@ -441,6 +442,15 @@ dependencies = [
  "tracing",
  "walkdir",
  "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "mudskipper-blackbox"
+version = "2.1.3"
+dependencies = [
+ "tempfile",
  "windows-sys",
  "zlib-rs",
 ]

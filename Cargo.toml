@@ -54,6 +54,9 @@ mudskipper-shader = { path = "crates/mudskipper-shader" }
 mudskipper-formats = { path = "crates/mudskipper-formats" }
 mudskipper-pipeline = { path = "crates/mudskipper-pipeline" }
 mudskipper-game = { path = "crates/mudskipper-game" }
+# The black box: per-frame counters and typed events to session files (2026-12-18, docs/blackbox.md);
+# shared by the launcher's `report` command and the CMAC Engine (nvidia/cmac, 2026-12-22).
+mudskipper-blackbox = { path = "crates/mudskipper-blackbox" }
 
 # External crates
 anyhow = "1.0.104"
