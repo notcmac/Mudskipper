@@ -1,5 +1,6 @@
 //! XStore as an offline console answers it: the game's own licence is
-//! local and active (a full, owned game); the user owns no add-ons; what
+//! local and active (a full, owned game); the user owns no add-ons but
+//! those named in `CMAC_OWNED` (durables bought on their console account); what
 //! needs the store service (catalog, consumables, purchase and update
 //! pages, collection ids, update checks) fails with the documented store
 //! network error.
@@ -141,18 +142,44 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+/// The store ids of the add-ons the user owns on their console account
+/// (`CMAC_OWNED`: ids separated by commas, as the store names them; the
+/// launcher's Home sets it from the player's own two switches). Not set:
+/// none. Only the ids named get a valid licence. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later), its `LARP_OWNED` (2026-12-21).
+fn owned_ids() -> &'static str {
+    static OWNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OWNED.get_or_init(|| {
+        let ids = std::env::var("CMAC_OWNED").unwrap_or_default();
+        tracing::info!(owned = %ids, "store: add-ons the user owns (CMAC_OWNED)");
+        ids
+    })
+}
+
+/// Whether `id` is one of the comma-separated `list`; never for no id.
+fn names(list: &str, id: &str) -> bool {
+    !id.is_empty() && list.split(',').any(|o| o.trim().eq_ignore_ascii_case(id))
+}
+
+/// A durable's licence is valid if the user owns it ([`owned_ids`]). Each
+/// id asked is said once with the answer, so the log shows which the title
+/// asks for.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        store_id = text(store_id).unwrap_or_default(),
-        "store: durable not owned"
-    );
-    license_for(false, block)
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let id = text(store_id).unwrap_or_default();
+    let owned = names(owned_ids(), &id);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s.eq_ignore_ascii_case(&id)) {
+        said.push(id.to_string());
+        tracing::info!(store_id = %id, owned, "store: durable licence asked");
+    }
+    drop(said);
+    license_for(owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
@@ -450,6 +477,14 @@ static VTABLE: Methods<76> = Methods([
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_add_ons_named_are_owned() {
+        let list = "9PN4LLBR8RCH, 9plvssh8849x";
+        assert!(names(list, "9PN4LLBR8RCH") && names(list, "9PLVSSH8849X"));
+        assert!(!names(list, "9XYZ") && !names(list, "9PN4LLBR8RC"));
+        assert!(!names("", "9PN4LLBR8RCH") && !names("", "") && !names(list, "") && !names("a,,b", ""));
+    }
 
     #[test]
     fn game_license_bytes_have_zeroed_padding_and_round_trip() {

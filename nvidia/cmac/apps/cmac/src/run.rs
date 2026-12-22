@@ -384,6 +384,10 @@ pub fn run(
     // with `aim_vignette` off), before the title runs.
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
+    // Room for more frame batches than the title's own pool, which it can run out of (from
+    // vodka d0f2baa, GPL-3.0-or-later; 2026-12-21), before the title runs.
+    // SAFETY: this image is mapped for the original hash, before any title thread starts.
+    unsafe { crate::batch_contexts::install(&hash, image.base()) };
     // The vignette switch (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::screenfx::install(&hash, image.base()) };

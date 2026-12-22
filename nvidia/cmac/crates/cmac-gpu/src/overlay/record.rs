@@ -108,6 +108,8 @@ struct Recording {
     recent: VecDeque<f32>,
     recent_ms: f32,
     presents: (Instant, u64),
+    /// Draws left out so far (no pipeline, no run of view slots) at the last second's line.
+    skipped: u64,
     cpu: Option<[u64; 3]>,
     size: Option<[u32; 2]>,
     upscaler: String,
@@ -192,6 +194,7 @@ pub fn start() {
         recent: VecDeque::new(),
         recent_ms: 0.0,
         presents: (began, super::perf::presents()),
+        skipped: skipped_so_far(),
         cpu: cpu_times(),
         size: None,
         upscaler: String::new(),
@@ -487,7 +490,10 @@ impl Recording {
         let busy = (100.0 * s.card_ms / s.ms).clamp(0.0, 100.0);
         parts.push(format!("card {busy:.0}% {:.1} ms", s.card_ms / n));
         parts.push(format!("submit {:.1} ms", s.submit_ms / n));
-        parts.push(format!("draws {}, skipped 0", s.draws / u64::from(s.frames)));
+        // Skipped: draws left out this second, a real count since 2026-12-21 (a 0 before).
+        let skipped = skipped_so_far();
+        let left_out = skipped.saturating_sub(std::mem::replace(&mut self.skipped, skipped));
+        parts.push(format!("draws {}, skipped {left_out}", s.draws / u64::from(s.frames)));
         let [_, _, making, waiting] = crate::pipeline::host_counts();
         if waiting > 0 {
             parts.push(format!("shaders making {making}"));
@@ -674,6 +680,12 @@ fn since_text(seconds: f64) -> String {
     let tenths = (seconds.max(0.0) * 10.0).round() as u64;
     let (h, m, s, t) = (tenths / 36_000, tenths / 600 % 60, tenths / 10 % 60, tenths % 10);
     if h > 0 { format!("+{h}:{m:02}:{s:02}.{t}") } else { format!("+{m:02}:{s:02}.{t}") }
+}
+
+/// Draws and dispatches left out so far: no pipeline yet (`crate::pipeline::draws_without_pipeline`)
+/// or no run of view slots for a bundle (`crate::draw::promoted::refused_runs`). 2026-12-21.
+fn skipped_so_far() -> u64 {
+    crate::pipeline::draws_without_pipeline() + crate::draw::promoted::refused_runs()
 }
 
 #[cfg(test)]

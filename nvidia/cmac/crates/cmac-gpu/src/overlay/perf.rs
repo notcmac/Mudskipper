@@ -177,6 +177,12 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
     }
 }
 
+/// Frames shown for each of the title's while frame generation makes some, else 1 or 0
+/// (for the log's line the launcher's last-session card reads; 2026-12-21).
+pub(crate) fn shown_each() -> u32 {
+    generation().0
+}
+
 /// The rate frames are shown at while frame generation makes some, from [`generation`]'s
 /// frames shown for each of the title's (`each`) and whether Streamline's or XeSS's swap chain
 /// presents them (`streamline`): there our presents count the title's frames only, so the

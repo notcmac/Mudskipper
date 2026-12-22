@@ -74,7 +74,15 @@
 //! out again too. Looks that were not scheduled stay [`GAP`] apart (a minute
 //! once the scheduled ones are over and nothing is queued), so the walks of
 //! the address space never come every few seconds in the world.
-
+//!
+//! 2026-12-21, the owner's preparation made 84,705 pipelines with 1 of its 16
+//! workers: the driver read its cache (files of 32 and 16 GB by then) into 22 GB
+//! of working set within 14 s, and this thread, asked at once, never finished
+//! taking them out: at the idle priority beside busy workers it got no processor
+//! for the whole 197 s. So while pipelines are made in bulk the thread runs at the
+//! normal priority ([`Pace`]); in the launcher's preparation, where no title runs,
+//! it also looks four times a second, may look again after [`GAP_PREPARING`], and
+//! does not rest between pieces. In the world it is idle, as before.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -88,6 +96,60 @@ const DEFAULT_EARLY_MB: u64 = 4096;
 /// scheduled or pipelines queued; [`GAP_LATER`] after.
 const GAP: Duration = Duration::from_secs(10);
 const GAP_LATER: Duration = Duration::from_secs(60);
+/// The least time between them in the launcher's preparation (2026-12-21).
+const GAP_PREPARING: Duration = Duration::from_secs(2);
+
+/// How the thread works now (2026-12-21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pace {
+    /// In the world: at the idle priority.
+    Idle,
+    /// Pipelines are made in bulk as the title starts.
+    Bulk,
+    /// The launcher's preparation: no title runs.
+    Preparing,
+}
+
+impl Pace {
+    fn of(preparing: bool, bulk: bool) -> Pace {
+        if preparing {
+            Pace::Preparing
+        } else if bulk {
+            Pace::Bulk
+        } else {
+            Pace::Idle
+        }
+    }
+
+    /// Now, this thread's priority set to match.
+    fn now() -> Pace {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_NORMAL};
+        thread_local!(static SET: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) });
+        let pace = Pace::of(crate::pipeline::preparing(), crate::pipeline::bulk_building());
+        let idle = pace == Pace::Idle;
+        if SET.replace(Some(idle)) != Some(idle) {
+            // SAFETY: this thread's own pseudo handle.
+            unsafe { SetThreadPriority(GetCurrentThread(), if idle { THREAD_PRIORITY_IDLE } else { THREAD_PRIORITY_NORMAL }) };
+        }
+        pace
+    }
+
+    /// Between samples of the available memory.
+    fn step(self) -> Duration {
+        if self == Pace::Preparing { Duration::from_millis(250) } else { STEP }
+    }
+
+    /// Between pieces taken out.
+    fn rest(self) -> Duration {
+        if self == Pace::Preparing { Duration::ZERO } else { Duration::from_millis(2) }
+    }
+
+    /// The least time between unscheduled looks ([`gap`] but in a preparation).
+    fn gap(self, scheduled_left: bool, queued: bool) -> Duration {
+        if self == Pace::Preparing { GAP_PREPARING } else { gap(scheduled_left, queued) }
+    }
+}
+
 /// Between samples of the available memory.
 const STEP: Duration = Duration::from_secs(1);
 
@@ -145,7 +207,8 @@ fn wait(deadline: Option<Instant>, early_mb: u64, last: Option<Instant>) -> Why 
             return Why::Scheduled;
         }
         let queued = crate::pipeline::making() > 0;
-        let rested = last.is_none_or(|l| now.duration_since(l) >= gap(deadline.is_some(), queued));
+        let pace = Pace::now();
+        let rested = last.is_none_or(|l| now.duration_since(l) >= pace.gap(deadline.is_some(), queued));
         let short = early_mb != 0
             && crate::host::available_physical_ram().is_some_and(|a| a < early_mb << 20);
         if rested && low && short {
@@ -155,7 +218,7 @@ fn wait(deadline: Option<Instant>, early_mb: u64, last: Option<Instant>) -> Why 
         if rested && PENDING.swap(false, Ordering::Relaxed) {
             return Why::Burst;
         }
-        let step = deadline.map_or(STEP, |d| d.saturating_duration_since(now).min(STEP));
+        let step = deadline.map_or(pace.step(), |d| d.saturating_duration_since(now).min(pace.step()));
         std::thread::sleep(step);
     }
 }
@@ -232,12 +295,9 @@ pub(crate) fn start() {
 fn run(every: u64) {
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later): the walks and the takes out
     // at the idle priority, so they never wait the title's or the host's threads
-    // on a processor of few cores (2026-12-10).
-    {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE};
-        // SAFETY: this thread's own pseudo handle.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) };
-    }
+    // on a processor of few cores (2026-12-10); but while pipelines are made in
+    // bulk ([`Pace`], 2026-12-21).
+    Pace::now();
     let low_mb = low_mb();
     let early_mb = early_mb();
     let mut done = Vec::new();
@@ -271,7 +331,7 @@ fn run(every: u64) {
             // is looked at again next time: vodka's check, 2026-12-10.)
             let mut skipped = 0;
             for &(base, len) in &views {
-                let missed = take_out(base, len, Duration::from_millis(2), |at, n| {
+                let missed = take_out(base, len, || Pace::now().rest(), |at, n| {
                     still_view(base, at)
                         && still_view(base, at + n - 1)
                         && mapped_path(at).is_some_and(|p| is_driver_cache(&p))
@@ -434,10 +494,10 @@ fn view_len(base: usize) -> usize {
 }
 
 /// Takes `[base, base + len)` out of the working set, [`PIECE`] bytes at a
-/// time with `pause` between, each piece only while `still(at, n)` says its
+/// time with `pause()` between, each piece only while `still(at, n)` says its
 /// range is still the view's; returns the pieces skipped (vodka's check,
 /// 2026-12-10: the driver may unmap a view between the look and the take).
-fn take_out(base: usize, len: usize, pause: Duration, still: impl Fn(usize, usize) -> bool) -> u64 {
+fn take_out(base: usize, len: usize, pause: impl Fn() -> Duration, still: impl Fn(usize, usize) -> bool) -> u64 {
     use windows_sys::Win32::System::Memory::VirtualUnlock;
     let mut at = base;
     let end = base + len;
@@ -451,7 +511,10 @@ fn take_out(base: usize, len: usize, pause: Duration, still: impl Fn(usize, usiz
         // of the working set.
         unsafe { VirtualUnlock(at as *const _, n) };
         at += n;
-        std::thread::sleep(pause);
+        let pause = pause();
+        if !pause.is_zero() {
+            std::thread::sleep(pause);
+        }
     }
     0
 }
@@ -494,6 +557,14 @@ mod tests {
         assert_eq!(gap(true, false), GAP);
         assert_eq!(gap(false, true), GAP);
         assert_eq!(gap(false, false), GAP_LATER);
+        // The preparation alone looks again sooner, and rests nowhere (2026-12-21).
+        assert_eq!(Pace::of(true, true), Pace::Preparing);
+        assert_eq!(Pace::of(false, true), Pace::Bulk);
+        assert_eq!(Pace::of(false, false), Pace::Idle);
+        assert_eq!(Pace::Preparing.gap(true, true), GAP_PREPARING);
+        assert_eq!(Pace::Bulk.gap(true, false), GAP);
+        assert_eq!(Pace::Idle.gap(false, false), GAP_LATER);
+        assert!(Pace::Preparing.rest().is_zero() && !Pace::Bulk.rest().is_zero() && !Pace::Idle.rest().is_zero());
     }
 
     /// The views done are taken out again under pressure only while
@@ -579,7 +650,7 @@ mod tests {
             // (The range check is vodka's, 2026-12-10; a section of no file has no
             // name, so only the view is checked here.)
             let still = |at: usize, n: usize| still_view(base, at) && still_view(base, at + n - 1);
-            assert_eq!(take_out(base, LEN, Duration::ZERO, still), 0);
+            assert_eq!(take_out(base, LEN, || Duration::ZERO, still), 0);
             assert!(
                 resident(base) < LEN / 4096 / 8,
                 "{} pages still in the working set",
@@ -593,7 +664,7 @@ mod tests {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.cast() });
             CloseHandle(section);
             // A view no longer there is skipped whole, nothing taken out.
-            assert_eq!(take_out(base, LEN, Duration::ZERO, still), LEN.div_ceil(PIECE) as u64);
+            assert_eq!(take_out(base, LEN, || Duration::ZERO, still), LEN.div_ceil(PIECE) as u64);
         }
     }
 
