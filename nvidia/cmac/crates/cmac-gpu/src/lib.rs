@@ -66,6 +66,8 @@ mod peakmem;
 /// The black box (Mudskipper's recorder, `mudskipper-blackbox`; 2026-12-22): one frame record a
 /// present from the counters above, marks, stalls, the session's report at the end.
 pub mod blackbox;
+// The test scripts' tools: `CMAC_REC_AUTO` + the stop file, the view line (2026-12-22).
+mod testtools;
 /// What the title's compute lists hold that a true compute queue could not run, counted
 /// (`CMAC_ASYNC_COMPUTE=report`; why vodka's fb9c548 is not ported as it is; 2026-12-10).
 mod computecheck;
@@ -114,7 +116,11 @@ pub mod slfg;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
+// GDFG: the title's camera from its velocity pass (`MUD_FRAMEGEN_CAMERA`), ported from Mudskipper's AMD engine (2026-12-22).
+pub mod fgcamera;
 mod mvfg;
+/// GDFG, Mudskipper's AMD engine's frame generation as a generator of [`dlssfg`] (ported from Mudskipper's AMD engine).
+mod gdfg;
 // Intel XeSS frame generation (`CMAC_XESS_FG`, from larp-amd e1a7de8; 2026-12-10).
 mod xefg;
 // Intel XeSS super resolution as an upscaler (`CMAC_UPSCALER=xess`, from vodka 0.8.1; 2026-12-19).

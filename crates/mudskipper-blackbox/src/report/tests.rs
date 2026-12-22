@@ -416,6 +416,66 @@ fn a_bare_file_name_opens() {
     assert_eq!(opened.unwrap().frames().len(), s.frames().len());
 }
 
+/// Lane v154-lows: the user's numbers of every run (0.1% low, 1% low,
+/// mean, highest, stutters, hitches of 50 ms or more, frames over 18.2 and
+/// 20.0 ms) from a session, in the summary, the JSON, the markdown and the
+/// page.
+#[test]
+fn the_users_numbers_from_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path(), 0, &[]);
+    let r = build(&s);
+    let x = &r.summary;
+    // 3,600 frames of 16.0-16.6 ms and four of 55-150 ms.
+    assert!((x.low01_fps - 1e6 / 55_000.0).abs() < 1e-9, "{}", x.low01_fps);
+    assert!((x.low1_fps - 1e6 / 16_600.0).abs() < 1e-9, "{}", x.low1_fps);
+    assert!((x.mean_fps - 61.06).abs() < 0.01, "{}", x.mean_fps);
+    assert!((x.max_fps - 62.5).abs() < 1e-9 && (x.high1_fps - 62.5).abs() < 1e-9);
+    assert_eq!(x.feel.stutters, 4);
+    assert_eq!(x.feel.stutter_worst_ms, 150.0);
+    assert_eq!((x.over_50, x.over_18_2, x.over_20), (4, 4, 4));
+    let j = json::report(&r);
+    for want in [
+        "\"low01_fps\": 18.18",
+        "\"low1_fps\": 60.24",
+        "\"mean_fps\": ",
+        "\"max_fps\": 62.5",
+        "\"high1_fps\": 62.5",
+        "\"stutters\": 4",
+        "\"stutters_per_min\": ",
+        "\"stutter_worst_ms\": 150",
+        "\"over_50\": 4",
+        "\"over_18_2\": 4",
+        "\"over_20\": 4",
+        "\"over_18_2_pct\": ",
+        "\"over_20_pct\": ",
+    ] {
+        assert!(j.contains(want), "{want}");
+    }
+    let line = "0.1% low 18.2 fps · 1% low 60.2 · mean ";
+    assert!(md::summary(&r).contains(line), "{}", md::summary(&r));
+    assert!(html::page(&r).contains(line));
+    assert!(x.user_numbers().ends_with("· 4 stutters · 4 hitches (frames of 50 ms or more) · 4 frames over 18.2 ms (0.11%) · 4 over 20.0 ms (0.11%)"), "{}", x.user_numbers());
+
+    // Frames between the lines: 18.2 is not over 18.2, 19 is; 20.0 is not
+    // over 20.0, 21 is; 50.0 is a hitch.
+    let mut v: Vec<FrameRec> = (0..1000u64)
+        .map(|n| {
+            let mut f = FrameRec::ZERO;
+            f.set(Col::Frame, n);
+            f.set(Col::FrameUs, if n % 2 == 0 { 8_000 } else { 10_000 });
+            f
+        })
+        .collect();
+    for (n, us) in [(100, 18_200), (200, 19_000), (300, 20_000), (400, 21_000), (500, 50_000)] {
+        v[n].set(Col::FrameUs, us);
+    }
+    let s = summary(&v, 0);
+    assert_eq!((s.over_18_2, s.over_20, s.over_50), (4, 2, 1));
+    assert!((s.max_fps - 125.0).abs() < 1e-9 && (s.high1_fps - 125.0).abs() < 1e-9);
+    assert_eq!(s.feel.stutters, 5, "every one is twice its 9 ms neighbours and 8 ms over");
+}
+
 /// Lane m-report (2026-12-22): our menu's frames are left out of the rates,
 /// lows and hitches and counted apart; the M-1 set is filled.
 #[test]

@@ -3977,20 +3977,26 @@ fn take_early_skips() -> [u64; 2] {
 /// adapted to this tree's sharded feed (`heapfeed::written_sharded`), which LarpCity does not have (2026-12-12,
 /// round 8).
 pub(crate) fn heap_early() {
+    if !heap_early_on() {
+        return;
+    }
+    if let Some(host) = host_if_initialized() {
+        host.try_feed_early(crate::heapfeed::take_for_send);
+    }
+}
+
+/// [`heap_early`]'s switch (`CMAC_HEAP_FEED_EARLY`), read once; also the black box's submission
+/// shape (`crate::blackbox::shape`, 2026-12-22).
+pub(crate) fn heap_early_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| {
+    *ON.get_or_init(|| {
         // (On unless turned off since 2026-12-12 evening.)
         let on = cmac_core::switch::on_unless_off("CMAC_HEAP_FEED_EARLY");
         if on {
             tracing::info!("the fed graphics heap: copies sent early from 512 KiB queued (CMAC_HEAP_FEED_EARLY)");
         }
         on
-    }) {
-        return;
-    }
-    if let Some(host) = host_if_initialized() {
-        host.try_feed_early(crate::heapfeed::take_for_send);
-    }
+    })
 }
 
 /// `CMAC_FEED_EARLY_LIVE=1` (off unless set, read once; ours, 2026-12-18):
@@ -5144,6 +5150,9 @@ fn create() -> windows::core::Result<Host> {
         // before the passes are first read: logged here, with a warning where they were not.
         let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
+        // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
+        crate::blackbox::wave32_retry_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
@@ -5516,7 +5525,7 @@ impl UsedSet {
 /// [`Host::mips_send`] puts the barriers of ops in a row into one call
 /// (`CMAC_MIPS_WAVES`, on unless `0`/`off`/`false`/`no`, as vodka)
 /// (2026-12-10).
-fn mips_waves() -> bool {
+pub(crate) fn mips_waves() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("CMAC_MIPS_WAVES")
@@ -10401,6 +10410,16 @@ fn relay_boost() -> RelayBoost {
     })
 }
 
+/// [`relay_boost`] for the black box's submission shape (`crate::blackbox::shape`, 2026-12-22):
+/// 0 MMCSS "Games" (not under Wine, where it is above normal), 1 above normal, 2 unchanged.
+pub(crate) fn relay_boost_code() -> u8 {
+    match relay_boost() {
+        RelayBoost::Mmcss if !on_wine() => 0,
+        RelayBoost::Mmcss | RelayBoost::AboveNormal => 1,
+        RelayBoost::Unchanged => 2,
+    }
+}
+
 /// Raises the calling thread (the relay, the lander) as [`relay_boost`]
 /// says, for as long as the guard lives (vodka 7bb2154/f57e5a4, 2026-12-10).
 fn boost_relay_thread() -> MmcssGuard {
@@ -11803,6 +11822,7 @@ impl Host {
                             emit_run(&list, r_idx, &mut local);
                         }
                         list.Close()?;
+                        crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                         self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                         Ok(())
                     })
@@ -11834,6 +11854,7 @@ impl Host {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     emit_run(&list, r_idx, &mut local);
                     list.Close()?;
+                    crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                     self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })
@@ -11897,6 +11918,7 @@ impl Host {
         let sent = unsafe {
             crate::submitzones::host(|| -> windows::core::Result<()> {
                 list.Close()?;
+                crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                 self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                 Ok(())
             })
@@ -11922,6 +11944,7 @@ impl Host {
         if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
             let value = self.copy_sent.load(Ordering::Acquire) + 1;
             // SAFETY: our queue and its fence.
+            crate::blackbox::shape::signalled(crate::blackbox::shape::COPY, value);
             if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
                 fail(format_args!("the copy queue's fence could not be signalled ({e})"));
             }
@@ -12600,6 +12623,7 @@ impl Host {
         if let Some(list) = crate::foldsends::hold(list) {
             // SAFETY: a closed list and our queue. Under the graphics queue's
             // lock (upstream LarpCity #5673, 278c8452, taken 2026-12-10).
+            crate::blackbox::shape::called(crate::queues::GRAPHICS);
             self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&[Some(list)]) });
         }
     }
@@ -12624,6 +12648,7 @@ impl Host {
         crate::submitzones::host(|| {
             // SAFETY: closed lists and our queue. Under the graphics queue's
             // lock (upstream LarpCity #5673, 278c8452, taken 2026-12-10).
+            crate::blackbox::shape::called(crate::queues::GRAPHICS);
             self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&lists) });
         });
         crate::foldsends::held_sent();
@@ -13313,6 +13338,7 @@ impl Host {
                 // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
                 // taken 2026-12-10; `send_held` takes it itself, before).
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
+                    crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
                     graphics.Signal(fence, sent)
                 })?;
@@ -13468,6 +13494,7 @@ impl Host {
                 // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
                 // taken 2026-12-10; `send_held` takes it itself, before).
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
+                    crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     graphics.ExecuteCommandLists(&lists);
                     graphics.Signal(&fence, sent)
                 })?;
@@ -13926,6 +13953,7 @@ impl Host {
                     // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
                     // taken 2026-12-10).
                     let cmd: ID3D12CommandList = list.cast()?;
+                    crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.card_sent_at(crate::queues::GRAPHICS, value);
@@ -14113,6 +14141,7 @@ impl Host {
         // SAFETY: our queue and its fence.
         self.with_queue(queue, |q| unsafe { q.Signal(&self.fences[queue], value) })?;
         self.signalled[queue].store(value, Ordering::Release);
+        crate::blackbox::shape::signalled(queue, value);
         Ok(value)
     }
 
@@ -14123,11 +14152,13 @@ impl Host {
         // `CMAC_SUBMIT_SCOPES=0`: one call, as before LarpCity #3330 (ours, 2026-12-11).
         if !crate::perf_flags::submit_scopes() {
             // SAFETY: closed lists and our queue.
+            crate::blackbox::shape::called(queue);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
             return;
         }
         scopes.execute(lists, base, |call| {
             // SAFETY: closed lists and our queue.
+            crate::blackbox::shape::called(queue);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
         });
     }

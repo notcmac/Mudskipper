@@ -266,6 +266,10 @@ pub mod rt_commit;
 pub mod stalls;
 // Lane start-loss (2026-12-22): host ray tracing's builder setup, the startup card loss's window, the present fallback (events 760-763).
 pub mod start_loss;
+// Lane gdfgcam (2026-12-22): frame generation's camera from the velocity pass in the CMAC engine (event 850).
+pub mod fg_camera;
+// Lane bb3 (2026-12-22): the CMAC engine's submission shape and counts; a lost card's live suspects (events 860, 861).
+pub mod submit_shape;
 
 use history::{History, Second};
 
@@ -715,8 +719,12 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 547, name: "mouse_look", run: mouse::mouse_look },
     Detector { id: 548, name: "mouse_drops", run: mouse::mouse_drops },
     Detector { id: 549, name: "input_poll", run: mouse::input_poll },
+    // Lane inputa (one engine, 2026-12-22): the direct camera's give-way to menus, pause and the wheel (event 665) and
+    // mixed input (666), in the design's free 550/551.
+    Detector { id: 550, name: "mouse_yield", run: mouse::mouse_yield },
+    Detector { id: 551, name: "input_mix", run: mouse::input_mix },
     // Lane d02-input (2026-12-22): the keyboard strip and extra actions (event 667), controls.ini reloads and imports
-    // (668, 669). The design's 550/551 (mouse) are lane d01's 546-549 and stay unused.
+    // (668, 669).
     Detector { id: 552, name: "kbm_strip", run: input_feel::kbm_strip },
     Detector { id: 553, name: "controls_state", run: input_feel::controls_state },
     // D04 lows toolkit (2026-12-22): events 673-678. Frames over 18.2 ms (55 fps) and 20.0 ms (the 50 fps fallback) labelled
@@ -772,6 +780,11 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 640, name: "rt_setup", run: start_loss::rt_setup },
     Detector { id: 641, name: "start_loss_window", run: start_loss::start_loss_window },
     Detector { id: 642, name: "present_fallback", run: start_loss::present_fallback },
+    // Lane gdfgcam (2026-12-22): frame generation's camera read, refused, taken and missed (event 850).
+    Detector { id: 850, name: "fg_camera", run: fg_camera::fg_camera },
+    // Lane bb3 (2026-12-22): a lost card's live submission ports in the audit's order, with Extra-box lines (events 860,
+    // 861; lane amdon's mem.* meta where noted).
+    Detector { id: 860, name: "submit_suspects", run: submit_shape::submit_suspects },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

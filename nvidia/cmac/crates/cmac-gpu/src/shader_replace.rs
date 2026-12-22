@@ -754,6 +754,7 @@ fn amd_rt_replace() -> bool {
     }
     *ON.get_or_init(|| {
         let on = crate::hwinfo::on_unless_amd("CMAC_AMD_RT_REPLACE");
+        crate::blackbox::shape::note_amd_rt_replace(on);
         if !on {
             tracing::info!(
                 programs = ?AMD_LEFT_OUT,

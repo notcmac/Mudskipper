@@ -77,6 +77,8 @@ pub fn summary(r: &Report) -> String {
         "| {:.1} | {:.1} | {:.1} | {:.1} | {:.1} (frame {}) | {} | {:.1} | {:.1} | {:.1}% |\n",
         s.mean_fps, s.low1_fps, s.low01_fps, s.median_ms, s.longest_ms, s.longest_frame, s.hitches, s.hitches_per_min, s.card_mean_ms, s.slower_than_45_pct
     );
+    // (The user's numbers every run; lane v154-lows.)
+    let _ = writeln!(o, "{}\n", s.user_numbers());
     // (Plan item M-1: the best and worst 5-s windows, p90 and p99, the
     // frame-to-frame swing; lane m-report.)
     let f = &s.feel;

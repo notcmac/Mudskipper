@@ -141,6 +141,15 @@ mod tail_tests;
 mod threading;
 pub mod validator;
 mod wave;
+// cmac-key:added-begin
+// 2026-12-22. An AMD card's second try with 32-lane forms (`CMAC_WAVE32_RETRY`), ported from
+// upstream LarpCity's AMD release (larp-amd, GPL-3.0-or-later) as vodka 0.7.7 carries it.
+mod wave32_retry;
+pub use wave32_retry::{
+    SWITCH as WAVE32_RETRY_SWITCH, Wave32Retry, Wave32RetryCounts, armed as wave32_retry_armed, counts as wave32_retry_counts,
+    key as wave32_retry_key, set_note as set_wave32_retry_note,
+};
+// cmac-key:added-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
@@ -797,6 +806,13 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    // cmac-key:added-begin
+    // 2026-12-22. On an AMD card of 64-lane waves, a program the 64-lane forms do not translate
+    // is translated once more with the 32-lane forms ([`wave32_retry`], `CMAC_WAVE32_RETRY`).
+    if wave32_retry::takes(container) {
+        return wave32_retry::translate(container, translate);
+    }
+    // cmac-key:added-end
     let _zone = cmac_tracy::zone!("shader: translate");
     let c = Container::parse(container)?;
     let mut native = translated_program(&c)?;

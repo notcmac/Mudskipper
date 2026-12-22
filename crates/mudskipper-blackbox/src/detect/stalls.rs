@@ -57,9 +57,77 @@ pub fn by_cause(stalls: &[&EventRec]) -> [usize; 7] {
     n
 }
 
+/// The CMAC Engine's named-wait groups in its `stall_waits` events (its
+/// `stall::NAMED_GROUPS`, said).
+pub const CMAC_GROUPS: [&str; 4] = [
+    "our line's card waits",
+    "the title's fence waits (SetEventOnCompletion without an event)",
+    "the line of flights (and a wide refresh's jobs)",
+    "pipelines (waited for or made on the thread)",
+];
+
+/// Whether a `stall_waits`/`stall_waits_more` event is the CMAC Engine's:
+/// one per hitch frame, with a text (the AMD engine's carry none).
+fn is_cmac(e: &EventRec) -> bool {
+    e.text != StrId::NONE.0
+}
+
+/// `card_stalls` (660) for the CMAC Engine's events: per hitch frame the
+/// named waits that ended in it (781: per group `pack_u32x2(waits, µs)`;
+/// 782: `pack_u32x2(waits, frame µs)`, `pack_u32x2(longest µs, its kind)`,
+/// `pack_u32x2(1, named a fifth of the frame)`, `pack_u32x2(card µs, line
+/// µs)`).
+fn cmac_named_waits(waits: &[&EventRec], more: &[&EventRec]) -> Vec<Verdict> {
+    let mut by = [[0u64; 2]; 4];
+    for e in waits {
+        for (b, p) in by.iter_mut().zip(e.p) {
+            let [n, us] = unpack_u32x2(p);
+            b[0] += n;
+            b[1] += us;
+        }
+    }
+    let frames = more.len().max(waits.len()) as u64;
+    let named = more.iter().filter(|e| unpack_u32x2(e.p[2])[1] > 0).count();
+    let frame_us: u64 = more.iter().map(|e| unpack_u32x2(e.p[0])[1]).sum();
+    let longest = more.iter().map(|e| unpack_u32x2(e.p[1])).max_by_key(|l| l[0]).unwrap_or([0, 0]);
+    let parts: Vec<String> = CMAC_GROUPS
+        .iter()
+        .zip(by)
+        .filter(|(_, b)| b[0] > 0)
+        .map(|(g, b)| format!("{g} {:.1} ms in {} waits", b[1] as f64 / 1000.0, b[0]))
+        .collect();
+    let top = (0..4).max_by_key(|&i| by[i][1]).unwrap_or(0);
+    let all_us: u64 = by.iter().map(|b| b[1]).sum();
+    let mut v = Verdict::new(
+        if named > 0 { Severity::Warning } else { Severity::Info },
+        format!(
+            "Hitch frames' named waits: {frames} hitch frames ({:.1} ms), {named} with named waits a fifth of the frame or more; {}",
+            frame_us as f64 / 1000.0,
+            if parts.is_empty() { "no named wait ended in them".to_owned() } else { parts.join(", ") }
+        ),
+    );
+    v.what = "The CMAC Engine names its threads' waits (the stall watcher's slots) and times the long ones while the \
+              black box records: our line's card waits, the title's fence waits, the line of flights, pipelines. On each \
+              hitch frame the waits that ended in it are sent. Locks and the guards' handler are not timed."
+        .into();
+    v.cause = if all_us == 0 {
+        "no named wait: the title's own threads, or a lock (the stall watcher's hitch lines name them)".into()
+    } else {
+        format!("most of it: {}; the longest wait {:.1} ms (stall::Doing {})", CMAC_GROUPS[top], longest[0] as f64 / 1000.0, longest[1])
+    };
+    v.confidence = 0.6;
+    cite(&mut v, more);
+    vec![v]
+}
+
 /// `card_stalls` (660).
 pub fn card_stalls(view: &View<'_>) -> Vec<Verdict> {
-    let seconds: Vec<&EventRec> = view.events_of(EventKind::StallWaitsMore).collect();
+    let (cmac_more, amd_more): (Vec<&EventRec>, Vec<&EventRec>) = view.events_of(EventKind::StallWaitsMore).partition(|e| is_cmac(e));
+    if !cmac_more.is_empty() {
+        let waits: Vec<&EventRec> = view.events_of(EventKind::StallWaits).filter(|e| is_cmac(e)).collect();
+        return cmac_named_waits(&waits, &cmac_more);
+    }
+    let seconds = amd_more;
     let stalls: Vec<&EventRec> = view.events_of(EventKind::CardStall).collect();
     if seconds.is_empty() && stalls.is_empty() {
         return Vec::new();
@@ -298,6 +366,45 @@ mod tests {
         assert!(v[0].title.contains("the worst 100.6 ms") && v[0].title.contains("line fence wait 60 ms"), "{}", v[0].title);
         assert!(v[0].next[0].contains("MUD_WAIT_IF_NEEDED"));
         assert!(card_stalls(&view(&[])).is_empty());
+    }
+
+    /// The CMAC Engine's events (a text, one per hitch frame) get their own
+    /// verdict by group.
+    #[test]
+    fn the_cmac_engines_named_waits_are_told_by_group() {
+        let hitch = |id: u64, card_us: u64, pipes_us: u64| {
+            vec![
+                EventRec {
+                    id,
+                    kind: EventKind::StallWaits as u16,
+                    aux: 1,
+                    text: 7,
+                    p: [pack_u32x2(u64::from(card_us > 0), card_us), 0, 0, pack_u32x2(2, pipes_us)],
+                    ..Default::default()
+                },
+                EventRec {
+                    id: id + 1,
+                    kind: EventKind::StallWaitsMore as u16,
+                    aux: 1,
+                    text: 7,
+                    p: [
+                        pack_u32x2(3, 100_000),
+                        pack_u32x2(card_us.max(pipes_us), 7),
+                        pack_u32x2(1, u64::from((card_us + pipes_us) * 5 >= 100_000)),
+                        0,
+                    ],
+                    ..Default::default()
+                },
+            ]
+        };
+        let mut e = hitch(1, 40_000, 2_000);
+        e.extend(hitch(3, 0, 1_000));
+        let v = card_stalls(&view(&e));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("2 hitch frames") && v[0].title.contains("1 with named waits"), "{}", v[0].title);
+        assert!(v[0].title.contains("our line's card waits 40.0 ms in 1 waits"), "{}", v[0].title);
+        assert!(v[0].cause.contains("our line's card waits") && v[0].cause.contains("40.0 ms"), "{}", v[0].cause);
     }
 
     fn long(id: u64, place: u64, class: u64, us: u64) -> EventRec {

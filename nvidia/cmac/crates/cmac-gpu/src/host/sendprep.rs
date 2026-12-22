@@ -81,6 +81,16 @@ fn mode() -> u8 {
     })
 }
 
+/// The switch's mode for the black box's submission shape (`crate::blackbox::shape`, 2026-12-22):
+/// 0 off, 1 report (timed, behaviour unchanged), 2 live.
+pub(crate) fn mode_code() -> u8 {
+    match mode() {
+        OFF => 0,
+        REPORT => 1,
+        _ => 2,
+    }
+}
+
 fn name(m: u8) -> &'static str {
     match m {
         REPORT => "report",

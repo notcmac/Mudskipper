@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-2045 rows: twin 152, counterpart 79, hardware-only 99, engine-specific 1422, diagnostic 286, unclassified 0.
+2046 rows: twin 152, counterpart 79, hardware-only 99, engine-specific 1422, diagnostic 287, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -540,7 +540,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FPS_COUNTER` | `CMAC_FPS_COUNTER` | twin |
 | `MUD_FRAMEGEN_ASYNC` | - | engine-specific: Mudskipper's own in-between frames made on a compute queue of its own beside the game's, fenced, shown by its own thread at 2x too (crates/mudskipper-gpu/src/host/multi.rs async_on), on by default since the user's third frame generation test (2026-12-10; `0` turns it off); cmac makes its frames its own way and has no switch of that name (2026-12-10) |
 | `MUD_FRAMEGEN_BACKFILL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| `MUD_FRAMEGEN_CAMERA` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/fgcamera.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (2026-12-12) |
+| `MUD_FRAMEGEN_CAMERA` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/fgcamera.rs, crates/mudskipper-gpu/src/overlay/record.rs), and since 2026-12-22 under the same MUD_ name in cmac's port (nvidia/cmac/crates/cmac-gpu/src/fgcamera.rs, default on only on an AMD card); cmac has no CMAC_ switch of that name (2026-12-12) |
 | `MUD_FRAMEGEN_CUT_DETECT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FRAMEGEN_DEPTH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FRAMEGEN_DEPTH_LOG` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -603,6 +603,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_GAME_DIR` | `CMAC_GAME_DIR` | twin |
 | - | `CMAC_GAME_LANGUAGE` | engine-specific: the language cmac tells the game, Windows' own when unset (cmac-hle kernel.rs, xpackage.rs, vodka 8c65543 |
 | `MUD_GAP_PROBE` | - | diagnostic |
+| - | `CMAC_GDFG_TIMES` | diagnostic: GDFG's card time of its in-between frames (and each pass with MUD_FG_PASS_TIMES=1) said on the log every two seconds; it is timed anyway while the black box records (nvidia/cmac/crates/cmac-gpu/src/gdfg/costs.rs, 2026-12-22) |
 | - | `CMAC_GEOMETRY_WHOLE` | engine-specific: streamed geometry's buffers committed whole or tile-mapped, by the card's dedicated memory unless 1 or 0 (cmac-gpu sparse.rs, 2026-12-19); cmac only |
 | `MUD_GEO_PIECES` | - | engine-specific: a name the black box's detectors (crates/mudskipper-blackbox) look for in a session's settings, from the AMD engine's overhaul branch; neither engine here reads it (2026-12-22) |
 | `MUD_GI_BARRIERS` | - | test, off by default: full waits around the GI chain's dispatches, a full unordered access barrier and an aliasing barrier (no resources) before and after each dispatch of its programs (1: the replaced ray-tracing stages, ScreenProbes, FinalGather, IrradianceCache, Primary_, LightMixer, TemporalResolve, the reflections' resolves; 2: every compute dispatch; 3: as 2 and the drawing queue drained on the CPU before each submission, at most 2 s) (crates/mudskipper-gpu/src/gibarrier.rs, draw.rs, host/cq.rs; 2026-12-11: a race in the black shade with ray tracing on); cmac has no switch of that name (2026-12-11) |

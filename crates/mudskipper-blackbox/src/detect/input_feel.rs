@@ -13,8 +13,8 @@
 //!   more than a quarter of its lines; a problem when a reload left the
 //!   foot table with no keys (the keyboard dead on foot).
 //!
-//! The mouse half of the design (events 665/666, detectors 550/551) is not
-//! built: the mouse counters are lane d01's (events 660-664, detectors
+//! The mouse half of the design: events 665/666 and detectors 550/551 are
+//! lane inputa's (give-way and mixed input); the mouse counters are lane d01's (events 660-664, detectors
 //! 546-549).
 
 use super::{Severity, Verdict, View};

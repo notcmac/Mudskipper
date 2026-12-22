@@ -26,13 +26,35 @@ pub(super) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-/// Whether `CMAC_MOUSE_RAW_THREAD` asks for the thread (read once; never in tests).
+/// Whether `CMAC_MOUSE_RAW_THREAD` asks for the thread (read once; never in tests). Unset: on
+/// except on an AMD card, and on every card with `CMAC_MOUSE_PORT=1` (larp-more-better v0.8.1's
+/// thread is on by default; lane inputa, 2026-12-22).
 pub(super) fn wanted() -> bool {
     if cfg!(test) {
         return false;
     }
     static WANTED: OnceLock<bool> = OnceLock::new();
-    *WANTED.get_or_init(|| cmac_gpu::hwinfo::on_unless_amd("CMAC_MOUSE_RAW_THREAD"))
+    *WANTED.get_or_init(|| {
+        if crate::mousehook::port_on() && std::env::var_os("CMAC_MOUSE_RAW_THREAD").is_none() {
+            tracing::info!("CMAC_MOUSE_RAW_THREAD: on (CMAC_MOUSE_PORT=1)");
+            return true;
+        }
+        cmac_gpu::hwinfo::on_unless_amd("CMAC_MOUSE_RAW_THREAD")
+    })
+}
+
+/// What became of the thread, for the black box (event 661): its state (1 the thread took the
+/// mouse, 2 it failed, the title's window instead), the priority's code (2 HIGHEST, 1
+/// ABOVE_NORMAL), µs from the spawn to its answer, and the failure's words.
+static OUTCOME: OnceLock<(u64, u64, u64, Option<String>)> = OnceLock::new();
+
+/// Event 661's payload words and note: [`OUTCOME`], or 4 (off by switch: the title's window) when
+/// the thread was not asked for; `None` before the mouse was registered.
+pub(super) fn report() -> Option<(u64, u64, u64, Option<String>)> {
+    if !wanted() {
+        return Some((4, 0, 0, None));
+    }
+    OUTCOME.get().cloned()
 }
 
 /// Starts the thread once, where `CMAC_MOUSE_RAW_THREAD` asks; whether it took the mouse's raw
@@ -43,6 +65,13 @@ pub(super) fn ensure_started() -> bool {
     }
     static STARTED: OnceLock<bool> = OnceLock::new();
     *STARTED.get_or_init(start) && active()
+}
+
+/// The thread's priority: the highest with `CMAC_MOUSE_PORT=1` (larp-more-better v0.8.1's
+/// `THREAD_PRIORITY_HIGHEST`), else above normal (vodka's); with the black box's code.
+fn priority() -> (i32, u64) {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    if crate::mousehook::port_on() { (THREAD_PRIORITY_HIGHEST, 2) } else { (THREAD_PRIORITY_ABOVE_NORMAL, 1) }
 }
 
 unsafe extern "system" fn window_proc(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -57,11 +86,17 @@ unsafe extern "system" fn window_proc(hwnd: *mut std::ffi::c_void, msg: u32, wpa
 /// Spawns the thread and waits for it to say whether it registered.
 fn start() -> bool {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    let spawned_at = std::time::Instant::now();
     let spawned = std::thread::Builder::new().name("cmac-raw-mouse".into()).spawn(move || run(&tx));
     let outcome = match spawned {
         Ok(_) => rx.recv_timeout(std::time::Duration::from_millis(500)).unwrap_or_else(|_| Err("no answer within 500 ms".into())),
         Err(e) => Err(format!("no thread: {e}")),
     };
+    let start_us = spawned_at.elapsed().as_micros() as u64;
+    let _ = OUTCOME.set(match &outcome {
+        Ok(()) => (1, priority().1, start_us, None),
+        Err(why) => (2, priority().1, start_us, Some(why.clone())),
+    });
     match outcome {
         Ok(()) => {
             tracing::info!("mouse: raw input on its own thread (cmac-raw-mouse; CMAC_MOUSE_RAW_THREAD=0 turns it off)");
@@ -79,14 +114,15 @@ fn start() -> bool {
 fn run(tx: &std::sync::mpsc::SyncSender<Result<(), String>>) {
     use windows_sys::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
     use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, RegisterClassExW, WNDCLASSEXW,
     };
     // SAFETY: this thread's own priority; it only takes a few small messages, so above normal
-    // keeps reports on time when the processor is busy (vodka's).
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+    // keeps reports on time when the processor is busy (vodka's; the highest with the port,
+    // larp-more-better's).
+    unsafe { SetThreadPriority(GetCurrentThread(), priority().0) };
     let class_name: Vec<u16> = "CmacRawMouseInput\0".encode_utf16().collect();
     // SAFETY: a null name is this executable's module.
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
