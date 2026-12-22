@@ -530,6 +530,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if literal_row_retired() {
         hash.update(b"literal-row-replacement-retired");
     }
+    // (2026-12-22: and larp-amd 4.7.4's seven left out, an AMD card's default: only then, so an
+    // NVIDIA run's identity stays what it was.)
+    if !amd_rt_replace() {
+        hash.update(b"amd-rt-replacements-left-out");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -652,6 +657,11 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     if !native_allowed(hash, stage) {
         return None;
     }
+    // 2026-12-22. larp-amd 4.7.4's seven ray-walking replacements, left out on an AMD card
+    // (see `AMD_LEFT_OUT`; `CMAC_AMD_RT_REPLACE=1` puts them back).
+    if amd_left_out_for(hash, stage, amd_rt_replace()) {
+        return None;
+    }
     // From vodka a3afc7a, v0.6.1: the local-light march retired, only when
     // `CMAC_RETIRE_LOCAL_LIGHT_MARCH` asks (see `LOCAL_LIGHT_MARCH`; off by default, 2026-12-12).
     if retired_for(hash, stage, local_light_march_retired()) {
@@ -704,6 +714,76 @@ fn native_allowed_for(hash: &str, stage: &str, nvidia: bool, switch: Option<&str
         return true;
     }
     nvidia && !switch.is_some_and(off_value)
+}
+
+/// 2026-12-22 (one engine for both makers). The seven ray-walking compute replacements larp-amd
+/// (iceboerg00/larp-amd, GPL-3.0-or-later) amd-4.7.4 (0fc7cf14, 2026-12-15) removed: with them AMD
+/// cards hung or faulted in 3592426e3e9142d8 and b58eb3ca6ee46427 (its issues 1120, 1131, 1150),
+/// and 3592426e3e9142d8 is the "RT hang in 3592..." of Mudskipper's own AMD notes. On an AMD card
+/// the title's own programs, as translated, run in their place; an NVIDIA card keeps them.
+/// `CMAC_AMD_RT_REPLACE=1` (or `on`) puts them back on AMD; `0` leaves them out on any card. The
+/// shader files stay.
+const AMD_LEFT_OUT: [&str; 7] = [
+    "0873f80dd84a3c5c",
+    "32ed072b9f845048",
+    "3592426e3e9142d8",
+    "36f04a4ed0ad1d9b",
+    "b58eb3ca6ee46427",
+    "f22a76fcb967ee59",
+    "f607780aa8e502d0",
+];
+
+/// Whether [`AMD_LEFT_OUT`]'s replacements are used on this card: on unless an AMD card, then
+/// `CMAC_AMD_RT_REPLACE` wins (`crate::hwinfo::on_unless_amd`), read once the host is made.
+fn amd_rt_replace() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if crate::host::host_if_initialized().is_none() {
+        // (Before the host: not cached, so the card the host takes decides.)
+        return crate::hwinfo::switch_on_unless_amd(
+            std::env::var("CMAC_AMD_RT_REPLACE").ok().as_deref(),
+            crate::hwinfo::amd_card,
+        );
+    }
+    *ON.get_or_init(|| {
+        let on = crate::hwinfo::on_unless_amd("CMAC_AMD_RT_REPLACE");
+        if !on {
+            tracing::info!(
+                programs = ?AMD_LEFT_OUT,
+                "shader replacements: larp-amd 4.7.4's seven ray-walking replacements left out, the title's own \
+                 programs run (CMAC_AMD_RT_REPLACE=1 puts them back)"
+            );
+        }
+        on
+    })
+}
+
+/// Whether program `hash` of `stage` is one of [`AMD_LEFT_OUT`] with the replacements off (`use_them`
+/// false): their compute programs only, by the whole hash (2026-12-22).
+fn amd_left_out_for(hash: &str, stage: &str, use_them: bool) -> bool {
+    !use_them && stage == "compute" && AMD_LEFT_OUT.iter().any(|h| h.eq_ignore_ascii_case(hash))
+}
+
+// 2026-12-22. The seven are left out only when the switch says so (an AMD card's default), and
+// only those compute programs; every shipped one has its file.
+#[cfg(test)]
+#[test]
+fn larp_amd_474s_seven_ray_replacements_are_left_out_only_when_off() {
+    for h in AMD_LEFT_OUT {
+        assert!(amd_left_out_for(h, "compute", false), "{h}");
+        assert!(amd_left_out_for(&h.to_ascii_uppercase(), "compute", false), "{h}");
+        assert!(!amd_left_out_for(h, "compute", true), "{h}");
+        assert!(!amd_left_out_for(h, "pixel", false), "{h}");
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../shaders/replace")
+            .join(format!("{h}.compute.hlsl"));
+        assert!(file.is_file(), "{}", file.display());
+    }
+    assert!(!amd_left_out_for(LOCAL_LIGHT_MARCH, "compute", false));
+    // NVIDIA's default (not AMD) keeps them; AMD's leaves them out; a value wins on either.
+    assert!(crate::hwinfo::switch_on_unless_amd(None, || false));
+    assert!(!crate::hwinfo::switch_on_unless_amd(None, || true));
+    assert!(crate::hwinfo::switch_on_unless_amd(Some("1"), || true));
+    assert!(!crate::hwinfo::switch_on_unless_amd(Some("0"), || false));
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3afc7a, v0.6.1 ("Restore nightclub lighting", its
