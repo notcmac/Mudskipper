@@ -5,6 +5,12 @@
 //! `crate::ab::pick("MUD_X")`), so a name the Markdown files give must
 //! appear quoted in at least one Rust file. xtask's own files are left out
 //! of the search: this module's tests name switches of their own.
+//!
+//! Left out of the documents (2026-12-22, when Mudskipper's own AMD engine
+//! and the many switches it read were deleted): the release notes and the
+//! records of that time, history that names switches as they were, and
+//! `nvidia/`, the CMAC Engine's own documents, whose `MUD_*` names are its
+//! twins of the AMD engine's and are checked by its own tree.
 
 use std::collections::BTreeSet;
 
@@ -29,6 +35,13 @@ fn names(text: &str) -> BTreeSet<String> {
     found
 }
 
+/// Markdown files whose switch names are history, not a promise (the
+/// module's list).
+fn history(path: &str) -> bool {
+    const RECORDS: [&str; 2] = ["docs/findings.md", "docs/framegen-plan.md"];
+    path.starts_with("docs/release-notes/") || path.starts_with("nvidia/") || RECORDS.contains(&path)
+}
+
 /// The names of `documented` that no text of `sources` holds in quotes.
 fn unread<'a>(documented: &'a BTreeSet<String>, sources: &[String]) -> Vec<&'a str> {
     documented
@@ -48,7 +61,7 @@ fn documented_switches_are_read() {
     let read = |path: &String| std::fs::read_to_string(root.join(path)).ok();
     let mut documented = BTreeSet::new();
     let mut doc_of = Vec::new();
-    for path in files.iter().filter(|p| p.ends_with(".md")) {
+    for path in files.iter().filter(|p| p.ends_with(".md") && !history(p)) {
         for name in names(&read(path).unwrap_or_default()) {
             doc_of.push((name.clone(), path.clone()));
             documented.insert(name);

@@ -52,8 +52,8 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
-// (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11.)
-use super::choices::{Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
+// (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11, and is back since 2026-12-22.)
+use super::choices::{ANTILAG, Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
@@ -71,38 +71,52 @@ pub(super) struct Cmac {
     // AMD on 2026-12-11: the user, "for amd, remove cmac+ ...".)
 }
 
-/// Whether this run is cmac's: never on an AMD card (2026-12-11, CMAC for
-/// AMD removed), else `MUD_ENGINE` where it names an engine, else any other
-/// card not switched off by `MUD_NV_ENGINE` ([`decide`]).
-pub(super) fn chosen(c: &Choices) -> bool {
-    let settings = c.settings(false);
-    let named = |name: &str| settings.get(name).cloned().or_else(|| std::env::var(name).ok());
-    decide(c.maker, named("MUD_ENGINE").as_deref(), named("MUD_NV_ENGINE").as_deref())
+/// Whether cmac's shaders are prepared in a pass of their own before play,
+/// with the Full, Balanced and Fast choice (2026-12-17): on an NVIDIA RTX
+/// card, and on an AMD card since 2026-12-22 (one engine for both makers).
+/// The pass makes the real host device (`cmac-gpu` `prepare_shader_device`),
+/// so its translations carry the AMD host's workarounds and cache keys, the
+/// same as the game's.
+pub(super) fn prepares_offline(maker: Maker) -> bool {
+    matches!(maker, Maker::NvidiaRtx | Maker::Amd)
 }
 
-/// Whether cmac plays on a card of `maker` with `MUD_ENGINE` as `engine`
-/// and `MUD_NV_ENGINE` as `nv_engine`: never on an AMD card, whatever either
-/// says (2026-12-11: CMAC for AMD removed, the user: "for amd, remove cmac+
-/// ... keep mudskipper"; Home's Engine choice and `MUD_ENGINE=cmac` played it
-/// there before); else `MUD_ENGINE=cmac` plays it, `MUD_ENGINE=mudskipper`
-/// never, and otherwise (unset or another word) every card unless
-/// `MUD_NV_ENGINE=mudskipper`. `MUD_ENGINE` came with Mudskipper(1) (off by
-/// default; merged 2026-12-06, master plan I-D's engine choice); the default
-/// stays the user's routing of 2026-12-06 (Mudskipper(1) still had NVIDIA
-/// RTX alone).
-fn decide(maker: Maker, engine: Option<&str>, nv_engine: Option<&str>) -> bool {
-    let is = |v: Option<&str>, word: &str| v.is_some_and(|v| v.trim().eq_ignore_ascii_case(word));
-    if maker == Maker::Amd {
-        return false;
+/// Why the game cannot start on this PC's AMD card, or `None` where it can
+/// (2026-12-22, one engine for both makers): cmac needs an RDNA 2 or newer
+/// Radeon (RX 6000, 7000, 9000, or a Ryzen's RDNA 2/3 graphics) for its mesh
+/// shaders, enhanced barriers and DirectX 12 Ultimate features, and
+/// Mudskipper's own AMD engine is no longer started in its place.
+pub(super) fn amd_cannot_play(c: &Choices) -> Option<String> {
+    if c.maker != Maker::Amd {
+        return None;
     }
-    // (The engine's old name typed before 2026-12-12 still picks it: `super::legacy`.)
-    if is(engine, "cmac") || engine.is_some_and(super::legacy::is_old_engine) {
-        return true;
-    }
-    if is(engine, "mudskipper") {
-        return false;
-    }
-    !maker.plays_mudskipper() && !is(nv_engine, "mudskipper")
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+    amd_card_refusal(&card)
+}
+
+/// [`amd_cannot_play`] for a card of `name`: refused where the name says it is
+/// older than RDNA 2 (RX 5000 = RDNA 1; RX 400/500, Vega, Radeon VII, R9/R7/R5,
+/// HD; Radeon Pro W5000); any other name, RDNA 2 on or not known, plays, and
+/// cmac itself says what its device lacks.
+fn amd_card_refusal(name: &str) -> Option<String> {
+    let upper = name.to_ascii_uppercase();
+    let rx_digits = upper.find("RX ").map(|at| upper[at + 3..].chars().take_while(char::is_ascii_digit).collect::<String>());
+    let old = match rx_digits.as_deref() {
+        // RX 5300 to 5700 (RDNA 1); RX 460 to 590, 550, 640 (Polaris and older).
+        Some(d) if d.len() == 4 && d.starts_with('5') => true,
+        Some(d) => d.len() == 3,
+        None => false,
+    } || upper.contains("VEGA")
+        || upper.contains("RADEON VII")
+        || upper.contains("PRO W5")
+        || [" R9 ", " R7 ", " R5 ", " HD "].iter().any(|w| format!(" {upper} ").contains(w));
+    old.then(|| {
+        format!(
+            "This AMD card ({name}) is older than RDNA 2: it lacks the mesh shaders and DirectX 12 Ultimate \
+             features the engine needs, so the game cannot start on it. A Radeon RX 6000, RX 7000 or RX 9000 \
+             card (RDNA 2 or newer) is needed."
+        )
+    })
 }
 
 // Seen by the launcher too, for AMD's FidelityFX files it now carries in a
@@ -246,7 +260,7 @@ fn typed(extra: &str) -> BTreeMap<String, String> {
 /// the launcher keeps it (`MUD_DLSS_DIR`, else `dlss` beside the program).
 fn dlss_folder(c: &Choices) -> Option<PathBuf> {
     let named = c.settings(false).get("MUD_DLSS_DIR").cloned().or_else(|| std::env::var("MUD_DLSS_DIR").ok());
-    let dir = named.filter(|v| !v.trim().is_empty()).map(PathBuf::from).or_else(mudskipper_hle::modules::dlss::folder)?;
+    let dir = named.filter(|v| !v.trim().is_empty()).map(PathBuf::from).or_else(crate::launcher::pc::dlss::folder)?;
     dir.join("nvngx_dlss.dll").is_file().then_some(dir)
 }
 
@@ -588,6 +602,8 @@ fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
 mod trial16;
 // 2026-12-18. Settings > Experimental and two Advanced start options.
 pub(super) mod experimental;
+// The test tools' `MUD_` names as cmac's (2026-12-22, one engine).
+mod twins;
 
 /// 2026-12-18. The NVIDIA mode an RTX Play uses when none is named: build
 /// 13d's promoted candidate (`trial16`), the owner's play build on this
@@ -734,7 +750,7 @@ fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
 // active label must not follow the user into an ordinary launch.
 // 2026-12-21: the release's own version in front (the owner: it said 2.1 on 2.1.3).
 pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
-    if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
+    if c.maker != Maker::NvidiaRtx { return None; }
     match trial_mode(c)?.as_str() {
         // (2026-12-18: unnamed, the frame cap is the player's own.)
         "r16-play" if !trial_named(c) => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Play")),
@@ -803,6 +819,24 @@ fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'sta
     Some(previous.to_vec())
 }
 
+/// The frame generator handed to CMAC while frame generation is on, and why: DLSS's where the card runs
+/// it and its DLL is there, else GDFG, Mudskipper's own (an AMD card, an RTX 20 or 30 card, a GTX or
+/// Intel card, no `nvngx_dlssg.dll`). Never FSR's (2026-12-22, the user: "we dont want fsr frame gen it
+/// sucks we only want our frame gen and dlss frame gen"); CMAC_FRAME_GENERATOR=fsr in Extra still names it.
+fn frame_generator(dlss_g: bool, amd: bool, rtx: bool, has_dll: bool) -> (&'static str, &'static str) {
+    if dlss_g {
+        ("dlss", "DLSS frame generation")
+    } else if amd {
+        ("gdfg", "GDFG, our own, on an AMD card")
+    } else if !rtx {
+        ("gdfg", "GDFG, our own: not an NVIDIA RTX card")
+    } else if has_dll {
+        ("gdfg", "GDFG, our own: an RTX 20 or 30 card has no DLSS frame generation")
+    } else {
+        ("gdfg", "GDFG, our own: no nvngx_dlssg.dll")
+    }
+}
+
 fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<String, String>, Vec<String>, Vec<ForMenu>) {
     let mut env = BTreeMap::new();
     let mut said = Vec::new();
@@ -837,8 +871,19 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // DLSS, its frame generation and Reflex on an NVIDIA RTX card only
     // (Mudskipper(1), merged 2026-12-06): an older NVIDIA card or Intel's gets
     // FSR and Reflex off. (An AMD card's FSR version, FSR frame generation and
-    // Anti-Lag 2 went with CMAC for AMD on 2026-12-11.)
+    // Anti-Lag 2 went with CMAC for AMD on 2026-12-11, and are back since
+    // 2026-12-22: one engine for both makers, `amd` below.)
     let rtx = c.maker == Maker::NvidiaRtx;
+    // An AMD card (2026-12-22, as on 2026-12-10): FSR 4 or 3.1 as chosen, GDFG
+    // frame generation (up to 4x; never FSR's), AMD Anti-Lag 2 in
+    // Reflex's place, and device-removed data for the first runs.
+    let amd = c.maker == Maker::Amd;
+    // The PS5 Pro console profile (2026-12-22): named for the run's black box,
+    // which keeps every `CMAC_*` set as a setting; cmac reads nothing of it (its
+    // levels go as Settings > Experimental's, below).
+    if super::window::profiles::pro_active(c) {
+        set("CMAC_CONSOLE_PROFILE", "ps5pro".to_owned(), "the PS5 Pro console profile, for the black box");
+    }
     let dlss = dlss_folder(c).filter(|_| rtx);
     // DLSS and its frame generation as a Series S too (2026-12-06, for 8 GB
     // cards: cmac's guide runs them with its Series S mode; every profile
@@ -863,23 +908,33 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             "Intel XeSS chosen"
         } else if by_dlss {
             "DLSS on an RTX card"
+        } else if amd {
+            "FSR on an AMD card"
         } else if !rtx {
             "FSR: not an NVIDIA RTX card"
         } else {
             "FSR: no DLSS models found"
         },
     );
+    // FSR 4 or FSR 3.1 as chosen on an AMD card (2026-12-22, as 2026-12-10):
+    // cmac's `CMAC_FSR_VERSION` (`cmac-gpu` `fsr.rs`; FSR 4 where the card and
+    // driver have it, else it says so and the runtime's newest runs). Upscaling
+    // by FSR only: XeSS takes no version.
+    if amd && upscales && !by_xess {
+        set("CMAC_FSR_VERSION", if c.fsr4 { "4" } else { "3.1" }.to_owned(), "the FSR version chosen for the AMD card");
+    }
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "CMAC_UPSCALER_SCALE", "the upscaler profile chosen");
     }
-    // NVIDIA: DLSS frame generation, FSR's only where DLSS's model is not
-    // there (the user's rule: DLSS-G on NVIDIA).
+    // NVIDIA: DLSS frame generation, GDFG where DLSS's cannot run (the user's
+    // rule: DLSS-G on NVIDIA; never FSR's, 2026-12-22).
     let generates = c.framegen && upscales;
     to_menu(
         "frame_generation",
         if !generates {
             "off"
         } else {
+            // (Every card to 4x: an AMD card's GDFG goes there too, 2026-12-22.)
             match c.framegen_times {
                 4.. => "4x",
                 3 => "3x",
@@ -898,25 +953,21 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         // against ours. FSR's there.)
         let card_runs_it = this_card_runs_dlss_g();
         let dlss_g = has_dll && card_runs_it;
-        to_menu(
-            "frame_generator",
-            if dlss_g { "dlss" } else { "fsr" },
-            "CMAC_FRAME_GENERATOR",
-            if dlss_g {
-                "DLSS frame generation"
-            } else if !rtx {
-                "FSR's: not an NVIDIA RTX card"
-            } else if has_dll {
-                "FSR's: an RTX 20 or 30 card has no DLSS frame generation"
-            } else {
-                "FSR's: no nvngx_dlssg.dll"
-            },
-        );
+        // (Never FSR's frame generation since 2026-12-22, the user: "we dont want fsr frame gen ... we
+        // only want our frame gen and dlss frame gen": GDFG wherever DLSS's cannot run, [`frame_generator`].)
+        let (generator, why) = frame_generator(dlss_g, amd, rtx, has_dll);
+        to_menu("frame_generator", generator, "CMAC_FRAME_GENERATOR", why);
     }
     // Reflex as chosen on an RTX card (Off, On, On + Boost: a row of its own
     // since 2026-12-08; it was always On); off on any other.
     let reflex = REFLEX[c.reflex.min(REFLEX.len() - 1)].0;
     to_menu("reflex", if rtx { reflex } else { "off" }, "CMAC_REFLEX", if rtx { "NVIDIA Reflex as chosen" } else { "Reflex: not an NVIDIA RTX card" });
+    // AMD Anti-Lag 2 as chosen on an AMD card (2026-12-22, as 2026-12-10):
+    // cmac's F1 row of the same name (`cmac_gpu::antilag`), which stands
+    // aside while frame generation runs.
+    if amd {
+        to_menu("antilag2", ANTILAG[usize::from(c.antilag)].0, "CMAC_ANTILAG2", "AMD Anti-Lag 2 as chosen");
+    }
     // Sharpening of the upscaled picture: cmac's F1 Picture row, by the
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
@@ -1060,6 +1111,16 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // cmac's scrub pass of that day (`cmac-gpu` `light::scrub_after`).
     // `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB=0` in Extra turns it off.
     set("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB", "1".to_owned(), "Darner's scrub of the green specks on leaves and hair");
+    // Device-removed data on an AMD card (2026-12-22, one engine for both
+    // makers): cmac has never been run on the user's AMD card, and the one AMD
+    // run of this tree (an RX 9070 XT, 2026-12-11) lost the card with nothing
+    // naming why. With it a lost card's log line carries the breadcrumbs (the
+    // command each list stopped at, the program in flight) and the page fault
+    // (`cmac-gpu` `host.rs` `removal_data`). `CMAC_D3D12_DRED=0` in Extra turns
+    // it off, `=hw` keeps the runtime's data without cmac's per-draw notes.
+    if amd {
+        set("CMAC_D3D12_DRED", "1".to_owned(), "device-removed data on an AMD card: a lost card names its cause");
+    }
     // The window, which cmac takes at its start from its menu's own file
     // (each with its switch's own words). (Mudskipper(1).)
     let window = if c.borderless { "borderless" } else { "windowed" };
@@ -1108,7 +1169,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         if pins {
             set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
         }
-        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
         let memory_trials = keeps_memory_trials(card);
         for (name, value) in trial {
             // 2026-12-19: vodka 0.8.1's memory layout on every card but a large RTX 50
@@ -1141,6 +1202,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     }
     for (key, value) in experimental::starts(&c.extra) {
         menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Advanced", file: MenuFile::Menu });
+    }
+    // The test scripts' `MUD_` names (`MUD_KEYS`, `MUD_REC_AUTO`,
+    // `MUD_TIME_OF_DAY`, ...) under cmac's names; on an AMD card also the
+    // settings they type (2026-12-22, `twins`). A typed `CMAC_` one wins.
+    for (k, v, why) in twins::of(&c.extra, c.maker) {
+        set(&k, v, why);
     }
     for (k, v) in typed(&c.extra) {
         // 2026-12-17. This picture choice has no engine environment binding.
@@ -1306,7 +1373,7 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
 /// The card the game runs on in MB when it has under 10.5 GB (10,752 MB,
 /// the launcher's line for a small card), else `None`.
 fn small_card_mb() -> Option<u64> {
-    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
+    crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
 }
 
 // (`stream_budget`, the title's streamed memory lowered on the command line
@@ -1549,9 +1616,6 @@ fn written_last(own: &Path) -> BTreeMap<String, String> {
 /// already shares its F1's (read back by `Choices::read`). Whether anything
 /// changed.
 pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
-    if !chosen(c) {
-        return false;
-    }
     let own = home.join("cmac");
     let mut last = written_last(&own);
     if last.is_empty() {
@@ -1614,7 +1678,7 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
 /// In this order: the upscaler before its mode, and both before frame
 /// generation, which needs one. (CMAC for AMD's Anti-Lag 2 and FSR version
 /// went with it on 2026-12-11.)
-const FOLLOWED: [(&str, MenuFile); 17] = [
+const FOLLOWED: [(&str, MenuFile); 18] = [
     ("resolution", MenuFile::Settings),
     ("upscaler", MenuFile::Settings),
     ("upscaler_mode", MenuFile::Settings),
@@ -1624,6 +1688,8 @@ const FOLLOWED: [(&str, MenuFile); 17] = [
     ("frame_generation", MenuFile::Settings),
     ("frame_rate", MenuFile::Settings),
     ("reflex", MenuFile::Settings),
+    // AMD Anti-Lag 2 (back 2026-12-22, one engine for both makers).
+    ("antilag2", MenuFile::Settings),
     ("graphics_preset", MenuFile::Settings),
     ("ray_tracing", MenuFile::Menu),
     ("display_mode", MenuFile::Menu),
@@ -1742,6 +1808,7 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
             _ => false,
         },
         "perf_overlay" => PERF_OVERLAY.iter().position(|p| is(p.1)).map(|at| c.perf_overlay = at).is_some(),
+        "antilag2" => ANTILAG.iter().position(|a| is(a.0)).map(|at| c.antilag = at == 1).is_some(),
         // The optional components' start rows (2026-12-19).
         "xess_fg" => super::choices::XESS_FG.iter().position(|x| is(x.0)).map(|at| c.xess_fg = at).is_some(),
         "fg_backend" => super::choices::FG_BACKEND.iter().position(|b| is(b.0)).map(|at| c.fg_backend = at).is_some(),
@@ -1882,6 +1949,9 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if c.maker == Maker::NvidiaRtx {
         writeln!(out, "engine         CMAC (NVIDIA RTX card): {}", cmac.exe.display())?;
         writeln!(out, "               MUD_NV_ENGINE=mudskipper or MUD_ENGINE=mudskipper plays Mudskipper instead")?;
+    } else if c.maker == Maker::Amd {
+        // (2026-12-22, one engine for both makers.)
+        writeln!(out, "engine         CMAC (AMD card: FSR, FSR frame generation, Anti-Lag 2): {}", cmac.exe.display())?;
     } else {
         let (line, then) = off_nvidia_line();
         tracing::warn!(maker = ?c.maker, "{line}");
@@ -2062,7 +2132,7 @@ fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
         let _ = writeln!(out, "nvidia         shader heap: still the driver's 512 MiB (No was said to Windows' prompt this time)");
         return;
     }
-    let card_mb = mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20);
+    let card_mb = crate::launcher::pc::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20);
     let want = heap_for(card_mb);
     super::window::status(window, "Windows asks once: let Mudskipper raise NVIDIA's shader heap (stops device-lost crashes)");
     let said = match elevated(&cmac.exe, &format!("nv-profile --mb {want}"), window) {
@@ -2217,7 +2287,7 @@ fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, f
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 24));
     let pipelines = own.join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
-    let fast = c.maker == Maker::NvidiaRtx && c.prepare_mode == 2;
+    let fast = prepares_offline(c.maker) && c.prepare_mode == 2;
     let blobs = blob_count(&pipelines);
     let mark_path = pipelines.join(format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, own)));
     let now = Mark::now(cmac, c.maker, listed, blobs);
@@ -2301,7 +2371,7 @@ fn preload(
     // 2026-12-17. Revalidate the chosen profile after Ready Check. When a
     // shader job fails, keep every valid cache entry and allow the ordinary
     // pipeline path to recover. Fast intentionally leaves PSOs to loading.
-    let offline = c.maker == Maker::NvidiaRtx;
+    let offline = prepares_offline(c.maker);
     // 2026-12-19. One countdown for all of it, the work known before it
     // begins (`super::countdown`; ended by the caller, `play` or `warm`).
     let shader_stage = if offline { preparation::shader_stage(cmac, c, own, force) } else { None };
@@ -2584,7 +2654,7 @@ impl Drop for PassRate {
 pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
     // (In cmac's own folder, [`Cmac::own`]; CMAC for AMD's count, 2026-12-11,
     // went with it the same day. `c` is kept for the callers.)
-    if c.maker == Maker::NvidiaRtx && c.prepare_mode == 2 {
+    if prepares_offline(c.maker) && c.prepare_mode == 2 {
         return 0;
     }
     let pipelines = cmac.own(home).join("cache").join("pipelines");
@@ -2957,14 +3027,14 @@ fn last_written(dir: &Path) -> Option<std::time::SystemTime> {
 /// Whether this PC's card runs DLSS frame generation ([`runs_dlss_g`] of its
 /// name); in the tests, as every RTX card did before 2026-12-10.
 pub(super) fn this_card_runs_dlss_g() -> bool {
-    cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| runs_dlss_g(name))
+    cfg!(test) || crate::launcher::pc::pc().card.as_ref().is_none_or(|(_, name, _)| runs_dlss_g(name))
 }
 
 /// Whether the MFG Unlocker does anything on this PC's card: an RTX 20, 30
 /// or 40 (an RTX 50 has DLSS multi-frame generation itself); in the tests,
 /// yes (2026-12-19).
 pub(super) fn this_card_takes_mfg_unlocker() -> bool {
-    cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
+    cfg!(test) || crate::launcher::pc::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
 }
 
 /// The DLSS 5 component this PC's card loads (2026-12-19, the add-ons
@@ -3095,12 +3165,6 @@ fn page_files_most(setting: &str) -> Option<u64> {
         total += most;
     }
     Some(total)
-}
-
-/// Says, in the launcher's own log, why Mudskipper plays on an NVIDIA RTX
-/// card where cmac was to (the run's output is Mudskipper's then).
-pub(super) fn not_found(why: &str) {
-    tracing::warn!(why, "the CMAC engine was not found, Mudskipper plays (MUD_CMAC_EXE names cmac.exe)");
 }
 
 #[cfg(test)]
@@ -3765,7 +3829,7 @@ mod tests {
             let c = Choices { maker: Maker::NvidiaRtx, extra: extra.into(), ..Choices::default() };
             cmac_env(&c, &none, Path::new(""), Path::new("")).0.get("CMAC_REV9").cloned()
         };
-        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
         let own = if keeps_memory_trials(card) { "demand,shadows,lead" } else { PLAY_REV9 };
         assert_eq!(rev9("").as_deref(), Some(own));
         assert!(!PLAY_REV9.contains("shadows"));
@@ -4032,99 +4096,8 @@ mod tests {
         assert_eq!(t["CMAC_TEXTURE_DETAIL"], "1");
     }
 
-    #[test]
-    fn only_an_amd_card_plays_mudskipper() {
-        let c = Choices { maker: Maker::Amd, ..Choices::default() };
-        assert!(!chosen(&c), "an AMD card keeps Mudskipper");
-        for maker in [Maker::NvidiaRtx, Maker::Other] {
-            let c = Choices { maker, ..Choices::default() };
-            assert!(chosen(&c), "{maker:?} plays cmac");
-        }
-        // The cards of the friends' PCs, as their names read.
-        for (vendor, name, cmac) in [
-            (0x10de, "NVIDIA GeForce RTX 4070", true),
-            (0x10de, "NVIDIA GeForce RTX 4070 Laptop GPU", true),
-            (0x10de, "NVIDIA GeForce GTX 1660 SUPER", true),
-            (0x8086, "Intel(R) Arc(TM) A770 Graphics", true),
-            (0x1002, "AMD Radeon RX 9070 XT", false),
-            (0x1002, "AMD Radeon RX 7900 XTX", false),
-        ] {
-            let c = Choices { maker: Maker::of(vendor, name), ..Choices::default() };
-            assert_eq!(chosen(&c), cmac, "{name}");
-        }
-        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        assert!(chosen(&c));
-        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_ENGINE=mudskipper".into(), ..Choices::default() };
-        assert!(!chosen(&c), "switched off");
-    }
-
-    /// An AMD card plays Mudskipper's engine alone (2026-12-11, CMAC for AMD
-    /// removed, the user: "for amd, remove cmac+ ... keep mudskipper"; Home's
-    /// Engine choice played cmac there from 2026-12-10): whatever
-    /// `MUD_ENGINE` or `MUD_NV_ENGINE` says; every other card plays cmac.
-    #[test]
-    fn an_amd_card_plays_mudskipper_alone() {
-        if std::env::var_os("MUD_ENGINE").is_some() || std::env::var_os("MUD_NV_ENGINE").is_some() {
-            return;
-        }
-        assert!(!chosen(&Choices { maker: Maker::Amd, ..Choices::default() }));
-        assert!(!chosen(&Choices { maker: Maker::Amd, extra: "MUD_ENGINE=cmac".into(), ..Choices::default() }));
-        for maker in [Maker::NvidiaRtx, Maker::Other] {
-            assert!(chosen(&Choices { maker, ..Choices::default() }), "{maker:?}");
-        }
-        for (engine, nv) in [(Some("cmac"), None), (None, Some("cmac")), (Some("mudskipper"), None), (None, None)] {
-            assert!(!decide(Maker::Amd, engine, nv), "MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
-        }
-        assert!(!decide(Maker::NvidiaRtx, None, Some("mudskipper")));
-    }
-
-    #[test]
-    fn mud_engine_picks_the_engine_on_any_card() {
-        use Maker::{Amd, NvidiaRtx, Other};
-        // (maker, MUD_ENGINE, MUD_NV_ENGINE) -> cmac plays
-        let cases = [
-            // Unset: as before, cmac on every card but an AMD one (the
-            // user's routing of 2026-12-06).
-            (Amd, None, None, false),
-            (Other, None, None, true),
-            (Other, None, Some("mudskipper"), false),
-            (NvidiaRtx, None, None, true),
-            (Amd, None, Some("mudskipper"), false),
-            (NvidiaRtx, None, Some("mudskipper"), false),
-            (NvidiaRtx, None, Some("cmac"), true),
-            // MUD_ENGINE=cmac: cmac on any card but an AMD one (never there
-            // since 2026-12-11, CMAC for AMD removed), over MUD_NV_ENGINE.
-            (Amd, Some("cmac"), None, false),
-            (Other, Some(" CMAC "), None, true),
-            (NvidiaRtx, Some("cmac"), None, true),
-            (NvidiaRtx, Some("cmac"), Some("mudskipper"), true),
-            (Amd, Some("cmac"), Some("mudskipper"), false),
-            // MUD_ENGINE=mudskipper: Mudskipper on any card.
-            (NvidiaRtx, Some("mudskipper"), None, false),
-            (NvidiaRtx, Some("Mudskipper"), Some("cmac"), false),
-            (Amd, Some("mudskipper"), None, false),
-            (Other, Some("mudskipper"), None, false),
-            // Another word: as unset.
-            (NvidiaRtx, Some("junk"), None, true),
-            (Amd, Some(""), None, false),
-            (NvidiaRtx, Some("junk"), Some("mudskipper"), false),
-        ];
-        for (maker, engine, nv, cmac) in cases {
-            assert_eq!(decide(maker, engine, nv), cmac, "{maker:?} MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
-        }
-        // Typed in the launcher's own settings. (An AMD card's
-        // `MUD_ENGINE=cmac` plays Mudskipper since 2026-12-11.)
-        if std::env::var_os("MUD_ENGINE").is_none() && std::env::var_os("MUD_NV_ENGINE").is_none() {
-            let c = Choices { maker: Other, extra: "MUD_ENGINE=cmac".into(), ..Choices::default() };
-            assert!(chosen(&c));
-            let c = Choices { maker: NvidiaRtx, extra: "MUD_ENGINE=mudskipper".into(), ..Choices::default() };
-            assert!(!chosen(&c));
-        }
-    }
-
-    /// Cmac on a card not NVIDIA RTX gets FSR and no Reflex. (Still for both
-    /// makers: `cmac_env` is the same whatever plays it; an AMD card never
-    /// starts cmac since 2026-12-11.)
+    /// Cmac on a card not NVIDIA RTX gets FSR and no Reflex. (An AMD card
+    /// plays cmac again since 2026-12-22.)
     #[test]
     fn cmac_on_an_amd_card_gets_fsr_and_no_reflex() {
         let dir = std::env::temp_dir();
@@ -4136,7 +4109,7 @@ mod tests {
             let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
             let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.as_str());
             assert_eq!(value("upscaler"), Some("fsr"), "{maker:?}");
-            assert_eq!(value("frame_generator"), Some("fsr"), "{maker:?}");
+            assert_eq!(value("frame_generator"), Some("gdfg"), "{maker:?}: never FSR's frame generation");
             assert_eq!(value("reflex"), Some("off"), "{maker:?}");
             assert!(!env.contains_key("CMAC_DLSS_PATH"), "{maker:?}");
         }
@@ -4151,18 +4124,92 @@ mod tests {
         assert!(line.contains("not NVIDIA RTX") && then.contains("MUD_ENGINE=mudskipper"));
     }
 
-    /// Cmac hands over no FSR version and no Anti-Lag 2 on any card: both
-    /// were CMAC for AMD's, which went on 2026-12-11 (its own test,
-    /// `cmac_on_an_amd_card_gets_its_fsr_version_and_anti_lag`, with it).
+    /// 2026-12-22. The PS5 Pro's levels reach cmac's settings file on an AMD card as on
+    /// an NVIDIA one, last of their keys, and the run's black box is told the profile.
     #[test]
-    fn cmac_hands_over_no_fsr_version_or_anti_lag() {
+    fn the_ps5_pro_reaches_cmac_on_both_makers() {
         let dir = std::env::temp_dir();
         let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
-        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
-            let mut c = Choices { maker, fsr: 2, ..Choices::default() };
+        let mut pro = String::new();
+        for (k, v) in super::super::window::profiles::PRO {
+            pro.push_str(&format!("ini.{k}={v}; "));
+        }
+        for maker in [Maker::Amd, Maker::NvidiaRtx] {
+            let c = Choices { maker, series_s: false, extra: pro.clone(), ..Choices::default() };
+            let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            for (k, v) in super::super::window::profiles::PRO {
+                let last = menu.iter().rev().find(|m| m.key == k && m.file == MenuFile::Settings).map(|m| m.value.as_str());
+                assert_eq!(last, Some(v), "{maker:?}: {k}");
+            }
+            assert_eq!(env.get("CMAC_CONSOLE_PROFILE").map(String::as_str), Some("ps5pro"), "{maker:?}");
+            let plain = Choices { maker, ..Choices::default() };
+            assert!(!cmac_env(&plain, &cmac, &dir, &dir.join("fsr")).0.contains_key("CMAC_CONSOLE_PROFILE"), "{maker:?}");
+        }
+    }
+
+    /// 2026-12-22. Cmac on an AMD card gets the FSR version chosen (4 or
+    /// 3.1, upscaling by FSR only), GDFG frame generation up to 4x, the Anti-Lag 2
+    /// row as chosen and device-removed data; an NVIDIA card or another maker's
+    /// gets none of them (one engine for both makers).
+    #[test]
+    fn only_an_amd_card_gets_its_fsr_version_anti_lag_and_dred() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            let mut c = Choices { maker, fsr: 2, antilag: true, framegen: true, ..Choices::default() };
             c.extra.clear();
-            let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
             assert!(menu.iter().all(|m| m.key != "fsr_version" && m.key != "antilag2"), "{maker:?}");
+            assert!(!env.contains_key("CMAC_FSR_VERSION") && !env.contains_key("CMAC_D3D12_DRED"), "{maker:?}");
+        }
+        for (fsr4, antilag, version, row) in [(true, true, "4", "on"), (false, false, "3.1", "off")] {
+            let mut c = Choices { maker: Maker::Amd, fsr: 2, fsr4, antilag, framegen: true, framegen_times: 4, ..Choices::default() };
+            c.extra.clear();
+            c.xess_sr = false;
+            let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| (m.value.as_str(), m.switch));
+            assert_eq!(env.get("CMAC_FSR_VERSION").map(String::as_str), Some(version));
+            assert_eq!(value("antilag2"), Some((row, "CMAC_ANTILAG2")));
+            assert_eq!(value("frame_generation").map(|v| v.0), Some("4x"), "GDFG goes to 4x");
+            assert_eq!(value("frame_generator").map(|v| v.0), Some("gdfg"));
+            assert_eq!(value("reflex").map(|v| v.0), Some("off"));
+            assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some("1"));
+            assert!(!env.contains_key("CMAC_DLSS_PATH"));
+        }
+        // Not upscaling: no FSR version.
+        let mut c = Choices { maker: Maker::Amd, fsr: 0, ..Choices::default() };
+        c.extra.clear();
+        let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+        assert!(!env.contains_key("CMAC_FSR_VERSION"));
+    }
+
+    /// 2026-12-22 (the user): DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's
+    /// nowhere.
+    #[test]
+    fn the_frame_generator_is_dlss_or_gdfg_never_fsr() {
+        for amd in [false, true] {
+            for rtx in [false, true] {
+                for has_dll in [false, true] {
+                    assert_eq!(frame_generator(true, amd, rtx, has_dll).0, "dlss");
+                    assert_eq!(frame_generator(false, amd, rtx, has_dll).0, "gdfg");
+                }
+            }
+        }
+        assert!(frame_generator(false, true, false, false).1.contains("AMD"));
+    }
+
+    /// 2026-12-22. An AMD card older than RDNA 2 is refused at Play by its
+    /// name; RDNA 2 on, and names not known, play.
+    #[test]
+    fn an_amd_card_older_than_rdna_2_is_refused() {
+        for name in ["AMD Radeon RX 5700 XT", "Radeon RX 580", "Radeon RX Vega 64", "AMD Radeon R9 390", "AMD Radeon HD 7970"] {
+            assert!(amd_card_refusal(name).is_some_and(|why| why.contains(name)), "{name}");
+        }
+        for name in ["AMD Radeon RX 6800", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT", "AMD Radeon RX 6500 XT", "AMD Radeon(TM) Graphics", "AMD Radeon 780M", ""] {
+            assert_eq!(amd_card_refusal(name), None, "{name}");
+        }
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            assert_eq!(amd_cannot_play(&Choices { maker, ..Choices::default() }), None, "{maker:?}");
         }
     }
 

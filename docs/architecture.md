@@ -1,99 +1,46 @@
 # Architecture
 
+Since 2026-12-22 Mudskipper has one engine: the CMAC Engine (`nvidia/cmac`),
+which plays on NVIDIA RTX and AMD Radeon (RDNA 2 and newer) cards alike.
+Mudskipper's own AMD engine (its loader, runtime services, shader translator
+and D3D12 back end, `crates/mudskipper-{pe,loader,hle,gpu,shader,formats,
+pipeline,game,deflate}`) was deleted then; it is in the history before that
+date.
+
 ```
- user's files (outside repo)             Mudskipper
- ───────────────────────────             ─────────────────────────────────────────
- game assets ──────────────────────────► mudskipper-pipeline + mudskipper-game
-                                         (mudskipper-formats, mudskipper-shader)
-                                                    │
-                                                    ▼
-                                         cache_dir: converted data
-                                                    │
- game executable ─► mudskipper-loader ────► title code (native x86-64)
-                    prepare, map, bind      │ imports
-                                            ▼
-                                         mudskipper-hle ── host Windows (shared APIs)
-                                            │ D3D12.X
-                                            ▼
-                                         mudskipper-gpu ─► host D3D12
-                                            │ shaders at pipeline creation
-                                            ▼
-                                         mudskipper-shader ◄─► cache_dir
+ mudskipper.exe (apps/mudskipper)                 cmac.exe (nvidia/cmac)
+ ────────────────────────────────                 ──────────────────────
+ launcher: card and PC checks, settings,  ──────► the engine: loader, runtime
+ profiles, saves, mods, Ready Check,      starts  services, shader translation,
+ shader preparation, updates              it      D3D12 back end, DLSS / FSR
+        │                                                │
+        └──────── shared crates (crates/) ───────────────┘
+                  mudskipper-menu       the F1 menu and the launcher's widgets
+                  mudskipper-blackbox   the black box: events, detectors, report
+                  mudskipper-core       config, asset-policy guard, logging (launcher)
 ```
 
-Shaders are translated when the title creates a pipeline, from the bytes it
-passes, wherever it loaded them from (executable, archive, memory).
-Converting them ahead of time from files is only a warm-up.
+| Part | Role |
+|------|------|
+| `apps/mudskipper` | the launcher, and the commands `config`, `doctor`, `packs`, `zip-logs`, `observe`, `report` |
+| `crates/mudskipper-core` | config, asset-policy guard, logging, the display language |
+| `crates/mudskipper-menu` | the menus both the launcher and cmac draw (cmac takes it by path) |
+| `crates/mudskipper-blackbox` | the black box (cmac takes it by path) |
+| `nvidia/cmac` | the CMAC Engine, its own Cargo workspace |
+| `xtask` | asset-policy check, git hooks, the documented-switches test, engine names |
 
-## Crates
+`mudskipper.exe` carries cmac, NVIDIA's DLSS files, AMD's FidelityFX files and
+the VISE kit as compressed packs (`apps/mudskipper/build.rs`), and unpacks
+them under `%LOCALAPPDATA%\mudskipper` the first time it needs them
+(`apps/mudskipper/src/launcher/cmac/pack.rs`). `mudskipper packs --require
+cmac,fsr` is the release check that both packs every card needs are inside.
 
-| Crate | Role |
-|-------|------|
-| `mudskipper-core` | config, asset-policy guard, logging |
-| `mudskipper-pe` | read-only PE32+ and import-library analysis |
-| `mudskipper-loader` | prepare, map, bind and start the title image |
-| `mudskipper-hle` | console API implementations, host pass-through policy |
-| `mudskipper-gpu` | D3D12.X objects, command lists and GPU memory → host D3D12 |
-| `mudskipper-shader` | Xbox shader containers → host shaders |
-| `mudskipper-formats` | the GPU's texture layouts (sizes, tiling, detiling), BCPack, audio codecs |
-| `mudskipper-pipeline` | converter trait, content-addressed cache |
-| `mudskipper-game` | the title-specific formats, build identities, hooks |
-| `apps/mudskipper` | command-line front end |
-| `xtask` | asset-policy check, git hooks |
-| `tests/fixtures/hle-probe` | a stand-in "title" (our own code) for loader tests |
+The launcher reads the PC itself (`apps/mudskipper/src/launcher/pc.rs`,
+ported from Mudskipper's AMD engine: the card through DXGI in the order cmac
+picks it, the processor, the memory, what else holds video memory), refuses
+an AMD card older than RDNA 2 in plain words, and otherwise starts cmac with
+the settings chosen for the card.
 
-Everything except `mudskipper-game` is platform-level and can be tested with
-any Xbox Series title.
-
-## Import resolution
-
-For every `dll!function` the title imports, in order:
-
-1. our implementation in `mudskipper-hle::modules` (always wins);
-2. the host's own function, if `HostPolicy` allows that DLL;
-3. an export of a DLL the title ships beside its executable, mapped like
-   the executable (only DLLs neither of the above serves);
-4. a generated stub that names the import when called (`--unimplemented
-   trap` breaks into the debugger and aborts; `zero` logs once and returns 0).
-
-`LoadLibrary*` of a console-only DLL we implement (e.g. `xgameruntime.dll`)
-returns a pseudo handle; `GetProcAddress` on it finds our functions.
-`LoadLibrary*` of a title DLL returns its mapped image, mapping it first if
-nothing imports it. By name, as by import, a title gets only host DLLs
-`HostPolicy` passes through, and `GetProcAddress` on one returns our
-override where import binding would.
-`QueryApiImpl` hands out our runtime objects by provider and interface id
-(`mudskipper-hle::modules::xgameruntime` lists the areas); online areas answer
-as an offline console. Game saves are files under `MUD_DATA_DIR`.
-
-Title storage is a drive on the console, and titles build paths on that.
-`mudskipper-hle::modules::files` binds every path-taking title import
-(kernel32 and the C/C++ runtime) and rewrites paths on a virtual drive to
-the host folder behind it; persistent local storage is one such drive over
-a folder under `MUD_DATA_DIR`. Other paths reach the host unchanged.
-
-An exe's code reaches its static TLS as slot 0; mapped as a DLL it gets
-another slot, so the loader redirects those loads (`mudskipper-loader::tls`).
-`mudskipper run --execute` installs a crash reporter that names faults as
-`module+rva` and unwinds the faulting thread's stack
-(`mudskipper-loader::crash`).
-
-`mudskipper census` shows this classification without running anything (it
-does not map title DLLs; `mudskipper run` without `--execute` does).
-
-## Shaders
-
-`mudskipper_shader::ir::build` turns a native program into SSA, one
-instruction per machine instruction. `mudskipper_shader::structure` then
-removes EXEC: lane masks become per-lane booleans, wave-wide mask tests
-become per-lane branches, and vector instructions keep a guard only where
-a lane can reach them with its EXEC bit clear. `mudskipper_shader::resource`
-traces each descriptor and scalar memory address to the root parameter it
-comes from (table, heap, root descriptor or constant). A descriptor a
-waterfall loop reads from the first lane (`v_readfirstlane_b32`) is traced
-to the per-lane load or choice that gives each lane its own (a mask's
-`v_cndmask_b32`, or an if/else whose arms each set it: traced on the paths
-the lanes take, from structurisation), and accessed with a non-uniform heap
-index in one pass. `mudskipper translate`
-runs every shader it finds (containers, SGD5 files) through these and
-lists what they cannot handle yet.
+cmac also takes two of the launcher's files by `#[path]`
+(`apps/mudskipper/src/identity.rs` and `vise.rs`) and reads `locales/`: they
+stay where they are.

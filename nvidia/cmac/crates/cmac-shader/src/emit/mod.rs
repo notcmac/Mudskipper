@@ -141,6 +141,15 @@ mod tail_tests;
 mod threading;
 pub mod validator;
 mod wave;
+// cmac-key:added-begin
+// 2026-12-22. An AMD card's second try with 32-lane forms (`CMAC_WAVE32_RETRY`), ported from
+// upstream LarpCity's AMD release (larp-amd, GPL-3.0-or-later) as vodka 0.7.7 carries it.
+mod wave32_retry;
+pub use wave32_retry::{
+    SWITCH as WAVE32_RETRY_SWITCH, Wave32Retry, Wave32RetryCounts, armed as wave32_retry_armed, counts as wave32_retry_counts,
+    key as wave32_retry_key, set_note as set_wave32_retry_note,
+};
+// cmac-key:added-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
@@ -388,8 +397,34 @@ pub fn shader_opt() -> u32 {
     if let Some(passes) = TEST_SHADER_OPT.get() {
         return passes;
     }
-    static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("CMAC_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| passes_for_host(std::env::var("CMAC_SHADER_OPT").ok().as_deref(), lower::host_is_amd()))
+}
+
+/// [`shader_opt`]'s value, read once. Module-level so that [`shader_opt_read`] can tell whether it
+/// was read before the host said what card it is (2026-12-22).
+static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// Whether [`shader_opt`] has been read in this process: the host logs it after
+/// [`lower::set_host_amd`], and on an AMD card a read before that would have taken the NVIDIA
+/// default (2026-12-22).
+pub fn shader_opt_read() -> bool {
+    PASSES.get().is_some()
+}
+
+/// The passes an AMD host runs with `CMAC_SHADER_OPT` unset: upstream LarpCity's AMD release set,
+/// `DEAD` to `FIXED` (`0x7f`), without vodka's later passes, which were never run on an AMD card
+/// (the launcher's 2026-12-11 "AMD mode" forced the same value). 2026-12-22, one engine for both
+/// makers: an AMD card plays cmac. `CMAC_SHADER_OPT` still names any set.
+pub const AMD_SHADER_OPT: u32 = 0x7f;
+
+/// [`shader_opt`]'s value for `CMAC_SHADER_OPT` as `value` on a host that is AMD's or not
+/// (`amd`): [`AMD_SHADER_OPT`] on an AMD host with the switch unset or blank, else
+/// [`parse_shader_opt`]'s.
+fn passes_for_host(value: Option<&str>, amd: bool) -> u32 {
+    if amd && value.is_none_or(|v| v.trim().is_empty()) {
+        return AMD_SHADER_OPT;
+    }
+    parse_shader_opt(value)
 }
 
 #[cfg(test)]
@@ -551,6 +586,26 @@ fn the_inexact_bits_are_off_unless_asked() {
     ];
     assert!(bits.iter().all(|b| b.count_ones() == 1));
     assert_eq!(bits.iter().fold(0, |all, b| all | b).count_ones() as usize, bits.len());
+}
+
+/// 2026-12-22. An AMD host takes upstream's AMD set (`0x7f`) with `CMAC_SHADER_OPT` unset or
+/// blank; a named value wins on any host, and an NVIDIA host keeps its default.
+#[cfg(test)]
+#[test]
+fn an_amd_host_defaults_to_upstreams_amd_passes() {
+    assert_eq!(passes_for_host(None, true), 0x7f);
+    assert_eq!(passes_for_host(Some("  "), true), 0x7f);
+    assert_eq!(AMD_SHADER_OPT, bitcode::opt::DEAD
+        | bitcode::opt::FOLD
+        | bitcode::opt::REUSE
+        | bitcode::opt::FACTS
+        | bitcode::opt::LOADS
+        | bitcode::opt::FIRST
+        | bitcode::opt::FIXED);
+    assert_eq!(passes_for_host(None, false), parse_shader_opt(None));
+    assert_eq!(passes_for_host(Some("0x5fff3cff"), true), 0x5fff_3cff);
+    assert_eq!(passes_for_host(Some("rev9"), true), parse_shader_opt(Some("rev9")));
+    assert_eq!(passes_for_host(Some("0"), true), 0);
 }
 
 /// The switch for vodka's sampler waterfall collapse: on unless `CMAC_SHADER_OPT` leaves its
@@ -751,6 +806,13 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    // cmac-key:added-begin
+    // 2026-12-22. On an AMD card of 64-lane waves, a program the 64-lane forms do not translate
+    // is translated once more with the 32-lane forms ([`wave32_retry`], `CMAC_WAVE32_RETRY`).
+    if wave32_retry::takes(container) {
+        return wave32_retry::translate(container, translate);
+    }
+    // cmac-key:added-end
     let _zone = cmac_tracy::zone!("shader: translate");
     let c = Container::parse(container)?;
     let mut native = translated_program(&c)?;

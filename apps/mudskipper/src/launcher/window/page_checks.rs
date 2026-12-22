@@ -91,7 +91,7 @@ fn shown(c: &Choices) -> Report {
 /// recommendation goes by the card, not its memory alone).
 #[cfg(not(test))]
 fn card() -> (String, Option<u64>) {
-    mudskipper_hle::maker::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
+    crate::launcher::pc::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
 }
 
 #[cfg(test)]

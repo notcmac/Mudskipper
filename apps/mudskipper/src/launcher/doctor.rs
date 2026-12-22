@@ -82,7 +82,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         _ => {}
     }
     if let Some(memory) = card.map(|(_, _, m)| m).filter(|&m| m < SMALL_CARD) {
-        let gb = mudskipper_hle::maker::gigabytes(memory);
+        let gb = crate::launcher::pc::gigabytes(memory);
         let lines = height(c.output_in_effect());
         if lines > 1080 && !c.series_s {
             found.push(Finding {
@@ -111,7 +111,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         // Cmac's levels are checked against the plan; an AMD card is told
         // as before, ray tracing being on or off there.
         let plan = super::memory::plan(c, memory >> 20, 0);
-        if c.ray_tracing && (c.plays_mudskipper() || plan.rt_fits == 0) {
+        if c.ray_tracing && plan.rt_fits == 0 {
             found.push(Finding {
                 key: "ray_tracing",
                 issue: format!(
@@ -318,14 +318,11 @@ pub(super) fn system_checks(c: &Choices) -> bool {
 /// `lines`, on Mudskipper's engine (an AMD card) or cmac's: from play logs
 /// (an RX 9070 XT at 4K, FSR Performance: 11-12 GB in use; cmac keeps less
 /// with its streaming budget). Rough, for [`sharing`] only.
-fn needs_mb(lines: u32, mudskipper: bool) -> u64 {
-    match (lines, mudskipper) {
-        (2160.., true) => 12_000,
-        (1440.., true) => 10_000,
-        (_, true) => 8_500,
-        (2160.., false) => 10_000,
-        (1440.., false) => 8_000,
-        (_, false) => 6_000,
+fn needs_mb(lines: u32) -> u64 {
+    match lines {
+        2160.. => 10_000,
+        1440.. => 8_000,
+        _ => 6_000,
     }
 }
 
@@ -350,7 +347,7 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
         users.iter().filter(|(who, b)| *b >= 256 * MB && !who.starts_with("pid ") && !ours(who)).collect();
     let total: u64 = named.iter().map(|(_, b)| b).sum();
     let left = (memory / MB).saturating_sub(total / MB).saturating_sub(800);
-    let need = needs_mb(height(c.output_in_effect()), c.plays_mudskipper());
+    let need = needs_mb(height(c.output_in_effect()));
     // S1.3d (2026-12-06): also against the tier's aim, where asked for.
     let past = sharing_aim(c) && past_the_aim(c, memory / MB, total / MB);
     if !past && (total < 768 * MB || (total < 3072 * MB && left >= need)) {
@@ -680,15 +677,17 @@ mod tests {
     #[test]
     fn other_programs_that_push_the_choices_past_the_aim_are_told() {
         use crate::launcher::choices::Maker;
-        // An AMD card of 16 GB at 4K fits the aim with the card to itself
-        // (12 GB of 12.1); 1 GB held by others puts it past.
+        // 2026-12-22. An AMD card on cmac's plan (one engine for both makers):
+        // 8 GB at 1080p fits the aim with the card to itself; 1 GB held by
+        // others puts it past. 16 GB at 4K has room for that 1 GB.
         let amd = Choices { maker: Maker::Amd, output: 3, ray_tracing: false, ..Choices::default() };
-        assert!(past_the_aim(&amd, 16_303, 1_024));
-        assert!(!past_the_aim(&amd, 16_303, 0), "nothing held");
-        // An 8 GB card at 1080p does not fit with nothing held: the others
-        // are not what stands in the way (`before_play` tells that one).
         let small = Choices { output: 1, ..amd.clone() };
-        assert!(!past_the_aim(&small, 8_176, 1_024));
+        assert!(past_the_aim(&small, 8_176, 1_024));
+        assert!(!past_the_aim(&small, 8_176, 0), "nothing held");
+        assert!(!past_the_aim(&amd, 16_303, 1_024), "room enough");
+        // A 6 GB card at 1080p does not fit with nothing held: the others
+        // are not what stands in the way (`before_play` tells that one).
+        assert!(!past_the_aim(&small, 6_144, 1_024));
         // Without the switch the old rule holds: 1 GB of others is not told.
         let users = [("Discord.exe".to_owned(), 1u64 << 30)];
         if !sharing_aim(&amd) {

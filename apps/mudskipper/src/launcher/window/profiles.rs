@@ -68,7 +68,7 @@ const CUSTOM: usize = CHOICES.len() - 1;
 /// these of the title's own levels, handed to cmac's `settings.ini` as the
 /// Experimental group's are (`ini.<key>`). By cmac's names for vodka's keys;
 /// where cmac plays only.
-pub(super) const PRO: [(&str, &str); 45] = [
+pub(in crate::launcher) const PRO: [(&str, &str); 45] = [
     ("bvh_quality", "ultra"),
     ("rt_directional_shadows", "low"),
     ("rt_lod_light_shadows", "on"),
@@ -123,8 +123,8 @@ fn pro_key(key: &str) -> String {
 /// Whether the PS5 Pro profile is in use: the Series X where cmac plays
 /// with most of [`PRO`]'s levels (vodka's majority: a Pro with a level or
 /// two changed by hand is still the Pro).
-pub(super) fn pro_active(c: &Choices) -> bool {
-    !c.series_s && cmac::chosen(c) && PRO.iter().filter(|(k, v)| extra(c, &pro_key(k)) == Some(*v)).count() * 2 > PRO.len()
+pub(in crate::launcher) fn pro_active(c: &Choices) -> bool {
+    !c.series_s && PRO.iter().filter(|(k, v)| extra(c, &pro_key(k)) == Some(*v)).count() * 2 > PRO.len()
 }
 
 /// The Console row's choice `at`: Series X, Series S, or (where cmac plays)
@@ -133,7 +133,7 @@ pub(super) fn pro_active(c: &Choices) -> bool {
 pub(super) fn console(c: &mut Choices, at: usize) {
     let was = pro_active(c);
     c.series_s = at == 1;
-    if at == 2 && cmac::chosen(c) {
+    if at == 2 {
         for (k, v) in PRO {
             set(c, &pro_key(k), v);
         }
@@ -217,7 +217,6 @@ fn preset(c: &mut Choices, index: usize) {
 }
 
 fn vodka_preset(c: &mut Choices, index: usize) {
-    let nv = cmac::chosen(c);
     let index = index.min(3);
     c.fsr = [3, 2, 1, 1][index];
     c.framegen = true;
@@ -226,23 +225,19 @@ fn vodka_preset(c: &mut Choices, index: usize) {
     if c.dlss {
         c.reflex = 1;
     }
-    if nv {
-        for (name, values) in [
-            ("CMAC_TEXTURE_DETAIL", ["1", "", "", ""]),
-            ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", ""]),
-            ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", ""]),
-            ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", ""]),
-        ] {
-            set(c, name, values[index]);
-        }
-        // 2026-12-21, the owner: Max FPS, Performance and Balanced take the CMAC profile's
-        // lighter levels of the game's own settings ([`lighter`]); Quality the game's own,
-        // as vodka's.
-        for (key, value) in lighter() {
-            set(c, key, if index < 3 { value } else { "" });
-        }
-    } else if index == 0 {
-        c.graphics = 1;
+    for (name, values) in [
+        ("CMAC_TEXTURE_DETAIL", ["1", "", "", ""]),
+        ("CMAC_DRAW_SCALE", ["0.5", "0.7", "0.8", ""]),
+        ("CMAC_CROWD_DENSITY", ["0.4", "0.5", "0.75", ""]),
+        ("CMAC_TRAFFIC_DENSITY", ["0.4", "0.5", "0.75", ""]),
+    ] {
+        set(c, name, values[index]);
+    }
+    // 2026-12-21, the owner: Max FPS, Performance and Balanced take the CMAC profile's
+    // lighter levels of the game's own settings ([`lighter`]); Quality the game's own,
+    // as vodka's.
+    for (key, value) in lighter() {
+        set(c, key, if index < 3 { value } else { "" });
     }
 }
 
@@ -259,9 +254,6 @@ fn lighter() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// settings at its lighter level where `c` has none chosen, where cmac plays. Whether any
 /// was set.
 fn with_lighter(c: &mut Choices) -> bool {
-    if !cmac::chosen(c) {
-        return false;
-    }
     let mut any = false;
     for (key, value) in lighter() {
         if extra(c, key).is_none() {
@@ -361,7 +353,7 @@ impl Picture {
             overrides: KEYS.map(|k| index(c, k)),
             cap: c.cap.clone(),
             draw: Some(c.draw),
-            ini: cmac::chosen(c).then(|| {
+            ini: Some({
                 cmac::experimental::chosen(&c.extra).into_iter().filter(|(k, _)| carried().any(|f| f.key == *k)).collect()
             }),
         }
@@ -400,20 +392,18 @@ impl Picture {
         c.antilag = anti != 0;
         c.cap.clone_from(&self.cap);
         c.draw = self.draw.unwrap_or(c.draw);
-        if cmac::chosen(c) {
-            for (key, n) in KEYS.into_iter().zip(self.overrides) {
-                // (A value typed by hand that no row offers has no place of its
-                // own: it stays while the profile has the same.)
-                if index(c, key) != n {
-                    set(c, key, options(key)[n]);
-                }
+        for (key, n) in KEYS.into_iter().zip(self.overrides) {
+            // (A value typed by hand that no row offers has no place of its
+            // own: it stays while the profile has the same.)
+            if index(c, key) != n {
+                set(c, key, options(key)[n]);
             }
-            if let Some(ini) = &self.ini {
-                for f in carried() {
-                    let kept = ini.iter().find(|(k, _)| *k == f.key).map_or("", |(_, v)| v);
-                    if extra(c, &pro_key(f.key)).unwrap_or("") != kept {
-                        set(c, &pro_key(f.key), kept);
-                    }
+        }
+        if let Some(ini) = &self.ini {
+            for f in carried() {
+                let kept = ini.iter().find(|(k, _)| *k == f.key).map_or("", |(_, v)| v);
+                if extra(c, &pro_key(f.key)).unwrap_or("") != kept {
+                    set(c, &pro_key(f.key), kept);
                 }
             }
         }
@@ -857,8 +847,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     let profiles = root.join("profiles");
     match a {
         Action::Rebuild => {
-            if cmac::chosen(&c)
-                && whole(Path::new(&c.exe))
+            if whole(Path::new(&c.exe))
                 && yes(window, t("launcher.hub.rebuild"))
             {
                 cmac::request_reprepare();
@@ -914,7 +903,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             preset(&mut c, index);
         }
         Action::Trim => {
-            let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
+            let card = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
             let Some(trimmed) = card.and_then(|card| super::super::memory::trim(&c, card)) else { return Ok(()) };
             keep_for_undo(&c);
             c = trimmed;
@@ -1115,8 +1104,9 @@ mod tests {
         assert_eq!(extra(&q, "ini.mirror_quality"), Some("high"));
         assert_eq!(extra(&q, "ini.water_simulation_quality"), Some("medium"));
         assert!(!with_lighter(&mut q), "all set: nothing more");
-        let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        assert!(!with_lighter(&mut amd), "Mudskipper's engine has no such settings");
+        // 2026-12-22. An AMD card plays cmac too (one engine for both makers).
+        let mut amd = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
+        assert!(with_lighter(&mut amd), "cmac's lighter levels on an AMD card too");
         // The CMAC profile's are full, a level down of before taken out (2026-12-21).
         let mut full = c.clone();
         preset(&mut full, 0);
@@ -1129,9 +1119,12 @@ mod tests {
             preset(&mut c, n);
             assert_eq!(selected(&list, &c), n, "preset {n}");
         }
+        // 2026-12-22. Max FPS on an AMD card is cmac's, as on any other (the
+        // game's Medium levels were Mudskipper's engine's).
         let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
         preset(&mut amd, 1);
-        assert_eq!(amd.graphics, 1);
+        assert_eq!(extra(&amd, "CMAC_DRAW_SCALE"), Some("0.5"));
+        assert!(!amd.dlss);
         assert_eq!(selected(&list, &amd), 1);
     }
 
@@ -1165,9 +1158,6 @@ mod tests {
     #[test]
     fn profiles_are_edited_in_place_and_carry_the_experimental_levels() {
         let mut c = Choices { maker: Maker::NvidiaRtx, extra: "SECRET=test; ini.rain_fix=on".into(), ..Choices::default() };
-        if !cmac::chosen(&c) {
-            return;
-        }
         let mut list = List::default();
         put(&list, &mut c, 0);
         assert_eq!(in_use(&list, &c), (0, false));
@@ -1224,9 +1214,6 @@ mod tests {
             assert!(f.values.contains(&v), "{k}={v}");
         }
         let mut c = Choices { maker: Maker::NvidiaRtx, series_s: true, extra: "CMAC_VSYNC=1".into(), ..Choices::default() };
-        if !cmac::chosen(&c) {
-            return;
-        }
         let before = Undo::capture(&c);
         console(&mut c, 2);
         assert!(!c.series_s && pro_active(&c));

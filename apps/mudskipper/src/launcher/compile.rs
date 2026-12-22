@@ -60,14 +60,12 @@ const MEASURE_SECS: f64 = 20.0;
 /// Which engine's pipelines the question is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Engine {
-    Mudskipper,
     Cmac,
 }
 
 impl Engine {
     fn key(self) -> &'static str {
         match self {
-            Engine::Mudskipper => "mudskipper",
             Engine::Cmac => "cmac",
         }
     }
@@ -76,9 +74,6 @@ impl Engine {
     /// of its own yet.
     fn reference_rate(self) -> f64 {
         match self {
-            // The plan (S2.2): the RX 9070 XT tester's 9800X3D (16 threads)
-            // made 1,000 pipelines about every 8.5 s.
-            Engine::Mudskipper => 1000.0 / 8.5,
             // An RTX 5070 Ti with a 9800X3D (16 threads), 2026-12-06: a
             // launcher preload pass made 458 pipelines in 43 s, cmac's start
             // included. NVIDIA's compiler is far slower than AMD's.
@@ -134,15 +129,6 @@ impl Question {
         // ("Always do this" names its switch's place as the launcher has it
         // since 2026-12-10, the launcher rework: Settings > Game & tools.)
         match self.engine {
-            // (PLAY NOW opens the game with its start screen waiting for the
-            // rest, on both engines since 2026-12-13.)
-            Engine::Mudskipper => [
-                "Compile now: the shaders are translated and the pipelines compiled first, with a bar. CANCEL stops; \
-                 PLAY NOW opens the game at any time, its start screen waiting for the rest.",
-                "Play now: the game starts at once and compiles them as it goes, so there may be hitches until it has \
-                 them all.",
-                "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
-            ],
             Engine::Cmac => [
                 "Compile now: they are compiled in passes before the game opens, with a bar. CANCEL stops; PLAY NOW \
                  opens the game at any time, its start screen waiting for the rest.",
@@ -189,7 +175,6 @@ impl Question {
         [
             format!("about {}", duration(self.minutes)),
             match self.engine {
-                Engine::Mudskipper => "compile in the background".to_owned(),
                 Engine::Cmac => "compile at the game's menu".to_owned(),
             },
             "compile first every time".to_owned(),
@@ -931,27 +916,27 @@ mod tests {
     #[test]
     fn rates_are_kept_a_line_for_each_engine() {
         let text = with_rate("", Engine::Cmac, 458, 43.0);
-        let text = with_rate(&text, Engine::Mudskipper, 88_479, 780.0);
+        // (A line of the AMD engine's, which went 2026-12-22, is kept as it is.)
+        let text = format!("{text}mudskipper 88479 780.0\n");
         let text = with_rate(&text, Engine::Cmac, 24_000, 3000.0);
         assert_eq!(text, "mudskipper 88479 780.0\ncmac 24000 3000.0\n");
         assert_eq!(parse_rate(&text, Engine::Cmac), Some(8.0));
-        assert!((parse_rate(&text, Engine::Mudskipper).unwrap() - 113.4).abs() < 0.1);
         assert_eq!(parse_rate("cmac 0 10\n", Engine::Cmac), None);
         // (2026-12-12: one from a compile stopped in its slow start, as the
         // user's PC kept, is not read.)
         assert_eq!(parse_rate("cmac 6322 670.8\n", Engine::Cmac), None);
         assert_eq!(parse_rate("cmac x 10\n", Engine::Cmac), None);
-        assert_eq!(parse_rate("", Engine::Mudskipper), None);
+        assert_eq!(parse_rate("", Engine::Cmac), None);
     }
 
-    /// The plan's example: 88,479 pipelines at 1,000 every 8.5 s, about 13
-    /// minutes on the tester's 16 threads; half the threads, twice as long.
+    /// 4,580 pipelines at 458 every 43 s, about 7 minutes on the tester's 16
+    /// threads; half the threads, twice as long.
     #[test]
     fn the_estimate_matches_the_plans_example() {
-        let m = minutes(88_479, scaled(Engine::Mudskipper, 16));
-        assert!((12.0..13.0).contains(&m), "{m}");
-        assert_eq!(duration(m), "13 minutes");
-        let half = minutes(88_479, scaled(Engine::Mudskipper, 8));
+        let m = minutes(4_580, scaled(Engine::Cmac, 16));
+        assert!((7.0..7.4).contains(&m), "{m}");
+        assert_eq!(duration(m), "7 minutes");
+        let half = minutes(4_580, scaled(Engine::Cmac, 8));
         assert!((half / m - 2.0).abs() < 1e-9);
         assert_eq!(duration(0.2), "under a minute");
         assert_eq!(duration(1.2), "1 minute");
@@ -964,20 +949,20 @@ mod tests {
         let home = std::env::temp_dir().join(format!("mudskipper-compile-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Question::new(Engine::Cmac, ASK_FROM - 1, &home, None), None);
-        let q = Question::new(Engine::Mudskipper, 12_345, &home, None).unwrap();
+        let q = Question::new(Engine::Cmac, 12_345, &home, None).unwrap();
         assert!(!q.measured);
         assert_eq!(q.heading(), "Compile all 12,345 pipelines before playing?");
         assert!(q.text().contains("10 to 20 minutes") && q.text().contains("an estimate"), "{}", q.text());
         // (the file keeps tenths of a second)
         // (24,690 in 246.8 s: the same rate as 12,345 in 123.4 s, which is
         // too few to keep since 2026-12-12, `MEASURE_MADE`.)
-        note(&home, Engine::Mudskipper, 24_690, 246.8);
-        let q = Question::new(Engine::Mudskipper, 12_345, &home, None).unwrap();
+        note(&home, Engine::Cmac, 24_690, 246.8);
+        let q = Question::new(Engine::Cmac, 12_345, &home, None).unwrap();
         assert!(q.measured && (q.minutes - 123.4 / 60.0).abs() < 1e-6, "{q:?}");
         assert!(!q.text().contains("estimate"));
         // (too short a compile to tell keeps the rate as it was)
-        note(&home, Engine::Mudskipper, 10, 1.0);
-        assert!((rate(&home, Engine::Mudskipper).0 - 24_690.0 / 246.8).abs() < 1e-9);
+        note(&home, Engine::Cmac, 10, 1.0);
+        assert!((rate(&home, Engine::Cmac).0 - 24_690.0 / 246.8).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&home);
     }
 

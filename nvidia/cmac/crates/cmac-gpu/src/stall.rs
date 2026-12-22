@@ -49,11 +49,15 @@ pub(crate) enum Doing {
     PipelineWait,
     /// Making a pipeline on this thread (a draw or dispatch waits for it).
     PipelineMake,
+    /// A title thread waiting for a fence in `SetEventOnCompletion` with no
+    /// event (`crate::fence`; argument: the value; 2026-12-22, the black
+    /// box's named waits).
+    TitleFenceWait,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 12] = [
+        const ALL: [Doing; 13] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -66,6 +70,7 @@ impl Doing {
             Doing::WideWait,
             Doing::PipelineWait,
             Doing::PipelineMake,
+            Doing::TitleFenceWait,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -150,6 +155,9 @@ fn slot() -> Option<&'static Slot> {
 /// What [`doing`] returns: puts the slot back as it was when dropped.
 pub(crate) struct Noted {
     before: Option<(u32, u64, u64)>,
+    /// A named wait's group, start and kind ([`named_group`]), timed for
+    /// the black box while it records.
+    timed: Option<(usize, std::time::Instant, Doing)>,
     /// The profiler's zone of it (`cmac_tracy`).
     #[allow(dead_code)]
     zone: cmac_tracy::Zone,
@@ -174,11 +182,15 @@ fn zone(what: Doing) -> cmac_tracy::Zone {
         Doing::WideWait => at!("wait: the other threads' refresh jobs"),
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
+        Doing::TitleFenceWait => at!("wait: the title's thread for a fence"),
     })
 }
 
 impl Drop for Noted {
     fn drop(&mut self) {
+        if let Some((group, at, what)) = self.timed {
+            named_done(group, at.elapsed().as_micros() as u64, what);
+        }
         if let (Some((what, arg, since)), Some(s)) = (self.before, slot()) {
             s.what.store(what, Relaxed);
             s.arg.store(arg, Relaxed);
@@ -192,8 +204,9 @@ impl Drop for Noted {
 /// line, the time from [`COARSE`].
 pub(crate) fn doing(what: Doing, arg: u64) -> Noted {
     let zone = zone(what);
+    let timed = named_group(what).filter(|_| mudskipper_blackbox::running()).map(|g| (g, std::time::Instant::now(), what));
     let Some(s) = slot() else {
-        return Noted { before: None, zone };
+        return Noted { before: None, timed, zone };
     };
     #[cfg(feature = "diagnostics")]
     s.counts[0].store(s.counts[0].load(Relaxed) + 1, Relaxed);
@@ -201,7 +214,47 @@ pub(crate) fn doing(what: Doing, arg: u64) -> Noted {
     s.arg.store(arg, Relaxed);
     s.since.store(coarse(), Relaxed);
     s.what.store(what as u32, Relaxed);
-    Noted { before: Some(before), zone }
+    Noted { before: Some(before), timed, zone }
+}
+
+// ---- named waits for the black box (2026-12-22) ----
+
+/// The named waits' groups, as the black box's `stall_waits` event (781)
+/// carries them on a hitch frame (`crate::blackbox`): our line's card
+/// waits, the title's fence waits, the line of flights (and a wide
+/// refresh's jobs), pipelines (waited for or made here).
+pub(crate) const NAMED_GROUPS: [&str; 4] = ["card", "title_fence", "line", "pipelines"];
+
+/// The group of a wait timed for the black box, if it is one. The locks and
+/// the guards' handler are left out: they are noted thousands of times a
+/// frame, and a clock read at each would cost more than they say.
+pub(crate) fn named_group(what: Doing) -> Option<usize> {
+    match what {
+        Doing::CardWait => Some(0),
+        Doing::TitleFenceWait => Some(1),
+        Doing::LineWait | Doing::WideWait => Some(2),
+        Doing::PipelineWait | Doing::PipelineMake => Some(3),
+        _ => None,
+    }
+}
+
+/// Per group the waits ended and their µs since the last [`take_named`];
+/// the longest single wait (µs << 8 | its [`Doing`]).
+static NAMED: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
+static LONGEST: AtomicU64 = AtomicU64::new(0);
+
+fn named_done(group: usize, us: u64, what: Doing) {
+    NAMED[group][0].fetch_add(1, Relaxed);
+    NAMED[group][1].fetch_add(us, Relaxed);
+    LONGEST.fetch_max((us.min(u64::MAX >> 8) << 8) | what as u64, Relaxed);
+}
+
+/// The named waits ended since the last call: per group (waits, µs), and
+/// the longest (µs, its [`Doing`] number). Once a present (the black box).
+pub(crate) fn take_named() -> ([[u64; 2]; 4], [u64; 2]) {
+    let groups = NAMED.each_ref().map(|g| g.each_ref().map(|a| a.swap(0, Relaxed)));
+    let l = LONGEST.swap(0, Relaxed);
+    (groups, [l >> 8, l & 0xff])
 }
 
 /// Diagnostics: notes made ([`doing`]) and locks taken ([`took`]) since
@@ -470,6 +523,8 @@ pub(crate) fn say(why: &str) {
             }
         }
     }
+    // (The black box's `stall` event, written out at once, 2026-12-22.)
+    crate::blackbox::stall(&head, &lines);
     tracing::warn!("{head}");
     for line in &lines {
         tracing::warn!("  stall: {line}");

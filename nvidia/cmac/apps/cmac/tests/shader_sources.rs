@@ -251,3 +251,33 @@ if ((rq_tmin < rq_tmax) && !isnan({min}) && !any(isnan(rq_origin)) && !any(isnan
 // it reads a list of replacements and heap-limit folders LarpCity's build script makes and this tree's does not.
 // The build compiles the three replacements with dxc and fails on an error, which covers what it checked first;
 // 2026-12-12, round 8.)
+
+// 2026-12-22 (one engine for both makers). The AMD builds' sources (`build.rs`
+// `amd_inlined_copy`): every `[noinline]` left out, nothing else changed, line for line; and the
+// build wrote them, for both heap sizes, beside the builds with the calls.
+#[test]
+fn amd_builds_compile_the_shadow_queries_without_out_of_line_calls() {
+    for (hash, source, fixture) in SHADOWS {
+        let walks = fixture.replace("\r\n", "\n").split_once("\n\n").unwrap().0.lines().count();
+        let (text, n) = shader_sources::inlined(source);
+        assert_eq!(n, walks, "{hash}");
+        assert_eq!(text.matches(shader_sources::NOINLINE).count(), 0, "{hash}");
+        assert_eq!(text.lines().count(), source.lines().count(), "{hash}");
+        for (a, b) in text.lines().zip(source.lines()) {
+            if !b.contains(shader_sources::NOINLINE) {
+                assert_eq!(a, b, "{hash}");
+            }
+        }
+        assert_eq!(text.matches(".TraceRayInline(").count(), source.matches(".TraceRayInline(").count());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+        let name = format!("{hash}.compute.dxil");
+        for heap in ["", "heap-2097152"] {
+            let with_calls = std::fs::read(out.join(heap).join(&name)).unwrap();
+            let amd = std::fs::read(out.join(shader_sources::AMD_INLINED_DIR).join(heap).join(&name)).unwrap();
+            assert!(amd.starts_with(b"DXBC"), "{hash} {heap}");
+            assert_ne!(amd, with_calls, "{hash} {heap}");
+        }
+    }
+    // A source without the attribute is its own copy (no AMD build).
+    assert_eq!(shader_sources::inlined("void main() {}\n"), ("void main() {}\n".to_owned(), 0));
+}

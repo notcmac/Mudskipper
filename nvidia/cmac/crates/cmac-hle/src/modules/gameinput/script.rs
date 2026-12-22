@@ -252,6 +252,10 @@ struct Scripted {
     triggers: [Option<f32>; 2],
     /// Whether the end of the hold has been logged for the `i` steps.
     input_told: bool,
+    /// The stand-in pad's scripted presses (`CMAC_KEYS`, [`super::keys`]),
+    /// and what they hold now.
+    keys: Vec<super::keys::Span>,
+    held: super::keys::Held,
 }
 
 impl Scripted {
@@ -267,13 +271,21 @@ impl Scripted {
             }
             !due
         });
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && self.keys.is_empty() {
             return;
         }
         let elapsed = now.saturating_duration_since(self.started);
         let frame = cmac_gpu::frame::current();
         let given =
             cmac_gpu::pipeline::input_given_at().map(|at| now.saturating_duration_since(at));
+        // (`CMAC_KEYS` counts from the title getting its input, as the AMD
+        // engine's `MUD_KEYS` from its input's start.)
+        if !self.keys.is_empty() {
+            self.held = given.map_or_else(Default::default, |g| super::keys::held_at(&self.keys, g));
+        }
+        if self.pending.is_empty() {
+            return;
+        }
         if given.is_some() && !self.input_told {
             self.input_told = true;
             let waiting = self
@@ -328,14 +340,16 @@ impl Scripted {
 
     /// The host pad with the script's state on top.
     fn over(&self, pad: PadState) -> PadState {
+        // (The keys' spans over the steps, the steps over the host's.)
+        let k = &self.held;
         let [(left_x, left_y), (right_x, right_y)] = [
-            self.sticks[0].unwrap_or((pad.left_x, pad.left_y)),
-            self.sticks[1].unwrap_or((pad.right_x, pad.right_y)),
+            k.sticks[0].or(self.sticks[0]).unwrap_or((pad.left_x, pad.left_y)),
+            k.sticks[1].or(self.sticks[1]).unwrap_or((pad.right_x, pad.right_y)),
         ];
         PadState {
-            buttons: pad.buttons | self.buttons,
-            left_trigger: self.triggers[0].unwrap_or(pad.left_trigger),
-            right_trigger: self.triggers[1].unwrap_or(pad.right_trigger),
+            buttons: pad.buttons | self.buttons | k.buttons,
+            left_trigger: k.triggers[0].or(self.triggers[0]).unwrap_or(pad.left_trigger),
+            right_trigger: k.triggers[1].or(self.triggers[1]).unwrap_or(pad.right_trigger),
             left_x,
             left_y,
             right_x,
@@ -356,7 +370,7 @@ impl Source for Scripted {
     // 2026-12-18: scripts take individual sticks on slot zero. Exclude only
     // the axes actually scripted from the player's live response settings.
     fn scripted_sticks(&self) -> [bool; 2] {
-        self.sticks.map(|axis| axis.is_some())
+        [0, 1].map(|i| self.sticks[i].is_some() || self.held.sticks[i].is_some())
     }
     fn keys(&mut self) -> Vec<super::KeyState> {
         self.host.keys()
@@ -407,46 +421,78 @@ fn process_start() -> Instant {
     }
 }
 
-/// The host's input, with the script `CMAC_INPUT_SCRIPT` names played on
-/// slot 0; the host's alone when it is unset, unreadable or has a bad line.
-pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
-    let Some(path) = std::env::var_os("CMAC_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
-        return host;
-    };
-    let path = std::path::PathBuf::from(path);
+/// The steps of the script `CMAC_INPUT_SCRIPT` names: none when it is
+/// unset, unreadable or has a bad line (said why).
+fn script_steps() -> Option<(Vec<Step>, std::path::PathBuf)> {
+    let path = std::path::PathBuf::from(std::env::var_os("CMAC_INPUT_SCRIPT").filter(|p| !p.is_empty())?);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) => {
             tracing::warn!(path = %path.display(), %e, "input script: not read, none is played");
-            return host;
+            return None;
         }
     };
     match parse(&text) {
-        Ok(steps) => {
-            let started = process_start();
-            tracing::info!(
-                path = %path.display(),
-                steps = steps.len(),
-                after_input = steps.iter().filter(|s| matches!(s.when, When::Input(_))).count(),
-                process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
-                "input script: played on pad slot 0, which is connected from now on"
-            );
-            Box::new(Scripted {
-                host,
-                started,
-                pending: steps,
-                buttons: 0,
-                releases: Vec::new(),
-                sticks: [None; 2],
-                triggers: [None; 2],
-                input_told: false,
-            })
-        }
+        Ok(steps) => Some((steps, path)),
         Err((line, e)) => {
             tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
-            host
+            None
         }
     }
+}
+
+/// The stand-in pad's scripted presses, `CMAC_KEYS` ([`super::keys`]): none
+/// when unset or empty.
+fn key_spans() -> Option<Vec<super::keys::Span>> {
+    let text = std::env::var("CMAC_KEYS").ok().filter(|t| !t.trim().is_empty())?;
+    let (spans, left_out) = super::keys::parse(&text);
+    if left_out > 0 {
+        tracing::warn!(left_out, "scripted keys (CMAC_KEYS): entries that say nothing known were left out");
+    }
+    tracing::info!(
+        entries = spans.len(),
+        until_s = format_args!("{:.1}", super::keys::last_end(&spans).as_secs_f64()),
+        "scripted keys (CMAC_KEYS): pressed on pad slot 0 from the title getting its input, with or without focus"
+    );
+    // (The black box: a run driven by scripted keys, and until when.)
+    mudskipper_blackbox::setting(
+        "scripted_keys",
+        &format!("{} entries until {:.0} s after input, {left_out} left out", spans.len(), super::keys::last_end(&spans).as_secs_f64()),
+    );
+    (!spans.is_empty()).then_some(spans)
+}
+
+/// The host's input, with the script `CMAC_INPUT_SCRIPT` names and the
+/// scripted keys `CMAC_KEYS` played on slot 0; the host's alone when
+/// neither is there.
+pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
+    let steps = script_steps();
+    let keys = key_spans();
+    if steps.is_none() && keys.is_none() {
+        return host;
+    }
+    let started = process_start();
+    if let Some((steps, path)) = &steps {
+        tracing::info!(
+            path = %path.display(),
+            steps = steps.len(),
+            after_input = steps.iter().filter(|s| matches!(s.when, When::Input(_))).count(),
+            process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
+            "input script: played on pad slot 0, which is connected from now on"
+        );
+    }
+    Box::new(Scripted {
+        host,
+        started,
+        pending: steps.map(|s| s.0).unwrap_or_default(),
+        buttons: 0,
+        releases: Vec::new(),
+        sticks: [None; 2],
+        triggers: [None; 2],
+        input_told: false,
+        keys: keys.unwrap_or_default(),
+        held: super::keys::Held::default(),
+    })
 }
 
 #[cfg(test)]
@@ -477,6 +523,8 @@ mod tests {
             sticks: [None; 2],
             triggers: [None; 2],
             input_told: false,
+            keys: Vec::new(),
+            held: super::super::keys::Held::default(),
         }
     }
 

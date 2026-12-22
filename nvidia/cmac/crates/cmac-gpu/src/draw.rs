@@ -9383,6 +9383,23 @@ impl State {
         crate::hudless::before_target_draw(list, target as This, p, triangle);
     }
 
+    /// With frame generation's camera on (`crate::fgcamera::wanted`), a
+    /// triangle over the screen: if it is the velocity pass, its camera is
+    /// read from root table 1 with the first viewport.
+    fn velocity_camera(&self) {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
+            return;
+        };
+        if p.compute || p.mesh {
+            return;
+        }
+        if let Some(Root::Table(table)) = self.graphics.get(1)
+            && let Some(v) = self.viewports.first()
+        {
+            crate::fgcamera::draw(p, *table, [v.Width, v.Height]);
+        }
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -9422,6 +9439,11 @@ impl State {
         if ran {
             if crate::hudless::wanted() {
                 self.before_shown_target(list, vertices == 3 && instances == 1);
+            }
+            // GDFG: the title's camera from its velocity pass, a triangle
+            // over the screen (`crate::fgcamera`, `MUD_FRAMEGEN_CAMERA`).
+            if vertices == 3 && instances == 1 && !rects && !tile && crate::fgcamera::wanted() {
+                self.velocity_camera();
             }
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if tile {

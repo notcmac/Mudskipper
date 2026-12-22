@@ -199,6 +199,25 @@ pub(super) fn shown_fg_fps(title_fps: f64, presents_fps: Option<f64>, each: u32,
     if streamline { Some(title_fps * f64::from(each)) } else { presents_fps }
 }
 
+/// The log's "shown with frame generation" rate (lane gdfgfix, 2026-12-22): with our own generators'
+/// presents (MVFG, GDFG), what our presents counted since the last line, not the title's rate times the
+/// frames each should show (the first GDFG run's line said 62 a second while 30 were shown); with FSR's,
+/// DittoSR's, Streamline's or XeSS's swap chains, the title's rate times `each` as before.
+pub(crate) fn shown_rate_for_line(title_fps: f64, each: u32) -> f64 {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, u64)>> = std::sync::Mutex::new(None);
+    let now = (std::time::Instant::now(), presents());
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace(now);
+    let (_, _, amd, streamline) = generation();
+    let measured = last.and_then(|(at, n)| {
+        let seconds = now.0.duration_since(at).as_secs_f64();
+        (seconds > 0.5).then(|| now.1.saturating_sub(n) as f64 / seconds)
+    });
+    match measured {
+        Some(rate) if !amd && !streamline => rate,
+        _ => title_fps * f64::from(each),
+    }
+}
+
 /// Until when (`crate::host::now_ms`) the figures are kept for the
 /// performance page; 0: never asked.
 static PAGE_UNTIL: AtomicU64 = AtomicU64::new(0);
