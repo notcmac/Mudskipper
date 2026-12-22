@@ -112,7 +112,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
     // Whether cmac's engine (CMAC) plays the next run: the keys only it
     // has are lit then, and the card says so.
-    let cmac = super::super::cmac::chosen(c);
+    let cmac = true;
     let amd = c.maker == Maker::Amd;
     let half = (w - GAP) / 2;
     let right = x + w - half;

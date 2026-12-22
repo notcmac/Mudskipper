@@ -517,11 +517,7 @@ fn main() -> Result<()> {
     mudskipper_core::names::adopt_old_settings();
     mudskipper_core::config::move_old_user_dir();
     mudskipper_core::logging::init("info");
-    // Where host ray tracing finds the replacement shaders this program
-    // carries (2026-12-14): unpacked only when a run reads them (`MUD_RT_HOST=1`
-    // on an AMD card) and no folder beside the exe has them.
     #[cfg(windows)]
-    mudskipper_gpu::rt::replace::carried_by(launcher::rt_replacements);
     // Before anything loads `d3d12.dll`: Windows' own Direct3D 12, or the
     // Agility SDK's where `MUD_AGILITY=1` and it is there (`agility`).
     #[cfg(windows)]

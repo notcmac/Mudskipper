@@ -176,7 +176,7 @@ impl View {
             // the stored frame cap and generation settings differ.
             // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
             // or frame cap in it; Mudskipper's own engine keeps its version.)
-            version: if super::super::cmac::chosen(c) { NV_VERSION } else { super::version() },
+            version: NV_VERSION,
             game: super::game_chosen(c).then(|| c.exe.clone()),
             theme: c.theme_tune,
             update: Updater::now(),

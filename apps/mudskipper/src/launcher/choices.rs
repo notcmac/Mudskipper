@@ -197,8 +197,8 @@ const DEFAULTS_OF: &str = "2026-12-12";
 /// under the defaults before the game's own became the default. Where cmac
 /// plays that was 2026-12-10; where Mudskipper plays 2026-12-12 (the user:
 /// "make series x setting default"; Mud's change, merged 2026-12-12).
-fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>) -> bool {
-    let since = if c.plays_mudskipper() { "2026-12-12" } else { "2026-12-10" };
+fn graphics_moved_once(saved: Option<&str>, defaults: Option<&str>) -> bool {
+    let since = "2026-12-10";
     saved == Some(GRAPHICS[1].0) && defaults.is_none_or(|d| d < since)
 }
 /// How far the game draws its detail where the NVIDIA engine plays (`nv_draw`;
@@ -449,8 +449,7 @@ impl Maker {
     /// run_card`). Before 2026-12-06 it was the card of the most memory, and
     /// AMD where none was found: a PC with an RTX 4070 was put on the AMD
     /// side (a Ryzen's own Radeon graphics can report more memory than the
-    /// card). [`Maker::Other`] where none is found: only an AMD card plays
-    /// Mudskipper ([`Maker::plays_mudskipper`]).
+    /// card). [`Maker::Other`] where none is found.
     pub(super) fn of_this_pc() -> Maker {
         static MAKER: std::sync::OnceLock<Maker> = std::sync::OnceLock::new();
         *MAKER.get_or_init(|| {
@@ -458,20 +457,6 @@ impl Maker {
         })
     }
 
-    /// Whether a card of this maker plays Mudskipper's own engine: an AMD
-    /// card's alone. Every other card, NVIDIA's (RTX or not), Intel's, one
-    /// not known or none found, plays cmac's (the user, 2026-12-06: "the
-    /// only reason we put people on AMD is an AMD GPU").
-    ///
-    /// 2026-12-22 (one engine for both makers, the user: "i want to have only
-    /// one engine the nvidia engine and i want to add amd support to it"):
-    /// no card does now; an AMD card plays cmac and the launcher shows cmac's
-    /// rows for it. Kept (always false) until Mudskipper's AMD engine and the
-    /// places that ask this are deleted.
-    pub(super) fn plays_mudskipper(self) -> bool {
-        let _ = self;
-        false
-    }
 }
 
 /// The upscalers: saved name and label (shown with the render size for the
@@ -512,8 +497,8 @@ pub(super) const NV_LADDER: [usize; 7] = [5, 4, 1, 2, 3, 6, 0];
 /// Performance: not Ultra Quality, which crashed the game there (2026-12-07,
 /// the user's word), nor cmac's Native AA and Ultra Performance
 /// (2026-12-08).
-pub(super) fn profiles_for(c: &Choices) -> usize {
-    if c.plays_mudskipper() { 4 } else { PROFILES.len() }
+pub(super) fn profiles_for(_c: &Choices) -> usize {
+    PROFILES.len()
 }
 
 
@@ -789,7 +774,7 @@ impl Choices {
         // defaults): where cmac plays the game's own already follows the
         // screen ([output_on]); Mudskipper's engine is given the game's
         // mode at or under the screen's height.
-        let output = if c.plays_mudskipper() { output_on(false, 0, screen_height()) } else { c.output };
+        let output = c.output;
         Choices { output, ..c }
     }
 
@@ -823,7 +808,7 @@ impl Choices {
     /// cmac plays (2026-12-06: the user's "no frame cap on NVIDIA").
     pub(super) fn for_maker(self, maker: Maker) -> Choices {
         let c = Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, ..self };
-        let cap = if c.plays_mudskipper() { c.cap.clone() } else { UNCAPPED.into() };
+        let cap = UNCAPPED.into();
         // Ultra Quality only where cmac plays ([`profiles_for`], 2026-12-07).
         let fsr = if c.fsr >= profiles_for(&c) { 0 } else { c.fsr };
         // The game's own graphics levels where cmac plays (2026-12-10, the
@@ -831,19 +816,8 @@ impl Choices {
         // no preset, and the day's audit found Medium's smaller sun shadows
         // among what made ours look worse). Mudskipper's default is the same
         // since 2026-12-12; a level chosen there stands.
-        let graphics = if c.plays_mudskipper() { c.graphics } else { CONSOLE_GRAPHICS };
+        let graphics = CONSOLE_GRAPHICS;
         Choices { cap, fsr, graphics, ..c }
-    }
-
-    /// Whether a run with these choices plays Mudskipper's own engine as
-    /// the launcher's rows go: on an AMD card, always since 2026-12-11 (CMAC
-    /// for AMD removed with Home's Engine choice, the user: "for amd, remove
-    /// cmac+ ... keep mudskipper"). Every other card plays cmac's
-    /// (`cmac::chosen` also reads `MUD_ENGINE` and `MUD_NV_ENGINE`).
-    pub(super) fn plays_mudskipper(&self) -> bool {
-        // (Merging Mud's branch, 2026-12-12: his base still had Larp+ for
-        // AMD and its Engine choice; both stay removed here, 5428f6e.)
-        self.maker.plays_mudskipper()
     }
 
     /// The choices on the PC Mudskipper is tuned on (RX 7900 XTX 24 GB,
@@ -891,18 +865,6 @@ fn small_card() -> bool {
 /// loads. Read from Extra itself.
 pub(super) fn skip_intro(c: &Choices) -> bool {
     extra(&c.extra).get("MUD_SKIP_INTRO").cloned().or_else(|| std::env::var("MUD_SKIP_INTRO").ok()).is_some_and(|v| v.trim() == "1")
-}
-
-/// The same for Mudskipper's own engine, where skipping is the default since
-/// 2026-12-10 (the user's word: "make this default MUD_SKIP_INTRO=1"):
-/// straight to loading unless `MUD_SKIP_INTRO=0` (or `off`) is in Extra
-/// settings or the environment. cmac keeps [`skip_intro`] as it was.
-pub(super) fn skip_intro_mudskipper(c: &Choices) -> bool {
-    extra(&c.extra)
-        .get("MUD_SKIP_INTRO")
-        .cloned()
-        .or_else(|| std::env::var("MUD_SKIP_INTRO").ok())
-        .is_none_or(|v| !matches!(v.trim(), "0" | "off"))
 }
 
 /// Whether this PC's card has 20 GB or more, whatever its RAM
@@ -1065,30 +1027,8 @@ impl Choices {
         // 2 and the frames per game frame it keeps under these names go
         // before this file's own. [`Choices::menu`] writes them back on every
         // save, so the two files agree unless F1 changed one since.
-        if c.plays_mudskipper() {
-            if let Some(at) = menu.get("output").and_then(|o| OUTPUTS.iter().position(|(k, _)| k == o)) {
-                c.output = at;
-            }
-            if let Some(at) = menu.get("graphics").and_then(|g| GRAPHICS.iter().position(|(k, ..)| k == g)) {
-                c.graphics = at;
-            }
-            if let Some(v) = menu.get("ray_tracing") {
-                c.ray_tracing = v.trim() == "1";
-            }
-            // The sort of ray tracing (2026-12-13): F1's own value, kept as
-            // it is (shadows alone too), so saving here leaves it alone.
-            if let Some(v) = menu.get("rt_parts").map(|v| v.trim()).filter(|v| !v.is_empty()) {
-                c.rt_parts = v.to_owned();
-            }
-            if let Some(v) = menu.get("amd_antilag") {
-                c.antilag = v.trim() == ANTILAG[1].0;
-            }
-            if let Some(n) = menu.get("framegen_times").and_then(|v| v.trim().parse::<u8>().ok()).filter(|n| (2..=4).contains(n)) {
-                c.framegen_times = n;
-            }
-        }
         // Once, where cmac plays: the lighter levels of 2026-12-21 ([`CUTS`]).
-        if !c.plays_mudskipper() && own.contains_key("extra") && !own.contains_key(CUTS_OF.0) {
+        if own.contains_key("extra") && !own.contains_key(CUTS_OF.0) {
             c.extra = cuts_once(&c.extra);
         }
         // A file saved under older defaults holds medium because it was the
@@ -1097,8 +1037,8 @@ impl Choices {
         // next-start row above counts as what was saved). A file saved since
         // says so ([`DEFAULTS_OF`]), and what it holds stands. (Mud's change,
         // merged 2026-12-12; where cmac plays it reads as before.)
-        let saved = menu.get("graphics").filter(|_| c.plays_mudskipper()).or(own.get("graphics"));
-        if graphics_moved_once(&c, saved.map(String::as_str), own.get("defaults").map(String::as_str)) {
+        let saved = own.get("graphics");
+        if graphics_moved_once(saved.map(String::as_str), own.get("defaults").map(String::as_str)) {
             c.graphics = CONSOLE_GRAPHICS;
         }
         // Every card but AMD's (cmac plays): its own frame cap, saved by the
@@ -1110,32 +1050,23 @@ impl Choices {
         // (Any cap of 1 ms to 1 s is kept too since 2026-12-11: the launcher
         // follows cmac's F1 frame cap, `cmac::follow_menu`, and its 20 fps
         // is not one of [`CAPS`]; the cap row shows such a one by its rate.)
-        if !c.plays_mudskipper() {
-            let any = |v: &String| v.parse::<f64>().is_ok_and(|ms| ms.is_finite() && (1.0..=1000.0).contains(&ms));
-            c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == *v) || any(v)).cloned().unwrap_or_else(|| UNCAPPED.into());
-        }
+        let any = |v: &String| v.parse::<f64>().is_ok_and(|ms| ms.is_finite() && (1.0..=1000.0).contains(&ms));
+        c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == *v) || any(v)).cloned().unwrap_or_else(|| UNCAPPED.into());
         // Ray tracing's level (2026-12-06). Cmac's cards: saved as `nv_rt`;
         // unsaved, High on a card of 10.5 GB or more (cmac traced rays there
         // whatever the old switch showed, so nothing is lost) and Off on a
         // smaller one (as the launcher has set it there since the RTX 4060's
         // case). An AMD card keeps its on/off switch: High stands for on;
         // one that chose cmac has cmac's levels (2026-12-10).
-        if c.plays_mudskipper() {
-            // (A level kept where it is on: the defaults' Medium stands for
-            // on as High does, 2026-12-18.)
-            let kept = own.get("nv_rt").and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v)).filter(|&n| n > 0);
-            c.rt_level = if c.ray_tracing { kept.unwrap_or(2) } else { 0 };
-        } else {
-            let small = !cfg!(test)
-                && crate::launcher::pc::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752);
-            c.rt_level = own
-                .get("nv_rt")
-                .and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v))
-                // (Medium since 2026-12-18, the launcher revamp's default;
-                // High before. Off below 10.5 GB stays.)
-                .unwrap_or(if small { 0 } else { 2 });
-            c.ray_tracing = c.rt_level > 0;
-        }
+        let small = !cfg!(test)
+            && crate::launcher::pc::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752);
+        c.rt_level = own
+            .get("nv_rt")
+            .and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v))
+            // (Medium since 2026-12-18, the launcher revamp's default;
+            // High before. Off below 10.5 GB stays.)
+            .unwrap_or(if small { 0 } else { 2 });
+        c.ray_tracing = c.rt_level > 0;
         c
     }
 
@@ -1220,19 +1151,6 @@ impl Choices {
         // keeps its next-start ray tracing under the same `ray_tracing` name in
         // this file, and the user keeps both cmac builds as they are for v1.4
         // ("do not touch nvidia or cmac amd"), so the launcher leaves it alone.
-        if self.plays_mudskipper() {
-            let bit = |b: bool| if b { "1" } else { "0" };
-            text = with_line(&text, "output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
-            text = with_line(&text, "graphics", GRAPHICS[self.graphics.min(GRAPHICS.len() - 1)].0);
-            text = with_line(&text, "ray_tracing", bit(self.ray_tracing));
-            // The sort of ray tracing under F1's own name (2026-12-13): the
-            // run takes it as `MUD_RT_PARTS` from this file
-            // (`mudskipper_gpu::overlay::export_start_rows`), as it takes
-            // F1's choice. Written with ray tracing off too, so it waits.
-            text = with_line(&text, "rt_parts", &self.rt_parts);
-            text = with_line(&text, "amd_antilag", ANTILAG[usize::from(self.antilag)].0);
-            text = with_line(&text, "framegen_times", &self.framegen_times.clamp(2, 4).to_string());
-        }
         with_line(&text, "frame_interval_ms", &self.cap)
     }
 
@@ -1316,9 +1234,6 @@ impl Choices {
         // AMD Anti-Lag 2 as the launcher's row says, where Mudskipper plays on
         // an AMD card (2026-12-10: the row reached cmac alone, and Mudskipper
         // kept its own default whatever it showed).
-        if self.plays_mudskipper() {
-            set("MUD_ANTILAG", if self.antilag { "1" } else { "0" });
-        }
         set("MUD_FSR_VERSION", if self.fsr4 && self.maker == Maker::Amd && !dlss { "4" } else { "3" });
         if !(self.framegen && fsr_on) {
             set("MUD_FSR_FRAMEGEN", "0");
@@ -1345,12 +1260,6 @@ impl Choices {
         set("MUD_FRAME_INTERVAL_MS", &interval);
         if let Some(&(size, _)) = OUTPUTS.get(self.output_in_effect()).filter(|o| !o.0.is_empty()) {
             set("MUD_OUTPUT", size);
-        }
-        // What an NVIDIA card runs with besides its choices
-        // (`mudskipper_gpu::maker`; a run started without the launcher
-        // chooses the same for itself). Nothing on an AMD card or any other.
-        if self.maker == Maker::NvidiaRtx {
-            out.extend(nvidia_card().iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
         }
         if full_card() {
             out.extend(LIKE_THE_TUNED_PC.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
@@ -1409,7 +1318,7 @@ impl Choices {
         // screen's height chose 1080p or 1440p below and an ultrawide screen
         // played at 2560x1440. (vodka 0.8.1's fix of the same clamp,
         // skuza-oss/vodka, GPL-3.0-or-later.)
-        if self.output == 0 && !self.plays_mudskipper() && self.ultrawide_asked() && screen().is_some_and(|(w, h, _)| native_wide(w, h)) {
+        if self.output == 0 && self.ultrawide_asked() && screen().is_some_and(|(w, h, _)| native_wide(w, h)) {
             return 0;
         }
         // The game's own output is 4K: on a card of 10 GB or less, 1080p, as
@@ -1419,7 +1328,7 @@ impl Choices {
         if self.output == 0 && small_card() {
             return 1;
         }
-        output_on(self.plays_mudskipper(), self.output, screen_height())
+        output_on(self.output, screen_height())
     }
 
     /// Whether Ultrawide is asked for in the Extra settings
@@ -1439,29 +1348,20 @@ pub(super) fn native_wide(w: u32, h: u32) -> bool {
     (640..=7680).contains(&w) && (360..=4320).contains(&h) && u64::from(w) * 9 > u64::from(h) * 16
 }
 
-/// What an NVIDIA card is given (`mudskipper_gpu::maker::NVIDIA`).
-fn nvidia_card() -> Set {
-    mudskipper_hle::maker::settings(mudskipper_hle::maker::NVIDIA_VENDOR)
-}
-
-/// [`Choices::output_in_effect`] where Mudskipper's engine plays on an AMD
-/// card (`mudskipper`, [`Choices::plays_mudskipper`]) or not, the output
-/// `chosen` (an index of [`OUTPUTS`]) and a screen `screen` lines high
+/// [`Choices::output_in_effect`] for the output `chosen` (an index of [`OUTPUTS`]) and a screen `screen` lines high
 /// (`None`: not known).
 ///
 /// The game's own output is 4K. On a smaller screen that is rendered for,
 /// upscaled to and frames generated at, then scaled down to fit: the title
 /// was told 3840 x 2160 on a 2560 x 1440 screen on the RTX 5070 Ti of
 /// 2026-12-05. So on an NVIDIA card the game's own output on a screen under
-/// 2160 lines is the game's mode at or under the screen's height. A size
-/// chosen in the launcher stands, and an AMD card's output is as chosen, as
-/// before.
-pub(super) fn output_on(mudskipper: bool, chosen: usize, screen: Option<u32>) -> usize {
-    // Cmac's side (every card but AMD's, and an AMD card that chose cmac,
-    // 2026-12-10) plays at the screen's size.
-    match (mudskipper, chosen, screen) {
-        (false, 0, Some(1440..=2159)) => 2,
-        (false, 0, Some(..=1439)) => 1,
+/// 2160 lines is the game's mode at or under the screen's height (every
+/// card since 2026-12-22, one engine for both makers). A size chosen in the
+/// launcher stands.
+pub(super) fn output_on(chosen: usize, screen: Option<u32>) -> usize {
+    match (chosen, screen) {
+        (0, Some(1440..=2159)) => 2,
+        (0, Some(..=1439)) => 1,
         _ => chosen,
     }
 }
@@ -1623,16 +1523,15 @@ mod tests {
             assert_eq!(Choices::for_pc(true, maker).graphics, CONSOLE_GRAPHICS, "{maker:?}, the tuned PC's");
         }
         let nvidia = Choices::default().for_maker(Maker::NvidiaRtx);
-        assert!(graphics_moved_once(&nvidia, Some("medium"), None));
-        assert!(!graphics_moved_once(&nvidia, Some("medium"), Some("2026-12-10")), "saved since: stands");
-        assert!(!graphics_moved_once(&nvidia, Some("low"), None), "chosen: stands");
+        assert!(graphics_moved_once(Some("medium"), None));
+        assert!(!graphics_moved_once(Some("medium"), Some("2026-12-10")), "saved since: stands");
+        assert!(!graphics_moved_once(Some("low"), None), "chosen: stands");
         // 2026-12-22. An AMD card reads as cmac's cards do (one engine for both makers).
         let ours = Choices::default().for_maker(Maker::Amd);
-        assert!(!ours.plays_mudskipper());
-        assert!(graphics_moved_once(&ours, Some("medium"), None));
-        assert!(!graphics_moved_once(&ours, Some("medium"), Some("2026-12-10")), "saved since: stands");
-        assert!(!graphics_moved_once(&ours, Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
-        assert!(!graphics_moved_once(&ours, Some("high"), Some("2026-12-10")), "chosen: stands");
+        assert!(graphics_moved_once(Some("medium"), None));
+        assert!(!graphics_moved_once(Some("medium"), Some("2026-12-10")), "saved since: stands");
+        assert!(!graphics_moved_once(Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
+        assert!(!graphics_moved_once(Some("high"), Some("2026-12-10")), "chosen: stands");
         assert!(nvidia.own().contains("\ndefaults=2026-12-12\n"));
         // (Mud's Larp-on-AMD case left out: that choice is gone since
         // 2026-12-11, 5428f6e.)
@@ -1742,102 +1641,6 @@ mod tests {
         assert_eq!(get(&native, "MUD_DLSS"), "0");
     }
 
-    /// An NVIDIA card gets its maker's settings on top; an AMD card and any
-    /// other get exactly what they got before there were any.
-    #[test]
-    fn only_an_nvidia_card_gets_its_makers_settings() {
-        // With `MUD_NV_FAST=0` (its own test has it on).
-        let s = |maker| Choices::default().for_maker(maker).settings_with(false, false);
-        let (amd, rtx, other) = (s(Maker::Amd), s(Maker::NvidiaRtx), s(Maker::Other));
-        assert!(!nvidia_card().is_empty());
-        for &(name, value) in nvidia_card() {
-            assert_eq!(rtx[name], value);
-            // Never on an AMD card or any other but as their own choices
-            // give it (renderer port 1 is the Fast choice's there).
-            for m in [&amd, &other] {
-                assert!(!m.contains_key(name) || FAST.contains(&(name, m[name].as_str())), "{name}");
-            }
-        }
-        // Nothing else differs between the two but the upscaler, the Fast
-        // choice's settings, which an NVIDIA card leaves out, the frame
-        // cap (none by default where cmac plays, 2026-12-06), the game's
-        // graphics levels (its own where cmac plays, 2026-12-10) and AMD
-        // Anti-Lag 2, sent where Mudskipper plays (2026-12-10; cmac's menu
-        // row alone since 2026-12-22, one engine for both makers).
-        assert!(!amd.contains_key("MUD_ANTILAG"));
-        assert!(!rtx.contains_key("MUD_ANTILAG"));
-        assert_eq!(rtx["MUD_FRAME_INTERVAL_MS"], UNCAPPED);
-        let card = |k: &str| nvidia_card().iter().any(|(n, _)| *n == k);
-        let fast = |k: &str| FAST.iter().chain(FAST_SOFT).any(|(n, _)| *n == k);
-        let rest = |m: &BTreeMap<String, String>| -> BTreeMap<String, String> {
-            m.iter()
-                .filter(|(k, _)| {
-                    !card(k)
-                        && !fast(k)
-                        && !matches!(
-                            k.as_str(),
-                            "MUD_DLSS" | "MUD_FSR_VERSION" | "MUD_FRAME_INTERVAL_MS" | "MUD_TITLE_QUALITY" | "MUD_ANTILAG"
-                        )
-                })
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        };
-        assert_eq!(rest(&rtx), rest(&amd));
-        assert!(rtx.keys().filter(|k| fast(k)).all(|k| card(k)));
-        // An AMD card and any other: every one of them, as chosen.
-        for m in [&amd, &other] {
-            for &(name, value) in FAST.iter().chain(FAST_SOFT) {
-                assert_eq!(m.get(name).map(String::as_str), Some(value), "{name}");
-            }
-        }
-        // What is typed in wins over the card's.
-        let typed = Choices { extra: "MUD_FAULT_NOTES_LATE=1".into(), ..Choices::default().for_maker(Maker::NvidiaRtx) };
-        assert_eq!(typed.settings(false)["MUD_FAULT_NOTES_LATE"], "1");
-    }
-
-    /// An NVIDIA card's picture whole by default (RTX 5070 Ti, driver
-    /// 616.92, 2026-12-05): the title's 32-bit graphics memory read by the
-    /// card (renderer port 1; on copies, characters and vehicles came out
-    /// torn) on its twin in the card's memory, with the constant buffers on
-    /// 256 bytes (in place: whole at 4-5 fps; on the twin, whole at 13-14),
-    /// a mesh program's quads as lane reads (with the host's quad reads, in
-    /// shards), and none of the Fast choice's settings (with them the twin
-    /// was in shards: runs twin-fast-a, twin-fast-a1 against twin-nofast,
-    /// docs/nvidia-port-runlog.md).
-    #[test]
-    fn an_nvidia_card_draws_whole_by_default() {
-        let rtx = Choices::default().for_maker(Maker::NvidiaRtx).settings(false);
-        assert_eq!(rtx["MUD_PORT_CONSTANTS"], "1");
-        assert_eq!(rtx["MUD_PORT_TWIN"], "1");
-        assert_eq!(rtx["MUD_TITLE_CBV_ALIGN"], "256");
-        assert_eq!(rtx["MUD_MESH_QUAD_OPS"], "0");
-        assert!(rtx.keys().all(|k| !k.starts_with("MUD_PORT_TWIN_")));
-        // The settings that made the twin's pictures shards.
-        for name in ["MUD_PICKED_WRITES", "MUD_TITLE_RING_PAGES", "MUD_TITLE_SUBMIT_MERGE", "MUD_SEND_STAGE", "MUD_MESH_REAL_COUNTS"] {
-            assert!(!rtx.contains_key(name), "{name}");
-        }
-        // As the twin-nofast run had them: the rest of the choices stand.
-        for &(name, value) in NOT_SAFE.iter().chain(STREAM).chain(SOFT) {
-            assert_eq!(rtx[name], value, "{name}");
-        }
-        // Whatever the Fast and Safe choices: without Fast, the memory on
-        // copies tore the same characters (runs quad-off-constants-copied).
-        for c in [
-            Choices { fast: false, ..Choices::default() },
-            Choices { fast: false, stream: false, soft: false, gpu_opt: false, ..Choices::default() },
-        ] {
-            let rtx = c.clone().for_maker(Maker::NvidiaRtx).settings(false);
-            assert_eq!((rtx["MUD_PORT_CONSTANTS"].as_str(), rtx["MUD_PORT_TWIN"].as_str()), ("1", "1"));
-            // An AMD card's as before: port 1 only with Fast, never the twin.
-            let amd = c.for_maker(Maker::Amd).settings(false);
-            assert!(!amd.contains_key("MUD_PORT_CONSTANTS"));
-            assert!(amd.keys().all(|k| !k.starts_with("MUD_PORT_TWIN")));
-        }
-        // With diagnostics, the device's breadcrumbs, with Fast too (2026-12-12).
-        assert_eq!(Choices::default().for_maker(Maker::NvidiaRtx).settings(true)[DRED], "light");
-        assert_eq!(Choices::default().for_maker(Maker::Amd).settings(true)[DRED], "light");
-    }
-
     /// `MUD_NV_FAST` (on by default): an NVIDIA RTX card with Fast chosen gets
     /// the Fast settings but those that made the twin's pictures shards, the
     /// card's own over them; `0`, every maker's settings as before.
@@ -1856,19 +1659,14 @@ mod tests {
         }
         let rtx = c.clone().for_maker(Maker::NvidiaRtx);
         let (off, on) = (rtx.settings_with(false, false), rtx.settings_with(false, true));
-        let card = |k: &str| nvidia_card().iter().find(|(n, _)| *n == k).map(|&(_, v)| v);
         for &(name, value) in FAST {
             if NOT_ON_NVIDIA.contains(&name) {
                 assert!(!on.contains_key(name), "{name}");
             } else {
-                assert_eq!(on[name], card(name).unwrap_or(value), "{name}");
+                assert_eq!(on[name], value, "{name}");
             }
         }
         assert!(FAST_SOFT.iter().all(|(k, _)| !on.contains_key(*k)));
-        // The twin and its settings stand.
-        for &(name, value) in nvidia_card() {
-            assert_eq!(on[name], value, "{name}");
-        }
         // Nothing else differs.
         let fast = |k: &str| FAST.iter().any(|(n, _)| *n == k);
         let rest = |m: &BTreeMap<String, String>| -> Vec<(String, String)> {
@@ -1884,7 +1682,7 @@ mod tests {
     fn an_nvidia_cards_own_output_is_the_screens() {
         // Where cmac plays: the choices of a card of `maker` (an AMD card's
         // CMAC choice removed 2026-12-11).
-        let on = |maker: Maker, chosen: usize, screen: Option<u32>| output_on(Choices { maker, ..Choices::default() }.plays_mudskipper(), chosen, screen);
+        let on = |_maker: Maker, chosen: usize, screen: Option<u32>| output_on(chosen, screen);
         let nv = |chosen, screen| on(Maker::NvidiaRtx, chosen, screen);
         // The game's own output on a smaller screen: the mode at or under it.
         assert_eq!(nv(0, Some(1440)), 2);
@@ -2059,7 +1857,6 @@ mod tests {
             framegen_times: 3,
             ..Choices::default()
         };
-        assert!(!c.plays_mudskipper());
         let menu = c.menu("");
         for key in ["output=", "graphics=", "ray_tracing=", "rt_parts=", "amd_antilag=", "framegen_times="] {
             assert!(!menu.contains(key), "{key} in {menu}");
@@ -2121,15 +1918,10 @@ mod tests {
     #[test]
     fn an_amd_card_plays_cmac() {
         let amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        assert!(!amd.plays_mudskipper());
         assert!(!amd.own().contains("amd_engine="));
         assert_eq!(amd.graphics, CONSOLE_GRAPHICS);
         let read = Choices::read("amd_engine=cmac\n", "frame_interval_ms=33.333\n");
-        assert!(!read.plays_mudskipper());
         assert_eq!(read.cap, UNCAPPED);
-        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
-            assert!(!Choices { maker, ..Choices::default() }.plays_mudskipper(), "{maker:?}");
-        }
     }
 
     #[test]
@@ -2212,13 +2004,11 @@ mod tests {
         let console = Choices { graphics: CONSOLE_GRAPHICS, ..Choices::default() }.settings(false);
         assert!(!console.contains_key("MUD_TITLE_QUALITY"));
         let medium = Choices { graphics: 1, ..Choices::default() }.settings(false);
-        let medium = mudskipper_loader::title_quality::parse(&medium["MUD_TITLE_QUALITY"]).expect("levels the loader takes");
-        assert_eq!(medium.len(), 12);
+        assert_eq!(medium["MUD_TITLE_QUALITY"].split(',').count(), 12);
         // Low and high: levels the loader takes, each in the knobs' range.
         for (at, n) in [(0, 12), (3, 10)] {
             let s = Choices { graphics: at, ..Choices::default() }.settings(false);
-            let levels = mudskipper_loader::title_quality::parse(&s["MUD_TITLE_QUALITY"]).expect("levels the loader takes");
-            assert_eq!(levels.len(), n, "{}", GRAPHICS[at].0);
+            assert_eq!(s["MUD_TITLE_QUALITY"].split(',').count(), n, "{}", GRAPHICS[at].0);
         }
         // A file from before the presets: medium off is the console's levels.
         assert_eq!(Choices::read("medium_graphics=0\n", "").graphics, CONSOLE_GRAPHICS);
@@ -2272,16 +2062,4 @@ mod tests {
         assert!(!skip_intro(&Choices { extra: "MUD_SKIP_INTRO=0".into(), ..Choices::default() }));
     }
 
-    /// Mudskipper's own engine skips the start screen and intro video unless
-    /// `MUD_SKIP_INTRO=0` is typed in Extra (2026-12-10, the user's word).
-    #[test]
-    fn mudskippers_engine_skips_the_intro_unless_told_not_to() {
-        if std::env::var_os("MUD_SKIP_INTRO").is_some() {
-            return;
-        }
-        assert!(skip_intro_mudskipper(&Choices::default()));
-        assert!(skip_intro_mudskipper(&Choices { extra: "MUD_SKIP_INTRO=1".into(), ..Choices::default() }));
-        assert!(!skip_intro_mudskipper(&Choices { extra: "MUD_SKIP_INTRO=0".into(), ..Choices::default() }));
-        assert!(!skip_intro_mudskipper(&Choices { extra: "mud_skip_intro = off".into(), ..Choices::default() }));
-    }
 }

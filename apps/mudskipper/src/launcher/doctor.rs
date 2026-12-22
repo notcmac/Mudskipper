@@ -111,7 +111,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         // Cmac's levels are checked against the plan; an AMD card is told
         // as before, ray tracing being on or off there.
         let plan = super::memory::plan(c, memory >> 20, 0);
-        if c.ray_tracing && (c.plays_mudskipper() || plan.rt_fits == 0) {
+        if c.ray_tracing && plan.rt_fits == 0 {
             found.push(Finding {
                 key: "ray_tracing",
                 issue: format!(
@@ -318,14 +318,11 @@ pub(super) fn system_checks(c: &Choices) -> bool {
 /// `lines`, on Mudskipper's engine (an AMD card) or cmac's: from play logs
 /// (an RX 9070 XT at 4K, FSR Performance: 11-12 GB in use; cmac keeps less
 /// with its streaming budget). Rough, for [`sharing`] only.
-fn needs_mb(lines: u32, mudskipper: bool) -> u64 {
-    match (lines, mudskipper) {
-        (2160.., true) => 12_000,
-        (1440.., true) => 10_000,
-        (_, true) => 8_500,
-        (2160.., false) => 10_000,
-        (1440.., false) => 8_000,
-        (_, false) => 6_000,
+fn needs_mb(lines: u32) -> u64 {
+    match lines {
+        2160.. => 10_000,
+        1440.. => 8_000,
+        _ => 6_000,
     }
 }
 
@@ -350,7 +347,7 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
         users.iter().filter(|(who, b)| *b >= 256 * MB && !who.starts_with("pid ") && !ours(who)).collect();
     let total: u64 = named.iter().map(|(_, b)| b).sum();
     let left = (memory / MB).saturating_sub(total / MB).saturating_sub(800);
-    let need = needs_mb(height(c.output_in_effect()), c.plays_mudskipper());
+    let need = needs_mb(height(c.output_in_effect()));
     // S1.3d (2026-12-06): also against the tier's aim, where asked for.
     let past = sharing_aim(c) && past_the_aim(c, memory / MB, total / MB);
     if !past && (total < 768 * MB || (total < 3072 * MB && left >= need)) {

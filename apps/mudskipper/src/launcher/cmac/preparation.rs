@@ -39,7 +39,6 @@ pub(in crate::launcher) fn preparing_early() -> bool {
 
 fn enabled(c: &Choices) -> bool {
     super::prepares_offline(c.maker)
-        && super::chosen(c)
         && !c
             .settings(false)
             .get("MUD_CMAC_PRELOAD")

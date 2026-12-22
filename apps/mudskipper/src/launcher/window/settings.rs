@@ -257,7 +257,7 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
 /// puts back the defaults of this PC whole, with the game's place, the
 /// saves choice and what else the Extra settings hold kept.
 pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()> {
-    let cmac = super::super::cmac::chosen(c);
+    let cmac = true;
     let d = catalog::defaults(c);
     let all = catalog::entries(c, cmac);
     if group.is_none() {
@@ -315,7 +315,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
 
     memory_bar(ui, s, [x + w - MEMORY_W, header_y - kit::HEADER_H + 12, MEMORY_W]);
     let c = &s.choices;
-    let cmac = super::super::cmac::chosen(c);
+    let cmac = true;
     let enabled = !BUSY.load(Ordering::Acquire);
     let d = catalog::defaults(c);
     let all = catalog::entries(c, cmac);
@@ -985,7 +985,7 @@ mod tests {
     use super::*;
 
     fn rows(tab: Tab, c: &Choices) -> Vec<What> {
-        let cmac = super::super::super::cmac::chosen(c);
+        let cmac = true;
         items(tab, c, cmac).into_iter().filter_map(|item| if let Item::Row(what) = item { Some(what) } else { None }).collect()
     }
 

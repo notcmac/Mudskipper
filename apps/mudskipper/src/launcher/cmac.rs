@@ -71,45 +71,6 @@ pub(super) struct Cmac {
     // AMD on 2026-12-11: the user, "for amd, remove cmac+ ...".)
 }
 
-/// Whether this run is cmac's: always on an AMD card (2026-12-22, one engine
-/// for both makers), else `MUD_ENGINE` where it names an engine, else any other
-/// card not switched off by `MUD_NV_ENGINE` ([`decide`]).
-pub(super) fn chosen(c: &Choices) -> bool {
-    let settings = c.settings(false);
-    let named = |name: &str| settings.get(name).cloned().or_else(|| std::env::var(name).ok());
-    decide(c.maker, named("MUD_ENGINE").as_deref(), named("MUD_NV_ENGINE").as_deref())
-}
-
-/// Whether cmac plays on a card of `maker` with `MUD_ENGINE` as `engine`
-/// and `MUD_NV_ENGINE` as `nv_engine`: never on an AMD card, whatever either
-/// says (2026-12-11: CMAC for AMD removed, the user: "for amd, remove cmac+
-/// ... keep mudskipper"; Home's Engine choice and `MUD_ENGINE=cmac` played it
-/// there before); else `MUD_ENGINE=cmac` plays it, `MUD_ENGINE=mudskipper`
-/// never, and otherwise (unset or another word) every card unless
-/// `MUD_NV_ENGINE=mudskipper`. `MUD_ENGINE` came with Mudskipper(1) (off by
-/// default; merged 2026-12-06, master plan I-D's engine choice); the default
-/// stays the user's routing of 2026-12-06 (Mudskipper(1) still had NVIDIA
-/// RTX alone).
-///
-/// 2026-12-22 (the user: "i want to have only one engine the nvidia engine and
-/// i want to add amd support to it"): an AMD card plays cmac, whatever either
-/// says; Mudskipper's AMD engine is no longer started (a later change deletes
-/// it). A card cmac cannot run on is refused at Play ([`amd_cannot_play`]).
-fn decide(maker: Maker, engine: Option<&str>, nv_engine: Option<&str>) -> bool {
-    let is = |v: Option<&str>, word: &str| v.is_some_and(|v| v.trim().eq_ignore_ascii_case(word));
-    if maker == Maker::Amd {
-        return true;
-    }
-    // (The engine's old name typed before 2026-12-12 still picks it: `super::legacy`.)
-    if is(engine, "cmac") || engine.is_some_and(super::legacy::is_old_engine) {
-        return true;
-    }
-    if is(engine, "mudskipper") {
-        return false;
-    }
-    !maker.plays_mudskipper() && !is(nv_engine, "mudskipper")
-}
-
 /// Whether cmac's shaders are prepared in a pass of their own before play,
 /// with the Full, Balanced and Fast choice (2026-12-17): on an NVIDIA RTX
 /// card, and on an AMD card since 2026-12-22 (one engine for both makers).
@@ -789,7 +750,7 @@ fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
 // active label must not follow the user into an ordinary launch.
 // 2026-12-21: the release's own version in front (the owner: it said 2.1 on 2.1.3).
 pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
-    if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
+    if c.maker != Maker::NvidiaRtx { return None; }
     match trial_mode(c)?.as_str() {
         // (2026-12-18: unnamed, the frame cap is the player's own.)
         "r16-play" if !trial_named(c) => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Play")),
@@ -1646,9 +1607,6 @@ fn written_last(own: &Path) -> BTreeMap<String, String> {
 /// already shares its F1's (read back by `Choices::read`). Whether anything
 /// changed.
 pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
-    if !chosen(c) {
-        return false;
-    }
     let own = home.join("cmac");
     let mut last = written_last(&own);
     if last.is_empty() {
@@ -3200,12 +3158,6 @@ fn page_files_most(setting: &str) -> Option<u64> {
     Some(total)
 }
 
-/// Says, in the launcher's own log, why Mudskipper plays on an NVIDIA RTX
-/// card where cmac was to (the run's output is Mudskipper's then).
-pub(super) fn not_found(why: &str) {
-    tracing::warn!(why, "the CMAC engine was not found, Mudskipper plays (MUD_CMAC_EXE names cmac.exe)");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4133,97 +4085,6 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t["CMAC_SHARPENING"], "0.2");
         assert_eq!(t["CMAC_TEXTURE_DETAIL"], "1");
-    }
-
-    #[test]
-    fn every_card_plays_cmac_unless_switched_off() {
-        // 2026-12-22. An AMD card plays cmac too (one engine for both makers).
-        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
-            let c = Choices { maker, ..Choices::default() };
-            assert!(chosen(&c), "{maker:?} plays cmac");
-        }
-        // The cards of the friends' PCs, as their names read.
-        for (vendor, name, cmac) in [
-            (0x10de, "NVIDIA GeForce RTX 4070", true),
-            (0x10de, "NVIDIA GeForce RTX 4070 Laptop GPU", true),
-            (0x10de, "NVIDIA GeForce GTX 1660 SUPER", true),
-            (0x8086, "Intel(R) Arc(TM) A770 Graphics", true),
-            (0x1002, "AMD Radeon RX 9070 XT", true),
-            (0x1002, "AMD Radeon RX 7900 XTX", true),
-        ] {
-            let c = Choices { maker: Maker::of(vendor, name), ..Choices::default() };
-            assert_eq!(chosen(&c), cmac, "{name}");
-        }
-        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        assert!(chosen(&c));
-        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_ENGINE=mudskipper".into(), ..Choices::default() };
-        assert!(!chosen(&c), "switched off");
-    }
-
-    /// 2026-12-22. An AMD card plays cmac (one engine for both makers, the
-    /// user: "i want to have only one engine the nvidia engine and i want to
-    /// add amd support to it"), whatever `MUD_ENGINE` or `MUD_NV_ENGINE` says;
-    /// Mudskipper's AMD engine is no longer started. (From 2026-12-11 to
-    /// 2026-12-22 an AMD card played Mudskipper's engine alone.)
-    #[test]
-    fn an_amd_card_plays_cmac() {
-        if std::env::var_os("MUD_ENGINE").is_some() || std::env::var_os("MUD_NV_ENGINE").is_some() {
-            return;
-        }
-        assert!(chosen(&Choices { maker: Maker::Amd, ..Choices::default() }));
-        assert!(chosen(&Choices { maker: Maker::Amd, extra: "MUD_ENGINE=cmac".into(), ..Choices::default() }));
-        assert!(chosen(&Choices { maker: Maker::Amd, extra: "MUD_ENGINE=mudskipper".into(), ..Choices::default() }));
-        assert!(chosen(&Choices { maker: Maker::Amd, extra: "MUD_NV_ENGINE=mudskipper".into(), ..Choices::default() }));
-        for maker in [Maker::NvidiaRtx, Maker::Other] {
-            assert!(chosen(&Choices { maker, ..Choices::default() }), "{maker:?}");
-        }
-        for (engine, nv) in [(Some("cmac"), None), (None, Some("cmac")), (Some("mudskipper"), None), (None, Some("mudskipper")), (None, None)] {
-            assert!(decide(Maker::Amd, engine, nv), "MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
-        }
-        assert!(!decide(Maker::NvidiaRtx, None, Some("mudskipper")));
-    }
-
-    #[test]
-    fn mud_engine_picks_the_engine_on_any_card() {
-        use Maker::{Amd, NvidiaRtx, Other};
-        // (maker, MUD_ENGINE, MUD_NV_ENGINE) -> cmac plays
-        let cases = [
-            // Unset: cmac on every card (an AMD one too since 2026-12-22,
-            // one engine for both makers).
-            (Amd, None, None, true),
-            (Other, None, None, true),
-            (Other, None, Some("mudskipper"), false),
-            (NvidiaRtx, None, None, true),
-            (Amd, None, Some("mudskipper"), true),
-            (NvidiaRtx, None, Some("mudskipper"), false),
-            (NvidiaRtx, None, Some("cmac"), true),
-            // MUD_ENGINE=cmac: cmac on any card, over MUD_NV_ENGINE.
-            (Amd, Some("cmac"), None, true),
-            (Other, Some(" CMAC "), None, true),
-            (NvidiaRtx, Some("cmac"), None, true),
-            (NvidiaRtx, Some("cmac"), Some("mudskipper"), true),
-            (Amd, Some("cmac"), Some("mudskipper"), true),
-            // MUD_ENGINE=mudskipper: Mudskipper on any card but an AMD one
-            // (cmac alone there since 2026-12-22).
-            (NvidiaRtx, Some("mudskipper"), None, false),
-            (NvidiaRtx, Some("Mudskipper"), Some("cmac"), false),
-            (Amd, Some("mudskipper"), None, true),
-            (Other, Some("mudskipper"), None, false),
-            // Another word: as unset.
-            (NvidiaRtx, Some("junk"), None, true),
-            (Amd, Some(""), None, true),
-            (NvidiaRtx, Some("junk"), Some("mudskipper"), false),
-        ];
-        for (maker, engine, nv, cmac) in cases {
-            assert_eq!(decide(maker, engine, nv), cmac, "{maker:?} MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
-        }
-        // Typed in the launcher's own settings.
-        if std::env::var_os("MUD_ENGINE").is_none() && std::env::var_os("MUD_NV_ENGINE").is_none() {
-            let c = Choices { maker: Other, extra: "MUD_ENGINE=cmac".into(), ..Choices::default() };
-            assert!(chosen(&c));
-            let c = Choices { maker: NvidiaRtx, extra: "MUD_ENGINE=mudskipper".into(), ..Choices::default() };
-            assert!(!chosen(&c));
-        }
     }
 
     /// Cmac on a card not NVIDIA RTX gets FSR and no Reflex. (An AMD card

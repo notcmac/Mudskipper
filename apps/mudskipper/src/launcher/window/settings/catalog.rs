@@ -710,8 +710,6 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Row(What::RayTracing) => {
             if !c.ray_tracing {
                 "No ray tracing: the most frames.".to_owned()
-            } else if c.plays_mudskipper() {
-                "Ray-traced light, about 0.8 GB more video memory.".to_owned()
             } else {
                 format!("{} ray-traced shadows, about 0.8 GB more video memory.", RT_LEVELS[c.rt_level.min(RT_LEVELS.len() - 1)].1)
             }
@@ -727,7 +725,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
         // Intel XeSS as the upscaler (vodka 0.8.1's, 2026-12-19): offered
         // with Ready Check's XeSS, else where to get it.
-        Id::Row(What::FsrVersion) if launcher::cmac::chosen(c) => {
+        Id::Row(What::FsrVersion) => {
             if launcher::addons::installed("xess").is_none() {
                 "Intel XeSS upscaling too: install Intel XeSS in Ready Check > Components."
             } else if c.xess_sr {
@@ -844,7 +842,7 @@ mod tests {
 
     fn with(maker: Maker) -> (Choices, bool) {
         let c = Choices { maker, ..Choices::default() };
-        let cmac = super::super::super::super::cmac::chosen(&c);
+        let cmac = true;
         (c, cmac)
     }
 
