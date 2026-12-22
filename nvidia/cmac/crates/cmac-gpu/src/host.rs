@@ -24679,6 +24679,7 @@ impl Host {
             };
             if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
                 tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
+                crate::blackbox::note_memory_path("mapped_memory", "GPU_UPLOAD");
                 crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
                 Some(MappedKind::GpuUpload)
             } else if self.is_discrete_nvidia()
@@ -24693,6 +24694,7 @@ impl Host {
                         "card memory the CPU maps"
                     );
                     crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB BAR1)"));
+                    crate::blackbox::note_memory_path("mapped_memory", "NVAPI CVV");
                     Some(MappedKind::Cvv)
                 } else {
                     let mib = total >> 20;
@@ -24706,6 +24708,7 @@ impl Host {
                 }
             } else {
                 tracing::info!(supported = false, "card memory the CPU maps");
+                crate::blackbox::note_memory_path("mapped_memory", "none (plain upload heaps)");
                 crate::nvapi::note_status("off or unavailable");
                 None
             }

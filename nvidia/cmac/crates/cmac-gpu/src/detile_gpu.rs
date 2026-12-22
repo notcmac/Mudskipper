@@ -341,6 +341,16 @@ pub(crate) fn enabled() -> bool {
     *ON.get_or_init(|| {
         let on = switch_on(std::env::var("CMAC_GPU_DETILE").ok().as_deref());
         tracing::info!(on, "mips: GPU detiling of streamed block-compressed levels (CMAC_GPU_DETILE; on unless 0 or off)");
+        // (2026-12-22: the input path too: fence-retired ranges on native NVIDIA only, else the
+        // shared upload ring, `detile_gpu::input`.)
+        let input = if !on {
+            "off (CPU detile)"
+        } else if !crate::host::on_wine() && crate::host::host_if_initialized().is_some_and(|h| h.is_discrete_nvidia()) {
+            "on, retired-range input"
+        } else {
+            "on, shared upload ring input"
+        };
+        crate::blackbox::note_memory_path("gpu_detile", input);
         on
     })
 }

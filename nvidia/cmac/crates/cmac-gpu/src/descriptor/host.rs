@@ -704,6 +704,10 @@ pub(crate) fn probe_view_limit() {
              shader on"
         );
         cmac_shader::emit::set_view_heap_limit(views - 1);
+        crate::blackbox::note_memory_path(
+            "view_heap",
+            &format!("{views} views ({})", if wants_uncapped { "uncapped asked or not AMD" } else { "portable" }),
+        );
         let end = title_end(views);
         tracing::debug!(
             title_slots = end,

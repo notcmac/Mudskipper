@@ -129,9 +129,54 @@ pub fn stop() {
 /// reported before the process ends.
 pub fn failed(what: &str) {
     if bb::running() {
-        bb::event_note(bb::EventKind::DeviceLostContext, bb::StrId::NONE, [0, 0, 0, u64::from(bb::current_frame())], what);
+        // (2026-12-22: with the memory paths that were live, [`note_memory_path`].)
+        let note = format!("{what}\nmemory paths: {}", memory_paths_text());
+        bb::event_note(bb::EventKind::DeviceLostContext, bb::StrId::NONE, [0, 0, 0, u64::from(bb::current_frame())], &note);
         stop();
     }
+}
+
+// ---- the memory paths (2026-12-22) ----
+
+/// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,
+/// `gpu_detile`, `speed_pack`), as each is settled ([`note_memory_path`]).
+static MEMORY_PATHS: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+/// One memory path this run takes, as it is settled (2026-12-22, one engine for both makers):
+/// kept as the session's meta `mem.<name>` and named in a lost card's event ([`failed`]), so
+/// a loss's report says which memory paths were live (the 2026-12-11 AMD losses named none).
+pub fn note_memory_path(name: &'static str, value: &str) {
+    {
+        let mut paths = MEMORY_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        match paths.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = value.to_owned(),
+            None => paths.push((name, value.to_owned())),
+        }
+    }
+    tracing::info!(name, value, "black box: memory path");
+    bb::set_meta(&format!("mem.{name}"), value);
+}
+
+/// The memory paths noted so far, as `name=value; …` (`none noted` where none is).
+fn memory_paths_text() -> String {
+    let paths = MEMORY_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    if paths.is_empty() {
+        return "none noted".to_owned();
+    }
+    paths.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+}
+
+/// 2026-12-22. A path noted twice keeps its last value, and the lost card's note names them all.
+#[cfg(test)]
+#[test]
+fn the_memory_paths_are_kept_by_name_for_a_lost_cards_note() {
+    note_memory_path("view_heap", "2097152 views");
+    note_memory_path("view_heap", "1000000 views (portable)");
+    note_memory_path("gpu_detile", "on, shared upload ring input");
+    let text = memory_paths_text();
+    assert!(text.contains("view_heap=1000000 views (portable)"), "{text}");
+    assert!(!text.contains("2097152"), "{text}");
+    assert!(text.contains("gpu_detile=on, shared upload ring input"), "{text}");
 }
 
 // ---- the counters ----
