@@ -878,6 +878,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // frame generation (up to 4x; never FSR's), AMD Anti-Lag 2 in
     // Reflex's place, and device-removed data for the first runs.
     let amd = c.maker == Maker::Amd;
+    // The PS5 Pro console profile (2026-12-22): named for the run's black box,
+    // which keeps every `CMAC_*` set as a setting; cmac reads nothing of it (its
+    // levels go as Settings > Experimental's, below).
+    if super::window::profiles::pro_active(c) {
+        set("CMAC_CONSOLE_PROFILE", "ps5pro".to_owned(), "the PS5 Pro console profile, for the black box");
+    }
     let dlss = dlss_folder(c).filter(|_| rtx);
     // DLSS and its frame generation as a Series S too (2026-12-06, for 8 GB
     // cards: cmac's guide runs them with its Series S mode; every profile
@@ -4116,6 +4122,29 @@ mod tests {
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
         let (line, then) = off_nvidia_line();
         assert!(line.contains("not NVIDIA RTX") && then.contains("MUD_ENGINE=mudskipper"));
+    }
+
+    /// 2026-12-22. The PS5 Pro's levels reach cmac's settings file on an AMD card as on
+    /// an NVIDIA one, last of their keys, and the run's black box is told the profile.
+    #[test]
+    fn the_ps5_pro_reaches_cmac_on_both_makers() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        let mut pro = String::new();
+        for (k, v) in super::super::window::profiles::PRO {
+            pro.push_str(&format!("ini.{k}={v}; "));
+        }
+        for maker in [Maker::Amd, Maker::NvidiaRtx] {
+            let c = Choices { maker, series_s: false, extra: pro.clone(), ..Choices::default() };
+            let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+            for (k, v) in super::super::window::profiles::PRO {
+                let last = menu.iter().rev().find(|m| m.key == k && m.file == MenuFile::Settings).map(|m| m.value.as_str());
+                assert_eq!(last, Some(v), "{maker:?}: {k}");
+            }
+            assert_eq!(env.get("CMAC_CONSOLE_PROFILE").map(String::as_str), Some("ps5pro"), "{maker:?}");
+            let plain = Choices { maker, ..Choices::default() };
+            assert!(!cmac_env(&plain, &cmac, &dir, &dir.join("fsr")).0.contains_key("CMAC_CONSOLE_PROFILE"), "{maker:?}");
+        }
     }
 
     /// 2026-12-22. Cmac on an AMD card gets the FSR version chosen (4 or

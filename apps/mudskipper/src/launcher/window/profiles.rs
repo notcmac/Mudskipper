@@ -68,7 +68,7 @@ const CUSTOM: usize = CHOICES.len() - 1;
 /// these of the title's own levels, handed to cmac's `settings.ini` as the
 /// Experimental group's are (`ini.<key>`). By cmac's names for vodka's keys;
 /// where cmac plays only.
-pub(super) const PRO: [(&str, &str); 45] = [
+pub(in crate::launcher) const PRO: [(&str, &str); 45] = [
     ("bvh_quality", "ultra"),
     ("rt_directional_shadows", "low"),
     ("rt_lod_light_shadows", "on"),
@@ -123,7 +123,7 @@ fn pro_key(key: &str) -> String {
 /// Whether the PS5 Pro profile is in use: the Series X where cmac plays
 /// with most of [`PRO`]'s levels (vodka's majority: a Pro with a level or
 /// two changed by hand is still the Pro).
-pub(super) fn pro_active(c: &Choices) -> bool {
+pub(in crate::launcher) fn pro_active(c: &Choices) -> bool {
     !c.series_s && PRO.iter().filter(|(k, v)| extra(c, &pro_key(k)) == Some(*v)).count() * 2 > PRO.len()
 }
 
