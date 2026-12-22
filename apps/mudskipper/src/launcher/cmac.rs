@@ -819,6 +819,24 @@ fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'sta
     Some(previous.to_vec())
 }
 
+/// The frame generator handed to CMAC while frame generation is on, and why: DLSS's where the card runs
+/// it and its DLL is there, else GDFG, Mudskipper's own (an AMD card, an RTX 20 or 30 card, a GTX or
+/// Intel card, no `nvngx_dlssg.dll`). Never FSR's (2026-12-22, the user: "we dont want fsr frame gen it
+/// sucks we only want our frame gen and dlss frame gen"); CMAC_FRAME_GENERATOR=fsr in Extra still names it.
+fn frame_generator(dlss_g: bool, amd: bool, rtx: bool, has_dll: bool) -> (&'static str, &'static str) {
+    if dlss_g {
+        ("dlss", "DLSS frame generation")
+    } else if amd {
+        ("gdfg", "GDFG, our own, on an AMD card")
+    } else if !rtx {
+        ("gdfg", "GDFG, our own: not an NVIDIA RTX card")
+    } else if has_dll {
+        ("gdfg", "GDFG, our own: an RTX 20 or 30 card has no DLSS frame generation")
+    } else {
+        ("gdfg", "GDFG, our own: no nvngx_dlssg.dll")
+    }
+}
+
 fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<String, String>, Vec<String>, Vec<ForMenu>) {
     let mut env = BTreeMap::new();
     let mut said = Vec::new();
@@ -856,8 +874,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // Anti-Lag 2 went with CMAC for AMD on 2026-12-11, and are back since
     // 2026-12-22: one engine for both makers, `amd` below.)
     let rtx = c.maker == Maker::NvidiaRtx;
-    // An AMD card (2026-12-22, as on 2026-12-10): FSR 4 or 3.1 as chosen, FSR's
-    // frame generation (one frame to each of the game's), AMD Anti-Lag 2 in
+    // An AMD card (2026-12-22, as on 2026-12-10): FSR 4 or 3.1 as chosen, GDFG
+    // frame generation (up to 4x; never FSR's), AMD Anti-Lag 2 in
     // Reflex's place, and device-removed data for the first runs.
     let amd = c.maker == Maker::Amd;
     let dlss = dlss_folder(c).filter(|_| rtx);
@@ -902,18 +920,15 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "CMAC_UPSCALER_SCALE", "the upscaler profile chosen");
     }
-    // NVIDIA: DLSS frame generation, FSR's only where DLSS's model is not
-    // there (the user's rule: DLSS-G on NVIDIA).
+    // NVIDIA: DLSS frame generation, GDFG where DLSS's cannot run (the user's
+    // rule: DLSS-G on NVIDIA; never FSR's, 2026-12-22).
     let generates = c.framegen && upscales;
     to_menu(
         "frame_generation",
         if !generates {
             "off"
-        } else if amd {
-            // (FSR's frame generation makes one frame to each of the game's,
-            // `cmac_gpu::dlssfg::FSR_MOST`; 2026-12-22, as 2026-12-10.)
-            "2x"
         } else {
+            // (Every card to 4x: an AMD card's GDFG goes there too, 2026-12-22.)
             match c.framegen_times {
                 4.. => "4x",
                 3 => "3x",
@@ -932,22 +947,10 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         // against ours. FSR's there.)
         let card_runs_it = this_card_runs_dlss_g();
         let dlss_g = has_dll && card_runs_it;
-        to_menu(
-            "frame_generator",
-            if dlss_g { "dlss" } else { "fsr" },
-            "CMAC_FRAME_GENERATOR",
-            if dlss_g {
-                "DLSS frame generation"
-            } else if amd {
-                "FSR's on an AMD card"
-            } else if !rtx {
-                "FSR's: not an NVIDIA RTX card"
-            } else if has_dll {
-                "FSR's: an RTX 20 or 30 card has no DLSS frame generation"
-            } else {
-                "FSR's: no nvngx_dlssg.dll"
-            },
-        );
+        // (Never FSR's frame generation since 2026-12-22, the user: "we dont want fsr frame gen ... we
+        // only want our frame gen and dlss frame gen": GDFG wherever DLSS's cannot run, [`frame_generator`].)
+        let (generator, why) = frame_generator(dlss_g, amd, rtx, has_dll);
+        to_menu("frame_generator", generator, "CMAC_FRAME_GENERATOR", why);
     }
     // Reflex as chosen on an RTX card (Off, On, On + Boost: a row of its own
     // since 2026-12-08; it was always On); off on any other.
@@ -4100,7 +4103,7 @@ mod tests {
             let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
             let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.as_str());
             assert_eq!(value("upscaler"), Some("fsr"), "{maker:?}");
-            assert_eq!(value("frame_generator"), Some("fsr"), "{maker:?}");
+            assert_eq!(value("frame_generator"), Some("gdfg"), "{maker:?}: never FSR's frame generation");
             assert_eq!(value("reflex"), Some("off"), "{maker:?}");
             assert!(!env.contains_key("CMAC_DLSS_PATH"), "{maker:?}");
         }
@@ -4116,7 +4119,7 @@ mod tests {
     }
 
     /// 2026-12-22. Cmac on an AMD card gets the FSR version chosen (4 or
-    /// 3.1, upscaling by FSR only), FSR's frame generation at 2x, the Anti-Lag 2
+    /// 3.1, upscaling by FSR only), GDFG frame generation up to 4x, the Anti-Lag 2
     /// row as chosen and device-removed data; an NVIDIA card or another maker's
     /// gets none of them (one engine for both makers).
     #[test]
@@ -4138,8 +4141,8 @@ mod tests {
             let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| (m.value.as_str(), m.switch));
             assert_eq!(env.get("CMAC_FSR_VERSION").map(String::as_str), Some(version));
             assert_eq!(value("antilag2"), Some((row, "CMAC_ANTILAG2")));
-            assert_eq!(value("frame_generation").map(|v| v.0), Some("2x"), "FSR's frame generation: one frame to each");
-            assert_eq!(value("frame_generator").map(|v| v.0), Some("fsr"));
+            assert_eq!(value("frame_generation").map(|v| v.0), Some("4x"), "GDFG goes to 4x");
+            assert_eq!(value("frame_generator").map(|v| v.0), Some("gdfg"));
             assert_eq!(value("reflex").map(|v| v.0), Some("off"));
             assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some("1"));
             assert!(!env.contains_key("CMAC_DLSS_PATH"));
@@ -4149,6 +4152,21 @@ mod tests {
         c.extra.clear();
         let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert!(!env.contains_key("CMAC_FSR_VERSION"));
+    }
+
+    /// 2026-12-22 (the user): DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's
+    /// nowhere.
+    #[test]
+    fn the_frame_generator_is_dlss_or_gdfg_never_fsr() {
+        for amd in [false, true] {
+            for rtx in [false, true] {
+                for has_dll in [false, true] {
+                    assert_eq!(frame_generator(true, amd, rtx, has_dll).0, "dlss");
+                    assert_eq!(frame_generator(false, amd, rtx, has_dll).0, "gdfg");
+                }
+            }
+        }
+        assert!(frame_generator(false, true, false, false).1.contains("AMD"));
     }
 
     /// 2026-12-22. An AMD card older than RDNA 2 is refused at Play by its

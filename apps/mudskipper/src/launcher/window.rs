@@ -1007,9 +1007,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // (Cmac on an AMD card's Off or 2x went with CMAC for AMD,
         // 2026-12-11: cmac plays on every card but AMD's.)
         What::FramegenLevel => {
-            // 2026-12-22: an AMD card's FSR frame generation makes one frame to each of
-            // the game's (`cmac_gpu::dlssfg::FSR_MOST`), so Off or 2x there, as on 2026-12-10.
-            let levels: &[&'static str] = if c.maker == Maker::Amd { &["Off", "2x"] } else { &["Off", "2x", "3x", "4x"] };
+            // 2026-12-22 (the user: "we only want our frame gen and dlss frame gen"): an AMD
+            // card generates with GDFG, up to 4x, so every card has Off to 4x.
+            let levels: &[&'static str] = &["Off", "2x", "3x", "4x"];
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 };
             fixed(levels, at.min(levels.len() - 1))
         }
@@ -1092,9 +1092,8 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::FramegenLevel => {
             c.framegen = at > 0;
             if at > 0 {
-                // (Up to 4x: the 2x cap of cmac on an AMD card went with
-                // CMAC for AMD, 2026-12-11.)
-                c.framegen_times = if c.maker == Maker::Amd { 2 } else { (at.min(3) + 1) as u8 };
+                // (Up to 4x on every card: an AMD card's GDFG goes to 4x, 2026-12-22.)
+                c.framegen_times = (at.min(3) + 1) as u8;
             }
         }
         What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
