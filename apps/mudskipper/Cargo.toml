@@ -60,6 +60,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    # The card users' counter (`launcher\pc.rs` `card_users`, from the AMD engine, 2026-12-22).
+    "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -87,6 +89,8 @@ windows-sys = { workspace = true, features = [
 # (And the launcher's opening tune, 2026-12-12: Media Foundation decodes its
 # MP3, SHCreateMemStream holds it, PlaySound plays it.)
 windows = { workspace = true, features = [
+    # The card the engine draws on (`launcher\pc.rs`, from the AMD engine, 2026-12-22).
+    "Win32_Graphics_Dxgi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Media_MediaFoundation",

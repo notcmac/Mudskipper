@@ -914,7 +914,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             preset(&mut c, index);
         }
         Action::Trim => {
-            let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
+            let card = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
             let Some(trimmed) = card.and_then(|card| super::super::memory::trim(&c, card)) else { return Ok(()) };
             keep_for_undo(&c);
             c = trimmed;

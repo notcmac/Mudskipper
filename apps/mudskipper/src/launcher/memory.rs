@@ -125,7 +125,7 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
 /// The plan for `c` on this PC's card, with what other programs hold now
 /// (`users`: `mudskipper_gpu::card_users`). `None` without a card.
 pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
-    let card_mb = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)?;
+    let card_mb = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)?;
     Some(plan(c, card_mb, others(users)))
 }
 
@@ -136,8 +136,8 @@ pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
 /// close a program holding 126 GB of a 16 GB card. A reading past the card
 /// is the system's counter gone wrong, not memory anyone holds.
 pub(super) fn card_users() -> Option<Vec<(String, u64)>> {
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes);
-    mudskipper_hle::card_users().map(|users| believable(users, card))
+    let card = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes);
+    crate::launcher::pc::card_users().map(|users| believable(users, card))
 }
 
 /// Of `users`, those whose reading fits a card of `card` bytes (all where

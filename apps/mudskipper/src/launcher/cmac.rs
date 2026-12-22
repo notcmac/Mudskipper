@@ -129,7 +129,7 @@ pub(super) fn amd_cannot_play(c: &Choices) -> Option<String> {
     if c.maker != Maker::Amd {
         return None;
     }
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
     amd_card_refusal(&card)
 }
 
@@ -299,7 +299,7 @@ fn typed(extra: &str) -> BTreeMap<String, String> {
 /// the launcher keeps it (`MUD_DLSS_DIR`, else `dlss` beside the program).
 fn dlss_folder(c: &Choices) -> Option<PathBuf> {
     let named = c.settings(false).get("MUD_DLSS_DIR").cloned().or_else(|| std::env::var("MUD_DLSS_DIR").ok());
-    let dir = named.filter(|v| !v.trim().is_empty()).map(PathBuf::from).or_else(mudskipper_hle::modules::dlss::folder)?;
+    let dir = named.filter(|v| !v.trim().is_empty()).map(PathBuf::from).or_else(crate::launcher::pc::dlss::folder)?;
     dir.join("nvngx_dlss.dll").is_file().then_some(dir)
 }
 
@@ -1199,7 +1199,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         if pins {
             set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
         }
-        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
         let memory_trials = keeps_memory_trials(card);
         for (name, value) in trial {
             // 2026-12-19: vodka 0.8.1's memory layout on every card but a large RTX 50
@@ -1403,7 +1403,7 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
 /// The card the game runs on in MB when it has under 10.5 GB (10,752 MB,
 /// the launcher's line for a small card), else `None`.
 fn small_card_mb() -> Option<u64> {
-    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
+    crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
 }
 
 // (`stream_budget`, the title's streamed memory lowered on the command line
@@ -2165,7 +2165,7 @@ fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
         let _ = writeln!(out, "nvidia         shader heap: still the driver's 512 MiB (No was said to Windows' prompt this time)");
         return;
     }
-    let card_mb = mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20);
+    let card_mb = crate::launcher::pc::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20);
     let want = heap_for(card_mb);
     super::window::status(window, "Windows asks once: let Mudskipper raise NVIDIA's shader heap (stops device-lost crashes)");
     let said = match elevated(&cmac.exe, &format!("nv-profile --mb {want}"), window) {
@@ -3060,14 +3060,14 @@ fn last_written(dir: &Path) -> Option<std::time::SystemTime> {
 /// Whether this PC's card runs DLSS frame generation ([`runs_dlss_g`] of its
 /// name); in the tests, as every RTX card did before 2026-12-10.
 pub(super) fn this_card_runs_dlss_g() -> bool {
-    cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| runs_dlss_g(name))
+    cfg!(test) || crate::launcher::pc::pc().card.as_ref().is_none_or(|(_, name, _)| runs_dlss_g(name))
 }
 
 /// Whether the MFG Unlocker does anything on this PC's card: an RTX 20, 30
 /// or 40 (an RTX 50 has DLSS multi-frame generation itself); in the tests,
 /// yes (2026-12-19).
 pub(super) fn this_card_takes_mfg_unlocker() -> bool {
-    cfg!(test) || mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
+    cfg!(test) || crate::launcher::pc::pc().card.as_ref().is_none_or(|(_, name, _)| !is_rtx_50(name))
 }
 
 /// The DLSS 5 component this PC's card loads (2026-12-19, the add-ons
@@ -3868,7 +3868,7 @@ mod tests {
             let c = Choices { maker: Maker::NvidiaRtx, extra: extra.into(), ..Choices::default() };
             cmac_env(&c, &none, Path::new(""), Path::new("")).0.get("CMAC_REV9").cloned()
         };
-        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
+        let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
         let own = if keeps_memory_trials(card) { "demand,shadows,lead" } else { PLAY_REV9 };
         assert_eq!(rev9("").as_deref(), Some(own));
         assert!(!PLAY_REV9.contains("shadows"));

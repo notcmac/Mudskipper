@@ -559,7 +559,7 @@ fn card_mb(s: &State) -> Option<u64> {
         return sample.vram.trim().parse::<u64>().ok().map(|gb| gb * 1024);
     }
     let _ = s;
-    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)
+    crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)
 }
 
 /// The last run's peak of the card's own memory, in MB (a fixed share of

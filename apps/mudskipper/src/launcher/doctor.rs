@@ -82,7 +82,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         _ => {}
     }
     if let Some(memory) = card.map(|(_, _, m)| m).filter(|&m| m < SMALL_CARD) {
-        let gb = mudskipper_hle::maker::gigabytes(memory);
+        let gb = crate::launcher::pc::gigabytes(memory);
         let lines = height(c.output_in_effect());
         if lines > 1080 && !c.series_s {
             found.push(Finding {

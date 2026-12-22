@@ -31,6 +31,9 @@ mod cmac;
 mod legacy;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
 mod memory;
+/// This PC as the launcher sees it: card, processor, RAM, card users, DLSS folder
+/// (ported from Mudskipper's AMD engine, 2026-12-22).
+pub(crate) mod pc;
 /// The PC Checks page's checks of this PC (2026-12-10, the launcher rework).
 mod pcchecks;
 // 2026-12-17. Optional local Discord presence only while Play is active.
@@ -546,13 +549,13 @@ fn fidelityfx(home: &Path) -> Result<PathBuf> {
 
 /// Copies NVIDIA's Streamline files from the folder of `interposer`
 /// (`sl.interposer.dll`, picked in the launcher) into `to`, the `dlss` folder
-/// beside this program (`mudskipper_hle::modules::dlss::folder`): the four
+/// beside this program (`crate::launcher::pc::dlss::folder`): the four
 /// DLSS Super Resolution needs, the frame generation and pacing ones where
 /// they are there too, and NVIDIA's licence texts. Nothing is downloaded.
 /// How many files were copied, and where to (none where `to` is the folder
 /// picked).
 pub(super) fn copy_dlss_files(interposer: &Path, to: &Path) -> Result<(usize, PathBuf)> {
-    use mudskipper_hle::modules::dlss;
+    use crate::launcher::pc::dlss;
     const MORE: [&str; 4] = ["sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.pcl.dll", "sl.reflex.dll"];
     let from = interposer.parent().filter(|p| p.is_dir()).context("the file picked has no folder")?;
     for name in dlss::FILES {
@@ -1750,7 +1753,7 @@ fn whole(exe: &Path) -> bool {
 /// same as the launcher acts on), from this program's folder or `from`.
 pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let here = from.unwrap_or_else(here);
-    let pc = mudskipper_hle::maker::pc();
+    let pc = crate::launcher::pc::pc();
     println!("{}", window::found().line);
     let carried = provide_dlss();
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
@@ -1774,7 +1777,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     }
     // Where DLSS's files come from (2026-12-06: carried in this program).
     if c.maker == choices::Maker::NvidiaRtx {
-        match (carried, mudskipper_hle::modules::dlss::folder().filter(|d| d.join("nvngx_dlss.dll").is_file())) {
+        match (carried, crate::launcher::pc::dlss::folder().filter(|d| d.join("nvngx_dlss.dll").is_file())) {
             (Some(dir), _) => println!("dlss           {} (carried in mudskipper.exe, unpacked)", dir.display()),
             (None, Some(dir)) => println!("dlss           {}", dir.display()),
             (None, None) => println!("dlss           NOT FOUND: FSR upscales and generates frames instead"),
@@ -1924,7 +1927,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
 /// `MUD_DLSS_DIR` names) is used as before; AMD and other cards are left
 /// alone (no DLSS there). The folder used, where the pack's was.
 fn provide_dlss() -> Option<PathBuf> {
-    use mudskipper_hle::modules::dlss;
+    use crate::launcher::pc::dlss;
     if choices::Maker::of_this_pc() != choices::Maker::NvidiaRtx {
         return None;
     }
@@ -1953,7 +1956,7 @@ mod tests {
 
     #[test]
     fn the_dlss_files_are_copied_beside_the_program() {
-        use mudskipper_hle::modules::dlss;
+        use crate::launcher::pc::dlss;
         let from = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let to = home.path().join("dlss");

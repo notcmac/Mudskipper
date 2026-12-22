@@ -1028,8 +1028,8 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             let (mut names, at) = match c.maker {
                 Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
                 Maker::NvidiaRtx => {
-                    let ready = mudskipper_hle::modules::dlss::folder()
-                        .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
+                    let ready = crate::launcher::pc::dlss::folder()
+                        .is_some_and(|d| crate::launcher::pc::dlss::missing(&d).is_empty());
                     let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
                     fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
                 }
@@ -1370,7 +1370,7 @@ pub(super) struct Found {
 pub(super) fn found() -> &'static Found {
     static FOUND: OnceLock<Found> = OnceLock::new();
     FOUND.get_or_init(|| {
-        use mudskipper_hle::maker;
+        use crate::launcher::pc as maker;
         let pc = maker::pc();
         let mut line = format!("Detected: {}", maker::found());
         if !pc.cpu.may_use_e_cores() {
@@ -1390,7 +1390,7 @@ pub(super) fn found() -> &'static Found {
 /// every engine since 2026-12-10 (the user: "make the detected hardware for
 /// amd the same as what it says for nvidia just the amd equivalent").
 fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    use mudskipper_hle::maker::{self, gigabytes};
+    use crate::launcher::pc::{self as maker, gigabytes};
     let pc = maker::pc();
     let mut rows: Vec<(String, String, u32)> = Vec::new();
     match &pc.card {
@@ -1445,7 +1445,7 @@ fn short_cpu(name: &str) -> String {
 /// Streamline's DLSS files beside the program: whether all are there, the
 /// folder, and the ones missing.
 fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
-    use mudskipper_hle::modules::dlss;
+    use crate::launcher::pc::dlss;
     match dlss::folder() {
         Some(dir) => {
             let lacking = dlss::missing(&dir);
@@ -2692,7 +2692,7 @@ const DECLINED: &str = "checks-declined.txt";
 /// picks the fixes (Yes), the choices as set (No: not asked again for the
 /// same ones) or going back (Cancel: `None`).
 fn checked(window: HWND, c: Choices) -> Option<Choices> {
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
     // (`fixed` no longer changed here since the RAM tier's check went, 2026-12-08.)
     let (mut found, fixed) = doctor::before_play(&c, card);
     // Other programs holding the card's memory (2026-12-06: Discord and its
@@ -3113,7 +3113,7 @@ fn bug_report(window: HWND) {
             })
             .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap_or_default();
-        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+        let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
         match crate::ziplogs::bug_report(&card, &doctor) {
             Result::Ok(zip) => {
                 let path = zip.to_string_lossy().replace('/', "\\");
@@ -3170,7 +3170,7 @@ fn act(window: HWND, what: What) {
         What::DlssFiles => {
             let filter = format!("NVIDIA Streamline (sl.interposer.dll)\0sl.interposer.dll\0{}\0*.*\0", t("launcher.pick.all_files"));
             let Some(picked) = pick_file(window, &filter, t("launcher.pick.dlss_title")) else { return };
-            let Some(folder) = mudskipper_hle::modules::dlss::folder() else {
+            let Some(folder) = crate::launcher::pc::dlss::folder() else {
                 return say(window, t("launcher.say.no_dlss_folder"));
             };
             match copy_dlss_files(Path::new(&picked), &folder) {

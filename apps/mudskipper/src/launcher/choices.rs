@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-pub(super) use mudskipper_hle::maker::CpuMaker;
+pub(super) use crate::launcher::pc::CpuMaker;
 
 pub(super) type Set = &'static [(&'static str, &'static str)];
 
@@ -454,7 +454,7 @@ impl Maker {
     pub(super) fn of_this_pc() -> Maker {
         static MAKER: std::sync::OnceLock<Maker> = std::sync::OnceLock::new();
         *MAKER.get_or_init(|| {
-            mudskipper_hle::maker::pc().card.as_ref().map_or(Maker::Other, |(vendor, name, _)| Maker::of(*vendor, name))
+            crate::launcher::pc::pc().card.as_ref().map_or(Maker::Other, |(vendor, name, _)| Maker::of(*vendor, name))
         })
     }
 
@@ -783,8 +783,8 @@ impl Default for Choices {
 impl Choices {
     pub(super) fn for_this_pc() -> Choices {
         static LIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let like = *LIKE.get_or_init(mudskipper_hle::pc_like_the_tuned_one);
-        let c = Choices { cpu: mudskipper_hle::maker::this_cpu().0, ..Choices::for_pc(like, Maker::of_this_pc()) };
+        let like = *LIKE.get_or_init(crate::launcher::pc::pc_like_the_tuned_one);
+        let c = Choices { cpu: crate::launcher::pc::this_cpu().0, ..Choices::for_pc(like, Maker::of_this_pc()) };
         // The output the screen has (2026-12-18, the launcher revamp's
         // defaults): where cmac plays the game's own already follows the
         // screen ([output_on]); Mudskipper's engine is given the game's
@@ -871,7 +871,7 @@ impl Choices {
 /// never in the tests, which read against the plain defaults.
 fn small_card() -> bool {
     static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !cfg!(test) && *SMALL.get_or_init(mudskipper_hle::pc_card_is_small)
+    !cfg!(test) && *SMALL.get_or_init(crate::launcher::pc::pc_card_is_small)
 }
 
 // (`SMALL_CARD`, what a card of 10 GB or less ran Mudskipper with besides
@@ -911,7 +911,7 @@ pub(super) fn skip_intro_mudskipper(c: &Choices) -> bool {
 /// tests, which read against the plain defaults.
 fn full_card() -> bool {
     static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !cfg!(test) && *FULL.get_or_init(mudskipper_hle::pc_card_is_full)
+    !cfg!(test) && *FULL.get_or_init(crate::launcher::pc::pc_card_is_full)
 }
 
 /// What a card of 20 GB or more runs with besides its choices
@@ -1127,7 +1127,7 @@ impl Choices {
             c.rt_level = if c.ray_tracing { kept.unwrap_or(2) } else { 0 };
         } else {
             let small = !cfg!(test)
-                && mudskipper_hle::maker::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752);
+                && crate::launcher::pc::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752);
             c.rt_level = own
                 .get("nv_rt")
                 .and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v))

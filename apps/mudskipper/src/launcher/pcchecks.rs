@@ -984,7 +984,7 @@ fn page_file(setting: Option<&str>, ram: u64, now: Option<u64>, system: char, fr
 /// The shader heap to ask for: cmac's rule (1024 MB under 10 GB of card
 /// memory, else 2048).
 fn heap_wanted() -> u32 {
-    super::cmac::heap_for(mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
+    super::cmac::heap_for(crate::launcher::pc::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
 }
 
 /// NVIDIA's shader heap for cmac's program (vodka's "shader cache
@@ -1172,7 +1172,7 @@ fn engine_programs(cmac: bool) -> Vec<PathBuf> {
 /// What the checks look at, on this PC now. The first look (`wait`) gives
 /// the launcher's start up to 15 seconds to unpack cmac where it plays.
 fn facts(c: &Choices, wait: bool) -> Facts {
-    let pc = mudskipper_hle::maker::pc();
+    let pc = crate::launcher::pc::pc();
     let cmac = super::cmac::chosen(c);
     let nvidia = c.maker == Maker::NvidiaRtx;
     let adapters = adapters();

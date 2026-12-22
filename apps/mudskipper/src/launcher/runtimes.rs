@@ -536,7 +536,7 @@ fn rt_found(here: &Path, carried: (bool, Option<PathBuf>)) -> Found {
 /// beside the program.
 fn dlss_dir(c: &Choices) -> Option<PathBuf> {
     let typed = super::choices::extra(&c.extra).remove("MUD_DLSS_DIR").filter(|v| !v.trim().is_empty());
-    typed.map(PathBuf::from).or_else(mudskipper_hle::modules::dlss::folder)
+    typed.map(PathBuf::from).or_else(crate::launcher::pc::dlss::folder)
 }
 
 /// Windows' System32.
@@ -574,7 +574,7 @@ fn gather(c: &Choices) -> Facts {
         found.inside = found.there && dlss_pack.0 && dlss_pack.1.as_deref() == Some(dir.as_path());
         found
     };
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.as_str());
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.as_str());
     let sdl = if cmac_plays { beside_cmac(&engine, SDL, "") } else { Found::default() };
     let driver = match c.maker {
         Maker::NvidiaRtx => in_folder(&system32(), &["nvapi64.dll"], 3),

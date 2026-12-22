@@ -161,7 +161,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
 /// processor and the memory, as the launcher found them (Home's detected
 /// hardware in short). Each a name and a value; amber where none was found.
 pub(super) fn your_pc(s: &State) -> Vec<(String, String, u32)> {
-    use mudskipper_hle::maker::{self, gigabytes};
+    use crate::launcher::pc::{self as maker, gigabytes};
     let pc = maker::pc();
     let mut rows = Vec::new();
     let card = pc.card.as_ref().map(|(_, name, memory)| (name.clone(), gigabytes(*memory).to_string()));
