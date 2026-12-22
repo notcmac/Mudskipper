@@ -74,7 +74,7 @@ windows-sys = { workspace = true, features = [
 # The game's sound level for the fish's glow (`launcher\music.rs`,
 # 2026-12-12, the user: "glows in line with music"): Windows' per-app audio
 # meters, the volume mixer's own, through COM. Already the workspace's (the
-# engine's audio recorder in `mudskipper-hle` uses the same features).
+# AMD engine's audio recorder used the same features until 2026-12-22).
 # (And the launcher's opening tune, 2026-12-12: Media Foundation decodes its
 # MP3, SHCreateMemStream holds it, PlaySound plays it.)
 windows = { workspace = true, features = [
