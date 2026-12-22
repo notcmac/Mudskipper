@@ -588,6 +588,8 @@ fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
 mod trial16;
 // 2026-12-18. Settings > Experimental and two Advanced start options.
 pub(super) mod experimental;
+// The test tools' `MUD_` names as cmac's (2026-12-22, one engine).
+mod twins;
 
 /// 2026-12-18. The NVIDIA mode an RTX Play uses when none is named: build
 /// 13d's promoted candidate (`trial16`), the owner's play build on this
@@ -1141,6 +1143,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     }
     for (key, value) in experimental::starts(&c.extra) {
         menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Advanced", file: MenuFile::Menu });
+    }
+    // The test scripts' `MUD_` names (`MUD_KEYS`, `MUD_REC_AUTO`,
+    // `MUD_TIME_OF_DAY`, ...) under cmac's names; on an AMD card also the
+    // settings they type (2026-12-22, `twins`). A typed `CMAC_` one wins.
+    for (k, v, why) in twins::of(&c.extra, c.maker) {
+        set(&k, v, why);
     }
     for (k, v) in typed(&c.extra) {
         // 2026-12-17. This picture choice has no engine environment binding.
