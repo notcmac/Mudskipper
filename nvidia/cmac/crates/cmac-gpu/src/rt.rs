@@ -107,7 +107,7 @@
 //! ([`answer_off`]), not left to whatever bytes the title's slot holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -269,7 +269,9 @@ pub(crate) fn off() -> bool {
 /// every card. NVIDIA and Intel keep what this tree did before. Darner's light stand-in
 /// (`crate::light`, protected) is not changed and still runs after its own programs; with
 /// the drop the title's rays leave what they last wrote instead of misses, the condition
-/// MiniXS runs the same estimate under (its `ambient.rs`).
+/// MiniXS runs the same estimate under (its `ambient.rs`). Since 2026-12-22 the same choice
+/// also holds with ray tracing on, for a program whose top level is not built yet
+/// ([`unbuilt_drops`]).
 fn empty_tlas_fallback_enabled_for(asked: Option<bool>, is_amd: bool, on_wine: bool) -> bool {
     asked.unwrap_or(!(is_amd && !on_wine))
 }
@@ -311,6 +313,74 @@ fn off_drops_queries() -> bool {
         }
         !bound
     })
+}
+
+/// With ray tracing on: whether a program whose view names a top level not built yet is dropped
+/// rather than run over the empty top level (`CMAC_EMPTY_TLAS_FALLBACK`, the same default as
+/// while [`off`]: dropped on native Windows AMD, bound elsewhere; `1` binds on every card, `0`
+/// drops on every card). larp-more-better's `LARP_RT_DROP_UNBUILT` (AMD and Intel by default:
+/// "pre-TLAS world-entry dispatches hang or remove the device"); an RX 7900 XTX hung on the
+/// first world frame with ray tracing on (2026-12-22, DEVICE_HUNG, no page fault). NVIDIA keeps
+/// binding the empty top level. A dropped program leaves what it last wrote.
+fn unbuilt_drops() -> bool {
+    static DROPS: OnceLock<bool> = OnceLock::new();
+    if let Some(&d) = DROPS.get() {
+        return d;
+    }
+    let Some(host) = host() else { return false };
+    *DROPS.get_or_init(|| {
+        let asked = yes_no(std::env::var("CMAC_EMPTY_TLAS_FALLBACK").ok().as_deref());
+        let drops = unbuilt_drops_for(asked, host.is_amd(), crate::host::on_wine());
+        tracing::info!(
+            drops,
+            "host ray tracing: programs whose top level is not built yet are {} (CMAC_EMPTY_TLAS_FALLBACK)",
+            if drops { "dropped, not run over the empty one" } else { "run over the empty top level" }
+        );
+        mudskipper_blackbox::set_meta("rt.unbuilt", if drops { "dropped" } else { "empty bound" });
+        drops
+    })
+}
+
+/// [`unbuilt_drops`]'s choice: the inverse of [`empty_tlas_fallback_enabled_for`].
+fn unbuilt_drops_for(asked: Option<bool>, is_amd: bool, on_wine: bool) -> bool {
+    !empty_tlas_fallback_enabled_for(asked, is_amd, on_wine)
+}
+
+/// Whether a program whose view names `title`, with no host top level mapped there, is dropped
+/// by [`unbuilt_drops`] (`drops`): only a title that names a top level (not 0, not `None`).
+fn drops_unbuilt(title: Option<u64>, drops: bool) -> bool {
+    drops && title.is_some_and(|t| t != 0)
+}
+
+/// The programs dropped by [`unbuilt_drops`], by hash, with how many times (black box meta
+/// `rt.unbuilt_dropped`, rewritten at each new program and each power of two of a count, so the
+/// report shows which programs ran without their top level and how often).
+static UNBUILT_DROPPED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+fn note_unbuilt_drop(hash: &str) {
+    let mut d = UNBUILT_DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+    let n = match d.iter_mut().find(|e| e.0 == hash) {
+        Some(e) => {
+            e.1 += 1;
+            e.1
+        }
+        None => {
+            d.push((hash.to_owned(), 1));
+            tracing::info!(
+                hash,
+                "host ray tracing: a program's top level is not built yet: its dispatches are dropped until it is"
+            );
+            1
+        }
+    };
+    if n.is_power_of_two() {
+        mudskipper_blackbox::set_meta("rt.unbuilt_dropped", &unbuilt_line(&d));
+    }
+}
+
+/// `hash=count,...` for the black box.
+fn unbuilt_line(d: &[(String, u64)]) -> String {
+    d.iter().map(|(h, n)| format!("{h}={n}")).collect::<Vec<_>>().join(",")
 }
 
 /// The compacted size the title is told for each structure it asks one of while [`off`]:
@@ -1398,6 +1468,9 @@ struct Structure {
     geom_sig: u64,
     /// A top level: the bottom levels alive when it was built (what its instances may name).
     holds: Option<Arc<Holds>>,
+    /// A top level rebuilt over itself: what the build before held, kept by every list that
+    /// reads it until this build's submission has finished ([`Prev`], [`prev_keep`]).
+    prev: Option<Prev>,
     /// A bottom level's copy of its positions, a top level's instance
     /// array (none for a bottom level whose copy was refused, or with no triangles).
     range: Option<Arc<Range>>,
@@ -1415,6 +1488,61 @@ struct Structure {
     compacted: Option<(Arc<PostBuild>, u32)>,
     /// An updated structure: where the card writes its newest update's compacted size.
     updated: Option<(Arc<PostBuild>, u32)>,
+}
+
+/// What a top level rebuilt over itself (the same name, the same memory) held before the
+/// rebuild: its bottom levels and span, kept alive for a list that reads the top level while
+/// the rebuild is recorded but not finished on the card, so the walk never meets a bottom level
+/// freed or reused under the old graph. Ported from larp-more-better v0.8.1 (GPL-3.0)
+/// (`prev_holds`/`prev_span`); 2026-12-22, for the RX 7900 XTX hang with ray tracing on.
+/// Released at the next rebuild; not kept by lists once `done`.
+struct Prev {
+    holds: Option<Arc<Holds>>,
+    span: Option<Arc<Span>>,
+    /// Set when the rebuild's submission has finished ([`PrevDone`]).
+    done: Arc<AtomicBool>,
+}
+
+/// Dropped when the submission that rebuilt a top level has finished (`crate::host::retire`):
+/// its [`Prev`] is no longer kept by lists. No lock is taken here.
+struct PrevDone(Arc<AtomicBool>);
+
+impl Drop for PrevDone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// `CMAC_RT_PREV_KEEP` (2026-12-22): whether a top level rebuilt over itself keeps what its
+/// build before held ([`Prev`]). Unset: on an AMD card (whose traversal loops on a stale graph
+/// instead of faulting), off elsewhere so NVIDIA keeps what it did; `1` on every card, `0` off.
+fn prev_keep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    let Some(host) = host() else { return false };
+    *ON.get_or_init(|| {
+        let on = prev_keep_for(yes_no(std::env::var("CMAC_RT_PREV_KEEP").ok().as_deref()), host.is_amd());
+        tracing::info!(on, "host ray tracing: a top level rebuilt over itself keeps its previous build's bottom levels while lists read it (CMAC_RT_PREV_KEEP)");
+        mudskipper_blackbox::set_meta("rt.prev_keep", if on { "on" } else { "off" });
+        on
+    })
+}
+
+fn prev_keep_for(asked: Option<bool>, is_amd: bool) -> bool {
+    asked.unwrap_or(is_amd)
+}
+
+/// A list that reads the top level `s`: while its in-place rebuild has not finished, it keeps
+/// the build before's bottom levels and span too ([`Prev`]).
+fn keep_prev(list: &HostList, s: &Structure) {
+    if let Some(p) = s.prev.as_ref().filter(|p| !p.done.load(Ordering::Acquire)) {
+        keep_span(list, &p.span);
+        if let Some(holds) = &p.holds {
+            keep_holds(list, holds);
+        }
+    }
 }
 
 impl Structure {
@@ -2071,6 +2199,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         if let Some(holds) = &s.holds {
             keep_holds(list, holds);
         }
+        keep_prev(list, s);
         if let Some(r) = &s.ranges {
             list.hold(Box::new(r.clone()));
         }
@@ -2083,6 +2212,13 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         };
         count(hash, P_BOUND_HOST);
         return Some((s.gpu, array));
+    }
+    // Ray tracing on, the title's top level not built yet (world entry): dropped rather than
+    // traced over the empty top level on native Windows AMD ([`unbuilt_drops`], 2026-12-22).
+    if drops_unbuilt(title, unbuilt_drops()) {
+        count(hash, P_DROPPED);
+        note_unbuilt_drop(hash);
+        return None;
     }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
@@ -2853,6 +2989,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
                 if let Some(holds) = &s.holds {
                     keep_holds(list, holds);
                 }
+                keep_prev(list, s);
             }
         }
     }
@@ -3579,6 +3716,7 @@ fn land_prebuilt_compactions() {
                     build_flags: s.build_flags,
                     geom_sig: s.geom_sig,
                     holds: None,
+                    prev: None,
                     range: s.range.clone(),
                     ranges: None,
                     // (a compacted structure is not compacted again, as in [`copied`])
@@ -3981,6 +4119,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 build_flags,
                 geom_sig,
                 holds,
+                prev: None,
                 range,
                 ranges,
                 compactable,
@@ -5157,6 +5296,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
+            // A top level rebuilt over itself: what the build before held stays kept by the
+            // lists that read it until this list's submission has finished ([`Prev`], AMD by
+            // default; ported from larp-more-better v0.8.1, GPL-3.0).
+            let prev = if job.top && prev_keep() {
+                m.get(&job.dest).filter(|s| s.top && s.gpu == gpu).map(|s| {
+                    let done = Arc::new(AtomicBool::new(false));
+                    let flag = done.clone();
+                    l.defer_host(move || crate::host::retire(PrevDone(flag.clone())));
+                    Prev { holds: s.holds.clone(), span: s.span.clone(), done }
+                })
+            } else {
+                None
+            };
             put(
                 m,
                 job.dest,
@@ -5171,6 +5323,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     build_flags: flags & !0x20,
                     geom_sig,
                     holds,
+                    prev,
                     range,
                     ranges,
                     compactable,
@@ -7166,7 +7319,44 @@ mod pool_tests {
 /// GPL-3.0-or-later), with the switch's words.
 #[cfg(test)]
 mod empty_tlas_fallback_tests {
-    use super::{empty_tlas_fallback_enabled_for, yes_no};
+    use super::{drops_unbuilt, empty_tlas_fallback_enabled_for, unbuilt_drops_for, unbuilt_line, yes_no};
+
+    /// 2026-12-22 (RX 7900 XTX, RT on, hung on the first world frame): with ray tracing on, a
+    /// program whose top level is not built yet is dropped on native Windows AMD and still runs
+    /// over the empty top level on NVIDIA and under Wine; a title of 0 (or none) always binds
+    /// the empty one; the switch overrides on every card.
+    #[test]
+    fn unbuilt_top_level_drops_on_native_amd_only() {
+        let amd = unbuilt_drops_for(None, true, false);
+        let nvidia = unbuilt_drops_for(None, false, false);
+        let wine_amd = unbuilt_drops_for(None, true, true);
+        assert!(amd && !nvidia && !wine_amd);
+        assert!(drops_unbuilt(Some(0x1234_0000), amd));
+        assert!(!drops_unbuilt(Some(0), amd));
+        assert!(!drops_unbuilt(None, amd));
+        assert!(!drops_unbuilt(Some(0x1234_0000), nvidia));
+        assert!(!unbuilt_drops_for(Some(true), true, false));
+        assert!(unbuilt_drops_for(Some(false), false, false));
+        assert_eq!(unbuilt_line(&[("aa".into(), 3), ("bb".into(), 1)]), "aa=3,bb=1");
+    }
+
+    /// `CMAC_RT_PREV_KEEP`: AMD by default, NVIDIA unchanged; a rebuild's [`super::PrevDone`]
+    /// ends the keep when it is dropped (its submission finished).
+    #[test]
+    fn previous_build_kept_on_amd_until_the_rebuild_is_done() {
+        use super::{PrevDone, prev_keep_for};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        assert!(prev_keep_for(None, true));
+        assert!(!prev_keep_for(None, false));
+        assert!(prev_keep_for(Some(true), false));
+        assert!(!prev_keep_for(Some(false), true));
+        let done = Arc::new(AtomicBool::new(false));
+        let retired = PrevDone(done.clone());
+        assert!(!done.load(Ordering::Acquire));
+        drop(retired);
+        assert!(done.load(Ordering::Acquire));
+    }
 
     #[test]
     fn empty_tlas_fallback_defaults_off_on_native_windows_amd_and_honors_override() {

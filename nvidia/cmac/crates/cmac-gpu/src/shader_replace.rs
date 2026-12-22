@@ -809,9 +809,20 @@ const AMD_INLINED_WIDE_DIR: &str = "amd-inlined/heap-2097152";
 
 /// The replacements whose shipped source has `[noinline]` (a test checks the list against
 /// `shaders/replace`): on an AMD card each is taken from [`AMD_INLINED_DIR`], and where that build
-/// is missing it is left out and the title's program, as translated, runs (as larp-more-better,
-/// which ships no replacements, runs all three), never the build with the calls.
+/// is missing it is left out and the title's program's draws and dispatches are dropped
+/// ([`inlined_left_out`], 2026-12-22: cmac's sites table does not hold these three, so "as translated"
+/// would walk the console's structure format over host-built memory), never the build with the calls.
 const AMD_NEEDS_INLINED: [&str; 3] = ["1250dc0656b3c091", "fb515ca95d694c18", "ffd9788ba9fec033"];
+
+/// The programs of [`AMD_NEEDS_INLINED`] left out on this AMD card for want of their build, set
+/// once by [`take_amd_inlined`] (in [`open`], before any pipeline): their draws and dispatches
+/// are dropped (`crate::pipeline`'s skip list) rather than run as translated (2026-12-22).
+static INLINED_LEFT_OUT: OnceLock<Vec<String>> = OnceLock::new();
+
+/// [`INLINED_LEFT_OUT`]: lowercase hashes, empty off AMD or when every build is there.
+pub(crate) fn inlined_left_out() -> &'static [String] {
+    INLINED_LEFT_OUT.get().map_or(&[], Vec::as_slice)
+}
 
 
 /// Whether the AMD builds without out-of-line calls are taken: on an AMD card unless
@@ -899,15 +910,17 @@ fn take_amd_inlined(dir: &Path, files: &mut HashMap<(String, &'static str), File
         programs = ?taken,
         missing = ?left_out,
         "shader replacements: the AMD builds without out-of-line calls ([noinline] left out) are used on this card; one \
-         without its build is left out and runs as translated (CMAC_AMD_INLINED=0 for the builds with the calls)"
+         without its build is left out and its draws and dispatches are dropped (CMAC_AMD_INLINED=0 for the builds \
+         with the calls)"
     );
     mudskipper_blackbox::set_meta(
         "shader.amd_inlined",
         &format!("used={} left_out={} ({})", taken.len(), left_out.len(), taken.join(",")),
     );
     if !left_out.is_empty() {
-        mudskipper_blackbox::set_meta("shader.amd_inlined_missing", &left_out.join(","));
+        mudskipper_blackbox::set_meta("shader.amd_inlined_missing", &format!("{} (dropped)", left_out.join(",")));
     }
+    let _ = INLINED_LEFT_OUT.set(left_out.iter().map(|h| h.to_ascii_lowercase()).collect());
 }
 
 // 2026-12-22. The list names exactly the shipped sources with `[noinline]`, and an AMD build is

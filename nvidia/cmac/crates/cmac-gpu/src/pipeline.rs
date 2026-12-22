@@ -1377,6 +1377,24 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// The skip list `hashes` with `left_out` added (each once).
+fn with_left_out(mut hashes: Vec<String>, left_out: &[String]) -> Vec<String> {
+    for h in left_out {
+        if !hashes.contains(h) {
+            hashes.push(h.clone());
+        }
+    }
+    hashes
+}
+
+#[test]
+fn left_out_amd_replacements_join_the_skip_list_once() {
+    let left = ["1250dc0656b3c091".to_owned()];
+    assert_eq!(with_left_out(Vec::new(), &left), left.to_vec());
+    assert_eq!(with_left_out(left.to_vec(), &left), left.to_vec());
+    assert_eq!(with_left_out(parse_skip_hashes("ffd9788ba9fec033"), &[]), vec!["ffd9788ba9fec033".to_owned()]);
+}
+
 #[inline(always)]
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     // 2026-12-20. Whether no pipeline is to be skipped, in one byte (1 none,
@@ -1389,7 +1407,9 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     }
     let hashes = HASHES.get_or_init(|| {
         let value = std::env::var("CMAC_SKIP_PIPELINES").unwrap_or_default();
-        let hashes = parse_skip_hashes(&value);
+        // With them the AMD replacements left out for want of their inlined build: dropped,
+        // never run as translated (`shader_replace::inlined_left_out`, 2026-12-22).
+        let hashes = with_left_out(parse_skip_hashes(&value), crate::shader_replace::inlined_left_out());
         if hot_flags_cache() {
             HAS_SKIPPED_SHADERS.store(if hashes.is_empty() { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
         }

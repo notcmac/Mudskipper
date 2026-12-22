@@ -327,7 +327,7 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     let dir = root.join(name);
-    if dir.join(DONE).is_file() {
+    if whole(&dir) {
         return Ok(Some(dir));
     }
     let plain = plain(pack)?;
@@ -337,19 +337,24 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     }
     let part = root.join(format!("{name}.part-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&part);
+    let mut tops: Vec<&str> = Vec::new();
     for (parts, bytes) in &files {
         let to = parts.iter().fold(part.clone(), |p, s| p.join(s));
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("making {}", parent.display()))?;
         }
         std::fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
+        if !tops.contains(&parts[0]) {
+            tops.push(parts[0]);
+        }
     }
-    std::fs::write(part.join(DONE), format!("{} files, unpacked from mudskipper.exe\r\n", files.len()))?;
-    // An earlier start that did not finish.
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(part.join(DONE), done_text(files.len(), &tops))?;
+    // An earlier start that did not finish, or a folder another launcher
+    // half cleared: its mark first, so it is never trusted half gone.
+    clear(&dir);
     if let Err(e) = std::fs::rename(&part, &dir) {
         let _ = std::fs::remove_dir_all(&part);
-        if !dir.join(DONE).is_file() {
+        if !whole(&dir) {
             return Err(e).with_context(|| format!("moving the unpacked files to {}", dir.display()));
         }
     }
@@ -361,11 +366,51 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
             // the shader jobs and a play run may both unpack the ray tracing
             // shaders at their first start.)
             if other != name && !other.starts_with(&format!("{name}.part-")) {
-                let _ = std::fs::remove_dir_all(entry.path());
+                clear(&entry.path());
             }
         }
     }
     Ok(Some(dir))
+}
+
+/// The mark [`DONE`] of a folder of `count` files: its first line says so,
+/// each line after it names one of the folder's top-level files or folders
+/// (2026-12-22), which [`whole`] checks are there.
+fn done_text(count: usize, tops: &[&str]) -> String {
+    let mut text = format!("{count} files, unpacked from mudskipper.exe\r\n");
+    for top in tops {
+        text.push_str(top);
+        text.push_str("\r\n");
+    }
+    text
+}
+
+/// Whether the unpacked folder `dir` can be used as it is: its mark
+/// [`DONE`] is there and so is every top-level file and folder the mark
+/// names (2026-12-22: two launchers of different builds open at once cleared
+/// each other's folders; with files held the clearing stopped part-way and
+/// left the mark behind with `cmac.exe` gone, and the next start trusted it,
+/// "The CMAC engine's files were not found"). A mark of before that names
+/// nothing is trusted as before, but in cmac's folders only with `cmac.exe`
+/// beside it (the check `pcchecks` uses): the same pack's folder of an older
+/// launcher may be in use by its run, so it is not unpacked again for want
+/// of a newer mark.
+fn whole(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(DONE)) else { return false };
+    let tops: Vec<&str> = text.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).collect();
+    if tops.is_empty() {
+        let cmac = dir.parent().and_then(Path::file_name).is_some_and(|n| n == "cmac-engine");
+        return !cmac || dir.join("cmac.exe").is_file();
+    }
+    tops.iter().all(|t| !t.contains(['/', '\\', ':']) && *t != ".." && dir.join(t).exists())
+}
+
+/// Clears the unpacked folder `dir`: its mark [`DONE`] first, so a clearing
+/// that stops part-way (a file held by a running program) never leaves a
+/// folder that looks whole (2026-12-22).
+fn clear(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(DONE));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(test)]
@@ -402,6 +447,60 @@ mod tests {
         std::fs::write(&exe, b"kept").unwrap();
         assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
         assert_eq!(std::fs::read(&exe).unwrap(), b"kept");
+    }
+
+    /// 2026-12-22: a folder whose mark is there but whose files another
+    /// launcher half cleared is unpacked again, not trusted.
+    #[test]
+    fn a_half_cleared_folder_is_unpacked_again() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("cmac-engine");
+        let p = pack(&[("cmac.exe", b"MZ"), ("SDL3.dll", b"sdl"), ("D3D12/D3D12Core.dll", b"core")]);
+        let dir = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
+        let mark = std::fs::read_to_string(dir.join(DONE)).unwrap();
+        assert!(mark.lines().any(|l| l == "cmac.exe") && mark.lines().any(|l| l == "D3D12"), "{mark}");
+        std::fs::remove_file(dir.join("cmac.exe")).unwrap();
+        assert!(!whole(&dir));
+        assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
+        assert_eq!(std::fs::read(dir.join("cmac.exe")).unwrap(), b"MZ");
+        std::fs::remove_dir_all(dir.join("D3D12")).unwrap();
+        assert!(!whole(&dir));
+        // A mark of before (no names): in cmac's folders trusted only with cmac.exe.
+        let old = root.join("0000000000000000");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(DONE), "3 files, unpacked from mudskipper.exe\r\n").unwrap();
+        assert!(!whole(&old));
+        std::fs::write(old.join("cmac.exe"), b"MZ").unwrap();
+        assert!(whole(&old));
+        let fsr = home.path().join("fidelityfx-files").join("0000000000000000");
+        std::fs::create_dir_all(&fsr).unwrap();
+        std::fs::write(fsr.join(DONE), "4 files, unpacked from mudskipper.exe\r\n").unwrap();
+        assert!(whole(&fsr));
+    }
+
+    /// 2026-12-22: clearing another launcher's folder takes its mark first,
+    /// so a clearing that stops part-way leaves no folder that looks whole.
+    #[test]
+    fn clearing_takes_the_mark_first() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("cmac-engine").join("0000000000000000");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(DONE), done_text(1, &["cmac.exe"])).unwrap();
+        std::fs::write(dir.join("cmac.exe"), b"MZ").unwrap();
+        assert!(whole(&dir));
+        // A file held open without delete sharing stops `remove_dir_all` part-way on Windows.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::write(dir.join("held.dll"), b"x").unwrap();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("held.dll")).unwrap();
+            clear(&dir);
+            assert!(!dir.join(DONE).exists(), "the mark goes first");
+            assert!(!whole(&dir));
+            drop(held);
+        }
+        clear(&dir);
+        assert!(!dir.exists());
     }
 
     #[test]
