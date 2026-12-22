@@ -24414,6 +24414,16 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
     }
 
+    /// Whether the active adapter is an AMD card of its own memory (4 GiB or more dedicated, so not
+    /// a Ryzen's integrated Radeon, which reports a small carve-out). 2026-12-22, one engine for
+    /// both makers: the pipelines' keep-all default takes it as it takes a discrete NVIDIA card.
+    pub(crate) fn is_discrete_amd(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| d.VendorId == 0x1002 && d.DedicatedVideoMemory >= 4 << 30)
+    }
+
     /// Whether the active adapter is a native Windows NVIDIA Blackwell GPU
     /// (used to scope `#249`'s `ptxas` OOM workaround away from Ada/Ampere `#1201`).
     pub(crate) fn is_nvidia_blackwell(&self) -> bool {

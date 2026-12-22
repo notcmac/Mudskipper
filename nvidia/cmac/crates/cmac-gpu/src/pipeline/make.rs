@@ -2270,13 +2270,16 @@ fn keep_all() -> bool {
         let on = match std::env::var("CMAC_KEEP_PIPELINES").ok().as_deref().map(str::trim) {
             Some("1") => true,
             Some("0") => false,
-            _ => keeps_all_by_default(crate::host::host().is_some_and(|h| h.is_discrete_nvidia()), total_ram_gib()),
+            _ => keeps_all_by_default(
+                crate::host::host().is_some_and(|h| h.is_discrete_nvidia() || h.is_discrete_amd()),
+                total_ram_gib(),
+            ),
         };
         tracing::info!(
             on,
             ram_gib = ?total_ram_gib(),
-            "pipelines: every one kept once made (CMAC_KEEP_PIPELINES; by default on an NVIDIA card with 64 GB of \
-             memory or more, else the ones earlier runs drew)"
+            "pipelines: every one kept once made (CMAC_KEEP_PIPELINES; by default on a discrete NVIDIA or AMD card \
+             with 64 GB of memory or more, else the ones earlier runs drew)"
         );
         on
     })
@@ -2295,8 +2298,11 @@ fn keep_all() -> bool {
 /// variants and the world's load are kept, under its commit guard; cmac's
 /// own note asks 64 GB for keeping them all (`CMAC_KEEP_GRAPHICS_PIPELINES`).
 /// `CMAC_KEEP_PIPELINES=1` still keeps them all on any PC.
-fn keeps_all_by_default(nvidia: bool, ram_gib: Option<u64>) -> bool {
-    nvidia && ram_gib.is_some_and(|gib| gib >= 60)
+/// 2026-12-22 (one engine for both makers): a discrete AMD card too (`discrete`), by the same
+/// memory line: its driver's remakes from blobs are the same first-draw hitch, and the user's
+/// AMD PC has 64 GB. `CMAC_KEEP_PIPELINES=0` undoes it.
+fn keeps_all_by_default(discrete: bool, ram_gib: Option<u64>) -> bool {
+    discrete && ram_gib.is_some_and(|gib| gib >= 60)
 }
 
 #[cfg(test)]
