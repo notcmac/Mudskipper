@@ -3744,6 +3744,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     crate::thinhitch::present(interval);
     let thresh = hitch_threshold_us();
     let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    // (The frame's waits for the black box's wait columns, 2026-12-22.)
+    crate::blackbox::note_waits(&h_us);
     // 2026-12-20. The frame's waits for Reflex's CPU-bound sleep policy
     // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later; `CMAC_REFLEX_CPU_SLEEP`).
     if before.is_some() {
@@ -19875,6 +19877,8 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::overlay::record::frame();
+        // (The black box's frame record, from the same clocks; 2026-12-22.)
+        crate::blackbox::frame();
         crate::cardzones::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
@@ -20210,6 +20214,7 @@ impl Meter {
                 tracing::info!("{line}");
                 // (Also a look for the run's peak, `crate::peakmem`.)
                 crate::peakmem::note_card(groups[0][1]);
+                crate::blackbox::note_video_memory(groups[0][0], groups[0][1], groups[1][1]);
             }
             crate::peakmem::line();
             crate::reflex::line();
@@ -23786,6 +23791,7 @@ fn lost_window_ends(title_has_one: bool) -> bool {
             "present: the game window was destroyed and no window of the title's came in its place; exiting \
              (CMAC_EXIT_ON_LOST_WINDOW=0 keeps running)"
         );
+        crate::blackbox::stop();
         std::process::exit(0);
     }
     true
@@ -23829,6 +23835,7 @@ fn window_gone() {
     match ON_WINDOW_GONE.get() {
         Some(end) => end(),
         None => {
+            crate::blackbox::stop();
             crate::pipeline::save_pipeline_cache();
             use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
             // SAFETY: ends our own process, with no DLL teardown (exit code 0, as the exit it replaces).
@@ -24345,6 +24352,7 @@ impl Host {
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
         // (The run's peak for the launcher's badge, `crate::peakmem`.)
         crate::peakmem::note_card(own.CurrentUsage);
+        crate::blackbox::note_video_memory(own.Budget, own.CurrentUsage, shared.CurrentUsage);
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::debug!(

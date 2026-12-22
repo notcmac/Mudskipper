@@ -40,6 +40,9 @@
 //! - A long report continues on lines indented two spaces; no line much
 //!   past 200 characters.
 
+/// The black box's catch-all layer (`MUD_BB_LOG_TARGETS`; 2026-12-22, from Mudskipper's).
+pub mod bb;
+
 use std::io::Write;
 
 use tracing_subscriber::EnvFilter;
@@ -70,6 +73,8 @@ pub fn init() {
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
+        // (Every WARN/ERROR to the black box too, while it runs: `bb`.)
+        .with(bb::layer())
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
