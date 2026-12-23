@@ -38,8 +38,8 @@
 //! ([`crate::new_work_code`] of [`crate::NewWorkPart::Tune`]) go into the program's own rules
 //! digest only ([`feed`]), so a chain on program X cannot move program Y's key.
 //!
-//! Hooks (the B1 scope's lane adds them; until then [`translate_amd_rewritten`] refuses with
-//! [`Refusal::NotHooked`]):
+//! Hooks (in since the merge, 2026-12-23; where one does not run, [`translate_amd_rewritten`]
+//! refuses with [`Refusal::NotHooked`]: the module's runs only where the module passes do):
 //! - `emit/shader.rs`, `Shader::finish`: [`run_scoped`] right after `self.m.optimise(passes)`,
 //!   before `self.m.usage()`, in a sibling region with a `new-work-begin tune` region;
 //! - `emit/by_hash.rs`, `rules_for`: `any |= rules::feed(h, &mut f);` beside `tune::feed`, in
@@ -72,7 +72,6 @@ mod sel;
 pub const RULESET: u8 = 1;
 
 /// The tag of [`feed`]'s part of a program's rules digest ("REWRIT" 1).
-#[allow(dead_code)] // (read by `feed`, whose hook the B1 scope's lane adds)
 const REWRITE_TAG: u64 = 0x5245_5752_4954_0001;
 
 /// One rewrite rule. Its number ([`Rule::id`]) is kept for good.
@@ -267,7 +266,6 @@ impl ChainOutcome {
         self.sites[rule.id() as usize - 1]
     }
 
-    #[allow(dead_code)] // (`run_scoped`'s, whose hook the B1 scope's lane adds)
     fn add(&mut self, other: &ChainOutcome) {
         let fresh = self.total() == 0 && self.score_before == 0;
         for (a, b) in self.sites.iter_mut().zip(other.sites) {
@@ -479,7 +477,6 @@ fn scoped(hash: u64) -> Option<Chain> {
 }
 
 /// The chain in force for the program being emitted on this thread.
-#[allow(dead_code)] // (`run_scoped`'s; the hook is the B1 scope's lane's)
 pub(in crate::emit) fn current() -> Option<Chain> {
     scoped(by_hash::current_hash())
 }
@@ -493,7 +490,6 @@ pub fn with_chain<R>(program: u64, chain: Chain, f: impl FnOnce() -> R) -> R {
 /// THE ENTRY POINT for `Shader::finish` (`emit/shader.rs`): right after `self.m.optimise(passes)`
 /// and before `self.m.usage()`. Applies the scope's chain to the finished module of the program
 /// being emitted; nothing outside a scope, with the part off, or off an AMD host.
-#[allow(dead_code)] // (the hook in `Shader::finish` is the B1 scope's lane's)
 pub(in crate::emit) fn run_scoped(m: &mut Module) -> Option<ChainOutcome> {
     let chain = current()?;
     let out = apply_chain(m, chain);
@@ -508,7 +504,6 @@ pub(in crate::emit) fn run_scoped(m: &mut Module) -> Option<ChainOutcome> {
 /// THE HOOK for `by_hash::rules_for` (beside `tune::feed`): `program`'s part of its rules digest
 /// inside a rewrite scope: the tag, [`RULESET`], the chain word and this part's code. Nothing
 /// outside one, so every stock key, on every host, is the one it was.
-#[allow(dead_code)] // (the hook in `by_hash::rules_for` is the B1 scope's lane's)
 pub(in crate::emit) fn feed(hash: u64, f: &mut by_hash::Feed) -> bool {
     let Some(chain) = scoped(hash) else {
         return false;
@@ -534,8 +529,8 @@ pub enum Refusal {
     Empty,
     /// Asked before the shader cache's key read the parts.
     KeyNotRead,
-    /// The hooks are not in yet: the chain would not reach the key (`by_hash::rules_for`) or
-    /// the module (`Shader::finish`).
+    /// A hook did not run: the chain would not reach the key (`by_hash::rules_for`) or
+    /// the module (`Shader::finish`, which runs it only with the module passes on).
     NotHooked,
     /// No rule of the chain found a site.
     NothingApplied,

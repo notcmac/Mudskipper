@@ -1107,6 +1107,13 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin tune
+            // (2026-12-23, the learning plan's §6c: a rewrite scope's rule chain on the finished
+            // module; nothing outside one, `bitcode::opt::rules::run_scoped`.)
+            let _ = super::bitcode::opt::rules::run_scoped(&mut self.m);
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),

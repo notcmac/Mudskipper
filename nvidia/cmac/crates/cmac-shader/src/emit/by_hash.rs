@@ -926,6 +926,8 @@ fn rules_digest_with_scoped(
     // (2026-12-23, the learning plan's B1: a tuned program's knob word and the tuning's code, in
     // its own digest alone; nothing outside a tuned scope, `emit::tune::feed`.)
     any |= super::tune::feed(h, &mut f);
+    // (§6c: a rewrite scope's chain and rule set, in its program's own digest alone.)
+    any |= super::bitcode::opt::rules::feed(h, &mut f);
     // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
@@ -1560,6 +1562,25 @@ mod tune_feed_tests {
         // Not an AMD card, or the part off: the stock digest in the scope too.
         for (amd, on) in [(false, true), (true, false), (false, false)] {
             test_host(amd, on, || with_scope(X, k, || assert_eq!(digest(X), x, "amd {amd} on {on}")));
+        }
+    }
+
+    /// §6c: the rewrite hook is in `rules_digest`: a chain moves its own program's digest alone.
+    #[test]
+    fn a_rewrite_chain_moves_its_programs_digest_alone() {
+        use crate::emit::bitcode::opt::rules::{Chain, Rule, test_host as rules_host, with_chain};
+        let chain = Chain::new(&[Rule::AddChain]).unwrap();
+        let (x, y) = (digest(X), digest(Y));
+        rules_host(true, true, || {
+            with_chain(X, chain, || {
+                assert_ne!(digest(X), x, "the rewritten program");
+                assert_eq!(digest(Y), y, "another program");
+            });
+            assert_ne!(with_chain(X, chain, || digest(X)), with_chain(X, Chain::new(&[Rule::ShiftPair]).unwrap(), || digest(X)));
+            assert_eq!(with_chain(X, Chain::EMPTY, || digest(X)), x, "the empty chain");
+        });
+        for (amd, on) in [(false, true), (true, false)] {
+            rules_host(amd, on, || with_chain(X, chain, || assert_eq!(digest(X), x, "amd {amd} on {on}")));
         }
     }
 }
