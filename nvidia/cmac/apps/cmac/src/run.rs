@@ -1407,7 +1407,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 74] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 79] = [
         // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
         // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
         ("dlss_int8", "CMAC_DLSS_INT8", |v| {
