@@ -762,8 +762,9 @@ mod tests {
     fn a_file_cut_at_a_record_boundary_counts_the_missing_records() {
         let bytes = encode(&sample());
         let d = decode(&bytes[..HEADER + 4 + PROGRAM_LEN + 4]).unwrap();
-        assert_eq!((d.tuning.programs.len(), d.dropped), (1, 4));
-        assert_eq!(decode(&bytes[..HEADER]).unwrap().dropped, 5);
+        // (sample: a program, two variants, a session, a chain, a search and an unknown record)
+        assert_eq!((d.tuning.programs.len(), d.dropped), (1, 6));
+        assert_eq!(decode(&bytes[..HEADER]).unwrap().dropped, 7);
     }
 
     #[test]
