@@ -384,11 +384,17 @@ pub(crate) fn use_dispatches(f: fn(u64) -> Option<u64>) {
 pub(crate) fn translator_identity() -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"cmac tuning translator 1");
+    // (review waves 0-2 [keys]: the code without comments, and B's and C1's own code, which
+    // neither the sources nor the AMD code key hold)
     for s in cmac_shader::sources() {
-        h.update(&(s.len() as u64).to_le_bytes());
-        h.update(s.as_bytes());
+        let code = cmac_shader::code_of(s);
+        h.update(&(code.len() as u64).to_le_bytes());
+        h.update(code.as_bytes());
     }
     h.update(cmac_shader::emit::amd_code_key().unwrap_or(&[0; 32]));
+    for part in [cmac_shader::NewWorkPart::Tune, cmac_shader::NewWorkPart::ConstLearn] {
+        h.update(cmac_shader::new_work_code(part));
+    }
     *h.finalize().as_bytes()
 }
 
