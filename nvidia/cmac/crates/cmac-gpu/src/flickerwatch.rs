@@ -480,7 +480,7 @@ mod tests {
         // with its change, and no other count says that value.
         for (i, count) in ALL.into_iter().enumerate() {
             let value = 7000 + i as u64;
-            let l = line(&[0; COUNTS], &counts(&[(count, value)]), 5, 4, (0, 0), "totals");
+            let l = line(&[0; COUNTS], &counts(&[(count, value)]), 5, 4, (0, 0), (0, 0), "totals");
             assert_eq!(l.matches(&format!("{value} (+{value})")).count(), 1, "{count:?}: {l}");
         }
     }
