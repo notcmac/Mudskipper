@@ -4242,6 +4242,16 @@ event_kinds! {
     /// for and no in-between picture shown, frame generation shows nothing
     /// of its own (the first run's bug: about 30 shown a second of 30).
     GdfgShown = 874, "gdfg_shown", ["generated", "kept", "let_go", "frames"];
+    /// Lane lightzones (the GPU crate's `cardzones::report`, 2026-12-23),
+    /// each card-times window (about 5 s) while `CMAC_CARD_TIMES` measures,
+    /// for each render phase of 1 ms a frame or more and any lighting phase:
+    /// its heaviest kinds of work (8 at most), `text` "<phase> | <kind>"
+    /// ([`crate::PHASE_PROGRAM_SEP`]; the kind a pipeline's programs by
+    /// hash, the layer's own work, or the time between lists inside the
+    /// phase), `aux` its rank in the phase (0 the heaviest), `us` µs a frame,
+    /// `stretches_x10` its stretches ×10 a frame, `calls_x10` its draws and
+    /// dispatches ×10 a frame, `frames` the window's frames.
+    PhaseProgram = 890, "phase_program", ["us", "stretches_x10", "calls_x10", "frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

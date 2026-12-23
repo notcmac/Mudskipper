@@ -6871,6 +6871,10 @@ impl State {
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
         drop(timed);
+        // (`CMAC_CARD_TIMES`: the dispatch and its groups under its mark, 2026-12-23.)
+        crate::cardzones::work(list, || {
+            crate::cardzones::Work::Dispatch([x, y, z], p.stages.first().and_then(|s| s.translated().threads))
+        });
         let _timed = crate::thinhitch::part(crate::thinhitch::Part::After);
         slow::mark(slow::CALL);
         // 2026-12-17. Count one logical dispatch even if the group range was split.
@@ -7732,6 +7736,7 @@ impl State {
             // not a cast each draw (2026-12-12, round 8).
             // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList6) with everything set.
             unsafe { list.list.list7().DispatchMesh(x, 1, 1) };
+            crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
@@ -9478,6 +9483,7 @@ impl State {
                     .DrawInstanced(count, instances, from, first_instance)
             };
             drop(timed);
+            crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
             if hud.is_some() { scissors(list, &self.scissors); }
             if frontend.is_some() {
@@ -9793,6 +9799,7 @@ impl State {
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
             drop(timed);
+            crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
             if hud.is_some() {
                 scissors(list, &self.scissors);
@@ -10104,6 +10111,7 @@ impl State {
             }
         };
         drop(timed);
+        crate::cardzones::work(list, || crate::cardzones::Work::Indirect(kind == DISPATCH));
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {

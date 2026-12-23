@@ -284,6 +284,122 @@ struct Stamps {
 struct Mark {
     scope: Option<&'static str>,
     name: Cow<'static, str>,
+    /// The draws and dispatches recorded behind it ([`work`]).
+    calls: Calls,
+}
+
+/// A draw or dispatch just recorded ([`work`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Work {
+    /// A dispatch of so many thread groups, of the program's thread-group
+    /// size where known.
+    Dispatch([u32; 3], Option<[u32; 3]>),
+    /// A draw (a mesh draw too).
+    Draw,
+    /// An indirect command: a dispatch (`true`) or a draw.
+    Indirect(bool),
+}
+
+/// The draws and dispatches recorded behind a mark, or under a kind of
+/// work in a render phase ([`report`]'s lines by program). With
+/// `CMAC_CARD_TIMES` only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Calls {
+    dispatches: u64,
+    draws: u64,
+    indirect_dispatches: u64,
+    indirect_draws: u64,
+    /// The first direct dispatch's groups, and its thread-group size.
+    groups: Option<[u32; 3]>,
+    size: Option<[u32; 3]>,
+    /// A direct dispatch of other groups than `groups` came too.
+    varied: bool,
+    /// The groups of all direct dispatches together.
+    all_groups: u64,
+}
+
+impl Calls {
+    fn add(&mut self, work: Work) {
+        match work {
+            Work::Dispatch(groups, size) => {
+                self.dispatches += 1;
+                self.all_groups += groups.iter().map(|&n| u64::from(n)).product::<u64>();
+                match self.groups {
+                    None => (self.groups, self.size) = (Some(groups), size),
+                    Some(first) => self.varied |= first != groups,
+                }
+            }
+            Work::Draw => self.draws += 1,
+            Work::Indirect(true) => self.indirect_dispatches += 1,
+            Work::Indirect(false) => self.indirect_draws += 1,
+        }
+    }
+
+    fn merge(&mut self, other: &Calls) {
+        self.dispatches += other.dispatches;
+        self.draws += other.draws;
+        self.indirect_dispatches += other.indirect_dispatches;
+        self.indirect_draws += other.indirect_draws;
+        self.all_groups += other.all_groups;
+        match (self.groups, other.groups) {
+            (None, _) => (self.groups, self.size) = (other.groups, other.size),
+            (Some(a), Some(b)) => self.varied |= a != b,
+            (Some(_), None) => {}
+        }
+        self.varied |= other.varied;
+    }
+
+    /// The calls over `frames`: so many a frame of each kind there was,
+    /// and the first dispatch's groups (`x`x`y`x`z`), its thread-group
+    /// size, whether others differed and the mean groups of a dispatch.
+    /// Empty for none.
+    fn said(&self, frames: f64) -> String {
+        let mut parts = Vec::new();
+        for (n, what) in [
+            (self.dispatches, "dispatches"),
+            (self.draws, "draws"),
+            (self.indirect_dispatches, "indirect dispatches"),
+            (self.indirect_draws, "indirect draws"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{:.1} {what}", n as f64 / frames));
+            }
+        }
+        if let Some([x, y, z]) = self.groups {
+            let size = self.size.map_or(String::new(), |[a, b, c]| format!(" of {a}x{b}x{c} threads"));
+            let mean = self.all_groups as f64 / self.dispatches.max(1) as f64;
+            let varied = if self.varied { format!(", others differ, {mean:.0} groups a dispatch") } else { String::new() };
+            parts.push(format!("groups {x}x{y}x{z}{size}{varied}"));
+        }
+        parts.join(", ")
+    }
+
+    /// Draws and dispatches of all kinds.
+    fn count(&self) -> u64 {
+        self.dispatches + self.draws + self.indirect_dispatches + self.indirect_draws
+    }
+}
+
+/// After a draw or dispatch is recorded into `list`, with `CMAC_CARD_TIMES`:
+/// counted under the list's last mark (where its time is), with a
+/// dispatch's groups. Nothing otherwise; `what` is not called.
+#[inline(always)]
+pub(crate) fn work(list: &HostList, what: impl FnOnce() -> Work) {
+    if times() {
+        worked(&list.zones, what());
+    }
+}
+
+/// [`work`] for the marks `zones`.
+#[inline(never)]
+fn worked(zones: &OnList, what: Work) {
+    let mut m = zones.marks();
+    if !m.on {
+        return;
+    }
+    if let Some(last) = m.marks.last_mut() {
+        last.calls.add(what);
+    }
 }
 
 #[derive(Default)]
@@ -443,7 +559,7 @@ fn marked(
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name });
+    m.marks.push(Mark { scope, name, calls: Calls::default() });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -910,6 +1026,8 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             end,
             sent,
             last: m.marks[m.marks.len() - 1].name.clone(),
+            first_scope: m.marks[0].scope,
+            last_scope: m.marks[m.marks.len() - 1].scope,
         });
     }
     if !cmac_tracy::ON || !cmac_tracy::connected() {
@@ -956,6 +1074,39 @@ struct QueueSums {
     phases: std::collections::HashMap<&'static str, Sum>,
     /// By the black box's passes and parts (`crate::blackbox::cardpass`).
     bb: crate::blackbox::cardpass::Ticks,
+    /// By render phase and, in each, by mark name ([`accumulate_phase_programs`]).
+    programs: PhasePrograms,
+}
+
+/// One kind of work in one render phase: its stretches and the draws and
+/// dispatches recorded under it.
+#[derive(Default, Clone, Copy)]
+struct PhaseKind {
+    sum: Sum,
+    calls: Calls,
+}
+
+/// [`PhaseKind`]s by render phase ([`OUTSIDE_PHASES`] for none), then by
+/// mark name.
+type PhasePrograms = std::collections::HashMap<&'static str, std::collections::HashMap<String, PhaseKind>>;
+
+/// 2026-12-23. Adds each stretch of a landed list to its render phase's row
+/// of its kind of work, with the calls recorded behind its mark: which
+/// programs a phase's time is made of. The rows of a phase add up to the
+/// phase's time ([`accumulate_phase_spans`]).
+fn accumulate_phase_programs(by: &mut PhasePrograms, marks: &[Mark], t: &[u64]) {
+    for (k, mark) in marks.iter().enumerate() {
+        let ticks = t[k + 1].saturating_sub(t[k]);
+        let phase = by.entry(mark.scope.unwrap_or(OUTSIDE_PHASES)).or_default();
+        let row = match phase.get_mut(mark.name.as_ref()) {
+            Some(row) => row,
+            None => phase.entry(mark.name.as_ref().to_owned()).or_default(),
+        };
+        row.sum.stretches += 1;
+        row.sum.ticks += ticks;
+        row.sum.longest = row.sum.longest.max(ticks);
+        row.calls.merge(&mark.calls);
+    }
 }
 
 /// [`QueueSums`] per host queue.
@@ -1004,6 +1155,9 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         }
     }
     accumulate_phase_spans(&mut entry.phases, marks, t);
+    if times() {
+        accumulate_phase_programs(&mut entry.programs, marks, t);
+    }
 }
 
 /// Drains a queue's per-mark and per-phase sums in one atomic snapshot.
@@ -1025,21 +1179,30 @@ struct Span {
     end: u64,
     sent: Sending,
     last: Cow<'static, str>,
+    /// The render phases of its first and last marks.
+    first_scope: Option<&'static str>,
+    last_scope: Option<&'static str>,
 }
 
 /// A host queue's lists landed since the last report, and of those before
-/// the one that reached furthest: its last timestamp, its last mark and
-/// its submission.
+/// the one that reached furthest: its last timestamp, its last mark, its
+/// submission and its last mark's render phase.
 struct Spans {
     spans: Vec<Span>,
     reach: u64,
     last: Cow<'static, str>,
     submission: u64,
+    last_scope: Option<&'static str>,
+}
+
+impl Spans {
+    const fn new() -> Self {
+        Spans { spans: Vec::new(), reach: 0, last: Cow::Borrowed(""), submission: 0, last_scope: None }
+    }
 }
 
 /// [`Spans`] per host queue.
-static SPANS: [Mutex<Spans>; 2] =
-    [const { Mutex::new(Spans { spans: Vec::new(), reach: 0, last: Cow::Borrowed(""), submission: 0 }) }; 2];
+static SPANS: [Mutex<Spans>; 2] = [const { Mutex::new(Spans::new()) }; 2];
 
 /// The time on a host queue that no landed list's timestamps cover
 /// ([`between`]).
@@ -1071,6 +1234,10 @@ struct Gaps {
     unknown: Sum,
     /// `inside` and `sent`, by the last kind of work before the stretch.
     after: std::collections::HashMap<String, Sum>,
+    /// 2026-12-23. All of them between a list whose last mark and the next
+    /// list whose first mark are under one render phase, by that phase:
+    /// the time between lists inside it.
+    in_phase: std::collections::HashMap<&'static str, Sum>,
 }
 
 impl Sum {
@@ -1096,7 +1263,11 @@ const SENT_LATE_MS: u64 = 1;
 /// queueing of the call takes counts as time the queue had the list.
 /// `late`: [`SENT_LATE_MS`] in the queue's ticks.
 fn between(queue: usize, late: u64) -> Gaps {
-    let mut spans = SPANS[queue].lock().unwrap_or_else(|e| e.into_inner());
+    gaps_of(&mut SPANS[queue].lock().unwrap_or_else(|e| e.into_inner()), late)
+}
+
+/// [`between`] of the lists `spans` holds.
+fn gaps_of(spans: &mut Spans, late: u64) -> Gaps {
     let mut landed = std::mem::take(&mut spans.spans);
     landed.sort_unstable_by_key(|s| s.start);
     let mut gaps = Gaps::default();
@@ -1104,6 +1275,11 @@ fn between(queue: usize, late: u64) -> Gaps {
         if spans.reach != 0 && s.start > spans.reach {
             let gap = s.start - spans.reach;
             gaps.all.add(gap);
+            if let Some(phase) = spans.last_scope
+                && s.first_scope == Some(phase)
+            {
+                gaps.in_phase.entry(phase).or_default().add(gap);
+            }
             let had = if s.sent.submission != 0 && s.sent.submission == spans.submission {
                 gaps.inside.add(gap);
                 gap
@@ -1134,7 +1310,8 @@ fn between(queue: usize, late: u64) -> Gaps {
             }
         }
         if s.end >= spans.reach {
-            (spans.reach, spans.last, spans.submission) = (s.end, s.last, s.sent.submission);
+            (spans.reach, spans.last, spans.submission, spans.last_scope) =
+                (s.end, s.last, s.sent.submission, s.last_scope);
         }
     }
     gaps
@@ -1170,19 +1347,23 @@ pub(crate) fn report() {
     let mut phases_all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut classes = [ClassSum::default(); CLASSES.len()];
     let mut bb_window = crate::blackbox::cardpass::Window::default();
+    let mut details: Vec<PhaseDetail> = Vec::new();
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
             .map(|(_, hz)| hz)
             .filter(|&hz| hz != 0);
         let gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000));
-        let Some(QueueSums { marks: sums, phases: phase_sums, bb: bb_ticks }) = take_sums(queue) else {
+        let Some(QueueSums { marks: sums, phases: phase_sums, bb: bb_ticks, programs }) = take_sums(queue) else {
             continue;
         };
         let Some(hz) = hz else {
             continue;
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
+        let tag = ["", " (compute queue)"][queue];
+        // 2026-12-23. Each render phase by program, before its sums go to the phase line.
+        details.extend(phase_details(programs, &phase_sums, &gaps.in_phase, &ms, frames, tag));
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         // (The black box's window: this queue's passes, parts, timed and
         // between-lists time; 2026-12-22.)
@@ -1191,7 +1372,6 @@ pub(crate) fn report() {
             let kinds = sums.iter().filter(|(_, s)| s.ticks > 0).map(|(n, _)| n.as_str());
             bb_window.add(&bb_ticks, hz, frames, timed, gaps.all.ticks, kinds);
         }
-        let tag = ["", " (compute queue)"][queue];
         phases_all.extend(
             phase_sums
                 .into_iter()
@@ -1268,7 +1448,7 @@ pub(crate) fn report() {
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
     // below says the heaviest forty.
-    kinds_filed(frames, &all);
+    kinds_filed(frames, &all, &details);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Costs {
         frames,
         queues: [queues[0].0, queues[1].0],
@@ -1320,6 +1500,16 @@ pub(crate) fn report() {
              (stretches a frame, the longest stretch in ms): {}",
             by_phase.join("; ")
         );
+    }
+    // 2026-12-23. The heavy phases by program, a line each (`PHASE:` in a recording), and
+    // their heaviest to the black box.
+    details.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+    let bb_on = mudskipper_blackbox::running();
+    for d in details.iter().filter(|d| d.detailed()) {
+        crate::overlay::record::logged("PHASE", phase_line(d, frames));
+        if bb_on {
+            crate::blackbox::note_phase_programs(d, frames);
+        }
     }
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
@@ -1389,11 +1579,115 @@ fn classes_said(classes: &[ClassSum; CLASSES.len()]) -> String {
     said.join("; ")
 }
 
+/// 2026-12-23. A render phase gets a line of its own by program ([`phase_line`]) from this
+/// many ms a frame (and any phase named for lighting, however light).
+const PHASE_DETAIL_MS: f64 = 1.0;
+
+/// The rows of a phase's line the black box keeps ([`crate::blackbox::note_phase_programs`]).
+pub(crate) const PHASE_ROWS_KEPT: usize = 8;
+
+/// The name of the time between lists inside a render phase ([`Gaps::in_phase`]) among the
+/// phase's rows.
+const IN_PHASE_BETWEEN: &str = "between lists inside the phase";
+
+/// One kind of work in one render phase, a frame ([`phase_details`]).
+pub(crate) struct PhaseRow {
+    pub(crate) name: String,
+    pub(crate) ms: f64,
+    pub(crate) stretches: f64,
+    pub(crate) longest: f64,
+    pub(crate) calls: Calls,
+}
+
+impl PhaseRow {
+    /// Draws and dispatches a frame.
+    pub(crate) fn calls_a_frame(&self, frames: f64) -> f64 {
+        self.calls.count() as f64 / frames
+    }
+}
+
+/// One render phase on one queue by kind of work ([`phase_details`]).
+pub(crate) struct PhaseDetail {
+    /// Its name, with the queue's tag on the compute queue.
+    pub(crate) phase: String,
+    /// Its ms a frame, as the phase line has it.
+    pub(crate) ms: f64,
+    /// The heaviest first; the time between lists inside it among them.
+    pub(crate) rows: Vec<PhaseRow>,
+}
+
+impl PhaseDetail {
+    /// Whether it gets a line of its own ([`PHASE_DETAIL_MS`]).
+    fn detailed(&self) -> bool {
+        self.ms >= PHASE_DETAIL_MS || self.phase.to_ascii_lowercase().contains("lighting")
+    }
+}
+
+/// 2026-12-23. A queue's render phases by kind of work, a frame, the heaviest first: each
+/// phase's time (`phases`, as the phase line has it), its kinds' rows from `programs` and
+/// the time between lists inside it (`in_phase`, not in the phase's time). `ms`: ticks to ms.
+fn phase_details(
+    programs: PhasePrograms,
+    phases: &std::collections::HashMap<&'static str, Sum>,
+    in_phase: &std::collections::HashMap<&'static str, Sum>,
+    ms: &dyn Fn(u64) -> f64,
+    frames: f64,
+    tag: &str,
+) -> Vec<PhaseDetail> {
+    let mut details: Vec<PhaseDetail> = programs
+        .into_iter()
+        .map(|(phase, kinds)| {
+            let row = |name: String, s: Sum, calls: Calls| PhaseRow {
+                name,
+                ms: ms(s.ticks) / frames,
+                stretches: s.stretches as f64 / frames,
+                longest: ms(s.longest),
+                calls,
+            };
+            let mut rows: Vec<PhaseRow> = kinds.into_iter().map(|(name, k)| row(name, k.sum, k.calls)).collect();
+            if let Some(&s) = in_phase.get(phase).filter(|s| s.stretches > 0) {
+                rows.push(row(IN_PHASE_BETWEEN.to_owned(), s, Calls::default()));
+            }
+            rows.sort_by(|a, b| b.ms.total_cmp(&a.ms).then_with(|| a.name.cmp(&b.name)));
+            let total = phases.get(phase).map_or(0, |s| s.ticks);
+            PhaseDetail { phase: format!("{phase}{tag}"), ms: ms(total) / frames, rows }
+        })
+        .collect();
+    details.sort_by(|a, b| b.ms.total_cmp(&a.ms).then_with(|| a.phase.cmp(&b.phase)));
+    details
+}
+
+/// 2026-12-23. [`report`]'s line of one render phase by program: every kind of work in it
+/// with its ms a frame, stretches a frame, longest stretch, and its draws and dispatches a
+/// frame with the first dispatch's groups and thread-group size ([`Calls::said`]).
+fn phase_line(d: &PhaseDetail, frames: f64) -> String {
+    let rows: Vec<String> = d
+        .rows
+        .iter()
+        .map(|r| {
+            let calls = r.calls.said(frames);
+            let calls = if calls.is_empty() { String::new() } else { format!("; {calls}") };
+            format!("{} {:.3} ({:.1}, {:.3}{calls})", r.name, r.ms, r.stretches, r.longest)
+        })
+        .collect();
+    format!(
+        "the card's time in render phase {} by program (CMAC_CARD_TIMES), per frame over {frames:.0} frames: {:.3} ms; \
+         each as ms a frame (stretches a frame, the longest stretch in ms; draws and dispatches a frame, the first \
+         dispatch's thread groups and their size): {}",
+        d.phase,
+        d.ms,
+        rows.join("; ")
+    )
+}
+
 /// 2026-12-18. `CMAC_CARD_TIMES_FILE=<path>`, with `CMAC_CARD_TIMES`: every kind of work of
 /// each report as a line of the file ([`kind_line`]), where the log's line has the heaviest
-/// forty. The file is added to, never emptied: a run names its own. A measurement's output
-/// only; nothing else reads it and nothing changes with it.
-fn kinds_filed(frames: f64, all: &[(f64, f64, f64, String)]) {
+/// forty; its phase "all phases". 2026-12-23: then every kind again in each render phase
+/// (`details`), under the phase's name: the rows of one phase add up to its time (and the
+/// time between lists inside it, which is not in it). The file is added to, never emptied: a
+/// run names its own. A measurement's output only; nothing else reads it and nothing changes
+/// with it.
+fn kinds_filed(frames: f64, all: &[(f64, f64, f64, String)], details: &[PhaseDetail]) {
     use std::io::Write;
     static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     static REPORTS: AtomicU64 = AtomicU64::new(0);
@@ -1416,7 +1710,12 @@ fn kinds_filed(frames: f64, all: &[(f64, f64, f64, String)]) {
     let report = REPORTS.fetch_add(1, Ordering::Relaxed) + 1;
     let mut text = String::with_capacity(all.len() * 96);
     for (ms, stretches, longest, name) in all {
-        text.push_str(&kind_line(report, frames, name, *ms, *stretches, *longest));
+        text.push_str(&kind_line(report, frames, ALL_PHASES, name, *ms, *stretches, *longest));
+    }
+    for d in details {
+        for r in &d.rows {
+            text.push_str(&kind_line(report, frames, &d.phase, &r.name, r.ms, r.stretches, r.longest));
+        }
     }
     if let Err(e) = file.lock().unwrap_or_else(|e| e.into_inner()).write_all(text.as_bytes()) {
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -1424,13 +1723,21 @@ fn kinds_filed(frames: f64, all: &[(f64, f64, f64, String)]) {
     }
 }
 
+/// The phase of [`kinds_filed`]'s rows summed over all phases.
+const ALL_PHASES: &str = "all phases";
+
 /// One kind of work of one report as [`kinds_filed`] writes it, tab between the fields: the
 /// report's number in the run (from 1), the frames it is over, the kind's class ([`CLASSES`]),
-/// its name as the log has it (a pipeline's programs by their hashes), its milliseconds a
-/// frame, its stretches a frame, its longest stretch in milliseconds.
-fn kind_line(report: u64, frames: f64, name: &str, ms: f64, stretches: f64, longest: f64) -> String {
-    let class = if name.starts_with(BETWEEN) { CLASSES[CLASSES.len() - 1] } else { CLASSES[class_of(name)] };
-    format!("{report}\t{frames:.0}\t{class}\t{name}\t{ms:.6}\t{stretches:.3}\t{longest:.4}\n")
+/// its render phase (2026-12-23; [`ALL_PHASES`] for the sum over all), its name as the log
+/// has it (a pipeline's programs by their hashes), its milliseconds a frame, its stretches a
+/// frame, its longest stretch in milliseconds.
+fn kind_line(report: u64, frames: f64, phase: &str, name: &str, ms: f64, stretches: f64, longest: f64) -> String {
+    let class = if name.starts_with(BETWEEN) || name == IN_PHASE_BETWEEN {
+        CLASSES[CLASSES.len() - 1]
+    } else {
+        CLASSES[class_of(name)]
+    };
+    format!("{report}\t{frames:.0}\t{class}\t{phase}\t{name}\t{ms:.6}\t{stretches:.3}\t{longest:.4}\n")
 }
 
 /// The kinds of work the performance page shows ([`last_costs`]).
@@ -1573,16 +1880,17 @@ mod name_tests {
     // 2026-12-18, `CMAC_CARD_TIMES_FILE`: a kind's line names its class and keeps its name whole.
     #[test]
     fn a_kind_of_work_is_written_as_one_line_with_its_class() {
-        use super::{BETWEEN, kind_line};
+        use super::{ALL_PHASES, BETWEEN, kind_line};
         assert_eq!(
-            kind_line(3, 265.0, "compute 3b471c122be79b3e", 0.118, 21.0, 0.037),
-            "3\t265\tcompute\tcompute 3b471c122be79b3e\t0.118000\t21.000\t0.0370\n"
+            kind_line(3, 265.0, ALL_PHASES, "compute 3b471c122be79b3e", 0.118, 21.0, 0.037),
+            "3\t265\tcompute\tall phases\tcompute 3b471c122be79b3e\t0.118000\t21.000\t0.0370\n"
         );
-        let draws = kind_line(1, 60.0, "draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", 0.402, 15.0, 0.485);
+        let draws = kind_line(1, 60.0, "phase 40: lighting", "draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", 0.402, 15.0, 0.485);
         assert_eq!(draws.split('\t').nth(2), Some(CLASSES[0]));
-        assert_eq!(draws.split('\t').nth(3), Some("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7"));
+        assert_eq!(draws.split('\t').nth(3), Some("phase 40: lighting"));
+        assert_eq!(draws.split('\t').nth(4), Some("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7"));
         // The time between lists is in no queue's sum, and says so here too.
-        let between = kind_line(1, 60.0, &format!("{BETWEEN}: lists of one submission"), 1.0, 2.0, 3.0);
+        let between = kind_line(1, 60.0, ALL_PHASES, &format!("{BETWEEN}: lists of one submission"), 1.0, 2.0, 3.0);
         assert_eq!(between.split('\t').nth(2), Some(CLASSES[CLASSES.len() - 1]));
         assert_eq!(between.matches('\n').count(), 1);
     }
@@ -1798,11 +2106,11 @@ mod phase_tests {
         const P21: &str = "phase 21: paraboloid shadows";
         const P35: &str = "phase 35: gbuffer";
         let marks = vec![
-            Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs a + ps b") },
-            Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs c + ps d") },
-            Mark { scope: None, name: Cow::Borrowed("barriers") },
-            Mark { scope: Some(P35), name: Cow::Borrowed("draws: vs e + ps f") },
-            Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs a + ps b") },
+            Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs a + ps b"), calls: Default::default() },
+            Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs c + ps d"), calls: Default::default() },
+            Mark { scope: None, name: Cow::Borrowed("barriers"), calls: Default::default() },
+            Mark { scope: Some(P35), name: Cow::Borrowed("draws: vs e + ps f"), calls: Default::default() },
+            Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs a + ps b"), calls: Default::default() },
         ];
         let t = [100u64, 140, 210, 230, 530, 590];
         let mut sums = HashMap::new();
@@ -1833,8 +2141,8 @@ mod phase_tests {
         assert_ne!(a.as_ptr(), b.as_ptr(), "the test needs distinct allocations");
 
         let marks = vec![
-            Mark { scope: Some(a), name: Cow::Borrowed("draws: vs a + ps b") },
-            Mark { scope: Some(b), name: Cow::Borrowed("draws: vs c + ps d") },
+            Mark { scope: Some(a), name: Cow::Borrowed("draws: vs a + ps b"), calls: Default::default() },
+            Mark { scope: Some(b), name: Cow::Borrowed("draws: vs c + ps d"), calls: Default::default() },
         ];
         let t = [100u64, 140, 210];
         let mut sums = HashMap::new();
@@ -1863,10 +2171,10 @@ mod phase_tests {
         let writer_step = Arc::clone(&step);
         let writer = std::thread::spawn(move || {
             let marks = [
-                Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs a + ps b") },
-                Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs c + ps d") },
-                Mark { scope: None, name: Cow::Borrowed("barriers") },
-                Mark { scope: Some(P35), name: Cow::Borrowed("draws: vs e + ps f") },
+                Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs a + ps b"), calls: Default::default() },
+                Mark { scope: Some(P21), name: Cow::Borrowed("draws: vs c + ps d"), calls: Default::default() },
+                Mark { scope: None, name: Cow::Borrowed("barriers"), calls: Default::default() },
+                Mark { scope: Some(P35), name: Cow::Borrowed("draws: vs e + ps f"), calls: Default::default() },
             ];
             let t = [100u64, 140, 210, 230, 530];
             for i in 0..ITERS {
@@ -1902,5 +2210,151 @@ mod phase_tests {
         let expected_ticks = ITERS * (530 - 100);
         assert_eq!(total_mark_ticks, expected_ticks);
         assert_eq!(total_phase_ticks, expected_ticks);
+    }
+}
+
+#[cfg(test)]
+mod phase_program_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const LIGHTING: &str = "phase 40: lighting";
+    const GBUFFER: &str = "phase 35: gbuffer";
+
+    fn mark(scope: Option<&'static str>, name: &'static str, calls: Calls) -> Mark {
+        Mark { scope, name: Cow::Borrowed(name), calls }
+    }
+
+    fn dispatches(groups: &[[u32; 3]], size: Option<[u32; 3]>) -> Calls {
+        let mut c = Calls::default();
+        for g in groups {
+            c.add(Work::Dispatch(*g, size));
+        }
+        c
+    }
+
+    /// A mark's calls: the first dispatch's groups and size kept, others told apart by
+    /// "others differ" and the mean groups; draws and indirect commands counted apart.
+    #[test]
+    fn a_marks_calls_say_their_counts_and_the_first_dispatchs_groups() {
+        let same = dispatches(&[[240, 135, 1], [240, 135, 1]], Some([8, 8, 1]));
+        assert_eq!(same.said(2.0), "1.0 dispatches, groups 240x135x1 of 8x8x1 threads");
+        let mut varied = dispatches(&[[10, 10, 1], [30, 10, 1]], None);
+        varied.add(Work::Draw);
+        varied.add(Work::Indirect(true));
+        varied.add(Work::Indirect(false));
+        assert_eq!(
+            varied.said(1.0),
+            "2.0 dispatches, 1.0 draws, 1.0 indirect dispatches, 1.0 indirect draws, groups 10x10x1, others differ, 200 \
+             groups a dispatch"
+        );
+        assert_eq!(varied.count(), 5);
+        assert_eq!(Calls::default().said(1.0), "");
+        // Merged: the first's groups stay, a second group size marks them varied.
+        let mut merged = same;
+        merged.merge(&dispatches(&[[240, 135, 1]], Some([8, 8, 1])));
+        assert!(!merged.varied && merged.dispatches == 3);
+        merged.merge(&dispatches(&[[60, 34, 1]], Some([8, 8, 1])));
+        assert!(merged.varied && merged.groups == Some([240, 135, 1]));
+        let mut empty = Calls::default();
+        empty.merge(&same);
+        assert_eq!(empty, same);
+    }
+
+    /// Each stretch goes to its phase's row of its kind with the calls behind its mark: a
+    /// phase's rows add up to the phase's time, and one program in two phases is two rows.
+    #[test]
+    fn a_phases_rows_by_program_add_up_to_the_phase() {
+        let marks = [
+            mark(Some(GBUFFER), "draws: vertex a + pixel b", Calls { draws: 3, ..Default::default() }),
+            mark(Some(LIGHTING), START, Calls::default()),
+            mark(Some(LIGHTING), "compute 39f0e9aeb156a61c", dispatches(&[[120, 68, 1]], Some([16, 16, 1]))),
+            mark(Some(LIGHTING), "draws: vertex a + pixel b", Calls { draws: 1, ..Default::default() }),
+            mark(Some(LIGHTING), "compute 39f0e9aeb156a61c", dispatches(&[[120, 68, 1]], Some([16, 16, 1]))),
+            mark(None, "barriers", Calls::default()),
+        ];
+        let t = [0u64, 50, 60, 260, 300, 400, 410];
+        let mut by = PhasePrograms::new();
+        accumulate_phase_programs(&mut by, &marks, &t);
+        let mut spans = HashMap::new();
+        accumulate_phase_spans(&mut spans, &marks, &t);
+        for (phase, kinds) in &by {
+            let rows: u64 = kinds.values().map(|k| k.sum.ticks).sum();
+            assert_eq!(rows, spans[phase].ticks, "{phase}");
+        }
+        let lighting = &by[LIGHTING];
+        let gi = lighting["compute 39f0e9aeb156a61c"];
+        assert_eq!((gi.sum.stretches, gi.sum.ticks, gi.sum.longest), (2, 300, 200));
+        assert_eq!((gi.calls.dispatches, gi.calls.groups, gi.calls.size), (2, Some([120, 68, 1]), Some([16, 16, 1])));
+        assert_eq!(lighting["draws: vertex a + pixel b"].sum.ticks, 40);
+        assert_eq!(by[GBUFFER]["draws: vertex a + pixel b"].calls.draws, 3);
+        assert_eq!(by[OUTSIDE_PHASES]["barriers"].sum.ticks, 10);
+    }
+
+    fn span(start: u64, end: u64, first: Option<&'static str>, last: Option<&'static str>) -> Span {
+        Span { start, end, sent: Sending::default(), last: Cow::Borrowed("x"), first_scope: first, last_scope: last }
+    }
+
+    /// The time between two lists is the phase's only where the list before ends in it and
+    /// the next begins in it.
+    #[test]
+    fn the_time_between_lists_inside_a_phase_is_the_phases() {
+        let mut spans = Spans::new();
+        spans.spans = vec![
+            span(0, 100, Some(GBUFFER), Some(LIGHTING)),
+            span(130, 200, Some(LIGHTING), Some(LIGHTING)),
+            span(205, 300, None, Some(LIGHTING)),
+            span(400, 500, Some(LIGHTING), Some(GBUFFER)),
+            span(510, 600, Some(GBUFFER), None),
+        ];
+        let gaps = gaps_of(&mut spans, 0);
+        assert_eq!(gaps.all.ticks, 30 + 5 + 100 + 10);
+        let l = gaps.in_phase[LIGHTING];
+        assert_eq!((l.stretches, l.ticks, l.longest), (2, 130, 100));
+        assert_eq!(gaps.in_phase[GBUFFER].ticks, 10);
+        assert_eq!(gaps.in_phase.len(), 2);
+    }
+
+    /// The phases by program: the heaviest first, the time between lists among the rows,
+    /// a line for each heavy phase and for lighting however light.
+    #[test]
+    fn a_heavy_phase_gets_a_line_by_program() {
+        let marks = [
+            mark(Some(LIGHTING), "compute 39f0e9aeb156a61c", dispatches(&[[120, 68, 1]], Some([16, 16, 1]))),
+            mark(Some(LIGHTING), "draws: vertex 25ebc92075b62822 + pixel 48e74d16cbfa45e3", Calls { draws: 2, ..Default::default() }),
+            mark(Some(GBUFFER), "draws: vertex a + pixel b", Calls { draws: 4, ..Default::default() }),
+        ];
+        // Ticks are µs (ms = ticks / 1000) over 2 frames.
+        let t = [0u64, 3_000, 4_000, 4_500];
+        let mut by = PhasePrograms::new();
+        accumulate_phase_programs(&mut by, &marks, &t);
+        let mut phases = HashMap::new();
+        accumulate_phase_spans(&mut phases, &marks, &t);
+        let in_phase = HashMap::from([(LIGHTING, Sum { stretches: 2, ticks: 400, longest: 300 })]);
+        let ms = |ticks: u64| ticks as f64 / 1e3;
+        let details = phase_details(by, &phases, &in_phase, &ms, 2.0, "");
+        assert_eq!(details.len(), 2);
+        let l = &details[0];
+        assert_eq!(l.phase, LIGHTING);
+        assert!((l.ms - 2.0).abs() < 1e-9 && l.detailed());
+        let names: Vec<&str> = l.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["compute 39f0e9aeb156a61c", "draws: vertex 25ebc92075b62822 + pixel 48e74d16cbfa45e3", IN_PHASE_BETWEEN]
+        );
+        assert!((l.rows[0].calls_a_frame(2.0) - 0.5).abs() < 1e-9);
+        let line = phase_line(l, 2.0);
+        assert!(line.starts_with("the card's time in render phase phase 40: lighting by program (CMAC_CARD_TIMES), per frame over 2 frames: 2.000 ms; "), "{line}");
+        assert!(line.contains("compute 39f0e9aeb156a61c 1.500 (0.5, 3.000; 0.5 dispatches, groups 120x68x1 of 16x16x1 threads); "), "{line}");
+        assert!(line.contains("pixel 48e74d16cbfa45e3 0.500 (0.5, 1.000; 1.0 draws); "), "{line}");
+        assert!(line.ends_with("between lists inside the phase 0.200 (1.0, 0.300)"), "{line}");
+        // A light phase not named for lighting has no line; one named for it has.
+        let g = &details[1];
+        assert!((g.ms - 0.25).abs() < 1e-9 && !g.detailed());
+        let light = PhaseDetail { phase: "phase 41: Deferred Lighting (compute queue)".into(), ms: 0.1, rows: Vec::new() };
+        assert!(light.detailed());
+        // In the file each row under its phase.
+        let row = kind_line(1, 2.0, &l.phase, &l.rows[2].name, l.rows[2].ms, l.rows[2].stretches, l.rows[2].longest);
+        assert_eq!(row, "1\t2\tbetween lists (not in the queues' sums)\tphase 40: lighting\tbetween lists inside the phase\t0.200000\t1.000\t0.3000\n");
     }
 }
