@@ -33,6 +33,10 @@ pub(crate) const FLAG_FROM_PACK: u32 = 1 << 1;
 pub(crate) const KIND_PROGRAM: u16 = 1;
 pub(crate) const KIND_VARIANT: u16 = 2;
 pub(crate) const KIND_SESSION: u16 = 5;
+/// Kinds 6 and 7: the rewrite search's (the plan's §6c, `super::search`). Kinds 3 (`Switch`)
+/// and 4 (`ConstFields`) are design-b5b6b8's, reserved.
+pub(crate) const KIND_CHAIN: u16 = 6;
+pub(crate) const KIND_SEARCH: u16 = 7;
 
 /// The card and its driver, as the host device reads them (DXGI's adapter description and the
 /// UMD version).
@@ -172,6 +176,58 @@ pub(crate) struct SessionRec {
     pub end: u8,
 }
 
+/// Kind 6: one rule chain tried on a program by the rewrite search (§6c). The chain is rule
+/// ids, never code: the translator applies it again at each start. Its sibling is the variant
+/// `VariantId { spare: slot, ..base }`, whose verdict is in its [`VariantRec`] like any other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChainRec {
+    pub program: u64,
+    /// 1..=255: the variant's `spare` byte.
+    pub slot: u8,
+    /// The rule ids (`super::search::Chain::pack`).
+    pub chain: u32,
+    /// The rule set's version it was made under (a new rule set drops it).
+    pub rules_version: u32,
+    /// The variant the chain is applied over (B1's knobs, C1's constants), `spare` 0.
+    pub base: VariantId,
+    /// The search round that made it (1..=4).
+    pub round: u8,
+    /// `CHAIN_*`.
+    pub flags: u8,
+    /// The cost estimate's weight when it was picked (saturating).
+    pub weight: u32,
+    pub made_run: u32,
+}
+
+/// Chain flag: banned (it differed, crashed or was refused): never tried again until the rule
+/// set changes; kept over a driver, game or translator change.
+pub(crate) const CHAIN_BANNED: u8 = 1 << 0;
+/// Chain flag: its verdict is in, its round counted it.
+pub(crate) const CHAIN_SETTLED: u8 = 1 << 1;
+/// Chain flag: it won its round and became the start of the next.
+pub(crate) const CHAIN_WON: u8 = 1 << 2;
+
+/// Kind 7: one program's rewrite search (§6c).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SearchRec {
+    pub program: u64,
+    pub rules_version: u32,
+    /// The variant the search started from (`spare` 0).
+    pub base: VariantId,
+    /// Rounds planned (at most `search::ROUNDS`).
+    pub rounds: u8,
+    /// Sibling pipelines asked for over the search's life (at most `search::LIFETIME`).
+    pub made: u8,
+    /// The best chain so far (its slot), 0: the base.
+    pub best: u8,
+    /// `SEARCH_*`.
+    pub flags: u8,
+    pub last_run: u32,
+}
+
+/// Search flag: finished (no gain of 3 %, the limits reached, or nothing left to try).
+pub(crate) const SEARCH_DONE: u8 = 1 << 0;
+
 /// Sessions kept in the ring.
 pub(crate) const SESSIONS_KEPT: usize = 8;
 
@@ -182,6 +238,9 @@ pub(crate) struct Tuning {
     pub programs: Vec<ProgramRec>,
     pub variants: Vec<VariantRec>,
     pub sessions: Vec<SessionRec>,
+    /// The rewrite search's chains and programs (§6c).
+    pub chains: Vec<ChainRec>,
+    pub searches: Vec<SearchRec>,
     /// Records of a kind this build does not read, kept as they came.
     pub other: Vec<(u16, Vec<u8>)>,
 }
@@ -277,6 +336,8 @@ impl R<'_> {
 const PROGRAM_LEN: usize = 8 + 1 + 1 + 1 + 16 + 4 + 4 + 4;
 const VARIANT_LEN: usize = 8 + 8 + 16 + 16 + 1 + 4 + 4 + 2 + 1 + 1 + 4 * 5 + 1 + 1;
 const SESSION_LEN: usize = 4 + 1 + 4 + 4 + 1 + 1 + 1;
+const CHAIN_LEN: usize = 8 + 1 + 4 + 4 + 8 + 1 + 1 + 4 + 4;
+const SEARCH_LEN: usize = 8 + 4 + 8 + 1 + 1 + 1 + 1 + 4;
 
 fn header_bytes(h: &Header, records: u32) -> [u8; HEADER] {
     let mut w = W(Vec::with_capacity(HEADER));
@@ -357,10 +418,22 @@ fn session_payload(s: &SessionRec) -> Vec<u8> {
     w.0
 }
 
+fn chain_payload(c: &ChainRec) -> Vec<u8> {
+    let mut w = W(Vec::with_capacity(CHAIN_LEN));
+    w.u64(c.program).u8(c.slot).u32(c.chain).u32(c.rules_version).u64(c.base.pack()).u8(c.round).u8(c.flags).u32(c.weight).u32(c.made_run);
+    w.0
+}
+
+fn search_payload(s: &SearchRec) -> Vec<u8> {
+    let mut w = W(Vec::with_capacity(SEARCH_LEN));
+    w.u64(s.program).u32(s.rules_version).u64(s.base.pack()).u8(s.rounds).u8(s.made).u8(s.best).u8(s.flags).u32(s.last_run);
+    w.0
+}
+
 /// The whole file's bytes.
 pub(crate) fn encode(t: &Tuning) -> Vec<u8> {
     let sessions = &t.sessions[t.sessions.len().saturating_sub(SESSIONS_KEPT)..];
-    let records = t.programs.len() + t.variants.len() + sessions.len() + t.other.len();
+    let records = t.programs.len() + t.variants.len() + sessions.len() + t.chains.len() + t.searches.len() + t.other.len();
     let mut out = Vec::with_capacity(HEADER + records * 96);
     out.extend_from_slice(&header_bytes(&t.header, u32::try_from(records).unwrap_or(u32::MAX)));
     for p in &t.programs {
@@ -371,6 +444,12 @@ pub(crate) fn encode(t: &Tuning) -> Vec<u8> {
     }
     for s in sessions {
         record(&mut out, KIND_SESSION, &session_payload(s));
+    }
+    for c in &t.chains {
+        record(&mut out, KIND_CHAIN, &chain_payload(c));
+    }
+    for s in &t.searches {
+        record(&mut out, KIND_SEARCH, &search_payload(s));
     }
     for (kind, payload) in &t.other {
         record(&mut out, *kind, payload);
@@ -488,7 +567,34 @@ fn read_record(t: &mut Tuning, kind: u16, payload: &[u8]) -> bool {
             });
             true
         }
-        KIND_PROGRAM | KIND_VARIANT | KIND_SESSION => false,
+        KIND_CHAIN if payload.len() >= CHAIN_LEN => {
+            t.chains.push(ChainRec {
+                program: r.u64(),
+                slot: r.u8(),
+                chain: r.u32(),
+                rules_version: r.u32(),
+                base: VariantId::unpack(r.u64()),
+                round: r.u8(),
+                flags: r.u8(),
+                weight: r.u32(),
+                made_run: r.u32(),
+            });
+            true
+        }
+        KIND_SEARCH if payload.len() >= SEARCH_LEN => {
+            t.searches.push(SearchRec {
+                program: r.u64(),
+                rules_version: r.u32(),
+                base: VariantId::unpack(r.u64()),
+                rounds: r.u8(),
+                made: r.u8(),
+                best: r.u8(),
+                flags: r.u8(),
+                last_run: r.u32(),
+            });
+            true
+        }
+        KIND_PROGRAM | KIND_VARIANT | KIND_SESSION | KIND_CHAIN | KIND_SEARCH => false,
         _ => {
             t.other.push((kind, payload.to_vec()));
             true
@@ -536,6 +642,27 @@ mod tests {
             programs: vec![ProgramRec { program: 0x1234, stage: 5, flags: 0, chosen: 0, orig_dxil: [1; 16], last_seen_run: 5, dispatches_last_run: 900, ms_x1000: 1500 }],
             variants: vec![v, bad],
             sessions: vec![SessionRec { run: 5, mode: 3, seconds: 600, checks: 1200, adopted: 1, rejected: 1, end: 0 }],
+            chains: vec![ChainRec {
+                program: 0x1234,
+                slot: 1,
+                chain: 0x0302,
+                rules_version: 1,
+                base: VariantId { knobs: 0x55, ..VariantId::default() },
+                round: 2,
+                flags: CHAIN_SETTLED | CHAIN_WON,
+                weight: 900,
+                made_run: 4,
+            }],
+            searches: vec![SearchRec {
+                program: 0x1234,
+                rules_version: 1,
+                base: VariantId { knobs: 0x55, ..VariantId::default() },
+                rounds: 2,
+                made: 4,
+                best: 1,
+                flags: 0,
+                last_run: 5,
+            }],
             other: vec![(3, vec![1, 2, 3])],
         }
     }
@@ -548,6 +675,7 @@ mod tests {
         let d = decode(&bytes).unwrap();
         assert_eq!(d.dropped, 0);
         assert_eq!(d.tuning, t);
+        assert_eq!((d.tuning.chains.len(), d.tuning.searches.len()), (1, 1), "the search's records round trip");
         // `CheckedThisRun` reads back as `Checking`.
         let mut t2 = t.clone();
         t2.variants[0].state = Verdict::CheckedThisRun;

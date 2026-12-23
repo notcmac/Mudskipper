@@ -47,8 +47,13 @@ pub(crate) mod file;
 pub(crate) mod live;
 pub(crate) mod pack;
 pub(crate) mod sched;
+<<<<<<< HEAD
 // B2: the siblings, and the glue that runs B3 and B4 on them in play (wave 3).
 pub(crate) mod siblings;
+=======
+// §6c: the rewrite search (lane W6-search).
+pub(crate) mod search;
+>>>>>>> learn-lane/w6-search
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -132,9 +132,77 @@ pub(crate) fn lds_auto_trim_event() {
     bb::event_raw(LdsAutoTrim::KIND as u16, aux, bb::StrId::NONE, p, Some(&note));
 }
 
+// ---- §6c, the rewrite search (`crate::tune::search`; part of `CMAC_TUNE`, `nosearch` off) ----
+//
+// No event code of its own (the TUNING ranges are full): a log line at the run's end and at
+// each ban, and the meta `shader.tune.search`. The `tuning_state` detector (862) reads the
+// lines by their shape: `search_line_shape()` and `search_ban_shape()`.
+
+/// The run's search line, in words (the log, the meta and the black box's line).
+pub(crate) fn search_text(on: bool, why: &str, c: &crate::tune::search::RunCounts, suspects: &[u8]) -> String {
+    let suspects = if suspects.is_empty() { "-".to_owned() } else { suspects.iter().map(u8::to_string).collect::<Vec<_>>().join(",") };
+    format!(
+        "rewrite search {} ({why}): programs {}, planned {}, made {}, checked {}, won {}, banned {}, finished {}; suspect rules {suspects}",
+        if on { "on" } else { "off" },
+        c.programs,
+        c.planned,
+        c.made,
+        c.checked,
+        c.won,
+        c.banned,
+        c.done
+    )
+}
+
+/// The shape of the run's search line (its fixed text).
+pub(crate) fn search_line_shape() -> u64 {
+    bb::payload::fnv64(&[b"tune_search_run"])
+}
+
+/// The shape of a ban's line.
+pub(crate) fn search_ban_shape() -> u64 {
+    bb::payload::fnv64(&[b"tune_search_ban"])
+}
+
+/// At the run's end (beside `tune::end_clean`) and at the tuning's open with `on` false: the
+/// run's search line. Level 2 (a warning) when a rule is suspect: a broken rule is our bug.
+// Called from `tune`'s run end once the search is wired in (`tune/mod.rs`, the merge's hook).
+#[allow(dead_code)]
+pub(crate) fn search_line(on: bool, why: &str, c: &crate::tune::search::RunCounts, suspects: &[u8]) {
+    let text = search_text(on, why, c, suspects);
+    tracing::info!("{text}");
+    if !bb::running() {
+        return;
+    }
+    bb::set_meta("shader.tune.search", &text);
+    bb::log_event(if suspects.is_empty() { 3 } else { 2 }, "cmac_gpu::tune::search", search_line_shape(), &text);
+}
+
+/// A chain banned (it differed, crashed or was refused): one warning line, program and rule ids
+/// only.
+#[allow(dead_code)]
+pub(crate) fn search_ban(program: u64, chain: crate::tune::search::Chain, verdict: crate::tune::Verdict) {
+    let text = format!("rewrite search: program {program:016x}, chain {} banned ({verdict:?})", chain.words());
+    tracing::warn!("{text}");
+    if bb::running() {
+        bb::log_event(2, "cmac_gpu::tune::search", search_ban_shape(), &text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_line_reads_as_words() {
+        let c = crate::tune::search::RunCounts { programs: 3, planned: 6, made: 5, checked: 4, won: 1, banned: 2, done: 1 };
+        assert_eq!(
+            search_text(true, "default", &c, &[3, 7]),
+            "rewrite search on (default): programs 3, planned 6, made 5, checked 4, won 1, banned 2, finished 1; suspect rules 3,7"
+        );
+        assert!(search_text(false, "CMAC_TUNE=nosearch", &crate::tune::search::RunCounts::default(), &[]).ends_with("suspect rules -"));
+        assert_ne!(search_line_shape(), search_ban_shape());
+    }
 
     #[test]
     fn the_counts_read_as_words() {

@@ -12,6 +12,9 @@
 //! a second and the frame cap are not readable here (UNVERIFIED in the design, not found);
 //! the steady and collapse rows keep the work out of hitches.
 //!
+//! The rewrite search (the plan's §6c) takes the seconds the scheduler leaves: with nothing
+//! armed, [`Sched::search_step`] names one settled hot program a second for `search`.
+//!
 //! Cache: NONE.
 
 use super::{Mode, Verdict, VariantId};
@@ -36,6 +39,9 @@ pub(crate) const CHECK_EVERY_SESSION: u32 = 4;
 pub(crate) const DUEL_BLOCK: u32 = 8;
 /// Programs on the hot list.
 pub(crate) const HOT: usize = 24;
+/// The rewrite search looks at a program again after this many seconds of the run (its round
+/// may have closed meanwhile).
+pub(crate) const SEARCH_AGAIN_S: u32 = 60;
 
 /// One second as the gate sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +114,8 @@ pub(crate) struct Sched {
     /// Parked programs: the count when parked, the last count seen, the tick it last moved.
     parked: Vec<(u64, u64, u32)>,
     tick: u32,
+    /// The rewrite search: the programs looked at this run, and the tick.
+    searched: Vec<(u64, u32)>,
 }
 
 impl Sched {
@@ -176,6 +184,31 @@ impl Sched {
             }
         }
         Action::Stay
+    }
+
+    /// The rewrite search's step (the plan's §6c), after [`Sched::step`] gave `Stay`: the next
+    /// hot program whose fixed menu has settled (`settled`: no variant of B1, C1 or a pack
+    /// left open) and that this run has not looked at in the last [`SEARCH_AGAIN_S`] seconds,
+    /// one a second, only while the gate allows work and nothing is armed. The caller settles
+    /// its open chains and plans its next round (`search::settle`, `search::plan`); the new
+    /// candidates are made at the next preparation, never mid-drive.
+    pub(crate) fn search_step(&mut self, work: bool, search: bool, hot: &[u64], settled: &dyn Fn(u64) -> bool) -> Option<u64> {
+        if !work || !search || self.armed.is_some() {
+            return None;
+        }
+        let tick = self.tick;
+        for &program in hot.iter().take(HOT) {
+            if self.searched.iter().any(|&(p, at)| p == program && tick.saturating_sub(at) < SEARCH_AGAIN_S) {
+                continue;
+            }
+            if !settled(program) {
+                continue;
+            }
+            self.searched.retain(|&(p, _)| p != program);
+            self.searched.push((program, tick));
+            return Some(program);
+        }
+        None
     }
 
     /// Nothing armed and nothing left to arm (parked programs aside: they may come back).
@@ -294,6 +327,37 @@ mod tests {
         w.dispatch(1);
         assert_eq!(w.step(&mut s, &[1, 2], true), Action::Arm(1, v(10)));
         assert_eq!(s.parked(), 0);
+    }
+
+    #[test]
+    fn the_search_step_takes_settled_programs_one_a_second_and_waits_to_look_again() {
+        let mut s = Sched::default();
+        let settled = |p: u64| p != 2;
+        let hot = [1u64, 2, 3];
+        assert_eq!(s.search_step(false, true, &hot, &settled), None, "only while the gate allows work");
+        assert_eq!(s.search_step(true, false, &hot, &settled), None, "CMAC_TUNE=nosearch or no rules");
+        let w = World::new(&[(1, &[10])]);
+        // Something armed: the check and the duel have the seconds.
+        assert_eq!(w.step(&mut s, &hot, true), Action::Arm(1, v(10)));
+        assert_eq!(s.search_step(true, true, &hot, &settled), None);
+        w.settle(1, 10, Verdict::Lost);
+        w.step(&mut s, &hot, true);
+        // Program 2's fixed menu is still open: skipped.
+        assert_eq!(s.search_step(true, true, &hot, &settled), Some(1));
+        assert_eq!(s.search_step(true, true, &hot, &settled), Some(3));
+        assert_eq!(s.search_step(true, true, &hot, &settled), None, "each looked at once");
+        for _ in 0..SEARCH_AGAIN_S {
+            w.step(&mut s, &hot, true);
+        }
+        assert_eq!(s.search_step(true, true, &hot, &settled), Some(1), "again after a minute");
+        // Only the hot list's first HOT programs.
+        let many: Vec<u64> = (100..100 + HOT as u64 + 5).collect();
+        let mut s = Sched::default();
+        let mut seen = Vec::new();
+        while let Some(p) = s.search_step(true, true, &many, &|_| true) {
+            seen.push(p);
+        }
+        assert_eq!(seen.len(), HOT);
     }
 
     #[test]
