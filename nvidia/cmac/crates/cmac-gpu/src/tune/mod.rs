@@ -890,7 +890,7 @@ impl Run {
                 checks: self.checks,
                 adopted: self.adopted.min(255) as u8,
                 rejected: self.rejected.min(255) as u8,
-                end: End::Clean as u8,
+                end: End::header_code(Some(End::Clean)),
             });
             let keep = self.t.sessions.len().saturating_sub(file::SESSIONS_KEPT);
             self.t.sessions.drain(..keep);

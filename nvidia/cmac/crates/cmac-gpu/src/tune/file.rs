@@ -67,7 +67,8 @@ pub(crate) struct Header {
     pub runs: u32,
     /// Bad ends in a row (B8).
     pub bad_ends: u8,
-    /// The last end as `live.bin` said it at this start (`live::End` code).
+    /// The last end as `live.bin` said it at this start (`live::End::header_code`: 0 clean, 1 card
+    /// lost, 2 unclean, 3 ended by the tool, 4 no marker).
     pub last_end: u8,
     /// The stamp ([`super::live::Marker::stamp`]) of the end marker this file's judgement came
     /// from (bytes 120-127, reserved before: an older build reads and writes 0). A marker with
@@ -172,7 +173,7 @@ pub(crate) struct SessionRec {
     pub checks: u32,
     pub adopted: u8,
     pub rejected: u8,
-    /// How it ended (`live::End` code).
+    /// How it ended (`live::End::header_code`).
     pub end: u8,
 }
 
