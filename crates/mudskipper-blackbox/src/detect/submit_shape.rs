@@ -34,6 +34,22 @@ pub const PORTS: [&str; 10] = [
 pub const BIT_RT_HOST: u32 = 10;
 /// Event 860's bit: larp-amd 4.7.4's seven ray-walking replacements in use (`CMAC_AMD_RT_REPLACE`).
 pub const BIT_AMD_RT_REPLACE: u32 = 11;
+/// Event 860's `shader_opt` bit: split joins on (`CMAC_AMD_SPLIT_JOINS` as resolved, 2026-12-23).
+pub const OPT_BIT_SPLIT_JOINS: u32 = 33;
+/// Event 860's `shader_opt` bits 34-36: why split joins came out so ([`split_joins_why`]).
+pub const OPT_SHIFT_SPLIT_JOINS_WHY: u32 = 34;
+
+/// The words for split joins' reason code (the engine's `SplitJoinsWhy::code`): 0 not read.
+pub fn split_joins_why(code: u64) -> &'static str {
+    match code {
+        1 => "not AMD",
+        2 => "switch",
+        3 => "RDNA 4 or unknown AMD",
+        4 => "known AMD family before RDNA 4",
+        _ => "not read",
+    }
+}
+
 /// Event 860's `aux` bits.
 pub const AUX_AMD: u16 = 1;
 pub const AUX_LOST: u16 = 2;
@@ -104,6 +120,11 @@ fn states(e: &EventRec) -> String {
     parts.push(format!("shader opt {:#x}{}", opt & 0xffff_ffff, if opt >> 32 & 1 != 0 { " (set)" } else { " (default)" }));
     parts.push(format!("host RT {}", st(BIT_RT_HOST)));
     parts.push(format!("CMAC_AMD_RT_REPLACE {}", st(BIT_AMD_RT_REPLACE)));
+    let why = opt >> OPT_SHIFT_SPLIT_JOINS_WHY & 0b111;
+    if why != 0 {
+        let on = if opt >> OPT_BIT_SPLIT_JOINS & 1 != 0 { "on" } else { "off" };
+        parts.push(format!("CMAC_AMD_SPLIT_JOINS {on} ({})", split_joins_why(why)));
+    }
     parts.join("; ")
 }
 
@@ -276,6 +297,22 @@ mod tests {
         assert!(v[0].what.contains("CMAC_GPU_DETILE off"), "{}", v[0].what);
         assert_eq!(v[0].events, [1, 2, 3]);
         assert!(!v[0].missing.is_empty());
+    }
+
+    #[test]
+    fn split_joins_and_their_reason_are_stated_and_change_no_suspect() {
+        let opt = AMD_SHADER_OPT | 4 << OPT_SHIFT_SPLIT_JOINS_WHY;
+        let e = [ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, opt, 0])];
+        let v = submit_suspects(&view(&e));
+        assert!(v[0].what.contains("CMAC_AMD_SPLIT_JOINS off (known AMD family before RDNA 4)"), "{}", v[0].what);
+        let lines: Vec<String> = suspects(&e[0], &no_meta).into_iter().map(|s| s.line).collect();
+        assert_eq!(lines, ["CMAC_SHADER_OPT=0"], "the passes still read as 0x7f");
+        let on = AMD_SHADER_OPT | 1 << OPT_BIT_SPLIT_JOINS | 3 << OPT_SHIFT_SPLIT_JOINS_WHY;
+        let v = submit_suspects(&view(&[ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, on, 0])]));
+        assert!(v[0].what.contains("CMAC_AMD_SPLIT_JOINS on (RDNA 4 or unknown AMD)"), "{}", v[0].what);
+        // An older engine's event (no reason): nothing said.
+        let v = submit_suspects(&view(&[ev(1, EventKind::SubmitShape, 0, [0, ALL, 0, 0])]));
+        assert!(!v[0].what.contains("SPLIT_JOINS"), "{}", v[0].what);
     }
 
     #[test]

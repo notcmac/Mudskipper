@@ -2564,6 +2564,30 @@ pub(super) mod gpu {
         }
     }
 
+    /// Unset, the split joins follow the host: off where it is not AMD's (unchanged), off on an
+    /// AMD card of a known family before RDNA 4, on on RDNA 4 and on an AMD card the table does
+    /// not know; the switch wins both ways on every host. (2026-12-23.)
+    #[test]
+    fn the_amd_split_joins_default_follows_the_amd_family() {
+        use lower::{SplitJoinsWhy as W, amd_split_joins_for as decide};
+        // Not AMD (NVIDIA): off, whatever the family flag says, as before.
+        assert_eq!(decide(None, false, false), (false, W::NotAmd));
+        assert_eq!(decide(None, false, true), (false, W::NotAmd));
+        // An RX 7000 / 6000 / 5000 card: off.
+        assert_eq!(decide(None, true, true), (false, W::OlderFamily));
+        // RDNA 4 or an AMD card the table does not know: on.
+        assert_eq!(decide(None, true, false), (true, W::Rdna4OrUnknown));
+        // The switch decides on every host.
+        for amd in [false, true] {
+            for older in [false, true] {
+                assert_eq!(decide(Some(true), amd, older), (true, W::Switch));
+                assert_eq!(decide(Some(false), amd, older), (false, W::Switch));
+            }
+        }
+        let codes: Vec<u8> = [W::NotAmd, W::Switch, W::Rdna4OrUnknown, W::OlderFamily].map(W::code).to_vec();
+        assert_eq!(codes, [1, 2, 3, 4], "0 stays the black box's not read");
+    }
+
     /// [`per_lane_skip`] where the skip is not taken wave-wide (the form after the retry
     /// failed): each lane's own descriptor, a non-uniform handle, and still a translation.
     #[test]
