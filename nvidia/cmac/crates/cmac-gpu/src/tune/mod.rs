@@ -354,6 +354,26 @@ static DEFAULTS: OnceLock<fn(u64) -> Vec<VariantId>> = OnceLock::new();
 /// B2's dispatch count of a program this run (monotonic), for parking.
 static DISPATCHES: OnceLock<fn(u64) -> Option<u64>> = OnceLock::new();
 
+/// The snapshots of `tuning.bin` taken for a save, numbered in the order they were taken.
+static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
+/// The snapshot last written. Its lock orders every save (one writer of the part file at a
+/// time).
+static SAVED: Mutex<u64> = Mutex::new(0);
+
+/// Writes snapshot `at` of `tuning.bin` (flushed to the disk) unless a later one was written
+/// already: the minute's save on its own thread and the end's save never interleave on the
+/// part file, and an older snapshot never lands over a newer one (review waves 0-2,
+/// mod.rs:1342). Ok(false): skipped as older.
+fn save_in_order(dir: &Path, at: u64, bytes: &[u8]) -> std::io::Result<bool> {
+    let mut last = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if at <= *last {
+        return Ok(false);
+    }
+    file::write_whole_synced(dir, TUNING, bytes)?;
+    *last = at;
+    Ok(true)
+}
+
 /// The folder of the saved choices, `cache\tuning\` (`apps/cmac` `run.rs`). Nothing is made in
 /// it until the tuning is on and writes.
 pub fn use_dir(dir: PathBuf) {
@@ -935,7 +955,7 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     let changed = o.damage.is_some() || o.dropped > 0 || o.carried.changed() || marker.is_some() || o.aged > 0 || o.pack;
     let mut r = Run::new(dir.to_owned(), read_only, t, id, mode);
     if !read_only {
-        if changed && file::write_whole(dir, TUNING, &file::encode(&r.t)).is_err() {
+        if changed && file::write_whole_synced(dir, TUNING, &file::encode(&r.t)).is_err() {
             o.write_failed = true;
         }
         // With the judgement not saved the old marker stays, to be judged at the next start
@@ -1080,6 +1100,10 @@ fn safety_events(r: &Run, o: &Opened) {
     let mut any = false;
     if let Some(d) = o.damage {
         send(ev::TuningSafety { what: 4, ..base }, Some(d.words()));
+        any = true;
+    }
+    if o.dropped > 0 {
+        send(ev::TuningSafety { what: 8, choices_dropped: u64::from(o.dropped), ..base }, None);
         any = true;
     }
     if o.carried.changed() {
@@ -1400,13 +1424,16 @@ pub(crate) fn second(fps: f64, gpu_ms: f64, draws: f64) {
     }
     ACTIVE.store(if e.work && Mode::of(MODE.load(Relaxed)).works() { ARMED.load(Relaxed) } else { 0 }, Relaxed);
     let dir = r.dir.clone();
+    // The snapshot's place in the order, taken under the run's lock (review waves 0-2,
+    // mod.rs:1342).
+    let save = e.save.map(|bytes| (SNAPSHOTS.fetch_add(1, Relaxed) + 1, bytes));
     drop(g);
     if let Some(text) = e.progress {
         let _ = file::write_whole(&dir, PROGRESS, text.as_bytes());
     }
-    if let Some(bytes) = e.save {
+    if let Some((at, bytes)) = save {
         let spawned = std::thread::Builder::new().name("cmac-tune".into()).spawn(move || {
-            if let Err(err) = file::write_whole(&dir, TUNING, &bytes) {
+            if let Err(err) = save_in_order(&dir, at, &bytes) {
                 tracing::warn!("self-tuning shaders: tuning.bin not saved: {err}");
             }
         });
@@ -1431,7 +1458,7 @@ pub fn end_clean() {
             text
         });
         if let Some(bytes) = r.finish()
-            && let Err(err) = file::write_whole(&r.dir, TUNING, &bytes)
+            && let Err(err) = save_in_order(&r.dir, SNAPSHOTS.fetch_add(1, Relaxed) + 1, &bytes)
         {
             tracing::warn!("self-tuning shaders: tuning.bin not saved at the end: {err}");
         }
@@ -1851,6 +1878,29 @@ mod tests {
         assert_eq!(live::read(&dir2), Some(old), "the crash evidence is kept");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Review waves 0-2, mod.rs:1342: an older snapshot never lands over a newer one, whatever
+    /// order the minute's thread and the end's save reach the disk in.
+    #[test]
+    fn saves_land_in_snapshot_order() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("saveorder");
+        let older = SNAPSHOTS.fetch_add(2, Relaxed) + 1;
+        let newer = older + 1;
+        assert!(save_in_order(&dir, newer, b"newer").unwrap());
+        assert!(!save_in_order(&dir, older, b"older").unwrap(), "the older snapshot is skipped");
+        assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), b"newer");
+        // Writers on two threads at once: one part file at a time, the last snapshot stays.
+        let (a, b) = (SNAPSHOTS.fetch_add(1, Relaxed) + 1, SNAPSHOTS.fetch_add(1, Relaxed) + 1);
+        let big_a = vec![b'a'; 1 << 20];
+        let big_b = vec![b'b'; 1 << 16];
+        std::thread::scope(|s| {
+            s.spawn(|| save_in_order(&dir, a, &big_a).unwrap());
+            s.spawn(|| save_in_order(&dir, b, &big_b).unwrap());
+        });
+        assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), big_b);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

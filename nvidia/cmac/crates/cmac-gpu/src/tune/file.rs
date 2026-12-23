@@ -408,13 +408,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
     let bad_ends = r.u8();
     let last_end = r.u8();
     let _reserved = r.take::<2>();
-    let _records = r.u32();
+    let records = r.u32();
     let judged = r.u64();
     let header = Header { flags, card, game, translator, knobs_version, runs, bad_ends, last_end, judged };
     let mut t = Tuning { header, ..Tuning::default() };
     let mut dropped = 0u32;
+    let mut seen = 0u32;
     let mut at = HEADER;
     while at < bytes.len() {
+        seen += 1;
         let Some(head) = bytes.get(at..at + 4) else {
             dropped += 1;
             break;
@@ -434,6 +436,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
         }
         at = end + 4;
     }
+    // A file cut at a record boundary (a power cut before its data reached the disk) reads
+    // cleanly: the header's count says what is missing (review waves 0-2, file.rs:504).
+    dropped += records.saturating_sub(seen);
     Ok(Decoded { tuning: t, dropped })
 }
 
@@ -507,10 +512,25 @@ fn read_record(t: &mut Tuning, kind: u16, payload: &[u8]) -> bool {
 /// Writes `bytes` to `dir\name`: beside it under a name of this process first, then renamed
 /// over it. The folder is made when missing.
 pub(crate) fn write_whole(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_part(dir, name, bytes, false)
+}
+
+/// [`write_whole`] with the part file flushed to the disk before the rename, so a power cut
+/// right after cannot leave the new name over bytes never written (review waves 0-2,
+/// file.rs:504): for `tuning.bin`, written at most once a minute and off the frame's thread.
+pub(crate) fn write_whole_synced(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_part(dir, name, bytes, true)
+}
+
+fn write_part(dir: &std::path::Path, name: &str, bytes: &[u8], sync: bool) -> std::io::Result<()> {
+    use std::io::Write as _;
     std::fs::create_dir_all(dir)?;
     let part = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, dir.join(name)).inspect_err(|_| {
+    let written = std::fs::File::create(&part).and_then(|mut f| {
+        f.write_all(bytes)?;
+        if sync { f.sync_all() } else { Ok(()) }
+    });
+    written.and_then(|()| std::fs::rename(&part, dir.join(name))).inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })
 }
@@ -597,6 +617,30 @@ mod tests {
         for n in 0..bytes.len() {
             let _ = decode(&bytes[..n]);
         }
+    }
+
+    /// Review waves 0-2, file.rs:504: a file cut at a record boundary counts what is missing.
+    #[test]
+    fn a_file_cut_at_a_record_boundary_counts_the_missing_records() {
+        let bytes = encode(&sample());
+        let d = decode(&bytes[..HEADER + 4 + PROGRAM_LEN + 4]).unwrap();
+        assert_eq!((d.tuning.programs.len(), d.dropped), (1, 4));
+        assert_eq!(decode(&bytes[..HEADER]).unwrap().dropped, 5);
+    }
+
+    #[test]
+    fn synced_whole_writes_leave_no_part_file() {
+        let dir = std::env::temp_dir().join(format!("cmac-tune-synced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_whole_synced(&dir, "tuning.bin", &encode(&sample())).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["tuning.bin"]);
+        // A folder in the file's place: the write fails and leaves no part file.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("tuning.bin")).unwrap();
+        assert!(write_whole_synced(&blocked, "tuning.bin", b"x").is_err());
+        assert_eq!(std::fs::read_dir(&blocked).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
