@@ -764,11 +764,20 @@ fn an_amd_card_holds_the_portable_view_heap_unless_asked() {
 /// UAVs' one-view tables and the runs of title memory's copies
 /// (`crate::memory`). A list holds the slots it took until its submissions
 /// have run, or it is reset or released.
-const SINGLES: u32 = 1 << 17;
+///
+/// 2026-12-23: 196,608, where 131,072 were (vodka's number too). 32 minutes
+/// into a play in a crowded place the lists' bundles found no run of 44 to
+/// 64 slots with 23,000 to 33,000 free in pieces, and 1,707 draws were left
+/// out: the picture flickered. The slots came from [`STAGED`]: the sum of
+/// the two must stay 393,216, as every kept shader translation is keyed by
+/// where the title's slots end ([`title_end`]).
+const SINGLES: u32 = 3 << 16;
 
 /// The slots of the view heap made first that hold the staged views
-/// (`super::stage`), past the single slots.
-const STAGED: u32 = 1 << 18;
+/// (`super::stage`), past the single slots. Full, a view is made at a single
+/// slot of its list instead, and the log says so; how many are in use is in
+/// the session watch's flicker line (2026-12-23: 262,144 before).
+const STAGED: u32 = 3 << 16;
 
 /// Where the title's slots end in a host view heap of
 /// `size` slots whose last one is null. The slot there is null too, what
@@ -1500,7 +1509,7 @@ fn dynamic_bitset() -> bool {
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 468eb24: which dynamic
 /// slots are taken, a bit each (1: taken), and where the search for free
-/// ones starts. 131,072 slots are 16 KiB, which stays in the first-level
+/// ones starts. 196,608 slots are 24 KiB, which stays in the first-level
 /// cache, and a search passes 64 taken slots with one compare where the
 /// list of `bool`s before it read each one (2026-12-10).
 struct DynamicSlots {
@@ -1737,7 +1746,52 @@ fn free_run(taken: &[bool], next: usize, n: usize) -> Option<usize> {
     None
 }
 
+/// Whether `free` of `all` dynamic slots are few enough that a list takes
+/// just what it needs ([`HostHeap::short_of_slots`]): under half.
+fn short_of(free: u32, all: u32) -> bool {
+    free < all / 2
+}
+
+/// The two parts keep their sum, so where the title's slots end, which every
+/// kept shader translation is keyed by, is where it was (2026-12-23).
+#[cfg(test)]
+#[test]
+fn the_lists_slots_keep_their_sum_and_the_titles_their_end() {
+    assert_eq!(SINGLES + STAGED, (1 << 17) + (1 << 18));
+    assert_eq!(title_end(PORTABLE_VIEWS), 606_782);
+}
+
+/// 2026-12-23. Runs of 44 slots cut from batches of 64, each batch's end given
+/// back: with every batch taken a third of the ring is free and no run fits.
+/// Taken by themselves the runs fill it to less than one run.
+#[cfg(test)]
+#[test]
+fn runs_taken_by_themselves_leave_no_holes() {
+    let (all, run, batch) = (SINGLES as usize, 44, 64);
+    let mut slots = DynamicSlots::new(SINGLES, 0);
+    while let Some(first) = slots.take(batch, true) {
+        assert_eq!(slots.give_range(first + run, first + batch, |_| {}), (batch - run) as u32);
+    }
+    let free = (0..all).filter(|&at| !slots.taken(at)).count();
+    assert!(free * 10 > all * 3, "{free} of {all} free");
+    assert_eq!(slots.take(run, true), None, "none of it in a row long enough");
+    let mut slots = DynamicSlots::new(SINGLES, 0);
+    while slots.take(run, true).is_some() {}
+    assert!((0..all).filter(|&at| !slots.taken(at)).count() < run);
+    // A list does so from where half the slots are taken.
+    assert!(short_of(SINGLES / 2 - 1, SINGLES) && !short_of(SINGLES / 2, SINGLES));
+}
+
 impl HostHeap {
+    /// 2026-12-23. Whether under half of the dynamic slots are free: a list then
+    /// takes a bundle's run by itself and not a batch to cut runs from
+    /// (`crate::draw`'s bundles). A batch's end is given back in pieces no
+    /// later batch fits in: a quarter of the slots stood free that way when a
+    /// play ran out of runs.
+    pub(crate) fn short_of_slots(&self) -> bool {
+        short_of(self.free.load(std::sync::atomic::Ordering::Relaxed), self.dynamic)
+    }
+
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
     pub(crate) fn dynamic(&self, n: u32) -> Option<u32> {

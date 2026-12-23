@@ -567,6 +567,15 @@ fn heap() -> Option<&'static Heap> {
     REGION.get()
 }
 
+/// 2026-12-23. The staging slots in use (those a thread keeps to hand
+/// counted) and how many there are, for the session watch's flicker line.
+pub(crate) fn in_use() -> (u32, u32) {
+    heap().map_or((0, 0), |h| {
+        let back = h.free.lock().unwrap_or_else(|e| e.into_inner()).len() as u32;
+        (h.next.load(Relaxed).saturating_sub(back), h.slots)
+    })
+}
+
 /// The staging slot heap slot `index` is, numbered from 0 (`crate::draw`'s
 /// bits per slot); none outside the region.
 pub(crate) fn numbered(index: u32) -> Option<usize> {

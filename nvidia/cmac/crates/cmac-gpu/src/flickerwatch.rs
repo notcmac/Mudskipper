@@ -234,7 +234,7 @@ fn refused_size(n: u32) -> Count {
 /// none), and what that is from now on.
 ///
 /// Every taker asks at most twice, the larger first (`crate::draw`: a
-/// bundle 64 or its own count if that is more, then its own count; a list's
+/// bundle 64 or its own count if that is more or slots are short, then its own count; a list's
 /// singles 16, then one; a root view's table one). So an ask of one refused
 /// is final, and so is the second refusal in a row on a thread; a first
 /// refusal of more than one may be followed by a smaller ask that is
@@ -317,8 +317,16 @@ fn slots(n: u32) -> String {
 
 /// The line for the counts `now` with their changes since `last`, the free
 /// dynamic slots and the least since the last line, the premises found
-/// wrong (`last`, `now`) and the totals.
-fn line(last: &[u64; COUNTS], now: &[u64; COUNTS], free: u32, least: u32, premises: (u64, u64), totals: &str) -> String {
+/// wrong (`last`, `now`), the staged slots in use of how many, and the totals.
+fn line(
+    last: &[u64; COUNTS],
+    now: &[u64; COUNTS],
+    free: u32,
+    least: u32,
+    premises: (u64, u64),
+    staged: (u32, u32),
+    totals: &str,
+) -> String {
     let of = |count: Count| said(last[count as usize], now[count as usize]);
     let draws = [Count::DrawLists, Count::DrawBundle, Count::DrawRootView, Count::DrawOther];
     // (Counted in `crate::draw` once it has the count points: said from the
@@ -344,7 +352,8 @@ fn line(last: &[u64; COUNTS], now: &[u64; COUNTS], free: u32, least: u32, premis
          {}{dropped}; placed texture views made null: no entry {}, another description {}, no memory {}, a creation \
          view {}, refused by the host {}; at an object's memory: no resource {}, no host texture {}, refused {}; \
          title slots past the host heap's end {}; staged views refused: of placed textures {}, of others {}; views \
-         with no staged slot free {}; mip handles' premises found wrong {}; streaming: placed texture views made \
+         with no staged slot free {}; staged slots in use {} of {}; mip handles' premises found wrong {}; streaming: \
+         placed texture views made \
          before their texture's first copy {}; kept mip textures: found kept {}, found shown {}, not found {}, \
          dropped {}, superseded {}, not indexed {}; {totals}",
         slots(free),
@@ -365,6 +374,8 @@ fn line(last: &[u64; COUNTS], now: &[u64; COUNTS], free: u32, least: u32, premis
         of(Count::StagedRefusedTexture),
         of(Count::StagedRefusedOther),
         of(Count::StagedNoSlot),
+        staged.0,
+        staged.1,
         said(premises.0, premises.1),
         of(Count::PlacedNotFilled),
         of(Count::KeptFromKept),
@@ -387,7 +398,7 @@ pub(crate) fn minute() -> String {
     let least = SLOTS_LEAST.swap(u32::MAX, Relaxed);
     let totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner()).said();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let line = line(&last.0, &now, free, least, (last.1, premises), &totals);
+    let line = line(&last.0, &now, free, least, (last.1, premises), crate::descriptor::stage::in_use(), &totals);
     *last = (now, premises);
     line
 }
@@ -529,12 +540,12 @@ mod tests {
             (Count::SlotsRefusedBatch, 1),
             (Count::PlacedNoEntry, 2),
         ]);
-        let l = line(&last, &now, 93_000, 71_500, (0, 4), "about 9 frames and 90 draws in 0.1 minutes of frames");
+        let l = line(&last, &now, 93_000, 71_500, (0, 4), (52_000, 196_608), "about 9 frames and 90 draws in 0.1 minutes of frames");
         assert!(l.contains("dynamic view slots free 93000, least since the last line 71500;"), "{l}");
         assert!(l.contains("asks refused: for 64 or more 1 (+1), for 2 to 63 0, for one 0;"), "{l}");
         assert!(l.contains("asks left with nothing, what asked is not made 0;"), "{l}");
         assert!(l.contains("placed texture views made null: no entry 2 (+2), another description 0,"), "{l}");
-        assert!(l.contains("mip handles' premises found wrong 4 (+4);"), "{l}");
+        assert!(l.contains("; staged slots in use 52000 of 196608; mip handles' premises found wrong 4 (+4);"), "{l}");
         assert!(l.contains("before their texture's first copy 3;"), "{l}");
         assert!(l.contains("kept mip textures: found kept 25 (+15), found shown 0,"), "{l}");
         assert!(l.ends_with("; about 9 frames and 90 draws in 0.1 minutes of frames"), "{l}");
@@ -542,10 +553,10 @@ mod tests {
         // (silence is not "none": `crate::draw` has no count point yet).
         assert!(!l.contains("draws dropped"), "{l}");
         // One counted: all four are said.
-        let l = line(&now, &counts(&[(Count::DrawBundle, 2)]), 1, 1, (4, 4), "t");
+        let l = line(&now, &counts(&[(Count::DrawBundle, 2)]), 1, 1, (4, 4), (0, 0), "t");
         assert!(l.contains("draws dropped: lists not made 0, no run of slots for a bundle 2 (+2), no slot for a root view 0,"), "{l}");
         // No ask for slots since the last line.
-        let l = line(&now, &now, u32::MAX, u32::MAX, (4, 4), "t");
+        let l = line(&now, &now, u32::MAX, u32::MAX, (4, 4), (0, 0), "t");
         assert!(l.contains("dynamic view slots free none asked, least since the last line none asked;"), "{l}");
         assert!(l.contains("mip handles' premises found wrong 4;"), "{l}");
     }

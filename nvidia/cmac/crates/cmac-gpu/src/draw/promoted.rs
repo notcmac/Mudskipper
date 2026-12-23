@@ -856,7 +856,10 @@ impl State {
                             crate::descriptor::release_dynamic(heap, first, k);
                             self.promoted_bundles.counts[B_TAILS] += u64::from(k);
                         }
-                        let taken = [RUN_SLOTS_AT_ONCE.max(n), n].into_iter().find_map(|k| Some((host.dynamic(k)?, k)));
+                        // 2026-12-23. (Just the run where slots are short: no batch's end to
+                        // give back in pieces.)
+                        let batch = if host.short_of_slots() { n } else { RUN_SLOTS_AT_ONCE.max(n) };
+                        let taken = [batch, n].into_iter().find_map(|k| Some((host.dynamic(k)?, k)));
                         taken.map(|(first, k)| {
                             self.dynamic.push((heap_key, first, k));
                             self.promoted_bundles.free = (heap_key, first + n..first + k);
