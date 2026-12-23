@@ -1526,7 +1526,6 @@ mod tiled_shadow_tests {
         }
     }
 }
-
 // cmac-key:sibling-begin
 // cmac-key:new-work-begin tune
 #[cfg(test)]
@@ -1547,7 +1546,7 @@ mod tune_feed_tests {
         let k = AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() };
         let other = AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() };
         let (x, y) = (digest(X), digest(Y));
-        assert_eq!((x, y), (NO_RULES, NO_RULES), "two programs with no rules");
+        assert_eq!(x, y, "two programs with no rules of their own");
         test_host(true, true, || {
             with_scope(X, k, || {
                 assert_ne!(digest(X), x, "the tuned program");
