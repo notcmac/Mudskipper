@@ -1901,9 +1901,11 @@ mod tests {
             r
         };
         let prog = |p: u64| file::ProgramRec { program: p, chosen: 0xff, ..Default::default() };
-        let mut t = Tuning::default();
-        t.programs = vec![prog(1), prog(2), prog(3)];
-        t.variants = vec![rec(1, 1, Verdict::Adopted), rec(2, 1, Verdict::Checking), rec(2, 2, Verdict::BadDifferent), rec(3, 1, Verdict::Lost)];
+        let mut t = Tuning {
+            programs: vec![prog(1), prog(2), prog(3)],
+            variants: vec![rec(1, 1, Verdict::Adopted), rec(2, 1, Verdict::Checking), rec(2, 2, Verdict::BadDifferent), rec(3, 1, Verdict::Lost)],
+            ..Default::default()
+        };
         let s = StatusCounts::of(&t);
         assert_eq!((s.done, s.hot, s.chosen, s.rejected), (2, 3, 1, 2));
         assert_eq!(s.key.len(), 8);
