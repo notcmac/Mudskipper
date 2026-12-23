@@ -265,6 +265,8 @@ pub mod gdfg_side;
 pub mod phase_programs;
 // Lane rtstate (2026-12-23): render-target state of post and water reads (events 895, 896, CMAC_RT_STATE_LOG).
 pub mod rt_state;
+// Lane idle-host (2026-12-23): copy-queue waits' bad state and Present blocks (events 920, 921).
+pub mod copy_waits;
 
 use history::{History, Second};
 
@@ -776,6 +778,10 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 890, name: "phase_programs", run: phase_programs::phase_programs },
     // Lane rtstate (2026-12-23): post and water reads in the widened read layout, castable lists (895, 896).
     Detector { id: 895, name: "post_water_rt_state", run: rt_state::rt_state },
+    // Lane idle-host (2026-12-23): the graphics queue behind slow copy-queue waits (920); Present calls of 8 ms or
+    // more (921) with the mouse's state.
+    Detector { id: 920, name: "copy_wait_bad_state", run: copy_waits::copy_wait_bad_state },
+    Detector { id: 921, name: "present_blocks", run: copy_waits::present_blocks },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

@@ -4274,6 +4274,28 @@ event_kinds! {
     /// ×10 a frame; of them on render-target or depth textures; of them in
     /// the post effects and water phases; the window's frames.
     RtStateWidened = 896, "rt_state_widened", ["widened_x10", "on_targets_x10", "in_post_water_x10", "frames"];
+    /// Lane idle-host (the GPU crate's `host::copy_line`, 2026-12-23), each
+    /// frame line (about 5 s), always: how host submissions stood against the
+    /// copy queue. `waits` `pack_u32x2(placed ×10 a frame, not reached ×10 a
+    /// frame)`: submissions put behind copies they were not behind yet, and of
+    /// them those whose copies the copy queue had not finished (a wait went on
+    /// the queue); `skips` `pack_u32x2(busy ×10, live ×10)` a frame: the fed
+    /// heap's early sends left out (the submission lock taken; earlier
+    /// submissions still on the card); `card_us` `pack_u32x2(µs a frame, of it
+    /// µs behind the present)` the graphics queue stood sent and not begun
+    /// behind a wait for the copy queue, from the last `CMAC_CARD_TIMES`
+    /// window (0 0 without it); `frames` the window's frames. `aux` bit 0
+    /// `CMAC_CARD_TIMES` on, bit 1 `CMAC_FEED_EARLY_LIVE` on, bit 2 an AMD card.
+    CopyWaits = 920, "copy_waits", ["waits", "skips", "card_us", "frames"];
+    /// Lane idle-host (the GPU crate's `host::present_block`, 2026-12-23): a
+    /// swap chain Present call that took 8 ms or more. `present_us` the whole
+    /// call, `lock_us` of it the wait for the graphics queue's lock before the
+    /// call, `buffers` the swap chain's back buffers, `sync` `pack_u32x2(sync
+    /// interval, present flags)`. `aux` bit 0 made under the graphics queue's
+    /// lock, bit 1 on a present queue of its own, bit 2 frame generation's
+    /// present (`crate::dlssfg`), bit 3 an AMD card. The mouse's state is the
+    /// last `mouse_yield` (665) before it.
+    PresentBlock = 921, "present_block", ["present_us", "lock_us", "buffers", "sync"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
