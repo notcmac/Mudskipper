@@ -4497,6 +4497,8 @@ pub(crate) mod promoted;
 pub(crate) use promoted::PROMOTED_ROWS_WORDS;
 // 2026-12-22: compute programs' inline table views (`CMAC_INLINE_COMPUTE_V2`, from vodka v0.9.0).
 mod inline_bind;
+// 2026-12-23: the self-tuning shaders' exactness check, its outputs and halves (B3; `crate::tune::check`).
+mod check;
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
 /// overflow instead of wrapping: a wrapped size would hand the GPU a tiny
