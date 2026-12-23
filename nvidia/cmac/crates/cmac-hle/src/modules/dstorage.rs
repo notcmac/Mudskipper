@@ -3504,14 +3504,28 @@ mod queue_tests {
         assert!(destination_in_flight(at + 64, 32));
 
         let scheduler = scheduler().unwrap();
+        // SAFETY: the test holds its newly created queues until `release`.
+        let (id, other) = unsafe { ((*a).state.id, (*b).state.id) };
+        // (2026-12-23, wave 1 integration.) `start` below takes the oldest submitted read of
+        // any lane, and the scheduler is the process's: a read another test submitted that no
+        // worker has taken yet would be handed to this test (and that test's read never runs).
+        // Wait, with the lock held at the end, until no other lane has a submitted read.
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut lanes = loop {
+            let lanes = scheduler.lock();
+            let busy = lanes.lanes.iter().any(|(&l, lane)| l != id && l != other && !lane.reads.is_empty());
+            if !busy || Instant::now() >= deadline {
+                break lanes;
+            }
+            drop(lanes);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
         let job = {
-            let mut lanes = scheduler.lock();
-            // SAFETY: the test holds its newly created queue until `release`.
-            let id = unsafe { (*a).state.id };
             lanes.submit(id);
             assert!(lock_destinations(&lanes.destinations).meets(at, 32));
             let job = lanes.start().expect("the submitted read");
             assert_eq!(job.lane, id);
+            drop(lanes);
             job
         };
         close(b);
