@@ -267,9 +267,12 @@ impl Entry {
         (!runs.is_empty()).then(|| Figures { run: runs.len() as u32, fps: mean(|f| f.fps), low: mean(|f| f.low), p95: mean(|f| f.p95), p99: mean(|f| f.p99), shown: mean(|f| f.shown) })
     }
 
-    /// Whether it can stand in a comparison.
+    /// Whether it was measured to its end, and can stand in a comparison. (One
+    /// that another program disturbed counts, and says so wherever it is shown:
+    /// a browser or an editor left open does it, and until 2026-12-23 the whole
+    /// flight was thrown away for it.)
     pub(super) fn whole(&self) -> bool {
-        self.status == Status::Complete && self.mean().is_some()
+        matches!(self.status, Status::Complete | Status::Disturbed) && self.mean().is_some()
     }
 
     /// Whether both were measured the same way.
@@ -562,14 +565,14 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         if let Err(e) = &went {
             entry.status = Status::Failed;
             entry.note = format!("{e:#}");
-        } else if stopping() && entry.status != Status::Complete {
+        } else if stopping() && !entry.whole() {
             entry.status = Status::Stopped;
         }
         write(&dir, &entry)?;
         look(window as HWND);
         went?;
         // (vodka's: a result that is not whole ends the series.)
-        if entry.status != Status::Complete {
+        if !entry.whole() {
             if !stopping() {
                 bail!("{}", if entry.note.is_empty() { t("launcher.bench.ended_early").to_owned() } else { entry.note });
             }
@@ -669,6 +672,9 @@ pub(super) fn as_text(all: &[Entry]) -> String {
     for e in all {
         let Some(m) = e.mean() else { continue };
         text.push_str(&format!("\n{}: {}, {}, Mudskipper {}\n", e.name(), e.when, e.how_text(), e.version));
+        if e.status == Status::Disturbed {
+            text.push_str(&format!("  {}: {}\n", e.status.text(), e.note));
+        }
         text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.drawn"), m.fps));
         if m.low > 0.0 {
             text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.low"), m.low));
@@ -737,6 +743,10 @@ mod tests {
         assert!(e.generated() && m.shown == 171.0);
         assert!(!sample()[0].generated());
         assert!(!sample()[2].whole());
+        // One another program disturbed counts, and its text says so.
+        let disturbed = Entry { status: Status::Disturbed, note: "editor64".into(), ..e.clone() };
+        assert!(disturbed.whole() && as_text(&[disturbed]).contains("editor64"));
+        assert!(!Entry { status: Status::Disturbed, runs: Vec::new(), ..e.clone() }.whole());
     }
 
     #[test]

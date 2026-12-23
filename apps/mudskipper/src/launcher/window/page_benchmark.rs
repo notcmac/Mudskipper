@@ -437,6 +437,8 @@ fn results(ui: &mut Ui, [x, y, w]: [i32; 3], p: &Page, all: &[Entry], idle: bool
         }
         if open {
             text = detail(e, text);
+        } else if e.status == Status::Disturbed && !e.note.is_empty() {
+            text.push_str(&format!("\n{}", e.note));
         }
         let picked = p.picked.contains(&e.id);
         let fits = e.whole() && (picked || (compared.len() < COMPARED && compared.first().is_none_or(|first| first.like(e))));

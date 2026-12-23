@@ -24,7 +24,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 
-use mudskipper_core::i18n::text as t;
+use mudskipper_core::i18n::{format as tf, text as t};
 
 use super::super::choices::Choices;
 use super::super::update::json;
@@ -268,20 +268,67 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
             bail!("the scene tool ended with code {code} and left no report ({})", runs.join("runner-errors.log").display());
         };
         entry.track = report.track;
-        entry.note = report.reason;
-        entry.status = report.status;
+        let disturbed = report.status == Status::Disturbed;
         match report.figures {
-            Some(f) if report.status == Status::Complete && code == 0 => entry.runs.push(Figures { run, ..f }),
-            // A disturbed or a failed one is said, and ends the series.
-            _ => {
-                if entry.status == Status::Complete {
-                    entry.status = Status::Failed;
+            // One that another program disturbed was flown to its end: it counts, and is said
+            // to be so with the program's name (the warm-up's tells nothing).
+            Some(f) if disturbed || (report.status == Status::Complete && code == 0) => {
+                entry.runs.push(Figures { run, ..f });
+                if disturbed && run > 0 {
+                    entry.status = Status::Disturbed;
+                    entry.note = tf("launcher.bench.disturbed_by", &[&busy_programs(&runs)]);
+                } else if entry.status != Status::Disturbed {
+                    entry.status = Status::Complete;
                 }
+            }
+            // A failed one is said, and ends the series.
+            _ => {
+                entry.note = report.reason;
+                entry.status = if report.status == Status::Complete { Status::Failed } else { report.status };
                 return Ok(());
             }
         }
     }
     Ok(())
+}
+
+/// The programs that kept the PC busy while the scene of `runs` was flown, by
+/// the tool's own samples (`load.jsonl`), the busiest first; two at most.
+fn busy_programs(runs: &Path) -> String {
+    let folders = std::fs::read_dir(runs).into_iter().flatten().flatten().map(|e| e.path().join("load.jsonl"));
+    let text = folders.filter_map(|p| std::fs::read_to_string(p).ok()).last().unwrap_or_default();
+    let names = busiest(&text);
+    if names.is_empty() { t("launcher.bench.other_programs").to_owned() } else { names.join(", ") }
+}
+
+/// The names in the samples taken over the limits during the flight, each with
+/// half a processor thread or more of its own on average. (Windows' own
+/// `System` and `dwm` work for the game too: not named.)
+fn busiest(samples: &str) -> Vec<String> {
+    let mut found: Vec<(String, f64)> = Vec::new();
+    let mut taken = 0.0;
+    for line in samples.lines() {
+        let Ok(sample) = json::parse(line) else { continue };
+        let word = |key: &str| sample.get(key).and_then(json::Json::text).unwrap_or("");
+        if word("phase") != "capture" {
+            continue;
+        }
+        taken += 1.0;
+        for p in sample.get("top_cpu").map(json::Json::items).unwrap_or_default() {
+            let name = p.get("Name").and_then(json::Json::text).unwrap_or("").split('#').next().unwrap_or("");
+            let used = p.get("PercentProcessorTime").and_then(json::Json::number).unwrap_or(0.0);
+            if name.is_empty() || matches!(name, "System" | "dwm" | "csrss" | "Idle") {
+                continue;
+            }
+            match found.iter_mut().find(|(n, _)| n == name) {
+                Some((_, sum)) => *sum += used,
+                None => found.push((name.to_owned(), used)),
+            }
+        }
+    }
+    found.retain(|(_, sum)| *sum >= 50.0 * taken);
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    found.into_iter().take(2).map(|(name, _)| name).collect()
 }
 
 /// The game's own settings file among those of the data folder: in a folder
@@ -345,8 +392,36 @@ struct Report {
 fn report(runs: &Path) -> Option<Report> {
     let mut folders: Vec<PathBuf> = std::fs::read_dir(runs).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     folders.sort();
-    let text = folders.iter().rev().find_map(|d| std::fs::read_to_string(d.join("run.json")).ok())?;
-    read(&text)
+    let (folder, text) = folders.iter().rev().find_map(|d| Some((d, std::fs::read_to_string(d.join("run.json")).ok()?)))?;
+    let mut report = read(&text)?;
+    if let Some(f) = &mut report.figures {
+        f.low = std::fs::read_to_string(folder.join("frames.csv")).ok().and_then(|frames| one_percent_low(&frames)).unwrap_or(0.0);
+    }
+    Some(report)
+}
+
+/// The 1% low of a flight from the tool's list of its frames (`frames.csv`: a
+/// line a frame, its time in the fifth column): the mean of the slowest
+/// hundredth as a rate, as F3 and the timed test have it. The tool's own
+/// report has none. (2026-12-23.)
+fn one_percent_low(frames: &str) -> Option<f64> {
+    let mut chains: Vec<(&str, Vec<f64>)> = Vec::new();
+    for line in frames.lines().skip(1) {
+        let mut parts = line.split(',').skip(3);
+        let (Some(chain), Some(Ok(ms))) = (parts.next(), parts.next().map(str::parse::<f64>)) else { continue };
+        if !ms.is_finite() || ms <= 0.0 {
+            continue;
+        }
+        match chains.iter_mut().find(|(c, _)| *c == chain) {
+            Some((_, all)) => all.push(ms),
+            None => chains.push((chain, vec![ms])),
+        }
+    }
+    // (The picture's own chain, as the tool takes it: the one with the most frames.)
+    let (_, mut all) = chains.into_iter().max_by_key(|(_, all)| all.len())?;
+    all.sort_by(|a, b| b.total_cmp(a));
+    let slowest = &all[..all.len().div_ceil(100)];
+    Some(1000.0 * slowest.len() as f64 / slowest.iter().sum::<f64>())
 }
 
 fn read(text: &str) -> Option<Report> {
@@ -359,7 +434,8 @@ fn read(text: &str) -> Option<Report> {
     };
     let figures = all.get("summary").and_then(|s| {
         let of = |name: &str| s.get(name).and_then(json::Json::number).filter(|v| v.is_finite() && *v >= 0.0);
-        // (It says neither a 1% low nor what frame generation showed: 0.)
+        // (It says neither a 1% low, which [`report`] works out, nor what frame generation
+        // showed: 0.)
         Some(Figures { run: 0, fps: of("fps_mean")?, low: 0.0, p95: of("frametime_p95_ms")?, p99: of("frametime_p99_ms")?, shown: 0.0 })
     });
     Some(Report {
@@ -382,6 +458,30 @@ mod tests {
         let r = read(r#"{"status":"contaminated","reason":"another program","summary":null}"#).unwrap();
         assert_eq!((r.status, r.reason.as_str()), (Status::Disturbed, "another program"));
         assert!(r.figures.is_none() && read("not json").is_none());
+    }
+
+    #[test]
+    fn a_flights_one_percent_low_is_that_of_its_slowest_frames() {
+        let mut frames = String::from("elapsed_seconds,qpc_ticks,qpc_hz,swap_chain,frametime_ms,pass,phase\n0.01,1,10000000,A,,1,flight\n");
+        for n in 0..200 {
+            let ms = if n < 2 { 50.0 } else { 10.0 };
+            frames.push_str(&format!("0.02,{n},10000000,A,{ms},1,flight\n"));
+        }
+        // (Another window's few frames are not the picture's.)
+        frames.push_str("0.03,9,10000000,B,900,1,flight\n");
+        assert_eq!(one_percent_low(&frames), Some(20.0));
+        assert_eq!(one_percent_low("a,b\n"), None);
+    }
+
+    /// Samples as the tool wrote them on 2026-12-23: before the flight and in it.
+    #[test]
+    fn the_program_that_disturbed_a_flight_is_named() {
+        let line = |phase: &str, name: &str, used: f64| {
+            format!(r#"{{"phase": "{phase}", "overloaded": true, "top_cpu": [{{"PercentProcessorTime": {used}, "Name": "{name}", "IDProcess": 7}}, {{"PercentProcessorTime": 90.0, "Name": "System", "IDProcess": 4}}]}}"#)
+        };
+        let all = [line("startup", "MsMpEng", 400.0), line("capture", "editor64", 250.0), line("capture", "browser#1", 15.0), line("capture", "editor64#2", 120.0)].join("\n");
+        assert_eq!(busiest(&all), ["editor64"]);
+        assert!(busiest("").is_empty() && busiest(&line("capture", "browser", 20.0)).is_empty());
     }
 
     #[test]
