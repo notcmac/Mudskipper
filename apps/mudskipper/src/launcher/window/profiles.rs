@@ -59,6 +59,11 @@ pub(super) enum Action {
     /// such a file read into it (`cmac::cachepack`).
     PackSave,
     PackUse,
+    /// 2026-12-23, "Tune my PC" beside "Adaptive Engine" ([`tune_now`]), and Settings >
+    /// Advanced's two learning resets (`cmac::learning`).
+    TuneNow,
+    LibraryReset,
+    TuneReset,
     /// 2026-12-19, vodka 0.8.0's transactional Undo: puts back what the
     /// last preset or console profile changed.
     Undo,
@@ -1418,6 +1423,42 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             }
             return Ok(());
         }
+        // 2026-12-23, the learning plan's A5.
+        Action::TuneNow => {
+            tune_now(window, &c);
+            return Ok(());
+        }
+        Action::LibraryReset => {
+            use super::super::cmac::learning;
+            let Some(cache) = learning::cache_dir(&c) else { return Ok(()) };
+            if learning::game_running() {
+                ask::toast(window, Tone::Warn, t("launcher.learning.close_game"));
+                return Ok(());
+            }
+            let held = learning::gb(learning::library_bytes(&cache));
+            let sure = ask::yes(
+                window,
+                ask::Popup::danger(t("launcher.library.reset.ask_title"))
+                    .text(tf("launcher.library.reset.ask_text", &[&held]))
+                    .yes_danger(t("launcher.library.reset.button"))
+                    .no(t("launcher.pop.cancel")),
+            );
+            if sure && learning::reset_library_soon(cache) {
+                ask::toast(window, Tone::Good, t("launcher.library.reset.done"));
+            }
+            return Ok(());
+        }
+        Action::TuneReset => {
+            use super::super::cmac::learning;
+            let Some(cache) = learning::cache_dir(&c) else { return Ok(()) };
+            if learning::game_running() {
+                ask::toast(window, Tone::Warn, t("launcher.learning.close_game"));
+                return Ok(());
+            }
+            learning::reset_tuning(&cache)?;
+            ask::toast(window, Tone::Good, t("launcher.tune.reset.done"));
+            return Ok(());
+        }
         // (The page's own, `act`.)
         Action::Open(_) | Action::Changed | Action::Menu | Action::Shape(_) => return Ok(()),
     }
@@ -1430,6 +1471,56 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         refresh_cache(window);
     }
     Ok(())
+}
+
+/// "Tune my PC" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
+/// twice, unattended, with the engine's tuning in its session mode (`CMAC_TUNE=session`). Not
+/// while the game or a job runs; without the scene tool the page's own install is offered,
+/// and nothing is fetched without that press. Its results are kept apart from measuring runs
+/// (`benchmark::Entry::how`, `tune <track>`).
+fn tune_now(window: HWND, c: &Choices) {
+    use super::super::benchmark::{self, How, Plan, tool};
+    use super::super::cmac::learning;
+    if c.exe.trim().is_empty() {
+        ask::toast(window, Tone::Warn, t("launcher.bench.no_game"));
+        return;
+    }
+    if learning::game_running() || super::super::update::installing() {
+        ask::toast(window, Tone::Warn, t("launcher.tune.now.busy"));
+        return;
+    }
+    if !tool::view().installed {
+        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.now.label")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
+        if get {
+            tool::install(window);
+        }
+        return;
+    }
+    let minutes = learning::tune_minutes();
+    let sure = ask::yes(
+        window,
+        ask::Popup::question(t("launcher.tune.now.ask_title")).text(tf("launcher.tune.now.ask_text", &[&minutes])).yes(t("launcher.tune.now.go")).no(t("launcher.pop.cancel")),
+    );
+    if !sure {
+        return;
+    }
+    let mut tuned = c.clone();
+    tuned.extra = benchmark::with_switches(&c.extra, learning::TUNE_SESSION);
+    let plan = Plan {
+        how: How::Track(learning::TUNE_TRACK),
+        repeats: learning::TUNE_REPEATS,
+        seconds: benchmark::SECONDS[0],
+        warm: false,
+        uncapped: true,
+        variants: Vec::new(),
+    };
+    tracing::info!("learning: Tune my PC, {minutes} min on track {}", learning::TUNE_TRACK);
+    learning::forget();
+    if benchmark::start(window, tuned, plan) {
+        switch_page(window, Page::Benchmark);
+    } else {
+        ask::toast(window, Tone::Warn, t("launcher.tune.now.busy"));
+    }
 }
 
 /// Settings > Launcher > Your colour (2026-12-22; `comfort::colour`, vodka

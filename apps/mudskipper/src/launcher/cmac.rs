@@ -619,6 +619,8 @@ mod trial16;
 pub(super) mod experimental;
 // 2026-12-22. The rows for what is new in CMAC, the four group rows first.
 pub(super) mod test_build;
+/// The learning library and the self-tuning shaders' files, status and resets (2026-12-23).
+pub(super) mod learning;
 // The test tools' `MUD_` names as cmac's (2026-12-22, one engine).
 mod twins;
 
@@ -1311,8 +1313,19 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
         set(&k, v, "typed in the launcher");
     }
+    // 2026-12-23. "Adaptive Engine" turned off by hand (`CMAC_ADAPTIVE=0`, typed above): every
+    // learning part's switch as `0` too, over anything typed or chosen, so the engine runs these
+    // parts as the release before. Untouched (the card's default) nothing is written: another
+    // card than AMD's starts exactly as before.
+    if test_build::adaptive_off_by_hand(&c.extra) {
+        for switch in test_build::LEARNING_SWITCHES {
+            set(switch, "0".to_owned(), "Adaptive Engine off");
+        }
+    }
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
+    // (The learning parts asked for, one line for the run's log and a tester's report.)
+    said.push(learning::launch_line(&c.extra, c.maker));
     (env, said, menu)
 }
 
@@ -5355,5 +5368,44 @@ mod tests {
         std::fs::write(to.join("7952987A").join("saves").join("u").join("v1").join("0"), b"cmac's").unwrap();
         assert!(seed_saves(&c, home.path(), &to).is_empty());
         assert_eq!(std::fs::read(save.join("0")).unwrap(), b"progress");
+    }
+
+    /// 2026-12-23, the learning plan's A5 7.4: on another card than AMD's with nothing chosen,
+    /// Play hands no learning switch and no learning row (the engine's own hold keeps every part
+    /// off, as the release before); a row turned on is handed; "Adaptive Engine" turned off by
+    /// hand writes every learning switch as `0`, over a row; turned on there it is the card's all.
+    #[test]
+    fn the_learning_parts_reach_the_engine_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let shaders = dir.path().join("cmac-engine").join("0123456789abcdef").join("shader-replace");
+        let cmac = Cmac { exe: shaders.with_file_name("cmac.exe"), shaders: shaders.clone() };
+        let learning = ["CMAC_LIBRARY", "CMAC_LIBRARY_PREFETCH", "CMAC_TUNE", "CMAC_CONST_LEARN", "CMAC_LDS_AUTO_TRIM", "CMAC_NVIDIA_NEW_WORK", "CMAC_ADAPTIVE"];
+        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
+            let c = Choices { maker, extra: String::new(), ..Choices::default() };
+            let (env, said, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
+            for k in learning {
+                assert_eq!(env.get(k), None, "{maker:?}: {k}");
+            }
+            for key in test_build::LEARNING {
+                assert!(menu.iter().filter(|m| m.key == key).all(|m| m.value.is_empty() && m.switch.is_empty()), "{maker:?}: {key}");
+            }
+            assert!(said.iter().any(|l| l.starts_with("learning: ")), "{maker:?}");
+        }
+        // (In a test the rows rest by no card: a row set to off is a choice, `test_build`.)
+        let r = test_build::row("lds_auto_trim").unwrap();
+        let chosen = Choices { maker: Maker::NvidiaRtx, extra: test_build::set("", r, 1), ..Choices::default() };
+        let (env, _, menu) = cmac_env(&chosen, &cmac, dir.path(), &dir.path().join("fsr"));
+        assert!(menu.iter().any(|m| m.key == "lds_auto_trim" && m.value == "0" && m.switch == "CMAC_LDS_AUTO_TRIM") || env.get("CMAC_LDS_AUTO_TRIM").is_some());
+        let off = Choices { maker: Maker::Amd, extra: format!("{};{}", test_build::set_adaptive("", Some(Maker::Amd), false), "CMAC_TUNE=1"), ..Choices::default() };
+        let (env, _, menu) = cmac_env(&off, &cmac, dir.path(), &dir.path().join("fsr"));
+        assert_eq!(env.get("CMAC_ADAPTIVE").map(String::as_str), Some("0"));
+        for k in test_build::LEARNING_SWITCHES {
+            assert_eq!(env.get(k).map(String::as_str), Some("0"), "{k}: off wins over a typed one");
+            assert!(!menu.iter().any(|m| m.switch == k), "{k}");
+        }
+        let on = Choices { maker: Maker::NvidiaRtx, extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..Choices::default() };
+        let (env, ..) = cmac_env(&on, &cmac, dir.path(), &dir.path().join("fsr"));
+        assert_eq!(env.get("CMAC_ADAPTIVE").map(String::as_str), Some("1"));
+        assert_eq!(env.get("CMAC_LIBRARY"), None, "the engine turns them on by itself");
     }
 }

@@ -398,6 +398,10 @@ fn plus(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], amd: bool) -> i32 {
         (true, "launcher.info.plus.fixes"),
         (true, "launcher.info.plus.speed"),
         (amd, "launcher.info.plus.amd"),
+        // 2026-12-23, the learning plan's A5: "Adaptive Engine", on by itself on Radeon; built in
+        // and off until tested on any other card.
+        (amd, "launcher.info.plus.learning"),
+        (!amd, "launcher.info.plus.testing"),
         (true, "launcher.info.plus.menu"),
         (true, "launcher.info.plus.prompts"),
         (true, "launcher.info.plus.shaders"),

@@ -27,6 +27,9 @@ use super::{Kind, kind_of};
 /// The groups, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(in super::super) enum Group {
+    /// "Adaptive Engine" (2026-12-23, the learning plan's A5): the master toggle of the learning
+    /// library and the self-tuning shaders, and "Tune my PC" beside it; first on the page.
+    Adaptive,
     Upscaling,
     Display,
     Quality,
@@ -42,7 +45,8 @@ pub(in super::super) enum Group {
 }
 
 impl Group {
-    pub(in super::super) const ALL: [Group; 9] = [
+    pub(in super::super) const ALL: [Group; 10] = [
+        Group::Adaptive,
         Group::Upscaling,
         Group::Display,
         Group::Quality,
@@ -57,6 +61,7 @@ impl Group {
     /// Its name (the catalog's where it has one; the rest in English).
     pub(in super::super) fn name(self) -> &'static str {
         match self {
+            Group::Adaptive => t("launcher.adaptive.label"),
             Group::Upscaling => t("launcher.heading.upscaling"),
             Group::Display => t("launcher.heading.display"),
             Group::Quality => t("look.tab.quality"),
@@ -109,6 +114,38 @@ pub(in super::super) enum Mine {
     /// buttons; 2026-12-22, `cmac::cachepack`). Only where cmac has packs.
     PackSave,
     PackUse,
+    /// "Adaptive Engine" (2026-12-23): `CMAC_ADAPTIVE` in Extra where it differs from the card's
+    /// own (on on Radeon, off elsewhere; `cmac::test_build::adaptive_on`).
+    Adaptive,
+    /// "Tune my PC" (a button; `cmac::learning`): the Benchmark track twice with the tuning on.
+    TuneNow,
+    /// The learning library's size (`CMAC_DSTORAGE_CACHE_GB`, the load cache's row until then).
+    LibrarySize,
+    /// The library deleted (a button, after a yes).
+    LibraryReset,
+    /// The tuner's saved choices deleted (a button).
+    TuneReset,
+}
+
+/// The library's sizes (GB); "" is the engine's own (2026-12-23, the learning plan's A5 and Q6).
+const LIBRARY_GB: [&str; 6] = ["", "8", "20", "80", "160", "256"];
+
+/// The learning rows of Settings > Advanced, in order (`cmac::test_build::LEARNING`, the size and
+/// the resets between them; "Tune my PC" stands beside "Adaptive Engine").
+const LEARNING_ROWS: [Id; 8] = [
+    Id::Start("library"),
+    Id::Start("library_prefetch"),
+    Id::Mine(Mine::LibrarySize),
+    Id::Mine(Mine::LibraryReset),
+    Id::Start("shader_tuning"),
+    Id::Mine(Mine::TuneReset),
+    Id::Start("const_learn"),
+    Id::Start("lds_auto_trim"),
+];
+
+/// Whether `key` is a learning row (shown by the card of the choices, not of this PC).
+fn learning_row(key: &str) -> bool {
+    test_build::LEARNING.contains(&key)
 }
 
 /// A setting.
@@ -375,7 +412,8 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "By processor"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
     KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "By card"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
-    KeyRow { key: "CMAC_DSTORAGE_CACHE_GB", label: "Load cache size", help: "Disk space kept for decoded game data between runs.", values: &[("2", "2 GB"), ("4", "4 GB"), ("8", "8 GB"), ("16", "16 GB"), ("", "256 GB")] },
+    // (`CMAC_DSTORAGE_CACHE_GB`'s row became the learning library's size on 2026-12-23,
+    // `Mine::LibrarySize`: a value an older launcher kept still reaches the engine as typed.)
     // (`CMAC_MFG_UNLOCKER`'s typed row left on 2026-12-19 for the unlocker's
     // own row, `What::MfgUnlocker`: CMAC looked only for `mfg\winmm.dll`, so
     // Ready Check's copy was never loaded.)
@@ -421,6 +459,8 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // single pieces stand where they belong below (`cmac::test_build`).
     if cmac {
         add(Group::NewWork, &[Id::Start("new_speed_work"), Id::Start("new_picture_work"), Id::Start("new_streaming_work"), Id::Start("newest_speed_work")]);
+        // "Adaptive Engine" and "Tune my PC" (2026-12-23, the learning plan's A5): first on the page.
+        add(Group::Adaptive, &[Id::Mine(Mine::Adaptive), Id::Mine(Mine::TuneNow)]);
     }
     // Upscaling and frame generation.
     if cmac {
@@ -592,7 +632,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
             // (2026-12-22: and the shader translator, for these cards alone.)
             add(Group::Advanced, &[Key("CMAC_DLSS_PRESET"), Key("CMAC_SHADER_TRANSLATOR")]);
         }
-        add(Group::Advanced, &[Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_THIN_THREADS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_DSTORAGE_CACHE_GB"), Key("CMAC_NO_TEARING")]);
+        add(Group::Advanced, &[Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_THIN_THREADS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_NO_TEARING")]);
         add(Group::Advanced, &[Id::Start("stream_budget"), Id::Start("card_budget")]);
         add(Group::Advanced, &experimental::PICTURE.iter().map(|f| Id::Ini(f.key)).collect::<Vec<_>>());
         // (The unlocker's typed switch left for its own row in Upscaling,
@@ -608,6 +648,17 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Advanced, &[Row(What::Safe), Row(What::Prepare), Row(What::CompileFirst), Row(What::Shaders), Row(What::Warm), Row(What::WarmAll)]);
     }
     add(Group::Advanced, &[Row(What::Overrides)]);
+    // The learning library and the self-tuning shaders (2026-12-23, the learning plan's A5): on
+    // an AMD card normal settings under their heading; on any other under one that says they
+    // are off until tested there.
+    if cmac {
+        let sub = match c.maker {
+            Maker::Amd => Sub::Learning,
+            Maker::NvidiaRtx => Sub::Testing,
+            Maker::Other => Sub::TestingOther,
+        };
+        all.extend(LEARNING_ROWS.iter().map(|&id| Entry { id, group: Group::Advanced, sub: Some(sub) }));
+    }
     // Experimental: the title's untested settings, cmac's alone; before them the single new
     // pieces of the engine (2026-12-22).
     if cmac {
@@ -657,6 +708,11 @@ pub(in super::super) fn label(id: Id) -> &'static str {
         Id::Mine(Mine::BeerRr) => t("launcher.beer_rr.once"),
         Id::Mine(Mine::PackSave) => t("launcher.pack.save.label"),
         Id::Mine(Mine::PackUse) => t("launcher.pack.use.label"),
+        Id::Mine(Mine::Adaptive) => t("launcher.adaptive.label"),
+        Id::Mine(Mine::TuneNow) => t("launcher.tune.now.label"),
+        Id::Mine(Mine::LibrarySize) => t("launcher.library.size.label"),
+        Id::Mine(Mine::LibraryReset) => t("launcher.library.reset.label"),
+        Id::Mine(Mine::TuneReset) => t("launcher.tune.reset.label"),
     }
 }
 
@@ -682,6 +738,11 @@ pub(in super::super) fn help(id: Id) -> &'static str {
         Id::Mine(Mine::BeerRr) => t("launcher.beer_rr.once.help"),
         Id::Mine(Mine::PackSave) => t("launcher.pack.save.help"),
         Id::Mine(Mine::PackUse) => t("launcher.pack.use.help"),
+        Id::Mine(Mine::Adaptive) => t("launcher.adaptive.help"),
+        Id::Mine(Mine::TuneNow) => t("launcher.tune.now.help"),
+        Id::Mine(Mine::LibrarySize) => t("launcher.library.size.help"),
+        Id::Mine(Mine::LibraryReset) => t("launcher.library.reset.help"),
+        Id::Mine(Mine::TuneReset) => t("launcher.tune.reset.help"),
     }
 }
 
@@ -690,6 +751,7 @@ pub(in super::super) fn kind(id: Id) -> Kind {
     match id {
         Id::Row(what) => kind_of(what),
         Id::Mine(Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::Colour | Mine::PackSave | Mine::PackUse) => Kind::Button,
+        Id::Mine(Mine::TuneNow | Mine::LibraryReset | Mine::TuneReset) => Kind::Button,
         _ => Kind::Step,
     }
 }
@@ -705,6 +767,8 @@ pub(in super::super) fn mine_on(m: Mine) -> usize {
         Mine::Size => launcher::comfort::SIZES.iter().position(|&p| p == super::super::size_chosen()).unwrap_or(0),
         Mine::Colour => usize::from(super::super::skin::own().is_some()),
         Mine::Mode | Mine::Lazy | Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::PackSave | Mine::PackUse | Mine::BeerRr => 0,
+        // (Kept in the choices: [`options`].)
+        Mine::Adaptive | Mine::TuneNow | Mine::LibrarySize | Mine::LibraryReset | Mine::TuneReset => 0,
     }
 }
 
@@ -736,6 +800,9 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
             let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key));
             (f.values.iter().map(|v| (*v).to_owned()).collect(), at)
         }
+        // (A learning row by the card of the choices, 2026-12-23: held off on another card.)
+        Id::Start(key) if learning_row(key) => test_build::row(key)
+            .map_or_else(Default::default, |row| (row.values.iter().map(|v| t(v.1).to_owned()).collect(), test_build::at_for(&c.extra, row, c.maker))),
         Id::Start(key) if test_build::row(key).is_some() => test_build::row(key)
             .map_or_else(Default::default, |row| (row.values.iter().map(|v| t(v.1).to_owned()).collect(), test_build::at(&c.extra, row))),
         Id::Start(key) => {
@@ -756,9 +823,38 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
         Id::Mine(Mine::BeerRr) => (off_on(), usize::from(more_better::beer_on(c))),
         Id::Mine(Mine::Skin) => (super::super::skin::ALL.iter().map(|s| t(s.name).to_owned()).collect(), super::super::skin::current()),
         Id::Mine(Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::Colour | Mine::PackSave | Mine::PackUse) => (Vec::new(), 0),
+        Id::Mine(Mine::TuneNow | Mine::LibraryReset | Mine::TuneReset) => (Vec::new(), 0),
+        Id::Mine(Mine::Adaptive) => (off_on(), usize::from(test_build::adaptive_on(&c.extra, Some(c.maker)))),
+        Id::Mine(Mine::LibrarySize) => library_sizes(c),
         Id::Mine(Mine::Size) => (launcher::comfort::SIZES.iter().map(|&p| if p == 0 { t("launcher.size.auto").to_owned() } else { mudskipper_core::i18n::format("launcher.size.percent", &[&p]) }).collect(), mine_on(Mine::Size)),
         Id::Mine(m) => (off_on(), mine_on(m)),
     }
+}
+
+/// The library's sizes as shown, and the one chosen: "" is the engine's own (40 GB with the
+/// library on, 256 with it off: A1's `DEFAULT_CAP_GB`); a size an older launcher kept (2, 4, 16)
+/// shows as itself, last.
+fn library_sizes(c: &Choices) -> (Vec<String>, usize) {
+    use mudskipper_core::i18n::format as tf;
+    let kept = profiles::extra(c, "CMAC_DSTORAGE_CACHE_GB").unwrap_or("");
+    let auto = if library_on(c) { 40 } else { 256 };
+    let mut shown: Vec<String> = LIBRARY_GB.iter().map(|v| if v.is_empty() { tf("launcher.library.size.auto", &[&auto]) } else { tf("launcher.library.size.gb", &[v]) }).collect();
+    let at = LIBRARY_GB.iter().position(|v| *v == kept).unwrap_or_else(|| {
+        shown.push(tf("launcher.library.size.gb", &[&kept]));
+        shown.len() - 1
+    });
+    (shown, at)
+}
+
+/// Whether the library is on with the choices `c` (its row, by their card).
+pub(in super::super) fn library_on(c: &Choices) -> bool {
+    test_build::row("library").is_some_and(|row| row.values[test_build::at_for(&c.extra, row, c.maker)].0 == "1")
+}
+
+/// Whether a learning row can be changed: not while "Adaptive Engine" is off (greyed).
+pub(in super::super) fn learning_usable(id: Id, c: &Choices) -> bool {
+    let learning = LEARNING_ROWS.contains(&id) || id == Id::Mine(Mine::TuneNow);
+    !learning || test_build::adaptive_on(&c.extra, Some(c.maker))
 }
 
 /// The typed default of `key`: the CMAC profile's ([`launcher::choices::CMAC_EXTRA`]),
@@ -796,6 +892,7 @@ pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
         // Auto row, 100% sits last in Draw distance and the densities; taking the first
         // value reset them to 20% and 0%, no cars or people).
         Id::Key(key) => key_row(key).and_then(|row| row.values.iter().position(|(v, _)| v.is_empty())).unwrap_or(0),
+        Id::Start(key) if learning_row(key) => test_build::row(key).map_or(0, |row| test_build::rest_for(&defaults.extra, row, defaults.maker)),
         Id::Start(key) => match test_build::row(key) {
             Some(row) => test_build::rest(&defaults.extra, row),
             None => experimental::start_usual(key).map_or(0, usize::from),
@@ -803,6 +900,8 @@ pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
         // (On with the CMAC profile, 2026-12-23, where the card is one for it: off, Reset took
         // Ray Reconstruction away from the profile.)
         Id::Mine(Mine::BeerRr) => usize::from(defaults.maker == Maker::NvidiaRtx && typed_default("ini.ray_reconstruction") == Some("on")),
+        // ("Adaptive Engine": on on Radeon, off on every other card, 2026-12-23.)
+        Id::Mine(Mine::Adaptive) => usize::from(test_build::adaptive_on("", Some(defaults.maker))),
         // (The launcher's own, off.)
         _ => 0,
     }
@@ -840,6 +939,11 @@ pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
             let value = if n == ini_shown(key) { "" } else { experimental::field(key).and_then(|f| f.values.get(n)).copied().unwrap_or("") };
             profiles::set(c, &format!("{}{key}", experimental::PREFIX), value);
         }
+        Id::Start(key) if learning_row(key) => {
+            if let Some(row) = test_build::row(key) {
+                c.extra = test_build::set_for(&c.extra, row, n, c.maker);
+            }
+        }
         Id::Start(key) if test_build::row(key).is_some() => {
             if let Some(row) = test_build::row(key) {
                 c.extra = test_build::set(&c.extra, row, n);
@@ -856,6 +960,13 @@ pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
         Id::Mine(Mine::Mode) => c.prepare_mode = n.min(2) as u8,
         Id::Mine(Mine::Lazy) => c.lazy_pipelines = n == 1,
         Id::Mine(Mine::BeerRr) => more_better::beer(c, n == 1),
+        Id::Mine(Mine::Adaptive) => c.extra = test_build::set_adaptive(&c.extra, Some(c.maker), n == 1),
+        // (A pick of an older launcher's size, shown last, keeps it.)
+        Id::Mine(Mine::LibrarySize) => {
+            if let Some(v) = LIBRARY_GB.get(n) {
+                profiles::set(c, "CMAC_DSTORAGE_CACHE_GB", v);
+            }
+        }
         Id::Mine(_) => {}
     }
 }
@@ -917,6 +1028,7 @@ pub(in super::super) fn summary(group: Group, c: &Choices, cmac: bool) -> String
                 .collect();
             if off.is_empty() { vec![t("launcher.value.on").to_owned()] } else { off }
         }
+        Group::Adaptive => vec![shown(Id::Mine(Mine::Adaptive))],
         Group::Upscaling => {
             let fg = if c.framegen && c.fsr != 0 { format!("{} {}x", t("launcher.framegen.label"), c.framegen_times_in_effect()) } else { format!("{} {}", t("launcher.framegen.label"), t("launcher.value.off").to_lowercase()) };
             vec![cut(shown(Id::Row(What::Fsr))), fg, shown(Id::Row(What::Cap))]
@@ -1130,6 +1242,53 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         Id::Ini("frame_warp" | "frame_warp_reach") if c.framegen && c.fsr != 0 => "Pauses while frame generation is on.".to_owned(),
         Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
+        // The learning rows (2026-12-23, the learning plan's A5): what the engine said last.
+        id if LEARNING_ROWS.contains(&id) || matches!(id, Id::Mine(Mine::Adaptive | Mine::TuneNow)) => return learning_why(id, c, at),
+        _ => return None,
+    })
+}
+
+/// The line under a learning row: the engine's last status (`cmac::learning`), or why it is off.
+fn learning_why(id: Id, c: &Choices, at: usize) -> Option<String> {
+    use launcher::cmac::learning;
+    use mudskipper_core::i18n::format as tf;
+    let adaptive = test_build::adaptive_on(&c.extra, Some(c.maker));
+    if id == Id::Mine(Mine::Adaptive) {
+        return Some(t(match (adaptive, c.maker == Maker::Amd) {
+            (_, false) if !adaptive => "launcher.adaptive.testing",
+            (true, _) => "launcher.adaptive.on_why",
+            (false, _) => "launcher.adaptive.off_why",
+        }).to_owned());
+    }
+    if !adaptive {
+        return Some(t("launcher.learning.adaptive_off").to_owned());
+    }
+    let s = learning::status(c).unwrap_or_default();
+    Some(match id {
+        Id::Mine(Mine::TuneNow) => tf("launcher.tune.now.why", &[&learning::tune_minutes()]),
+        Id::Mine(Mine::LibraryReset) if learning::resetting() => t("launcher.library.resetting").to_owned(),
+        Id::Mine(Mine::LibraryReset) | Id::Start("library") => {
+            let held = learning::cache_dir(c).map_or(0, |d| learning::library_bytes(&d));
+            if !library_on(c) {
+                tf("launcher.library.status_off", &[&learning::gb(held)])
+            } else if s.library_entries == 0 {
+                t("launcher.library.status_empty").to_owned()
+            } else {
+                tf("launcher.library.status", &[&s.library_entries, &learning::gb(s.library_bytes.max(held)), &s.areas])
+            }
+        }
+        Id::Mine(Mine::LibrarySize) => {
+            let held = learning::cache_dir(c).map_or(0, |d| learning::library_bytes(&d));
+            let cap = LIBRARY_GB.get(at).and_then(|v| v.parse::<u64>().ok()).unwrap_or(if library_on(c) { 40 } else { 256 }) << 30;
+            if held <= cap {
+                return None;
+            }
+            tf("launcher.library.status_over", &[&learning::gb(held), &learning::gb(cap)])
+        }
+        Id::Mine(Mine::TuneReset) | Id::Start("shader_tuning") if s.tune_hot == 0 => t("launcher.tune.status_none").to_owned(),
+        Id::Mine(Mine::TuneReset) | Id::Start("shader_tuning") => tf("launcher.tune.status", &[&s.tune_done, &s.tune_hot, &s.tune_chosen]),
+        Id::Start("const_learn") if s.const_programs > 0 => tf("launcher.const.status", &[&s.const_programs]),
+        Id::Start("lds_auto_trim") if s.trim_programs > 0 => tf("launcher.trim.status", &[&s.trim_programs, &s.trim_kb]),
         _ => return None,
     })
 }
@@ -1840,6 +1999,91 @@ mod tests {
         assert!(about.contains("update") && about.contains("saves") && about.chars().count() <= 110, "{about}");
         for key in ["button", "looking", "none", "failed", "listed", "waits"] {
             assert!(english(&format!("launcher.update.earlier.{key}")).is_some(), "{key}");
+        }
+    }
+
+    /// "Adaptive Engine" and "Tune my PC" (2026-12-23, the learning plan's A5): first on the
+    /// page where cmac plays, on by itself on Radeon and off on every other card; a choice is
+    /// kept only where it differs from the card's own; Reset brings the card's own back.
+    #[test]
+    fn the_adaptive_engine_stands_first_and_follows_the_card() {
+        let adaptive = Id::Mine(Mine::Adaptive);
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            assert!(!entries(&c, false).iter().any(|e| e.group == Group::Adaptive), "{maker:?}");
+            let ids: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Adaptive).map(|e| e.id).collect();
+            assert_eq!(ids, [adaptive, Id::Mine(Mine::TuneNow)], "{maker:?}");
+            let own = usize::from(maker == Maker::Amd);
+            assert_eq!((options(adaptive, &c).1, default_of(adaptive, &defaults(&c))), (own, own), "{maker:?}");
+            assert!(has_value(adaptive) && matches!(kind(Id::Mine(Mine::TuneNow)), Kind::Button));
+            let mut flipped = c.clone();
+            set(adaptive, 1 - own, &mut flipped);
+            assert_eq!(options(adaptive, &flipped).1, 1 - own, "{maker:?}");
+            assert!(flipped.extra.contains("CMAC_ADAPTIVE="), "{maker:?}: {}", flipped.extra);
+            assert_eq!(learning_usable(Id::Start("library"), &flipped), own == 0, "{maker:?}: greyed while off");
+            set(adaptive, own, &mut flipped);
+            assert_eq!(flipped.extra, c.extra, "{maker:?}");
+            assert!(!label(adaptive).is_empty() && !help(adaptive).is_empty() && why(adaptive, &c).is_some());
+        }
+        assert_eq!(Group::ALL[0], Group::Adaptive);
+    }
+
+    /// The learning rows (2026-12-23): in Advanced under the card's heading, once each, in
+    /// order; the load cache's size row became the library's; off on another card than AMD's
+    /// until turned on (or the toggle is), and Reset of Advanced takes a choice away again.
+    #[test]
+    fn the_learning_rows_stand_in_advanced_and_rest_off_until_tested() {
+        for (maker, sub) in [(Maker::Amd, Sub::Learning), (Maker::NvidiaRtx, Sub::Testing), (Maker::Other, Sub::TestingOther)] {
+            let c = Choices { maker, ..Choices::default() };
+            assert!(!entries(&c, false).iter().any(|e| LEARNING_ROWS.contains(&e.id)), "{maker:?}");
+            let all = entries(&c, true);
+            let ours: Vec<&Entry> = all.iter().filter(|e| LEARNING_ROWS.contains(&e.id)).collect();
+            assert_eq!(ours.iter().map(|e| e.id).collect::<Vec<_>>(), LEARNING_ROWS, "{maker:?}");
+            assert!(ours.iter().all(|e| e.group == Group::Advanced && e.sub == Some(sub)), "{maker:?}");
+            assert!(!all.iter().any(|e| e.id == Id::Key("CMAC_DSTORAGE_CACHE_GB")) && key_row("CMAC_DSTORAGE_CACHE_GB").is_none());
+            assert!(!sub.name().is_empty() && !Sub::ALL.contains(&sub));
+            // Off until tested: every card here (AMD until its gates, the others until a tester).
+            for key in test_build::LEARNING {
+                let id = Id::Start(key);
+                let off = options(id, &c).0.len() - 1;
+                assert_eq!((options(id, &c).1, default_of(id, &defaults(&c))), (off, off), "{maker:?}: {key}");
+            }
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_KEEP=1".into(), ..Choices::default() };
+        let mut changed = c.clone();
+        set(Id::Start("library"), 0, &mut changed);
+        assert_eq!(options(Id::Start("library"), &changed).1, 0);
+        assert!(library_on(&changed) && !library_on(&c));
+        super::super::reset(&mut changed, Some(Group::Advanced)).unwrap();
+        assert!(!changed.extra.contains("library"), "{}", changed.extra);
+        let all_on = Choices { extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..c.clone() };
+        assert!(test_build::LEARNING.iter().all(|k| options(Id::Start(k), &all_on).1 == 0), "the toggle on is all of it");
+        let found = |q: &str| entries(&c, true).iter().filter(|e| matches(&haystack(e, &c), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
+        assert!(found("library").contains(&Id::Start("library")) && found("tune").contains(&Id::Mine(Mine::TuneNow)) && found("trim").contains(&Id::Start("lds_auto_trim")));
+    }
+
+    /// The library's size: not set is the engine's own (40 GB with the library on, 256 off); a
+    /// size an older launcher kept shows as itself, last; each listed size reads back.
+    #[test]
+    fn the_library_size_keeps_older_values_and_shows_its_automatic_size() {
+        let id = Id::Mine(Mine::LibrarySize);
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let (shown, at) = options(id, &c);
+        assert_eq!((shown.len(), at), (LIBRARY_GB.len(), 0));
+        assert!(shown[0].contains("256"), "{shown:?}");
+        let on = Choices { extra: test_build::set_for("", test_build::row("library").unwrap(), 0, Maker::NvidiaRtx), ..c.clone() };
+        assert!(options(id, &on).0[0].contains("40"));
+        let older = Choices { extra: "CMAC_DSTORAGE_CACHE_GB=4".into(), ..c.clone() };
+        let (shown, at) = options(id, &older);
+        assert_eq!((shown.len(), at), (LIBRARY_GB.len() + 1, LIBRARY_GB.len()));
+        assert!(shown[at].contains('4'));
+        let mut kept = older.clone();
+        set(id, at, &mut kept);
+        assert_eq!(kept.extra, older.extra, "picking the older size keeps it");
+        for n in 0..LIBRARY_GB.len() {
+            let mut picked = c.clone();
+            set(id, n, &mut picked);
+            assert_eq!(options(id, &picked).1, n);
         }
     }
 }
