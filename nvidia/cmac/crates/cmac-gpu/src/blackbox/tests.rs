@@ -20,6 +20,7 @@ fn raw(n: u64) -> Raw {
         menu: false,
         waits: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         card: [0; CARD_GAUGES],
+        ds: storage::Totals::default(),
     }
 }
 

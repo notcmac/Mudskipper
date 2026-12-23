@@ -107,7 +107,9 @@ static FULL_ZLIB: AtomicBool = AtomicBool::new(false);
 static ZLIB_BYTES: AtomicU64 = AtomicU64::new(0);
 static PENDING: AtomicU64 = AtomicU64::new(0);
 
-// Counts since the last report (the last two are the store's size).
+// Counts since the start, monotonic (the last two are the store's size, gauges): each reader
+// diffs against its own last copy (the diagnostics report, the black box's event 898, the
+// minute's work line; the learning plan's Phase 0, 2026-12-23: the report used to empty them).
 static HITS: AtomicU64 = AtomicU64::new(0);
 static HIT_BYTES: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
@@ -1125,10 +1127,62 @@ impl Wanted<'_> {
     }
 }
 
-/// The store's line of the diagnostics report.
+/// The store now, for the black box (event 898) and the minute's work line: the monotonic
+/// counts and the gauges (relaxed loads).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StoreSnap {
+    pub(crate) hits: u64,
+    pub(crate) hit_bytes: u64,
+    pub(crate) misses: u64,
+    pub(crate) bad: u64,
+    pub(crate) unready: u64,
+    pub(crate) unknown_file: u64,
+    pub(crate) stored: u64,
+    pub(crate) stored_bytes: u64,
+    pub(crate) dropped: u64,
+    pub(crate) over_cap: u64,
+    pub(crate) entries: u64,
+    pub(crate) data_end: u64,
+    /// 0 off, 1 being read, 2 ready, 3 failed.
+    pub(crate) state: u8,
+    pub(crate) full: bool,
+    pub(crate) writing: bool,
+}
+
+pub(crate) fn snap() -> StoreSnap {
+    StoreSnap {
+        hits: HITS.load(Relaxed),
+        hit_bytes: HIT_BYTES.load(Relaxed),
+        misses: MISSES.load(Relaxed),
+        bad: BAD.load(Relaxed),
+        unready: UNREADY.load(Relaxed),
+        unknown_file: UNKNOWN_FILE.load(Relaxed),
+        stored: STORED.load(Relaxed),
+        stored_bytes: STORED_BYTES.load(Relaxed),
+        dropped: DROPPED.load(Relaxed),
+        over_cap: OVER_CAP.load(Relaxed),
+        entries: ENTRIES.load(Relaxed),
+        data_end: DATA_END.load(Relaxed),
+        state: STATE.load(Acquire),
+        full: FULL.load(Relaxed),
+        writing: WRITING.load(Acquire),
+    }
+}
+
+/// The store's line of the diagnostics report: the counts since its last line (its own copy).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
-    let take = |a: &AtomicU64| a.swap(0, Relaxed);
+    static COUNTED: [&AtomicU64; 14] = [
+        &HITS, &HIT_BYTES, &MISSES, &BAD, &MEMORY, &UNREADY, &UNKNOWN_FILE, &STORED, &STORED_BYTES, &DUPLICATES,
+        &DROPPED, &OVER_CAP, &CHECKED, &DIFFERENT,
+    ];
+    static LAST: std::sync::Mutex<[u64; 14]> = std::sync::Mutex::new([0; 14]);
+    let counts = COUNTED.map(|a| a.load(Relaxed));
+    let last = std::mem::replace(&mut *LAST.lock().unwrap_or_else(|e| e.into_inner()), counts);
+    let take = |a: &AtomicU64| {
+        let i = COUNTED.iter().position(|b| std::ptr::eq(*b, a)).unwrap_or(0);
+        counts[i].saturating_sub(last[i])
+    };
     let state = match STATE.load(Acquire) {
         OFF => "off",
         LOADING => "being read",

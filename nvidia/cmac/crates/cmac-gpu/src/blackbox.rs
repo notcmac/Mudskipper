@@ -37,7 +37,7 @@ mod bench;
 pub(crate) mod cardpass;
 pub(crate) mod shape;
 // The learning plan (2026-12-23): Phase 0's streaming figures; System B's and C's events.
-pub(crate) mod storage;
+pub mod storage;
 pub(crate) mod tune;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -342,6 +342,9 @@ pub(crate) struct Raw {
     /// last `CMAC_CARD_TIMES` window's; all 0 while not measured): by
     /// [`cardpass::PASSES`], then timed, then between.
     pub(crate) card: [u64; CARD_GAUGES],
+    /// The streaming's totals (Phase 0, AMD only: all 0 on another card): reads waiting (a
+    /// gauge), served, their bytes, failed (counters).
+    pub(crate) ds: storage::Totals,
 }
 
 impl Raw {
@@ -365,6 +368,7 @@ impl Raw {
             menu: crate::overlay::middle_shown(),
             waits: WAITS.each_ref().map(|a| a.load(Relaxed)),
             card: CARD.each_ref().map(|a| a.load(Relaxed)),
+            ds: storage::totals(),
         }
     }
 }
@@ -384,6 +388,11 @@ pub(crate) struct Filler {
 }
 
 impl Filler {
+    /// The typical frame so far (µs; a slow mean of the frames that were no hitch).
+    pub(crate) fn typical_us(&self) -> u64 {
+        self.typical_us as u64
+    }
+
     /// The record of a frame `frame_us` long whose reading at its end is
     /// `now` (the first frame's changes are 0). Pure but for `self`.
     pub(crate) fn fill(&mut self, now: &Raw, frame_us: u64, out: &mut FrameRec) {
@@ -421,6 +430,12 @@ impl Filler {
         if now.ram_commit > 0 {
             out.set(Col::RamCommitLessCard, now.ram_commit.saturating_sub(now.vram_in_use));
         }
+        // (The streaming, the learning plan's Phase 0: reads waiting now; reads served and
+        // their bytes in the frame. `storage_faults` stays 0: `detect::hitch` weighs each 5 ms
+        // as a page fault, which a failed read is not; failures go to the minute's line.)
+        out.set(Col::DsQueued, now.ds.queued);
+        out.set(Col::DsServed, d(now.ds.served, b.ds.served));
+        out.set(Col::DsBytes, d(now.ds.bytes, b.ds.bytes));
         let mut f = 0;
         if now.recording {
             f |= flags::RECORDING;
@@ -460,6 +475,8 @@ struct State {
     ui: bb::schema::ui_only::Tracker,
     /// Our menu shown in this frame and the [`worst::BEFORE`] before it.
     menus: [bool; worst::BEFORE + 1],
+    /// The frames that get a streaming event 897 (Phase 0).
+    stream: storage::Picker,
 }
 
 use mudskipper_blackbox::detect::worst;
@@ -498,6 +515,10 @@ pub(crate) fn frame() {
     if let Some((aux, p)) = worst_frame(&s.rec, menu) {
         bb::event_with(bb::EventKind::WorstFrame, aux, bb::StrId::NONE, p);
     }
+    // (The learning plan's Phase 0, AMD only: the streaming at a hitch, a slow frame or a
+    // control frame, event 897, from the take the hitch line noted at this present.)
+    let typical = s.filler.typical_us();
+    storage::at_frame(&mut s.stream, &s.rec, typical);
 }
 
 /// The text of this engine's `stall_waits` events (the detector tells them
@@ -575,6 +596,7 @@ impl State {
             rec: FrameRec::ZERO,
             ui: bb::schema::ui_only::Tracker::default(),
             menus: [false; worst::BEFORE + 1],
+            stream: storage::Picker::default(),
         }
     }
 
@@ -634,6 +656,8 @@ fn status_line() -> Option<String> {
 /// On `mud-bb` after each write: the RAM gauges; the status line once a minute.
 fn tick(t: &bb::Tick<'_>) {
     shape::tick();
+    // (The streaming's minute and ten-second events, 898/903/480, AMD only.)
+    storage::tick(t.now_us);
     static SAID_AT: AtomicU64 = AtomicU64::new(0);
     if let Some((private, working)) = private_and_working() {
         RAM[0].store(private, Relaxed);

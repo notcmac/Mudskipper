@@ -540,8 +540,18 @@ impl StatusArray {
 
 /// Microseconds since the first call, from 1 (0 is an entry never used).
 fn poll_clock_us() -> u64 {
+    1 + poll_clock_start().elapsed().as_micros() as u64
+}
+
+/// The poll clock's zero: a stamp `t` of [`poll_clock_us`] is `start + (t - 1)` µs.
+fn poll_clock_start() -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
-    1 + START.get_or_init(Instant::now).elapsed().as_micros() as u64
+    *START.get_or_init(Instant::now)
+}
+
+/// The instant of a poll stamp, with no clock read (the black box's pending-poll age).
+fn poll_instant(stamp: u64) -> Instant {
+    poll_clock_start() + std::time::Duration::from_micros(stamp.saturating_sub(1))
 }
 
 type Array = *mut Instance<StatusArray>;
@@ -925,6 +935,20 @@ fn scheduler() -> Option<&'static Scheduler> {
         // Upstream LarpCity #4373 (f13fbbd0, taken 2026-12-10): the count of workers
         // that started, so `scheduler()` gives none when no worker runs.
         scheduler.workers_started.store(started, Ordering::Release);
+        // The learning plan's Phase 0 (2026-12-23): the streaming measured in this run (AMD only).
+        let amd = cmac_gpu::hwinfo::amd_card();
+        let measured = measure_on(policy().minute, amd, || cmac_gpu::new_work::on_before_host(cmac_gpu::new_work::Part::Library));
+        cmac_gpu::blackbox::storage::set_active(measured, amd);
+        if measured {
+            minute::set_workers(started);
+            cmac_gpu::blackbox::storage::on_ticks(minute::bb_minute, minute::bb_ten_seconds);
+        }
+        tracing::info!(
+            measured,
+            card = if amd { "amd" } else { "other" },
+            "DirectStorage: streaming measured for the black box and the minute's work line (an AMD card, or the \
+             library on by CMAC_NVIDIA_NEW_WORK; CMAC_LOG_STORAGE=0 turns it off)"
+        );
         tracing::debug!(
             workers = started,
             default_workers,
@@ -936,6 +960,14 @@ fn scheduler() -> Option<&'static Scheduler> {
         cmac_gpu::on_report(stats::report);
     });
     available(scheduler)
+}
+
+/// Whether the streaming is measured in this run (the learning plan's Phase 0, 2026-12-23):
+/// the minute's line on (`CMAC_LOG_STORAGE` not `0`), and an AMD card, or the learning library
+/// on (on another card only by `CMAC_NVIDIA_NEW_WORK`). On NVIDIA nothing new runs. Decided
+/// once where the workers start; `cmac_gpu::blackbox::storage::active` is the answer after.
+fn measure_on(minute: bool, amd: bool, library: impl FnOnce() -> bool) -> bool {
+    minute && (amd || library())
 }
 
 /// The scheduler itself once a worker runs; none when none started, so
@@ -1134,6 +1166,10 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
         if let Some(said) = lanes.minute.due() {
             drop(lanes);
             said.say();
+            // (Where the streaming is measured: the minute's work line beside it, Phase 0.)
+            if cmac_gpu::blackbox::storage::active() {
+                minute::work_line(scheduler.workers_started.load(Ordering::Relaxed));
+            }
             lanes = scheduler.lock();
         }
     }
@@ -1163,7 +1199,7 @@ fn run_job<'a>(
     landed: fn(Destination, bool),
     landed_all: impl FnOnce(),
 ) -> MutexGuard<'a, Lanes> {
-    stats::started(job.queued);
+    stats::started(job.queued, job.at);
     let mut result = execute_guarded(&job, execute);
     // Release source staging budget before synchronous mip landing so another
     // queued read can enter staging without waiting on GPU upload scheduling.
@@ -1180,14 +1216,22 @@ fn run_job<'a>(
     // (`Lanes::finish`): a view the title writes after the status never
     // names a level whose copy is not queued. Its hold on the buffer's
     // memory goes with it.
+    let buffer = matches!(job.into, Some(Destination::Buffer(_)));
     let landed_panicked = match job.into.take() {
-        Some(into) => landed_guarded(&job, into, result.is_ok(), landed),
+        Some(into) => {
+            // (The landing and its CPU rearranging timed apart where the streaming is measured.)
+            let panicked = stats::timed(Phase::Land, || landed_guarded(&job, into, result.is_ok(), landed));
+            if buffer {
+                stats::landed_detile(cmac_gpu::mips::take_detile_ns());
+            }
+            panicked
+        }
         None => false,
     };
     if landed_panicked && result.is_ok() {
         result = Err(WORKER_PANICKED);
     }
-    stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+    stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed), job.at, buffer);
     // Release the file handle before taking the scheduler lock and before
     // `Lanes::finish` publishes status completion.
     job.request.release_file();
@@ -1304,15 +1348,30 @@ impl Lanes {
     /// 2026-12-22, vodka v0.9.0 `publish_pressure` and `queued_pressure` (skuza-oss/vodka, GPL-3.0-or-later):
     /// what the list translators' limits go by while the streaming is behind. Called with the scheduler locked;
     /// two numbers, no call into the device and no second lock.
+    ///
+    /// The one source of the waiting and running counts (review A A4-2): where the streaming
+    /// is measured (Phase 0, AMD only) the black box gets them too, with the oldest batch the
+    /// title polled that is still pending (one load a lane).
     fn publish_pressure(&self) {
+        let measured = cmac_gpu::blackbox::storage::active();
         let (mut waiting, mut oldest) = (0, None::<Instant>);
+        let (mut running, mut polled) = (0, None::<u64>);
         for lane in self.lanes.values() {
             if let Some((_, _, submitted, _)) = lane.reads.front() {
                 waiting += lane.reads.len();
                 oldest = Some(oldest.map_or(submitted.at, |o| o.min(submitted.at)));
             }
+            if measured {
+                running += lane.running.len();
+                if let Some(first) = lane.statuses.front().and_then(|(_, s)| s.first_poll()) {
+                    polled = Some(polled.map_or(first, |p| p.min(first)));
+                }
+            }
         }
         cmac_gpu::list::update_dstorage_pressure(waiting, oldest);
+        if measured {
+            cmac_gpu::blackbox::storage::pressure(waiting, running, oldest, polled.map(poll_instant));
+        }
     }
 
     fn new(staging: u64, barrier_prio: bool) -> Self {
@@ -1633,6 +1692,13 @@ impl Lane {
                 .entry()
                 .store(first.unwrap_or(S_OK), Ordering::Release);
             stats::status_written(status.submitted);
+            // (The title polled this batch while it was pending, and for this long: the black
+            // box's strongest link between a streaming wait and the title, Phase 0.)
+            if cmac_gpu::blackbox::storage::active() {
+                cmac_gpu::blackbox::storage::status_written(
+                    status.first_poll().map(|t| std::time::Duration::from_micros(poll_clock_us().saturating_sub(t))),
+                );
+            }
             minute.batch_done(status.at);
         }
     }
@@ -2003,6 +2069,9 @@ impl Scheduler {
             let began = Instant::now();
             lanes = self.finished.wait(lanes).unwrap_or_else(|e| e.into_inner());
             lanes.minute.title_waited(began);
+            if cmac_gpu::blackbox::storage::active() {
+                cmac_gpu::blackbox::storage::title_waited(began.elapsed());
+            }
         }
         drop(lanes);
         drop_unrun(command); // closed: dropped (a status releases its array; mip reads land failed)
@@ -2027,6 +2096,9 @@ impl Scheduler {
         let asked = Instant::now();
         let mut lanes = self.lock();
         lanes.minute.title_waited(asked);
+        if cmac_gpu::blackbox::storage::active() {
+            cmac_gpu::blackbox::storage::title_waited(asked.elapsed());
+        }
         let reads = lanes.submit(id);
         tracing::trace!(reads, "dstorage: submit");
         let wakes = wakes_for(&lanes, reads);
@@ -2195,7 +2267,12 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 Ok(data.len())
             })
         })?;
-        return Ok(Served::Decoded);
+        // (How the cache answered: its RAM, the store, or a decode. Phase 0's one `Served`.)
+        return Ok(match inflate_cache::take_answer() {
+            inflate_cache::Answer::Ram => Served::Ram,
+            inflate_cache::Answer::Stored => Served::Stored,
+            inflate_cache::Answer::Decoded => Served::Decoded,
+        });
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     // The store: a BCPack request from a file it holds is written from
@@ -3802,6 +3879,29 @@ mod queue_tests {
             expected[i] = false;
             assert_eq!(all(&Policy::from_env(|name| (name == off).then(|| "0".to_owned()))), expected, "{off}");
         }
+    }
+
+    /// The learning plan's Phase 0 (2026-12-23): the streaming is measured on an AMD card, on
+    /// another only with the library on there (`CMAC_NVIDIA_NEW_WORK`), never with
+    /// `CMAC_LOG_STORAGE=0`; on an AMD card the library is not even asked.
+    #[test]
+    fn the_streaming_is_measured_on_amd_only_unless_the_library_runs() {
+        assert!(measure_on(true, true, || unreachable!()));
+        assert!(!measure_on(true, false, || false), "an NVIDIA card counts nothing new");
+        assert!(measure_on(true, false, || true));
+        assert!(!measure_on(false, true, || true));
+        assert!(!measure_on(false, false, || true));
+    }
+
+    /// A poll stamp becomes its instant with no clock read: the black box's pending-poll age.
+    #[test]
+    fn a_poll_stamp_maps_back_to_its_instant() {
+        let stamp = poll_clock_us();
+        let at = poll_instant(stamp);
+        let now = Instant::now();
+        assert!(at <= now);
+        assert!(now.duration_since(at) < std::time::Duration::from_secs(5));
+        assert_eq!(poll_instant(1), poll_clock_start());
     }
 
     #[test]
