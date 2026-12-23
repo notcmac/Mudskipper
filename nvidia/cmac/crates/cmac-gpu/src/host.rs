@@ -8479,6 +8479,14 @@ struct Deferred {
     /// Whether the indirect-work budget is zeroed for this recording (a
     /// step on the CPU, or in the list for the card's copy).
     budget_zeroed: bool,
+    /// `CMAC_AMD_BUDGET_QUIET` left the card's copy of the budget in
+    /// unordered access at a recording's close in the native list as it is
+    /// open now ([`HostList::card_budget_out`]): a recording that goes on in
+    /// the list (`CMAC_CARRIERS`) zeroes it from there, not from common
+    /// ([`HostList::zero_card_budget`]). False again when the list is opened
+    /// ([`HostList::open`]): its last submission finished, and the buffer
+    /// went back to common at the end of its `ExecuteCommandLists` call.
+    budget_unordered: bool,
     /// The bytes of the indirect scratch buffer the clamps of this
     /// recording wrote, from its start ([`HostList::indirect_slot`]).
     indirect_used: u64,
@@ -8575,6 +8583,7 @@ impl Deferred {
             readbacks,
             readback_backs,
             budget_zeroed,
+            budget_unordered,
             indirect_used,
             open_uses,
             at_close,
@@ -8605,6 +8614,7 @@ impl Deferred {
         readbacks.reuse();
         readback_backs.reuse();
         *budget_zeroed = false;
+        *budget_unordered = false;
         *indirect_used = 0;
         open_uses.reuse();
         at_close.reuse();
@@ -17572,6 +17582,9 @@ impl HostList {
     /// it held before.
     pub(crate) fn open(&self) {
         self.close_left_open();
+        // (`CMAC_AMD_BUDGET_QUIET`: the budget is in the common state again, whether or not
+        // `clear` ran; lane idle2-copy review, 2026-12-23.)
+        self.deferred().budget_unordered = false;
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -18950,9 +18963,12 @@ impl HostList {
                     words.add(k).write_volatile(0);
                 }
             })));
+            // (Left in unordered access by a recording before this one in the native list:
+            // `CMAC_AMD_BUDGET_QUIET` under `CMAC_CARRIERS`.)
+            let unordered = std::mem::take(&mut deferred.budget_unordered);
             drop(deferred);
             if let Some(card) = card {
-                self.zero_card_budget(card);
+                self.zero_card_budget(card, unordered);
             }
         }
         // SAFETY: a live buffer.
@@ -18977,7 +18993,10 @@ impl HostList {
     /// Records, before the list's first clamp, the zeroing of the card's
     /// copy of the budget: common, written as a copy, then left for
     /// unordered access until the list closes ([`HostList::card_budget_out`]).
-    fn zero_card_budget(&self, card: &ID3D12Resource) {
+    /// `unordered`: a recording before this one in the native list left it in
+    /// unordered access (`CMAC_AMD_BUDGET_QUIET`), so it is taken from there,
+    /// behind that recording's clamps, instead of from common.
+    fn zero_card_budget(&self, card: &ID3D12Resource, unordered: bool) {
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
         let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
@@ -18988,13 +19007,11 @@ impl HostList {
         // (2026-12-12, round 8).
         // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList2); the
         // buffer is the list's own and in the common state at the start of
-        // every recording.
+        // every recording, or in unordered access where a recording before
+        // this one in the native list left it there (`unordered`).
+        let before = copylane::budget_before_zeroing(unordered);
         unsafe {
-            self.list.ResourceBarrier(&[transition(
-                card,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            )]);
+            self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
             self.list.list7().WriteBufferImmediate(zeros.len() as u32, zeros.as_ptr(), None);
             self.list.ResourceBarrier(&[transition(
                 card,
@@ -19020,8 +19037,11 @@ impl HostList {
         // notes copied back feed only debug lines and the diagnostics check, so with neither the
         // copy and both transitions are left out. The buffer stays in unordered access; a buffer
         // is back in the common state when its `ExecuteCommandLists` call ends, as the next
-        // recording's zeroing takes it. Not where another recording follows in the native list.
-        if copylane::budget_quiet(self.follows_another()) {
+        // recording's zeroing takes it; a recording that goes on in the same native list
+        // (`CMAC_CARRIERS`) takes it from unordered access (`Deferred::budget_unordered`; the
+        // first recording of a carried list cannot know at its close that one will follow).
+        if copylane::budget_quiet() {
+            self.deferred().budget_unordered = true;
             return;
         }
         // SAFETY: an open list; both buffers are the list's own. The
@@ -29557,10 +29577,6 @@ mod compare_own_call_tests {
     }
 }
 
-/// Whether an adapter with this vendor id and description is AMD's
-/// (`VendorId == 0x1002`). Under Wine, DXVK's DXGI reports an NVIDIA card with
-/// AMD's vendor id unless NVAPI is enabled (`dxgi.hideNvidiaGpu`); the
-/// description keeps the card's name, so such a card is not taken for AMD.
 /// Whether `adapter` is an AMD GPU ([`amd_adapter`]); `false` without one.
 fn adapter_is_amd(adapter: Option<&IDXGIAdapter3>) -> bool {
     // SAFETY: a plain query of a live adapter.
@@ -29570,6 +29586,10 @@ fn adapter_is_amd(adapter: Option<&IDXGIAdapter3>) -> bool {
     })
 }
 
+/// Whether an adapter with this vendor id and description is AMD's
+/// (`VendorId == 0x1002`). Under Wine, DXVK's DXGI reports an NVIDIA card with
+/// AMD's vendor id unless NVAPI is enabled (`dxgi.hideNvidiaGpu`); the
+/// description keeps the card's name, so such a card is not taken for AMD.
 fn amd_adapter(vendor: u32, description: &str) -> bool {
     vendor == 0x1002 && !description.to_ascii_uppercase().contains("NVIDIA")
 }

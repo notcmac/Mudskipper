@@ -172,23 +172,30 @@ static BUDGET: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// Whether the budget's copy back may be left out, by its conditions: the
 /// switch on an AMD card, no diagnostics build (whose check reads the
-/// words), the host's debug lines (which print them) off, and no other
-/// recording following in the same native list (`CMAC_CARRIERS`, which
-/// would find the buffer in unordered access). Pure.
-pub(crate) fn budget_quiet_for(asked: bool, amd: bool, diagnostics: bool, debug: bool, follows_another: bool) -> bool {
-    asked && amd && !diagnostics && !debug && !follows_another
+/// words), and the host's debug lines (which print them) off. A recording
+/// that goes on in the same native list (`CMAC_CARRIERS`) takes the buffer
+/// from unordered access (`HostList::zero_card_budget`); the close of the
+/// first one cannot know whether one will. Pure.
+pub(crate) fn budget_quiet_for(asked: bool, amd: bool, diagnostics: bool, debug: bool) -> bool {
+    asked && amd && !diagnostics && !debug
+}
+
+/// The state the card's copy of the budget is in when a recording zeroes it:
+/// common at the start of a native list, unordered access where a recording
+/// before it in the list left it there (`unordered`). Pure.
+pub(crate) fn budget_before_zeroing(unordered: bool) -> D3D12_RESOURCE_STATES {
+    if unordered { D3D12_RESOURCE_STATE_UNORDERED_ACCESS } else { D3D12_RESOURCE_STATE_COMMON }
 }
 
 /// At the close of a list whose recording charged the card's copy of the
 /// budget: whether its copy back is left out (`CMAC_AMD_BUDGET_QUIET`),
 /// counted.
-pub(super) fn budget_quiet(follows_another: bool) -> bool {
+pub(super) fn budget_quiet() -> bool {
     let quiet = budget_quiet_for(
         budget_quiet_asked(),
         host_if_initialized().is_some_and(Host::is_amd),
         cfg!(feature = "diagnostics"),
         tracing::enabled!(target: "cmac_gpu::host", tracing::Level::DEBUG),
-        follows_another,
     );
     BUDGET[0].fetch_add(1, Ordering::Relaxed);
     if quiet {
@@ -678,12 +685,15 @@ mod tests {
         assert!(amd_only(true, true));
         assert!(!amd_only(true, false) && !amd_only(false, true));
         // B-M3: every condition must hold.
-        assert!(budget_quiet_for(true, true, false, false, false));
-        assert!(!budget_quiet_for(true, false, false, false, false), "not on NVIDIA");
-        assert!(!budget_quiet_for(true, true, true, false, false), "diagnostics read the words");
-        assert!(!budget_quiet_for(true, true, false, true, false), "debug lines print them");
-        assert!(!budget_quiet_for(true, true, false, false, true), "a carrier's next recording");
-        assert!(!budget_quiet_for(false, true, false, false, false));
+        assert!(budget_quiet_for(true, true, false, false));
+        assert!(!budget_quiet_for(true, false, false, false), "not on NVIDIA");
+        assert!(!budget_quiet_for(true, true, true, false), "diagnostics read the words");
+        assert!(!budget_quiet_for(true, true, false, true), "debug lines print them");
+        assert!(!budget_quiet_for(false, true, false, false));
+        // A carried recording after a quiet close takes the budget from unordered access; the
+        // first recording of a native list, and every one with the switch off, from common.
+        assert_eq!(budget_before_zeroing(false), D3D12_RESOURCE_STATE_COMMON);
+        assert_eq!(budget_before_zeroing(true), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
 
     #[test]
