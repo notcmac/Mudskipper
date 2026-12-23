@@ -83,6 +83,14 @@ pub(in crate::emit) mod mesh_fold;
 pub(in crate::emit) mod lds_trim;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-23: the learning plan's §6c rewrite rules, under `CMAC_TUNE`'s part; a child here
+// for `Module`'s own fields, as `lds_trim` is; its files are new-work sources of their own.)
+#[path = "../new_work/rules/mod.rs"]
+pub(in crate::emit) mod rules;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;

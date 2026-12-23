@@ -178,6 +178,14 @@ pub use tune::{
     TuneCounts, TuneNote, TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note,
     translate_amd_tuned,
 };
+// (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
+// cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
+pub use bitcode::opt::rules::{
+    Chain as RewriteChain, ChainError as RewriteChainError, ChainOutcome as RewriteOutcome, RULESET as REWRITE_RULESET,
+    Refusal as RewriteRefusal, RewriteCounts, RewriteNote, RewriteRefused, Rewritten, Rule as RewriteRule, counts as rewrite_counts,
+    lab as rewrite_lab, rules_for_amd_rewritten, search_cost as rewrite_cost, set_note as set_rewrite_note, translate_amd_rewritten,
+    with_chain as with_rewrite_chain,
+};
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 

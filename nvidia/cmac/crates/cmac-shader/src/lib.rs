@@ -691,6 +691,13 @@ impl NewWorkPart {
 const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::LdsTrim, include_str!("emit/bitcode/opt/lds_trim.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/tune.rs")),
+    // (2026-12-23, plan §6c: the rewrite rules, their laboratory and the search's cost estimate.)
+    (NewWorkPart::Tune, include_str!("emit/new_work/rules/mod.rs")),
+    (NewWorkPart::Tune, include_str!("emit/new_work/rules/addr.rs")),
+    (NewWorkPart::Tune, include_str!("emit/new_work/rules/int.rs")),
+    (NewWorkPart::Tune, include_str!("emit/new_work/rules/lab.rs")),
+    (NewWorkPart::Tune, include_str!("emit/new_work/rules/sel.rs")),
+    (NewWorkPart::Tune, include_str!("emit/new_work/search_cost.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in
