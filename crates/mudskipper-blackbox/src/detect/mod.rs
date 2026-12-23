@@ -799,6 +799,10 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 942, name: "copy_wait_sites", run: copy_boundary::copy_wait_sites },
     Detector { id: 943, name: "copyback_bytes", run: copy_boundary::copyback_bytes },
     Detector { id: 944, name: "budget_quiet", run: copy_boundary::budget_quiet },
+    // Lane idle2-lists (2026-12-23): carriers asked for but refused, or what they saved (945, 946); what the sent
+    // host lists hold (947).
+    Detector { id: 945, name: "carriers_refused", run: host_lists::carriers },
+    Detector { id: 947, name: "list_shapes", run: host_lists::list_shapes },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

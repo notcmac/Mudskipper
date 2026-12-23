@@ -4359,6 +4359,26 @@ event_kinds! {
     /// 40-byte copy back of the budget's notes was left out (`CMAC_AMD_BUDGET_QUIET`) ×10, the
     /// window's frames, 0. `aux` as `copyback_bytes`'.
     BudgetQuiet = 944, "budget_quiet", ["closes_x10", "quiet_x10", "frames", "spare"];
+    /// Lane idle2-lists (the CMAC engine's `host::carrying::line`, 2026-12-23), once a run:
+    /// whether the title recordings of a submission share host lists (`CMAC_CARRIERS`).
+    /// `aux` bit 0 asked for, bit 1 on, bit 2 an AMD card; `text` why it was refused (none
+    /// where it was not); `refusal` the reason's code (0 none, 1 a diagnostics build, 2
+    /// `CMAC_GPU_TIMING`, 3 `CMAC_D3D12_DRED`); `dred` `CMAC_D3D12_DRED`'s mode (0 off, 1 the
+    /// layer's per-draw notes, 2 `hw`, the runtime's data alone).
+    CarriersState = 945, "carriers_state", ["refusal", "dred", "", ""];
+    /// Lane idle2-lists, each carriers line with carriers on: title recordings ×10 a frame, host
+    /// lists that took them ×10, small ones held for their submission ×10 (low half) and those
+    /// that joined a list begun before them ×10 (high half), those parted at a wait or a write
+    /// ×10 (low) and lists left open closed with nothing after them ×10 (high). `aux` the
+    /// window's frames ([`AUX_FRAMES`]).
+    CarriersWindow = 946, "carriers_window", ["recordings_x10", "lists_x10", "held_joined_x10", "parted_unused_x10"];
+    /// Lane idle2-lists (the CMAC engine's `rec::line`, every run, the window of `host_lists`,
+    /// 905): what the title's host lists sent hold, a frame ×10: all sent, those with a title draw
+    /// or dispatch, those with commands but no title draw (copies, clears, resolves, and the
+    /// layer's own ray tracing builds, their dispatches and detiling), those with barriers
+    /// alone (low half) and what `CMAC_DEBUG_EXTRA_LISTS`' lists held (high half: 0 none, 1
+    /// nothing, 2 one 4-byte copy, `CMAC_DEBUG_EXTRA_LISTS_COPY`). `aux` as in 905.
+    ListShapes = 947, "list_shapes", ["sent_x10", "drawn_x10", "commands_x10", "barriers_extra"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

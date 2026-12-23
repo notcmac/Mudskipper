@@ -12355,9 +12355,12 @@ impl Host {
     /// An empty list of ours, closed, for `CMAC_DEBUG_EXTRA_LISTS`
     /// (`crate::rec::extra_lists`): one of the small lists, kept until
     /// submission `number` has finished. `None` where none could be had.
+    /// With `CMAC_DEBUG_EXTRA_LISTS_COPY` it holds one 4-byte copy
+    /// (`crate::rec::extra_command`; idle-2 lane LISTS, 2026-12-23).
     fn empty_list(&self, number: u64) -> Option<ID3D12CommandList> {
         let (lease, list) = self.small_list()?;
-        // SAFETY: an open list of ours, with nothing recorded.
+        crate::rec::extra_command(self, &list);
+        // SAFETY: an open list of ours, with nothing recorded but the copy above.
         let closed = unsafe { list.Close() }.is_ok();
         let out = if closed { list.cast().ok() } else { None };
         keep_small(number, (lease, list), Vec::new());
