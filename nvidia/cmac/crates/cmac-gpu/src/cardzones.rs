@@ -104,7 +104,12 @@
 //! stream ([`phased`], [`phase_words`], [`phase_told`]): the phase is the
 //! recording thread's, and the marks are taken where the list is
 //! translated.
+//!
+//! 2026-12-23. The self-tuning's timing duel and listing mode ([`duel`], the learning plan's
+//! B4): timestamps around one program's dispatches only, from a pool of their own, kept in a
+//! list's [`OnList`] beside its marks. Nothing with the tuning off.
 
+pub(crate) mod duel;
 mod pass;
 
 use crate::host::HostList;
@@ -509,6 +514,8 @@ pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
     marks: Mutex<Marks>,
+    /// The timing duel's and the listing's pairs (`duel`, 2026-12-23).
+    pub(crate) duel: duel::OnList,
 }
 
 impl OnList {
@@ -518,6 +525,9 @@ impl OnList {
 
     /// For a list taken into use again.
     pub(crate) fn reset(&self) {
+        // (The duel's pairs first: they are kept without the card's times. One load with
+        // none held; 2026-12-23.)
+        self.duel.reset();
         if !on() {
             return;
         }
