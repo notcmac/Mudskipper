@@ -77,7 +77,8 @@ fn src(name: &str) -> String {
 
 /// B1's hooks are `tune` regions in its keyed files, and nowhere a stock key sees them. Wave 3's
 /// pass knobs: the pass word in `shader_opt` (`emit/mod.rs`), the sampler-waterfall point
-/// (`resource.rs`) and the hoist budget (`emit/bitcode/opt.rs`).
+/// (`resource.rs`) and the hoist budget (`emit/bitcode/opt.rs`). §6c's rules module line
+/// (`emit/bitcode/opt.rs`).
 #[test]
 fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
@@ -85,7 +86,7 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         ("emit/lower.rs", 4),
         ("emit/mod.rs", 2),
         ("resource.rs", 1),
-        ("emit/bitcode/opt.rs", 2),
+        ("emit/bitcode/opt.rs", 3),
     ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();
