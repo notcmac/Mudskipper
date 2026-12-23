@@ -403,6 +403,13 @@ pub fn run(
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
     crate::hooks::reflex(&hash, image.base());
+    // The learning library's area map and loading ahead (A3/A4, 2026-12-23): the camera is
+    // known with this build's viewport records and the render thread's frame hook. Nothing is
+    // asked or started with the library off.
+    if cmac_hle::modules::dstorage::area_wanted() {
+        let camera = crate::hooks::viewports(&hash, image.base()) && crate::hooks::frame_hooked();
+        cmac_hle::modules::dstorage::camera_known(camera, &hash);
+    }
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());

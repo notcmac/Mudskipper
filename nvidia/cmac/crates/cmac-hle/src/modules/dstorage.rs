@@ -45,6 +45,10 @@ mod minute;
 mod scratch;
 mod stats;
 mod store;
+// The learning library's area map and loading ahead (A3/A4, the learning plan, 2026-12-23).
+mod area;
+mod prefetch;
+mod warm;
 
 use minute::Minute;
 use scratch::Scratch;
@@ -1032,12 +1036,30 @@ fn reads_under_way() -> bool {
 pub fn use_cache(dir: std::path::PathBuf) {
     // The learning library (the learning plan's A1): its one gate, read once here, before the
     // host device (on an NVIDIA card held off until tested; CMAC_LIBRARY, CMAC_NVIDIA_NEW_WORK).
-    store::open(dir, cmac_gpu::new_work::on_before_host(cmac_gpu::new_work::Part::Library));
+    let library = cmac_gpu::new_work::on_before_host(cmac_gpu::new_work::Part::Library);
+    // The area map (A3) keeps its file beside the store's; it only notes the folder here.
+    area::open(dir.clone(), library);
+    store::open(dir, library);
 }
 
-/// The learning library's last words at the end of a run, before the black box stops: its
-/// learning flushed and `<cache>\learning.txt` written. Nothing with the library off.
+/// Whether the learning library's area map wants to know if the camera can be read (the
+/// library is on in this run).
+pub fn area_wanted() -> bool {
+    area::wanted()
+}
+
+/// Before the title runs, with the library on: whether this build's camera can be read
+/// (`build_hex`: the title's hash). With it, the area map (A3) and the loading ahead (A4)
+/// start on one background thread, `cmac-library`; without it neither runs.
+pub fn camera_known(known: bool, build_hex: &str) {
+    area::camera_known(known, build_hex);
+}
+
+/// The learning library's last words at the end of a run, before the black box stops: the
+/// area map's last fold and save and the loading ahead's last minute (event 899, 900, 902),
+/// then its learning flushed and `<cache>\learning.txt` written. Nothing with the library off.
 pub fn library_at_exit() {
+    area::end_of_run();
     store::at_exit();
 }
 
@@ -1358,6 +1380,10 @@ fn lock_destinations(of: &Mutex<destinations::Destinations>) -> MutexGuard<'_, d
     of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Reads submitted and not started, over every queue, as `publish_pressure` last counted them
+/// (under the scheduler's lock): the loading ahead's "a game read waits" (A4, 2026-12-23).
+static READS_WAITING: AtomicUsize = AtomicUsize::new(0);
+
 impl Lanes {
     /// 2026-12-22, vodka v0.9.0 `publish_pressure` and `queued_pressure` (skuza-oss/vodka, GPL-3.0-or-later):
     /// what the list translators' limits go by while the streaming is behind. Called with the scheduler locked;
@@ -1383,6 +1409,8 @@ impl Lanes {
             }
         }
         cmac_gpu::list::update_dstorage_pressure(waiting, oldest);
+        // The loading ahead (A4) yields while a game read waits for a worker.
+        READS_WAITING.store(waiting, Ordering::Relaxed);
         if measured {
             cmac_gpu::blackbox::storage::pressure(waiting, running, oldest, polled.map(poll_instant));
         }
@@ -1950,6 +1978,8 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     if super::filetrace::on() {
         trace_request(&request);
     }
+    // The area map (A3): this request against the camera's cell. One relaxed load while off.
+    area::requested(&request);
     let into = request
         .address_destination()
         .map(|(at, len)| cmac_gpu::mips::destination(at, len));
@@ -2290,9 +2320,11 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     // The store: a BCPack request from a file it holds is written from
-    // there, through the same destination path as a decode.
+    // there, through the same destination path as a decode. The loading
+    // ahead's warm set (A4) is asked first: the same record's bytes, read
+    // ahead into RAM (one relaxed load more while it is off).
     let wanted = store::wanted(request, file_id(request));
-    let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
+    let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || warm::hit(w)));
     if let (Some(wanted), Some(stored)) = (&wanted, stored) {
         let bytes = stored.bytes();
         if store::check() {
@@ -2309,7 +2341,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 Ok(n)
             })
         })?;
-        return Ok(Served::Stored);
+        return Ok(stored.served());
     }
     let source = unpacked_source(request, bc)?;
     let mut kept = None;

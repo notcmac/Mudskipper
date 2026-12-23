@@ -1157,7 +1157,7 @@ impl Key {
         u32::from_le_bytes(self.0[44..48].try_into().unwrap_or_default()) == ZLIB as u32
     }
 
-    fn of(file: &FileId, request: &Request) -> Key {
+    pub(super) fn of(file: &FileId, request: &Request) -> Key {
         let mut key = [0u8; KEY];
         let decoding = request.options & (ZLIB | BCPACK);
         // The size between the stages only with both (a plain zlib request's
@@ -1302,7 +1302,6 @@ impl Owned {
 /// of `key`, read into memory of its own and checked as a hit is ([`record_checks`]; `path`
 /// `None` for a record keyed by its own hash). A record that does not check is dropped from
 /// the index, as a hit's is. It does not count as a use ([`note_used`] does).
-#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
 pub(crate) fn read_owned(key: &Key, path: Option<&[u8]>) -> Result<Owned, Unread> {
     if STATE.load(Acquire) != READY {
         return Err(Unread::NotReady);
@@ -1359,13 +1358,11 @@ pub(crate) fn contains(key: &Key) -> bool {
 }
 
 /// The whole key of a short key ([`short_key`]), while the library is on.
-#[allow(dead_code)] // A4's (wave 3)
 pub(crate) fn key_of_short(short: u64) -> Option<Key> {
     STORE.get()?.index.read().unwrap_or_else(|e| e.into_inner()).key_of(short)
 }
 
 /// Counts a use of `key` for the library (a record served from elsewhere, A4's warm set).
-#[allow(dead_code)] // A4's (wave 3)
 pub(crate) fn note_used(key: &Key) {
     let Some(store) = STORE.get() else { return };
     let Some(lib) = store.library() else { return };
@@ -1462,9 +1459,14 @@ impl Wanted<'_> {
 
     /// This request's key: for the library's other parts (A3 records its short form at
     /// enqueue, [`short_key`]).
-    #[allow(dead_code)] // A3's (wave 3)
     pub(crate) fn key(&self) -> &Key {
         &self.key
+    }
+
+    /// Whether a record read by key ([`Owned::into_parts`]: `record`, its bytes from `start`)
+    /// names this request's file, as a hit's check does (A4's warm set, at serve time).
+    pub(crate) fn names(&self, record: &[u8], start: usize) -> bool {
+        record.get(RECORD_HEAD..start) == Some(self.file.path.as_bytes())
     }
 
     /// A copy of `bytes` for the writer, if its queue has room for them.

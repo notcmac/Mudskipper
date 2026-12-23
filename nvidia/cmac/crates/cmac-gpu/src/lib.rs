@@ -194,6 +194,8 @@ pub mod hwinfo;
 // which part is on in this run and why, and the tuning's one owner (types only so far).
 pub mod new_work;
 pub mod tune;
+// 2026-12-23. The learning library's area map (A3): where the camera is, lock-free.
+pub mod whereabouts;
 pub(crate) mod hudless;
 mod host;
 pub mod nvapi;

@@ -271,6 +271,8 @@ pub mod rt_state;
 pub mod lds_auto_trim;
 // The learning plan's A1 (2026-12-23): the learning library's size, hit rate, upkeep and resets (898, 901, 905).
 pub mod library;
+// The learning plan's A3/A4 (2026-12-23): the area map (899) and the loading ahead's verdicts (900-906).
+pub mod area_map;
 
 use history::{History, Second};
 
@@ -788,6 +790,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 865, name: "lds_auto_trim", run: lds_auto_trim::lds_auto_trim },
     // The learning plan's A1 (2026-12-23): the learning library (events 898, 901, 905; A2 and A4 join it later).
     Detector { id: 898, name: "library_learning", run: library::library_learning },
+    // The learning plan's A3 (2026-12-23): the area map (event 899).
+    Detector { id: 899, name: "area_map", run: area_map::area_map },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

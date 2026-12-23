@@ -63,6 +63,12 @@ pub(super) fn library_upkeep(event: LibraryUpkeep, note: String) {
     emit(LibraryUpkeep::KIND, event.event(), Some(note));
 }
 
+/// An event of the area map and the loading ahead (899, 900, 902, 906; A3/A4, wave 3), packed
+/// by its `payload::learning` struct, with an optional note of counts.
+pub(super) fn event(kind: EventKind, packed: (u16, [u64; 4]), note: Option<String>) {
+    emit(kind, packed, note);
+}
+
 /// 905 `learning_reset`, one per line of the launcher's reset marker.
 pub(super) fn learning_reset(event: LearningReset) {
     emit(LearningReset::KIND, event.event(), None);
