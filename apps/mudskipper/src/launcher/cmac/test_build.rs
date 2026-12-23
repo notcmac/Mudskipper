@@ -272,8 +272,9 @@ fn rest_on(extra: &str, row: &Row, card: Option<Maker>) -> usize {
         Some(_) => NOT_YET_ON_NVIDIA.contains(&row.key) && !all_on(NVIDIA_ALL) && !all_on(ADAPTIVE),
         None => false,
     };
-    // ("Adaptive Engine" off holds every learning row, on every card.)
-    let held = held || (LEARNING.contains(&row.key) && !adaptive_on(extra, card));
+    // ("Adaptive Engine" turned off by hand holds every learning row, on every card, as the
+    // engine's `CMAC_ADAPTIVE=0` does; its default off on another card is that card's list.)
+    let held = held || (LEARNING.contains(&row.key) && adaptive_off_by_hand(extra));
     row.group
         .filter(|(group, _)| held || off(extra, group))
         .and_then(|(_, value)| row.values.iter().position(|v| v.0 == value))
@@ -416,7 +417,7 @@ mod tests {
     }
 
     /// "Adaptive Engine": on by itself on Radeon (and in a test), off elsewhere; kept only where
-    /// it differs; off holds every learning row on every card, over the all switches.
+    /// it differs; `CMAC_ADAPTIVE=0` holds every learning row on every card, over the all switches.
     #[test]
     fn the_adaptive_engine_toggle() {
         assert!(adaptive_on("", Some(Maker::Amd)) && adaptive_on("", None));
@@ -428,10 +429,10 @@ mod tests {
                 assert_eq!(extra == "SECRET=1", on == adaptive_on("", card), "{card:?} {on}: {extra}");
                 assert_eq!(adaptive_off_by_hand(&extra), !on && extra != "SECRET=1");
             }
-            let off = set_adaptive("CMAC_AMD_NEW_WORK=1;CMAC_NVIDIA_NEW_WORK=1", card, false);
+            let off = "CMAC_AMD_NEW_WORK=1;CMAC_NVIDIA_NEW_WORK=1;CMAC_ADAPTIVE=0";
             for key in LEARNING {
                 let r = row(key).unwrap_or_else(|| panic!("{key} is no row"));
-                assert_eq!(Some(r.values[rest_on(&off, r, card)].0), r.group.map(|g| g.1), "{card:?} {key}");
+                assert_eq!(Some(r.values[rest_on(off, r, card)].0), r.group.map(|g| g.1), "{card:?} {key}");
             }
         }
         assert!(LEARNING.iter().all(|k| NOT_YET_ON_NVIDIA.contains(k)));
@@ -453,8 +454,10 @@ mod tests {
             body.lines().skip(1).filter_map(|l| l.trim().strip_prefix('"').and_then(|l| l.split('"').next())).map(str::to_owned).collect()
         };
         // The engine holds the library, and the loading ahead with it.
-        let parent = |key: &str| if key == "library_prefetch" { "library" } else { key };
-        let switch = |key: &str| row(parent(key)).map(|r| r.switch.to_owned()).unwrap_or_default();
+        fn switch(key: &str) -> String {
+            let parent = if key == "library_prefetch" { "library" } else { key };
+            row(parent).map(|r| r.switch.to_owned()).unwrap_or_default()
+        }
         for key in LEARNING {
             let r = row(key).unwrap_or_else(|| panic!("{key}"));
             assert!(extra.contains(&format!("key: \"{key}\", store: Store::Menu")) || extra.contains(&format!("key: \"{key}\",")), "{key}: no F1 start row");

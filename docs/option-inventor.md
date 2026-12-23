@@ -8,7 +8,7 @@ It runs for either card maker:
 
 ## Where it lives
 
-- The workflow: [`.claude/workflows/option-inventor.js`](../.claude/workflows/option-inventor.js) (the `.claude` folder is ignored by Git except for this file, which is added by hand).
+- The workflow: `.claude/workflows/option-inventor.js` in the repo folder, where Claude Code finds saved workflows. The `.claude` folder is ignored by Git, and the asset policy (`cargo xtask policy`) allows no `.js` file, so the workflow is kept there on the owner's PC and not committed.
 - The ledger both makers share: [`docs/option-inventor/ledger.md`](option-inventor/ledger.md).
 - The plan behind it: the learning plan's §6b (System B's tuning, the Adaptive Engine). The tester's guide for NVIDIA cards: [`docs/testing-new-work-on-nvidia.md`](testing-new-work-on-nvidia.md).
 

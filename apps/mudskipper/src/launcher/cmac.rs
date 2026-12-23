@@ -5395,7 +5395,7 @@ mod tests {
         let r = test_build::row("lds_auto_trim").unwrap();
         let chosen = Choices { maker: Maker::NvidiaRtx, extra: test_build::set("", r, 1), ..Choices::default() };
         let (env, _, menu) = cmac_env(&chosen, &cmac, dir.path(), &dir.path().join("fsr"));
-        assert!(menu.iter().any(|m| m.key == "lds_auto_trim" && m.value == "0" && m.switch == "CMAC_LDS_AUTO_TRIM") || env.get("CMAC_LDS_AUTO_TRIM").is_some());
+        assert!(menu.iter().any(|m| m.key == "lds_auto_trim" && m.value == "0" && m.switch == "CMAC_LDS_AUTO_TRIM") || env.contains_key("CMAC_LDS_AUTO_TRIM"));
         let off = Choices { maker: Maker::Amd, extra: format!("{};{}", test_build::set_adaptive("", Some(Maker::Amd), false), "CMAC_TUNE=1"), ..Choices::default() };
         let (env, _, menu) = cmac_env(&off, &cmac, dir.path(), &dir.path().join("fsr"));
         assert_eq!(env.get("CMAC_ADAPTIVE").map(String::as_str), Some("0"));
