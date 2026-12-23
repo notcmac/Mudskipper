@@ -109,7 +109,7 @@ pub(super) struct Plan {
 
 /// The switches `extra` with those of `switches` (`;` between) in place of
 /// any typed before.
-fn with_switches(extra: &str, switches: &str) -> String {
+pub(super) fn with_switches(extra: &str, switches: &str) -> String {
     switches.split(';').filter_map(|part| part.split_once('=')).fold(extra.to_owned(), |extra, (name, value)| with_typed(&extra, name, Some(value)))
 }
 

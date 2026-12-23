@@ -1273,7 +1273,7 @@ fn choose_language() {
 
 /// `mudskipper benchmark` (2026-12-23): the Benchmark page's scene flight with
 /// the choices as they are, from the command line; its figures printed.
-pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool) -> Result<()> {
+pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str) -> Result<()> {
     use benchmark::{How, Plan, tool};
     choose_language();
     let at = tool::track_at(track).with_context(|| format!("no such track: {track} (there are {})", tool::TRACKS.join(", ")))?;
@@ -1281,7 +1281,8 @@ pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bo
     provide_dlss();
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let exe = game_to_play(&saved.exe, &here()).filter(|g| whole(g)).context("the game was not found: choose its folder in the launcher")?;
-    let c = Choices { maker: choices::Maker::of_this_pc(), exe: exe.to_string_lossy().into_owned(), ..saved };
+    let extra = benchmark::with_switches(&saved.extra, extra);
+    let c = Choices { maker: choices::Maker::of_this_pc(), exe: exe.to_string_lossy().into_owned(), extra, ..saved };
     let plan = Plan { how: How::Track(at), repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new() };
     println!("{}: about {} min a run", tool::track_name(tool::TRACKS[at]), tool::minutes(at));
     let made = benchmark::run_here(&c, &plan)?;

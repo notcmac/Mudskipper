@@ -91,6 +91,10 @@ enum Command {
         /// Keep the frame cap and VSync as they are set.
         #[arg(long)]
         capped: bool,
+        /// Engine switches for these runs alone, on top of the settings, as in
+        /// Settings > Advanced: "NAME=value;NAME=value".
+        #[arg(long, default_value = "")]
+        extra: String,
     },
     /// Put the newest logs, recordings and settings in one zip for a bug
     /// report, with the Windows user and computer names taken out.
@@ -273,7 +277,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Packs { require } => launcher::packs(&require),
         #[cfg(windows)]
-        Command::Benchmark { track, repeats, warm, capped } => launcher::benchmark_here(&track, repeats, warm, !capped),
+        Command::Benchmark { track, repeats, warm, capped, extra } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra),
         Command::ZipLogs => ziplogs::run(),
         Command::Observe { what } => support::observe(&what),
         Command::Report(args) => report::run(args),
