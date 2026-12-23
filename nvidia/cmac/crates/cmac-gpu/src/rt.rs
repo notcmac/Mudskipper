@@ -125,11 +125,20 @@ mod compactlimits;
 mod scoped;
 /// `CMAC_RT_BARRIER_FOLD` (lane idle-barriers, 2026-12-23).
 mod fold;
+/// `CMAC_AMD_RT_JOIN_CALLS` (lane idle2-rtbar, 2026-12-23).
+mod join;
 pub(crate) mod native;
 
 pub(crate) fn report_trial_sizes() { sizes::report(); }
 
+/// `CMAC_AMD_RT_JOIN_CALLS` in force ([`join`]; AMD cards alone).
+pub(crate) fn join_calls() -> bool {
+    join::on()
+}
+
 use crate::askwhy::{Ask, Who};
+use crate::barriers::held::{Holder, RtEntry};
+use crate::barriers::tally::RtWhy;
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
@@ -3188,6 +3197,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         return;
     }
     C[C_CALL_BUILDS].fetch_add(1, Ordering::Relaxed);
+    crate::barriers::tally::rt_title_call(true, false);
     let count = u64::from(count.min(4096));
     // Every description's scratch address (+0x28): each build's range ends where the next of
     // the call begins.
@@ -3314,6 +3324,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         return;
     }
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
+    crate::barriers::tally::rt_title_call(true, true);
     #[cfg(not(feature = "diagnostics"))]
     let _ = cpu;
     let mut jobs = Vec::new();
@@ -4007,6 +4018,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     }
     const COMPACT: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT.0 as u32;
     C[C_CALL_COPIES].fetch_add(1, Ordering::Relaxed);
+    crate::barriers::tally::rt_title_call(false, false);
     if mode != COMPACT && mode != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE.0 as u32 {
         C[C_COPY_OTHER_MODE].fetch_add(1, Ordering::Relaxed);
         static SAID: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -4881,10 +4893,24 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     }
     let Some(ready) = made() else { return };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
+        // (Lane idle2-rtbar, AMD cards: what stands behind the call on its list, read before its
+        // own uploads; should those end the tail of the call before, they parted the two, [`join`].)
+        let behind = crate::barriers::held::track().then(|| {
+            let holder = crate::barriers::holder(l);
+            (holder, holder.rt_entry())
+        });
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
         }
-        let passes = record_jobs(ready, l, jobs, rehydrate, scoped::Order::of(&copies));
+        let behind = behind.map(|(holder, entry)| {
+            let entry = if entry == RtEntry::Adjacent && !holder.rt_adjacent() {
+                RtEntry::Broken(crate::barriers::held::By::Refresh)
+            } else {
+                entry
+            };
+            (holder, entry)
+        });
+        let passes = record_jobs(ready, l, jobs, rehydrate, scoped::Order::of(&copies), behind);
         if passes {
             // Our passes set the compute root signature and pipeline.
             state.host_compute_lost();
@@ -4972,12 +4998,41 @@ mod indexed_table_tests {
 }
 
 /// [`record`] on the host list `l`; whether a pass of ours ran. `order_of`: what the barriers
-/// around the builds are for ([`scoped`]).
-fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool, mut order_of: scoped::Order) -> bool {
+/// around the builds are for ([`scoped`]). `behind` (AMD cards alone): the list's holder and what
+/// stands behind the call on it ([`join`]).
+fn record_jobs(
+    ready: &Ready,
+    l: &HostList,
+    mut jobs: Vec<Job>,
+    rehydrate: bool,
+    mut order_of: scoped::Order,
+    behind: Option<(&Holder, RtEntry)>,
+) -> bool {
     let _zone = cmac_tracy::zone!("ray tracing: host structure builds recorded");
-    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
+    // (`CMAC_AMD_RT_JOIN_CALLS`: the barrier held at the end of the call before taken back before
+    // anything uses the list, the cast below included, where this call may join it; recorded
+    // again below where it does not after all, before anything else, [`join`].)
+    let why = join::why_not(&jobs, rehydrate);
+    let taken = behind.filter(|(_, e)| *e == RtEntry::Adjacent && why.is_none() && join_calls()).and_then(|(h, _)| h.rt_take());
+    let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
+        if taken.is_some() {
+            // SAFETY: an open list (the cast cannot fail on one; recorded where it stood).
+            unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+        }
+        return false;
+    };
+    // (Records the taken barrier, as the next command would have, where the call does not join.)
+    let give_back = |taken: &mut Option<join::Carry>| {
+        if taken.take().is_some() {
+            crate::barriers::tally::rt_tail_recorded();
+            // SAFETY: an open list; nothing was recorded since the barrier was taken.
+            unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
+        }
+    };
+    let mut taken = taken;
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
+        give_back(&mut taken);
         return false;
     }
     // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
@@ -5456,6 +5511,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
         }
     }
     if descs.is_empty() {
+        give_back(&mut taken);
         return passes;
     }
     // The layer's scratch, for a rehydrate call's builds.
@@ -5469,6 +5525,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
             for (_, k, _) in &descs {
                 m.as_mut().and_then(|m| gone(m, jobs[*k].dest));
             }
+            drop(m);
+            give_back(&mut taken);
             return passes;
         };
         Some(scratch)
@@ -5483,10 +5541,43 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
+    // (Lane idle2-rtbar, AMD cards: whether the call may share its barriers with the call before
+    // and the next, [`join`]. Nothing was recorded since the cast but what a pass above recorded,
+    // which a call that may join has none of.)
+    let mixed = jobs.iter().any(|j| j.top) && jobs.iter().any(|j| !j.top);
+    let carry = behind.map(|_| join::carry(&descs, &scratch_at, base, &writes));
+    let own_why = behind.and(why).or_else(|| {
+        behind?;
+        join::own_why(scratch.is_some(), post.is_some(), join::one_global(&before))
+    });
+    let (mut joined, mut why_adjacent) = (false, None);
+    if let (Some((holder, RtEntry::Adjacent)), Some(carry)) = (behind, &carry) {
+        why_adjacent = own_why.or_else(|| {
+            let fits = match &taken {
+                Some(carried) => join::fits(carried, carry),
+                None => join::fits(&holder.rt_carried(), carry),
+            };
+            (!fits).then_some(RtWhy::Overlap)
+        });
+        joined = taken.is_some() && why_adjacent.is_none();
+    }
+    if !joined {
+        give_back(&mut taken);
+    }
+    // (The call holds the barrier after its builds for the next, `CMAC_AMD_RT_JOIN_CALLS`.)
+    let hold = behind.is_some() && own_why.is_none() && join_calls();
     // (Lane idle-barriers: the call's barrier calls and global barriers, counted in every build.)
-    let (mut barrier_calls, mut globals) = (1u64, u64::from(holds_global(&before)));
-    // SAFETY: an open list; the post-build buffer is new, in the common state.
-    unsafe { l4.ResourceBarrier(&before) };
+    let (mut barrier_calls, mut globals) = (u64::from(!joined), u64::from(!joined && holds_global(&before)));
+    if !joined {
+        // (M-RT2 of the idle-2 plan: under the card's times the drain before the builds is a
+        // stretch of its own, on AMD cards; the mark is no command, `cardzones::mark`.)
+        if let Some((holder, _)) = behind {
+            crate::cardzones::own(l, BARRIERS_MARK);
+            holder.barrier_call_legacy();
+        }
+        // SAFETY: an open list; the post-build buffer is new, in the common state.
+        unsafe { l4.ResourceBarrier(&before) };
+    }
     l.note_rt_write();
     l.used_pipeline_static("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
@@ -5555,16 +5646,27 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
                 l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
             }
         }
-        let after = order_of.barriers(&[
+        let mut after = order_of.barriers(&[
             scratch.as_ref(),
             (!writes.is_empty() || !tables.is_empty()).then_some(pool),
             (!tables.is_empty()).then_some(&ready.counts),
         ]);
         after_global = holds_global(&after);
-        l4.ResourceBarrier(&after);
+        // (R1, `CMAC_RT_BARRIER_FOLD` part b: the post-build buffer's transition goes into this
+        // call, behind the global barrier, and `give_sizes` records no call of its own for it.)
+        if let Some(p) = post.as_ref().filter(|_| fold::folds_post(fold::fold(), after_global)) {
+            after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
+        }
+        if !hold {
+            if let Some((holder, _)) = behind {
+                crate::cardzones::own(l, BARRIERS_MARK);
+                holder.barrier_call_legacy();
+            }
+            l4.ResourceBarrier(&after);
+        }
     }
-    barrier_calls += barriers as u64 + 1;
-    globals += u64::from(after_global);
+    barrier_calls += barriers as u64 + u64::from(!hold);
+    globals += u64::from(after_global && !hold);
     crate::rev4::builds(descs.len(), barriers, local, scratch_only, concurrent);
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
@@ -5572,16 +5674,24 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
     // (`CMAC_RT_BARRIER_FOLD`: the trailing barrier left out where it orders nothing, [`fold`].
     // Nothing is recorded between the barrier call above and `give_sizes`: `shown_built` and the
     // counts touch no list.)
-    let folded = fold::skips(fold::fold(), post.is_some(), after_global);
-    give_sizes(l, post.as_ref(), &jobs, &descs, !folded);
+    // (Held, `CMAC_AMD_RT_JOIN_CALLS`: the one held barrier stands for the trailing one too.)
+    let folded = hold || fold::skips(fold::fold(), post.is_some(), after_global);
+    let lead_folded = post.is_some() && fold::folds_post(fold::fold(), after_global);
+    give_sizes(l, post.as_ref(), &jobs, &descs, !folded, !lead_folded);
     // (`give_sizes`: with a post-build buffer one call with the global barrier and the trailing
-    // one; without, the trailing one alone, or none.)
+    // one, the first left out by part b; without, the trailing one alone, or none.)
     let (sizes_calls, sizes_globals) = match (&post, folded) {
+        (Some(_), _) if lead_folded => (1, 1),
         (Some(_), _) => (2, 2),
         (None, false) => (1, 1),
         (None, true) => (0, 0),
     };
-    crate::barriers::tally::rt_call(descs.len() as u64, barrier_calls + sizes_calls, globals + sizes_globals, u64::from(folded));
+    crate::barriers::tally::rt_call(
+        descs.len() as u64,
+        barrier_calls + sizes_calls,
+        globals + sizes_globals,
+        u64::from(folded && !hold) + u64::from(lead_folded),
+    );
     // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 producer claims released at
     // retirement, tag 6a4f304): a rehydrate call's compacted sizes are final, and its structures
     // compactable, only once this list's submission has finished. `retire` from a submission
@@ -5602,9 +5712,17 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
     if !rehydrate && compact_prebuilt_on() && jobs.iter().any(|j| j.top) {
         compact_prebuilt(l, &l4);
     }
+    // (Lane idle2-rtbar, AMD cards: the call's builds are the list's last commands; the counts.)
+    if let (Some((holder, entry)), Some(carry)) = (behind, carry) {
+        crate::barriers::tally::rt_entry(entry, mixed, why_adjacent, joined);
+        holder.rt_end(carry, if joined { taken } else { None }, hold);
+    }
     drop(jobs);
     passes
 }
+
+/// The card's times' stretch of the barriers around a call's builds (M-RT2, AMD cards).
+const BARRIERS_MARK: &str = "layer: ray-tracing build barriers";
 
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
 const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0 as u32;
@@ -5633,20 +5751,25 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
 /// memory, or that has no copy, is not answered (counted).
 /// `trailing`: the global unordered access barrier at the end is recorded (left out by
 /// `CMAC_RT_BARRIER_FOLD`, [`fold`], only where `post` is `None`: then nothing else is).
+/// `lead`: the call of the post-build buffer's transition and a global barrier is recorded (left
+/// out by its part b where the barrier call before already held both, [`fold::folds_post`]).
 fn give_sizes(
     l: &HostList,
     post: Option<&Arc<PostBuild>>,
     jobs: &[Job],
     descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
     trailing: bool,
+    lead: bool,
 ) {
     if let Some(post) = post {
-        // SAFETY: an open list; the buffer was written by this list's builds.
-        unsafe {
-            l.list.ResourceBarrier(&[
-                transition(&post.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                uav_barrier(),
-            ]);
+        if lead {
+            // SAFETY: an open list; the buffer was written by this list's builds.
+            unsafe {
+                l.list.ResourceBarrier(&[
+                    transition(&post.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    uav_barrier(),
+                ]);
+            }
         }
         l.keep(&post.resource);
     }

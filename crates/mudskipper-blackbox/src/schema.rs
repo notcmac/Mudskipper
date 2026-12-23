@@ -4322,6 +4322,29 @@ event_kinds! {
     /// among them ×10 (high, low); the trailing barriers `CMAC_RT_BARRIER_FOLD` left out ×10; the
     /// window's frames.
     RtBuildBarriers = 932, "rt_build_barriers", ["calls_builds_x10", "barriers_globals_x10", "folded_x10", "frames"];
+    /// Lane idle2-rtbar (the CMAC engine's `barriers::tally`, 2026-12-23), each window (about 5 s),
+    /// AMD cards alone: the ray-tracing build calls a frame ×10, four 16-bit fields to a word
+    /// (highest first). `adjacent` right behind another call's builds, of them joinable, joined
+    /// (`CMAC_AMD_RT_JOIN_CALLS`), and calls building bottom and top levels together; `by_a` and
+    /// `by_b` what came between the call before and the call (a command, a barrier, a title barrier,
+    /// a title dispatch; a copy wait, the call's own uploads), then the calls first on their list
+    /// and the held barriers recorded at the next command; `frames` the window's frames (low 32
+    /// bits) and the switches (high 32: bit 0 join, bit 1 `CMAC_RT_SCOPED` in force, bit 2
+    /// `CMAC_AMD_COPY_RUNS`).
+    RtJoin = 950, "rt_join", ["adjacent_joinable_joined_mixed", "by_a", "by_b_fresh_recorded", "frames"];
+    /// Lane idle2-rtbar, each window, AMD cards alone, a frame ×10, 16-bit fields: why adjacent
+    /// calls were not joinable (top level, decode, compacted size, layer scratch; ranges met,
+    /// barrier shape), then the build calls and the title's build calls; the title's rehydrate and
+    /// copy calls, the trailing barriers left out (`CMAC_RT_BARRIER_FOLD`), the builds; `frames` as
+    /// in `rt_join`.
+    RtJoinWhy = 951, "rt_join_why", ["top_decode_post_scratch", "overlap_shape_calls_titlebuilds", "rehydrates_copies_folded_builds", "frames"];
+    /// Lane idle2-rtbar, each window, AMD cards alone, a frame ×10: the counted `Barrier` calls and
+    /// those right after another with no command between (32-bit halves); the title's legacy
+    /// barrier calls, their transitions, those with 2 or more, the split first halves dropped
+    /// (16-bit fields); copies on the card alone, right after another, of those touching no byte of
+    /// the run's, runs of 2 or more (16-bit fields); the window's longest run ×10 (bits 48-63), the
+    /// pairs of waits `CMAC_AMD_COPY_RUNS` left out (bits 32-47) and the frames (low 32 bits).
+    BarrierRuns = 952, "barrier_runs", ["calls_back_to_back_x10", "legacy_calls_transitions_multi_begin", "copies_pairs_free_runs", "longest_dropped_frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

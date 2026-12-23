@@ -269,7 +269,8 @@ pub mod rt_state;
 pub mod copy_waits;
 // Lane idle-timing (2026-12-23): the title's host lists a frame, barrier-only runs, extra lists (event 905).
 pub mod host_lists;
-// Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932).
+// Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932);
+// lane idle2-rtbar (2026-12-23): ray-tracing joins and barrier runs, AMD cards (events 950-952).
 pub mod our_barriers;
 
 use history::{History, Second};
@@ -790,6 +791,10 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 905, name: "host_lists", run: host_lists::host_lists },
     // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
     Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
+    // Lane idle2-rtbar (2026-12-23): ray-tracing calls that could be joined, joins lost, calls mixing
+    // levels (950-951); barrier calls back to back and copies' runs (952). AMD cards alone.
+    Detector { id: 950, name: "rt_join", run: our_barriers::rt_join },
+    Detector { id: 952, name: "barrier_runs", run: our_barriers::barrier_runs },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

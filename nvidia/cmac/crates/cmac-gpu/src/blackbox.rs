@@ -218,6 +218,15 @@ pub(crate) fn note_our_barriers(p: [[u64; 4]; 3]) {
     bb::event_with(bb::EventKind::RtBuildBarriers, 0, bb::StrId::NONE, p[2]);
 }
 
+/// `crate::barriers::tally`'s window on an AMD card (lane idle2-rtbar 2026-12-23): the ray-tracing
+/// build calls by what is behind them (`rt_join`, 950), why adjacent ones could not be joined
+/// (`rt_join_why`, 951), the barrier calls back to back and the copies' runs (`barrier_runs`, 952).
+pub(crate) fn note_rt_join(p: [[u64; 4]; 3]) {
+    bb::event_with(bb::EventKind::RtJoin, 0, bb::StrId::NONE, p[0]);
+    bb::event_with(bb::EventKind::RtJoinWhy, 0, bb::StrId::NONE, p[1]);
+    bb::event_with(bb::EventKind::BarrierRuns, 0, bb::StrId::NONE, p[2]);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

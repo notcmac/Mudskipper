@@ -109,6 +109,33 @@ const HELD: u8 = 1;
 /// find it recorded.
 const OWED: u8 = 2;
 
+// Lane idle2-rtbar (2026-12-23): marks of what the list recorded last, kept on AMD cards alone
+// ([`track`]); the first command, or barrier, ends them ([`Holder::marks_end`]). With none set
+// (any other card) the holder does what it did before.
+/// A ray-tracing build call's builds were the last commands (`crate::rt`, M-RT1 of the idle-2 plan).
+const RT_TAIL: u8 = 4;
+/// The global unordered access barrier that ends such a call is held, not recorded
+/// (`CMAC_AMD_RT_JOIN_CALLS`, [`Holder::rt_end`]): due ahead of every command, dispatches too.
+const RT_BARRIER: u8 = 8;
+/// A copy on the card and the wait after it were the last ([`Holder::copy_run_end`]).
+const COPY_LAST: u8 = 16;
+/// One of the counted barrier calls was the last ([`Holder::barrier_call`]).
+const BARRIER_LAST: u8 = 32;
+/// The wait before the coming copy and the held wait after the copy before it are both left out
+/// (`CMAC_AMD_COPY_RUNS`, [`Holder::copy_run_at`]).
+const COPY_DROP: u8 = 64;
+/// All the marks.
+const MARKS: u8 = RT_TAIL | RT_BARRIER | COPY_LAST | BARRIER_LAST | COPY_DROP;
+/// What a command must find recorded, or ended, outside a dispatch.
+const DUE: u8 = HELD | OWED | MARKS;
+
+/// Whether the marks are kept: on an AMD card (read once; after the host device is made where it
+/// is, else the first card's maker, `crate::hwinfo::amd_card`).
+pub(crate) fn track() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(crate::hwinfo::amd_card)
+}
+
 /// The switches' value: on; `0|off|false|no` turn it off and leave the path of before.
 fn on(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
@@ -192,6 +219,10 @@ struct Held {
     carried: Option<Wait>,
     /// The list is of the direct kind: a compute list knows no graphics stages.
     direct: bool,
+    /// What the ray-tracing calls since the last barrier wrote ([`Holder::rt_end`]).
+    rt: RtCarry,
+    /// The run of copies on the card the last copy is of ([`Holder::copy_run_at`]).
+    run: Run,
 }
 
 // SAFETY: the textures' pointers are borrowed from host copies the list keeps
@@ -204,17 +235,21 @@ pub(crate) struct Holder {
     /// [`HELD`] and [`OWED`].
     state: AtomicU8,
     /// Those of the two a command must find recorded: both, or in a dispatch
-    /// ([`Holder::dispatching`]) the first alone.
+    /// ([`Holder::dispatching`]) the first alone (the marks always).
     due: AtomicU8,
     held: Mutex<Held>,
+    /// What ended [`RT_TAIL`] first since the last ray-tracing call read it ([`By`] as a number;
+    /// 0 none).
+    rt_by: AtomicU8,
 }
 
 impl Default for Holder {
     fn default() -> Self {
         Self {
             state: AtomicU8::new(0),
-            due: AtomicU8::new(HELD | OWED),
+            due: AtomicU8::new(DUE),
             held: Mutex::default(),
+            rt_by: AtomicU8::new(0),
         }
     }
 }
@@ -225,7 +260,7 @@ pub(crate) struct Dispatching<'a>(&'a Holder);
 
 impl Drop for Dispatching<'_> {
     fn drop(&mut self) {
-        self.0.due.store(HELD | OWED, Relaxed);
+        self.0.due.store(DUE, Relaxed);
     }
 }
 
@@ -238,6 +273,19 @@ impl Holder {
     #[inline(always)]
     pub(crate) fn before_command(&self, list7: &ID3D12GraphicsCommandList7) {
         if self.state.load(Relaxed) & self.due.load(Relaxed) != 0 {
+            self.command_due(list7);
+        }
+    }
+
+    /// [`Holder::before_command`] with something due: the marks end (a command), then what is held
+    /// is recorded as before.
+    #[cold]
+    fn command_due(&self, list7: &ID3D12GraphicsCommandList7) {
+        if self.state.load(Relaxed) & MARKS != 0 {
+            self.marks_end(list7, By::Command);
+            self.state.fetch_and(!BARRIER_LAST, Relaxed);
+        }
+        if self.state.load(Relaxed) & self.due.load(Relaxed) != 0 {
             self.flush(list7);
         }
     }
@@ -247,6 +295,19 @@ impl Holder {
     #[inline(always)]
     pub(crate) fn before_all(&self, list7: &ID3D12GraphicsCommandList7) {
         if self.state.load(Relaxed) != 0 {
+            self.all_due(list7);
+        }
+    }
+
+    /// [`Holder::before_all`] with something held or marked: the marks end (a barrier, a draw
+    /// through the newer interface or the close; a barrier call does not end [`BARRIER_LAST`]),
+    /// then all that is held is recorded as before.
+    #[cold]
+    fn all_due(&self, list7: &ID3D12GraphicsCommandList7) {
+        if self.state.load(Relaxed) & MARKS & !BARRIER_LAST != 0 {
+            self.marks_end(list7, By::Barrier);
+        }
+        if self.state.load(Relaxed) & (HELD | OWED) != 0 {
             self.flush(list7);
         }
     }
@@ -254,8 +315,11 @@ impl Holder {
     /// The list was opened: nothing is held.
     pub(crate) fn opened(&self) {
         self.state.store(0, Relaxed);
-        self.due.store(HELD | OWED, Relaxed);
+        self.due.store(DUE, Relaxed);
+        self.rt_by.store(0, Relaxed);
         let mut held = self.held();
+        held.rt = RtCarry::default();
+        held.run.end();
         held.globals.clear();
         held.textures.clear();
         held.copy_after = None;
@@ -275,30 +339,39 @@ impl Holder {
         let carried = held.carried.take();
         drop(held);
         if let Some(wait) = carried {
+            self.barrier_call();
             record(list7, &[wait.global()], &[]);
         }
-        self.due.store(HELD | OWED, Relaxed);
+        self.due.store(DUE, Relaxed);
     }
 
     #[cold]
     fn flush(&self, list7: &ID3D12GraphicsCommandList7) {
         let mut held = self.held();
-        self.state.store(0, Relaxed);
+        // (The marks stay: they were ended, where they are, before this.)
+        self.state.fetch_and(!(HELD | OWED), Relaxed);
         held.settle();
         if let Some(owed) = held.owed.take() {
             held.globals.push(graphics(owed));
         }
-        held.record(list7);
+        if held.record(list7) {
+            drop(held);
+            self.barrier_call();
+        }
     }
 
     /// A dispatch is about to be recorded, with all that belongs to it: what is held is recorded
     /// with its waits narrowed to it ([`narrow_for_dispatch`]), and what the graphics shaders are
     /// owed waits for the first command that is none of the dispatch's.
     pub(crate) fn dispatching(&self, list7: &ID3D12GraphicsCommandList7) -> Dispatching<'_> {
+        if self.state.load(Relaxed) & MARKS != 0 {
+            self.marks_end(list7, By::Dispatch);
+            self.state.fetch_and(!BARRIER_LAST, Relaxed);
+        }
         if self.state.load(Relaxed) & HELD != 0 {
             self.flush_for_dispatch(list7);
         }
-        self.due.store(HELD, Relaxed);
+        self.due.store(HELD | MARKS, Relaxed);
         Dispatching(self)
     }
 
@@ -315,9 +388,15 @@ impl Holder {
         };
         held.settle();
         held.owed = both(held.owed, owed);
-        self.state
-            .store(if held.owed.is_some() { OWED } else { 0 }, Relaxed);
-        held.record(list7);
+        // (The marks were ended before this.)
+        self.state.fetch_and(!(HELD | OWED), Relaxed);
+        if held.owed.is_some() {
+            self.state.fetch_or(OWED, Relaxed);
+        }
+        if held.record(list7) {
+            drop(held);
+            self.barrier_call();
+        }
     }
 
     /// A barrier call of the title's: held, or recorded at once where one of its barriers may not
@@ -330,12 +409,16 @@ impl Holder {
         textures: &mut [Texture],
     ) {
         narrow_before(textures);
+        if self.state.load(Relaxed) & MARKS & !BARRIER_LAST != 0 {
+            self.marks_end(list7, By::TitleBarrier);
+        }
         if globals.iter().any(|&g| has_split(g)) || textures.iter().any(alone) {
             self.before_all(list7);
+            self.barrier_call();
             return record(list7, globals, textures);
         }
         count(CALLS, 1);
-        if self.state.load(Relaxed) != 0 {
+        if self.state.load(Relaxed) & (HELD | OWED) != 0 {
             if self.held().takes(globals, textures) {
                 count(JOINED, usize::from(self.state.load(Relaxed) & HELD != 0));
             } else {
@@ -353,24 +436,46 @@ impl Holder {
     /// wait after another copy held and nothing else, one wait of copies on copies is recorded for
     /// both: all earlier work was waited for before that copy, and nothing came since.
     pub(super) fn copy_before(&self, list7: &ID3D12GraphicsCommandList7, wait: Wait) {
+        // (`CMAC_AMD_COPY_RUNS`: this copy and those of the run before it touch none of one
+        // another's bytes and nothing came between, [`Holder::copy_run_at`].)
+        let dropped = self.state.load(Relaxed) & COPY_DROP != 0;
+        if self.state.load(Relaxed) & MARKS & !BARRIER_LAST != 0 {
+            self.marks_end(list7, By::CopyWait);
+        }
         let mut held = self.held();
         held.begun = true;
-        if self.state.load(Relaxed) == HELD
+        if dropped
+            && self.state.load(Relaxed) & (HELD | OWED) == HELD
+            && held.copy_after.is_some()
+            && held.only_copy()
+        {
+            // Neither wait: all earlier work was waited for before the run's first copy, and no
+            // copy of the run reads or writes bytes another one writes.
+            held.carried = held.copy_after.take();
+            self.state.fetch_and(!HELD, Relaxed);
+            drop(held);
+            super::tally::copy_pair_dropped();
+            return;
+        }
+        if copies()
+            && self.state.load(Relaxed) & (HELD | OWED) == HELD
             && held.copy_after.is_some_and(|after| collapses(after, wait))
             && held.only_copy()
         {
             held.carried = held.copy_after.take();
-            self.state.store(0, Relaxed);
+            self.state.fetch_and(!HELD, Relaxed);
             drop(held);
             count(COPY_PAIRS, 1);
             super::tally::paired();
             super::tally::recorded(&COPY_ON_COPY);
+            self.barrier_call();
             return record(list7, &[COPY_ON_COPY], &[]);
         }
         held.carried = None;
         drop(held);
         self.before_all(list7);
         super::tally::recorded(&wait.global());
+        self.barrier_call();
         record(list7, &[wait.global()], &[]);
     }
 
@@ -387,10 +492,302 @@ impl Holder {
         if !std::mem::take(&mut held.begun) {
             drop(held);
             super::tally::recorded(&wait.global());
+            self.barrier_call();
             return record(list7, &[wait.global()], &[]);
         }
         held.copy_after = Some(wait);
         self.state.fetch_or(HELD, Relaxed);
+    }
+}
+
+/// What ended a ray-tracing call's [`RT_TAIL`] (the black box's "broken by"; M-RT1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum By {
+    /// A command through the list (a draw, a dispatch of ours, a copy, a query, a legacy barrier).
+    Command = 1,
+    /// A barrier through the newer interface, ours or the title's recorded at once, or the close.
+    Barrier = 2,
+    /// A barrier call of the title's (`crate::barriers::title_groups`, the legacy entry).
+    TitleBarrier = 3,
+    /// A dispatch of the title's.
+    Dispatch = 4,
+    /// A wait of the layer's before a copy on the card.
+    CopyWait = 5,
+    /// The next call's own uploads of its inputs (`crate::rt`, set there).
+    Refresh = 6,
+}
+
+/// The kinds of [`By`], in order (for the counts).
+pub(crate) const BY_KINDS: usize = 6;
+
+impl By {
+    fn of(n: u8) -> Option<By> {
+        Some(match n {
+            1 => By::Command,
+            2 => By::Barrier,
+            3 => By::TitleBarrier,
+            4 => By::Dispatch,
+            5 => By::CopyWait,
+            6 => By::Refresh,
+            _ => return None,
+        })
+    }
+}
+
+/// What a ray-tracing call finds behind it on its list ([`Holder::rt_entry`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RtEntry {
+    /// The first on the list since it was opened, or since the last call's builds were read.
+    Fresh,
+    /// The last commands were another call's builds: nothing was recorded between.
+    Adjacent,
+    /// Something came between the last call's builds and this call.
+    Broken(By),
+}
+
+/// The byte ranges the ray-tracing calls since the last barrier wrote (and read as scratch):
+/// structures (`dest`), scratch, and the positions pool's ranges (offsets in the pool).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RtCarry {
+    pub(crate) dest: Vec<(u64, u64)>,
+    pub(crate) scratch: Vec<(u64, u64)>,
+    pub(crate) pool: Vec<(u64, u64)>,
+}
+
+/// The most ranges carried: past it, a call is not joined (each new range is looked at beside each).
+pub(crate) const RT_CARRY_MOST: usize = 512;
+
+fn overlaps((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool {
+    a0 < b1 && b0 < a1
+}
+
+impl RtCarry {
+    /// Whether a call writing `next` may follow these with no barrier between: no structure or
+    /// scratch range of one meets a structure or scratch range of the other, and no pool range
+    /// meets one of the other's. (The pool's copies are written before the builds, so a call that
+    /// writes a range again in place must find the barrier: D3D12 orders two writes of the same
+    /// bytes only by one.)
+    pub(crate) fn disjoint(&self, next: &RtCarry) -> bool {
+        let built = |c: &RtCarry| c.dest.iter().chain(&c.scratch).copied().collect::<Vec<_>>();
+        let (ours, theirs) = (built(self), built(next));
+        ours.iter().all(|&a| theirs.iter().all(|&b| !overlaps(a, b)))
+            && self.pool.iter().all(|&a| next.pool.iter().all(|&b| !overlaps(a, b)))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.dest.len() + self.scratch.len() + self.pool.len()
+    }
+
+    pub(crate) fn extend(&mut self, next: RtCarry) {
+        self.dest.extend(next.dest);
+        self.scratch.extend(next.scratch);
+        self.pool.extend(next.pool);
+    }
+}
+
+/// A run of copies on the card with nothing but the layer's waits between them
+/// ([`Holder::copy_run_at`]): its length, and the destination and source ranges since the last wait
+/// that would still be recorded with `CMAC_AMD_COPY_RUNS`.
+#[derive(Default)]
+struct Run {
+    len: u64,
+    dest: Vec<(u64, u64)>,
+    source: Vec<(u64, u64)>,
+}
+
+/// The most ranges a run keeps: past it, the next copy is taken as overlapping (a wait).
+const RUN_MOST: usize = 64;
+
+impl Run {
+    /// The run is over: counted where it had two copies or more.
+    fn end(&mut self) {
+        if self.len >= 2 {
+            super::tally::copy_run(self.len);
+        }
+        *self = Run::default();
+    }
+
+    /// The next copy (`dest`, `source`) follows the run's last: whether no wait is needed between,
+    /// as `CMAC_AMD_COPY_RUNS` decides. Where one is, the ranges start again from this copy's.
+    fn follows(&mut self, dest: (u64, u64), source: (u64, u64)) -> bool {
+        self.len += 1;
+        let free = self.dest.len() < RUN_MOST
+            && self.dest.iter().all(|&d| !overlaps(d, dest) && !overlaps(d, source))
+            && self.source.iter().all(|&s| !overlaps(s, dest));
+        if !free {
+            self.dest.clear();
+            self.source.clear();
+        }
+        self.dest.push(dest);
+        self.source.push(source);
+        free
+    }
+
+    fn start(&mut self, dest: (u64, u64), source: (u64, u64)) {
+        self.end();
+        self.len = 1;
+        self.dest.push(dest);
+        self.source.push(source);
+    }
+}
+
+/// `CMAC_AMD_COPY_RUNS` (B-M2 of the idle-2 plan; AMD cards alone, off unless `1`): no wait
+/// between two copies on the card of a run that touch none of one another's bytes ([`Run`]).
+/// Read once.
+pub(crate) fn runs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = track() && cmac_core::switch::on("CMAC_AMD_COPY_RUNS");
+        if on {
+            tracing::info!("perf: no wait between copies on the card that follow one another and touch none of one another's bytes (CMAC_AMD_COPY_RUNS)");
+        }
+        on
+    })
+}
+
+/// A global unordered access barrier, legacy (the one a ray-tracing call ends with, `crate::rt`).
+fn global_uav() -> windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER {
+    use windows::Win32::Graphics::Direct3D12::*;
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
+        },
+    }
+}
+
+/// Lane idle2-rtbar (2026-12-23): the marks ([`RT_TAIL`] and the rest). None is set on another
+/// card than AMD's ([`track`]).
+impl Holder {
+    /// Something comes into the list (`by`): the marks of what came last end ([`BARRIER_LAST`] is
+    /// the caller's), and a ray-tracing call's held barrier is recorded first.
+    #[cold]
+    fn marks_end(&self, list7: &ID3D12GraphicsCommandList7, by: By) {
+        if self.marks_take(by) {
+            super::tally::rt_tail_recorded();
+            self.barrier_call_legacy();
+            // SAFETY: an open list (something is being recorded into it).
+            unsafe { list7.ResourceBarrier(&[global_uav()]) };
+        }
+    }
+
+    /// [`Holder::marks_end`] but the recording: the marks ended by `by`; whether a ray-tracing
+    /// call's held barrier is owed now.
+    fn marks_take(&self, by: By) -> bool {
+        let was = self.state.fetch_and(!(RT_TAIL | RT_BARRIER | COPY_LAST | COPY_DROP), Relaxed);
+        if was & RT_TAIL != 0 {
+            let _ = self.rt_by.compare_exchange(0, by as u8, Relaxed, Relaxed);
+        }
+        was & RT_BARRIER != 0
+    }
+
+    /// One of the counted barrier calls is recorded (the black box's back-to-back count): after
+    /// another with no command between ([`BARRIER_LAST`]) or not. AMD cards alone.
+    pub(crate) fn barrier_call(&self) {
+        if !track() {
+            return;
+        }
+        let was = self.state.fetch_or(BARRIER_LAST, Relaxed);
+        super::tally::barrier_call(was & BARRIER_LAST != 0);
+    }
+
+    /// [`Holder::barrier_call`] for a legacy barrier call recorded where no command can see it (a
+    /// ray-tracing call's own, through its cast interface).
+    pub(crate) fn barrier_call_legacy(&self) {
+        self.barrier_call();
+    }
+
+    /// A ray-tracing build call begins (AMD cards alone): what it finds behind it. The reason a
+    /// tail was ended is read once.
+    pub(crate) fn rt_entry(&self) -> RtEntry {
+        let by = self.rt_by.swap(0, Relaxed);
+        if self.state.load(Relaxed) & RT_TAIL != 0 {
+            return RtEntry::Adjacent;
+        }
+        By::of(by).map_or(RtEntry::Fresh, RtEntry::Broken)
+    }
+
+    /// A barrier call of the title's comes: should it end a ray-tracing call's tail, it is named as
+    /// what did ([`By::TitleBarrier`]), whatever records it.
+    pub(crate) fn title_barrier_coming(&self) {
+        if self.state.load(Relaxed) & RT_TAIL != 0 {
+            let _ = self.rt_by.compare_exchange(0, By::TitleBarrier as u8, Relaxed, Relaxed);
+        }
+    }
+
+    /// Whether the last call's tail still stands (nothing was recorded since).
+    pub(crate) fn rt_adjacent(&self) -> bool {
+        self.state.load(Relaxed) & RT_TAIL != 0
+    }
+
+    /// The ranges the calls since the last barrier wrote (a copy, for the counts).
+    pub(crate) fn rt_carried(&self) -> RtCarry {
+        self.held().rt.clone()
+    }
+
+    /// `CMAC_AMD_RT_JOIN_CALLS`: the held barrier of the call before, taken back unrecorded, with
+    /// what the calls it ends wrote; `None` (nothing taken) where none is held. The caller records
+    /// it itself if the call does not join after all, before anything else.
+    pub(crate) fn rt_take(&self) -> Option<RtCarry> {
+        if self.state.load(Relaxed) & RT_BARRIER == 0 {
+            return None;
+        }
+        self.state.fetch_and(!(RT_TAIL | RT_BARRIER), Relaxed);
+        self.rt_by.store(0, Relaxed);
+        Some(std::mem::take(&mut self.held().rt))
+    }
+
+    /// A ray-tracing call's builds are the last commands, writing `carry`: the tail is marked, and
+    /// with `hold` (`CMAC_AMD_RT_JOIN_CALLS`) its global barrier is held for the next command
+    /// rather than recorded, with `carried` (what the joined calls before it wrote) and `carry` kept
+    /// beside it. AMD cards alone (never called on another).
+    pub(crate) fn rt_end(&self, carry: RtCarry, carried: Option<RtCarry>, hold: bool) {
+        let mut held = self.held();
+        held.rt = carried.unwrap_or_default();
+        held.rt.extend(carry);
+        let hold = hold && held.rt.len() <= RT_CARRY_MOST;
+        drop(held);
+        self.state.fetch_or(if hold { RT_TAIL | RT_BARRIER } else { RT_TAIL }, Relaxed);
+        // (A tail with a barrier recorded is not followed by one of ours: that barrier was a
+        // barrier call, and so the last.)
+        if !hold {
+            self.state.fetch_or(BARRIER_LAST, Relaxed);
+        }
+    }
+
+    /// Whether [`Holder::rt_end`] may hold a barrier of `carry` beside `carried`.
+    pub(crate) fn rt_room(carried: Option<&RtCarry>, carry: &RtCarry) -> bool {
+        carried.map_or(0, RtCarry::len) + carry.len() <= RT_CARRY_MOST
+    }
+
+    /// A copy on the card (`dest`, `source`, title addresses) is about to ask for its wait before,
+    /// its inputs brought up to date (AMD cards alone): counted as one of a run where nothing but
+    /// the layer's waits came since the copy before ([`COPY_LAST`]); with `CMAC_AMD_COPY_RUNS` and
+    /// no byte of one met by the other, both waits between them are left out ([`COPY_DROP`]).
+    pub(crate) fn copy_run_at(&self, dest: (u64, u64), source: (u64, u64)) {
+        let follows = self.state.load(Relaxed) & COPY_LAST != 0;
+        let mut held = self.held();
+        if follows {
+            let free = held.run.follows(dest, source);
+            drop(held);
+            super::tally::copy_pair(free);
+            if free && runs() {
+                self.state.fetch_or(COPY_DROP, Relaxed);
+            }
+        } else {
+            held.run.start(dest, source);
+            drop(held);
+            super::tally::copy_alone();
+        }
+    }
+
+    /// The copy and its wait after are recorded (or held): the next copy may follow it
+    /// ([`Holder::copy_run_at`]). AMD cards alone.
+    pub(crate) fn copy_run_end(&self) {
+        self.state.fetch_or(COPY_LAST, Relaxed);
+        self.state.fetch_and(!COPY_DROP, Relaxed);
     }
 }
 
@@ -409,14 +806,17 @@ impl Held {
         }
     }
 
-    /// One call of all that is held but what is owed; nothing is held then.
-    fn record(&mut self, list7: &ID3D12GraphicsCommandList7) {
+    /// One call of all that is held but what is owed; nothing is held then. Whether a call was
+    /// recorded.
+    fn record(&mut self, list7: &ID3D12GraphicsCommandList7) -> bool {
         fewest(&mut self.globals);
-        if !(self.globals.is_empty() && self.textures.is_empty()) {
+        let any = !(self.globals.is_empty() && self.textures.is_empty());
+        if any {
             record(list7, &self.globals, &self.textures);
         }
         self.globals.clear();
         self.textures.clear();
+        any
     }
 
     /// Whether a call of `globals` and `textures` may be joined to what is held ([`joins`]).
@@ -677,6 +1077,76 @@ mod tests {
             ],
             [LAYOUT_RENDER_TARGET, LAYOUT_GENERIC_READ],
         )
+    }
+
+    /// Lane idle2-rtbar: what a ray-tracing call finds behind it, and the held barrier taken back
+    /// or owed to the next command.
+    #[test]
+    fn a_call_finds_the_tail_of_the_call_before_or_what_ended_it() {
+        let carry = |a: u64| RtCarry { dest: vec![(a, a + 16)], ..RtCarry::default() };
+        let h = Holder::default();
+        assert_eq!(h.rt_entry(), RtEntry::Fresh);
+        // A call that recorded its barrier: adjacent, nothing to take back.
+        h.rt_end(carry(0), None, false);
+        assert_eq!(h.rt_entry(), RtEntry::Adjacent);
+        assert!(h.rt_take().is_none());
+        assert_eq!(h.rt_carried(), carry(0));
+        // A command ends the tail; no barrier is owed for it.
+        assert!(!h.marks_take(By::Command));
+        assert_eq!(h.rt_entry(), RtEntry::Broken(By::Command));
+        // (Read once.)
+        assert_eq!(h.rt_entry(), RtEntry::Fresh);
+        // A held barrier: taken back by the next call with what the run wrote.
+        h.rt_end(carry(32), None, true);
+        assert_eq!(h.state.load(Relaxed) & (RT_TAIL | RT_BARRIER), RT_TAIL | RT_BARRIER);
+        let taken = h.rt_take().expect("held");
+        assert_eq!(taken, carry(32));
+        assert_eq!(h.state.load(Relaxed) & (RT_TAIL | RT_BARRIER), 0);
+        // A joined call carries both calls' ranges.
+        h.rt_end(carry(64), Some(taken), true);
+        assert_eq!(h.rt_carried().dest, vec![(32, 48), (64, 80)]);
+        // A title barrier ends it, the barrier is owed (recorded ahead of it), and the reason kept
+        // is the title's whatever the path that records it says.
+        h.title_barrier_coming();
+        assert!(h.marks_take(By::Barrier));
+        assert_eq!(h.rt_entry(), RtEntry::Broken(By::TitleBarrier));
+        // A list opened again starts with nothing.
+        h.rt_end(carry(0), None, true);
+        h.opened();
+        assert_eq!(h.rt_entry(), RtEntry::Fresh);
+        assert!(h.rt_take().is_none());
+        assert!(h.rt_carried().dest.is_empty());
+    }
+
+    #[test]
+    fn a_held_barrier_is_due_for_every_command_a_dispatch_too() {
+        let h = Holder::default();
+        h.rt_end(RtCarry::default(), None, true);
+        assert_ne!(h.state.load(Relaxed) & DUE, 0);
+        assert_ne!(h.state.load(Relaxed) & (HELD | MARKS), 0);
+        // Past the most ranges kept, nothing is held (the barrier is recorded).
+        let many = RtCarry { pool: (0..RT_CARRY_MOST as u64 + 1).map(|i| (i, i + 1)).collect(), ..RtCarry::default() };
+        let h = Holder::default();
+        h.rt_end(many, None, true);
+        assert!(h.rt_take().is_none());
+        assert!(h.rt_adjacent());
+    }
+
+    #[test]
+    fn a_run_of_copies_needs_no_wait_while_no_byte_meets() {
+        let mut run = Run::default();
+        run.start((0, 16), (100, 116));
+        // Disjoint from both sides.
+        assert!(run.follows((16, 32), (116, 132)));
+        // Reads what the run wrote: a wait, and the ranges start again from this copy's.
+        assert!(!run.follows((200, 216), (0, 8)));
+        assert_eq!(run.dest, vec![(200, 216)]);
+        // Writes what the run read.
+        assert!(!run.follows((0, 4), (0, 4)));
+        let mut run = Run::default();
+        run.start((0, 16), (100, 116));
+        assert!(!run.follows((108, 112), (300, 316)));
+        assert_eq!(run.len, 2);
     }
 
     #[test]
