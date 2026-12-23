@@ -197,8 +197,12 @@ pub(crate) enum Damage {
     Short,
     /// Not this file's magic.
     Magic,
-    /// Another format version.
+    /// Another (older) format version.
     Version,
+    /// A newer build's format version: not damage. The file is left as it is and the tuning is
+    /// off for this run, so going back to an older build loses nothing (review waves 0-2,
+    /// mod.rs:895).
+    Newer,
     /// The header's CRC failed.
     HeaderCrc,
 }
@@ -209,6 +213,7 @@ impl Damage {
             Damage::Short => "shorter than its header",
             Damage::Magic => "not a tuning file",
             Damage::Version => "another format version",
+            Damage::Newer => "a newer build's format",
             Damage::HeaderCrc => "its header's check failed",
         }
     }
@@ -392,8 +397,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
         return Err(Damage::Magic);
     }
     let mut r = R { b: head, at: 8 };
-    if r.u32() != VERSION {
-        return Err(Damage::Version);
+    match r.u32() {
+        VERSION => {}
+        v if v > VERSION => return Err(Damage::Newer),
+        _ => return Err(Damage::Version),
     }
     let crc = u32::from_le_bytes([head[156], head[157], head[158], head[159]]);
     if crc32(&head[..156]) != crc {
@@ -597,6 +604,8 @@ mod tests {
         assert_eq!(decode(&wrong), Err(Damage::Magic));
         let mut version = bytes.clone();
         version[8] = 9;
+        assert_eq!(decode(&version), Err(Damage::Newer));
+        version[8] = 0;
         assert_eq!(decode(&version), Err(Damage::Version));
         let mut header = bytes.clone();
         header[20] ^= 1;

@@ -345,6 +345,12 @@ const SAVE_EVERY_S: u32 = 60;
 /// The progress file of a "Tune my PC" run, this often.
 const PROGRESS_EVERY_S: u32 = 5;
 const NVIDIA: u32 = 0x10de;
+const AMD: u32 = 0x1002;
+
+/// The tuning runs on AMD's and NVIDIA's cards only (design-b5b6b8 §4.1).
+const fn known_vendor(vendor: u32) -> bool {
+    matches!(vendor, AMD | NVIDIA)
+}
 
 static DIR: OnceLock<(PathBuf, bool)> = OnceLock::new();
 static GAME: OnceLock<[u8; 32]> = OnceLock::new();
@@ -924,6 +930,12 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
                 o.dropped = d.dropped;
                 d.tuning
             }
+            Err(file::Damage::Newer) => {
+                // A newer build's file: left as it is (no marker judged or written, nothing
+                // saved), and the tuning off for this run (review waves 0-2, mod.rs:895).
+                o.damage = Some(file::Damage::Newer);
+                return (Run::new(dir.to_owned(), true, Tuning::default(), id, Mode::Off), o);
+            }
             Err(damage) => {
                 o.damage = Some(damage);
                 if !read_only {
@@ -1021,8 +1033,11 @@ pub(crate) fn open(card: Card) {
     let word = (crate::new_work::shader_opt_bits() >> 54 & 3) as u8;
     let game = GAME.get().copied().unwrap_or([0; 32]);
     let id = carry::Identity { card, game, translator: if tune_on || const_on { translator_identity() } else { [0; 32] }, knobs_version: KNOBS_VERSION };
-    let why = crate::new_work::why(Part::Tune).words();
-    let Some(r) = open_with(DIR.get().cloned(), id, tune_on, const_on, word) else {
+    let why = if known_vendor(card.vendor) { crate::new_work::why(Part::Tune).words() } else { "not an AMD or NVIDIA card" };
+    let opened = open_with(DIR.get().cloned(), id, tune_on, const_on, word);
+    // Event 860's mode bits say the mode the tuning runs in (review waves 0-2, mod.rs:934).
+    crate::new_work::lower_tune_mode(opened.as_ref().map_or(Mode::Off, |r| r.mode) as u8);
+    let Some(r) = opened else {
         tracing::info!(card = %format!("{:04x}", card.vendor), "self-tuning shaders (CMAC_TUNE): off ({why}); nothing read or written");
         if bb::running() {
             bb::set_meta("shader.tune", &format!("off ({why})"));
@@ -1032,7 +1047,7 @@ pub(crate) fn open(card: Card) {
         }
         return;
     };
-    if r.mode == Mode::Off && tune_on {
+    if r.mode == Mode::Off && tune_on && r.t.header.flags & file::FLAG_OFF_AFTER_BAD_ENDS != 0 {
         crate::new_work::turn_off(Part::Tune, Why::OffAfterCrashes);
     }
     let v = &r.t.variants;
@@ -1061,7 +1076,9 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
     MODE.store(Mode::Off as u8, Relaxed);
     ARMED.store(0, Relaxed);
     ACTIVE.store(0, Relaxed);
-    if !(tune_on || const_on) {
+    // Another card maker than AMD or NVIDIA: off, nothing read (design-b5b6b8 §4.1
+    // `Off(OtherVendor)`; review waves 0-2, mod.rs:955).
+    if !(tune_on || const_on) || !known_vendor(id.card.vendor) {
         return None;
     }
     let Some((dir, read_only)) = dir else {
@@ -1069,8 +1086,10 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
         return None;
     };
     let (r, o) = open_in(&dir, read_only, id, tune_on, const_on, word);
-    if let Some(d) = o.damage {
-        tracing::warn!("self-tuning shaders: tuning.bin {}; kept aside as {BAD}, started empty", d.words());
+    match o.damage {
+        Some(file::Damage::Newer) => tracing::warn!("self-tuning shaders: tuning.bin is a newer build's; left as it is, off for this run"),
+        Some(d) => tracing::warn!("self-tuning shaders: tuning.bin {}; kept aside as {BAD}, started empty", d.words()),
+        None => {}
     }
     if o.write_failed {
         tracing::warn!("self-tuning shaders: {} could not be written; only saved choices are used this run", dir.display());
@@ -1104,7 +1123,11 @@ fn safety_events(r: &Run, o: &Opened) {
     };
     let mut any = false;
     if let Some(d) = o.damage {
-        send(ev::TuningSafety { what: 4, ..base }, Some(d.words()));
+        send(ev::TuningSafety { what: if d == file::Damage::Newer { 10 } else { 4 }, ..base }, Some(d.words()));
+        any = true;
+    }
+    if o.write_failed {
+        send(ev::TuningSafety { what: 9, ..base }, None);
         any = true;
     }
     if o.dropped > 0 {
@@ -1425,6 +1448,12 @@ pub(crate) fn second(fps: f64, gpu_ms: f64, draws: f64) {
             tracing::warn!("self-tuning shaders: the end marker could not be written; no more tuning this run");
             r.mode = Mode::Saved;
             MODE.store(Mode::Saved as u8, Relaxed);
+            crate::new_work::lower_tune_mode(Mode::Saved as u8);
+            if bb::running() {
+                let e = ev::TuningSafety { what: 9, unclean_in_row: r.t.header.bad_ends.min(15), nvidia: r.nvidia(), identity: r.id.hash64(), program: p, ..Default::default() };
+                let (aux, words) = e.event();
+                bb::event_raw(ev::TuningSafety::KIND as u16, aux, bb::StrId::NONE, words, Some("the end marker could not be written mid-run"));
+            }
         }
     }
     ACTIVE.store(if e.work && Mode::of(MODE.load(Relaxed)).works() { ARMED.load(Relaxed) } else { 0 }, Relaxed);
@@ -1921,6 +1950,38 @@ mod tests {
         assert_eq!(r.hot_list(), [1, 2]);
         r.run += 1;
         assert_eq!(r.hot_list(), [2], "stale after {HOT_STALE_RUNS} runs unnamed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:955: on another card maker the tuning is off and touches
+    /// nothing, whatever the switches say.
+    #[test]
+    fn another_card_maker_reads_and_writes_nothing() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("othervendor");
+        let other = carry::Identity { card: Card { vendor: 0x8086, device: 0x56a0, ..Card::default() }, ..amd() };
+        assert!(open_with(Some((dir.clone(), false)), other, true, true, 2).is_none());
+        assert_eq!(mode(), Mode::Off);
+        assert!(!dir.exists());
+    }
+
+    /// Review waves 0-2, mod.rs:895: a newer build's file is left as it is and the tuning is
+    /// off for the run; an older version is still damage.
+    #[test]
+    fn a_newer_builds_file_is_left_as_it_is() {
+        let dir = temp("newer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = file::encode(&Tuning::default());
+        bytes[8] = 2;
+        std::fs::write(dir.join(TUNING), &bytes).unwrap();
+        let marker = live::Marker { state: End::Live, run: 3, pid: 9, started: 5, entries: Vec::new() };
+        live::write(&dir, &marker).unwrap();
+        let (mut r, o) = open_in(&dir, false, amd(), true, false, 2);
+        assert_eq!((o.damage, r.mode), (Some(file::Damage::Newer), Mode::Off));
+        assert!(r.finish().is_none());
+        assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), bytes, "left as it is");
+        assert!(!dir.join(BAD).exists());
+        assert_eq!(live::read(&dir), Some(marker), "its marker too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
