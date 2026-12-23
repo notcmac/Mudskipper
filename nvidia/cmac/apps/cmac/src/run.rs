@@ -1407,7 +1407,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 74] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 70] = [
         // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
         // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
         ("dlss_int8", "CMAC_DLSS_INT8", |v| {
@@ -1528,13 +1528,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "large" => Some("large"),
             _ => None,
         }),
-        // "New engine features" (2026-12-22): the four group rows, which `settings::groups::apply` below
-        // reads, and rows of single switches. A row kept in the file was set by hand, its
-        // default too: it is a variable then, so that a group that is off leaves it alone.
-        ("new_speed_work", "CMAC_NEW_SPEED_WORK", |v| (v == "0").then_some("0")),
-        ("new_picture_work", "CMAC_NEW_PICTURE_WORK", |v| (v == "0").then_some("0")),
-        ("new_streaming_work", "CMAC_NEW_STREAMING_WORK", |v| (v == "0").then_some("0")),
-        ("newest_speed_work", "CMAC_NEWEST_SPEED_WORK", |v| (v == "0").then_some("0")),
+        // What is new in the engine (2026-12-22), rows of single switches. A row kept in the
+        // file was set by hand, its default too: it is a variable then, so that a group that is
+        // off (`settings::groups::apply` below) leaves it alone. (The groups themselves are no
+        // rows since 2026-12-23: a line an older version left for one is not read.)
         ("texture_sharpness", "CMAC_SECONDARY_MIP_BIAS", |v| ["sharp", "soft", "off"].into_iter().find(|k| *k == v)),
         ("full_reflections", "CMAC_FULL_REFLECTIONS", |v| (v == "1").then_some("1")),
         ("driver_background", "CMAC_D3D12_BG_MODE", |v| ["no-work", "no-profiling"].into_iter().find(|k| *k == v)),

@@ -208,7 +208,7 @@ const ICON_RESOURCE: usize = 1;
 // The dusk violet-plum palette is the kit's (`kit.rs`) since the launcher
 // rework (2026-12-10): the same colours for every page. (The night's own
 // fill under a frame went with the kept ground, 2026-12-11: `render`.)
-use kit::{AMBER, DIM, FIELD as FIELD_RGB, INK, ROSE, SUBTEXT, TEAL};
+use kit::{AMBER, DIM, FIELD as FIELD_RGB, INK, ROSE, TEAL};
 
 /// The launcher's pages (2026-12-10, the launcher rework).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -229,12 +229,13 @@ enum Page {
     /// user: "remove componets options"): the bottom bar's Engine and
     /// upscaler chips open it, where their files are missing.
     Runtimes,
-    /// Graphics, Performance, Game & tools and Console, as sub-tabs
-    /// (`settings.rs`).
+    /// Every setting, by topic (`settings.rs`).
     Settings,
-    // (The Console, a page of its own with a tab, is a Settings sub-tab
-    // since 2026-12-11, the user: "console move to settings as a tab next to
-    // games and tools": `Tab::Console`.)
+    /// What the game and the launcher print (`page_console.rs`): not a tab,
+    /// Home's Console button opens it (2026-12-23, the owner: "instead of
+    /// having console there, can we put console like somewhere on the home
+    /// screen"; a Settings sub-tab from 2026-12-11 until then).
+    Console,
     /// Info (`page_info.rs`): not a tab, the left panel's button opens it.
     Info,
 }
@@ -245,10 +246,11 @@ impl Page {
     const TABS: [Page; 7] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Settings];
     /// Every page (for the tests and pictures).
     #[cfg(test)]
-    const ALL: [Page; 9] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Runtimes, Page::Settings, Page::Info];
+    const ALL: [Page; 10] =
+        [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Runtimes, Page::Settings, Page::Console, Page::Info];
 
-    /// The tab before this one, round the end. (Info is no tab: the window
-    /// asks for the page that was open before it.)
+    /// The tab before this one, round the end. (Info and the Console are no
+    /// tabs: the window asks for the last tab open before them, [`Trail::tab`].)
     fn prev(self) -> Page {
         let i = Self::TABS.iter().position(|&p| p == self).unwrap_or(0);
         Self::TABS[(i + Self::TABS.len() - 1) % Self::TABS.len()]
@@ -269,9 +271,59 @@ impl Page {
             Page::Benchmark => "launcher.nav.benchmark",
             Page::Checks => "launcher.nav.checks",
             Page::Settings => "launcher.nav.settings",
+            Page::Console => "launcher.nav.console",
             Page::Info => "launcher.nav.info",
             Page::Runtimes => "launcher.nav.runtimes",
         }
+    }
+}
+
+/// The pages behind the open one and, after a step back, ahead of it
+/// (2026-12-23, the owner: "make sure like back buttons on your mouse work
+/// between going through pages, and that we have back buttons on all the
+/// screens"), as a browser keeps them.
+#[derive(Default)]
+struct Trail {
+    behind: Vec<Page>,
+    ahead: Vec<Page>,
+}
+
+impl Trail {
+    /// The most pages kept behind.
+    const MOST: usize = 32;
+
+    /// Another page is opened from `page`.
+    fn leave(&mut self, page: Page) {
+        self.behind.push(page);
+        if self.behind.len() > Self::MOST {
+            self.behind.remove(0);
+        }
+        self.ahead.clear();
+    }
+
+    /// The page a step back from `page` leads to: the one before it, else
+    /// Home; none on Home with nothing before it.
+    fn back(&mut self, page: Page) -> Option<Page> {
+        let to = self.behind.pop().or((page != Page::Home).then_some(Page::Home))?;
+        self.ahead.push(page);
+        Some(to)
+    }
+
+    /// The page a step back was taken from, again.
+    fn forward(&mut self, page: Page) -> Option<Page> {
+        let to = self.ahead.pop()?;
+        self.behind.push(page);
+        Some(to)
+    }
+
+    /// The tab open last, `page` itself where it is one.
+    fn tab(&self, page: Page) -> Page {
+        std::iter::once(page).chain(self.behind.iter().rev().copied()).find(|p| Page::TABS.contains(p)).unwrap_or(Page::Home)
+    }
+
+    /// Whether there is anywhere to go back to from `page`.
+    fn leads_back(&self, page: Page) -> bool {
+        page != Page::Home || !self.behind.is_empty()
     }
 }
 
@@ -306,12 +358,12 @@ enum Own {
     NextRun,
     /// The left panel's handle: slides it in or out (2026-12-12).
     Panel,
+    /// The top bar's arrow: one step back (2026-12-23, [`go_back`]).
+    Back,
     /// A scroll view's thumb, to drag ([`kit::Ui::scroll_end`]).
     Thumb(&'static str),
-    /// A sub-tab of the Settings page.
+    /// A tab of the Settings page.
     SubTab(Tab),
-    /// A Settings row's name and text: opens or closes its full help.
-    Expand(What),
     /// A row's switch.
     Toggle(What),
     /// A stepper's arrow: back where `true`, else forward. (The right
@@ -325,39 +377,35 @@ enum Own {
     Field(i32),
 }
 
-/// The Settings page's sub-tabs (2026-12-10, the launcher rework: they were
-/// three of the five tabs along the top). Since 2026-12-18 each stands
-/// for groups of the grouped page (`settings::groups_of`); Controller and
-/// Tools are no shortcut's yet.
+/// The Settings page's tabs (2026-12-23, after vodka's Settings page, one
+/// topic open at a time with the whole page for it): each stands for groups
+/// of the catalog (`settings::groups_of`). (Sub-tabs of other names from
+/// 2026-12-10; all the groups down one page, opening and closing, from
+/// 2026-12-18.)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
 enum Tab {
-    Graphics,
+    Upscaling,
+    Quality,
+    Display,
     Controller,
-    Performance,
-    Tools,
-    /// What the game and the launcher's jobs print (`page_console.rs`), with
-    /// Open logs folder and Bug report: after Game & tools since 2026-12-11
-    /// (the user: "console move to settings as a tab next to games and
-    /// tools"; a page with its own tab before).
-    Console,
+    Game,
+    Launcher,
+    Advanced,
 }
 
 impl Tab {
-    // 2026-12-17. Console opens from the Advanced pane. (The strip of
-    // sub-tabs went with the grouped page, 2026-12-18.)
-    #[cfg(test)]
-    const ALL: [Tab; 5] = [Tab::Graphics, Tab::Controller, Tab::Tools, Tab::Performance, Tab::Console];
+    const ALL: [Tab; 7] = [Tab::Upscaling, Tab::Quality, Tab::Display, Tab::Controller, Tab::Game, Tab::Launcher, Tab::Advanced];
 
-    /// Its name on the strip (a catalog key).
+    /// Its name (a catalog key).
     fn name(self) -> &'static str {
         match self {
-            Tab::Graphics => "launcher.settings.tab.graphics",
+            Tab::Upscaling => "look.tab.upscaling",
+            Tab::Quality => "look.tab.quality",
+            Tab::Display => "look.tab.display",
             Tab::Controller => "look.section.pad",
-            Tab::Performance => "launcher.hub.advanced",
-            Tab::Tools => "launcher.hub.launcher",
-            // (The page's own name, as on its old tab.)
-            Tab::Console => "launcher.nav.console",
+            Tab::Game => "launcher.ready.game",
+            Tab::Launcher => "launcher.hub.launcher",
+            Tab::Advanced => "launcher.hub.advanced",
         }
     }
 }
@@ -513,8 +561,9 @@ struct State {
     choices: Choices,
     /// The open page (2026-12-10, the launcher rework).
     page: Page,
-    /// The page that was open before Info: Esc goes back to it.
-    before: Page,
+    /// The pages before it, for a step back (2026-12-23; the page before
+    /// Info alone until then).
+    trail: Trail,
     // (Whether the engine was in place, for the bottom bar's "Engine", was
     // kept here until 2026-12-10, the shell's joins: the chip now follows
     // the Components page's engine row, `runtimes::level_of`.)
@@ -522,11 +571,8 @@ struct State {
     /// thing, for the pictures.
     #[cfg(test)]
     sample: Option<Sample>,
-    /// The Settings page's open sub-tab.
+    /// The Settings page's open tab.
     tab: Tab,
-    /// The Settings row whose full help is open (a click on its name opens
-    /// and closes it; 2026-12-10: in place of the inspector beside the rows).
-    expanded: Option<What>,
     /// Where the three text boxes stand in this paint, by their place in
     /// [`EDITS`]; `None` where one is not to be seen. Filled while the
     /// Settings page is drawn, read after the paint ([`place_edits`]).
@@ -1633,35 +1679,6 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     rows
 }
 
-fn cache_summary(health: CacheHealth) -> (String, u32) {
-    match health {
-        CacheHealth::Checking => (t("launcher.cache.checking").into(), SUBTEXT),
-        CacheHealth::Cold => (t("launcher.cache.cold").into(), AMBER),
-        // The driver's cache lost since the last warm (S1.3b, 2026-12-06):
-        // why everything is to make again, how many and about how long, at
-        // the rate the compile question uses.
-        CacheHealth::NeedsWork(c) if c.driver_cache_lost && c.shaders_fresh => {
-            let rate = home().map_or_else(|_| 1.0, |h| compile::rate(&h, compile::Engine::Cmac).0);
-            let minutes = compile::minutes(c.known_missing as u64, rate).ceil().max(1.0) as u64;
-            (tf("launcher.cache.driver_lost", &[&fmt_num(c.known_missing), &minutes.to_string()]), AMBER)
-        }
-        CacheHealth::NeedsWork(c) => match (!c.shaders_fresh, c.used_missing > 0) {
-            (true, true) => (tf("launcher.cache.stale_and_cold", &[&fmt_num(c.used_missing)]), AMBER),
-            (true, false) => (t("launcher.cache.stale").into(), AMBER),
-            (false, true) => (tf("launcher.cache.to_warm", &[&fmt_num(c.used_missing), &fmt_num(c.used_total)]), AMBER),
-            (false, false) => (t("launcher.cache.up_to_date").into(), TEAL),
-        },
-        CacheHealth::Warm(c) => {
-            if c.used_total > 0 {
-                (tf("launcher.cache.warm", &[&fmt_num(c.used_total)]), TEAL)
-            } else {
-                (tf("launcher.cache.shaders", &[&fmt_num(c.shaders_count)]), TEAL)
-            }
-        }
-    }
-}
-
-
 /// The engine, as Home says it under the name: one for every card since
 /// 2026-12-22.
 fn engine_tag() -> &'static str {
@@ -1768,12 +1785,14 @@ fn logo() -> usize {
     assets().logo
 }
 
-/// Opens the Settings page at a sub-tab: `Tab::Graphics`,
-/// `Tab::Performance` or `Tab::Tools`. Takes the window: for `click`.
-// (For the Home page's quiet "Change".)
-#[allow(dead_code)]
+/// Opens the Settings page at a tab, with the whole of it to be seen: no
+/// search and no filter left on. Takes the window: for `click`.
 fn open_settings(window: HWND, tab: Tab) {
-    with(|s| s.tab = tab);
+    settings::whole(window);
+    if with(|s| std::mem::replace(&mut s.tab, tab) != tab).unwrap_or(false) {
+        kit::scroll_to(settings::ROWS, 0);
+        kit_tables().restart(settings::tab_key(), 0.0, now_ms());
+    }
     switch_page(window, Page::Settings);
     again(window);
 }
@@ -1945,8 +1964,11 @@ fn draw_over(ui: &mut Ui, s: &State) {
         Page::Checks => page_checks::draw(ui, area, &s.choices),
         // (Components fold into Ready Check, 2026-12-18.)
         Page::Runtimes => page_checks::draw(ui, area, &s.choices),
-        // (The Console is drawn by Settings, as its tab, since 2026-12-11.)
         Page::Info => page_info::draw(ui, area, &s.choices),
+        Page::Console => {
+            let inner = ui.page_header(area, t("launcher.nav.console"), t("launcher.console.subtitle"));
+            page_console::draw(ui, inner, &s.choices);
+        }
         Page::Settings => settings::draw(ui, area, s),
     }
     ui.unbound();
@@ -2501,9 +2523,53 @@ fn place_edits(window: HWND) {
     }
 }
 
-/// Opens `page`: it slides and fades in ([`draw`]). Info remembers the page
-/// it was opened from, for Esc.
+/// Opens `page`; the one left stands behind it for a step back.
 fn switch_page(window: HWND, page: Page) {
+    show_page(window, page, true);
+}
+
+/// One step back (2026-12-23): the mouse's back button, a keyboard's
+/// browser-back key and the arrow in the top bar. An open menu goes first,
+/// then what the page itself has open, then the page. It never closes the
+/// window.
+fn go_back(window: HWND) {
+    if play_menu::is_open() {
+        close_play_menu();
+        return again(window);
+    }
+    if setup::open() {
+        setup::back(window);
+        return again(window);
+    }
+    let Some(page) = with(|s| s.page) else { return };
+    let inside = match page {
+        Page::Achievements => page_achievements::back(),
+        Page::Benchmark => page_benchmark::back(),
+        Page::Settings => settings::menu_away(),
+        _ => false,
+    };
+    if inside {
+        return again(window);
+    }
+    if let Some(to) = with(|s| s.trail.back(page)).flatten() {
+        show_page(window, to, false);
+    }
+}
+
+/// The page a step back was taken from, again: the mouse's forward button.
+fn go_forward(window: HWND) {
+    if play_menu::is_open() || setup::open() {
+        return;
+    }
+    if let Some(to) = with(|s| s.trail.forward(s.page)).flatten() {
+        show_page(window, to, false);
+    }
+}
+
+/// Opens `page`: it slides and fades in ([`draw`]). `kept`: the page left
+/// goes behind it ([`Trail::leave`]); not where a step along the trail
+/// opened it.
+fn show_page(window: HWND, page: Page, kept: bool) {
     // 2026-12-18: the Components page folds into Ready Check; opening it
     // (a bottom chip) opens Ready Check at its components.
     let page = if page == Page::Runtimes {
@@ -2526,8 +2592,8 @@ fn switch_page(window: HWND, page: Page) {
     controls::clear();
     let changed = with(|s| {
         s.page != page && {
-            if page == Page::Info {
-                s.before = s.page;
+            if kept {
+                s.trail.leave(s.page);
             }
             s.page = page;
             true
@@ -2559,7 +2625,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 setup::click(window, id);
                 return again(window);
             }
-            let Some((page, tab, c)) = with(|s| (s.page, s.tab, s.choices.clone())) else { return };
+            let Some((page, c)) = with(|s| (s.page, s.choices.clone())) else { return };
             match page {
                 Page::Home => page_home::click(window, id, &c),
                 Page::Saves | Page::Mods => {}
@@ -2568,9 +2634,8 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 Page::Checks => page_checks::click(window, id, &c),
                 Page::Runtimes => page_checks::click(window, id, &c),
                 Page::Info => page_info::click(window, id, &c),
-                // The Console tab's own buttons (2026-12-11: the Console is a
-                // Settings tab); the other tabs' are the window's own.
-                Page::Settings if tab == Tab::Console => page_console::click(window, id, &c),
+                Page::Console => page_console::click(window, id, &c),
+                // (Its buttons are the window's own.)
                 Page::Settings => {}
             }
             return again(window);
@@ -2585,20 +2650,11 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         Own::Hub(action) => hub::act(window, action),
         Own::Answer(id) => ask::pressed(window, id),
         Own::SubTab(tab) => {
-            // 2026-12-17. Home's shader shortcut opens the Advanced pane.
-            if with(|s| s.page != Page::Settings).unwrap_or(false) {
-                return open_settings(window, tab);
-            }
-            if with(|s| std::mem::replace(&mut s.tab, tab) != tab).unwrap_or(false) {
-                kit_tables().restart(settings::tab_key(), 0.0, now_ms());
-                // SAFETY: the keys go back to the window from a text box.
-                unsafe { SetFocus(window) };
-            }
+            open_settings(window, tab);
+            // SAFETY: the keys go back to the window from a text box.
+            unsafe { SetFocus(window) };
         }
-        // A row's name and text: its full help opens, or closes again.
-        Own::Expand(what) => {
-            with(|s| s.expanded = (s.expanded != Some(what)).then_some(what));
-        }
+        Own::Back => go_back(window),
         Own::Toggle(what) => {
             if with(|s| usable(what, &s.choices, s.progress.is_some())).unwrap_or(false) {
                 // (The saves choice: one at a time, the import with its
@@ -2708,7 +2764,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         }
         Own::Discord => act(window, What::Discord),
         // (2026-12-11: "Next run" is the left panel's.)
-        Own::NextRun => open_settings(window, Tab::Graphics),
+        Own::NextRun => open_settings(window, Tab::Upscaling),
         // The left panel slides in or out (2026-12-12).
         Own::Panel => {
             with(|s| s.panel = !s.panel);
@@ -4055,7 +4111,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 again(window);
                 return 0;
             }
-            let Some((page, tab)) = with(|s| (s.page, s.tab)) else { return 0 };
+            let Some(page) = with(|s| s.page) else { return 0 };
             if by == 0 {
                 return 0;
             }
@@ -4066,8 +4122,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     Page::Checks => page_checks::wheel(by),
                     Page::Runtimes => page_checks::wheel(by),
                     Page::Info => page_info::wheel(by),
-                    // (The Console as a Settings tab, 2026-12-11.)
-                    Page::Settings if tab == Tab::Console => page_console::wheel(by),
+                    Page::Console => page_console::wheel(by),
                     Page::Settings => false,
                 };
             if !taken {
@@ -4164,20 +4219,43 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_KEYDOWN if w == usize::from(VK_ESCAPE) => {
-            // From Info back to the page before it; back to Home from any
-            // other page; on Home it closes.
-            match with(|s| (s.page, s.before)).unwrap_or((Page::Home, Page::Home)) {
+            // From Info and the Console back to the page before them; back to
+            // Home from any other page; on Home it closes.
+            match with(|s| s.page).unwrap_or(Page::Home) {
                 // SAFETY: a message to our window.
-                (Page::Home, _) => unsafe {
+                Page::Home => unsafe {
                     PostMessageW(window, WM_CLOSE, 0, 0);
                 },
-                (Page::Info, before) => switch_page(window, before),
-                (Page::Runtimes, _) => switch_page(window, Page::Checks),
-                (Page::Achievements, _) if page_achievements::back() => again(window),
-                (Page::Benchmark, _) if page_benchmark::back() => again(window),
+                Page::Info | Page::Console => go_back(window),
+                Page::Runtimes => switch_page(window, Page::Checks),
+                Page::Achievements if page_achievements::back() => again(window),
+                Page::Benchmark if page_benchmark::back() => again(window),
                 _ => switch_page(window, Page::Home),
             }
             0
+        }
+        // The mouse's back and forward buttons (2026-12-23), as a browser
+        // takes them. (Not passed on: Windows would make the message below of
+        // it as well.) Over a text box, and from a keyboard's own keys for
+        // them, they come as that message.
+        WM_XBUTTONUP | WM_APPCOMMAND => {
+            let (back, forward) = if message == WM_XBUTTONUP {
+                let button = (w >> 16) as u16;
+                (button == XBUTTON1, button == XBUTTON2)
+            } else {
+                // (The top four bits say which device it came from.)
+                let command = (l >> 16) as u32 & 0x0fff;
+                (command == BROWSER_BACKWARD, command == BROWSER_FORWARD)
+            };
+            if !back && !forward {
+                // SAFETY: as the system called us.
+                return unsafe { DefWindowProcW(window, message, w, l) };
+            }
+            // (Nothing behind a box that asks, nor while the opening is black.)
+            if !ask::modal() && OPENING.load(Ordering::Relaxed) == OPEN_IN {
+                if back { go_back(window) } else { go_forward(window) }
+            }
+            1
         }
         // Q and E, and Ctrl+Tab with or without Shift, move between the
         // pages (2026-12-10: the pages, where the five tabs were).
@@ -4192,9 +4270,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             } else {
                 w == usize::from(b'Q')
             };
-            // (From Info, which is no tab, they go on from the page that was
-            // open before it.)
-            let at = with(|s| if s.page == Page::Info { s.before } else { s.page });
+            // (From Info and the Console, which are no tabs, they go on from
+            // the tab that was open before.)
+            let at = with(|s| s.trail.tab(s.page));
             if let Some(cur) = at {
                 switch_page(window, if back { cur.prev() } else { cur.next() });
             }
@@ -4258,8 +4336,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     // its last lines and what went wrong in red under them
                     // (2026-12-10, the shell's joins).
                     if play {
-                        // (Settings' Console tab since 2026-12-11.)
-                        open_settings(window, Tab::Console);
+                        switch_page(window, Page::Console);
                     }
                     // What went wrong, in plain words with its fix, where the run's output says.
                     if !(play && explain_failure(window, code)) {
@@ -4407,7 +4484,7 @@ fn edit_hint(id: i32) -> &'static str {
     match id {
         EXE => t("launcher.browse.hint"),
         EXTRA => "MUD_NAME=value; MUD_OTHER=value",
-        SEARCH => "Search settings",
+        SEARCH => t("look.sheet.find"),
         _ => t("launcher.target.hint"),
     }
 }
@@ -4415,6 +4492,9 @@ fn edit_hint(id: i32) -> &'static str {
 /// The text boxes' text size, the boxes' and the page's own under them
 /// ([`settings::field`]).
 const EDIT_SIZE: i32 = 14;
+/// `APPCOMMAND_BROWSER_BACKWARD` and `_FORWARD` (winuser.h), of `WM_APPCOMMAND`.
+const BROWSER_BACKWARD: u32 = 1;
+const BROWSER_FORWARD: u32 = 2;
 /// `EM_SETMARGINS` (winuser.h): a text box's left and right margins.
 const EM_SETMARGINS: u32 = 0x00d3;
 
@@ -4472,11 +4552,10 @@ pub(super) fn run() -> Result<()> {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
         choices: first.clone(),
         page: Page::Home,
-        before: Page::Home,
+        trail: Trail::default(),
         #[cfg(test)]
         sample: None,
-        tab: Tab::Graphics,
-        expanded: None,
+        tab: Tab::Upscaling,
         edits: std::cell::Cell::new([None; 4]),
         status: ready.to_owned(),
         cache: CacheHealth::Checking,
@@ -5070,12 +5149,43 @@ mod tests {
         }
     }
 
+    /// A step back goes the way the pages were opened and, taken back, the
+    /// same way again; it ends on Home; another page opened from there
+    /// forgets what lay ahead; Q and E go on from the last tab.
+    #[test]
+    fn a_step_back_goes_the_way_the_pages_were_opened() {
+        let (mut trail, mut page) = (Trail::default(), Page::Home);
+        assert!(!trail.leads_back(page) && trail.back(page).is_none(), "nowhere to go back to at the start");
+        for to in [Page::Settings, Page::Checks, Page::Info] {
+            trail.leave(page);
+            page = to;
+        }
+        assert_eq!(trail.tab(page), Page::Checks, "Info is no tab");
+        for to in [Page::Checks, Page::Settings, Page::Home] {
+            assert!(trail.leads_back(page));
+            page = trail.back(page).unwrap();
+            assert_eq!(page, to);
+        }
+        assert!(trail.back(page).is_none());
+        page = trail.forward(page).unwrap();
+        assert_eq!(page, Page::Settings);
+        trail.leave(page);
+        page = Page::Console;
+        assert!(trail.forward(page).is_none(), "another page was opened");
+        assert_eq!((trail.tab(page), trail.back(page)), (Page::Settings, Some(Page::Settings)));
+        for _ in 0..100 {
+            trail.leave(Page::Mods);
+        }
+        assert!(trail.behind.len() <= Trail::MOST);
+        // (A page opened with nothing before it: Home.)
+        assert_eq!(Trail::default().back(Page::Console), Some(Page::Home));
+    }
+
     /// The Settings rows' controls (switches, choices, steppers, buttons,
-    /// text boxes) of a paint lie clear of each other, and no row's name
-    /// (which opens its help) lies over a control.
+    /// text boxes) of a paint lie clear of each other.
     fn controls_lie_clear(tables: &Tables, name: &str) {
         let control = |hit: &Hit| matches!(hit, Hit::Own(Own::Toggle(_) | Own::Step(..) | Own::Pick(..) | Own::Do(_) | Own::Field(_) | Own::Hub(_)));
-        let regions: Vec<&kit::Region> = tables.regions().iter().filter(|r| control(&r.hit) || matches!(r.hit, Hit::Own(Own::Expand(_)))).collect();
+        let regions: Vec<&kit::Region> = tables.regions().iter().filter(|r| control(&r.hit)).collect();
         assert!(regions.iter().any(|r| control(&r.hit)), "{name}: no control at all");
         for (n, a) in regions.iter().enumerate() {
             for b in &regions[n + 1..] {
@@ -5121,10 +5231,9 @@ mod tests {
         State {
             choices: c,
             page,
-            before: Page::Home,
+            trail: Trail::default(),
             sample: Some(Sample { checks: good, runtimes: good, rows: [Some(super::super::runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 5070 Ti", vram: "16" }),
-            tab: Tab::Graphics,
-            expanded: None,
+            tab: Tab::Upscaling,
             edits: std::cell::Cell::new([None; 4]),
             status: t("launcher.status.ready").into(),
             cache: CacheHealth::Checking,
@@ -5425,10 +5534,9 @@ mod tests {
         let state_of = |c: &Choices, page: Page| State {
             choices: c.clone(),
             page,
-            before: Page::Home,
+            trail: Trail::default(),
             sample: sample_of(c, good, good, green),
-            tab: Tab::Graphics,
-            expanded: None,
+            tab: Tab::Upscaling,
             edits: std::cell::Cell::new([None; 4]),
             // (In the display language, as the window starts with it: the
             // English word showed beside the bar's line in the German
@@ -5484,7 +5592,7 @@ mod tests {
             for (n, skin) in skin::ALL.iter().enumerate() {
                 skin::set(n);
                 shot(&format!("{prefix}-skin-{}-home", skin.id), &state_of(c, Page::Home));
-                let tools = State { tab: Tab::Tools, ..state_of(c, Page::Settings) };
+                let tools = State { tab: Tab::Launcher, ..state_of(c, Page::Settings) };
                 shot(&format!("{prefix}-skin-{}-settings", skin.id), &tools);
             }
             skin::set(0);
@@ -5536,10 +5644,7 @@ mod tests {
                 assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Page(_))), "{prefix} achievements {n}");
             }
             page_achievements::sample(0);
-            // The Console, Settings' tab since 2026-12-11, with a run, then
-            // read further up a long run: Auto-scroll off, and its button
-            // back to the newest line (2026-12-10). Open logs folder and Bug
-            // report are in its toolbar.
+
             // The left panel slid out, as at the start (2026-12-12): the page
             // has the whole width, the handle stands at the left edge, and
             // Your PC and Next run are gone until it is slid in.
@@ -5557,7 +5662,10 @@ mod tests {
             // Slid in, the handle stands on the panel's edge.
             let tables = shot(&format!("{prefix}-home-panel-in"), &state_of(c, Page::Home));
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Panel) && r.at[0] == SIDE_W), "{prefix}: the handle on the edge");
-            let console = State { tab: Tab::Console, ..state_of(c, Page::Settings) };
+            // The Console with a run, then read further up a long run:
+            // Auto-scroll off, and its button back to the newest line
+            // (2026-12-10). Open logs folder and Bug report are in its toolbar.
+            let console = state_of(c, Page::Console);
             let tables = shot(&format!("{prefix}-console-1"), &console);
             // (And Copy diagnostics, 7, since 2026-12-22.)
             for id in [4, 6, 7] {
@@ -5674,55 +5782,55 @@ mod tests {
             ask::toasts_for_test(&[]);
             assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Answer(_)))), "the toast is there");
         }
-        // The Settings page (2026-12-18, the launcher revamp): for an NVIDIA
-        // RTX card (cmac) and an AMD card (Mudskipper's engine), every group
-        // closed, each open on its own (from the top and at its end), a
-        // search, the settings changed, the profile menu, and the console.
-        use settings::Group;
+        // The Settings page (2026-12-23, after vodka's): for an NVIDIA RTX
+        // card and an AMD card, every tab from the top and at its end, a
+        // search, the settings changed and the profile menu.
+        use settings::Id;
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
-            let cmac = true;
             let state = state_of(c, Page::Settings);
-            settings::look_as(&[], "", false, false);
-            let name = format!("{prefix}-settings");
-            let tables = shot(&name, &state);
-            controls_lie_clear(&tables, &name);
-            // (The first groups at once; the rest below the fold.)
-            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Open(Group::Upscaling))))), "{name}");
-            assert!(state.edits.get()[3].is_some(), "{name}: the search box");
-            assert!(state.edits.get()[0].is_none(), "{name}: no folder field");
-            for g in Group::ALL {
-                if g == Group::Experimental && !cmac {
-                    continue;
-                }
-                settings::look_as(&[g], "", false, false);
-                kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
-                let name = format!("{prefix}-settings-{g:?}").to_ascii_lowercase();
-                // (Once to open it, which scrolls it up where it is low.)
+            settings::look_as("", false, false, None);
+            kit::scroll_to(settings::ROWS, 0);
+            for tab in Tab::ALL {
+                settings::look_as("", false, false, None);
+                let state = State { tab, panel: false, ..state_of(c, Page::Settings) };
+                let name = format!("{prefix}-settings-{tab:?}").to_ascii_lowercase();
                 let mut tables = shot(&name, &state);
-                picture(&name, &mut tables, |ui| draw(ui, &state));
                 controls_lie_clear(&tables, &name);
-                // Every row of the window's own in it opens its help.
-                let first = settings::items(Tab::Graphics, c, cmac).into_iter().next();
-                if g == Group::Upscaling
-                    && let Some(settings::Item::Row(what)) = first
-                {
-                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Expand(what))), "{name}: its first row");
+                assert!(state.edits.get()[3].is_some(), "{name}: the search box");
+                for other in Tab::ALL {
+                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
                 }
-                kit::scroll_to(settings::scroll_key(Tab::Graphics), 100_000);
+                // (Its first setting stands high on the page.)
+                let first = tables.regions().iter().filter(|r| r.at[1] > 200 && r.at[0] < 800 && r.at[1] < bottom_y()).map(|r| r.at[1]).min();
+                assert!(first.is_some_and(|y| y < 260), "{name}: {first:?}");
+                kit::scroll_to(settings::ROWS, 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                 controls_lie_clear(&tables, &name);
+                kit::scroll_to(settings::ROWS, 0);
             }
-            settings::look_as(&[Group::Upscaling], "", false, false);
-            kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
-            let open = State { expanded: Some(What::Fsr), ..state_of(c, Page::Settings) };
-            shot(&format!("{prefix}-settings-open"), &open);
-            // A search: the groups with a match, open.
-            settings::look_as(&[], "frame", false, false);
+            // With the left panel slid in: the narrowest the page gets.
+            settings::look_as("", false, false, Some(Id::Row(What::Fsr)));
+            let name = format!("{prefix}-settings-narrow");
+            controls_lie_clear(&shot(&name, &state), &name);
+            // Every output size open under its setting.
+            settings::look_as("", false, false, Some(Id::Row(What::Output)));
+            let name = format!("{prefix}-settings-sizes");
+            controls_lie_clear(&shot(&name, &State { tab: Tab::Display, panel: false, ..state_of(c, Page::Settings) }), &name);
+            // The keys on a setting: it is the one explained.
+            settings::look_as("", false, false, None);
+            controls::focus(Hit::Own(Own::Step(What::Cap, false)));
+            shot(&format!("{prefix}-settings-keys"), &state);
+            assert_eq!(settings::explained(), Some(Id::Row(What::Cap)), "{prefix}: the setting the keys are on");
+            controls::clear();
+            // A search looks through every tab.
+            settings::look_as("frame", false, false, None);
             let tables = shot(&format!("{prefix}-settings-search"), &state);
             controls_lie_clear(&tables, "search");
+            settings::look_as("qqqq", false, false, None);
+            shot(&format!("{prefix}-settings-nothing"), &state);
             // The search goes to the pages too (2026-12-22): "Go to" over
             // what is found, the Saves page a button in the page.
-            settings::look_as(&[], t(Page::Saves.name()), false, false);
+            settings::look_as(t(Page::Saves.name()), false, false, None);
             let name = format!("{prefix}-settings-goto");
             let tables = shot(&name, &state);
             controls_lie_clear(&tables, &name);
@@ -5731,136 +5839,103 @@ mod tests {
             let mut changed = c.clone();
             changed.borderless = false;
             changed.series_s = true;
-            if cmac {
-                super::profiles::set(&mut changed, "CMAC_VSYNC", "1");
-                super::profiles::set(&mut changed, "ini.water_reflection_quality", "low");
-            }
-            let changed = state_of(&changed, Page::Settings);
-            settings::look_as(&[Group::Display], "", false, false);
+            super::profiles::set(&mut changed, "CMAC_VSYNC", "1");
+            super::profiles::set(&mut changed, "ini.water_reflection_quality", "low");
+            let changed = State { tab: Tab::Display, ..state_of(&changed, Page::Settings) };
+            settings::look_as("", false, false, None);
             shot(&format!("{prefix}-settings-changes"), &changed);
-            settings::look_as(&[], "", true, false);
+            settings::look_as("", true, false, None);
             let tables = shot(&format!("{prefix}-settings-changed"), &changed);
             controls_lie_clear(&tables, "changed");
             // The profile menu over the page.
-            settings::look_as(&[], "", false, true);
+            settings::look_as("", false, true, None);
             shot(&format!("{prefix}-settings-menu"), &state);
             // 2026-12-19, after vodka 0.8.0: a preset taken back with Undo
-            // beside the menu, the PS5 Pro console profile (cmac), and 4K
-            // with ray tracing over the memory bar's aim, with Trim to fit.
+            // beside the menu, the PS5 Pro console profile, and 4K with ray
+            // tracing over the memory bar's aim, with Trim to fit.
             let mut pro = c.clone();
             super::profiles::keep_for_undo(&pro);
-            if cmac {
-                super::profiles::console(&mut pro, 2);
-                assert!(super::profiles::pro_active(&pro), "{prefix}: PS5 Pro");
-            }
+            super::profiles::console(&mut pro, 2);
+            assert!(super::profiles::pro_active(&pro), "{prefix}: PS5 Pro");
             pro.output = 3;
             pro.ray_tracing = true;
             pro.rt_level = RT_LEVELS.len() - 1;
-            settings::look_as(&[Group::Display], "", false, false);
-            let tables = shot(&format!("{prefix}-settings-undo-pro"), &state_of(&pro, Page::Settings));
+            settings::look_as("", false, false, None);
+            let tables = shot(&format!("{prefix}-settings-undo-pro"), &State { tab: Tab::Display, ..state_of(&pro, Page::Settings) });
             controls_lie_clear(&tables, "undo-pro");
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
             // 2026-12-21: CMAC saved over and changed again, and a saved profile
             // changed, with their buttons; as saved, nothing to save.
-            settings::look_as(&[], "", false, false);
             let has = |tables: &Tables, a: profiles::Action| tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(a))));
             super::profiles::use_for_test(Some(c), None);
             let tables = shot(&format!("{prefix}-settings-profile-changed"), &state_of(&pro, Page::Settings));
             controls_lie_clear(&tables, "profile changed");
             assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::ResetProfile) && has(&tables, profiles::Action::Create), "{prefix}");
             super::profiles::use_for_test(Some(c), Some("Rainy night drive"));
-            let tables = shot(&format!("{prefix}-settings-profile-saved"), &state_of(&pro, Page::Settings));
-            controls_lie_clear(&tables, "profile saved");
-            assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Rename) && has(&tables, profiles::Action::Delete), "{prefix}");
+            for panel in [true, false] {
+                let name = format!("{prefix}-settings-profile-saved{}", if panel { "" } else { "-out" });
+                let tables = shot(&name, &State { panel, ..state_of(&pro, Page::Settings) });
+                controls_lie_clear(&tables, &name);
+                assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Rename) && has(&tables, profiles::Action::Delete), "{name}");
+            }
             let tables = shot(&format!("{prefix}-settings-profile-same"), &state);
             assert!(!has(&tables, profiles::Action::Save), "{prefix}: nothing changed");
             super::profiles::use_for_test(None, None);
             super::profiles::forget_undo();
-            settings::look_as(&[], "", false, false);
             // 2026-12-22: Beer RR's one click and its row around Ray
             // Reconstruction's (LARP More Better v0.8.1): greyed without the
             // component; with it the click alone can be used; after it all three
             // are on. Then PS5 Pro and Low Spec 8 GB of its presets.
-            if cmac {
-                use super::super::more_better;
-                use profiles::Action::Choose;
-                use settings::catalog::RR_THERE;
-                use settings::{Id, Mine};
-                let (once, row) = (Id::Mine(Mine::BeerRr), Id::Key(more_better::BEER));
-                let mut c = Choices { ray_tracing: true, rt_level: 2, ..c.clone() };
-                // (On by default since 2026-12-23: turned off first.)
-                more_better::set_ray_reconstruction_whole(&mut c, false);
-                // (Beer RR is Ray Reconstruction's, so an RTX card's alone, 2026-12-23: the same
-                // engine on another card has its presets without the one click.)
-                let steps: &[(&str, bool)] = if c.maker == Maker::NvidiaRtx {
-                    &[("greyed", false), ("off", true), ("on", true)]
-                } else {
-                    &[]
-                };
-                for &(name, there) in steps {
-                    RR_THERE.set(Some(there));
-                    if name == "on" {
-                        more_better::beer(&mut c, true);
-                    }
-                    settings::look_as(&[], "beer", false, false);
-                    kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
-                    let name = format!("{prefix}-settings-beer-rr-{name}");
-                    let tables = shot(&name, &state_of(&c, Page::Settings));
-                    controls_lie_clear(&tables, &name);
-                    let on = more_better::beer_on(&c);
-                    assert_eq!(has(&tables, Choose(once, u16::from(!on))), there, "{name}: the one click");
-                    // (On by default: Off is what is left to choose.)
-                    assert_eq!(has(&tables, Choose(row, 1)), on, "{name}: its own row");
-                    // Among the group's other rows, where the player meets them.
-                    settings::look_as(&[Group::Upscaling], "", false, false);
-                    let state = state_of(&c, Page::Settings);
-                    let mut tables = shot(&format!("{name}-group"), &state);
-                    kit::scroll_to(settings::scroll_key(Tab::Graphics), 620);
-                    picture(&format!("{name}-group"), &mut tables, |ui| draw(ui, &state));
-                    controls_lie_clear(&tables, &name);
+            use super::super::more_better;
+            use profiles::Action::Choose;
+            use settings::Mine;
+            use settings::catalog::RR_THERE;
+            let (once, row) = (Id::Mine(Mine::BeerRr), Id::Key(more_better::BEER));
+            let mut c = Choices { ray_tracing: true, rt_level: 2, ..c.clone() };
+            // (On by default since 2026-12-23: turned off first.)
+            more_better::set_ray_reconstruction_whole(&mut c, false);
+            // (Beer RR is Ray Reconstruction's, so an RTX card's alone, 2026-12-23: the same
+            // engine on another card has its presets without the one click.)
+            let steps: &[(&str, bool)] = if c.maker == Maker::NvidiaRtx { &[("greyed", false), ("off", true), ("on", true)] } else { &[] };
+            for &(name, there) in steps {
+                RR_THERE.set(Some(there));
+                if name == "on" {
+                    more_better::beer(&mut c, true);
                 }
-                more_better::beer(&mut c, false);
-                for preset in ["ps5_pro", "low_spec_8gb"] {
-                    let at = GRAPHICS.iter().position(|g| g.0 == preset).unwrap();
-                    more_better::choose(&mut c, at);
-                    settings::look_as(&[Group::Quality], "", false, false);
-                    kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
-                    let name = format!("{prefix}-settings-preset-{preset}");
-                    let state = state_of(&c, Page::Settings);
-                    let mut tables = shot(&name, &state);
-                    picture(&name, &mut tables, |ui| draw(ui, &state));
-                    controls_lie_clear(&tables, &name);
-                }
-                RR_THERE.set(None);
-                settings::look_as(&[], "", false, false);
-                kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
+                settings::look_as("beer", false, false, Some(once));
+                kit::scroll_to(settings::ROWS, 0);
+                let name = format!("{prefix}-settings-beer-rr-{name}");
+                let tables = shot(&name, &state_of(&c, Page::Settings));
+                controls_lie_clear(&tables, &name);
+                let on = more_better::beer_on(&c);
+                assert_eq!(has(&tables, Choose(once, u16::from(!on))), there, "{name}: the one click");
+                // (On by default: Off is what is left to choose.)
+                assert_eq!(has(&tables, Choose(row, 1)), on, "{name}: its own row");
             }
+            more_better::beer(&mut c, false);
+            for preset in ["ps5_pro", "low_spec_8gb"] {
+                let at = GRAPHICS.iter().position(|g| g.0 == preset).unwrap();
+                more_better::choose(&mut c, at);
+                settings::look_as("", false, false, Some(Id::Row(What::MediumGraphics)));
+                kit::scroll_to(settings::ROWS, 0);
+                let name = format!("{prefix}-settings-preset-{preset}");
+                controls_lie_clear(&shot(&name, &State { tab: Tab::Quality, ..state_of(&c, Page::Settings) }), &name);
+            }
+            RR_THERE.set(None);
+            settings::look_as("", false, false, None);
         }
-        // Advanced > Console in place of the groups, with its way back.
-        let console = State { tab: Tab::Console, ..state_of(&nv_sample, Page::Settings) };
-        let tables = shot("nv-settings-console", &console);
-        assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(Tab::Graphics))), "back to the settings");
-        // The target frame rate's box followed its row (Mudskipper's engine).
-        // (2026-12-22: no card plays Mudskipper's engine now; one engine for both makers.)
-        settings::look_as(&[Group::Upscaling], "", false, false);
-        let graphics = state_of(&sample, Page::Settings);
-        let mut target_tables = shot("amd-settings-graphics", &graphics);
-        kit::scroll_to(settings::scroll_key(Tab::Graphics), 300);
-        picture("amd-settings-target", &mut target_tables, |ui| draw(ui, &graphics));
-        assert!(graphics.edits.get()[0].is_none() && graphics.edits.get()[1].is_none(), "the other boxes are in closed groups");
-        settings::look_as(&[], "", false, false);
         // No text box shows on another page, or under a box that asks.
         let home = state_of(&sample, Page::Home);
         shot("amd-home", &home);
         assert_eq!(home.edits.get(), [None; 4]);
-        let asked = State { tab: Tab::Tools, ..state_of(&sample, Page::Settings) };
+        let asked = State { tab: Tab::Launcher, ..state_of(&sample, Page::Settings) };
         ask::open_for_test(Some(hub::restart_box()), None, false, "");
         let tables = shot("state-ask-over-settings", &asked);
         ask::open_for_test(None, None, false, "");
         assert_eq!(asked.edits.get(), [None; 4]);
         assert!(tables.regions().iter().all(|r| matches!(r.hit, Hit::Own(Own::Answer(_) | Own::Thumb(_)))), "under the box nothing answers the mouse");
         // The Info page open from Settings: its button is marked, no tab is.
-        let info = State { before: Page::Settings, ..state_of(&nv_sample, Page::Info) };
+        let info = State { trail: Trail { behind: vec![Page::Home, Page::Settings], ahead: Vec::new() }, ..state_of(&nv_sample, Page::Info) };
         shot("state-info-open", &info);
         // The mouse over a tab and over PLAY: their hover looks.
         let mut tables = Tables::with_hot(Hit::Own(Own::Nav(Page::Settings)));

@@ -35,7 +35,7 @@ fn open_list() -> Option<(u8, Vec<(Hit, String)>)> {
     if play_menu::is_open() {
         return Some((0, play_menu::rows()));
     }
-    let (settings, c) = with(|s| (s.page == Page::Settings && s.tab != Tab::Console, s.choices.clone()))?;
+    let (settings, c) = with(|s| (s.page == Page::Settings, s.choices.clone()))?;
     if !settings {
         return None;
     }

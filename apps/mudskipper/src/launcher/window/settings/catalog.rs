@@ -35,14 +35,12 @@ pub(in super::super) enum Group {
     Launcher,
     Advanced,
     Experimental,
-    /// CMAC's newest work, four rows that each turn a whole group of it off (2026-12-22,
-    /// `cmac::test_build`): between Advanced and Experimental since 2026-12-23 (first on the
-    /// page before, under the test build's name; the owner: "whats this doing here").
-    NewWork,
+    // (The four switches for whole groups of new engine work had a group here on 2026-12-22
+    // and 23; the owner: "keep the features, but don't have the option to turn them on or off".)
 }
 
 impl Group {
-    pub(in super::super) const ALL: [Group; 9] = [
+    pub(in super::super) const ALL: [Group; 8] = [
         Group::Upscaling,
         Group::Display,
         Group::Quality,
@@ -50,7 +48,6 @@ impl Group {
         Group::Controller,
         Group::Launcher,
         Group::Advanced,
-        Group::NewWork,
         Group::Experimental,
     ];
 
@@ -65,12 +62,69 @@ impl Group {
             Group::Launcher => t("launcher.hub.launcher"),
             Group::Advanced => t("launcher.hub.advanced"),
             Group::Experimental => t("look.section.untested"),
-            Group::NewWork => t("look.section.new_work"),
         }
     }
+}
 
-    pub(in super::super) fn bit(self) -> u16 {
-        1 << self as u16
+/// The heading a setting stands under on its tab, and the heading's place
+/// there from the top (2026-12-23, the owner: "make it easier for people to
+/// kind of skim through settings"): the settings that belong together stand
+/// together, whatever their order in [`entries`]. (A catalog key, or a
+/// product's own name.)
+pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
+    if let Some(sub) = e.sub {
+        return (10 + Sub::ALL.iter().position(|&s| s == sub).unwrap_or(0) as u8, sub.name());
+    }
+    match e.group {
+        Group::Upscaling => match e.id {
+            Id::Row(What::Fsr | What::FsrVersion | What::Sharpen | What::Int8) | Id::Key("CMAC_SHARPENER") => (0, "look.section.upscaler"),
+            Id::Row(What::Reflex | What::AntiLag) | Id::Ini("frame_warp" | "frame_warp_reach") => (2, "look.section.latency"),
+            Id::Mine(Mine::BeerRr) | Id::Ini("ray_reconstruction") | Id::Key(BEER) => (3, "Ray Reconstruction"),
+            Id::Row(what) if what == What::Neural || super::super::neural_row(what).is_some() => (4, "DLSS 5"),
+            _ => (1, "look.section.generation"),
+        },
+        Group::Quality => match e.id {
+            Id::Row(What::MediumGraphics) => (0, "look.section.preset"),
+            Id::Row(What::RayTracing | What::RtParts) | Id::Start("full_reflections") => (1, "look.section.ray_tracing"),
+            Id::Key(key) if key.starts_with("CMAC_RT_") || key == "CMAC_RR_DENOISER" => (1, "look.section.ray_tracing"),
+            Id::Row(What::Draw) | Id::Key("CMAC_DRAW_SCALE" | "CMAC_CROWD_DENSITY" | "CMAC_TRAFFIC_DENSITY") => (3, "look.section.world_detail"),
+            Id::Key("CMAC_MOTION_BLUR" | "CMAC_DEPTH_OF_FIELD" | "CMAC_AIM_VIGNETTE" | "CMAC_DARK_EDGES" | "CMAC_HEAT_HAZE") | Id::Ini("vignette") | Id::Start("yellow_cast") => {
+                (4, "look.section.effects")
+            }
+            _ => (2, "look.section.detail"),
+        },
+        Group::Display => match e.id {
+            Id::Key("CMAC_NO_LETTERBOX") | Id::Ini("gamma") => (1, "look.section.image"),
+            Id::Key("CMAC_UNFOCUSED_FPS") | Id::Start("frame_pacing") => (2, "look.tab.frames"),
+            Id::Row(What::PerfOverlay) | Id::Ini("perf_alerts") | Id::Key("CMAC_HIDE_PIPELINE_BANNER") => (3, "look.section.indicators"),
+            _ => (0, "look.section.output"),
+        },
+        Group::Game => match e.id {
+            Id::Ini("first_person" | "fov_first_on_foot" | "fov_first_vehicle") => (1, "look.section.camera"),
+            Id::Key("CMAC_WEATHER_FIX" | "CMAC_VARIED_WEATHER") | Id::Ini("rain_fix") => (2, "look.section.weather"),
+            Id::Start("achievement_popup" | "achievement_sound" | "achievement_notes") => (3, "launcher.nav.achievements"),
+            _ => (0, "launcher.ready.game"),
+        },
+        Group::Controller => match e.id {
+            Id::Key("CMAC_DS_TRIGGER_STRENGTH" | "CMAC_DS_TRIGGER_PULL" | "CMAC_DS_TRIGGER_RUMBLE" | "CMAC_DS_HAPTICS") | Id::Start("ds_ps5_feel" | "ds_rumble_hum" | "ds_bt_haptics") => {
+                (1, "look.section.feedback")
+            }
+            Id::Start("ds_speaker" | "ds_speaker_gain" | "ds_police_radio") => (2, "launcher.heading.sound"),
+            _ => (0, "look.section.pad"),
+        },
+        Group::Launcher => match e.id {
+            Id::Mine(Mine::Skin | Mine::Colour | Mine::Size) => (0, "launcher.heading.look"),
+            _ => (1, "launcher.hub.launcher"),
+        },
+        Group::Advanced => match e.id {
+            Id::Mine(Mine::Mode | Mine::Lazy | Mine::PackSave | Mine::PackUse) | Id::Row(What::CompileFirst) => (0, "launcher.heading.before"),
+            Id::Key("CMAC_KEPT_MIPS_MB" | "CMAC_DSTORAGE_CACHE_GB") | Id::Start("stream_budget" | "card_budget") => (1, "look.section.memory"),
+            Id::Ini(_) => (3, "look.section.image"),
+            Id::Key("CMAC_CRASH_DUMP" | "CMAC_D3D12_DRED") | Id::Row(What::Log) => (4, "launcher.heading.diagnostics"),
+            Id::Row(What::Overrides) => (5, "launcher.heading.overrides"),
+            _ => (2, "look.tab.engine"),
+        },
+        Group::Experimental => (0, "look.section.untested"),
     }
 }
 
@@ -417,11 +471,6 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     let mut all = Vec::new();
     let mut add = |group: Group, ids: &[Id]| all.extend(ids.iter().map(|&id| Entry { id, group, sub: None }));
     use Id::{Key, Row};
-    // What is new in CMAC (2026-12-22): four rows, each a whole group of new switches; the
-    // single pieces stand where they belong below (`cmac::test_build`).
-    if cmac {
-        add(Group::NewWork, &[Id::Start("new_speed_work"), Id::Start("new_picture_work"), Id::Start("new_streaming_work"), Id::Start("newest_speed_work")]);
-    }
     // Upscaling and frame generation.
     if cmac {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
@@ -734,7 +783,13 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
             // No Auto (2026-12-20, the owner: "remove auto on all the settings"): not set
             // shows what F1 holds now ([`ini_shown`]).
             let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key));
-            (f.values.iter().map(|v| (*v).to_owned()).collect(), at)
+            // (On and Off in the launcher's language, the rest with a capital, 2026-12-23.)
+            let shown = |v: &str| match v {
+                "on" => t("launcher.value.on").to_owned(),
+                "off" => t("launcher.value.off").to_owned(),
+                _ => v[..1].to_uppercase() + &v[1..].replace('_', " "),
+            };
+            (f.values.iter().map(|v| shown(v)).collect(), at)
         }
         Id::Start(key) if test_build::row(key).is_some() => test_build::row(key)
             .map_or_else(Default::default, |row| (row.values.iter().map(|v| t(v.1).to_owned()).collect(), test_build::at(&c.extra, row))),
@@ -897,49 +952,6 @@ pub(in super::super) fn terms(query: &str) -> Vec<String> {
 /// Whether every word of the search is found.
 pub(in super::super) fn matches(haystack: &str, terms: &[String]) -> bool {
     terms.iter().all(|w| haystack.contains(w.as_str()))
-}
-
-/// What a group's header says of its values: a few of them, short.
-pub(in super::super) fn summary(group: Group, c: &Choices, cmac: bool) -> String {
-    let shown = |id: Id| {
-        let (all, at) = options(id, c);
-        all.get(at).cloned().unwrap_or_default()
-    };
-    let cut = |text: String| text.split(" (").next().unwrap_or("").to_owned();
-    let parts: Vec<String> = match group {
-        // (Which of the four are off, 2026-12-22.)
-        Group::NewWork => {
-            let off: Vec<String> = test_build::ROWS
-                .iter()
-                .take(4)
-                .filter(|r| test_build::off(&c.extra, r.key))
-                .map(|r| format!("{} {}", t(r.label), t("launcher.value.off").to_lowercase()))
-                .collect();
-            if off.is_empty() { vec![t("launcher.value.on").to_owned()] } else { off }
-        }
-        Group::Upscaling => {
-            let fg = if c.framegen && c.fsr != 0 { format!("{} {}x", t("launcher.framegen.label"), c.framegen_times_in_effect()) } else { format!("{} {}", t("launcher.framegen.label"), t("launcher.value.off").to_lowercase()) };
-            vec![cut(shown(Id::Row(What::Fsr))), fg, shown(Id::Row(What::Cap))]
-        }
-        Group::Display => {
-            let window = if c.borderless { t("launcher.borderless.label").to_owned() } else { "Windowed".to_owned() };
-            vec![shown(Id::Row(What::Console)), shown(Id::Row(What::Output)), window]
-        }
-        Group::Quality => vec![format!("{} {}", t("launcher.ray_tracing.label"), shown(Id::Row(What::RayTracing)).to_lowercase()), cut(shown(Id::Row(What::MediumGraphics)))],
-        Group::Game if cmac => vec![format!("{} {}", t("launcher.hub.game_language"), shown(Id::Key("CMAC_GAME_LANGUAGE")).to_lowercase()), format!("{} {}", t("launcher.hub.skip"), shown(Id::Key("CMAC_SKIP_INTRO")).to_lowercase())],
-        Group::Game => vec![format!("{} {}", t("launcher.hub.skip"), shown(Id::Key("MUD_SKIP_INTRO")).to_lowercase())],
-        Group::Controller => vec![format!("{} {}", t("launcher.hub.prompts"), shown(Id::Key(if cmac { "CMAC_PROMPTS" } else { "MUD_PROMPTS" })).to_lowercase())],
-        Group::Launcher => vec![shown(Id::Mine(Mine::Skin)), if mine_on(Mine::Minimise) == 1 { "Minimises while playing".to_owned() } else { "Stays open while playing".to_owned() }],
-        Group::Advanced if cmac => vec![format!("{} {}", t("launcher.hub.mode"), shown(Id::Mine(Mine::Mode)).to_lowercase())],
-        Group::Advanced => vec![if c.safe() { t("launcher.value.safe").to_owned() } else { t("launcher.value.fast").to_owned() }],
-        Group::Experimental => {
-            let set = experimental::chosen(&c.extra).iter().filter(|(k, _)| experimental::ALL.iter().any(|f| f.key == *k)).count();
-            // (LARP More Better's presets with levels of their own, 2026-12-22.)
-            let preset = more_better::of(c).filter(|p| !p.levels.is_empty()).map(|p| p.name.to_owned());
-            vec![if set == 0 { preset.unwrap_or_else(|| "All at the game's own".to_owned()) } else { format!("{set} set by hand") }]
-        }
-    };
-    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
 }
 
 /// One line under a setting that says what its value does, and changes
@@ -1261,11 +1273,10 @@ mod tests {
                     }
                 }
             }
-            // Every group has something on every card, but Experimental and
-            // the newest work, which are cmac's alone.
+            // Every group has something on every card, but Experimental, which is cmac's alone.
             for g in Group::ALL {
                 let some = all.iter().any(|e| e.group == g);
-                assert_eq!(some, !matches!(g, Group::Experimental | Group::NewWork) || cmac, "{maker:?}: {g:?}");
+                assert_eq!(some, g != Group::Experimental || cmac, "{maker:?}: {g:?}");
             }
         }
     }
@@ -1443,8 +1454,7 @@ mod tests {
     }
 
     /// The rows for what is new in CMAC (2026-12-22, `cmac::test_build`): where cmac plays and
-    /// nowhere else, each once, the four group rows first in the list; the rows of
-    /// RTX features on RTX cards alone; nothing typed by a default, a choice and its reset.
+    /// nowhere else, each once; the rows of RTX features on RTX cards alone; nothing typed by a default, a choice and its reset.
     #[test]
     fn the_test_builds_rows_stand_where_cmac_plays() {
         use super::super::super::super::cmac::test_build::ROWS;
@@ -1456,23 +1466,19 @@ mod tests {
                 continue;
             }
             let all = entries(&c, true);
-            assert_eq!(all[..4].iter().map(|e| (e.id, e.group)).collect::<Vec<_>>(), ROWS[..4].iter().map(|r| (Id::Start(r.key), Group::NewWork)).collect::<Vec<_>>());
             for r in ROWS {
                 let wanted = usize::from(maker == Maker::NvidiaRtx || !matches!(r.key, "sl_hudless" | "rt_nvapi_native"));
                 assert_eq!(all.iter().filter(|e| e.id == Id::Start(r.key)).count(), wanted, "{maker:?}: {}", r.key);
                 assert!(!c.extra.contains(r.key), "{}", r.key);
             }
         }
-        // A group turned off shows its rows at the old behaviour, unmarked; reset brings all back.
-        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        let mut changed = c.clone();
-        set(Id::Start("new_picture_work"), 1, &mut changed);
+        // A group turned off by its switch shows its rows at the old behaviour, unmarked.
+        let mut changed = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        profiles::set(&mut changed, "CMAC_NEW_PICTURE_WORK", "0");
         for id in [Id::Start("aniso16"), Id::Start("texture_sharpness"), Id::Key(BEER)] {
             assert_eq!(options(id, &changed).1, options(id, &changed).0.len() - 1, "{id:?}");
             assert_eq!(options(id, &changed).1, default_of(id, &defaults(&changed)), "{id:?}");
         }
-        super::super::reset(&mut changed, Some(Group::NewWork)).unwrap();
-        assert_eq!(changed.extra, c.extra);
     }
     /// A DualSense's pull curve and trigger rumble (2026-12-22): rows of cmac's Controller
     /// group, on no card where Mudskipper plays. Not set is On for both, which is what the

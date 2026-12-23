@@ -438,7 +438,7 @@ fn switch_place(id: &str) -> Option<String> {
         "dlss-latewarp" => "Reflex 2 Frame Warp",
         _ => return None,
     };
-    Some(tf("launcher.parts.uses.switch", &[&t("launcher.heading.upscaling"), &t(row), &t("look.tab.upscaling")]))
+    Some(tf("launcher.parts.uses.switch", &[&t("look.tab.upscaling"), &t(row), &t("look.tab.upscaling")]))
 }
 
 /// What the page shows.

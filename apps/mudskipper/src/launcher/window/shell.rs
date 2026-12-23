@@ -16,7 +16,7 @@ use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT, DT_WORDBREAK};
 use super::kit::{self, AMBER, Button, CHIP_H, DIM, FAINT, INK, INK_DARK, Icon, LINE, NIGHT, ORANGE, ORANGE_HOT, ROSE, ROSE_BRIGHT, ROSE_HOT, Rect, SUBTEXT, Tone, Ui, mix, with_alpha};
 use super::super::health::Summary;
 use super::super::runtimes::{self, Id, Level};
-use super::super::{BUSY, CacheHealth, PLAY_NOW_FITS};
+use super::super::{BUSY, CacheHealth, PLAY_NOW_FITS, Progress};
 use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bottom_y, engine_tag, intro_key, lang, lh, lw, short_cpu, usable, version};
 
 /// The top bar's, the left panel's and the bottom bar's ground: a shade
@@ -66,6 +66,7 @@ pub(super) fn icon_of(page: Page) -> Icon {
         Page::Checks => Icon::Checklist,
         Page::Settings => Icon::Settings,
         Page::Info => Icon::Info,
+        Page::Console => Icon::Terminal,
         // (Components has no tab since 2026-12-11: its picture is its
         // page's empty state's.)
         Page::Runtimes => Icon::Layers,
@@ -93,6 +94,9 @@ pub(super) fn summaries(s: &State) -> (Summary, Summary) {
     (super::super::pcchecks::summary(), super::super::runtimes::summary())
 }
 
+/// The back arrow's width.
+const BACK_W: i32 = 34;
+
 /// The top bar: the logo, the name and the engine the next run plays, then
 /// the pages' tabs (an icon, the name, a number where the page has things to
 /// look at; the open one filled in the rose-to-orange accent), and the
@@ -106,7 +110,16 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     ui.c.fill_rect_argb([side, TOP_H - 1, width - side, 1], 0x16ffffff);
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
-    ui.c.text(engine_tag(), [58, 28, SIDE_W - 62, 16], 12, 600, ROSE, LINE);
+    ui.c.text(engine_tag(), [58, 28, SIDE_W - 62 - BACK_W, 16], 12, 600, ROSE, LINE);
+    // One step back, before the tabs, on every page there is somewhere to go
+    // back from (2026-12-23, the owner: "that we have back buttons on all the
+    // screens"). Its place is kept where it does not show: nothing moves.
+    if s.trail.leads_back(s.page) {
+        let at = [SIDE_W + 8 - BACK_W, 8, BACK_W, 36];
+        let hover = ui.hit(at, Own::Back);
+        ui.c.round_argb(at, 8, mix(0x12ffffff, 0x2affffff, hover));
+        ui.icon(Icon::Left, at, 13, mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
+    }
 
     // The tabs come in one after the other when the window first shows.
     let intro = ui.anim(intro_key(), 1.0, 420);
@@ -549,6 +562,38 @@ pub(super) fn line_now(checks: &[Check; CHECKS]) -> (String, Tone) {
 /// milliseconds.
 const STANDS_MS: u64 = 5_000;
 
+/// 2026-12-23. Whether the job shown runs ahead, with nobody waiting for Play: the shaders
+/// prepared as the launcher opens. They are a job of their own then, and its bar goes from
+/// nothing to full with them. (It went by the time of all three steps, and the other two run
+/// only at Play: this one worked for two minutes, came to 2% and was gone, "step 1 does
+/// nothing".)
+fn ahead() -> bool {
+    !BUSY.load(Ordering::Acquire)
+}
+
+/// The job `p` in words over its bar: its step too, where it has several.
+pub(super) fn job_title(p: &Progress) -> String {
+    if p.steps > 1 && !ahead() { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() }
+}
+
+/// The bar of the job `p`, `count` how far its step is ([`Ui::glide`]); the bottom bar's and
+/// the first setup's.
+pub(super) fn job_bar(ui: &mut Ui, p: &Progress, count: Option<f32>) -> kit::Glide {
+    let (key, fed) = if ahead() {
+        (1, kit::Fed { step: 1, steps: 1, count, left: None })
+    } else {
+        (0, kit::Fed { step: p.step, steps: p.steps, count, left: super::super::countdown::left() })
+    };
+    ui.glide(kit::key("job-progress", key), fed)
+}
+
+/// No job is shown: its bar starts afresh next time, where it is `over` too.
+pub(super) fn job_bar_end(ui: &mut Ui, over: bool) {
+    if over {
+        ui.glide_end(kit::key("job-progress", 0));
+    }
+    ui.glide_end(kit::key("job-progress", 1));
+}
 /// The line under a job's bar (2026-12-22, the owner: the bar must never
 /// stand still without saying why): the job's own `detail`, and before it,
 /// once the bar has stood `still` milliseconds, the step's name (`title`)
@@ -592,7 +637,7 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         // A job runs: its step, percent, bar and detail.
         let top = bottom + 12;
         ui.dot(x + 6, top + 10, Tone::Accent, true);
-        let title = if p.steps > 1 { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() };
+        let title = job_title(p);
         ui.c.text(&title, [x + 20, top, w - 130, 20], 14, 600, INK, LINE);
         // (The fill and its percent glide between the engine's few reports a
         // second at the screen's pace, 2026-12-20: they jumped to each one.)
@@ -603,7 +648,7 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         // showed 100% in teal for as long as it worked. Teal and full only
         // once the last step's count is at its end.
         let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
-        let bar = ui.glide(kit::key("job-progress", 0), kit::Fed { step: p.step, steps: p.steps, count, left: super::super::countdown::left() });
+        let bar = job_bar(ui, p, count);
         let done = bar.done();
         // (Nothing counted and nothing shown yet: the moving piece, as before.)
         let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
@@ -616,9 +661,7 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         // (Kept while a job prepares, 2026-12-22: between its stages a job has
         // no bar for a moment, and the next stage's goes on from where this
         // one stood. Gone once the game runs or the job is over.)
-        if !BUSY.load(Ordering::Acquire) || is_playing() {
-            ui.glide_end(kit::key("job-progress", 0));
-        }
+        job_bar_end(ui, !BUSY.load(Ordering::Acquire) || is_playing());
         let top = bottom + 11;
         let (line, tone) = line_now(checks);
         let working = BUSY.load(Ordering::Acquire) && !is_playing();

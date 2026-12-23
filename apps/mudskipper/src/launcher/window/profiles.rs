@@ -33,16 +33,16 @@ pub(super) enum Action {
     Import,
     Export,
     Rebuild,
-    /// 2026-12-18, the Settings page's own (`settings::page_act`): a group
-    /// opened or closed, a value chosen, set back to its default (one, a
-    /// group's, all), the "changed" filter, the profile menu, the desktop
-    /// shortcut.
-    Open(settings::Group),
+    /// 2026-12-18, the Settings page's own (`settings::page_act`): a value
+    /// chosen, set back to its default (one, a group's, all), the "changed"
+    /// filter, the profile menu, the desktop shortcut.
     Choose(settings::Id, u16),
     Reset(settings::Id),
     ResetGroup(settings::Group),
     ResetAll,
     Changed,
+    /// The output sizes under their setting shown or put away (2026-12-23).
+    Sizes,
     Menu,
     Shortcut,
     /// 2026-12-22, Settings > Launcher > Steam library: this launcher added
@@ -845,26 +845,9 @@ pub(super) fn starts(c: &Choices) -> Vec<Start> {
     })
 }
 
-/// Home's one choice of the picture (2026-12-23, the owner: "have like an easy option"): these
-/// presets' places for [`Action::Pick`], the fastest first. Performance, Balanced and CMAC.
-pub(super) const LOOKS: [usize; 3] = [2, 3, 0];
-
-/// Which of [`LOOKS`] the preset kept as `id` is; `max_fps` is the fastest too.
-pub(super) fn look_named(id: &str) -> Option<usize> {
-    if id == "max_fps" {
-        return Some(0);
-    }
-    LOOKS.iter().position(|&n| IDS[n] == id)
-}
-
-/// Which of [`LOOKS`] is in use, if one is; its name, or that of the profile in use; and
-/// whether its settings were changed since. Safe in `draw`.
-pub(super) fn look_in_use(c: &Choices) -> (Option<usize>, String, bool) {
-    LIST.with_borrow(|l| {
-        let (index, changed) = in_use(l, c);
-        (LOOKS.iter().position(|&n| n == index), title(l, index), changed)
-    })
-}
+/// The presets a play's log names ([`look_word`]), the fastest first: Performance, Balanced and
+/// CMAC. (Home's one choice of the picture for a day, 2026-12-23.)
+const LOOKS: [usize; 3] = [2, 3, 0];
 
 /// Which of [`LOOKS`] `c` is to the letter, for a play's log: `performance`, `balanced`,
 /// `cmac`, else `own`. By the launcher's own presets alone, so that any thread can ask; no name
@@ -896,10 +879,14 @@ pub(super) fn own(action: Action) -> Own {
 /// Balanced, Quality and Custom side by side, the profile in use between
 /// two arrows beside them, and New profile, Rename, Delete, Import and Export in
 /// the menu behind the last button ([`menu_items`]). Returns that button's
-/// place, for the menu to open under it.
-pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> Rect {
+/// place, for the menu to open under it, and the height it took.
+/// (2026-12-23, beside the settings' explanations: the arrows, which lead to
+/// the saved profiles, only where there are any; under the presets where the
+/// two do not fit on one row.)
+pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> (Rect, i32) {
     const H: i32 = 34;
     let more = [x + w - H, y, H, H];
+    let mut used = H;
     LIST.with_borrow(|list| {
         let i = selected(list, c);
         let count = list.saved.len() + CUSTOM + 1;
@@ -909,10 +896,22 @@ pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) 
         // profile can be taken back (2026-12-19, vodka 0.8.0).
         let undo = kit::Button::quiet(t("launcher.preset.undo")).icon(kit::Icon::Left).enabled(enabled);
         let undo_w = if list.undo.is_some() { ui.button_w(&undo) + 8 } else { 0 };
-        let seg_w = ui.segmented_w(&labels).max(w * 55 / 100).min(w - H - 220 - undo_w);
+        const STEP_W: i32 = 210;
+        let room = w - H - 8 - undo_w;
+        let names_w = ui.segmented_w(&labels);
+        let saved = !list.saved.is_empty();
+        let beside = saved && names_w + 10 + STEP_W <= room;
+        let seg_w = if beside { names_w.max(room * 60 / 100).min(room - 10 - STEP_W) } else { room };
         ui.segmented([x, y, seg_w, H], &labels, i, enabled, |n| Hit::Own(own(Action::Pick(n))));
-        let step = [x + seg_w + 10, y, w - seg_w - 10 - H - 8 - undo_w, H];
-        ui.stepper(step, title, enabled, own(Action::Pick((i + count - 1) % count)), own(Action::Pick((i + 1) % count)));
+        if saved {
+            let step = if beside {
+                [x + seg_w + 10, y, room - seg_w - 10, H]
+            } else {
+                used += H + 6;
+                [x, y + H + 6, w, H]
+            };
+            ui.stepper(step, title, enabled, own(Action::Pick((i + count - 1) % count)), own(Action::Pick((i + 1) % count)));
+        }
         if undo_w > 0 {
             ui.button([more[0] - undo_w, y, undo_w - 8, H], &undo, Hit::Own(own(Action::Undo)));
         }
@@ -923,7 +922,7 @@ pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) 
     for n in -1..=1 {
         ui.c.circle_f((more[0] + H / 2 + n * 6) as f32, (y + H / 2) as f32, 1.8, with_alpha(INK, 0.85));
     }
-    more
+    (more, used)
 }
 
 /// The height of [`tools`]' row.
@@ -1419,7 +1418,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             return Ok(());
         }
         // (The page's own, `act`.)
-        Action::Open(_) | Action::Changed | Action::Menu | Action::Shape(_) => return Ok(()),
+        Action::Changed | Action::Sizes | Action::Menu | Action::Shape(_) => return Ok(()),
     }
     show(window, c);
     saved(window);
@@ -1559,7 +1558,7 @@ mod tests {
         assert_eq!(selected(&list, &amd), 1);
     }
 
-    /// Home's three (2026-12-23): Balanced has the reflections and every level of the CMAC
+    /// The three (2026-12-23): Balanced has the reflections and every level of the CMAC
     /// profile, drawn with DLSS Balanced, ray tracing on for them, and frame generation as the
     /// player has it; each is told by its settings, and settings of one's own are no preset.
     #[test]
@@ -1579,7 +1578,6 @@ mod tests {
             preset(&mut c, LOOKS[0]);
             assert_eq!((look_word(&c), more_better::ray_reconstruction_on(&c)), ("performance", false));
         }
-        assert_eq!(["max_fps", "performance", "balanced", "cmac", "quality", "own"].map(look_named), [Some(0), Some(0), Some(1), Some(2), None, None]);
         // On an AMD card the same: FSR Balanced, the CMAC profile's levels, frame generation as
         // it was; no Ray Reconstruction; and each of the three told apart.
         for framegen in [false, true] {
