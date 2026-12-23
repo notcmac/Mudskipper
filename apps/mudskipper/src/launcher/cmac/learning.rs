@@ -139,7 +139,17 @@ static RESETTING: AtomicBool = AtomicBool::new(false);
 
 /// Whether a library reset is on its way.
 pub(crate) fn resetting() -> bool {
-    RESETTING.load(Ordering::Acquire)
+    RESETTING.load(Ordering::SeqCst)
+}
+
+/// For a start (`launcher::start`, its `BUSY` already set): waits until a library reset on its
+/// way is done, so the game never opens a store being removed. [`reset_library_soon`] sets
+/// `RESETTING` before it looks at `BUSY` and a start sets `BUSY` before it looks here (both
+/// `SeqCst`): one of the two always sees the other. Review waves 0-2 (learning.rs:174).
+pub(crate) fn wait_for_reset() {
+    while resetting() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// One line of the reset marker.
@@ -161,10 +171,11 @@ fn now_s() -> u64 {
 pub(crate) fn reset_library(cache: &Path) -> Result<u64> {
     let held = library_bytes(cache);
     let dir = cache.join(LIBRARY_DIR);
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
-    }
+    // (The marker is written even when the removal stops partway, files held open: the engine
+    // then knows the store went cold rather than opening a torn one unannounced.)
+    let removed = if dir.exists() { std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display())) } else { Ok(()) };
     mark(cache, &format!("library {} {held}", now_s()))?;
+    removed?;
     forget();
     tracing::info!("learning: library reset, {} freed", gb(held));
     Ok(held)
@@ -172,14 +183,19 @@ pub(crate) fn reset_library(cache: &Path) -> Result<u64> {
 
 /// [`reset_library`] on a thread of its own; false where the game or another reset runs.
 pub(crate) fn reset_library_soon(cache: PathBuf) -> bool {
-    if crate::launcher::BUSY.load(Ordering::Acquire) || RESETTING.swap(true, Ordering::AcqRel) {
+    if RESETTING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    // (After `RESETTING` is set: a start that set `BUSY` first is seen here, one after waits.)
+    if crate::launcher::BUSY.load(Ordering::SeqCst) {
+        RESETTING.store(false, Ordering::SeqCst);
         return false;
     }
     std::thread::spawn(move || {
         if let Err(e) = reset_library(&cache) {
             tracing::warn!("learning: library reset: {e:#}");
         }
-        RESETTING.store(false, Ordering::Release);
+        RESETTING.store(false, Ordering::SeqCst);
     });
     true
 }
@@ -283,6 +299,47 @@ mod tests {
         assert_eq!(reset_library(&cache).expect("again"), 0, "nothing there is no error");
         let _ = std::fs::remove_dir_all(&cache);
     }
+
+    /// Review waves 0-2 (learning.rs:174): a removal that stops partway (a file held open) is an
+    /// error, and the marker is written all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_reset_stopped_partway_still_marks_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let cache = temp("torn");
+        let lib = cache.join(LIBRARY_DIR);
+        std::fs::create_dir_all(&lib).expect("dir");
+        std::fs::write(lib.join("data.bin"), [0u8; 10]).expect("write");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(lib.join("data.bin")).expect("held");
+        assert!(reset_library(&cache).is_err());
+        let marks = std::fs::read_to_string(cache.join(RESET_MARK)).expect("mark");
+        assert!(marks.starts_with("library ") && marks.trim_end().ends_with(" 10"), "{marks}");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// Review waves 0-2 (learning.rs:174): a start waits for a reset on its way; a reset never
+    /// starts while a start is on.
+    #[test]
+    fn a_start_and_a_reset_never_overlap() {
+        let _one = RESET_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        RESETTING.store(true, Ordering::SeqCst);
+        let t = Instant::now();
+        let clear = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(120));
+            RESETTING.store(false, Ordering::SeqCst);
+        });
+        wait_for_reset();
+        assert!(t.elapsed() >= Duration::from_millis(100) && !resetting());
+        clear.join().expect("thread");
+        let busy = crate::launcher::BUSY.swap(true, Ordering::SeqCst);
+        let refused = !reset_library_soon(temp("busy"));
+        crate::launcher::BUSY.store(busy, Ordering::SeqCst);
+        assert!(refused && !resetting(), "refused, and the flag let go");
+    }
+
+    /// The tests that touch `RESETTING`, one at a time.
+    static RESET_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_tuning_reset_removes_its_file_alone() {
