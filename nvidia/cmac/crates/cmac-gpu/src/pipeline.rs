@@ -747,14 +747,17 @@ impl Shader {
                     without = true;
                 }
                 // `CMAC_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("CMAC_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &container);
+                // translated (`.dxil`), by the hash crash reports name it with; and (2026-12-23,
+                // the learning plan's Phase 0 shader room) the translation's interface
+                // (`.iface.txt`, [`shader_save::interface`]): its root views, the constant views it
+                // reads and its group size, for the offline room and branch scans.
+                if let Some(dir) = shader_save::dir() {
+                    let stem = shader_save::stem(&self.hash, self.stage);
+                    shader_save::write(dir, &format!("{stem}.cdxil"), &container);
                     if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                        shader_save::write(dir, &format!("{stem}.dxil"), &t.host.dxil);
+                        let text = shader_save::interface(&t.host, t.threads, without);
+                        shader_save::write(dir, &format!("{stem}.iface.txt"), text.as_bytes());
                     }
                 }
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10): a program
@@ -784,6 +787,14 @@ impl Shader {
                     Ok(t) => {
                         let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                         t.replaced = applied.is_some();
+                        // `CMAC_SHADER_SAVE`: the code the pipeline is really made from, where a
+                        // replacement took the translation's place (2026-12-23, Phase 0).
+                        if t.replaced
+                            && let Some(dir) = shader_save::dir()
+                        {
+                            let stem = shader_save::stem(&self.hash, self.stage);
+                            shader_save::write(dir, &format!("{stem}.replaced.dxil"), &t.host.dxil);
+                        }
                         if without && applied.is_none() {
                             done = Err("it does not translate, and its replacement was refused".to_owned());
                         }
@@ -2370,4 +2381,128 @@ fn a_translation_panic_is_cached_as_a_failed_shader_once() {
     });
     assert!(second.is_none());
     assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// `CMAC_SHADER_SAVE=<dir>`: the files a translation leaves for offline study (RGA, the learning
+/// plan's Phase 0 shader room). Nothing is read or written unless the variable is set. "Becomes
+/// default or removed": a debugging aid that already existed; the 2026-12-23 additions (the
+/// interface sidecar and the replaced code) add no switch.
+mod shader_save {
+    use cmac_shader::emit::HostShader;
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// Files written since the start, for the log line every 1,000.
+    static WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+    /// The folder, read once; made on the first read.
+    pub(super) fn dir() -> Option<&'static Path> {
+        static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = PathBuf::from(std::env::var_os("CMAC_SHADER_SAVE").filter(|v| !v.is_empty())?);
+            let _ = std::fs::create_dir_all(&dir);
+            tracing::info!(dir = %dir.display(), "CMAC_SHADER_SAVE: each translated shader is saved");
+            Some(dir)
+        })
+        .as_deref()
+    }
+
+    /// The name every file of one shader starts with: its hash (as crash reports and the card
+    /// times name it) and its stage.
+    pub(super) fn stem(hash: &str, stage: &str) -> String {
+        format!("{hash}.{stage}")
+    }
+
+    /// Writes one file; a failure is not the run's concern.
+    pub(super) fn write(dir: &Path, name: &str, bytes: &[u8]) {
+        if std::fs::write(dir.join(name), bytes).is_ok() {
+            let n = WRITTEN.fetch_add(1, Relaxed) + 1;
+            if n.is_multiple_of(1000) {
+                tracing::info!(files = n, "CMAC_SHADER_SAVE: files written since the start");
+            }
+        }
+    }
+
+    /// The translation's interface as `key=value` lines: what the offline scripts need beside
+    /// the DXIL (the constant views it reads at fixed places, for the branch scan and the
+    /// constant probe; the group size, for the waves a dispatch fills). Numbers only.
+    pub(super) fn interface(host: &HostShader, threads: Option<[u32; 3]>, without: bool) -> String {
+        fn list<T>(items: &[T], one: impl Fn(&T) -> String) -> String {
+            items.iter().map(one).collect::<Vec<_>>().join(" ")
+        }
+        let mut s = String::new();
+        let _ = writeln!(s, "format=1");
+        let _ = writeln!(s, "stage={:?}", host.stage);
+        let _ = writeln!(s, "dxil_bytes={}", host.dxil.len());
+        let _ = writeln!(s, "untranslated_replacement={}", u8::from(without));
+        let _ = writeln!(s, "threads={}", threads.map_or_else(String::new, |[x, y, z]| format!("{x},{y},{z}")));
+        let _ = writeln!(
+            s,
+            "user_data={}",
+            list(&host.user_data, |u| format!("{}:{}:{:?}:{}", u.index, u.slot, u.root, u.dword))
+        );
+        let _ = writeln!(s, "root_cbvs={}", list(&host.root_cbvs, u8::to_string));
+        let _ = writeln!(s, "root_srvs={}", list(&host.root_srvs, u8::to_string));
+        let _ = writeln!(s, "root_uavs={}", list(&host.root_uavs, u8::to_string));
+        let _ = writeln!(s, "static_samplers={}", host.static_samplers.len());
+        let _ = writeln!(
+            s,
+            "constant_reads={}",
+            list(&host.constant_reads, |&(param, dword, end, computed)| format!("{param}:{dword}:{end}:{computed}"))
+        );
+        let _ = writeln!(s, "slot_views={}", list(&host.slot_views, |&(param, entry)| format!("{param}:{entry}")));
+        let _ = writeln!(s, "half_views={}", list(&host.half_views, |&(param, dword)| format!("{param}:{dword}")));
+        let _ = writeln!(s, "lds_meetings={},{}", host.lds_meetings[0], host.lds_meetings[1]);
+        s
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_files_of_one_shader_share_its_hash_and_stage() {
+            assert_eq!(stem("0123456789abcdef", "compute"), "0123456789abcdef.compute");
+            assert_eq!(format!("{}.iface.txt", stem("ab", "pixel")), "ab.pixel.iface.txt");
+        }
+
+        #[test]
+        fn the_interface_names_each_constant_view_and_the_group_size() {
+            let host = HostShader {
+                stage: cmac_shader::native::HwStage::Cs,
+                dxil: vec![0; 12],
+                user_data: Vec::new(),
+                samplers: Vec::new(),
+                static_samplers: Vec::new(),
+                root_cbvs: vec![1, 4],
+                root_srvs: Vec::new(),
+                root_uavs: Vec::new(),
+                root_indexed_views: Vec::new(),
+                half_views: Vec::new(),
+                half_accesses: 0,
+                lds_meetings: [5, 2],
+                constant_reads: vec![(2, 8, 64, 0), (2, 16, 256, 3)],
+                slot_views: vec![(3, 0)],
+                promoted: cmac_shader::emit::Promoted::default(),
+            };
+            let text = interface(&host, Some([64, 1, 1]), false);
+            let field = |key: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+                    .map(str::to_owned)
+            };
+            assert_eq!(field("format").as_deref(), Some("1"));
+            assert_eq!(field("stage").as_deref(), Some("Cs"));
+            assert_eq!(field("dxil_bytes").as_deref(), Some("12"));
+            assert_eq!(field("threads").as_deref(), Some("64,1,1"));
+            assert_eq!(field("constant_reads").as_deref(), Some("2:8:64:0 2:16:256:3"));
+            assert_eq!(field("root_cbvs").as_deref(), Some("1 4"));
+            assert_eq!(field("slot_views").as_deref(), Some("3:0"));
+            assert_eq!(field("lds_meetings").as_deref(), Some("5,2"));
+            assert_eq!(field("untranslated_replacement").as_deref(), Some("0"));
+            assert_eq!(interface(&host, None, true).lines().find(|l| l.starts_with("threads=")), Some("threads="));
+        }
+    }
 }
