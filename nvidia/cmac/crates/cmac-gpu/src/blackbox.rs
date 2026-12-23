@@ -234,6 +234,21 @@ pub(crate) fn note_rt_state_widened(p: [u64; 4]) {
     bb::event_with(bb::EventKind::RtStateWidened, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::antilag`'s window (about 5 s while Anti-Lag 2 is given to the driver; lane idle2-pacing
+/// 2026-12-23): the driver's `Update` calls, µs in them, the longest, those of 1 ms or more
+/// (`antilag_update`, 955).
+#[cfg(windows)]
+pub(crate) fn note_antilag_update(p: [u64; 4], aux: u16) {
+    bb::event_with(bb::EventKind::AntiLagUpdate, aux & 0x7fff, bb::StrId::NONE, p);
+}
+
+/// `crate::submitzones`' hitch frame (AMD, `CMAC_PREP_PLACES`; lane idle2-pacing 2026-12-23): the
+/// frame's interval and preparing, its two heaviest preparing stages and the heaviest other place
+/// (`prep_places`, 956); `aux` the frame's submissions.
+pub(crate) fn note_prep_places(p: [u64; 4], submissions: u64) {
+    bb::event_with(bb::EventKind::PrepPlaces, submissions.min(0x7fff) as u16, bb::StrId::NONE, p);
+}
+
 /// `crate::barriers::tally`'s window (about 5 s, every build; lane idle-barriers 2026-12-23):
 /// the layer's copy waits (`copy_waits_ours`, 930), the title's read entries given COPY
 /// (`read_widened_ours`, 931), the ray-tracing build calls' barriers (`rt_build_barriers`, 932).

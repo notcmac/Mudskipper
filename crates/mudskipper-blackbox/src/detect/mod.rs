@@ -274,6 +274,8 @@ pub mod host_lists;
 pub mod our_barriers;
 // Lane idle2-copy (2026-12-23): the copy boundary, its tail, latency, places, copies back, budgets (events 940-944).
 pub mod copy_boundary;
+// Lane idle2-pacing (2026-12-23): in-play scoping, Anti-Lag 2 update time, hitch frames' preparing (events 955, 956).
+pub mod pacing;
 
 use history::{History, Second};
 
@@ -808,6 +810,11 @@ pub const DETECTORS: &[Detector] = &[
     // levels (950-951); barrier calls back to back and copies' runs (952). AMD cards alone.
     Detector { id: 950, name: "rt_join", run: our_barriers::rt_join },
     Detector { id: 952, name: "barrier_runs", run: our_barriers::barrier_runs },
+    // Lane idle2-pacing (2026-12-23): Anti-Lag 2's update time (955), hitch frames' preparing by stage (956), Present
+    // blocks outside play left out of present_blocks (957, events 921).
+    Detector { id: 955, name: "antilag_update", run: pacing::antilag_update },
+    Detector { id: 956, name: "prep_places", run: pacing::prep_places },
+    Detector { id: 957, name: "present_blocks_outside_play", run: pacing::present_blocks_outside_play },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
