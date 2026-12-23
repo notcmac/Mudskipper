@@ -4,9 +4,10 @@ Mudskipper 2.2
 
 The launcher knows this list. The quickest way to use it:
 
-  Home > Graphics preset ............ the one marked "Recommended" is your card's
+  First setup ....................... picks your card's preset for you
   Ready Check > Recommended settings  each setting for your card; nothing changes until you
                                       press Apply
+  Settings .......................... every preset, in the bar at the top
 
 THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the size of your card's memory, its
 generation, about 170 player reports read on 2026-12-09, and play on an RTX 5070 Ti. Nobody has
