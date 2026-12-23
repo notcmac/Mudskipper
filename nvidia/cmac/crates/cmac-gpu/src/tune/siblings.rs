@@ -310,7 +310,12 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     }
     // B3's classifier, once a program: what it cannot check is never tuned.
     if slot == 1 {
-        let sites = stock.with_container(check::sites::classify_container).unwrap_or(check::sites::Sites::No(Unchecked::NotDecoded));
+        // The stock translation's root SRVs (every stage's; siblings are compute, one stage), for
+        // B3's "reads SLOT_STRIDES and stores -> heap-picked" rule.
+        let root_srvs: Vec<u8> = shape.stages.iter().flat_map(|s| s.root_srvs.iter().map(|&(slot, _)| slot)).collect();
+        let sites = stock
+            .with_container(|c| check::sites::classify_container(c, &root_srvs))
+            .unwrap_or(check::sites::Sites::No(Unchecked::NotDecoded));
         match sites {
             check::sites::Sites::Yes { lds_atomics, .. } => e.lds_atomics.store(lds_atomics, Relaxed),
             check::sites::Sites::No(why) => {
