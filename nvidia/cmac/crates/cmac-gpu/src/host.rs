@@ -21857,6 +21857,8 @@ impl Meter {
             crate::mips::line(frames);
             crate::rec::line(frames);
             crate::barriers::held::line(frames);
+            // (Lane idle-barriers: the layer's own barriers, every build, a window of 5 s.)
+            crate::barriers::tally::line(frames);
             crate::cardsend::line(frames);
             crate::slotfree::line(frames);
             crate::indirect::hoist::line(frames);

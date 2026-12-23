@@ -269,6 +269,8 @@ pub mod rt_state;
 pub mod copy_waits;
 // Lane idle-timing (2026-12-23): the title's host lists a frame, barrier-only runs, extra lists (event 905).
 pub mod host_lists;
+// Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932).
+pub mod our_barriers;
 
 use history::{History, Second};
 
@@ -786,6 +788,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 921, name: "present_blocks", run: copy_waits::present_blocks },
     // Lane idle-timing (2026-12-23): host lists a frame in normal play, barrier-only runs, one boundary's cost (905).
     Detector { id: 905, name: "host_lists", run: host_lists::host_lists },
+    // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
+    Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

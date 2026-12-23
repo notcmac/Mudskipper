@@ -298,6 +298,17 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
     (layout, access, sync)
 }
 
+/// Whether [`side`] gave a title sync `title` COPY on the host (`host`, its sync there), and if so
+/// whether `title` named graphics stages alone (index input, vertex and pixel shading, depth,
+/// render target, draw): those are the entries where the COPY bit is the one thing that can make
+/// the barrier wait for more than the title asked (a copy on the card may run as a compute
+/// program). Counted only (`tally`); the bit stays, as the module's notes say why.
+fn copy_widened(title: u32, host: u32) -> Option<bool> {
+    const GRAPHICS: u32 =
+        SYNC_DRAW | SYNC_INDEX_INPUT | SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING | SYNC_DEPTH_STENCIL | SYNC_RENDER_TARGET;
+    (host & SYNC_COPY != 0 && title & SYNC_COPY == 0 && host & SYNC_ALL == 0).then_some(title & !GRAPHICS == 0)
+}
+
 /// The after-side of a title texture entry on the host.
 ///
 /// `SyncAfter = NONE` forbids even a copy of the subresource later in the
@@ -954,6 +965,9 @@ pub(crate) struct Read {
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
+    /// Texture entries given COPY on the host on a side ([`copy_widened`]), and of them those
+    /// whose sync named graphics stages alone (`tally`, lane idle-barriers, 2026-12-23).
+    copy_widened: [u32; 2],
     // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: the entries given zeros (CMAC_DISCARD_ZEROS)
     // (2026-12-12, round 8).
     /// The places in `textures` of the entries whose texture is
@@ -992,6 +1006,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.says.clear();
     read.twins.clear();
     read.refused = 0;
+    read.copy_widened = [0; 2];
     read.zeroed.clear();
     read.copied.clear();
     #[cfg(feature = "diagnostics")]
@@ -1069,6 +1084,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
             }
         }
     }
+    tally::texture_entries(read.textures.len() as u64, u64::from(read.copy_widened[0]), u64::from(read.copy_widened[1]));
     #[cfg(feature = "diagnostics")]
     {
         stats::add(stats::PASSED, read.kept.len() as u64);
@@ -1182,6 +1198,12 @@ impl Read {
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         let (after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        // (Lane idle-barriers: what the COPY bit added, counted in every build.)
+        let widened = [(r.sync[0], before.2), (r.sync[1], after.2)].map(|(title, host)| copy_widened(title, host));
+        if let Some(graphics) = widened.iter().flatten().copied().reduce(|a, b| a && b) {
+            self.copy_widened[0] += 1;
+            self.copy_widened[1] += u32::from(graphics);
+        }
         // (`CMAC_RT_STATE_LOG`, a measurement: what the title asked against what the host is given.)
         if crate::rtstate::on() {
             crate::rtstate::entry(&copy, (r.layout[1], r.access[1]), (after.0, after.1));
@@ -1441,6 +1463,15 @@ pub(crate) enum Wait {
 }
 
 impl Wait {
+    /// Whether it stands around a copy on the card (`tally` counts only those: the clamp's, the
+    /// distant windows' and the dump's waits are not what `CMAC_SCOPED_BARRIERS` narrows).
+    fn around_copy(self) -> bool {
+        matches!(
+            self,
+            Wait::CopyBefore | Wait::CopyBetween | Wait::CopyAfter | Wait::BufferCopyBefore | Wait::BufferCopyAfter
+        )
+    }
+
     /// The global barrier it is: from the accesses that may have written
     /// what follows reads, to the access that follows.
     /// - After the clamp: its compute writes before; the fetch after.
@@ -1528,6 +1559,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
             _ => {}
         }
     }
+    if wait.around_copy() {
+        tally::recorded(&wait.global());
+    }
     record(list.list.list7(), &[wait.global()], &[]);
 }
 
@@ -1535,6 +1569,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 /// it, and no copy that follows leans on it (2026-12-22, `held`).
 pub(crate) fn wait_alone(list: &HostList, wait: Wait) {
     said(list, wait);
+    if wait.around_copy() {
+        tally::recorded(&wait.global());
+    }
     record(list.list.list7(), &[wait.global()], &[]);
 }
 
@@ -3667,6 +3704,8 @@ pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
 
 pub(crate) mod groups;
 pub(crate) mod held;
+/// The layer's own barriers counted in every build (lane idle-barriers, 2026-12-23).
+pub(crate) mod tally;
 
 #[cfg(test)]
 mod tests {

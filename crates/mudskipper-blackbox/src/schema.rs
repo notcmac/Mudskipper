@@ -4306,6 +4306,22 @@ event_kinds! {
     /// half) and the longest run (high half). `aux` the window's frames
     /// ([`AUX_FRAMES`]), with [`AUX_SWITCH`] where the extra lists were on.
     HostLists = 905, "host_lists", ["submitted_x10", "left_x10", "barriers_x10", "runs"];
+    /// Lane idle-barriers (the CMAC engine's `barriers::tally`, 2026-12-23), each window (about
+    /// 5 s), every build: the layer's own waits around its copies on the card, a frame ×10, two to
+    /// a word (high 32 bits, low 32 bits): recorded naming every stage on a side (full) and
+    /// narrower; recorded as buffer barriers (`CMAC_SCOPED_BARRIERS`) and pairs made one
+    /// (`CMAC_COPY_BATCH_BARRIERS`); asked for at copies of buffers (and elsewhere) and into
+    /// textures; at copies of textures into buffers and into readback blocks.
+    CopyWaitsOurs = 930, "copy_waits_ours", ["full_narrow_x10", "scoped_paired_x10", "buffers_into_textures_x10", "textures_blocks_x10"];
+    /// Lane idle-barriers, each window: the title's texture barrier entries passed ×10 a frame,
+    /// those given COPY on the host ×10, of them those whose sync named graphics stages alone ×10,
+    /// the window's frames.
+    ReadWidenedOurs = 931, "read_widened_ours", ["entries_x10", "widened_x10", "graphics_only_x10", "frames"];
+    /// Lane idle-barriers, each window: the ray-tracing structure build calls and their builds ×10
+    /// a frame (high, low 32 bits); their barrier calls and the global unordered access barriers
+    /// among them ×10 (high, low); the trailing barriers `CMAC_RT_BARRIER_FOLD` left out ×10; the
+    /// window's frames.
+    RtBuildBarriers = 932, "rt_build_barriers", ["calls_builds_x10", "barriers_globals_x10", "folded_x10", "frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

@@ -123,6 +123,8 @@ mod opt;
 // 2026-12-22, vodka v0.9.0: what a frame may compact, and barriers that name their buffers.
 mod compactlimits;
 mod scoped;
+/// `CMAC_RT_BARRIER_FOLD` (lane idle-barriers, 2026-12-23).
+mod fold;
 pub(crate) mod native;
 
 pub(crate) fn report_trial_sizes() { sizes::report(); }
@@ -5481,6 +5483,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
+    // (Lane idle-barriers: the call's barrier calls and global barriers, counted in every build.)
+    let (mut barrier_calls, mut globals) = (1u64, u64::from(holds_global(&before)));
     // SAFETY: an open list; the post-build buffer is new, in the common state.
     unsafe { l4.ResourceBarrier(&before) };
     l.note_rt_write();
@@ -5504,6 +5508,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
     };
     let (mut barriers, mut local, mut scratch_only) = (0, 0, 0);
     let mut level = None;
+    let after_global;
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
@@ -5535,7 +5540,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
                     l4.ResourceBarrier(&[uav_barrier_for(resource)]);
                 } else {
                     // (The title's scratch is among what the call uses.)
-                    l4.ResourceBarrier(&order_of.barriers(&[scratch.as_ref()]));
+                    let between = order_of.barriers(&[scratch.as_ref()]);
+                    globals += u64::from(holds_global(&between));
+                    l4.ResourceBarrier(&between);
                 }
             }
             desc.ScratchAccelerationStructureData = s_addr;
@@ -5548,17 +5555,33 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
                 l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
             }
         }
-        l4.ResourceBarrier(&order_of.barriers(&[
+        let after = order_of.barriers(&[
             scratch.as_ref(),
             (!writes.is_empty() || !tables.is_empty()).then_some(pool),
             (!tables.is_empty()).then_some(&ready.counts),
-        ]));
+        ]);
+        after_global = holds_global(&after);
+        l4.ResourceBarrier(&after);
     }
+    barrier_calls += barriers as u64 + 1;
+    globals += u64::from(after_global);
     crate::rev4::builds(descs.len(), barriers, local, scratch_only, concurrent);
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
-    give_sizes(l, post.as_ref(), &jobs, &descs);
+    // (`CMAC_RT_BARRIER_FOLD`: the trailing barrier left out where it orders nothing, [`fold`].
+    // Nothing is recorded between the barrier call above and `give_sizes`: `shown_built` and the
+    // counts touch no list.)
+    let folded = fold::skips(fold::fold(), post.is_some(), after_global);
+    give_sizes(l, post.as_ref(), &jobs, &descs, !folded);
+    // (`give_sizes`: with a post-build buffer one call with the global barrier and the trailing
+    // one; without, the trailing one alone, or none.)
+    let (sizes_calls, sizes_globals) = match (&post, folded) {
+        (Some(_), _) => (2, 2),
+        (None, false) => (1, 1),
+        (None, true) => (0, 0),
+    };
+    crate::barriers::tally::rt_call(descs.len() as u64, barrier_calls + sizes_calls, globals + sizes_globals, u64::from(folded));
     // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 producer claims released at
     // retirement, tag 6a4f304): a rehydrate call's compacted sizes are final, and its structures
     // compactable, only once this list's submission has finished. `retire` from a submission
@@ -5608,11 +5631,14 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
 /// two BVH frames later). As a title copy into that memory is (`list.rs` `copy_owned`): a
 /// buffer object there leaves its class first; a destination whose copy is the GPU's own
 /// memory, or that has no copy, is not answered (counted).
+/// `trailing`: the global unordered access barrier at the end is recorded (left out by
+/// `CMAC_RT_BARRIER_FOLD`, [`fold`], only where `post` is `None`: then nothing else is).
 fn give_sizes(
     l: &HostList,
     post: Option<&Arc<PostBuild>>,
     jobs: &[Job],
     descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
+    trailing: bool,
 ) {
     if let Some(post) = post {
         // SAFETY: an open list; the buffer was written by this list's builds.
@@ -5668,8 +5694,20 @@ fn give_sizes(
             C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
         }
     }
-    // SAFETY: an open list.
-    unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+    if trailing || post.is_some() {
+        // SAFETY: an open list.
+        unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+    }
+}
+
+/// Whether a barrier call holds the global unordered access barrier (one that names no
+/// resource; `CMAC_RT_BARRIER_FOLD`'s exact case and the black box's counts, lane
+/// idle-barriers 2026-12-23).
+fn holds_global(barriers: &[D3D12_RESOURCE_BARRIER]) -> bool {
+    barriers.iter().any(|b| {
+        // SAFETY: the union is read as an unordered access barrier only for one.
+        b.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV && unsafe { b.Anonymous.UAV.pResource.is_none() }
+    })
 }
 
 /// Thread groups a pass of ours dispatches at most in x; its threads step by the threads

@@ -1628,6 +1628,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             let Some(through) = transient_copy_buffer(host, len) else {
                 crate::regions::refused(crate::regions::Refused::Copy, dst as usize, n);
                 // (The wait before may stand for the one after an earlier copy: `crate::barriers::wait`.)
+                crate::barriers::tally::site(crate::barriers::tally::Site::Other);
                 crate::barriers::wait(list, crate::barriers::Wait::BufferCopyAfter);
                 return true;
             };
@@ -1637,6 +1638,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
+            crate::barriers::tally::site(crate::barriers::tally::Site::Other);
             crate::barriers::wait(list, crate::barriers::Wait::CopyBetween);
             list.list.CopyBufferRegion(&to.buffer, into, &through, 0, len);
             list.keep(&through);
