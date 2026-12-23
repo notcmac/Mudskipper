@@ -20747,29 +20747,70 @@ fn present_block(
     }
     // SAFETY: a live swap chain; a plain query, once a block.
     let buffers = unsafe { swap_chain.GetDesc1() }.map_or(0, |d| d.BufferCount);
-    let aux = aux | if host.is_amd() { PRESENT_AMD } else { 0 };
-    tracing::info!(
-        took_ms = took.as_secs_f64() * 1e3,
-        lock_ms = lock.as_secs_f64() * 1e3,
-        buffers,
-        sync_interval,
-        aux,
-        "swap chain: a Present call blocked {:.1} ms ({:.1} of it for the graphics queue's lock), {buffers} buffers",
-        took.as_secs_f64() * 1e3,
-        lock.as_secs_f64() * 1e3,
-    );
+    // (The card never changes under a run: read once, not an adapter query a block.)
+    static AMD: OnceLock<bool> = OnceLock::new();
+    let aux = aux | if *AMD.get_or_init(|| host.is_amd()) { PRESENT_AMD } else { 0 };
+    // The log line at most once a second, with the blocks since the last one: a card-bound run (or
+    // VSync) can block every Present, and a line a frame would cost the present thread (review of
+    // lane idle-host, 2026-12-23). The black box gets every block.
+    use std::sync::atomic::AtomicU64;
+    static SAID_AT: AtomicU64 = AtomicU64::new(0);
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    static LONGEST_US: AtomicU64 = AtomicU64::new(0);
+    let took_us = took.as_micros() as u64;
+    SINCE.fetch_add(1, Ordering::Relaxed);
+    LONGEST_US.fetch_max(took_us, Ordering::Relaxed);
+    let now = now_ms().max(1);
+    let said = SAID_AT.load(Ordering::Relaxed);
+    if present_block_say_now(said, now) && SAID_AT.compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        let (blocks, longest_us) = (SINCE.swap(0, Ordering::Relaxed), LONGEST_US.swap(0, Ordering::Relaxed));
+        tracing::info!(
+            took_ms = took.as_secs_f64() * 1e3,
+            lock_ms = lock.as_secs_f64() * 1e3,
+            buffers,
+            sync_interval,
+            aux,
+            blocks,
+            "swap chain: a Present call blocked {:.1} ms ({:.1} of it for the graphics queue's lock), {buffers} \
+             buffers; {blocks} blocks of {} ms or more since the last line, the longest {:.1} ms",
+            took.as_secs_f64() * 1e3,
+            lock.as_secs_f64() * 1e3,
+            PRESENT_BLOCK.as_millis(),
+            longest_us as f64 / 1e3,
+        );
+    }
     if mudskipper_blackbox::running() {
         mudskipper_blackbox::event_with(
             mudskipper_blackbox::EventKind::PresentBlock,
             aux,
             mudskipper_blackbox::StrId::NONE,
             [
-                took.as_micros() as u64,
+                took_us,
                 lock.as_micros() as u64,
                 u64::from(buffers),
                 mudskipper_blackbox::payload::pack_u32x2(u64::from(sync_interval), u64::from(flags.0)),
             ],
         );
+    }
+}
+
+/// Whether [`present_block`]'s log line is due at `now` (ms, [`now_ms`]) when
+/// the last went out at `said` (0: none yet): the first block, then at most
+/// once a second. Pure.
+fn present_block_say_now(said: u64, now: u64) -> bool {
+    said == 0 || now.saturating_sub(said) >= 1000
+}
+
+#[cfg(test)]
+mod present_block_tests {
+    use super::present_block_say_now;
+
+    #[test]
+    fn the_log_line_goes_out_first_then_once_a_second() {
+        assert!(present_block_say_now(0, 5));
+        assert!(!present_block_say_now(5, 900));
+        assert!(!present_block_say_now(5, 1004));
+        assert!(present_block_say_now(5, 1005));
     }
 }
 
