@@ -13379,6 +13379,15 @@ impl<'a> Lower<'a> {
                             }
                         };
                         let x = self.s.m.extract(c, row, (byte >> 2) & 3);
+                        // cmac-key:sibling-begin
+                        // cmac-key:new-work-begin const-learn
+                        // (2026-12-23, the learning plan's C1: which value is which dword, for a
+                        // learned-constant scope; nothing outside one, `const_spec::note`.)
+                        let per_lane = matches!(src, Source::Loaded { load, .. } if self.x.res.waterfall.loads.contains(load));
+                        let place = self.table_place(src);
+                        super::bitcode::const_spec::note(&mut self.s.m, x, place, byte, per_lane);
+                        // cmac-key:new-work-end
+                        // cmac-key:sibling-end
                         self.write(inst, Reg::S(code + k as u8), x, None);
                     }
                 }

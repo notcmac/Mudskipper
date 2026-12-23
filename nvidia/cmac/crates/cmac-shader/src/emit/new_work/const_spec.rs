@@ -295,14 +295,12 @@ fn live(scope: &Scope) -> bool {
     crate::emit::new_work_on(crate::emit::NEW_WORK_CONST_LEARN) && scope.program == crate::emit::by_hash::current_hash()
 }
 
-// ---- the hooks (`lower.rs`, `shader.rs`; added by the merge) ----
+// ---- the hooks (`lower.rs`, `shader.rs`; in since the merge) ----
 
 /// The lowering's hook (`Lower::smem`, the table-constant path, right after the fixed-offset
 /// `extract`): `x` is the dword at byte `byte` of the table constant view at `place`
 /// (`Lower::table_place`), `per_lane` that the view is a waterfall loop's. Notes it in `m` when a
 /// live scope knows that place; nothing otherwise.
-// (Unused until the merge adds the `lower.rs` hook; remove the allow then.)
-#[allow(dead_code)]
 pub(crate) fn note(m: &mut Module, x: V, place: Option<(u8, u32)>, byte: u32, per_lane: bool) {
     let (Some((slot, dword)), V::Inst(inst)) = (place, x) else {
         return;
@@ -321,8 +319,6 @@ pub(crate) fn note(m: &mut Module, x: V, place: Option<(u8, u32)>, byte: u32, pe
 /// `Shader::finish`'s hook (before `fold_mesh` and the clean-up): writes in the known fields
 /// noted in `m` where the policy allows, and tells the scope. Nothing outside a live scope; the
 /// noted sites are taken either way.
-// (Unused until the merge adds the `shader.rs` hook; remove the allow then.)
-#[allow(dead_code)]
 pub(crate) fn substitute_scoped(m: &mut Module) {
     let sites = std::mem::take(&mut m.learned_sites);
     if sites.is_empty() {

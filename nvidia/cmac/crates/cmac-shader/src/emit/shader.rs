@@ -1099,6 +1099,13 @@ impl Shader {
             && self.root_uavs.is_empty() && self.cmp_samplers == 0
             && !self.outputs.is_empty() && self.outputs.iter().all(|e| e.kind == 16 && e.row.is_some());
         self.m.allow_fmad_contract = fast_fp || color;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin const-learn
+        // (2026-12-23, the learning plan's C1: a learned-constant scope's dwords written in, before
+        // the fold and the clean-up; nothing outside one, `bitcode::const_spec::substitute_scoped`.)
+        super::bitcode::const_spec::substitute_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // cmac-key:added-begin
         // (2026-12-18: `CMAC_MESH_FOLD`, before the clean-up, which then takes what the fold
         // left dead; nothing unless the switch is on and the program is one it takes.)
