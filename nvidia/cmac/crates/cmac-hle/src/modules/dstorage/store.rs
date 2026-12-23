@@ -31,6 +31,14 @@
 //! store stops taking entries at `CMAC_DSTORAGE_CACHE_GB` of data
 //! (256 by default), or sooner when storing more would leave its drive
 //! with less than [`KEEP_FREE`] free ([`Room`]).
+//!
+//! With the learning library on (the learning plan's A1, 2026-12-23; one gate,
+//! `cmac_gpu::new_work::on_before_host(Part::Library)`, read at
+//! `dstorage::use_cache`), the store learns which entries each run uses
+//! ([`library`]'s `use.bin`), counts its cap (40 GB by default) on live bytes
+//! and, past it, drops the coldest entries (tombstone index records, which an
+//! older engine reads as bad and skips) instead of stopping, and gives their
+//! disk space back. With it off the two files are written exactly as before.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -44,6 +52,11 @@ use std::time::{Duration, Instant};
 
 use super::scratch::{RETAIN_CAP as SCRATCH_RETAIN_CAP, Scratch};
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
+
+/// The learning library (A1): a child of this module so that it shares the store's own types.
+#[path = "library.rs"]
+mod library;
+pub(crate) use library::add_status_hook;
 
 /// `CMAC_DSTORAGE_CACHE_CHECK=1`, diagnostics builds: a hit is decoded
 /// as well and the two compared.
@@ -126,6 +139,8 @@ static CHECKED: AtomicU64 = AtomicU64::new(0);
 static DIFFERENT: AtomicU64 = AtomicU64::new(0);
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
 static DATA_END: AtomicU64 = AtomicU64::new(0);
+/// The store was emptied at this start because another identity made it.
+static IDENTITY_CHANGED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct KeyHasher(u64);
@@ -153,6 +168,56 @@ impl Hasher for KeyHasher {
 }
 
 type IndexMap = HashMap<Key, Loc, BuildHasherDefault<KeyHasher>>;
+type ShortMap = HashMap<u64, Key, BuildHasherDefault<KeyHasher>>;
+
+/// The index in memory: by key, where the entry is; and, with the library on, the short key
+/// ([`short_key`]) to the whole key, kept in step (the learning plan's A3 and A4 hold short
+/// keys and read records by the whole one). Reads go through `Deref` to the map; every change
+/// goes through [`Index::insert`] and [`Index::remove`] so that the two never drift.
+#[derive(Default)]
+struct Index {
+    map: IndexMap,
+    short: Option<ShortMap>,
+}
+
+impl std::ops::Deref for Index {
+    type Target = IndexMap;
+    fn deref(&self) -> &IndexMap {
+        &self.map
+    }
+}
+
+impl Index {
+    fn new(map: IndexMap, short_keys: bool) -> Self {
+        let short = short_keys.then(|| map.keys().map(|k| (short_key(k), *k)).collect());
+        Self { map, short }
+    }
+
+    fn insert(&mut self, key: Key, loc: Loc) -> Option<Loc> {
+        if let Some(short) = &mut self.short {
+            // A short key two keys share (about one in 2^64 a pair) names the later one.
+            short.insert(short_key(&key), key);
+        }
+        self.map.insert(key, loc)
+    }
+
+    fn remove(&mut self, key: &Key) -> Option<Loc> {
+        let old = self.map.remove(key);
+        if old.is_some()
+            && let Some(short) = &mut self.short
+        {
+            let s = short_key(key);
+            if short.get(&s) == Some(key) {
+                short.remove(&s);
+            }
+        }
+        old
+    }
+
+    fn key_of(&self, short: u64) -> Option<Key> {
+        self.short.as_ref()?.get(&short).copied()
+    }
+}
 
 struct Store {
     data: PathBuf,
@@ -160,9 +225,12 @@ struct Store {
     /// The plain zlib records' own cap ([`DEFAULT_ZLIB_CAP_MB`]).
     zlib_cap: u64,
     /// By the exact 48-byte request key: where the entry's data record is.
-    index: RwLock<IndexMap>,
+    index: RwLock<Index>,
     queue: Mutex<VecDeque<Entry>>,
     wake: Condvar,
+    /// The learning library is on in this run: [`load`] makes [`Store::library`].
+    library_on: bool,
+    library: OnceLock<library::Library>,
 }
 
 impl Store {
@@ -171,10 +239,21 @@ impl Store {
             data: dir.join("data.bin"),
             cap,
             zlib_cap: DEFAULT_ZLIB_CAP_MB << 20,
-            index: RwLock::new(IndexMap::default()),
+            index: RwLock::new(Index::default()),
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
+            library_on: false,
+            library: OnceLock::new(),
         }
+    }
+
+    /// A store with the learning library on.
+    fn with_library(dir: &Path, cap: u64) -> Self {
+        Self { library_on: true, ..Self::new(dir, cap) }
+    }
+
+    fn library(&self) -> Option<&library::Library> {
+        self.library.get()
     }
 }
 
@@ -184,6 +263,8 @@ struct Loc {
     path_len: u32,
     len: u32,
     crc: u32,
+    /// The index record's number in `index.bin` (the library's `use.bin` record).
+    slot: u32,
 }
 
 impl Loc {
@@ -205,6 +286,17 @@ static STORE: OnceLock<Store> = OnceLock::new();
 fn parse_cap_bytes(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_CAP_GB)
+        .saturating_mul(1 << 30)
+}
+
+/// `CMAC_DSTORAGE_CACHE_GB` (the one override), by whether the library is on: its default is
+/// 40 GB with the library ([`library::DEFAULT_CAP_GB`]), 256 without ([`parse_cap_bytes`]).
+fn parse_cap_bytes_for(raw: Option<&str>, library: bool) -> u64 {
+    if !library {
+        return parse_cap_bytes(raw);
+    }
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(library::DEFAULT_CAP_GB)
         .saturating_mul(1 << 30)
 }
 
@@ -296,17 +388,21 @@ fn enqueue_entry(store: &Store, writing: &AtomicBool, entry: Entry) -> bool {
 
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
 /// store is read on a thread of its own; until it is, nothing is served.
-pub(crate) fn open(dir: PathBuf) {
-    let cap = parse_cap_bytes(std::env::var("CMAC_DSTORAGE_CACHE_GB").ok().as_deref());
-    let mut store = Store::new(&dir, cap);
+/// `library`: the learning library is on in this run (its one gate, read by the caller).
+pub(crate) fn open(dir: PathBuf, library: bool) {
+    let cap = parse_cap_bytes_for(std::env::var("CMAC_DSTORAGE_CACHE_GB").ok().as_deref(), library);
+    let mut store = if library { Store::with_library(&dir, cap) } else { Store::new(&dir, cap) };
     store.zlib_cap = parse_zlib_cap_bytes(std::env::var("CMAC_DSTORAGE_ZLIB_CAP_MB").ok().as_deref());
     if STORE.set(store).is_err() {
         return;
     }
     tracing::info!(
+        library,
+        cap_gb = cap >> 30,
         plain_zlib = ?zlib_store(),
         yields_to_reads = super::policy().store_yield,
-        "dstorage store: plain zlib results (CMAC_DSTORAGE_STORE_ZLIB: 0 off, unset read only, 1 written too); \
+        "dstorage store: the learning library (CMAC_LIBRARY; cap CMAC_DSTORAGE_CACHE_GB, 40 with the library, 256 \
+         without); plain zlib results (CMAC_DSTORAGE_STORE_ZLIB: 0 off, unset read only, 1 written too); \
          writing waits while reads are under way (CMAC_DSTORAGE_STORE_YIELD)"
     );
     STATE.store(LOADING, Release);
@@ -422,9 +518,51 @@ fn write_all_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::io:
     Ok(())
 }
 
+/// One index record: the key, where its data record starts, its lengths, the decoded bytes'
+/// CRC-32 and the record's own CRC-32 (a tombstone: [`library::TOMBSTONE`] and zero lengths).
+fn index_record(key: &Key, loc: &Loc) -> [u8; INDEX_RECORD] {
+    let mut record = [0u8; INDEX_RECORD];
+    record[..KEY].copy_from_slice(&key.0);
+    record[KEY..KEY + 8].copy_from_slice(&loc.offset.to_le_bytes());
+    record[KEY + 8..KEY + 12].copy_from_slice(&loc.path_len.to_le_bytes());
+    record[KEY + 12..KEY + 16].copy_from_slice(&loc.len.to_le_bytes());
+    record[KEY + 16..KEY + 20].copy_from_slice(&loc.crc.to_le_bytes());
+    let own = zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]);
+    record[INDEX_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
+    record
+}
+
+/// An index record read back (`slot` its number), or `None` when its own CRC fails.
+fn parse_index_record(record: &[u8], slot: u32) -> Option<(Key, Loc)> {
+    let word = |off: usize| u32::from_le_bytes(record[off..off + 4].try_into().unwrap_or_default());
+    if record.len() != INDEX_RECORD || zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]) != word(INDEX_RECORD - 4) {
+        return None;
+    }
+    let loc = Loc {
+        offset: u64::from_le_bytes(record[KEY..KEY + 8].try_into().unwrap_or_default()),
+        path_len: word(KEY + 8),
+        len: word(KEY + 12),
+        crc: word(KEY + 16),
+        slot,
+    };
+    Some((Key(record[..KEY].try_into().unwrap_or([0; KEY])), loc))
+}
+
+/// The magic and identity both files start with.
+fn file_header(identity: &[u8; 32]) -> [u8; HEADER as usize] {
+    let mut header = [0u8; HEADER as usize];
+    header[..16].copy_from_slice(MAGIC);
+    header[16..].copy_from_slice(identity);
+    header
+}
+
 /// Opens the two files (emptied if another identity made them) and reads
-/// the index.
+/// the index. A compaction the library finished in an earlier run is put in
+/// place first ([`library::recover`]); with the library on, its learning is
+/// read too ([`library::Library::open`]).
 fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
+    let identity = identity();
+    let recovered = library::recover(dir, &identity);
     let open = |name: &str| {
         OpenOptions::new()
             .read(true)
@@ -436,9 +574,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
             .open(dir.join(name))
     };
     let (data, index) = (open("data.bin")?, open("index.bin")?);
-    let mut header = [0u8; HEADER as usize];
-    header[..16].copy_from_slice(MAGIC);
-    header[16..].copy_from_slice(&identity());
+    let header = file_header(&identity);
     let ours = |file: &std::fs::File| {
         let mut found = [0u8; HEADER as usize];
         read_all_at(file, &mut found, 0).is_ok() && found == header
@@ -449,53 +585,83 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         index.set_len(0)?;
         write_all_at(&data, &header, 0)?;
         write_all_at(&index, &header, 0)?;
+        // The library's own files belong to the old identity too.
+        library::forget_files(dir);
+        IDENTITY_CHANGED.store(had > 0, Relaxed);
         tracing::info!(
             dir = %dir.display(),
             emptied_mb = had >> 20,
             "dstorage store: new (another decoder, format or none before)"
         );
-        return Ok(Files {
+        let files = Files {
             data,
             index,
             data_end: HEADER,
             index_end: HEADER,
-        });
+        };
+        let map = IndexMap::default();
+        if store.library_on {
+            let opened = library::Library::open(library::Opened {
+                dir,
+                identity,
+                slots: 0,
+                first_record: None,
+                map: &map,
+                data: &files.data,
+                data_end: HEADER,
+                recovered,
+                emptied: (had > 0).then_some(had),
+                cut: 0,
+            });
+            let _ = store.library.set(opened);
+        }
+        *store.index.write().unwrap_or_else(|e| e.into_inner()) = Index::new(map, store.library_on);
+        return Ok(files);
     }
     let data_len = data.metadata()?.len();
     let index_len = index.metadata()?.len();
     let whole = (index_len - HEADER) as usize / INDEX_RECORD;
     let mut map = IndexMap::with_capacity_and_hasher(whole, Default::default());
     let (mut data_end, mut bad) = (HEADER, 0u64);
+    let (mut tombstones, mut superseded) = (0u64, 0u64);
     let mut zlib_bytes = 0u64;
+    let mut first_record: Option<[u8; INDEX_RECORD]> = None;
     let mut chunk = vec![0u8; INDEX_CHUNK_RECORDS.min(whole.max(1)) * INDEX_RECORD];
     let mut remaining = whole;
     let mut at = HEADER;
+    let mut slot = 0u32;
     while remaining > 0 {
         let take = remaining.min(INDEX_CHUNK_RECORDS);
         let bytes = take * INDEX_RECORD;
         read_all_at(&index, &mut chunk[..bytes], at)?;
         for record in chunk[..bytes].chunks_exact(INDEX_RECORD) {
-            let word = |off: usize| u32::from_le_bytes(record[off..off + 4].try_into().unwrap_or_default());
-            let own = word(INDEX_RECORD - 4);
-            let loc = Loc {
-                offset: u64::from_le_bytes(record[KEY..KEY + 8].try_into().unwrap_or_default()),
-                path_len: word(KEY + 8),
-                len: word(KEY + 12),
-                crc: word(KEY + 16),
+            let this = slot;
+            slot = slot.saturating_add(1);
+            if first_record.is_none() {
+                first_record = record.try_into().ok();
+            }
+            let Some((key, loc)) = parse_index_record(record, this) else {
+                bad += 1;
+                continue;
             };
-            if zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]) != own
-                || loc.offset < HEADER
-                || loc.offset.saturating_add(loc.record_len()) > data_len
-            {
+            // A tombstone (the library dropped the key): the key's earlier record is no
+            // longer served. Read in both modes; only the library writes them.
+            if loc.offset == library::TOMBSTONE {
+                tombstones += 1;
+                map.remove(&key);
+                continue;
+            }
+            if loc.offset < HEADER || loc.offset.saturating_add(loc.record_len()) > data_len {
                 bad += 1;
                 continue;
             }
-            let key = Key(record[..KEY].try_into().unwrap_or([0; KEY]));
             if key.plain_zlib() {
                 zlib_bytes = zlib_bytes.saturating_add(loc.record_len());
             }
             // A later record of a key (one stored again after a bad read) wins.
-            map.insert(key, loc);
+            if map.insert(key, loc).is_some() {
+                superseded += 1;
+            }
             data_end = data_end.max(loc.offset + loc.record_len());
         }
         remaining -= take;
@@ -519,11 +685,28 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         zlib_mb = zlib_bytes >> 20,
         zlib_cap_mb = store.zlib_cap >> 20,
         bad_records = bad,
+        tombstones,
+        superseded,
         torn_index_bytes = index_len - index_end,
         unindexed_data_bytes = data_len - data_end,
         "dstorage store: read"
     );
-    *store.index.write().unwrap_or_else(|e| e.into_inner()) = map;
+    if store.library_on {
+        let opened = library::Library::open(library::Opened {
+            dir,
+            identity,
+            slots: whole as u32,
+            first_record,
+            map: &map,
+            data: &data,
+            data_end,
+            recovered,
+            emptied: None,
+            cut: (index_len - index_end) + (data_len - data_end),
+        });
+        let _ = store.library.set(opened);
+    }
+    *store.index.write().unwrap_or_else(|e| e.into_inner()) = Index::new(map, store.library_on);
     Ok(Files {
         data,
         index,
@@ -605,6 +788,11 @@ fn append_batch_with(
     index_buf.clear();
     let mut next_end = files.data_end;
     let mut zlib_bytes = ZLIB_BYTES.load(Relaxed);
+    // With the library on, each cap counts live bytes (dead records' bytes stay in the file).
+    let lib = store.library();
+    let (mut live_bcpack, mut live_zlib) =
+        lib.map_or((0, 0), |lib| (lib.live_bcpack.load(Relaxed), lib.live_zlib.load(Relaxed)));
+    let first_slot = ((files.index_end - HEADER) / INDEX_RECORD as u64) as u32;
     let mut committed: Vec<(Key, Loc)> = Vec::with_capacity(batch.len());
     for entry in batch {
         let duplicate = committed.iter().any(|(key, _)| *key == entry.key)
@@ -623,16 +811,21 @@ fn append_batch_with(
             path_len,
             len,
             crc: zlib_rs::crc32::crc32(0, bytes),
+            slot: first_slot.saturating_add(committed.len() as u32),
         };
         // Each kind under its own cap: plain zlib under `zlib_cap`, BCPack (the
         // rest of the data) under `cap` (vodka 0.8.1, 2475487).
         let plain_zlib = entry.key.plain_zlib();
+        let (held_zlib, held_bcpack) = match lib {
+            Some(_) => (live_zlib, live_bcpack),
+            None => (zlib_bytes, next_end.saturating_sub(zlib_bytes)),
+        };
         if plain_zlib {
-            if zlib_bytes.saturating_add(loc.record_len()) > store.zlib_cap {
+            if held_zlib.saturating_add(loc.record_len()) > store.zlib_cap {
                 outcomes.push(WriteOutcome::OverZlibCap);
                 continue;
             }
-        } else if next_end.saturating_sub(zlib_bytes).saturating_add(loc.record_len()) > store.cap {
+        } else if held_bcpack.saturating_add(loc.record_len()) > store.cap {
             outcomes.push(WriteOutcome::OverCap);
             continue;
         }
@@ -659,18 +852,13 @@ fn append_batch_with(
             flush(write_buf, payload_at)?;
             write_at(&files.data, bytes, payload_at)?;
         }
-        let mut record = [0u8; INDEX_RECORD];
-        record[..KEY].copy_from_slice(&entry.key.0);
-        record[KEY..KEY + 8].copy_from_slice(&loc.offset.to_le_bytes());
-        record[KEY + 8..KEY + 12].copy_from_slice(&loc.path_len.to_le_bytes());
-        record[KEY + 12..KEY + 16].copy_from_slice(&loc.len.to_le_bytes());
-        record[KEY + 16..KEY + 20].copy_from_slice(&loc.crc.to_le_bytes());
-        let own = zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]);
-        record[INDEX_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
-        index_buf.extend_from_slice(&record);
+        index_buf.extend_from_slice(&index_record(&entry.key, &loc));
         next_end += loc.record_len();
         if plain_zlib {
             zlib_bytes += loc.record_len();
+            live_zlib += loc.record_len();
+        } else {
+            live_bcpack += loc.record_len();
         }
         committed.push((entry.key, loc));
         outcomes.push(WriteOutcome::Stored);
@@ -691,9 +879,19 @@ fn append_batch_with(
     ZLIB_BYTES.store(zlib_bytes, Relaxed);
     let stored = committed.len() as u64;
     let stored_bytes: u64 = committed.iter().map(|(_, loc)| u64::from(loc.len)).sum();
+    // The library learns them before a hit can (their use records exist first).
+    if let Some(lib) = lib {
+        lib.stored(&committed);
+    }
     let entries = {
         let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
-        index.extend(committed);
+        for (key, loc) in committed {
+            index.insert(key, loc);
+        }
+        if let Some(lib) = lib {
+            // Under the lock: a compaction's snapshot sees the map and these together.
+            lib.publish(files);
+        }
         index.len()
     };
     STORED.fetch_add(stored, Relaxed);
@@ -748,17 +946,36 @@ fn write(store: &Store, mut files: Files) {
     let mut batch: Vec<Entry> = Vec::with_capacity(WRITE_BATCH_MAX);
     let mut room = Room::new();
     let dir = store.data.parent().map(Path::to_path_buf).unwrap_or_default();
+    // The library's upkeep between batches (its learning flushed, the status file, a
+    // compaction looked at); with the library off the writer waits exactly as before.
+    let lib = store.library();
+    let mut ticker = library::Ticker::new();
     loop {
+        let mut ticked = false;
         {
             let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
             let mut held = !super::policy().store_yield;
             loop {
                 if !WRITING.load(Acquire) {
                     queue.clear();
+                    drop(queue);
+                    if let Some(lib) = lib {
+                        library::tick(store, lib, &files, &dir, &mut ticker, true);
+                    }
                     return;
                 }
                 if queue.is_empty() {
-                    queue = store.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+                    match lib {
+                        None => queue = store.wake.wait(queue).unwrap_or_else(|e| e.into_inner()),
+                        Some(_) => {
+                            let (q, waited) = store.wake.wait_timeout(queue, library::TICK).unwrap_or_else(|e| e.into_inner());
+                            queue = q;
+                            if waited.timed_out() && queue.is_empty() {
+                                ticked = true;
+                                break;
+                            }
+                        }
+                    }
                     continue;
                 }
                 if !held {
@@ -775,7 +992,23 @@ fn write(store: &Store, mut files: Files) {
                 break;
             }
         }
+        if let Some(lib) = lib {
+            library::tick(store, lib, &files, &dir, &mut ticker, false);
+        }
+        if ticked {
+            continue;
+        }
         outcomes.clear();
+        // With the library on: past a cap (or short of the drive's reserve), the coldest
+        // entries make room first.
+        if let Some(lib) = lib
+            && let Err(error) = library::make_room(store, lib, &mut files, &batch, &mut room, &dir)
+        {
+            tracing::warn!(%error, "dstorage store: making room failed; nothing more is stored in this run");
+            batch.clear();
+            stop_writing_with(store, &WRITING);
+            return;
+        }
         let result = append_batch_with(
             store,
             &mut files,
@@ -811,10 +1044,18 @@ fn write(store: &Store, mut files: Files) {
                 }
                 WriteOutcome::OverCap => {
                     if !FULL.swap(true, Relaxed) {
-                        tracing::debug!(
-                            cap_gb = store.cap >> 30,
-                            "dstorage store: full (CMAC_DSTORAGE_CACHE_GB); nothing more is stored"
-                        );
+                        if lib.is_some() {
+                            tracing::info!(
+                                cap_gb = store.cap >> 30,
+                                "dstorage store: the library is full of this run's data; raise its size \
+                                 (CMAC_DSTORAGE_CACHE_GB); nothing more is stored in this run"
+                            );
+                        } else {
+                            tracing::debug!(
+                                cap_gb = store.cap >> 30,
+                                "dstorage store: full (CMAC_DSTORAGE_CACHE_GB); nothing more is stored"
+                            );
+                        }
                     }
                     OVER_CAP.fetch_add(1, Relaxed);
                 }
@@ -875,9 +1116,19 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// What decides a request's decoded bytes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Key([u8; KEY]);
+/// What decides a request's decoded bytes (or, for a record another part of the library
+/// keys itself, [`Key::raw`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Key([u8; KEY]);
+
+/// A key's short form, the 64 bits the index hashes it to: stable across runs and builds
+/// (fixed constants, [`KeyHasher`]), so the area map (A3) can keep it in its file. The
+/// library maps it back to the whole key ([`key_of_short`]).
+pub(crate) fn short_key(key: &Key) -> u64 {
+    let mut hasher = KeyHasher::default();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
 
 impl Hash for Key {
     #[inline]
@@ -889,6 +1140,18 @@ impl Hash for Key {
 }
 
 impl Key {
+    /// A key another part of the library made for a record of its own (the PC-layout
+    /// copy, A2: its own hash and mark in bytes 44-48, never a request's options).
+    #[allow(dead_code)] // A2's (wave 4)
+    pub(crate) const fn raw(bytes: [u8; KEY]) -> Key {
+        Key(bytes)
+    }
+
+    #[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+    pub(crate) const fn bytes(&self) -> &[u8; KEY] {
+        &self.0
+    }
+
     /// A plain zlib entry's key: its last word holds only ZLIB (vodka 0.8.1).
     fn plain_zlib(&self) -> bool {
         u32::from_le_bytes(self.0[44..48].try_into().unwrap_or_default()) == ZLIB as u32
@@ -993,10 +1256,144 @@ impl Stored {
 
 /// Why a stored result was not served: this thread has no handle on the
 /// data file or no memory to read into, or the record did not check (dropped
-/// from the index).
-enum Unread {
+/// from the index); for [`read_owned`] also: the store is not ready, or does
+/// not hold the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unread {
     NoReader,
     Bad,
+    NotReady,
+    Missing,
+}
+
+/// Whether `record` (read at `loc`) is the entry of `key` it should be: its magic, path
+/// length, key, path (when `path` is given) and the decoded bytes' CRC. Every way the store
+/// serves a record checks it here (a hit, [`read_owned`], a compaction's copy).
+fn record_checks(record: &[u8], loc: &Loc, key: &Key, path: Option<&[u8]>) -> bool {
+    let start = RECORD_HEAD + loc.path_len as usize;
+    record.len() >= start
+        && record[..4] == RECORD_MAGIC.to_le_bytes()
+        && record[4..8] == loc.path_len.to_le_bytes()
+        && record[8..RECORD_HEAD] == key.0
+        && path.is_none_or(|path| record[RECORD_HEAD..start] == *path)
+        && zlib_rs::crc32::crc32(0, &record[start..]) == loc.crc
+}
+
+/// A record read by key into memory of its own, checked ([`read_owned`]).
+#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+pub(crate) struct Owned {
+    record: Vec<u8>,
+    start: usize,
+}
+
+#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+impl Owned {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.record[self.start..]
+    }
+
+    /// The whole record, for a caller that keeps it as it is.
+    pub(crate) fn into_parts(self) -> (Vec<u8>, usize) {
+        (self.record, self.start)
+    }
+}
+
+/// The library's one read-by-key helper (A2 and A4 call this and nothing else): the record
+/// of `key`, read into memory of its own and checked as a hit is ([`record_checks`]; `path`
+/// `None` for a record keyed by its own hash). A record that does not check is dropped from
+/// the index, as a hit's is. It does not count as a use ([`note_used`] does).
+#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+pub(crate) fn read_owned(key: &Key, path: Option<&[u8]>) -> Result<Owned, Unread> {
+    if STATE.load(Acquire) != READY {
+        return Err(Unread::NotReady);
+    }
+    let store = STORE.get().ok_or(Unread::NotReady)?;
+    read_owned_from(store, key, path)
+}
+
+fn read_owned_from(store: &Store, key: &Key, path: Option<&[u8]>) -> Result<Owned, Unread> {
+    let loc = store.index.read().unwrap_or_else(|e| e.into_inner()).get(key).copied().ok_or(Unread::Missing)?;
+    let mut record = Vec::new();
+    record.try_reserve_exact(loc.record_len() as usize).map_err(|_| Unread::NoReader)?;
+    record.resize(loc.record_len() as usize, 0);
+    let read = READER.with(|cell| {
+        let mut reader = cell.borrow_mut();
+        let file = reader.file_for(&store.data).ok_or(Unread::NoReader)?;
+        read_all_at(file, &mut record, loc.offset).map_err(|_| Unread::Bad)
+    });
+    match read {
+        Ok(()) if record_checks(&record, &loc, key, path) => {
+            let start = RECORD_HEAD + loc.path_len as usize;
+            Ok(Owned { record, start })
+        }
+        Err(Unread::NoReader) => Err(Unread::NoReader),
+        _ => {
+            drop_bad(store, key, &loc);
+            Err(Unread::Bad)
+        }
+    }
+}
+
+/// A record that did not check leaves the index (if the index still names it there).
+fn drop_bad(store: &Store, key: &Key, loc: &Loc) {
+    BAD.fetch_add(1, Relaxed);
+    let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+    if index.get(key) == Some(loc) {
+        index.remove(key);
+        drop(index);
+        if let Some(lib) = store.library() {
+            lib.forget(key, loc);
+        }
+    } else if let Some(lib) = store.library() {
+        // Read under a place the library had just dropped (its space given back): a miss,
+        // not damage.
+        lib.bad_after_evict.fetch_add(1, Relaxed);
+    }
+}
+
+/// Whether the store holds `key` (ready and in the index).
+#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+pub(crate) fn contains(key: &Key) -> bool {
+    STATE.load(Acquire) == READY
+        && STORE.get().is_some_and(|store| store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(key))
+}
+
+/// The whole key of a short key ([`short_key`]), while the library is on.
+#[allow(dead_code)] // A4's (wave 3)
+pub(crate) fn key_of_short(short: u64) -> Option<Key> {
+    STORE.get()?.index.read().unwrap_or_else(|e| e.into_inner()).key_of(short)
+}
+
+/// Counts a use of `key` for the library (a record served from elsewhere, A4's warm set).
+#[allow(dead_code)] // A4's (wave 3)
+pub(crate) fn note_used(key: &Key) {
+    let Some(store) = STORE.get() else { return };
+    let Some(lib) = store.library() else { return };
+    if let Some(loc) = store.index.read().unwrap_or_else(|e| e.into_inner()).get(key) {
+        lib.touch(loc.slot);
+    }
+}
+
+/// Hands `bytes` to the writer under a key of the caller's own ([`Key::raw`]) and `path`
+/// (empty for a record keyed by its own hash), as [`Wanted::keep`] and [`Wanted::put`] do
+/// for a request: `false` when the store takes nothing now (full, not writing, its queue
+/// full, or the key already held).
+#[allow(dead_code)] // A2's (wave 4)
+pub(crate) fn put_raw(key: Key, path: &str, bytes: &[u8]) -> bool {
+    let Some(store) = STORE.get() else { return false };
+    if !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED || FULL.load(Relaxed) {
+        return false;
+    }
+    if store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(&key) {
+        return false;
+    }
+    let n = bytes.len() as u64;
+    if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
+        PENDING.fetch_sub(n, Relaxed);
+        DROPPED.fetch_add(1, Relaxed);
+        return false;
+    }
+    enqueue_entry(store, &WRITING, Entry { key, path: path.into(), bytes: Kept(bytes.to_vec()) })
 }
 
 /// Decoded bytes held for the writer; their room in its queue is given
@@ -1029,18 +1426,17 @@ impl Wanted<'_> {
             Ok(stored) => {
                 HITS.fetch_add(1, Relaxed);
                 HIT_BYTES.fetch_add(u64::from(loc.len), Relaxed);
+                if let Some(lib) = store.library() {
+                    lib.touch(loc.slot);
+                }
                 Some(stored)
             }
-            Err(Unread::NoReader) => {
-                UNREADY.fetch_add(1, Relaxed);
+            Err(Unread::Bad) => {
+                drop_bad(store, &self.key, &loc);
                 None
             }
-            Err(Unread::Bad) => {
-                BAD.fetch_add(1, Relaxed);
-                let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
-                if index.get(&self.key) == Some(&loc) {
-                    index.remove(&self.key);
-                }
+            Err(Unread::NoReader | Unread::NotReady | Unread::Missing) => {
+                UNREADY.fetch_add(1, Relaxed);
                 None
             }
         }
@@ -1057,18 +1453,18 @@ impl Wanted<'_> {
             read_all_at(file, &mut record, loc.offset).map_err(|_| Unread::Bad)?;
             Ok(record)
         })?;
-        let start = RECORD_HEAD + loc.path_len as usize;
-        let slice = &record[..];
-        let ok = slice[..4] == RECORD_MAGIC.to_le_bytes()
-            && slice[4..8] == loc.path_len.to_le_bytes()
-            && slice[8..RECORD_HEAD] == self.key.0
-            && slice[RECORD_HEAD..start] == *self.file.path.as_bytes()
-            && zlib_rs::crc32::crc32(0, &slice[start..]) == loc.crc;
-        if ok {
-            Ok(Stored { record, start })
+        if record_checks(&record[..], &loc, &self.key, Some(self.file.path.as_bytes())) {
+            Ok(Stored { record, start: RECORD_HEAD + loc.path_len as usize })
         } else {
             Err(Unread::Bad)
         }
+    }
+
+    /// This request's key: for the library's other parts (A3 records its short form at
+    /// enqueue, [`short_key`]).
+    #[allow(dead_code)] // A3's (wave 3)
+    pub(crate) fn key(&self) -> &Key {
+        &self.key
     }
 
     /// A copy of `bytes` for the writer, if its queue has room for them.
@@ -1147,9 +1543,19 @@ pub(crate) struct StoreSnap {
     pub(crate) state: u8,
     pub(crate) full: bool,
     pub(crate) writing: bool,
+    /// The learning library (A1): on in this run, the live bytes, its run counter, the last
+    /// two runs' hit ‰ ([`library::Library`]); the store emptied at this start for another
+    /// identity.
+    pub(crate) library: bool,
+    pub(crate) live_bytes: u64,
+    pub(crate) run: u64,
+    pub(crate) hit_last: u64,
+    pub(crate) hit_before: u64,
+    pub(crate) identity_changed: bool,
 }
 
 pub(crate) fn snap() -> StoreSnap {
+    let lib = STORE.get().and_then(Store::library);
     StoreSnap {
         hits: HITS.load(Relaxed),
         hit_bytes: HIT_BYTES.load(Relaxed),
@@ -1166,6 +1572,29 @@ pub(crate) fn snap() -> StoreSnap {
         state: STATE.load(Acquire),
         full: FULL.load(Relaxed),
         writing: WRITING.load(Acquire),
+        library: lib.is_some(),
+        live_bytes: lib.map_or(0, library::Library::live_bytes),
+        run: lib.map_or(0, |lib| u64::from(lib.run_number())),
+        hit_last: lib.map_or(0, |lib| u64::from(lib.hit_history().0)),
+        hit_before: lib.map_or(0, |lib| u64::from(lib.hit_history().1)),
+        identity_changed: IDENTITY_CHANGED.load(Relaxed),
+    }
+}
+
+/// This run's store hits in ‰ of its lookups (0 before any).
+fn hit_permille() -> u16 {
+    let (hits, misses) = (HITS.load(Relaxed), MISSES.load(Relaxed));
+    (hits * 1000).checked_div(hits + misses).map_or(0, |p| p.min(1000) as u16)
+}
+
+/// The library's last words at the end of a run (before the black box stops): its learning
+/// flushed (skipped if the writer holds the file; it flushed at most ten seconds ago) and the
+/// status file written. Nothing with the library off.
+pub(crate) fn at_exit() {
+    if let Some(store) = STORE.get()
+        && let Some(lib) = store.library()
+    {
+        library::at_exit(store, lib);
     }
 }
 
@@ -1575,6 +2004,7 @@ mod tests {
             path_len: file.path.len() as u32,
             len: payload.len() as u32,
             crc: zlib_rs::crc32::crc32(0, &payload),
+            slot: 0,
         };
         assert!(matches!(wanted.read(&store, dummy_loc), Err(Unread::NoReader)));
 
@@ -1621,6 +2051,7 @@ mod tests {
             path_len: u32::MAX,
             len: u32::MAX,
             crc: 0,
+            slot: 0,
         };
         // The pre-fix sum in usize wrapped on 32-bit (56 + u32::MAX + u32::MAX
         // is 54 mod 2^32), making `offset + record_len()` fit inside a small
@@ -1793,6 +2224,7 @@ mod tests {
                     path_len: file.path.len() as u32,
                     len: chunk.len() as u32,
                     crc: zlib_rs::crc32::crc32(0, &chunk),
+                    slot: 0,
                 };
                 let mut head = Vec::with_capacity(RECORD_HEAD + file.path.len());
                 head.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
@@ -1914,5 +2346,542 @@ mod tests {
         assert_eq!(state.load(Acquire), FAILED);
         assert!(!writing.load(Acquire));
         assert!(store.queue.lock().unwrap().is_empty());
+    }
+
+    // ---- the learning library (the learning plan's A1, 2026-12-23)
+
+    use library::test_access;
+    use library::{Candidate, Recovered, UseRecord};
+
+    /// A library store in `<temp>\dstorage` (so the library's cache folder is the test's own).
+    fn library_dir(label: &str) -> (TempDir, PathBuf) {
+        let temp = TempDir::new(label);
+        let dir = temp.0.join("dstorage");
+        std::fs::create_dir_all(&dir).expect("create store dir");
+        (temp, dir)
+    }
+
+    fn open_library(dir: &Path, cap: u64) -> (Store, Files) {
+        READER.with(|c| c.borrow_mut().open = None);
+        let store = Store::with_library(dir, cap);
+        let files = load(&store, dir).expect("load library store");
+        (store, files)
+    }
+
+    /// Ends a "run": the learning flushed, the files let go.
+    fn close(store: Store, files: Files) {
+        if let Some(lib) = store.library() {
+            lib.flush(0);
+        }
+        drop(files);
+        drop(store);
+        READER.with(|c| c.borrow_mut().open = None);
+    }
+
+    fn store_all(store: &Store, files: &mut Files, entries: &[Entry]) {
+        let mut buf = Vec::new();
+        for e in entries {
+            assert_eq!(append_entry(store, files, e, &mut buf).expect("store"), WriteOutcome::Stored);
+        }
+    }
+
+    fn entries(file: &FileId, n: usize, len: usize, base: u64) -> Vec<Entry> {
+        (0..n).map(|i| make_entry(file, base + i as u64 * 0x1_0000, vec![(i & 0xff) as u8 ^ 0x5a; len])).collect()
+    }
+
+    #[test]
+    fn use_record_round_trip() {
+        for r in [
+            UseRecord { last_run: 1, runs_used: 1, ..UseRecord::default() },
+            UseRecord { last_run: u32::MAX, first_cell: 0x8000_8000, last_cell: u32::MAX, runs_used: 255, flags: 7 },
+        ] {
+            let mut b = r.encode();
+            assert_eq!(UseRecord::decode(&b), Some(r));
+            b[3] ^= 0x10;
+            assert_eq!(UseRecord::decode(&b), None, "one flipped bit fails its check");
+        }
+        assert_eq!(UseRecord::decode(&[0; 16]), None, "an empty record reads as none");
+    }
+
+    #[test]
+    fn the_cap_default_depends_on_the_library() {
+        assert_eq!(parse_cap_bytes_for(None, true), 40 << 30);
+        assert_eq!(parse_cap_bytes_for(None, false), 256 << 30);
+        assert_eq!(parse_cap_bytes_for(Some(" 80 "), true), 80 << 30);
+        assert_eq!(parse_cap_bytes_for(Some("x"), true), 40 << 30);
+        assert_eq!(parse_cap_bytes_for(Some("18446744073709551615"), true), u64::MAX);
+        assert_eq!(parse_cap_bytes_for(Some("0"), true), 0);
+    }
+
+    #[test]
+    fn the_run_counts_only_on_first_use() {
+        let (_t, dir) = library_dir("lib-run");
+        let file = fake_file("G:\\data\\run.pak");
+        let (store, files) = open_library(&dir, 64 << 20);
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert_eq!(test_access::header_run(store.library().unwrap()), 0, "a run with no use does not count");
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let batch = entries(&file, 2, 1024, 0);
+        store_all(&store, &mut files, &batch);
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert_eq!(test_access::header_run(lib), 1);
+        // A hit counts the run too.
+        let hit = Wanted { key: batch[0].key, file: &file };
+        assert!(hit.get_from(&store).is_some());
+        assert_eq!(lib.run_number(), 2);
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert_eq!(test_access::header_run(lib), 2);
+        let slot0 = store.index.read().unwrap()[&batch[0].key].slot;
+        let slot1 = store.index.read().unwrap()[&batch[1].key].slot;
+        assert_eq!(test_access::use_record(lib, slot0).runs_used, 2, "stored in run 1, used in run 2");
+        assert_eq!(test_access::use_record(lib, slot0).last_run, 2);
+        assert_eq!(test_access::use_record(lib, slot1).last_run, 1);
+        close(store, files);
+    }
+
+    #[test]
+    fn use_bin_torn_tail_is_cut_and_reads_neutral() {
+        let (_t, dir) = library_dir("lib-torn");
+        let file = fake_file("G:\\data\\torn.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let batch = entries(&file, 3, 512, 0);
+        store_all(&store, &mut files, &batch);
+        close(store, files);
+        // Run 2 uses all three (each then used in two runs).
+        let (store, files) = open_library(&dir, 64 << 20);
+        for e in &batch {
+            assert!(Wanted { key: e.key, file: &file }.get_from(&store).is_some());
+        }
+        close(store, files);
+        let use_bin = test_access::use_bin(&dir);
+        // Cut 9 bytes into slot 2's record (a write torn there).
+        let f = OpenOptions::new().write(true).open(&use_bin).unwrap();
+        f.set_len(64 + 2 * 16 + 9).unwrap();
+        drop(f);
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert_eq!(std::fs::metadata(&use_bin).unwrap().len(), 64 + 2 * 16, "whole records only");
+        let lib = store.library().unwrap();
+        assert_eq!(test_access::use_record(lib, 0), UseRecord { last_run: 2, runs_used: 2, ..UseRecord::default() });
+        // The cut slot reads neutral: used one run ago, in one run.
+        assert_eq!(test_access::use_record(lib, 2), UseRecord { last_run: 2, runs_used: 1, ..UseRecord::default() });
+        close(store, files);
+    }
+
+    #[test]
+    fn use_bin_of_another_index_is_rewritten() {
+        let (_t, dir) = library_dir("lib-anchor");
+        let file = fake_file("G:\\data\\anchor.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        store_all(&store, &mut files, &entries(&file, 2, 512, 0));
+        close(store, files);
+        // Another first index record (its key changed, its own CRC kept good).
+        let idx = OpenOptions::new().read(true).write(true).open(dir.join("index.bin")).unwrap();
+        let mut record = [0u8; INDEX_RECORD];
+        read_all_at(&idx, &mut record, HEADER).unwrap();
+        record[0] ^= 1;
+        let own = zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]);
+        record[INDEX_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
+        write_all_at(&idx, &record, HEADER).unwrap();
+        drop(idx);
+        let (store, files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert_eq!(test_access::header_run(lib), 0, "use.bin rewritten for the new index");
+        assert_eq!(test_access::use_record(lib, 1), UseRecord { last_run: 0, runs_used: 1, ..UseRecord::default() });
+        assert_eq!(std::fs::metadata(test_access::use_bin(&dir)).unwrap().len(), 64);
+        close(store, files);
+    }
+
+    fn candidate(byte: u8, offset: u64, last_run: u32, runs_used: u8) -> Candidate {
+        Candidate {
+            key: Key([byte; KEY]),
+            loc: Loc { offset, path_len: 0, len: 1000, crc: 0, slot: 0 },
+            used: UseRecord { last_run, runs_used, ..UseRecord::default() },
+        }
+    }
+
+    #[test]
+    fn eviction_order_is_coldest_then_fewest_runs_then_oldest() {
+        let run = 10;
+        let mut c = vec![
+            candidate(1, 500, 9, 1),  // used last run
+            candidate(2, 400, 3, 9),  // 7 runs ago, often
+            candidate(3, 300, 3, 2),  // 7 runs ago, twice
+            candidate(4, 200, 10, 1), // this run: never dropped
+            candidate(5, 100, 3, 2),  // as 3, older record
+            candidate(6, 100, 3, 2),  // as 5, larger key
+        ];
+        let n = library::pick_victims(run, &mut c, u64::MAX);
+        let order: Vec<u8> = c[..n].iter().map(|c| c.key.0[0]).collect();
+        assert_eq!(order, [5, 6, 3, 2, 1]);
+        // Just enough for the bytes asked.
+        let mut c = vec![candidate(1, 0, 1, 1), candidate(2, 1, 2, 1), candidate(3, 2, 3, 1)];
+        let one = candidate(0, 0, 0, 0).loc.record_len();
+        assert_eq!(library::pick_victims(run, &mut c, one + 1), 2);
+        assert_eq!(library::pick_victims(run, &mut c, 0), 0);
+    }
+
+    #[test]
+    fn entries_used_this_run_are_never_evicted() {
+        let (_t, dir) = library_dir("lib-used");
+        let file = fake_file("G:\\data\\used.pak");
+        let cap = 1 << 20;
+        let (store, mut files) = open_library(&dir, cap);
+        let old = entries(&file, 14, 64 << 10, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, cap);
+        let lib = store.library().unwrap();
+        for e in &old {
+            assert!(Wanted { key: e.key, file: &file }.get_from(&store).is_some());
+        }
+        let more = entries(&file, 4, 64 << 10, 0x100_0000);
+        library::make_room(&store, lib, &mut files, &more, &mut Room::new(), &dir).expect("room");
+        assert_eq!(store.index.read().unwrap().len(), old.len(), "all used this run: nothing dropped");
+        let mut out = Vec::new();
+        append_batch_with(&store, &mut files, &more, |_, _| true, &mut Vec::new(), &mut Vec::new(), &mut out, write_all_at).unwrap();
+        assert!(out.contains(&WriteOutcome::OverCap), "then the cap refuses, as without the library");
+        close(store, files);
+    }
+
+    #[test]
+    fn the_cap_counts_live_bytes_with_hysteresis_and_tombstones_survive_a_reload() {
+        let (_t, dir) = library_dir("lib-cap");
+        let file = fake_file("G:\\data\\cap.pak");
+        let cap = 1 << 20;
+        let (store, mut files) = open_library(&dir, cap);
+        let old = entries(&file, 15, 64 << 10, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, cap);
+        let lib = store.library().unwrap();
+        // The newest three were used again in this run.
+        for e in &old[12..] {
+            assert!(Wanted { key: e.key, file: &file }.get_from(&store).is_some());
+        }
+        let more = entries(&file, 2, 64 << 10, 0x100_0000);
+        library::make_room(&store, lib, &mut files, &more, &mut Room::new(), &dir).expect("room");
+        let mut out = Vec::new();
+        append_batch_with(&store, &mut files, &more, |_, _| true, &mut Vec::new(), &mut Vec::new(), &mut out, write_all_at).unwrap();
+        assert_eq!(out, [WriteOutcome::Stored; 2]);
+        assert!(lib.live_bytes() <= cap * 9 / 10 + 2 * (64 << 10) + 2 * 200, "down to 90% of the cap less the batch");
+        let index = store.index.read().unwrap();
+        for e in &old[12..] {
+            assert!(index.contains_key(&e.key), "used this run: kept");
+        }
+        assert!(!index.contains_key(&old[0].key), "the oldest unused went first");
+        let gone: Vec<Key> = old[..12].iter().map(|e| e.key).filter(|k| !index.contains_key(k)).collect();
+        assert!(!gone.is_empty());
+        // The short-key map follows the index.
+        assert_eq!(index.key_of(short_key(&gone[0])), None);
+        assert_eq!(index.key_of(short_key(&more[0].key)), Some(more[0].key));
+        drop(index);
+        assert!(test_access::dead_bytes(lib) > 0);
+        close(store, files);
+        let (store, files) = open_library(&dir, cap);
+        for k in &gone {
+            assert!(Wanted { key: *k, file: &file }.get_from(&store).is_none(), "a tombstone keeps it out after a reload");
+        }
+        for e in &old[12..] {
+            assert!(Wanted { key: e.key, file: &file }.get_from(&store).is_some());
+        }
+        close(store, files);
+    }
+
+    #[test]
+    fn a_dropped_key_stored_again_counts_as_thrash_and_wins_after_a_reload() {
+        let (_t, dir) = library_dir("lib-thrash");
+        let file = fake_file("G:\\data\\thrash.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let old = entries(&file, 3, 4096, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        let e = library::evict(&store, lib, &mut files, false, 1).expect("evict");
+        assert_eq!(e.entries, 1);
+        let i = old.iter().position(|e| !store.index.read().unwrap().contains_key(&e.key)).expect("one dropped");
+        let gone = &old[i];
+        // The same request decoded again (its key from the same file, offset and size).
+        let same = make_entry(&file, i as u64 * 0x1_0000, gone.bytes.0.clone());
+        assert!(same.key == gone.key);
+        store_all(&store, &mut files, std::slice::from_ref(&same));
+        assert_eq!(test_access::thrash(lib), 1);
+        assert_eq!(store.index.read().unwrap().key_of(short_key(&gone.key)), Some(gone.key));
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert_eq!(Wanted { key: gone.key, file: &file }.get_from(&store).expect("stored again wins").bytes(), gone.bytes.0.as_slice());
+        close(store, files);
+    }
+
+    /// An older engine's load (v2.2.1: own CRC, then the bounds) reads a tombstone as a bad
+    /// record and keeps the key's earlier record, whose hit then checks as before.
+    #[test]
+    fn a_v221_style_load_ignores_a_tombstone() {
+        let (_t, dir) = library_dir("lib-v221");
+        let file = fake_file("G:\\data\\v221.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let old = entries(&file, 2, 4096, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert_eq!(library::evict(&store, lib, &mut files, false, u64::MAX).expect("evict").entries, 2);
+        let data_len = files.data_end;
+        close(store, files);
+        let index = std::fs::read(dir.join("index.bin")).unwrap();
+        let mut old_map: HashMap<[u8; KEY], u64> = HashMap::new();
+        let mut bad = 0;
+        for (i, r) in index[HEADER as usize..].chunks_exact(INDEX_RECORD).enumerate() {
+            let (key, loc) = parse_index_record(r, i as u32).expect("own CRC good");
+            if loc.offset < HEADER || loc.offset.saturating_add(loc.record_len()) > data_len {
+                bad += 1;
+                continue;
+            }
+            old_map.insert(key.0, loc.offset);
+        }
+        assert_eq!(bad, 2, "both tombstones are bad to the old rule");
+        assert_eq!(old_map.len(), 2, "and the earlier records stay");
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert!(store.index.read().unwrap().is_empty(), "the new rule drops them");
+        close(store, files);
+    }
+
+    #[test]
+    fn punch_ranges_free_only_whole_blocks_of_merged_dead_records() {
+        const U: u64 = 64 << 10;
+        let mut dead = vec![(U + 10, 2 * U - 5), (2 * U - 5, 3 * U + 7), (10 * U, 10 * U + 100), (5 * U, 7 * U)];
+        assert_eq!(library::punch_ranges(&mut dead), [(2 * U, 3 * U), (5 * U, 7 * U)]);
+        assert!(library::punch_ranges(&mut []).is_empty());
+    }
+
+    /// On a drive with sparse files, a dropped entry's blocks go back to the drive and a read
+    /// under its old place misses safely (its CRC fails); without them, no punching happens.
+    #[test]
+    fn punched_blocks_are_freed_and_their_hit_misses_safely() {
+        let (_t, dir) = library_dir("lib-punch");
+        let file = fake_file("G:\\data\\punch.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let old = entries(&file, 4, 512 << 10, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        let stale = store.index.read().unwrap()[&old[0].key];
+        let e = library::evict(&store, lib, &mut files, false, 3 << 20).expect("evict");
+        assert_eq!(e.entries, 4);
+        if lib.sparse.load(Relaxed) {
+            assert!(e.punched >= 3 * (512 << 10), "whole blocks given back: {}", e.punched);
+            let wanted = Wanted { key: old[0].key, file: &file };
+            assert!(matches!(wanted.read(&store, stale), Err(Unread::Bad)), "zeros fail the CRC");
+        } else {
+            assert_eq!(e.punched, 0, "no sparse files on this drive: nothing punched");
+        }
+        close(store, files);
+    }
+
+    #[test]
+    fn read_owned_checks_as_a_hit_and_drops_a_bad_record() {
+        let (_t, dir) = library_dir("lib-owned");
+        let file = fake_file("G:\\data\\owned.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let batch = entries(&file, 2, 3000, 0);
+        store_all(&store, &mut files, &batch);
+        let got = read_owned_from(&store, &batch[0].key, Some(file.path.as_bytes())).expect("read");
+        assert_eq!(got.bytes(), batch[0].bytes.0.as_slice());
+        assert_eq!(read_owned_from(&store, &batch[0].key, None).expect("no path").bytes(), batch[0].bytes.0.as_slice());
+        assert_eq!(read_owned_from(&store, &Key([7; KEY]), None).err(), Some(Unread::Missing));
+        assert_eq!(read_owned_from(&store, &batch[1].key, Some(b"g:\\other.pak")).err(), Some(Unread::Bad));
+        assert!(!store.index.read().unwrap().contains_key(&batch[1].key), "a record that does not check leaves the index");
+        assert_eq!(store.index.read().unwrap().key_of(short_key(&batch[1].key)), None);
+        close(store, files);
+    }
+
+    /// The library writes the same `data.bin` and `index.bin` bytes as the store without it,
+    /// and without it makes none of its own files.
+    #[test]
+    fn off_mode_writes_the_same_bytes_and_no_library_file() {
+        let (_t_off, off) = library_dir("lib-off");
+        let (_t_on, on) = library_dir("lib-on");
+        let file = fake_file("G:\\data\\same.pak");
+        let batch = entries(&file, 5, 20_000, 0);
+        let plain = Store::new(&off, 64 << 20);
+        let mut plain_files = load(&plain, &off).expect("load off");
+        store_all(&plain, &mut plain_files, &batch);
+        assert!(plain.library().is_none());
+        assert!(plain.index.read().unwrap().key_of(short_key(&batch[0].key)).is_none(), "no short-key map without the library");
+        drop(plain_files);
+        let (store, mut files) = open_library(&on, 64 << 20);
+        store_all(&store, &mut files, &batch);
+        close(store, files);
+        for name in ["data.bin", "index.bin"] {
+            assert!(std::fs::read(off.join(name)).unwrap() == std::fs::read(on.join(name)).unwrap(), "{name}");
+        }
+        assert!(!test_access::use_bin(&off).exists());
+        assert_eq!(test_access::journal_files(&off), [false; 4]);
+        assert!(!off.parent().unwrap().join(library::STATUS_FILE).exists());
+        assert!(test_access::use_bin(&on).exists());
+    }
+
+    fn compact_now(store: &Store, dir: &Path) -> library::Compacted {
+        library::compact_with(store, store.library().unwrap(), dir, |_| {}).expect("compact")
+    }
+
+    #[test]
+    fn compaction_keeps_every_live_record_and_drops_the_dead() {
+        let (_t, dir) = library_dir("lib-compact");
+        let file = fake_file("G:\\data\\compact.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let all = entries(&file, 100, 2000, 0);
+        store_all(&store, &mut files, &all);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        let record_len = store.index.read().unwrap()[&all[0].key].record_len();
+        let e = library::evict(&store, lib, &mut files, false, 40 * record_len).expect("evict");
+        assert_eq!(e.entries, 40);
+        let kept: Vec<&Entry> = all.iter().filter(|e| store.index.read().unwrap().contains_key(&e.key)).collect();
+        let before = std::fs::metadata(dir.join("data.bin")).unwrap().len();
+        let done = compact_now(&store, &dir);
+        assert_eq!((done.records as usize, done.skipped_bad), (kept.len(), 0));
+        assert_eq!(test_access::journal_files(&dir), [true; 4]);
+        close(store, files);
+        assert!(matches!(library::recover(&dir, &identity()), Recovered::Swapped { carried: 0, dropped_tail: false }));
+        assert_eq!(test_access::journal_files(&dir), [false; 4]);
+        assert!(std::fs::metadata(dir.join("data.bin")).unwrap().len() < before);
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert_eq!(store.index.read().unwrap().len(), kept.len());
+        for e in &kept {
+            assert_eq!(Wanted { key: e.key, file: &file }.get_from(&store).expect("kept").bytes(), e.bytes.0.as_slice());
+        }
+        assert!(test_access::header_run(store.library().unwrap()) >= 1, "the uses came along (use.bin of the new index)");
+        close(store, files);
+    }
+
+    #[test]
+    fn compaction_skips_a_record_damaged_meanwhile() {
+        let (_t, dir) = library_dir("lib-compact-bad");
+        let file = fake_file("G:\\data\\damaged.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let all = entries(&file, 5, 2000, 0);
+        store_all(&store, &mut files, &all);
+        let loc = store.index.read().unwrap()[&all[2].key];
+        write_all_at(&files.data, &[0xEE], loc.offset + loc.record_len() - 1).unwrap();
+        let done = compact_now(&store, &dir);
+        assert_eq!((done.records, done.skipped_bad), (4, 1));
+        close(store, files);
+    }
+
+    #[test]
+    fn killed_during_the_copy_loses_nothing() {
+        let (_t, dir) = library_dir("lib-kill-copy");
+        let file = fake_file("G:\\data\\kill.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        store_all(&store, &mut files, &entries(&file, 5, 2000, 0));
+        compact_now(&store, &dir);
+        close(store, files);
+        let data = std::fs::read(dir.join("data.bin")).unwrap();
+        let index = std::fs::read(dir.join("index.bin")).unwrap();
+        // Killed before the journal: the .next files are there, the journal is not.
+        std::fs::remove_file(dir.join("compact.journal")).unwrap();
+        assert_eq!(library::recover(&dir, &identity()), Recovered::Discarded);
+        assert_eq!(test_access::journal_files(&dir), [false; 4]);
+        assert!(std::fs::read(dir.join("data.bin")).unwrap() == data);
+        assert!(std::fs::read(dir.join("index.bin")).unwrap() == index);
+        assert_eq!(library::recover(&dir, &identity()), Recovered::Nothing);
+    }
+
+    #[test]
+    fn killed_between_renames_or_during_the_carry_finishes_at_the_start() {
+        for between in [true, false] {
+            let (_t, dir) = library_dir("lib-kill-rename");
+            let file = fake_file("G:\\data\\rename.pak");
+            let (store, mut files) = open_library(&dir, 64 << 20);
+            let all = entries(&file, 6, 3000, 0);
+            store_all(&store, &mut files, &all);
+            compact_now(&store, &dir);
+            close(store, files);
+            if between {
+                test_access::rename_one(&dir);
+            } else {
+                // A half-done carry left bytes past the journal's lengths.
+                let f = OpenOptions::new().write(true).open(dir.join("data.next.bin")).unwrap();
+                write_all_at(&f, &[0xAB; 333], f.metadata().unwrap().len()).unwrap();
+            }
+            assert!(matches!(library::recover(&dir, &identity()), Recovered::Swapped { .. }), "between={between}");
+            assert_eq!(test_access::journal_files(&dir), [false; 4]);
+            let (store, files) = open_library(&dir, 64 << 20);
+            for e in &all {
+                assert_eq!(Wanted { key: e.key, file: &file }.get_from(&store).expect("hit").bytes(), e.bytes.0.as_slice());
+            }
+            close(store, files);
+        }
+    }
+
+    #[test]
+    fn what_is_stored_after_the_snapshot_is_carried() {
+        let (_t, dir) = library_dir("lib-tail");
+        let file = fake_file("G:\\data\\tail.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let first = entries(&file, 5, 2500, 0);
+        store_all(&store, &mut files, &first);
+        let later = entries(&file, 10, 1500, 0x100_0000);
+        let mut once = false;
+        let done = library::compact_with(&store, store.library().unwrap(), &dir, |_| {
+            if !once {
+                once = true;
+                store_all(&store, &mut files, &later);
+            }
+        })
+        .expect("compact");
+        assert_eq!(done.records, 5);
+        close(store, files);
+        assert_eq!(library::recover(&dir, &identity()), Recovered::Swapped { carried: 10, dropped_tail: false });
+        let (store, files) = open_library(&dir, 64 << 20);
+        for e in first.iter().chain(&later) {
+            assert_eq!(Wanted { key: e.key, file: &file }.get_from(&store).expect("hit").bytes(), e.bytes.0.as_slice());
+        }
+        close(store, files);
+    }
+
+    #[test]
+    fn compaction_is_due_only_for_much_dead_space_or_a_dead_index() {
+        const G: u64 = 1 << 30;
+        assert!(!library::compaction_due(false, 40 * G, 2 * G, 0, 0, 1000));
+        assert!(library::compaction_due(false, 40 * G, 11 * G, 0, 0, 1000));
+        assert!(!library::compaction_due(true, 40 * G, 30 * G, 50 * G, 0, 1000));
+        assert!(library::compaction_due(true, 40 * G, 30 * G, 52 * G, 0, 1000));
+        assert!(!library::compaction_due(true, G, 0, G, 16_384, 100));
+        assert!(library::compaction_due(true, G, 0, G, 16_385, 100), "an index mostly of dead records");
+        assert!(!library::compaction_due(true, G, 0, G, 20_000, 30_000));
+    }
+
+    #[test]
+    fn the_status_file_and_the_reset_marker() {
+        let text = library::status_text("amd", 47_210, 19_757_940_736, 40 << 30, &vec![("areas", "312".into()), ("tune_done", "7\n".into())], "2026-12-23T12:00:00Z");
+        assert_eq!(
+            text,
+            "version=1\nmaker=amd\nlibrary=on\nlibrary_entries=47210\nlibrary_bytes=19757940736\nlibrary_cap_bytes=42949672960\n\
+             areas=312\ntune_done=7\nwritten=2026-12-23T12:00:00Z\n"
+        );
+        let at = |s: u64| std::time::UNIX_EPOCH + Duration::from_secs(s);
+        assert_eq!(library::utc_stamp(at(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(library::utc_stamp(at(1_709_164_800)), "2024-02-29T00:00:00Z");
+        assert_eq!(library::utc_stamp(at(1_798_027_200 + 3_723)), "2026-12-23T13:02:03Z");
+        let marks = library::parse_reset_marks("library 2026-12-23T12:00:00Z 19757940736\nnoise\ntuning 2026-12-23T12:01:00Z\n");
+        assert_eq!(marks.len(), 2);
+        assert_eq!((marks[0].what, marks[0].mib, marks[0].by), (mudskipper_blackbox::payload::learning::RESET_LIBRARY, 18_842, 1));
+        assert_eq!(marks[1].what, mudskipper_blackbox::payload::learning::RESET_TUNING);
+        // The engine takes the marker at the start (event 905) and removes it.
+        let (temp, dir) = library_dir("lib-reset");
+        std::fs::write(temp.0.join(library::RESET_MARK), "library 2026-12-23T12:00:00Z 1024\n").unwrap();
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert!(!temp.0.join(library::RESET_MARK).exists());
+        close(store, files);
     }
 }

@@ -1030,7 +1030,21 @@ fn reads_under_way() -> bool {
 /// Keeps BCPack requests' decoded bytes in `dir` (a folder of the cache)
 /// across runs ([`store`]).
 pub fn use_cache(dir: std::path::PathBuf) {
-    store::open(dir);
+    // The learning library (the learning plan's A1): its one gate, read once here, before the
+    // host device (on an NVIDIA card held off until tested; CMAC_LIBRARY, CMAC_NVIDIA_NEW_WORK).
+    store::open(dir, cmac_gpu::new_work::on_before_host(cmac_gpu::new_work::Part::Library));
+}
+
+/// The learning library's last words at the end of a run, before the black box stops: its
+/// learning flushed and `<cache>\learning.txt` written. Nothing with the library off.
+pub fn library_at_exit() {
+    store::at_exit();
+}
+
+/// Adds a part's `key=value` lines (counts only) to the learning status file
+/// `<cache>\learning.txt` that the launcher reads: the area map's, the tuning's.
+pub fn add_learning_status(hook: fn(&mut Vec<(&'static str, String)>)) {
+    store::add_status_hook(hook);
 }
 
 /// Requests waiting for a worker and running, over every queue.

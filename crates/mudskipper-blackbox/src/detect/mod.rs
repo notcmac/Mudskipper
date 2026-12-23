@@ -269,6 +269,8 @@ pub mod phase_programs;
 pub mod rt_state;
 // The learning plan's C2 (2026-12-23): the CMAC engine's automatic group-memory trim (event 865).
 pub mod lds_auto_trim;
+// The learning plan's A1 (2026-12-23): the learning library's size, hit rate, upkeep and resets (898, 901, 905).
+pub mod library;
 
 use history::{History, Second};
 
@@ -784,6 +786,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 897, name: "stream_at_hitch", run: stream_hitch::stream_at_hitch },
     // The learning plan's C2 (2026-12-23): the automatic group-memory trim, CMAC_LDS_AUTO_TRIM (event 865).
     Detector { id: 865, name: "lds_auto_trim", run: lds_auto_trim::lds_auto_trim },
+    // The learning plan's A1 (2026-12-23): the learning library (events 898, 901, 905; A2 and A4 join it later).
+    Detector { id: 898, name: "library_learning", run: library::library_learning },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

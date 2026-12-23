@@ -138,7 +138,7 @@ impl Figures {
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use mudskipper_blackbox::payload::learning::{InflateCache, LibraryMinute, StreamCostMinute};
+use mudskipper_blackbox::payload::learning::{InflateCache, StreamCostMinute};
 
 use super::inflate_cache::{self, RamSnap};
 use super::stats::{self, BUFFER_KINDS, PHASE_NAMES, PHASES, SERVED, Served, Snap};
@@ -256,23 +256,6 @@ pub(super) fn work_line(workers: usize) {
     );
 }
 
-/// Event 898's Phase 0 fields from the store's figures over the window. Pure.
-fn library_minute(now: &StoreSnap, was: &StoreSnap, amd: bool, library: bool) -> LibraryMinute {
-    LibraryMinute {
-        amd,
-        library,
-        at_cap: now.full,
-        not_writing: !now.writing,
-        state: now.state.min(3),
-        hits: d(now.hits, was.hits),
-        misses: d(now.misses, was.misses),
-        entries: now.entries,
-        // (`DATA_END` stands for the live data until A1 counts dead records.)
-        mib: now.data_end >> 20,
-        ..LibraryMinute::default()
-    }
-}
-
 /// Event 903 from the window's work. Pure.
 fn stream_cost(w: &stats::Work, cpu_detiled_bytes: u64) -> StreamCostMinute {
     StreamCostMinute {
@@ -311,18 +294,16 @@ fn inflate_window(now: &RamSnap, was: &RamSnap, s: &Snap) -> InflateCache {
 }
 
 /// On the black box's thread once a minute (`cmac_gpu::blackbox::storage::on_ticks`): events
-/// 898 (the store's Phase 0 fields; A1 owns the rest) and 903.
+/// 898 (the store's figures, `bb::minute`, with the learning library's own events made before
+/// the black box ran) and 903.
 pub(super) fn bb_minute() {
     static LAST: Mutex<Option<All>> = Mutex::new(None);
+    super::bb::drain();
     let (now, was, seconds) = window(&LAST);
     if was.at.is_none() {
         return;
     }
-    use cmac_gpu::new_work::{Part, on};
-    let amd = cmac_gpu::hwinfo::amd_card();
-    let lib = library_minute(&now.store, &was.store, amd, on(Part::Library));
-    let (aux, p) = lib.event();
-    mudskipper_blackbox::event_with(LibraryMinute::KIND, aux, mudskipper_blackbox::StrId::NONE, p);
+    super::bb::minute(&now.store, &was.store);
     let w = now.stats.since(&was.stats).work(seconds, WORKERS.load(Relaxed));
     let (aux, p) = stream_cost(&w, d(now.mips[7], was.mips[7])).event();
     mudskipper_blackbox::event_with(StreamCostMinute::KIND, aux, mudskipper_blackbox::StrId::NONE, p);
@@ -331,6 +312,7 @@ pub(super) fn bb_minute() {
 /// On the black box's thread every ten seconds: event 480, the RAM cache's window.
 pub(super) fn bb_ten_seconds() {
     static LAST: Mutex<Option<All>> = Mutex::new(None);
+    super::bb::drain();
     let (now, was, _) = window(&LAST);
     if was.at.is_none() {
         return;
@@ -348,26 +330,7 @@ mod phase0_tests {
         of(&EventRec { kind: kind as u16, aux, p, ..Default::default() })
     }
 
-    #[test]
-    fn event_898_takes_the_stores_minute_and_round_trips() {
-        let was = StoreSnap { hits: 100, misses: 50, ..StoreSnap::default() };
-        let now = StoreSnap {
-            hits: 160,
-            misses: 70,
-            entries: 4_000,
-            data_end: 3 << 30,
-            state: 2,
-            full: true,
-            writing: false,
-            ..StoreSnap::default()
-        };
-        let lib = library_minute(&now, &was, true, false);
-        let got = back(LibraryMinute::KIND, lib.event(), LibraryMinute::of);
-        assert_eq!(got, lib);
-        assert_eq!((got.hits, got.misses, got.entries, got.mib, got.state), (60, 20, 4_000, 3 << 10, 2));
-        assert!(got.amd && got.at_cap && got.not_writing && !got.library);
-        assert_eq!((got.pc_hits, got.run), (0, 0), "A1's and A2's fields stay 0 in Phase 0");
-    }
+    // (Event 898's test moved to `bb.rs` with its maker, learning plan A1.)
 
     #[test]
     fn event_903_carries_the_late_split() {
