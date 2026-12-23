@@ -132,6 +132,8 @@ pub fn library_learning(view: &View<'_>) -> Vec<Verdict> {
         v.key = "learning:library:reset".into();
         out.push(v);
     }
+    // A4's verdicts (events 900, 902, 906; wave 3).
+    out.extend(super::area_map::prefetch(view));
     out
 }
 
