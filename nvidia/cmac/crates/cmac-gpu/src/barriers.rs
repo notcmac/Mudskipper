@@ -1463,6 +1463,15 @@ pub(crate) enum Wait {
 }
 
 impl Wait {
+    /// Whether it stands around a copy on the card (`tally` counts only those: the clamp's, the
+    /// distant windows' and the dump's waits are not what `CMAC_SCOPED_BARRIERS` narrows).
+    fn around_copy(self) -> bool {
+        matches!(
+            self,
+            Wait::CopyBefore | Wait::CopyBetween | Wait::CopyAfter | Wait::BufferCopyBefore | Wait::BufferCopyAfter
+        )
+    }
+
     /// The global barrier it is: from the accesses that may have written
     /// what follows reads, to the access that follows.
     /// - After the clamp: its compute writes before; the fetch after.
@@ -1550,7 +1559,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
             _ => {}
         }
     }
-    tally::recorded(&wait.global());
+    if wait.around_copy() {
+        tally::recorded(&wait.global());
+    }
     record(list.list.list7(), &[wait.global()], &[]);
 }
 
@@ -1558,7 +1569,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 /// it, and no copy that follows leans on it (2026-12-22, `held`).
 pub(crate) fn wait_alone(list: &HostList, wait: Wait) {
     said(list, wait);
-    tally::recorded(&wait.global());
+    if wait.around_copy() {
+        tally::recorded(&wait.global());
+    }
     record(list.list.list7(), &[wait.global()], &[]);
 }
 

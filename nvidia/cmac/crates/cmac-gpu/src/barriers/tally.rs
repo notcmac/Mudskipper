@@ -253,6 +253,24 @@ mod tests {
         );
     }
 
+    /// Only the waits around copies are counted as copy waits: the clamp's and the distant
+    /// windows' are not what `CMAC_SCOPED_BARRIERS` narrows, and would push the count over the bar.
+    #[test]
+    fn only_the_waits_around_copies_are_copy_waits() {
+        use super::super::Wait;
+        for wait in [
+            Wait::CopyBefore,
+            Wait::CopyBetween,
+            Wait::CopyAfter,
+            Wait::BufferCopyBefore,
+            Wait::BufferCopyAfter,
+        ] {
+            assert!(wait.around_copy());
+        }
+        assert!(!Wait::ClampAfter.around_copy());
+        assert!(!Wait::WindowMask.around_copy());
+    }
+
     /// What `side` adds is what is counted: a pixel-only shader read is given COPY, and counted as
     /// graphics alone; a compute read as widened, not graphics alone; ALL and COPY reads not at all.
     #[test]
