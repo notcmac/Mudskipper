@@ -58,6 +58,8 @@ pub const MAX_STRING_LEN: usize = 512;
 pub const MAX_NOTE_LEN: usize = 4096;
 /// Most strings interned in a session.
 pub const MAX_STRINGS: usize = 1 << 16;
+/// Between the phase and the kind of work in a `phase_program` event's text (2026-12-23).
+pub const PHASE_PROGRAM_SEP: &str = " | ";
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

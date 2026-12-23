@@ -175,6 +175,24 @@ pub(crate) fn note_card(w: cardpass::Window) {
     }
 }
 
+/// `crate::cardzones::report`'s window (about 5 s, with `CMAC_CARD_TIMES` only), for each
+/// heavy render phase (lighting always): its heaviest kinds of work as `phase_program`
+/// events (890), at most `cardzones::PHASE_ROWS_KEPT` a phase: `text` "<phase> | <kind>",
+/// `aux` its rank in the phase (0 the heaviest), µs a frame, stretches ×10 a frame, draws
+/// and dispatches ×10 a frame, the window's frames (2026-12-23).
+pub(crate) fn note_phase_programs(d: &crate::cardzones::PhaseDetail, frames: f64) {
+    for (rank, r) in d.rows.iter().take(crate::cardzones::PHASE_ROWS_KEPT).enumerate() {
+        let text = bb::intern(&format!("{}{}{}", d.phase, bb::PHASE_PROGRAM_SEP, r.name));
+        let p = [
+            (r.ms * 1000.0).round() as u64,
+            (r.stretches * 10.0).round() as u64,
+            (r.calls_a_frame(frames) * 10.0).round() as u64,
+            frames as u64,
+        ];
+        bb::event_with(bb::EventKind::PhaseProgram, rank as u16, text, p);
+    }
+}
+
 // ---- the translator's second try with 32-lane forms (AMD) ----
 
 /// The host is made (`host.rs`, the card's vendor known): on an AMD card of 64-lane waves the
