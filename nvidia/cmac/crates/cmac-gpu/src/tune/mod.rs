@@ -194,9 +194,10 @@ pub(crate) fn may_run_live(program: u64, variant: VariantId, why: LiveUse) -> bo
     let Some(state) = run.as_ref().and_then(|r| r.verdict(program, variant)) else {
         return false;
     };
-    // A confirmation arm runs only with its name in the end marker ([`confirmable`]; lock order
-    // RUN before LIVE).
-    live_rule(mode, state, why, ACTIVE.load(Relaxed) == program) && (why != LiveUse::ConfirmArm || listed_unconfirmed(program, variant))
+    // A `Won` confirmation arm runs only with its name in the end marker ([`confirmable`]; lock
+    // order RUN before LIVE). An `Adopted` one already runs as the choice: no entry needed.
+    let unlisted = why == LiveUse::ConfirmArm && state == Verdict::Won && !listed_unconfirmed(program, variant);
+    live_rule(mode, state, why, ACTIVE.load(Relaxed) == program) && !unlisted
 }
 
 /// [`may_run_live`]'s rule, pure.
@@ -1886,6 +1887,9 @@ mod tests {
             w.state = Verdict::Won;
             r.t.variants.push(w);
         }
+        let mut adopted = VariantRec::new(p, v(100), [1; 16], [3; 16]);
+        adopted.state = Verdict::Adopted;
+        r.t.variants.push(adopted);
         file::write_whole(&dir, TUNING, &file::encode(&r.t)).unwrap();
         let (_, o) = open_in(&dir, false, amd(), true, false, 2);
         assert!(o.marker.unwrap().entries.is_empty(), "quiet play never runs a Won variant");
@@ -1899,6 +1903,7 @@ mod tests {
         assert_eq!(confirmable().len(), CONFIRM_LISTED);
         assert!(may_run_live(p, v(1), LiveUse::ConfirmArm));
         assert!(!may_run_live(p, v(CONFIRM_LISTED as u32 + 1), LiveUse::ConfirmArm), "not named: waits");
+        assert!(may_run_live(p, v(100), LiveUse::ConfirmArm), "an adopted arm already runs as the choice");
         end_clean();
         assert_eq!(live::read(&dir).unwrap().state, End::Clean);
         let _ = std::fs::remove_dir_all(&dir);
