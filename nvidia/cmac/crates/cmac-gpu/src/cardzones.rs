@@ -927,6 +927,18 @@ pub(crate) const WAIT_OTHER: u8 = 2;
 /// The compute queue's, for the relay's fetch of card copies.
 pub(crate) const WAIT_FETCH: u8 = 4;
 
+/// The last [`report`] window's time the graphics queue stood sent and not
+/// begun behind a wait for the copy queue, µs a frame, and of it behind the
+/// present, as `pack_u32x2` (lane idle-host, 2026-12-23; 0 without
+/// `CMAC_CARD_TIMES`): the black box's `copy_waits` event
+/// (`crate::host::copy_line`).
+static COPY_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// [`COPY_WAIT_US`], taken (so a window is sent once).
+pub(crate) fn take_copy_wait_us() -> u64 {
+    COPY_WAIT_US.swap(0, Ordering::Relaxed)
+}
+
 /// The waits (`WAIT_`) put on each host queue since a submission's first
 /// lists were last sent to it.
 static WAITS: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
@@ -1529,6 +1541,13 @@ pub(crate) fn report() {
         gap(gaps.inside, format!("{BETWEEN}: lists of one submission{tag}"));
         gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent{tag}"));
         gap(gaps.sent, format!("{BETWEEN}: a submission sent and not begun{tag}"));
+        // (Lane idle-host, 2026-12-23: the graphics queue's time behind waits for the copy queue, for
+        // the black box's `copy_waits` window, `crate::host::copy_line`.)
+        if queue == crate::queues::GRAPHICS {
+            let (s, present) = (gaps.sent_behind[WAIT_COPY as usize], gaps.sent_present[WAIT_COPY as usize]);
+            let us = |ticks: u64| (ms(ticks) * 1e3 / frames).round() as u64;
+            COPY_WAIT_US.store(mudskipper_blackbox::payload::pack_u32x2(us(s.ticks), us(present.ticks)), Ordering::Relaxed);
+        }
         for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
             if s.stretches > 0 {
                 let (late, lead) = (gaps.sent_late[behind], gaps.sent_lead[behind]);

@@ -1419,6 +1419,7 @@ pub(crate) fn copy_line(frames: f64) {
     crate::record_stats::report(frames, &c[..2 * COPY_CLASSES]);
     prelude::line(frames);
     let skips = take_early_skips();
+    copy_waits_event(frames, waits, skips, crate::cardzones::take_copy_wait_us());
     if c.iter().all(|&v| v == 0) && waits == [0, 0] && skips == [0, 0] {
         return;
     }
@@ -1451,6 +1452,51 @@ pub(crate) fn copy_line(frames: f64) {
         n(skips[0]),
         n(skips[1]),
     );
+}
+
+/// The black box's `copy_waits` event (920; lane idle-host, 2026-12-23) of
+/// [`copy_line`]'s window, always (the plan's M1: is the 1.75 ms copy-wait
+/// session a repeatable bad state): the host submissions put behind the copy
+/// queue ([`COPY_WAITS`]: placed, not reached) and the early feed's skips
+/// (busy, live), ×10 a frame; `card_us` the graphics queue's time behind those
+/// waits from the last `CMAC_CARD_TIMES` window
+/// (`crate::cardzones::take_copy_wait_us`). The detector
+/// `copy_wait_bad_state` reads it. Nothing when there is nothing to say.
+fn copy_waits_event(frames: f64, waits: [u64; 2], skips: [u64; 2], card_us: u64) {
+    if !mudskipper_blackbox::running() {
+        return;
+    }
+    let Some(p) = copy_waits_payload(frames, waits, skips, card_us) else { return };
+    let amd = host_if_initialized().is_some_and(Host::is_amd);
+    let aux = u16::from(crate::cardzones::times()) | u16::from(feed_early_live()) << 1 | u16::from(amd) << 2;
+    mudskipper_blackbox::event_with(mudskipper_blackbox::EventKind::CopyWaits, aux, mudskipper_blackbox::StrId::NONE, p);
+}
+
+/// [`copy_waits_event`]'s payload; `None` with nothing to say. Pure.
+fn copy_waits_payload(frames: f64, waits: [u64; 2], skips: [u64; 2], card_us: u64) -> Option<[u64; 4]> {
+    if frames <= 0.0 || (waits == [0, 0] && skips == [0, 0] && card_us == 0) {
+        return None;
+    }
+    let pack = mudskipper_blackbox::payload::pack_u32x2;
+    let x10 = |v: u64| (v as f64 * 10.0 / frames).round() as u64;
+    Some([pack(x10(waits[0]), x10(waits[1])), pack(x10(skips[0]), x10(skips[1])), card_us, frames.round() as u64])
+}
+
+#[cfg(test)]
+mod copy_waits_event_tests {
+    use super::copy_waits_payload;
+    use mudskipper_blackbox::payload::unpack_u32x2;
+
+    #[test]
+    fn counts_go_as_tenths_a_frame() {
+        // 300 frames: 2490 placed, 2490 not reached (8.3 a frame); 6 busy, 2175 live skips.
+        let p = copy_waits_payload(300.0, [2490, 2490], [6, 2175], 7).unwrap();
+        assert_eq!(unpack_u32x2(p[0]), [83, 83]);
+        assert_eq!(unpack_u32x2(p[1]), [0, 73]);
+        assert_eq!((p[2], p[3]), (7, 300));
+        assert_eq!(copy_waits_payload(300.0, [0, 0], [0, 0], 0), None);
+        assert_eq!(copy_waits_payload(0.0, [5, 5], [0, 0], 0), None);
+    }
 }
 
 /// A retired object, dropped on whatever thread finishes the submission.
@@ -15745,15 +15791,28 @@ impl Host {
     pub(crate) fn present_swap_chain(&self, swap_chain: &IDXGISwapChain3, tearing: Option<bool>) -> windows::core::HRESULT {
         // Interval 0 with the tearing flag, or `CMAC_VSYNC`'s interval 1
         // ([`present_params`]; from vodka 9ce1d88, ported 2026-12-10).
-        self.present_with(swap_chain, present_params(tearing))
+        // (Frame generation's present, `crate::dlssfg`: the only caller.)
+        self.present_locked(swap_chain, present_params(tearing), PRESENT_FRAME_GEN)
     }
 
     /// [`Host::present_swap_chain`] with the sync interval and flags given.
-    fn present_with(&self, swap_chain: &IDXGISwapChain3, (sync_interval, flags): (u32, DXGI_PRESENT)) -> windows::core::HRESULT {
-        with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
+    fn present_with(&self, swap_chain: &IDXGISwapChain3, params: (u32, DXGI_PRESENT)) -> windows::core::HRESULT {
+        self.present_locked(swap_chain, params, 0)
+    }
+
+    /// [`Host::present_with`]: the call under the graphics queue's lock, a
+    /// [`present_block`] noted when it took [`PRESENT_BLOCK`] or more (`aux`
+    /// its other bits).
+    fn present_locked(&self, swap_chain: &IDXGISwapChain3, (sync_interval, flags): (u32, DXGI_PRESENT), aux: u16) -> windows::core::HRESULT {
+        let asked = std::time::Instant::now();
+        let mut locked = asked;
+        let hr = with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
+            locked = std::time::Instant::now();
             // SAFETY: valid swap chain created on `self.queues[GRAPHICS]`.
             unsafe { swap_chain.Present(sync_interval, flags) }
-        })
+        });
+        present_block(self, swap_chain, asked.elapsed(), locked - asked, (sync_interval, flags), PRESENT_LOCKED | aux);
+        hr
     }
 
     /// [`Host::present_swap_chain`] for a swap chain made on a queue of its
@@ -15764,8 +15823,12 @@ impl Host {
     /// GPL-3.0-or-later; 2026-12-22.)
     pub(crate) fn present_on_its_queue(&self, swap_chain: &IDXGISwapChain3, tearing: Option<bool>) -> windows::core::HRESULT {
         let (sync_interval, flags) = present_params(tearing);
+        let asked = std::time::Instant::now();
         // SAFETY: a valid swap chain, made on the present queue whose turn the caller holds.
-        unsafe { swap_chain.Present(sync_interval, flags) }
+        let hr = unsafe { swap_chain.Present(sync_interval, flags) };
+        let aux = PRESENT_OWN_QUEUE | PRESENT_FRAME_GEN;
+        present_block(self, swap_chain, asked.elapsed(), std::time::Duration::ZERO, (sync_interval, flags), aux);
+        hr
     }
 
     /// The graphics queue waits for `value` of `fence` before it runs what
@@ -20653,6 +20716,63 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// A Present call this long or longer is a [`present_block`] (the plan's M3:
+/// the drives' lumped presents blocked 15-40 ms).
+const PRESENT_BLOCK: std::time::Duration = std::time::Duration::from_millis(8);
+/// [`present_block`]'s `aux` bits (the black box's `present_block`, 921;
+/// `mudskipper_blackbox::detect::copy_waits`): made under the graphics
+/// queue's lock; on a present queue of its own; frame generation's present;
+/// an AMD card.
+const PRESENT_LOCKED: u16 = 1;
+const PRESENT_OWN_QUEUE: u16 = 2;
+const PRESENT_FRAME_GEN: u16 = 4;
+const PRESENT_AMD: u16 = 8;
+
+/// A Present call of `swap_chain` took `took` (of it `lock` waiting for the
+/// graphics queue's lock): from [`PRESENT_BLOCK`] on, the black box's
+/// `present_block` event (921) with the swap chain's back buffers and the
+/// sync interval and flags, and a log line (lane idle-host, 2026-12-23).
+/// Below it nothing but the comparison. The detector `present_blocks` adds
+/// the mouse's state (the last `mouse_yield`).
+fn present_block(
+    host: &Host,
+    swap_chain: &IDXGISwapChain3,
+    took: std::time::Duration,
+    lock: std::time::Duration,
+    (sync_interval, flags): (u32, DXGI_PRESENT),
+    aux: u16,
+) {
+    if took < PRESENT_BLOCK {
+        return;
+    }
+    // SAFETY: a live swap chain; a plain query, once a block.
+    let buffers = unsafe { swap_chain.GetDesc1() }.map_or(0, |d| d.BufferCount);
+    let aux = aux | if host.is_amd() { PRESENT_AMD } else { 0 };
+    tracing::info!(
+        took_ms = took.as_secs_f64() * 1e3,
+        lock_ms = lock.as_secs_f64() * 1e3,
+        buffers,
+        sync_interval,
+        aux,
+        "swap chain: a Present call blocked {:.1} ms ({:.1} of it for the graphics queue's lock), {buffers} buffers",
+        took.as_secs_f64() * 1e3,
+        lock.as_secs_f64() * 1e3,
+    );
+    if mudskipper_blackbox::running() {
+        mudskipper_blackbox::event_with(
+            mudskipper_blackbox::EventKind::PresentBlock,
+            aux,
+            mudskipper_blackbox::StrId::NONE,
+            [
+                took.as_micros() as u64,
+                lock.as_micros() as u64,
+                u64::from(buffers),
+                mudskipper_blackbox::payload::pack_u32x2(u64::from(sync_interval), u64::from(flags.0)),
+            ],
+        );
+    }
+}
+
 /// Three also without frame generation since 2026-12-22, as vodka v0.9.0 (its
 /// f189c66): with two, a present waits for the screen to let one go.
 /// `CMAC_SWAP_BUFFERS=2` is as before.
@@ -25389,8 +25509,11 @@ impl Host {
                     (Some(own), Some(buffer)) => {
                         let turn = own.present();
                         if self.with_queue(crate::queues::GRAPHICS, |graphics| turn.copy_to_back(&self.device, graphics, buffer, &back)) {
+                            let asked = std::time::Instant::now();
                             // SAFETY: our swap chain, made on the present queue, whose turn is held.
                             let hr = reflex.display(|| p.swap_chain.Present(sync_interval, flags));
+                            let took = asked.elapsed();
+                            present_block(self, &p.swap_chain, took, std::time::Duration::ZERO, (sync_interval, flags), PRESENT_OWN_QUEUE);
                             turn.presented();
                             presented(hr)
                         } else {
