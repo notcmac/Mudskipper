@@ -307,7 +307,7 @@ mod tests {
     use super::super::Session;
     use super::*;
 
-    // Real play logs of the owner's RTX card (2026-12-20 and 21), cut down by
+    // Real play logs of an RTX card, their dates made one neutral day, cut down by
     // a script to the kinds of line this file reads and their look-alikes
     // (the stall watch's), in order, each line as it was written, colour
     // codes and all; only a Windows path reads `<path>`. What the tests
@@ -317,18 +317,18 @@ mod tests {
     /// Closed by the player after two and a half minutes in the world, the
     /// card at its limit in 27 readings of 30. Six hitch lines, four of them
     /// before readings of the menu or of loading.
-    const CLOSED: &str = include_str!("play-2026-12-21_23-12.txt");
+    const CLOSED: &str = include_str!("play-closed.txt");
     /// It froze: the hang watch spoke after its last reading. The card at
     /// its limit in 19 readings of 27; 8 of its 15 hitch lines in play.
-    const FROZE: &str = include_str!("play-2026-12-21_21-42.txt");
+    const FROZE: &str = include_str!("play-froze.txt");
     /// Under a minute in the world after a long while in the menu.
-    const SHORT: &str = include_str!("play-2026-12-21_22-50.txt");
+    const SHORT: &str = include_str!("play-short.txt");
     /// Three minutes with the card 64% to 94% busy, never at its limit.
-    const STEADY: &str = include_str!("play-2026-12-21_01-47.txt");
+    const STEADY: &str = include_str!("play-steady.txt");
     /// The end alone of a run that crashed: its last eight readings, then
     /// all it said (the hang watch, two unhandled exceptions, the title's
     /// own crash report).
-    const CRASHED: &str = include_str!("play-2026-12-20_20-37-end.txt");
+    const CRASHED: &str = include_str!("play-crashed-end.txt");
 
     const CARD: &str = "The graphics card was the limit most of the time.";
     const BADLY: &str = "It ended with a freeze or a crash.";
