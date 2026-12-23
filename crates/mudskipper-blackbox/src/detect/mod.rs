@@ -271,6 +271,8 @@ pub mod copy_waits;
 pub mod host_lists;
 // Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932).
 pub mod our_barriers;
+// Lane idle2-pacing (2026-12-23): in-play scoping, Anti-Lag 2 update time, hitch frames' preparing (events 955, 956).
+pub mod pacing;
 
 use history::{History, Second};
 
@@ -790,6 +792,11 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 905, name: "host_lists", run: host_lists::host_lists },
     // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
     Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
+    // Lane idle2-pacing (2026-12-23): Anti-Lag 2's update time (955), hitch frames' preparing by stage (956), Present
+    // blocks outside play left out of present_blocks (957, events 921).
+    Detector { id: 955, name: "antilag_update", run: pacing::antilag_update },
+    Detector { id: 956, name: "prep_places", run: pacing::prep_places },
+    Detector { id: 957, name: "present_blocks_outside_play", run: pacing::present_blocks_outside_play },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

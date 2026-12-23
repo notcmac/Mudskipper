@@ -4322,6 +4322,22 @@ event_kinds! {
     /// among them ×10 (high, low); the trailing barriers `CMAC_RT_BARRIER_FOLD` left out ×10; the
     /// window's frames.
     RtBuildBarriers = 932, "rt_build_barriers", ["calls_builds_x10", "barriers_globals_x10", "folded_x10", "frames"];
+    /// Lane idle2-pacing (the GPU crate's `antilag`, 2026-12-23), each window of about 5 s while
+    /// Anti-Lag 2 is given to the driver (AMD cards only: the driver's extension): `calls` the
+    /// driver's `Update` calls (the game ticks' and frame generation's marks), `update_us` the µs
+    /// spent inside them (the driver's sleep before the tick), `longest_us` the longest call,
+    /// `over_1ms` the calls of 1 ms or more. `aux` bit 0 the last mode given was on, bit 1 GDFG's
+    /// marks among the calls, bits 2.. the window's seconds.
+    AntiLagUpdate = 955, "antilag_update", ["calls", "update_us", "longest_us", "over_1ms"];
+    /// Lane idle2-pacing (the GPU crate's `submitzones`, 2026-12-23; AMD cards only,
+    /// `CMAC_PREP_PLACES`): a frame of the hitch threshold (`CMAC_HITCH_MS`, 65 ms) or more, outside
+    /// the startup compile, with where its submissions' preparing went: `frame`
+    /// `pack_u32x2(the frame's interval µs, its preparing µs)`, `top1` and `top2`
+    /// `pack_u32x2(place, µs)` the two heaviest preparing stages, `other` `pack_u32x2(place, µs)`
+    /// the heaviest place outside preparing (waits, the title's calls). Places are the indices of
+    /// [`crate::detect::pacing::PLACES`]. Self time on the submitting threads, summed over threads.
+    /// `aux` the frame's submissions (at most 0x7fff).
+    PrepPlaces = 956, "prep_places", ["frame", "top1", "top2", "other"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

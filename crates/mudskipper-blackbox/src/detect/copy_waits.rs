@@ -142,7 +142,9 @@ fn mouse_gave_way_at(changes: &[(u64, bool)], us: u64) -> Option<bool> {
 /// when every block was a VSync present (sync interval 1 or more: the call
 /// waits for the screen's refresh by design).
 pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
-    let blocks: Vec<&EventRec> = view.events_of(EventKind::PresentBlock).collect();
+    // (Lane idle2-pacing, 2026-12-23: in play only; loading and menu blocks go to present_blocks_outside_play.)
+    let play = super::pacing::Play::of(view);
+    let blocks: Vec<&EventRec> = view.events_of(EventKind::PresentBlock).filter(|e| play.at(e)).collect();
     if blocks.is_empty() {
         return Vec::new();
     }
