@@ -148,6 +148,15 @@ pub(crate) fn made(t: &mut Tuning, program: u64, variant: VariantId, orig: [u8; 
     let same = |v: &VariantRec| v.program == program && v.variant == variant;
     let live = t.variants.iter().position(|v| same(v) && !v.dormant());
     if let Some(i) = live
+        && t.variants[i].orig_dxil == [0; 16]
+        && t.variants[i].dxil == [0; 16]
+    {
+        // A placeholder made before its code was known (a crash in its first making judged, a
+        // run that asked for it and did not make it): its marks stand for this code.
+        t.variants[i].orig_dxil = orig;
+        t.variants[i].dxil = var;
+    }
+    if let Some(i) = live
         && t.variants[i].orig_dxil == orig
         && t.variants[i].dxil == var
     {
@@ -284,6 +293,21 @@ mod tests {
         assert_eq!(i, 0);
         assert_eq!((t.variants[0].state, t.variants[0].dormant()), (Verdict::Adopted, false));
         assert!(t.variants[2].dormant());
+    }
+
+    /// Review waves 0-2, live.rs:181 / mod.rs:834: a placeholder (no code yet) keeps its marks
+    /// when the variant is made: it takes the code's hashes instead of going dormant.
+    #[test]
+    fn a_placeholder_takes_the_code_of_its_first_making() {
+        let v = VariantId { knobs: 3, ..VariantId::default() };
+        let mut t = Tuning::default();
+        let mut p = VariantRec::new(7, v, [0; 16], [0; 16]);
+        p.suspect = 1;
+        p.not_made = 1;
+        t.variants.push(p);
+        assert_eq!(made(&mut t, 7, v, [1; 16], [2; 16], 3), 0);
+        let r = t.variants[0];
+        assert_eq!((t.variants.len(), r.suspect, r.not_made, r.orig_dxil, r.dxil, r.dormant()), (1, 1, 0, [1; 16], [2; 16], false));
     }
 
     #[test]

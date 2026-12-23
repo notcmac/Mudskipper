@@ -827,18 +827,26 @@ impl Run {
             return None;
         }
         let asked = std::mem::take(&mut self.asked);
+        // Only a run that reached the world had the time to make what it asked for.
+        let asked = if self.reached_world { asked } else { Vec::new() };
         for (p, v) in asked {
             if self.made.contains(&(p, v)) {
                 continue;
             }
-            if let Some(i) = self.index(p, v) {
-                let r = &mut self.t.variants[i];
-                r.not_made = r.not_made.saturating_add(1);
-                if r.not_made >= 2 && !r.state.is_bad() {
-                    self.reject(i, Verdict::BadRefused, carry::REFUSED_NOT_MADE, ev::reject::TRANSLATION, ev::NO_OFFSET);
-                }
-                self.dirty = true;
+            // A variant never made has no record yet: a placeholder (no code) counts its runs, so
+            // a candidate that is never made gives way to the next (review waves 0-2, mod.rs:834).
+            let i = self.index(p, v).unwrap_or_else(|| {
+                let mut r = VariantRec::new(p, v, [0; 16], [0; 16]);
+                r.last_run = self.run;
+                self.t.variants.push(r);
+                self.t.variants.len() - 1
+            });
+            let r = &mut self.t.variants[i];
+            r.not_made = r.not_made.saturating_add(1);
+            if r.not_made >= 2 && !r.state.is_bad() {
+                self.reject(i, Verdict::BadRefused, carry::REFUSED_NOT_MADE, ev::reject::TRANSLATION, ev::NO_OFFSET);
             }
+            self.dirty = true;
         }
         if self.mode.works() && self.reached_world {
             self.t.sessions.push(file::SessionRec {
@@ -1680,6 +1688,32 @@ mod tests {
         let newer = carry::Identity { card: Card { driver: amd().card.driver + 1, ..amd().card }, ..amd() };
         let (r, _) = open_in(&dir, false, newer, true, false, 2);
         assert_eq!(r.mode, Mode::Play);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:834: a candidate asked for and never made is refused after two
+    /// runs that reached the world, record or not, and the next candidate is asked for; a run
+    /// that never reached the world does not count.
+    #[test]
+    fn a_candidate_never_made_gives_way_after_two_world_runs() {
+        let dir = temp("notmade");
+        let p = 0x99;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 900)]);
+        assert_eq!(r.chosen(), [(p, v(1))]);
+        // A run quit at the menu: nothing counted.
+        assert!(r.finish().is_some());
+        assert_eq!(r.index(p, v(1)), None);
+        for n in 1..=2u8 {
+            assert_eq!(r.chosen(), [(p, v(1))]);
+            r.reached_world = true;
+            r.finish();
+            let i = r.index(p, v(1)).expect("a placeholder record");
+            assert_eq!(r.t.variants[i].not_made, n);
+        }
+        assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
+        assert_eq!(r.chosen(), [(p, v(2))], "the next candidate");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -14,7 +14,7 @@
 //!
 //! Cache: NONE.
 
-use super::file::{FLAG_OFF_AFTER_BAD_ENDS, Tuning};
+use super::file::{FLAG_OFF_AFTER_BAD_ENDS, Tuning, VariantRec};
 use super::{Verdict, VariantId};
 use cmac_pipeline::packfile::crc32;
 
@@ -178,9 +178,17 @@ pub(crate) fn judge(t: &mut Tuning, last: Option<&Marker>) -> Judged {
                 if kind == Kind::SwitchArm {
                     continue;
                 }
-                let Some(v) = t.variants.iter_mut().find(|v| v.program == program && v.variant == variant && !v.dormant()) else {
-                    continue;
+                // A variant named before its first record (a `Making` entry: the crash came in its
+                // first compile) gets a placeholder record with no code yet, so the crash is pinned
+                // on it; `carry::made` takes the code's hashes into it once it is made.
+                let i = match t.variants.iter().position(|v| v.program == program && v.variant == variant && !v.dormant()) {
+                    Some(i) => i,
+                    None => {
+                        t.variants.push(VariantRec::new(program, variant, [0; 16], [0; 16]));
+                        t.variants.len() - 1
+                    }
                 };
+                let v = &mut t.variants[i];
                 if v.state.is_bad() {
                     continue;
                 }
@@ -258,6 +266,22 @@ mod tests {
         let j = judge(&mut t, Some(&marker(End::Live, &[(Kind::Check, 2)])));
         assert_eq!(j.condemned, [(7, v(2))]);
         assert_eq!((t.variants[1].state, t.variants[1].detail), (Verdict::BadCrashed, CRASH_UNCLEAN_TWICE));
+    }
+
+    /// Review waves 0-2, live.rs:181: a crash in a variant's first compile (a `Making` entry with
+    /// no record yet) is pinned on it, not skipped.
+    #[test]
+    fn a_crash_in_the_first_making_is_pinned_on_the_variant() {
+        let mut t = Tuning::default();
+        let j = judge(&mut t, Some(&marker(End::Live, &[(Kind::Making, 9)])));
+        assert_eq!(j.suspects, [(7, v(9))]);
+        assert_eq!((t.variants.len(), t.variants[0].suspect, t.variants[0].dxil), (1, 1, [0; 16]));
+        let j = judge(&mut t, Some(&marker(End::Live, &[(Kind::Making, 9)])));
+        assert_eq!(j.condemned, [(7, v(9))]);
+        assert_eq!((t.variants.len(), t.variants[0].state), (1, Verdict::BadCrashed));
+        let mut t = Tuning::default();
+        let j = judge(&mut t, Some(&marker(End::CardLost, &[(Kind::Making, 9)])));
+        assert_eq!(j.condemned, [(7, v(9))]);
     }
 
     #[test]
