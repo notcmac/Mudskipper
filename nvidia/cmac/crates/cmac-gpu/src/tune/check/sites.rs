@@ -1,0 +1,354 @@
+//! B3's static classifier (design-b3 §3): whether every write of a program goes through a
+//! descriptor whose place the engine can name at the bind, so a shadow check can copy, restore and
+//! compare all of it. Run once per program when B6 puts it on the hot list (never on the dispatch
+//! path), cached by program here and in B5's file.
+//!
+//! It reads the console program the way `crate::pipeline`'s store decoders do, then traces each
+//! store's descriptor with the translator's public `ir::build`, `structure::structure` and
+//! `resource::track`. Nothing is added to `cmac-shader`, so `sources()` and every key stay as
+//! they are on both card makers.
+//!
+//! For a program whose code is replaced (`Translated::replaced`) the writes are the
+//! replacement's: v1 refuses them at the bind (`draw/check.rs`), review B §4.2.
+//!
+//! Cache: NONE.
+
+use cmac_shader::gfx10::{Encoding, decode};
+use cmac_shader::resource::{Address, CODE, MEMORY, Resources, Role, Source};
+use cmac_shader::{HwStage, NativeProgram, RootType};
+
+use super::Unchecked;
+
+/// A program's verdict.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Sites {
+    /// Every write is through a descriptor the bind can name. `lds_atomics`: it uses group-memory
+    /// atomics (the twin check needs 40 compares); `stores`: buffer and image stores found.
+    Yes { lds_atomics: bool, stores: u32 },
+    No(Unchecked),
+}
+
+/// The verdict of the first compute, vertex, pixel or mesh program of a container's `DXIL` part.
+pub(crate) fn classify_container(container: &[u8]) -> Sites {
+    use cmac_shader::{Container, FourCC};
+    let programs = Container::parse(container).ok().and_then(|c| cmac_shader::native_programs(c.part(FourCC::DXIL)?.data).ok());
+    let Some(programs) = programs else { return Sites::No(Unchecked::NotDecoded) };
+    match programs.iter().find(|p| matches!(p.stage, HwStage::Cs | HwStage::Ps | HwStage::Vs | HwStage::Ms)) {
+        Some(p) => classify(p),
+        None => Sites::No(Unchecked::NotDecoded),
+    }
+}
+
+/// What a store-like instruction is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// Not a write the check cares about.
+    None,
+    /// A buffer or image store through a descriptor.
+    Store,
+    NotDecoded,
+    ByAddress,
+    Atomics,
+    LdsAtomic,
+}
+
+/// What instruction `name` of `encoding` writes. A name outside the table where a write may be
+/// is not decoded.
+fn kind(encoding: Encoding, name: Option<&str>, gds: bool) -> Kind {
+    let writes = |n: &str| n.contains("store") || n.contains("atomic");
+    match encoding {
+        Encoding::Mubuf | Encoding::Mtbuf | Encoding::Mimg => match name {
+            None => Kind::NotDecoded,
+            Some(n) if n.contains("atomic") => Kind::Atomics,
+            Some(n) if n.contains("store") => Kind::Store,
+            Some(_) => Kind::None,
+        },
+        Encoding::Flat | Encoding::Global | Encoding::Smem => match name {
+            None => Kind::NotDecoded,
+            Some(n) if writes(n) && !n.contains("scratch") => Kind::ByAddress,
+            Some(_) => Kind::None,
+        },
+        Encoding::Sop1 => match name {
+            None => Kind::NotDecoded,
+            Some("s_setpc_b64" | "s_swappc_b64") => Kind::NotDecoded,
+            Some(_) => Kind::None,
+        },
+        Encoding::Ds => match name {
+            None => Kind::NotDecoded,
+            Some(_) if gds => Kind::Atomics,
+            Some(n) if n.contains("append") || n.contains("consume") || n.contains("gws") || n.contains("ordered_count") => Kind::Atomics,
+            Some(n) if n.starts_with("ds_read") || (n.starts_with("ds_write") && !n.contains("xchg")) || n == "ds_nop" => Kind::None,
+            Some(n) if n.contains("swizzle") || n.contains("permute") => Kind::None,
+            Some(_) => Kind::LdsAtomic,
+        },
+        _ => Kind::None,
+    }
+}
+
+/// The worse of two refusals (the order of design-b3 §3.2's table).
+fn worse(a: Option<Unchecked>, b: Unchecked) -> Option<Unchecked> {
+    let rank = |u: Unchecked| match u {
+        Unchecked::NotDecoded => 0,
+        Unchecked::ByAddress => 1,
+        Unchecked::Atomics => 2,
+        Unchecked::HeapPicked => 3,
+        Unchecked::ComputedEntry => 4,
+        _ => 5,
+    };
+    match a {
+        Some(a) if rank(a) <= rank(b) => Some(a),
+        _ => Some(b),
+    }
+}
+
+/// The verdict of one console program.
+pub(crate) fn classify(native: &NativeProgram) -> Sites {
+    // A first pass over the raw code, as `crate::pipeline::stores` reads it: refusals that need
+    // no tracing (and code the IR may not take).
+    let Ok(code) = decode(&native.code) else { return Sites::No(Unchecked::NotDecoded) };
+    let mut refusal = None;
+    let mut lds_atomics = false;
+    for i in &code {
+        // (A DS instruction's GDS bit: bit 17 of its first word, as `gfx10`'s fields read it.)
+        let gds = i.encoding == Encoding::Ds && i.words.as_slice().first().is_some_and(|w| w >> 17 & 1 != 0);
+        match kind(i.encoding, i.name(), gds) {
+            Kind::NotDecoded => refusal = worse(refusal, Unchecked::NotDecoded),
+            Kind::ByAddress => refusal = worse(refusal, Unchecked::ByAddress),
+            Kind::Atomics => refusal = worse(refusal, Unchecked::Atomics),
+            Kind::LdsAtomic => lds_atomics = true,
+            Kind::Store | Kind::None => {}
+        }
+    }
+    if let Some(r) = refusal {
+        return Sites::No(r);
+    }
+    // Then each store's descriptor, traced to the root parameters.
+    let Ok(p) = cmac_shader::ir::build(&native.code, native.wave64, native.vgprs) else { return Sites::No(Unchecked::NotDecoded) };
+    let st = cmac_shader::structure::structure(&p).ok();
+    let Ok(res) = cmac_shader::resource::track(&p, &native.layout, native.stage, st.as_ref()) else {
+        return Sites::No(Unchecked::ComputedEntry);
+    };
+    let mut stores = 0u32;
+    for (b, block) in p.blocks.iter().enumerate() {
+        for (k, inst) in block.insts.iter().enumerate() {
+            if kind(inst.machine.encoding, inst.machine.name(), false) != Kind::Store {
+                continue;
+            }
+            stores += 1;
+            let site = (b, k);
+            let Some(d) = res.descriptors.iter().find(|d| d.site == site && d.role == Role::Resource) else {
+                // (A store whose descriptor `track` did not list: UNVERIFIED that it never
+                // happens, design-b3 §3.2; refused, not guessed.)
+                refusal = worse(refusal, Unchecked::ComputedEntry);
+                continue;
+            };
+            for leaf in d.source.leaves() {
+                if let Some(why) = leaf_refusal(native, &res, leaf) {
+                    refusal = worse(refusal, why);
+                }
+            }
+            if matches!(d.source, Source::Lanes { .. } | Source::LanePhi { .. }) {
+                refusal = worse(refusal, Unchecked::ComputedEntry);
+            }
+        }
+    }
+    match refusal {
+        Some(r) => Sites::No(r),
+        None => Sites::Yes { lds_atomics, stores },
+    }
+}
+
+/// Why one source of a store's descriptor cannot be named at the bind, if it cannot.
+fn leaf_refusal(native: &NativeProgram, res: &Resources, leaf: &Source) -> Option<Unchecked> {
+    let root_of = |a: &Address| native.layout.get(a.param).map(|p| p.root);
+    match leaf {
+        // A table entry at a fixed place, or at a place a root constant picks
+        // (`root_indexed_views`): the bind names both.
+        Source::Loaded { load, first } => {
+            let Some((_, a)) = res.scalar.iter().find(|(s, _)| s == load) else { return Some(Unchecked::ComputedEntry) };
+            if a.param == MEMORY || a.param == CODE {
+                return Some(Unchecked::ComputedEntry);
+            }
+            match root_of(a) {
+                Some(RootType::Table) => {}
+                Some(RootType::ResourceHeap) => return Some(Unchecked::HeapPicked),
+                _ => return Some(Unchecked::ComputedEntry),
+            }
+            if a.dynamic.is_none() {
+                return None;
+            }
+            let slot = native.layout[a.param].slot;
+            let byte = a.offset.wrapping_add(u32::from(*first) * 4);
+            let named = res.root_indexed_views.iter().any(|v| v.table_slot == slot && v.byte_offset == byte);
+            (!named).then_some(Unchecked::ComputedEntry)
+        }
+        // A buffer built around a root view's address: the bind copies the root view's range.
+        Source::Built { address, .. } => match root_of(address) {
+            Some(RootType::Descriptor) if address.param != MEMORY && address.param != CODE => None,
+            _ => Some(Unchecked::ComputedEntry),
+        },
+        // Per lane, from memory, or fixed in the code: not a place the bind names.
+        _ => Some(Unchecked::ComputedEntry),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Programs built with gfx10 encoders copied from `cmac-shader`'s `emit/buffer_tests.rs`
+    //! (private there; copied rather than made a module of `cmac-shader`, which would change every
+    //! key: design-b3 Q5).
+    use super::*;
+    use cmac_shader::native::{ComputeIo, StageIo};
+    use cmac_shader::{ResourceType, RootParam, UsedResource};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+
+    /// SOP1 `s_mov_b32 sdst, src0`.
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    /// SMEM `s_load_dwordx4 s[dst:dst+3], s[base:base+1], 0`.
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1), 125 << 25]
+    }
+
+    /// SMEM `s_load_dwordx4 s[dst:dst+3], s[base:base+1], s<soffset>`.
+    const fn s_load_dwordx4_at(dst: u8, base: u8, soffset: u8) -> [u32; 2] {
+        [0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1), (soffset as u32) << 25]
+    }
+
+    /// SMEM `s_load_dword s<dst>, s[base:base+1], 0`.
+    const fn s_load_dword(dst: u8, base: u8) -> [u32; 2] {
+        [0x3D << 26 | (dst as u32) << 6 | (base as u32 >> 1), 125 << 25]
+    }
+
+    /// VOP1 `op vdst, src0` (`src0`: 0..105 SGPR, 256.. VGPR).
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    /// MUBUF `op vdata, vaddr, s[srsrc:srsrc+3], 0 offset:0`.
+    const fn mubuf(op: u8, vdata: u8, vaddr: u8, srsrc: u8) -> [u32; 2] {
+        [0x38 << 26 | (op as u32 >> 7 & 1) << 25 | (op as u32 & 0x7F) << 18, 0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8 | vaddr as u32]
+    }
+
+    /// `buffer_store_dword vdata, off, s[srsrc:srsrc+3], 0`.
+    const fn buffer_store_dword(vdata: u8, srsrc: u8) -> [u32; 2] {
+        mubuf(0x1C, vdata, 0, srsrc)
+    }
+
+    /// GLOBAL `global_store_dword v[addr:addr+1], v<data>, off`.
+    const fn global_store_dword(addr: u8, data: u8) -> [u32; 2] {
+        [0x37 << 26 | 2 << 14 | 0x1C << 18, addr as u32 | (data as u32) << 8 | 0x7D << 16]
+    }
+
+    /// DS `op v<addr>, v<data>` (no return), `gds` as given.
+    const fn ds(op: u8, addr: u8, data: u8, gds: bool) -> [u32; 2] {
+        [0x36 << 26 | (op as u32) << 18 | (gds as u32) << 17, addr as u32 | (data as u32) << 8]
+    }
+
+    /// A one-thread compute program: 4 root constants in s0..s3, a table at s4 (and the view heap
+    /// at s6 with `heap`); `body`, then `buffer_store_dword v0` to the descriptor in s[8:11],
+    /// which `desc` loads (by default entry 0 of the table).
+    fn program(desc: &[u32], body: &[u32], heap: bool) -> NativeProgram {
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(desc);
+        words.push(vop1(0x001, 0, 0));
+        words.extend_from_slice(body);
+        words.extend(buffer_store_dword(0, 8));
+        words.push(S_ENDPGM);
+        let param = |root, user_data, slot, sgprs| RootParam { root, table_offset_dwords: 0, sgprs, base_register: 0, user_data, slot };
+        let mut layout = vec![param(RootType::Constants, 0, 0, 4), param(RootType::Table, 4, 1, 1)];
+        if heap {
+            layout.push(param(RootType::ResourceHeap, 6, 2, 1));
+        }
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout,
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: (if heap { 8 } else { 5 }) << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    fn fixed() -> Vec<u32> {
+        s_load_dwordx4(8, 4).to_vec()
+    }
+
+    /// Design-b3 §11, test 6.
+    #[test]
+    fn a_store_through_a_fixed_table_entry_is_checkable() {
+        assert_eq!(classify(&program(&fixed(), &[], false)), Sites::Yes { lds_atomics: false, stores: 1 });
+    }
+
+    /// A table entry a root constant picks (`root_indexed_views`) is named at the bind too.
+    #[test]
+    fn a_store_at_a_root_constant_entry_is_checkable() {
+        assert!(matches!(classify(&program(&s_load_dwordx4_at(8, 4, 0), &[], false)), Sites::Yes { .. }));
+    }
+
+    /// Test 7: an entry at an offset loaded from memory.
+    #[test]
+    fn a_store_at_a_computed_table_offset_is_not() {
+        let mut desc = s_load_dword(12, 4).to_vec();
+        desc.extend(s_load_dwordx4_at(8, 4, 12));
+        assert_eq!(classify(&program(&desc, &[], false)), Sites::No(Unchecked::ComputedEntry));
+    }
+
+    #[test]
+    fn a_store_through_a_view_picked_from_the_heap_is_not() {
+        assert_eq!(classify(&program(&s_load_dwordx4_at(8, 6, 3), &[], true)), Sites::No(Unchecked::HeapPicked));
+    }
+
+    /// Test 8.
+    #[test]
+    fn global_store_is_by_address() {
+        assert_eq!(classify(&program(&fixed(), &global_store_dword(2, 0), false)), Sites::No(Unchecked::ByAddress));
+    }
+
+    #[test]
+    fn buffer_atomic_is_atomics() {
+        assert_eq!(classify(&program(&fixed(), &mubuf(0x32, 0, 0, 8), false)), Sites::No(Unchecked::Atomics));
+    }
+
+    #[test]
+    fn ds_append_is_atomics() {
+        assert_eq!(classify(&program(&fixed(), &ds(0x3E, 1, 0, false), false)), Sites::No(Unchecked::Atomics));
+        // Any GDS access too.
+        assert_eq!(classify(&program(&fixed(), &ds(0x0D, 1, 0, true), false)), Sites::No(Unchecked::Atomics));
+    }
+
+    #[test]
+    fn lds_atomic_is_checkable_with_lds_atomics_set() {
+        assert_eq!(classify(&program(&fixed(), &ds(0x00, 1, 0, false), false)), Sites::Yes { lds_atomics: true, stores: 1 });
+        // A plain group-memory write is no atomic.
+        assert_eq!(classify(&program(&fixed(), &ds(0x0D, 1, 0, false), false)), Sites::Yes { lds_atomics: false, stores: 1 });
+    }
+
+    #[test]
+    fn the_raw_kinds() {
+        assert_eq!(kind(Encoding::Mimg, Some("image_store"), false), Kind::Store);
+        assert_eq!(kind(Encoding::Mimg, Some("image_atomic_add"), false), Kind::Atomics);
+        assert_eq!(kind(Encoding::Mimg, Some("image_sample"), false), Kind::None);
+        assert_eq!(kind(Encoding::Smem, Some("s_buffer_store_dword"), false), Kind::ByAddress);
+        assert_eq!(kind(Encoding::Smem, Some("s_load_dword"), false), Kind::None);
+        assert_eq!(kind(Encoding::Sop1, Some("s_swappc_b64"), false), Kind::NotDecoded);
+        assert_eq!(kind(Encoding::Ds, Some("ds_wrxchg_rtn_b32"), false), Kind::LdsAtomic);
+        assert_eq!(kind(Encoding::Ds, Some("ds_bpermute_b32"), false), Kind::None);
+        assert_eq!(kind(Encoding::Mubuf, None, false), Kind::NotDecoded);
+        assert_eq!(worse(Some(Unchecked::ComputedEntry), Unchecked::ByAddress), Some(Unchecked::ByAddress));
+        assert_eq!(worse(Some(Unchecked::NotDecoded), Unchecked::Atomics), Some(Unchecked::NotDecoded));
+    }
+}

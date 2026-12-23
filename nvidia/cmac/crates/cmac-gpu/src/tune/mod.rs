@@ -16,6 +16,9 @@
 // (The B lanes use these; the allowance goes with the first of them, B2.)
 #![allow(dead_code)]
 
+// B3: the exactness check on the card.
+pub(crate) mod check;
+
 use std::sync::atomic::AtomicU64;
 
 /// Whether the tuning's machinery runs in this run: the tuning on, or the learned constants on
