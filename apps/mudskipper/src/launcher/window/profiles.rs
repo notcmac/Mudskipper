@@ -2,9 +2,10 @@
 //! graphics values only. A profile can never target a path, load an
 //! extension, queue save changes or inject free-form launch overrides.
 use super::super::cmac;
-use super::super::choices::DRAW;
+use super::super::choices::{DRAW, LIGHTER};
+use super::super::more_better;
 use super::*;
-use kit::{INK, mix, with_alpha};
+use kit::{INK, Icon, mix, with_alpha};
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
@@ -26,6 +27,9 @@ pub(super) enum Action {
     Rename,
     /// A saved profile's file deleted, after a yes (2026-12-20).
     Delete,
+    /// Copy (2026-12-22): a saved profile's settings in a second file, under
+    /// a name of its own.
+    Duplicate,
     Import,
     Export,
     Rebuild,
@@ -41,11 +45,27 @@ pub(super) enum Action {
     Changed,
     Menu,
     Shortcut,
+    /// 2026-12-22, Settings > Launcher > Steam library: this launcher added
+    /// to the player's Steam library (`launcher::steam`).
+    Steam,
+    /// 2026-12-22, Settings > Launcher > First setup: run again (`setup`).
+    Setup,
+    /// 2026-12-22, Settings > Launcher > Earlier version
+    /// (`super::earlier_pressed`).
+    Earlier,
+    /// 2026-12-22, Settings > Launcher > Your colour ([`colour_asked`]).
+    Colour,
+    /// 2026-12-22, Settings > Advanced: the cache saved into one file, and
+    /// such a file read into it (`cmac::cachepack`).
+    PackSave,
+    PackUse,
     /// 2026-12-19, vodka 0.8.0's transactional Undo: puts back what the
     /// last preset or console profile changed.
     Undo,
     /// "Trim to fit" under the video memory bar (2026-12-19, vodka 0.8.0).
     Trim,
+    /// The shape of the output sizes shown (2026-12-22, `settings::output_sizes`).
+    Shape(u8),
 }
 
 /// The presets, then Custom ([`CUSTOM`]); saved profiles follow.
@@ -187,7 +207,8 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 /// The CMAC profile (2026-12-20, the owner: "the current settings that are in my
 /// launcher, make them default and make it a default profile called CMAC"): the
 /// owner's settings of that evening, first of the presets and the launcher's
-/// defaults ([`crate::launcher::choices::CMAC_EXTRA`]).
+/// defaults ([`crate::launcher::choices::CMAC_EXTRA`]). Since 2026-12-23 the picture of
+/// LARP More Better's presets, without frame generation (that constant says how).
 pub(super) fn cmac_profile(c: &mut Choices) {
     c.fsr = 1;
     c.framegen = false;
@@ -198,17 +219,23 @@ pub(super) fn cmac_profile(c: &mut Choices) {
     c.rt_level = 2;
     c.draw = 0;
     c.graphics = super::super::choices::CONSOLE_GRAPHICS;
-    // Full textures: a level chosen before goes.
+    // Full textures and the whole draw distance: a level chosen before goes.
     set(c, "CMAC_TEXTURE_DETAIL", "");
+    set(c, "CMAC_DRAW_SCALE", "");
     for part in super::super::choices::CMAC_EXTRA.split("; ") {
         if let Some((k, v)) = part.split_once('=') {
             set(c, k, v);
         }
     }
+    if !super::super::recommend::ray_reconstruction_suits() {
+        more_better::set_ray_reconstruction_whole(c, false);
+    }
 }
 
 /// The preset `index` of [`CHOICES`]: CMAC first, then vodka's four.
 fn preset(c: &mut Choices, index: usize) {
+    // (One of LARP More Better's graphics presets takes its rows back first, 2026-12-22.)
+    more_better::leave(c);
     if index == 0 {
         cmac_profile(c);
     } else {
@@ -218,8 +245,17 @@ fn preset(c: &mut Choices, index: usize) {
 
 fn vodka_preset(c: &mut Choices, index: usize) {
     let index = index.min(3);
-    c.fsr = [3, 2, 1, 1][index];
-    c.framegen = true;
+    // 2026-12-23, the owner: "the same reflections ... while keeping the same amount of FPS".
+    // Balanced is the CMAC profile's picture with DLSS Balanced to pay for its reflections, as
+    // LARP More Better's own two presets with Ray Reconstruction pair them, and frame generation
+    // as the player has it. On an AMD card the same with FSR Balanced (an RTX card's alone for a
+    // few hours; one engine plays on both, and Home recommends this one): there is no Ray
+    // Reconstruction there, so all of it is frame rate.
+    let balanced = index == 2;
+    c.fsr = if balanced { 2 } else { [3, 2, 1, 1][index] };
+    if !balanced {
+        c.framegen = true;
+    }
     c.framegen_times = 2;
     c.dlss = c.maker == Maker::NvidiaRtx;
     if c.dlss {
@@ -233,29 +269,41 @@ fn vodka_preset(c: &mut Choices, index: usize) {
     ] {
         set(c, name, values[index]);
     }
-    // 2026-12-21, the owner: Max FPS, Performance and Balanced take the CMAC profile's
-    // lighter levels of the game's own settings ([`lighter`]); Quality the game's own,
-    // as vodka's.
-    for (key, value) in lighter() {
-        set(c, key, if index < 3 { value } else { "" });
+    // 2026-12-21, the owner: Max FPS and Performance take lighter levels of the game's own
+    // settings ([`LIGHTER`]); Quality the game's own, as vodka's. The CMAC profile's go in
+    // each of them ([`levels`]) and are Balanced's too (2026-12-23; the lighter ones before).
+    for (key, value) in levels() {
+        set(c, key, if balanced { value } else { "" });
+    }
+    for (key, value) in LIGHTER.into_iter().filter(|_| !balanced) {
+        set(c, key, if index < 2 { value } else { "" });
+    }
+    // (2026-12-23: Ray Reconstruction is the CMAC profile's, and costs the frame rate the
+    // first two are chosen for. NVIDIA RTX's alone.)
+    let reflections = index >= 2 && c.maker == Maker::NvidiaRtx && super::super::recommend::ray_reconstruction_suits();
+    more_better::set_ray_reconstruction_whole(c, reflections);
+    // (Without ray tracing there is none.)
+    if balanced && reflections && !c.ray_tracing {
+        c.ray_tracing = true;
+        c.rt_level = c.rt_level.max(1);
     }
 }
 
-/// The CMAC profile's lighter levels of the game's own picture settings (`ini.*` of
-/// [`crate::launcher::choices::CMAC_EXTRA`], less the frame pacing's `sync_interval`).
-fn lighter() -> impl Iterator<Item = (&'static str, &'static str)> {
+/// The CMAC profile's levels of the game's own picture settings (`ini.*` of
+/// [`crate::launcher::choices::CMAC_EXTRA`], less the frame pacing's `sync_interval` and Ray
+/// Reconstruction, which no profile carries).
+fn levels() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::super::choices::CMAC_EXTRA
         .split("; ")
         .filter_map(|p| p.split_once('='))
-        .filter(|(k, _)| k.starts_with("ini.") && *k != "ini.sync_interval")
+        .filter(|(k, _)| k.starts_with("ini.") && *k != "ini.sync_interval" && !more_better::is_ray_reconstructions(k))
 }
 
-/// A new profile (2026-12-21, the owner: "every new custom profile"): each of [`lighter`]'s
-/// settings at its lighter level where `c` has none chosen, where cmac plays. Whether any
-/// was set.
-fn with_lighter(c: &mut Choices) -> bool {
+/// A new profile (2026-12-21, the owner: "every new custom profile"): each of [`levels`]'
+/// settings at the CMAC profile's level where `c` has none chosen. Whether any was set.
+fn with_levels(c: &mut Choices) -> bool {
     let mut any = false;
-    for (key, value) in lighter() {
+    for (key, value) in levels() {
         if extra(c, key).is_none() {
             set(c, key, value);
             any = true;
@@ -273,7 +321,8 @@ fn options(key: &str) -> &'static [&'static str] {
         "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5", "0.7", "0.2", "0.3", "0.4", "0.6", "0.9", "1.5"],
         "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4", "0.5", "0.75", "0", "0.1", "0.25", "0.85", "1.25", "1.5"],
         "CMAC_MOTION_BLUR" => &["", "0", "1", "default"],
-        "CMAC_DLSS_PRESET" => &["", "K", "L", "M", "J", "E", "D", "C", "B", "A"],
+        // (The CMAC profile's `auto` last, 2026-12-22, for the same reason.)
+        "CMAC_DLSS_PRESET" => &["", "K", "L", "M", "J", "E", "D", "C", "B", "A", "auto"],
         "CMAC_DS_LIGHTBAR" => &["", "off", "blue", "red", "amber", "magenta", "white", "dynamic"],
         "MUD_DS_LIGHTBAR" => &["", "000000", "0000ff", "red", "amber", "magenta", "white"],
         "CMAC_DS_TRIGGER_STRENGTH" => &["", "strong", "medium", "weak", "off"],
@@ -376,6 +425,16 @@ impl Picture {
             graphics,
             anti,
         ] = self.fields;
+        // One of LARP More Better's graphics presets (2026-12-22) sets rows a
+        // profile does not carry: they are taken back with it, or set with it.
+        let graphics = if graphics < more_better::offered(c) { graphics } else { super::super::choices::CONSOLE_GRAPHICS };
+        let theirs = more_better::named(graphics).map(|_| match more_better::of(c) {
+            Some(_) => c.before_preset.clone(),
+            None => more_better::before(c),
+        });
+        if theirs.is_none() {
+            more_better::leave(c);
+        }
         c.series_s = series != 0;
         c.fsr = if fsr < profiles_for(c) { fsr } else { 1 };
         c.fsr4 = fsr4 != 0 && c.maker == Maker::Amd;
@@ -406,6 +465,9 @@ impl Picture {
                     set(c, &pro_key(f.key), kept);
                 }
             }
+        }
+        if let Some(before) = theirs {
+            more_better::fill(c, before);
         }
     }
     /// The file: the first layout's numbers and cap, then a `key=value` line
@@ -474,22 +536,7 @@ impl Picture {
                 }
             }
         }
-        let bounds = [
-            2,
-            PROFILES.len(),
-            2,
-            2,
-            2,
-            5,
-            REFLEX.len(),
-            OUTPUTS.len(),
-            SHARPEN.len(),
-            2,
-            2,
-            RT_LEVELS.len(),
-            GRAPHICS.len(),
-            2,
-        ];
+        let bounds = bounds();
         if numbers.len() != bounds.len() + KEYS.len()
             || numbers[5] < 2
             || numbers
@@ -511,6 +558,50 @@ impl Picture {
         ))
     }
 }
+
+/// How many choices each of [`Picture::fields`] has, in their order. (The
+/// sixth, the frames shown for each drawn one, begins at 2: `decode`; up to
+/// 6x since cmac's row has 5x and 6x, 2026-12-22.)
+fn bounds() -> [usize; 14] {
+    [2, PROFILES.len(), 2, 2, 2, 7, REFLEX.len(), OUTPUTS.len(), SHARPEN.len(), 2, 2, RT_LEVELS.len(), GRAPHICS.len(), 2]
+}
+
+/// What a profile's file may hold, as [`Picture::decode`] reads it, each
+/// place with its name: for the reason a refused file is given
+/// (2026-12-22, `profile_check`, from vodka v0.9.0's import, which names the
+/// setting and what is wrong with it).
+fn layout(experimental: &dyn Fn(&str) -> Option<(&'static str, &'static [&'static str])>) -> super::super::profile_check::Layout<'_> {
+    use super::super::profile_check::{Layout, Place};
+    const FIELDS: [&str; 14] = [
+        "Console",
+        "Upscaler quality",
+        "FSR version",
+        "DLSS",
+        "Frame generation",
+        "Frames shown for each drawn one",
+        "Reflex",
+        "Output size",
+        "Sharpening",
+        "Borderless window",
+        "Ray tracing",
+        "Ray tracing level",
+        "Graphics preset",
+        "Anti-Lag 2",
+    ];
+    // ([`KEYS`], in their order.)
+    const OWN: [&str; 9] = ["Texture detail", "Draw scale", "Crowd density", "Traffic density", "Motion blur", "Depth of field", "DLSS preset", "VSync", "Aim vignette"];
+    let fields = FIELDS.into_iter().zip(bounds()).enumerate().map(|(n, (name, choices))| Place { name, least: if n == 5 { 2 } else { 0 }, choices });
+    let own = OWN.into_iter().zip(KEYS).map(|(name, key)| Place { name, least: 0, choices: options(key).len() });
+    Layout { numbers: fields.chain(own).collect(), draws: DRAW.len(), prefix: cmac::experimental::PREFIX, experimental }
+}
+
+/// Why the file `path` is no profile, in plain words: the first thing wrong
+/// with it. `None` where nothing more is known than that it was refused.
+fn why_not(path: &Path) -> Option<String> {
+    let experimental = |key: &str| carried().find(|f| f.key == key).map(|f| (f.label, f.values));
+    super::super::profile_check::why_not_file(path, &layout(&experimental))
+}
+
 struct Named {
     path: PathBuf,
     name: String,
@@ -522,8 +613,16 @@ struct Named {
 struct Undo {
     picture: Picture,
     pro: Vec<String>,
+    /// What was there before one of LARP More Better's graphics presets, where
+    /// one was chosen (2026-12-22, `Choices::before_preset`).
+    before: String,
     /// The profile in use before it ([`List::base`]).
     base: Option<String>,
+    /// DLSS 5 as it was, where the action turned it off: Trim to fit's alone
+    /// (2026-12-22; it is no part of a profile's picture, whose file stays as
+    /// it is). `None` after every other action, which leaves DLSS 5 as the
+    /// player has it.
+    neural: Option<usize>,
 }
 
 impl Undo {
@@ -531,14 +630,25 @@ impl Undo {
         Undo {
             picture: Picture::capture(c),
             pro: PRO.iter().map(|(k, _)| extra(c, &pro_key(k)).unwrap_or("").to_owned()).collect(),
+            before: c.before_preset.clone(),
             base: None,
+            neural: None,
         }
+    }
+
+    /// What Trim to fit takes back: `before` it, where it made `after`.
+    fn of_trim(before: &Choices, after: &Choices) -> Undo {
+        Undo { neural: (after.neural != before.neural).then_some(before.neural), ..Undo::capture(before) }
     }
 
     fn apply(&self, c: &mut Choices) {
         self.picture.apply(c);
+        c.before_preset.clone_from(&self.before);
         for ((k, _), v) in PRO.iter().zip(&self.pro) {
             set(c, &pro_key(k), v);
+        }
+        if let Some(neural) = self.neural {
+            c.neural = neural;
         }
     }
 }
@@ -712,6 +822,71 @@ fn title(l: &List, index: usize) -> String {
         None => t(CHOICES[index.min(CUSTOM)]).to_owned(),
     }
 }
+
+/// A preset as the first setup offers it (2026-12-22, `setup`): its place for
+/// [`Action::Pick`], its name in files, its name shown, and the choices it
+/// makes of the ones it was asked for.
+pub(super) struct Start {
+    pub(super) index: usize,
+    pub(super) id: &'static str,
+    pub(super) title: String,
+    pub(super) choices: Choices,
+}
+
+/// The presets put into `c`, each into a copy.
+pub(super) fn starts(c: &Choices) -> Vec<Start> {
+    LIST.with_borrow(|l| {
+        let start = |index: usize| {
+            let mut choices = c.clone();
+            put(l, &mut choices, index);
+            Start { index, id: IDS[index], title: title(l, index), choices }
+        };
+        (0..CUSTOM).map(start).collect()
+    })
+}
+
+/// Home's one choice of the picture (2026-12-23, the owner: "have like an easy option"): these
+/// presets' places for [`Action::Pick`], the fastest first. Performance, Balanced and CMAC.
+pub(super) const LOOKS: [usize; 3] = [2, 3, 0];
+
+/// Which of [`LOOKS`] the preset kept as `id` is; `max_fps` is the fastest too.
+pub(super) fn look_named(id: &str) -> Option<usize> {
+    if id == "max_fps" {
+        return Some(0);
+    }
+    LOOKS.iter().position(|&n| IDS[n] == id)
+}
+
+/// Which of [`LOOKS`] is in use, if one is; its name, or that of the profile in use; and
+/// whether its settings were changed since. Safe in `draw`.
+pub(super) fn look_in_use(c: &Choices) -> (Option<usize>, String, bool) {
+    LIST.with_borrow(|l| {
+        let (index, changed) = in_use(l, c);
+        (LOOKS.iter().position(|&n| n == index), title(l, index), changed)
+    })
+}
+
+/// Which of [`LOOKS`] `c` is to the letter, for a play's log: `performance`, `balanced`,
+/// `cmac`, else `own`. By the launcher's own presets alone, so that any thread can ask; no name
+/// of a player's own profile is ever said.
+pub(super) fn look_word(c: &Choices) -> &'static str {
+    let is = |n: usize| {
+        let mut copy = c.clone();
+        preset(&mut copy, n);
+        Picture::capture(&copy) == Picture::capture(c)
+    };
+    LOOKS.into_iter().find(|&n| is(n)).map_or("own", |n| IDS[n])
+}
+
+/// The name of the profile in use, and whether its settings were changed
+/// since.
+pub(super) fn in_use_now(c: &Choices) -> (String, bool) {
+    LIST.with_borrow(|l| {
+        let (index, changed) = in_use(l, c);
+        (title(l, index), changed)
+    })
+}
+
 pub(super) fn own(action: Action) -> Own {
     Own::Hub(hub::Action::Profile(action))
 }
@@ -777,6 +952,12 @@ pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
     if index > CUSTOM {
         button("launcher.hub.delete", None, Action::Delete, false);
         button("launcher.hub.rename", None, Action::Rename, false);
+        // (Copy while nothing waits to be saved, 2026-12-22: it copies the
+        // profile as it is saved, and the row never holds more buttons than
+        // it did.)
+        if !changed {
+            button("launcher.profile.copy", None, Action::Duplicate, false);
+        }
     } else if over {
         button("launcher.profile.reset", Some(kit::Icon::Refresh), Action::ResetProfile, false);
     }
@@ -798,14 +979,16 @@ pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
 }
 
 /// The profile menu's entries: their names, what they do, and whether they
-/// can be used now (Rename and Delete only for a saved profile).
-pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 6] {
-    let index = LIST.with_borrow(|l| selected(l, c));
+/// can be used now (Rename and Delete only for a saved profile; Copy,
+/// 2026-12-22, for one with nothing waiting to be saved, as in [`tools`]).
+pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 7] {
+    let (index, changed) = LIST.with_borrow(|l| in_use(l, c));
     let saved = index > CUSTOM;
     [
         (t("launcher.profile.make_cmac"), Action::MakeCmac, index != 0),
         (t("launcher.hub.create"), Action::Create, true),
         (t("launcher.hub.rename"), Action::Rename, saved),
+        (t("launcher.profile.copy"), Action::Duplicate, saved && !changed),
         (t("launcher.hub.delete"), Action::Delete, saved),
         (t("look.share.import.label"), Action::Import, true),
         (t("look.share.export.label"), Action::Export, true),
@@ -828,6 +1011,166 @@ fn delete(dir: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The saved profile in use, or in words why there is none to rename, copy
+/// or delete (2026-12-22): a preset and Custom are the launcher's own. Their
+/// buttons are not offered; where one is asked for all the same, this is
+/// said instead of nothing.
+fn saved_or_why<'l>(l: &'l List, c: &Choices) -> std::result::Result<&'l Named, String> {
+    saved_of(l, c).ok_or_else(|| tf("launcher.profile.built_in", &[&title(l, selected(l, c)), &t("launcher.hub.create")]))
+}
+
+/// The name of the profile in use once the saved profile at `gone` is
+/// deleted (2026-12-22, the owner: a clear answer to "what is used now").
+/// The settings stay as they are, so it is another saved profile or a
+/// preset where they are one to the letter, else Custom: what [`in_use`]
+/// finds with none picked.
+fn title_after_delete(l: &List, c: &Choices, gone: &Path) -> String {
+    let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| l.saved[n - CUSTOM - 1].path != gone && is_at(l, c, n));
+    title(l, saved.or_else(|| (0..CUSTOM).find(|&n| is_at(l, c, n))).unwrap_or(CUSTOM))
+}
+
+/// The most characters a profile's name has: what its file reads back with
+/// ([`Picture::decode`]) and the name box takes (`hub::key`).
+const NAME_MOST: usize = 32;
+/// The characters Windows lets no file's name hold. A profile's file has a
+/// name of the launcher's own making ([`create`]), so its name is a caption
+/// only; they are refused all the same (2026-12-22, the owner's list for
+/// Rename and Copy), so that a profile's name can always be a file's too.
+const NAME_NOT: &str = "\\ / : * ? \" < > |";
+
+/// Whether a profile is named `name` already, whatever the case of its
+/// letters: one of the launcher's own six, or a saved one other than the
+/// one at `except` (the profile being renamed may keep its name).
+fn taken(l: &List, name: &str, except: Option<&Path>) -> bool {
+    let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+    CHOICES.iter().any(|&key| same(t(key))) || l.saved.iter().any(|s| Some(s.path.as_path()) != except && same(&s.name))
+}
+
+/// What is wrong with `name` as a profile's name, in plain words, or nothing
+/// (2026-12-22): it is empty, longer than [`NAME_MOST`], holds a character of
+/// [`NAME_NOT`] or one that cannot be seen, or is [`taken`] (`except` as
+/// there).
+fn name_fault(l: &List, name: &str, except: Option<&Path>) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        Some(t("launcher.profile.name_empty").to_owned())
+    } else if name.chars().count() > NAME_MOST {
+        Some(tf("launcher.profile.name_long", &[&NAME_MOST]))
+    } else if name.chars().any(|ch| ch.is_control() || ch != ' ' && NAME_NOT.contains(ch)) {
+        Some(tf("launcher.profile.name_chars", &[&NAME_NOT]))
+    } else if taken(l, name, except) {
+        Some(tf("launcher.profile.name_taken", &[&name]))
+    } else {
+        None
+    }
+}
+
+/// A free name for a copy of the profile named `of`: "of (2)", then "(3)"
+/// and so on; `of` cut short where the whole would be longer than
+/// [`NAME_MOST`], and without what [`name_fault`] refuses (the name of a
+/// profile saved before 2026-12-22 may hold it).
+fn copy_name(l: &List, of: &str) -> String {
+    let clean: String = of.chars().filter(|&ch| !ch.is_control() && (ch == ' ' || !NAME_NOT.contains(ch))).collect();
+    let numbered = |n: usize| {
+        let tail = format!(" ({n})");
+        let head: String = clean.trim().chars().take(NAME_MOST - tail.chars().count()).collect();
+        format!("{}{tail}", head.trim_end()).trim().to_owned()
+    };
+    (2..100).map(&numbered).find(|free| !taken(l, free, None)).unwrap_or_else(|| numbered(2))
+}
+
+/// The saved profile at `path`: its name and settings, where it is a profile
+/// file of `dir`'s own (the launcher's profiles folder) that reads, as
+/// [`delete`] asks; never anything else.
+fn own_profile(dir: &Path, path: &Path) -> Result<(String, Picture)> {
+    anyhow::ensure!(path.parent() == Some(dir) && path.extension().is_some_and(|x| x == "mudprofile"), "{}", t("launcher.hub.invalid"));
+    read_profile(path).ok_or_else(|| anyhow::anyhow!("{}", t("launcher.hub.invalid")))
+}
+
+/// The saved profile at `path` named `name` from now on (2026-12-22): its
+/// own file written again with its settings as they are.
+fn rename(dir: &Path, path: &Path, name: &str) -> Result<()> {
+    let (_, picture) = own_profile(dir, path)?;
+    fs::write(path, picture.encode(name))?;
+    Ok(())
+}
+
+/// A copy of the saved profile at `path` named `name` (2026-12-22): a new
+/// file of `dir`'s with the same settings. The first stays as it is.
+fn duplicate(dir: &Path, path: &Path, name: &str) -> Result<PathBuf> {
+    let (_, picture) = own_profile(dir, path)?;
+    create(dir, name, &picture)
+}
+
+/// Asks for a profile's name in `popup`, `start` in its line, until it is one
+/// that can be used ([`name_fault`]; `except` as there) or the box is left.
+/// What is wrong stands under the line in words, and what was typed stays in
+/// it (2026-12-22: an empty name closed the box without a word, and a name
+/// another profile had was taken).
+fn ask_name(window: HWND, popup: ask::Popup, start: &str, except: Option<&Path>) -> Option<String> {
+    ask::ask_text(window, popup, start, &|typed| LIST.with_borrow(|l| name_fault(l, typed, except)))
+}
+
+/// The boxes for a name: a new profile, another name for one (`was`), and a
+/// copy of one (`of`).
+pub(super) fn save_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.name.save_title")).icon(Icon::Edit).text(tf("launcher.pop.name.save_text", &[&NAME_MOST])).ok(t("launcher.pop.name.save_go")).cancel(t("launcher.pop.cancel"))
+}
+
+pub(super) fn rename_box(was: &str) -> ask::Popup {
+    ask::Popup::question(tf("launcher.pop.name.rename_title", &[&was])).icon(Icon::Edit).ok(t("launcher.hub.rename")).cancel(t("launcher.pop.cancel"))
+}
+
+pub(super) fn copy_box(of: &str) -> ask::Popup {
+    ask::Popup::question(tf("launcher.pop.name.copy_title", &[&of])).icon(Icon::Copy).ok(t("launcher.pop.name.copy_go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// Delete (2026-12-22, the owner: never a silent loss, and a clear answer to
+/// "what is used now"): the profile by its name, that it cannot be brought
+/// back, that the settings stay, and which profile is in use afterwards
+/// (`then`). Enter and the controller start on Keep it.
+pub(super) fn delete_box(name: &str, then: &str) -> ask::Popup {
+    ask::Popup::danger(tf("launcher.pop.delete.title", &[&name]))
+        .icon(Icon::Delete)
+        .text(tf("launcher.profile.delete_stays", &[&then]))
+        .yes_danger(t("launcher.pop.delete.go"))
+        .cancel(t("launcher.pop.delete.back"))
+}
+
+/// A built-in profile (`name`) back to how it came.
+pub(super) fn reset_box(name: &str) -> ask::Popup {
+    ask::Popup::danger(tf("launcher.pop.reset.title", &[&name])).text(t("launcher.pop.reset.text")).yes_danger(t("launcher.profile.reset")).cancel(t("launcher.pop.cancel"))
+}
+
+pub(super) fn reset_all_box() -> ask::Popup {
+    ask::Popup::danger(t("launcher.pop.reset_all.title")).text(t("launcher.pop.reset_all.text")).yes_danger(t("launcher.pop.reset_all.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// Every shader and pipeline prepared again: it only takes time.
+pub(super) fn rebuild_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.rebuild.title")).text(t("launcher.pop.rebuild.text")).yes(t("launcher.pop.rebuild.go")).cancel(t("launcher.pop.cancel"))
+}
+
+pub(super) fn import_box(name: &str) -> ask::Popup {
+    ask::Popup::question(tf("launcher.pop.import.title", &[&name])).icon(Icon::Folder).text(t("launcher.pop.import.text")).yes(t("launcher.pop.import.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// Not added to Steam: `why`, and where that names a technical reason (after an
+/// empty line) that one under Details.
+pub(super) fn steam_box(why: &str) -> ask::Popup {
+    let (text, details) = why.split_once("\n\n").unwrap_or((why, ""));
+    ask::Popup::warning(t("launcher.pop.failed.steam")).text(text).details(details).ok(t("launcher.pop.close"))
+}
+
+/// What did not work says so as its title.
+fn failed_title(a: Action) -> &'static str {
+    t(match a {
+        Action::Shortcut => "launcher.pop.failed.shortcut",
+        Action::Choose(..) | Action::Reset(_) | Action::ResetGroup(_) | Action::ResetAll | Action::Trim => "launcher.pop.failed.setting",
+        _ => "launcher.pop.failed.profile",
+    })
+}
+
 // 2026-12-17. Use generated file names, including exports. A profile name
 // is just a caption. Imports are validated before creating a local copy.
 fn create(dir: &Path, name: &str, picture: &Picture) -> Result<PathBuf> {
@@ -848,7 +1191,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     match a {
         Action::Rebuild => {
             if whole(Path::new(&c.exe))
-                && yes(window, t("launcher.hub.rebuild"))
+                && ask::yes(window, rebuild_box())
             {
                 cmac::request_reprepare();
                 start(window, vec![Job::WarmAll], c);
@@ -889,12 +1232,12 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             fs::write(&path, picture.encode(if index < CUSTOM { IDS[index] } else { &name }))?;
             keep_base(&root, LIST.with_borrow(|l| key_at(l, index)).as_deref());
             refresh();
-            status(window, &tf("launcher.profile.saved", &[&name]));
+            ask::toast(window, Tone::Good, &tf("launcher.profile.saved", &[&name]));
             return Ok(());
         }
         Action::ResetProfile => {
             let index = LIST.with_borrow(|l| selected(l, &c));
-            if index >= CUSTOM || !yes(window, t("launcher.profile.reset_confirm")) {
+            if index >= CUSTOM || !ask::yes(window, reset_box(&LIST.with_borrow(|l| title(l, index)))) {
                 return Ok(());
             }
             fs::remove_file(preset_file(&profiles, index))?;
@@ -905,7 +1248,9 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Trim => {
             let card = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20);
             let Some(trimmed) = card.and_then(|card| super::super::memory::trim(&c, card)) else { return Ok(()) };
-            keep_for_undo(&c);
+            // (With DLSS 5, which Trim turns off first since 2026-12-22: Undo
+            // gives it back too.)
+            LIST.with_borrow_mut(|l| l.undo = Some(Undo { base: l.base.clone(), ..Undo::of_trim(&c, &trimmed) }));
             c = trimmed;
         }
         Action::Undo => {
@@ -915,31 +1260,51 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             LIST.with_borrow_mut(|l| l.base = undo.base);
         }
         Action::Create => {
-            let Some(name) = hub::name(window, t("launcher.hub.name")) else { return Ok(()) };
-            // (With the lighter levels where none is chosen, 2026-12-21: [`with_lighter`].)
+            // (Its name checked like a renamed one's, 2026-12-22: [`ask_name`].)
+            let Some(name) = ask_name(window, save_box(), "", None) else { return Ok(()) };
+            // (With the CMAC profile's levels where none is chosen, 2026-12-21: [`with_levels`].)
             let before = c.clone();
-            if with_lighter(&mut c) {
+            if with_levels(&mut c) {
                 keep_for_undo(&before);
             }
             let path = create(&profiles, &name, &Picture::capture(&c))?;
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
-            status(window, &tf("launcher.profile.saved", &[&name]));
+            ask::toast(window, Tone::Good, &tf("launcher.profile.saved", &[&name]));
         }
         // (Its name alone since 2026-12-21: Save changes keeps the settings.)
+        // (A preset or Custom refused in words, the name checked, and what
+        // was done said, 2026-12-22: [`saved_or_why`], [`ask_name`].)
         Action::Rename => {
-            let Some(path) = LIST.with_borrow(|l| saved_of(l, &c).map(|p| p.path.clone())) else { return Ok(()) };
-            let Some((was, picture)) = read_profile(&path) else { return Ok(()) };
-            let Some(name) = hub::name_from(window, t("launcher.hub.name"), &was) else { return Ok(()) };
-            fs::write(path, picture.encode(&name))?;
+            let (path, was) = LIST.with_borrow(|l| saved_or_why(l, &c).map(|p| (p.path.clone(), p.name.clone()))).map_err(anyhow::Error::msg)?;
+            let Some(name) = ask_name(window, rename_box(&was), &was, Some(path.as_path())) else { return Ok(()) };
+            if name != was {
+                rename(&profiles, &path, &name)?;
+                refresh();
+                ask::toast(window, Tone::Good, &tf("launcher.profile.renamed", &[&was, &name]));
+            }
+            return Ok(());
+        }
+        // 2026-12-22. The saved profile in use a second time, under a name
+        // of its own (one that is free is in the box to start from). The
+        // copy is the one in use from then on, so that it can be changed
+        // and saved at once; the settings are the same, and the first stays
+        // as it is.
+        Action::Duplicate => {
+            let (path, of) = LIST.with_borrow(|l| saved_or_why(l, &c).map(|p| (p.path.clone(), p.name.clone()))).map_err(anyhow::Error::msg)?;
+            let start = LIST.with_borrow(|l| copy_name(l, &of));
+            let Some(name) = ask_name(window, copy_box(&of), &start, None) else { return Ok(()) };
+            let made = duplicate(&profiles, &path, &name)?;
+            keep_base(&root, made.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
+            ask::toast(window, Tone::Good, &tf("launcher.profile.copied", &[&of, &name]));
             return Ok(());
         }
         Action::Delete => {
-            let Some((path, name)) = LIST.with_borrow(|l| saved_of(l, &c).map(|p| (p.path.clone(), p.name.clone()))) else {
-                return Ok(());
-            };
-            if !yes(window, &format!("{}\n\n{name}", t("launcher.hub.delete_confirm"))) {
+            let (path, name, then) = LIST
+                .with_borrow(|l| saved_or_why(l, &c).map(|p| (p.path.clone(), p.name.clone(), title_after_delete(l, &c, &p.path))))
+                .map_err(anyhow::Error::msg)?;
+            if !ask::yes(window, delete_box(&name, &then)) {
                 return Ok(());
             }
             delete(&profiles, &path)?;
@@ -947,7 +1312,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             // they are a preset's where they match one, else Custom's.
             keep_base(&root, None);
             refresh();
-            status(window, &format!("{}: {name}", t("launcher.hub.delete")));
+            let now = LIST.with_borrow(|l| title(l, selected(l, &c)));
+            ask::toast(window, Tone::Good, &tf("launcher.profile.deleted", &[&name, &now]));
             return Ok(());
         }
         Action::Import => {
@@ -959,12 +1325,14 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             };
             let Some((name, picture)) = read_profile(Path::new(&path)) else {
-                anyhow::bail!("{}", t("launcher.hub.invalid"))
+                // (2026-12-22: with what is wrong with it, where that is known.
+                // The reason is English in every language for now.)
+                match why_not(Path::new(&path)) {
+                    Some(why) => anyhow::bail!("{}\n\n{why}", t("launcher.hub.invalid")),
+                    None => anyhow::bail!("{}", t("launcher.hub.invalid")),
+                }
             };
-            if !yes(
-                window,
-                &format!("{}\n\n{}", t("look.share.import.label"), name),
-            ) {
+            if !ask::yes(window, import_box(&name)) {
                 return Ok(());
             }
             let path = create(&profiles, &name, &picture)?;
@@ -977,7 +1345,8 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             if let Some(dir) = pick_folder(window, t("look.share.export.label")) {
                 let name = LIST.with_borrow(|l| title(l, selected(l, &c)));
                 let file = create(Path::new(&dir), &name, &Picture::capture(&c))?;
-                status(window, &file.display().to_string());
+                let named = file.file_name().unwrap_or(file.as_os_str());
+                ask::toast(window, Tone::Good, &tf("launcher.pop.toast.exported", &[&named.to_string_lossy()]));
             }
             return Ok(());
         }
@@ -1001,18 +1370,56 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::ResetGroup(group) => settings::reset(&mut c, Some(group))?,
         Action::ResetAll => {
-            if !yes(window, "Set every setting back to its default?") {
+            if !ask::yes(window, reset_all_box()) {
                 return Ok(());
             }
             settings::reset(&mut c, None)?;
         }
         Action::Shortcut => {
-            let file = settings::window_place::shortcut()?;
-            status(window, &format!("Shortcut made: {}", file.display()));
+            settings::window_place::shortcut()?;
+            ask::toast(window, Tone::Good, t("launcher.pop.toast.shortcut"));
+            return Ok(());
+        }
+        // 2026-12-22. Done, it is said for a few seconds (with a box where an
+        // older entry is worth reading about); not done, a box says why.
+        Action::Steam => {
+            match super::super::steam::add_this_launcher() {
+                std::result::Result::Ok(done) => match done.split_once("\n\n") {
+                    Some((done, older)) => ask::tell(window, ask::Popup::info(done.trim_end_matches(['.', '\u{3002}'])).text(older).ok(t("launcher.pop.close"))),
+                    None => ask::toast(window, Tone::Good, &done),
+                },
+                Err(why) => ask::tell(window, steam_box(&why)),
+            }
+            return Ok(());
+        }
+        Action::Setup => {
+            setup::run_again(window);
+            return Ok(());
+        }
+        Action::Earlier => {
+            super::earlier_pressed(window);
+            return Ok(());
+        }
+        Action::Colour => {
+            colour_asked(window);
+            return Ok(());
+        }
+        Action::PackSave => {
+            if let Some(dir) = pick_folder(window, t("launcher.pack.where")) {
+                cmac::cachepack::choose(cmac::cachepack::new_in(Path::new(&dir)));
+                start(window, vec![Job::PackSave], c);
+            }
+            return Ok(());
+        }
+        Action::PackUse => {
+            if let Some(file) = pick_file(window, "Mudskipper\0*.cmacpack\0", t("launcher.pack.use.label")) {
+                cmac::cachepack::choose(PathBuf::from(file));
+                start(window, vec![Job::PackUse], c);
+            }
             return Ok(());
         }
         // (The page's own, `act`.)
-        Action::Open(_) | Action::Changed | Action::Menu => return Ok(()),
+        Action::Open(_) | Action::Changed | Action::Menu | Action::Shape(_) => return Ok(()),
     }
     show(window, c);
     saved(window);
@@ -1025,6 +1432,24 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     Ok(())
 }
 
+/// Settings > Launcher > Your colour (2026-12-22; `comfort::colour`, vodka
+/// v0.9.0's own accent colour): asks for the colour as hex digits, what is
+/// chosen now in the box's line, until it is one or the box is left. Nothing
+/// typed gives the theme's own accent back. What is wrong with what was
+/// typed stands under the line, and it stays in it (`ask::ask_text`, as a
+/// profile's name is asked).
+fn colour_asked(window: HWND) {
+    let start = skin::own_text().unwrap_or_default();
+    let wrong = |typed: &str| (!typed.is_empty() && super::super::comfort::colour(typed).is_none()).then(|| t("launcher.colour.bad").to_owned());
+    let Some(answer) = ask::ask_text(window, colour_box(), &start, &wrong) else { return };
+    skin::choose_own(super::super::comfort::colour(&answer));
+}
+
+/// The box for a colour of one's own.
+pub(super) fn colour_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.colour.label")).icon(Icon::Edit).text(t("launcher.colour.ask")).ok(t("launcher.colour.go")).cancel(t("launcher.pop.cancel"))
+}
+
 pub(super) fn act(window: HWND, a: Action) {
     // (The Settings page's own: open while something runs too.)
     if settings::page_act(a) {
@@ -1035,10 +1460,12 @@ pub(super) fn act(window: HWND, a: Action) {
         return;
     }
     if let Err(e) = perform(window, a) {
-        say(window, &format!("{e:#}"))
+        ask::tell(window, ask::failed(failed_title(a), &e))
     }
     // (A skin chosen in Settings > Launcher: Windows' border follows it.)
     super::frame_border(window);
+    // (An interface size chosen there: the window takes it, 2026-12-22.)
+    super::fit_size(window);
     again(window)
 }
 
@@ -1085,32 +1512,36 @@ mod tests {
         assert_eq!(extra(&c, "CMAC_DRAW_SCALE"), Some("0.5"));
         assert_eq!(extra(&c, "CMAC_CROWD_DENSITY"), Some("0.4"));
         assert_eq!(extra(&c, "CMAC_TEXTURE_DETAIL"), Some("1"));
-        // The CMAC profile's lighter levels on Max FPS, Performance and Balanced; the game's
-        // own on Quality (2026-12-21).
-        assert!(lighter().count() >= 10);
+        // The lighter levels on Max FPS and Performance; the CMAC profile's on Balanced
+        // (2026-12-23); the game's own on Quality (2026-12-21).
+        assert!(LIGHTER.iter().all(|(k, _)| levels().any(|(l, _)| l == *k)));
         for n in 1..=4 {
             let mut p = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
             preset(&mut p, n);
-            for (key, value) in lighter() {
-                assert_eq!(extra(&p, key), (n < 4).then_some(value), "preset {n}: {key}");
+            for (key, own) in levels() {
+                let light = LIGHTER.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+                assert_eq!(extra(&p, key), [light, light, Some(own), None][n - 1], "preset {n}: {key}");
             }
+            assert_eq!(more_better::ray_reconstruction_on(&p), n >= 3, "preset {n}");
+            assert_eq!(extra(&p, "CMAC_RT_QUALITY"), (n >= 3).then_some("crisp"), "preset {n}");
             assert_eq!(extra(&p, "ini.sync_interval"), Some("1"), "preset {n}: left as it was");
         }
-        // A new profile: the lighter levels where none is chosen, a choice kept.
+        // A new profile: the CMAC profile's levels where none is chosen, a choice kept.
         let mut q = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         preset(&mut q, 4);
-        set(&mut q, "ini.mirror_quality", "high");
-        assert!(with_lighter(&mut q));
-        assert_eq!(extra(&q, "ini.mirror_quality"), Some("high"));
-        assert_eq!(extra(&q, "ini.water_simulation_quality"), Some("medium"));
-        assert!(!with_lighter(&mut q), "all set: nothing more");
+        set(&mut q, "ini.mirror_quality", "low");
+        assert!(with_levels(&mut q));
+        assert_eq!(extra(&q, "ini.mirror_quality"), Some("low"));
+        assert_eq!(extra(&q, "ini.water_simulation_quality"), Some("high"));
+        assert!(!with_levels(&mut q), "all set: nothing more");
         // 2026-12-22. An AMD card plays cmac too (one engine for both makers).
         let mut amd = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
-        assert!(with_lighter(&mut amd), "cmac's lighter levels on an AMD card too");
+        assert!(with_levels(&mut amd), "cmac's levels on an AMD card too");
         // The CMAC profile's are full, a level down of before taken out (2026-12-21).
         let mut full = c.clone();
         preset(&mut full, 0);
-        assert_eq!(extra(&full, "CMAC_TEXTURE_DETAIL"), None);
+        assert_eq!((extra(&full, "CMAC_TEXTURE_DETAIL"), extra(&full, "CMAC_DRAW_SCALE")), (None, None));
+        assert!(more_better::beer_on(&full) && !full.framegen, "Ray Reconstruction with raw reflections, no frame generation");
         assert_eq!(extra(&Choices::default(), "CMAC_TEXTURE_DETAIL"), None);
         let p = Picture::capture(&c);
         assert_eq!(Picture::decode(&p.encode("max")), Some(("max".into(), p)));
@@ -1126,6 +1557,42 @@ mod tests {
         assert_eq!(extra(&amd, "CMAC_DRAW_SCALE"), Some("0.5"));
         assert!(!amd.dlss);
         assert_eq!(selected(&list, &amd), 1);
+    }
+
+    /// Home's three (2026-12-23): Balanced has the reflections and every level of the CMAC
+    /// profile, drawn with DLSS Balanced, ray tracing on for them, and frame generation as the
+    /// player has it; each is told by its settings, and settings of one's own are no preset.
+    #[test]
+    fn the_looks_are_told_apart_and_balanced_keeps_the_reflections() {
+        for framegen in [false, true] {
+            let mut c = Choices { maker: Maker::NvidiaRtx, framegen, ray_tracing: false, rt_level: 0, ..Choices::default() };
+            preset(&mut c, LOOKS[1]);
+            assert_eq!((c.fsr, c.framegen, c.dlss), (2, framegen, true));
+            assert!(more_better::beer_on(&c) && c.ray_tracing && c.rt_level > 0, "raw reflections, and rays for them");
+            let mut best = c.clone();
+            preset(&mut best, LOOKS[2]);
+            assert!(levels().all(|(k, v)| extra(&c, k) == Some(v) && extra(&best, k) == Some(v)));
+            assert_eq!((best.fsr, best.framegen), (1, false));
+            assert_eq!((look_word(&c), look_word(&best)), ("balanced", "cmac"));
+            c.fsr = 3;
+            assert_eq!(look_word(&c), "own");
+            preset(&mut c, LOOKS[0]);
+            assert_eq!((look_word(&c), more_better::ray_reconstruction_on(&c)), ("performance", false));
+        }
+        assert_eq!(["max_fps", "performance", "balanced", "cmac", "quality", "own"].map(look_named), [Some(0), Some(0), Some(1), Some(2), None, None]);
+        // On an AMD card the same: FSR Balanced, the CMAC profile's levels, frame generation as
+        // it was; no Ray Reconstruction; and each of the three told apart.
+        for framegen in [false, true] {
+            let mut amd = Choices { maker: Maker::Amd, framegen, ..Choices::default() };
+            preset(&mut amd, LOOKS[1]);
+            assert_eq!((amd.fsr, amd.framegen, amd.dlss), (2, framegen, false));
+            assert!(levels().all(|(k, v)| extra(&amd, k) == Some(v)) && !more_better::ray_reconstruction_on(&amd));
+            assert_eq!(look_word(&amd), "balanced");
+            for (at, word) in [(0, "performance"), (2, "cmac")] {
+                preset(&mut amd, LOOKS[at]);
+                assert_eq!(look_word(&amd), word);
+            }
+        }
     }
 
     /// Delete removes a saved profile's own file, and nothing that is not
@@ -1151,6 +1618,153 @@ mod tests {
         assert!(menu_items(&Choices::default()).iter().any(|(_, a, _)| *a == Action::Delete));
     }
 
+    /// 2026-12-22. Rename writes the saved profile's own file again under
+    /// the new name, its settings as they were; Copy makes a second file
+    /// with the same settings and leaves the first alone. Neither touches a
+    /// file outside the profiles folder, one that is no profile, or one that
+    /// is gone, and a refusal makes no file.
+    #[test]
+    fn rename_and_copy_keep_the_settings_and_touch_only_saved_profiles() {
+        let root = std::env::temp_dir().join(format!("mudskipper-manage-{}", std::process::id()));
+        let dir = root.join("profiles");
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 2);
+        let p = Picture::capture(&c);
+        let path = create(&dir, "first", &p).unwrap();
+        rename(&dir, &path, "second").unwrap();
+        assert_eq!(read_profile(&path), Some(("second".to_owned(), p.clone())), "its name alone");
+        let made = duplicate(&dir, &path, "second (2)").unwrap();
+        assert!(made != path && made.parent() == Some(dir.as_path()), "{}", made.display());
+        assert_eq!(read_profile(&made), Some(("second (2)".to_owned(), p.clone())), "the same settings");
+        assert_eq!(read_profile(&path), Some(("second".to_owned(), p.clone())), "the first as it was");
+        // Refused, and nothing made or changed.
+        let other = root.join("elsewhere.mudprofile");
+        fs::write(&other, p.encode("kept")).unwrap();
+        let stray = dir.join("notes.txt");
+        fs::write(&stray, "kept").unwrap();
+        delete(&dir, &made).unwrap();
+        let files = || fs::read_dir(&dir).unwrap().count();
+        let before = files();
+        for (refused, why) in [(&other, "outside the profiles folder"), (&stray, "not a profile"), (&made, "gone")] {
+            assert!(rename(&dir, refused, "new").is_err() && duplicate(&dir, refused, "new").is_err(), "{why}");
+        }
+        assert_eq!(read_profile(&other).map(|(name, _)| name).as_deref(), Some("kept"));
+        assert_eq!(fs::read_to_string(&stray).unwrap(), "kept");
+        assert!(!made.exists() && files() == before, "a refusal makes no file");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 2026-12-22. A profile's name is refused in words where it is empty,
+    /// too long, holds a character a file name cannot hold, or is another
+    /// profile's (one of the launcher's own too, whatever the case of its
+    /// letters); the profile being renamed may keep its own. A copy is
+    /// offered a name that is free and passes all of that.
+    #[test]
+    fn a_profiles_name_is_checked_and_a_copy_is_offered_a_free_one() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 2);
+        let picture = Picture::capture(&c);
+        let mut list = List::default();
+        for (file, name) in [("a.mudprofile", "Rainy night"), ("b.mudprofile", "Rainy night (2)")] {
+            list.saved.push(Named { path: PathBuf::from(file), name: name.to_owned(), picture: picture.clone() });
+        }
+        let fault = |name: &str| name_fault(&list, name, None);
+        assert_eq!(fault("Sunny day"), None);
+        assert_eq!(fault("   ").as_deref(), Some(t("launcher.profile.name_empty")));
+        assert_eq!(fault(""), fault("   "));
+        let long = "x".repeat(NAME_MOST + 1);
+        assert!(fault(&long).is_some_and(|why| why.contains("32")), "one letter too many");
+        assert_eq!(fault(&long[1..]), None, "as long as it may be");
+        for bad in ['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\t'] {
+            let why = fault(&format!("4K{bad}60")).unwrap_or_else(|| panic!("{bad:?} was let in"));
+            assert!(why.contains(NAME_NOT), "{bad:?}: {why}");
+        }
+        assert_eq!(fault("4K 60 (new) - v2.1"), None, "spaces, brackets, dashes and dots are a name's");
+        let (quality, custom) = (title(&list, 4), title(&list, CUSTOM));
+        for other in ["Rainy night", "rainy NIGHT", "cmac", quality.as_str(), custom.as_str()] {
+            let why = fault(other).unwrap_or_else(|| panic!("{other} was let in twice"));
+            assert!(why.contains(other), "{why}");
+        }
+        // The profile being renamed: its own name, not another's.
+        assert_eq!(name_fault(&list, "Rainy night", Some(Path::new("a.mudprofile"))), None);
+        assert!(name_fault(&list, "Rainy night (2)", Some(Path::new("a.mudprofile"))).is_some());
+        // Each reason in words of its own.
+        let reasons = [fault(""), fault(&long), fault("a/b"), fault("Rainy night")];
+        for (n, reason) in reasons.iter().enumerate() {
+            assert!(reason.is_some() && !reasons[..n].contains(reason), "{reasons:?}");
+        }
+        // A copy's name: the next number that is free, never too long, and
+        // without what an older name may hold.
+        assert_eq!(copy_name(&list, "Rainy night"), "Rainy night (3)");
+        assert_eq!(copy_name(&list, "Sunny day"), "Sunny day (2)");
+        let longest = "y".repeat(NAME_MOST);
+        let cut = copy_name(&list, &longest);
+        assert_eq!((cut.chars().count(), cut.ends_with(" (2)")), (NAME_MOST, true), "{cut}");
+        assert_eq!(copy_name(&list, "4K/60: night?"), "4K60 night (2)");
+        for of in ["Rainy night", "4K/60: night?", "???", longest.as_str()] {
+            assert_eq!(fault(&copy_name(&list, of)), None, "{of}");
+        }
+    }
+
+    /// 2026-12-22. Only a saved profile is renamed, copied or deleted: a
+    /// preset and Custom are refused in words that name them, and the menu
+    /// offers none of the three for them (Copy for a saved profile only
+    /// while nothing waits to be saved). Before a delete, the profile said
+    /// to be in use afterwards is the one that is, once the file is gone: a
+    /// preset or another saved profile where the settings are one to the
+    /// letter, else Custom.
+    #[test]
+    fn built_in_profiles_are_refused_and_a_delete_says_what_is_in_use_after() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 3);
+        // (Settings no preset has: the presets all make two frames of one.)
+        let mut own = c.clone();
+        own.framegen_times = 3;
+        let mut list = List::default();
+        assert_eq!((selected(&list, &c), selected(&list, &own)), (3, CUSTOM));
+        // A preset in use, then Custom: refused, by name.
+        for index in [3, CUSTOM] {
+            list.base = key_at(&list, index);
+            let Err(why) = saved_or_why(&list, &c) else { panic!("{index} is not a saved profile") };
+            assert!(why.contains(&title(&list, index)) && why.contains(t("launcher.hub.create")), "{why}");
+        }
+        let add = |list: &mut List, file: &str, name: &str, of: &Choices| {
+            list.saved.push(Named { path: PathBuf::from(file), name: name.to_owned(), picture: Picture::capture(of) });
+            list.base = key_at(list, CUSTOM + 1);
+        };
+        // What is said before, and what is in use once the file is gone
+        // (`perform` and `refresh` leave the list so).
+        let delete_first = |list: &mut List, c: &Choices| {
+            let gone = saved_or_why(list, c).map(|p| p.path.clone()).expect("a saved profile is in use");
+            let said = title_after_delete(list, c, &gone);
+            list.saved.retain(|s| s.path != gone);
+            list.base = None;
+            (said, title(list, selected(list, c)))
+        };
+        // A saved profile with a preset's settings: that preset.
+        add(&mut list, "a.mudprofile", "Mine", &c);
+        assert_eq!(saved_or_why(&list, &c).map(|p| p.name.as_str()).ok(), Some("Mine"));
+        let balanced = title(&list, 3);
+        assert_eq!(delete_first(&mut list, &c), (balanced.clone(), balanced));
+        // Its settings changed and saved nowhere else: Custom.
+        add(&mut list, "a.mudprofile", "Mine", &c);
+        let custom = title(&list, CUSTOM);
+        assert_eq!(delete_first(&mut list, &own), (custom.clone(), custom));
+        // A copy of it with the same settings: the copy.
+        add(&mut list, "a.mudprofile", "Mine", &own);
+        list.saved.push(Named { path: PathBuf::from("b.mudprofile"), name: "Mine (2)".to_owned(), picture: Picture::capture(&own) });
+        assert_eq!(delete_first(&mut list, &own), ("Mine (2)".to_owned(), "Mine (2)".to_owned()));
+        // The menu.
+        let offers = |c: &Choices| [Action::Rename, Action::Duplicate, Action::Delete].map(|a| menu_items(c).iter().any(|&(_, b, on)| b == a && on));
+        assert_eq!(offers(&c), [false; 3], "a preset");
+        assert_eq!(offers(&own), [false; 3], "Custom");
+        use_for_test(Some(&c), Some("Mine"));
+        assert_eq!(offers(&c), [true; 3], "a saved profile");
+        assert_eq!(offers(&own), [true, false, true], "changed: saved first, then copied");
+        use_for_test(None, None);
+        assert_eq!(menu_items(&c).len(), 7);
+    }
+
     /// 2026-12-21. The profile picked stays the one in use while its settings
     /// are changed, and says so; the CMAC one can be saved over and given back;
     /// a profile carries the Experimental levels, and an old file still reads
@@ -1161,7 +1775,7 @@ mod tests {
         let mut list = List::default();
         put(&list, &mut c, 0);
         assert_eq!(in_use(&list, &c), (0, false));
-        assert_eq!(extra(&c, "ini.mirror_quality"), Some("medium"));
+        assert_eq!(extra(&c, "ini.mirror_quality"), Some("high"));
         list.base = key_at(&list, 0);
         set(&mut c, "ini.mirror_quality", "low");
         c.fsr = 2;
@@ -1190,7 +1804,7 @@ mod tests {
         list.saved.push(Named { path: PathBuf::from("a.mudprofile"), name, picture: old });
         list.base = key_at(&list, CUSTOM + 1);
         assert_eq!(list.base.as_deref(), Some("saved:a.mudprofile"));
-        set(&mut c, "ini.mirror_quality", "high");
+        set(&mut c, "ini.mirror_quality", "ultra");
         assert_eq!(in_use(&list, &c), (CUSTOM + 1, false));
         // Its file gone: whatever the settings are, never a wrong name.
         list.saved.clear();
@@ -1199,9 +1813,9 @@ mod tests {
         let before = Undo::capture(&c);
         list.over[0] = None;
         put(&list, &mut c, 0);
-        assert_eq!(extra(&c, "ini.mirror_quality"), Some("medium"));
-        before.apply(&mut c);
         assert_eq!(extra(&c, "ini.mirror_quality"), Some("high"));
+        before.apply(&mut c);
+        assert_eq!(extra(&c, "ini.mirror_quality"), Some("ultra"));
     }
 
     /// The PS5 Pro is the Series X with the Pro's levels, each one cmac
@@ -1228,5 +1842,74 @@ mod tests {
         assert!(c.series_s);
         assert_eq!(extra(&c, "ini.water_quality"), None);
         assert_eq!(extra(&c, "CMAC_VSYNC"), Some("1"));
+    }
+
+    /// 2026-12-22. A refused file is told with what is wrong with it. The
+    /// reason's places are the ones `decode` reads ([`bounds`], [`KEYS`]): a
+    /// file `decode` takes has no reason, and each value past its choices is
+    /// refused and named with its place.
+    #[test]
+    fn a_refused_profile_is_told_with_its_reason() {
+        let experimental = |key: &str| carried().find(|f| f.key == key).map(|f| (f.label, f.values));
+        let layout = layout(&experimental);
+        assert_eq!(layout.numbers.len(), bounds().len() + KEYS.len());
+        let why = |text: &str| super::super::super::profile_check::why_not(text, &layout);
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 2);
+        let good = Picture::capture(&c).encode("one");
+        assert!(Picture::decode(&good).is_some());
+        assert_eq!(why(&good), None, "{good}");
+
+        let lines: Vec<&str> = good.lines().collect();
+        let numbers: Vec<usize> = lines[2].split(' ').map(|n| n.parse().unwrap()).collect();
+        let with = |numbers: &[usize]| {
+            let numbers = numbers.iter().map(usize::to_string).collect::<Vec<_>>().join(" ");
+            format!("{}\n{}\n{numbers}\n{}\n", lines[0], lines[1], lines[3..].join("\n"))
+        };
+        assert_eq!(with(&numbers), good);
+        for (n, place) in layout.numbers.iter().enumerate() {
+            let mut wrong = numbers.clone();
+            wrong[n] = place.choices;
+            let text = with(&wrong);
+            assert!(Picture::decode(&text).is_none(), "{n}");
+            let said = why(&text).expect("a reason");
+            assert!(said.contains(place.name) && said.contains(&format!("value {},", n + 1)), "{n}: {said}");
+        }
+        // The frames shown for each drawn one begin at 2.
+        let mut wrong = numbers.clone();
+        wrong[5] = 1;
+        assert!(Picture::decode(&with(&wrong)).is_none());
+        assert!(why(&with(&wrong)).is_some_and(|said| said.contains("Frames shown for each drawn one")));
+        // One number too few: which is missing.
+        assert!(why(&with(&numbers[..numbers.len() - 1])).is_some_and(|said| said.contains("Aim vignette")));
+
+        // From a file, as Import asks: what is no profile at all, a good one, none.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.mudprofile");
+        fs::write(&file, "hello").unwrap();
+        assert!(read_profile(&file).is_none());
+        assert!(why_not(&file).is_some_and(|said| said.contains("not a Mudskipper graphics profile")));
+        fs::write(&file, &good).unwrap();
+        assert!(read_profile(&file).is_some() && why_not(&file).is_none());
+        assert!(read_profile(&dir.path().join("none.mudprofile")).is_none() && why_not(&dir.path().join("none.mudprofile")).is_some());
+    }
+
+    /// 2026-12-22. Undo after Trim to fit gives DLSS 5 back, which Trim turns
+    /// off first; a trim that left it alone, and every other action's Undo,
+    /// leave DLSS 5 as the player has it by then.
+    #[test]
+    fn undo_after_trim_gives_dlss_5_back() {
+        let before = Choices { maker: Maker::NvidiaRtx, dlss: true, neural: 2, ray_tracing: true, rt_level: 1, ..Choices::default() };
+        let after = Choices { neural: 0, ray_tracing: false, rt_level: 0, ..before.clone() };
+        let undo = Undo::of_trim(&before, &after);
+        assert_eq!(undo.neural, Some(2));
+        let mut c = after.clone();
+        undo.apply(&mut c);
+        assert!(c.neural == 2 && c.ray_tracing && c.rt_level == 1, "{c:?}");
+
+        assert_eq!(Undo::of_trim(&before, &Choices { ray_tracing: false, ..before.clone() }).neural, None);
+        let mut later = Choices { neural: 1, ..after };
+        Undo::capture(&before).apply(&mut later);
+        assert!(later.neural == 1 && later.ray_tracing, "{later:?}");
     }
 }

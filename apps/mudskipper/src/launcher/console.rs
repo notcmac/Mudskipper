@@ -517,8 +517,13 @@ pub(super) fn clear() {
 /// line ends, for Copy. (The page puts it on the clipboard with the kit's
 /// `copy_text`: the clipboard code this file had at first went when the kit
 /// brought its own, 2026-12-10.)
+///
+/// Without names, folders, mail and network addresses ([`super::redact`],
+/// 2026-12-22, after vodka v0.9.0): it is copied to be shown to others. The
+/// page itself shows the lines as they came.
 pub(super) fn text() -> String {
-    state().buffer.text()
+    let text = state().buffer.text();
+    if text.is_empty() { text } else { super::redact::this_pc().text(&text) }
 }
 
 /// A file read as it grows: a run's output, which the game writes straight

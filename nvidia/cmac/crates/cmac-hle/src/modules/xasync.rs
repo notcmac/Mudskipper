@@ -622,13 +622,16 @@ pub fn XTaskQueueCreate(work: u32, completion: u32, out: *mut *const Queue) -> H
 }
 
 /// A port handle points at the port, which its queue keeps alive.
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 8f6d27d, its #5061 (Nik1313132), 2026-12-22:
+// a null handle owns no reference that would keep the port it was given alive (the title can change
+// the process queue meanwhile), so it gets none, here as on the console.
 pub fn XTaskQueueGetPort(handle: *const Queue, port: u32, out: *mut *const c_void) -> HRESULT {
+    if handle.is_null() || port > COMPLETION || out.is_null() {
+        return E_INVALIDARG;
+    }
     let Some(queue) = queue(handle) else {
         return E_INVALIDARG;
     };
-    if port > COMPLETION || out.is_null() {
-        return E_INVALIDARG;
-    }
     // SAFETY: checked non-null.
     unsafe { out.write(Arc::as_ptr(&queue.ports[port as usize]).cast()) };
     S_OK
@@ -2715,5 +2718,90 @@ mod tests {
         XAsyncComplete(&mut *block, S_OK, 0);
         assert_eq!(XAsyncGetStatus(&mut *block, false), S_OK);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    // From vodka v0.9.0 8f6d27d (see `XTaskQueueGetPort`).
+    #[test]
+    fn get_port_rejects_null_queue_handle_and_works_with_owned_handles() {
+        extern "system" fn run_cb(ctx: *mut c_void, canceled: bool) {
+            assert!(!canceled);
+            // SAFETY: `AtomicUsize` outlives synchronous dispatch.
+            let count = unsafe { &*ctx.cast::<AtomicUsize>() };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let sentinel = 0x1234usize as *const c_void;
+
+        // A null queue handle owns no reference to keep the returned Port alive.
+        for port in [WORK, COMPLETION, COMPLETION + 1] {
+            let mut out = sentinel;
+            assert_eq!(XTaskQueueGetPort(std::ptr::null(), port, &mut out), E_INVALIDARG);
+            assert_eq!(out, sentinel, "out must remain untouched on error");
+        }
+        assert_eq!(
+            XTaskQueueGetPort(std::ptr::null(), WORK, std::ptr::null_mut()),
+            E_INVALIDARG
+        );
+
+        // Negative control: obtaining an owned process-queue handle (without
+        // mutating global PROCESS_QUEUE, which parallel tests share) succeeds.
+        let mut owned = std::ptr::null();
+        assert!(XTaskQueueGetCurrentProcessTaskQueue(&mut owned));
+        assert!(!owned.is_null());
+
+        let mut bad_out = sentinel;
+        assert_eq!(XTaskQueueGetPort(owned, COMPLETION + 1, &mut bad_out), E_INVALIDARG);
+        assert_eq!(bad_out, sentinel);
+        assert_eq!(XTaskQueueGetPort(owned, WORK, std::ptr::null_mut()), E_INVALIDARG);
+
+        let mut work_port = std::ptr::null();
+        let mut comp_port = std::ptr::null();
+        assert_eq!(XTaskQueueGetPort(owned, WORK, &mut work_port), S_OK);
+        assert_eq!(XTaskQueueGetPort(owned, COMPLETION, &mut comp_port), S_OK);
+        assert!(!work_port.is_null());
+        assert!(!comp_port.is_null());
+
+        let mut composite = std::ptr::null();
+        assert_eq!(
+            XTaskQueueCreateComposite(work_port, comp_port, &mut composite),
+            S_OK
+        );
+        assert!(!composite.is_null());
+
+        // Close `owned` now that `composite` holds its own Arc<Port> clones,
+        // and verify querying a port from the live `composite` handle works.
+        XTaskQueueCloseHandle(owned);
+        let mut live_comp_port = std::ptr::null();
+        assert_eq!(XTaskQueueGetPort(composite, COMPLETION, &mut live_comp_port), S_OK);
+        assert_eq!(live_comp_port, comp_port);
+
+        // Verify an explicit manual queue's port survives into a composite queue
+        // and runs dispatched callbacks after the source manual queue handle closes.
+        let manual = manual_queue();
+        let mut manual_work = std::ptr::null();
+        assert_eq!(XTaskQueueGetPort(manual, WORK, &mut manual_work), S_OK);
+        let mut manual_comp = std::ptr::null();
+        assert_eq!(
+            XTaskQueueCreateComposite(manual_work, live_comp_port, &mut manual_comp),
+            S_OK
+        );
+        XTaskQueueCloseHandle(manual);
+
+        let ran = AtomicUsize::new(0);
+        assert_eq!(
+            XTaskQueueSubmitDelayedCallback(
+                manual_comp,
+                WORK,
+                0,
+                std::ptr::from_ref(&ran).cast_mut().cast(),
+                Some(run_cb),
+            ),
+            S_OK
+        );
+        assert!(XTaskQueueDispatch(manual_comp, WORK, 0));
+        assert_eq!(ran.load(Ordering::Relaxed), 1);
+
+        XTaskQueueCloseHandle(manual_comp);
+        XTaskQueueCloseHandle(composite);
     }
 }

@@ -530,6 +530,7 @@ pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
 /// surfaces plus two `w x h` RGBA8 64 KiB-tiled (`SW_64KB_D_X`, 128x128 px/tile)
 /// UI targets. The title asserts at `+0x247AF2D` that at most `0x1FFFFF` bytes
 /// remain unused in this pool (Issues #7 & #14).
+#[cfg(test)]
 pub fn ui_pool_bytes_for(w: u32, h: u32) -> u32 {
     ui_pool_bytes_for_layout((3840, 2160), (w, h))
 }
@@ -542,7 +543,7 @@ pub(crate) fn ui_pool_bytes_for_layout(legacy: (u32, u32), output: (u32, u32)) -
     total.next_multiple_of(2 << 20) as u32
 }
 
-const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub(crate) const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
 /// The settings collection's copy (`0x1D70750`), which every settings store
 /// goes through (the init's apply, the runtime updates, the backups): its
@@ -667,17 +668,23 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: 
 /// Patches the Series X (`+0x247AD4A`) and Series S (`+0x247AD45`) UI memory
 /// pool sizes in the retail build when a custom output resolution is requested,
 /// preventing the `+0x247AF2D` (`exit -2147483645`) assert at `System Init`.
-pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w, h): (u32, u32)) {
+pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, size: (u32, u32)) -> bool {
+    ui_pool_for_layout(blake3_hex, base, series_s, size, (3840, 2160))
+}
+
+/// [`ui_pool_for_resolution`] with the interface drawn at `ui` pixels (the
+/// any-size edits' own size; 2026-12-22). True where the pool was changed.
+pub fn ui_pool_for_layout(blake3_hex: &str, base: usize, series_s: bool, (w, h): (u32, u32), ui: (u32, u32)) -> bool {
     const UI_POOL_X: usize = 0x0247_AD4A; // mov ecx, 0x04000000 (64 MiB)
     const UI_POOL_S: usize = 0x0247_AD45; // mov eax, 0x05200000 (82 MiB)
     if blake3_hex != RETAIL_BUILD {
-        return;
+        return false;
     }
     // Stock Series X @ 3840x2160 (legacy flag 0) and Stock Series S @ 1920x1080 need no patch.
-    if (!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {
-        return;
+    if ui == (3840, 2160) && ((!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080))) {
+        return false;
     }
-    let pool = ui_pool_bytes_for(w, h);
+    let pool = ui_pool_bytes_for_layout(ui, (w, h));
     let bytes = pool.to_le_bytes();
     let (rva, expected, replacement) = if series_s {
         (
@@ -705,9 +712,11 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
                 "resolution     UI memory pool adjusted to {} MiB for {w}x{h}",
                 pool >> 20
             );
+            true
         }
         Err(e) => {
             tracing::warn!("hook: UI pool at title+{rva:#x} not patched: {e}");
+            false
         }
     }
 }
@@ -1715,7 +1724,47 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
                               half replaced", f.rva),
         }
     }
+    mip_job_clamp(base, p.mip_job_alloc);
     Ok(())
+}
+
+static MIP_JOB_ALLOC: AtomicUsize = AtomicUsize::new(0);
+
+/// In place of the maker of the title's mip jobs: the same call with free
+/// bytes the job can store (`cmac_gpu::pager::raise`).
+extern "system" fn mip_job_alloc(free: i64, b: u64, c: u64, d: u64) -> usize {
+    // SAFETY: the address the detour stored, of the function's moved start.
+    let original: extern "system" fn(i64, u64, u64, u64) -> usize =
+        unsafe { std::mem::transmute(MIP_JOB_ALLOC.load(Ordering::Acquire)) };
+    original(cmac_hle::pager::raise::clamp_free_bytes(free), b, c, d)
+}
+
+/// Detours the maker of the title's mip jobs, without which the title's
+/// streaming pool is not raised (`CMAC_STREAM_POOL_RAISE`); where that is off
+/// or the entry is another, nothing is changed. From LARP More Better v0.8.1
+/// (82a3657, GPL-3.0-or-later) `apps/larp/src/hooks.rs`, 2026-12-22.
+fn mip_job_clamp(base: usize, f: cmac_game::hooks::Function) {
+    if !cmac_hle::pager::raise::enabled() {
+        return;
+    }
+    // SAFETY: the image is mapped at `base`; the entry's bytes are read.
+    let is = unsafe { std::slice::from_raw_parts((base + f.rva) as *const u8, f.entry.len()) } == f.entry;
+    // SAFETY: the table is for this exact image (its hash), its entry compared, and no title code runs yet.
+    let made = is.then(|| unsafe {
+        cmac_loader::detour(base + f.rva, f.entry, f.rip_relative, mip_job_alloc as *const () as usize, &MIP_JOB_ALLOC)
+    });
+    match made {
+        Some(Ok(())) => {
+            cmac_hle::pager::raise::clamp_installed();
+            tracing::debug!("hook: the maker of mip jobs at title+{:#x} detoured (stream pool)", f.rva);
+        }
+        Some(Err(e)) => {
+            tracing::warn!("hook: the maker of mip jobs at title+{:#x} not detoured: {e}; the title's streaming pool keeps its size", f.rva);
+        }
+        None => {
+            tracing::warn!("hook: title+{:#x} is not the maker of mip jobs the table names; the title's streaming pool keeps its size", f.rva);
+        }
+    }
 }
 
 /// The title's function that calls a render phase, as it was; the offset
@@ -1854,6 +1903,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
     cmac_hle::reflex::frame_posted(token);
     cmac_hle::dlss::render_frame_begins();
+    cmac_hle::rrtitle::render_frame_begins();
     crate::hud_virtual::frame_begins();
     original(token)
 }
@@ -1916,7 +1966,7 @@ struct BlockGate(std::sync::RwLock<()>);
 /// and its block's write lock: a bind of that block waits for the rewrite to
 /// end instead of reading a half-written table. A nested bind (a setter
 /// binding another block) takes that block's write lock without the writer.
-struct GlobalTableGate {
+pub(crate) struct GlobalTableGate {
     // A setter can bind other blocks and take several deferred-list table
     // locks in any order. Only one outer rewrite may do that at once.
     writer: std::sync::Mutex<()>,
@@ -1928,15 +1978,23 @@ thread_local! {
     /// The blocks this thread's binds hold for writing, its own and its
     /// setters' parents'.
     static GLOBAL_TABLE_INSIDE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The block [`global_table_sets`] watches here, and its writes so far.
+    static GLOBAL_TABLE_SETS: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((usize::MAX, 0)) };
 }
 
 impl GlobalTableGate {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { writer: std::sync::Mutex::new(()), blocks: [const { BlockGate(std::sync::RwLock::new(())) }; 64] }
     }
 
     #[inline]
-    fn bind<D, R>(&self, index: usize, written: impl Fn() -> bool, drain: impl FnOnce() -> D, bind: impl FnOnce() -> R) -> R {
+    pub(crate) fn bind<D, R>(
+        &self,
+        index: usize,
+        written: impl Fn() -> bool,
+        drain: impl FnOnce() -> D,
+        bind: impl FnOnce() -> R,
+    ) -> R {
         let stripe = index % self.blocks.len();
         let gate = &self.blocks[stripe].0;
         let bit = 1u64 << stripe;
@@ -1980,6 +2038,10 @@ impl GlobalTableGate {
         GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
         let exclusive = gate.write().unwrap_or_else(|e| e.into_inner());
         let drained = writer.as_ref().map(|_| drain());
+        let (watched, sets) = GLOBAL_TABLE_SETS.get();
+        if watched == index {
+            GLOBAL_TABLE_SETS.set((watched, sets + 1));
+        }
         GLOBAL_TABLE_INSIDE.set(inside | bit);
         let result = bind();
         GLOBAL_TABLE_INSIDE.set(inside);
@@ -1988,6 +2050,25 @@ impl GlobalTableGate {
         drop(writer);
         result
     }
+}
+
+/// Runs `run` and counts how often this thread wrote global block `index`'s
+/// table in it (with only one of the two bind functions hooked, every bind
+/// counts). From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 7de8424,
+/// `apps/larp/src/hooks.rs`), 2026-12-22.
+pub(crate) fn global_table_sets<R>(index: usize, run: impl FnOnce() -> R) -> (R, u32) {
+    let outer = GLOBAL_TABLE_SETS.replace((index, 0));
+    let result = run();
+    (result, GLOBAL_TABLE_SETS.replace(outer).1)
+}
+
+/// Whether the title's byte for global block `index` says its table is
+/// written this frame. False where the table's place is not known.
+pub(crate) fn global_table_written(index: usize) -> bool {
+    index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Acquire)
+        // SAFETY: the title's array of a byte per block, in its image;
+        // cleared by the title between frames, so read anew each time.
+        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0
 }
 
 /// In place of `desc_global_table_bind_gfx_q(context, block)` and
@@ -2015,17 +2096,32 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(GLOBAL_TABLE_BINDS[N].load(Ordering::Acquire)) };
     let index = block as u32 as usize;
+    // 2026-12-22 (ours), unless `CMAC_LIGHT_BLOCK_ORDER` is `0` or `count`: a later part
+    // of the split lighting phase that would be the first to set a block lets
+    // the earlier parts set it, for a bounded time. Before the gate and never
+    // from inside a setter, so this thread holds none of the gate's locks
+    // while it waits and the earlier part is free to take them.
+    if crate::subrender::light_block_order_waits() && GLOBAL_TABLE_INSIDE.get() == 0 && !global_table_written(index) {
+        crate::subrender::light_block_in_order(index, || global_table_written(index));
+    }
     GLOBAL_TABLE_GATE.bind(
         index,
-        || {
-            index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Acquire)
-                // SAFETY: the title's array of a byte per block, in its image;
-                // cleared by the title between frames, so read anew each time.
-                && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1
-                    != 0
-        },
+        || global_table_written(index),
         cmac_hle::thin_drain,
-        || original(context, block),
+        || {
+            // Only a rewrite runs the block's setter. Which part of a split
+            // lighting phase ran it is what `subrender::light_block_set`
+            // counts (2026-12-22); a bind of the address alone is not one,
+            // and is looked at for the parts' order alone.
+            let sets = !global_table_written(index);
+            let result = original(context, block);
+            if sets {
+                crate::subrender::light_block_set(index);
+            } else {
+                crate::subrender::light_block_bound(index);
+            }
+            result
+        },
     )
 }
 
@@ -2560,7 +2656,30 @@ extern "system" fn upscaler_mode_picked() -> u32 {
     let caps = unsafe { (UPSCALER_CAPS.load(Ordering::Relaxed) as *const u8).read_volatile() };
     let answered = map_upscaler_mode(picked, caps, cmac_hle::dlss::answers());
     cmac_hle::dlss::mode_picked(picked, answered);
+    // Without the FidelityFX path nothing would clean the raw reflections Beer RR's patches make:
+    // the title gets its own back, and the log says so (LARP More Better v0.8.1, 82a3657,
+    // GPL-3.0-or-later, ends the game here; 2026-12-22). True at once in every other run.
+    if !cmac_hle::rrtitle::route_picked(answered) {
+        cmac_hle::rrtitle::stand_down("the upscaler is not answered by this layer");
+    }
     answered
+}
+
+/// Puts Beer RR's changes in the title's code (`cmac_hle::rrtitle`), where `CMAC_RR_RAW` (set by its row) asks for
+/// them; on another build of the title it says so and leaves the title alone. `reset_hooked`:
+/// whether the ray tracing guards hold the reflections' reset, which the forms `hooks` and `full`
+/// need. An error: a change could not be taken back, and the title must not be started. From LARP
+/// More Better v0.8.1 (82a3657, GPL-3.0-or-later), `apps/larp/src/hooks.rs` `rt_ultra`; 2026-12-22.
+pub fn raw_reflections(blake3_hex: &str, base: usize, reset_hooked: bool) -> Result<(), String> {
+    if !blake3_hex.eq_ignore_ascii_case(cmac_game::KNOWN_BUILDS[0].blake3) {
+        cmac_hle::rrtitle::refuse_at_boot("not_retail_build");
+        return Ok(());
+    }
+    cmac_hle::rrtitle::arm_at_boot(base, reset_hooked)?;
+    if !cmac_hle::settings::live() {
+        cmac_hle::rrtitle::probe_unavailable("no_frame_hook");
+    }
+    Ok(())
 }
 
 /// The title's viewport records, as addresses ([`camera_source`]).
@@ -3337,6 +3456,68 @@ pub fn aim_vignette(blake3_hex: &str, base: usize) {
     }
 }
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a5c12d3 (its #340, by weedude12), ported
+// 2026-12-22: the black bars of cutscenes and the idle camera, off only where asked
+// (`CMAC_NO_LETTERBOX=1`: the launcher's Remove letterboxing row, and F1's). Unset, nothing
+// here reads or writes the title: the picture is as it was.
+const LETTERBOX_SITE: usize = 0x191_4942;
+/// The bytes before, at and after the letterbox height instruction on game build 1.0.2.1.
+const LETTERBOX_GUARDS: [(usize, &[u8]); 3] = [
+    (0x191_4932, &[0xC5, 0xFB, 0x10, 0x15, 0x92, 0xCD, 0xFA, 0x07]),
+    (LETTERBOX_SITE, &[0xC5, 0xE8, 0x59, 0xC0]),
+    (0x191_4946, &[0xC5, 0xF8, 0x13, 0x05, 0x8A, 0xCD, 0xFA, 0x07]),
+];
+
+/// The first guard whose bytes differ: its rva, the bytes found and the bytes expected.
+fn letterbox_mismatch<'a>(read: impl Fn(usize, usize) -> &'a [u8]) -> Option<(usize, &'a [u8], &'static [u8])> {
+    LETTERBOX_GUARDS.iter().find_map(|&(rva, bytes)| {
+        let found = read(rva, bytes.len());
+        (found != bytes).then_some((rva, found, bytes))
+    })
+}
+
+fn letterbox_supported(hash: &str, image_size: usize) -> bool {
+    cmac_game::identify(hash).is_some()
+        && LETTERBOX_GUARDS.iter().all(|(rva, bytes)| rva + bytes.len() <= image_size)
+}
+
+/// Whether a `CMAC_NO_LETTERBOX` value asks for the bars to go: `1` as vodka's, and the words
+/// the F1 menu's row shows as on where the variable fixes it (`cmac-hle` `settings/extra.rs`
+/// `match_first_value`: `on`, `true`, `yes`), so the row never says on while the bars stay.
+fn letterbox_asked_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|word| v.trim().eq_ignore_ascii_case(word)))
+}
+
+/// Removes cinematic bars at startup only. The instruction that makes the letterbox height,
+/// `vmulps xmm0, xmm2, xmm0` (`c5 e8 59 c0`) at title+0x1914942, becomes
+/// `vxorps xmm0, xmm2, xmm2` (`c5 e8 57 c2`), so the height is 0. The bytes before and after it
+/// are compared first, so another build (or another mod's patch there) is left alone. Call before
+/// the title runs.
+///
+/// Found by DriveLab (codefloe.com/eswrg1243124srg/DriveLab, MIT,
+/// `src/helpers/test_letterbox_code.py`), for game build 1.0.2.1.
+pub fn letterbox(hash: &str, base: usize, image_size: usize) {
+    if !letterbox_asked_off(std::env::var("CMAC_NO_LETTERBOX").ok().as_deref()) {
+        return;
+    }
+    if !letterbox_supported(hash, image_size) {
+        tracing::warn!("hook: letterbox height left unchanged for an unrecognized or truncated image");
+        return;
+    }
+    // SAFETY: reads of the image's code, mapped at `base`, before the title runs.
+    let read = |rva: usize, len: usize| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, len) };
+    if let Some((rva, found, bytes)) = letterbox_mismatch(read) {
+        tracing::warn!("hook: letterbox height not patched: title+{rva:#x} is {found:02x?}, expected {bytes:02x?} (another build?)");
+        return;
+    }
+    // SAFETY: the bytes around and at the site compared above, no title code runs yet; the
+    // write keeps the instruction's length (4 bytes, the last two changed).
+    match unsafe { cmac_loader::patch(base + LETTERBOX_SITE + 2, &[0x59, 0xC0], &[0x57, 0xC2]) } {
+        Ok(()) => tracing::info!("hook: letterbox height made 0 at title+{LETTERBOX_SITE:#x} (vmulps -> vxorps; found by DriveLab; CMAC_NO_LETTERBOX)"),
+        Err(e) => tracing::warn!("hook: letterbox height not patched: {e}"),
+    }
+}
+
 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the
 // crowd and traffic density rows, live (2026-12-10). Each getter returns its multiplier in
 // `xmm0`; its detour calls it as it was and multiplies that by the row's scale. The scales
@@ -3891,5 +4072,71 @@ mod tests {
             assert_eq!(map_upscaler_mode(mode, 0x40, false), mode);
             assert_eq!(map_upscaler_mode(mode, 0x40, true), mode);
         }
+    }
+}
+
+// (vodka a5c12d3's tests, and one of ours for the switch; 2026-12-22.)
+#[cfg(test)]
+mod letterbox_tests {
+    use super::{LETTERBOX_GUARDS, LETTERBOX_SITE, letterbox_mismatch};
+
+    /// A stand-in image covering the guarded range, filled with the expected bytes.
+    fn image() -> (usize, Vec<u8>) {
+        let start = LETTERBOX_GUARDS.iter().map(|g| g.0).min().unwrap();
+        let end = LETTERBOX_GUARDS.iter().map(|(rva, b)| rva + b.len()).max().unwrap();
+        let mut code = vec![0xCC; end - start];
+        for (rva, bytes) in LETTERBOX_GUARDS {
+            code[rva - start..rva - start + bytes.len()].copy_from_slice(bytes);
+        }
+        (start, code)
+    }
+
+    #[test]
+    fn the_bars_stay_unless_the_switch_asks() {
+        // Unset is today's picture: nothing of the title is read or written.
+        for kept in [None, Some(""), Some(" "), Some("0"), Some("off"), Some("false"), Some("no"), Some("2"), Some("11")] {
+            assert!(!super::letterbox_asked_off(kept), "{kept:?}");
+        }
+        for off in ["1", " 1 ", "on", "ON", "true", "yes"] {
+            assert!(super::letterbox_asked_off(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_and_truncated_images_are_rejected_before_reading_code() {
+        let hash = cmac_game::KNOWN_BUILDS[0].blake3;
+        let (start, code) = image();
+        let end = start + code.len();
+        assert!(super::letterbox_supported(hash, end));
+        assert!(!super::letterbox_supported(hash, end - 1));
+        assert!(!super::letterbox_supported(&hash[..63], end));
+    }
+
+    #[test]
+    fn the_shipping_bytes_match() {
+        let (start, code) = image();
+        assert!(letterbox_mismatch(|rva, len| &code[rva - start..rva - start + len]).is_none());
+    }
+
+    #[test]
+    fn any_changed_guard_byte_leaves_the_title_alone() {
+        let (start, clean) = image();
+        for (rva, bytes) in LETTERBOX_GUARDS {
+            for i in 0..bytes.len() {
+                let mut code = clean.clone();
+                code[rva - start + i] ^= 0xFF;
+                let found = letterbox_mismatch(|r, len| &code[r - start..r - start + len]);
+                assert_eq!(found.map(|f| f.0), Some(rva), "title+{:#x} changed", rva + i);
+            }
+        }
+    }
+
+    #[test]
+    fn an_already_patched_site_is_not_patched_twice() {
+        let (start, mut code) = image();
+        let at = LETTERBOX_SITE - start;
+        code[at + 2..at + 4].copy_from_slice(&[0x57, 0xC2]);
+        let found = letterbox_mismatch(|r, len| &code[r - start..r - start + len]);
+        assert_eq!(found.map(|f| f.0), Some(LETTERBOX_SITE));
     }
 }

@@ -193,6 +193,11 @@ pub(super) enum Icon {
     /// checks and commpents icons next to the words needs to be changed";
     /// the shield before).
     Checklist,
+    /// The achievements, and a list's order (2026-12-22).
+    Star,
+    Sort,
+    /// The Benchmark page (2026-12-22).
+    Stopwatch,
 }
 
 impl Icon {
@@ -244,6 +249,11 @@ impl Icon {
             Icon::Cancel => "\u{e711}",
             // "CheckList" in Segoe MDL2 Assets and Segoe Fluent Icons alike.
             Icon::Checklist => "\u{e9d5}",
+            // ("FavoriteStar" and "Sort", in both fonts as well.)
+            Icon::Star => "\u{e734}",
+            Icon::Sort => "\u{e8cb}",
+            // ("Stopwatch", in both fonts as well.)
+            Icon::Stopwatch => "\u{e916}",
         }
     }
 }
@@ -293,26 +303,142 @@ pub(super) fn meet(a: Rect, b: Rect) -> Option<Rect> {
 /// the first half and falls over the second ([`Ui::progress`]).
 const SHEEN_BAND: i32 = 56;
 
-/// How quickly a progress bar's fill closes on its target ([`Ui::glide`]):
-/// the time over which about two thirds of the way is covered.
-const GLIDE_TAU_MS: f32 = 220.0;
-/// A target this far under the last one is a new job or step: the fill
-/// starts again from there instead of holding where it was.
-const GLIDE_RESTART: f32 = 0.2;
+/// How near its end a job's bar comes while the job's work is not over
+/// ([`Ui::glide`]): full is for work that is done.
+const GLIDE_ALMOST: f32 = 0.99;
+/// The fastest a job's bar moves, however far ahead the job's count is: its
+/// whole length in this many milliseconds.
+const GLIDE_WHOLE_MS: f32 = 8_000.0;
+/// The shortest and the longest time taken to lie between two of a job's
+/// counts, milliseconds: the bar covers the way to a new count in the time
+/// that count took to come, so it is still moving when the next one comes.
+const GLIDE_EVERY_MS: [u64; 2] = [250, 3_000];
 
-/// One paint of a glide ([`Ui::glide`]): from `(shown, goal, at)` with a new
-/// `target` at `now`, what is shown and where it heads.
-fn glide_step((shown, goal, at): (f32, f32, u64), target: f32, now: u64) -> (f32, f32) {
-    if target < goal - GLIDE_RESTART {
-        return (target, target);
+/// What a job says of itself at a paint, for its bar ([`Ui::glide`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Fed {
+    /// The step it is at, from 1, and how many it has.
+    pub(super) step: usize,
+    pub(super) steps: usize,
+    /// How far the step's own count is, 0.0 to 1.0; `None` while it has none.
+    pub(super) count: Option<f32>,
+    /// The seconds the whole job still takes, where it knows them
+    /// (`launcher::countdown`): the bar then goes by them, and not by the
+    /// steps and their counts.
+    pub(super) left: Option<f32>,
+}
+
+/// A job's bar between paints ([`Ui::glide`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Glide {
+    /// What is shown, 0.0 to 1.0, and where it heads: neither is ever lower
+    /// than it was.
+    pub(super) shown: f32,
+    goal: f32,
+    /// What it moves by in a millisecond.
+    pace: f32,
+    /// The paint it was last moved at, and when the job last said more (a
+    /// higher count, or another step).
+    at: u64,
+    said: u64,
+    /// The step the job is at, and whether that step counts: its count was
+    /// seen under its end, and it has one now.
+    step: usize,
+    under: bool,
+    /// Whether the job's own place is under where the bar heads: its count
+    /// went back (another pass counts again), and the bar waits for it.
+    behind: bool,
+}
+
+/// Why a job's bar stands where it is ([`Glide::stands`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Stands {
+    /// The step the job is at gives no count of its own now.
+    NoCount,
+    /// Its count went back to an earlier point: the bar waits for it.
+    Behind,
+    /// Its count has not risen.
+    Quiet,
+}
+
+impl Glide {
+    /// Whether the bar is full: the job's work is done.
+    pub(super) fn done(&self) -> bool {
+        self.shown >= 1.0
     }
-    let goal = goal.max(target);
+
+    /// How long, at `now`, the bar has stood where the job's last word put
+    /// it, in milliseconds; 0 while it is on its way there.
+    pub(super) fn still(&self, now: u64) -> u64 {
+        if self.shown < self.goal { 0 } else { now.saturating_sub(self.said) }
+    }
+
+    /// Why it stands, while it does ([`Glide::still`]).
+    pub(super) fn stands(&self) -> Stands {
+        if !self.under {
+            Stands::NoCount
+        } else if self.behind {
+            Stands::Behind
+        } else {
+            Stands::Quiet
+        }
+    }
+}
+
+/// One paint of a job's bar ([`Ui::glide`]): `was` (`None`: seen first) with
+/// what the job says at `now`.
+fn glide_step(was: Option<Glide>, fed: Fed, now: u64) -> Glide {
+    let steps = fed.steps.max(1);
+    let step = fed.step.clamp(1, steps);
+    let count = fed.count.map(|c| c.clamp(0.0, 1.0));
+    let mut g = was.unwrap_or(Glide { shown: 0.0, goal: 0.0, pace: 0.0, at: now, said: now, step, under: false, behind: false });
+    let since = now.saturating_sub(g.said);
+    if g.step != step {
+        g.step = step;
+        g.under = false;
+        g.said = now;
+    }
+    // (Counting: a count seen under its end, and so for as long as there is one.)
+    let counting = g.under;
+    g.under = count.is_some_and(|c| counting || c < 1.0);
+    // Each step has an equal share of the bar, and a step without a count
+    // stands at its start. Full only where the last step's count came to its
+    // end under our eyes: a step first seen at its end has no count of its
+    // own (cmac's driver cache step repeats the pipelines' count while it
+    // still works).
+    let over = step == steps && g.under && count.is_some_and(|c| c >= 1.0);
+    let real = ((step - 1) as f32 + count.unwrap_or(0.0)) / steps as f32;
+    let goal = real.min(if over { 1.0 } else { GLIDE_ALMOST });
+    // 2026-12-23, the owner: "loading bar still laggy". The steps' counts come
+    // in bursts with silences of half a minute between them (the engine opens
+    // the card, reads its lists), and a bar that follows them runs and stands.
+    // Where the job knows its time left, the bar covers the rest of its way in
+    // that time: always moving, slower or faster as the time left changes,
+    // never back.
+    if let Some(left) = fed.left.filter(|_| !over) {
+        let gone = now.saturating_sub(g.at).min(100) as f32 / 1_000.0;
+        g.shown = (g.shown + (1.0 - g.shown) * (gone / left.max(1.0)).min(1.0)).min(GLIDE_ALMOST);
+        (g.goal, g.at, g.said, g.behind) = (g.goal.max(g.shown), now, now, false);
+        return g;
+    }
+    if was.is_none() {
+        return Glide { shown: goal, goal, ..g };
+    }
+    // Never back: a count that starts over (another pass) or a job's next
+    // stage counting from nothing is waited for where the bar stands.
+    if goal > g.goal {
+        let every = since.clamp(GLIDE_EVERY_MS[0], GLIDE_EVERY_MS[1]) as f32;
+        g.pace = ((goal - g.shown) / every).min(1.0 / GLIDE_WHOLE_MS);
+        g.goal = goal;
+        g.said = now;
+    }
+    g.behind = goal < g.goal;
     // (A long gap between paints, the window hidden or the clock stalled,
     // moves no further than a tenth of a second would.)
-    let gone = now.saturating_sub(at).min(100) as f32;
-    let shown = shown + (goal - shown) * (1.0 - (-gone / GLIDE_TAU_MS).exp());
-    // (Close enough is there: the timer stops.)
-    if goal - shown < 0.001 { (goal, goal) } else { (shown, goal) }
+    let gone = now.saturating_sub(g.at).min(100) as f32;
+    g.shown = (g.shown + g.pace * gone).min(g.goal);
+    g.at = now;
+    g
 }
 
 /// A box `w` by `h` in the middle of `of` up and down, at its right edge.
@@ -473,9 +599,9 @@ pub(super) enum Motion {
 #[derive(Default)]
 pub(super) struct Tables {
     anims: HashMap<u64, Anim>,
-    /// The progress bars' gliding fills ([`Ui::glide`]): what is shown,
-    /// where it heads, and the paint it was last moved at.
-    glides: HashMap<u64, (f32, f32, u64)>,
+    /// The jobs' bars ([`Ui::glide`]): what is shown, where it heads and
+    /// how fast.
+    glides: HashMap<u64, Glide>,
     scrolls: HashMap<&'static str, Scroll>,
     seen: HashMap<u64, u64>,
     regions: Vec<Region>,
@@ -892,6 +1018,14 @@ impl<'a> Ui<'a> {
 
     // ---- animation ----------------------------------------------------
 
+    /// For a picture of something on its way (tests only): the clock stands
+    /// at `now`, and what moves is where it is then.
+    #[cfg(test)]
+    pub(super) fn moment(&mut self, now: u64) {
+        self.t.instant = false;
+        self.now = now;
+    }
+
     /// The value `key` on its way to `target`, taking `ms` from the moment
     /// the target changes; eased out. A value first asked for is at its
     /// target at once (see [`Ui::anim_from`]). With Windows' "show
@@ -965,28 +1099,30 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// A progress bar's fill `key` gliding towards `target` (0.0 to 1.0) at
-    /// the screen's pace (2026-12-20, the owner: the preparation bar moved
-    /// like 2 fps, jumping to each ratio the engine reported a few times a
-    /// second). It closes on the target smoothly from wherever it is and
-    /// never goes back, unless the target falls by [`GLIDE_RESTART`] or
-    /// more (a new job or step): it starts from there then. The window ticks
-    /// about 60 times a second while it catches up. Seen first, or with
-    /// Windows' "show animations" off, it is at its target at once.
-    pub(super) fn glide(&mut self, key: u64, target: f32) -> f32 {
-        let target = target.clamp(0.0, 1.0);
-        let now = self.now;
+    /// A job's bar `key` for what the job says now (`fed`), moved at the
+    /// screen's pace (2026-12-20, the owner: the preparation bar moved like
+    /// 2 fps, jumping to each ratio the engine reported a few times a
+    /// second). One bar for the whole job since 2026-12-22 (the owner: it
+    /// must never jump, never stand still without saying why and never go
+    /// back; each step's own 0 to 100% fell to nothing at the next step, and
+    /// a fill that closed two thirds of the way in a fifth of a second moved,
+    /// then stood, between counts a second apart): each step has an equal
+    /// share, the fill covers the way to a new count in the time that count
+    /// took to come and no faster than [`GLIDE_WHOLE_MS`], it never goes
+    /// back, and it is full only when the last step's count has come to its
+    /// end ([`glide_step`]). The window ticks about 60 times a second while
+    /// it moves. Seen first, or with Windows' "show animations" off, it is
+    /// where the job is at once.
+    pub(super) fn glide(&mut self, key: u64, fed: Fed) -> Glide {
+        let mut g = glide_step(self.t.glides.get(&key).copied(), fed, self.now);
         if self.t.instant {
-            self.t.glides.insert(key, (target, target, now));
-            return target;
+            g.shown = g.goal;
         }
-        let g = self.t.glides.entry(key).or_insert((target, target, now));
-        let (shown, goal) = glide_step(*g, target, now);
-        *g = (shown, goal, now);
-        if shown < goal {
+        self.t.glides.insert(key, g);
+        if g.shown < g.goal || fed.left.is_some() {
             self.steady();
         }
-        shown
+        g
     }
 
     /// The fill `key` is gone (its job over): the next one starts afresh.
@@ -1144,6 +1280,37 @@ impl<'a> Ui<'a> {
         self.c.round_argb(at, RADIUS, with_alpha(tone.rgb(), 0.10));
         self.c.stroke_round_argb(at, RADIUS, 1.0, with_alpha(tone.rgb(), 0.38));
         self.c.round_argb([at[0] + 1, at[1] + 10, 3, at[3] - 20], 1, with_alpha(tone.rgb(), 1.0));
+    }
+
+    /// A state that lasts, on the page it is about (2026-12-22, one of the
+    /// pop-ups' family, `ask`): a [`Ui::banner`] with the tone's mark, a title
+    /// where there is one, and text of any length, which wraps. Its height.
+    pub(super) fn notice(&mut self, [x, y, w]: [i32; 3], tone: Tone, title: &str, text: &str) -> i32 {
+        const PAD: i32 = 13;
+        const TEXT_AT: i32 = 46;
+        let room = w - TEXT_AT - 18;
+        // (Alone, the text is what is said: as large as a title.)
+        let (size, weight, ink) = if title.is_empty() { (14, 500, INK) } else { (13, 400, SUBTEXT) };
+        let title_h = if title.is_empty() { 0 } else { self.c.text_height(title, room, 14, 600) + if text.is_empty() { 0 } else { 4 } };
+        let text_h = if text.is_empty() { 0 } else { self.c.text_height(text, room, size, weight) };
+        let h = title_h + text_h + 2 * PAD;
+        if self.visible(y, h) {
+            self.banner([x, y, w, h], tone);
+            let mark = match tone {
+                Tone::Good => Icon::Check,
+                Tone::Warn => Icon::Warning,
+                Tone::Bad => Icon::Error,
+                _ => Icon::Info,
+            };
+            if tone == Tone::Busy {
+                self.dot(x + 25, y + PAD + 10, tone, true);
+            } else {
+                self.icon(mark, [x + 14, y + PAD, 22, 20], 14, tone.rgb());
+            }
+            self.c.text(title, [x + TEXT_AT, y + PAD, room, title_h], 14, 600, INK, DT_WORDBREAK);
+            self.c.text(text, [x + TEXT_AT, y + PAD + title_h, room, text_h], size, weight, ink, DT_WORDBREAK);
+        }
+        h
     }
 
     /// A hairline from `x`, `w` wide.
@@ -1710,31 +1877,147 @@ mod tests {
 
     /// A progress bar's fill glides: at its first ratio at once, then towards
     /// each new one frame by frame at about 60 frames a second, never back
-    /// for a small fall, from the start again for a new step, and the timer
-    /// stops once it is there. With Windows' animations off it jumps.
+    /// for a fall however large (since 2026-12-22: a count that starts over
+    /// is waited for), from the start again only for a new job, and the
+    /// timer stops once it is there. With Windows' animations off it jumps.
     #[test]
     fn a_progress_fill_glides_to_each_ratio() {
         let c = Canvas::new(std::ptr::null_mut(), std::ptr::null_mut());
         let mut t = Tables::default();
         let bar = key("glide-test", 1);
-        let paint = |t: &mut Tables, target: f32, now: u64| {
+        let paint = |t: &mut Tables, count: f32, now: u64| {
             let mut ui = Ui::new(&c, t, now);
-            let value = ui.glide(bar, target);
+            let value = ui.glide(bar, Fed { step: 1, steps: 1, count: Some(count), left: None }).shown;
             ui.finish();
             (value, t.motion())
         };
         assert_eq!(paint(&mut t, 0.2, 1_000), (0.2, Motion::Still), "first seen: at once");
         let mut seen = vec![];
-        for n in 0..=120 {
+        for n in 0..=250 {
             seen.push(paint(&mut t, 0.6, 1_016 + n * 16));
         }
         assert!(seen[0].0 > 0.2 && seen[0].0 < 0.3 && seen[0].1 == Motion::Steady, "on its way: {seen:?}");
         assert!(seen.windows(2).all(|w| w[1].0 >= w[0].0 && w[1].0 <= 0.6), "never back, never past: {seen:?}");
         assert_eq!(*seen.last().unwrap(), (0.6, Motion::Still), "there, and the timer stops");
-        assert_eq!(paint(&mut t, 0.55, 3_000).0, 0.6, "a small fall: held");
-        assert_eq!(paint(&mut t, 0.05, 3_016), (0.05, Motion::Still), "a new step: from its start");
+        assert_eq!(paint(&mut t, 0.55, 6_000).0, 0.6, "a small fall: held");
+        assert_eq!(paint(&mut t, 0.05, 6_016), (0.6, Motion::Still), "a count that starts over: held too");
         t.instant = true;
-        assert_eq!(paint(&mut t, 0.9, 3_032), (0.9, Motion::Still), "reduced motion: a jump");
+        assert_eq!(paint(&mut t, 0.9, 6_032), (0.9, Motion::Still), "reduced motion: a jump");
+        assert_eq!(paint(&mut t, 0.3, 6_048), (0.9, Motion::Still), "and never back either");
+        // The job over, its bar gone: the next job's starts afresh.
+        t.instant = false;
+        let mut ui = Ui::new(&c, &mut t, 7_000);
+        ui.glide_end(bar);
+        ui.finish();
+        assert_eq!(paint(&mut t, 0.05, 7_016), (0.05, Motion::Still), "a new job: from its start");
+    }
+
+    /// What a job's bar shows at paints 16 ms apart while the job says each
+    /// of `says` for a second, from `g` on: each paint's time and fill, and
+    /// the bar at the end.
+    fn job(mut g: Option<Glide>, says: &[Fed], from: u64) -> (Vec<(u64, f32)>, Option<Glide>) {
+        let mut shown = vec![];
+        for (second, fed) in says.iter().enumerate() {
+            for frame in 0..62 {
+                let now = from + second as u64 * 1_000 + frame * 16;
+                let next = glide_step(g, *fed, now);
+                shown.push((now, next.shown));
+                g = Some(next);
+            }
+        }
+        (shown, g)
+    }
+
+    /// A job's bar (2026-12-22, the owner: it must never jump, never go back
+    /// and reach its end only when the work is done). A Play on cmac as the
+    /// launcher feeds it: the shader step counted to its end, the pipelines'
+    /// pass first without a count, then counted, a second pass counting from
+    /// nothing again, the driver cache step (the pipelines' count over again,
+    /// at its end from the start, while it still works), and "Starting the
+    /// game" (one step of one, no count). Then a job whose last step really
+    /// counts to its end: full then, and not before.
+    #[test]
+    fn a_jobs_bar_never_goes_back_and_is_full_only_when_done() {
+        let fed = |step: usize, steps: usize, count: Option<f32>| Fed { step, steps, count, left: None };
+        let tenths = |step: usize, steps: usize, to: u32| (0..=to).map(move |n| Fed { step, steps, count: Some(n as f32 / 10.0), left: None });
+        let mut says = vec![fed(1, 3, None)];
+        says.extend(tenths(1, 3, 10));
+        let shaders = says.len();
+        says.push(fed(2, 3, None));
+        says.extend(tenths(2, 3, 6));
+        let first_pass = says.len();
+        says.extend(tenths(2, 3, 5));
+        let recount = says.len();
+        says.extend(tenths(2, 3, 10).skip(6));
+        let pipelines = says.len();
+        says.extend((0..8).map(|_| fed(3, 3, Some(1.0))));
+        let flush = says.len();
+        says.extend((0..3).map(|_| fed(1, 1, None)));
+        let (shown, last) = job(None, &says, 10_000);
+        assert_eq!(shown[0].1, 0.0, "nothing counted: nothing shown");
+        assert!(shown.windows(2).all(|w| w[1].1 >= w[0].1), "never back: {shown:?}");
+        let most = |ms: u64| ms as f32 / GLIDE_WHOLE_MS + 1e-6;
+        assert!(shown.windows(2).all(|w| w[1].1 - w[0].1 <= most(w[1].0 - w[0].0)), "never a jump: {shown:?}");
+        assert!(shown.iter().all(|&(_, s)| s <= GLIDE_ALMOST), "never full while the job still works: {shown:?}");
+        // Where it stands at the end of each part (62 paints for each thing said).
+        let at = |said: usize| shown[said * 62 - 1].1;
+        assert!((at(shaders) - 1.0 / 3.0).abs() < 0.01, "the shaders done: a third, {}", at(shaders));
+        assert!((at(first_pass) - (1.0 + 0.6) / 3.0).abs() < 0.01, "the first pass: {}", at(first_pass));
+        assert!((at(recount) - at(first_pass)).abs() < 0.01, "the second pass counts again: waited for, {}", at(recount));
+        assert!((at(pipelines) - 2.0 / 3.0).abs() < 0.01, "the pipelines done: two thirds, {}", at(pipelines));
+        assert_eq!(at(flush), GLIDE_ALMOST, "the driver cache step: all counted, not done");
+        let last = last.unwrap();
+        assert_eq!((last.shown, last.done(), last.stands()), (GLIDE_ALMOST, false, Stands::NoCount), "starting the game: held, not full");
+        // It says how long it has stood (since the job's last word) and why,
+        // and nothing while it is on its way.
+        assert!(last.still(shown.last().unwrap().0) >= 2_000, "{last:?}");
+        let (_, moving) = job(None, &[fed(1, 2, Some(0.1)), fed(1, 2, Some(0.9))], 0);
+        assert_eq!((moving.unwrap().still(60_000), moving.unwrap().stands()), (0, Stands::Quiet), "on its way: not standing");
+        let (_, waiting) = job(None, &says[..recount], 10_000);
+        let waiting = waiting.unwrap();
+        assert_eq!(waiting.stands(), Stands::Behind, "the second pass: its count is under the bar");
+        assert!(waiting.still(10_000 + recount as u64 * 1_000) >= 5_000, "{waiting:?}");
+        let (_, saving) = job(None, &says[..flush], 10_000);
+        assert_eq!(saving.unwrap().stands(), Stands::NoCount, "the driver cache step: no count of its own");
+
+        // Two counted steps: full only once the last one's count is at its end.
+        let mut ends = vec![fed(1, 2, Some(0.5)), fed(1, 2, Some(1.0)), fed(2, 2, Some(0.4))];
+        let counted = ends.len();
+        ends.extend((0..5).map(|_| fed(2, 2, Some(1.0))));
+        let (shown, last) = job(None, &ends, 50_000);
+        assert!(shown[..counted * 62].iter().all(|&(_, s)| s <= 0.7 + 1e-6), "its last step under way: {shown:?}");
+        assert!(shown.windows(2).all(|w| w[1].1 >= w[0].1 && w[1].1 - w[0].1 <= most(w[1].0 - w[0].0)), "{shown:?}");
+        assert!(last.unwrap().done() && shown.last().unwrap().1 == 1.0, "done: full");
+        // A last step first seen at its end never says done by itself.
+        let (shown, last) = job(None, &[fed(1, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0))], 90_000);
+        assert!(!last.unwrap().done() && shown.last().unwrap().1 == GLIDE_ALMOST, "{shown:?}");
+    }
+
+    /// A job that knows its time left (2026-12-23): the bar moves at every
+    /// paint, through the silences too, never back and never by a jump, and is
+    /// near its end when the time is over; a time that turns out longer only
+    /// slows it.
+    #[test]
+    fn a_jobs_bar_goes_by_the_time_left_where_it_is_known() {
+        // A minute's job that says nothing of its steps for its first half, then
+        // finds at 40 s that it has 40 s more, not 20.
+        let left = |s: f32| if s < 40.0 { 60.0 - s } else { 80.0 - s };
+        let (mut g, mut shown) = (None, vec![]);
+        for paint in 0..5_000u64 {
+            let s = paint as f32 * 0.016;
+            let count = (s > 30.0).then_some(0.5);
+            let next = glide_step(g, Fed { step: 1, steps: 3, count, left: Some(left(s).max(1.0)) }, 5_000 + paint * 16);
+            assert_eq!(next.still(5_000 + paint * 16), 0, "never standing");
+            shown.push(next.shown);
+            g = Some(next);
+        }
+        assert_eq!(shown[0], 0.0);
+        let most = shown.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+        assert!(shown.windows(2).all(|w| w[1] > w[0] || w[1] == GLIDE_ALMOST) && most < 0.002, "moving, no jump: {most}");
+        let at = |s: usize| shown[s * 1_000 / 16];
+        assert!((at(30) - 0.5).abs() < 0.02, "half the time, half the bar: {}", at(30));
+        assert!(at(60) > at(40) && at(60) < 0.9 && at(79) > 0.95, "{} {} {}", at(40), at(60), at(79));
+        assert!(!g.unwrap().done(), "full is for work that is done");
     }
 
     /// The motion timing through a paint (2026-12-10, the launcher rework's

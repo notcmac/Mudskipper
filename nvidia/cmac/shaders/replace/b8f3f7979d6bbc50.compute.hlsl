@@ -291,7 +291,11 @@ void main(uint3 group_id : SV_GroupID)
         uint fe = list_word(table1, 32u);
         uint fs = view_shift(fe);
         RWByteAddressBuffer fv = ResourceDescriptorHeap[min(fe, NULL_SLOT)];
+#ifdef CMAC_WIDE_TILES // 2026-12-22, vodka v0.9.0 d43fc84 (after #3916, kelvaroq; GPL-3.0-or-later): lighting tiles past column 255
+        uint value = x | (y << 9u) | ((word << 16u) & 0xfffe0000u);
+#else
         uint value = (y << 8u) | x | (word << 16u);
+#endif
         [unroll]
         for (uint c = 0u; c < 25u; c += 1u)     // 0x1108
         {

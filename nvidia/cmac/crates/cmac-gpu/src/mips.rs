@@ -235,6 +235,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use crate::descriptor::View;
 use crate::texevents::{Hosted, Shape};
 
+pub(crate) mod readpool;
+
 /// The bit every handle has set and no address has.
 pub const HANDLE: u64 = 1 << 62;
 
@@ -434,6 +436,8 @@ struct Buffer {
 struct Memory {
     at: *mut u8,
     len: usize,
+    /// The bytes are a block of `readpool`'s, which takes it back.
+    pooled: bool,
 }
 
 // SAFETY: plain heap memory, written by the storage workers through their
@@ -446,7 +450,7 @@ impl Memory {
     /// `len` zeroed bytes.
     fn zeroed(len: usize) -> Arc<Memory> {
         let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
-        Arc::new(Memory { at, len })
+        Arc::new(Memory { at, len, pooled: false })
     }
 
     /// The bytes, to read.
@@ -462,6 +466,9 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        if self.pooled {
+            return readpool::give_back(self.at, self.len);
+        }
         // SAFETY: the box `zeroed` made, freed only here.
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
     }
@@ -737,7 +744,8 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     // so no thread waits on megabytes being zeroed under it (2026-12-12, round 8).
     // Made (and zeroed) before the lock: every way through below keeps it,
     // and zeroing megabytes under `MIPS` held up the other threads.
-    let memory = Memory::zeroed(len as usize);
+    // (2026-12-22, `CMAC_MIPS_READ_POOL`: an earlier read's, where one is kept.)
+    let memory = readpool::memory(len as usize);
     with_mips(move |m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -1055,13 +1063,18 @@ pub fn landed(into: Destination, ok: bool) {
         // independently of whether this handle may use the GPU detiler.
         let cpu = CpuWork::new(r.range.cpu_read, r.cpu_image.is_some(), crate::rev7::stream());
         let origin = (r.range.kind, r.range.shifted);
-        let c = r.changes.iter_mut().find(|c| c.id == id)?;
+        let at = r.changes.iter().position(|c| c.id == id)?;
+        let c = &r.changes[at];
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            // The levels detiled from it: the change's, or every level it
+            // holds where the read can repair the texture ([`read_levels`];
+            // vodka 65c272d, GPL-3.0-or-later, 2026-12-22).
+            let new = if full_read_repair() { read_levels(r, c, &shape, b.offset, b.memory.len) } else { c.new };
+            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
-        c.open -= 1;
+        r.changes[at].open -= 1;
         advance(&mut m.store, handle, r);
         None
     });
@@ -1096,6 +1109,11 @@ pub fn landed(into: Destination, ok: bool) {
             // (A streamed change may be detiled on the card, `CMAC_GPU_DETILE`:
             // vodka 682ed12, 2026-12-11.)
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu.image, image.as_ref(), DETILED_BYTES, kept_check(), cpu.gpu);
+            // (Its texture made here, on the thread that read it and with no lock held, rather than by the
+            // submission that copies into it: [`precreate`], 2026-12-22.)
+            if (d.upload.is_some() || !d.gpu.is_empty()) && precreate() {
+                let _ = hosted.texture(crate::texevents::Maker::Thread);
+            }
             (id, d, shape, new, origin)
         }
     };
@@ -1122,7 +1140,13 @@ pub fn landed(into: Destination, ok: bool) {
     // holds it.
     drop(b);
     with_mips(|m| {
-        let Ok(r) = record_in(&mut m.slots, handle) else { return };
+        let Ok(r) = record_in(&mut m.slots, handle) else {
+            // The handle was released while its read was detiled: nothing of
+            // it is queued, and nothing counted as uploaded. The pieces
+            // prepared for the card go with it (counted, 2026-12-22).
+            crate::detile_gpu::tally::add(crate::detile_gpu::tally::Count::Released, d.gpu.len() as u64);
+            return;
+        };
         // Queued under the handles' lock, before a completion it allows.
         if let Some(upload) = d.upload {
             queue([upload]);
@@ -1137,12 +1161,115 @@ pub fn landed(into: Destination, ok: bool) {
             |slices| cpu_image_of(slices, &shape, stream),
         );
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        mark_pieces(&mut c.done, d.done);
+        // (`new` is the change's own levels unless the read was taken for a
+        // repair, [`read_levels`]: then it brings them all once they are all
+        // there. vodka 65c272d, 2026-12-22.)
+        record_pieces(c, new, shape.layout().slices, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
     });
 }
+
+/// Whether a read of an in-place texture's whole image repairs what the
+/// handle shows ([`read_levels`]): `CMAC_FULL_READ_REPAIR`, on unless `0` or
+/// `off` (read once). Off: a read is detiled for the levels its change
+/// brings and no others, as before 2026-12-22.
+fn full_read_repair() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_FULL_READ_REPAIR");
+        tracing::info!(
+            on,
+            "mips: a read of an in-place texture's whole image repairs an incomplete texture \
+             (CMAC_FULL_READ_REPAIR; on unless 0 or off)"
+        );
+        on
+    });
+    *ON
+}
+
+/// The levels to detile from a read of `len` bytes at `offset` of the image
+/// of `r`, for its change `c` (of `shape`): the levels the change brings,
+/// or every level it holds, `(c.first, the description's levels)`.
+///
+/// A growth brings its new levels and keeps the others by a card copy from
+/// the texture the handle shows ([`complete`]). That texture may lack pieces
+/// of them: a first upload a read of which failed or found no upload memory
+/// is shown all the same, with its texture not whole, and every growth after
+/// it copied the hole on, for as long as the handle lived. A read that holds
+/// the whole image has those levels' bytes too, so it is detiled for all of
+/// them, and the change then keeps nothing ([`record_pieces`]): no card copy,
+/// a whole texture, which enters the store.
+///
+/// Only an in-place 2D texture's read of the image from its start to its end
+/// can do this (not a shifted image, a volume, a change answered from the
+/// store, or a change that keeps nothing), and only where the kept levels
+/// cannot be relied on: the texture shown is not whole, it starts past the
+/// levels this change keeps (a change before it showed nothing), or a change
+/// before this one is still on its way and may end with pieces missing.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 65c272d, in v0.8.0 and
+/// v0.8.1, "Repair incomplete streamed textures on a complete 2D read", a
+/// port of skuza-oss/vodka#4020 by @Htaie: the texture not whole as a reason
+/// (that commit), with the function it is a part of, which was vodka's
+/// already (the other two reasons; cmac had none of it). 2026-12-22.
+fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize) -> (u32, u32) {
+    let layout = shape.layout();
+    if offset == 0
+        && len as u64 >= layout.size
+        && r.range.kind == Kind::InPlace
+        && !r.range.shifted
+        && !c.found
+        && c.new.0 < c.new.1
+        && c.new.1 < layout.desc.mips
+        && layout.desc.dimension == cmac_formats::texture::Dimension::Tex2d
+        // (Not whole also where a drain left a write of it out,
+        // [`shown_holds_all`]: 2026-12-22.)
+        && (!shown_holds_all(r)
+            || r.shown.as_ref().is_none_or(|(base, ..)| *base > c.new.1)
+            || r.changes.front().is_some_and(|front| front.id != c.id))
+    {
+        return (c.first, layout.desc.mips);
+    }
+    c.new
+}
+
+/// Whether the texture `r` shows holds every piece of its levels, as far as
+/// the handles can know: whole by its changes' count ([`complete`]), made by
+/// the host, and with no copy into it left out of a drain.
+///
+/// The count alone was taken for it before 2026-12-22, and the count is made
+/// where a write is queued, not where it is recorded: a drain leaves out the
+/// uploads into a texture the host could not make, and the card copy of kept
+/// levels out of one (`Host::mips_send`), and told nobody. The growth after
+/// such a texture then copied nothing into a texture counted whole, which
+/// entered the store and was shown again from there with no read. Here the
+/// drain's word is taken with the count (`Hosted::unmade`,
+/// `Hosted::left_out`): such a texture's levels are not relied on
+/// ([`complete`], [`read_levels`], [`Store::find`]).
+fn shown_holds_all(r: &Record) -> bool {
+    r.shown_whole && r.shown.as_ref().is_none_or(|(_, _, hosted)| !hosted.unmade() && !hosted.left_out())
+}
+
+/// The pieces detiled from a read taken for the levels `new`
+/// ([`read_levels`]) are the change's. Where `new` is more than the change
+/// brings (a repair), the change brings them all once every piece of them, of
+/// each of `slices` slices, is there; until then it brings its own and keeps
+/// the others from the texture shown, as before: a read of the whole image
+/// is not enough if a piece of it was not detiled. From vodka 65c272d
+/// (GPL-3.0-or-later; `record_pieces` there), 2026-12-22.
+fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    mark_pieces(&mut c.done, pieces);
+    if new.1 > c.new.1 && missing_in_range(&c.done, new, slices) == 0 {
+        c.new = new;
+    }
+}
+
+#[cfg(test)]
+mod repair_tests;
+// The kept textures the trimmer by age lets go (LARP More Better v0.8.1, 2026-12-22).
+mod trimmed;
+pub(crate) use trimmed::{trim_let_go, trim_offer};
 
 /// A change's detiled pieces: one mask per slice, a bit for each level
 /// (layouts have at most 16 levels; a volume uses slice 0). From vodka
@@ -1318,6 +1445,11 @@ fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<footprints::Value> {
 }
 
 fn query_footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<footprints::Value> {
+    // (A test asks with no host, and `crate::host::host` would make the
+    // device for it: none there, 2026-12-22.)
+    #[cfg(test)]
+    let host = crate::host::host_if_initialized()?;
+    #[cfg(not(test))]
     let host = crate::host::host()?;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
@@ -1770,9 +1902,21 @@ mod cpu_image_tests {
 /// Completes `r`'s changes that are complete, oldest first: each only once
 /// the one before it is.
 fn advance(store: &mut Store, handle: u64, r: &mut Record) {
+    advance_with(store, handle, r, exchange);
+}
+
+/// [`advance`], with what shows a completed change's texture at the handle
+/// after its ops: [`exchange`], or a test's own, which has no registry and
+/// no drain (as vodka's `advance_with`, 2026-12-22).
+fn advance_with(
+    store: &mut Store,
+    handle: u64,
+    r: &mut Record,
+    mut show: impl FnMut(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Vec<Op>),
+) {
     while r.changes.front().is_some_and(|c| c.issued && c.open == 0) {
         let Some(c) = r.changes.pop_front() else { break };
-        complete(store, handle, r, c);
+        complete(store, handle, r, c, &mut show);
     }
 }
 
@@ -1782,8 +1926,15 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
 /// handle again after those copies. Its texture enters the store if it
 /// holds every piece of its levels; the texture shown before is let go
 /// ([`Store::release`]). A change found in the store shows its texture with
-/// no copy (module comment, "Kept textures": the order).
-fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
+/// no copy (module comment, "Kept textures": the order). `show`:
+/// [`exchange`] ([`advance_with`]).
+fn complete(
+    store: &mut Store,
+    handle: u64,
+    r: &mut Record,
+    c: Change,
+    show: &mut impl FnMut(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Vec<Op>),
+) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
     if c.found {
         let Some(name) = c.name else { return };
@@ -1792,7 +1943,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             store.release(name, &hosted);
             return;
         }
-        exchange(handle, r, c.first, shape.clone(), hosted.clone(), Vec::new());
+        show(handle, r, c.first, shape.clone(), hosted.clone(), Vec::new());
         if let (Some(old_name), Some((_, _, old))) = (r.shown_name, &r.shown) {
             store.release(old_name, old);
         }
@@ -1824,7 +1975,9 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     if !kept.is_empty() {
         match &r.shown {
             Some((_, old_shape, old)) => {
-                whole &= r.shown_whole;
+                // (Whole by its count, and by the drains' word:
+                // [`shown_holds_all`], 2026-12-22.)
+                whole &= shown_holds_all(r);
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
                 let mut bytes = 0;
@@ -1866,7 +2019,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             }
         }
     }
-    exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
+    show(handle, r, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
         Some(name) if whole => store.enter(name, r.key, &hosted, hashes.clone()).then_some(name),
@@ -1941,6 +2094,11 @@ struct Stored {
     users: u32,
     since: u64,
     bytes: u64,
+    /// When it became kept (`crate::host::moment`), for the trimmer by age
+    /// (`crate::cardmem::trim`), and whether that let a texture of the name
+    /// go before and it was asked for again. 2026-12-22.
+    kept_at: u64,
+    back: bool,
     /// With [`kept_check`]: its pieces' hashes.
     hashes: Option<Arc<Hashes>>,
 }
@@ -1957,8 +2115,13 @@ struct Store {
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
-    /// The frame of the last look at the card's memory ([`Store::trim`]).
+    /// The frame of the last look at the card's memory ([`Store::trim`]),
+    /// and with `CMAC_KEPT_FOLLOW` the look's number (2026-12-22).
     looked: u64,
+    looked_at: u64,
+    /// The names the trimmer by age let go, for its count of what was asked
+    /// for again (`trimmed.rs`, 2026-12-22).
+    trimmed: trimmed::Names,
     /// The most kept, as found at that look ([`kept_limit`]); none: as the
     /// budget leaves (2026-12-07).
     limit: Option<u64>,
@@ -1971,6 +2134,7 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            self.trimmed.asked(name);
             return None;
         };
         if s.key != *key {
@@ -1981,7 +2145,11 @@ impl Store {
             add(NOT_FOUND, 1);
             return None;
         }
-        if s.hosted.unmade() {
+        // (Nor one a drain left a copy out of: counted whole when it entered,
+        // with levels never written, `Hosted::left_out`. The change reads its
+        // levels and makes a texture of its own, as for one never made.
+        // 2026-12-22.)
+        if s.hosted.unmade() || s.hosted.left_out() {
             add(NOT_FOUND, 1);
             return None;
         }
@@ -2011,7 +2179,8 @@ impl Store {
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
-        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
+        let back = self.trimmed.made(name);
+        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, kept_at: 0, back, hashes });
         true
     }
 
@@ -2024,12 +2193,14 @@ impl Store {
         if s.users > 0 {
             return;
         }
-        let Some(bytes) = s.hosted.bytes() else {
+        // (Nor is one kept that a drain left a copy out of: [`Store::find`]
+        // gives it to nobody. 2026-12-22.)
+        let Some(bytes) = s.hosted.bytes().filter(|_| !s.hosted.left_out()) else {
             self.by_name.remove(&name);
             return;
         };
         self.tick += 1;
-        (s.since, s.bytes) = (self.tick, bytes);
+        (s.since, s.bytes, s.kept_at) = (self.tick, bytes, crate::host::moment());
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
@@ -2047,7 +2218,10 @@ impl Store {
             return;
         }
         let frame = crate::frame::current();
-        if self.looked == frame {
+        // With `CMAC_KEPT_FOLLOW` a new look inside a long frame (a load) counts as a new frame does
+        // (vodka v0.9.0 7b6aca2, skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22).
+        let follow = crate::cardmem::kept_follow();
+        if self.looked == frame && (!follow || self.looked_at == crate::cardmem::sample_id()) {
             // A ceiling holds at every keep: a frame keeps tens of textures
             // (LarpCity upstream #1256, 2026-12-07; none unless asked).
             self.trim_to_limit(frame);
@@ -2056,7 +2230,10 @@ impl Store {
         self.looked = frame;
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
-        let Some(f) = crate::cardmem::figures() else {
+        let figures = crate::cardmem::figures();
+        // (Read after the figures: a look this asking took is the one held to.)
+        self.looked_at = crate::cardmem::sample_id();
+        let Some(f) = (if follow { crate::cardmem::pressure_figures(figures) } else { figures }) else {
             premise(KEPT_NO_BUDGET, || {
                 "the system reports no budget for the card's memory: nothing is kept, or up to CMAC_KEPT_MIPS_MB if set"
                     .into()
@@ -2065,12 +2242,15 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap(), ceiling_asked());
+        // Not less frame generation's burst room: charged here too it drains textures that can be used
+        // again before the ordinary margin is reached (vodka v0.9.0 efeaa2a, #4993; 2026-12-22).
+        let target = if follow { f.base_target() } else { f.target() };
+        self.limit = kept_limit(target, kept_cap(), ceiling_asked());
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
-        let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
+        let asked = f.used.saturating_add(f.reserve()).saturating_sub(target);
         if asked == 0 {
             return;
         }
@@ -2100,6 +2280,12 @@ impl Store {
     /// bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
+        self.leave(name, frame).map(|s| s.bytes)
+    }
+
+    /// Kept texture `name`, out of [`Store::kept`] already, leaves the store
+    /// (counted). (Out of [`Store::drop_oldest`] for `trimmed.rs`, 2026-12-22.)
+    fn leave(&mut self, name: Name, frame: u64) -> Option<Stored> {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
@@ -2107,7 +2293,7 @@ impl Store {
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
-        Some(s.bytes)
+        Some(s)
     }
 }
 
@@ -2125,6 +2311,24 @@ impl Store {
 /// mip levels, so it has no twin.
 fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
     cap.or_else(|| ceiling.then(|| (target / 24).clamp(128 << 20, 512 << 20)))
+}
+
+/// `CMAC_MIPS_PRECREATE` (on unless `0`, `off`, `false` or `no`): the host texture of a mip handle or a
+/// loaded texture is made by the thread that detiled its bytes, with no lock held, and is there when the
+/// next submission records the copies into it (`Host::mips_send`). Off, that submission makes each one,
+/// on the thread the frame waits for, as before. From LARP More Better v0.8.1 (commit 82a3657,
+/// GPL-3.0-or-later), `crates/larp-gpu/src/mips.rs` `LARP_MIPS_PRECREATE`, with its default; 2026-12-22.
+fn precreate() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_precreate(std::env::var("CMAC_MIPS_PRECREATE").ok().as_deref());
+        tracing::info!(on, "streamed textures: made by the thread that read them, before the submission that fills them (CMAC_MIPS_PRECREATE)");
+        on
+    })
+}
+
+fn parse_precreate(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 /// `CMAC_KEPT_MIPS_MB=<MiB>` ([`kept_limit`]); not set or not a number: none.
@@ -2160,22 +2364,27 @@ const HOLES_CREDIT_VRAM: u64 = 15 << 30;
 /// ([`Store::trim`]). A hole in a heap still in use lowers no use the budget sees, so on an 8
 /// to 12 GiB card crediting it left the card over budget with kept levels still held (the
 /// vehicles' textures thrashed at 10.5-13.0 of 10.3 GB). With no adapter size known, the holes
-/// are credited, as before. `CMAC_KEPT_HOLES` (read once): `1`/`on` credits them on every card,
-/// `0`/`off` on none, unset or `auto` goes by the card. 2026-12-19, from larp-more-better v0.7.0
+/// are credited, as before.
+///
+/// On every card since 2026-12-22: vodka (v0.9.0, GPL-3.0-or-later) had the rule by card size too,
+/// measured it on an 8 GB card (2d46a58, 3c50204: 4% fewer frames and three times the hitches, the
+/// kept textures drained) and turned the credit back on for all.
+/// `CMAC_KEPT_HOLES` (read once): unset, `1`/`on` credits them on every card,
+/// `0`/`off` on none, `auto` goes by the card, as before that day. 2026-12-19, from larp-more-better v0.7.0
 /// (GPL-3.0-or-later) through recompdev/tequila f4227ff (GPL-3.0), which ships it on.
 fn credits_holes(dedicated: u64) -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
         match cmac_core::switch::word("CMAC_KEPT_HOLES", &["1", "on", "0", "off", "auto"]) {
-            Some("1" | "on") => Some(true),
+            Some("auto") => None,
             Some("0" | "off") => Some(false),
-            _ => None,
+            _ => Some(true),
         }
     });
     asked.unwrap_or_else(|| credits_holes_by_card(dedicated))
 }
 
-/// [`credits_holes`] unset: on a card of 15 GiB or more, or of no known size.
+/// [`credits_holes`] with `auto`: on a card of 15 GiB or more, or of no known size.
 fn credits_holes_by_card(dedicated: u64) -> bool {
     dedicated == 0 || dedicated >= HOLES_CREDIT_VRAM
 }
@@ -2208,7 +2417,18 @@ mod holes_tests {
 
 #[cfg(test)]
 mod kept_limit_tests {
-    use super::{ceiling_on, kept_limit, parse_kept_cap};
+    use super::{ceiling_on, kept_limit, parse_kept_cap, parse_precreate};
+
+    /// The source's test of its switch (LARP More Better v0.8.1, 2026-12-22).
+    #[test]
+    fn textures_are_made_early_unless_switched_off() {
+        for on in [None, Some("1"), Some("true"), Some("")] {
+            assert!(parse_precreate(on), "{on:?}");
+        }
+        for off in [Some("0"), Some(" false "), Some("OFF"), Some("no")] {
+            assert!(!parse_precreate(off), "{off:?}");
+        }
+    }
 
     /// The ceiling is on unless `CMAC_KEPT_MIPS_CEILING=0` (cmac's default,
     /// here since 2026-12-09).
@@ -2478,6 +2698,9 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             // (Loaded textures keep CPU pointers into their upload: never on the card.
     // vodka 682ed12, 2026-12-11.)
     let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false, false);
+            if d.upload.is_some() && precreate() {
+                let _ = hosted.texture(crate::texevents::Maker::Thread);
+            }
             let layout = shape.layout();
             let slices = if layout.desc.dimension == cmac_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
             let missing = (mips * slices) as usize - d.done.len().min((mips * slices) as usize);
@@ -3354,7 +3577,62 @@ fn add(i: usize, n: u64) {
     #[cfg(feature = "diagnostics")]
     FRAME[i].fetch_add(n, Relaxed);
     #[cfg(not(feature = "diagnostics"))]
-    let _ = (i, n, &FRAME);
+    let _ = &FRAME;
+    // In every build: the kept store's counts, for the session watch's
+    // flicker line ([`watched`]). 2026-12-22.
+    if let Some(count) = watched(i) {
+        crate::flickerwatch::add(count, n);
+    }
+}
+
+/// The count of `crate::flickerwatch` that count `i` of the handles' is said
+/// by in every build: what the kept store found, did not find and dropped.
+/// (Each caller names its count, so this is decided where [`add`] is built.)
+#[inline]
+const fn watched(i: usize) -> Option<crate::flickerwatch::Count> {
+    use crate::flickerwatch::Count;
+    match i {
+        FROM_KEPT => Some(Count::KeptFromKept),
+        FROM_SHOWN => Some(Count::KeptFromShown),
+        NOT_FOUND => Some(Count::KeptNotFound),
+        DROPPED => Some(Count::KeptDropped),
+        SUPERSEDED => Some(Count::KeptSuperseded),
+        NOT_INDEXED => Some(Count::KeptNotIndexed),
+        _ => None,
+    }
+}
+
+/// The premises found wrong since the start, of every kind ([`premise`]):
+/// for the session watch's flicker line. 2026-12-22.
+pub(crate) fn premises_wrong() -> u64 {
+    WRONG.iter().map(|w| w.load(Relaxed)).sum()
+}
+
+#[cfg(test)]
+mod watched_tests {
+    use super::*;
+    use crate::flickerwatch::{Count, get};
+
+    #[test]
+    fn the_kept_stores_counts_are_said_in_every_build_and_no_other() {
+        let all = [
+            (FROM_KEPT, Count::KeptFromKept),
+            (FROM_SHOWN, Count::KeptFromShown),
+            (NOT_FOUND, Count::KeptNotFound),
+            (DROPPED, Count::KeptDropped),
+            (SUPERSEDED, Count::KeptSuperseded),
+            (NOT_INDEXED, Count::KeptNotIndexed),
+        ];
+        for i in 0..COUNTS {
+            let want = all.iter().find(|(n, _)| *n == i).map(|(_, c)| *c);
+            assert_eq!(watched(i), want, "count {i}");
+        }
+        // And a count of the store's reaches the watch's (other tests of
+        // this module may count there too: at least what was added here).
+        let before = get(Count::KeptSuperseded);
+        add(SUPERSEDED, 3);
+        assert!(get(Count::KeptSuperseded) >= before + 3);
+    }
 }
 
 /// The drain made `n` slots showing a handle again (`Host::texture_send`).

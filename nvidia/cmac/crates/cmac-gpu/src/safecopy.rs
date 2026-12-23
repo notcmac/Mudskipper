@@ -317,10 +317,50 @@ std::arch::global_asm!(
     "vmovdqu [rcx + r8 - 32], ymm0",
     "6:",
     "vzeroupper",
-    ".globl cmac_read_in_place_avx2w_end",
-    "cmac_read_in_place_avx2w_end:",
     "xor eax, eax",
     "ret",
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 304bc04,
+    // `safecopy.rs`: another entry for long reads, for 256 bytes or more only,
+    // in the same leaf and in the range the handler answers for. The pointers
+    // sit half a block on, so every displacement fits a signed byte; no
+    // software prefetch, one branch a block; the same loads and stores in the
+    // same order, and the tail and both ways out are the ones above.
+    // `CMAC_SAFECOPY_COMPACT` (2026-12-22).
+    ".p2align 4",
+    ".globl cmac_read_in_place_avx2c",
+    ".def cmac_read_in_place_avx2c; .scl 2; .type 32; .endef",
+    "cmac_read_in_place_avx2c:",
+    "sub r8, 256",
+    "lea rdx, [rdx + 128]",
+    "lea rcx, [rcx + 128]",
+    "9:",
+    "vmovdqu ymm0, [rdx - 128]",
+    "vmovdqu ymm1, [rdx - 96]",
+    "vmovdqu ymm2, [rdx - 64]",
+    "vmovdqu ymm3, [rdx - 32]",
+    "vmovdqu [rcx - 128], ymm0",
+    "vmovdqu [rcx - 96], ymm1",
+    "vmovdqu [rcx - 64], ymm2",
+    "vmovdqu [rcx - 32], ymm3",
+    "vmovdqu ymm0, [rdx]",
+    "vmovdqu ymm1, [rdx + 32]",
+    "vmovdqu ymm2, [rdx + 64]",
+    "vmovdqu ymm3, [rdx + 96]",
+    "vmovdqu [rcx], ymm0",
+    "vmovdqu [rcx + 32], ymm1",
+    "vmovdqu [rcx + 64], ymm2",
+    "vmovdqu [rcx + 96], ymm3",
+    "add rdx, 256",
+    "add rcx, 256",
+    "sub r8, 256",
+    "jae 9b",
+    "add rdx, -128",
+    "add rcx, -128",
+    "add r8, 256",
+    "jz 6b",
+    "jmp 3b",
+    ".globl cmac_read_in_place_avx2w_end",
+    "cmac_read_in_place_avx2w_end:",
     ".globl cmac_read_in_place_avx2w_fault",
     "cmac_read_in_place_avx2w_fault:",
     "vzeroupper",
@@ -368,6 +408,8 @@ unsafe extern "C" {
     // (from its entry to its end label) the range that may fault (2026-12-19).
     /// As `cmac_read_in_place_avx2`, for 64 bytes or more only.
     fn cmac_read_in_place_avx2w(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    /// As `cmac_read_in_place_avx2w`, for 256 bytes or more only.
+    fn cmac_read_in_place_avx2c(dst: *mut u8, src: *const u8, len: usize) -> u32;
     static cmac_read_in_place_avx2w_start: u8;
     static cmac_read_in_place_avx2w_end: u8;
     static cmac_read_in_place_avx2w_fault: u8;
@@ -384,6 +426,20 @@ fn avx2_wide() -> bool {
         std::env::var("CMAC_SAFECOPY_AVX2_256")
             .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
             .unwrap_or(true)
+    })
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later), v0.9.0, 304bc04,
+/// `safecopy.rs`: `CMAC_SAFECOPY_COMPACT`: reads of 512 bytes or more by the
+/// 256-byte routine enter it at its compact loop. Off in vodka; on here unless
+/// `0`, by the owner's word (2026-12-22).
+#[cfg(target_arch = "x86_64")]
+fn avx2_compact() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_SAFECOPY_COMPACT");
+        tracing::info!(on, "title memory read in place: long reads by the compact loop (CMAC_SAFECOPY_COMPACT)");
+        on
     })
 }
 
@@ -418,6 +474,49 @@ fn small_reads() -> bool {
     })
 }
 
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 (e71f45a), commit
+/// 16e2d10, `crates/larp-gpu/src/safecopy.rs` `sse2_cutoff`: the length from
+/// which a read in place leaves the SSE2 leaf routine for the AVX2 one.
+/// What: 256 as in vodka, or what `CMAC_SAFECOPY_SSE2_CUTOFF` names; `0`:
+/// `SMALL_COPY_MAX + 1`, every read of up to 1 KiB by the leaf routine
+/// (LarpCity's choice, as before 2026-12-22; vodka reads `0` as 64). No
+/// drive has compared the two here.
+/// Case: never under 64 (the AVX2 tail backs up into a previous vector, so
+/// tiny copies are never sent there, even with an out-of-range override),
+/// never over what the leaf routine takes, and only where the AVX2 routine
+/// is used at all (`avx2`). 2026-12-22.
+#[cfg(target_arch = "x86_64")]
+fn sse2_cutoff(value: Option<&str>, avx2: bool) -> usize {
+    let before = SMALL_COPY_MAX + 1;
+    if !avx2 {
+        return before;
+    }
+    match value.and_then(|v| v.trim().parse::<usize>().ok()) {
+        None => 256,
+        Some(0) => before,
+        Some(n) => n.clamp(64, before),
+    }
+}
+
+/// Reads in place shorter than this go by the SSE2 leaf routine: none with
+/// `CMAC_SAFECOPY_SMALL=0`, else those under [`sse2_cutoff`] (read once,
+/// said once). 2026-12-22.
+#[cfg(target_arch = "x86_64")]
+fn small_below() -> usize {
+    static BELOW: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BELOW.get_or_init(|| {
+        if !small_reads() {
+            return 0;
+        }
+        let below = sse2_cutoff(std::env::var("CMAC_SAFECOPY_SSE2_CUTOFF").ok().as_deref(), avx2_reads());
+        tracing::info!(
+            "title memory read in place: reads shorter than {below} bytes by the SSE2 leaf routine \
+             (CMAC_SAFECOPY_SSE2_CUTOFF; 0: those of up to {SMALL_COPY_MAX})"
+        );
+        below
+    })
+}
+
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: a read
 /// in place by the AVX2 routine where it is on and the read is 64 bytes or
 /// more, else by `rep movsb` as before (2026-12-10). LarpCity #4774
@@ -432,11 +531,16 @@ fn small_reads() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
-    if len <= SMALL_COPY_MAX && small_reads() {
+    // (vodka v0.9.0 16e2d10: 256 unless `CMAC_SAFECOPY_SSE2_CUTOFF` says otherwise, [`small_below`].)
+    if len < small_below() {
         // SAFETY: the caller's.
         unsafe { cmac_read_in_place_small(dst, src, len) }
     } else if len >= 64 && avx2_reads() {
         if avx2_wide() {
+            if len >= 512 && avx2_compact() {
+                // SAFETY: the caller's, and 256 bytes or more.
+                return unsafe { cmac_read_in_place_avx2c(dst, src, len) };
+            }
             // SAFETY: the caller's, and 64 bytes or more.
             return unsafe { cmac_read_in_place_avx2w(dst, src, len) };
         }
@@ -853,6 +957,36 @@ mod avx2_tests {
         }
     }
 
+    /// From vodka v0.9.0, 304bc04 (2026-12-22).
+    #[test]
+    fn compact_avx2_parallel_copies_preserve_every_tail_and_guard_byte() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        install();
+        let src: Vec<u8> = (0..(128 << 10)).map(|i| (i ^ (i >> 7) ^ (i >> 14)) as u8).collect();
+        std::thread::scope(|scope| {
+            for worker in 0..6 {
+                let src = &src;
+                scope.spawn(move || {
+                    let mut dst = vec![0xcc; src.len()];
+                    for len in (256..=1536).chain(65535..=65792) {
+                        let from = (worker * 11 + len) % 64;
+                        let to = 1 + (worker * 13 + len * 3) % 64;
+                        let dst = &mut dst[..len + 128];
+                        dst.fill(0xcc);
+                        // SAFETY: disjoint live ranges, 256 bytes or more, AVX2 and the
+                        // handler installed.
+                        let result = unsafe { cmac_read_in_place_avx2c(dst[to..].as_mut_ptr(), src[from..].as_ptr(), len) };
+                        assert_eq!(result, 0);
+                        assert_eq!(&dst[to..to + len], &src[from..from + len]);
+                        assert!(dst[..to].iter().chain(&dst[to + len..]).all(|&b| b == 0xcc));
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn avx2_256_read_into_a_missing_page_fails() {
         if !std::arch::is_x86_feature_detected!("avx2") {
@@ -871,6 +1005,9 @@ mod avx2_tests {
             // committed page, which the routine's handler catches.
             let failed = unsafe { cmac_read_in_place_avx2w(dst.as_mut_ptr(), base.add(start), 0x400) };
             assert_eq!(failed, 1, "start {start:#x}");
+            // SAFETY: as above.
+            let failed = unsafe { cmac_read_in_place_avx2c(dst.as_mut_ptr(), base.add(start), 0x400) };
+            assert_eq!(failed, 1, "the compact loop, start {start:#x}");
         }
         // The tail alone runs into the missing page.
         // SAFETY: as above.
@@ -878,6 +1015,12 @@ mod avx2_tests {
         assert_eq!(failed, 1);
         // SAFETY: inside the committed page.
         assert_eq!(unsafe { cmac_read_in_place_avx2w(dst.as_mut_ptr(), base.add(0x1000 - 0x61), 0x61) }, 0);
+        // The compact loop's body whole and its (shared) tail one byte too long, then inside.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(cmac_read_in_place_avx2c(dst.as_mut_ptr(), base.add(0x1000 - 0x200), 0x201), 1);
+            assert_eq!(cmac_read_in_place_avx2c(dst.as_mut_ptr(), base.add(0x1000 - 0x201), 0x201), 0);
+        }
         // SAFETY: ours, released whole.
         unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
     }
@@ -1004,6 +1147,59 @@ mod tests {
                     gbps(disp_ns),
                     rep_ns / disp_ns,
                 );
+            }
+        }
+    }
+}
+
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 (e71f45a), commit 16e2d10: its test of `sse2_cutoff`,
+// with `0` as the leaf routine's whole range, as before the port (2026-12-22).
+#[cfg(all(test, target_arch = "x86_64"))]
+mod cutoff_tests {
+    use super::{SMALL_COPY_MAX, sse2_cutoff};
+
+    #[test]
+    fn cutoff_respects_rollback_and_requires_avx2() {
+        let before = SMALL_COPY_MAX + 1;
+        assert_eq!(sse2_cutoff(None, true), 256);
+        assert_eq!(sse2_cutoff(Some("invalid"), true), 256);
+        assert_eq!(sse2_cutoff(Some("0"), true), before);
+        assert_eq!(sse2_cutoff(Some(" 64 "), true), 64);
+        assert_eq!(sse2_cutoff(Some("1"), true), 64);
+        assert_eq!(sse2_cutoff(Some("256"), true), 256);
+        assert_eq!(sse2_cutoff(Some("513"), true), 513);
+        // Never past what the leaf routine takes.
+        assert_eq!(sse2_cutoff(Some("4096"), true), before);
+        // Without the AVX2 routine there is nothing to send the reads to.
+        assert_eq!(sse2_cutoff(Some("64"), false), before);
+        assert_eq!(sse2_cutoff(None, false), before);
+    }
+
+    /// Turned off, or without the AVX2 routine, every length takes the routine it took before
+    /// (`len <= SMALL_COPY_MAX` by the leaf routine).
+    #[test]
+    fn turned_off_every_length_takes_the_routine_it_took() {
+        for (avx2, values) in [(false, [None, Some("0"), Some("256")]), (true, [Some("0"), Some(" 0 "), Some("1025")])] {
+            for value in values {
+                let below = sse2_cutoff(value, avx2);
+                for len in 0..=4 * SMALL_COPY_MAX {
+                    assert_eq!(len < below, len <= SMALL_COPY_MAX, "{value:?} {len}");
+                }
+            }
+        }
+    }
+
+    /// With it, only lengths the AVX2 routines take (64 and more) leave the
+    /// leaf routine, and none it did not take before joins it.
+    #[test]
+    fn with_the_switch_only_reads_of_64_bytes_and_more_move() {
+        for value in ["1", "64", "100", "256", "512", "1024", "1025", "99999"] {
+            let below = sse2_cutoff(Some(value), true);
+            assert!((64..=SMALL_COPY_MAX + 1).contains(&below), "{value}");
+            for len in 0..=4 * SMALL_COPY_MAX {
+                let (now, before) = (len < below, len <= SMALL_COPY_MAX);
+                assert!(!now || before, "{value} {len}: joined the leaf routine");
+                assert!(now == before || len >= 64, "{value} {len}: a tiny read left the leaf routine");
             }
         }
     }

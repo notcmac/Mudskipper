@@ -71,6 +71,9 @@ fn source_commit() {
 mod shader_sources;
 #[path = "build_support/dxc_path.rs"]
 mod dxc_path;
+// 2026-12-22: the native ray tracing triangles' second form of six replacements.
+#[path = "build_support/native_triangles.rs"]
+mod native_triangles;
 use shader_sources::source_files;
 
 fn main() {
@@ -491,6 +494,40 @@ const SHADOW_ATLAS: [&str; 7] = [
     "dbdbf36298727135.compute",
 ];
 
+/// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), d43fc84, after #3916 and
+/// fablinoo/kelvaroq: the replacements that write (`b8f3f7979d6bbc50`) or read the lighting tiles'
+/// packed word. Each is also compiled with `CMAC_WIDE_TILES` into `wide-tiles/`, in every form its own
+/// build has: the word with nine bits for the column, for pictures wider than 4,096 pixels. The layer
+/// takes those of all sixteen together with the translated programs' rules, or none (`cmac-gpu`
+/// `shader_replace`, `CMAC_WIDE_TILES`). The outputs beside the others keep the title's word.
+const WIDE_TILES: [&str; 16] = [
+    "1250dc0656b3c091.compute",
+    "17829ac71aab4e8d.compute",
+    "191ecaed66eea3b1.compute",
+    "221925bf9ed4e06e.compute",
+    "22f3f0f74693bff9.compute",
+    "534b3645dd344ab2.compute",
+    "693d1d787d4a22eb.compute",
+    "7ec122fc9eedf367.compute",
+    "813783478ebb80e6.compute",
+    "a1b20bc47e3c9597.compute",
+    "a41f0b553a07e79d.compute",
+    "afeea48bbb9913ad.compute",
+    "b8f3f7979d6bbc50.compute",
+    "e8c962358d862e3f.compute",
+    "fb515ca95d694c18.compute",
+    "ffd9788ba9fec033.compute",
+];
+
+/// 2026-12-22. The graphics replacements an NVIDIA host keeps (`cmac-gpu` `shader_replace`,
+/// `KEPT_ON_NVIDIA`). Each is also compiled with `CMAC_USER_ZERO` into `user-zero/` (and its
+/// `heap-2097152/`): there it reads its user-data row at the row plus the dword the host sets to
+/// 0 (`cmac-shader` `USER_ZERO`), as the translations do, because NVIDIA drivers can answer a read
+/// of root constants at a row the code names with an older draw's values (LarpCity #2811). The
+/// layer takes that build on an NVIDIA host and no other. The outputs beside the others read
+/// their row as before.
+const USER_ZERO: [&str; 2] = ["7c649c422f6208e4.pixel", "c3f65a5eb6b8cbb3.pixel"];
+
 /// The replacement outputs' lock (vodka 2185717, GPL-3.0-or-later; 2026-12-11):
 /// `path` opened with no sharing, so a second build's open fails with a
 /// sharing violation until the first's handle is closed (at the end of
@@ -653,6 +690,11 @@ fn replacements() {
         // The shadow atlas' seven: a second build in the layer's layout (2026-12-10, `SHADOW_ATLAS`).
         let atlas = SHADOW_ATLAS.contains(&name).then_some("CMAC_SHADOW_ATLAS_PACKED");
         let atlas_dir = out.join("shadow-atlas-packed");
+        // The two an NVIDIA host keeps: a second build with the host's zero in its row (2026-12-22, `USER_ZERO`).
+        let zero = USER_ZERO.contains(&name).then_some("CMAC_USER_ZERO");
+        let zero_dir = out.join("user-zero");
+        // The lighting tiles' sixteen: a second build with the wider word (2026-12-22, `WIDE_TILES`).
+        let tiles = WIDE_TILES.contains(&name).then(|| out.join("wide-tiles"));
         let counted = out.join("rt-counts");
         // 2026-12-15: keep both GI experiments beside the original replacements.
         // The CPU and GPU must agree about the slot packing and heap size.
@@ -684,6 +726,10 @@ fn replacements() {
         .chain(atlas.map(|define| (atlas_dir.clone(), uses_layout.then_some(1_000_000), "-O3", Some(define))))
         .chain(atlas.filter(|_| uses_layout).map(|define| {
             (atlas_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some(define))
+        }))
+        .chain(zero.map(|define| (zero_dir.clone(), uses_layout.then_some(1_000_000), "-O3", Some(define))))
+        .chain(zero.filter(|_| uses_layout).map(|define| {
+            (zero_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some(define))
         }))
         // 2026-12-23. The five local shadow traces once more with their dead groupshared dwords
         // left out (`CMAC_LDS_TRIM`, which implies the layer's atlas layout), into `amd-lds/` and
@@ -721,6 +767,23 @@ fn replacements() {
                 .flatten()
                 .flatten(),
         )
+        // The lighting tiles' sixteen with the wider word, in the forms the program's own build has; for
+        // the cascade shadow program also those with its tile list as an unsigned view (one define for
+        // both, `CMAC_WIDE_TILES_UINT`) (2026-12-22, `WIDE_TILES`).
+        .chain(tiles.into_iter().flat_map(|dir| {
+            let mut forms = Vec::new();
+            let uint = needs_nvidia_od.then(|| (dir.join("tile-list-uint"), "CMAC_WIDE_TILES_UINT"));
+            for (dir, define) in [(dir, "CMAC_WIDE_TILES")].into_iter().chain(uint) {
+                let od = needs_nvidia_od.then(|| (dir.join("nvidia-od"), "-Od"));
+                for (dir, opt) in [(dir.clone(), "-O3")].into_iter().chain(od) {
+                    if uses_layout {
+                        forms.push((dir.join("heap-2097152"), Some(2_097_152), opt, Some(define)));
+                    }
+                    forms.push((dir, uses_layout.then_some(1_000_000), opt, Some(define)));
+                }
+            }
+            forms
+        }))
         // Upstream #5457 (with the merge, 2026-12-10): a source that uses the counters is built
         // once more with them, into `rt-counts/`, which only a diagnostics build reads.
         .chain(uses_rt_counts.then(|| (counted.clone(), uses_layout.then_some(1_000_000), "-O3", Some("CMAC_RT_COUNTS=1"))))
@@ -823,6 +886,47 @@ fn replacements() {
         let to = promoted_out.join(format!("{name}.dxil"));
         if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             jobs.push((path.clone(), to, profile, None, "-O3", None));
+        }
+    }
+    // 2026-12-22. The native ray tracing triangles (`cmac-gpu` `rt/native.rs`; from LARP More Better
+    // v0.8.1, GPL-3.0-or-later): the six replacements that read a hit's triangle, each compiled once
+    // more from its source with the driver's answer in place of our copy (`build_support/
+    // native_triangles.rs`), and the program of the card's self test. In a folder of their own; the
+    // outputs beside the others are what they were. A source it cannot rewrite is said and left out,
+    // and the layer then copies the positions as before.
+    println!("cargo:rerun-if-changed=build_support/native_triangles.rs");
+    let native_out = out.join("native-triangles");
+    let native_wide = native_out.join("heap-2097152");
+    std::fs::create_dir_all(&native_wide).unwrap_or_else(|e| panic!("{}: {e}", native_wide.display()));
+    let native_from = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("native-triangles");
+    std::fs::create_dir_all(&native_from).unwrap_or_else(|e| panic!("{}: {e}", native_from.display()));
+    let native_include =
+        include.max(modified(&Path::new(env!("CARGO_MANIFEST_DIR")).join("build_support").join("native_triangles.rs")));
+    let native_probe = shaders.join("native-triangles-probe.compute.hlsl");
+    let mut native_sources = vec![(native_probe.clone(), modified(&native_probe), native_out.join("0000000000000098.compute.dxil"), None)];
+    for name in native_triangles::PROGRAMS {
+        let source = sources.join(format!("{name}.hlsl"));
+        let outputs = [(&native_out, 1_000_000), (&native_wide, 2_097_152)].map(|(dir, size)| (dir.join(format!("{name}.dxil")), size));
+        let rewritten = std::fs::read_to_string(&source).map_err(|e| e.to_string()).and_then(|text| native_triangles::rewrite(&text));
+        match rewritten {
+            Ok(text) => {
+                let path = native_from.join(format!("{name}.hlsl"));
+                std::fs::write(&path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                for (to, size) in outputs {
+                    native_sources.push((path.clone(), modified(&source), to, Some(size)));
+                }
+            }
+            Err(why) => {
+                println!("cargo:warning=native ray tracing triangles left out: {}: {why}", source.display());
+                for (to, _) in outputs {
+                    let _ = std::fs::remove_file(to);
+                }
+            }
+        }
+    }
+    for (path, from, to, size) in &native_sources {
+        if !modified(to).is_some_and(|made| Some(made) >= *from && Some(made) >= native_include) {
+            jobs.push((path.clone(), to.clone(), "cs_6_6", *size, "-O3", None));
         }
     }
     if !jobs.is_empty() {

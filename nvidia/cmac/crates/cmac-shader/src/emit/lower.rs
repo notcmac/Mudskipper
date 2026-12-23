@@ -33,6 +33,14 @@ mod halves;
 /// `v_perm_b32` and `v_movrels_b32` lowering, a child module likewise.
 #[path = "lower/perm.rs"]
 mod perm;
+// cmac-key:sibling-begin
+/// The changed instructions of the Beer RR siblings (`by_hash::raw_sites`), a child module likewise.
+#[path = "lower/rr_raw.rs"]
+mod rr_raw;
+/// The bodies each half of a console wave runs for itself (`by_hash::local_body`), likewise.
+#[path = "lower/local_wave_body.rs"]
+mod local_wave_body;
+// cmac-key:sibling-end
 // cmac-key:added-begin
 /// 2026-12-17. Table constant views bound as root constant buffer views
 /// (`CMAC_PROMOTE_BINDINGS`, off unless set; from vodka 0.7.2), a child module likewise.
@@ -1259,6 +1267,12 @@ struct Lower<'a> {
     abort: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
+    // cmac-key:sibling-begin
+    /// The Beer RR sibling asked for, and which of its changes were made.
+    raw: rr_raw::Sites,
+    /// Takes what an instruction writes in place of its registers (`rr_raw`).
+    capture: Option<Vec<V>>,
+    // cmac-key:sibling-end
     /// IR blocks in which the lowering put a group barrier.
     meets: Vec<usize>,
     /// The branches a stripped form left out ([`crate::ir::left`]): where the console's
@@ -5291,9 +5305,7 @@ thread_local! {
 
 /// Whether a scalar descriptor joined after a per-lane skip stays each lane's own (a
 /// non-uniform handle) where the skip would otherwise be taken wave-wide
-/// ([`Lower::split_join`]): on an AMD host of RDNA 4 or of a family the host's device-id table
-/// does not know, off on an AMD card of a known older family (2026-12-23,
-/// [`amd_split_joins_for`]) and off on another host; `CMAC_AMD_SPLIT_JOINS=0` turns it
+/// ([`Lower::split_join`]): on an AMD host, off on another; `CMAC_AMD_SPLIT_JOINS=0` turns it
 /// off, `1` on for any host. The variable is read once; the host is asked at each call (it is
 /// told when the device is made).
 ///
@@ -5308,10 +5320,24 @@ pub fn amd_split_joins_enabled() -> bool {
     if let Some(on) = TEST_AMD_SPLIT_JOINS.get() {
         return on;
     }
-    amd_split_joins_resolved().0
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| amd_split_joins_asked(std::env::var("CMAC_AMD_SPLIT_JOINS").ok().as_deref()));
+    // cmac-key:sibling-begin
+    // 2026-12-23 (ours): on an AMD host the default also follows the card's family, off on a
+    // known family before RDNA 4 ([`amd_split_joins_for`]). Only an AMD host runs this, so it
+    // lies between the `cmac-key:sibling` lines: an NVIDIA card's keys stay v2.2.0's.
+    if host_is_amd() {
+        return amd_split_joins_for(asked, true, HOST_AMD_PRE_RDNA4.load(std::sync::atomic::Ordering::Relaxed)).0;
+    }
+    // cmac-key:sibling-end
+    asked.unwrap_or_else(host_is_amd)
 }
 
-/// [`amd_split_joins_enabled`] and why, as the host now stands (for the log and the black box).
+// cmac-key:sibling-begin
+/// [`amd_split_joins_enabled`] and why, as the host now stands (for the log and the black box;
+/// a test's [`TEST_AMD_SPLIT_JOINS`] aside). 2026-12-23: on an AMD host of RDNA 4 or of a family
+/// the host's device-id table does not know, off on an AMD card of a known older family
+/// ([`amd_split_joins_for`]), and off on another host; the switch wins on every host.
 pub fn amd_split_joins_resolved() -> (bool, SplitJoinsWhy) {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| amd_split_joins_asked(std::env::var("CMAC_AMD_SPLIT_JOINS").ok().as_deref()));
@@ -5382,6 +5408,7 @@ pub fn set_host_amd_pre_rdna4(on: bool) {
     HOST_AMD_PRE_RDNA4.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+// cmac-key:sibling-end
 /// What `CMAC_AMD_SPLIT_JOINS` asks for: `1` on, `0` off, anything else the host's default.
 pub(super) fn amd_split_joins_asked(value: Option<&str>) -> Option<bool> {
     match value.map(str::trim) {
@@ -5787,12 +5814,12 @@ pub fn host_uses_wave32() -> bool {
     if LANE_PAIRS.get() {
         return false;
     }
-    // cmac-key:added-begin
+    // cmac-key:sibling-begin
     // (2026-12-22: an AMD card's second try with 32-lane forms, `super::wave32_retry`.)
     if super::wave32_retry::forced() {
         return true;
     }
-    // cmac-key:added-end
+    // cmac-key:sibling-end
     #[cfg(test)]
     if let Some(wave32) = TEST_HOST_WAVE32.get() {
         return wave32;
@@ -6114,6 +6141,9 @@ impl<'a> Lower<'a> {
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
+            // cmac-key:sibling-begin
+            s.lds_dwords = super::by_hash::full_res::lds_bytes(&x.native.code, cs.lds_bytes()) / 4;
+            // cmac-key:sibling-end
             // by hash: the LDS the program's own arrays take, short of what the console allocates
             let own_barriers = super::by_hash::current_lowering().own_barriers;
             if let Some(own) = own_barriers {
@@ -6541,6 +6571,10 @@ impl<'a> Lower<'a> {
             abort: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
+            // cmac-key:sibling-begin
+            raw: rr_raw::Sites::current(),
+            capture: None,
+            // cmac-key:sibling-end
             every: &fixed.every,
             quad_live: HashMap::new(),
             quad_live_on: HashSet::new(),
@@ -7366,6 +7400,9 @@ impl<'a> Lower<'a> {
         {
             return Err(unsupported(0, "a join made after the joins were filled"));
         }
+        // cmac-key:sibling-begin
+        self.raw.verify()?;
+        // cmac-key:sibling-end
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
@@ -8470,6 +8507,11 @@ impl<'a> Lower<'a> {
         // say) is the ballot of the lanes that are there: all of them, where two exchanging
         // host waves know every lane runs that block.
         let made = self.def_block.get(&lo).copied();
+        // cmac-key:sibling-begin
+        if self.made_in_local_wave_body(made) {
+            return self.local_mask_dword(lo, high, m, made);
+        }
+        // cmac-key:sibling-end
         let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b));
         if !self.x.st.active.contains(&lo) && !whole {
             if self.exchange.is_some() && !self.local {
@@ -10040,6 +10082,11 @@ impl<'a> Lower<'a> {
             return Err(LANE_MASK);
         }
         let made = self.def_block.get(&scc).copied();
+        // cmac-key:sibling-begin
+        if self.made_in_local_wave_body(made) {
+            return self.local_scc_some(m, made);
+        }
+        // cmac-key:sibling-end
         let at = match made {
             None => self.s.entry,
             Some(b) if b == self.cur_ir => self.cur,
@@ -10536,6 +10583,12 @@ impl<'a> Lower<'a> {
 
     /// [`Self::write`] of a dword already placed (SDWA applied).
     fn write_placed(&mut self, inst: &Inst, reg: Reg, x: V, guard: Option<V>) {
+        // cmac-key:sibling-begin
+        if let Some(taken) = &mut self.capture {
+            taken.push(x);
+            return;
+        }
+        // cmac-key:sibling-end
         let Some(new) = inst.write(reg) else { return };
         // (the register's old value is the register's, not what the scalars made)
         let free = std::mem::replace(&mut self.free_on, false);
@@ -16174,6 +16227,9 @@ impl<'a> Lower<'a> {
                     Cast::UiToFp
                 };
                 let r = self.s.m.cast(c, op, a, self.s.t.f32);
+                // cmac-key:sibling-begin
+                let r = self.raw_ray(inst, r)?;
+                // cmac-key:sibling-end
                 float(self, r)
             }
             "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16" => {
@@ -16338,6 +16394,9 @@ impl<'a> Lower<'a> {
                 // (a host `fabs`/`fneg` may flush a denormal or quiet an sNaN).
                 let (a, bb) = (self.modified_src_bits(inst, 0)?, self.modified_src_bits(inst, 1)?);
                 let r = self.s.m.select(c, cond, bb, a);
+                // cmac-key:sibling-begin
+                let r = self.raw_tag(inst, r)?;
+                // cmac-key:sibling-end
                 int(self, r)
             }
             "v_add_co_u32" | "v_sub_co_u32" | "v_subrev_co_u32" | "v_add_co_ci_u32"
@@ -16383,6 +16442,13 @@ impl<'a> Lower<'a> {
                     self.cross_lane(false)?;
                 }
                 if let Some(slot) = self.exchange.as_ref().map(|e| e.0) {
+                    // cmac-key:sibling-begin
+                    if self.in_local_wave_body(inst.machine.offset) {
+                        let here = self.local_lane(lane);
+                        let r = self.read_lane(a, here);
+                        return int(self, r);
+                    }
+                    // cmac-key:sibling-end
                     if self.local && self.local_any {
                         // this host wave's lane of that number (lanes 32..63 are 0..31 here)
                         let k31 = self.s.m.i32(31);
@@ -16440,6 +16506,9 @@ impl<'a> Lower<'a> {
                     return Err("a lane write in a half-wave");
                 }
                 let me = self.console_lane();
+                // cmac-key:sibling-begin
+                let me = if self.in_local_wave_body(inst.machine.offset) { self.local_lane(me) } else { me };
+                // cmac-key:sibling-end
                 let is = self.s.m.cmp(c, pred::EQ, me, lane);
                 let r = self.s.m.select(c, is, a, old);
                 int(self, r)
@@ -16513,6 +16582,9 @@ impl<'a> Lower<'a> {
                     return int(self, a);
                 }
                 let halves = self.exchange.as_ref().is_some_and(|e| !e.1) && !self.local;
+                // cmac-key:sibling-begin
+                let halves = halves && !self.in_local_wave_body(inst.machine.offset);
+                // cmac-key:sibling-end
                 let g_bool = self.x.st.guards[self.cur_ir][self.cur_inst];
                 let can_cache_guard = guard.is_some()
                     && g_bool.is_some()
@@ -16596,6 +16668,9 @@ impl<'a> Lower<'a> {
             }
             _ => {
                 let r = self.integer(inst, name)?;
+                // cmac-key:sibling-begin
+                let r = self.raw_cycle(inst, r)?;
+                // cmac-key:sibling-end
                 int(self, r)
             }
         }
@@ -17953,6 +18028,9 @@ impl<'a> Lower<'a> {
             }
             _ => return Err(inst.name()),
         };
+        // cmac-key:sibling-begin
+        let r = self.raw_compare(inst, r)?;
+        // cmac-key:sibling-end
         self.lane_bits_for(inst, r);
         Ok(())
     }

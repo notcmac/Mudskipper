@@ -320,9 +320,12 @@ fn package(id: &str) -> Option<&'static Package> {
 /// version from `agility\` beside the program and has no SDL3 or XeSS, and
 /// cmac carries the first two in its pack. Each card is offered only what
 /// its engine loads.)
+/// (2026-12-23: Ray Reconstruction is of an RTX card's first ones, and carried in
+/// this program beside DLSS: the CMAC profile uses it, and a new player had to
+/// find it among the optional ones first.)
 pub(super) fn plan(maker: Maker) -> (Vec<&'static Package>, Vec<&'static Package>) {
     let recommended: &[&str] = match maker {
-        Maker::NvidiaRtx => &["agility", "sdl", "dlss"],
+        Maker::NvidiaRtx => &["agility", "sdl", "dlss", "dlss-rr"],
         Maker::Other => &["agility", "sdl", "fsr"],
         Maker::Amd => &["fsr"],
     };
@@ -551,6 +554,16 @@ fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(b
     }
     out.status = state_of(&out.missing, &out.mismatched);
     out
+}
+
+/// The folder of DLSS Ray Reconstruction's runtime: among the DLSS files used (this
+/// program carries it since 2026-12-23, `launcher::provide_dlss`), else as Ready
+/// Check installed it. None in the tests, as [`installed`].
+pub(super) fn ray_reconstruction() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::launcher::pc::dlss::folder().filter(|d| d.join("nvngx_dlssd.dll").is_file()).or_else(|| installed("dlss-rr"))
 }
 
 /// The folder of the optional component `id` where every one of its program
@@ -836,6 +849,38 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
+/// Downloads the zip archive at `url` (at most `limit` bytes), and unpacks it
+/// into `to` only where its SHA-256 is `pin`: the Benchmark page's scene tool
+/// (2026-12-22, `super::benchmark::tool`). An entry that would lie outside
+/// `to` is refused, with everything after it.
+pub(super) fn fetch_zip(url: &str, pin: &str, limit: u64, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<()> {
+    let mut sha = Sha256::new()?;
+    let mut bytes = Vec::new();
+    http_get(url, limit, &mut |chunk, total| {
+        sha.update(chunk)?;
+        bytes.extend_from_slice(chunk);
+        progress(bytes.len() as u64, total);
+        Ok(())
+    })?;
+    verify(&sha.finish()?, pin, url)?;
+    unpack(&mut std::io::Cursor::new(bytes), to)
+}
+
+/// The most an archive may unpack to.
+const MAX_UNPACKED: u64 = 256 << 20;
+
+fn unpack(zip: &mut (impl Read + Seek), to: &Path) -> Result<()> {
+    let mut left = MAX_UNPACKED;
+    for entry in zip_entries(zip)?.iter().filter(|e| !e.name.ends_with('/')) {
+        let inside = Path::new(&entry.name);
+        let plain = inside.components().all(|c| matches!(c, std::path::Component::Normal(_))) && !entry.name.contains(':');
+        ensure!(plain && !entry.name.is_empty(), "the archive names a place outside its folder: {}", entry.name);
+        left = left.checked_sub(entry.size).context("the archive unpacks to more than is allowed")?;
+        keep(&to.join(inside), &zip_read(zip, entry, MAX_UNPACKED)?)?;
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to `to` through a file beside it, moved into place.
 fn keep(to: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = to.parent() {
@@ -1090,6 +1135,9 @@ fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> R
     let mut size = 4u32;
     // SAFETY: our request; the value and its size are ours.
     unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&raw mut status).cast(), &mut size, std::ptr::null_mut()) };
+    // (451 is what GitHub answers for a project it was made to block, 404 and 410 for one
+    // that is gone: trying again does not help, and nothing on this PC is at fault.)
+    ensure!(!matches!(status, 404 | 410 | 451), "{host} no longer has this file (HTTP {status}); everything else works without it");
     ensure!(status == 200, "{host} answered HTTP {status}");
     let mut length = 0u64;
     let mut size = 8u32;
@@ -1149,7 +1197,11 @@ pub(super) mod samples {
         if n == 0 {
             return None;
         }
-        let maker = MAKER.lock().unwrap().unwrap_or(Maker::NvidiaRtx);
+        view_of(MAKER.lock().unwrap().unwrap_or(Maker::NvidiaRtx), n)
+    }
+
+    /// The sample `n` for a card of `maker`'s, shown nowhere.
+    pub(in crate::launcher) fn view_of(maker: Maker, n: u32) -> Option<View> {
         let (recommended, optional) = plan(maker);
         let built = |p: &'static Package, pack: &'static str| Row {
             id: p.id,
@@ -1174,7 +1226,7 @@ pub(super) mod samples {
         if n == 3 {
             return Some(v);
         }
-        v.recommended = recommended.iter().map(|p| built(p, if p.id == "dlss" { "dlss" } else if p.id == "fsr" { "fsr" } else { "cmac" })).collect();
+        v.recommended = recommended.iter().map(|p| built(p, if p.id.starts_with("dlss") { "dlss" } else if p.id == "fsr" { "fsr" } else { "cmac" })).collect();
         v.optional = optional.iter().map(|p| away(p, Status::Missing, None)).collect();
         if n == 2 {
             // (A card offered no optional ones, an AMD card's since
@@ -1255,6 +1307,19 @@ mod tests {
         assert!(zip_entries(&mut std::io::Cursor::new(b"not a zip at all, not at all".to_vec())).is_err());
     }
 
+    /// (2026-12-22, the Benchmark page's scene tool.)
+    #[test]
+    fn a_whole_archive_stays_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("mudskipper-unpack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        unpack(&mut std::io::Cursor::new(stored_zip(&[("a/b.txt", b"one"), ("a/c.txt", b"two")])), &dir).unwrap();
+        assert_eq!(std::fs::read(dir.join("a").join("b.txt")).unwrap(), b"one");
+        for bad in ["../x", "C:/x", "/x", "a/../../x"] {
+            assert!(unpack(&mut std::io::Cursor::new(stored_zip(&[(bad, b"no")])), &dir).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_deflated_zip_entry_is_unpacked() {
         let data = b"deflated deflated deflated deflated deflated".repeat(40);
@@ -1299,14 +1364,14 @@ mod tests {
         assert!(!allowed("http://github.com/x") && !allowed("https://example.com/x"));
     }
 
-    /// The plan: an RTX card's engine loads the Agility SDK, SDL3 and DLSS;
+    /// The plan: an RTX card's engine loads the Agility SDK, SDL3, DLSS and Ray Reconstruction;
     /// any other card's FidelityFX; NVIDIA's own are offered on NVIDIA alone.
     #[test]
     fn the_plan_follows_the_card() {
         let ids = |v: Vec<&Package>| v.iter().map(|p| p.id).collect::<Vec<_>>();
         let (rec, opt) = plan(Maker::NvidiaRtx);
-        assert_eq!(ids(rec), ["agility", "sdl", "dlss"]);
-        assert_eq!(opt.len(), PACKAGES.len() - 3);
+        assert_eq!(ids(rec), ["agility", "sdl", "dlss", "dlss-rr"]);
+        assert_eq!(opt.len(), PACKAGES.len() - 4);
         let (rec, opt) = plan(Maker::Amd);
         assert_eq!(ids(rec), ["fsr"]);
         assert!(opt.is_empty(), "Mudskipper's engine loads none of the optional ones");

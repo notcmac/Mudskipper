@@ -157,7 +157,7 @@ fn step_at(seconds: impl IntoIterator<Item = f32>, elapsed: f32) -> Option<usize
 /// Whether the wait for the shaders is over: none queued for [`QUIET_S`]
 /// (`quiet_for`: how long none were, s), or [`WAIT_AT_MOST_S`] since the
 /// press (`waited`, s).
-fn settled(quiet_for: Option<f32>, waited: f32) -> bool {
+pub(super) fn settled(quiet_for: Option<f32>, waited: f32) -> bool {
     quiet_for.is_some_and(|q| q >= QUIET_S) || waited >= WAIT_AT_MOST_S
 }
 
@@ -231,7 +231,8 @@ fn phase() -> std::sync::MutexGuard<'static, Phase> {
 /// Whether `]` is the timed test's (`CMAC_TIMED_TEST`, off).
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CMAC_TIMED_TEST").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off")))
+    // (Or the Benchmark page's, 2026-12-22.)
+    super::bench::on() || *ON.get_or_init(|| std::env::var("CMAC_TIMED_TEST").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off")))
 }
 
 /// `]`: starts the timed test, or stops the one going (at the next
@@ -239,6 +240,9 @@ pub fn enabled() -> bool {
 pub fn press() {
     if !enabled() {
         return;
+    }
+    if super::bench::on() {
+        return super::bench::press();
     }
     PRESSED.store(true, Relaxed);
     if !ACTIVE.swap(true, Relaxed) {
@@ -342,6 +346,9 @@ pub(crate) fn tick() {
 /// For the corner: what the test does now (`None`: nothing), as the last
 /// [`tick`] or the press made it.
 pub(crate) fn corner() -> Option<String> {
+    if super::bench::on() {
+        return super::bench::corner();
+    }
     if !active() {
         return None;
     }
@@ -367,7 +374,7 @@ fn corner_of(phase: &Phase) -> Option<String> {
 }
 
 /// `m:ss`.
-fn clock(seconds: f32) -> String {
+pub(super) fn clock(seconds: f32) -> String {
     let s = seconds.max(0.0).round() as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }

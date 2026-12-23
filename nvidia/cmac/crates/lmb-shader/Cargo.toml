@@ -1,0 +1,54 @@
+[package]
+name = "lmb-shader"
+description = "Xbox shader containers to host shaders: LARP More Better's translator, the third one (CMAC_SHADER_TRANSLATOR=lmb081)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# LARP More Better v0.8.1 (82a3657), `crates/larp-shader`, GPL-3.0-or-later. Changed here: the crate's name,
+# the switches' names (`LARP_X` is `CMAC_LMB_X`, so no switch of another translator reaches this one), the header
+# line of each file, `build_normalize.rs` (no `unicode-ident`), and the tests that need LMB's binary fixtures
+# (`tests/fixtures/mod.rs`). Left out: `tests/*.bin` (this repository holds no binaries), `smt_verify.rs`
+# (Unix only), `composite_sources.rs` and `pack_c3_fp16_linkage.rs` (they read LMB's other crates and files).
+
+[dependencies]
+thiserror.workspace = true
+zlib-rs.workspace = true
+# Keys of the rules for single programs (`emit::by_hash`).
+blake3.workspace = true
+larp-tracy.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[build-dependencies]
+blake3.workspace = true
+
+# The tests that run translations on the host GPU (`emit::buffer_tests`),
+# through `emit::host`.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[features]
+# Host D3D12 pipeline checks (`emit::host`).
+host = ["dep:windows"]
+# Debugging switches (emitted-module dumps and the like).
+diagnostics = []
+# Unix only (Bitwuzla proofs); here so that `cfg(feature)` in the sources is known.
+smt-verify = []
+
+[lints]
+workspace = true

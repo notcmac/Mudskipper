@@ -282,7 +282,34 @@ pub unsafe fn replace(target: usize, entry: &[u8], hook: usize) -> Result<(), De
 /// may be called there and lives as long as the process; no thread is
 /// executing those bytes (they go in before the title runs).
 pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(), DetourError> {
-    if old[0] != 0xE8 {
+    // SAFETY: as this function's contract.
+    unsafe { retarget(target, old, 0xE8, hook) }
+}
+
+/// Makes the tail jump at `target` (the five bytes `old`: `E9` and a 32-bit
+/// displacement) jump to `hook` in place of the function it named: as
+/// [`call_site`], for a function reached by a jump instead of a call. The
+/// arguments are the ones the jump passed on, and `hook`'s return goes to the
+/// jumping function's caller. On an error the code is as it was. (From LARP
+/// More Better v0.8.1, 82a3657, GPL-3.0-or-later, `crates/larp-loader/src/detour.rs`;
+/// for `cmac_hle::water_order`, 2026-12-22.)
+///
+/// # Safety
+/// `target` is a direct tail jump in mapped code whose bytes are `old`;
+/// `hook` has the signature of the function it stands in for and lives as
+/// long as the process; no thread is executing those bytes (they go in before
+/// the title runs).
+pub unsafe fn jmp_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(), DetourError> {
+    // SAFETY: as this function's contract.
+    unsafe { retarget(target, old, 0xE9, hook) }
+}
+
+/// The five-byte branch of `opcode` at `target`, aimed at `hook` ([`call_site`], [`jmp_site`]).
+///
+/// # Safety
+/// As [`call_site`] and [`jmp_site`].
+unsafe fn retarget(target: usize, old: &[u8; 5], opcode: u8, hook: usize) -> Result<(), DetourError> {
+    if old[0] != opcode {
         return Err(DetourError::OtherCode(target));
     }
     // SAFETY: mapped code, by contract.
@@ -290,7 +317,7 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
         return Err(DetourError::OtherCode(target));
     }
     let to = reach(target, hook)?;
-    let mut new = [0xE8u8; 5];
+    let mut new = [opcode; 5];
     new[1..].copy_from_slice(&to.to_le_bytes());
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
@@ -554,6 +581,51 @@ mod tests {
                 "mismatched target bytes must not allocate or consume a page"
             );
         }
+    }
+
+    /// Every way of changing the title's code compares first: where the bytes are not the ones
+    /// the hook was written for, it says `OtherCode` and writes nothing, so another build of
+    /// the title, or a place another hook has taken, is left as it is (review of the LARP More
+    /// Better ports, 2026-12-22: each of them goes through one of these).
+    #[test]
+    fn code_that_differs_is_left_untouched_by_every_way_of_changing_it() {
+        extern "C" fn hook() {}
+        let hook = hook as *const () as usize;
+        // mov [rsp+8], rbx; push rdi; sub rsp, 20h; ret; nops.
+        let was = [0x48u8, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90];
+        let mut code = was;
+        let target = code.as_mut_ptr() as usize;
+        // What a hook for other code would expect there: one byte off, and all of it off.
+        let mut near = [0u8; 8];
+        near.copy_from_slice(&was[..8]);
+        near[7] ^= 1;
+        let far = [0x40u8, 0x53, 0x48, 0x83, 0xec, 0x20, 0x90, 0x90];
+        let original = AtomicUsize::new(0);
+        let refused = |r: Result<(), DetourError>, at: usize| matches!(r, Err(DetourError::OtherCode(a)) if a == at);
+        for other in [near, far] {
+            // SAFETY: the test's own buffer, readable for all of it; each call is to refuse.
+            unsafe {
+                assert!(refused(detour(target, &other, &[], hook, &original), target), "detour");
+                assert!(refused(replace(target, &other, hook), target), "replace");
+                assert!(refused(patch(target, &other, &[0x90; 8]), target), "patch");
+                assert!(refused(call_stub(target, &other, &[0xc3]), target), "call_stub");
+            }
+        }
+        // A call or a jump with another displacement, and the right bytes of the wrong kind.
+        let mut branches = [0xe8u8, 0x10, 0x20, 0x30, 0x00, 0xe9, 0x10, 0x20, 0x30, 0x00];
+        let branches_were = branches;
+        let call = branches.as_mut_ptr() as usize;
+        let jump = call + 5;
+        // SAFETY: as above.
+        unsafe {
+            assert!(refused(call_site(call, &[0xe8, 0x11, 0x20, 0x30, 0x00], hook), call), "call_site, other target");
+            assert!(refused(jmp_site(jump, &[0xe9, 0x11, 0x20, 0x30, 0x00], hook), jump), "jmp_site, other target");
+            assert!(refused(call_site(jump, &[0xe9, 0x10, 0x20, 0x30, 0x00], hook), jump), "call_site on a jump");
+            assert!(refused(jmp_site(call, &[0xe8, 0x10, 0x20, 0x30, 0x00], hook), call), "jmp_site on a call");
+        }
+        assert_eq!(code, was, "nothing written");
+        assert_eq!(branches, branches_were, "nothing written");
+        assert_eq!(original.load(Ordering::Relaxed), 0, "no way back published for a detour that is not there");
     }
 
     #[test]

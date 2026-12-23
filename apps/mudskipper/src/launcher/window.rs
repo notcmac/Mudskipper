@@ -14,29 +14,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 /// The launcher was closed while something ran: it closes once that has
 /// stopped (`WM_CLOSE`; 2026-12-06).
 static CLOSE_WHEN_DONE: AtomicBool = AtomicBool::new(false);
-/// 2026-12-19. When CANCEL was first pressed for the job running (ms of
-/// `now_ms`), 0 for none: a second press confirms ([`cancel_confirmed`]).
-static CANCEL_ARMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Whether a press of CANCEL at `now` (ms) stops the job: a second press from
-/// [`CANCEL_CONFIRM_MS`] to [`CANCEL_WINDOW_MS`] after the first. The first, or
-/// one too soon (a double click, a key's repeat) or too late, arms it again.
-fn cancel_confirmed(armed: &std::sync::atomic::AtomicU64, now: u64) -> bool {
-    let first = armed.load(Ordering::Acquire);
-    if first != 0 && now >= first + CANCEL_CONFIRM_MS && now <= first + CANCEL_WINDOW_MS {
-        armed.store(0, Ordering::Release);
-        return true;
-    }
-    if first == 0 || now > first + CANCEL_WINDOW_MS {
-        armed.store(now.max(1), Ordering::Release);
-    }
-    false
-}
-
-/// The least time between the two presses of CANCEL: a double click's second is not one.
-const CANCEL_CONFIRM_MS: u64 = 600;
-/// The most time between the two presses of CANCEL.
-const CANCEL_WINDOW_MS: u64 = 6_000;
 
 use anyhow::Result;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -89,6 +66,13 @@ mod ask;
 /// The fish's glow on Home, which breathes and follows the game's music
 /// (2026-12-12).
 mod glow;
+/// The achievements' card on Home: what the NVIDIA engine has recorded, read
+/// only (2026-12-22).
+mod achievements;
+// The Achievements page (2026-12-22): browse them, open one.
+mod page_achievements;
+// The Benchmark page (2026-12-22, after vodka v0.9.0).
+mod page_benchmark;
 /// The window's frame: the top bar, the left panel, the bottom bar and what stands behind
 /// the pages (2026-12-10, the launcher rework).
 mod shell;
@@ -105,9 +89,11 @@ mod skin;
 mod play_menu;
 /// The last session's card on Home, from the engines' own log (2026-12-18).
 mod session;
+/// The guided first setup, in the window's place until it is done (2026-12-22).
+mod setup;
 
 use canvas::Canvas;
-use kit::{Hit, Rect, Tables, Ui};
+use kit::{Hit, Rect, Tables, Tone, Ui};
 
 /// A job is over: its exit code, and what it was.
 pub(super) const DONE: u32 = WM_APP + 1;
@@ -120,6 +106,9 @@ pub(super) const UPDATE_READY: u32 = WM_APP + 3;
 /// in): posted from any thread, the window paints again (2026-12-10, the
 /// launcher rework; `super::pcchecks`, `super::runtimes`, `super::console`).
 pub(super) const REFRESH: u32 = WM_APP + 4;
+/// "Copy diagnostics": the report is put together and waits to be put on the
+/// clipboard ([`copy_report`], 2026-12-22).
+const REPORT_READY: u32 = WM_APP + 5;
 const MOUSE_LEAVE: u32 = 0x2a3;
 const EXE: i32 = 100;
 const EXTRA: i32 = 101;
@@ -229,6 +218,10 @@ enum Page {
     /// Dedicated save and native extension pages in the 1.6 trial.
     Saves,
     Mods,
+    /// The game's achievements (2026-12-22, `page_achievements.rs`).
+    Achievements,
+    /// Measuring the game, and comparing (2026-12-22, `page_benchmark.rs`).
+    Benchmark,
     /// PC Checks (`page_checks.rs`).
     Checks,
     /// Shown as "Components" (`page_runtimes.rs`; the user: "runtimes call
@@ -249,10 +242,10 @@ enum Page {
 impl Page {
     /// The tabs along the top, in their order. Q and E and Ctrl+Tab go
     /// through these. (Components and Console went from here on 2026-12-11.)
-    const TABS: [Page; 5] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Settings];
+    const TABS: [Page; 7] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Settings];
     /// Every page (for the tests and pictures).
     #[cfg(test)]
-    const ALL: [Page; 7] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Runtimes, Page::Settings, Page::Info];
+    const ALL: [Page; 9] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Achievements, Page::Benchmark, Page::Runtimes, Page::Settings, Page::Info];
 
     /// The tab before this one, round the end. (Info is no tab: the window
     /// asks for the page that was open before it.)
@@ -272,6 +265,8 @@ impl Page {
             Page::Home => "launcher.nav.home",
             Page::Saves => "launcher.heading.saves",
             Page::Mods => "launcher.hub.mods",
+            Page::Achievements => "launcher.nav.achievements",
+            Page::Benchmark => "launcher.nav.benchmark",
             Page::Checks => "launcher.nav.checks",
             Page::Settings => "launcher.nav.settings",
             Page::Info => "launcher.nav.info",
@@ -328,9 +323,6 @@ enum Own {
     Do(What),
     /// A text box's frame: the box takes the typing (its control's number).
     Field(i32),
-    /// One of the compile-before-play question's answers (Compile now,
-    /// Play now, Always do this), or [`ASK_EXPLAIN`] for its link.
-    Ask(u8),
 }
 
 /// The Settings page's sub-tabs (2026-12-10, the launcher rework: they were
@@ -393,6 +385,16 @@ enum What {
     Sharpen,
     /// DLSS 5 neural rendering on an RTX card (2026-12-19).
     Neural,
+    /// DLSS 5's eight live controls (2026-12-22, from vodka 10616aa), in
+    /// the order of `choices::NEURAL_ROWS` ([`neural_row`]).
+    NeuralPasses,
+    NeuralStyle,
+    NeuralStrength,
+    NeuralDetail,
+    NeuralLocalTone,
+    NeuralSkinDetail,
+    NeuralAutoMask,
+    NeuralPreset,
     /// The optional components' rows (2026-12-19, the components audit):
     /// Intel XeSS frame generation, Off to 4x, where cmac plays.
     XessFg,
@@ -556,42 +558,15 @@ struct Sample {
     vram: &'static str,
 }
 
-/// The compile-before-play question on the window, and PLAY NOW beside
-/// CANCEL while the pipelines are compiled before play (2026-12-06, the
-/// master plan's S2.2, `super::compile`). Drawn by the launcher itself, in
-/// its look: the system's task dialog, the only one with buttons named as
-/// the plan names them, needs a manifest this executable does not have.
+/// PLAY NOW beside CANCEL while the pipelines are compiled before play
+/// (2026-12-06, the master plan's S2.2, `super::compile`). (The question that
+/// stood here, and its drawing, went on 2026-12-22: it had not been asked
+/// since 2026-12-19, when Play began to prepare everything without asking.)
 #[derive(Default)]
 struct CompileUi {
-    /// The question being asked, with the start it is for.
-    asking: Option<Asking>,
     /// The pipelines are being compiled before play: PLAY NOW is shown.
     first: bool,
-    /// The question shows the four steps in place of its answers (its
-    /// link, H; 2026-12-06, the plan's S2.1).
-    explain: bool,
 }
-
-/// A start waiting for the answer to the compile-before-play question.
-/// (Since 2026-12-19 Play prepares everything without asking, `act`; the
-/// question's drawing and answers stay, tested, until they are taken out.)
-#[cfg_attr(not(test), allow(dead_code))]
-struct Asking {
-    question: compile::Question,
-    choices: Choices,
-    jobs: Vec<Job>,
-    /// The NVIDIA engine's offer to turn on "Always compile pipelines before
-    /// playing" (Turn it on: 0, Not now: 1) in place of the three-answer
-    /// question (2026-12-12, the user: "when using nvidia engine ... when you
-    /// click play if always compile pipelines is off ... prompts you if you
-    /// want it on or not").
-    offer: bool,
-}
-
-/// The number of "What are pipelines? (H)" among the question's regions
-/// ([`Own::Ask`]; its three answers are 0, 1 and 2; 2026-12-06, the plan's
-/// S2.1: the four steps in the launcher itself).
-const ASK_EXPLAIN: usize = 3;
 
 /// The three text boxes' numbers, in the order of [`State::edits`]: the
 /// game's place, the launch overrides, the target frame rate.
@@ -730,6 +705,69 @@ static LAST_BAR_PRESS: Mutex<Option<(std::time::Instant, i32, i32)>> = Mutex::ne
 
 fn origin() -> (i32, i32) {
     (ORIGIN[0].load(Ordering::Relaxed), ORIGIN[1].load(Ordering::Relaxed))
+}
+
+// Interface size (2026-12-22, Settings > Launcher; `comfort::SIZES`, after
+// vodka v0.9.0's `launcher/src/scale.ts`). The launcher is drawn at the
+// system's scale, smaller where the window would not fit the screen
+// ([`fit_dpi`]) and larger where it fills it ([`fill_dpi`]): that is
+// Automatic, and it is as it was. A size of the player's own is that many
+// percent of the system's scale in its place; the window is as large as its
+// layout at that scale, and still never larger than the screen takes.
+
+/// The interface size chosen, in percent; 0 is automatic.
+static SIZE: AtomicU32 = AtomicU32::new(0);
+
+/// The interface size chosen, in percent (0: automatic), for its row.
+fn size_chosen() -> u32 {
+    SIZE.load(Ordering::Relaxed)
+}
+
+/// The size `percent` chosen in Settings; [`fit_size`] gives it to the window.
+fn choose_size(percent: u32) {
+    SIZE.store(percent, Ordering::Relaxed);
+}
+
+/// The scale to draw at where the system's is `system`, at the size chosen:
+/// the system's own at Automatic.
+fn sized(system: u32) -> u32 {
+    let made = (WIDTH as f32, HEIGHT as f32);
+    scaled(system, super::comfort::size_for(SIZE.load(Ordering::Relaxed), made, made))
+}
+
+/// `percent` of the scale `system`; never under the least [`fit_dpi`] gives.
+fn scaled(system: u32, percent: u32) -> u32 {
+    (system.saturating_mul(percent) / 100).max(48)
+}
+
+/// The window at the interface size chosen, where that is not the size it
+/// has: its own layout at the new scale, about the middle it stood at, on
+/// its screen's work area; maximised or full screen, the drawing alone
+/// changes (its size to go back to is held to the new least by
+/// `WM_GETMINMAXINFO`). Called after every change in Settings
+/// (`profiles::act`): nothing happens where the scale is as it was.
+fn fit_size(window: HWND) {
+    // SAFETY: our window; filled descriptions of it and of its monitor.
+    unsafe {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return;
+        }
+        let work = info.rcWork;
+        let normal = fit_dpi(sized(GetDpiForSystem().max(96)), work.right - work.left, work.bottom - work.top);
+        if NORMAL_DPI.swap(normal, Ordering::Relaxed) == normal {
+            return;
+        }
+        let mut r = RECT::default();
+        if !filled() && GetWindowRect(window, &mut r) != 0 {
+            let (w, h) = (WIDTH * normal as i32 / 96, HEIGHT * normal as i32 / 96);
+            let x = ((r.left + r.right - w) / 2).min(work.right - w).max(work.left);
+            let y = ((r.top + r.bottom - h) / 2).min(work.bottom - h).max(work.top);
+            SetWindowPos(window, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    // (A window that had that size already gets no WM_SIZE.)
+    fit_window(window);
 }
 
 /// The layout's size now, in layout units (2026-12-11, the user: "scale
@@ -984,8 +1022,53 @@ pub(super) fn xess_sr_offered(_c: &Choices) -> bool {
     super::addons::installed("xess").is_some()
 }
 
+/// The values of cmac's frame generation row (`What::FramegenLevel`): off,
+/// then the frames shown to each of the game's. 5x and 6x since 2026-12-22,
+/// as LARP More Better v0.8.1 (GPL-3.0-or-later) offers them in its row
+/// (`crates/larp-game/src/settings.rs` `frame_generation`): cmac generates
+/// what the card and its driver give (2x on RTX 40, up to 6x where an RTX 50
+/// driver reports five generated frames) and its F1 row says where that is
+/// fewer than chosen. The place in the list is the frames shown less one.
+const FRAMEGEN_LEVELS: &[&str] = &["Off", "2x", "3x", "4x", "5x", "6x"];
+
+/// Which of DLSS 5's eight controls (`choices::NEURAL_ROWS`) a row is
+/// (2026-12-22); none for any other row.
+fn neural_row(what: What) -> Option<usize> {
+    Some(match what {
+        What::NeuralPasses => 0,
+        What::NeuralStyle => 1,
+        What::NeuralStrength => 2,
+        What::NeuralDetail => 3,
+        What::NeuralLocalTone => 4,
+        What::NeuralSkinDetail => 5,
+        What::NeuralAutoMask => 6,
+        What::NeuralPreset => 7,
+        _ => return None,
+    })
+}
+
+/// The text shown for one of F1's words of DLSS 5's controls (2026-12-22):
+/// the styles, Auto and the switch by name in the display language, the
+/// rest (1x, 75%, A) as they are.
+fn neural_name(word: &'static str) -> &'static str {
+    match word {
+        "natural" => t("menu.choice.natural"),
+        "standard" => t("menu.choice.standard"),
+        "cinematic" => t("menu.choice.cinematic"),
+        "auto" => t("menu.choice.auto"),
+        "on" => t("launcher.value.on"),
+        "off" => t("launcher.value.off"),
+        other => other,
+    }
+}
+
 /// The texts a [`Kind::Step`] goes through, and which is shown.
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
+    // DLSS 5's eight controls (2026-12-22): F1's own values, the default first.
+    if let Some(n) = neural_row(what) {
+        let words = super::choices::NEURAL_ROWS[n].values;
+        return (words.iter().map(|&w| neural_name(w).to_owned()).collect(), c.neural_more[n].min(words.len() - 1));
+    }
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
     match what {
         // Where cmac plays, from native down ([`NV_LADDER`], 2026-12-08, the
@@ -1006,12 +1089,13 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // game's; Reflex; the performance panel (2026-12-08, cmac's).
         // (Cmac on an AMD card's Off or 2x went with CMAC for AMD,
         // 2026-12-11: cmac plays on every card but AMD's.)
+        // (5x and 6x, 2026-12-22: the values LARP More Better v0.8.1 offers.
+        // The row is cmac's alone; the engine generates what the card and its
+        // driver give and its F1 row says where that is fewer.)
         What::FramegenLevel => {
-            // 2026-12-22 (the user: "we only want our frame gen and dlss frame gen"): an AMD
-            // card generates with GDFG, up to 4x, so every card has Off to 4x.
-            let levels: &[&'static str] = &["Off", "2x", "3x", "4x"];
-            let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 };
-            fixed(levels, at.min(levels.len() - 1))
+            // (To 4x on a card without DLSS's frame generation, 2026-12-23.)
+            let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times_in_effect() - 1) } else { 0 };
+            fixed(&FRAMEGEN_LEVELS[..usize::from(c.framegen_times_most())], at)
         }
         // 2026-12-17. Keep existing advanced values until explicitly changed.
         What::Reflex => fixed(&["Off", "On"], usize::from(c.reflex > 0)),
@@ -1050,7 +1134,11 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             }
             (names, c.output.min(OUTPUTS.len() - 1))
         }
-        What::MediumGraphics => fixed(&GRAPHICS.map(|(_, name, _)| name), c.graphics.min(GRAPHICS.len() - 1)),
+        // (LARP More Better's five only where cmac plays, 2026-12-22.)
+        What::MediumGraphics => {
+            let offered = super::more_better::offered(c);
+            fixed(&GRAPHICS.map(|(_, name, _)| name)[..offered], if c.graphics < offered { c.graphics } else { CONSOLE_GRAPHICS })
+        }
         // Levels where cmac plays, Off / On on an AMD card (2026-12-06).
         What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
         // The sort of ray tracing (2026-12-13): a value of F1's the three do
@@ -1085,6 +1173,11 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
 }
 
 fn choose(what: What, at: usize, c: &mut Choices) {
+    // DLSS 5's eight controls (2026-12-22).
+    if let Some(n) = neural_row(what) {
+        c.neural_more[n] = at.min(super::choices::NEURAL_ROWS[n].values.len() - 1);
+        return;
+    }
     match what {
         // (Cmac's order, [`NV_LADDER`], 2026-12-08.)
         What::Fsr => c.fsr = NV_LADDER[at.min(NV_LADDER.len() - 1)],
@@ -1092,8 +1185,9 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::FramegenLevel => {
             c.framegen = at > 0;
             if at > 0 {
-                // (Up to 4x on every card: an AMD card's GDFG goes to 4x, 2026-12-22.)
-                c.framegen_times = (at.min(3) + 1) as u8;
+                // (Up to 6x since 2026-12-22, 4x before: the 2x cap of cmac
+                // on an AMD card went with CMAC for AMD, 2026-12-11.)
+                c.framegen_times = (at + 1).min(usize::from(c.framegen_times_most())) as u8;
             }
         }
         What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
@@ -1113,7 +1207,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         }
         What::FramegenTimes => c.framegen_times = 2 + at.min(2) as u8,
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
-        What::MediumGraphics => c.graphics = at.min(GRAPHICS.len() - 1),
+        What::MediumGraphics => super::more_better::choose(c, at.min(super::more_better::offered(c) - 1)),
         What::RayTracing => {
             c.rt_level = at.min(RT_LEVELS.len() - 1);
             c.ray_tracing = c.rt_level > 0;
@@ -1208,7 +1302,7 @@ pub(super) fn saves_used(window: HWND) {
         return;
     };
     if let Err(e) = keep(&c) {
-        say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
+        ask::tell(window, not_saved_box(&e));
     }
     again(window);
 }
@@ -1325,6 +1419,10 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
         // the add-ons audit, as the other components' rows: without one the
         // engine has nothing to load. Its line says what to install.)
         What::Neural => c.maker == Maker::NvidiaRtx && c.fsr != 0 && c.uses_dlss() && super::cmac::neural_installed(),
+        // DLSS 5's eight controls (2026-12-22): where DLSS 5 can be used, and
+        // with it on (as vodka 10616aa: `catalog::entries` shows them only
+        // then, and they are greyed where DLSS 5's own row is).
+        row if neural_row(row).is_some() => c.neural != 0 && usable(What::Neural, c, has_progress),
         // The optional components' rows (2026-12-19): each with its
         // component installed in Ready Check, on a card it works on, with
         // what it needs on (as `cmac::menu_component_choices` hands them).
@@ -1342,7 +1440,7 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
                 && !super::cmac::this_card_runs_dlss_g()
                 && c.fsr != 0
                 && c.uses_dlss()
-               
+
                 && super::addons::installed("dlss-int8").is_some()
         }
         What::Draw => true,
@@ -1387,6 +1485,13 @@ pub(super) fn found() -> &'static Found {
         Found { line }
     })
 }
+
+/// A play's line in its log: which of Home's choices of the picture it is played with
+/// (2026-12-23, `session::PICTURE`).
+pub(super) fn picture_line(c: &Choices) -> String {
+    format!("{}{}", session::PICTURE, profiles::look_word(c))
+}
+
 /// The Home screen's "Detected hardware" rows: name, value, colour (in the
 /// display language, made when drawn).
 ///
@@ -1416,7 +1521,9 @@ fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
         rows.push((t("launcher.row.cores").into(), tf("launcher.found.cores", &[&cores, &threads]), INK));
     }
     if let Some(ram) = pc.ram {
-        rows.push((t("launcher.row.memory").into(), format!("{} GB", gigabytes(ram)), INK));
+        // (What is fitted since 2026-12-22, `pcchecks::memory_gb`: 32 GB stood here as 31.)
+        let fitted = super::pcchecks::memory_gb(ram, super::pcchecks::fitted_memory_kb());
+        rows.push((t("launcher.row.memory").into(), format!("{fitted} GB"), INK));
     }
     if let Some((w, h, hz)) = screen() {
         let size = if hz > 0 { tf("launcher.found.screen_hz", &[&w, &h, &hz]) } else { format!("{w} \u{d7} {h}") };
@@ -1489,7 +1596,8 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     let framegen = c.framegen && fsr_on;
     // (2x, 3x or 4x: cmac on an AMD card's 2x cap went with CMAC for AMD,
     // 2026-12-11.)
-    let times = c.framegen_times.clamp(2, 4);
+    // (Up to 6x where cmac plays, 2026-12-22: `framegen_times_in_effect`.)
+    let times = c.framegen_times_in_effect();
     rows.push((t("launcher.row.frame_generation").into(), if framegen { tf("launcher.value.framegen_on", &[&times]) } else { t("launcher.value.off").into() }, if framegen { ROSE } else { DIM }));
     let (caps, at) = values(What::Cap, c);
     rows.push((t("launcher.row.frame_cap").into(), caps.get(at).cloned().unwrap_or_default(), INK));
@@ -1554,12 +1662,10 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 }
 
 
-/// The engine the next run plays, as Home says it under the name. (Cmac on
-/// an AMD card's own words, 2026-12-10, went with CMAC for AMD on
-/// 2026-12-11.)
-fn engine_tag(c: &Choices) -> &'static str {
-    let _ = c;
-    t("launcher.engine.nvidia")
+/// The engine, as Home says it under the name: one for every card since
+/// 2026-12-22.
+fn engine_tag() -> &'static str {
+    t("launcher.engine.cmac")
 }
 
 
@@ -1787,20 +1893,13 @@ fn help_text(what: What, cmac: bool) -> String {
     }
 }
 
-/// The four steps shown in the question, or its answers again (the link or
-/// H; 2026-12-06, the plan's S2.1).
-fn explain(window: HWND, show: bool) {
-    with(|s| s.compile.explain = show);
-    again(window);
-}
-
 // (`dlss_ready`, the bottom bar's own look at DLSS's files, went on
 // 2026-12-10, the shell's joins: the chip follows the Components page.)
 
 
 /// The whole window, through the kit (2026-12-10, the launcher rework):
 /// what stands behind, the open page, the top bar with the tabs, the left
-/// panel, the bottom bar, and the compile-before-play question over it all.
+/// panel, the bottom bar, the toasts, and a box over it all (`ask`).
 // (The window itself draws all but the ground since 2026-12-11, `render`:
 // the whole is the pictures' and the tests'.)
 #[cfg(test)]
@@ -1813,6 +1912,12 @@ fn draw(ui: &mut Ui, s: &State) {
 /// from one frame to the next ([`render`], 2026-12-11).
 fn draw_over(ui: &mut Ui, s: &State) {
     s.edits.set([None; 4]);
+    // The first setup stands in the window's place (2026-12-22, `setup`).
+    if setup::open() {
+        setup::draw(ui, s);
+        toasts_over(ui, s);
+        return over_all(ui, s);
+    }
     // The open page slides up 12 units and fades in as it opens. Text has
     // no alpha of its own: a sheet of the ground's colour over the page,
     // thinner and thinner, is the fade.
@@ -1821,7 +1926,9 @@ fn draw_over(ui: &mut Ui, s: &State) {
     let side = (SIDE_W as f32 * ui.anim(panel_key(), if s.panel { 1.0 } else { 0.0 }, PANEL_MS)).round() as i32;
     SIDE_NOW.store(side, Ordering::Relaxed);
     // (The page's area as large as the layout is now: 2026-12-11.)
-    let page = page_area_at(side);
+    // (Less the first setup's quiet offer under Home, 2026-12-22.)
+    let whole_page = page_area_at(side);
+    let page = setup::offer_room(s.page, whole_page);
     let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
     ui.bound(page);
     // The readiness checks, once for this paint: the bottom bar's. (No page
@@ -1833,6 +1940,8 @@ fn draw_over(ui: &mut Ui, s: &State) {
     match s.page {
         Page::Home => page_home::draw(ui, area, &s.choices),
         Page::Saves | Page::Mods => library::draw(ui, area, s),
+        Page::Achievements => page_achievements::draw(ui, area),
+        Page::Benchmark => page_benchmark::draw(ui, area, &s.choices),
         Page::Checks => page_checks::draw(ui, area, &s.choices),
         // (Components fold into Ready Check, 2026-12-18.)
         Page::Runtimes => page_checks::draw(ui, area, &s.choices),
@@ -1841,10 +1950,11 @@ fn draw_over(ui: &mut Ui, s: &State) {
         Page::Settings => settings::draw(ui, area, s),
     }
     ui.unbound();
-    ui.sheet(page, kit::NIGHT, 1.0 - shown);
+    setup::offer(ui, s.page, whole_page);
+    ui.sheet(whole_page, kit::NIGHT, 1.0 - shown);
     // The text boxes are real controls over the painting, which neither
     // slide nor fade: they come once the page is in place.
-    if shown < 1.0 || s.compile.asking.is_some() {
+    if shown < 1.0 {
         s.edits.set([None; 4]);
     }
     shell::top_bar(ui, s, side);
@@ -1852,23 +1962,35 @@ fn draw_over(ui: &mut Ui, s: &State) {
     shell::panel_handle(ui, s, side);
     shell::left_panel(ui, s, side);
     shell::bottom_bar(ui, s, &checks);
+    toasts_over(ui, s);
     // The Play settings menu over it all while it is open (2026-12-18):
     // only its choices answer the mouse and the keys.
-    if play_menu::is_open() && s.compile.asking.is_none() && !hub::modal() {
+    if play_menu::is_open() && !ask::modal() {
         ui.cover();
         play_menu::draw(ui);
     }
-    // Over everything while it is asked (2026-12-06): nothing under it
-    // answers the mouse.
-    if s.compile.asking.is_some() {
-        ui.cover();
-        ask::draw(ui, &s.compile);
+    over_all(ui, s);
+}
+
+/// The toasts over the page, or over the first setup (2026-12-22, `ask`),
+/// under the Play settings menu and a box. A text box under one is a control
+/// of its own that would stand over it: gone meanwhile.
+fn toasts_over(ui: &mut Ui, s: &State) {
+    if let Some(at) = ask::toasts(ui) {
+        let under = |r: &Rect| r[0] < at[0] + at[2] && at[0] < r[0] + r[2] && r[1] < at[1] + at[3] && at[1] < r[1] + r[3];
+        s.edits.set(s.edits.get().map(|r| r.filter(|r| !under(r))));
     }
-    if hub::modal() {
+}
+
+/// What lies over the pages and over the first setup alike: a box, the keys'
+/// ring, the window's edge and the opening's fade.
+fn over_all(ui: &mut Ui, s: &State) {
+    // A box over everything while it is open (2026-12-22, `ask`; it covers
+    // what is under it itself, and fades as it goes).
+    if ask::modal() {
         s.edits.set([None; 4]);
-        ui.cover();
-        hub::dialog(ui);
     }
+    ask::draw(ui, s.progress.as_ref());
     controls::ring(ui);
     // A thin edge around the frameless window.
     ui.c.stroke_round_argb([0, 0, lw() - 1, lh() - 1], 0, 1.0, 0x26ffffff);
@@ -2056,6 +2178,7 @@ static TICK_STEADY: AtomicBool = AtomicBool::new(false);
 fn start_ticking(window: HWND, steady: bool) -> bool {
     let ticker = TICKER.get_or_init(|| {
         let clock = || {
+            before_the_workers();
             loop {
                 while !TICKING.load(Ordering::Acquire) {
                     std::thread::park();
@@ -2089,6 +2212,15 @@ fn start_ticking(window: HWND, steady: bool) -> bool {
         ticker.unpark();
     }
     true
+}
+
+/// Puts this thread (the window's own, or its frame clock's) over the work
+/// that fills every core while the game is prepared (2026-12-23, the owner:
+/// "loading bar still laggy"). Both only draw, a millisecond or two a frame.
+fn before_the_workers() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: this thread's own handle; refused, it stays as it was.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
 }
 
 /// Stops the frame clock: nothing moves any more.
@@ -2195,7 +2327,7 @@ unsafe fn render(target: HDC, w: i32, h: i32, tables: &mut Tables, now: u64, wha
     // (Its time is kept, an eighth of each new one in it, for the frame
     // clock's pace: `frame_period`.)
     let began = std::time::Instant::now();
-    let size = (w, h, DPI.load(Ordering::Relaxed), skin::current());
+    let size = (w, h, DPI.load(Ordering::Relaxed), skin::look());
     let mut made = false;
     FRAMES.with_borrow_mut(|frames| {
         if frames.as_ref().is_none_or(|f| f.size != size) {
@@ -2384,6 +2516,13 @@ fn switch_page(window: HWND, page: Page) {
     if matches!(page, Page::Saves | Page::Mods | Page::Home) {
         library::refresh(&chosen(window));
     }
+    if page == Page::Achievements {
+        achievements::look(window);
+        page_achievements::opened();
+    }
+    if page == Page::Benchmark {
+        super::benchmark::look(window);
+    }
     controls::clear();
     let changed = with(|s| {
         s.page != page && {
@@ -2407,7 +2546,7 @@ fn switch_page(window: HWND, page: Page) {
 /// A page's own goes to its `click` with the number it gave; the window's
 /// own is done here. `right`: the right mouse button.
 fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
-    if hub::modal() && !matches!(hit, Hit::Own(Own::Answer(_) | Own::Thumb("hub.dialog"))) {
+    if ask::modal() && !matches!(hit, Hit::Own(Own::Answer(_) | Own::Thumb(ask::VIEW))) {
         return;
     }
     let own = match hit {
@@ -2415,10 +2554,17 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             if right {
                 return;
             }
+            // (The first setup's own places, and its offer's on Home, 2026-12-22.)
+            if id >= setup::BASE || setup::open() {
+                setup::click(window, id);
+                return again(window);
+            }
             let Some((page, tab, c)) = with(|s| (s.page, s.tab, s.choices.clone())) else { return };
             match page {
                 Page::Home => page_home::click(window, id, &c),
                 Page::Saves | Page::Mods => {}
+                Page::Achievements => page_achievements::click(id),
+                Page::Benchmark => page_benchmark::click(window, id, &c),
                 Page::Checks => page_checks::click(window, id, &c),
                 Page::Runtimes => page_checks::click(window, id, &c),
                 Page::Info => page_info::click(window, id, &c),
@@ -2437,7 +2583,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
     }
     match own {
         Own::Hub(action) => hub::act(window, action),
-        Own::Answer(id) => hub::answer(id),
+        Own::Answer(id) => ask::pressed(window, id),
         Own::SubTab(tab) => {
             // 2026-12-17. Home's shader shortcut opens the Advanced pane.
             if with(|s| s.page != Page::Settings).unwrap_or(false) {
@@ -2499,13 +2645,6 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         Own::Field(id) => unsafe {
             SetFocus(GetDlgItem(window, id));
         },
-        // The compile-before-play question: its link shows the four steps
-        // or the answers again (S2.1, 2026-12-06); a button answers it.
-        Own::Ask(n) if usize::from(n) == ASK_EXPLAIN => {
-            let showing = with(|s| s.compile.explain).unwrap_or(false);
-            explain(window, !showing);
-        }
-        Own::Ask(n) => answer(window, usize::from(n)),
         Own::Nav(page) => switch_page(window, page),
         // SAFETY: our own window.
         Own::Minimize => unsafe {
@@ -2516,6 +2655,17 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         Own::Close => unsafe {
             PostMessageW(window, WM_CLOSE, 0, 0);
         },
+        // STOP stands there while the game runs (2026-12-22): none of PLAY's
+        // own questions come before its own.
+        Own::Play if PLAYING.load(Ordering::Acquire) => stop_pressed(window),
+        // (A scene flight, whose game is the tool's: STOP stands there too,
+        // and on the Benchmark page the button starts what is set up there,
+        // 2026-12-23.)
+        Own::Play if super::benchmark::running().is_some() => super::benchmark::stop(),
+        Own::Play if with(|s| shell::measures(s)).unwrap_or(false) => {
+            let c = chosen(window);
+            page_benchmark::begin(window, &c);
+        }
         Own::Play => {
             if with(|s| usable(What::Play, &s.choices, s.progress.is_some())).unwrap_or(false) {
                 play_menu::forget();
@@ -2541,10 +2691,12 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         // PLAY NOW while the pipelines are compiled before play (2026-12-06,
         // the plan's S2.2): the compile is ended, the game starts.
         Own::PlayNow => {
+            // (Toasts since 2026-12-22: the job's bar stands where a status
+            // line would be, so neither answer was ever seen.)
             if play_now() {
-                status(window, "Starting the game now: the pipelines left are made as it goes.");
+                ask::toast_about(window, "job", Tone::Accent, t("launcher.pop.toast.now"));
             } else {
-                status(window, "PLAY NOW waits: the pipelines left would not fit in this PC's memory in the game yet.");
+                ask::toast_about(window, "job", Tone::Warn, t("launcher.pop.toast.now_waits"));
             }
         }
 
@@ -2645,12 +2797,6 @@ pub(super) fn cache_updated(window: HWND, health: CacheHealth) {
     again(window);
 }
 
-/// What Translate says on cmac's engine (2026-12-08): it has nothing to do.
-fn cmac_translates() -> &'static str {
-    "Nothing to translate on the CMAC Engine: it translates the game's shaders itself as the game asks for them, \
-     and keeps them. Warm Used makes its pipelines ahead."
-}
-
 /// Cmac's listed pipelines when the cache line has them all made (the
 /// probe's `cmac::cache_health`), else `None` (2026-12-08).
 fn cmac_all_made() -> Option<String> {
@@ -2669,16 +2815,33 @@ fn refresh_cache(window: HWND) {
     again(window);
     let c = chosen(window);
     // 2026-12-17. Reuse discovery while the player reviews Ready Check.
-    if !cfg!(test) && whole(Path::new(&c.exe)) {
+    // (Not before the first setup has told what it is and asked, 2026-12-22.)
+    if !cfg!(test) && whole(Path::new(&c.exe)) && !setup::holds() {
         super::cmac::prepare_early(window, &c);
     }
     *EXTRA_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = c.extra.clone();
     probe_cache(window, c);
 }
 
+/// `text` said in a box, from any thread (2026-12-17). Its first short
+/// paragraph is the box's title; a caller with more to say than one text
+/// makes its own (`ask::Popup`, 2026-12-22). (Every caller of this tree does:
+/// it stays for those that come with other work.)
+#[allow(dead_code)]
 pub(super) fn say(window: HWND, text: &str) {
-    // 2026-12-17. Route worker errors to the same themed UI thread.
-    hub::say(window, text);
+    ask::tell(window, ask::Popup::plain(text).ok(t("launcher.pop.close")));
+}
+
+/// `title` did not work, for the launcher's other modules (2026-12-22): the
+/// reason under it, what led to it under Details. From any thread.
+pub(super) fn say_failed(window: HWND, title: &str, e: &anyhow::Error) {
+    ask::tell(window, ask::failed(title, e));
+}
+
+/// What needs no answer, for the launcher's other modules (2026-12-22):
+/// `text` for a few seconds at the bottom right. From any thread.
+pub(super) fn toast(window: HWND, text: &str) {
+    ask::toast(window, Tone::Accent, text);
 }
 
 /// What was answered to a question of the player's ([`doctor`]'s findings
@@ -2711,41 +2874,26 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
     // A drive with under 20 GB free: Play waits until it is fixed, whatever
     // was answered before (Round 5 R5-1.3, 2026-12-07).
     if doctor::blocking(&found) {
-        status(window, "Play waits: free space on the drive first.");
-        say(window, &format!("The game cannot start yet:\n\n{}\n\nPlay again once this is fixed.", doctor::message(&found)));
+        ask::tell(window, cannot_box(&found));
         return None;
     }
     let keys = doctor::keys(&found);
     let declined = home().ok().and_then(|h| std::fs::read_to_string(h.join(DECLINED)).ok()).unwrap_or_default();
     if declined.trim() == keys {
-        status(window, "Playing as set (the launcher's fixes were declined).");
         return Some(c);
     }
     // Findings the launcher can fix (a choice), or only tell (a card the game
-    // cannot run on, missing game files): Yes/No/Cancel, or OK/Cancel.
+    // cannot run on, missing game files).
     let fixable = fixed != c;
-    let text = if fixable {
-        format!(
-            "Before the game starts, these will not work well on this PC:\n\n{}\n\n\
-             Yes: fix them and play.\nNo: play as set (not asked again for these).\nCancel: go back.",
-            doctor::message(&found)
-        )
-    } else {
-        format!(
-            "Before the game starts:\n\n{}\n\nOK: start it anyway (not asked again for these).\nCancel: go back.",
-            doctor::message(&found)
-        )
-    };
-    let buttons = if fixable { MB_YESNOCANCEL } else { MB_OKCANCEL };
-    let answer = hub::question(window, &text, buttons);
-    let answer = if !fixable && answer == IDOK { IDNO } else { answer };
+    let answer = ask::ask(window, if fixable { fix_first_box(&found) } else { warn_first_box(&found) });
     match answer {
         IDYES => {
             show(window, fixed.clone());
-            status(window, "Fixed; starting the game.");
+            ask::toast(window, Tone::Good, t("launcher.pop.toast.fixed"));
             Some(fixed)
         }
-        IDNO => {
+        // (As it is, or started although only told: not asked again.)
+        IDNO | IDOK => {
             if let Result::Ok(h) = home() {
                 let _ = std::fs::create_dir_all(&h);
                 let _ = std::fs::write(h.join(DECLINED), &keys);
@@ -2754,6 +2902,35 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
         }
         _ => None,
     }
+}
+
+/// `found` in a box, a line each: what it is and what to do about it.
+fn with_findings(popup: ask::Popup, found: &[doctor::Finding]) -> ask::Popup {
+    found.iter().fold(popup, |p, f| p.line(f.issue.as_str(), f.fix.as_str()))
+}
+
+/// Play waits until this is put right (`doctor::blocking`).
+fn cannot_box(found: &[doctor::Finding]) -> ask::Popup {
+    with_findings(ask::Popup::warning(t("launcher.pop.cannot.title")), found).note(t("launcher.pop.cannot.note")).ok(t("launcher.pop.close"))
+}
+
+/// The launcher can put this right itself: fixed and played (Yes), played as
+/// it is and not asked again (No, which is Enter), or back.
+fn fix_first_box(found: &[doctor::Finding]) -> ask::Popup {
+    with_findings(ask::Popup::warning(t("launcher.pop.checked.title")).text(t("launcher.pop.checked.text")), found)
+        .note(t("launcher.pop.checked.note"))
+        .yes(t("launcher.pop.checked.fix"))
+        .no(t("launcher.pop.checked.as_is"))
+        .cancel(t("launcher.pop.back"))
+}
+
+/// The launcher can only say this: started anyway and not asked again, or
+/// back (which is Enter).
+fn warn_first_box(found: &[doctor::Finding]) -> ask::Popup {
+    with_findings(ask::Popup::warning(t("launcher.pop.warn.title")).text(t("launcher.pop.warn.text")), found)
+        .note(t("launcher.pop.warn.note"))
+        .go_on(t("launcher.pop.warn.go"))
+        .cancel(t("launcher.pop.back"))
 }
 
 /// After a run that ended badly: what its output says went wrong and how to
@@ -2770,32 +2947,46 @@ fn explain_failure(window: HWND, code: u32) -> bool {
     let crash_log = super::crash::recent_crash_tail(&h, std::time::SystemTime::now()).unwrap_or_default();
     let text = format!("{output}\n{crash_log}");
     let found = doctor::explain(&text, Some(code));
-    if found.as_ref().is_none_or(|f| super::crash::general(f.key))
+    let (issue, fix, likely) = if found.as_ref().is_none_or(|f| super::crash::general(f.key))
         && let Some(cause) = super::crash::cause_of(code, &text, Maker::of_this_pc())
     {
-        status(window, &tf("launcher.crash.status", &[&t(cause.issue)]));
-        told(window, &tf("launcher.crash.box", &[&t(cause.issue), &t(cause.fix)]));
-        return true;
-    }
-    match found {
-        Some(f) => {
-            status(window, &format!("Stopped: {}", f.issue));
-            told(window, &format!("{}\n\nFix: {}", f.issue, f.fix));
-            true
-        }
-        None => false,
-    }
-}
-
-/// What went wrong in a run, said in a box and written in red under the
-/// run's last lines on the Console page, which stays there after the box
-/// is closed (2026-12-10, the shell's joins).
-fn told(window: HWND, text: &str) {
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        (t(cause.issue).to_owned(), t(cause.fix).to_owned(), true)
+    } else if let Some(f) = found {
+        (f.issue, f.fix, false)
+    } else {
+        return false;
+    };
+    status(window, &tf("launcher.crash.status", &[&issue]));
+    // In red under the run's last lines on the Console page too, where it
+    // stays after the box is closed (2026-12-10, the shell's joins).
+    for line in issue.lines().chain(fix.lines()).filter(|l| !l.trim().is_empty()) {
         super::console::note(super::console::Level::Error, line);
     }
-    say(window, text);
+    ask::tell(window, crash_box(code, &issue, &fix, likely, &text));
+    true
 }
+
+/// The game ended by itself: what happened (`likely`: told from its exit
+/// code alone), what to do, and the exit code with the end of its log under
+/// Details. "Make a bug report" (2026-12-22) makes the zip Settings > Console
+/// > Bug report makes, for the run that just ended (`ask::tell`).
+///
+/// "Copy diagnostics" beside it puts the short text for a chat on the
+/// clipboard, names and folders hidden ([`copy_report`]).
+fn crash_box(code: u32, issue: &str, fix: &str, likely: bool, log: &str) -> ask::Popup {
+    let popup = ask::Popup::trouble(t("launcher.pop.crash.title"));
+    let popup = if likely { popup.line(t("launcher.pop.crash.likely"), issue) } else { popup.text(issue) };
+    let mut lines: Vec<&str> = log.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).rev().take(LAST_LINES).collect();
+    lines.reverse();
+    let mut details = tf("launcher.pop.crash.code", &[&format!("{code:#010X}")]);
+    if !lines.is_empty() {
+        details = format!("{details}\n\n{}\n{}", t("launcher.pop.crash.log"), lines.join("\n"));
+    }
+    popup.line(t("launcher.pop.crash.fix"), fix).details(details).report().copy_report().ok(t("launcher.pop.close"))
+}
+
+/// How many of a log's last lines are under the crash box's Details.
+const LAST_LINES: usize = 14;
 
 fn hide(window: HWND) {
     // SAFETY: our window.
@@ -2825,7 +3016,10 @@ pub(super) fn playing(window: HWND, pid: u32) {
     super::music::listen(pid);
     // (2026-12-08: the launcher no longer closes with the game; see
     // `closes_with_the_game`.)
-    status(window, "The game is running. The launcher stays open after you close the game.");
+    // (2026-12-22. A box that asked about the preparing has nothing left to ask.)
+    // SAFETY: a message to our window (gone: not delivered).
+    unsafe { PostMessageW(window, ask::WAKE, 1, 0) };
+    status(window, t("launcher.pop.status.running"));
 }
 
 /// Whether the launcher closes when a run of `job` ends with `code`, the
@@ -2840,29 +3034,32 @@ fn closes_with_the_game(_was_playing: bool, _play: bool, _code: u32) -> bool {
     false
 }
 
-/// Yes or No to `text` (2026-12-10, the updater's questions).
-fn yes(window: HWND, text: &str) -> bool {
-    hub::question(window, text, MB_YESNO) == IDYES
-}
+/// The player pressed Check for updates and has not been answered yet.
+static UPDATE_ASKED: AtomicBool = AtomicBool::new(false);
 
 /// An update check is done (`UPDATE_CHECKED`; 2026-12-10, from vodka (skuza-oss/vodka,
 /// GPL-3.0-or-later) dd127ce, skuza). A newer release is offered with a
-/// Yes/No question, never installed without it; while the game or a job
-/// runs it is only said. Up to date or not reachable (the repository is
-/// private for now: GitHub answers 404) is only said, calmly, with no box:
-/// at the start only in place of "Ready.".
+/// question, never installed without it; while the game or a job runs it is
+/// only said. Up to date or not reachable is only said, calmly, where the
+/// player asked (2026-12-22: at the start "Couldn't check for updates" stood
+/// in place of "Ready.", about something nobody had asked for).
 // (Since 2026-12-18, the launcher revamp, Home's updater shows what was
 // found, from vodka's updater card: a newer release is offered there with
 // Install, and only Install asks the question with its notes; nothing
 // opens a box by itself at the start or every six hours any more.)
 fn update_checked(window: HWND, asked: bool) {
     use super::update::Seen;
+    // (Asked while the launcher's own check ran, which starts no second one:
+    // that one's answer is the player's too.)
+    let asked = UPDATE_ASKED.swap(false, Ordering::Relaxed) || asked;
     match super::update::seen() {
-        Seen::Newer(release) => status(window, &tf("launcher.update.later", &[&release.version])),
-        Seen::UpToDate if asked => status(window, &tf("launcher.update.up_to_date", &[&version()])),
-        Seen::Failed if asked || with(|s| s.status == t("launcher.status.ready")).unwrap_or(false) => {
-            status(window, t("launcher.update.failed"));
+        Seen::Newer(release) => {
+            // (A state that lasts: it stays in the bottom bar and on Home.)
+            status(window, &tf("launcher.update.later", &[&release.version]));
+            ask::toast_gone(window, "update");
         }
+        Seen::UpToDate if asked => ask::toast_about(window, "update", Tone::Good, &tf("launcher.update.up_to_date", &[&version()])),
+        Seen::Failed if asked => ask::toast_about(window, "update", Tone::Warn, t("launcher.update.failed")),
         _ => {}
     }
     again(window);
@@ -2876,24 +3073,38 @@ fn install_update(window: HWND) {
     use super::update::Seen;
     let Seen::Newer(release) = super::update::seen() else { return };
     if BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) {
-        return status(window, &tf("launcher.update.later", &[&release.version]));
+        return ask::toast_about(window, "update", Tone::Warn, t("launcher.pop.toast.update_busy"));
     }
     if !release.checkable() {
-        if yes(window, &tf("launcher.update.unverified", &[&release.version])) && !release.page.is_empty() {
+        if ask::yes(window, update_page_box(&release.version)) && !release.page.is_empty() {
             open_link(window, &release.page);
         }
         return;
     }
-    // 2026-12-17. Keep release notes in the same scrollable consent card.
-    let mut question = tf("launcher.update.ask", &[&release.version, &version()]);
-    if let Some(notes) = super::update::release_notes() {
-        question.push_str("\n\n");
-        question.push_str(&notes);
-    }
-    if yes(window, &question) {
+    if ask::yes(window, update_box(&release.version, super::update::release_notes().as_deref())) {
         super::update::install_soon(window, release);
     }
     again(window);
+}
+
+/// The new release offered, with what is new in it (2026-12-17: in the same
+/// box, which scrolls).
+fn update_box(version_new: &str, notes: Option<&str>) -> ask::Popup {
+    let text = format!("{}\n\n{}", tf("launcher.pop.update.text", &[&version()]), t("launcher.pop.update.note"));
+    let popup = ask::Popup::question(tf("launcher.pop.update.title", &[&version_new])).icon(kit::Icon::Sync).text(text);
+    let popup = match notes.map(str::trim).filter(|notes| !notes.is_empty()) {
+        Some(notes) => popup.line(t("launcher.pop.update.news"), notes),
+        None => popup,
+    };
+    popup.yes(t("launcher.pop.update.go")).cancel(t("launcher.pop.later"))
+}
+
+/// A release without a checksum list is only offered as its page.
+fn update_page_box(version_new: &str) -> ask::Popup {
+    ask::Popup::question(tf("launcher.pop.update.page_title", &[&version_new]))
+        .text(t("launcher.pop.update.page_text"))
+        .yes(t("launcher.pop.update.page_go"))
+        .cancel(t("launcher.pop.later"))
 }
 
 /// The new launcher is in place (`UPDATE_READY`, or Restart now on Home's
@@ -2907,10 +3118,122 @@ fn restart_for_update(window: HWND) {
     status(window, t("launcher.update.restarting"));
     if let Err(e) = super::update::restart() {
         // (It stays ready: Restart now tries again.)
-        return say(window, &tf("launcher.update.restart_failed", &[&format!("{e:#}")]));
+        status(window, t("launcher.status.ready"));
+        let popup = ask::Popup::trouble(t("launcher.pop.update.not_restarted")).text(t("launcher.pop.update.not_restarted_text"));
+        return ask::tell(window, popup.details(format!("{e:#}")).ok(t("launcher.pop.close")));
     }
     // SAFETY: our window.
     unsafe { DestroyWindow(window) };
+}
+
+/// Settings > Launcher > Earlier version (2026-12-22; `update::history`, from
+/// vodka v0.9.0's updater history): a way back where an update turned out
+/// worse on somebody's PC. The versions that can be put back are asked of
+/// GitHub (a toast says so, and [`earlier_listed`] goes on when they
+/// are here), then offered one at a time, the newest first, each with its
+/// notes and the question ([`earlier_offered`]). Nothing is installed
+/// without the player's Install in that box. Not while the game or a job
+/// runs, or an update is put in place.
+pub(super) fn earlier_pressed(window: HWND) {
+    use super::update::history::{self, Earlier};
+    if !updates_live() {
+        return;
+    }
+    if BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) || super::update::installing() {
+        return earlier_said(window, Tone::Warn, "launcher.update.earlier.waits");
+    }
+    match history::earlier() {
+        Earlier::Known(list) => earlier_offered(window, &list),
+        Earlier::Looking => earlier_said(window, Tone::Busy, "launcher.update.earlier.looking"),
+        // (Not asked yet, or not reached the last time: asked now.)
+        Earlier::NotAsked | Earlier::Failed => {
+            EARLIER_ASKED.store(true, Ordering::Release);
+            earlier_said(window, Tone::Busy, "launcher.update.earlier.looking");
+            history::look(window);
+        }
+    }
+}
+
+/// What is said of the earlier versions, each in the last one's place (a
+/// toast: the bottom line is a job's bar while one runs).
+fn earlier_said(window: HWND, tone: Tone, key: &'static str) {
+    ask::toast_about(window, "earlier", tone, t(key));
+}
+
+/// The player pressed Earlier version and waits for the list.
+static EARLIER_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// `REFRESH`: where the player waits for the earlier versions and they are
+/// here (or could not be listed), the first is offered (or that is said).
+/// With another box open, or a game or a job started meanwhile, it is only
+/// said that they are listed: the button offers them then.
+fn earlier_listed(window: HWND) {
+    use super::update::history::{self, Earlier};
+    if !EARLIER_ASKED.load(Ordering::Acquire) {
+        return;
+    }
+    let found = history::earlier();
+    if matches!(found, Earlier::Looking | Earlier::NotAsked) {
+        return;
+    }
+    EARLIER_ASKED.store(false, Ordering::Release);
+    match found {
+        Earlier::Known(list) if list.is_empty() => earlier_said(window, Tone::Accent, "launcher.update.earlier.none"),
+        Earlier::Known(_) if ask::modal() || BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) => earlier_said(window, Tone::Good, "launcher.update.earlier.listed"),
+        Earlier::Known(list) => {
+            ask::toast_gone(window, "earlier");
+            earlier_offered(window, &list);
+        }
+        _ => earlier_said(window, Tone::Warn, "launcher.update.earlier.failed"),
+    }
+}
+
+/// The box for the earlier version `version`, the `at`-th of `of` (from 0):
+/// the question with its number, what going back means, its `notes` as an
+/// update's box shows an update's (under "In this version": they are not
+/// news), and which of how many it is. Install;
+/// Another version where there is more than one, which is Enter's; and the
+/// way back, which is Enter's where there is one alone. Never Install.
+fn earlier_box(version: &str, notes: &str, at: usize, of: usize) -> ask::Popup {
+    let popup = ask::Popup::question(tf("launcher.pop.earlier.title", &[&version])).icon(kit::Icon::Sync).text(t("launcher.pop.earlier.text"));
+    let popup = match notes.trim() {
+        "" => popup,
+        notes => popup.line(t("launcher.pop.earlier.notes"), notes),
+    };
+    let popup = popup.yes(t("launcher.pop.earlier.go"));
+    if of > 1 {
+        popup.note(tf("launcher.pop.earlier.place", &[&(at + 1), &of])).no(t("launcher.pop.earlier.other")).cancel(t("launcher.pop.cancel"))
+    } else {
+        popup.cancel(t("launcher.pop.cancel"))
+    }
+}
+
+/// The earlier versions `list` (newest first), offered one at a time until
+/// one is installed or the box is left. Install puts it in place as an
+/// update is (`history::install_soon`: downloaded from GitHub, checked, this
+/// launcher kept beside it as `.old`, the settings files copied first), and
+/// the launcher starts again as that version (`UPDATE_READY`).
+fn earlier_offered(window: HWND, list: &[super::update::Release]) {
+    if list.is_empty() {
+        return earlier_said(window, Tone::Accent, "launcher.update.earlier.none");
+    }
+    let mut at = 0;
+    loop {
+        // (Where another box is open the answer is the way back at once,
+        // `ask::ask`: this never turns round and round.)
+        match ask::ask(window, earlier_box(&list[at].version, list[at].notes(), at, list.len())) {
+            IDNO => at = (at + 1) % list.len(),
+            IDYES => {
+                // (Something may have started while the box stood.)
+                if BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) || super::update::installing() {
+                    return earlier_said(window, Tone::Warn, "launcher.update.earlier.waits");
+                }
+                super::update::history::install_soon(window, list[at].clone());
+                return again(window);
+            }
+            _ => return,
+        }
+    }
 }
 
 /// The button on Home's updater (2026-12-18): Check for updates, Check
@@ -2927,9 +3250,10 @@ fn update_pressed(window: HWND) {
 
 /// The update was not put in place (2026-12-10): said, and nothing changed.
 pub(super) fn update_failed(window: HWND, why: &str) {
-    let said = tf("launcher.update.install_failed", &[&why]);
-    status(window, &said);
-    say(window, &said);
+    // (The bottom bar counted the download: nothing is on its way any more.)
+    status(window, t("launcher.status.ready"));
+    let popup = ask::Popup::trouble(t("launcher.pop.update.not_installed")).text(t("launcher.pop.update.not_installed_text"));
+    ask::tell(window, popup.details(why).ok(t("launcher.pop.close")));
 }
 
 pub(super) fn done(window: HWND, code: u32, job: Job) {
@@ -2980,13 +3304,87 @@ fn pick_file(window: HWND, filter: &str, title: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&file[..n]))
 }
 
+/// What a folder picked for the game holds (2026-12-22, [`browse`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Picked {
+    /// The whole game (`super::whole`): its executable.
+    Game(std::path::PathBuf),
+    /// A PC game's package (`super::for_pc_only`), which is never the game.
+    PcGame,
+    /// No game the launcher can tell.
+    Nothing,
+}
+
+/// What `folder` holds: the whole game in it, or in a folder straight under
+/// it (the folder a package was extracted to, picked in place of the one its
+/// files are in), by the manifest alone, as [`super::game_to_play`] tells one.
+fn picked_game(folder: &Path) -> Picked {
+    let mut under: Vec<std::path::PathBuf> =
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    under.sort();
+    if let Some(game) = super::game_in(folder).or_else(|| under.iter().find_map(|dir| super::game_in(dir))) {
+        Picked::Game(game)
+    // (The manifest as the start itself finds it, 2026-12-22: also where an
+    // editor or a download named it `MicrosoftGame.config.txt`.)
+    } else if super::manifest_bytes(folder).is_some_and(|bytes| super::for_pc_only(&super::manifest_text(&bytes))) {
+        Picked::PcGame
+    } else {
+        Picked::Nothing
+    }
+}
+
+/// The folder picked is the PC game's ([`Picked::PcGame`]).
+fn pc_game_box(folder: &str) -> ask::Popup {
+    ask::Popup::warning(t("launcher.pop.pick.pc_title")).text(t("launcher.pop.pick.pc_text")).place(folder).ok(t("launcher.pop.close"))
+}
+
+/// No game the launcher can tell is in the folder picked: its program can be
+/// picked by hand.
+fn no_game_box(folder: &str) -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.pick.none_title"))
+        .text(t("launcher.pop.pick.none_text"))
+        .place(folder)
+        .yes(t("launcher.pop.pick.none_go"))
+        .cancel(t("launcher.pop.cancel"))
+}
+
+/// The game is not where it was: its folder can be chosen there and then.
+fn game_gone_box() -> ask::Popup {
+    ask::Popup::warning(t("launcher.pop.game.title")).text(t("launcher.pop.game.text")).yes(t("launcher.pop.game.go")).cancel(t("launcher.pop.close"))
+}
+
 fn browse(window: HWND) {
-    // Any program: the game's file name is not written in the repository
-    // (2026-12-06); the launcher checks the one picked against the
-    // package's manifest beside it. In the display language since the
-    // Mudskipper(1) merge (2026-12-06).
-    let filter = format!("{}\0*.exe\0", tf("launcher.pick.game", &[&TITLE]));
-    let Some(picked) = pick_file(window, &filter, t("launcher.pick.game_title")) else { return };
+    // 2026-12-22. The game's folder is asked for, as the README and Home's
+    // card say, and looked at there and then ([`picked_game`]). Until now
+    // the dialog asked for an `.exe`: a new player had to know which of a
+    // folder's programs the game is, any program at all was taken as "Game
+    // chosen", and a wrong one was refused only at Play. A folder that is
+    // not the game's is told at once and nothing is changed; the program
+    // can still be picked by hand, for a folder whose manifest is missing.
+    let Some(folder) = pick_folder(window, t("launcher.pick.game_title")) else { return };
+    let picked = match picked_game(Path::new(&folder)) {
+        Picked::Game(game) => game.to_string_lossy().into_owned(),
+        Picked::PcGame => return ask::tell(window, pc_game_box(&folder)),
+        Picked::Nothing => {
+            if !ask::yes(window, no_game_box(&folder)) {
+                return;
+            }
+            // Any program: the game's file name is not written in the repository
+            // (2026-12-06); the launcher checks the one picked against the
+            // package's manifest beside it. In the display language since the
+            // Mudskipper(1) merge (2026-12-06).
+            let filter = format!("{}\0*.exe\0", tf("launcher.pick.game", &[&TITLE]));
+            let Some(picked) = pick_file(window, &filter, t("launcher.pick.game_title")) else { return };
+            picked
+        }
+    };
+    take_game(window, picked);
+}
+
+/// The game at `picked` is the one from now on: shown, and everything that
+/// depends on it looked at again. (Out of [`browse`] for the first setup too,
+/// 2026-12-22.)
+fn take_game(window: HWND, picked: String) {
     set_text(window, EXE, &picked);
     with(|s| {
         s.choices.exe = picked;
@@ -3008,8 +3406,8 @@ fn browse(window: HWND) {
 static GAME_LOOKED: Mutex<String> = Mutex::new(String::new());
 
 
-/// Opens the logs folder (`%LOCALAPPDATA%\mudskipper\logs`) and puts its
-/// path in the status line; says the path where it cannot be opened.
+/// Opens the logs folder (`%LOCALAPPDATA%\mudskipper\logs`); says its path
+/// where it cannot be opened (its window says it where it was, 2026-12-22).
 /// Before 2026-12-06 it started `explorer.exe` by name and said nothing when
 /// that failed, so on some friends' PCs the button did nothing ("should open
 /// the logs folder on any pc"). Now the Windows shell opens the folder as a
@@ -3025,8 +3423,19 @@ fn open_link(window: HWND, url: &str) {
         ShellExecuteW(window, wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL) as isize
     };
     if shell <= 32 {
-        status(window, &format!("Open {url} in your browser."));
+        ask::tell(window, link_box(url));
     }
+}
+
+/// A page the browser did not open: its address to copy.
+fn link_box(url: &str) -> ask::Popup {
+    ask::Popup::trouble(t("launcher.pop.link.title")).text(t("launcher.pop.link.text")).place(url).ok(t("launcher.pop.close"))
+}
+
+/// A folder File Explorer did not open: its path to copy.
+fn folder_box(folder: &Path) -> ask::Popup {
+    let path = folder.to_string_lossy().replace('/', "\\");
+    ask::Popup::trouble(t("launcher.pop.folder.title")).text(t("launcher.pop.folder.text")).place(path).ok(t("launcher.pop.close"))
 }
 
 /// Opens `folder` in File Explorer: the Windows shell opens it as a
@@ -3054,18 +3463,13 @@ fn open_folder(window: HWND, folder: &Path) -> bool {
 
 fn open_logs(window: HWND) {
     let Result::Ok(home) = home() else {
-        return say(window, "The logs folder could not be found: Windows does not say where this user's app data is (LOCALAPPDATA).");
+        let popup = ask::Popup::trouble(t("launcher.pop.logs.title")).text(t("launcher.pop.logs.text"));
+        return ask::tell(window, popup.ok(t("launcher.pop.close")));
     };
     let logs = home.join("logs");
     let _ = std::fs::create_dir_all(&logs);
-    let text = logs.to_string_lossy().replace('/', "\\");
-    if open_folder(window, &logs) {
-        status(window, &format!("Logs: {text}"));
-    } else {
-        say(
-            window,
-            &format!("The logs folder could not be opened. It is:\n\n{text}\n\nPaste that into the address bar of a File Explorer window."),
-        );
+    if !open_folder(window, &logs) {
+        ask::tell(window, folder_box(&logs));
     }
 }
 
@@ -3088,18 +3492,25 @@ fn bug_report_due(last: Option<std::time::Instant>, now: std::time::Instant) -> 
     last.is_none_or(|at| now.saturating_duration_since(at) >= BUG_REPORT_AGAIN_AFTER)
 }
 
+/// The bug report made, where File Explorer did not show it: its path.
+fn report_box(path: &str) -> ask::Popup {
+    ask::Popup::info(t("launcher.pop.report.title")).text(t("launcher.pop.report.text")).place(path).ok(t("launcher.pop.close"))
+}
+
 fn bug_report(window: HWND) {
     {
         let mut last = BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         if !bug_report_due(*last, now) {
             // The one made already is the report (R5-1.7, 2026-12-07).
-            status(window, "A bug report was made less than a minute ago; send that one.");
+            ask::toast_about(window, "report", Tone::Warn, t("launcher.pop.toast.report_soon"));
             return;
         }
         *last = Some(now);
     }
-    status(window, "Making the bug report...");
+    // (Toasts since 2026-12-22: the status line had a path of 100 letters in
+    // it, cut off, and nothing at all while a job's bar stood there.)
+    ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report"));
     let target = window as usize;
     std::thread::spawn(move || {
         let window = target as HWND;
@@ -3122,15 +3533,134 @@ fn bug_report(window: HWND) {
                     use std::os::windows::process::CommandExt;
                     std::process::Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn().is_ok()
                 };
-                let place = if shown { "shown in File Explorer" } else { "it is" };
-                status(window, &format!("Bug report ready ({place}): {path}. Send it with a line on what happened and after how long."));
+                if shown {
+                    ask::toast_about(window, "report", Tone::Good, t("launcher.pop.toast.report_ready"));
+                } else {
+                    ask::toast_gone(window, "report");
+                    ask::tell(window, report_box(&path));
+                }
             }
-            Err(e) => status(window, &format!("The bug report could not be made: {e:#}")),
+            Err(e) => {
+                ask::toast_gone(window, "report");
+                ask::tell(window, ask::failed(t("launcher.pop.failed.report"), &e));
+            }
         }
     });
 }
 
+/// "Copy diagnostics" (2026-12-22, from vodka v0.9.0's; `super::diagnostics`):
+/// one text that says what a helper asks first (the version, the PC, the
+/// choices `c`, the last failure, the console's last lines), with names,
+/// folders and addresses hidden, on the clipboard for the player to paste.
+/// Nothing is sent anywhere.
+///
+/// It is put together off the window's thread (it reads logs and asks
+/// Windows) and handed back to it with [`REPORT_READY`]: the clipboard is the
+/// window's own thread's ([`report_ready`]).
+fn copy_report(window: HWND, c: &Choices) {
+    // (One at a time: a second press while it is made is the same report.)
+    if REPORT_MAKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    ask::toast_about(window, "diagnostics", Tone::Busy, t("launcher.status.report_making"));
+    let (target, c) = (window as usize, c.clone());
+    std::thread::spawn(move || {
+        let text = super::diagnostics::report(&c);
+        *REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+        // SAFETY: a message to our window (gone: not delivered).
+        unsafe { PostMessageW(target as HWND, REPORT_READY, 0, 0) };
+    });
+}
+
+/// A report is being put together ([`copy_report`]).
+static REPORT_MAKING: AtomicBool = AtomicBool::new(false);
+/// The report that is ready, until the window's thread has taken it.
+static REPORT: Mutex<Option<String>> = Mutex::new(None);
+
+/// [`REPORT_READY`]: the report is put on the clipboard, and a toast says so
+/// (or that the clipboard would not take it, as the Console's Copy says it).
+fn report_ready(window: HWND) {
+    let text = REPORT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    REPORT_MAKING.store(false, Ordering::Release);
+    let Some(text) = text else { return };
+    // Another program may hold the clipboard for a moment (a clipboard
+    // manager reading the last copy): a few tries, a tenth of a second in all.
+    let put = (0..5).any(|n| {
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        kit::copy_text(window, &text)
+    });
+    let (tone, said) = if put { (Tone::Good, "launcher.status.report_copied") } else { (Tone::Warn, "launcher.console.copy_failed") };
+    ask::toast_about(window, "diagnostics", tone, t(said));
+}
+
+/// The question before Stop: what a Yes does. The answer that closes the
+/// game is red and never Enter's: Enter and Escape keep playing.
+fn stop_game_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.stop_game.title"))
+        .text(t("launcher.pop.stop_game.text"))
+        .yes_danger(t("launcher.pop.stop_game.go"))
+        .cancel(t("launcher.pop.stop_game.back"))
+}
+
+/// STOP, in PLAY's place while the game runs (2026-12-22; `super::stop`, from
+/// vodka v0.9.0's Stop). Asked first: the button stands where PLAY stood a
+/// moment before, and a second press of the mouse would close the game. On
+/// Yes the game is asked to close as its own window's close button asks it
+/// (the engine then lets a save that is being written finish), and is ended
+/// only where it has not closed ten seconds later. The bottom line counts
+/// those seconds (`stop::wait` says them), and says what became of it when
+/// the run is over (`DONE`). (That the game itself saves when it is closed
+/// was not seen in the game: the words promise nothing of it.)
+///
+/// The other engine's game has no Stop (`stop::Shown::Nothing`): its button
+/// says "Playing" and cannot be pressed, as before.
+fn stop_pressed(window: HWND) {
+    if super::stop::shown() != super::stop::Shown::Running || !ask::yes(window, stop_game_box()) {
+        return;
+    }
+    // (Where the game ended by itself while the question stood, there is
+    // nothing to ask and nothing is said: `DONE` has said that it ended.)
+    super::stop::request();
+    again(window);
+}
+
+/// A run is over: what became of the game after Stop in the bottom line
+/// (`stop::said`), `otherwise` where Stop was not pressed. A game that had
+/// to be ended is said in a toast too, whole: the bottom line cuts a sentence
+/// that long, and its end is what matters (what it was saving may be
+/// missing; seen in the pictures, 2026-12-22).
+fn stop_said(window: HWND, otherwise: &str) {
+    use super::stop::{Ended, Forced};
+    let how = super::stop::last();
+    let said = how.and_then(super::stop::said);
+    if let (Some(Ended::Forced(Forced::Late)), Some(text)) = (how, said.as_deref()) {
+        ask::toast_about(window, "stop", Tone::Warn, text);
+    }
+    status(window, said.as_deref().unwrap_or(otherwise));
+}
+
+/// CANCEL was pressed: the preparing goes on until the player says Stop, and
+/// Enter goes on with it.
+fn stop_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.stop.title"))
+        .text(t("launcher.pop.stop.text"))
+        .with_job()
+        .yes_danger(t("launcher.pop.stop.go"))
+        .cancel(t("launcher.pop.stop.back"))
+}
+
 fn act(window: HWND, what: What) {
+    // 2026-12-22. No key and no pad button plays past the first setup.
+    if what == What::Play && setup::open() {
+        return;
+    }
+    // (Nor does one start anything while the game runs: Stop is the button's
+    // own press, `stop_pressed`.)
+    if what == What::Play && PLAYING.load(Ordering::Acquire) {
+        return;
+    }
     // 2026-12-17. Enter and pad shortcuts use the first-run gate too.
     if what == What::Play && let Some(p) = with(|s| hub::required(s)).flatten() {
         return switch_page(window, p);
@@ -3147,7 +3677,7 @@ fn act(window: HWND, what: What) {
             with(|s| {
                 let c = &mut s.choices;
                 (c.fast, c.stream, c.soft, c.gpu_opt, c.slow_cores) = (false, false, false, false, false);
-                c.graphics = CONSOLE_GRAPHICS;
+                super::more_better::choose(c, CONSOLE_GRAPHICS);
             });
             refresh_cache(window);
             return;
@@ -3162,7 +3692,11 @@ fn act(window: HWND, what: What) {
         // The player asked (2026-12-10, from vodka's updater): found or not,
         // it is said ([`update_checked`]).
         What::UpdateCheck => {
-            status(window, t("launcher.update.checking"));
+            if super::update::installing() {
+                return ask::toast_about(window, "update", Tone::Warn, t("launcher.update.waits"));
+            }
+            UPDATE_ASKED.store(true, Ordering::Relaxed);
+            ask::toast_about(window, "update", Tone::Busy, t("launcher.update.checking"));
             super::update::check_soon(window, super::update::test_builds(&chosen(window)), true);
             return;
         }
@@ -3170,12 +3704,13 @@ fn act(window: HWND, what: What) {
             let filter = format!("NVIDIA Streamline (sl.interposer.dll)\0sl.interposer.dll\0{}\0*.*\0", t("launcher.pick.all_files"));
             let Some(picked) = pick_file(window, &filter, t("launcher.pick.dlss_title")) else { return };
             let Some(folder) = crate::launcher::pc::dlss::folder() else {
-                return say(window, t("launcher.say.no_dlss_folder"));
+                let popup = ask::Popup::trouble(t("launcher.pop.dlss.title")).text(t("launcher.say.no_dlss_folder"));
+                return ask::tell(window, popup.ok(t("launcher.pop.close")));
             };
             match copy_dlss_files(Path::new(&picked), &folder) {
-                Result::Ok((0, to)) => status(window, &tf("launcher.status.dlss_already", &[&to.display()])),
-                Result::Ok((n, to)) => status(window, &tf("launcher.status.dlss_copied", &[&n, &to.display()])),
-                Err(e) => say(window, &tf("launcher.say.dlss_failed", &[&format!("{e:#}")])),
+                Result::Ok((0, to)) => ask::toast(window, Tone::Good, &tf("launcher.status.dlss_already", &[&to.display()])),
+                Result::Ok((n, to)) => ask::toast(window, Tone::Good, &tf("launcher.status.dlss_copied", &[&n, &to.display()])),
+                Err(e) => ask::tell(window, ask::failed(t("launcher.pop.dlss.title"), &e)),
             }
             return;
         }
@@ -3184,24 +3719,29 @@ fn act(window: HWND, what: What) {
         // has nothing to do there (cmac translates as the game asks), which
         // is now said; Warm makes cmac's pipelines ahead (`cmac::warm`), or
         // says they are all made.
-        What::Shaders => return status(window, cmac_translates()),
+        What::Shaders => {
+            return ask::toast(window, Tone::Accent, &tf("launcher.pop.toast.no_shaders", &[&t("launcher.warm.button")]));
+        }
         What::Warm | What::WarmAll if cmac_all_made().is_some() => {
             let all = cmac_all_made().unwrap_or_default();
-            return status(window, &format!("All {all} of the game's pipelines are made on this PC: nothing to warm."));
+            return ask::toast(window, Tone::Good, &tf("launcher.pop.toast.all_made", &[&all]));
         }
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
         // 2026-12-17. Only explicit foreground jobs can be cancelled here.
-        // 2026-12-19: on a second press (`cancel_confirmed`). The owner's Play
-        // of 14:23:14 had its first pipeline pass cancelled 9 s in, and a
-        // second Play was needed: the big button turns to CANCEL in Play's
-        // place, where a mouse, Enter or a controller's press lands again.
+        // 2026-12-19: never on one press. The owner's Play of 14:23:14 had
+        // its first pipeline pass cancelled 9 s in, and a second Play was
+        // needed: the big button turns to CANCEL in Play's place, where a
+        // mouse, Enter or a controller's press lands again. 2026-12-22: asked
+        // once in a box, with the bar in it. (A second press within some
+        // seconds was the rule, told in a status line that the job's own bar
+        // stands in place of: nobody could have read it.)
         What::Play if BUSY.load(Ordering::Acquire) && with(|s| s.progress.is_some()).unwrap_or(false) => {
-            if cancel_confirmed(&CANCEL_ARMED, now_ms()) {
+            let stop = ask::yes(window, stop_box());
+            // (Over meanwhile, or the game is up: nothing to stop.)
+            if stop && BUSY.load(Ordering::Acquire) && !PLAYING.load(Ordering::Acquire) {
                 cancel();
-                status(window, t("launcher.status.cancelling"));
-            } else {
-                status(window, "Press Cancel again to stop. Otherwise the game starts by itself once everything is prepared.");
+                ask::toast_about(window, "job", Tone::Busy, t("launcher.status.cancelling"));
             }
             return;
         }
@@ -3215,7 +3755,7 @@ fn act(window: HWND, what: What) {
     // reaches here without `usable`).
     if super::update::installing() {
         play_menu::forget();
-        return status(window, t("launcher.update.waits"));
+        return ask::toast_about(window, "update", Tone::Warn, t("launcher.update.waits"));
     }
     // What Play settings asked of this start (2026-12-18, `play_menu`):
     // Play now leaves out the preparing steps before the game.
@@ -3231,21 +3771,15 @@ fn act(window: HWND, what: What) {
     {
         c.exe = game.to_string_lossy().into_owned();
         set_text(window, EXE, &c.exe);
-        status(window, "Found the whole game and chose it.");
+        ask::toast(window, Tone::Good, t("launcher.pop.toast.found"));
     }
     if !Path::new(&c.exe).is_file() {
-        // (Ours' fuller message kept in the Mudskipper(1) merge, 2026-12-06:
-        // English until the locales have it.)
-        return say(
-            window,
-            &format!(
-                // (Where it is chosen by the places' names since 2026-12-10,
-                // the launcher rework.)
-                "The game was not found. Put mudskipper.exe in the folder with the whole game ({TITLE}, \
-                 MicrosoftGame.config and the game's DLLs) and start it from there, or choose the game's executable \
-                 on Home."
-            ),
-        );
+        // (2026-12-22. The box chooses the folder there and then; it had OK
+        // alone and sent the player to Home.)
+        if ask::yes(window, game_gone_box()) {
+            browse(window);
+        }
+        return;
     }
     if jobs.contains(&Job::Play) {
         match checked(window, c) {
@@ -3254,7 +3788,7 @@ fn act(window: HWND, what: What) {
         }
     }
     if let Err(e) = keep(&c) {
-        say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
+        ask::tell(window, not_saved_box(&e));
     }
     // The compile-before-play choice (2026-12-06, the master plan's S2.2,
     // `super::compile`): where many pipelines are still to be made, they are
@@ -3289,6 +3823,11 @@ fn act(window: HWND, what: What) {
     // (Cmac's start runs its passes itself, `cmac::preload`, a first start's
     // discovery included; few or none left, they end at once.)
     start(window, jobs, c);
+}
+
+/// The settings could not be written: they go with the launcher.
+fn not_saved_box(e: &anyhow::Error) -> ask::Popup {
+    ask::Popup::trouble(t("launcher.pop.not_saved.title")).text(t("launcher.pop.not_saved.text")).details(format!("{e:#}")).ok(t("launcher.pop.close"))
 }
 
 /// `c` for a start of the game that is beginning (`super::start`): with
@@ -3335,75 +3874,6 @@ fn compile_first(window: HWND, engine: compile::Engine, jobs: Vec<Job>, c: Choic
     start(window, jobs, c);
 }
 
-/// The answer to the compile-before-play question: its button `n`
-/// ([`ASK_BUTTONS`]). Play now is not taken where it is not offered.
-fn answer(window: HWND, n: usize) {
-    let taken = with(|s| {
-        // (The offer's two answers are always there, 2026-12-12.)
-        let allowed = s.compile.asking.as_ref().is_some_and(|a| if a.offer { n < 2 } else { n != 1 || a.question.no_play_now.is_none() });
-        // (The next question opens on its answers, 2026-12-06.)
-        s.compile.explain = false;
-        if allowed { s.compile.asking.take() } else { None }
-    })
-    .flatten();
-    let Some(Asking { question, choices, jobs, offer }) = taken else { return };
-    // The NVIDIA engine's offer (2026-12-12): Turn it on is "Always do this";
-    // Not now plays as Play did with the switch off: the passes are left out
-    // where what is left fits in memory, else they run (`cmac::preload`).
-    if offer {
-        if n == 0 {
-            let mut c = choices;
-            c.compile_first = true;
-            if let Err(e) = keep(&c) {
-                say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
-            }
-            show(window, c.clone());
-            compile_first(window, question.engine, jobs, c);
-        } else {
-            // (Cmac's passes left out, as Play did with the switch off; the
-            // Mudskipper engine's run starts as it always did, 2026-12-13.)
-            if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
-                PLAY_NOW.store(true, Ordering::Release);
-            }
-            start(window, jobs, choices);
-        }
-        again(window);
-        return;
-    }
-    match n {
-        1 => {
-            // Cmac's passes are left out for this start (`cmac::preload`);
-            // Mudskipper's run starts as it always did.
-            if question.engine == compile::Engine::Cmac && !BUSY.load(Ordering::Acquire) {
-                PLAY_NOW.store(true, Ordering::Release);
-            }
-            start(window, jobs, choices);
-        }
-        _ => {
-            let mut c = choices;
-            if n == 2 {
-                c.compile_first = true;
-                if let Err(e) = keep(&c) {
-                    say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
-                }
-                show(window, c.clone());
-            }
-            compile_first(window, question.engine, jobs, c);
-        }
-    }
-    again(window);
-}
-
-/// The question put away (Esc): nothing is started.
-fn back(window: HWND) {
-    play_menu::forget();
-    with(|s| {
-        s.compile.asking = None;
-        s.compile.explain = false;
-    });
-    status(window, t("launcher.status.ready"));
-}
-
 /// Whether Windows' "show animations" setting is on (Settings, Accessibility,
 /// Visual effects): where it is off nothing slides or fades, everything
 /// jumps to its place (2026-12-10).
@@ -3428,12 +3898,20 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         // 2026-12-17. Keyboard and controller input operate the same hit regions as the mouse.
-        hub::NOTICE => { hub::notice(window); 0 }
+        ask::NOTICE => { ask::notice(window); 0 }
+        ask::WAKE => { ask::wake(window, w == 1); 0 }
+        WM_TIMER if w == ask::TOAST_TICK => { ask::tick(window); 0 }
         WM_TIMER if w == controls::POLL => { controls::poll(window); 0 }
         WM_TIMER if w == hub::WELCOME => { hub::welcome(window); 0 }
-        WM_KEYDOWN | WM_CHAR | WM_CLOSE if hub::modal() => { hub::key(window, message, w); 0 }
+        // (Bit 30: the key was down already, so it repeats.)
+        WM_KEYDOWN | WM_CHAR | WM_CLOSE if ask::modal() => { ask::key(window, message, w, l & (1 << 30) != 0); 0 }
+        // (The first setup's, 2026-12-22: no key reaches the page behind it.)
+        WM_TIMER if w == setup::LOOK => { setup::tick(window); 0 }
+        WM_KEYDOWN if setup::keys(window, w, l) => 0,
         WM_KEYDOWN if settings::keys(window, w) => 0,
         WM_KEYDOWN if controls::key(window, w) => 0,
+        // (A letter typed in an open list, 2026-12-22.)
+        WM_CHAR if controls::typed(window, w) => 0,
         WM_ERASEBKGND => 1,
         // The window has a caption's style so that Windows opens, closes and
         // minimises it with its own animations, shadow and rounded corners,
@@ -3487,8 +3965,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 return 0;
             }
             // The region under the mouse, of the last paint's (2026-12-10,
-            // the launcher rework). While the compile-before-play question
-            // is asked only its own regions are there (2026-12-06).
+            // the launcher rework). While a box is open only its own regions
+            // are there.
             if kit_tables().moved(Some((x, y))) {
                 again(window);
             }
@@ -3511,8 +3989,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let (x, y) = place();
             // SAFETY: our window.
             unsafe { SetFocus(window) };
-            // (The compile-before-play question takes every click while it
-            // is asked, 2026-12-06: only its own regions are there then.)
             let hit = kit_tables().at(x, y);
             // A click outside the Play settings menu closes it, and does
             // nothing else (2026-12-18).
@@ -3569,19 +4045,24 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let (ox, oy) = origin();
             let (x, y) = ((at.x - ox) * 96 / dpi, (at.y - oy) * 96 / dpi);
             let by = -i32::from((w >> 16) as u16 as i16) * kit::WHEEL_STEP / 120;
-            if hub::modal() {
-                kit_tables().scroll_by("hub.dialog", by, now_ms());
+            if ask::modal() {
+                kit_tables().scroll_by(ask::VIEW, by, now_ms());
                 again(window);
                 return 0;
             }
-            let Some((page, tab)) = with(|s| s.compile.asking.is_none().then_some((s.page, s.tab))).flatten() else { return 0 };
+            if setup::open() {
+                kit_tables().wheel(x, y, by, now_ms());
+                again(window);
+                return 0;
+            }
+            let Some((page, tab)) = with(|s| (s.page, s.tab)) else { return 0 };
             if by == 0 {
                 return 0;
             }
             let taken = kit::inside(page_area(), x, y)
                 && match page {
                     Page::Home => page_home::wheel(by),
-                    Page::Saves | Page::Mods => false,
+                    Page::Saves | Page::Mods | Page::Achievements | Page::Benchmark => false,
                     Page::Checks => page_checks::wheel(by),
                     Page::Runtimes => page_checks::wheel(by),
                     Page::Info => page_info::wheel(by),
@@ -3671,11 +4152,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_KEYDOWN if w == usize::from(VK_RETURN) => {
-            // (Enter answers the compile-before-play question with its first
-            // button, Compile now, 2026-12-06.)
-            if with(|s| s.compile.asking.is_some()).unwrap_or(false) {
-                answer(window, 0);
-            } else if !BUSY.load(Ordering::Acquire) && !play_menu::is_open() {
+            if !BUSY.load(Ordering::Acquire) && !play_menu::is_open() {
                 play_menu::forget();
                 act(window, What::Play);
             }
@@ -3687,19 +4164,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_KEYDOWN if w == usize::from(VK_ESCAPE) => {
-            // (Esc puts the compile-before-play question away, 2026-12-06;
-            // from the four steps, back to its answers first.)
-            match with(|s| s.compile.asking.is_some().then_some(s.compile.explain)).flatten() {
-                Some(true) => {
-                    explain(window, false);
-                    return 0;
-                }
-                Some(false) => {
-                    back(window);
-                    return 0;
-                }
-                None => {}
-            }
             // From Info back to the page before it; back to Home from any
             // other page; on Home it closes.
             match with(|s| (s.page, s.before)).unwrap_or((Page::Home, Page::Home)) {
@@ -3709,15 +4173,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 },
                 (Page::Info, before) => switch_page(window, before),
                 (Page::Runtimes, _) => switch_page(window, Page::Checks),
+                (Page::Achievements, _) if page_achievements::back() => again(window),
+                (Page::Benchmark, _) if page_benchmark::back() => again(window),
                 _ => switch_page(window, Page::Home),
-            }
-            0
-        }
-        WM_KEYDOWN if w == usize::from(b'H') => {
-            // (H: the four steps in the compile-before-play question, or its
-            // answers again; the plan's S2.1, 2026-12-06.)
-            if let Some(showing) = with(|s| s.compile.asking.is_some().then_some(s.compile.explain)).flatten() {
-                explain(window, !showing);
             }
             0
         }
@@ -3734,10 +4192,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             } else {
                 w == usize::from(b'Q')
             };
-            // (No page change under the compile-before-play question,
-            // 2026-12-06. From Info, which is no tab, they go on from the
-            // page that was open before it.)
-            let at = with(|s| s.compile.asking.is_none().then_some(if s.page == Page::Info { s.before } else { s.page })).flatten();
+            // (From Info, which is no tab, they go on from the page that was
+            // open before it.)
+            let at = with(|s| if s.page == Page::Info { s.before } else { s.page });
             if let Some(cur) = at {
                 switch_page(window, if back { cur.prev() } else { cur.next() });
             }
@@ -3763,14 +4220,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         }
         DONE => {
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
-            // The compile before play is over (2026-12-06): PLAY again.
+            // The compile before play is over (2026-12-06): PLAY again. A box
+            // that asked about it goes, and what was said of it (2026-12-22).
             with(|s| s.compile.first = false);
+            ask::job_over();
+            ask::toast_gone(window, "job");
             super::choose_language();
             show(window, kept());
             refresh_cache(window);
             // (The run just played is Home's last session now, 2026-12-18.)
             if play {
                 session::look(window);
+                // (And what it recorded of the achievements, 2026-12-22.)
+                achievements::look(window);
             }
             // SAFETY: our window.
             unsafe {
@@ -3780,12 +4242,16 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             match code {
                 // (A job that simply finished says nothing, 2026-12-18, the user:
                 // "remove the done popup after doing checks or anything".)
-                0 => status(window, if play { t("launcher.status.game_ended") } else { "" }),
+                // (After Stop, what became of it, 2026-12-22: closed by itself,
+                // stopped while it started, or ended after the wait.)
+                0 if play => stop_said(window, t("launcher.status.game_ended")),
+                0 => status(window, ""),
                 // Cancelled, or the game's window closed while its pipelines
-                // were made (2026-12-06): what was made is kept. (Ours'
-                // English lines kept in the Mudskipper(1) merge where they
-                // say more than its translated ones.)
-                CANCELLED_CODE => status(window, "Stopped. The pipelines made so far are kept: Play goes on from there."),
+                // were made (2026-12-06): what was made is kept. (Where STOP
+                // ended the game, what became of it: `stop::said`.)
+                CANCELLED_CODE => stop_said(window, t("launcher.pop.status.stopped")),
+                // (A cache pack that was not saved or used: its box said why, 2026-12-22.)
+                u32::MAX if l == Job::PackSave as LPARAM || l == Job::PackUse as LPARAM => status(window, ""),
                 u32::MAX => status(window, t("launcher.status.not_started")),
                 _ => {
                     // A run of the game that failed: the Console page, with
@@ -3799,10 +4265,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     if !(play && explain_failure(window, code)) {
                         // (The logs folder's button is on the Console page
                         // since 2026-12-10, the launcher rework.)
-                        status(window, &format!("Ended with {code:#010X}. If it happens again, send launcher-output.txt (Console: Open logs folder)."));
+                        // (2026-12-22. The bug report, not one log to find by hand: the
+                        // newest output is a later pass's as soon as one has started.)
+                        status(window, &tf("launcher.status.ended", &[&format!("{code:#010X}")]));
                     }
                 }
             }
+            // (What the first setup's preparing came to, 2026-12-22.)
+            setup::after_job(window, code);
             0
         }
         // The launcher's own updates (2026-12-10, from vodka's updater).
@@ -3816,11 +4286,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             restart_for_update(window);
             0
         }
+        // "Copy diagnostics": the report is made (2026-12-22).
+        REPORT_READY => {
+            report_ready(window);
+            0
+        }
         // A page's own module has something new to show (2026-12-10, the
         // launcher rework).
         REFRESH => {
             // 2026-12-17. Consume the completed Ready Check outside paint.
             hub::fix_result(window);
+            // (The earlier versions the player asked for, 2026-12-22.)
+            earlier_listed(window);
             again(window);
             0
         }
@@ -3845,7 +4322,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 // 2026-12-06: closing stops everything, the user's rule.)
                 CLOSE_WHEN_DONE.store(true, Ordering::Release);
                 cancel();
-                status(window, "Stopping, then closing ...");
+                ask::toast_about(window, "job", Tone::Busy, t("launcher.pop.toast.closing"));
                 return 0;
             }
             let _ = keep(&chosen(window));
@@ -3987,6 +4464,9 @@ pub(super) fn run() -> Result<()> {
         DPI.store(GetDpiForSystem().max(96), Ordering::Relaxed);
         anyhow::ensure!(GdiplusStartup(&mut token, &startup, null_mut()) == Ok, "GDI+ could not be started");
     }
+    // Whether this is the first time ever, asked before the settings are read
+    // (`kept` may write them; 2026-12-22, `setup`).
+    setup::begin();
     let first = kept();
     let ready = if first.exe.is_empty() { t("launcher.status.choose") } else { t("launcher.status.ready") };
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
@@ -4041,6 +4521,10 @@ pub(super) fn run() -> Result<()> {
         if !have_work {
             work = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
         }
+        // (The interface size chosen, 2026-12-22: that many percent of the
+        // system's scale; the system's own at Automatic, as it was.)
+        SIZE.store(settings::window_place::size_kept(), Ordering::Relaxed);
+        DPI.store(sized(DPI.load(Ordering::Relaxed)), Ordering::Relaxed);
         if work.right > work.left && work.bottom > work.top {
             let system = DPI.load(Ordering::Relaxed);
             DPI.store(fit_dpi(system, work.right - work.left, work.bottom - work.top), Ordering::Relaxed);
@@ -4097,6 +4581,8 @@ pub(super) fn run() -> Result<()> {
         }
         hub::init(window, &first);
         session::look(window);
+        achievements::look(window);
+        setup::opened(window);
         settings::window_place::restore(window);
         ShowWindow(window, SW_SHOW);
         // The black at once: a WM_PAINT waits until no other message is
@@ -4104,6 +4590,7 @@ pub(super) fn run() -> Result<()> {
         UpdateWindow(window);
         SetTimer(window, OPEN_TICK, OPEN_DARK_MS, None);
         super::update::check_soon(window, test_builds, false);
+        before_the_workers();
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             // Return and Escape in a text field go to the window, and
@@ -4128,21 +4615,9 @@ pub(super) fn run() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// 2026-12-19. One press of CANCEL, a double click or a held key never
-    /// stops a Play's preparation; a second press a moment later does.
-    #[test]
-    fn cancel_needs_a_second_press_a_moment_later() {
-        let armed = std::sync::atomic::AtomicU64::new(0);
-        assert!(!cancel_confirmed(&armed, 10_000));
-        // A double click's second press: too soon, and it does not re-arm.
-        assert!(!cancel_confirmed(&armed, 10_200));
-        assert!(cancel_confirmed(&armed, 11_000));
-        // Confirmed: the next press arms again.
-        assert!(!cancel_confirmed(&armed, 11_100));
-        // Too late: arms anew, and a press a moment after that confirms.
-        assert!(!cancel_confirmed(&armed, 30_000));
-        assert!(cancel_confirmed(&armed, 31_000));
-    }
+    /// Every box, toast and banner (2026-12-22): what each decides, its
+    /// pictures, and that its words fit in every language.
+    mod popups;
 
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
@@ -4235,6 +4710,25 @@ mod tests {
         assert!((195..600).contains(&took), "{took} ms");
     }
 
+    /// Interface size (2026-12-22): Automatic is the system's scale as it
+    /// was; a size of the player's own is that many percent of it, never
+    /// under half size, and the window still fits the screen.
+    #[test]
+    fn the_interface_size_is_a_share_of_the_systems_scale() {
+        assert_eq!(SIZE.load(Ordering::Relaxed), 0, "automatic unless chosen");
+        for system in [96, 120, 144, 192] {
+            assert_eq!(sized(system), system, "automatic: as it was");
+            assert_eq!(scaled(system, 100), system);
+        }
+        assert_eq!((scaled(96, 130), scaled(144, 90), scaled(96, 150), scaled(96, 10)), (124, 129, 144, 48));
+        // (150 % on a 1080p screen: as large as the screen takes it whole.)
+        assert_eq!(fit_dpi(scaled(96, 150), 1920, 1040), 131);
+        for percent in super::super::comfort::SIZES {
+            let made = (WIDTH as f32, HEIGHT as f32);
+            assert_eq!(super::super::comfort::size_for(percent, made, made), if percent == 0 { 100 } else { percent });
+        }
+    }
+
     #[test]
     fn the_window_fits_the_work_area_at_any_scale() {
         let size = |dpi: u32| (WIDTH * dpi as i32 / 96, HEIGHT * dpi as i32 / 96);
@@ -4287,6 +4781,37 @@ mod tests {
         assert!(bug_report_due(Some(t), t + BUG_REPORT_AGAIN_AFTER));
     }
 
+    /// 2026-12-22. Browse takes the game's folder and tells at once what it
+    /// holds: the whole game in it or straight under it, a PC game's
+    /// package, or nothing (a program alone, which the file dialog took
+    /// until then, is not the game).
+    #[test]
+    fn a_picked_folder_is_looked_at_for_the_whole_game() {
+        let manifest =
+            |exe: &str, family: &str| format!("<Game><ExecutableList><Executable Name=\"{exe}\" Id=\"Game\"{family} /></ExecutableList></Game>");
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("package").join("Content");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("game.exe"), b"MZ").unwrap();
+        assert_eq!(picked_game(&game), Picked::Nothing);
+        std::fs::write(game.join("MicrosoftGame.config"), manifest("game.exe", "")).unwrap();
+        assert_eq!(picked_game(&game), Picked::Game(game.join("game.exe")));
+        // The folder the package was extracted to, one above: found under it.
+        assert_eq!(picked_game(&dir.path().join("package")), Picked::Game(game.join("game.exe")));
+        // Two above is not looked through.
+        assert_eq!(picked_game(dir.path()), Picked::Nothing);
+        // The manifest names a program that is not there: not the whole game.
+        std::fs::remove_file(game.join("game.exe")).unwrap();
+        assert_eq!(picked_game(&game), Picked::Nothing);
+        // A PC game the Xbox app installed is told as one.
+        std::fs::write(game.join("game.exe"), b"MZ").unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), manifest("game.exe", " TargetDeviceFamily=\"PC\"")).unwrap();
+        assert_eq!(picked_game(&game), Picked::PcGame);
+        // Also where its manifest got the `.txt` ending Windows does not show.
+        std::fs::rename(game.join("MicrosoftGame.config"), game.join("MicrosoftGame.config.txt")).unwrap();
+        assert_eq!(picked_game(&game), Picked::PcGame);
+    }
+
     /// The launcher stays open when the game ends, however it ends
     /// (2026-12-08, the user's word; it closed on Alt+F4 from 2026-12-07).
     #[test]
@@ -4326,6 +4851,34 @@ mod tests {
         // One of the menu's own is shown, and left by the next press.
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
+    }
+
+    /// Cmac's frame generation row (2026-12-22, 5x and 6x from LARP More
+    /// Better v0.8.1): Off and 2x to 6x, each place kept as the frames shown;
+    /// off until the player turns it on, as before. A card without DLSS's frame
+    /// generation has 2x to 4x (2026-12-23).
+    #[test]
+    fn cmacs_frame_generation_row_goes_to_six_times() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let (names, at) = values(What::FramegenLevel, &c);
+        assert_eq!(names, ["Off", "2x", "3x", "4x", "5x", "6x"]);
+        assert_eq!(at, 0, "off by default, as before");
+        for (at, times) in [(1, 2u8), (2, 3), (3, 4), (4, 5), (5, 6)] {
+            choose(What::FramegenLevel, at, &mut c);
+            assert_eq!((c.framegen, c.framegen_times, values(What::FramegenLevel, &c).1), (true, times, at));
+        }
+        // A place past the list is its last, never a count the engine has no word for.
+        choose(What::FramegenLevel, 9, &mut c);
+        assert_eq!(c.framegen_times, 6);
+        choose(What::FramegenLevel, 0, &mut c);
+        assert!(!c.framegen);
+        assert_eq!(values(What::FramegenLevel, &c).1, 0);
+        let amd = Choices { maker: Maker::Amd, fsr: 1, framegen: true, framegen_times: 6, ..Choices::default() };
+        let (names, at) = values(What::FramegenLevel, &amd);
+        assert_eq!((names.as_slice(), at), (["Off", "2x", "3x", "4x"].map(str::to_owned).as_slice(), 3));
+        let (names, at) = values(What::FramegenTimes, &amd);
+        assert_eq!(names, ["2x", "3x", "4x"]);
+        assert_eq!(at, 2, "a 6x kept from the other engine shows as 4x here");
     }
 
     /// 2026-12-22, the user on an RX 7900 XTX: PS5 Pro "can't pick it". The page's
@@ -4511,7 +5064,10 @@ mod tests {
             DeleteDC(dc);
             ReleaseDC(null_mut(), screen);
         }
-        assert_eq!(tables.motion(), kit::Motion::Still, "{name}: nothing moves once everything is at rest");
+        // (But for a picture of something on its way, `Ui::moment`.)
+        if tables.instant {
+            assert_eq!(tables.motion(), kit::Motion::Still, "{name}: nothing moves once everything is at rest");
+        }
     }
 
     /// The Settings rows' controls (switches, choices, steppers, buttons,
@@ -4935,10 +5491,11 @@ mod tests {
             // Play settings beside PLAY, and its menu open over the bottom
             // bar (2026-12-18): only its four choices answer the mouse then,
             // and they stand inside the window, above the bar.
-            // A question in the middle of the window, its Yes and No inside it.
-            hub::show_for_test(Some("Mudskipper will change this on your PC:\n\n\u{2022} Windows is told to run the game's engine on the fast graphics chip.\n\nGo ahead?"));
+            // A question in the middle of the window, its answers inside it.
+            // (All the boxes have their pictures in `tests::popups`, 2026-12-22.)
+            ask::open_for_test(Some(hub::restart_box()), None, false, "");
             let tables = shot(&format!("{prefix}-dialog"), &state_of(c, Page::Checks));
-            hub::show_for_test(None);
+            ask::open_for_test(None, None, false, "");
             let answers: Vec<_> = tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Answer(_)))).map(|r| r.at).collect();
             assert_eq!(answers.len(), 2, "{prefix}: the dialog's answers");
             let (left, right) = (answers.iter().map(|a| a[0]).min().unwrap_or(0), answers.iter().map(|a| a[0] + a[2]).max().unwrap_or(0));
@@ -4971,6 +5528,14 @@ mod tests {
                 s.page = Page::Saves;
                 shot(&format!("{prefix}-saves-s{n}"), &s);
             }
+            // The achievements (2026-12-22): filtered, then one opened of each
+            // kind (the list as it opens is among the pages above).
+            for n in 1..=6 {
+                page_achievements::sample(n);
+                let tables = shot(&format!("{prefix}-achievements-{n}"), &state_of(c, Page::Achievements));
+                assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Page(_))), "{prefix} achievements {n}");
+            }
+            page_achievements::sample(0);
             // The Console, Settings' tab since 2026-12-11, with a run, then
             // read further up a long run: Auto-scroll off, and its button
             // back to the newest line (2026-12-10). Open logs folder and Bug
@@ -4994,7 +5559,8 @@ mod tests {
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Panel) && r.at[0] == SIDE_W), "{prefix}: the handle on the edge");
             let console = State { tab: Tab::Console, ..state_of(c, Page::Settings) };
             let tables = shot(&format!("{prefix}-console-1"), &console);
-            for id in [4, 6] {
+            // (And Copy diagnostics, 7, since 2026-12-22.)
+            for id in [4, 6, 7] {
                 assert!(tables.regions().iter().any(|r| r.hit == Hit::Page(id)), "{prefix} console: {id}");
             }
             page_console::sample(2);
@@ -5077,61 +5643,37 @@ mod tests {
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "CANCEL is PLAY's place");
         assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "the progress stands where the checks were");
         // Compiling before play: PLAY NOW beside CANCEL (2026-12-06).
-        let first = State { compile: CompileUi { first: true, ..CompileUi::default() }, ..State { progress: Some(warming), ..state_of(&nv_sample, Page::Home) } };
+        let first = State { compile: CompileUi { first: true }, ..State { progress: Some(warming), ..state_of(&nv_sample, Page::Home) } };
         let tables = shot("state-play-now", &first);
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlayNow)));
 
-        // The compile-before-play question, cmac's with Play now not
-        // offered and Mudskipper's (2026-12-06), and the four steps in its
-        // place (S2.1). Only its own buttons answer the mouse: Play now not
-        // where it is not offered.
-        let ask = |engine, missing, minutes, measured, no_play_now, explain| State {
-            status: "Compile the pipelines first, or play now?".into(),
-            compile: CompileUi {
-                asking: Some(Asking { question: compile::Question { engine, missing, minutes, measured, no_play_now }, choices: sample.clone(), jobs: vec![Job::Play], offer: false }),
-                explain,
-                ..CompileUi::default()
-            },
-            ..state_of(&sample, Page::Home)
-        };
-        // The NVIDIA engine's offer to turn the switch on (2026-12-12): its two
-        // answers and the link, all clickable, also where what is left would
-        // not fit in memory.
-        let offer = |no_play_now: Option<String>| State {
-            compile: CompileUi {
-                asking: Some(Asking {
-                    question: compile::Question { engine: compile::Engine::Cmac, missing: 60_619, minutes: 21.4, measured: true, no_play_now },
-                    choices: nv_sample.clone(),
-                    jobs: vec![Job::Play],
-                    offer: true,
-                }),
-                ..CompileUi::default()
-            },
-            ..state_of(&nv_sample, Page::Home)
-        };
-        let asks = |tables: &Tables| -> Vec<u8> {
-            tables
-                .regions()
-                .iter()
-                .map(|r| match r.hit {
-                    Hit::Own(Own::Ask(n)) => n,
-                    other => panic!("under the question, {other:?} answers the mouse"),
-                })
-                .collect()
-        };
-        let no_room = crate::launcher::cmac::fits_in_play(60_619).err().or(Some("no room".into()));
-        let tables = shot("state-ask-cmac", &ask(compile::Engine::Cmac, 60_619, 94.9, false, no_room, false));
-        assert_eq!(asks(&tables), [0, 2, ASK_EXPLAIN as u8], "Play now is not offered: not there to click");
-        let mut tables = Tables::with_hot(Hit::Own(Own::Ask(1)));
-        picture("state-ask-mudskipper", &mut tables, |ui| draw(ui, &ask(compile::Engine::Cmac, 81_900, 11.6, true, None, false)));
-        assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
-        let tables = shot("state-ask-steps", &ask(compile::Engine::Cmac, 81_900, 11.6, true, None, true));
-        assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
-        let tables = shot("state-offer", &offer(None));
-        assert_eq!(asks(&tables), [0, 1, ASK_EXPLAIN as u8], "Turn it on, Not now and the link");
-        let tables = shot("state-offer-no-room", &offer(Some("no room".into())));
-        assert_eq!(asks(&tables), [0, 1, ASK_EXPLAIN as u8], "Not now stays clickable");
-
+        // While the game is played (2026-12-22, `launcher::stop`): STOP in
+        // PLAY's place where the NVIDIA engine plays; "Closing..." with
+        // nothing to press and the seconds beside the line; what became of
+        // the game; "Playing" where the other engine plays, as before. (The
+        // question before Stop, the box after a crash, the earlier version's
+        // and the colour's are among the boxes: `tests::popups`.)
+        {
+            use super::super::stop::Shown;
+            let home = |c: &Choices, status: String| State { status, ..state_of(c, Page::Home) };
+            let ready = || t("launcher.status.ready").to_owned();
+            shell::playing_for_test(Some(Shown::Running));
+            let tables = shot("state-stop", &home(&nv_sample, ready()));
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "STOP is in PLAY's place");
+            shell::playing_for_test(Some(Shown::Closing(7)));
+            let tables = shot("state-stop-closing", &home(&nv_sample, tf("launcher.status.closing_game", &[&7])));
+            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "nothing to press while it closes");
+            shell::playing_for_test(Some(Shown::Nothing));
+            shot("state-playing", &home(&sample, ready()));
+            shell::playing_for_test(None);
+            shot("state-stop-closed", &home(&nv_sample, t("launcher.status.game_closed").to_owned()));
+            // (Ended after the wait: the bottom line and, whole, a toast.)
+            let forced = tf("launcher.status.game_forced", &[&10]);
+            ask::toasts_for_test(&[(Tone::Warn, forced.as_str())]);
+            let tables = shot("state-stop-forced", &home(&nv_sample, forced.clone()));
+            ask::toasts_for_test(&[]);
+            assert!(tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Answer(_)))), "the toast is there");
+        }
         // The Settings page (2026-12-18, the launcher revamp): for an NVIDIA
         // RTX card (cmac) and an AMD card (Mudskipper's engine), every group
         // closed, each open on its own (from the top and at its end), a
@@ -5178,6 +5720,13 @@ mod tests {
             settings::look_as(&[], "frame", false, false);
             let tables = shot(&format!("{prefix}-settings-search"), &state);
             controls_lie_clear(&tables, "search");
+            // The search goes to the pages too (2026-12-22): "Go to" over
+            // what is found, the Saves page a button in the page.
+            settings::look_as(&[], t(Page::Saves.name()), false, false);
+            let name = format!("{prefix}-settings-goto");
+            let tables = shot(&name, &state);
+            controls_lie_clear(&tables, &name);
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Saves)) && r.at[1] > TOP_H + 100), "{name}: the Saves page among what is found");
             // Some settings changed, and the filter on them.
             let mut changed = c.clone();
             changed.borderless = false;
@@ -5228,6 +5777,64 @@ mod tests {
             super::profiles::use_for_test(None, None);
             super::profiles::forget_undo();
             settings::look_as(&[], "", false, false);
+            // 2026-12-22: Beer RR's one click and its row around Ray
+            // Reconstruction's (LARP More Better v0.8.1): greyed without the
+            // component; with it the click alone can be used; after it all three
+            // are on. Then PS5 Pro and Low Spec 8 GB of its presets.
+            if cmac {
+                use super::super::more_better;
+                use profiles::Action::Choose;
+                use settings::catalog::RR_THERE;
+                use settings::{Id, Mine};
+                let (once, row) = (Id::Mine(Mine::BeerRr), Id::Key(more_better::BEER));
+                let mut c = Choices { ray_tracing: true, rt_level: 2, ..c.clone() };
+                // (On by default since 2026-12-23: turned off first.)
+                more_better::set_ray_reconstruction_whole(&mut c, false);
+                // (Beer RR is Ray Reconstruction's, so an RTX card's alone, 2026-12-23: the same
+                // engine on another card has its presets without the one click.)
+                let steps: &[(&str, bool)] = if c.maker == Maker::NvidiaRtx {
+                    &[("greyed", false), ("off", true), ("on", true)]
+                } else {
+                    &[]
+                };
+                for &(name, there) in steps {
+                    RR_THERE.set(Some(there));
+                    if name == "on" {
+                        more_better::beer(&mut c, true);
+                    }
+                    settings::look_as(&[], "beer", false, false);
+                    kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
+                    let name = format!("{prefix}-settings-beer-rr-{name}");
+                    let tables = shot(&name, &state_of(&c, Page::Settings));
+                    controls_lie_clear(&tables, &name);
+                    let on = more_better::beer_on(&c);
+                    assert_eq!(has(&tables, Choose(once, u16::from(!on))), there, "{name}: the one click");
+                    // (On by default: Off is what is left to choose.)
+                    assert_eq!(has(&tables, Choose(row, 1)), on, "{name}: its own row");
+                    // Among the group's other rows, where the player meets them.
+                    settings::look_as(&[Group::Upscaling], "", false, false);
+                    let state = state_of(&c, Page::Settings);
+                    let mut tables = shot(&format!("{name}-group"), &state);
+                    kit::scroll_to(settings::scroll_key(Tab::Graphics), 620);
+                    picture(&format!("{name}-group"), &mut tables, |ui| draw(ui, &state));
+                    controls_lie_clear(&tables, &name);
+                }
+                more_better::beer(&mut c, false);
+                for preset in ["ps5_pro", "low_spec_8gb"] {
+                    let at = GRAPHICS.iter().position(|g| g.0 == preset).unwrap();
+                    more_better::choose(&mut c, at);
+                    settings::look_as(&[Group::Quality], "", false, false);
+                    kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
+                    let name = format!("{prefix}-settings-preset-{preset}");
+                    let state = state_of(&c, Page::Settings);
+                    let mut tables = shot(&name, &state);
+                    picture(&name, &mut tables, |ui| draw(ui, &state));
+                    controls_lie_clear(&tables, &name);
+                }
+                RR_THERE.set(None);
+                settings::look_as(&[], "", false, false);
+                kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
+            }
         }
         // Advanced > Console in place of the groups, with its way back.
         let console = State { tab: Tab::Console, ..state_of(&nv_sample, Page::Settings) };
@@ -5242,14 +5849,16 @@ mod tests {
         picture("amd-settings-target", &mut target_tables, |ui| draw(ui, &graphics));
         assert!(graphics.edits.get()[0].is_none() && graphics.edits.get()[1].is_none(), "the other boxes are in closed groups");
         settings::look_as(&[], "", false, false);
-        // No box shows on another page, or under the question.
+        // No text box shows on another page, or under a box that asks.
         let home = state_of(&sample, Page::Home);
         shot("amd-home", &home);
         assert_eq!(home.edits.get(), [None; 4]);
-        let asked = State { tab: Tab::Tools, ..ask(compile::Engine::Cmac, 81_900, 11.6, true, None, false) };
-        let asked = State { page: Page::Settings, ..asked };
-        shot("state-ask-over-settings", &asked);
+        let asked = State { tab: Tab::Tools, ..state_of(&sample, Page::Settings) };
+        ask::open_for_test(Some(hub::restart_box()), None, false, "");
+        let tables = shot("state-ask-over-settings", &asked);
+        ask::open_for_test(None, None, false, "");
         assert_eq!(asked.edits.get(), [None; 4]);
+        assert!(tables.regions().iter().all(|r| matches!(r.hit, Hit::Own(Own::Answer(_) | Own::Thumb(_)))), "under the box nothing answers the mouse");
         // The Info page open from Settings: its button is marked, no tab is.
         let info = State { before: Page::Settings, ..state_of(&nv_sample, Page::Info) };
         shot("state-info-open", &info);

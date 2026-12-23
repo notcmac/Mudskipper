@@ -6,39 +6,51 @@
 //! pools no longer, 2026-12-08), and the host pipelines made and being made. F9 (`cmac_hle`'s gameinput)
 //! goes through its sizes: small (one line painted by [`super::painted`]: the rate, the frame time
 //! and the 1 % low), medium (this panel, as text) and off. Shown from the start with
-//! `CMAC_PERF_OVERLAY` (`mini`, or `1` or `medium`). The settings menu, in the middle, shows
+//! `CMAC_PERF_OVERLAY` (`mini`, or `1` or `medium`, or `large`). The settings menu, in the middle, shows
 //! beside it.
+//!
+//! 2026-12-22: the medium panel and the FPS counter are painted as a card (`super::card`) from
+//! the same figures, handed over as numbers (the sampler's `Sampler::card`): the rate with the
+//! rate shown after an arrow, tags of what runs, the last frames' times as a line, the card's and
+//! the engine's time a frame and the 1 % low, the card's memory as a bar, how frame generation
+//! stands, and under a rule everything else this panel showed. The panel as text described
+//! above is still made (`Sampler::panel`) and shown where no thread can paint the card.
 //!
 //! The same figures are kept while the settings menu's performance page
 //! shows (`super::perfpage`, [`keep_sampling`]), and read by it
 //! ([`figures`]); the corner's panel is made only while F9 shows it.
 //!
-//! Hidden, a present reads two atomics here (and, at most every 50 ms, F9: [`poll_key`]). Shown, each of the title's frames at the host's present
-//! notes its time ([`frame`]), and four times a second the panel is made anew from counts kept
+//! Hidden, a present reads two atomics here and, since 2026-12-22, a third that says whether the
+//! frame before was counted, so that a wait is never taken for a frame (and, at most every 50 ms, F9: [`poll_key`]). Shown, each of the title's frames at the host's present
+//! notes its time ([`frame`]) in the one record every view reads (`super::stats`: the small
+//! panel's too since 2026-12-22), and four times a second the panel is made anew from counts kept
 //! elsewhere: atomics, the frame line's per-second figures ([`second`]) and the system's memory
 //! queries; no lock of the submission path is taken.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// The panel's size: off, small or medium.
+/// The panel's size: off, small, medium or large.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
     Off = 0,
     Small = 1,
     Medium = 2,
+    /// After the medium one since 2026-12-22 (`super::card::Large`).
+    Large = 3,
 }
 
 impl Size {
     pub fn of(n: u32) -> Size {
-        match n % 3 {
+        match n % 4 {
             1 => Size::Small,
             2 => Size::Medium,
+            3 => Size::Large,
             _ => Size::Off,
         }
     }
 }
 
-/// Presses of F9 so far (the size is this modulo 3, [`Size::of`]), with the environment's start
+/// Presses of F9 so far (the size is this modulo 4, [`Size::of`]), with the environment's start
 /// size; [`UNREAD`] until the environment was read.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
@@ -52,6 +64,7 @@ fn toggles() -> u32 {
     let start = match std::env::var("CMAC_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "" | "0" | "off" => Size::Off,
         "mini" | "small" => Size::Small,
+        "large" => Size::Large,
         _ => Size::Medium,
     };
     let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
@@ -62,8 +75,55 @@ fn toggles() -> u32 {
 /// plan UI-8, the twin of `MUD_FPS_COUNTER`): while the panel is hidden,
 /// the corner shows its first line alone, the rate and the frame time.
 fn counter() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CMAC_FPS_COUNTER").is_ok_and(|v| v.trim() == "1"))
+    // 2026-12-22: an atomic that [`set_counter`] changes, so that the settings menu's row can
+    // work at once. It was a `OnceLock`, read from the environment once for the run, so the row
+    // did nothing until the next start.
+    counter_in(&COUNTER, || std::env::var("CMAC_FPS_COUNTER").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Whether the FPS counter is on: 0 off, 1 on, [`UNREAD`] until the environment was read.
+static COUNTER: AtomicU32 = AtomicU32::new(UNREAD);
+
+/// What `slot` says of the FPS counter, set from the environment's word (`start`) the first time.
+fn counter_in(slot: &AtomicU32, start: impl FnOnce() -> bool) -> bool {
+    match slot.load(Ordering::Relaxed) {
+        UNREAD => {
+            let _ = slot.compare_exchange(UNREAD, u32::from(start()), Ordering::Relaxed, Ordering::Relaxed);
+            slot.load(Ordering::Relaxed) == 1
+        }
+        on => on == 1,
+    }
+}
+
+/// Shows the FPS counter, or not, from now on (the settings menu's row, 2026-12-22): at the
+/// next present, with no restart.
+pub fn set_counter(on: bool) {
+    // Under the sampler's lock, as a change of the panel's size: a counter being made as it is
+    // switched off is not shown after.
+    let _sampler = sampler::lock();
+    COUNTER.store(u32::from(on), Ordering::Relaxed);
+    if !on && size() == Size::Off {
+        super::hide_corner();
+    }
+}
+
+/// The menu's row switches the counter on and off at once, and the environment's word holds only
+/// until then (it was read once for the run).
+#[cfg(test)]
+#[test]
+fn the_counter_follows_the_menu_at_once() {
+    let slot = AtomicU32::new(UNREAD);
+    assert!(!counter_in(&slot, || false));
+    // (The environment is asked once.)
+    assert!(!counter_in(&slot, || true));
+    slot.store(u32::from(true), Ordering::Relaxed);
+    assert!(counter_in(&slot, || false));
+    slot.store(u32::from(false), Ordering::Relaxed);
+    assert!(!counter_in(&slot, || true));
+    // A start with `CMAC_FPS_COUNTER=1`: on until the menu says otherwise.
+    let slot = AtomicU32::new(UNREAD);
+    assert!(counter_in(&slot, || true));
+    assert!(counter_in(&slot, || false));
 }
 
 /// The panel's size now.
@@ -117,7 +177,7 @@ fn poll_key() {
 /// The time between two readings of F9 by [`poll_key`].
 const POLL_EVERY_MS: u64 = 50;
 
-/// The next size: small, medium, off, and small again.
+/// The next size: small, medium, large, off, and small again.
 pub fn toggle() {
     toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
@@ -134,7 +194,7 @@ pub fn toggle() {
 pub fn set_size(size: Size) {
     let t = toggles();
     let _sampler = sampler::lock();
-    let ahead = (size as u32 + 3 - t % 3) % 3;
+    let ahead = (size as u32 + 4 - t % 4) % 4;
     if ahead == 0 {
         return;
     }
@@ -145,16 +205,15 @@ pub fn set_size(size: Size) {
     super::painted::sized(size);
 }
 
-/// Sessions of the panel so far: one more each time it shows after being off, so that its history
-/// starts anew then but not from size to size.
-fn session(t: u32) -> u32 {
-    // Each round of three presses is one session; the start size counts as the first round's.
-    t / 3
-}
+// (The panel's sessions, a count of three presses each that started its history anew, went on
+// 2026-12-22: the history starts anew when the frames were not counted for a while or a pause
+// lies between two, `sampler::count`, and not from size to size.)
 
 /// Frame generation now: frames shown for each of the title's (0: off), its name, whether it is
-/// AMD's (one added to each), and whether Streamline presents the generated frames (our presents
-/// then count only the title's).
+/// AMD's (one added to each), and whether the rate shown is the title's times that count: so with
+/// XeSS's swap chain, which presents the generated frames itself, so that [`presents`] counts only
+/// the title's. (So with DLSS-G through Streamline too until 2026-12-22: its frames are counted
+/// since, [`presented_more`], and the rate shown is measured.)
 pub(super) fn generation() -> (u32, &'static str, bool, bool) {
     // Intel's XeSS frame generation (`crate::xefg`): its swap chain presents the generated
     // frames itself, as Streamline's does. (From larp-amd e1a7de8 and d4dbf22, 2026-12-10.)
@@ -163,8 +222,12 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
         return if n > 1 { (n, "XeSS", false, true) } else { (0, "", false, true) };
     }
     if crate::slfg::live() {
-        let n = crate::slfg::shown_per_frame();
-        return if n > 1 { (n, "DLSS", false, true) } else { (0, "", false, true) };
+        // 2026-12-22: the count DLSS-G was set to, steady while it is on, and a measured rate
+        // (the last value, [`shown_fg_fps`]). It was what DLSS-G said of the last present alone
+        // (`crate::slfg::shown_per_frame`: 1 at a frame it made none for) times the title's
+        // rate, so the rate shown read double the title's whatever was really shown.
+        let n = crate::slfg::generated_each();
+        return if n > 0 { (n + 1, "DLSS", false, false) } else { (0, "", false, false) };
     }
     match crate::dlssfg::running() {
         Some(g) => (
@@ -180,11 +243,17 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
 /// Frames shown for each of the title's while frame generation makes some, else 1 or 0
 /// (for the log's line the launcher's last-session card reads; 2026-12-21).
 pub(crate) fn shown_each() -> u32 {
+    // (2026-12-22: through Streamline still what DLSS-G said of the last present, as this line
+    // had it; [`generation`] gives the count it was set to since. The log's line is `host`'s.)
+    if !crate::xefg::presents() && crate::slfg::live() {
+        let n = crate::slfg::shown_per_frame();
+        return if n > 1 { n } else { 0 };
+    }
     generation().0
 }
 
 /// The rate frames are shown at while frame generation makes some, from [`generation`]'s
-/// frames shown for each of the title's (`each`) and whether Streamline's or XeSS's swap chain
+/// frames shown for each of the title's (`each`) and whether XeSS's swap chain
 /// presents them (`streamline`): there our presents count the title's frames only, so the
 /// title's rate (`title_fps`) times `each`; with ours, our presents count every frame shown, so
 /// their rate (`presents_fps`). `None` while none is generated. From MiniXS (Androtim/MiniXS,
@@ -192,13 +261,28 @@ pub(crate) fn shown_each() -> u32 {
 /// performance page and the recording's line gave the shown rate for our own frame generation
 /// only, so with DLSS-G through Streamline or XeSS's they showed none; the F9 panel had it
 /// already and is unchanged.
+///
+/// 2026-12-22: DLSS-G through Streamline is measured as ours is ([`presented_more`]; it was
+/// the title's rate times the last frame's count), and a measured rate under
+/// [`FG_PAUSED_BELOW`] times the title's is none: frame generation stands aside then, and the
+/// rate shown is the title's own.
 pub(super) fn shown_fg_fps(title_fps: f64, presents_fps: Option<f64>, each: u32, streamline: bool) -> Option<f64> {
     if each <= 1 {
         return None;
     }
-    if streamline { Some(title_fps * f64::from(each)) } else { presents_fps }
+    if streamline {
+        return Some(title_fps * f64::from(each));
+    }
+    presents_fps.filter(|&shown| title_fps > 0.0 && shown >= FG_PAUSED_BELOW * title_fps)
 }
 
+/// The frames shown for each of the title's under which frame generation counts as paused:
+/// DLSS-G can stand aside frame by frame (no inputs, no camera, a plain frame) while its count
+/// stays set, and the swap chain then shows the title's own frames alone. Real ratios are 2 or
+/// more; a second it paused for part of still shows its share.
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2c10381's `FG_PAUSED_BELOW`, which adapted it
+/// from recompdev/tequila v0.3.0 (49973e7, GPL-3.0); ported 2026-12-22.
+pub(super) const FG_PAUSED_BELOW: f64 = 1.1;
 /// The log's "shown with frame generation" rate (lane gdfgfix, 2026-12-22): with our own generators'
 /// presents (MVFG, GDFG), what our presents counted since the last line, not the title's rate times the
 /// frames each should show (the first GDFG run's line said 62 a second while 30 were shown); with FSR's,
@@ -230,6 +314,25 @@ pub(crate) fn keep_sampling() {
     PAGE_UNTIL.store(crate::host::now_ms() + PAGE_KEEPS_MS, Ordering::Relaxed);
 }
 
+/// The frame rate as a menu's header shows it ([`live`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Live {
+    /// The title's own frames a second over the last one, and a frame's mean time (ms).
+    pub fps: f32,
+    pub frame_ms: f32,
+    /// The rate shown while frame generation makes frames, measured ([`shown_fg_fps`]).
+    pub shown: Option<f32>,
+    /// The middle one of the last frames' times (ms).
+    pub median_ms: f32,
+}
+
+/// The frame rate now, for the F1 menu's header (2026-12-22), and the figures kept for it a few
+/// seconds more, F3's panel shown or not. None until a frame was counted.
+pub fn live() -> Option<Live> {
+    keep_sampling();
+    sampler::live()
+}
+
 /// Whether the performance page asked for the figures lately.
 fn page_wants() -> bool {
     let until = PAGE_UNTIL.load(Ordering::Relaxed);
@@ -244,7 +347,8 @@ pub(crate) fn card_second() -> Option<(f32, f32)> {
 }
 
 /// Swap chain presents so far, on either path (the title's frames, and
-/// frame generation's own with them).
+/// frame generation's own with them; since 2026-12-22 the frames Streamline's
+/// DLSS-G shows beyond ours too, [`presented_more`]).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Swap chain presents so far (`super::record`).
@@ -255,6 +359,17 @@ pub(crate) fn presents() -> u64 {
 /// A swap chain present was made.
 pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Frames shown by a present beyond the one it was given: those Streamline's frame generation
+/// adds to it (`crate::slfg::after_present`), so that the count is of every frame shown there
+/// too and the rate shown is measured, not the title's rate times a count. One atomic add at a
+/// present DLSS-G generated for, none otherwise. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+/// 2c10381's `presented_more`, ported 2026-12-22.
+pub(crate) fn presented_more(n: u64) {
+    if n != 0 {
+        PRESENTS.fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 // (2026-12-11, round 3 upstream sync: upstream #5120, liam-mcelhaney122,
@@ -281,8 +396,19 @@ pub(crate) use sampler::{Figures, figures, frame, rate_and_time};
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
 /// panels use the mean duration of the slowest fraction of title frames.
 pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
+    if times.len() < 100 {
+        return None;
+    }
+    slowest(times)
+}
+
+/// [`frame_lows`] of any number of frames (none: `None`), for the recording (`super::record`),
+/// whose seconds and parts are not held to 100 frames. 2026-12-22: the one meaning of "1% low"
+/// for the panels and the recording, which took the 99th percentile's frame until then, so the
+/// same frames read differently on F3 and in the file.
+pub(super) fn slowest(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
     let count = times.len();
-    if count < 100 {
+    if count == 0 {
         return None;
     }
     let mut samples: Vec<_> = times.collect();
@@ -293,6 +419,39 @@ pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f
     let tail = &mut samples[..one];
     tail.sort_unstable_by(descending);
     Some([tail.iter().sum::<f32>() / one as f32, tail[..tenth].iter().sum::<f32>() / tenth as f32, tail[0]])
+}
+
+/// The bars of a graph of frame times, in their order: each's height (255 the longest of them,
+/// and at least 33.3 ms, a frame at 30 fps) and its colour; one more than half again as long as
+/// the median is a hitch. The medium panel's bar graph, a bar a frame, as the grid still draws it
+/// where the card cannot be painted; and since 2026-12-22 the card's bars of the last minute, one
+/// a second by its slowest frame (`super::card`).
+pub(super) fn bars(times: impl Iterator<Item = f32> + Clone) -> Vec<(u8, super::Tone)> {
+    let mut sorted: Vec<f32> = times.clone().collect();
+    sorted.sort_by(f32::total_cmp);
+    let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+    let top = sorted.last().copied().unwrap_or(0.0).max(1000.0 / 30.0);
+    times
+        .map(|ms| {
+            let tone = if ms > 1.5 * median { super::Tone::Fixed } else { super::Tone::Value };
+            ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
+        })
+        .collect()
+}
+
+/// The bars are as the panel made them: as high as their share of the longest frame (of 33.3 ms
+/// where none is longer), and a frame over half again the median in the hitch's colour.
+#[cfg(test)]
+#[test]
+fn the_bars_are_shares_of_the_longest_and_mark_hitches() {
+    use super::Tone;
+    assert!(bars(std::iter::empty()).is_empty());
+    // Frames of 10 ms: under the 33.3 ms the graph's top is at least.
+    let even = bars([10.0f32; 4].into_iter());
+    assert_eq!(even, vec![(76, Tone::Value); 4]);
+    // One of 100 ms among them: it is the top, and a hitch.
+    let hitch = bars([10.0f32, 10.0, 100.0, 10.0, 16.0].into_iter());
+    assert_eq!(hitch, [(25, Tone::Value), (25, Tone::Value), (255, Tone::Fixed), (25, Tone::Value), (40, Tone::Fixed)]);
 }
 
 #[cfg(test)]
@@ -321,7 +480,8 @@ fn shown_fg_fps_covers_streamline_xess_and_ours() {
     assert_eq!(shown_fg_fps(30.0, Some(30.0), 0, false), None);
     assert_eq!(shown_fg_fps(30.0, Some(30.0), 1, false), None);
     assert_eq!(shown_fg_fps(30.0, None, 1, true), None);
-    // DLSS-G through Streamline (or XeSS's swap chain), 2x and 4x: the title's rate times them.
+    // XeSS's swap chain (and DLSS-G through Streamline until 2026-12-22), 2x and 4x: the title's
+    // rate times them.
     assert_eq!(shown_fg_fps(30.0, Some(30.0), 2, true), Some(60.0));
     assert_eq!(shown_fg_fps(30.0, Some(30.0), 4, true), Some(120.0));
     assert_eq!(shown_fg_fps(28.0, None, 2, true), Some(56.0));
@@ -330,13 +490,47 @@ fn shown_fg_fps_covers_streamline_xess_and_ours() {
     assert_eq!(shown_fg_fps(30.0, None, 2, false), None);
 }
 
+/// 2026-12-22: a measured rate (ours, and DLSS-G's through Streamline since then) that is the
+/// title's own is frame generation paused, and none is shown; a rate between is shown as it is,
+/// not rounded up to the count set.
+#[cfg(test)]
+#[test]
+fn a_measured_rate_at_the_titles_own_is_frame_generation_paused() {
+    assert_eq!(shown_fg_fps(60.0, Some(60.0), 2, false), None);
+    assert_eq!(shown_fg_fps(60.0, Some(65.0), 2, false), None);
+    assert_eq!(shown_fg_fps(60.0, Some(67.0), 2, false), Some(67.0));
+    assert_eq!(shown_fg_fps(60.0, Some(90.0), 2, false), Some(90.0));
+    assert_eq!(shown_fg_fps(60.0, Some(119.0), 2, false), Some(119.0));
+    // (No rate of the title's yet: nothing to hold the presents' against.)
+    assert_eq!(shown_fg_fps(0.0, Some(120.0), 2, false), None);
+}
+
+/// 2026-12-22: the recording's seconds and parts hold fewer than 100 frames at times; their lows
+/// are the same sums as the panels' ([`frame_lows`], which waits for 100).
+#[cfg(test)]
+#[test]
+fn slowest_gives_the_lows_of_any_number_of_frames() {
+    assert_eq!(slowest(Vec::<f32>::new().into_iter()), None);
+    assert_eq!(slowest([10.0f32].into_iter()), Some([10.0, 10.0, 10.0]));
+    // Under 100 frames the slowest hundredth is one frame, the longest.
+    let times: Vec<f32> = (0..50).map(|i| 10.0 + i as f32).collect();
+    assert_eq!(frame_lows(times.iter().copied()), None);
+    assert_eq!(slowest(times.iter().copied()), Some([59.0, 59.0, 59.0]));
+    // From 100 frames on they are the panels'.
+    let times: Vec<f32> = (0..250).map(|i| (i * 37 % 53 + 5) as f32).collect();
+    assert_eq!(slowest(times.iter().copied()), frame_lows(times.iter().copied()));
+}
+
 mod sampler {
     use std::collections::VecDeque;
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
+    use super::super::card::{self, Card};
+    use super::super::stats::Record;
     use super::super::{Band, Panel, Row, Span, Tile, Tone};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, page_wants, session, toggles};
+    use super::{BUSY, COPIED, Ordering, Size, TOGGLES, page_wants, toggles};
 
     /// The panel's width in characters with English labels: its values are
     /// laid against it, and [`Panel::fit`] widens the panel when a
@@ -351,24 +545,23 @@ mod sampler {
     const REFRESH: Duration = Duration::from_millis(250);
     /// The frames the rate and the time are of: the last second's.
     const RATE_OVER_MS: f32 = 1000.0;
-    /// The frames the lows and the longest frame are of: the last minute's.
-    const LOWS_OVER_MS: f32 = 60_000.0;
-    /// The samples of the presents' count the presented rate is over (the
-    /// last second's, at [`REFRESH`]).
-    const PRESENT_SAMPLES: usize = 5;
+    // (The frames the lows and the longest frame are of, the last minute's, are the record's
+    // since 2026-12-22: `super::super::stats`.)
+    /// The samples of the presents' count the presented rate is over: those of the last
+    /// second, whatever the view's refresh (2026-12-22; it was the last five, which are two
+    /// seconds of them at the small panel's two refreshes a second).
+    const PRESENTS_OVER: Duration = Duration::from_secs(1);
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
-        /// The [`session`] it was started in: shown again, it starts anew.
-        session: u32,
-        last: Instant,
+        /// The frames, for every view: the small panel's too since 2026-12-22 (`painted` kept
+        /// a minute of its own). It was the last frame's moment, a minute of times and their
+        /// sum here, started anew with each session of the panel.
+        record: Record,
         /// The last frames' times, milliseconds, oldest first.
         times: VecDeque<f32>,
-        /// The times of the last [`LOWS_OVER_MS`] of frames, oldest first,
-        /// and their sum.
-        minute: VecDeque<f32>,
-        minute_ms: f32,
-        refreshed: Option<Instant>,
+        /// When the corner was last made anew, and the size it was made for.
+        refreshed: Option<(Instant, Size)>,
         /// The presents' count at the last refreshes, oldest first.
         presents: VecDeque<(Instant, u64)>,
         /// The widest the panel was made while it shows: it does not
@@ -378,9 +571,16 @@ mod sampler {
         /// The submitting thread's and the card's clocks and the draws at
         /// the frame before (`crate::host::frame_clocks`,
         /// `crate::draw::drawn`), and each of the last frames' card time,
-        /// submitting thread's time (ms) and draws, beside [`Sampler::times`].
+        /// submitting thread's time (ms) and draws, beside [`Sampler::times`];
+        /// and, since 2026-12-22, the part of the submitting thread's time
+        /// that is preparing alone (the card's "CPU", [`Sampler::card`]).
         clocks: Option<([u64; 3], u64)>,
-        steps: VecDeque<[f32; 3]>,
+        steps: VecDeque<[f32; 4]>,
+        /// The slowest frame (ms) of each second of frames gone by, oldest first, at most
+        /// `card::SECONDS` of them, and of the second being counted its frames' time so far
+        /// and its slowest (2026-12-22, the card's bars of the last minute).
+        seconds: VecDeque<f32>,
+        second: (f32, f32),
     }
 
     /// What the performance page shows of the frames ([`figures`]).
@@ -410,6 +610,26 @@ mod sampler {
         lock().as_ref().and_then(Sampler::figures)
     }
 
+    /// [`super::live`]'s figures: the last second's alone, so that the lock is held for no more
+    /// than a sum.
+    pub(super) fn live() -> Option<super::Live> {
+        let held = lock();
+        let s = held.as_ref()?;
+        let (n, sum) = s.record.last_frames(RATE_OVER_MS);
+        if n == 0 {
+            return None;
+        }
+        let presented = presents_rate(&s.presents);
+        let mut times: Vec<f32> = s.times.iter().copied().collect();
+        drop(held);
+        let fps = n as f32 * 1000.0 / sum;
+        let (each, _, _, streamline) = super::generation();
+        let shown = super::shown_fg_fps(f64::from(fps), presented, each, streamline).map(|v| v as f32);
+        times.sort_by(f32::total_cmp);
+        let median_ms = times.get(times.len() / 2).copied().unwrap_or(sum / n as f32);
+        Some(super::Live { fps, frame_ms: sum / n as f32, shown, median_ms })
+    }
+
     /// The change of a counter that starts again from 0 at the frame line.
     fn since(now: u64, before: u64) -> u64 {
         if now >= before { now - before } else { now }
@@ -421,6 +641,11 @@ mod sampler {
         SAMPLER.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the present before counted its frame here: not while nothing shows. The first
+    /// frame counted after that starts the record anew ([`count`]), so the wait is not taken for
+    /// a frame (2026-12-22).
+    static COUNTING: AtomicBool = AtomicBool::new(false);
+
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
@@ -429,72 +654,143 @@ mod sampler {
         // (The FPS counter and the settings menu's performance page keep the
         // sampler going too; ours, 2026-12-07, UI-8, kept in the R5-3 merge.)
         if size == Size::Off && !page_wants() && !super::counter() {
+            // (One more atomic read at a hidden present, 2026-12-22; written once as the
+            // counting stops.)
+            if COUNTING.load(Ordering::Relaxed) {
+                COUNTING.store(false, Ordering::Relaxed);
+            }
             return;
         }
-        if size == Size::Small {
-            // (The small panel is painted: its record is `painted`'s.)
-            super::super::painted::frame(PRESENTS.load(Ordering::Relaxed));
-            return;
-        }
+        // (2026-12-22: the small panel's frames are counted here too, under this one lock as
+        // they were under `painted`'s. It kept a record of its own, so the average and the
+        // lows began again at each press of F3, and this one took the whole time the small
+        // panel showed for one frame when it was fed again.)
         let mut held = lock();
-        let t = TOGGLES.load(Ordering::Acquire);
-        let shown = Size::of(t) == Size::Medium;
-        if !shown && !page_wants() && !super::counter() {
+        let size = Size::of(TOGGLES.load(Ordering::Acquire));
+        if size == Size::Off && !page_wants() && !super::counter() {
+            COUNTING.store(false, Ordering::Relaxed);
             return;
         }
         let now = Instant::now();
-        if held.as_ref().is_none_or(|s| s.session != session(t)) {
+        // (Read, and written only at the first frame counted again: no locked instruction at
+        // each present.)
+        let resumed = !COUNTING.load(Ordering::Relaxed);
+        if resumed {
+            COUNTING.store(true, Ordering::Relaxed);
+        }
+        let s = count(&mut held, now, resumed, (crate::host::frame_clocks(), crate::draw::drawn()));
+        // The corner is made anew four times a second, the small panel painted twice; and at
+        // once when the size changed, from the frames counted for the size before.
+        let every = if size == Size::Small { super::super::painted::EVERY } else { REFRESH };
+        if s.refreshed.is_some_and(|(at, made_for)| made_for == size && now.duration_since(at) < every) {
+            return;
+        }
+        let (n, sum) = s.record.last_frames(RATE_OVER_MS);
+        // (The small panel shows a rate, and one over a few milliseconds is not one.)
+        if size == Size::Small && sum < super::super::painted::MIN_RATE_MS {
+            return;
+        }
+        s.refreshed = Some((now, size));
+        note_presents(&mut s.presents, now, super::presents());
+        match size {
+            // 2026-12-22: the card, painted from the figures on the panels' thread; the grid's
+            // panel as before only where there is no such thread.
+            Size::Medium | Size::Large => {
+                let mut card = s.card(false);
+                if size == Size::Large {
+                    card.times = s.record.newest(card::LINE_FRAMES_LARGE);
+                    card.large = Some(s.large(&card));
+                }
+                if super::super::show_card_in_corner(card).is_err() {
+                    let panel = s.panel().fit(s.columns);
+                    s.columns = panel.columns;
+                    super::super::show_in_corner(panel);
+                }
+            }
+            Size::Small => {
+                let fps = f64::from(n as f32 * 1000.0 / sum);
+                let (each, _, _, multiplied) = super::generation();
+                let shown = super::shown_fg_fps(fps, presents_rate(&s.presents), each, multiplied);
+                super::super::painted::show(fps, s.record.lows(), shown);
+            }
+            Size::Off if super::counter() => {
+                if super::super::show_card_in_corner(s.card(true)).is_err() {
+                    super::super::show_in_corner(s.counter());
+                }
+            }
+            Size::Off => {}
+        }
+    }
+
+    /// Counts the frame that ends at `now` in `held`'s record, which is started anew first
+    /// (and then holds no frame yet) when there is none, when the frames were not counted for a
+    /// while before this one (`resumed`), or when a pause lies before it
+    /// (`super::super::stats::PAUSE`: a load, the window left). 2026-12-22: it was started anew
+    /// with the panel's session alone, so one that was not fed for a while (the menu's page
+    /// closed, the small panel shown) took the wait for one giant frame: the rate fell to
+    /// about 0 for a second, and the average, the lows and the longest frame were wrong for a
+    /// minute. `clocks`: `crate::host::frame_clocks` and `crate::draw::drawn` now.
+    fn count(held: &mut Option<Sampler>, now: Instant, resumed: bool, clocks: ([u64; 3], u64)) -> &mut Sampler {
+        let anew = held.as_ref().is_none_or(|s| resumed || s.record.paused(now));
+        if anew {
+            // (As wide as it was made through a pause while it shows: it does not narrow.)
+            let columns = held.as_ref().filter(|_| !resumed).map_or(COLUMNS, |s| s.columns);
+            #[cfg(not(test))]
+            super::super::stats::newest::begin();
             *held = Some(Sampler {
-                session: session(t),
-                last: now,
+                record: Record::new(now),
                 times: VecDeque::with_capacity(graph(COLUMNS) + 1),
-                minute: VecDeque::new(),
-                minute_ms: 0.0,
                 refreshed: None,
-                presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                presents: VecDeque::with_capacity(8),
                 clocks: None,
                 steps: VecDeque::with_capacity(graph(COLUMNS) + 1),
-                columns: COLUMNS,
+                seconds: VecDeque::with_capacity(super::super::card::SECONDS + 1),
+                second: (0.0, 0.0),
+                columns,
             });
         }
         let s = held.as_mut().expect("made above");
-        let clocks = (crate::host::frame_clocks(), crate::draw::drawn());
         let before = s.clocks.replace(clocks);
-        if s.refreshed.is_some() {
-            let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
+        if !anew {
+            let ms = s.record.frame(now);
+            // (For the lines drawn at each present; a test's frames are not the engine's.)
+            #[cfg(not(test))]
+            super::super::stats::newest::push(ms, now);
             s.times.push_back(ms);
             while s.times.len() > graph(s.columns) {
                 s.times.pop_front();
             }
+            // The second being counted: closed once its frames make one up (two adds and a
+            // compare a frame).
+            s.second = (s.second.0 + ms, s.second.1.max(ms));
+            if s.second.0 >= SECOND_MS {
+                s.seconds.push_back(s.second.1);
+                if s.seconds.len() > super::super::card::SECONDS {
+                    s.seconds.pop_front();
+                }
+                s.second = (0.0, 0.0);
+            }
             if let Some((was, drawn)) = before {
                 let [prepared, waited, idle] = [0, 1, 2].map(|i| since(clocks.0[i], was[i]) as f32 / 1000.0);
                 let draws = clocks.1.saturating_sub(drawn) as f32;
-                s.steps.push_back([(ms - idle).clamp(0.0, ms), prepared + waited, draws]);
+                s.steps.push_back([(ms - idle).clamp(0.0, ms), prepared + waited, draws, prepared]);
                 if s.steps.len() > graph(COLUMNS) {
                     s.steps.pop_front();
                 }
             }
-            s.minute.push_back(ms);
-            s.minute_ms += ms;
-            while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
-                s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
-            }
         }
-        s.last = now;
-        if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
-            return;
-        }
-        s.refreshed = Some(now);
-        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
-        if s.presents.len() > PRESENT_SAMPLES {
-            s.presents.pop_front();
-        }
-        if shown {
-            let panel = s.panel().fit(s.columns);
-            s.columns = panel.columns;
-            super::super::show_in_corner(panel);
-        } else if super::counter() {
-            super::super::show_in_corner(s.counter());
+        s
+    }
+
+    /// The frames' time that makes one of the card's seconds ([`Sampler::seconds`]).
+    const SECOND_MS: f32 = 1000.0;
+
+    /// Notes the count of presents at a refresh, and keeps the samples the presented rate is
+    /// over: back to the newest that is [`PRESENTS_OVER`] old (all of them, before one is).
+    fn note_presents(presents: &mut VecDeque<(Instant, u64)>, now: Instant, count: u64) {
+        presents.push_back((now, count));
+        while presents.len() > 2 && now.saturating_duration_since(presents[1].0) >= PRESENTS_OVER {
+            presents.pop_front();
         }
     }
 
@@ -520,18 +816,21 @@ mod sampler {
 
     /// The title band's note: what upscales and, while frames are made
     /// between the title's, how many are shown for each ("DLSS · 2x").
-    /// 2026-12-08, Mudskipper's look.
-    fn title_note(each: u32) -> String {
+    /// 2026-12-08, Mudskipper's look. 2026-12-22: while frame generation is set and stands
+    /// aside (`paused`: under `super::FG_PAUSED_BELOW` shown for each of the title's frames),
+    /// the count is followed by the word for it ("DLSS · 2x paused"), and no rate shown is given.
+    fn title_note(each: u32, paused: bool) -> String {
         let upscaler = match crate::dlss::upscaler() {
             crate::dlss::DLSS => "DLSS",
             crate::dlss::FSR => "FSR",
             _ => "",
         };
+        let made = if paused { format!("{each}x {}", cmac_core::i18n::text("perf.fg_paused")) } else { format!("{each}x") };
         match (upscaler, each > 1) {
             ("", false) => String::new(),
-            ("", true) => format!("{each}x"),
+            ("", true) => made,
             (u, false) => u.to_owned(),
-            (u, true) => format!("{u} \u{b7} {each}x"),
+            (u, true) => format!("{u} \u{b7} {made}"),
         }
     }
 
@@ -607,29 +906,19 @@ mod sampler {
     impl Sampler {
         /// The page's figures ([`Figures`]); none before a frame was timed.
         fn figures(&self) -> Option<Figures> {
-            let (mut n, mut sum) = (0usize, 0.0f32);
-            for &ms in self.times.iter().rev() {
-                if sum >= RATE_OVER_MS {
-                    break;
-                }
-                (n, sum) = (n + 1, sum + ms);
-            }
+            // (2026-12-22: the last second of the record's frames. It was of the graph's 120
+            // frames at most, less than a second above 120 frames a second.)
+            let (n, sum) = self.record.last_frames(RATE_OVER_MS);
             if n == 0 {
                 return None;
             }
-            let mut steps = [0.0f32; 3];
-            let counted = self.steps.len().min(n);
-            for s in self.steps.iter().rev().take(counted) {
-                for (to, v) in steps.iter_mut().zip(s) {
-                    *to += v;
-                }
-            }
+            let (counted, steps) = self.steps_of(n);
             let mean = |v: f32| if counted > 0 { v / counted as f32 } else { 0.0 };
             let mut sorted: Vec<f32> = self.times.iter().copied().collect();
             sorted.sort_by(f32::total_cmp);
             let history = (sorted.len(), [sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1]]);
             // (Upstream's `frame_lows` since the R5-3 merge, 2026-12-07.)
-            let lows = super::frame_lows(self.minute.iter().copied());
+            let lows = self.record.lows();
             let fps = n as f32 * 1000.0 / sum;
             // The rate shown with frame generation, Streamline's DLSS-G and XeSS's among it
             // (MiniXS c057e8c, 2026-12-11; ours only before).
@@ -646,9 +935,128 @@ mod sampler {
             })
         }
 
+        /// The sums of the newest `n` frames' steps ([`Sampler::steps`]) and how many there
+        /// were to sum (fewer than `n` while the clocks were read for fewer).
+        fn steps_of(&self, n: usize) -> (usize, [f32; 4]) {
+            let mut steps = [0.0f32; 4];
+            let counted = self.steps.len().min(n);
+            for s in self.steps.iter().rev().take(counted) {
+                for (to, v) in steps.iter_mut().zip(s) {
+                    *to += v;
+                }
+            }
+            (counted, steps)
+        }
+
+        /// The figures F3's card is painted from (`super::super::card`, 2026-12-22): the
+        /// medium panel's, as numbers; `counter`: those of its first line alone, for the FPS
+        /// counter. Made at the present, so nothing is put into words here (the painting
+        /// thread does that): the counts are copied and the same queries made as for the
+        /// panel before ([`Sampler::panel`], still made where the card cannot be painted).
+        fn card(&self, counter: bool) -> Card {
+            let (n, sum) = self.record.last_frames(RATE_OVER_MS);
+            let rate = (n > 0).then(|| (n as f32 * 1000.0 / sum, sum / n as f32));
+            let (each, name, _, multiplied) = super::generation();
+            // The rate shown by the one rule of the panel, the page and the recording
+            // (`super::shown_fg_fps`): counted from the presents, never the title's rate times
+            // the count set, except with XeSS's swap chain, whose presents are not ours to
+            // count (the card marks that rate "~").
+            let presented = presents_rate(&self.presents);
+            let shown = rate.and_then(|(fps, _)| super::shown_fg_fps(f64::from(fps), presented, each, multiplied));
+            // How it stands, by what is counted: set with a rate of presents known and none
+            // shown is the panel's "paused"; asked for (`crate::dlssfg::asked`, or XeSS's swap
+            // chain made) with no generator set is "on, not running".
+            let asked = crate::dlssfg::asked() > 0 || crate::xefg::presents();
+            let making = card::making(asked, each, rate.is_some() && presented.is_some(), shown.is_some());
+            let head = Card {
+                counter,
+                rate,
+                shown: shown.map(|shown| shown as f32),
+                shown_estimated: multiplied && shown.is_some(),
+                generation: card::Generation { each, name, making },
+                ..Card::default()
+            };
+            if counter {
+                return head;
+            }
+            let (counted, steps) = self.steps_of(n);
+            let mean = |v: f32| (counted > 0).then(|| v / counted as f32);
+            // The card's last second, from the frame line (NaN: not known).
+            let [busy, copied] = [&BUSY, &COPIED].map(|v| Some(f32::from_bits(v.load(Ordering::Relaxed))).filter(|v| !v.is_nan()));
+            let [made, loaded, being_made, waiting] = crate::pipeline::host_counts();
+            Card {
+                run: card::Run {
+                    upscaler: crate::dlss::upscaler(),
+                    // Ray Reconstruction took the last upscaling DLSS made (`crate::rr::took`),
+                    // and can still: not merely asked for.
+                    rr: crate::dlss::dlss_upscaling() && crate::rr::ready() && crate::rr::switching(false),
+                    // Host ray tracing was set up in this run: the title asked for ray tracing
+                    // structures (its builder's hooks set it up at the first ask, `crate::rt`)
+                    // and it is not switched off (`CMAC_RT`). Once set up it stays so for the
+                    // run: it is not a count of the rays a frame traces.
+                    rt: crate::rt::hardware(),
+                    hdr: crate::hdr::hdr_active(),
+                },
+                times: self.record.newest(card::LINE_FRAMES),
+                // "GPU": the mean, over the last second's frames, of the frame's time less the
+                // time the card had nothing of ours queued on either host queue. Known only
+                // while the card's clock watches both queues (the frame line then gives the
+                // busy share): without it the idle time stays 0 and this would be the frame
+                // time itself, a guess, so none is given.
+                gpu_ms: mean(steps[0]).filter(|_| busy.is_some()),
+                // "Engine CPU": the mean, over the last second's frames, of the time the
+                // engine's submitting thread spent preparing a frame's submissions before they
+                // were sent to the card (`crate::host::frame_clocks`' first clock: the title's
+                // memory copied, textures detiled). It is the engine's own work on that one
+                // thread. It is not the game's threads' time, not the engine's other threads'
+                // (recording, translating shaders), and not the wait for the card, which the
+                // menu's page adds to it as "Submitting per frame". None before the clocks
+                // were read twice, and none where they read 0.
+                cpu_ms: mean(steps[3]).filter(|&ms| ms > 0.0),
+                lows: self.record.lows(),
+                average: self.record.average(),
+                // What the game uses of the card's own memory, and what Windows gives it.
+                // (Asked of the host that is there: none is made for it.)
+                vram: crate::host::host_if_initialized().and_then(|h| h.video_memory_groups()).map(|g| (g[0][1], g[0][0])),
+                seconds: self.seconds.iter().copied().collect(),
+                busy,
+                copied_mb: copied,
+                ram: physical_memory().map(|(available, total)| (total.saturating_sub(available), total)),
+                commit: crate::host::private_bytes(),
+                pipelines: made + loaded,
+                compiling: (waiting > 0).then(|| (being_made, waiting.saturating_sub(being_made))),
+                ..head
+            }
+        }
+
+        /// What the large panel shows beside `card`'s figures (2026-12-22): made at the present
+        /// too, four times a second, from atomics and one pass over the last minute's times.
+        fn large(&self, card: &Card) -> card::Large {
+            let cap = crate::frame::cap_rendered();
+            let output = super::super::specs::output_size();
+            let rendered = output.map(|[w, h]| {
+                if crate::dlss::upscaler() == crate::dlss::OWN {
+                    return [w, h];
+                }
+                let (w, h) = crate::dlss::render_size(w as i32, h as i32);
+                [w.max(0) as u32, h.max(0) as u32]
+            });
+            card::Large {
+                limit: card::limit(card.rate, cap, card.busy, card.gpu_ms, card.cpu_ms),
+                cap,
+                spread: self.record.spread(card::SPREAD, card::SPREAD_TOP, card::AT_60_AND_30),
+                // (Asked by the painting thread: the first ask reads the registry and the
+                // firmware's tables, nothing for a present.)
+                names: None,
+                output,
+                rendered,
+            }
+        }
+
         /// The FPS counter: the panel's rate line alone (2026-12-07, UI-8;
         /// the head, not the first row, since the panel has Mudskipper's
-        /// title band above it, 2026-12-08).
+        /// title band above it, 2026-12-08). (The grid's, since 2026-12-22
+        /// only where the card's first line cannot be painted.)
         fn counter(&self) -> Panel {
             let rows = self.panel().rows.into_iter().filter(|r| r.band == Band::Head).take(1).collect();
             Panel { columns: COLUMNS, rows }
@@ -658,26 +1066,16 @@ mod sampler {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
-            let (mut n, mut sum) = (0u32, 0.0f32);
-            for &ms in self.times.iter().rev() {
-                if sum >= RATE_OVER_MS {
-                    break;
-                }
-                (n, sum) = (n + 1, sum + ms);
-            }
+            let (n, sum) = self.record.last_frames(RATE_OVER_MS);
             let (each, _, _, streamline) = super::generation();
-            let shown = if streamline {
-                // (Streamline presents the generated frames itself: the title's rate times them.)
-                (each > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(each))
-            } else {
-                match (self.presents.front(), self.presents.back()) {
-                    (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
-                        Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
-                    }
-                    _ => None,
-                }
-            };
-            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
+            // 2026-12-22: the one rule of the page and the recording (`super::shown_fg_fps`):
+            // measured from the presents' count, DLSS-G's through Streamline too, and none while
+            // frame generation is paused. It was the title's rate times what DLSS-G said of the
+            // last present there, and with ours the presents' rate even while none was made.
+            let presented = presents_rate(&self.presents);
+            let shown = if n > 0 { super::shown_fg_fps(f64::from(n as f32 * 1000.0 / sum), presented, each, streamline) } else { None };
+            // Set, with a rate of presents known, and none shown: it stands aside.
+            let paused = each > 1 && n > 0 && presented.is_some() && shown.is_none();
             // Mudskipper's look (2026-12-08, the user: "the f3 menu ... looks
             // to similar to cmac, make it looks like mudskipper ... show the
             // same relative data just in a cleaner nicer mudskipper fashion"):
@@ -685,7 +1083,7 @@ mod sampler {
             // frames at the right, the rate with "FPS" in rose as
             // Mudskipper's HUD has it, rules between the sections, and the
             // last minute's average beside its lows.
-            let mut rows = vec![Row { band: Band::Title, spans: vec![span(0, "MUDSKIPPER", Tone::Value), right(title_note(each), Tone::Dim)] }];
+            let mut rows = vec![Row { band: Band::Title, spans: vec![span(0, "MUDSKIPPER", Tone::Value), right(title_note(each, paused), Tone::Dim)] }];
             let mut head = Vec::new();
             if n > 0 {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
@@ -706,21 +1104,11 @@ mod sampler {
             rows.push(Row { band: Band::Head, spans: head });
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
-            // half again as long as the median is a hitch.
-            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
-            sorted.sort_by(f32::total_cmp);
-            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
-            let top = longest.max(1000.0 / 30.0);
-            let bars = self
-                .times
-                .iter()
-                .map(|&ms| {
-                    let tone = if ms > 1.5 * median { Tone::Fixed } else { Tone::Value };
-                    ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
-                })
-                .collect();
+            // half again as long as the median is a hitch. (`super::bars`
+            // since 2026-12-22: the card's bars of the last minute are made
+            // by the same rule.)
             rows.push(Row {
-                band: Band::Bars(bars),
+                band: Band::Bars(super::bars(self.times.iter().copied())),
                 spans: Vec::new(),
             });
             // The last minute's frames: its average and the slowest hundredth and thousandth of
@@ -728,8 +1116,7 @@ mod sampler {
             // tile each with the rate large and the time under it, then its longest frame
             // (2026-12-08, the user: the F3 menu "too similar to cmac make more mudskipper"; they
             // were a row each, under a rule).
-            let lows = super::frame_lows(self.minute.iter().copied());
-            let average = (!self.minute.is_empty()).then(|| self.minute_ms / self.minute.len() as f32);
+            let (lows, average) = (self.record.lows(), self.record.average());
             rows.push(Row {
                 band: Band::Tiles(vec![
                     tile("perf.average", average, Tone::Heading),
@@ -807,7 +1194,194 @@ mod sampler {
 
     #[cfg(test)]
     mod tests {
-        use super::{memory_usage_text, physical_memory};
+        use std::collections::VecDeque;
+        use std::time::{Duration, Instant};
+
+        use super::{PRESENTS_OVER, Sampler, count, memory_usage_text, note_presents, physical_memory, presents_rate};
+
+        /// Counts `frames` presents `ms` apart in `held`, the first `ms` after `start`, as the
+        /// present does while any view shows; when the last was.
+        fn feed(held: &mut Option<Sampler>, start: Instant, frames: u32, ms: u64) -> Instant {
+            let mut at = start;
+            for _ in 0..frames {
+                at += Duration::from_millis(ms);
+                count(held, at, false, ([0; 3], 0));
+            }
+            at
+        }
+
+        /// 2026-12-22, the false giant frame: two frames 120 s apart are a pause between two
+        /// records, not a frame of two minutes that holds the rate at 0 for a second and the
+        /// average, the lows and the longest frame wrong for a minute.
+        #[test]
+        fn a_wait_between_two_frames_starts_the_record_anew() {
+            let mut held = None;
+            // (The first present starts the record; 200 frames of 20 ms follow.)
+            let end = feed(&mut held, Instant::now(), 201, 20);
+            let before = held.as_ref().and_then(Sampler::figures).expect("frames were timed");
+            assert!((before.fps - 50.0).abs() < 0.1, "{}", before.fps);
+            assert!(before.lows.expect("200 frames")[2] < 20.5);
+            let later = end + Duration::from_secs(120);
+            count(&mut held, later, false, ([0; 3], 0));
+            assert_eq!(held.as_ref().and_then(Sampler::figures), None, "the wait was counted as a frame");
+            feed(&mut held, later, 200, 20);
+            let after = held.as_ref().and_then(Sampler::figures).expect("frames were timed");
+            assert!((after.fps - 50.0).abs() < 0.1, "{}", after.fps);
+            assert!(after.lows.expect("200 frames")[2] < 20.5 && after.history.1[2] < 20.5);
+        }
+
+        /// Off > page > Off > page: while nothing shows no frame is counted, and the first one
+        /// counted again starts the record anew, however short the wait was (2026-12-22: the
+        /// menu's page, opened again, counted the time it was closed as one frame).
+        #[test]
+        fn frames_not_counted_for_a_while_start_the_record_anew() {
+            let mut held = None;
+            let mut end = feed(&mut held, Instant::now(), 201, 20);
+            for _ in 0..2 {
+                // Closed for a second and a half (under the pause's two seconds), then shown.
+                let again = end + Duration::from_millis(1500);
+                count(&mut held, again, true, ([0; 3], 0));
+                assert_eq!(held.as_ref().and_then(Sampler::figures), None, "the wait was counted as a frame");
+                end = feed(&mut held, again, 200, 20);
+                let figures = held.as_ref().and_then(Sampler::figures).expect("frames were timed");
+                assert!(figures.lows.expect("200 frames")[2] < 20.5);
+            }
+            // (The same wait while the frames are counted is a slow frame, and stays one.)
+            count(&mut held, end + Duration::from_millis(1500), false, ([0; 3], 0));
+            let figures = held.as_ref().and_then(Sampler::figures).expect("frames were timed");
+            assert!(figures.lows.expect("201 frames")[2] > 1499.0);
+        }
+
+        /// Small > Medium: one record for both sizes (2026-12-22: the small panel kept its own,
+        /// and the medium one's, left alone meanwhile, was old when the medium panel showed
+        /// again: its history began again or took the whole wait for a frame).
+        #[test]
+        fn the_record_goes_on_from_the_small_panel_to_the_medium_one() {
+            let mut held = None;
+            // The small panel shows for three seconds, then the medium one for three.
+            let end = feed(&mut held, Instant::now(), 151, 20);
+            let end = feed(&mut held, end, 150, 20);
+            let s = held.as_ref().expect("made");
+            assert_eq!(s.record.last_frames(f32::MAX).0, 300, "the history began again at the change of size");
+            assert!(s.record.lows().expect("300 frames")[2] < 20.5);
+            // An old sampler (its last frame half a minute ago) does not make a frame of the wait.
+            count(&mut held, end + Duration::from_secs(30), false, ([0; 3], 0));
+            assert_eq!(held.as_ref().and_then(Sampler::figures), None, "the wait was counted as a frame");
+        }
+
+        /// 2026-12-22, the card's bars of the last minute: each second of frames gone by leaves
+        /// its slowest frame, the newest last, and a minute of them is kept.
+        #[test]
+        fn each_second_gone_by_leaves_its_slowest_frame() {
+            let mut held = None;
+            // (The first present starts the record.) Two seconds and a half of frames of 10 ms.
+            let end = feed(&mut held, Instant::now(), 250, 10);
+            let s = held.as_ref().expect("made");
+            assert_eq!(s.seconds.len(), 2, "{:?}", s.seconds);
+            assert!(s.seconds.iter().all(|&ms| (ms - 10.0).abs() < 0.01), "{:?}", s.seconds);
+            // A frame of 50 ms in the third second is that second's bar.
+            let end = feed(&mut held, end, 1, 50);
+            let end = feed(&mut held, end, 100, 10);
+            let s = held.as_ref().expect("made");
+            assert_eq!(s.seconds.len(), 3, "{:?}", s.seconds);
+            assert!((s.seconds[2] - 50.0).abs() < 0.01, "{:?}", s.seconds);
+            // Seventy seconds more, of frames of 20 ms: the last minute's are kept.
+            let end = feed(&mut held, end, 70 * 50, 20);
+            let s = held.as_ref().expect("made");
+            assert_eq!(s.seconds.len(), super::super::super::card::SECONDS);
+            assert!(s.seconds.iter().all(|&ms| (ms - 20.0).abs() < 0.01), "{:?}", s.seconds);
+            // A pause starts the record anew, and the seconds with it.
+            count(&mut held, end + Duration::from_secs(120), false, ([0; 3], 0));
+            assert!(held.as_ref().expect("made").seconds.is_empty());
+        }
+
+        /// 2026-12-22: the card is made of the sampler's own figures. Its rate is the last
+        /// second's, its line the newest frames, and its "engine CPU" the submitting thread's
+        /// preparing alone, without the wait for the card the menu's page adds to it.
+        #[test]
+        fn the_card_is_made_of_the_samplers_figures() {
+            let mut held = None;
+            let mut at = Instant::now();
+            // Frames of 20 ms; in each the submitting thread prepared for 3 ms and waited for
+            // 5, and the card had nothing queued for 4.
+            for i in 0..301u64 {
+                at += Duration::from_millis(20);
+                count(&mut held, at, false, ([i * 3000, i * 5000, i * 4000], i * 100));
+            }
+            let s = held.as_ref().expect("made");
+            let card = s.card(false);
+            let (fps, ms) = card.rate.expect("frames were timed");
+            assert!((fps - 50.0).abs() < 0.1 && (ms - 20.0).abs() < 0.05, "{fps} {ms}");
+            assert_eq!(card.times.len(), super::super::super::card::LINE_FRAMES);
+            assert!(card.times.iter().all(|&ms| (ms - 20.0).abs() < 0.01));
+            assert!(card.cpu_ms.is_some_and(|ms| (ms - 3.0).abs() < 0.01), "{:?}", card.cpu_ms);
+            assert!(s.figures().is_some_and(|f| (f.submit_ms - 8.0).abs() < 0.01 && (f.card_ms - 16.0).abs() < 0.01));
+            assert_eq!(card.seconds, s.seconds.iter().copied().collect::<Vec<_>>());
+            assert!(card.lows.is_some() && card.average.is_some_and(|ms| (ms - 20.0).abs() < 0.05));
+            assert!(!card.counter && card.commit > 0);
+            // The counter's: the first line's figures alone.
+            let counter = s.card(true);
+            assert!(counter.counter && counter.rate == card.rate && counter.shown == card.shown);
+            assert!(counter.times.is_empty() && counter.vram.is_none() && counter.commit == 0);
+            // Before a frame was timed there is no rate, and nothing is made up for one.
+            let mut fresh = None;
+            count(&mut fresh, Instant::now(), false, ([0; 3], 0));
+            let none = fresh.as_ref().expect("made").card(false);
+            assert_eq!((none.rate, none.shown, none.cpu_ms, none.gpu_ms, none.lows), (None, None, None, None, None));
+        }
+
+        /// The rate shown over a second of the title's frames at 60 a second with DLSS-G set to
+        /// 2x through Streamline, which says it presented `said(i)` frames at the i-th (`None`:
+        /// switched off, it is not asked): counted as the present counts them
+        /// (`super::super::presented`, then `presented_more`) and sampled four times a second.
+        fn shown_with(said: impl Fn(u32) -> Option<u32>) -> Option<f64> {
+            let start = Instant::now();
+            let (mut presents, mut samples) = (0u64, VecDeque::new());
+            note_presents(&mut samples, start, presents);
+            for i in 0..60u32 {
+                presents += 1 + said(i).map_or(0, |n| crate::slfg::shown_more(true, n));
+                if (i + 1) % 15 == 0 {
+                    note_presents(&mut samples, start + Duration::from_millis(u64::from(i + 1) * 1000 / 60), presents);
+                }
+            }
+            super::super::shown_fg_fps(60.0, presents_rate(&samples), 2, false)
+        }
+
+        /// 2026-12-22: the rate shown with DLSS-G through Streamline is counted. It was the
+        /// title's rate times what DLSS-G said of the last present alone: 120 here whenever
+        /// that said 2, whatever the frames before it had been.
+        #[test]
+        fn the_rate_shown_through_streamline_is_counted_not_multiplied() {
+            let near = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 0.01);
+            // A generated frame to each of the title's.
+            assert!(near(shown_with(|_| Some(2)), 120.0));
+            // Set, and none generated (it stands aside): paused, no rate shown.
+            assert_eq!(shown_with(|_| Some(1)), None);
+            // To every other frame only.
+            assert!(near(shown_with(|i| Some(1 + i % 2)), 90.0));
+            // One frame it made none for, or says it presented nothing at.
+            assert!(near(shown_with(|i| Some(if i == 30 { 1 } else { 2 })), 119.0));
+            assert!(near(shown_with(|i| Some(if i == 30 { 0 } else { 2 })), 119.0));
+            // Switched off half-way through the second (the pause menu): what was shown in it.
+            assert!(near(shown_with(|i| (i < 30).then_some(2)), 90.0));
+        }
+
+        /// The presented rate is over a second of samples at the medium panel's refresh and at
+        /// the small one's (2026-12-22: it was over the last five, two seconds at the small's).
+        #[test]
+        fn the_presents_samples_span_a_second_at_either_refresh() {
+            for every in [250u64, 500] {
+                let start = Instant::now();
+                let mut samples = VecDeque::new();
+                for i in 0..20u64 {
+                    // (120 presents a second.)
+                    note_presents(&mut samples, start + Duration::from_millis(i * every), i * every * 120 / 1000);
+                }
+                let (first, last) = (samples.front().expect("kept").0, samples.back().expect("kept").0);
+                assert_eq!(last.duration_since(first), PRESENTS_OVER, "{every} ms");
+                assert!(presents_rate(&samples).is_some_and(|rate| (rate - 120.0).abs() < 0.01), "{every} ms");
+            }
+        }
 
         #[test]
         fn memory_usage_text_shows_used_and_total_in_gib() {

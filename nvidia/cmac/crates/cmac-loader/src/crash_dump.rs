@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{EXCEPTION_STACK_OVERFLOW, HANDLE, WAIT_OBJECT_0};
 
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE, MiniDumpWithDataSegs,
@@ -42,8 +42,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     MiniDumpWriteDump,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, INFINITE, SetEvent,
-    WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetCurrentThreadStackLimits,
+    INFINITE, SetEvent, WaitForSingleObject,
 };
 
 /// Dumps kept in the folder; the oldest beyond these are deleted.
@@ -137,6 +137,8 @@ struct Snapshot {
     present: bool,
     record: EXCEPTION_RECORD,
     context: CONTEXT,
+    /// The faulting thread's stack.
+    stack: (usize, usize),
 }
 
 // SAFETY: the chain is detached before publication. ExceptionAddress is
@@ -178,6 +180,12 @@ impl Worker {
                         return;
                     }
                     let mut saved = worker.take_request();
+                    // What the report had no stack left to say, first: the
+                    // dump may take long or fail (2026-12-22).
+                    if saved.present && saved.record.ExceptionCode == EXCEPTION_STACK_OVERFLOW {
+                        let (low, high) = saved.stack;
+                        crate::crash::report_overflow(saved.thread, &saved.context, low, high);
+                    }
                     let pointers = EXCEPTION_POINTERS {
                         ExceptionRecord: &mut saved.record,
                         ContextRecord: &mut saved.context,
@@ -221,6 +229,9 @@ impl Worker {
                 // The optional x64 XSTATE area follows CONTEXT and was not copied.
                 #[cfg(target_arch = "x86_64")]
                 { saved.context.ContextFlags &= !0x40; }
+                // SAFETY: writes this thread's stack bounds; it is the one
+                // the exception is dispatched on.
+                unsafe { GetCurrentThreadStackLimits(&mut saved.stack.0, &mut saved.stack.1) };
                 saved.present = true;
             }
         }

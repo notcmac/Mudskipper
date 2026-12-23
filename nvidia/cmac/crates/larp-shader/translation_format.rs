@@ -165,6 +165,50 @@ pub fn translator_lock(text: &str) -> Result<String, String> {
     Ok(records)
 }
 
+// cmac-key:sibling-begin
+// CMAC, 2026-12-22. The sibling translations (Beer RR, `emit::RR_RAW`) are extra entries beside
+// the stock ones: their code runs only when a sibling is asked for, and is hashed into the
+// sibling's own key (`crate::sibling_code`). So the lines between these two markers, the markers
+// themselves and the files below are no part of `sources_digest`, which stays the digest of the
+// crate as it was, and every kept stock translation is served as before.
+/// The first and last line (trimmed) around code that belongs to the sibling translations.
+pub const SIBLING: [&str; 2] = ["// cmac-key:sibling-begin", "// cmac-key:sibling-end"];
+/// The source files that belong to them alone.
+pub const SIBLING_FILES: [&str; 6] = [
+    "src/emit/by_hash/rr_raw.rs",
+    "src/emit/lower/rr_raw.rs",
+    // (Changes to single programs, which their own key has too.)
+    "src/emit/by_hash/local_wave_body.rs",
+    "src/emit/lower/local_wave_body.rs",
+    "src/emit/by_hash/wide_tiles.rs",
+    "src/emit/by_hash/wide_tile_rules.rs",
+];
+
+/// The lines of `text`, line ends included, each with whether it belongs to a sibling.
+fn sibling_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut inside = false;
+    text.split_inclusive('\n').map(move |line| {
+        let marker = line.trim();
+        inside |= marker == SIBLING[0];
+        let sibling = inside;
+        inside &= marker != SIBLING[1];
+        (line, sibling)
+    })
+}
+
+/// `text` as it was without the siblings.
+pub fn stock_text(text: &str) -> String {
+    sibling_lines(text).filter(|l| !l.1).map(|l| l.0).collect()
+}
+
+/// The code of `text` that belongs to the siblings: without whole-line comments and blank lines.
+pub fn sibling_code_of(text: &str) -> String {
+    sibling_lines(text)
+        .filter(|(line, sibling)| *sibling && !line.trim().is_empty() && !line.trim_start().starts_with("//"))
+        .flat_map(|(line, _)| [line.trim_end(), "\n"])
+        .collect()
+}
+// cmac-key:sibling-end
 pub fn sources_digest(root: &Path) -> Result<[u8; 32], String> {
     fn walk(root: &Path, dir: &Path, names: &mut Vec<String>) -> Result<(), String> {
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -185,6 +229,9 @@ pub fn sources_digest(root: &Path) -> Result<[u8; 32], String> {
     let mut names = INPUTS.map(String::from).to_vec();
     walk(root, &root.join("src"), &mut names)?;
     names.sort_unstable();
+    // cmac-key:sibling-begin
+    names.retain(|name| !SIBLING_FILES.contains(&name.as_str()));
+    // cmac-key:sibling-end
     if names.windows(2).any(|p| p[0] == p[1]) {
         return Err("duplicate source path".into());
     }
@@ -201,6 +248,11 @@ pub fn sources_digest(root: &Path) -> Result<[u8; 32], String> {
             content = translator_lock(std::str::from_utf8(&content).map_err(|e| e.to_string())?)?
                 .into_bytes();
         }
+        // cmac-key:sibling-begin
+        if let Ok(text) = std::str::from_utf8(&content) {
+            content = stock_text(text).into_bytes();
+        }
+        // cmac-key:sibling-end
         for bytes in [name.as_bytes(), &content] {
             h.update(&(bytes.len() as u64).to_le_bytes());
             h.update(bytes);

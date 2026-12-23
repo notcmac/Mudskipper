@@ -437,12 +437,20 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     if !enabled() {
         return;
     }
+    // The flicker hunt's counts (`crate::flickerwatch`): which ones this
+    // build has, said once at the first second, and the second's frames and
+    // draws for its totals. 2026-12-22.
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| tracing::info!("{}", crate::flickerwatch::start_line()));
+    crate::flickerwatch::second(secs, fps, draws);
     static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
-    let lines = {
+    let (lines, minute) = {
         let mut w = WATCH
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        w.get_or_insert_with(Watch::default).feed(
+        let w = w.get_or_insert_with(Watch::default);
+        let minutes = w.minutes;
+        let lines = w.feed(
             Sample {
                 secs,
                 fps,
@@ -450,7 +458,8 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
                 draws,
             },
             &mut figures,
-        )
+        );
+        (lines, w.minutes != minutes)
     };
     for line in lines {
         match line {
@@ -458,6 +467,43 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
             Line::Warn(l) => tracing::warn!("{l}"),
         }
     }
+    // With each minute's line, what became of the card detile's pieces
+    // (`crate::detile_gpu::tally`): a line of its own, so the figures above
+    // keep their places and their text. None while nothing was counted.
+    // 2026-12-22.
+    if minute && let Some(l) = crate::detile_gpu::tally::minute() {
+        tracing::info!("{l}");
+    }
+    // And the flicker hunt's counts, a third line (`crate::flickerwatch`).
+    if minute {
+        tracing::info!("{}", crate::flickerwatch::minute());
+    }
+    // And the streamed memory's (`crate::pager::minute`), 2026-12-22.
+    if minute && let Some(l) = crate::pager::minute() {
+        tracing::info!("{l}");
+    }
+    // And what is made ahead of need (`crate::madeahead`: the copy slabs, the
+    // buffers made ahead, the card pool): in use, free, refused. 2026-12-22.
+    if minute {
+        crate::madeahead::minute();
+    }
+    // 2026-12-22. And the lines of the code above this crate.
+    if minute {
+        let also = ALSO_EACH_MINUTE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        for l in also.into_iter().filter_map(|line| line()) {
+            tracing::info!("{l}");
+        }
+    }
+}
+
+/// What [`also_each_minute`] was given.
+static ALSO_EACH_MINUTE: Mutex<Vec<fn() -> Option<String>>> = Mutex::new(Vec::new());
+
+/// Has `line` asked for a line to write with each minute's of this watch
+/// (none written for a None). For counters outside this crate: the split
+/// lighting's, `apps/cmac` `subrender/schedule.rs` (2026-12-22).
+pub fn also_each_minute(line: fn() -> Option<String>) {
+    ALSO_EACH_MINUTE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
 }
 
 #[cfg(test)]

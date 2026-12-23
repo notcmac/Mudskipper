@@ -34,6 +34,8 @@ pub(super) fn play_at() -> Rect {
     [lw() - 24 - 204, bottom_y() + 14, 204, 52]
 }
 const PLAY_NOW_W: i32 = 100;
+/// A tab that is its picture alone, with the gap after it.
+pub(super) const SMALL_TAB_W: i32 = 42;
 
 /// What stands behind everything: the dusk-plum night with a soft rose
 /// glow from the top right and a plum one from the bottom left (in the
@@ -51,12 +53,14 @@ pub(super) fn backdrop(ui: &mut Ui) {
 }
 
 /// A page's picture on its tab.
-fn icon_of(page: Page) -> Icon {
+pub(super) fn icon_of(page: Page) -> Icon {
     match page {
         Page::Home => Icon::Home,
         // 2026-12-17. Direct links for both libraries.
         Page::Saves => Icon::Folder,
         Page::Mods => Icon::Layers,
+        Page::Achievements => Icon::Star,
+        Page::Benchmark => Icon::Stopwatch,
         // (A checklist since 2026-12-11, the user asking for new icons
         // beside PC Checks and Components; the shield before.)
         Page::Checks => Icon::Checklist,
@@ -102,7 +106,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     ui.c.fill_rect_argb([side, TOP_H - 1, width - side, 1], 0x16ffffff);
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
-    ui.c.text(engine_tag(&s.choices), [58, 28, SIDE_W - 62, 16], 12, 600, ROSE, LINE);
+    ui.c.text(engine_tag(), [58, 28, SIDE_W - 62, 16], 12, 600, ROSE, LINE);
 
     // The tabs come in one after the other when the window first shows.
     let intro = ui.anim(intro_key(), 1.0, 420);
@@ -117,6 +121,10 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
         .into_iter()
         .map(|page| 38 + ui.c.text_width(t(page.name()), 14, 600) + 14 + if badge_of(page, checks, runtimes).0 > 0 { 30 } else { 0 } + 8)
         .sum();
+    // Where they do not all fit, the Benchmark tab is its picture alone and
+    // the others keep their names (2026-12-22, the seventh tab).
+    let small = |page: Page| page == Page::Benchmark && whole > room;
+    let whole = whole - if whole > room { ui.c.text_width(t(Page::Benchmark.name()), 14, 600) + 60 - SMALL_TAB_W } else { 0 };
     for (n, page) in Page::TABS.into_iter().enumerate() {
         let came = ((intro * 1.5 - n as f32 * 0.10) / 0.9).clamp(0.0, 1.0);
         let name = t(page.name());
@@ -125,7 +133,9 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
         // 2026-12-17. Reserve room for the badge and window controls in every locale.
         let cap = if whole <= room { i32::MAX } else { room / Page::TABS.len() as i32 - 58 - badge_w };
         let name_w = ui.c.text_width(name, 14, 600).min(cap);
-        let at = [x, 8 + ((1.0 - came) * 8.0).round() as i32, 38 + name_w + 14 + badge_w, 36];
+        let small = small(page);
+        let tab_w = if small { SMALL_TAB_W - 6 } else { 38 + name_w + 14 + badge_w };
+        let at = [x, 8 + ((1.0 - came) * 8.0).round() as i32, tab_w, 36];
         let open = s.page == page || (s.page == Page::Runtimes && page == Page::Checks);
         let hover = ui.hit(at, Own::Nav(page));
         let ink = if open {
@@ -135,18 +145,28 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
             ui.c.round_argb(at, 8, with_alpha(0xffffff, 0.09 * hover));
             mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff
         };
-        ui.icon(icon_of(page), [at[0] + 12, at[1], 18, at[3]], 15, ink);
-        ui.c.text(name, [at[0] + 38, at[1] - 1, name_w + 4, at[3]], 14, 600, ink, LINE);
+        if small {
+            ui.icon(icon_of(page), at, 15, ink);
+        } else {
+            ui.icon(icon_of(page), [at[0] + 12, at[1], 18, at[3]], 15, ink);
+            ui.c.text(name, [at[0] + 38, at[1] - 1, name_w + 4, at[3]], 14, 600, ink, LINE);
+        }
         // (On the open tab's accent the number stands dark, to be read.)
         let (fill, text) = if open { (INK_DARK, INK) } else { (tone.rgb(), INK_DARK) };
         ui.badge_in(kit::key("nav.badge", n as u64), at[0] + at[2] - 10, at[1] + at[3] / 2, count, fill, text);
         ui.sheet([at[0] - 2, at[1] - 2, at[2] + 4, at[3] + 12], SIDE_RGB, 1.0 - came);
         x += at[2] + 6;
     }
+    window_buttons(ui);
+}
 
-    // Minimise, maximise and close, top right. Maximise shows the restore
-    // picture while the window fills the screen, maximised or full screen
-    // (2026-12-11, the user: "add a full screen maximise option to launcher").
+/// Minimise, maximise and close, top right. (Out of [`top_bar`] for the first
+/// setup too, 2026-12-22.)
+pub(super) fn window_buttons(ui: &mut Ui) {
+    let width = lw();
+    // Maximise shows the restore picture while the window fills the screen,
+    // maximised or full screen (2026-12-11, the user: "add a full screen
+    // maximise option to launcher").
     let size_icon = if super::filled() { Icon::Restore } else { Icon::Maximize };
     for (n, (own, icon)) in [(Own::Close, Icon::Close), (Own::Maximize, size_icon), (Own::Minimize, Icon::Minimize)].into_iter().enumerate() {
         let at = [width - 46 * (n as i32 + 1), 0, 46, 32];
@@ -174,7 +194,9 @@ pub(super) fn your_pc(s: &State) -> Vec<(String, String, u32)> {
     }
     rows.push((t("launcher.row.processor").to_owned(), without_maker(&short_cpu(&pc.cpu_name)).to_owned(), INK));
     if let Some(ram) = pc.ram {
-        rows.push((t("launcher.row.memory").to_owned(), format!("{} GB", gigabytes(ram)), INK));
+        // (What is fitted since 2026-12-22, `pcchecks::memory_gb`: 32 GB stood here as 31.)
+        let fitted = super::super::pcchecks::memory_gb(ram, super::super::pcchecks::fitted_memory_kb());
+        rows.push((t("launcher.row.memory").to_owned(), format!("{fitted} GB"), INK));
     }
     rows
 }
@@ -514,13 +536,37 @@ fn rows(s: &State, dlss: bool) -> [Option<Level>; 2] {
 /// The line the bottom bar shows over its checks, and its colour: the
 /// game running, a job working, or the checks' own headline.
 pub(super) fn line_now(checks: &[Check; CHECKS]) -> (String, Tone) {
-    if PLAYING.load(Ordering::Acquire) {
+    if is_playing() {
         (t("launcher.ready.playing").to_owned(), Tone::Accent)
     } else if BUSY.load(Ordering::Acquire) {
         (t("launcher.ready.working").to_owned(), Tone::Accent)
     } else {
         headline(checks)
     }
+}
+
+/// How long a job's bar stands before the line under it says why, in
+/// milliseconds.
+const STANDS_MS: u64 = 5_000;
+
+/// The line under a job's bar (2026-12-22, the owner: the bar must never
+/// stand still without saying why): the job's own `detail`, and before it,
+/// once the bar has stood `still` milliseconds, the step's name (`title`)
+/// and `why` the bar waits: no higher count for so many seconds, a count
+/// that went back to an earlier point (another pass counts again, and the
+/// bar never goes back), or a step that gives no count right now (one that
+/// has yet to start counting, or one that saves what the step before made
+/// and has none).
+pub(super) fn under_bar(title: &str, detail: &str, why: kit::Stands, still: u64) -> String {
+    if still < STANDS_MS {
+        return detail.to_owned();
+    }
+    let why = match why {
+        kit::Stands::Quiet => tf("launcher.bar.still", &[&title, &(still / 1_000)]),
+        kit::Stands::Behind => tf("launcher.bar.again", &[&title]),
+        kit::Stands::NoCount => tf("launcher.bar.no_count", &[&title]),
+    };
+    if detail.is_empty() { why } else { format!("{why}  \u{00b7}  {detail}") }
 }
 
 /// The bottom bar, across the whole window: the readiness checks under
@@ -548,19 +594,34 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         ui.dot(x + 6, top + 10, Tone::Accent, true);
         let title = if p.steps > 1 { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() };
         ui.c.text(&title, [x + 20, top, w - 130, 20], 14, 600, INK, LINE);
-        let done = p.total > 0 && p.done >= p.total;
         // (The fill and its percent glide between the engine's few reports a
         // second at the screen's pace, 2026-12-20: they jumped to each one.)
-        let ratio = (p.total > 0).then(|| ui.glide(kit::key("job-progress", 0), p.done.min(p.total) as f32 / p.total as f32));
+        // One bar for the whole job since 2026-12-22 (the owner: never a
+        // jump, never back, never standing without a word; `Ui::glide`):
+        // each step's own count took the fill back to nothing at the next
+        // step and at every new pass, and the step that saves the pipelines
+        // showed 100% in teal for as long as it worked. Teal and full only
+        // once the last step's count is at its end.
+        let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
+        let bar = ui.glide(kit::key("job-progress", 0), kit::Fed { step: p.step, steps: p.steps, count, left: super::super::countdown::left() });
+        let done = bar.done();
+        // (Nothing counted and nothing shown yet: the moving piece, as before.)
+        let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
         let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));
         ui.c.text(&percent, [x + w - 110, top, 110, 20], 14, 700, if done { kit::TEAL } else { ROSE_BRIGHT }, LINE | DT_RIGHT);
         ui.progress([x, top + 27, w, 8], ratio, done);
-        ui.c.text(&p.detail, [x, top + 40, w, 20], 13, 400, SUBTEXT, LINE);
+        let still = if done { 0 } else { bar.still(ui.now()) };
+        ui.c.text(&under_bar(&p.title, &p.detail, bar.stands(), still), [x, top + 40, w, 20], 13, 400, SUBTEXT, LINE);
     } else {
-        ui.glide_end(kit::key("job-progress", 0));
+        // (Kept while a job prepares, 2026-12-22: between its stages a job has
+        // no bar for a moment, and the next stage's goes on from where this
+        // one stood. Gone once the game runs or the job is over.)
+        if !BUSY.load(Ordering::Acquire) || is_playing() {
+            ui.glide_end(kit::key("job-progress", 0));
+        }
         let top = bottom + 11;
         let (line, tone) = line_now(checks);
-        let working = BUSY.load(Ordering::Acquire) && !PLAYING.load(Ordering::Acquire);
+        let working = BUSY.load(Ordering::Acquire) && !is_playing();
         ui.dot(x + 6, top + 12, tone, working);
         let line_w = ui.c.text_width(&line, 16, 600).min(w - 20);
         ui.c.text(&line, [x + 20, top, line_w + 4, 24], 16, 600, INK, LINE);
@@ -589,19 +650,86 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
 
     // (Greyed where PLAY is not PLAY: while the game runs, a job runs or a
     // first start's checks wait.)
-    let plain = !PLAYING.load(Ordering::Acquire) && !has_progress && !BUSY.load(Ordering::Acquire) && super::hub::required(s).is_none() && usable(What::Play, &s.choices, false);
+    let plain = !is_playing() && !has_progress && !BUSY.load(Ordering::Acquire) && super::hub::required(s).is_none() && usable(What::Play, &s.choices, false);
     let open = super::play_menu::is_open();
     let button = Button::secondary(t("launcher.play_menu.button")).icon(Icon::Settings).active(open).enabled(plain);
     ui.button(settings_at, &button, Own::PlaySettings);
     play_button(ui, s, has_progress);
 }
 
+/// Whether the game is being played, as the bar shows it.
+fn is_playing() -> bool {
+    #[cfg(test)]
+    if SHOWN_FOR_TEST.get().is_some() {
+        return true;
+    }
+    PLAYING.load(Ordering::Acquire)
+}
+
+/// What Stop is at while the game is played (`launcher::stop`).
+fn stop_shown() -> super::super::stop::Shown {
+    #[cfg(test)]
+    if let Some(shown) = SHOWN_FOR_TEST.get() {
+        return shown;
+    }
+    super::super::stop::shown()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the pictures: the bar as while the game is played, Stop at this.
+    static SHOWN_FOR_TEST: std::cell::Cell<Option<super::super::stop::Shown>> = const { std::cell::Cell::new(None) };
+}
+
+/// For the pictures (tests only, this thread's alone): the bottom bar as
+/// while the game is played, with Stop at `shown`; `None`: as it is.
+#[cfg(test)]
+pub(super) fn playing_for_test(shown: Option<super::super::stop::Shown>) {
+    SHOWN_FOR_TEST.set(shown);
+}
+
+/// CANCEL's look, in PLAY's place: what a press there ends (a job, and since
+/// 2026-12-22 the running game, `label` STOP).
+fn ending_button(ui: &mut Ui, at: Rect, label: &str) {
+    let hover = ui.hit(at, Own::Play);
+    ui.c.round_argb(at, 10, mix(with_alpha(CLOSE_RGB, 0.20), with_alpha(CLOSE_RGB, 1.0), hover));
+    ui.c.stroke_round_argb(at, 10, 1.0, mix(with_alpha(ROSE_BRIGHT, 0.80), 0xffffffff, hover));
+    ui.c.heading(label, at, 18, mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | INK, hover) & 0x00ff_ffff, LINE | DT_CENTER);
+}
+
+/// PLAY's place with nothing to press: `label` in grey.
+fn resting_button(ui: &mut Ui, at: Rect, label: &str) {
+    ui.c.round_argb(at, 10, 0xff2b1f3f);
+    ui.c.stroke_round_argb(at, 10, 1.0, 0x24ffffff);
+    ui.c.heading(label, at, 18, DIM, LINE | DT_CENTER);
+}
+
+/// PLAY's place while the game runs (2026-12-22, `launcher::stop`): STOP
+/// where the game can be asked to close (the NVIDIA engine's), in CANCEL's
+/// look, since it ends something too; "Closing ..." in grey once it was
+/// asked, with the seconds left in the line beside it; "Playing" in grey, as
+/// before, where the other engine plays (it has no Stop).
+fn playing_button(ui: &mut Ui, at: Rect, shown: super::super::stop::Shown) {
+    use super::super::stop::Shown;
+    match shown {
+        Shown::Running => ending_button(ui, at, t("launcher.hub.stop")),
+        Shown::Closing(_) | Shown::Ending => resting_button(ui, at, t("launcher.hub.closing")),
+        Shown::Nothing => ui.button(at, &Button::secondary(t("launcher.hub.playing")).enabled(false), Own::Play),
+    }
+}
+
+/// Whether PLAY's place starts a benchmark: on that page, with nothing under
+/// way (2026-12-23).
+pub(super) fn measures(s: &State) -> bool {
+    s.page == Page::Benchmark && s.progress.is_none() && !BUSY.load(Ordering::Acquire)
+}
+
 /// PLAY, large, in the rose-to-orange gradient; CANCEL while a job runs,
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
     let at = play_at();
-    if PLAYING.load(Ordering::Acquire) {
-        ui.button(at, &Button::secondary(t("launcher.hub.playing")).enabled(false), Own::Play);
+    if is_playing() {
+        playing_button(ui, at, stop_shown());
         return;
     }
     // 2026-12-17. On a first launch, send a blocking check to the relevant page.
@@ -609,13 +737,17 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
         ui.button(at, &Button::primary(t("launcher.hub.finish")), Own::Hub(super::hub::Action::Go(page)));
         return;
     }
+    // (A scene flight plays in the tool's hands, not in Play's: 2026-12-23.)
+    if super::super::benchmark::running().is_some() && !has_progress {
+        if super::super::benchmark::stopping() {
+            resting_button(ui, at, t("launcher.hub.closing"));
+        } else {
+            ending_button(ui, at, t("launcher.hub.stop"));
+        }
+        return;
+    }
     let on = usable(What::Play, &s.choices, has_progress);
-    let cancel = |ui: &mut Ui, at: Rect| {
-        let hover = ui.hit(at, Own::Play);
-        ui.c.round_argb(at, 10, mix(with_alpha(CLOSE_RGB, 0.20), with_alpha(CLOSE_RGB, 1.0), hover));
-        ui.c.stroke_round_argb(at, 10, 1.0, mix(with_alpha(ROSE_BRIGHT, 0.80), 0xffffffff, hover));
-        ui.c.heading(t("launcher.bar.cancel"), at, 18, mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | INK, hover) & 0x00ff_ffff, LINE | DT_CENTER);
-    };
+    let cancel = |ui: &mut Ui, at: Rect| ending_button(ui, at, t("launcher.bar.cancel"));
     // 2026-12-19. The background shader pass at the launcher's start shows
     // its bar with no job running: Play there starts Play (which waits for
     // that pass, then makes the pipelines and starts the game), so it reads
@@ -643,16 +775,16 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
         ui.c.round_argb([at[0] - 3, at[1] - 3, at[2] + 6, at[3] + 6], 13, with_alpha(ROSE_BRIGHT, 0.10 + 0.16 * hover));
         ui.c.gradient_h_argb(at, 10, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
         ui.c.stroke_round_argb(at, 10, 1.0, mix(0x40ffffff, 0xa0ffffff, hover));
-        let label = t("launcher.play.label");
-        let text_w = ui.c.width_in(kit::Face::Heading, label, 23, 600);
+        // (On the Benchmark page it starts the benchmark, and says so.)
+        let label = t(if measures(s) { "launcher.bench.go" } else { "launcher.play.label" });
+        let size = [23, 20, 17, 15, 13].into_iter().find(|&size| ui.c.width_in(kit::Face::Heading, label, size, 600) <= at[2] - 56).unwrap_or(12);
+        let text_w = ui.c.width_in(kit::Face::Heading, label, size, 600);
         let from = at[0] + (at[2] - text_w - 26) / 2;
         let (tx, ty) = (from as f32, at[1] as f32 + at[3] as f32 * 0.5);
         ui.c.triangle_argb([(tx, ty - 8.0), (tx, ty + 8.0), (tx + 13.5, ty)], with_alpha(INK_DARK, 1.0));
-        ui.c.heading(label, [from + 26, at[1] + 1, text_w + 6, at[3]], 23, INK_DARK, LINE);
+        ui.c.heading(label, [from + 26, at[1] + 1, text_w + 6, at[3]], size, INK_DARK, LINE);
     } else {
-        ui.c.round_argb(at, 10, 0xff2b1f3f);
-        ui.c.stroke_round_argb(at, 10, 1.0, 0x24ffffff);
-        ui.c.heading(t("launcher.bar.busy"), at, 18, DIM, LINE | DT_CENTER);
+        resting_button(ui, at, t("launcher.bar.busy"));
     }
 }
 
@@ -748,5 +880,28 @@ mod tests {
             assert_eq!(badge_of(page, checks, runtimes).0, 0, "{page:?}");
         }
         assert_eq!(badge_of(Page::Checks, Summary::default(), runtimes).0, 0, "nothing until the look is done");
+    }
+
+    /// 2026-12-22. The line under a job's bar is the job's own until the bar
+    /// has stood five seconds; from then on it says first which step waits
+    /// and why, each reason in words of its own: no new count for so long, a
+    /// count that went back, or no count so far.
+    #[test]
+    fn a_standing_bar_says_why() {
+        let detail = "12 / 90 pipelines ready";
+        let reasons = [kit::Stands::Quiet, kit::Stands::Behind, kit::Stands::NoCount];
+        for why in reasons {
+            assert_eq!(under_bar("Building pipelines", detail, why, STANDS_MS - 1), detail, "{why:?}: not yet");
+        }
+        let said = reasons.map(|why| under_bar("Building pipelines", detail, why, 12_400));
+        for (n, line) in said.iter().enumerate() {
+            assert!(line.starts_with("Building pipelines") && line.ends_with(detail) && line.len() > detail.len() + 30, "{line}");
+            assert!(!said[..n].contains(line), "{said:?}");
+        }
+        assert!(said[0].contains("12 s") && !said[1].contains("12 s") && !said[2].contains("12 s"), "{said:?}");
+        assert!(!under_bar("Starting the game", "", kit::Stands::NoCount, 9_000).contains('\u{00b7}'), "no detail: the reason alone");
+        for key in ["launcher.bar.still", "launcher.bar.again", "launcher.bar.no_count"] {
+            assert_ne!(t(key), key, "{key} is not in locales/en.json");
+        }
     }
 }

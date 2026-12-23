@@ -177,13 +177,21 @@ const LOW_GRAPHICS: Set = &[("MUD_TITLE_QUALITY", "directionalShadowQuality=1,lo
 /// merge, with `scripts/play.ps1`'s `-HighGraphics`.)
 const HIGH_GRAPHICS: Set = &[("MUD_TITLE_QUALITY", "directionalShadowQuality=2,localShadowQuality=2,hairQuality=3,mirrorQuality=3,tessellation=3,textureQuality=2,decalQuality=3,particleLightingQuality=3,waterLightingQuality=3,waterSimulationQuality=3")];
 /// The game's graphics presets: saved name, label, and its levels (the
-/// console's own: none set).
-pub(super) const GRAPHICS: [(&str, &str, Set); 4] = [
+/// console's own: none set). The last five are LARP More Better's
+/// (2026-12-22, `mudskipper_menu::lmb_presets`): cmac's alone, so they have no
+/// levels for Mudskipper's engine, and more than levels ([`super::more_better`]).
+pub(super) const GRAPHICS: [(&str, &str, Set); 9] = [
     ("low", "Low", LOW_GRAPHICS),
     ("medium", "Medium", MEDIUM_GRAPHICS),
     ("console", "Console (Series X)", &[]),
     ("high", "High", HIGH_GRAPHICS),
+    (MORE_BETTER[0].key, MORE_BETTER[0].name, &[]),
+    (MORE_BETTER[1].key, MORE_BETTER[1].name, &[]),
+    (MORE_BETTER[2].key, MORE_BETTER[2].name, &[]),
+    (MORE_BETTER[3].key, MORE_BETTER[3].name, &[]),
+    (MORE_BETTER[4].key, MORE_BETTER[4].name, &[]),
 ];
+const MORE_BETTER: [mudskipper_menu::lmb_presets::Preset; 5] = mudskipper_menu::lmb_presets::ALL;
 /// The preset that is the console's own levels ([`GRAPHICS`]).
 pub(super) const CONSOLE_GRAPHICS: usize = 2;
 
@@ -214,6 +222,29 @@ pub(super) const DRAW: [(&str, &str); 3] = [("console", "Console"), ("high", "Hi
 /// model at this part of each side. F1's `neural_rendering` and
 /// `neural_rendering_scale` rows by the same words.
 pub(super) const NEURAL: [(&str, &str); 5] = [("off", "Off"), ("100%", "On, full size"), ("75%", "On, 75%"), ("50%", "On, 50%"), ("25%", "On, 25%")];
+
+/// One of DLSS 5's eight live controls beside [`NEURAL`] (2026-12-22, the
+/// add-ons plan; from vodka, skuza-oss/vodka, GPL-3.0-or-later, 10616aa):
+/// its key in the launcher's file, F1's row it is handed to, and that row's
+/// values by F1's own words (`cmac-game` `settings.rs`), the default first
+/// as vodka's launcher has them.
+pub(super) struct NeuralRow {
+    pub own: &'static str,
+    pub menu: &'static str,
+    pub values: &'static [&'static str],
+}
+
+/// DLSS 5's eight controls, in F1's order ([`Choices::neural_more`]).
+pub(super) const NEURAL_ROWS: [NeuralRow; 8] = [
+    NeuralRow { own: "nv_neural_passes", menu: "neural_rendering_passes", values: &["1x", "2x", "3x"] },
+    NeuralRow { own: "nv_neural_style", menu: "neural_rendering_style", values: &["natural", "standard", "cinematic"] },
+    NeuralRow { own: "nv_neural_strength", menu: "neural_rendering_strength", values: &["100%", "80%", "60%", "40%", "20%"] },
+    NeuralRow { own: "nv_neural_detail", menu: "neural_rendering_detail", values: &["100%", "75%", "50%", "25%", "0%"] },
+    NeuralRow { own: "nv_neural_local_tone", menu: "neural_rendering_local_tone", values: &["0%", "25%", "50%", "75%", "100%"] },
+    NeuralRow { own: "nv_neural_skin_detail", menu: "neural_rendering_skin_detail", values: &["auto", "0%", "25%", "50%", "75%", "100%"] },
+    NeuralRow { own: "nv_neural_auto_mask", menu: "neural_rendering_auto_mask", values: &["on", "off"] },
+    NeuralRow { own: "nv_neural_preset", menu: "neural_rendering_preset", values: &["auto", "A", "B"] },
+];
 
 /// Intel XeSS frame generation where the NVIDIA engine plays (`nv_xess_fg`;
 /// 2026-12-19, the components audit): off, or 2x to 4x, with the XeSS
@@ -297,8 +328,10 @@ pub(super) struct Choices {
     /// in-between frames and the Playstation Window's motion search are no
     /// longer offered (the user, 2026-12-04: ours is better).
     pub framegen: bool,
-    /// With frame generation: the frames shown for each of the game's, 2 or
-    /// 3 (`MUD_FRAMEGEN_TIMES`).
+    /// With frame generation: the frames shown for each of the game's, 2 to
+    /// 4 where Mudskipper's engine plays (`MUD_FRAMEGEN_TIMES`), 2 to 6 where
+    /// the NVIDIA engine does (`CMAC_FRAME_GENERATION`; 5x and 6x since
+    /// 2026-12-22). Read through [`Choices::framegen_times_in_effect`].
     pub framegen_times: u8,
     /// With frame generation: the frame rate shown, the game's held at that
     /// share of it (a half with 2 frames for one, a third with 3); empty:
@@ -311,6 +344,9 @@ pub(super) struct Choices {
     pub sharpen: usize,
     /// DLSS 5 neural rendering ([`NEURAL`]): 0 off.
     pub neural: usize,
+    /// DLSS 5's eight controls ([`NEURAL_ROWS`], 2026-12-22): each an index
+    /// of its row's values, 0 the default.
+    pub neural_more: [usize; 8],
     /// XeSS frame generation ([`XESS_FG`]): 0 off.
     pub xess_fg: usize,
     /// DLSS frame generation's presenter ([`FG_BACKEND`]): 0 CMAC's own.
@@ -397,12 +433,17 @@ pub(super) struct Choices {
     /// releases start it off); cmac's stands aside while frame generation runs.
     pub antilag: bool,
     /// Cmac's performance panel shown from the start: an index of
-    /// [`PERF_OVERLAY`] (Off, Small, Full). Off by default (a new choice
+    /// [`PERF_OVERLAY`] (Off, Small, Full, Large since 2026-12-22). Off by default (a new choice
     /// starts off); F3 or F9 still shows it in the game. 2026-12-08, as
     /// `reflex`.
     pub perf_overlay: usize,
     /// `NAME=value` settings with `;` between them, over all others.
     pub extra: String,
+    /// What the rows held before one of LARP More Better's presets was chosen,
+    /// and before its one-click Beer RR ([`super::more_better`]); empty: none
+    /// kept. 2026-12-22.
+    pub before_preset: String,
+    pub before_beer: String,
 }
 
 
@@ -417,7 +458,8 @@ pub(super) const REFLEX: [(&str, &str); 3] = [("off", "Off"), ("on", "On"), ("bo
 /// write it) and the shown name. 2026-12-10.
 pub(super) const ANTILAG: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
 
-pub(super) const PERF_OVERLAY: [(&str, &str, &str); 3] = [("off", "0", "Off"), ("small", "mini", "Small"), ("full", "1", "Full")];
+pub(super) const PERF_OVERLAY: [(&str, &str, &str); 4] =
+    [("off", "0", "Off"), ("small", "mini", "Small"), ("full", "1", "Full"), ("large", "large", "Large")];
 
 /// The maker of the PC's graphics card, as far as the upscalers go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,6 +583,7 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "On + Boost" => t("launcher.value.on_boost"),
         "Small" => t("launcher.value.small"),
         "Full" => t("launcher.value.full"),
+        "Large" => t("launcher.value.large"),
         "Low" => t("launcher.graphics.low"),
         "Medium" => t("launcher.graphics.medium"),
         "Console (Series X)" => t("launcher.graphics.console"),
@@ -610,11 +653,35 @@ pub(super) fn rt_parts_nearest(kept: &str) -> usize {
     }
 }
 
-pub(super) const OUTPUTS: [(&str, &str); 4] = [
+/// (The sizes past the fourth play on cmac only, `outputs.rs`; their places are
+/// kept in profiles: new ones go at the end. 2026-12-22.)
+pub(super) const OUTPUTS: [(&str, &str); 26] = [
     ("", "Game default"),
     ("1920x1080", "1920 \u{d7} 1080"),
     ("2560x1440", "2560 \u{d7} 1440"),
     ("3840x2160", "3840 \u{d7} 2160"),
+    ("5120x2160", "5120 \u{d7} 2160"),
+    ("5120x1440", "5120 \u{d7} 1440"),
+    ("3840x2400", "3840 \u{d7} 2400"),
+    ("3840x1600", "3840 \u{d7} 1600"),
+    ("3840x1200", "3840 \u{d7} 1200"),
+    ("3840x1080", "3840 \u{d7} 1080"),
+    ("3440x1440", "3440 \u{d7} 1440"),
+    ("2880x1920", "2880 \u{d7} 1920"),
+    ("2880x1800", "2880 \u{d7} 1800"),
+    ("2560x1600", "2560 \u{d7} 1600"),
+    ("2560x1080", "2560 \u{d7} 1080"),
+    ("2160x1440", "2160 \u{d7} 1440"),
+    ("1920x1200", "1920 \u{d7} 1200"),
+    ("1680x1050", "1680 \u{d7} 1050"),
+    ("1664x936", "1664 \u{d7} 936"),
+    ("1600x1200", "1600 \u{d7} 1200"),
+    ("1600x900", "1600 \u{d7} 900"),
+    ("1440x1080", "1440 \u{d7} 1080"),
+    ("1440x900", "1440 \u{d7} 900"),
+    ("1280x960", "1280 \u{d7} 960"),
+    ("1280x800", "1280 \u{d7} 800"),
+    ("1280x720", "1280 \u{d7} 720"),
 ];
 
 /// The game's frame time in milliseconds for `target` frames a second shown
@@ -646,17 +713,76 @@ pub(super) const UNCAPPED: &str = "0.000";
 /// The Ultimate Edition, then the Vice City Pack.
 pub(super) const OWNED: [(&str, &str); 2] = [("owned_ultimate", "9PN4LLBR8RCH"), ("owned_vice_city", "9PLVSSH8849X")];
 
-/// The CMAC profile's typed settings (2026-12-20, the owner's of that evening): the
-/// launcher's default Extra settings and the CMAC preset's (`window::profiles`), less the
-/// one-sample screen-space reflections and with ray-traced moving shadows off: both
-/// shimmered (the AMD engine's MUD_RT_UNTRACED_SHADOWS took the same flicker out).
-/// Textures are full again since 2026-12-21 (the owner: "put the textures back"): one level
-/// down halved their sharpness.
-pub(super) const CMAC_EXTRA: &str = "CMAC_WEATHER_FIX=1; ini.sync_interval=1; ini.shadow_particle_shadows=off; ini.shadow_grass_shadows=low; ini.lens_flares_screen_res_div_exponent=3; ini.rt_dynamic_shadows=off; ini.hair_simulation_quality=medium; ini.water_simulation_quality=medium; ini.water_surface_wave_sim_quality=medium; ini.particle_lighting_quality=medium; ini.deepsurface_quality=medium; ini.mirror_quality=medium; ini.shadow_alpha_tinted_shadows=off; CMAC_DRAW_SCALE=0.9; CMAC_CROWD_DENSITY=0.85; CMAC_TRAFFIC_DENSITY=0.85; CMAC_DLSS_PRESET=K";
+/// The CMAC profile's typed settings: the launcher's default Extra settings and the CMAC
+/// preset's (`window::profiles`). From 2026-12-20 the owner's of that evening, with ten of
+/// the game's levels below the console's for the frame rate; since 2026-12-23 the picture of
+/// LARP More Better's presets (the owner: "best like settings or whatever with best fps no
+/// frame gen so that i can get the larp more better like quality"):
+/// - Ray Reconstruction with Crisp ray tracing, and by them raw reflections (on by
+///   themselves, `CMAC_RR_RAW`): traced at full size and held at Ultra by the engine;
+/// - long shadows, as both of its presets with Ray Reconstruction have them;
+/// - each level that was cut back at the console's own, written out, so that what an older
+///   profile left in F1's file goes;
+/// - the console's detail distances (Draw distance: Console, no scale), as its presets, which
+///   pays for part of the above; the far trees' stand-ins and the textures' sharpening at the
+///   levels of the longer distances, which add nothing to draw.
+///
+/// Ray-traced moving shadows stay off: they shimmered (the AMD engine's
+/// MUD_RT_UNTRACED_SHADOWS took the same flicker out). Crowds and traffic stay at 85%.
+/// Where a card has no Ray Reconstruction, its two lines do nothing.
+pub(super) const CMAC_EXTRA: &str = "CMAC_WEATHER_FIX=1; ini.sync_interval=1; ini.ray_reconstruction=on; CMAC_RT_QUALITY=crisp; ini.mirror_quality=high; ini.water_simulation_quality=high; ini.water_surface_wave_sim_quality=high; ini.particle_lighting_quality=high; ini.deepsurface_quality=high; ini.hair_simulation_quality=high; ini.lens_flares_screen_res_div_exponent=2; ini.shadow_particle_shadows=on; ini.shadow_grass_shadows=medium; ini.shadow_alpha_tinted_shadows=on; ini.shadow_long_shadows=on; ini.rt_dynamic_shadows=off; ini.imposter_quality=ultra; ini.texture_streaming_quality=high; ini.texture_upgrades_a_frame=20; CMAC_CROWD_DENSITY=0.85; CMAC_TRAFFIC_DENSITY=0.85; CMAC_DLSS_PRESET=auto";
 
-/// The levels that joined [`CMAC_EXTRA`] on 2026-12-21 (the owner: "if they won't have
-/// any major impact on graphic fidelity, but they will have an impact on FPS, do that for
-/// me and make that like an auto thing"): each one step down from the game's own.
+/// The game's levels below the console's that the CMAC profile had until 2026-12-23: those
+/// of the presets Max FPS and Performance (`window::profiles`).
+pub(super) const LIGHTER: [(&str, &str); 11] = [
+    ("ini.shadow_particle_shadows", "off"),
+    ("ini.shadow_grass_shadows", "low"),
+    ("ini.lens_flares_screen_res_div_exponent", "3"),
+    ("ini.rt_dynamic_shadows", "off"),
+    ("ini.hair_simulation_quality", "medium"),
+    ("ini.water_simulation_quality", "medium"),
+    ("ini.water_surface_wave_sim_quality", "medium"),
+    ("ini.particle_lighting_quality", "medium"),
+    ("ini.deepsurface_quality", "medium"),
+    ("ini.mirror_quality", "medium"),
+    ("ini.shadow_alpha_tinted_shadows", "off"),
+];
+/// The draw distance's scale beside them in the CMAC profile of then, and in no other.
+const OLD_SCALE: (&str, &str) = ("CMAC_DRAW_SCALE", "0.9");
+/// The line of the launcher's file that says its CMAC profile is the one of this day: a file
+/// without it is brought there once ([`look_once`]).
+const LOOK_OF: (&str, &str) = ("look", "2026-12-23");
+
+/// A file saved with the CMAC profile as it was before [`LOOK_OF`], every one of its
+/// [`LIGHTER`] levels and its scale still there: the profile as it is now. What else is typed
+/// stays, a DLSS preset or a density of the player's own too; a level the player had raised
+/// means the profile was theirs by then, and nothing is changed.
+fn look_once(c: &mut Choices) {
+    let typed = |extra: &str, key: &str| {
+        extra.split([';', '\n']).filter_map(|p| p.split_once('=')).rfind(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim().to_owned())
+    };
+    if !LIGHTER.iter().chain([&OLD_SCALE]).all(|(k, v)| typed(&c.extra, k).as_deref() == Some(*v)) {
+        return;
+    }
+    let mut extra = super::recommend::with_typed(&c.extra, OLD_SCALE.0, None);
+    let rays = super::recommend::ray_reconstruction_suits();
+    for (key, value) in CMAC_EXTRA.split("; ").filter_map(|p| p.split_once('=')) {
+        let old = LIGHTER.iter().any(|(k, _)| *k == key);
+        if (old || typed(&extra, key).is_none()) && (rays || !super::more_better::is_ray_reconstructions(key)) {
+            extra = super::recommend::with_typed(&extra, key, Some(value));
+        }
+    }
+    c.extra = extra;
+    // (High, given by Ready Check's recommendation beside a scale of 0.9.)
+    if c.draw == 1 {
+        c.draw = 0;
+    }
+}
+
+/// The levels that joined the CMAC profile on 2026-12-21 and left it on 2026-12-23 (the
+/// owner: "if they won't have any major impact on graphic fidelity, but they will have an
+/// impact on FPS, do that for me and make that like an auto thing"): each one step down
+/// from the game's own.
 const CUTS: [(&str, &str); 6] = [
     ("ini.water_simulation_quality", "medium"),
     ("ini.water_surface_wave_sim_quality", "medium"),
@@ -708,6 +834,7 @@ impl Default for Choices {
             output: 0,
             sharpen: 0,
             neural: 0,
+            neural_more: [0; 8],
             xess_fg: 0,
             xess_sr: false,
             fg_backend: 0,
@@ -757,6 +884,8 @@ impl Default for Choices {
             import_save: false,
             import_from: String::new(),
             extra: CMAC_EXTRA.into(),
+            before_preset: String::new(),
+            before_beer: String::new(),
         }
     }
 }
@@ -935,14 +1064,24 @@ impl Choices {
         let (own, menu) = (lines(own), lines(menu));
         // (The tests read against the plain defaults, whatever PC runs them.)
         let mut c = if cfg!(test) { Choices::default() } else { Choices::for_this_pc() };
-        let on = |key: &str, unset: bool| own.get(key).map_or(unset, |v| v == "1");
+        // (Neither 1 nor 0, 2026-12-22: a damaged or hand-made line, so the
+        // default stands; it was read as off. vodka v0.9.0's 67ab19f.)
+        let on = |key: &str, unset: bool| match own.get(key).map(String::as_str) {
+            Some("1") => true,
+            Some("0") => false,
+            _ => unset,
+        };
         c.exe = own.get("exe").cloned().unwrap_or_default();
         c.extra = own.get("extra").cloned().unwrap_or_else(|| c.extra.clone());
         // (`amd_engine`, Home's Engine choice on an AMD card, is no longer
         // read: CMAC for AMD removed 2026-12-11.)
+        // (5 and 6: the NVIDIA engine's 5x and 6x, 2026-12-22. Mudskipper's
+        // engine takes at most 4: `framegen_times_in_effect`.)
         c.framegen_times = match own.get("framegen_times").map(String::as_str) {
             Some("3") => 3,
             Some("4") => 4,
+            Some("5") => 5,
+            Some("6") => 6,
             _ => 2,
         };
         c.target_fps = own.get("target_fps").cloned().unwrap_or_default();
@@ -964,6 +1103,9 @@ impl Choices {
             None if own.get("medium_graphics").is_some_and(|v| v == "1") => 1,
             None => c.graphics,
         };
+
+        c.before_preset = own.get("before_preset").cloned().unwrap_or_default();
+        c.before_beer = own.get("before_beer").cloned().unwrap_or_default();
         c.log = on("log", c.log);
         c.prepare = on("prepare", c.prepare);
         // The compile-before-play question's "Always do this" (2026-12-06).
@@ -990,6 +1132,10 @@ impl Choices {
         // AMD engine's, which has none since).
         c.draw = own.get("nv_draw").and_then(|v| DRAW.iter().position(|(k, _)| k == v)).unwrap_or(c.draw);
         c.neural = own.get("nv_neural").and_then(|v| NEURAL.iter().position(|(k, _)| k == v)).unwrap_or(c.neural);
+        // DLSS 5's eight controls (2026-12-22); unsaved, their defaults.
+        for (n, row) in NEURAL_ROWS.iter().enumerate() {
+            c.neural_more[n] = own.get(row.own).and_then(|v| row.values.iter().position(|k| k == v)).unwrap_or(c.neural_more[n]);
+        }
         // The optional components' rows (2026-12-19, the components audit).
         c.xess_fg = own.get("nv_xess_fg").and_then(|v| XESS_FG.iter().position(|(k, _)| k == v)).unwrap_or(c.xess_fg);
         c.fg_backend = own.get("nv_fg_backend").and_then(|v| FG_BACKEND.iter().position(|(k, _)| k == v)).unwrap_or(c.fg_backend);
@@ -1012,9 +1158,15 @@ impl Choices {
             }
         }
         c.fsr4 = menu.get("fsr_version").map_or(c.fsr4, |v| v == "4");
-        c.framegen = menu.get("fsr_framegen").map_or(c.framegen, |v| v == "1");
+        c.framegen = match menu.get("fsr_framegen").map(String::as_str) {
+            Some("1") => true,
+            Some("0") => false,
+            _ => c.framegen,
+        };
         // (`MUD_HDR` is no longer read: R5-5, 2026-12-07.)
-        if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
+        // (A number of milliseconds, 2026-12-22: "NaN", "inf" and one below
+        // nothing were taken too, and handed to the engine.)
+        if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok_and(|ms| (0.0..=1000.0).contains(&ms))) {
             c.cap = cap.clone();
         }
         // The in-game F1 menu's next-start rows where Mudskipper plays
@@ -1026,6 +1178,14 @@ impl Choices {
         // Once, where cmac plays: the lighter levels of 2026-12-21 ([`CUTS`]).
         if own.contains_key("extra") && !own.contains_key(CUTS_OF.0) {
             c.extra = cuts_once(&c.extra);
+        }
+        // Once, where cmac plays: the CMAC profile of 2026-12-23 ([`look_once`]).
+        if own.contains_key("extra") && !own.contains_key(LOOK_OF.0) {
+            look_once(&mut c);
+        }
+        // Nothing saved yet on a card too slow for Ray Reconstruction: the profile without it.
+        if !own.contains_key("extra") && !super::recommend::ray_reconstruction_suits() {
+            super::more_better::set_ray_reconstruction_whole(&mut c, false);
         }
         // A file saved under older defaults holds medium because it was the
         // default then: moved once to the game's own levels, the default
@@ -1066,13 +1226,21 @@ impl Choices {
         c
     }
 
+    /// F1's word for DLSS 5's control `n` of [`NEURAL_ROWS`] as chosen
+    /// (2026-12-22): kept in the launcher's file and handed to F1 by it.
+    pub(super) fn neural_word(&self, n: usize) -> &'static str {
+        let n = n.min(NEURAL_ROWS.len() - 1);
+        let values = NEURAL_ROWS[n].values;
+        values[self.neural_more[n].min(values.len() - 1)]
+    }
+
     /// The launcher's own file.
     pub(super) fn own(&self) -> String {
         let bit = |b: bool| if b { "1" } else { "0" };
         let all = [
             ("exe", self.exe.as_str()),
 
-            ("framegen_times", match self.framegen_times { 4.. => "4", 3 => "3", _ => "2" }),
+            ("framegen_times", match self.framegen_times { 6.. => "6", 5 => "5", 4 => "4", 3 => "3", _ => "2" }),
             ("target_fps", self.target_fps.as_str()),
             ("output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0),
             ("series_s", bit(self.series_s)),
@@ -1109,6 +1277,15 @@ impl Choices {
             // Cmac's sharpening (2026-12-13).
             ("nv_sharpen", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0),
             ("nv_neural", NEURAL[self.neural.min(NEURAL.len() - 1)].0),
+            // DLSS 5's eight controls (2026-12-22, [`NEURAL_ROWS`]).
+            (NEURAL_ROWS[0].own, self.neural_word(0)),
+            (NEURAL_ROWS[1].own, self.neural_word(1)),
+            (NEURAL_ROWS[2].own, self.neural_word(2)),
+            (NEURAL_ROWS[3].own, self.neural_word(3)),
+            (NEURAL_ROWS[4].own, self.neural_word(4)),
+            (NEURAL_ROWS[5].own, self.neural_word(5)),
+            (NEURAL_ROWS[6].own, self.neural_word(6)),
+            (NEURAL_ROWS[7].own, self.neural_word(7)),
             // The optional components' rows (2026-12-19).
             ("nv_xess_fg", XESS_FG[self.xess_fg.min(XESS_FG.len() - 1)].0),
             ("nv_fg_backend", FG_BACKEND[self.fg_backend.min(FG_BACKEND.len() - 1)].0),
@@ -1122,9 +1299,14 @@ impl Choices {
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
             ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
             ("extra", self.extra.as_str()),
+            // What was there before a preset or the one click of LARP More
+            // Better's (2026-12-22, `more_better`).
+            ("before_preset", self.before_preset.as_str()),
+            ("before_beer", self.before_beer.as_str()),
             // The defaults this file was saved under (2026-12-10).
             ("defaults", DEFAULTS_OF),
             CUTS_OF,
+            LOOK_OF,
         ];
         all.iter().map(|(k, v)| format!("{k}={}\n", v.replace(['\r', '\n'], " "))).collect()
     }
@@ -1155,6 +1337,21 @@ impl Choices {
     /// reflections, [`rt_parts_nearest`]).
     pub(super) fn rt_parts_shown(&self) -> usize {
         rt_parts_nearest(&self.rt_parts)
+    }
+
+    /// The frames shown for each of the game's as the engine that plays takes
+    /// them: 2 to 6 (5x and 6x as LARP More Better v0.8.1 offers them,
+    /// 2026-12-22; the engine holds what is generated to what the card and
+    /// its driver give).
+    pub(super) fn framegen_times_in_effect(&self) -> u8 {
+        self.framegen_times.clamp(2, self.framegen_times_most())
+    }
+
+    /// The most frames shown for each of the game's: 6 with DLSS's frame
+    /// generation (what the card and its driver give), 4 with GDFG, which every
+    /// other card has (`cmac-gpu` `gdfg::MOST`; 2026-12-23, one engine).
+    pub(super) fn framegen_times_most(&self) -> u8 {
+        if self.maker == Maker::NvidiaRtx { 6 } else { 4 }
     }
 
     /// Whether DLSS is chosen and the card has it.
@@ -1433,6 +1630,20 @@ mod tests {
         let four = Choices { framegen_times: 4, ..c.clone() };
         assert_eq!(four.settings(false)["MUD_FRAMEGEN_TIMES"], "4");
         assert_eq!(Choices::read(&four.own(), &four.menu("")).framegen_times, 4);
+        // 5x and 6x (2026-12-22): kept in the launcher's own file; a card
+        // without DLSS's frame generation gets 4 at the most, in its switch
+        // and in what the rows show.
+        for times in [5u8, 6] {
+            let more = Choices { framegen_times: times, ..c.clone() };
+            assert_eq!(Choices::read(&more.own(), "").framegen_times, times);
+            assert_eq!(more.settings(false)["MUD_FRAMEGEN_TIMES"], "4");
+            assert_eq!(Choices::read(&more.own(), &more.menu("")).framegen_times, times);
+            assert_eq!(more.framegen_times_in_effect(), 4);
+            assert_eq!(Choices { maker: Maker::NvidiaRtx, ..more.clone() }.framegen_times_in_effect(), times);
+        }
+        // Out of range either way: the nearest the engine takes.
+        assert_eq!(Choices { maker: Maker::NvidiaRtx, framegen_times: 9, ..c.clone() }.framegen_times_in_effect(), 6);
+        assert_eq!(Choices { maker: Maker::NvidiaRtx, framegen_times: 0, ..c.clone() }.framegen_times_in_effect(), 2);
         // Files from before: the methods' keys are let go.
         let old = Choices::read("framegen_motion=1\nframegen_3=1\n", "");
         // (Extra aside: no `extra` line reads it empty, 2026-12-20.)
@@ -1523,14 +1734,37 @@ mod tests {
         assert!(old.starts_with("CMAC_VSYNC=1; ini.mirror_quality=ultra; ini.water_simulation_quality=medium; "), "{old}");
         assert_eq!(old.matches("mirror_quality").count(), 1);
         assert_eq!(cuts_once(&old), old);
-        assert_eq!(cuts_once(CMAC_EXTRA), CMAC_EXTRA);
+        assert_eq!(cuts_once(CMAC_EXTRA), CMAC_EXTRA, "each of them is in the profile, at the console's level");
         assert!(ours.own().contains("\ncuts=2026-12-21\n"), "said in the file: not given twice");
+        the_old_profile_becomes_the_new_one_once();
         assert_eq!(Choices::read("graphics=console\ndefaults=2026-12-10\n", "graphics=medium\n").graphics, CONSOLE_GRAPHICS);
         assert_eq!(Choices::read("graphics=medium\ndefaults=2026-12-12\n", "graphics=medium\n").graphics, 1);
         assert_eq!(Choices::read("graphics=high\ndefaults=2026-12-10\n", "graphics=high\n").graphics, 3);
         assert_eq!(Choices::read(&ours.own(), &ours.menu("")).graphics, CONSOLE_GRAPHICS, "a round trip");
         let medium = Choices { graphics: 1, ..ours.clone() };
         assert_eq!(Choices::read(&medium.own(), &medium.menu("")).graphics, 1, "medium chosen and saved: stands");
+    }
+
+    /// The CMAC profile as 2.1.3 saved it is brought to 2026-12-23's, the player's own
+    /// beside it kept; one changed since, and a file saved since, are left alone.
+    fn the_old_profile_becomes_the_new_one_once() {
+        let nvidia = |extra: &str, more: &str| Choices::read(&format!("extra={extra}\nnv_draw=high\ncuts=2026-12-21\n{more}"), "");
+        let old: String = LIGHTER.iter().chain([&OLD_SCALE]).map(|(k, v)| format!("{k}={v}; ")).collect();
+        let c = nvidia(&format!("{old}CMAC_CROWD_DENSITY=1; CMAC_DLSS_PRESET=K; CMAC_PROMPTS=playstation"), "");
+        for part in CMAC_EXTRA.split("; ").filter(|p| !p.starts_with("CMAC_CROWD") && !p.starts_with("CMAC_DLSS_PRESET")) {
+            assert_eq!(c.extra.split("; ").filter(|p| *p == part).count(), 1, "{part} in {}", c.extra);
+        }
+        for own in ["CMAC_CROWD_DENSITY=1", "CMAC_DLSS_PRESET=K", "CMAC_PROMPTS=playstation"] {
+            assert!(c.extra.split("; ").any(|p| p == own), "{own} in {}", c.extra);
+        }
+        assert!(!c.extra.contains(OLD_SCALE.0) && c.draw == 0, "{}", c.extra);
+        // Saved: said in the file, and a level then set back stays so.
+        assert!(c.own().contains("\nlook=2026-12-23\n"));
+        assert_eq!(nvidia(&old, "look=2026-12-23\n").extra.trim_end_matches([';', ' ']), old.trim_end_matches([';', ' ']));
+        // One level of the player's own: their profile, left as it is.
+        let theirs = old.replace("mirror_quality=medium", "mirror_quality=high");
+        let c = nvidia(&theirs, "");
+        assert!(!c.extra.contains("ray_reconstruction") && c.draw == 1, "{}", c.extra);
     }
 
     /// The labels give the render size for the chosen output.
@@ -1727,6 +1961,27 @@ mod tests {
         assert_eq!(ids([true, true]).as_deref(), Some("9PN4LLBR8RCH,9PLVSSH8849X"));
     }
 
+    /// 2026-12-22 (vodka v0.9.0, 67ab19f): a saved value that is none of a
+    /// setting's gives that setting its default, and no other one.
+    #[test]
+    fn a_saved_value_that_is_none_is_the_default_alone() {
+        let d = Choices::default();
+        let good = Choices { log: !d.log, framegen: !d.framegen, dlss: !d.dlss, ..d.clone() };
+        let damaged = |text: String, key: &str, value: &str| with_line(&text, key, value);
+        let own = damaged(damaged(damaged(good.own(), "log", "ye\u{fffd}"), "borderless", ""), "nv_rt", "9");
+        let menu = damaged(good.menu(""), "fsr_framegen", "maybe");
+        let c = Choices::read(&own, &menu);
+        assert_eq!((c.log, c.borderless, c.framegen), (d.log, d.borderless, d.framegen), "the damaged ones");
+        assert_eq!(c.dlss, good.dlss, "the others as saved");
+        for cap in ["NaN", "inf", "-16", "1e9", "fast"] {
+            let c = Choices::read("", &with_line(&good.menu(""), "frame_interval_ms", cap));
+            assert_eq!(c.cap, d.cap, "{cap}");
+        }
+        // A file cut short is read as far as it goes.
+        let short = &good.own()[..good.own().find("\nlog=").unwrap() + 4];
+        assert_eq!(Choices::read(short, "").log, d.log);
+    }
+
     #[test]
     fn what_is_chosen_is_kept() {
         let c = Choices {
@@ -1742,6 +1997,8 @@ mod tests {
             output: 3,
             sharpen: 3,
             neural: 0,
+            // DLSS 5's eight controls, each off its default, kept (2026-12-22).
+            neural_more: [2, 1, 3, 4, 2, 5, 1, 2],
             xess_fg: 2,
             xess_sr: true,
             fg_backend: 1,
@@ -1782,6 +2039,10 @@ mod tests {
             antilag: true,
             perf_overlay: 1,
             extra: "MUD_A=1; MUD_B=2=3".into(),
+            // What was there before a preset or the one click of LARP More Better's
+            // (2026-12-22).
+            before_preset: "fsr:3|CMAC_RT_QUALITY:crisp".into(),
+            before_beer: "fsr:2|ray_tracing:1".into(),
         };
         let menu = c.menu("cheats=1\nfsr_profile=quality\n");
         assert!(menu.contains("cheats=1\n"), "the menu's other settings stay: {menu}");

@@ -94,9 +94,7 @@ fn build() -> &'static [u8; 32] {
             u8::from(cmac_shader::emit::heap_first_lane_enabled()),
             // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9c7e942: joined descriptors
             // left per lane on an AMD host (`CMAC_AMD_SPLIT_JOINS`), as this host takes it
-            // (2026-12-10). The effective value: since 2026-12-23 its default also follows the
-            // AMD card's family (off before RDNA 4), so an RX 7000 card never reuses a split
-            // translation nor an RX 9000 card a widened one.
+            // (2026-12-10).
             u8::from(cmac_shader::emit::amd_split_joins_enabled()),
         ]);
         // And the programs whose heap indices are marked non-uniform: their default list
@@ -139,7 +137,7 @@ fn build() -> &'static [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         hash.update(&cmac_shader::emit::shader_opt().to_le_bytes());
-        // cmac-key:added-begin
+        // cmac-key:sibling-begin
         // 2026-12-22. An AMD card's second try with 32-lane forms (`CMAC_WAVE32_RETRY`): its code
         // and that it is armed, only where it is (an AMD card of 64-lane waves, the switch not
         // off), so an NVIDIA card's keys stay as they were.
@@ -147,7 +145,12 @@ fn build() -> &'static [u8; 32] {
             hash.update(b"wave32_retry:");
             hash.update(&retry);
         }
-        // cmac-key:added-end
+        // 2026-12-23. And the translator's code that only an AMD host runs, on such a host.
+        if let Some(amd) = cmac_shader::emit::amd_code_key() {
+            hash.update(b"amd host code:");
+            hash.update(amd);
+        }
+        // cmac-key:sibling-end
         // cmac-key:added-begin
         // 2026-12-17. And the later switches (`cmac_shader::LATER_SWITCHES`: promoted bindings and
         // what follows them, from vodka 0.7.2) while one of them is on: nothing while none is, and
@@ -335,7 +338,268 @@ fn vodka_translation(container: &[u8], quad_masked: bool, unpromoted: bool) -> R
     if strips.any() {
         stripped(container, id, strips, &out);
     }
+    // 2026-12-22. A promoted form that reads one of its root constant views where no root view
+    // is bounded gives way to the program's unpromoted form (`CMAC_PROMOTED_CBV_BOUNDS`).
+    if !unpromoted && promoted_cbv_bounds() {
+        return bounded(container, quad_masked, out);
+    }
     out
+}
+
+/// 2026-12-22. `CMAC_PROMOTED_CBV_BOUNDS` (on unless `0`, `off`, `false` or `no`): a program
+/// vodka 0.7.7's translator gave a promoted root constant view that its code reads at an
+/// offset it computes, or at a fixed offset past the 64 KiB such a view spans, runs its
+/// unpromoted form ([`bounded`]). A root view has no size and the card checks none: such a
+/// read went on into the bytes behind the view, the constants of the frame's other draws,
+/// which change every frame, and whole objects took wrong colours, more of them the longer the
+/// play (vodka's issue 4356). Unpromoted, the read goes through the table's own view, which
+/// the card ends where the title's ends. `0` keeps every program promoted, to compare.
+///
+/// No entry of the cache changes by it, only which of a program's two entries is used, so it is
+/// no part of a translation's key; it is part of what names a warm pass's pipelines, as every
+/// `CMAC_` switch is (`pipeline::manifest`).
+///
+/// From tequila (recompdev/tequila, GPL-3.0) a777eb6d4, which picks the form in its layer's
+/// `pipeline.rs`, at each of four places. Here it is picked where every translation is given
+/// out, so play, preparation, the warm passes, the quad mask variant and the code read back
+/// after it was let go (`pipeline::Shader::dxil_bytes`) all get the same form.
+pub(crate) const PROMOTED_CBV_BOUNDS_ENV: &str = "CMAC_PROMOTED_CBV_BOUNDS";
+
+/// Whether the bounds guard is on ([`PROMOTED_CBV_BOUNDS_ENV`]): read once.
+pub(crate) fn promoted_cbv_bounds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = promoted_cbv_bounds_asked(std::env::var(PROMOTED_CBV_BOUNDS_ENV).ok().as_deref());
+        if !on {
+            tracing::info!(
+                "promoted constant views: the bounds guard is off ({PROMOTED_CBV_BOUNDS_ENV}=0), a program that \
+                 reads one where no root view is bounded stays promoted"
+            );
+        }
+        on
+    })
+}
+
+/// Whether a `CMAC_PROMOTED_CBV_BOUNDS` value leaves the guard on: none, and every one but `0`,
+/// `off`, `false` and `no` (in any case, the spaces and quotes around it left out).
+fn promoted_cbv_bounds_asked(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
+        matches!(v.as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+/// The programs (a quad mask variant counts on its own) that run their unpromoted form for
+/// the bounds guard in this run so far.
+static UNBOUNDED_CBV_PROGRAMS: AtomicU64 = AtomicU64::new(0);
+
+/// [`UNBOUNDED_CBV_PROGRAMS`], for the play log (`draw::promoted`).
+pub(crate) fn unbounded_cbv_programs() -> u64 {
+    UNBOUNDED_CBV_PROGRAMS.load(Ordering::Relaxed)
+}
+
+/// The first promoted root constant view of the translation `host` that its code reads where
+/// no root view is bounded: its register, its table's root parameter, its entry there, the end
+/// of its bytes read at offsets fixed in the code, and the number of its reads at offsets the
+/// code computes. The test is vodka's translator's crate's own, kept beside the window it
+/// declares for such a view (`larp_shader`'s `emit/shader.rs`, `ROOT_CBV_BYTES`); both lists
+/// are the ones that translator made (`crate::vodka077`'s `ours`).
+fn unbounded_cbv(host: &HostShader) -> Option<(u8, u8, u32, u32, u32)> {
+    larp_shader::emit::HostShader::unbounded_cbv_of(&host.promoted.cbvs, &host.constant_reads)
+        .map(|view| (view.b_reg, view.slot, view.entry, view.end, view.computed))
+}
+
+/// What the bounds guard decided for each program in this run, by the BLAKE3 of its container
+/// and whether for its quad mask variant: whether it runs its unpromoted form. The first
+/// answer stands for the run ([`bounds_decided`]).
+static BOUNDS_DECIDED: std::sync::Mutex<Option<std::collections::HashMap<([u8; 32], bool), bool>>> =
+    std::sync::Mutex::new(None);
+
+/// Whether the program `key` runs its unpromoted form, and whether this call decided it: what
+/// was decided for it before in this run, else `translates` (whether its unpromoted form
+/// translates), which is kept. A pipeline's layout is made from the translation given out
+/// first and its code may be read back much later: the two are never of different forms, also
+/// where the unpromoted form could be had at one of the two times only.
+fn bounds_decided(key: ([u8; 32], bool), translates: bool) -> (bool, bool) {
+    use std::collections::hash_map::Entry;
+    let mut decided = BOUNDS_DECIDED.lock().unwrap_or_else(|e| e.into_inner());
+    match decided.get_or_insert_with(std::collections::HashMap::new).entry(key) {
+        Entry::Occupied(runs) => (*runs.get(), false),
+        Entry::Vacant(place) => {
+            place.insert(translates);
+            (translates, true)
+        }
+    }
+}
+
+/// The BLAKE3 of the host code of every unpromoted form the bounds guard gave out in this run.
+static BOUNDS_UNPROMOTED: std::sync::Mutex<Option<std::collections::HashSet<[u8; 32]>>> = std::sync::Mutex::new(None);
+
+fn note_unpromoted(dxil: &[u8]) {
+    let hash = *blake3::hash(dxil).as_bytes();
+    BOUNDS_UNPROMOTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(std::collections::HashSet::new)
+        .insert(hash);
+}
+
+/// 2026-12-22. Whether the host code `dxil` is an unpromoted form the bounds guard gave out in
+/// place of its program's promoted one ([`bounded`]). A mesh stage linked anew to its pixel
+/// stage (`pipeline::host`'s `linked::vodka_pair`) is linked in the form its pipeline is laid
+/// out for: such a stage linked promoted has other bindings, and its pipeline was refused.
+pub(crate) fn runs_unpromoted(dxil: &[u8]) -> bool {
+    if dxil.is_empty() {
+        return false;
+    }
+    // (No hash of the code where the guard gave out nothing.)
+    let any = BOUNDS_UNPROMOTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|given| !given.is_empty());
+    if !any {
+        return false;
+    }
+    let hash = *blake3::hash(dxil).as_bytes();
+    BOUNDS_UNPROMOTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|given| given.contains(&hash))
+}
+
+/// 2026-12-22. What the bounds guard ([`PROMOTED_CBV_BOUNDS_ENV`]) gives out for a program
+/// whose promoted form (its quad mask variant's with `quad_masked`) is `promoted`: the
+/// unpromoted form, from its own entry of the cache, where the promoted one reads a root
+/// constant view where no root view is bounded ([`unbounded_cbv`]); else `promoted` as it is.
+/// A program whose unpromoted form does not translate stays promoted, which is said (tequila
+/// does the same). The answer stands for the run ([`bounds_decided`]): once the unpromoted form
+/// was given out, an error is given where it cannot be had again, never the promoted form.
+fn bounded(container: &[u8], quad_masked: bool, promoted: Result<HostShader, String>) -> Result<HostShader, String> {
+    let view = match &promoted {
+        Ok(host) => unbounded_cbv(host),
+        Err(_) => None,
+    };
+    let Some((b_reg, table, entry, end, computed)) = view else {
+        return promoted;
+    };
+    let program = blake3::hash(container);
+    // (Outside the lock: a translation takes a while, and two threads that make the same one
+    // make the same thing.)
+    let lean = vodka_translation(container, quad_masked, true);
+    let (runs, first) = bounds_decided((*program.as_bytes(), quad_masked), lean.is_ok());
+    let hash = program.to_hex();
+    let hash = &hash[..16];
+    if !runs {
+        if first && let Err(error) = &lean {
+            tracing::warn!(
+                hash,
+                quad = quad_masked,
+                %error,
+                "promoted constant views: a program reads one where no root view is bounded and its unpromoted \
+                 form does not translate, it stays promoted"
+            );
+        }
+        return promoted;
+    }
+    let lean = lean?;
+    note_unpromoted(&lean.dxil);
+    if first {
+        // (Said at the first and at every doubling of them, as the mesh folds are.)
+        let programs = UNBOUNDED_CBV_PROGRAMS.fetch_add(1, Ordering::Relaxed) + 1;
+        if programs.is_power_of_two() {
+            tracing::info!(
+                programs,
+                "promoted constant views: programs that read one at an offset their code computes, or past \
+                 64 KiB, run their unpromoted form ({PROMOTED_CBV_BOUNDS_ENV}=0 keeps them promoted)"
+            );
+        }
+        tracing::debug!(
+            hash,
+            quad = quad_masked,
+            b_reg,
+            table,
+            entry,
+            end,
+            computed,
+            "promoted constant views: a root constant view is read where no root view is bounded, the \
+             program's unpromoted form is used"
+        );
+    }
+    Ok(lean)
+}
+
+// 2026-12-22. The guard's test on this tree's record. From tequila (recompdev/tequila, GPL-3.0)
+// a777eb6d4, the tests of its `pipeline.rs` (`unbounded_cbv_tests`).
+#[cfg(test)]
+fn promoted_reading(constant_reads: Vec<(u8, u32, u32, u32)>) -> HostShader {
+    HostShader {
+        stage: HwStage::Ps,
+        dxil: Vec::new(),
+        user_data: Vec::new(),
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: vec![128, 129],
+        root_srvs: Vec::new(),
+        root_uavs: Vec::new(),
+        root_indexed_views: Vec::new(),
+        half_views: Vec::new(),
+        half_accesses: 0,
+        lds_meetings: [0, 0],
+        constant_reads,
+        slot_views: Vec::new(),
+        // Entries 0 and 2 of the table in root parameter 1: dwords 0 and 16.
+        promoted: cmac_shader::emit::Promoted { cbvs: vec![(128, 1, 0), (129, 1, 2)], ..Default::default() },
+    }
+}
+
+/// A promoted root constant view read at a computed offset (a material's constant array
+/// indexed per layer) reads past the host's copy of the view with nothing to stop it, and so
+/// does one read at a fixed offset past the 64 KiB a constant view spans.
+#[cfg(test)]
+#[test]
+fn a_root_constant_view_read_at_a_computed_offset_runs_unpromoted() {
+    let computed = promoted_reading(vec![(1, 0, 64, 0), (1, 16, 32, 3)]);
+    assert_eq!(unbounded_cbv(&computed), Some((129, 1, 2, 32, 3)));
+    let far = promoted_reading(vec![(1, 0, 0x1_0010, 0)]);
+    assert_eq!(unbounded_cbv(&far), Some((128, 1, 0, 0x1_0010, 0)));
+}
+
+/// Fixed offsets inside the root view's window, and computed reads of views left in their
+/// table, keep the promotion; so does a program with nothing promoted.
+#[cfg(test)]
+#[test]
+fn fixed_reads_keep_their_root_constant_views() {
+    let fixed = promoted_reading(vec![(1, 0, 256, 0), (1, 16, 0x1_0000, 0), (1, 8, 16, 4), (2, 16, 16, 4)]);
+    assert_eq!(unbounded_cbv(&fixed), None);
+    assert_eq!(unbounded_cbv(&promoted_reading(Vec::new())), None);
+    let mut lean = promoted_reading(vec![(1, 0, 64, 7), (1, 16, 0x2_0000, 3)]);
+    lean.promoted = Default::default();
+    assert_eq!(unbounded_cbv(&lean), None, "the unpromoted form has no root view to bound");
+}
+
+#[cfg(test)]
+#[test]
+fn the_bounds_guard_is_on_unless_switched_off() {
+    for on in [None, Some("1"), Some("on"), Some(""), Some("yes")] {
+        assert!(promoted_cbv_bounds_asked(on), "{on:?}");
+    }
+    for off in ["0", "off", " OFF ", "\"0\"", "FALSE", "no"] {
+        assert!(!promoted_cbv_bounds_asked(Some(off)), "{off}");
+    }
+}
+
+/// The first answer for a program stands for the run, whatever a later try comes to, and each
+/// of its two variants has its own; the code given out for the guard is known again by its
+/// bytes, and no other is.
+#[cfg(test)]
+#[test]
+fn the_guards_answer_for_a_program_stands_and_its_code_is_known_again() {
+    let program = *blake3::hash(b"the_guards_answer_for_a_program_stands").as_bytes();
+    assert_eq!(bounds_decided((program, false), true), (true, true));
+    assert_eq!(bounds_decided((program, false), false), (true, false), "the unpromoted form stays");
+    assert_eq!(bounds_decided((program, true), false), (false, true), "the quad mask variant on its own");
+    assert_eq!(bounds_decided((program, true), true), (false, false), "the promoted form stays");
+    let code = b"the_guards_answer_for_a_program_stands: its unpromoted code";
+    assert!(!runs_unpromoted(code));
+    assert!(!runs_unpromoted(&[]));
+    note_unpromoted(code);
+    assert!(runs_unpromoted(code));
+    assert!(!runs_unpromoted(b"the_guards_answer_for_a_program_stands: its promoted code"));
+    assert!(!runs_unpromoted(&[]));
 }
 // cmac-key:added-end
 
@@ -355,6 +619,113 @@ pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, St
     translation(container, "shader-quad-mask.dxil", translate)
 }
 
+// cmac-key:sibling-begin
+/// 2026-12-22. The names of the Beer RR siblings' entries: this tree's translator's and vodka
+/// 0.7.7's, each in the promoted form and without promoted bindings. No stock entry has one.
+const RR_RAW_IDS: [[&str; 2]; 2] = [
+    ["shader-rr-raw.dxil", "shader-rr-raw-unpromoted.dxil"],
+    ["vodka077-rr-raw.dxil", "vodka077-rr-raw-unpromoted.dxil"],
+];
+
+/// 2026-12-22. Fits the four programs `cmac_shader::emit::FULL_RES` (the reflections' temporal
+/// resolves and spatial filters) to reflections traced at the screen's resolution, for what puts
+/// them there: Beer RR and ultra global illumination. Without it such reflections show dark lines
+/// every 8 pixels under this tree's own translator; vodka 0.7.7's has the four fitted always.
+///
+/// To be called once at the start, before the preparation and before the warm manifest is read.
+/// Not called, everything is as it was. Called, the four have cache entries of their own beside
+/// the ones they had, and nothing else changes; they suit half resolution too.
+pub fn ask_full_res_reflections() {
+    cmac_shader::emit::set_full_res_reflections(true);
+    tracing::info!("reflections at the screen's resolution: the four programs that filter them are fitted to it");
+}
+
+/// 2026-12-22. The Beer RR sibling of one of the five programs `cmac_shader::emit::RR_RAW`, from
+/// the cache when there is one: a second translation of the title's own program, with the
+/// instructions changed that LARP More Better changes for it (larp-more-better v0.8.1, 82a3657,
+/// GPL-3.0-or-later, `larp-gpu/src/shader_cache.rs` `host_shader_rr_raw`; Beer RR by Beer, as
+/// credited by larp-more-better). `raw.keep`, the ray budget of each layer, is the cull
+/// program's alone and part of its entry's key.
+///
+/// Made by the translator that makes the program's stock translation ([`host_shader`]) and in
+/// the form it is given out in, so that the two have the same bindings. A program with a
+/// replacement is no exception: its stock translation is the one the replacement takes its
+/// interface from. The replacement itself is not used here; the sibling is the title's program.
+///
+/// `Err`: there is no sibling, and the stock program is to be used; the reason is logged. An
+/// instruction to change that is not where it was read is such a reason ("missing raw reflection
+/// instruction"), so a sibling is never the stock code under another name.
+///
+/// Called only for Beer RR: with it off no sibling is made and the cache holds what it held.
+#[allow(dead_code)]
+pub(crate) fn host_shader_rr_raw(container: &[u8], raw: cmac_shader::emit::RrRaw) -> Result<HostShader, String> {
+    let program = blake3::hash(container);
+    let made = match program.as_bytes().first_chunk::<8>().map(|b| u64::from_be_bytes(*b)) {
+        Some(hash) if cmac_shader::emit::rr_raw_for(hash) => rr_raw_sibling(container, raw),
+        _ => Err("not one of the programs with a sibling".to_owned()),
+    };
+    if let Err(error) = &made {
+        let hash = program.to_hex();
+        tracing::warn!(
+            hash = &hash[..16],
+            keep = format_args!("{:03x}", raw.keep),
+            error = %error,
+            "Beer RR: no sibling of this program, its stock translation is used"
+        );
+    }
+    made
+}
+
+fn rr_raw_sibling(container: &[u8], raw: cmac_shader::emit::RrRaw) -> Result<HostShader, String> {
+    let vodka = vodka_translates(container);
+    let unpromoted = if vodka {
+        // (The bounds guard decides by the promoted translation, [`bounded`].)
+        crate::vodka077::keeps_unpromoted(container) || runs_unpromoted(&host_shader(container)?.dxil)
+    } else {
+        keeps_unpromoted(container) && trial_translation(container).is_none()
+    };
+    let strips = if vodka { vodka_strips(container) } else { postfx_strips(container) };
+    let translate = move |c: &[u8]| {
+        if vodka {
+            return crate::vodka077::translate_rr_raw(c, raw, unpromoted, strips);
+        }
+        let translate = || cmac_shader::emit::translate_rr_raw(c, raw).map_err(|e| e.to_string());
+        cmac_shader::emit::with_postfx_strips(strips, || {
+            if unpromoted { cmac_shader::emit::with_promotion(false, translate) } else { translate() }
+        })
+    };
+    let Some(cache) = CACHE.get() else {
+        return translate(container);
+    };
+    let (rules, diagnostics) = if vodka {
+        (crate::vodka077::rules_for_rr_raw(container, raw), crate::vodka077::differs_by_diagnostics(container))
+    } else {
+        (cmac_shader::emit::rules_for_rr_raw(container, raw), cmac_shader::emit::differs_by_diagnostics(container))
+    };
+    cached(
+        cache,
+        RR_RAW_IDS[usize::from(vodka)][usize::from(unpromoted)],
+        build(),
+        cmac_shader::emit::host_uses_wave32(),
+        diagnostics,
+        &postfx_key(rules, strips),
+        container,
+        translate,
+    )
+}
+
+/// The translator's identity for a cache pack (`crate::cachepack`): what every cached
+/// translation's name is bound to. (2026-12-22. Between the sibling lines, which no stock key
+/// hashes whatever is switched on: this file is in the keys, and a line of code elsewhere in it
+/// would have every player translate every shader again.)
+pub(crate) fn translator_identity() -> [u8; 32] {
+    *build()
+}
+
+#[cfg(test)]
+#[path = "shader_cache/rr_raw_tests.rs"]
+mod rr_raw_tests;
+// cmac-key:sibling-end
 fn translation(
     container: &[u8],
     id: &'static str,

@@ -367,14 +367,31 @@ fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
 static LIVE_TRIGGER_INTENSITY: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0xFF);
 
+/// `CMAC_DS_TRIGGER_STRENGTH` as set: one of its four words, read as
+/// [`cmac_core::switch::word`] reads them (as before), or a whole number from 0
+/// to 100, a percentage of the title's strength (0 off, 100 strong). The
+/// percentage is LARP More Better v0.8.1's `LARP_DS_TRIGGER_STRENGTH` (82a3657,
+/// GPL-3.0-or-later, `playstation.rs` `triggers`), 2026-12-22.
+fn parse_trigger_strength(raw: Option<&std::ffi::OsStr>) -> super::ps5_trigger::Intensity {
+    let percent = raw
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .filter(|percent| *percent <= 100);
+    if let Some(percent) = percent {
+        return super::ps5_trigger::Intensity::percent(percent);
+    }
+    let word = cmac_core::switch::word_in(
+        "CMAC_DS_TRIGGER_STRENGTH",
+        raw,
+        &["strong", "medium", "weak", "off"],
+    );
+    super::ps5_trigger::Intensity::parse(word)
+}
+
 fn configured_trigger_intensity() -> super::ps5_trigger::Intensity {
     static INTENSITY: std::sync::LazyLock<super::ps5_trigger::Intensity> =
         std::sync::LazyLock::new(|| {
-            let word = cmac_core::switch::word(
-                "CMAC_DS_TRIGGER_STRENGTH",
-                &["strong", "medium", "weak", "off"],
-            );
-            super::ps5_trigger::Intensity::parse(word)
+            parse_trigger_strength(std::env::var_os("CMAC_DS_TRIGGER_STRENGTH").as_deref())
         });
     *INTENSITY
 }
@@ -391,7 +408,7 @@ pub(super) fn trigger_intensity() -> super::ps5_trigger::Intensity {
 /// Updates the DualSense trigger effect intensity live from the F10 menu.
 pub(super) fn set_live_trigger_intensity(spec: &str) {
     let intensity = super::ps5_trigger::Intensity::parse(Some(spec));
-    LIVE_TRIGGER_INTENSITY.store(intensity as u8, std::sync::atomic::Ordering::Release);
+    LIVE_TRIGGER_INTENSITY.store(intensity.to_raw(), std::sync::atomic::Ordering::Release);
 }
 
 /// The effects to send: the title's own effects (from the hook) when it
@@ -470,18 +487,102 @@ fn parse_wall_mode(raw: Option<&str>) -> bool {
     cmac_core::switch::word_in("CMAC_DS_TRIGGER_RUMBLE", raw, &["wall"]).is_some()
 }
 
-fn trigger_rumble_wall() -> bool {
-    static WALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        parse_wall_mode(std::env::var("CMAC_DS_TRIGGER_RUMBLE").ok().as_deref())
+/// How the trigger levels `SetRumble` carries are played on a trigger the
+/// title has set no effect of its own on (`CMAC_DS_TRIGGER_RUMBLE`): as a
+/// vibration (not set, as before), as a rigid wall (`wall`, as before), or not
+/// at all, which leaves the triggers to the title's own PS5 effects.
+///
+/// `Off` is from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later;
+/// `playstation.rs`, `TriggerRumble::Off` and `parse_trigger_rumble`, its
+/// "DualSense trigger rumble" row), 2026-12-22.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TriggerRumble {
+    Vibrate,
+    Wall,
+    Off,
+}
+
+/// `CMAC_DS_TRIGGER_RUMBLE` as set: `0`, `off`, `false`, `none` or `no`
+/// (trimmed, any case) is [`TriggerRumble::Off`]; `1`, `on`, `true` or `yes` is
+/// the vibration, which they were already (with a warning, as words the
+/// switch did not know); anything else is read by [`parse_wall_mode`] as it was.
+fn parse_trigger_rumble(raw: Option<&str>) -> TriggerRumble {
+    let is = |words: &[&str]| {
+        raw.map(str::trim).is_some_and(|value| words.iter().any(|word| value.eq_ignore_ascii_case(word)))
+    };
+    if is(&["0", "off", "false", "none", "no"]) {
+        TriggerRumble::Off
+    } else if is(&["1", "on", "true", "yes"]) {
+        TriggerRumble::Vibrate
+    } else if parse_wall_mode(raw) {
+        TriggerRumble::Wall
+    } else {
+        TriggerRumble::Vibrate
+    }
+}
+
+fn trigger_rumble() -> TriggerRumble {
+    static RUMBLE: std::sync::LazyLock<TriggerRumble> = std::sync::LazyLock::new(|| {
+        parse_trigger_rumble(std::env::var("CMAC_DS_TRIGGER_RUMBLE").ok().as_deref())
     });
-    *WALL
+    *RUMBLE
 }
 
 /// Maps a scalar trigger rumble level (`0.0..=1.0`) to DualSense adaptive-trigger
 /// vibration (`0x26`) with dynamic frequency (`28..=80` Hz), or `0x21` rigid wall
-/// when `CMAC_DS_TRIGGER_RUMBLE=wall`.
+/// when `CMAC_DS_TRIGGER_RUMBLE=wall`, or to no effect when it is `off`.
 fn vibration(level: f32) -> Trigger {
-    vibration_for_mode(level, trigger_rumble_wall())
+    vibration_as(level, trigger_rumble())
+}
+
+fn vibration_as(level: f32, rumble: TriggerRumble) -> Trigger {
+    match rumble {
+        TriggerRumble::Off => [0u8; 11],
+        TriggerRumble::Wall => vibration_for_mode(level, true),
+        TriggerRumble::Vibrate => vibration_for_mode(level, false),
+    }
+}
+
+/// Whether the engine's own resistance curve ([`pull`]) is added on a pulled
+/// trigger the title has set no effect on (`CMAC_DS_TRIGGER_PULL`). LARP More
+/// Better v0.8.1 (82a3657) and vodka have no such curve: there a trigger moves
+/// freely unless the title says otherwise, which is `Off` here. `Auto` (not
+/// set) is what this engine did before the switch: the curve follows the
+/// `pad` word of the trial (`cmac_gpu::trial_pad_feedback`). 2026-12-22.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PullSetting {
+    Auto,
+    On,
+    Off,
+}
+
+/// `CMAC_DS_TRIGGER_PULL` as set, read as [`cmac_core::switch::word_in`] reads a
+/// word: `0`/`off`/`false`/`no`, `1`/`on`/`true`/`yes`, or `auto`; not set,
+/// empty or another word (with a warning) is `Auto`.
+fn parse_pull_setting(raw: Option<&std::ffi::OsStr>) -> PullSetting {
+    const WORDS: [&str; 9] = ["auto", "1", "on", "true", "yes", "0", "off", "false", "no"];
+    match cmac_core::switch::word_in("CMAC_DS_TRIGGER_PULL", raw, &WORDS) {
+        Some("1" | "on" | "true" | "yes") => PullSetting::On,
+        Some("0" | "off" | "false" | "no") => PullSetting::Off,
+        _ => PullSetting::Auto,
+    }
+}
+
+fn pull_setting() -> PullSetting {
+    static PULL: std::sync::LazyLock<PullSetting> = std::sync::LazyLock::new(|| {
+        parse_pull_setting(std::env::var_os("CMAC_DS_TRIGGER_PULL").as_deref())
+    });
+    *PULL
+}
+
+/// Whether a pad's reader adds the pull curve: as chosen, and for `Auto` as
+/// the trial says (`trial`), which is what it was before the switch.
+fn pull_wanted(setting: PullSetting, trial: bool) -> bool {
+    match setting {
+        PullSetting::Auto => trial,
+        PullSetting::On => true,
+        PullSetting::Off => false,
+    }
 }
 
 fn vibration_for_mode(level: f32, wall: bool) -> Trigger {
@@ -839,6 +940,23 @@ fn apply_split_click(state: &mut PadState, create_held: bool) {
     state.buttons |= MENU;
 }
 
+/// A stick byte (0 to 255, the pad's centre 128) as -1 to 1 with the centre
+/// exactly 0: 128 steps below it, 127 above. No calibration and no dead zone:
+/// the ends still reach -1 and 1. From vodka (skuza-oss/vodka) v0.9.0, b9378de
+/// (its #4179; there from recompdev/tequila v0.3.0, 49973e7, GPL-3.0),
+/// `gameinput/playstation.rs` `stick_axis`, GPL-3.0-or-later; 2026-12-22.
+/// `CMAC_DS_STICK_CENTRE=0` reads [`stick_axis_before`].
+fn stick_axis(v: u8) -> f32 {
+    let from_centre = f32::from(v) - 128.0;
+    (from_centre / if v < 128 { 128.0 } else { 127.0 }).clamp(-1.0, 1.0)
+}
+
+/// [`stick_axis`] as it was: centred between 127 and 128, so a stick at rest
+/// reads 1/255 on each axis, which a very small dead zone lets through.
+fn stick_axis_before(v: u8) -> f32 {
+    ((f32::from(v) - 127.5) / 127.5).clamp(-1.0, 1.0)
+}
+
 /// The pad in one input report, `None` for a report of another kind.
 /// `bluetooth`: the pad is connected over Bluetooth, where the DualSense's
 /// full report is 0x31 (one byte further in) and 0x01 is the short report
@@ -856,7 +974,7 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
     }
     let bytes = &report[buttons..buttons + 3];
     // 0 to 255 with 128 centred; down is positive on the pad, up here.
-    let axis = |v: u8| ((f32::from(v) - 127.5) / 127.5).clamp(-1.0, 1.0);
+    let axis = if super::switches::stick_centre() { stick_axis } else { stick_axis_before };
     Some(PadState {
         buttons: BUTTONS
             .iter()
@@ -1078,6 +1196,25 @@ pub(super) fn release_report(
         },
         reset_lightbar.then_some(LIGHTBAR_DEFAULT),
     )
+}
+
+/// Sends a trigger release and, when it did not go out and `retry`
+/// (`CMAC_DS_RELEASE_RETRY`), once more a moment later: after the last one the
+/// handle is closed and nobody is left to try, and a DualSense keeps its
+/// resistance until it is switched off. The idea is vodka's (skuza-oss/vodka
+/// v0.9.0, 2ee1ff2, #4703, `ReleaseRetry`, GPL-3.0-or-later); while a pad is
+/// open this reader already sends an unconfirmed release again every 50 ms
+/// until it goes out, where vodka's sends one more. 2026-12-22.
+#[cfg(any(windows, test))]
+fn send_release(retry: bool, mut send: impl FnMut() -> bool) -> bool {
+    if send() {
+        return true;
+    }
+    if !retry {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    send()
 }
 
 #[cfg(windows)]
@@ -1790,8 +1927,17 @@ mod host {
         let mut write_failed = false;
         // 2026-12-15: keep per-connection feedback state on this HID reader.
         // Leave the two explicit hardware test modes and other pads alone.
-        let adaptive = kind == Sony::DualSense && cmac_gpu::trial_pad_feedback()
+        // 2026-12-22: `CMAC_DS_TRIGGER_PULL` chooses it; not set, the trial does, as before.
+        let adaptive = kind == Sony::DualSense
+            && super::pull_wanted(super::pull_setting(), cmac_gpu::trial_pad_feedback())
             && matches!(super::trigger_setting(), super::TriggerSetting::Auto | super::TriggerSetting::ForceOn);
+        if kind == Sony::DualSense {
+            tracing::info!(
+                pull = adaptive,
+                trigger_rumble = ?super::trigger_rumble(),
+                "DualSense triggers: the title's own effects are forwarded; pull is this engine's own curve where the title sets none (CMAC_DS_TRIGGER_PULL), trigger_rumble how SetRumble's trigger levels are played (CMAC_DS_TRIGGER_RUMBLE)"
+            );
+        }
         let mut feedback = super::pull::Feedback::default();
         let mut travel = [0.0; 2];
         let mut logged = [false; 2];
@@ -1826,6 +1972,7 @@ mod host {
             };
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
+            super::super::haptics::more::report_due(id, kind, bluetooth, wanted, &mut sent_triggers);
             if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
                 && reports.output > 0
                 && !wrote.is_null()
@@ -1841,9 +1988,11 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                 );
+                let report = super::super::haptics::more::shape_report(report, id, kind, bluetooth);
                 // 2026-12-15: a timeout is not an acknowledgement. Force
                 // a full refresh (including releases), with a bounded rate.
                 let ok = write(handle, wrote, &report);
+                super::super::haptics::more::report_written(id, kind, ok);
                 // 2026-12-19: a report that did not go out is sent again on every
                 // pad, not taken as sent (it was, without the pull trial): the
                 // title sends an effect once, so a lost one stayed lost.
@@ -1963,6 +2112,7 @@ mod host {
                 }
             }
             let report = &reports.input[..got as usize];
+            super::super::haptics::more::pad_input(id, kind, bluetooth, report);
             // The adapter without a pad: nothing held, and no pad listed.
             let mut pulse_update: Option<Option<(u32, Instant)>> = None;
             // 2026-12-15: measure physical travel before the full-press correction.
@@ -2025,6 +2175,7 @@ mod host {
             if reports.output > 0 && !wrote.is_null() {
                 let report =
                     release_report(kind, bluetooth, reports.output, sent_lightbar.is_some());
+                let report = super::super::haptics::more::exit_report(report, id, kind, bluetooth);
                 let _ = write(handle, wrote, &report);
             }
         }
@@ -2036,7 +2187,10 @@ mod host {
         );
         // Release adaptive triggers before closing the HID handle so resistance
         // does not stick until the pad is power-cycled (#1285).
-        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        // (Once more when that report did not go out: `CMAC_DS_RELEASE_RETRY`, 2026-12-22. A pad
+        // without triggers to release is not asked twice.)
+        let retry = super::super::switches::release_retry() && kind == Sony::DualSense && reports.output > 0;
+        super::send_release(retry, || release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output));
         on_pad_disconnected(id);
         // SAFETY: ours, and nothing uses them any more.
         unsafe {
@@ -2424,8 +2578,79 @@ mod tests {
         assert!((pad.left_trigger - 0.5).abs() < 0.01);
     }
 
+    /// vodka v0.9.0's `a_centred_stick_reads_exactly_zero_and_the_ends_reach_one` (b9378de), and
+    /// what the reading was before.
+    #[test]
+    fn a_centred_stick_reads_exactly_zero_and_the_ends_reach_one() {
+        use super::{stick_axis, stick_axis_before};
+        assert_eq!(stick_axis(128), 0.0);
+        assert_eq!((stick_axis(0), stick_axis(255)), (-1.0, 1.0));
+        assert_eq!((stick_axis(64), stick_axis(192)), (-0.5, 64.0 / 127.0));
+        assert_eq!((stick_axis(127), stick_axis(129)), (-1.0 / 128.0, 1.0 / 127.0));
+        // Every byte: inside the range, strictly rising, of the sign of its side, and never more
+        // than half a step from the reading before.
+        for v in 0..=255u8 {
+            let a = stick_axis(v);
+            assert!((-1.0..=1.0).contains(&a), "{v}");
+            assert_eq!(a < 0.0, v < 128, "{v}");
+            assert_eq!(a > 0.0, v > 128, "{v}");
+            assert!((a - stick_axis_before(v)).abs() <= 0.5 / 127.0, "{v}");
+            if v < 255 {
+                assert!(a < stick_axis(v + 1), "{v}");
+            }
+        }
+        assert_eq!(stick_axis_before(128), 0.5 / 127.5);
+    }
+
+    /// vodka v0.9.0's `every_stick_byte_reads_the_same_on_both_sticks_and_transports` (b9378de),
+    /// also with `CMAC_DS_STICK_CENTRE=0`, whose reading is the one from before.
+    #[test]
+    fn every_stick_byte_reads_the_same_on_both_sticks_and_transports() {
+        // Y is inverted (down on the pad is positive); X is not. Each report form carries the
+        // sticks at its own offset.
+        let report = |id: u8, sticks: usize, length: usize, v: u8| {
+            let mut r = vec![0u8; length];
+            r[0] = id;
+            r[sticks..sticks + 4].fill(v);
+            r
+        };
+        for v in 0..=255u8 {
+            let a = if super::super::switches::stick_centre() { super::stick_axis(v) } else { super::stick_axis_before(v) };
+            for (pad, r, bluetooth) in [
+                (Sony::DualSense, report(0x01, 1, 64, v), false),
+                (Sony::DualSense, report(0x31, 2, 78, v), true),
+                (Sony::DualSense, report(0x01, 1, 10, v), true),
+                (Sony::DualShock4, report(0x01, 1, 64, v), false),
+                (Sony::DualShock4, report(0x11, 3, 547, v), true),
+            ] {
+                let pad = parse(pad, &r, bluetooth).unwrap();
+                assert_eq!((pad.left_x, pad.left_y, pad.right_x, pad.right_y), (a, -a, a, -a), "{v}");
+            }
+        }
+    }
+
+    /// `CMAC_DS_RELEASE_RETRY`: a release that did not go out is sent once more, never a third
+    /// time; one that went out is not repeated.
+    #[test]
+    fn a_failed_trigger_release_is_sent_once_more() {
+        for (answers, retry, sends, ok) in [
+            (vec![true], true, 1, true),
+            (vec![false, true], true, 2, true),
+            (vec![false, false], true, 2, false),
+            (vec![false], false, 1, false),
+        ] {
+            let mut left = answers.iter().copied();
+            let mut sent = 0;
+            let done = super::send_release(retry, || {
+                sent += 1;
+                left.next().expect("sent too often")
+            });
+            assert_eq!((sent, done), (sends, ok), "{answers:?} {retry}");
+        }
+    }
+
     // Ported from VIscosity's hid.rs tests (commit d8db7a0), adapted to
-    // this reader: sticks centre at 127.5 here, so 128 reads as nearly 0.
+    // this reader.
 
     /// A DualSense USB report: sticks, triggers, counter, three button
     /// bytes, the rest zero.
@@ -2742,6 +2967,166 @@ mod tests {
         let vib = vibration_for_mode(1.0, false);
         assert_eq!(vib[0], 0x26);
         assert_eq!(vib[9], 80);
+    }
+
+    /// 2026-12-22. Trigger rumble can be turned off, as LARP More Better v0.8.1's
+    /// "DualSense trigger rumble" row does (82a3657, `parse_trigger_rumble`): the
+    /// levels `SetRumble` carries then give no effect, and the title's own effect
+    /// on a trigger still reaches the pad. Not set and `wall` give the bytes they
+    /// gave before.
+    #[test]
+    fn trigger_rumble_can_be_turned_off_and_is_otherwise_as_it_was() {
+        assert_eq!(parse_trigger_rumble(None), TriggerRumble::Vibrate);
+        assert_eq!(parse_trigger_rumble(Some("")), TriggerRumble::Vibrate);
+        assert_eq!(parse_trigger_rumble(Some("  ")), TriggerRumble::Vibrate);
+        assert_eq!(parse_trigger_rumble(Some("vibrate")), TriggerRumble::Vibrate);
+        for on in ["1", " 1 ", "on", "TRUE", "yes"] {
+            assert_eq!(parse_trigger_rumble(Some(on)), TriggerRumble::Vibrate, "{on:?}");
+        }
+        for wall in ["wall", "wall ", " WALL "] {
+            assert_eq!(parse_trigger_rumble(Some(wall)), TriggerRumble::Wall, "{wall:?}");
+            // (As `parse_wall_mode` read it before.)
+            assert!(parse_wall_mode(Some(wall)));
+        }
+        for off in ["0", "0 ", "off", " OFF ", "false", "None", "no"] {
+            assert_eq!(parse_trigger_rumble(Some(off)), TriggerRumble::Off, "{off:?}");
+        }
+
+        for level in [0.0, 0.05, 0.3, 0.5, 1.0, 2.0] {
+            assert_eq!(vibration_as(level, TriggerRumble::Vibrate), vibration_for_mode(level, false), "{level}");
+            assert_eq!(vibration_as(level, TriggerRumble::Wall), vibration_for_mode(level, true), "{level}");
+            assert_eq!(vibration_as(level, TriggerRumble::Off), [0u8; 11], "{level}");
+        }
+        // Full level as it was: every zone at force 7, 80 Hz; the wall the same force and no frequency.
+        assert_eq!(vibration_as(1.0, TriggerRumble::Vibrate), [0x26, 0xFF, 0x03, 0xFF, 0xFF, 0xFF, 0x3F, 0, 0, 80, 0]);
+        assert_eq!(vibration_as(1.0, TriggerRumble::Wall), [0x21, 0xFF, 0x03, 0xFF, 0xFF, 0xFF, 0x3F, 0, 0, 0, 0]);
+
+        // With trigger rumble off the levels are no effect, so a trigger without
+        // an effect of the title's is left alone and one with it keeps it.
+        let weapon = super::super::ps5_trigger::encode(super::super::ps5_trigger::Trigger::Weapon { start: 2, end: 6, strength: 8 });
+        let built = Triggers { left: [0; 11], right: weapon };
+        let levels = Triggers { left: vibration_as(1.0, TriggerRumble::Off), right: vibration_as(1.0, TriggerRumble::Off) };
+        let wanted = per_trigger(built, levels);
+        assert_eq!(wanted, built);
+        let usb = rumble_report(Sony::DualSense, false, 48, 0, 0, wanted);
+        assert_eq!(usb[1], 0x03 | 0x04, "R2 alone carries an effect");
+        assert_eq!(&usb[11..22], &weapon);
+        assert!(usb[22..33].iter().all(|&b| b == 0), "L2 is not written");
+        // And a trigger whose rumble stops is released once, as before.
+        let before = Triggers { left: vibration_as(1.0, TriggerRumble::Vibrate), right: weapon };
+        assert_eq!(resolve_trigger_transition(before, wanted).left, effect_off());
+    }
+
+    /// 2026-12-22. `CMAC_DS_TRIGGER_PULL`: not set, the engine's own pull curve
+    /// follows the trial as it did before the switch; `0` leaves the triggers to
+    /// the title's own effects alone (LARP More Better v0.8.1 and vodka have no
+    /// such curve); `1` adds the curve without the trial.
+    #[test]
+    fn the_pull_curve_follows_its_switch_and_the_trial_when_not_set() {
+        use std::ffi::OsStr;
+        let parse = |value: &str| parse_pull_setting(Some(OsStr::new(value)));
+        assert_eq!(parse_pull_setting(None), PullSetting::Auto);
+        for auto in ["", "  ", "auto", " AUTO ", "sometimes"] {
+            assert_eq!(parse(auto), PullSetting::Auto, "{auto:?}");
+        }
+        for on in ["1", "1 ", "on", " ON ", "true", "yes"] {
+            assert_eq!(parse(on), PullSetting::On, "{on:?}");
+        }
+        for off in ["0", "0 ", "off", " Off ", "false", "no"] {
+            assert_eq!(parse(off), PullSetting::Off, "{off:?}");
+        }
+        // Not set: exactly the trial's word, either way.
+        assert!(pull_wanted(PullSetting::Auto, true));
+        assert!(!pull_wanted(PullSetting::Auto, false));
+        // Chosen: whatever the trial says.
+        for trial in [false, true] {
+            assert!(pull_wanted(PullSetting::On, trial));
+            assert!(!pull_wanted(PullSetting::Off, trial));
+        }
+
+        // What the choice means on the wire, for a trigger pulled half way that
+        // the title has set no effect on: with the curve, resistance (0x21);
+        // without it, what the title sent, which is nothing.
+        let none = Triggers::default();
+        let mut curve = pull::Feedback::default();
+        let with = curve.wire(none, [0.5, 0.5], super::super::ps5_trigger::Intensity::Strong, true);
+        assert_eq!((with.left[0], with.right[0]), (0x21, 0x21));
+        let without = none;
+        let usb = rumble_report(Sony::DualSense, false, 48, 0, 0, resolve_trigger_transition(none, without));
+        assert_eq!(usb[1], 0x03, "no trigger carries an effect");
+        assert!(usb[11..33].iter().all(|&b| b == 0));
+        // The title's own effect reaches the pad the same with and without the curve.
+        let weapon = super::super::ps5_trigger::encode(super::super::ps5_trigger::Trigger::Weapon { start: 2, end: 6, strength: 8 });
+        let own = Triggers { left: [0; 11], right: weapon };
+        let mut curve = pull::Feedback::default();
+        assert_eq!(curve.wire(own, [0.0, 0.5], super::super::ps5_trigger::Intensity::Strong, true).right, weapon);
+    }
+
+    /// 2026-12-22. `CMAC_DS_TRIGGER_STRENGTH` takes a percentage as well, as LARP
+    /// More Better v0.8.1's `LARP_DS_TRIGGER_STRENGTH` does (82a3657); its four
+    /// words read as before, and so does a value that is neither.
+    #[test]
+    fn the_trigger_strength_takes_its_words_or_a_percentage() {
+        use super::super::ps5_trigger::Intensity;
+        use std::ffi::OsStr;
+        let parse = |value: &str| parse_trigger_strength(Some(OsStr::new(value)));
+        assert_eq!(parse_trigger_strength(None), Intensity::Strong);
+        assert_eq!(parse(""), Intensity::Strong);
+        for (word, is) in [
+            ("strong", Intensity::Strong),
+            (" Medium ", Intensity::Medium),
+            ("weak", Intensity::Weak),
+            ("OFF", Intensity::Off),
+        ] {
+            assert_eq!(parse(word), is, "{word:?}");
+        }
+        assert_eq!(parse("100"), Intensity::Strong);
+        assert_eq!(parse(" 70 "), Intensity::Percent(70));
+        assert_eq!(parse("1"), Intensity::Percent(1));
+        assert_eq!(parse("0"), Intensity::Off);
+        // Neither a word nor 0 to 100: strong, as before (with the switch's warning).
+        for other in ["101", "250", "-1", "70%", "loud", "low", "mid"] {
+            assert_eq!(parse(other), Intensity::Strong, "{other:?}");
+        }
+    }
+
+    /// 2026-12-22. Which pad gets what, by the code alone: the title's trigger
+    /// effects go into a DualSense's (or DualSense Edge's) report on USB and on
+    /// Bluetooth; a DualShock 4's report has no place for them, on either link.
+    #[test]
+    fn trigger_effects_reach_a_dualsense_on_both_links_and_never_a_dualshock_4() {
+        let weapon = super::super::ps5_trigger::encode(super::super::ps5_trigger::Trigger::Weapon { start: 2, end: 6, strength: 8 });
+        let feedback = super::super::ps5_trigger::encode(super::super::ps5_trigger::Trigger::Feedback { position: 5, strength: 3 });
+        let triggers = Triggers { left: feedback, right: weapon };
+        for (vendor, product) in [(0x054C, 0x0CE6), (0x054C, 0x0DF2)] {
+            let pad = Sony::of(vendor, product).unwrap();
+            assert_eq!(pad, Sony::DualSense);
+            let usb = rumble_report(pad, false, 48, 0, 0, triggers);
+            assert_eq!((usb[0], usb[1]), (0x02, 0x03 | 0x04 | 0x08));
+            assert_eq!((&usb[11..22], &usb[22..33]), (&weapon[..], &feedback[..]));
+            let bt = rumble_report(pad, true, 547, 0, 0, triggers);
+            assert_eq!((bt[0], bt[2], bt[3]), (0x31, 0x10, 0x03 | 0x04 | 0x08));
+            assert_eq!((&bt[13..24], &bt[24..35]), (&weapon[..], &feedback[..]));
+            assert_eq!(&bt[74..78], &crc32(&[&[0xA2], &bt[..74]]).to_le_bytes());
+            assert_eq!(bt.len(), 547);
+        }
+        for product in [0x05C4, 0x09CC, 0x0BA0] {
+            let pad = Sony::of(0x054C, product).unwrap();
+            assert_eq!(pad, Sony::DualShock4);
+            // The same bytes with and without effects asked for: none is written.
+            for bluetooth in [false, true] {
+                let length = if bluetooth { 547 } else { 32 };
+                assert_eq!(
+                    rumble_report(pad, bluetooth, length, 0x8000, 0x4000, triggers),
+                    rumble_report(pad, bluetooth, length, 0x8000, 0x4000, Triggers::default()),
+                );
+            }
+        }
+        // A pad that is not one of Sony's five is not read here at all.
+        assert_eq!(Sony::of(0x054C, 0x0E45), None);
+        assert_eq!(in_path(r"\\?\hid#vid_054c&pid_0ce6&mi_03#8&1"), Some(Sony::DualSense));
+        assert_eq!(in_path(r"\\?\hid#{00001124}_vid&0002054c_pid&0df2#9&2"), Some(Sony::DualSense));
+        assert_eq!(in_path(r"\\?\hid#vid_054c&pid_09cc#7&3"), Some(Sony::DualShock4));
     }
 
     #[test]

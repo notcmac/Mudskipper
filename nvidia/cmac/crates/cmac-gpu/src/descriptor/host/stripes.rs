@@ -1,5 +1,6 @@
-//! CMAC_DESCRIPTOR_STRIPES selects the mapping once per heap. The default keeps the
-//! original 64 low-bit locks. Modes 1 and 2 hash the slot into at most 1024 and
+//! CMAC_DESCRIPTOR_STRIPES selects the mapping once per heap. The default is 2 since
+//! 2026-12-22, as in LARP More Better v0.8.1 (82a3657); `0` keeps the original 64
+//! low-bit locks. Modes 1 and 2 hash the slot into at most 1024 and
 //! 16384 cache-line-sized locks respectively (64 KiB and 1 MiB per large heap).
 
 // Adapted from Darner 710852a (descriptor/host.rs), based on ReVIctory
@@ -10,9 +11,9 @@
 /// The mode `CMAC_DESCRIPTOR_STRIPES`'s value `value` asks for: the number
 /// it parses to, once its surrounding spaces are gone (cmd keeps the one
 /// after `set CMAC_DESCRIPTOR_STRIPES=1 && ...`, which would otherwise fail
-/// to parse and read as mode 0), or 0 when unset or not a number.
+/// to parse and read as mode 0), 2 when unset, or 0 when not a number.
 pub(super) fn mode_from(value: Option<&str>) -> u8 {
-    value.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+    value.map_or(2, |v| v.trim().parse().unwrap_or(0))
 }
 
 pub(super) struct Stripes {
@@ -77,7 +78,7 @@ mod tests {
     }
 
     #[test]
-    fn default_and_unknown_modes_keep_the_original_mapping() {
+    fn mode_0_and_unknown_modes_keep_the_original_mapping() {
         for mode in [0, 3, 255] {
             let m = Stripes::new(1_000_000, mode);
             assert_eq!(m.len(), 64);
@@ -90,14 +91,14 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_stripes_mode_is_the_trimmed_number_or_zero() {
+    fn descriptor_stripes_mode_is_the_trimmed_number_two_unset() {
         // The trailing space cmd keeps after `set CMAC_DESCRIPTOR_STRIPES=1 && ...`
         // must not fail the parse and fall back to mode 0.
         assert_eq!(mode_from(Some("1 ")), 1);
         assert_eq!(mode_from(Some(" 1")), 1);
         assert_eq!(mode_from(Some(" 2 ")), 2);
         assert_eq!(mode_from(Some("0 ")), 0);
-        assert_eq!(mode_from(None), 0);
+        assert_eq!(mode_from(None), 2);
         assert_eq!(mode_from(Some("")), 0);
         assert_eq!(mode_from(Some("soon")), 0);
         assert_eq!(mode_from(Some("1 2")), 0);

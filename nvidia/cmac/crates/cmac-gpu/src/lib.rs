@@ -15,6 +15,10 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
+// (The tests alone: the manifest's lists of switches, chained one after another, are a type deeper than the
+// compiler's usual limit. 2026-12-23.)
+#![cfg_attr(test, recursion_limit = "512")]
+
 // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2755 (Thiago Diogo, e59310e27): a console
 // line that cannot be written (a closed pipe, a full disk) no longer panics and ends the game
 // (2026-12-12).
@@ -55,12 +59,16 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
+// The player's own cache as one file to carry (2026-12-22; the file's layout from LARP More
+// Better v0.8.1's `packfile.rs`, GPL-3.0-or-later).
+pub mod cachepack;
 mod pix;
 mod made;
 mod heaps;
 mod sparse;
 pub mod cardmem;
 mod cardsend;
+pub mod color_filter;
 mod commit;
 mod peakmem;
 /// The black box (Mudskipper's recorder, `mudskipper-blackbox`; 2026-12-22): one frame record a
@@ -75,14 +83,26 @@ mod hostmem;
 /// NVIDIA's mapped shader cache out of the working set (`CMAC_DRIVER_CACHE_TRIM`; from
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).
 mod drivercache;
+/// Old files of the pipeline cache, deleted after a preparation (`CMAC_CACHE_GC`; from vodka v0.9.0, 2026-12-22).
+mod cache_gc;
 // 2026-12-17. Bounded prefetch, independent of periodic pressure relief.
 mod warm_views;
 mod poolheap;
 mod placedrt;
 mod ownedslab;
 mod directslab;
+// Made ahead of need (LARP More Better v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22).
+mod copyslab;
+mod bufahead;
+mod card_pool;
+mod madeahead;
+mod nextheap;
 mod copyheaps;
 pub mod heapfeed;
+/// LARP More Better's small savings in the path of a draw and a submission: how their switches
+/// are read (2026-12-22).
+mod lmbsmall;
+mod twingate;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
 mod passes;
@@ -145,6 +165,9 @@ pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
+/// The driver's background work and the line about RTSS, once before the world
+/// (`CMAC_D3D12_BG_MODE`, `CMAC_RTSS_HINT`; from vodka v0.9.0, ported 2026-12-22).
+mod driverwork;
 mod perf_flags;
 /// The layer's sends ahead of a graphics submission in its own call (`CMAC_FOLD_SENDS`;
 /// from wizardslop ca05808, ported 2026-12-10).
@@ -161,6 +184,7 @@ pub mod cardzones;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
 mod fillclose;
+mod flickerwatch;
 mod formatviews;
 mod hairtables;
 mod halves;
@@ -179,6 +203,8 @@ pub mod menutools;
 pub mod object;
 pub mod overlay;
 mod output_mode;
+/// The screen's exact rate (vodka v0.9.0, 2026-12-22).
+mod outputrate;
 pub mod pipeline;
 // 2026-12-15: private opt-in bottleneck counters for the local comparison.
 mod rev3;
@@ -207,6 +233,8 @@ mod queues;
 mod record_stats;
 pub mod reflex;
 pub mod regions;
+// 2026-12-22. Last references to host memory go away from the frame's threads and from creations (vodka v0.9.0).
+mod releases;
 mod residency;
 pub mod resource;
 pub mod root;
@@ -214,12 +242,18 @@ pub mod rootsize;
 mod rec;
 // DLSS Ray Reconstruction (vodka 0.8.1, 2026-12-19).
 pub mod rr;
+// What Beer RR takes from the stock reflections (larp-more-better v0.8.1, 2026-12-22).
+pub mod rrhit;
+// Beer RR (Raw Reflections; larp-more-better v0.8.1, 2026-12-22).
+pub mod rrraw;
 mod rt;
 // The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
 // the traced indirect light, so players without ray tracing keep lit rooms.
 mod light;
 mod sampler;
 mod sessionwatch;
+// 2026-12-22. A line of the program's with each minute's.
+pub use sessionwatch::also_each_minute;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
@@ -236,10 +270,15 @@ mod sameness;
 mod frametrace;
 /// `CMAC_PACE_EVEN=1` (off unless set): presents called no sooner than a share of their recent median interval (2026-12-18).
 mod pace;
+// 2026-12-22. `CMAC_PRESENT_QUEUE`: a queue of their own for the presents of the layer's own frame generation
+// (LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later; never Streamline's swap chain).
+mod present_queue;
 // 2026-12-18. `CMAC_THIN_HITCH_MS`: what list translation did in a frame that waited for it (a measurement).
 mod thinhitch;
 // 2026-12-18. What the layer needs of vodka 0.7.7's translator where a stage was translated by it.
 pub mod vodka077;
+// 2026-12-22. The same for LARP More Better v0.8.1's translator (`CMAC_SHADER_TRANSLATOR=lmb081`).
+pub mod lmb081;
 mod staging;
 #[cfg(feature = "diagnostics")]
 mod nullviews;
@@ -270,7 +309,7 @@ mod writers;
 
 pub use host::{
     WindowMessageHandler, alt_enter, dispatch_presenter_message, erase_background, is_title_window,
-    on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report,
+    on_alt_enter, on_every_report, on_failure, on_frame_batch_stats, on_frame_thread, on_presenter_message, on_report,
     note_title_window, presentation_hwnd, set_borderless, window_destroyed,
 };
 // The F1 menu's VSync row (from vodka 9ce1d88's `CMAC_VSYNC`, 2026-12-10).
@@ -283,7 +322,9 @@ pub use host::on_window_gone;
 pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
 // For `cmac-hle`'s thread placement to move the heavy background workers to
 // the spare cores (MiniXS c057e8c, 2026-12-11; `CMAC_CORES_BG`, off by default).
-pub use thread_hooks::{frame_logical, frame_physical, on_background_thread, set_frame_topology};
+pub use thread_hooks::{
+    background_logical, frame_logical, frame_physical, on_background_thread, set_background_logical, set_frame_topology,
+};
 pub use hostmem::title_wc_heap;
 
 /// Whether the host device was made on an NVIDIA card (false before it is).

@@ -23,6 +23,9 @@ mod input;
 // Rev 5 streamed mip bursts, 2026-12-15. Trace both policies equally.
 mod pressure;
 mod ranges;
+// What became of each piece, counted in every build, for the session
+// watch's line a minute (2026-12-22).
+pub(crate) mod tally;
 pub(crate) use pressure::present;
 
 const SHADER: &str = r#"
@@ -190,6 +193,8 @@ fn reserve_impl<T: Clone>(
     use crate::rev3::{add, Metric::*};
     if bytes == 0 || bytes > SCRATCH_BYTES {
         add(Oversize, 1);
+        // (Why a piece is declined, counted in every build: 2026-12-22.)
+        tally::add(tally::Count::Oversize, 1);
         if crate::rev5::trace() {
             let pool = scratch.lock().unwrap_or_else(|e| e.into_inner());
             *miss = Some(pressure::Miss::capture(&pool, order, bytes, "oversize"));
@@ -258,6 +263,7 @@ fn reserve_impl<T: Clone>(
     }
     if !can_grow {
         add(if pool.creating { Allocating } else { Busy }, 1);
+        tally::add(if pool.creating { tally::Count::Creating } else { tally::Count::Busy }, 1);
         if crate::rev5::trace() {
             let reason = if pool.creating { "creating" } else { "busy" };
             *miss = Some(pressure::Miss::capture(&pool, order, bytes, reason));
@@ -274,6 +280,7 @@ fn reserve_impl<T: Clone>(
     creation.0 = None;
     let Some(buffer) = buffer else {
         add(AllocationFailed, 1);
+        tally::add(tally::Count::NoScratch, 1);
         if crate::rev5::trace() {
             *miss = Some(pressure::Miss::capture(&pool, order, bytes, "allocation"));
         }
@@ -403,6 +410,16 @@ pub(crate) fn prepare(
     }
     let host = crate::host::host()?;
     let params = parameters(layout, mip, footprint.Footprint.RowPitch)?;
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8ae22b0, v0.7.3, its
+    // `prepare`: the shader's stores are checked against the footprint that
+    // is reserved here and copied later, before any scratch is taken. The
+    // port of 2026-12-11 was of 682ed12, which had no such check; the grouped
+    // recorder has its own (`batch::fits`), a piece recorded alone had none.
+    // A piece it declines is detiled by the CPU as before (2026-12-22).
+    if !stores_fit(&params, output_bytes) {
+        tally::add(tally::Count::Bounds, 1);
+        return None;
+    }
     let (output, output_at, scratch) =
         output_buffer(output_bytes, miss, |size| host.uav_buffer(Pool::Streamed, size))?;
     // Rev 6, 2026-12-15: use an immutable input at the output lease's
@@ -421,6 +438,7 @@ pub(crate) fn prepare(
     });
     let Some((raw, raw_at, kind)) = staged else {
         crate::rev3::add(crate::rev3::Metric::AllocationFailed, 1);
+        tally::add(tally::Count::NoUpload, 1);
         if crate::rev5::trace() {
             let pool = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
             *miss = Some(pressure::Miss::capture(&pool, scratch_order(), output_bytes, "upload"));
@@ -434,6 +452,8 @@ pub(crate) fn prepare(
     }
     crate::rev3::add(crate::rev3::Metric::Dispatch, 1);
     crate::rev3::add(crate::rev3::Metric::UploadBytes, source.len() as u64);
+    // (The caller counts the piece as uploaded from here: 2026-12-22.)
+    tally::add(tally::Count::Prepared, 1);
     footprint.Offset = output_at;
     Some(Prepared {
         raw,
@@ -444,6 +464,21 @@ pub(crate) fn prepare(
         footprint,
         params,
     })
+}
+
+/// Whether every store of the shader for `params` ([`parameters`]: the
+/// level's width and height in blocks, the footprint's row pitch, a block's
+/// bytes) lies inside the `output_bytes` reserved for the piece. The last row
+/// may omit the padding after it, so the count is to the end of its last
+/// block and not to a whole row. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 8ae22b0, v0.7.3, where it stands in `prepare`
+/// (2026-12-22).
+fn stores_fit(params: &[u32; 24], output_bytes: u64) -> bool {
+    let row = u64::from(params[0]) * u64::from(params[3]);
+    let pitch = u64::from(params[2]);
+    let Some(rows_before_last) = params[1].checked_sub(1) else { return false };
+    let last = u64::from(rows_before_last) * pitch;
+    row <= pitch && last.checked_add(row).is_some_and(|end| end <= output_bytes)
 }
 
 fn parameters(layout: &Layout, mip: u32, row_pitch: u32) -> Option<[u32; 24]> {
@@ -482,15 +517,20 @@ fn parameters(layout: &Layout, mip: u32, row_pitch: u32) -> Option<[u32; 24]> {
 ///
 /// The caller must provide an open graphics command list and keep `prepared`'s
 /// resources alive until the GPU finishes executing the submission.
+///
+/// Whether the dispatch was recorded: false only with no pass, which
+/// `prepare` rules out before it hands a piece out (the drain counts by it,
+/// `tally`; 2026-12-22).
 // SAFETY: caller supplies an open list and keeps prepared resources alive through execution.
-pub(crate) unsafe fn record(list: &ID3D12GraphicsCommandList, prepared: &Prepared) {
-    let Some(pass) = pass() else { return };
+pub(crate) unsafe fn record(list: &ID3D12GraphicsCommandList, prepared: &Prepared) -> bool {
+    let Some(pass) = pass() else { return false };
     // SAFETY: the caller owns an open list and live resources.
     unsafe { record_with(pass, list, prepared) };
     // 2026-12-15: count the actual singleton path in diagnostic runs.
     if crate::rev5::trace() {
         pressure::recorded(1);
     }
+    true
 }
 
 // SAFETY: caller supplies an open list and keeps prepared resources alive through execution.
@@ -582,6 +622,133 @@ mod tests {
         assert!(!switch_on(Some("0")));
         assert!(!switch_on(Some(" OFF ")));
         assert!(!switch_on(Some("off")));
+    }
+
+    /// 2026-12-22, after vodka 8ae22b0's check in `prepare`: a padded
+    /// level's stores end with its last block, not with a whole row, and a
+    /// piece whose stores would pass what is reserved for it is declined.
+    #[test]
+    fn a_piece_whose_stores_pass_its_footprint_is_declined() {
+        let mut params = [0u32; 24];
+        // 17 blocks of 8 bytes a row, 2 rows, a pitch of 256: 256 + 136.
+        params[..4].copy_from_slice(&[17, 2, 256, 8]);
+        assert!(stores_fit(&params, 392));
+        assert!(stores_fit(&params, 512));
+        assert!(!stores_fit(&params, 391));
+        // A row wider than the pitch, no row at all, sizes past any buffer.
+        params[2] = 128;
+        assert!(!stores_fit(&params, u64::MAX));
+        params[..4].copy_from_slice(&[17, 0, 256, 8]);
+        assert!(!stores_fit(&params, u64::MAX));
+        params[..4].copy_from_slice(&[u32::MAX, u32::MAX, u32::MAX, 16]);
+        assert!(!stores_fit(&params, u64::MAX));
+        // The levels the pass takes, with the footprint Direct3D gives a
+        // block-compressed level (rows on 256 bytes, the last one unpadded):
+        // they fit it to the byte.
+        for swizzle in [Swizzle::SW_256B_S, Swizzle::SW_4KB_D, Swizzle::SW_64KB_S] {
+            for bpe in [8, 16] {
+                let layout = layout_with(swizzle, Dimension::Tex2d, 2048, 1536, 1, bpe, 4);
+                for mip in (0..layout.desc.mips).filter(|&mip| supports(&layout, mip)) {
+                    let m = &layout.mips[mip as usize];
+                    let row = u64::from(m.width) * u64::from(bpe);
+                    let pitch = row.next_multiple_of(256);
+                    let bytes = u64::from(m.height - 1) * pitch + row;
+                    let p = parameters(&layout, mip, pitch as u32).expect("shader parameters");
+                    assert!(stores_fit(&p, bytes), "{swizzle:?} {bpe}B mip {mip}");
+                    assert!(!stores_fit(&p, bytes - 1), "{swizzle:?} {bpe}B mip {mip}");
+                }
+            }
+        }
+    }
+
+    /// 2026-12-22, the audit of the card detile's reads: the pass binds its
+    /// tiled bytes by address, with no bound (a root descriptor), from memory
+    /// that other pieces' bytes lie beside (the paired input of Rev 6, or the
+    /// textures' upload memory). The bytes it is handed are the level's
+    /// padded image, as `crate::mips::place` cuts it: every element the
+    /// shader reads lies whole inside them, and they start where the
+    /// shader's offsets count from.
+    #[test]
+    fn the_shader_reads_inside_the_tiled_bytes_it_is_given() {
+        for swizzle in [
+            Swizzle::SW_256B_S,
+            Swizzle::SW_256B_D,
+            Swizzle::SW_4KB_S,
+            Swizzle::SW_4KB_D,
+            Swizzle::SW_64KB_S,
+            Swizzle::SW_64KB_D,
+        ] {
+            for bpe in [8u32, 16] {
+                for (width, height) in [(2048, 1536), (1024, 1024), (384, 256), (520, 260)] {
+                    let layout = layout_with(swizzle, Dimension::Tex2d, width, height, 1, bpe, 4);
+                    for mip in (0..layout.desc.mips).filter(|&mip| supports(&layout, mip)) {
+                        let m = &layout.mips[mip as usize];
+                        let base = layout.offset(mip, 0, 0, 0).expect("base");
+                        assert_eq!(base, m.offset, "{swizzle:?} {bpe}B {width}x{height} mip {mip}");
+                        let given = u64::from(m.pitch) * u64::from(m.rows) * u64::from(bpe);
+                        // The shader's own arithmetic (`SHADER`), which is
+                        // the layout's at these sizes too.
+                        let p = parameters(&layout, mip, 0).expect("shader parameters");
+                        let mut last = 0;
+                        for y in 0..m.height {
+                            for x in 0..m.width {
+                                let mut offset = ((y >> p[5]) * p[6] + (x >> p[4])) * p[7];
+                                for bit in 0..8 {
+                                    if x & (1 << bit) != 0 {
+                                        offset |= p[8 + bit];
+                                    }
+                                    if y & (1 << bit) != 0 {
+                                        offset |= p[16 + bit];
+                                    }
+                                }
+                                assert_eq!(
+                                    u64::from(offset),
+                                    layout.offset(mip, x, y, 0).expect("offset") - base,
+                                    "{swizzle:?} {bpe}B {width}x{height} mip {mip} ({x},{y})"
+                                );
+                                last = last.max(u64::from(offset));
+                            }
+                        }
+                        assert!(
+                            last + u64::from(bpe) <= given,
+                            "{swizzle:?} {bpe}B {width}x{height} mip {mip}: reads to {last:#x}+{bpe} of {given:#x} given"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 2026-12-22: why a piece was declined is counted in every build
+    /// (`tally`), for the session watch's line. The counts are the
+    /// process's, which other tests add to: each is checked to have grown.
+    #[test]
+    fn declined_reservations_are_counted_by_reason() {
+        use tally::{Count, get};
+        let pool = Mutex::new(ScratchPool::<u64>::new());
+        let reserve = |bytes: u64, make: &dyn Fn(u64) -> Option<u64>| {
+            reserve_impl(&pool, bytes, 1, Order::Ranges, &mut None, make)
+        };
+        let before = get(Count::Oversize);
+        assert!(reserve(SCRATCH_BYTES + 1, &Some).is_none());
+        assert!(get(Count::Oversize) > before);
+        // No buffer could be made; and, while one is being made, a second
+        // worker's piece is declined with no wait.
+        let (failed, creating) = (get(Count::NoScratch), get(Count::Creating));
+        let none = reserve(512, &|_| {
+            assert!(reserve(512, &|_| panic!("a second buffer made at once")).is_none());
+            None
+        });
+        assert!(none.is_none());
+        assert!(get(Count::NoScratch) > failed);
+        assert!(get(Count::Creating) > creating);
+        // Both buffers held whole: no room.
+        let held = [reserve(SCRATCH_BYTES, &Some).expect("the first"), reserve(SCRATCH_BYTES, &Some).expect("the second")];
+        let busy = get(Count::Busy);
+        assert!(reserve(512, &|_| panic!("a third buffer")).is_none());
+        assert!(get(Count::Busy) > busy);
+        drop(held);
+        assert!(reserve(512, &|_| panic!("a third buffer")).is_some());
     }
 
     #[test]
@@ -927,6 +1094,7 @@ mod tests {
                 let mut out = None;
                 // SAFETY: heap and resource descriptions are valid and out holds the returned COM pointer.
                 unsafe {
+                    let _making = crate::releases::making();
                     device.CreateCommittedResource(
                         &heap,
                         D3D12_HEAP_FLAG_NONE,

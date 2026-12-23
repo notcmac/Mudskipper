@@ -52,8 +52,10 @@ pub fn background() -> [[f32; 3]; 4] {
 }
 
 
+/// The value of `key`: a row's key, or the switch's whole name where no row has it.
 fn var(key: &str) -> Option<String> {
-    std::env::var(format!("CMAC_{}", key.to_ascii_uppercase())).ok().filter(|v| !v.trim().is_empty())
+    let name = if key.starts_with("CMAC_") { key.to_owned() } else { format!("CMAC_{}", key.to_ascii_uppercase()) };
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 fn corner_of(value: &str) -> u8 {
@@ -61,6 +63,8 @@ fn corner_of(value: &str) -> u8 {
         "top-right" | "right" => 1,
         "bottom-left" => 2,
         "bottom-right" => 3,
+        // The middle of the top (2026-12-22, a place of LARP More Better v0.8.1's HUD).
+        "top" | "top-centre" | "top-center" => 4,
         _ => 0,
     }
 }
@@ -93,12 +97,45 @@ pub fn shows(part: Part) -> bool {
 
 /// The corner: whether it is on the right, and whether at the bottom.
 pub fn sides() -> (bool, bool) {
+    let c = corner();
+    (c & 1 != 0, c & 2 != 0)
+}
+
+/// Whether it is no corner but the middle of the top.
+pub fn centred() -> bool {
+    corner() & 4 != 0
+}
+
+fn corner() -> u8 {
     let mut c = CORNER.load(Ordering::Relaxed);
     if c == u8::MAX {
         c = corner_of(&var("panel_corner").unwrap_or_default());
         CORNER.store(c, Ordering::Relaxed);
     }
-    (c & 1 != 0, c & 2 != 0)
+    c
+}
+
+/// Whether the panels slide in and out and grow from size to size (`super::glide`;
+/// `CMAC_PANEL_MOTION`), and whether F3's stays beside the F1 menu where there is room for it.
+/// (`u8::MAX` unread.)
+static MOTION: AtomicU8 = AtomicU8::new(u8::MAX);
+static BESIDE: AtomicU8 = AtomicU8::new(u8::MAX);
+
+fn yes(at: &AtomicU8, key: &str, usual: bool) -> bool {
+    let mut v = at.load(Ordering::Relaxed);
+    if v == u8::MAX {
+        v = u8::from(var(key).map_or(usual, |v| !off(&v)));
+        at.store(v, Ordering::Relaxed);
+    }
+    v != 0
+}
+
+pub fn motion() -> bool {
+    yes(&MOTION, "CMAC_PANEL_MOTION", true)
+}
+
+pub fn beside_menu() -> bool {
+    yes(&BESIDE, "panel_beside", false)
 }
 
 /// The shade's strength behind the panels, 0 to 1.
@@ -133,6 +170,8 @@ pub fn scale() -> f32 {
 pub fn set(key: &str, value: &str) -> bool {
     match key {
         "panel_corner" => CORNER.store(corner_of(value), Ordering::Relaxed),
+
+        "panel_beside" => BESIDE.store(u8::from(!off(value)), Ordering::Relaxed),
         "panel_opacity" => OPACITY.store(opacity_of(value), Ordering::Relaxed),
         "panel_scale" => SCALE.store(value.trim().parse::<u32>().map_or(100, |v| v.clamp(50, 200)) as u8, Ordering::Relaxed),
         "panel_color" => COLOUR.store(COLOURS.iter().position(|c| c.0 == value.trim()).unwrap_or(0) as u8, Ordering::Relaxed),
@@ -151,7 +190,13 @@ pub fn set(key: &str, value: &str) -> bool {
 pub(crate) fn place((w, h): (u32, u32), (width, height): (u32, u32), margin: u32) -> (u32, u32) {
     let (right, bottom) = sides();
     let (room_x, room_y) = (width.saturating_sub(w), height.saturating_sub(h));
-    let x = if right { room_x.saturating_sub(margin) } else { margin.min(room_x) };
+    let x = if centred() {
+        room_x / 2
+    } else if right {
+        room_x.saturating_sub(margin)
+    } else {
+        margin.min(room_x)
+    };
     let y = if bottom { room_y.saturating_sub(margin) } else { margin.min(room_y) };
     (x, y)
 }

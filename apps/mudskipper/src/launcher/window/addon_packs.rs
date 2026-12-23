@@ -219,7 +219,7 @@ pub(super) fn act(window: HWND, a: Action) {
         return;
     }
     if let Err(e) = perform(window, a) {
-        say(window, &format!("{e:#}"));
+        ask::tell(window, ask::failed(t("launcher.pop.failed.addons"), &e));
     }
     refresh(&chosen(window));
     again(window);
@@ -228,7 +228,7 @@ pub(super) fn act(window: HWND, a: Action) {
 fn perform(window: HWND, a: Action) -> Result<()> {
     let open = |dir: &Path| {
         if !open_folder(window, dir) {
-            say(window, &dir.display().to_string());
+            ask::tell(window, folder_box(dir));
         }
     };
     match a {

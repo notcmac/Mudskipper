@@ -44,6 +44,21 @@ pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088f
 /// exactly as it did before this capture existed).
 #[inline]
 pub(crate) fn wanted() -> bool {
+    // (Through Streamline only where it is asked for, `CMAC_SL_HUDLESS=title`,
+    // `crate::slfg::interface`, 2026-12-22; and not where the interface comes
+    // as a plane of its own, which is laid over the picture at the present,
+    // after the copy.)
+    !off()
+        && (crate::dlssfg::generated_each() != 0
+            || for_streamline_wanted(
+                crate::slfg::generated_each(),
+                OWN_PLANE.load(Ordering::Relaxed),
+                crate::slfg::interface::title,
+            ))
+}
+
+/// `CMAC_FG_HUDLESS=0`: the capture is off, read once and said once.
+fn off() -> bool {
     static OFF: AtomicBool = AtomicBool::new(false);
     static CHECKED: AtomicBool = AtomicBool::new(false);
     if !CHECKED.load(Ordering::Relaxed) {
@@ -55,7 +70,68 @@ pub(crate) fn wanted() -> bool {
             tracing::info!("hudless: CMAC_FG_HUDLESS=0, interface capture off");
         }
     }
-    !OFF.load(Ordering::Relaxed) && crate::dlssfg::generated_each() != 0
+    OFF.load(Ordering::Relaxed)
+}
+
+/// Whether the copy is taken for DLSS-G through Streamline, which generates
+/// `generated` frames to each: `title` is `CMAC_SL_HUDLESS=title`, asked only
+/// where the rest says yes. Unset (as vodka) and off, no copy is taken for
+/// Streamline, and with none taken no texture is made for one
+/// ([`hudless_texture`] has no other caller than the copy; apart in review,
+/// 2026-12-22, so that it is tested).
+fn for_streamline_wanted(generated: u32, own_plane: bool, title: impl FnOnce() -> bool) -> bool {
+    generated != 0 && !own_plane && title()
+}
+
+/// Whether a present through Streamline has anything to do with this file:
+/// asked for (`title`) and not switched off (`off`, `CMAC_FG_HUDLESS=0`).
+/// Where not, [`for_streamline`] neither notes the presented texture, nor
+/// makes a texture, nor gives a copy: the present is vodka's.
+fn for_streamline_takes_part(title: bool, off: bool) -> bool {
+    title && !off
+}
+
+#[cfg(test)]
+#[test]
+fn streamline_gets_no_copy_and_no_texture_of_ours_unless_title_is_asked_for() {
+    for generated in 0..=3 {
+        for own_plane in [false, true] {
+            // Unset, `1` and `0` alike: `title` is false.
+            assert!(!for_streamline_wanted(generated, own_plane, || false), "not asked for");
+            assert_eq!(for_streamline_wanted(generated, own_plane, || true), generated != 0 && !own_plane);
+        }
+    }
+    for off in [false, true] {
+        assert!(!for_streamline_takes_part(false, off), "not asked for");
+    }
+    assert!(for_streamline_takes_part(true, false));
+    assert!(!for_streamline_takes_part(true, true), "CMAC_FG_HUDLESS=0 turns the capture off everywhere");
+}
+
+/// The last present through Streamline had the interface in a plane of its
+/// own, or showed a picture of ours in place of the title's (DLSS 5's, the
+/// corrected one): the copy would not be used.
+static OWN_PLANE: AtomicBool = AtomicBool::new(false);
+
+/// [`presented`] for a present through Streamline's swap chain
+/// (`crate::host`), which laid planes over `shown` or not (`own_plane`):
+/// the copy taken in front of the title's interface composite, where the
+/// interface is drawn into `shown` itself. At rest in a copy's destination
+/// state (2026-12-22). `own_plane` also where the present shows a picture
+/// of ours made from `shown`, beside which the copy is not given (review,
+/// same day).
+///
+/// Only with `CMAC_SL_HUDLESS=title` (review, same day): otherwise nothing,
+/// as vodka. Asked for, the four textures are made here, at a present, from
+/// the first one on: the start's pictures come long before the world's, so
+/// none is made at the first copy in play.
+pub(crate) fn for_streamline(shown: &ID3D12Resource, own_plane: bool) -> Option<ID3D12Resource> {
+    if !for_streamline_takes_part(crate::slfg::interface::title(), off()) {
+        return None;
+    }
+    drop(made_for(shown));
+    OWN_PLANE.store(own_plane, Ordering::Relaxed);
+    presented(shown).filter(|_| !own_plane)
 }
 
 /// The host textures of the last presents (their addresses): the textures
@@ -213,6 +289,32 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
 /// `target` is no plain 2D texture of a format that is shown, or all four
 /// are in use.
 fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
+    let slot = made_for(target)?;
+    let textures = &slot.as_ref()?.textures;
+    // A texture a copy still to be presented names is not written over.
+    let pending = lock(&HUD_PENDING);
+    let submitted = lock(&HUD_SUBMITTED);
+    let busy = |t: &ID3D12Resource| {
+        let at = t.as_raw() as usize;
+        pending.iter().chain(submitted.iter()).any(|c| c.texture.as_raw() as usize == at)
+    };
+    for i in 0..4 {
+        let pick = (id as usize + i) % 4;
+        if !busy(&textures[pick]) {
+            return Some(textures[pick].clone());
+        }
+    }
+    drop((pending, submitted));
+    HUD_COUNTS[HUD_BUSY].fetch_add(1, Ordering::Relaxed);
+    None
+}
+
+/// The four textures for copies of `target`, made where there are none of
+/// its size and format yet: [`hudless_texture`]'s first half, apart since
+/// 2026-12-22 so that a present can have them made before the first copy
+/// ([`for_streamline`]). `None` if `target` is no plain 2D texture of a
+/// format that is shown, or they could not be made.
+fn made_for(target: &ID3D12Resource) -> Option<MutexGuard<'static, Option<HudlessTextures>>> {
     // SAFETY: a live texture.
     let desc = unsafe { target.GetDesc() };
     let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
@@ -246,23 +348,7 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
         let textures: [ID3D12Resource; 4] = textures.try_into().ok()?;
         *slot = Some(HudlessTextures { size, format: format.0, textures });
     }
-    let textures = &slot.as_ref()?.textures;
-    // A texture a copy still to be presented names is not written over.
-    let pending = lock(&HUD_PENDING);
-    let submitted = lock(&HUD_SUBMITTED);
-    let busy = |t: &ID3D12Resource| {
-        let at = t.as_raw() as usize;
-        pending.iter().chain(submitted.iter()).any(|c| c.texture.as_raw() as usize == at)
-    };
-    for i in 0..4 {
-        let pick = (id as usize + i) % 4;
-        if !busy(&textures[pick]) {
-            return Some(textures[pick].clone());
-        }
-    }
-    drop((pending, submitted));
-    HUD_COUNTS[HUD_BUSY].fetch_add(1, Ordering::Relaxed);
-    None
+    Some(slot)
 }
 
 /// A host list that recorded copy `id` of the colour without the interface

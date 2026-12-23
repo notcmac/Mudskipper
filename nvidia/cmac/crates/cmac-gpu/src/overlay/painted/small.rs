@@ -82,6 +82,30 @@ fn divider(c: &mut Canvas, x: f32, k: f32) {
     }
 }
 
+/// The dot's radius, the line its middle is on, and the room after it (reference units).
+const DOT: f32 = 3.4;
+const DOT_AT: f32 = 19.0;
+const DOT_GAP: f32 = 8.0;
+
+/// A dot from `x` (reference units) that says how the title's own rate reads at a glance
+/// (`super::super::card::health`: mint from 58 frames a second, amber from 40, red under), as
+/// the dot of the line under F3's card (2026-12-22). Not a segment: the words are as they were.
+/// Gives the room it took.
+fn dot(c: &mut Canvas, x: f32, fps: f64, k: f32) -> f32 {
+    let rgb = super::super::card::health_colour(super::super::card::health(fps));
+    let (cx, cy, r) = ((x + DOT) * k, DOT_AT * k, DOT * k);
+    for py in (cy - r - 1.0).floor() as i32..=(cy + r + 1.0).ceil() as i32 {
+        for px in (cx - r - 1.0).floor() as i32..=(cx + r + 1.0).ceil() as i32 {
+            let away = (px as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy);
+            let cover = (r + 0.5 - away).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                c.put(px, py, rgb, cover);
+            }
+        }
+    }
+    DOT * 2.0 + DOT_GAP
+}
+
 /// The small panel ([`segments`]) on a picture as wide as it takes; the card goes under it
 /// (`super::super::mud::card_under`).
 pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
@@ -91,6 +115,7 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let mut c = Canvas::new((1400.0 * k).ceil() as u32, h);
     c.k = k;
     let mut x = PAD;
+    x += dot(&mut c, x, s.fps, k);
     for (n, segment) in segments(s, panels::shows(Part::SmallDetail)).iter().enumerate() {
         if n > 0 {
             x += SPLIT;

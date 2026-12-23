@@ -15,7 +15,7 @@ cmac-gpu.workspace = true
 # The black box: controls.ini reads and bindings.ini merges (events 668, 669; 2026-12-22).
 # The black box's settings (the clock lock's `time_of_day`, 2026-12-22).
 # The black box (2026-12-22, lane inputa): the mouse camera's and the input mix's events.
-mudskipper-blackbox.workspace = true
+mudskipper-blackbox = { path = "../../../../crates/mudskipper-blackbox" }
 cmac-loader.workspace = true
 cmac-pe.workspace = true
 cmac-formats.workspace = true

@@ -16,6 +16,14 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
+    // Whether this tree's cmac reads and writes cache packs (2026-12-22): the
+    // launcher's two buttons for them stand only then (`launcher/cmac/cachepack.rs`).
+    println!("cargo:rustc-check-cfg=cfg(cache_packs)");
+    let engine = "../../nvidia/cmac/crates/cmac-gpu/src/lib.rs";
+    println!("cargo:rerun-if-changed={engine}");
+    if std::fs::read_to_string(engine).is_ok_and(|text| text.contains("mod cachepack;")) {
+        println!("cargo:rustc-cfg=cache_packs");
+    }
     // Kept in the Mudskipper(1) merge (2026-12-06), which had taken cmac's
     // pack out: friends get only `mudskipper.exe`, so cmac and DLSS ride in it.
     // AMD's FidelityFX files join them as a pack (2026-12-08), and the three

@@ -6,6 +6,7 @@
 /// The saves, backed up before every Play (2026-12-10).
 mod backup;
 mod choices;
+mod comfort;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
 /// One countdown for everything Play does before the game (2026-12-19). Its
@@ -21,6 +22,9 @@ mod console;
 /// A failed run's likely cause in plain words, from its exit code and the
 /// engine's crash log (2026-12-10, from vodka's launcher).
 mod crash;
+/// "Copy diagnostics" and the last failure kept (2026-12-22, from vodka
+/// v0.9.0).
+mod diagnostics;
 mod doctor;
 /// What a page tells the side bar and the bottom bar (2026-12-10, the
 /// launcher rework).
@@ -30,6 +34,8 @@ mod cmac;
 mod legacy;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
 mod memory;
+/// LARP More Better's graphics presets and its one-click Beer RR (2026-12-22).
+mod more_better;
 /// This PC as the launcher sees it: card, processor, RAM, card users, DLSS folder
 /// (ported from Mudskipper's AMD engine, 2026-12-22).
 pub(crate) mod pc;
@@ -37,18 +43,36 @@ pub(crate) mod pc;
 mod pcchecks;
 // 2026-12-17. Optional local Discord presence only while Play is active.
 mod presence;
+/// Why a graphics profile was not imported, field by field (2026-12-22, from
+/// vodka v0.9.0).
+mod profile_check;
 /// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
 mod recommend;
+/// Names, folders, mail and network addresses taken out of what is copied
+/// (2026-12-22, from vodka v0.9.0).
+mod redact;
 /// The Runtimes page's list of what each engine and card needs (2026-12-10,
 /// the launcher rework).
 mod runtimes;
 /// The game's music for the fish's glow, from Windows' per-app meters
 /// (2026-12-12).
 mod music;
+/// The Benchmark page's runs and results (2026-12-22, after vodka v0.9.0).
+mod benchmark;
+mod outputs;
 /// The saves the next Play starts with: a fresh game or an imported save
 /// (2026-12-12, the to-do list).
 mod saves;
+/// The settings files, read and written so that a damaged or a held one is
+/// not lost (2026-12-22, from vodka v0.9.0).
+mod settings_file;
+/// "Add to Steam": this launcher in the player's Steam library as a
+/// non-Steam game (2026-12-22, after LARP More Better v0.8.1).
+mod steam;
+/// Stop while the game runs: it is asked to close and saves first, ended by
+/// force only where it does not (2026-12-22, from vodka v0.9.0).
+mod stop;
 /// The launcher's own updates from GitHub Releases, asked first (2026-12-10,
 /// from vodka's launcher).
 mod update;
@@ -57,6 +81,7 @@ mod window;
 #[cfg(test)]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
@@ -165,9 +190,12 @@ fn fmt_elapsed(secs: u64) -> String {
     }
 }
 
-/// Terminates the active headless build/warm job tree (if any).
+/// Terminates the active headless build/warm job tree (if any). A game that
+/// runs already is asked to close instead, never ended at once ([`stop`],
+/// 2026-12-22): a Cancel in the moment it was being started reaches it so.
 fn cancel() {
     CANCELLED.store(true, Ordering::Release);
+    stop::request();
 }
 
 /// PLAY NOW while the pipelines are compiled before play (2026-12-06, the
@@ -218,6 +246,10 @@ fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
 enum Job {
     Warm,
     WarmAll,
+    /// The cache saved into one file, or such a file read into it (2026-12-22,
+    /// `cmac::cachepack`).
+    PackSave,
+    PackUse,
     Play,
 }
 
@@ -228,6 +260,8 @@ impl Job {
         match self {
             Job::Warm => t("launcher.job.warm"),
             Job::WarmAll => t("launcher.job.warm_all"),
+            Job::PackSave => t("launcher.job.pack_save"),
+            Job::PackUse => t("launcher.job.pack_use"),
             Job::Play => t("launcher.job.play"),
         }
     }
@@ -237,6 +271,8 @@ impl Job {
         match self {
             Job::Warm => "Warming the pipelines you have used",
             Job::WarmAll => "Warming every known pipeline",
+            Job::PackSave => "Saving the cache pack",
+            Job::PackUse => "Reading the cache pack",
             Job::Play => "The game",
         }
     }
@@ -247,6 +283,8 @@ impl Job {
         match self {
             Job::Warm => "warm",
             Job::WarmAll => "warm-all",
+            Job::PackSave => "pack-save",
+            Job::PackUse => "pack-use",
             Job::Play => "play",
         }
     }
@@ -271,7 +309,26 @@ fn read(name: &str) -> String {
         let old: Vec<PathBuf> = home().ok().map(|h| h.join(name)).into_iter().collect();
         return store.read_or_take(ns, &old);
     }
-    home().ok().and_then(|h| std::fs::read_to_string(h.join(name)).ok()).unwrap_or_default()
+    let Ok(home) = home() else { return String::new() };
+    // (Kept as `.bak` where it is damaged, waited for where it is held open:
+    // 2026-12-22, [`settings_file`].)
+    let found = settings_file::read(&home.join(name));
+    if let Some(said) = &found.said {
+        say_once(said);
+    }
+    found.text
+}
+
+/// `text` as a warning in the log and on the Console page, once for each
+/// start of the launcher: a settings file is read many times.
+fn say_once(text: &str) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|t| t == text) {
+        said.push(text.to_owned());
+        tracing::warn!("{text}");
+        console::note(console::Level::Warning, text);
+    }
 }
 
 /// With `MUD_SETTINGS_STORE=1` (plan UI-2, 2026-12-07; off by default until
@@ -296,7 +353,7 @@ fn stored_as(name: &str) -> Option<(mudskipper_menu::store::Store, &'static str)
 fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
     match stored_as(name) {
         Some((store, ns)) => store.write(ns, text)?,
-        None => std::fs::write(home.join(name), text)?,
+        None => settings_file::write(&home.join(name), text).with_context(|| format!("{name} could not be written"))?,
     }
     Ok(())
 }
@@ -408,10 +465,19 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             // job this is, and how it ended (2026-12-10; in the console
             // only, the log files are as they were).
             console::note(console::Level::Plain, &format!("=== {} ===", job.name()));
+            let began = std::time::Instant::now();
             let how = one(job, &c, target as HWND);
             let by_play_now = job != Job::Play && PLAY_NOW.load(Ordering::Acquire) && !CANCELLED.load(Ordering::Acquire);
             let (level, said) = ended(job, &how, by_play_now);
             console::note(level, &said);
+            // (What became of a Stop, 2026-12-22.)
+            if job == Job::Play && let Some(said) = stop::last().and_then(stop::said_in_english) {
+                console::note(console::Level::Plain, &said);
+            }
+            // (Kept for "Copy diagnostics" where it failed, 2026-12-22.)
+            if !by_play_now {
+                diagnostics::ended(job, &how, began.elapsed(), &c);
+            }
             match how {
                 Ok(0) => {}
                 // Ended by PLAY NOW (2026-12-06): on to the game.
@@ -422,7 +488,13 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
                 }
                 Err(e) => {
                     code = u32::MAX;
-                    window::say(target as HWND, &format!("{e:#}"));
+                    let title = match job {
+                        Job::Play => "launcher.pop.failed.play",
+                        Job::PackSave => "launcher.pack.failed.save",
+                        Job::PackUse => "launcher.pack.failed.use",
+                        _ => "launcher.pop.failed.job",
+                    };
+                    window::say_failed(target as HWND, mudskipper_core::i18n::text(title), &e);
                     break;
                 }
             }
@@ -451,6 +523,8 @@ fn ended(job: Job, how: &Result<u32>, by_play_now: bool) -> (console::Level, Str
 }
 
 fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
+    // (What the game before it ended with is no longer told, 2026-12-22.)
+    stop::forget();
     let game = Path::new(&c.exe);
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
     // A PC game's folder is refused with words that say so (2026-12-13: a
@@ -458,11 +532,13 @@ fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
     // told as an antivirus stopping it; the user: "fixed make sure it doesnt
     // happen again"). The launcher no longer finds one by itself
     // ([`executable_in`]); this is for one chosen by hand.
-    if std::fs::read(dir.join("MicrosoftGame.config")).is_ok_and(|bytes| for_pc_only(&manifest_text(&bytes))) {
+    if manifest_bytes(dir).is_some_and(|bytes| for_pc_only(&manifest_text(&bytes))) {
+        // (2026-12-22. Home alone, whose Browse takes the folder: Settings
+        // has had no row for the game since its page of 2026-12-18.)
         anyhow::bail!(
             "This is a PC game, not the console game Mudskipper plays: the MicrosoftGame.config in {} names a \
-             Windows executable. Choose the game's executable in the folder the whole game was extracted to (on \
-             Home, or Settings > Game & tools), or put mudskipper.exe in that folder and start it from there.",
+             Windows executable. Choose the folder the whole game was extracted to (on Home), or put \
+             mudskipper.exe in that folder and start it from there.",
             dir.display()
         );
     }
@@ -470,13 +546,13 @@ fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
     // DLL beside it (2026-12-06: refusing every folder whose manifest did
     // not name it stopped games that would have run; a folder that is the
     // game's but incomplete is told after the run, from what it says).
-    if !whole(game) && !dir.join("MicrosoftGame.config").is_file() && !has_dlls(dir) {
+    if !whole(game) && manifest_file(dir).is_none() && !has_dlls(dir) {
         anyhow::bail!(
             // (Where the game is chosen named as the launcher has it since
             // 2026-12-10, the launcher rework: Home, or Settings > Game & tools.)
-            "This is not the whole game: {} has no MicrosoftGame.config naming this executable. Choose the game's \
-             executable in the folder the whole game was extracted to (on Home, or Settings > Game & tools), or put \
-             mudskipper.exe in that folder and start it from there.",
+            // (2026-12-22. Home alone, and the folder, as above.)
+            "This is not the whole game: {} has no MicrosoftGame.config naming this executable. Choose the folder \
+             the whole game was extracted to (on Home), or put mudskipper.exe in that folder and start it from there.",
             dir.display()
         );
     }
@@ -510,6 +586,7 @@ fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
         // Warm Used and Warm All make cmac's own pipelines ahead (its
         // preload passes, without the game) since 2026-12-08.
         Job::Warm | Job::WarmAll => cmac::warm(&engine, c, game, &home, &log_path, window),
+        Job::PackSave | Job::PackUse => cmac::cachepack::run(&engine, c, game, &home, &log_path, window, job == Job::PackSave),
     }
 }
 
@@ -856,7 +933,26 @@ fn game_in(dir: &Path) -> Option<PathBuf> {
 /// `<ExecutableList><Executable Name="Ã¢â‚¬Â¦"`): how the launcher knows the game
 /// without naming any of its files (the user, 2026-12-06).
 fn manifest_executable(dir: &Path) -> Option<String> {
-    executable_in(&manifest_text(&std::fs::read(dir.join("MicrosoftGame.config")).ok()?))
+    executable_in(&manifest_text(&manifest_bytes(dir)?))
+}
+
+/// A package's manifest in `dir`: `MicrosoftGame.config`, else in any case of
+/// its letters, else with the `.txt` ending an editor or a download gives it
+/// and Windows does not show (2026-12-22; vodka v0.9.0, 14ba971, the same as
+/// the NVIDIA engine finds it by, `cmac_hle::runtime::manifest`).
+fn manifest_file(dir: &Path) -> Option<PathBuf> {
+    ["MicrosoftGame.config", "MicrosoftGame.config.txt"].iter().find_map(|name| {
+        let named = dir.join(name);
+        if named.is_file() {
+            return Some(named);
+        }
+        let mut there = std::fs::read_dir(dir).ok()?.flatten();
+        there.find(|e| e.file_name().eq_ignore_ascii_case(name) && e.path().is_file()).map(|e| e.path())
+    })
+}
+
+fn manifest_bytes(dir: &Path) -> Option<Vec<u8>> {
+    std::fs::read(manifest_file(dir)?).ok()
 }
 
 /// A manifest's bytes as text: UTF-16 (with its byte order mark, or
@@ -1175,6 +1271,29 @@ fn choose_language() {
     i18n::set_language(&value);
 }
 
+/// `mudskipper benchmark` (2026-12-23): the Benchmark page's scene flight with
+/// the choices as they are, from the command line; its figures printed.
+pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str) -> Result<()> {
+    use benchmark::{How, Plan, tool};
+    choose_language();
+    let at = tool::track_at(track).with_context(|| format!("no such track: {track} (there are {})", tool::TRACKS.join(", ")))?;
+    anyhow::ensure!(tool::place().is_some(), "the scene tool is not installed: download it on the launcher's Benchmark page");
+    provide_dlss();
+    let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
+    let exe = game_to_play(&saved.exe, &here()).filter(|g| whole(g)).context("the game was not found: choose its folder in the launcher")?;
+    let extra = benchmark::with_switches(&saved.extra, extra);
+    let c = Choices { maker: choices::Maker::of_this_pc(), exe: exe.to_string_lossy().into_owned(), extra, ..saved };
+    let plan = Plan { how: How::Track(at), repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new() };
+    println!("{}: about {} min a run", tool::track_name(tool::TRACKS[at]), tool::minutes(at));
+    let made = benchmark::run_here(&c, &plan)?;
+    println!("{}", benchmark::as_text(&made));
+    for e in &made {
+        println!("{}  {}  {}", e.status.text(), e.note, benchmark::folder()?.join(&e.id).display());
+    }
+    anyhow::ensure!(!made.is_empty() && made.iter().all(benchmark::Entry::whole), "the benchmark did not finish");
+    Ok(())
+}
+
 /// Shows the launcher until it is closed.
 pub(crate) fn run() -> Result<()> {
     // 2026-12-17. This local kit must never replace itself with a public build.
@@ -1416,6 +1535,12 @@ mod tests {
         let other = dir.path().join("other.exe");
         std::fs::write(&other, b"MZ").unwrap();
         assert!(!whole(&other));
+        // (vodka v0.9.0: the ending Windows hides. Its own name goes first.)
+        let txt = dir.path().join("microsoftgame.Config.TXT");
+        std::fs::write(&txt, manifest("other.exe")).unwrap();
+        assert!(whole(&exe) && !whole(&other));
+        std::fs::remove_file(dir.path().join("MicrosoftGame.Config")).unwrap();
+        assert!(whole(&other) && !whole(&exe));
     }
 
     /// (2026-12-10) The Console page's line for how a job ended.

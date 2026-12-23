@@ -1,28 +1,15 @@
-//! NVIDIA: the game played by cmac's engine in place of Mudskipper's (the
-//! user's choice of 2026-12-05, after cmac ran at 38 to 40 frames a second
-//! on an NVIDIA card against Mudskipper's 25). The CMAC Engine started from
-//! CNF-Larp (LarpCity's, GPL-3.0-or-later like Mudskipper) and is built from its own source in `nvidia/cmac` (its own
-//! workspace; see `nvidia/cmac-port-notes.md`).
+//! The CMAC Engine: how the launcher starts it, on every card. It started from
+//! CNF-Larp (LarpCity's, GPL-3.0-or-later like Mudskipper) and is built from its
+//! own source in `nvidia/cmac` (its own workspace; see `nvidia/cmac-port-notes.md`).
 //!
-//! On every card but an AMD one ([`Maker::plays_mudskipper`]; the user,
-//! 2026-12-06: NVIDIA's, RTX or not, Intel's and any other). An AMD card
-//! plays Mudskipper's engine alone: CMAC for AMD (Home's Engine choice and
-//! LarpCity's official AMD release built in, 2026-12-10 and 2026-12-11) was
-//! removed on 2026-12-11 (the user: "for amd, remove cmac+, all engine
-//! details everything, keep mudskipper and all engine details"), and
-//! `MUD_ENGINE=cmac` no longer reaches an AMD card. Elsewhere
-//! Mudskipper's own NVIDIA work stays the fallback:
-//! - `MUD_NV_ENGINE=mudskipper` (in the environment or the launcher's own
-//!   settings) plays Mudskipper;
-//! - so does a PC where cmac's program, its D3D12 runtime or its replacement
-//!   shaders are not found, said so first in the run's output. The launcher
-//!   carries them built in ([`pack`]), so only a launcher built without
-//!   cmac's release build falls back so.
-//!
-//! `MUD_ENGINE` (off by default; plan-hardware-unlocks Phase 7) picks the
-//! engine on any card but an AMD one and goes before `MUD_NV_ENGINE`: `cmac`
-//! plays cmac (FSR in place of DLSS and Reflex off where the card is not an
-//! NVIDIA RTX one), `mudskipper` plays Mudskipper ([`decide`]).
+//! One engine since 2026-12-22 (PR #15): NVIDIA cards played it from 2026-12-05,
+//! every other card but AMD's from 2026-12-06, and AMD cards played Mudskipper's
+//! own engine until CMAC ran on Radeon cards too and that engine was taken out.
+//! What differs by the card is said where it is chosen ([`Maker`]): DLSS and Reflex
+//! on an NVIDIA RTX card; FSR, its frame generation and Anti-Lag 2 on an AMD one;
+//! FSR elsewhere. `MUD_ENGINE` and `MUD_NV_ENGINE`, which picked the engine, are
+//! read by nothing now. The launcher carries the engine built in ([`pack`]); one
+//! built without it says so at Play.
 //!
 //! Cmac is started as its own package starts it (`launch.ps1`: `run <game>
 //! --execute -- -skipToIIS`: straight to loading; see [`command`]), with the
@@ -57,8 +44,12 @@ use super::choices::{ANTILAG, Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, P
 
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
 // before changing settings, importing saves or starting another engine.
+mod drivertidy;
 mod preparation;
 pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, stop_preparing};
+
+// (Cache packs, 2026-12-22: Settings > Advanced.)
+pub(super) mod cachepack;
 
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
@@ -276,7 +267,7 @@ pub(super) fn packed_dlss(home: &Path) -> Result<Option<PathBuf>> {
 /// Performance, Ultra Quality by name (cmac's Ultra Quality renders at 0.77
 /// of each side; offered again where cmac plays since 2026-12-07, the user's
 /// word, `choices::profiles_for`).
-fn upscaler_mode(fsr: usize) -> &'static str {
+pub(super) fn upscaler_mode(fsr: usize) -> &'static str {
     match fsr {
         1 => "quality",
         2 => "balanced",
@@ -285,6 +276,30 @@ fn upscaler_mode(fsr: usize) -> &'static str {
         5 => "native",
         6 => "ultra performance",
         _ => "ultra quality",
+    }
+}
+
+/// Cmac's `frame_generation` value for the launcher's frames shown to each
+/// of the game's (`Choices::framegen_times`): `2x` to `6x`. 5x and 6x are
+/// values of cmac's row since 2026-12-22 (from LARP More Better v0.8.1,
+/// GPL-3.0-or-later, `crates/larp-game/src/settings.rs`); cmac holds what it
+/// generates to what the card and its driver give and says so in the row's
+/// status line (F1). Anything under 3 is 2x, as before.
+fn frame_generation_word(times: u8) -> &'static str {
+    match times {
+        6.. => "6x",
+        5 => "5x",
+        4 => "4x",
+        3 => "3x",
+        _ => "2x",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_frames_shown_are_cmacs_words_up_to_six_times() {
+    for (times, word) in [(0u8, "2x"), (1, "2x"), (2, "2x"), (3, "3x"), (4, "4x"), (5, "5x"), (6, "6x"), (7, "6x"), (255, "6x")] {
+        assert_eq!(frame_generation_word(times), word, "{times}");
     }
 }
 
@@ -602,6 +617,8 @@ fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
 mod trial16;
 // 2026-12-18. Settings > Experimental and two Advanced start options.
 pub(super) mod experimental;
+// 2026-12-22. The rows for what is new in CMAC, the four group rows first.
+pub(super) mod test_build;
 // The test tools' `MUD_` names as cmac's (2026-12-22, one engine).
 mod twins;
 
@@ -764,6 +781,15 @@ pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
         mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  RTX trial  ·  uncapped")),
         _ => None,
     }
+}
+
+/// 2026-12-22. Whether the next Play's mode turns on the engine's own trigger pull for a
+/// DualSense: `pad` among the words of its `CMAC_REV5`, which cmac's `trial_pad_feedback`
+/// reads. The engine's `CMAC_DS_TRIGGER_PULL` follows that word while it is not set, so
+/// Settings shows the switch's row, where not set reads On, only where this holds.
+pub(super) fn trial_pad_pull(c: &Choices) -> bool {
+    nv_trial(c.maker, trial_mode(c).as_deref())
+        .is_some_and(|trial| trial.iter().any(|(name, value)| *name == "CMAC_REV5" && value.split(',').any(|word| word.trim() == "pad")))
 }
 
 // 2026-12-17. Restrict additional 1.6 selector modes to the same hardware gate.
@@ -931,16 +957,9 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     let generates = c.framegen && upscales;
     to_menu(
         "frame_generation",
-        if !generates {
-            "off"
-        } else {
-            // (Every card to 4x: an AMD card's GDFG goes there too, 2026-12-22.)
-            match c.framegen_times {
-                4.. => "4x",
-                3 => "3x",
-                _ => "2x",
-            }
-        },
+        // (5x and 6x: as LARP More Better v0.8.1 offers them, 2026-12-22.
+        // The engine generates what the card and its driver give.)
+        if !generates { "off" } else { frame_generation_word(c.framegen_times_in_effect()) },
         "CMAC_FRAME_GENERATION",
         "frame generation chosen",
     );
@@ -996,12 +1015,22 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if neural_on {
         to_menu("neural_rendering_scale", neural, "", "the DLSS 5 size chosen");
     }
+    // DLSS 5's eight live controls (2026-12-22, from vodka 10616aa): F1's
+    // rows by its own words, on an RTX card whether DLSS 5 is on or not, so
+    // that what F1 changes there is followed back ([`FOLLOWED`]) and is not
+    // written over once DLSS 5 is turned on in the launcher.
+    if rtx {
+        for (n, row) in super::choices::NEURAL_ROWS.iter().enumerate() {
+            to_menu(row.menu, c.neural_word(n), "", "the DLSS 5 control chosen");
+        }
+    }
     // DLSS Ray Reconstruction (2026-12-19, ported from vodka 0.8.1): the
-    // folder of NVIDIA's runtime Ready Check installed, for NGX to search on
-    // an RTX card; F1's and Settings' `ray_reconstruction` row turns it on.
-    let rr_dir = super::addons::installed("dlss-rr").filter(|d| rtx && d.join("nvngx_dlssd.dll").is_file());
+    // folder of NVIDIA's runtime, carried in this program (2026-12-23) or
+    // installed by Ready Check, for NGX to search on an RTX card; the CMAC
+    // profile, F1's and Settings' `ray_reconstruction` row turn it on.
+    let rr_dir = super::addons::ray_reconstruction().filter(|d| rtx && d.join("nvngx_dlssd.dll").is_file());
     if let Some(dir) = &rr_dir {
-        set("CMAC_RR_PATH", dir.to_string_lossy().into_owned(), "DLSS Ray Reconstruction, installed in Ready Check");
+        set("CMAC_RR_PATH", dir.to_string_lossy().into_owned(), "DLSS Ray Reconstruction");
     }
     // The optional components Ready Check installs (2026-12-19, the
     // components audit): each one's folder named to CMAC where it is there,
@@ -1182,7 +1211,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
                 // shadow traces ([`PLAY_REV9`]); a named benchmark still pins
                 // the rig's packed ones.
                 let value = if !pins && !memory_trials && name == "CMAC_REV9" { PLAY_REV9 } else { value };
-                set(name, value.to_owned(), "NVIDIA benchmark trial");
+                set(name, value.to_owned(), if pins { "NVIDIA benchmark trial" } else { "the RTX speed set, on by default" });
             }
         }
     }
@@ -1203,6 +1232,54 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     for (key, value) in experimental::starts(&c.extra) {
         menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Advanced", file: MenuFile::Menu });
     }
+    // 2026-12-22. What is new in CMAC, each row with a twin in F1 (`test_build`): a choice
+    // goes to the menu's file, or as its switch where there is none yet; no choice is no line
+    // there, said each time so that one taken back here is taken out there.
+    for row in test_build::ROWS {
+        let value = test_build::handed(&c.extra, row);
+        menu.push(ForMenu {
+            key: row.key,
+            value: value.to_owned(),
+            switch: if value.is_empty() { "" } else { row.switch },
+            switch_value: value.to_owned(),
+            why: "chosen in Settings",
+            file: MenuFile::Menu,
+        });
+    }
+    // Beer RR (2026-12-22, LARP More Better v0.8.1, `more_better`): F1's start
+    // row on an RTX card, so that a change made there is followed back
+    // ([`FOLLOWED`]); on, the default, is no line, as F1 keeps it. Whether it can run at this
+    // start (DLSS, ray tracing, Ray Reconstruction) is CMAC's to say, which
+    // also knows what F1 changed (`cmac-hle` `settings::beer_rr`).
+    if rtx {
+        let on = super::more_better::beer_row_on(c);
+        // (What it is with nothing chosen is no line: on, or off while "New picture work" is.)
+        let value = if on != test_build::off(&c.extra, test_build::PICTURE) { "" } else if on { "1" } else { "0" };
+        menu.push(ForMenu {
+            key: "rr_raw",
+            value: value.to_owned(),
+            switch: if value.is_empty() { "" } else { super::more_better::BEER },
+            switch_value: value.to_owned(),
+            why: if on { "Beer RR on" } else { "Beer RR turned off" },
+            file: MenuFile::Menu,
+        });
+    }
+    if let Some(preset) = super::more_better::of(c) {
+        hand_preset(preset, c, &mut menu);
+    }
+    // 2026-12-22. F1's row of the shader translator shows what Settings > Advanced has, and a
+    // choice made there comes back ([`follow_menu`]). The variable itself goes with what is
+    // typed below, over the default mode's.
+    if rtx {
+        menu.push(ForMenu {
+            key: "shader_translator",
+            value: if lmb_translator(c) { LMB_TRANSLATOR } else { "standard" }.to_owned(),
+            switch: "",
+            switch_value: String::new(),
+            why: "the shader translator of Settings > Advanced",
+            file: MenuFile::Menu,
+        });
+    }
     // The test scripts' `MUD_` names (`MUD_KEYS`, `MUD_REC_AUTO`,
     // `MUD_TIME_OF_DAY`, ...) under cmac's names; on an AMD card also the
     // settings they type (2026-12-22, `twins`). A typed `CMAC_` one wins.
@@ -1210,6 +1287,14 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         set(&k, v, why);
     }
     for (k, v) in typed(&c.extra) {
+        // (Beer RR's own row, handed over above; any other word is typed by hand.)
+        if rtx && k == super::more_better::BEER && matches!(v.trim(), "0" | "1") {
+            continue;
+        }
+        // (An older launcher's sharpness: said by today's row, `test_build`.)
+        if test_build::replaced(&k, &v) {
+            continue;
+        }
         // 2026-12-17. This picture choice has no engine environment binding.
         // Use the ordinary menu handoff so later F1 changes survive. The
         // first launch without an ini is handled when CMAC creates it.
@@ -1229,6 +1314,16 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
     (env, said, menu)
+}
+
+/// The engine's switch for the translator that makes its shaders, and its value for LARP More
+/// Better v0.8.1's (2026-12-22, `cmac-gpu`'s `lmb081.rs`; Settings > Advanced and F1).
+const TRANSLATOR: &str = "CMAC_SHADER_TRANSLATOR";
+const LMB_TRANSLATOR: &str = "lmb081";
+
+/// Whether the choices `c` ask for LMB's translator.
+fn lmb_translator(c: &Choices) -> bool {
+    typed(&c.extra).get(TRANSLATOR).is_some_and(|v| v.trim() == LMB_TRANSLATOR)
 }
 
 /// The optional components' folders where Ready Check installed them
@@ -1383,6 +1478,89 @@ fn small_card_mb() -> Option<u64> {
 // and the tier system, at the user's word. The game streams by its own
 // budget on every card; cmac's own `stream_budget` option still sets one.)
 
+/// What one of LARP More Better's graphics presets (2026-12-22, `more_better`)
+/// sets on F1's rows beside those the launcher has a choice of its own for: the
+/// key, the value and its file. The game's levels: the preset's, every other at
+/// `default`, the game's own. In the menu's file an empty value is no line, the
+/// row's own first value.
+fn preset_values(preset: &mudskipper_menu::lmb_presets::Preset) -> Vec<(&'static str, &'static str, MenuFile)> {
+    let mut all: Vec<_> = preset.all_levels().into_iter().map(|(key, value)| (key, value, MenuFile::Settings)).collect();
+    // (`rt_local_shadows` is the Ray tracing level's here, no row of its own.)
+    for key in experimental::ALL.iter().chain(experimental::PICTURE).map(|f| f.key).chain(["rt_local_shadows", "scaling_mode"]) {
+        if all.iter().all(|a| a.0 != key) {
+            all.push((key, "default", MenuFile::Settings));
+        }
+    }
+    all.push(("texture_detail", "full", MenuFile::Settings));
+    all.push(("heat_haze", "default", MenuFile::Settings));
+    all.push(("frame_warp", "default", MenuFile::Settings));
+    for key in ["rt_quality", "stream_budget", "dlss_preset", "upscaler_sharpener", "rt_gi_ultra"] {
+        all.push((key, "", MenuFile::Menu));
+    }
+    all
+}
+
+/// Puts [`preset_values`] among what is handed to F1's files (`menu`). A row the
+/// launcher hands over already keeps its value unless the preset names it: so
+/// cmac's fix for blocky sun shadows on NVIDIA stays with a preset that says
+/// nothing of them, and none of the five says anything of them (2026-12-22,
+/// `lmb_presets::KEPT_LOW`). A level chosen by hand in Settings, and a detail distance or
+/// ray tracing level changed since the preset was chosen, go before it.
+fn hand_preset(preset: &mudskipper_menu::lmb_presets::Preset, c: &Choices, menu: &mut Vec<ForMenu>) {
+    let by_hand = experimental::chosen(&c.extra);
+    let draw = if c.draw != 0 { draw_settings(c.draw).map(|d| d.0).to_vec() } else { Vec::new() };
+    let rays = if super::more_better::rays_changed(c) { rt_settings(c.rt_level).map(|r| r.0).to_vec() } else { Vec::new() };
+    for (key, value, file) in preset_values(preset) {
+        let named = preset.all_levels().iter().any(|l| l.0 == key);
+        let own = by_hand.iter().any(|(k, _)| *k == key) || draw.contains(&key) || rays.contains(&key);
+        if menu.iter().any(|m| m.key == key) && (own || !named) {
+            continue;
+        }
+        menu.retain(|m| m.key != key);
+        menu.push(ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: "the graphics preset chosen", file });
+    }
+}
+
+/// The line of cmac's menu file with what the preset's rows held before one of
+/// LARP More Better's presets (`cmac-hle` `settings::lmb_presets` `BEFORE`):
+/// `key:value` parted by `|`, `+key` a start row's; a row not named was at its
+/// default. F1 reads it when another preset is chosen there, the launcher when
+/// one is chosen here.
+const PRESET_BEFORE: &str = "preset_before";
+
+/// Every row of F1's files one of those presets sets, with its file.
+fn preset_rows(preset: &mudskipper_menu::lmb_presets::Preset) -> Vec<(&'static str, MenuFile)> {
+    let mut all: Vec<_> = preset_values(preset).into_iter().map(|(key, _, file)| (key, file)).collect();
+    for (key, file) in preset
+        .options(true)
+        .into_iter()
+        .map(|(key, _)| (key, MenuFile::Settings))
+        .chain(preset.starts().into_iter().map(|(key, _)| (key, MenuFile::Menu)))
+        .chain([("rr_raw", MenuFile::Menu)])
+    {
+        if all.iter().all(|a| a.0 != key) {
+            all.push((key, file));
+        }
+    }
+    all
+}
+
+/// [`PRESET_BEFORE`]'s value for a title whose files hold `settings` and `menu`.
+fn preset_before(preset: &mudskipper_menu::lmb_presets::Preset, settings: &str, menu: &str) -> String {
+    let mut all: Vec<String> = preset_rows(preset)
+        .into_iter()
+        .filter_map(|(key, file)| {
+            let start = file == MenuFile::Menu;
+            let value = ini_value(if start { menu } else { settings }, key)?;
+            (!value.is_empty() && !value.eq_ignore_ascii_case("default") && !value.contains('|'))
+                .then(|| format!("{}{key}:{value}", if start { "+" } else { "" }))
+        })
+        .collect();
+    // (Never empty: an empty line would not be kept.)
+    all.push("kept:1".to_owned());
+    all.join("|")
+}
+
 /// What the launcher last wrote into cmac's settings files, in cmac's own
 /// folder (`key = value` lines).
 const MENU_MARK: &str = "launcher-wrote-settings.txt";
@@ -1430,7 +1608,8 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
                 if m.file == MenuFile::Settings {
                     seeds.push(format!("{}={}", m.key, m.value));
                     said.push(format!("{} = {} ({}; in CMAC's new settings file this run)", m.key, m.value, m.why));
-                } else {
+                } else if !m.value.is_empty() {
+                    // (An empty one is no line, as a new file has it: 2026-12-22.)
                     said.push(format!("{} = {} at the next start (CMAC writes its settings file this run)", m.key, m.value));
                 }
                 continue;
@@ -1450,8 +1629,71 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
-    for m in menu {
+    // LARP More Better's graphics presets (2026-12-22) set many rows of F1's
+    // files the launcher has none for: what those held is kept when one is
+    // chosen, and comes back when it is left ([`PRESET_BEFORE`]).
+    let mut entered = Vec::new();
+    if let Some(m) = menu.iter().find(|m| m.key == "graphics_preset") {
+        use mudskipper_menu::lmb_presets::by_key;
+        let (from, to) = (last.get(m.key).and_then(|v| by_key(v)), by_key(&m.value));
+        let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
+        match (from, to) {
+            (None, Some(to)) => {
+                for place in places {
+                    let kept = preset_before(to, &read_kept(store.as_ref(), &files, place, MenuFile::Settings), &read_kept(store.as_ref(), &files, place, MenuFile::Menu));
+                    entered.push((place, kept));
+                }
+            }
+            (Some(from), None) => {
+                for place in places {
+                    if let Err(e) = leave_preset(from, menu, &last, store.as_ref(), &files, place) {
+                        said.push(format!("the {} preset's values not all taken back ({e})", from.name));
+                    }
+                }
+                said.push(format!("{} left: its values in F1's files taken back where they were still its own", from.name));
+            }
+            _ => {}
+        }
+        // (All of a preset newly chosen is written, whatever was written before.)
+        if from != to {
+            for (key, _) in from.into_iter().chain(to).flat_map(preset_rows) {
+                last.remove(key);
+            }
+        }
+    }
+    // A level of the game's own chosen here before and no longer (2026-12-23): back at the
+    // game's, where F1's file still has what was written. (It stayed as it was: a lighter
+    // level of one profile went on in the next.)
+    let gone: Vec<&'static str> = experimental::ALL
+        .iter()
+        .chain(experimental::PICTURE)
+        .map(|f| f.key)
+        .filter(|key| last.get(*key).is_some_and(|v| v != "default") && menu.iter().all(|m| m.key != *key))
+        .collect();
+    for key in gone {
+        let wrote = last.insert(key.to_owned(), "default".to_owned()).unwrap_or_default();
+        let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
+        for place in places {
+            let text = read_kept(store.as_ref(), &files, place, MenuFile::Settings);
+            if ini_value(&text, key).is_some_and(|now| now.eq_ignore_ascii_case(&wrote)) {
+                match write_kept(store.as_ref(), place, MenuFile::Settings, &set_ini(&text, key, "default")) {
+                    Ok(()) => said.push(format!("{key} back at the game's own (no longer chosen in the launcher)")),
+                    Err(e) => said.push(format!("{key} not put back at the game's own ({e})")),
+                }
+            }
+        }
+    }
+    for (n, m) in menu.iter().enumerate() {
+        // (Named twice, by the detail distance or the ray tracing level and then by hand: the
+        // last one counts. Both were written at every Play, over a change made in F1. 2026-12-23.)
+        if menu[n + 1..].iter().any(|later| later.key == m.key && later.file == m.file) {
+            continue;
+        }
         if last.get(m.key) == Some(&m.value) {
+            // (Nothing chosen here, 2026-12-22: nothing to say.)
+            if m.value.is_empty() {
+                continue;
+            }
             said.push(format!("{} kept as the game's F1 menu has it (the launcher's choice, {}, is unchanged)", m.key, m.value));
             continue;
         }
@@ -1465,6 +1707,7 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
             let text = store.read_or_take(ns, &old);
             let new = match m.file {
                 MenuFile::Settings => set_ini(&text, m.key, &m.value),
+                MenuFile::Menu if m.value.is_empty() => without_key(&text, m.key).unwrap_or(text),
                 MenuFile::Menu => set_line(&text, m.key, &m.value),
             };
             if let Err(e) = store.write(ns, &new) {
@@ -1479,6 +1722,11 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let new = match m.file {
                 MenuFile::Settings => set_ini(&text, m.key, &m.value),
+                // (An empty value: the row's own first, which is no line there.)
+                MenuFile::Menu if m.value.is_empty() => match without_key(&text, m.key) {
+                    Some(new) => new,
+                    None => continue,
+                },
                 MenuFile::Menu => set_line(&text, m.key, &m.value),
             };
             if let Err(e) = std::fs::write(&file, new) {
@@ -1487,6 +1735,12 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         }
         said.push(format!("{} = {} ({}) written to CMAC's {}", m.key, m.value, m.why, m.file.name()));
         last.insert(m.key.to_owned(), m.value.clone());
+    }
+    for (place, kept) in entered {
+        let text = set_line(&read_kept(store.as_ref(), &files, place, MenuFile::Menu), PRESET_BEFORE, &kept);
+        if let Err(e) = write_kept(store.as_ref(), place, MenuFile::Menu, &text) {
+            said.push(format!("what was there before the graphics preset is not kept ({e})"));
+        }
     }
     // HDR removed as an option (Round 5 R5-5, 2026-12-07): the lines an
     // earlier launcher or cmac's F1 left are dropped, so cmac starts in SDR.
@@ -1521,6 +1775,75 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         said.push(format!("{} not written ({e})", mark.display()));
     }
     said
+}
+
+/// One of cmac's two files: the settings store's part, else the one beside
+/// `place`, a title's settings file (2026-12-22).
+fn read_kept(store: Option<&mudskipper_menu::store::Store>, files: &[PathBuf], place: Option<&PathBuf>, file: MenuFile) -> String {
+    if let Some(store) = store {
+        let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(file.name())).collect();
+        return store.read_or_take(store_part(file), &old);
+    }
+    place.and_then(|f| std::fs::read_to_string(f.with_file_name(file.name())).ok()).unwrap_or_default()
+}
+
+/// [`read_kept`]'s file written; why not, if it could not be.
+fn write_kept(store: Option<&mudskipper_menu::store::Store>, place: Option<&PathBuf>, file: MenuFile, text: &str) -> Result<(), String> {
+    match (store, place) {
+        (Some(store), _) => store.write(store_part(file), text).map_err(|e| e.to_string()),
+        (None, Some(f)) => std::fs::write(f.with_file_name(file.name()), text).map_err(|e| e.to_string()),
+        (None, None) => Ok(()),
+    }
+}
+
+/// The settings store's part of one of cmac's two files.
+fn store_part(file: MenuFile) -> &'static str {
+    match file {
+        MenuFile::Settings => mudskipper_menu::store::CMAC,
+        MenuFile::Menu => mudskipper_menu::store::CMAC_MENU,
+    }
+}
+
+/// Takes back what one of LARP More Better's presets put into cmac's files at
+/// `place` on the rows the launcher hands nothing for now (`menu`): each that
+/// still holds what was written (`last`) gets what it held before
+/// ([`PRESET_BEFORE`]), else its default. One changed in F1 since stays.
+fn leave_preset(
+    preset: &mudskipper_menu::lmb_presets::Preset,
+    menu: &[ForMenu],
+    last: &BTreeMap<String, String>,
+    store: Option<&mudskipper_menu::store::Store>,
+    files: &[PathBuf],
+    place: Option<&PathBuf>,
+) -> Result<(), String> {
+    let mut settings = read_kept(store, files, place, MenuFile::Settings);
+    let mut starts = read_kept(store, files, place, MenuFile::Menu);
+    let kept = ini_value(&starts, PRESET_BEFORE).unwrap_or_default();
+    let was = |key: &str| kept.split('|').filter_map(|part| part.split_once(':')).find(|(k, _)| *k == key).map(|(_, v)| v.to_owned());
+    for (key, file) in preset_rows(preset) {
+        if menu.iter().any(|m| m.key == key) {
+            continue;
+        }
+        let Some(wrote) = last.get(key) else { continue };
+        let start = file == MenuFile::Menu;
+        let now = ini_value(if start { &starts } else { &settings }, key).unwrap_or_default();
+        if !now.eq_ignore_ascii_case(wrote) {
+            continue;
+        }
+        let before = was(&if start { format!("+{key}") } else { key.to_owned() });
+        if !start {
+            settings = set_ini(&settings, key, before.as_deref().unwrap_or("default"));
+        } else if let Some(before) = before {
+            starts = set_line(&starts, key, &before);
+        } else if let Some(new) = without_key(&starts, key) {
+            starts = new;
+        }
+    }
+    if let Some(new) = without_key(&starts, PRESET_BEFORE) {
+        starts = new;
+    }
+    write_kept(store, place, MenuFile::Settings, &settings)?;
+    write_kept(store, place, MenuFile::Menu, &starts)
 }
 
 /// Cmac's lines HDR left, by file (Round 5 R5-5, 2026-12-07): its F1
@@ -1575,7 +1898,7 @@ fn set_ini(text: &str, key: &str, value: &str) -> String {
 
 /// Each title's `settings.ini` in cmac's data folder `own\data` (the files
 /// [`hand_to_menu`] writes; 2026-12-11).
-fn title_settings(own: &Path) -> Vec<PathBuf> {
+pub(super) fn title_settings(own: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(own.join("data"))
         .into_iter()
         .flatten()
@@ -1645,8 +1968,20 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     // The upscaler turned back on in F1: its mode as F1 has it, changed or
     // not (the launcher had none while it was off).
     let mut with_it = false;
-    for &(key, file) in &FOLLOWED {
+    // What the launcher had before F1's changes: what one of LARP More Better's
+    // presets chosen there is left for again (2026-12-22).
+    let first = c.clone();
+    // (The rows of `test_build` first, their groups before all: what Beer RR's row and the
+    // others rest at goes by them. 2026-12-22.)
+    for (key, file) in test_build::ROWS.iter().map(|r| (r.key, MenuFile::Menu)).chain(FOLLOWED) {
         let now = ini_value(if file == MenuFile::Settings { &settings } else { &menu }, key);
+        // (Beer RR on is no line in F1's file, nor what any row of `test_build` rests at, 2026-12-22.)
+        let now = if (key == "rr_raw" || test_build::row(key).is_some()) && !menu.trim().is_empty() {
+            let usual = |v: &String| key == "rr_raw" && v == "1" && !test_build::off(&c.extra, test_build::PICTURE);
+            Some(now.filter(|v| !usual(v)).unwrap_or_default())
+        } else {
+            now
+        };
         let (Some(now), Some(wrote)) = (now, last.get(key).cloned()) else {
             continue;
         };
@@ -1657,6 +1992,9 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
         if adopt(&mut next, key, &now) && handed(&next, home, key).is_some_and(|v| same_value(key, &v, &now)) {
             tracing::info!(key, menu = %now, launcher = %wrote, "changed in the game's F1 menu: the launcher's choice follows");
             with_it |= key == "upscaler" && c.fsr == 0 && next.fsr != 0;
+            if key == "graphics_preset" {
+                follow_preset(&first, &mut next, home, &menu, &wrote, &mut last);
+            }
             *c = next;
             last.insert(key.to_owned(), now);
             followed = true;
@@ -1673,24 +2011,78 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     followed
 }
 
+/// The graphics preset was changed in F1 from `wrote` to `c`'s, of which one is
+/// LARP More Better's (2026-12-22): F1 has put its values in, or taken them
+/// back, by itself. What the launcher held `first` is kept for leaving it here,
+/// and what the launcher would hand over for it counts as written (`last`), so
+/// that a row changed in F1 after the preset stays as it was changed.
+fn follow_preset(first: &Choices, c: &mut Choices, home: &Path, menu: &str, wrote: &str, last: &mut BTreeMap<String, String>) {
+    let (from, to) = (mudskipper_menu::lmb_presets::by_key(wrote), super::more_better::of(c));
+    if to.is_some() {
+        super::more_better::keep_first(first, c, &ini_value(menu, "rt_quality").unwrap_or_default());
+    }
+    let rows: Vec<&str> = from.into_iter().chain(to).flat_map(preset_rows).map(|(key, _)| key).filter(|key| !SHARED.contains(key)).collect();
+    for key in &rows {
+        last.remove(*key);
+    }
+    let cmac = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+    for m in cmac_env(c, &cmac, home, Path::new("")).2 {
+        if rows.contains(&m.key) {
+            last.insert(m.key.to_owned(), m.value);
+        }
+    }
+}
+
+/// The rows of [`FOLLOWED`] a preset sets that are followed one by one.
+const SHARED: [&str; 16] = [
+    "upscaler",
+    "upscaler_mode",
+    "upscaler_sharpening",
+    "neural_rendering",
+    "neural_rendering_scale",
+    "neural_rendering_passes",
+    "neural_rendering_style",
+    "neural_rendering_strength",
+    "neural_rendering_detail",
+    "neural_rendering_local_tone",
+    "neural_rendering_skin_detail",
+    "neural_rendering_auto_mask",
+    "neural_rendering_preset",
+    "frame_generation",
+    "reflex",
+    "ray_tracing",
+];
+
 /// The choices the launcher and cmac's F1 menu share, followed back from F1
 /// ([`follow_menu`], 2026-12-11), by the key and file cmac keeps each in.
 /// In this order: the upscaler before its mode, and both before frame
 /// generation, which needs one. (CMAC for AMD's Anti-Lag 2 and FSR version
 /// went with it on 2026-12-11.)
-const FOLLOWED: [(&str, MenuFile); 18] = [
+const FOLLOWED: [(&str, MenuFile); 32] = [
     ("resolution", MenuFile::Settings),
     ("upscaler", MenuFile::Settings),
     ("upscaler_mode", MenuFile::Settings),
     ("upscaler_sharpening", MenuFile::Settings),
     ("neural_rendering", MenuFile::Settings),
     ("neural_rendering_scale", MenuFile::Settings),
+    // DLSS 5's eight live controls (2026-12-22, `choices::NEURAL_ROWS`).
+    ("neural_rendering_passes", MenuFile::Settings),
+    ("neural_rendering_style", MenuFile::Settings),
+    ("neural_rendering_strength", MenuFile::Settings),
+    ("neural_rendering_detail", MenuFile::Settings),
+    ("neural_rendering_local_tone", MenuFile::Settings),
+    ("neural_rendering_skin_detail", MenuFile::Settings),
+    ("neural_rendering_auto_mask", MenuFile::Settings),
+    ("neural_rendering_preset", MenuFile::Settings),
     ("frame_generation", MenuFile::Settings),
     ("frame_rate", MenuFile::Settings),
     ("reflex", MenuFile::Settings),
     // AMD Anti-Lag 2 (back 2026-12-22, one engine for both makers).
     ("antilag2", MenuFile::Settings),
     ("graphics_preset", MenuFile::Settings),
+    // (After the preset, which may turn them on: 2026-12-22.)
+    ("ray_reconstruction", MenuFile::Settings),
+    ("rr_raw", MenuFile::Menu),
     ("ray_tracing", MenuFile::Menu),
     ("display_mode", MenuFile::Menu),
     ("perf_overlay", MenuFile::Menu),
@@ -1700,6 +2092,12 @@ const FOLLOWED: [(&str, MenuFile); 18] = [
     ("fg_backend", MenuFile::Menu),
     ("mfg_unlocker", MenuFile::Menu),
     ("dlss_int8", MenuFile::Menu),
+    // The achievements' options (2026-12-22).
+    ("achievement_popup", MenuFile::Menu),
+    ("achievement_sound", MenuFile::Menu),
+    ("achievement_notes", MenuFile::Menu),
+    // The shader translator's row (2026-12-22, [`lmb_translator`]).
+    ("shader_translator", MenuFile::Menu),
 ];
 
 /// Whether F1's value `a` and `b` of `key` are the same choice (2026-12-11,
@@ -1708,6 +2106,13 @@ fn same_value(key: &str, a: &str, b: &str) -> bool {
     if key == "frame_rate" {
         return cap_of_rate(a) == cap_of_rate(b);
     }
+    // (F1's own default for the two, by its word: 2026-12-22.)
+    let word = |v: &str| match (key, v.trim()) {
+        ("graphics_preset", "default") => "console".to_owned(),
+        ("ray_reconstruction", "default") => "off".to_owned(),
+        (_, v) => v.to_owned(),
+    };
+    let (a, b) = (word(a), word(b));
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
@@ -1770,7 +2175,7 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
                 c.framegen = false;
                 true
             }
-            "2x" | "3x" | "4x" => {
+            "2x" | "3x" | "4x" | "5x" | "6x" => {
                 c.framegen = true;
                 c.framegen_times = v.as_bytes()[0] - b'0';
                 true
@@ -1779,7 +2184,27 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
         },
         "frame_rate" => cap_of_rate(v).map(|cap| c.cap = cap).is_some(),
         "reflex" => REFLEX.iter().position(|r| is(r.0)).map(|at| c.reflex = at).is_some(),
-        "graphics_preset" => GRAPHICS.iter().position(|g| is(g.0)).map(|at| c.graphics = at).is_some(),
+        "graphics_preset" => {
+            // (F1's default after one of LARP More Better's: the console's own.)
+            let left = is("default") && super::more_better::named(c.graphics).is_some();
+            let at = if left { Some(super::choices::CONSOLE_GRAPHICS) } else { GRAPHICS.iter().position(|g| is(g.0)) };
+            at.map(|at| super::more_better::follow(c, at)).is_some()
+        }
+        "ray_reconstruction" => match v.to_ascii_lowercase().as_str() {
+            word @ ("on" | "off" | "default") => {
+                super::more_better::set_ray_reconstruction(c, word == "on");
+                true
+            }
+            _ => false,
+        },
+        "rr_raw" => match v {
+            "" | "0" | "1" => {
+                let on = if v.is_empty() { !test_build::off(&c.extra, test_build::PICTURE) } else { v == "1" };
+                super::more_better::set_beer_row(c, on);
+                true
+            }
+            _ => false,
+        },
         "ray_tracing" => match v {
             "0" => {
                 c.ray_tracing = false;
@@ -1820,7 +2245,43 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
             _ => false,
         },
         "dlss_int8" => super::choices::INT8.iter().position(|m| is(m.0)).map(|at| c.int8 = at).is_some(),
-        _ => false,
+        // The achievements' options (2026-12-22), kept in the Extra settings
+        // as the start options are.
+        key if experimental::start_usual(key).is_some() => {
+            let known = is("0") || is("1");
+            if known {
+                c.extra = super::recommend::with_typed(&c.extra, &format!("{}{key}", experimental::START_PREFIX), Some(v));
+            }
+            known
+        }
+        // The rows of `test_build` (2026-12-22): F1's value, or none where it has no line.
+        key if test_build::row(key).is_some() => test_build::row(key)
+            .and_then(|row| test_build::adopt(&c.extra, row, v))
+            .map(|extra| c.extra = extra)
+            .is_some(),
+        // The shader translator (2026-12-22): F1's choice typed as Settings types it, and only
+        // that taken out again (another translator typed by hand stays).
+        "shader_translator" => match v {
+            LMB_TRANSLATOR => {
+                c.extra = super::recommend::with_typed(&c.extra, TRANSLATOR, Some(LMB_TRANSLATOR));
+                true
+            }
+            "standard" => {
+                if lmb_translator(c) {
+                    c.extra = super::recommend::with_typed(&c.extra, TRANSLATOR, None);
+                }
+                true
+            }
+            _ => false,
+        },
+        // DLSS 5's eight live controls (2026-12-22): a row of
+        // `choices::NEURAL_ROWS` and one of its values, whether DLSS 5 is on
+        // or not ([`cmac_env`] hands them on either way). Any other key: none.
+        _ => super::choices::NEURAL_ROWS
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.menu == key)
+            .is_some_and(|(n, row)| row.values.iter().position(|&w| is(w)).map(|at| c.neural_more[n] = at).is_some()),
     }
 }
 
@@ -1849,11 +2310,21 @@ fn cap_of_rate(rate: &str) -> Option<String> {
 /// most every two seconds: the page asks at every paint.
 pub(crate) fn menu_value(key: &str) -> Option<String> {
     static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
-    let mut kept = TEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    held_value(&TEXT, MenuFile::Settings, key)
+}
+
+/// The same for a start option, kept in the menu's own file (2026-12-22).
+pub(crate) fn menu_start(key: &str) -> Option<String> {
+    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+    held_value(&TEXT, MenuFile::Menu, key)
+}
+
+fn held_value(text: &std::sync::Mutex<Option<(std::time::Instant, String)>>, file: MenuFile, key: &str) -> Option<String> {
+    let mut kept = text.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
         let text = super::home()
             .ok()
-            .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f).ok()))
+            .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f.with_file_name(file.name())).ok()))
             .unwrap_or_default();
         *kept = Some((std::time::Instant::now(), text));
     }
@@ -1947,17 +2418,18 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     if c.maker == Maker::NvidiaRtx {
-        writeln!(out, "engine         CMAC (NVIDIA RTX card): {}", cmac.exe.display())?;
-        writeln!(out, "               MUD_NV_ENGINE=mudskipper or MUD_ENGINE=mudskipper plays Mudskipper instead")?;
+        writeln!(out, "engine         CMAC (NVIDIA RTX card: DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {
         // (2026-12-22, one engine for both makers.)
-        writeln!(out, "engine         CMAC (AMD card: FSR, FSR frame generation, Anti-Lag 2): {}", cmac.exe.display())?;
+        writeln!(out, "engine         CMAC (AMD card: FSR, our own frame generation, Anti-Lag 2): {}", cmac.exe.display())?;
     } else {
         let (line, then) = off_nvidia_line();
         tracing::warn!(maker = ?c.maker, "{line}");
         writeln!(out, "engine         {line}: {}", cmac.exe.display())?;
         writeln!(out, "               {then}")?;
     }
+    // (For Home, which offers another of its three by how this play ran, 2026-12-23.)
+    writeln!(out, "{}", super::window::picture_line(c))?;
     for line in &said {
         writeln!(out, "cmac switch    {line}")?;
     }
@@ -2028,11 +2500,17 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if c.lazy_pipelines {
         env.entry("CMAC_LAZY_PIPELINES".to_owned()).or_insert_with(|| "1".to_owned());
     }
-    super::window::status(window, "Starting the game ...");
+    // Cancel pressed after the passes ended: the game is not started
+    // (2026-12-22; it started all the same, and the Cancel was lost).
+    if super::CANCELLED.load(std::sync::atomic::Ordering::Acquire) {
+        writeln!(out, "stop           cancelled before the game was started")?;
+        return Ok(super::CANCELLED_CODE);
+    }
+    super::window::status(window, mudskipper_core::i18n::text("launcher.pop.status.starting"));
     // 2026-12-17. Bridge the final cache acknowledgement to actual spawn.
     super::window::progress(window, Some(super::Progress {
-        step: 1, steps: 1, title: "Starting the game".to_owned(), done: 0, total: 0,
-        detail: "Loading your selected graphics profile".to_owned(),
+        step: 1, steps: 1, title: mudskipper_core::i18n::text("launcher.pop.status.starting").trim_end_matches('.').to_owned(), done: 0, total: 0,
+        detail: mudskipper_core::i18n::text("launcher.pop.status.starting_detail").to_owned(),
     }));
     let mut cmd = command(cmac, c, game, &own, &env);
     // 2026-12-17. Resolve the menu beside this launcher, outside the engine cache.
@@ -2040,7 +2518,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if let Some(dir) = crate::mods::vise_dir() {
         cmd.env("CMAC_VISE_DIR", dir);
     }
-    cmd.stdout(out.try_clone()?).stderr(out);
+    cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
     let spawned = cmd.spawn();
     super::window::progress(window, None);
     let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
@@ -2052,7 +2530,21 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
     // (With cmac's process, for the fish's glow, 2026-12-12.)
     super::window::playing(window, child.id());
-    Ok(child.wait()?.code().unwrap_or(-1) as u32)
+    // Until it ends, by itself or by Stop (2026-12-22, `super::stop`).
+    // (Where the engine keeps its saves, for Stop's look at a save being
+    // written before it ends a game by force: the review of 2026-12-22.)
+    let data = env.get("CMAC_DATA_DIR").map_or_else(|| own.join("data"), PathBuf::from);
+    super::stop::wait(&mut child, &mut out, window, &data)
+}
+
+/// The start Play makes for the choices `c`, not started: the Benchmark
+/// page's scene tool starts the game with it (2026-12-22, `super::benchmark`).
+pub(super) fn play_command(cmac: &Cmac, c: &Choices, game: &Path, home: &Path) -> Result<Command> {
+    let own = home.join("cmac");
+    let fsr = super::fidelityfx(home)?;
+    let (mut env, _, menu) = cmac_env(c, cmac, home, &fsr);
+    hand_to_menu(&own, &menu, &mut env);
+    Ok(command(cmac, c, game, &own, &env))
 }
 
 /// Cmac on `game` with the run's switches `env`, in its own folder `own`,
@@ -2100,7 +2592,11 @@ fn engine_command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTree
     // preparation. Play alone resolves the menu beside this launcher.
     cmd.envs(env).env_remove("CMAC_VISE_DIR");
     cmd.current_dir(own);
-    cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
+    // (A run that only prepares gives way to the launcher's own window,
+    // 2026-12-23: its workers take every core, and the bar stuttered.)
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+    let class = if execute { 0 } else { BELOW_NORMAL_PRIORITY_CLASS };
+    cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW | class);
     cmd
 }
 
@@ -2134,7 +2630,9 @@ fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
     }
     let card_mb = crate::launcher::pc::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20);
     let want = heap_for(card_mb);
-    super::window::status(window, "Windows asks once: let Mudskipper raise NVIDIA's shader heap (stops device-lost crashes)");
+    // (A toast since 2026-12-22: the preparation's bar stands where a status
+    // line would be, so Windows' question came without a word.)
+    super::window::toast(window, mudskipper_core::i18n::text("launcher.pop.toast.driver"));
     let said = match elevated(&cmac.exe, &format!("nv-profile --mb {want}"), window) {
         Ok(0) => match heap_now(&cmac.exe).flatten() {
             Some(mb) => format!("raised from the driver's 512 MiB to {mb} MiB (cmac.exe nv-profile --mb {want})"),
@@ -2298,6 +2796,20 @@ fn countdown_plan(cmac: &Cmac, c: &Choices, own: &Path, shaders: Option<bool>, f
     super::countdown::Plan { shaders, pipelines: all, missing, workers }
 }
 
+/// About how many seconds the shaders and pipelines take to prepare for `c`
+/// on this PC (2026-12-22, the first setup): the count Play's bar starts from
+/// ([`countdown_plan`], [`super::countdown`]), and whether it is by the list
+/// of what the game used here before (else nothing is known of the pipelines
+/// the first pass finds). Reads the cache folder: not for the window's thread.
+pub(super) fn expected(cmac: &Cmac, c: &Choices, home: &Path) -> (f64, bool) {
+    let own = home.join("cmac");
+    let shaders = preparation::shader_stage(cmac, c, &own, false);
+    let plan = countdown_plan(cmac, c, &own, shaders, false);
+    let listed = own.join("cache").join("pipelines").join("created-pipelines.bin");
+    let counted = std::fs::metadata(listed).is_ok_and(|m| m.len() > 0);
+    (super::countdown::Countdown::new(super::countdown::costs(&own), plan).left(0.0), counted)
+}
+
 /// The file in CMAC's pipeline folder naming the graphics profile (its
 /// pipeline mark's name) CMAC's warm manifest was last written for
 /// (2026-12-19). The marks are one a profile, the manifest one for all:
@@ -2324,6 +2836,119 @@ fn manifest_now_for(pipelines: &Path, profile: &str) {
     if let Err(error) = std::fs::write(pipelines.join(MANIFEST_PROFILE), profile) {
         tracing::warn!("The warm manifest's profile was not kept ({error})");
     }
+}
+
+/// The longest the engine's answer is waited for ([`engine_inputs`]): it
+/// comes in a second or two, before any device is made.
+const INPUTS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// What CMAC's warm manifest follows from before a device is made, as the
+/// engine itself says it for this run's switches (2026-12-22;
+/// `CMAC_PRELOAD_STAGE=inputs`, the engine's `pipeline/manifest.rs`
+/// `inputs_now`: its cache folder, its program, the shader replacements and
+/// the switches a pipeline or a translation follows from). The profile's
+/// name ([`preparation::stamp`]) is of every setting, sharpening and frame
+/// generation too, which no pipeline follows from: by this answer such
+/// profiles are told to be the same to the engine ([`twin_mark`]). `None`
+/// from an engine that does not answer (one before this stage starts no
+/// title without `--execute` and says nothing), one that fails or one ended
+/// after [`INPUTS_WAIT`]: the passes then run as before.
+fn engine_inputs(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>) -> Option<(u64, u64)> {
+    let path = own.join("preload-inputs.log");
+    let log = std::fs::File::create(&path).ok()?;
+    let mut cmd = engine_command(cmac, c, game, own, env, false);
+    cmd.env("CMAC_PRELOAD", "1").env("CMAC_PRELOAD_STAGE", "inputs").stdout(log.try_clone().ok()?).stderr(log);
+    let mut child = cmd.spawn().ok()?;
+    let began = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if began.elapsed() < INPUTS_WAIT => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    inputs_said(&said_since(&path, 0))
+}
+
+/// The engine's answer in what it `said`: `PROGRESS inputs <a> <b>`, two
+/// numbers and no more.
+fn inputs_said(said: &str) -> Option<(u64, u64)> {
+    let line = said.lines().rev().find_map(|line| line.trim().strip_prefix("PROGRESS inputs "))?;
+    let mut numbers = line.split_whitespace().map(str::parse::<u64>);
+    match (numbers.next(), numbers.next(), numbers.next()) {
+        (Some(Ok(a)), Some(Ok(b)), None) => Some((a, b)),
+        _ => None,
+    }
+}
+
+/// The identity CMAC's warm manifest on disk was written under, its first
+/// sixteen bytes as two numbers: the file `warm-manifest-v1.bin` in the blob
+/// folder written last ([`newest_blob_folder`]) begins with `VICMAN01` and
+/// the identity (the engine's `pipeline/manifest.rs`, `encode`). `None`
+/// without the file or where it is another kind's.
+fn manifest_identity(pipelines: &Path) -> Option<(u64, u64)> {
+    use std::io::Read as _;
+    let mut head = [0u8; 24];
+    std::fs::File::open(newest_blob_folder(pipelines)?.join("warm-manifest-v1.bin")).ok()?.read_exact(&mut head).ok()?;
+    if !head.starts_with(b"VICMAN01") {
+        return None;
+    }
+    let half = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| head[at + i]));
+    Some((half(8), half(16)))
+}
+
+/// A pipeline mark's name ([`mark_name`]) in its parts: the preparation
+/// mode, the digest of the settings (twenty hex digits) and the screen
+/// effects left out ([`preparation::stamp`], [`preparation::effects`]).
+fn mark_parts(name: &str) -> Option<(&str, &str, &str)> {
+    let rest = name.strip_prefix(PRELOAD_MARK)?.strip_prefix('-')?;
+    let (mode, rest) = rest.split_once('-')?;
+    let (digest, effects) = rest.split_once('-')?;
+    (digest.len() == 20 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some((mode, digest, effects))
+}
+
+/// The mark of the profile CMAC's warm manifest was last written for
+/// ([`MANIFEST_PROFILE`]), where its passes left none to make for `profile`
+/// either (2026-12-22). Before, any other profile ran a pass "described
+/// again here, not at the game's menu": on this PC four of ten starts on
+/// 2026-12-21 and 22 ran one of 37 to 60 s after sharpening or frame
+/// generation was changed, in which the engine loaded its manifest as it was
+/// ("pipeline warm manifest: loaded"), made its device, passed over every
+/// listed pipeline and made none.
+///
+/// Told by all of these, or there is no twin and the passes run as before:
+/// - the two names are the same but for the settings' digest: the same
+///   preparation mode and the same screen effects left out ([`mark_parts`]);
+/// - that profile's mark is of passes for what the engine says now
+///   (`inputs`, [`engine_inputs`]: another program, cache folder,
+///   replacement or switch a pipeline follows from is another answer);
+/// - the manifest on disk is the one those passes left
+///   ([`manifest_identity`]: one written anew since, under other switches,
+///   is another);
+/// - the mark covers `now` as it would for its own profile
+///   ([`Mark::covers`]: the same program by its bytes, driver library and
+///   Direct3D 12 runtime, the list not grown past its blobs), and the blobs
+///   are not lost ([`Mark::blobs_lost`], here whatever
+///   `MUD_DRIVER_CACHE_CHECK` says).
+///
+/// A twin told wrongly would cost what the passes were kept for, the
+/// describing at the game's held start screen, and no more: nothing is left
+/// to be made in play by it.
+fn twin_mark(pipelines: &Path, profile: &str, now: &Mark, inputs: (u64, u64)) -> Option<Mark> {
+    let owner = std::fs::read_to_string(pipelines.join(MANIFEST_PROFILE)).ok()?;
+    let owner = owner.trim();
+    let (mode, _, effects) = mark_parts(profile)?;
+    let (their_mode, _, their_effects) = mark_parts(owner)?;
+    if (mode, effects) != (their_mode, their_effects) {
+        return None;
+    }
+    let mark = Mark::parse(&std::fs::read_to_string(pipelines.join(owner)).ok()?)?;
+    let same = mark.inputs == Some(inputs) && mark.manifest.is_some() && mark.manifest == manifest_identity(pipelines);
+    (same && mark.covers(now) && !mark.blobs_lost(now)).then_some(mark)
 }
 
 /// The pipelines a pass goes through for a list of `listed` bytes, and of
@@ -2404,7 +3029,34 @@ fn preload(
     if !force && manifest_ours && done.as_ref().is_some_and(|done| done.covers(&now)) {
         super::countdown::with(|cd, _| cd.pipelines_skipped());
         writeln!(out, "preload        made before for this CMAC and driver: none to make")?;
+        drivertidy::tidy(&cmac.exe, &pipelines, out);
         return Ok(true);
+    }
+    // 2026-12-22. Asked of the engine before any pass, a second or two with
+    // no device made ([`engine_inputs`]): kept in the mark the passes below
+    // end with, and where the manifest is another profile's whose passes
+    // were for the same answer ([`twin_mark`]), that mark is this profile's
+    // too and there is nothing to describe again. (Before, such a start ran
+    // a pass of 37 to 60 s that made none.)
+    let inputs = if offline { engine_inputs(cmac, c, game, own, env) } else { None };
+    if !force
+        && !manifest_ours
+        && let Some(asked) = inputs
+        && let Some(twin) = twin_mark(&pipelines, &profile, &now, asked)
+    {
+        std::fs::write(&mark_path, twin.text())?;
+        manifest_now_for(&pipelines, &profile);
+        super::countdown::with(|cd, _| cd.pipelines_skipped());
+        writeln!(
+            out,
+            "preload        CMAC's warm manifest is another graphics profile's of the same pipelines (the engine's answer {} {}): none to describe, none to make",
+            asked.0, asked.1
+        )?;
+        drivertidy::tidy(&cmac.exe, &pipelines, out);
+        return Ok(true);
+    }
+    if let Some((a, b)) = inputs {
+        writeln!(out, "preload        the engine's answer before the passes: {a} {b} (kept in their mark)")?;
     }
     if !manifest_ours {
         writeln!(
@@ -2463,13 +3115,7 @@ fn preload(
         // Where this pass's output begins in the log (what cmac says of how
         // it ended is read from there).
         let from = log.metadata().map_or(0, |m| m.len());
-        super::window::status(
-            window,
-            &format!(
-                "Preparing the game's pipelines, pass {pass}: the game starts when they are all ready (closing this \
-                 launcher stops it) ..."
-            ),
-        );
+        super::window::status(window, mudskipper_core::i18n::text("launcher.pop.status.preparing"));
         // 2026-12-17. Try the engine's actual recipe path first, including
         // a custom pipeline directory. Only an explicit no-list response
         // permits a single hidden title pass. Memory retries stay headless.
@@ -2497,8 +3143,8 @@ fn preload(
         let mut changed = began;
         let mut last_bytes = from;
         super::window::progress(window, Some(super::Progress {
-            step: 2, steps: 3, done: 0, total: 0, title: "Building pipelines".to_owned(),
-            detail: if discovery { "Discovering the game's first pipeline recipes" } else { "Checking saved pipeline recipes for this graphics profile" }.to_owned(),
+            step: 2, steps: 3, done: 0, total: 0, title: mudskipper_core::i18n::text("launcher.pop.job.title_card").to_owned(),
+            detail: mudskipper_core::i18n::text(if discovery { "launcher.pop.job.finding" } else { "launcher.pop.job.saved" }).to_owned(),
         }));
         let mut stopped_at = None;
         let status = loop {
@@ -2587,7 +3233,11 @@ fn preload(
         }
         discovery = false;
         let finished = said.contains("pipelines: preload done");
-        let closed = !finished && said.contains("(window closed)");
+        // (Any close of its window: "(window closed)" by its button, and
+        // "(window closed (WM_CLOSE))" where Windows' Task Manager or another
+        // program closed it, 2026-12-22: that one was taken for a pass that
+        // ended short, and the next pass opened the window again.)
+        let closed = !finished && said.contains("(window closed");
         let done = finished && status.is_some_and(|s| s.success());
         let how = match (done, closed, stopped_at, status) {
             (true, ..) => "every listed pipeline made".to_owned(),
@@ -2605,8 +3255,12 @@ fn preload(
             }
             super::countdown::with(|cd, _| cd.pipelines_done(true));
             writeln!(out,"pipeline time  predicted at 10% {:?} s, actual {elapsed:.2} s", stage_eta.predicted)?;
-            std::fs::write(&mark_path, Mark::now(cmac, c.maker, listed(), blobs()).text())?;
+            // (2026-12-22: with the engine's answer before these passes and the manifest they
+            // left, for a profile that differs in no setting a pipeline follows from, [`twin_mark`].)
+            let manifest = inputs.and_then(|_| manifest_identity(&pipelines));
+            std::fs::write(&mark_path, Mark { inputs, manifest, ..Mark::now(cmac, c.maker, listed(), blobs()) }.text())?;
             manifest_now_for(&pipelines, &profile);
+            drivertidy::tidy(&cmac.exe, &pipelines, out);
             return Ok(true);
         }
         // The player closed it: stopped, no other pass and no game. What
@@ -2811,6 +3465,15 @@ struct Mark {
     /// of it had the game describe every listed pipeline again at its menu
     /// while this mark still covered them.
     runtime: Option<(u64, u64)>,
+    /// What cmac's warm manifest follows from before a device is made, as
+    /// the engine said it before these passes ([`engine_inputs`]), and the
+    /// identity the manifest on disk had when they ended
+    /// ([`manifest_identity`]). None in older marks, in a shader stage's and
+    /// from an engine that does not answer. 2026-12-22: by them a profile
+    /// that differs only in settings no pipeline follows from is told
+    /// ([`twin_mark`]).
+    inputs: Option<(u64, u64)>,
+    manifest: Option<(u64, u64)>,
 }
 
 /// Whether `blobs` on disk cover a list of `listed` bytes: about one blob a
@@ -2845,6 +3508,10 @@ impl Mark {
             listed,
             blobs: Some(blobs),
             runtime: Some(runtime),
+            // (Known only where passes ended, `preload`: a mark of now has none, and its
+            // text is what it was, which the shader stage's mark is compared by.)
+            inputs: None,
+            manifest: None,
         }
     }
 
@@ -2861,6 +3528,12 @@ impl Mark {
         }
         if let Some((size, at)) = self.runtime {
             text.push_str(&format!("runtime {size} {at}\n"));
+        }
+        if let Some((a, b)) = self.inputs {
+            text.push_str(&format!("inputs {a} {b}\n"));
+        }
+        if let Some((a, b)) = self.manifest {
+            text.push_str(&format!("manifest {a} {b}\n"));
         }
         text
     }
@@ -2881,6 +3554,8 @@ impl Mark {
             listed: *fields.get("listed")?.first()?,
             blobs: fields.get("blobs").and_then(|v| v.first().copied()),
             runtime: pair("runtime"),
+            inputs: pair("inputs"),
+            manifest: pair("manifest"),
         })
     }
 
@@ -2944,16 +3619,11 @@ fn preload_progress(said: &str, pass: u32, secs: u64, eta: &mut super::compile::
         (Some(Ok(translated)), Some(Ok(programs))) => eta.update_programs(now, made as u64, of as u64, translated as u64, programs as u64),
         _ => eta.update(now, made as u64, of as u64),
     };
-    let detail = format!(
-        "{} / {} pipelines ready  \u{00b7}  pass {pass}  \u{00b7}  {} so far",
-        super::fmt_num(made),
-        super::fmt_num(of),
-        super::fmt_elapsed(secs),
-    );
+    let detail = mudskipper_core::i18n::format("launcher.pop.job.all", &[&super::fmt_num(made), &super::fmt_num(of), &pass, &super::fmt_elapsed(secs)]);
     Some(super::Progress {
         step: 1,
         steps: 1,
-        title: "Preparing the game's pipelines (the game starts when all are ready)".to_owned(),
+        title: mudskipper_core::i18n::text("launcher.pop.job.title_all").to_owned(),
         done: made,
         total: of,
         detail,
@@ -2981,13 +3651,12 @@ fn driver_library(maker: Maker) -> &'static str {
 }
 
 /// The launcher's lines for cmac started on a card not NVIDIA RTX (an older
-/// NVIDIA card, Intel's) by the user's routing of 2026-12-06. (Mudskipper(1)'s
-/// line, merged 2026-12-06; an AMD card's lines went with CMAC for AMD on
-/// 2026-12-11, as an AMD card never plays cmac now.)
+/// NVIDIA card, Intel's) by the user's routing of 2026-12-06. (An AMD card has
+/// a line of its own.)
 fn off_nvidia_line() -> (String, &'static str) {
     (
-        "CMAC on a card not NVIDIA RTX (every card but an AMD one plays CMAC)".to_owned(),
-        "FSR in place of DLSS, Reflex off; MUD_ENGINE=mudskipper plays Mudskipper instead",
+        "CMAC on a card that is neither NVIDIA RTX nor AMD".to_owned(),
+        "FSR in place of DLSS, Reflex off",
     )
 }
 
@@ -3526,6 +4195,39 @@ mod tests {
         assert_eq!(env.get("CMAC_UPSCALER_SCALE").map(String::as_str), Some("0.667"));
     }
 
+    /// A level of the game's own no longer chosen in the launcher goes back to the game's
+    /// where F1's file still has what was written, and stays where F1 changed it; and of a
+    /// row named twice the later value alone is written, once (2026-12-23).
+    #[test]
+    fn a_level_no_longer_chosen_goes_back_unless_f1_changed_it() {
+        let own = tempfile::tempdir().unwrap();
+        let title = own.path().join("data").join("0000AAAA");
+        std::fs::create_dir_all(&title).unwrap();
+        let file = title.join("settings.ini");
+        std::fs::write(&file, "[picture]\n").unwrap();
+        let rows = |all: &[(&'static str, &str)]| -> Vec<ForMenu> {
+            all.iter()
+                .map(|&(key, value)| ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: "a test", file: MenuFile::Settings })
+                .collect()
+        };
+        let now = |key: &str| ini_value(&std::fs::read_to_string(&file).unwrap(), key);
+        let mut env = BTreeMap::from([(STORE_SWITCH.to_owned(), "0".to_owned())]);
+        let both = rows(&[("imposter_quality", "medium"), ("mirror_quality", "medium"), ("hair_simulation_quality", "medium"), ("imposter_quality", "ultra")]);
+        hand_to_menu(own.path(), &both, &mut env);
+        assert_eq!(now("imposter_quality").as_deref(), Some("ultra"), "the later one");
+        // Changed in F1: neither Play after it, with the row or without, writes over it.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, set_ini(&set_ini(&text, "hair_simulation_quality", "ultra"), "imposter_quality", "low")).unwrap();
+        hand_to_menu(own.path(), &both, &mut env);
+        assert_eq!(now("imposter_quality").as_deref(), Some("low"));
+        hand_to_menu(own.path(), &rows(&[("imposter_quality", "ultra")]), &mut env);
+        assert_eq!(now("mirror_quality").as_deref(), Some("default"));
+        assert_eq!(now("hair_simulation_quality").as_deref(), Some("ultra"));
+        // Chosen again: written again.
+        hand_to_menu(own.path(), &both, &mut env);
+        assert_eq!(now("mirror_quality").as_deref(), Some("medium"));
+    }
+
     #[test]
     fn the_menu_file_keeps_one_line_a_key() {
         let out = set_line("display_mode = windowed\nlanguage = en\n", "display_mode", "borderless");
@@ -3582,7 +4284,13 @@ mod tests {
                 ] {
                     assert!(!env.contains_key(gone), "{gone}");
                 }
-                assert!(!menu.iter().any(|m| m.key == "texture_detail" || m.key == "texture_quality"), "a texture setting handed to cmac");
+                // (LARP More Better's presets, 2026-12-22, set both: never below the game's own.)
+                let textures = |m: &&ForMenu| m.key == "texture_detail" || m.key == "texture_quality";
+                if super::super::more_better::of(&c).is_some() {
+                    assert!(menu.iter().filter(textures).all(|m| ["full", "default", "high", "ultra"].contains(&m.value.as_str())), "a lower texture setting");
+                } else {
+                    assert!(!menu.iter().any(|m| textures(&m)), "a texture setting handed to cmac");
+                }
                 let args: Vec<String> = command(&cmac, &c, &dir, &dir, &env).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
                 assert!(!args.iter().any(|a| a == "--stream-budget" || a == "--card-budget"), "{args:?}");
             }
@@ -3649,8 +4357,18 @@ mod tests {
             listed: 38_380_959,
             blobs: Some(61_000),
             runtime: Some((4_200_000, 1_764_000_000)),
+            inputs: None,
+            manifest: None,
         };
         assert_eq!(Mark::parse(&done.text()), Some(Mark { ..done }));
+        // 2026-12-22: the engine's answer and the manifest's identity are kept where passes
+        // ended with them; a mark without them has the text it had (the shader stage's mark
+        // is compared by its text), and they are no part of what a mark covers.
+        assert_eq!(done.text(), "cmac 16134144 1311768467463790320\ndriver 9000000 1760000000\nlisted 38380959\nhashed 1\nblobs 61000\nruntime 4200000 1764000000\n");
+        let asked = Mark { inputs: Some((7, u64::MAX)), manifest: Some((9, 10)), ..done };
+        assert_eq!(Mark::parse(&asked.text()), Some(Mark { ..asked }));
+        assert!(asked.text().ends_with("inputs 7 18446744073709551615\nmanifest 9 10\n"));
+        assert!(asked.covers(&done) && done.covers(&asked));
         // 2026-12-19: a Windows update of Direct3D 12 needs passes again;
         // a mark from before the runtime was kept is taken at its word.
         assert!(!done.covers(&Mark { runtime: Some((4_300_000, 1_766_000_000)), ..done }), "another D3D12 runtime");
@@ -3878,6 +4596,72 @@ mod tests {
         assert!(passed(&c).iter().any(|p| p == "neural_rendering=off"), "{:?}", passed(&c));
     }
 
+    /// The achievements' options (2026-12-22): handed to F1's own file where they are set in the
+    /// launcher, and followed back from F1; where they are not set, F1's are left alone.
+    #[test]
+    fn the_achievements_options_go_to_f1_and_follow_it() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let handed = |c: &Choices| cmac_env(c, &none, home.path(), Path::new("")).2.into_iter().filter(|m| m.key.starts_with("achievement_")).map(|m| (m.key, m.value, m.file)).collect::<Vec<_>>();
+        let mut c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
+        assert!(handed(&c).is_empty(), "nothing set");
+        c.extra = "MUD_NV_TRIAL=off; start.achievement_popup=0; start.achievement_notes=1; start.achievement_sound=loud".into();
+        assert_eq!(handed(&c), [("achievement_popup", "0".to_owned(), MenuFile::Menu), ("achievement_notes", "1".to_owned(), MenuFile::Menu)]);
+        // The launcher wrote those; F1 turned the pop-ups on again, and the sound off.
+        std::fs::write(own.join(MENU_MARK), "achievement_popup = 0\r\nachievement_notes = 1\r\n").unwrap();
+        std::fs::write(title.join(MenuFile::Menu.name()), "achievement_popup = 1\nachievement_notes = 1\nachievement_sound = 0\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert!(c.extra.contains("start.achievement_popup=1") && c.extra.contains("start.achievement_notes=1") && c.extra.contains("MUD_NV_TRIAL=off"), "{}", c.extra);
+        assert!(!follow_menu(&mut c, home.path()), "once");
+        assert!(!adopt(&mut c, "achievement_popup", "perhaps"));
+    }
+
+    /// DLSS 5's eight controls (2026-12-22, from vodka 10616aa): handed to
+    /// F1's rows by its own words on an RTX card, whether DLSS 5 is on or
+    /// not, and followed back from F1; none on another card.
+    #[test]
+    fn dlss_5s_controls_go_to_f1_and_follow_it() {
+        use super::super::choices::NEURAL_ROWS;
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let settings = title.join("settings.ini");
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let mut c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
+        // The defaults, DLSS 5 off: each row's first value, F1's own default.
+        let (_, _, menu) = cmac_env(&c, &none, home.path(), Path::new(""));
+        for row in &NEURAL_ROWS {
+            assert_eq!(menu.iter().find(|m| m.key == row.menu).map(|m| m.value.as_str()), Some(row.values[0]), "{}", row.menu);
+        }
+        // The launcher wrote those, F1 then changed every one: all followed.
+        let mark: String = NEURAL_ROWS.iter().map(|row| format!("{} = {}\r\n", row.menu, row.values[0])).collect();
+        std::fs::write(own.join(MENU_MARK), mark).unwrap();
+        let f1: String = NEURAL_ROWS.iter().map(|row| format!("{} = {}\r\n", row.menu, row.values[row.values.len() - 1])).collect();
+        std::fs::write(&settings, format!("[picture]\r\n{f1}")).unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.neural_more, [2, 2, 4, 4, 4, 5, 1, 2]);
+        assert_eq!(c.neural, 0, "DLSS 5 itself is not turned on by them");
+        assert!(!follow_menu(&mut c, home.path()), "once");
+        // A value F1 does not have is not followed.
+        std::fs::write(&settings, "[picture]\r\nneural_rendering_style = vivid\r\n").unwrap();
+        assert!(!follow_menu(&mut c, home.path()));
+        assert_eq!(c.neural_more[1], 2);
+        // A choice changed in the launcher goes to F1's file by F1's word.
+        c.neural_more[1] = 1;
+        let (_, _, menu) = cmac_env(&c, &none, home.path(), Path::new(""));
+        let mut env = BTreeMap::new();
+        hand_to_menu(&own, &menu, &mut env);
+        assert_eq!(ini_value(&std::fs::read_to_string(&settings).unwrap(), "neural_rendering_style").as_deref(), Some("standard"));
+        // No DLSS 5 on another card: none handed.
+        let other = Choices { maker: Maker::Other, ..c.clone() };
+        let (_, _, menu) = cmac_env(&other, &none, home.path(), Path::new(""));
+        assert!(!menu.iter().any(|m| NEURAL_ROWS.iter().any(|row| row.menu == m.key)));
+    }
+
     /// DLSS 5's runtime folders go to CMAC on an RTX card wherever they are
     /// installed, chosen or not (F1 turns it on mid-game); none on other cards.
     #[test]
@@ -4004,6 +4788,15 @@ mod tests {
         std::fs::write(&settings, "[picture]\r\nframe_generation = 3x\r\nupscaler_mode = balanced\r\nreflex = boost\r\n").unwrap();
         assert!(follow_menu(&mut c, home.path()));
         assert_eq!((c.framegen, c.framegen_times), (true, 3));
+        // 5x and 6x from F1 (2026-12-22): the launcher's, not turned back to 2x.
+        for (word, times) in [("5x", 5), ("6x", 6)] {
+            std::fs::write(&settings, format!("[picture]\r\nframe_generation = {word}\r\nupscaler_mode = balanced\r\nreflex = boost\r\n")).unwrap();
+            assert!(follow_menu(&mut c, home.path()), "{word}");
+            assert_eq!((c.framegen, c.framegen_times), (true, times), "{word}");
+            assert_eq!(written_last(&own)["frame_generation"].as_str(), word);
+        }
+        std::fs::write(&settings, "[picture]\r\nframe_generation = 3x\r\nupscaler_mode = balanced\r\nreflex = boost\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
         // A word the launcher has no choice for: left as it is.
         std::fs::write(&settings, "[picture]\r\nframe_generation = 3x\r\nupscaler_mode = balanced\r\nreflex = sometimes\r\n").unwrap();
         assert!(!follow_menu(&mut c, home.path()));
@@ -4019,6 +4812,264 @@ mod tests {
         std::fs::write(&settings, "[picture]\r\nupscaler = fsr\r\nupscaler_mode = performance\r\n").unwrap();
         assert!(follow_menu(&mut c, home.path()));
         assert_eq!((c.fsr, c.dlss), (3, false));
+    }
+
+    /// Launcher choices on an RTX card with nothing in the Extra settings but the
+    /// ordinary launch.
+    fn plain_rtx() -> Choices {
+        Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() }
+    }
+
+    fn graphics_at(key: &str) -> usize {
+        GRAPHICS.iter().position(|g| g.0 == key).unwrap()
+    }
+
+    /// Beer RR (2026-12-22, LARP More Better v0.8.1): on, the default, no switch of
+    /// its goes to CMAC and no line to its files; off, the switch where there is no
+    /// title folder yet, else F1's line; another word typed by hand goes on as it is.
+    #[test]
+    fn beer_rr_reaches_cmac_only_when_it_is_off() {
+        use super::super::more_better;
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let mut c = plain_rtx();
+        let run = |c: &Choices| {
+            let (mut env, _, menu) = cmac_env(c, &none, home.path(), Path::new(""));
+            hand_to_menu(&own, &menu, &mut env);
+            env
+        };
+        assert!(more_better::beer_row_on(&c));
+        assert!(run(&c).keys().all(|k| !k.starts_with("CMAC_RR_RAW")));
+        more_better::set_beer_row(&mut c, false);
+        assert_eq!(run(&c).get("CMAC_RR_RAW").map(String::as_str), Some("0"), "no title folder yet");
+        std::fs::create_dir_all(&title).unwrap();
+        std::fs::write(title.join("settings.ini"), "[picture]\r\n").unwrap();
+        let line = title.join(MenuFile::Menu.name());
+        std::fs::write(&line, "vsync = 1\n").unwrap();
+        more_better::set_beer_row(&mut c, true);
+        run(&c);
+        assert!(!std::fs::read_to_string(&line).unwrap().contains("rr_raw"));
+        more_better::set_beer_row(&mut c, false);
+        assert!(run(&c).keys().all(|k| !k.starts_with("CMAC_RR_RAW")), "F1's file has it");
+        assert!(std::fs::read_to_string(&line).unwrap().contains("rr_raw = 0\n"));
+        // Turned on in F1: no line any more, and the launcher follows.
+        let without = without_key(&std::fs::read_to_string(&line).unwrap(), "rr_raw").unwrap();
+        std::fs::write(&line, without).unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert!(more_better::beer_row_on(&c));
+        // And off in F1.
+        std::fs::write(&line, "vsync = 1\nrr_raw = 0\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()) && !more_better::beer_row_on(&c));
+        // The other words are for tests: typed, they go on.
+        c.extra = "CMAC_RR_RAW=arm; CMAC_RR_RAW_TITLE=hooks".into();
+        let env = run(&c);
+        assert_eq!((env["CMAC_RR_RAW"].as_str(), env["CMAC_RR_RAW_TITLE"].as_str()), ("arm", "hooks"));
+        assert!(!std::fs::read_to_string(&line).unwrap().contains("rr_raw"));
+    }
+
+    /// Each of LARP More Better's presets goes to F1's files whole, each row
+    /// once: its levels, every other at the game's own, but for what CMAC's
+    /// launcher itself hands over where the preset says nothing of it (the fix for
+    /// blocky sun shadows). CMAC's own four hand over what they did.
+    #[test]
+    fn a_more_better_preset_is_handed_over_whole() {
+        use super::super::more_better;
+        let home = tempfile::tempdir().unwrap();
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        for preset in mudskipper_menu::lmb_presets::ALL {
+            let mut c = plain_rtx();
+            more_better::choose(&mut c, graphics_at(preset.key));
+            let (env, _, menu) = cmac_env(&c, &none, home.path(), Path::new(""));
+            let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.as_str());
+            for m in &menu {
+                assert_eq!(menu.iter().filter(|o| o.key == m.key).count(), 1, "{}: {} twice", preset.key, m.key);
+            }
+            assert_eq!(value("graphics_preset"), Some(preset.key));
+            for (key, level) in preset.all_levels() {
+                assert_eq!(value(key), Some(level), "{}: {key}", preset.key);
+            }
+            for f in experimental::ALL {
+                assert!(value(f.key).is_some(), "{}: {} says nothing", preset.key, f.key);
+            }
+            // The clamp (2026-12-22, `lmb_presets::KEPT_LOW`): no preset names the two rows of
+            // cmac's fix for blocky sun shadows, so on an NVIDIA RTX card the fix stays under all
+            // five, the source's PS5 Pro (2 and high) and High-End PC (3 and ultra) too.
+            for (key, fix) in SUN_SHADOW_FIX {
+                assert_eq!(value(key), Some(fix), "{}: {key}", preset.key);
+                assert!(preset.all_levels().iter().all(|l| l.0 != key), "{} names {key}", preset.key);
+            }
+            // A card the fix is not handed to: the game's own (or no line), never raised.
+            let mut other = Choices { maker: Maker::Other, ..plain_rtx() };
+            more_better::choose(&mut other, graphics_at(preset.key));
+            let (_, _, others) = cmac_env(&other, &none, home.path(), Path::new(""));
+            for (key, _) in SUN_SHADOW_FIX {
+                let handed = others.iter().find(|m| m.key == key).map(|m| m.value.as_str());
+                assert!(matches!(handed, None | Some("default")), "{}: {key} is {handed:?} on another card", preset.key);
+            }
+            assert_eq!(value("mirror_quality"), Some(preset.levels.iter().find(|l| l.0 == "mirror_quality").map_or("default", |l| l.1)));
+            assert_eq!(value("upscaler_mode"), Some(preset.upscaler_mode), "{}", preset.key);
+            assert_eq!(value("reflex"), Some(if preset.boost { "boost" } else { "on" }));
+            assert_eq!((value("rain_fix"), env.get("CMAC_WEATHER_FIX").map(String::as_str)), (Some("on"), Some("1")));
+            assert_eq!(value("rr_raw"), Some(""), "{}: on by default", preset.key);
+            assert_eq!(env.get("CMAC_RT_QUALITY").map(String::as_str), preset.ray_reconstruction.then_some("crisp"));
+            assert_eq!(value("stream_budget"), Some(preset.stream_budget.unwrap_or("")));
+            // A level chosen by hand in Settings goes before the preset's.
+            c.extra.push_str("; ini.reflection_quality=low");
+            let (_, _, menu) = cmac_env(&c, &none, home.path(), Path::new(""));
+            let of: Vec<&str> = menu.iter().filter(|m| m.key == "reflection_quality").map(|m| m.value.as_str()).collect();
+            assert_eq!(of, ["low"], "{}", preset.key);
+        }
+        for own in 0..mudskipper_menu::lmb_presets::FIRST {
+            let c = Choices { graphics: own, ..plain_rtx() };
+            let (_, _, menu) = cmac_env(&c, &none, home.path(), Path::new(""));
+            assert!(!menu.iter().any(|m| m.key == "mirror_quality" || m.key == "bvh_quality" || m.key == "rt_quality"), "{own}");
+        }
+    }
+
+    /// A preset left in the launcher: F1's files hold what they held before it,
+    /// but for a row changed in F1 since.
+    #[test]
+    fn a_more_better_preset_left_gives_back_what_f1_held() {
+        use super::super::more_better;
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let (settings, line) = (title.join("settings.ini"), title.join(MenuFile::Menu.name()));
+        std::fs::write(&settings, "[picture]\r\nmirror_quality = low\r\ntree_quality = high\r\nmotion_blur = off\r\n").unwrap();
+        std::fs::write(&line, "dlss_preset = K\nvsync = 1\n").unwrap();
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let run = |c: &Choices| {
+            let (mut env, _, menu) = cmac_env(c, &none, home.path(), Path::new(""));
+            hand_to_menu(&own, &menu, &mut env);
+        };
+        let f1 = |file: &Path, key: &str| ini_value(&std::fs::read_to_string(file).unwrap(), key);
+        // (Ray tracing off: the level hands nothing of its own.)
+        let mut c = Choices { ray_tracing: false, rt_level: 0, ..plain_rtx() };
+        run(&c);
+        assert_eq!(f1(&settings, "mirror_quality").as_deref(), Some("low"));
+        more_better::choose(&mut c, graphics_at("high_end_pc"));
+        run(&c);
+        // (The clamp, 2026-12-22: F1's file keeps cmac's fix under the two that would raise it.)
+        for (key, value) in SUN_SHADOW_FIX {
+            assert_eq!(f1(&settings, key).as_deref(), Some(value), "{key}: under High-End PC");
+        }
+        more_better::choose(&mut c, graphics_at("ps5_pro"));
+        run(&c);
+        for (key, value) in SUN_SHADOW_FIX {
+            assert_eq!(f1(&settings, key).as_deref(), Some(value), "{key}: under PS5 Pro");
+        }
+        assert_eq!((f1(&settings, "mirror_quality").as_deref(), f1(&settings, "bvh_quality").as_deref()), (Some("high"), Some("ultra")));
+        assert_eq!((f1(&settings, "texture_distance_all").as_deref(), f1(&settings, "motion_blur").as_deref()), (Some("default"), Some("off")));
+        assert_eq!((f1(&line, "rr_raw"), f1(&line, "dlss_preset"), f1(&line, "vsync").as_deref()), (None, None, Some("1")));
+        assert!(f1(&line, PRESET_BEFORE).is_some_and(|v| v.contains("mirror_quality:low") && v.contains("+dlss_preset:K")));
+        // F1 changes one of its rows; the launcher leaves it so at the next start.
+        std::fs::write(&settings, set_ini(&std::fs::read_to_string(&settings).unwrap(), "reflection_quality", "low")).unwrap();
+        run(&c);
+        assert_eq!(f1(&settings, "reflection_quality").as_deref(), Some("low"));
+        more_better::choose(&mut c, super::super::choices::CONSOLE_GRAPHICS);
+        run(&c);
+        for (key, value) in [("mirror_quality", "low"), ("bvh_quality", "default"), ("reflection_quality", "low"), ("motion_blur", "off"), ("graphics_preset", "console"), ("rt_dynamic_shadows", "default"), ("rain_fix", "default")] {
+            assert_eq!(f1(&settings, key).as_deref(), Some(value), "{key}");
+        }
+        for (key, value) in SUN_SHADOW_FIX {
+            assert_eq!(f1(&settings, key).as_deref(), Some(value), "{key}: the fix is back");
+        }
+        assert_eq!((f1(&line, "rr_raw"), f1(&line, "dlss_preset").as_deref(), f1(&line, PRESET_BEFORE)), (None, Some("K"), None));
+        assert!(!written_last(&own).contains_key("bvh_quality"), "written anew when one is chosen again");
+    }
+
+    /// One of them chosen in F1, and left there again: the launcher follows, a row
+    /// changed in F1 after it is not written over, and what the launcher had
+    /// before is there again.
+    #[test]
+    fn a_more_better_preset_chosen_in_f1_is_followed() {
+        use super::super::more_better;
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let (settings, line) = (title.join("settings.ini"), title.join(MenuFile::Menu.name()));
+        std::fs::write(&settings, "[picture]\r\n").unwrap();
+        std::fs::write(&line, "vsync = 1\n").unwrap();
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let run = |c: &Choices| {
+            let (mut env, _, menu) = cmac_env(c, &none, home.path(), Path::new(""));
+            hand_to_menu(&own, &menu, &mut env);
+        };
+        let change = |pairs: &[(&str, &str)]| {
+            let text = pairs.iter().fold(std::fs::read_to_string(&settings).unwrap(), |text, (k, v)| set_ini(&text, k, v));
+            std::fs::write(&settings, text).unwrap();
+        };
+        let first = Choices { fsr: 1, framegen: false, reflex: 1, ray_tracing: true, rt_level: 1, ..plain_rtx() };
+        let mut c = first.clone();
+        run(&c);
+        assert!(!follow_menu(&mut c, home.path()), "nothing changed in F1");
+        // As F1 puts PS5 Pro in, and one level changed by the player after it.
+        change(&[("graphics_preset", "ps5_pro"), ("upscaler_mode", "balanced"), ("reflex", "boost"), ("frame_generation", "2x"), ("bvh_quality", "ultra"), ("reflection_quality", "low"), ("ray_reconstruction", "on")]);
+        std::fs::write(&line, "ray_tracing = 1\nrt_quality = crisp\nvsync = 1\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!((GRAPHICS[c.graphics].0, c.fsr, c.framegen, c.reflex, c.rt_level), ("ps5_pro", 2, true, 2, 1));
+        assert!(more_better::ray_reconstruction_on(&c) && more_better::beer_row_on(&c));
+        assert_eq!(typed(&c.extra).get("CMAC_RT_QUALITY").map(String::as_str), Some("crisp"));
+        run(&c);
+        let held = std::fs::read_to_string(&settings).unwrap();
+        assert_eq!(ini_value(&held, "reflection_quality").as_deref(), Some("low"), "the player's own stays");
+        assert_eq!(ini_value(&held, "bvh_quality").as_deref(), Some("ultra"));
+        // Beer RR alone turned off in F1.
+        std::fs::write(&line, "ray_tracing = 1\nrr_raw = 0\nvsync = 1\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert!(!more_better::beer_row_on(&c) && GRAPHICS[c.graphics].0 == "ps5_pro");
+        // Back to the game's own there, with what F1 held before it.
+        change(&[("graphics_preset", "default"), ("upscaler_mode", "quality"), ("reflex", "on"), ("frame_generation", "off"), ("bvh_quality", "default"), ("ray_reconstruction", "off")]);
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!((c.graphics, c.fsr, c.framegen, c.reflex, c.rt_level), (super::super::choices::CONSOLE_GRAPHICS, 1, false, 1, 1));
+        assert!(!more_better::ray_reconstruction_on(&c) && !typed(&c.extra).contains_key("CMAC_RT_QUALITY"));
+        assert!(c.before_preset.is_empty());
+        run(&c);
+        assert_eq!(ini_value(&std::fs::read_to_string(&settings).unwrap(), "bvh_quality").as_deref(), Some("default"));
+    }
+
+    /// The shader translator (2026-12-22, `cmac-gpu`'s `lmb081.rs`): chosen in Settings it
+    /// takes the default mode's place in the environment and shows in F1; chosen or left in
+    /// F1, the launcher follows; the two have preparation marks of their own.
+    #[test]
+    fn the_shader_translator_goes_to_the_engine_and_follows_f1() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let cmac = Cmac { exe: home.path().join("cmac.exe"), shaders: home.path().join("shaders") };
+        let mut c = Choices { maker: Maker::NvidiaRtx, extra: "CMAC_VSYNC=1".into(), ..Choices::default() };
+        let given = |c: &Choices| {
+            let (env, _, menu) = cmac_env(c, &cmac, home.path(), home.path());
+            let row = menu.iter().find(|m| m.key == "shader_translator").map(|m| m.value.clone());
+            (env.get(TRANSLATOR).cloned(), row)
+        };
+        assert_eq!(given(&c).1.as_deref(), Some("standard"));
+        assert_ne!(given(&c).0.as_deref(), Some(LMB_TRANSLATOR));
+        let usual = preparation::stamp(&c, true);
+        // From F1.
+        std::fs::write(own.join(MENU_MARK), "shader_translator = standard\r\n").unwrap();
+        std::fs::write(title.join("settings.ini"), "[picture]\r\n").unwrap();
+        std::fs::write(title.join("menu_style.ini"), "shader_translator = lmb081\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.extra, "CMAC_VSYNC=1; CMAC_SHADER_TRANSLATOR=lmb081");
+        assert_eq!(given(&c), (Some(LMB_TRANSLATOR.to_owned()), Some(LMB_TRANSLATOR.to_owned())));
+        assert_ne!(preparation::stamp(&c, true), usual);
+        // Back in F1, which keeps the usual one by its name too.
+        std::fs::write(title.join("menu_style.ini"), "shader_translator = standard\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.extra, "CMAC_VSYNC=1");
+        assert_eq!(preparation::stamp(&c, true), usual);
+        // Another typed by hand is not F1's to take out.
+        let mut typed_one = Choices { extra: "CMAC_SHADER_TRANSLATOR=cmac".into(), ..c.clone() };
+        assert!(adopt(&mut typed_one, "shader_translator", "standard"));
+        assert_eq!(typed_one.extra, "CMAC_SHADER_TRANSLATOR=cmac");
+        // No other card has it.
+        assert_eq!(given(&Choices { maker: Maker::Other, ..c }).1, None);
     }
 
     /// Cmac's fix for blocky sun shadows goes to its settings file on an
@@ -4078,6 +5129,79 @@ mod tests {
         assert_eq!(pipelines_to_go(0, 0), (60_000, 60_000), "a first start's discovery");
     }
 
+    /// 2026-12-22: a profile that differs from the manifest's only in
+    /// settings no pipeline follows from takes that profile's mark for its
+    /// own ([`twin_mark`]) and runs no pass; anything a pipeline follows
+    /// from, and there is no twin.
+    #[test]
+    fn a_profile_of_the_same_pipelines_takes_the_manifests_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipelines = tmp.path();
+        let (a, b) = ("preloaded-by-launcher.txt-0-0123456789abcdef0123-", "preloaded-by-launcher.txt-0-fedcba98765432100000-");
+        assert_eq!(mark_parts(a), Some(("0", "0123456789abcdef0123", "")));
+        assert_eq!(
+            mark_parts("preloaded-by-launcher.txt-1-0123456789abcdef0123-dark_edges-heat_haze"),
+            Some(("1", "0123456789abcdef0123", "dark_edges-heat_haze"))
+        );
+        assert_eq!(mark_parts("preloaded-by-launcher.txt-0-aaaa-"), None, "not a digest");
+        assert_eq!(mark_parts("..\\preloaded-by-launcher.txt-0-0123456789abcdef0123-"), None, "not a mark's name");
+        // The engine's line, among what else it says.
+        assert_eq!(inputs_said("INFO cmac: identity\nPROGRESS inputs 7 18446744073709551615\n"), Some((7, u64::MAX)));
+        assert_eq!(inputs_said("PROGRESS inputs 7\n"), None);
+        assert_eq!(inputs_said("PROGRESS inputs 7 8 9\n"), None);
+        assert_eq!(inputs_said("not executing (pass --execute to start the title)\n"), None, "an engine before the stage");
+        // The manifest's identity, from the blob folder written last.
+        assert_eq!(manifest_identity(pipelines), None, "no blob folder");
+        let scoped = pipelines.join("blobs-windows-v1-0123abcd-0000000000000001-plain");
+        std::fs::create_dir_all(&scoped).unwrap();
+        assert_eq!(manifest_identity(pipelines), None, "no manifest");
+        let write_manifest = |identity: u8| {
+            let mut bytes = b"VICMAN01".to_vec();
+            bytes.extend([identity; 32]);
+            bytes.extend([0u8; 32]);
+            std::fs::write(scoped.join("warm-manifest-v1.bin"), bytes).unwrap();
+        };
+        write_manifest(3);
+        let three = u64::from_le_bytes([3; 8]);
+        assert_eq!(manifest_identity(pipelines), Some((three, three)));
+        std::fs::write(scoped.join("warm-manifest-v1.bin"), b"VICMAN02 another kind's file, long enough").unwrap();
+        assert_eq!(manifest_identity(pipelines), None, "another kind's file");
+        write_manifest(3);
+        // Profile A's passes ended and its game ran; then profile B is played.
+        let done = Mark {
+            cmac: (16_134_144, 0x1234_5678_9abc_def0),
+            hashed: true,
+            driver: (9_000_000, 1_760_000_000),
+            listed: 38_380_959,
+            blobs: Some(61_000),
+            runtime: Some((4_200_000, 1_764_000_000)),
+            inputs: Some((7, 8)),
+            manifest: Some((three, three)),
+        };
+        let now = Mark { inputs: None, manifest: None, ..done };
+        std::fs::write(pipelines.join(a), done.text()).unwrap();
+        assert_eq!(twin_mark(pipelines, b, &now, (7, 8)), None, "whose the manifest is, is not known");
+        manifest_now_for(pipelines, a);
+        assert_eq!(twin_mark(pipelines, b, &now, (7, 8)), Some(Mark { ..done }));
+        // Anything a pipeline follows from, and the passes run as before.
+        assert_eq!(twin_mark(pipelines, b, &now, (7, 9)), None, "another answer of the engine's");
+        let mode = "preloaded-by-launcher.txt-1-fedcba98765432100000-";
+        assert_eq!(twin_mark(pipelines, mode, &now, (7, 8)), None, "another preparation mode");
+        let effect = "preloaded-by-launcher.txt-0-fedcba98765432100000-heat_haze";
+        assert_eq!(twin_mark(pipelines, effect, &now, (7, 8)), None, "another screen effect left out");
+        assert_eq!(twin_mark(pipelines, b, &Mark { cmac: (16_134_144, 0x1111), ..now }, (7, 8)), None, "another cmac");
+        assert_eq!(twin_mark(pipelines, b, &Mark { driver: (9_100_000, 1_766_000_000), ..now }, (7, 8)), None, "another driver");
+        let runtime = Mark { runtime: Some((4_300_000, 1_766_000_000)), ..now };
+        assert_eq!(twin_mark(pipelines, b, &runtime, (7, 8)), None, "another D3D12 runtime");
+        assert_eq!(twin_mark(pipelines, b, &Mark { blobs: Some(12), ..now }, (7, 8)), None, "the blobs cleared");
+        write_manifest(4);
+        assert_eq!(twin_mark(pipelines, b, &now, (7, 8)), None, "the manifest written anew since");
+        write_manifest(3);
+        assert_eq!(twin_mark(pipelines, b, &now, (7, 8)), Some(Mark { ..done }));
+        std::fs::write(pipelines.join(a), now.text()).unwrap();
+        assert_eq!(twin_mark(pipelines, b, &now, (7, 8)), None, "a mark from before the engine was asked");
+    }
+
     /// 2026-12-19: a prepared start makes nothing beside the game; only an
     /// explicit Play now does, and the held start screen is kept.
     #[test]
@@ -4121,7 +5245,7 @@ mod tests {
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
         let (line, then) = off_nvidia_line();
-        assert!(line.contains("not NVIDIA RTX") && then.contains("MUD_ENGINE=mudskipper"));
+        assert!(line.contains("neither NVIDIA RTX nor AMD") && then.contains("FSR"));
     }
 
     /// 2026-12-22. The PS5 Pro's levels reach cmac's settings file on an AMD card as on

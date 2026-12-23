@@ -43,8 +43,14 @@ mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
+mod output_budget;
 mod pieces;
 mod recommend;
+// The title's software occlusion test in Rust with AVX-512 (`CMAC_OCCLUSION_AVX512`; from LARP More Better
+// v0.8.1, 82a3657, GPL-3.0-or-later, `larp-recomp`; 2026-12-22).
+mod recomp;
+// More room for the title's draw-record pool, and its end caught (from vodka 15449c1, #3802; 2026-12-22).
+mod record_room;
 mod run;
 /// No warm or compile process beside a play run (the master plan's S1.3c,
 /// 2026-12-06; it only logs a clash unless `CMAC_RUN_GUARD=1`).
@@ -53,13 +59,28 @@ mod run_guard;
 mod shader;
 mod startup_report;
 mod subrender;
+// Small patches of the title's own processor work (LARP More Better v0.8.1; 2026-12-22).
+mod title_opt;
+// The title's own lock, job queue and frame heap without their hot spots (the same source).
+mod spinfix;
+// The title's job workers sleep and wake by the layer (the same source; CMAC_JOB_FUTEX).
+mod jobsleep;
+// The structure pool of ray tracing structure quality ultra+ (the same source).
+mod structure_pool;
+// Tree quality high and ultra without missing trees (the same source).
+mod tree_quality;
 // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the cmac tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
 #[cfg(windows)]
 mod tdr_cmd;
+mod title_guards;
 mod translate;
 // VI-Ultrawide's edits, asked for and written (CMAC_ULTRAWIDE; from vodka
 // 0e0b3ca and e414efc, 2026-12-10).
 mod ultrawide;
+// The vehicles' buffer pool: its list walks capped, and its three detours one at a time (LARP More
+// Better v0.8.1, 82a3657, GPL-3.0-or-later, `apps/larp/src/vehfree.rs` and `vehlock.rs`; 2026-12-22).
+mod vehfree;
+mod vehlock;
 mod ziplogs;
 
 use std::path::{Path, PathBuf};
@@ -291,17 +312,21 @@ enum Console {
 }
 
 const MAX_BUDGET_MB: u64 = 1_048_576;
+/// The least budget taken (2026-12-22, vodka v0.9.0's f12599c, #2557,
+/// skuza-oss/vodka, GPL-3.0-or-later): 8 for 8 GB was taken as 8 MB, with
+/// which no texture stays on the card. (A saved one below it counts as none:
+/// `run::menu_choices`.)
+const MIN_BUDGET_MB: u64 = 512;
 
 fn parse_budget_mb(value: &str) -> Result<u64, String> {
-    let mb = value
-        .parse::<u64>()
-        .map_err(|_| format!("budget must be a positive integer in MB (1..={MAX_BUDGET_MB})"))?;
-    if (1..=MAX_BUDGET_MB).contains(&mb) {
-        Ok(mb)
-    } else {
-        Err(format!(
-            "budget must be a positive integer in MB (1..={MAX_BUDGET_MB})"
-        ))
+    let range = format!("{MIN_BUDGET_MB} to {MAX_BUDGET_MB}");
+    let mb = value.parse::<u64>().map_err(|_| format!("a budget is a whole number of MB ({range})"))?;
+    match mb {
+        MIN_BUDGET_MB..=MAX_BUDGET_MB => Ok(mb),
+        1..MIN_BUDGET_MB => {
+            Err(format!("a budget is in MB, {MIN_BUDGET_MB} at the least: {mb} GB are {} MB", mb * 1024))
+        }
+        _ => Err(format!("a budget is a whole number of MB ({range})")),
     }
 }
 
@@ -381,6 +406,10 @@ fn main() -> Result<()> {
             // there, with the end of the title's slots that follows from it.
             if let Some(n) = view_limit_from_env(std::env::var("CMAC_VIEW_LIMIT").ok().as_deref()) {
                 cmac_hle::translate_as_host(n);
+            }
+            // It runs the driver's compiler: a crash there says where (vodka v0.9.0, 2026-12-22).
+            if pipelines {
+                cmac_loader::report_unhandled_crashes();
             }
             translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
         }
@@ -504,7 +533,10 @@ mod tests {
 
     #[test]
     fn budget_parser_accepts_positive_values_without_shift_overflow() {
-        assert_eq!(parse_budget_mb("1").unwrap(), 1);
+        assert_eq!(parse_budget_mb("512").unwrap(), 512);
+        // Gigabytes typed for megabytes are told as such (2026-12-22).
+        assert!(parse_budget_mb("8").unwrap_err().contains("8192 MB"));
+        assert!(parse_budget_mb("511").is_err());
         assert_eq!(parse_budget_mb("1048576").unwrap(), 1_048_576);
         assert!(parse_budget_mb("0").is_err());
         assert!(parse_budget_mb("1048577").is_err());
@@ -514,7 +546,7 @@ mod tests {
     #[test]
     fn run_budgets_reject_zero_and_values_above_one_tib() {
         for option in ["--stream-budget", "--card-budget"] {
-            for value in ["0", "1048577"] {
+            for value in ["0", "8", "1048577"] {
                 let parsed = Cli::try_parse_from(["cmac", "run", "game.exe", option, value]);
                 assert!(parsed.is_err(), "{option} {value} should be rejected");
             }
@@ -526,7 +558,7 @@ mod tests {
             "--stream-budget",
             "1048576",
             "--card-budget",
-            "1"
+            "512"
         ])
         .is_ok());
     }
@@ -777,7 +809,7 @@ fn show_config() -> Result<()> {
     let title_paths = cfg
         .game_dir
         .as_deref()
-        .and_then(|dir| std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok())
+        .and_then(cmac_hle::runtime::manifest)
         .and_then(|manifest| title_profile_paths(&cfg.data_dir, &manifest));
     if let Some((title_id, profile, saves, storage)) = title_paths {
         println!("title_id    : {title_id:08X}");
@@ -793,7 +825,7 @@ fn show_config() -> Result<()> {
     // shown without making it. Its settings file is the title's, named by
     // the game folder's manifest.
     let settings = cfg.game_dir.as_deref().and_then(|game| {
-        let manifest = std::fs::read_to_string(game.join("MicrosoftGame.config")).ok()?;
+        let manifest = cmac_hle::runtime::manifest(game)?;
         let title = cmac_hle::runtime::Title::from_manifest(&manifest);
         Some(cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini"))
     });

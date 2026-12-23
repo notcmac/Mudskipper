@@ -70,6 +70,18 @@ const AUX: &[&str] = &[
 // 2026-12-17. The sources of the later switches (`cmac_shader::LATER_SWITCHES`): in a key only
 // while one of them is on (`cmac_shader::later_key`).
 const LATER: &[&str] = &["emit/lower/promote.rs", "emit/bitcode/opt/mesh_fold.rs"];
+// 2026-12-22. The sources of the sibling translations (`cmac_shader::sibling_sources`): in a
+// sibling's key only.
+const SIBLINGS: &[&str] = &[
+    "emit/by_hash/rr_raw.rs",
+    "emit/lower/rr_raw.rs",
+    "emit/by_hash/full_res.rs",
+    "emit/by_hash/full_res_code.rs",
+    "emit/by_hash/local_wave_body.rs",
+    "emit/lower/local_wave_body.rs",
+    "emit/by_hash/wide_tiles.rs",
+    "emit/by_hash/wide_tile_rules.rs",
+];
 // 2026-12-22. The AMD card's second try with 32-lane forms (`cmac_shader::amd_sources`): in a key only
 // while it is armed (`cmac_shader::emit::wave32_retry_key`).
 const AMD: &[&str] = &["emit/wave32_retry.rs"];
@@ -84,6 +96,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     let scoped = cmac_shader::scoped_sources();
     let aux = cmac_shader::aux_sources();
     let later = cmac_shader::later_sources();
+    let siblings = cmac_shader::sibling_sources();
     let amd = cmac_shader::amd_sources();
     let mut code = 0;
     let mut missing = Vec::new();
@@ -98,6 +111,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
         let in_scoped = scoped.iter().any(|s| *s == text);
         let in_aux = aux.iter().any(|s| *s == text);
         let in_later = later.iter().any(|s| *s == text);
+        let in_siblings = siblings.iter().any(|s| *s == text);
         let in_amd = amd.iter().any(|s| *s == text);
         if text.starts_with(DATA_ENTRIES) {
             assert!(
@@ -105,7 +119,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 "{name}: data entries outside `emit/by_hash/` and `emit/sites/table.rs`"
             );
             assert!(
-                !in_core && !in_scoped && !in_aux && !in_later && !in_amd,
+                !in_core && !in_scoped && !in_aux && !in_later && !in_siblings && !in_amd,
                 "{name}: data entries are not the translator's sources"
             );
         } else {
@@ -120,7 +134,12 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 );
             }
             code += 1;
-            let count = usize::from(in_core) + usize::from(in_scoped) + usize::from(in_aux) + usize::from(in_later) + usize::from(in_amd);
+            let count = usize::from(in_core)
+                + usize::from(in_scoped)
+                + usize::from(in_aux)
+                + usize::from(in_later)
+                + usize::from(in_siblings)
+                + usize::from(in_amd);
             assert!(
                 count <= 1,
                 "{name}: listed across multiple source buckets ({in_core}/{in_scoped}/{in_aux})"
@@ -128,7 +147,9 @@ fn sources_holds_every_source_but_the_data_entries_once() {
             if count == 0 {
                 missing.push(name.clone());
             }
-            if AMD.contains(&name.as_str()) {
+            if SIBLINGS.contains(&name.as_str()) {
+                assert!(in_siblings, "{name}: expected in `sibling_sources`");
+            } else if AMD.contains(&name.as_str()) {
                 assert!(in_amd, "{name}: expected in `amd_sources`");
             } else if LATER.contains(&name.as_str()) {
                 assert!(in_later, "{name}: expected in `later_sources`");
@@ -147,7 +168,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     );
     assert_eq!(
         code,
-        core.len() + scoped.len() + aux.len() + later.len() + amd.len(),
+        core.len() + scoped.len() + aux.len() + later.len() + siblings.len() + amd.len(),
         "`cmac_shader` source lists hold an entry twice"
     );
 }

@@ -20,6 +20,9 @@ use mudskipper_menu::side::{Ask, OPTION_BUTTON, SideLine, SideView, SideWords, p
 use mudskipper_menu::view::Control;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
+mod more;
+pub(super) use more::{hint, keys, shown_keys};
+
 /// Where the cursor is in the menu.
 #[derive(Default)]
 pub(super) struct Place {
@@ -54,6 +57,8 @@ pub(super) struct Place {
     /// The digits typed so far into the custom frame-rate cap's row while
     /// Enter opened it for typing (2026-12-12, [`Item::TypedCap`]).
     pub(super) typing: Option<String>,
+    /// The search, the changes that can be taken back, the groups opened at once (2026-12-22).
+    more: more::More,
     /// The Cheats tab's hour and vehicle picked.
     hour: u8,
     /// The vehicle picked: its index in the game's vehicle list (2026-12-09).
@@ -89,7 +94,10 @@ const CHEAT_SECTIONS: [(&str, &[usize]); 4] = [
 /// by both engines' catalog), in Mudskipper's Tools tab's order.
 // (`addons` since 2026-12-19: the add-on data packs mounted for this run,
 // `crate::modules::addon_data`; shown, and pressed to list them in the log.)
-const TOOL_ROWS: [&str; 5] = ["counters", "vram", "recording", "pipelines", "addons"];
+// (`achievements` since 2026-12-22: it opens their page, `super::sheet::awards`; it stands at the top of
+// the Picture page, not in the Tools part.)
+const TOOL_ROWS: [&str; 6] = ["counters", "vram", "recording", "pipelines", "addons", ACHIEVEMENTS];
+const ACHIEVEMENTS: &str = "achievements";
 
 /// The Tools tab's sections from Mudskipper's (indices into [`TOOL_ROWS`]),
 /// before the tab's own rows.
@@ -110,6 +118,7 @@ fn tool_button(i: usize) -> String {
             0 => t("menu.tool.addons.none").to_owned(),
             n => cmac_core::i18n::format("menu.tool.addons.count", &[&n]),
         },
+        ACHIEVEMENTS => super::sheet::awards::summary(),
         key => cmac_core::i18n::text(match key {
             "counters" => "menu.tool.counters.button",
             "vram" => "menu.tool.vram.button",
@@ -134,6 +143,10 @@ fn press_tool(i: usize) -> Option<String> {
     let done = match TOOL_ROWS[i] {
         "recording" => {
             cmac_gpu::overlay::record::toggle();
+            return None;
+        }
+        ACHIEVEMENTS => {
+            super::sheet::awards::open(None);
             return None;
         }
         "counters" => cmac_gpu::menutools::log_counters(),
@@ -168,7 +181,6 @@ fn cheat_of(s: &State, i: usize) -> Cheat {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Opt(usize),
-    Style,
     Console,
     See,
     /// The size of the new look's text.
@@ -186,6 +198,8 @@ pub(super) enum Item {
     Recommend,
     /// Starts the game again (two presses).
     Restart,
+    /// Ends the game (two presses; 2026-12-22, LARP More Better v0.8.1's "Exit Game").
+    Exit,
     /// A cheat of the Cheats tab (an index into [`CHEAT_ROWS`]).
     Cheat(usize),
     /// A button of the Tools tab, Mudskipper's (an index into [`TOOL_ROWS`];
@@ -306,7 +320,7 @@ const UNTESTED_TABS: [rows::Tab; 5] = [rows::Tab::Quality, rows::Tab::Shadows, r
 fn performance_shown(s: &State) -> bool {
     // 2026-12-18: look up the group in the current layout so reordering
     // pages cannot start or stop stats collection on another page.
-    s.menu.look.open.get(s.menu.look.page) == Some(&Some(super::perftab::NAME))
+    more::is_open(s, s.menu.look.page, super::perftab::NAME)
         && PAGES.get(s.menu.look.page).is_some_and(|p| p.tabs.contains(&rows::Tab::Performance))
 }
 
@@ -372,22 +386,12 @@ pub(super) fn on_performance(s: &State) -> bool {
 /// wheel inversion, and the vehicle camera's auto-center with its hook, go
 /// through the live controls store at once (upstream #4570, release/v1.3.1
 /// rc.4, taken 2026-12-10).
+///
+/// By the start rows' one rule since 2026-12-22 (`extra::live_now`, the F1
+/// plan's step 4): this kept a list of its own, which had VSync as changed at
+/// once where the other had it wait. A key that is no start row waits.
 fn waits_for_restart(key: &str) -> bool {
-    !(matches!(
-        key,
-        "display_mode"
-            | "graphics_preset"
-            | "ds_trigger_strength"
-            | "ds_lightbar"
-            | "haptics_gain"
-            | "sensitivity"
-            | "invert_y"
-            | "wheel_invert"
-            // (VSync is read at every present: vodka 9ce1d88, 2026-12-10.)
-            | "vsync"
-    ) || key.starts_with("panel_")
-        || (key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
-        || (key == "vehicle_auto_center" && crate::vehicle::auto_center_hook_active()))
+    super::extra::start(key).is_none_or(|i| !super::extra::live_now(&super::extra::STARTS[i]))
 }
 
 /// Whether a row is shown: not one the menu no longer shows (the shared
@@ -434,7 +438,8 @@ fn shown_key(key: &str) -> bool {
                 std::env::var_os("CMAC_MFG_UNLOCKER").is_some() || cmac_gpu::streamline::mfg_unlocker_path().is_some(),
                 std::env::var_os("CMAC_DLSS_INT8").is_some()
                     || cmac_gpu::streamline::dlss_int8_dir().is_some_and(|d| cmac_gpu::streamline::dlss_int8_present(&d)),
-                cmac_gpu::framewarp::latewarp_dll_path().is_some(),
+                // (Without the file More Better's own warp stands in, 2026-12-22.)
+                cmac_gpu::framewarp::native::may_stand_in() || cmac_gpu::framewarp::latewarp_dll_path().is_some(),
             ]
         });
         if !found[installed] {
@@ -467,7 +472,10 @@ const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
 // 2026-12-18: the filter and preset both belong to the DLSS path.
 // 2026-12-19, the add-ons audit: DLSS 5's two rows too (NVIDIA's model on
 // DLSS's picture; on an Intel card where cmac plays they did nothing).
-const NVIDIA_ONLY: [&str; 12] = [
+// 2026-12-22: and DLSS 5's eight live controls (vodka 10616aa), Beer RR, which runs on
+// DLSS Ray Reconstruction, and the shader translator's row (`cmac_gpu::lmb081`, for NVIDIA
+// cards alone); and the two rows of Streamline's frame generation and of NVIDIA's ray tracing calls.
+const NVIDIA_ONLY: [&str; 24] = [
     "reflex",
     "frame_warp",
     "frame_warp_reach",
@@ -478,8 +486,20 @@ const NVIDIA_ONLY: [&str; 12] = [
     "+upscaler_sharpener",
     "+dlss_preset",
     "+dlss_int8",
+    "+shader_translator",
     "neural_rendering",
     "neural_rendering_scale",
+    "neural_rendering_passes",
+    "neural_rendering_style",
+    "neural_rendering_strength",
+    "neural_rendering_detail",
+    "neural_rendering_local_tone",
+    "neural_rendering_skin_detail",
+    "neural_rendering_auto_mask",
+    "neural_rendering_preset",
+    "+rr_raw",
+    "+sl_hudless",
+    "+rt_nvapi_native",
 ];
 
 /// The parts of options and cheats, every option shown in one of them.
@@ -508,12 +528,13 @@ fn other_parts(s: &State) -> Vec<Part> {
                         .filter(|&&k| shown_key(k))
                         .filter_map(|&k| {
                             match k {
-                                "*style" => return Some(Item::Style),
+
                                 "*see" => return Some(Item::See),
                                 "*text" => return Some(Item::Text),
                                 "*heap" => return Some(Item::Heap),
                                 "*recommend" => return Some(Item::Recommend),
                                 "*restart" => return Some(Item::Restart),
+                                "*exit" => return Some(Item::Exit),
                                 "*export" => return Some(Item::Export),
                                 "*import" => return Some(Item::Import),
                                 "*console" => return Some(Item::Console),
@@ -579,7 +600,25 @@ fn other_parts(s: &State) -> Vec<Part> {
         };
         part.sections = vec![
             section("look.section.pad", &["prompts"]),
-            section("look.section.feedback", &["ds_triggers", "ds_trigger_strength", "ds_haptics", "haptics_gain"]),
+            // (2026-12-22: the pull curve's and trigger rumble's rows, after the triggers' own.)
+            // (And the six of LARP More Better v0.8.1's PS5 controller work, after the haptics' own.)
+            section(
+                "look.section.feedback",
+                &[
+                    "ds_triggers",
+                    "ds_trigger_strength",
+                    "ds_trigger_pull",
+                    "ds_trigger_rumble",
+                    "ds_haptics",
+                    "haptics_gain",
+                    "ds_ps5_feel",
+                    "ds_speaker",
+                    "ds_speaker_gain",
+                    "ds_police_radio",
+                    "ds_rumble_hum",
+                    "ds_bt_haptics",
+                ],
+            ),
         ];
     }
     // Tested options this layout does not name: under "Other" in the first part.
@@ -628,6 +667,11 @@ fn other_parts(s: &State) -> Vec<Part> {
         }
         None => parts.push(Part { tab: rows::Tab::Tools, name: rows::Tab::Tools.key(), stats: Vec::new(), sections: tools }),
     }
+    // The achievements first of all, where the menu opens (2026-12-22): above the first heading,
+    // in a section of the page's own name, which gets none ([`slots`]).
+    if let Some(i) = TOOL_ROWS.iter().position(|k| *k == ACHIEVEMENTS) {
+        parts[0].sections.insert(0, Section { title: PAGES[0].name, items: vec![Item::Tool(i)] });
+    }
     for p in &mut parts {
         p.sections.retain(|s| !s.items.is_empty());
     }
@@ -643,7 +687,7 @@ fn slots(s: &State, page: &Shown) -> Vec<Slot> {
         let groups = collapsible(page, part);
         if groups {
             out.push(Slot::Group(i));
-            if s.menu.look.open[page.def] != Some(part.name) {
+            if !more::is_open(s, page.def, part.name) {
                 continue;
             }
         }
@@ -683,6 +727,22 @@ fn can_reset_page(s: &State, page: &Shown) -> bool {
     all_items(page).iter().any(|item| matches!(item, Item::Opt(o) if s.opts[*o].env.is_none()))
 }
 
+/// Reset of option `o`, for the row's X and the page's Y: to the value
+/// recommended for this PC, else to its default (2026-12-22, the F1 plan's
+/// step 5, `recommend::reset_in`). It was the raw default for every option,
+/// which is frame generation off, the upscaler's performance mode and the
+/// game's own frame-rate cap. False when the option is left as it is,
+/// because the reset would make it worse.
+fn reset_opt(s: &mut State, o: usize) -> bool {
+    use super::recommend::ResetTo;
+    match super::recommend::reset(s, o) {
+        ResetTo::Recommended(i) => menu::change(s, o, Some(i)),
+        ResetTo::Default => menu::change(s, o, None),
+        ResetTo::Kept => return false,
+    }
+    true
+}
+
 // 2026-12-18: expose Xbox and PS5 only. Preserve the existing automatic
 // default, launcher overrides and legacy profiles until the user edits them.
 // Indices refer to the unchanged prompts table in extra::STARTS.
@@ -711,7 +771,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             let set = menu::index(s.opts[o].wanted);
             Some((offered.len(), offered.iter().position(|&i| i == set).unwrap_or(0)))
         }
-        Item::Style => Some((2, usize::from(menu::classic(s)))),
+
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
             let now = super::extra::asked().or(super::extra::heap().flatten());
@@ -743,11 +803,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::change(s, o, menu::pick(to));
             }
         }
-        Item::Style => {
-            if (to == 1) != menu::classic(s) {
-                menu::switch_style(s);
-            }
-        }
+
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
         Item::Heap => {
             let mb = super::extra::HEAPS[to];
@@ -778,7 +834,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         // (The typed cap has no list: 2026-12-12.)
-        Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) | Item::TypedCap => {}
+        Item::Restart | Item::Exit | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) | Item::TypedCap => {}
         Item::Cheat(i) => match CHEAT_ROWS[i] {
             Cheat::GodMode(_) => {
                 if (to == 1) != title_cheats::god_mode() {
@@ -808,7 +864,10 @@ fn restart_values(s: &State) -> Vec<(String, String, String, bool)> {
     for (i, start) in super::extra::STARTS.iter().enumerate() {
         if waits_for_restart(start.key) && !super::extra::fixed(i) && shown_key(&format!("+{}", start.key)) {
             let label = t(&format!("look.start.{}.label", start.key)).to_owned();
-            out.push((format!("+{}", start.key), label, super::extra::current(s, i).to_string(), true));
+            // (Set back to what this run started with, a row of the menu's
+            // file waits no more: 2026-12-22, `extra::waiting`.)
+            let waits = start.store != super::extra::Store::Menu || super::extra::waiting(s, i);
+            out.push((format!("+{}", start.key), label, super::extra::current(s, i).to_string(), waits));
         }
     }
     let read = super::extra::heap();
@@ -846,6 +905,7 @@ pub(super) fn opened(s: &mut State) {
     // (Nothing is being typed at an opening: 2026-12-12.)
     p.typing = None;
     p.at_open = values;
+    more::opened(s);
 }
 
 /// Whether the menu may close now. With changes made since it opened that
@@ -868,8 +928,14 @@ pub(super) fn may_close(s: &mut State) -> bool {
     false
 }
 
+/// A row that cannot be changed here: why, at the foot, and the row shakes its head (2026-12-22).
+fn refuse(s: &mut State, why: String) {
+    super::sheet::tell(super::sheet::Sign::Refused, t("look.sheet.refused").to_owned());
+    s.menu.note = Some(why);
+}
+
 /// Closes the menu, asking first as [`may_close`] does.
-fn leave(s: &mut State) {
+pub(super) fn leave(s: &mut State) {
     if may_close(s) {
         menu::close(s);
     }
@@ -897,11 +963,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     *row = (*row).min(list.len().saturating_sub(1));
     let at = *row;
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
+    let armed_exit = s.menu.note.as_deref() == Some(t("look.exit.again"));
     s.menu.note = None;
     // Restart for the changes made? Now, or later (the menu closes).
     if s.menu.look.ask_restart.is_some() {
         if act & CONFIRM != 0 {
-            if !super::extra::restart() {
+            if !super::extra::restart(s) {
                 s.menu.look.ask_restart = None;
                 s.menu.note = Some(t("look.restart.failed").to_owned());
             }
@@ -914,17 +981,29 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     // Reset the page? Yes or no, nothing else.
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
+            // To this PC's recommended values (2026-12-22, `reset_opt`);
+            // what it leaves as it is, is said.
+            let mut kept = Vec::new();
             for item in all_items(page) {
                 if let Item::Opt(o) = item
                     && s.opts[o].env.is_none()
+                    && !reset_opt(s, o)
                 {
-                    menu::change(s, o, None);
+                    kept.push(menu::setting_label(s.opts[o].def).to_owned());
                 }
+            }
+            if !kept.is_empty() {
+                s.menu.note = Some(cmac_core::i18n::format("look.reset.kept", &[&kept.join(", ")]));
             }
             s.menu.look.ask_reset = false;
         } else if act & BACK != 0 {
             s.menu.look.ask_reset = false;
         }
+        return;
+    }
+    // The search takes the rest while it is open (2026-12-22).
+    if more::finding(s) {
+        more::act(s, act);
         return;
     }
     // Typing the custom frame-rate cap (2026-12-12, [`Item::TypedCap`]):
@@ -987,6 +1066,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             s.menu.look.page = pages[(at_page + 1) % n].def;
         } else if act & (RIGHT | CONFIRM) != 0 && !list.is_empty() {
             s.menu.look.in_pages = false;
+        } else if act & RESET != 0 {
+            super::sheet::awards::open(None);
         } else if act & BACK != 0 {
             leave(s);
         }
@@ -1007,7 +1088,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     // A group: Enter opens or closes it, right opens, left closes; one is
     // open at a time, the cursor stays on it.
     if let Some(&Entry::Group(tab)) = list.get(at) {
-        let open = s.menu.look.open[page.def] == Some(tab);
+        let open = more::is_open(s, page.def, tab);
         let to = if act & CONFIRM != 0 {
             Some(!open)
         } else if act & RIGHT != 0 {
@@ -1018,7 +1099,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             None
         };
         if let Some(to) = to {
-            s.menu.look.open[page.def] = to.then_some(tab);
+            more::set_open(s, page.def, tab, to);
             let now = entries(s, page);
             if let Some(i) = now.iter().position(|e| *e == Entry::Group(tab)) {
                 s.menu.look.row[page.def] = i;
@@ -1039,6 +1120,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         match item {
             Item::Export => {
                 if act & CONFIRM != 0 {
+                    // (The folder it opens has `settings.ini` as the menu
+                    // shows it: 2026-12-22, a change is written after a pause.)
+                    menu::flush(s);
                     s.menu.note = Some(super::share::export(s));
                 }
             }
@@ -1056,16 +1140,20 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 if act & CONFIRM != 0 {
                     if !armed {
                         s.menu.note = Some(t("look.restart.again").to_owned());
-                    } else if !super::extra::restart() {
+                    } else if !super::extra::restart(s) {
                         s.menu.note = Some(t("look.restart.failed").to_owned());
                     }
                 }
             }
-            Item::Style => {
-                if act & RESET == 0 || menu::classic(s) {
-                    menu::switch_style(s);
+            Item::Exit => {
+                if act & CONFIRM != 0 {
+                    if armed_exit {
+                        super::extra::exit(s);
+                    }
+                    s.menu.note = Some(t("look.exit.again").to_owned());
                 }
             }
+
             Item::Text => {
                 let now = TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0);
                 let n = TEXTS.len();
@@ -1095,12 +1183,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     super::extra::restore_performance_preset(s);
                 }
             }
-            Item::Start(i) if super::extra::fixed(i) => {
-                s.menu.note = Some(t("look.start.fixed").to_owned());
-            }
+            Item::Start(i) if super::extra::fixed(i) => refuse(s, t("look.start.fixed").to_owned()),
             Item::Start(i) if icons(i) => {
                 if act & RESET != 0 {
-                    super::extra::set(s, i, 0);
+                    super::extra::set(s, i, super::extra::rest_of(s, i));
                 } else {
                     let next = icon_choice(super::extra::current(s, i)).map_or(usize::from(back), |at| 1 - at);
                     set_to(s, item, next);
@@ -1109,7 +1195,14 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             Item::Start(i) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                // (Reset is the value the row has with nothing kept, `extra::rest_of`: not always the first.)
+                let to = if act & RESET != 0 {
+                    super::extra::rest_of(s, i)
+                } else if back {
+                    (now + n - 1) % n
+                } else {
+                    (now + 1) % n
+                };
                 super::extra::set(s, i, to);
             }
             Item::See => {
@@ -1143,9 +1236,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 _ if act & CONFIRM != 0 => title_cheats::ask(cheat_of(s, i)),
                 _ => {}
             },
-            Item::Console if menu::console_fixed() => {
-                s.menu.note = Some(t("look.console.cli").to_owned());
-            }
+            Item::Console if menu::console_fixed() => refuse(s, t("look.console.cli").to_owned()),
             Item::Console => {
                 if act & RESET == 0 || menu::series_s(s) {
                     menu::switch_console(s);
@@ -1178,8 +1269,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Item::Opt(o) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
-                Some(var) => s.menu.note = Some(cmac_core::i18n::format("menu.note.fixed_by_env", &[&var])),
-                None if act & RESET != 0 => menu::change(s, o, None),
+                Some(var) => refuse(s, cmac_core::i18n::format("menu.note.fixed_by_env", &[&var])),
+                None if act & RESET != 0 => {
+                    if !reset_opt(s, o) {
+                        s.menu.note = Some(cmac_core::i18n::format("look.reset.kept", &[&menu::setting_label(s.opts[o].def)]));
+                    }
+                }
                 None => {
                     // Round the offered choices (vodka 5fc8088, 2026-12-10).
                     let now = menu::index(s.opts[o].wanted);
@@ -1208,22 +1303,46 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
     if menu::classic(s) || w <= 0.0 || h <= 0.0 {
         return;
     }
-    let Some(hit) = ({
+    let Some((hit, at)) = ({
         let held = HITS.lock().unwrap_or_else(|e| e.into_inner());
         // 2026-12-18: invert the overlay's centered aspect correction. This
         // keeps clicks over their rows on letterboxed and ultrawide clients.
         held.as_ref().map(|(pw, ph, hits)| {
             let [l, t, sw, sh] = cmac_gpu::planes::picture_area([w as u32, h as u32], (*pw, *ph));
-            hits.at((x / w - l) * *pw as f32 / sw, (y / h - t) * *ph as f32 / sh)
+            let at = ((x / w - l) * *pw as f32 / sw, (y / h - t) * *ph as f32 / sh);
+            (hits.at(at.0, at.1), at)
         })
     }) else {
         return;
     };
+    // A click on the game beside the drawers closes the menu, as in LARP More Better v0.8.1
+    // (`larp-ingame-ui/src/shell.rs`, node::SCRIM; 2026-12-22): asked first, as F1 is, where a
+    // change waits for a restart. Not while a number is typed (2026-12-18, below).
+    // On what is said of the last change it takes that back.
+    if s.menu.look.ask_restart.is_none() && !s.menu.look.ask_reset && super::sheet::on_toast(at.0, at.1) {
+        more::undo(s);
+        return;
+    }
+    if hit == Hit::Nothing && s.menu.look.typing.is_none() && super::sheet::beside(at.0, at.1) {
+        if s.menu.look.ask_restart.is_none() && !s.menu.look.ask_reset {
+            leave(s);
+        }
+        return;
+    }
     // A question: its two answers.
     if s.menu.look.ask_restart.is_some() || s.menu.look.ask_reset {
         if let Hit::Button(b) = hit {
             act_on(s, if b == 0 { CONFIRM } else { BACK });
         }
+        return;
+    }
+    // The sheet's own buttons, and the search's rows (2026-12-22).
+    if let Hit::Button(b) = hit && b >= super::sheet::RESTART_NOW {
+        more::press(s, b);
+        return;
+    }
+    if more::finding(s) {
+        more::click(s, hit);
         return;
     }
     // 2026-12-18: a click outside the floating panel must not submit an
@@ -1242,6 +1361,8 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
             && values_of(s, item).is_some_and(|(len, _)| index < len)
         {
             s.menu.look.choosing = Some(index);
+            // (A click that chooses counts as the key would: `super::sheet`.)
+            super::sheet::tap(CONFIRM, std::time::Instant::now());
             act_on(s, CONFIRM);
         }
         return;
@@ -1281,11 +1402,14 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
             s.menu.look.choosing = None;
             let group = matches!(entries(s, page).get(entry), Some(Entry::Group(_)));
             if group || again {
+                super::sheet::tap(CONFIRM, std::time::Instant::now());
                 act_on(s, CONFIRM);
             }
         }
         Hit::Arrow { line, right } => {
             click_row(s, line);
+            // (The arrow clicked is pushed as the key's would be: `super::sheet`.)
+            super::sheet::tap(if right { RIGHT } else { LEFT }, std::time::Instant::now());
             act_on(s, if right { RIGHT } else { LEFT });
         }
         Hit::Button(b) => {
@@ -1304,6 +1428,7 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
                 _ => 0,
             };
             if act != 0 {
+                super::sheet::tap(act, std::time::Instant::now());
                 act_on(s, act);
             }
         }
@@ -1341,7 +1466,7 @@ pub(super) fn wheel(s: &mut State, notches: i32) {
 const TEXTS: [(&str, &str, f32); 4] =
     [("small", "look.text.small", 1.0), ("medium", "look.text.medium", 1.12), ("large", "look.text.large", 1.25), ("xlarge", "look.text.xlarge", 1.4)];
 
-fn text_size(s: &State) -> (&'static str, &'static str, f32) {
+pub(super) fn text_size(s: &State) -> (&'static str, &'static str, f32) {
     let kept = menu::value(s, "text");
     TEXTS.iter().copied().find(|t| Some(t.0) == kept.as_deref()).unwrap_or(TEXTS[0])
 }
@@ -1408,22 +1533,12 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
         default: false,
     };
     match item {
-        Item::Style => {
-            let words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
-            SideLine::Row {
-                label: t("look.menu_style.label").to_owned(),
-                value: words[usize::from(menu::classic(s))].clone(),
-                values: words.to_vec(),
-                control: Control::Choice,
-                dim: false,
-                pending: false,
-                default: false,
-            }
-        }
+
         Item::Export => plain(t("look.share.export.label").to_owned(), t("look.share.export.value").to_owned()),
         Item::Import => plain(t("look.share.import.label").to_owned(), t("look.share.import.value").to_owned()),
         Item::Recommend => plain(t("recommend.row.label").to_owned(), t("recommend.row.value").to_owned()),
         Item::Restart => plain(t("look.restart.label").to_owned(), t("look.restart.value").to_owned()),
+        Item::Exit => plain(t("look.exit.label").to_owned(), t("look.exit.value").to_owned()),
         // The typed frame-rate cap (2026-12-12): what is being typed with a
         // cursor, else the cap set, else off (the cap's choice above applies).
         Item::TypedCap => {
@@ -1477,13 +1592,16 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                 || super::extra::name(super::extra::STARTS[i].values[at].1),
                 |j| ICONS[j].1,
             );
+            // The mark of a change that waits for a restart, as below (2026-12-22).
+            let pending = super::extra::waiting(s, i);
+            *pending_any |= pending;
             SideLine::Row {
                 label: t("look.start.prompts.label").to_owned(),
                 value: name.to_owned(),
                 values: ICONS.iter().map(|&(_, label)| label.to_owned()).collect(),
                 control: Control::Choice,
                 dim: super::extra::fixed(i),
-                pending: false,
+                pending,
                 default: at == 0,
             }
         }
@@ -1495,13 +1613,19 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             let fixed = super::extra::fixed(i);
             let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
             let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
+            // A start row changed from what this run started with shows the
+            // mark of a change that waits for a restart, as an option's row
+            // does (2026-12-22, the F1 plan's step 4: it never did, so nothing
+            // on the row said that the change was not in the game yet).
+            let pending = super::extra::waiting(s, i);
+            *pending_any |= pending;
             SideLine::Row {
                 label: t(&format!("look.start.{}.label", o.key)).to_owned(),
                 value: at.custom.map_or_else(|| values[at.index].clone(), |sens| sens.to_string()),
                 control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                 values,
                 dim: fixed,
-                pending: false,
+                pending,
                 default: false,
             }
         }
@@ -1591,15 +1715,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
 /// The help card's title, text, options and notes for the row picked.
 fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(String, bool)>, Vec<String>) {
     match item {
-        Item::Style => {
-            let words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
-            (
-                t("look.menu_style.label").to_owned(),
-                t("look.menu_style.about").to_owned(),
-                vec![(words[0].clone(), !menu::classic(s)), (words[1].clone(), menu::classic(s))],
-                Vec::new(),
-            )
-        }
+
         Item::Export => (
             t("look.share.export.label").to_owned(),
             cmac_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
@@ -1609,6 +1725,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
         Item::Import => (t("look.share.import.label").to_owned(), t("look.share.import.about").to_owned(), Vec::new(), vec![t("look.share.effect").to_owned()]),
         Item::Recommend => (t("recommend.row.label").to_owned(), t("recommend.row.about").to_owned(), Vec::new(), Vec::new()),
         Item::Restart => (t("look.restart.label").to_owned(), t("look.restart.about").to_owned(), Vec::new(), Vec::new()),
+        Item::Exit => (t("look.exit.label").to_owned(), t("look.exit.about").to_owned(), Vec::new(), Vec::new()),
         // The typed frame-rate cap (2026-12-12): what to do, and while typing
         // the keys again as the card's note.
         Item::TypedCap => (
@@ -1647,6 +1764,14 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             let mut notes = if waits_for_restart(o.key) { vec![t("look.console.next").to_owned()] } else { Vec::new() };
             if super::extra::fixed(i) {
                 notes.push(cmac_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
+            }
+            // While its change waits: what this run still has (2026-12-22).
+            if super::extra::waiting(s, i) {
+                notes.push(format!("\t{}", cmac_core::i18n::format("menu.status.this_run", &[&super::extra::started_name(s, i)])));
+            }
+            // Beer RR on, and what it runs on is not chosen (2026-12-22).
+            if o.key == "rr_raw" && super::beer_rr::idle(s) {
+                notes.push(t("look.start.rr_raw.needs").to_owned());
             }
             // The row's variable with CMAC_MENU_VARS=1 (2026-12-07, plan UI-7).
             if let Some(var) = o.first.filter(|_| super::extra::show_vars()) {
@@ -1731,6 +1856,11 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                     notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
                 }
             }
+            // DLSS 5's controls say why they are dimmed (2026-12-22; vodka
+            // 10616aa's "Turn on Neural Rendering first.").
+            if opt.def.key.starts_with("neural_rendering_") && unused(s, opt) {
+                notes.push(t("look.res.needs_neural").to_owned());
+            }
             match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text])),
                 _ => {
@@ -1766,6 +1896,9 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
 fn foot_buttons(s: &State, page: &Shown, entry: Option<&Entry>) -> Vec<(String, char)> {
     let mut out = Vec::new();
     let editing = s.menu.look.choosing.is_some() || s.menu.look.typing.is_some();
+    if s.menu.look.in_pages {
+        out.push((t("achievements.title").to_uppercase(), 'X'));
+    }
     if !s.menu.look.in_pages && !editing {
         if can_reset_page(s, page) {
             out.push((t("look.foot.reset_all").to_uppercase(), 'Y'));
@@ -1777,7 +1910,11 @@ fn foot_buttons(s: &State, page: &Shown, entry: Option<&Entry>) -> Vec<(String, 
             _ => false,
         };
         if reset {
-            out.push((t("look.foot.reset_default").to_uppercase(), 'X'));
+            // An option's row goes to this PC's recommended value where it
+            // has one (2026-12-22, `reset_opt`): "Reset" there, "Reset to
+            // default" on the other rows as before.
+            let key = if matches!(entry, Some(Entry::Item(Item::Opt(_)))) { "look.foot.reset" } else { "look.foot.reset_default" };
+            out.push((t(key).to_uppercase(), 'X'));
         }
     }
     if s.menu.look.in_pages || !matches!(entry, Some(Entry::Item(Item::Stat(..)))) {
@@ -1787,7 +1924,16 @@ fn foot_buttons(s: &State, page: &Shown, entry: Option<&Entry>) -> Vec<(String, 
     out
 }
 
+#[cfg(test)]
 fn view(s: &mut State) -> SideView {
+    marked_view(s).0
+}
+
+/// The view, and for each of its lines when a change of it takes effect (the animated
+/// painter's marks, 2026-12-22; made in the one walk, so that the two always agree: the
+/// Performance group's figures can be more at a second asking).
+fn marked_view(s: &mut State) -> (SideView, Vec<super::sheet::Mark>) {
+    let mut marks = Vec::new();
     let chinese = cmac_core::i18n::language().starts_with("zh");
     let pages = pages(s);
     let at_page = page_at(s, &pages);
@@ -1814,9 +1960,13 @@ fn view(s: &mut State) -> SideView {
                     let rows = part.sections.iter().map(|s| s.items.len()).sum::<usize>();
                     cmac_core::i18n::format("look.group.count", &[&rows.to_string()])
                 };
-                lines.push(SideLine::Group { title: t(part.name).to_owned(), open: s.menu.look.open[page.def] == Some(part.name), count });
+                lines.push(SideLine::Group { title: t(part.name).to_owned(), open: more::is_open(s, page.def, part.name), count });
+                marks.push(super::sheet::Mark::None);
             }
-            Slot::Heading(title) => lines.push(SideLine::Heading(t(title).to_owned())),
+            Slot::Heading(title) => {
+                lines.push(SideLine::Heading(t(title).to_owned()));
+                marks.push(super::sheet::Mark::None);
+            }
             Slot::Item(i, item) => {
                 if n == at {
                     picked = lines.len();
@@ -1824,6 +1974,7 @@ fn view(s: &mut State) -> SideView {
                 }
                 n += 1;
                 lines.push(line_of(s, &page.parts[i], item, &mut pending_any));
+                marks.push(mark_of(s, item));
             }
         }
     }
@@ -1850,9 +2001,11 @@ fn view(s: &mut State) -> SideView {
             no: t("look.ask_restart.later").to_uppercase(),
         })
     } else if s.menu.look.ask_reset {
+        // (Its own words since 2026-12-22, as it goes to this PC's recommended
+        // values; the other engine's menu keeps `look.reset.title` and `.text`.)
         Some(Ask {
-            title: t("look.reset.title").to_owned(),
-            text: t("look.reset.text").to_owned(),
+            title: t("look.reset.recommended_title").to_owned(),
+            text: t("look.reset.recommended_text").to_owned(),
             items: Vec::new(),
             yes: t("look.reset.yes").to_uppercase(),
             no: t("look.reset.no").to_uppercase(),
@@ -1894,9 +2047,13 @@ fn view(s: &mut State) -> SideView {
     // Upstream LarpCity #4408 (5cfdc250, taken 2026-12-10): the page's list stays
     // where it stood, moved only as far as the picked line needs; kept per page.
     s.menu.look.scroll.resize(PAGES.len(), 0.0);
-    v.scroll = side_scroll(&v.lines, v.picked, s.menu.look.scroll[def]);
+    // (The animated painter's list is higher than the shared look's: its own measure of the
+    // same rule there, 2026-12-22.)
+    let stood = s.menu.look.scroll[def];
+    v.scroll = if motion() { super::sheet::scroll(&v.lines, v.picked, stood) } else { side_scroll(&v.lines, v.picked, stood) };
     s.menu.look.scroll[def] = v.scroll;
-    v
+    more::searched(s, &mut v, &mut marks);
+    (v, marks)
 }
 
 /// A cheat row's value, its values and its control: god mode a switch, the
@@ -1955,6 +2112,14 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     match opt.def.key {
         "scaling_mode" => upscaler_on(s),
         "upscaler_mode" => !upscaler_on(s),
+        // DLSS 5's eight controls do nothing while it is off (2026-12-22;
+        // vodka 10616aa shows them only with it on, here they are dimmed
+        // like the other unused rows). Its resolution row stays as it was.
+        k if k.starts_with("neural_rendering_") && k != "neural_rendering_scale" => {
+            opt_of(s, "neural_rendering").and_then(value_of) != Some(1.0)
+        }
+        // The reflection test changes what Ray Reconstruction is told (2026-12-22).
+        "reflection_test" => opt_of(s, "ray_reconstruction").and_then(value_of) != Some(1.0),
         _ => false,
     }
 }
@@ -1991,13 +2156,125 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     }
 }
 
+/// Whether the menu is the animated painter's: wherever that can paint and the card can place
+/// its parts. No choice since 2026-12-23 (the owner: "make it the new one and remove the old
+/// one"): the "Menu animations" row, whose Off brought back the menu from before, is gone, and
+/// a `menu_motion` kept in the menu's own file has no say.
+pub(super) fn motion() -> bool {
+    super::sheet::able()
+}
+
+/// Which side of the screen the menu pulls out from (the "Menu position" row, `+menu_side`;
+/// 2026-12-22): the right one unless another was chosen.
+fn side_of(s: &State) -> super::sheet::Side {
+    use super::sheet::Side;
+    match menu::value(s, "menu_side").as_deref() {
+        Some("left") => Side::Left,
+        Some("centre") => Side::Centre,
+        _ => Side::Right,
+    }
+}
+
+/// The view as the animated painter shows it.
+fn scene_of(s: &State, mut view: SideView, marks: Vec<super::sheet::Mark>) -> super::sheet::Scene {
+    // (What waits for a restart is said with its two answers: not as the plain line.)
+    if s.menu.note.is_none() {
+        view.foot_note = None;
+    }
+    super::sheet::Scene {
+        side: side_of(s),
+        marks,
+        words: sheet_words(),
+        glyphs: glyphs(s),
+        find: more::field(s, &view),
+        waiting: more::waiting(s),
+        tools: more::tools(s),
+        view,
+    }
+}
+
+/// When a change of `item` takes effect, for the mark on its row.
+fn mark_of(s: &State, item: Item) -> super::sheet::Mark {
+    use super::sheet::Mark;
+    let of_opt = |opt: &super::Opt| match (&opt.env, opt.when(s.live)) {
+        (Some(_), _) => Mark::None,
+        (None, When::Start(_)) => Mark::Restart,
+        (None, When::Now | When::Reset) => Mark::Live,
+    };
+    match item {
+        Item::Opt(o) => of_opt(&s.opts[o]),
+        Item::TypedCap => s.opts.iter().find(|o| o.def.key == "frame_rate").map_or(Mark::None, of_opt),
+        Item::See | Item::Text => Mark::Live,
+        Item::Heap => Mark::Restart,
+        Item::Console if menu::console_fixed() => Mark::None,
+        Item::Console => Mark::Restart,
+        Item::Start(i) if super::extra::fixed(i) => Mark::None,
+        Item::Start(i) if super::extra::live_now(&super::extra::STARTS[i]) => Mark::Live,
+        Item::Start(_) => Mark::Restart,
+        Item::Export | Item::Import | Item::Recommend | Item::Restart | Item::Exit | Item::Cheat(_) | Item::Tool(_) | Item::Stat(..) => Mark::None,
+    }
+}
+
+fn sheet_words() -> super::sheet::Words {
+    super::sheet::Words {
+        live: t("look.sheet.live").to_owned(),
+        restart: t("look.sheet.restart").to_owned(),
+        restart_needed: t("look.sheet.restart_needed").to_owned(),
+        applied: t("look.sheet.applied").to_owned(),
+        saved: t("look.sheet.saved").to_owned(),
+        undo: t("look.sheet.undo").to_owned(),
+    }
+}
+
+/// The signs of the hint row: the keyboard's caps, or the pad's as its row says (Xbox,
+/// PlayStation) or, left to follow, as the pad used last is.
+pub(super) fn glyphs(s: &State) -> super::sheet::Glyphs {
+    use super::sheet::Glyphs;
+    use crate::modules::gameinput::{LastInput, last_input};
+    if !s.menu.look.pad {
+        return Glyphs::Keys;
+    }
+    let chosen = super::extra::start("prompts").map(|i| super::extra::STARTS[i].values[super::extra::current(s, i)].0);
+    match chosen {
+        Some("playstation") => Glyphs::PlayStation,
+        Some("xbox" | "nintendo") => Glyphs::Xbox,
+        _ if last_input() == Some(LastInput::PlayStationPad) => Glyphs::PlayStation,
+        _ => Glyphs::Xbox,
+    }
+}
+
+/// The frame rate now, from the Performance tab's own figures; none while there are none.
+pub(super) fn fps() -> Option<f32> {
+    let sections = super::perftab::read(true);
+    let value = &sections.first()?.stats.first()?.value;
+    value.split_once(" fps")?.0.trim().parse().ok()
+}
+
+/// Where the picture just painted put what a mouse can use, for an output `w` x `h`.
+pub(super) fn keep_hits(w: u32, h: u32, hits: Hits) {
+    *HITS.lock().unwrap_or_else(|e| e.into_inner()) = Some((w, h, hits));
+}
+
 /// Shows the menu as it stands, from the next present on. False if it
 /// cannot be (the caller shows the classic panel).
 pub(super) fn show(s: &mut State) -> bool {
     if s.opts.is_empty() {
         return false;
     }
-    let v = view(s);
+    more::note(s);
+    let (v, marks) = marked_view(s);
+    // This engine's own animated painter (2026-12-22, `super::sheet`). Where it cannot paint, or
+    // its painting failed in this run, the shared look's picture stands in for it.
+    if motion() {
+        let scene = scene_of(s, v.clone(), marks);
+        if super::sheet::show(scene, std::time::Instant::now(), fps) {
+            return true;
+        }
+    }
+    super::sheet::forget();
+    if super::sheet::awards::plain() {
+        return true;
+    }
     // A first painting here, small, tells whether GDI paints at all.
     if paint_side_box(&v, 320, 180).is_none() {
         return false;
@@ -2018,7 +2295,6 @@ pub(super) fn show(s: &mut State) -> bool {
     }));
     true
 }
-
 
 // ---------------------------------------------------------------- rows
 
@@ -2098,7 +2374,13 @@ impl rows::Backend for CmacRows<'_> {
             return rows::Availability::Dimmed(format!("Fixed by {by}"));
         }
         if unused(self.0, o) {
-            return rows::Availability::Dimmed("Not used with the upscaler chosen".to_owned());
+            // (DLSS 5's controls are unused for another reason, 2026-12-22.)
+            let why = match key {
+                "reflection_test" => "Not used while Ray Reconstruction is off",
+                _ if key.starts_with("neural_rendering_") => "Not used while DLSS 5 is off",
+                _ => "Not used with the upscaler chosen",
+            };
+            return rows::Availability::Dimmed(why.to_owned());
         }
         rows::Availability::Shown
     }
@@ -2155,6 +2437,74 @@ pub(super) mod tests {
                 std::fs::write(std::path::Path::new(&dir).join(format!("f1-{i}.ppm")), ppm).unwrap();
             }
         }
+    }
+
+    // 2026-12-22: the animated painter (`super::super::sheet`) over the same tables. Every
+    // row of every page, closed and with each group open in turn, is painted at rest and
+    // checked: what a mouse can go to is painted where it is clicked, and the picked row's
+    // target holds the focus outline. Whatever rows the tables hold are taken as they come
+    // (none is named or counted here). With `MUD_MENU_SHOT`, a picture of each page.
+    #[test]
+    fn f1_sheet_pages() {
+        let file = super::super::file::File::parse("");
+        let path = std::env::temp_dir().join(format!("f1-sheet-{}.ini", std::process::id()));
+        let mut s = State {
+            opts: super::super::startup_options(&path, &file),
+            path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        opened(&mut s);
+        let all = pages(&s);
+        let mut rows = 0;
+        for (i, page) in all.iter().enumerate() {
+            s.menu.look.page = page.def;
+            s.menu.look.in_pages = false;
+            let groups: Vec<Option<&'static str>> =
+                std::iter::once(None).chain(page.parts.iter().filter(|p| collapsible(page, p)).map(|p| Some(p.name))).collect();
+            for (j, group) in groups.into_iter().enumerate() {
+                s.menu.look.open[page.def] = group;
+                for at in 0..entries(&s, page).len() {
+                    s.menu.look.row.resize(PAGES.len(), 0);
+                    s.menu.look.row[page.def] = at;
+                    let (view, marks) = marked_view(&mut s);
+                    assert_eq!(view.page, i);
+                    let scene = scene_of(&s, view, marks);
+                    assert_eq!(scene.marks.len(), scene.view.lines.len(), "a mark for each line");
+                    let name = if at == 0 { format!("f1-sheet-{i}-{j}") } else { String::new() };
+                    super::super::sheet::checked(&scene, 1920, 1080, &name);
+                    if at == 0 {
+                        for (sw, sh) in [(1280, 720), (1600, 900), (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+                            super::super::sheet::checked(&scene, sw, sh, "");
+                        }
+                    }
+                    rows += 1;
+                }
+            }
+        }
+        assert!(rows > 40, "{rows} rows were checked");
+    }
+
+    // One menu since 2026-12-23: neither an old "Menu animations" off nor the classic style kept
+    // in the menu's file brings another one back, and neither is a row.
+    #[test]
+    fn an_old_choice_of_another_menu_has_no_say() {
+        let file = super::super::file::File::parse("");
+        // (A folder of its own: the menu's file is written beside the settings file.)
+        let dir = std::env::temp_dir().join(format!("f1-motion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let mut s = State {
+            opts: super::super::startup_options(&path, &file),
+            path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        assert!(!menu::classic(&s));
+        menu::set_value(&mut s, "menu_motion", Some("0"));
+        menu::set_value(&mut s, "style", Some("classic"));
+        assert!(!menu::classic(&s), "one menu");
+        assert!(super::super::extra::start("menu_motion").is_none());
+        for key in ["look.sheet.live", "look.sheet.restart", "look.sheet.restart_needed", "look.sheet.applied", "look.sheet.saved"] {
+            assert!(cmac_core::i18n::lookup(key).is_some(), "{key} is in the catalog");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // `untested_tabs` moved with `untested_tab` to the shared row table
@@ -2216,6 +2566,51 @@ pub(super) mod tests {
         assert_ne!(t("look.section.world_detail"), "look.section.world_detail");
     }
 
+    /// DLSS 5's eight controls (from vodka, skuza-oss/vodka,
+    /// GPL-3.0-or-later, 10616aa; 2026-12-22): each an option beside DLSS 5's
+    /// own two rows, an NVIDIA card's alone, with its strings in the catalog;
+    /// dimmed while DLSS 5 is off, and its resolution row as it was.
+    #[test]
+    fn dlss5s_controls_are_placed_named_and_dimmed_while_it_is_off() {
+        let keys = [
+            "neural_rendering_passes",
+            "neural_rendering_style",
+            "neural_rendering_strength",
+            "neural_rendering_detail",
+            "neural_rendering_local_tone",
+            "neural_rendering_skin_detail",
+            "neural_rendering_auto_mask",
+            "neural_rendering_preset",
+        ];
+        for key in keys {
+            assert!(cmac_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
+            assert_eq!(rows::place(key), Some((rows::Tab::Upscaling, "look.section.upscaler")), "{key}");
+            assert!(NVIDIA_ONLY.contains(&key), "{key} is shown on other cards");
+            for part in ["label", "about"] {
+                let message = format!("setting.{key}.{part}");
+                assert_ne!(cmac_core::i18n::text(&message), message, "{message} has no text");
+            }
+        }
+        for key in ["look.res.needs_neural", "menu.choice.natural", "menu.choice.standard", "menu.choice.cinematic"] {
+            assert_ne!(t(key), key, "{key} has no text");
+        }
+        let file = super::super::file::File::parse("");
+        let path = std::env::temp_dir().join(format!("f1-dlss5-{}.ini", std::process::id()));
+        let mut s = State {
+            opts: super::super::startup_options(&path, &file),
+            path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        let at = |s: &State, key: &str| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let dimmed = |s: &State| keys.map(|key| unused(s, &s.opts[at(s, key)]));
+        assert_eq!(dimmed(&s), [true; 8], "DLSS 5 is off by default");
+        let on = at(&s, "neural_rendering");
+        s.opts[on].wanted = Some(1);
+        assert_eq!(dimmed(&s), [false; 8], "DLSS 5 on");
+        s.opts[on].wanted = Some(0);
+        assert_eq!(dimmed(&s), [true; 8], "DLSS 5 turned off");
+        assert!(!unused(&s, &s.opts[at(&s, "neural_rendering_scale")]), "its resolution row as it was");
+    }
+
     // 2026-12-18: pin vodka's F10 page count and order. The Quality tab
     // contributes tested settings to Picture and separate experimental rows.
     #[test]
@@ -2246,12 +2641,72 @@ pub(super) mod tests {
     #[test]
     fn start_rows_that_change_at_once_need_no_restart() {
         // The mouse's rows are live since upstream #4570 (taken 2026-12-10).
-        for key in ["display_mode", "graphics_preset", "panel_scale", "ds_lightbar", "sensitivity", "invert_y", "wheel_invert"] {
+        // (VSync with them since 2026-12-22: every present reads it.)
+        // (And the FPS counter, which the overlay switches at once: 2026-12-22.)
+        for key in [
+            "display_mode",
+            "graphics_preset",
+            "panel_scale",
+            "ds_lightbar",
+            "sensitivity",
+            "invert_y",
+            "wheel_invert",
+            "vsync",
+            "fps_counter",
+        ] {
             assert!(!waits_for_restart(key), "{key}");
         }
         for key in ["fg_backend", "stream_budget", "ray_tracing", "upscaler_sharpener", "dlss_preset"] {
             assert!(waits_for_restart(key), "{key}");
         }
+        // One rule for the question on closing, the help's note and the row's
+        // own log line (2026-12-22, the F1 plan's step 4: two lists, which
+        // disagreed about VSync).
+        for start in super::super::extra::STARTS {
+            assert_eq!(waits_for_restart(start.key), !super::super::extra::live_now(start), "{}", start.key);
+        }
+    }
+
+    /// A start row whose change waits for a restart says what this run still
+    /// has, and no more once it is set back (2026-12-22, the F1 plan's step 4;
+    /// `extra`'s tests have the mark's own rule).
+    #[test]
+    fn a_waiting_start_row_says_what_this_run_has() {
+        use super::super::extra;
+        let i = extra::start("fg_backend").expect("fg_backend");
+        if extra::fixed(i) {
+            return; // CMAC_FG_BACKEND set where the tests run: the row is fixed
+        }
+        let dir = std::env::temp_dir().join(format!("f1-waiting-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(), menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        let says = |s: &State| {
+            let note = format!("\t{}", cmac_core::i18n::format("menu.status.this_run", &[&extra::started_name(s, i)]));
+            help_of(s, None, Item::Start(i)).3.contains(&note)
+        };
+        let was = extra::current(&s, i);
+        let before = says(&s);
+        extra::set(&mut s, i, (was + 1) % extra::STARTS[i].values.len());
+        let changed = says(&s);
+        extra::set(&mut s, i, was);
+        let back = says(&s);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!before && changed && !back, "before {before}, changed {changed}, set back {back}");
+    }
+
+    /// The reset's own words are in the catalog, and the note names the rows
+    /// it left as they were (2026-12-22, the F1 plan's step 5).
+    #[test]
+    fn the_resets_words_are_in_the_catalog() {
+        for key in ["look.foot.reset", "look.reset.recommended_title", "look.reset.recommended_text", "look.reset.kept"] {
+            assert_ne!(t(key), key, "{key} has no text");
+        }
+        let note = cmac_core::i18n::format("look.reset.kept", &[&"Frame generation, Frame-rate cap"]);
+        assert!(note.starts_with("Frame generation, Frame-rate cap: "), "{note}");
     }
 
     /// The rows the user had taken out of the menu are not shown (2026-12-09).
@@ -2420,7 +2875,9 @@ pub(super) mod tests {
                 Item::Start(i) => super::super::extra::STARTS[i].key,
                 _ => panic!("unexpected controls item {item:?}"),
             }).collect::<Vec<_>>();
-            assert_eq!(keys, ["prompts", "ds_triggers", "ds_trigger_strength", "ds_haptics", "haptics_gain"]);
+            // (2026-12-22: with the pull curve's and trigger rumble's rows, and the third test build's six for the controller.)
+            assert_eq!(keys, ["prompts", "ds_triggers", "ds_trigger_strength", "ds_trigger_pull", "ds_trigger_rumble", "ds_haptics", "haptics_gain",
+                "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio", "ds_rumble_hum", "ds_bt_haptics"]);
             assert!(!can_reset_page(s, page));
             s.menu.look.page = page.def;
             s.menu.look.in_pages = false;

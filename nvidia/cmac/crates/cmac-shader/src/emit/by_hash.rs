@@ -32,6 +32,24 @@
 
 use crate::dxbc::{Container, FourCC};
 use crate::ir::Reg;
+// cmac-key:sibling-begin
+/// The Beer RR siblings (LARP More Better v0.8.1, 82a3657): the programs, the scope and the tag.
+#[path = "by_hash/rr_raw.rs"]
+pub(super) mod raw_sites;
+pub use raw_sites::{RR_RAW, RrRaw, rr_raw};
+pub(super) use raw_sites::with_rr_raw;
+/// Three shadow masks' bodies, which each half of a console wave runs for itself (vodka v0.9.0).
+#[path = "by_hash/local_wave_body.rs"]
+pub(super) mod local_body;
+pub use local_body::{local_wave_body, set_local_wave_body, with_local_wave_body};
+/// The lighting tiles' word with nine bits for the column (vodka v0.9.0).
+#[path = "by_hash/wide_tile_rules.rs"]
+mod wide;
+pub use wide::{set_wide_tiles, wide_tiles, with_wide_tiles};
+#[path = "by_hash/full_res.rs"]
+pub(super) mod full_res;
+pub use full_res::{FULL_RES, full_res_reflections, set_full_res_reflections, with_full_res_reflections};
+// cmac-key:sibling-end
 
 /// A stretch of one program's code replaced by other code.
 pub(crate) struct Code {
@@ -119,6 +137,11 @@ pub fn set_shadow_atlas_packed(on: bool) {
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
 /// this host.
 pub(crate) fn replace_code(code: &mut [u8]) {
+    // cmac-key:sibling-begin
+    // (asked by the code as stored, before the rules below change it)
+    let tiles = wide::rules_of(code);
+    full_res::replace(code);
+    // cmac-key:sibling-end
     let rules: Vec<&Code> = code_rules(code).collect();
     for rule in rules {
         let words = rule.words.iter().copied().chain(std::iter::repeat(S_NOP));
@@ -126,6 +149,9 @@ pub(crate) fn replace_code(code: &mut [u8]) {
             code[at..at + 4].copy_from_slice(&word.to_le_bytes());
         }
     }
+    // cmac-key:sibling-begin
+    wide::apply(&tiles, code);
+    // cmac-key:sibling-end
 }
 
 /// The FNV-1a (64-bit) of a program's code as stored: with the code's length, the key of a
@@ -303,6 +329,11 @@ const IDLE_LDS_READS: &[u64] = include!("by_hash/idle_lds_reads.rs");
 
 /// Whether the program in `c` is one of [`IDLE_LDS_READS`].
 pub(super) fn idle_lds_reads(c: &Container) -> bool {
+    // cmac-key:sibling-begin
+    if full_res::idle_lds_reads(hash(c)) {
+        return true;
+    }
+    // cmac-key:sibling-end
     idle_lds_reads_of(hash(c))
 }
 
@@ -886,6 +917,12 @@ fn rules_digest_with_scoped(
         f.bytes(scoped_counted);
         any = true;
     }
+    // cmac-key:sibling-begin
+    any |= raw_sites::feed_rr_raw(h, &mut f);
+    any |= local_body::feed(h, &mut f);
+    any |= program.is_some_and(|p| wide::feed(p.code.len(), || code_key(&p.code), &mut f));
+    any |= full_res::feed(h, &mut f);
+    // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 

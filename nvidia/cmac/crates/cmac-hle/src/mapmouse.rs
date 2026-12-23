@@ -1353,6 +1353,39 @@ pub(crate) fn on_pad_activity() {
     PAD_RESET_PENDING.store(true, Ordering::Release);
 }
 
+/// The mouse's hold of the map's cursor for `gameinput::mouse`'s tests, put back
+/// as it was when dropped (2026-12-22).
+#[cfg(test)]
+pub(crate) struct CursorForTest(bool, i32, bool);
+
+#[cfg(test)]
+impl CursorForTest {
+    pub(crate) fn save() -> Self {
+        Self(
+            CURSOR_ACTIVE.load(Ordering::Relaxed),
+            WHEEL_DELTA.load(Ordering::Relaxed),
+            PAD_RESET_PENDING.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(crate) fn set(active: bool) {
+        CURSOR_ACTIVE.store(active, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get() -> bool {
+        CURSOR_ACTIVE.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+impl Drop for CursorForTest {
+    fn drop(&mut self) {
+        CURSOR_ACTIVE.store(self.0, Ordering::Relaxed);
+        WHEEL_DELTA.store(self.1, Ordering::Relaxed);
+        PAD_RESET_PENDING.store(self.2, Ordering::Relaxed);
+    }
+}
+
 /// A `WM_MOUSEWHEEL`'s turn (its `wparam`'s high word: 120 a notch, up
 /// positive), the other way round with `invert` (`CMAC_MAP_WHEEL_INVERT=1`).
 fn wheel_delta(wparam: usize, invert: bool) -> i32 {
