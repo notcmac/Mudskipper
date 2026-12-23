@@ -25765,8 +25765,8 @@ fn lost_window_ends(title_has_one: bool) -> bool {
             "present: the game window was destroyed and no window of the title's came in its place; exiting \
              (CMAC_EXIT_ON_LOST_WINDOW=0 keeps running)"
         );
-        crate::blackbox::stop();
         crate::tune::end_clean();
+        crate::blackbox::stop();
         std::process::exit(0);
     }
     true
@@ -25810,8 +25810,8 @@ fn window_gone() {
     match ON_WINDOW_GONE.get() {
         Some(end) => end(),
         None => {
-            crate::blackbox::stop();
             crate::tune::end_clean();
+            crate::blackbox::stop();
             crate::pipeline::save_pipeline_cache();
             use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
             // SAFETY: ends our own process, with no DLL teardown (exit code 0, as the exit it replaces).
