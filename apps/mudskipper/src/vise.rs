@@ -22,14 +22,15 @@ pub(super) fn start(root: &Path) {
         return;
     }
     let dll = root.join(VISE_CORE.0);
-    if !verified(&dll, VISE_CORE.1)
-        || VISE_PLUGINS.iter().any(|(name, hash)| {
-            let path = root.join("plugins").join(name);
-            path.try_exists().unwrap_or(true) && !verified(&path, hash)
-        })
-    {
-        eprintln!("VISE skipped: bundled file missing or changed");
+    if !dll.is_file() {
+        eprintln!("VISE skipped: {} is not there", dll.display());
         return;
+    }
+    // Another version starts too (2026-12-23, the owner: the comparison is
+    // not to keep the menu out). Said in the log, for a crash that follows.
+    let other = |path: &Path, digest: &str| path.is_file() && !verified(path, digest);
+    if other(&dll, VISE_CORE.1) || VISE_PLUGINS.iter().any(|(name, digest)| other(&root.join("plugins").join(name), digest)) {
+        eprintln!("VISE: not the version this launcher comes with; started all the same");
     }
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     // SAFETY: paths are absolute and terminated, the module stays loaded for
@@ -183,6 +184,24 @@ mod tests {
         // SAFETY: null asks for the executable itself.
         let own = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
         assert_eq!(key_slot(own as usize), None);
+    }
+
+    /// Another version of VISE's runtime starts too (2026-12-23): the kit at
+    /// the repository's root, copied with some bytes added to its DLL.
+    #[test]
+    #[ignore = "needs the VISE kit, and loads its runtime into this process"]
+    fn another_vise_version_is_started() {
+        let kit = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join("VISE")).find(|d| d.join(VISE_CORE.0).is_file()).unwrap();
+        let root = std::env::temp_dir().join(format!("another-vise-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut dll = std::fs::read(kit.join(VISE_CORE.0)).unwrap();
+        dll.extend_from_slice(b"another version");
+        std::fs::write(root.join(VISE_CORE.0), dll).unwrap();
+        std::fs::copy(kit.join("vise.ini"), root.join("vise.ini")).unwrap();
+        assert!(!verified(&root.join(VISE_CORE.0), VISE_CORE.1));
+        assert_eq!(module(VISE_CORE.0), 0);
+        start(&root);
+        assert_ne!(module(VISE_CORE.0), 0, "loaded though its hash is another");
     }
 
     /// The installed menu, mapped without running any of it.

@@ -46,7 +46,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build Mudskipper
         # `cargo build --locked --release -p mudskipper` for x86-64-v3 (AVX2;
-        # the alias in .cargo/config.toml, 2026-12-13).
+        # the alias in .cargo/config.toml, 2026-12-13). The runner has neither
+        # NVIDIA's DLSS files nor the VISE kit (git ignores both), and a release
+        # build stops without them unless told so (2026-12-23).
+        env:
+          MUD_DLSS_PACK: "0"
+          MUD_VISE_PACK: "0"
         run: cargo build-release
       - name: Name executable with commit SHA
         run: Copy-Item target\release\mudskipper.exe "target\release\mudskipper-${{ github.sha }}.exe"
@@ -258,15 +263,16 @@ jobs:
           }
           # And the packs every card needs (2026-12-22, one engine for AMD
           # and NVIDIA): cmac, which plays on both, and FidelityFX, which
-          # cmac upscales with on an AMD card. `packs --require cmac,fsr`
-          # lists what the exe carries and fails where either pack is empty
-          # (apps/mudskipper build.rs). A Windows program: Start-Process waits for it.
+          # cmac upscales with on an AMD card. NVIDIA's DLSS files and the VISE
+          # mod menu too (2026-12-23: 2.2.1 went out without the menu).
+          # `packs --require` lists what the exe carries and fails where one of
+          # these packs is empty (apps/mudskipper build.rs). A Windows program: Start-Process waits for it.
           $listed = Join-Path $env:RUNNER_TEMP 'packs.txt'
           $errors = Join-Path $env:RUNNER_TEMP 'packs-errors.txt'
-          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,fsr' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
+          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
           Get-Content $listed, $errors
           if ($packs.ExitCode -ne 0) {
-            throw ("{0} was built without the cmac or FidelityFX pack (mudskipper.exe packs --require cmac,fsr). Build cmac (nvidia/cmac) and then Mudskipper with bin/fidelityfx-2.4.0 there, and publish that exe." -f $asset)
+            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise). Build cmac (nvidia/cmac) and then Mudskipper with bin/fidelityfx-2.4.0, dlss and VISE there, and publish that exe." -f $asset)
           }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_NAME=$title" >> $env:GITHUB_ENV

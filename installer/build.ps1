@@ -22,6 +22,15 @@ $Compiler = (Resolve-Path -LiteralPath $Compiler).Path
 $art = Join-Path $Out 'art'
 New-Item -ItemType Directory -Force -Path $art | Out-Null
 
+# The whole launcher or no setup (2026-12-23): 2.2.1's setup installed a launcher without
+# the VISE mod menu, built from a clone that lacked the folder.
+# (A Windows program: Start-Process waits for it, `&` does not.)
+$said = Join-Path $Out 'packs.txt'; $wrong = Join-Path $Out 'packs-errors.txt'
+$packs = Start-Process -FilePath $Launcher -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $said -RedirectStandardError $wrong
+Get-Content -LiteralPath $said, $wrong
+if ($packs.ExitCode -ne 0) { throw "$Launcher does not carry everything a release needs (packs --require cmac,dlss,fsr,vise)." }
+Remove-Item -LiteralPath $said, $wrong
+
 # The version: the workspace's (Cargo.toml [workspace.package] version).
 $version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
