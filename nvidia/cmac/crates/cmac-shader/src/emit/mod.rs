@@ -165,6 +165,19 @@ pub use bitcode::opt::lds_trim::{
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-23 (the learning plan's B1, `CMAC_TUNE`): per-program AMD knobs, applied only inside
+// a tuned scope bound to one program; a new-work source of its own (`new_work_sources`).
+#[path = "new_work/tune.rs"]
+mod tune;
+pub use tune::{
+    AmdKnobs, Applied as TuneApplied, DeclaredWave, Knob as TuneKnob, MAX_LDS_FLOOR_DWORDS, RESERVED_BITS as TUNE_RESERVED_BITS,
+    Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote, TuneOutcome, TuneRefused, Tuned, counts as tune_counts,
+    rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};

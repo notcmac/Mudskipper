@@ -688,7 +688,10 @@ impl NewWorkPart {
 /// `emit/bitcode/opt/lds_trim.rs` (C2), each as `(part, include_str!(..))`. Such a file starts
 /// with a sibling begin line and then a new-work begin line, and ends with the two end lines;
 /// `tests/sources.rs` lists it in `NEW_WORK`.
-const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[(NewWorkPart::LdsTrim, include_str!("emit/bitcode/opt/lds_trim.rs"))];
+const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
+    (NewWorkPart::LdsTrim, include_str!("emit/bitcode/opt/lds_trim.rs")),
+    (NewWorkPart::Tune, include_str!("emit/new_work/tune.rs")),
+];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in
 /// [`sources`], keyed by [`new_work_code`] only.
