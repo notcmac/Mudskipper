@@ -117,10 +117,11 @@ impl Shape {
     }
 
     /// This shape with the learning parts' bits (`crate::new_work`): `opt` into `shader_opt`'s
-    /// bits 41-55 and 60-61, `live`/`known` into bits 12-15. Others' bits are masked out. Pure.
+    /// bits 41-55 and 60-61, `live`/`known` into bits 12, 13 and 15 (14, the PC-layout copy, is
+    /// its own lane's and kept). Others' bits are masked out. Pure.
     pub(crate) fn with_learning(self, opt: u64, live: u64, known: u64) -> Shape {
         const OPT: u64 = ((1 << 56) - (1 << 41)) | (0b11 << 60);
-        const LIB: u64 = 0b1111 << 12;
+        const LIB: u64 = 0b1011 << 12;
         Shape { learning_opt: opt & OPT, live: self.live & !LIB | live & LIB, known: self.known & !LIB | known & LIB, ..self }
     }
 
