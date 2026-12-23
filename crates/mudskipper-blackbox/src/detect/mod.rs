@@ -790,6 +790,10 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 905, name: "host_lists", run: host_lists::host_lists },
     // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
     Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
+    // Lane idle2-lists (2026-12-23): carriers asked for but refused, or what they saved (945, 946); what the sent
+    // host lists hold (947).
+    Detector { id: 945, name: "carriers_refused", run: host_lists::carriers },
+    Detector { id: 947, name: "list_shapes", run: host_lists::list_shapes },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

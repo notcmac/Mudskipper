@@ -53,18 +53,42 @@ use super::HostList;
 /// (captures, pass records, times of each list), `CMAC_GPU_TIMING` (each list
 /// runs alone) and `CMAC_D3D12_DRED` (its markers name a list's commands).
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
+    state().on
+}
+
+/// What this run decided about carriers ([`on`]), once.
+#[derive(Clone, Copy, Debug)]
+struct State {
+    asked: bool,
+    on: bool,
+    refused: Option<Refusal>,
+}
+
+fn state() -> &'static State {
+    static STATE: OnceLock<State> = OnceLock::new();
+    STATE.get_or_init(|| {
         let asked = asked_for(std::env::var("CMAC_CARRIERS").ok().as_deref());
         let refused = refused(super::late(), super::dred_on(), cfg!(feature = "diagnostics"));
         let on = asked && refused.is_none();
-        tracing::info!(
-            on,
-            asked,
-            refused = refused.unwrap_or("no"),
-            "carriers: the title recordings of a submission share host lists (CMAC_CARRIERS; 0 is one host list each)"
-        );
-        on
+        let why = refused.map_or("no", Refusal::why);
+        if asked && !on {
+            // Idle-2 lane LISTS (2026-12-23): a refusal of what was asked for is said as a warning
+            // (and to the black box, `carriers_state`): it was silent, and hid for a day that
+            // carriers had never run on an AMD card (the launcher's CMAC_D3D12_DRED=1 there).
+            tracing::warn!(
+                why,
+                "carriers asked for but refused: each title recording keeps a host list of its own \
+                 (CMAC_CARRIERS; CMAC_D3D12_DRED=hw keeps the runtime's device-removed data and allows them)"
+            );
+        } else {
+            tracing::info!(
+                on,
+                asked,
+                refused = why,
+                "carriers: the title recordings of a submission share host lists (CMAC_CARRIERS; 0 is one host list each)"
+            );
+        }
+        State { asked, on, refused }
     })
 }
 
@@ -72,17 +96,66 @@ fn asked_for(value: Option<&str>) -> bool {
     value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
+/// Why title recordings do not share host lists; its code is the black box's
+/// (`carriers_state`, 945).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    Diagnostics = 1,
+    GpuTiming = 2,
+    Dred = 3,
+}
+
+impl Refusal {
+    fn why(self) -> &'static str {
+        match self {
+            Refusal::Diagnostics => "a diagnostics build looks at each title list by itself",
+            Refusal::GpuTiming => "CMAC_GPU_TIMING runs each title list alone",
+            Refusal::Dred => "CMAC_D3D12_DRED names the commands of each title list",
+        }
+    }
+}
+
 /// Why title recordings do not share host lists in this run, asked for or not.
-fn refused(late: bool, dred: bool, diagnostics: bool) -> Option<&'static str> {
+fn refused(late: bool, dred: bool, diagnostics: bool) -> Option<Refusal> {
     if diagnostics {
-        Some("a diagnostics build looks at each title list by itself")
+        Some(Refusal::Diagnostics)
     } else if !late {
-        Some("CMAC_GPU_TIMING runs each title list alone")
+        Some(Refusal::GpuTiming)
     } else if dred {
-        Some("CMAC_D3D12_DRED names the commands of each title list")
+        Some(Refusal::Dred)
     } else {
         None
     }
+}
+
+/// The black box's `aux` for `carriers_state` (945): bit 0 asked for, bit 1
+/// on, bit 2 an AMD card.
+fn state_aux(asked: bool, on: bool, amd: bool) -> u16 {
+    u16::from(asked) | u16::from(on) << 1 | u16::from(amd) << 2
+}
+
+/// `CMAC_D3D12_DRED`'s mode for the black box: 0 off, 1 the layer's per-draw
+/// notes (which refuse carriers), 2 `hw` (the runtime's data alone).
+fn dred_mode(notes: bool, runtime: bool) -> u64 {
+    if notes {
+        1
+    } else if runtime {
+        2
+    } else {
+        0
+    }
+}
+
+/// Once a run, from the first carriers line: what was decided, to the black box.
+fn tell_state() {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| {
+        let s = state();
+        let aux = state_aux(s.asked, s.on, crate::hwinfo::amd_card());
+        let refusal = s.refused.map_or(0, |r| r as u64);
+        let why = s.refused.map_or("", Refusal::why);
+        crate::blackbox::note_carriers_state(aux, why, refusal, dred_mode(super::dred_on(), super::dred_hw_on()));
+    });
 }
 
 /// An open native list holds its allocator alone: so many are left open at
@@ -275,7 +348,10 @@ impl HostList {
 }
 
 /// The frame report's line: what went to the card in how many host lists.
+/// Its window, and once a run what was decided, go to the black box
+/// (`carriers_window` 946, `carriers_state` 945; idle-2 lane LISTS, 2026-12-23).
 pub(super) fn line(frames: f64) {
+    tell_state();
     let [lists, recordings, most] = SENT.each_ref().map(|v| v.swap(0, Relaxed));
     let placed = crate::list::carrier_counts();
     if lists == 0 || !on() {
@@ -283,6 +359,10 @@ pub(super) fn line(frames: f64) {
     }
     let frames = frames.max(1.0);
     let [held, joined, tails, parted, unused] = placed.map(|n| n as f64 / frames);
+    crate::blackbox::note_carriers_window(
+        window_fields(recordings as f64 / frames, lists as f64 / frames, [held, joined, parted, unused]),
+        frames as u64,
+    );
     let text = format!(
         "carriers a frame: {:.1} title recordings taken in {:.1} host lists ({:.2} a list, the most {most}); \
          {held:.1} small ones held for their submission, {joined:.1} joined a list begun before them ({tails:.1} lists \
@@ -302,9 +382,30 @@ pub(super) fn line(frames: f64) {
     }
 }
 
+/// `carriers_window`'s fields (946) from a frame's recordings, host lists, and
+/// held, joined, parted and unused: each ×10, two to a word in the last two.
+fn window_fields(recordings: f64, lists: f64, [held, joined, parted, unused]: [f64; 4]) -> [u64; 4] {
+    let x10 = |v: f64| (v.max(0.0) * 10.0).round() as u64 & 0xFFFF_FFFF;
+    [x10(recordings), x10(lists), x10(held) | x10(joined) << 32, x10(parted) | x10(unused) << 32]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Idle-2 lane LISTS: what the black box is told.
+    #[test]
+    fn the_black_box_gets_the_state_and_the_window() {
+        assert_eq!(state_aux(true, false, true), 0b101);
+        assert_eq!(state_aux(false, false, false), 0);
+        assert_eq!(state_aux(true, true, false), 0b011);
+        assert_eq!(dred_mode(true, true), 1);
+        assert_eq!(dred_mode(false, true), 2);
+        assert_eq!(dred_mode(false, false), 0);
+        assert_eq!(refused(true, true, false), Some(Refusal::Dred));
+        assert_eq!(Refusal::Dred as u64, 3);
+        assert_eq!(window_fields(120.0, 40.5, [30.0, 70.2, 1.0, 0.5]), [1200, 405, 300 | 702 << 32, 10 | 5 << 32]);
+    }
 
     #[test]
     fn on_unless_turned_off() {

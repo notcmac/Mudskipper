@@ -202,6 +202,31 @@ pub(crate) fn note_host_lists(p: [u64; 4], frames: u64, extra: bool) {
     bb::event_with(bb::EventKind::HostLists, aux, bb::StrId::NONE, p);
 }
 
+/// The same window, what the sent lists hold (idle-2 lane LISTS, 2026-12-23), as
+/// `list_shapes` (947): sent ×10, with a draw or dispatch ×10, with commands but no draw
+/// ×10, with barriers alone ×10 | what the extra lists hold (`rec::ExtraKind`) << 32; `aux`
+/// as for [`note_host_lists`].
+pub(crate) fn note_list_shapes(p: [u64; 4], frames: u64, extra: bool) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16 | if extra { bb::AUX_SWITCH } else { 0 };
+    bb::event_with(bb::EventKind::ListShapes, aux, bb::StrId::NONE, p);
+}
+
+/// Once a run, at the first carriers line (`host::carrying::line`; idle-2 lane LISTS,
+/// 2026-12-23): `carriers_state` (945). `aux` bit 0 `CMAC_CARRIERS` asked for, bit 1 on,
+/// bit 2 an AMD card; `text` why it was refused ("" where it was not); the refusal's code
+/// (`carrying::Refusal`), `CMAC_D3D12_DRED`'s mode (0 off, 1 the layer's notes, 2 `hw`).
+pub(crate) fn note_carriers_state(aux: u16, why: &str, refusal: u64, dred: u64) {
+    let text = if why.is_empty() { bb::StrId::NONE } else { bb::intern(why) };
+    bb::event_with(bb::EventKind::CarriersState, aux, text, [refusal, dred, 0, 0]);
+}
+
+/// The carriers line's window (`host::carrying::line`, with carriers on): `carriers_window`
+/// (946), title recordings ×10 a frame, host lists that took them ×10, small ones held ×10 |
+/// joined ×10 << 32, parted ×10 | left open unused ×10 << 32; `aux` the window's frames.
+pub(crate) fn note_carriers_window(p: [u64; 4], frames: u64) {
+    bb::event_with(bb::EventKind::CarriersWindow, frames.min(u64::from(bb::AUX_FRAMES)) as u16, bb::StrId::NONE, p);
+}
+
 /// `crate::rtstate::report`'s window (about 5 s, `CMAC_RT_STATE_LOG` only): read barrier
 /// entries widened ×10 a frame, of them on render-target or depth textures ×10, in the post
 /// effects and water phases ×10, the window's frames (`rt_state_widened`, 896; 2026-12-23).

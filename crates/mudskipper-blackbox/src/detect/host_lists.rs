@@ -85,6 +85,170 @@ pub fn host_lists(view: &View<'_>) -> Vec<Verdict> {
     out
 }
 
+/// What the extra lists held, by the code in `list_shapes`' last field (947).
+fn extra_held(code: u64) -> &'static str {
+    match code {
+        1 => " (empty extra lists)",
+        2 => " (extra lists with one 4-byte copy each)",
+        _ => "",
+    }
+}
+
+/// Lane idle2-lists (2026-12-23): what the title's sent host lists hold a
+/// frame, from `list_shapes` (947): with a draw or dispatch, with commands but
+/// no draw (copies, clears), with barriers alone, and the rest (timestamps of
+/// the card's times alone). The lists with no draw are the ones a join of
+/// lists (`CMAC_CARRIERS`) can fold. One verdict over the windows without the
+/// extra lists and one over those with them, as for `host_lists`.
+pub fn list_shapes(view: &View<'_>) -> Vec<Verdict> {
+    let all: Vec<&EventRec> = view.events_of(EventKind::ListShapes).filter(|e| e.aux & AUX_FRAMES > 0).collect();
+    let mut out = Vec::new();
+    for extra in [false, true] {
+        let windows: Vec<&EventRec> = all.iter().copied().filter(|e| (e.aux & AUX_SWITCH != 0) == extra).collect();
+        let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
+            continue;
+        };
+        let frames: u64 = windows.iter().map(|e| u64::from(e.aux & AUX_FRAMES)).sum();
+        let mut sums = [0.0f64; 4];
+        for e in &windows {
+            let w = f64::from(e.aux & AUX_FRAMES);
+            for (s, v) in sums.iter_mut().zip(e.p) {
+                *s += (v & 0xFFFF_FFFF) as f64 / 10.0 * w;
+            }
+        }
+        let [sent, drawn, commands, barriers] = sums.map(|v| v / frames.max(1) as f64);
+        let no_draw = (sent - drawn).max(0.0);
+        let rest = (no_draw - commands - barriers).max(0.0);
+        let held = if extra { extra_held(last.p[3] >> 32) } else { "" };
+        let mut v = Verdict::new(
+            Severity::Info,
+            format!(
+                "sent host lists a frame{held}: {sent:.1}, {drawn:.1} with a draw or dispatch, {no_draw:.1} without: \
+                 {commands:.1} with copies or clears, {barriers:.1} with barriers alone, {rest:.1} with timestamps alone"
+            ),
+        );
+        v.what = format!(
+            "Over {frames} frames in {} windows the title's host lists sent a frame were {sent:.1}: {drawn:.1} held a draw \
+             or dispatch, {commands:.1} commands but no draw (copies, clears, resolves), {barriers:.1} barriers alone and \
+             {rest:.1} nothing but timestamps of the card's times.",
+            windows.len()
+        );
+        v.cause = "each list sent is a boundary the card changes over; the ones without a draw are what a join of \
+                   lists (CMAC_CARRIERS) folds into their neighbours"
+            .into();
+        v.confidence = 0.8;
+        v.frames = (u64::from(first.frame), u64::from(last.frame));
+        v.us = (first.us, last.us);
+        v.next.push(
+            "price the join: a standing pair with CMAC_CARD_TIMES=1 + CMAC_D3D12_DRED=hw, then the same + CMAC_CARRIERS=1; \
+             judge by the card's span a frame and the carriers_window lists a frame"
+                .into(),
+        );
+        v.key = if extra { "speed:list_shapes:extra".into() } else { "speed:list_shapes".into() };
+        out.push(v);
+    }
+    out
+}
+
+/// Why carriers were refused, by `carriers_state`'s code (945).
+fn refusal(code: u64) -> &'static str {
+    match code {
+        1 => "a diagnostics build looks at each title list by itself",
+        2 => "CMAC_GPU_TIMING runs each title list alone",
+        3 => "CMAC_D3D12_DRED names the commands of each title list",
+        _ => "",
+    }
+}
+
+/// Lane idle2-lists (2026-12-23): whether the title recordings of a submission
+/// shared host lists (`CMAC_CARRIERS`), from `carriers_state` (945) and
+/// `carriers_window` (946). A warning where carriers were asked for and
+/// refused: that refusal was silent before and hid for a day that carriers had
+/// never run on an AMD card (the launcher's `CMAC_D3D12_DRED=1` there). Where
+/// they ran: title recordings and host lists a frame, and the list boundaries
+/// that saved.
+pub fn carriers(view: &View<'_>) -> Vec<Verdict> {
+    let Some(state) = view.events_of(EventKind::CarriersState).last() else {
+        return Vec::new();
+    };
+    let (asked, on, amd) = (state.aux & 1 != 0, state.aux & 2 != 0, state.aux & 4 != 0);
+    let dred = match state.p[1] {
+        1 => "1 (the layer's notes of each draw)",
+        2 => "hw (the runtime's data alone)",
+        _ => "off",
+    };
+    let card = if amd { "an AMD card" } else { "this card" };
+    let mut v = if asked && !on {
+        let why = refusal(state.p[0]);
+        let mut v = Verdict::new(Severity::Warning, format!("carriers asked for but refused: {why}"));
+        v.what = format!(
+            "CMAC_CARRIERS was asked for on {card}, but every title recording kept a host list of its own because {why} \
+             (CMAC_D3D12_DRED {dred})."
+        );
+        v.cause = "the engine refuses list joins where each title list is looked at by itself".into();
+        if state.p[0] == 3 {
+            v.next.push(
+                "CMAC_D3D12_DRED=hw keeps the runtime's breadcrumbs and page faults (not the per-draw program names) \
+                 and lets carriers run"
+                    .into(),
+            );
+        }
+        v.key = "speed:carriers:refused".into();
+        v
+    } else if !on {
+        let mut v = Verdict::new(Severity::Info, format!("carriers off on {card} (not asked for)"));
+        v.what = format!(
+            "CMAC_CARRIERS was off on {card} (on an AMD card it is held back until tried there; CMAC_D3D12_DRED {dred}){}.",
+            if state.p[0] != 0 { format!(", and would have been refused: {}", refusal(state.p[0])) } else { String::new() }
+        );
+        v.cause = "not asked for".into();
+        v.key = "speed:carriers:off".into();
+        v
+    } else {
+        let windows: Vec<&EventRec> = view.events_of(EventKind::CarriersWindow).filter(|e| e.aux & AUX_FRAMES > 0).collect();
+        let frames: u64 = windows.iter().map(|e| u64::from(e.aux & AUX_FRAMES)).sum();
+        let per = |f: fn(&EventRec) -> u64| {
+            windows.iter().map(|e| f(e) as f64 / 10.0 * f64::from(e.aux & AUX_FRAMES)).sum::<f64>() / frames.max(1) as f64
+        };
+        let recordings = per(|e| e.p[0]);
+        let lists = per(|e| e.p[1]);
+        let held = per(|e| e.p[2] & 0xFFFF_FFFF);
+        let joined = per(|e| e.p[2] >> 32);
+        let parted = per(|e| e.p[3] & 0xFFFF_FFFF);
+        let mut v = Verdict::new(
+            Severity::Info,
+            format!(
+                "carriers on {card}: {recordings:.1} title recordings a frame in {lists:.1} host lists ({:.1} list \
+                 boundaries fewer)",
+                (recordings - lists).max(0.0)
+            ),
+        );
+        v.what = format!(
+            "Over {frames} frames in {} windows (CMAC_D3D12_DRED {dred}): {recordings:.1} title recordings a frame went in \
+             {lists:.1} host lists; {held:.1} small ones were held for their submission, {joined:.1} joined a list begun \
+             before them, {parted:.1} parted at a wait or a write.",
+            windows.len()
+        );
+        v.cause = "adjacent recordings of one submission share a host list: the same commands in the same order with fewer \
+                   list boundaries"
+            .into();
+        v.next.push("judge the gain by the card's span a frame (CMAC_CARD_TIMES) against a run without carriers".into());
+        if let (Some(first), Some(last)) = (windows.first(), windows.last()) {
+            v.frames = (u64::from(first.frame), u64::from(last.frame));
+            v.us = (first.us, last.us);
+        }
+        v.key = "speed:carriers".into();
+        v
+    };
+    v.confidence = 0.9;
+    if v.frames == (0, 0) {
+        v.frames = (u64::from(state.frame), u64::from(state.frame));
+        v.us = (state.us, state.us);
+    }
+    v.events.push(state.id);
+    vec![v]
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Source;
@@ -125,5 +289,57 @@ mod tests {
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(view(&[]).is_empty());
         assert!(view(&[rec(1, 0, [2000, 0, 600, 250])]).is_empty());
+    }
+
+    fn of(id: u64, kind: EventKind, aux: u16, p: [u64; 4]) -> EventRec {
+        EventRec { id, us: id * 1000, frame: id as u32, kind: kind as u16, aux, text: 0, p, ..Default::default() }
+    }
+
+    fn run(f: fn(&View<'_>) -> Vec<Verdict>, e: &[EventRec]) -> Vec<Verdict> {
+        f(&View { frames: &[], events: e, history: &[], source: Source::None, online: false })
+    }
+
+    // Lane idle2-lists: the sent lists split by what they hold, plain and extra windows apart.
+    #[test]
+    fn list_shapes_split_the_sent_lists() {
+        let e = [
+            // 100 frames: 170 sent, 80 drawn, 30 with commands, 50 barriers alone.
+            of(1, EventKind::ListShapes, 100, [1700, 800, 300, 500]),
+            // Extra lists with one copy each.
+            of(2, EventKind::ListShapes, 100 | AUX_SWITCH, [1700, 800, 300, 500 | 2 << 32]),
+        ];
+        let v = run(list_shapes, &e);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].key, "speed:list_shapes");
+        assert!(v[0].title.contains("170.0, 80.0 with a draw or dispatch, 90.0 without: 30.0 with copies"), "{}", v[0].title);
+        assert!(v[0].title.contains("10.0 with timestamps alone"), "{}", v[0].title);
+        assert_eq!(v[1].key, "speed:list_shapes:extra");
+        assert!(v[1].title.contains("one 4-byte copy"), "{}", v[1].title);
+        assert!(run(list_shapes, &[]).is_empty());
+    }
+
+    // Lane idle2-lists: carriers asked for and refused warn; off says so; on counts the lists saved.
+    #[test]
+    fn carriers_asked_but_refused_warn() {
+        let refused = [of(1, EventKind::CarriersState, 0b101, [3, 1, 0, 0])];
+        let v = run(carriers, &refused);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert_eq!(v[0].key, "speed:carriers:refused");
+        assert!(v[0].title.contains("CMAC_D3D12_DRED"), "{}", v[0].title);
+        assert!(v[0].next.iter().any(|n| n.contains("CMAC_D3D12_DRED=hw")));
+
+        let off = [of(1, EventKind::CarriersState, 0b100, [3, 1, 0, 0])];
+        let v = run(carriers, &off);
+        assert_eq!((v[0].severity, v[0].key.as_str()), (Severity::Info, "speed:carriers:off"));
+
+        let on = [
+            of(1, EventKind::CarriersState, 0b111, [0, 2, 0, 0]),
+            of(2, EventKind::CarriersWindow, 100, [1800, 600, 900 | 300 << 32, 10]),
+        ];
+        let v = run(carriers, &on);
+        assert_eq!((v[0].severity, v[0].key.as_str()), (Severity::Info, "speed:carriers"));
+        assert!(v[0].title.contains("180.0 title recordings a frame in 60.0 host lists (120.0 list boundaries fewer)"), "{}", v[0].title);
+        assert!(run(carriers, &[]).is_empty());
     }
 }

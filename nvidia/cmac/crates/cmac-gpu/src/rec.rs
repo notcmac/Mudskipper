@@ -45,12 +45,25 @@
 //! fence group end between them ([`Thin`]). Said at info every [`LINE_SECONDS`] seconds
 //! ([`line`]) and given to the black box (`host_lists`, event 905).
 //!
+//! **What the sent lists hold** (every run, 2026-12-23, idle-2 lane LISTS): of
+//! the title's host lists sent, those with a draw or a dispatch (one bound
+//! through `crate::draw`'s `State::bind`, [`Rec::drawn`]), those with commands
+//! but no draw or dispatch (copies, clears, resolves, queries; [`Rec::closing`]),
+//! those with barriers alone, and the rest (timestamps of the card's times
+//! alone). The ~91 lists a frame with no draw seen in the timed run of 16:00 so
+//! split into what a join of lists could fold. Said in the same line and given
+//! to the black box (`list_shapes`, event 947).
+//!
 //! **Extra lists** (`CMAC_DEBUG_EXTRA_LISTS=N`, [`extra_lists`], a
 //! measurement only, off unless set, any card): N empty lists go behind the
 //! title lists of the first title submission of every frame on the graphics
 //! queue. The fps lost over N is what one more list boundary costs the card,
 //! which decides whether joining lists further can pay. Plan: removed once
 //! that number is measured on both card makers; it never becomes a default.
+//! With `CMAC_DEBUG_EXTRA_LISTS_COPY=1` (idle-2 lane LISTS, 2026-12-23) each
+//! extra list holds one real command, a 4-byte copy between two buffers of
+//! the layer's own ([`extra_command`]): a driver may chain a list with nothing
+//! in it for free, so this models a real thin list with no draw.
 //!
 //! **Barriers held back** (2026-12-22, `CMAC_DEEP_BARRIERS`,
 //! `CMAC_COPY_BATCH_BARRIERS`; `crate::barriers::held`). The list keeps the
@@ -62,7 +75,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7};
+use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource};
 use windows::core::Interface;
 
 use crate::barriers::held::Holder;
@@ -91,8 +104,10 @@ fn switch_on(value: Option<&str>) -> bool {
 /// lists submissions had ([`SUBMITTED`]), those left out ([`LEFT`]), of those
 /// sent the ones with barriers alone ([`BARRIERS_ONLY`]), the runs of two or
 /// more of those next to each other ([`RUNS`]), the longest run
-/// ([`LONGEST`]), the extra lists sent ([`EXTRA`]), the frames.
-static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+/// ([`LONGEST`]), the extra lists sent ([`EXTRA`]), the frames; of those
+/// sent the ones with a draw or a dispatch ([`DRAWN`]) and those with
+/// commands but no draw or dispatch ([`COMMANDS_NO_DRAW`]; idle-2 lane LISTS).
+static COUNTS: [AtomicU64; N_COUNTS] = [const { AtomicU64::new(0) }; N_COUNTS];
 const SUBMITTED: usize = 0;
 const LEFT: usize = 1;
 const BARRIERS_ONLY: usize = 2;
@@ -100,6 +115,9 @@ const RUNS: usize = 3;
 const LONGEST: usize = 4;
 const EXTRA: usize = 5;
 const FRAMES: usize = 6;
+const DRAWN: usize = 7;
+const COMMANDS_NO_DRAW: usize = 8;
+const N_COUNTS: usize = 9;
 
 /// The seconds between two lines of [`line`] (and black box events).
 pub(crate) const LINE_SECONDS: u64 = 5;
@@ -123,6 +141,11 @@ pub(crate) struct Rec {
     left: AtomicBool,
     /// Closed with barriers and nothing else recorded ([`Rec::closing`]).
     barriers_only: AtomicBool,
+    /// A draw or a dispatch was bound since the list was opened
+    /// ([`Rec::drawn`]).
+    draw: AtomicBool,
+    /// Closed with a command but no draw or dispatch ([`Rec::closing`]).
+    commands_no_draw: AtomicBool,
     /// Barriers to record ahead of the next command (the module's notes).
     holder: Holder,
 }
@@ -145,6 +168,8 @@ impl Rec {
             barrier: AtomicBool::new(false),
             left: AtomicBool::new(false),
             barriers_only: AtomicBool::new(false),
+            draw: AtomicBool::new(false),
+            commands_no_draw: AtomicBool::new(false),
             holder: Holder::default(),
         }
     }
@@ -203,6 +228,12 @@ impl Rec {
         self.command.store(true, Relaxed);
     }
 
+    /// A draw or a dispatch is bound into the list (`crate::draw`'s
+    /// `State::bind`): for the count of what the sent lists hold alone.
+    pub(crate) fn drawn(&self) {
+        self.draw.store(true, Relaxed);
+    }
+
     /// The list was opened (reset): nothing recorded in it.
     pub(crate) fn opened(&self) {
         self.work.store(false, Relaxed);
@@ -210,6 +241,8 @@ impl Rec {
         self.barrier.store(false, Relaxed);
         self.left.store(false, Relaxed);
         self.barriers_only.store(false, Relaxed);
+        self.draw.store(false, Relaxed);
+        self.commands_no_draw.store(false, Relaxed);
         self.holder.opened();
     }
 
@@ -220,10 +253,9 @@ impl Rec {
         self.holder.before_all(&self.list7);
         let work = self.work.load(Relaxed);
         self.left.store(skip_on() && !work, Relaxed);
-        self.barriers_only.store(
-            barriers_alone(work, self.barrier.load(Relaxed), self.command.load(Relaxed)),
-            Relaxed,
-        );
+        let command = self.command.load(Relaxed);
+        self.barriers_only.store(barriers_alone(work, self.barrier.load(Relaxed), command), Relaxed);
+        self.commands_no_draw.store(commands_without_draw(command, self.draw.load(Relaxed)), Relaxed);
     }
 
     /// A title recording in the list is at its end, and another may follow in
@@ -259,6 +291,12 @@ impl Rec {
 /// holds barriers alone.
 fn barriers_alone(work: bool, barrier: bool, command: bool) -> bool {
     work && barrier && !command
+}
+
+/// Whether a closed list with a `command` and a `draw` (or dispatch) bound
+/// holds commands but no draw or dispatch (copies, clears, resolves).
+fn commands_without_draw(command: bool, draw: bool) -> bool {
+    command && !draw
 }
 
 impl std::ops::Deref for Rec {
@@ -343,6 +381,11 @@ pub(crate) fn goes(rec: &Rec, thin: &mut Thin, at: usize) -> bool {
     if barriers_only {
         COUNTS[BARRIERS_ONLY].fetch_add(1, Relaxed);
     }
+    if rec.draw.load(Relaxed) {
+        COUNTS[DRAWN].fetch_add(1, Relaxed);
+    } else if rec.commands_no_draw.load(Relaxed) {
+        COUNTS[COMMANDS_NO_DRAW].fetch_add(1, Relaxed);
+    }
     thin.sent(barriers_only, at);
     true
 }
@@ -395,6 +438,66 @@ pub(crate) fn extra_sent(n: u32) {
     COUNTS[EXTRA].fetch_add(u64::from(n), Relaxed);
 }
 
+/// What the extra lists hold ([`extra_kind`]): nothing, or one 4-byte copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExtraKind {
+    /// No extra lists (`CMAC_DEBUG_EXTRA_LISTS` unset or 0).
+    Off = 0,
+    /// Empty lists (the first form, idle-timing lane).
+    Empty = 1,
+    /// One 4-byte copy a list (`CMAC_DEBUG_EXTRA_LISTS_COPY=1`).
+    Copy = 2,
+}
+
+/// What the extra lists hold in this run: off with no count, else empty
+/// unless `CMAC_DEBUG_EXTRA_LISTS_COPY` is on (idle-2 lane LISTS,
+/// 2026-12-23; a measurement only, any card, never a default).
+pub(crate) fn extra_kind() -> ExtraKind {
+    static COPY: OnceLock<bool> = OnceLock::new();
+    if extra_asked() == 0 {
+        return ExtraKind::Off;
+    }
+    let copy = *COPY.get_or_init(|| {
+        let on = cmac_core::switch::on("CMAC_DEBUG_EXTRA_LISTS_COPY");
+        if on {
+            tracing::warn!(
+                "host lists: each extra list holds one 4-byte copy between two buffers of the layer's own, a thin \
+                 list with no draw (CMAC_DEBUG_EXTRA_LISTS_COPY; leave unset to play)"
+            );
+        }
+        on
+    });
+    if copy { ExtraKind::Copy } else { ExtraKind::Empty }
+}
+
+/// The bytes the extra lists' copy moves ([`extra_command`]).
+const EXTRA_COPY_BYTES: u64 = 4;
+
+/// Into an extra list of ours, open (`crate::host`'s `empty_list`): with
+/// `CMAC_DEBUG_EXTRA_LISTS_COPY` one real command, [`EXTRA_COPY_BYTES`]
+/// bytes from one buffer of the layer's own to another, made once for the
+/// run (256 bytes each, nothing reads them; buffers in COMMON are promoted
+/// to copy source and destination by themselves, so no barrier goes with
+/// it). Nothing without the switch, or where the buffers could not be made.
+pub(crate) fn extra_command(host: &crate::host::Host, list: &ID3D12GraphicsCommandList) {
+    static PAIR: OnceLock<Option<(ID3D12Resource, ID3D12Resource)>> = OnceLock::new();
+    if extra_kind() != ExtraKind::Copy {
+        return;
+    }
+    let pair = PAIR.get_or_init(|| {
+        let source = host.uav_buffer(crate::hostmem::Pool::Bind, 256)?;
+        let target = host.uav_buffer(crate::hostmem::Pool::Bind, 256)?;
+        crate::host::name(&source, || "extra lists' copy source (CMAC_DEBUG_EXTRA_LISTS_COPY)".to_owned());
+        crate::host::name(&target, || "extra lists' copy target (CMAC_DEBUG_EXTRA_LISTS_COPY)".to_owned());
+        Some((source, target))
+    });
+    if let Some((source, target)) = pair {
+        // SAFETY: an open list of ours; two live buffers of 256 bytes, the
+        // ranges inside both.
+        unsafe { list.CopyBufferRegion(target, 0, source, 0, EXTRA_COPY_BYTES) };
+    }
+}
+
 /// What a window of [`line`] says, a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Window {
@@ -405,11 +508,15 @@ struct Window {
     runs: f64,
     longest: u64,
     extra: f64,
+    /// Sent with a draw or a dispatch.
+    drawn: f64,
+    /// Sent with commands but no draw or dispatch.
+    commands_no_draw: f64,
 }
 
 impl Window {
     /// The counts over `frames`.
-    fn of(counts: [u64; 7]) -> Self {
+    fn of(counts: [u64; N_COUNTS]) -> Self {
         let frames = counts[FRAMES].max(1) as f64;
         let per = |i: usize| counts[i] as f64 / frames;
         Self {
@@ -420,7 +527,28 @@ impl Window {
             runs: per(RUNS),
             longest: counts[LONGEST],
             extra: per(EXTRA),
+            drawn: per(DRAWN),
+            commands_no_draw: per(COMMANDS_NO_DRAW),
         }
+    }
+
+    /// The sent lists with no draw or dispatch, no command and no barrier
+    /// (timestamps of the card's times alone, or nothing counted), a frame.
+    fn rest(&self) -> f64 {
+        (self.submitted - self.left - self.drawn - self.commands_no_draw - self.barriers_only).max(0.0)
+    }
+
+    /// The black box event's fields (`list_shapes`, 947): sent ×10, with a
+    /// draw or dispatch ×10, with commands but no draw ×10, barriers alone
+    /// ×10 | what the extra lists hold ([`ExtraKind`]) << 32.
+    fn shapes(&self, extra: ExtraKind) -> [u64; 4] {
+        let x10 = |v: f64| (v.max(0.0) * 10.0).round() as u64 & 0xFFFF_FFFF;
+        [
+            x10(self.submitted - self.left),
+            x10(self.drawn),
+            x10(self.commands_no_draw),
+            x10(self.barriers_only) | (extra as u64) << 32,
+        ]
     }
 
     /// The black box event's fields (`host_lists`, 905): submitted ×10,
@@ -445,15 +573,17 @@ pub(crate) fn line(frames: f64) {
     if !(CALLS.fetch_add(1, Relaxed) + 1).is_multiple_of(LINE_SECONDS) {
         return;
     }
-    let counts: [u64; 7] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
+    let counts: [u64; N_COUNTS] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
     if counts[FRAMES] == 0 {
         return;
     }
     let w = Window::of(counts);
+    let extra = extra_kind();
     tracing::info!(
         "host lists per frame: {:.1} of the title's submitted, {:.1} of them left out with nothing but state recorded \
          (CMAC_SKIP_EMPTY_LISTS{}), {:.1} sent; {:.1} sent with barriers alone, {:.2} runs of 2 or more of those next to \
-         each other (the longest {}); {:.1} extra lists (CMAC_DEBUG_EXTRA_LISTS); over {:.0} frames",
+         each other (the longest {}); of those sent {:.1} with a draw or dispatch, {:.1} with commands but no draw \
+         (copies, clears), {:.1} with timestamps alone; {:.1} extra lists{} (CMAC_DEBUG_EXTRA_LISTS); over {:.0} frames",
         w.submitted,
         w.left,
         if skip_on() { "" } else { " off" },
@@ -461,10 +591,15 @@ pub(crate) fn line(frames: f64) {
         w.barriers_only,
         w.runs,
         w.longest,
+        w.drawn,
+        w.commands_no_draw,
+        w.rest(),
         w.extra,
+        if extra == ExtraKind::Copy { " with one copy each" } else { "" },
         w.frames,
     );
     crate::blackbox::note_host_lists(w.fields(), w.frames as u64, extra_asked() > 0);
+    crate::blackbox::note_list_shapes(w.shapes(extra), w.frames as u64, extra_asked() > 0);
 }
 
 #[cfg(test)]
@@ -526,10 +661,31 @@ mod tests {
 
     #[test]
     fn a_window_packs_its_fields() {
-        let w = Window::of([2000, 300, 150, 40, 0, 1600, 100]);
+        let w = Window::of([2000, 300, 150, 40, 0, 1600, 100, 900, 400]);
         assert_eq!(w.submitted, 20.0);
         assert_eq!(w.extra, 16.0);
         let w = Window { longest: 5, ..w };
         assert_eq!(w.fields(), [200, 30 | 160 << 32, 15, 4 | 5 << 32]);
+    }
+
+    // Idle-2 lane LISTS: the sent lists split into drawn, commands with no draw, barriers alone and the rest.
+    #[test]
+    fn the_sent_lists_split_by_what_they_hold() {
+        // 20 submitted, 3 left out, 17 sent: 9 drawn, 4 with commands, 1.5 barriers alone, 2.5 the rest.
+        let w = Window::of([2000, 300, 150, 0, 0, 0, 100, 900, 400]);
+        assert_eq!((w.drawn, w.commands_no_draw), (9.0, 4.0));
+        assert!((w.rest() - 2.5).abs() < 1e-9, "{}", w.rest());
+        assert_eq!(w.shapes(ExtraKind::Copy), [170, 90, 40, 15 | 2 << 32]);
+        assert_eq!(w.shapes(ExtraKind::Off)[3], 15);
+        // Never below 0 where the counts of one window cross a line.
+        let odd = Window { drawn: 50.0, ..w };
+        assert_eq!(odd.rest(), 0.0);
+    }
+
+    #[test]
+    fn a_list_with_a_copy_and_no_draw_is_one_of_commands() {
+        assert!(commands_without_draw(true, false));
+        assert!(!commands_without_draw(true, true));
+        assert!(!commands_without_draw(false, false));
     }
 }
