@@ -532,7 +532,11 @@ impl StatusArray {
         let token = first.load(Ordering::Acquire);
         let result = entry.load(Ordering::Acquire);
         if result == E_PENDING && token & 1 != 0 {
-            let _ = first.compare_exchange(token, now() << 1, Ordering::Relaxed, Ordering::Relaxed);
+            let at = now();
+            if first.compare_exchange(token, at << 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                // The black box's polled-pending gauge, at the poll (review of waves 0-2).
+                cmac_gpu::blackbox::storage::first_polled(poll_instant(at));
+            }
         }
         result
     }
@@ -1036,9 +1040,11 @@ pub fn use_cache(dir: std::path::PathBuf) {
 }
 
 /// The learning library's last words at the end of a run, before the black box stops: its
-/// learning flushed and `<cache>\learning.txt` written. Nothing with the library off.
+/// learning flushed and `<cache>\learning.txt` written (nothing with the library off); the
+/// streaming's last windows (480, 898, 903) where it is measured.
 pub fn library_at_exit() {
     store::at_exit();
+    minute::bb_last();
 }
 
 /// Adds a part's `key=value` lines (counts only) to the learning status file
@@ -1377,7 +1383,7 @@ impl Lanes {
             }
             if measured {
                 running += lane.running.len();
-                if let Some(first) = lane.statuses.front().and_then(|(_, s)| s.first_poll()) {
+                if let Some(first) = lane.statuses.iter().filter_map(|(_, s)| s.first_poll()).min() {
                     polled = Some(polled.map_or(first, |p| p.min(first)));
                 }
             }

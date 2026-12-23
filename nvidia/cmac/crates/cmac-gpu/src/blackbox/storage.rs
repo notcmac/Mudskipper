@@ -209,6 +209,17 @@ pub fn pressure(
     OLDEST_POLLED.store(oldest_polled.map_or(0, stamp), Relaxed);
 }
 
+/// The title polled a pending batch for the first time at `at` (its thread, no lock): the
+/// polled-pending gauge takes it now, not only at the queue's next change (review of waves
+/// 0-2). The next [`pressure`] sets the gauge again from the queue.
+pub fn first_polled(at: Instant) {
+    if !active() {
+        return;
+    }
+    let at = stamp(at);
+    let _ = OLDEST_POLLED.fetch_update(Relaxed, Relaxed, |old| (old == 0 || at < old).then_some(at));
+}
+
 /// The title's thread stood `waited` at a Submit or for room in a full queue.
 pub fn title_waited(waited: Duration) {
     if active() && us(waited) >= TITLE_WAIT_US {
@@ -599,7 +610,15 @@ mod tests {
             (3, 2),
             "gauges survive a take"
         );
+        // A first poll after the queue's last change shows at once (review of waves 0-2).
+        pressure(3, 2, Some(start), None);
+        assert_eq!(take_frame(start + Duration::from_millis(90)).polled_pending_us, 0);
+        first_polled(start + Duration::from_millis(20));
+        first_polled(start + Duration::from_millis(40));
+        assert_eq!(take_frame(start + Duration::from_millis(90)).polled_pending_us, 70_000, "the oldest poll");
         set_active(false, false);
+        first_polled(start);
+        assert_eq!(OLDEST_POLLED.load(Relaxed), stamp(start + Duration::from_millis(20)), "nothing while off");
         assert_eq!(take_frame(Instant::now()), FrameTake::default());
     }
 
