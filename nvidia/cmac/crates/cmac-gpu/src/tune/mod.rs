@@ -194,7 +194,9 @@ pub(crate) fn may_run_live(program: u64, variant: VariantId, why: LiveUse) -> bo
     let Some(state) = run.as_ref().and_then(|r| r.verdict(program, variant)) else {
         return false;
     };
-    live_rule(mode, state, why, ACTIVE.load(Relaxed) == program)
+    // A confirmation arm runs only with its name in the end marker ([`confirmable`]; lock order
+    // RUN before LIVE).
+    live_rule(mode, state, why, ACTIVE.load(Relaxed) == program) && (why != LiveUse::ConfirmArm || listed_unconfirmed(program, variant))
 }
 
 /// [`may_run_live`]'s rule, pure.
@@ -655,6 +657,7 @@ impl Run {
                 self.adopted += 1;
                 self.dirty = true;
                 choice_event(&r, self.nvidia(), true, false);
+                live_remove(p, v);
                 tracing::info!(
                     program = %format!("{p:016x}"),
                     variant = %format!("{:016x}", v.pack()),
@@ -928,7 +931,7 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
             o.write_failed = true;
         }
         if mode.works() && !o.write_failed {
-            let m = live::Marker { state: End::Live, run, pid: std::process::id(), started: unix_now(), entries: Vec::new() };
+            let m = live::Marker { state: End::Live, run, pid: std::process::id(), started: unix_now(), entries: unconfirmed_entries(&r) };
             match live::write(dir, &m) {
                 Ok(()) => o.marker = Some(m),
                 Err(_) => o.write_failed = true,
@@ -943,6 +946,24 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
         }
     }
     (r, o)
+}
+
+/// Confirmation arms a "Tune my PC" run's marker names at most (two places stay for the
+/// scheduler's arm and a variant being made).
+pub(crate) const CONFIRM_LISTED: usize = live::MOST - 2;
+
+/// The end marker's entries at a run's start (design-b5b6b8 §4.2): in a "Tune my PC" run the
+/// `Won` variants its whole-frame confirmation may run, the heaviest programs' first. Quiet play
+/// never runs a `Won` variant (the owner's Q4), so it lists none: a crash there is not theirs.
+fn unconfirmed_entries(r: &Run) -> Vec<(Kind, u64, VariantId)> {
+    if r.mode != Mode::Session {
+        return Vec::new();
+    }
+    let hot = r.hot_list();
+    let rank = |p: u64| hot.iter().position(|&h| h == p).unwrap_or(usize::MAX);
+    let mut won: Vec<&VariantRec> = r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).collect();
+    won.sort_by_key(|v| (rank(v.program), v.program, v.variant.pack()));
+    won.into_iter().take(CONFIRM_LISTED).map(|v| (Kind::Unconfirmed, v.program, v.variant)).collect()
 }
 
 fn unix_now() -> u64 {
@@ -1172,23 +1193,43 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
 
 /// Adds an entry to the end marker and writes it before returning (the variant is used only
 /// after). False when there is no marker (no tuning at work) or the write failed.
+///
+/// No entry is ever dropped to make room (a variant still being made may crash): a full marker
+/// says no. Variants being made leave one place free, so the scheduler's arm always fits
+/// (review waves 0-2, mod.rs:1175).
 fn live_add(kind: Kind, program: u64, variant: VariantId) -> bool {
     let mut g = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((dir, m)) = g.as_mut() else {
         return false;
     };
-    if !m.entries.contains(&(kind, program, variant)) {
-        if m.entries.len() >= live::MOST {
-            // The oldest variant being made goes first; a check or duel entry is never dropped.
-            if let Some(i) = m.entries.iter().position(|e| e.0 == Kind::Making) {
-                m.entries.remove(i);
-            } else {
-                return false;
-            }
-        }
-        m.entries.push((kind, program, variant));
+    live_push(m, kind, program, variant) && live::write(dir, m).is_ok()
+}
+
+/// [`live_add`]'s room rule, pure: false (nothing changed) when the marker has no place for it.
+fn live_push(m: &mut live::Marker, kind: Kind, program: u64, variant: VariantId) -> bool {
+    if m.entries.contains(&(kind, program, variant)) {
+        return true;
     }
-    live::write(dir, m).is_ok()
+    let room = if kind == Kind::Making { live::MOST - 1 } else { live::MOST };
+    if m.entries.len() >= room {
+        return false;
+    }
+    m.entries.push((kind, program, variant));
+    true
+}
+
+/// The `Won` variants a "Tune my PC" run's whole-frame confirmation may run (B4's
+/// `confirm_start` set): those the end marker named at [`open`], at most [`CONFIRM_LISTED`].
+/// The rest wait for the next session.
+pub(crate) fn confirmable() -> Vec<(u64, VariantId)> {
+    let g = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    g.as_ref().map_or_else(Vec::new, |(_, m)| m.entries.iter().filter(|e| e.0 == Kind::Unconfirmed).map(|e| (e.1, e.2)).collect())
+}
+
+/// Whether the end marker names `(program, variant)` as a confirmation arm.
+fn listed_unconfirmed(program: u64, variant: VariantId) -> bool {
+    let g = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    g.as_ref().is_some_and(|(_, m)| m.entries.contains(&(Kind::Unconfirmed, program, variant)))
 }
 
 /// Removes every entry of `(program, variant)` from the end marker.
@@ -1220,11 +1261,12 @@ pub(crate) fn candidates(program: u64) -> Vec<VariantId> {
 }
 
 /// B2, before a variant's compile: the end marker names it (kind 5), so a crash in the making
-/// is pinned on it.
-pub(crate) fn making(program: u64, variant: VariantId) {
-    if mode().works() {
-        live_add(Kind::Making, program, variant);
-    }
+/// is pinned on it. False: the marker could not name it (full of variants still being made, or
+/// not written): B2 must not make it now, and may ask again once a [`made`] or [`refused`]
+/// freed a place (review waves 0-2, mod.rs:1175). True with the tuning not at work (a saved
+/// choice is made without a marker: it is proved).
+pub(crate) fn making(program: u64, variant: VariantId) -> bool {
+    !mode().works() || live_add(Kind::Making, program, variant)
 }
 
 /// B2, once a sibling is made, with both DXIL hashes (16 bytes of BLAKE3): the DXIL rule, and
@@ -1714,6 +1756,53 @@ mod tests {
         }
         assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
         assert_eq!(r.chosen(), [(p, v(2))], "the next candidate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:1175: no entry is dropped for room, and variants being made
+    /// leave the arm's place.
+    #[test]
+    fn the_marker_never_drops_an_entry_for_room() {
+        let mut m = live::Marker { state: End::Live, run: 1, pid: 1, started: 0, entries: Vec::new() };
+        for k in 0..live::MOST as u32 - 1 {
+            assert!(live_push(&mut m, Kind::Making, 1, v(k)));
+        }
+        assert!(!live_push(&mut m, Kind::Making, 1, v(99)), "the last place is the arm's");
+        assert!(live_push(&mut m, Kind::Making, 1, v(0)), "already named");
+        assert!(live_push(&mut m, Kind::Check, 2, v(1)));
+        assert!(!live_push(&mut m, Kind::Duel, 3, v(1)), "full: no");
+        assert_eq!(m.entries.len(), live::MOST);
+        assert!(m.entries.iter().filter(|e| e.0 == Kind::Making).count() == live::MOST - 1, "nothing dropped");
+    }
+
+    /// Review waves 0-2, mod.rs:922: a "Tune my PC" run's marker names the `Won` variants its
+    /// confirmation may run, and the gate lets only those run; quiet play names none.
+    #[test]
+    fn a_session_marker_names_its_confirmation_arms() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("confirm");
+        let p = 0xc0f1;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        for k in 1..=CONFIRM_LISTED as u32 + 2 {
+            let mut w = VariantRec::new(p, v(k), [1; 16], [2; 16]);
+            w.state = Verdict::Won;
+            r.t.variants.push(w);
+        }
+        file::write_whole(&dir, TUNING, &file::encode(&r.t)).unwrap();
+        let (_, o) = open_in(&dir, false, amd(), true, false, 2);
+        assert!(o.marker.unwrap().entries.is_empty(), "quiet play never runs a Won variant");
+        let _ = std::fs::remove_file(dir.join(live::NAME));
+        let r = open_with(Some((dir.clone(), false)), amd(), true, false, 3).unwrap();
+        assert_eq!(r.mode, Mode::Session);
+        *RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+        let listed = live::read(&dir).unwrap().entries;
+        assert_eq!(listed.len(), CONFIRM_LISTED);
+        assert!(listed.iter().all(|e| e.0 == Kind::Unconfirmed));
+        assert_eq!(confirmable().len(), CONFIRM_LISTED);
+        assert!(may_run_live(p, v(1), LiveUse::ConfirmArm));
+        assert!(!may_run_live(p, v(CONFIRM_LISTED as u32 + 1), LiveUse::ConfirmArm), "not named: waits");
+        end_clean();
+        assert_eq!(live::read(&dir).unwrap().state, End::Clean);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
