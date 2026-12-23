@@ -106,7 +106,8 @@ pub(crate) enum RtWhy {
     Post = 2,
     /// A rehydrate, or builds with the layer's scratch.
     Scratch = 3,
-    /// A structure, scratch or pool range meets one the calls before it wrote.
+    /// A structure, scratch or pool range meets one the calls before it wrote, or a range one of them
+    /// reads or writes meets what the other writes (vertices and indices too).
     Overlap = 4,
     /// Its barriers are not the one global barrier (`CMAC_RT_SCOPED_BARRIERS`), or too many ranges.
     Shape = 5,

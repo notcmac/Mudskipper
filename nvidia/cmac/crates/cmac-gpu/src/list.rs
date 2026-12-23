@@ -1490,7 +1490,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
         // (Lane idle2-rtbar, 2026-12-23: the legacy calls counted, with their transitions and the
         // split first halves dropped.)
-        if !barriers.is_empty() {
+        // (Counted on AMD cards alone, where the line is said: no work added on another, review
+        // of 2026-12-23.)
+        if !barriers.is_empty() && crate::barriers::held::track() {
             const BEGIN_ONLY: u32 = 1;
             let begin = barriers.iter().filter(|b| b.kind == 0 && b.flags & BEGIN_ONLY != 0).count() as u64;
             let transitions = barriers.iter().filter(|b| b.kind == 0).count() as u64 - begin;

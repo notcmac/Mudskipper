@@ -444,9 +444,11 @@ impl Holder {
         }
         let mut held = self.held();
         held.begun = true;
+        // (The wait before the run's first copy covers this one's only where it was as wide:
+        // the same pairs the copies' waits may make one, [`collapses`]; review of 2026-12-23.)
         if dropped
             && self.state.load(Relaxed) & (HELD | OWED) == HELD
-            && held.copy_after.is_some()
+            && held.copy_after.is_some_and(|after| collapses(after, wait))
             && held.only_copy()
         {
             // Neither wait: all earlier work was waited for before the run's first copy, and no
@@ -547,12 +549,14 @@ pub(crate) enum RtEntry {
 }
 
 /// The byte ranges the ray-tracing calls since the last barrier wrote (and read as scratch):
-/// structures (`dest`), scratch, and the positions pool's ranges (offsets in the pool).
+/// structures (`dest`), scratch, and the positions pool's ranges (offsets in the pool); and the
+/// vertex and index ranges their builds read (`read`, review of 2026-12-23).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RtCarry {
     pub(crate) dest: Vec<(u64, u64)>,
     pub(crate) scratch: Vec<(u64, u64)>,
     pub(crate) pool: Vec<(u64, u64)>,
+    pub(crate) read: Vec<(u64, u64)>,
 }
 
 /// The most ranges carried: past it, a call is not joined (each new range is looked at beside each).
@@ -567,22 +571,27 @@ impl RtCarry {
     /// scratch range of one meets a structure or scratch range of the other, and no pool range
     /// meets one of the other's. (The pool's copies are written before the builds, so a call that
     /// writes a range again in place must find the barrier: D3D12 orders two writes of the same
-    /// bytes only by one.)
+    /// bytes only by one.) Nor does a structure or scratch range of one meet a range the other
+    /// reads (a write after a read, or a read after a write, of the same bytes).
     pub(crate) fn disjoint(&self, next: &RtCarry) -> bool {
         let built = |c: &RtCarry| c.dest.iter().chain(&c.scratch).copied().collect::<Vec<_>>();
         let (ours, theirs) = (built(self), built(next));
-        ours.iter().all(|&a| theirs.iter().all(|&b| !overlaps(a, b)))
-            && self.pool.iter().all(|&a| next.pool.iter().all(|&b| !overlaps(a, b)))
+        let apart = |a: &[(u64, u64)], b: &[(u64, u64)]| a.iter().all(|&x| b.iter().all(|&y| !overlaps(x, y)));
+        apart(&ours, &theirs)
+            && apart(&self.pool, &next.pool)
+            && apart(&self.read, &theirs)
+            && apart(&ours, &next.read)
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.dest.len() + self.scratch.len() + self.pool.len()
+        self.dest.len() + self.scratch.len() + self.pool.len() + self.read.len()
     }
 
     pub(crate) fn extend(&mut self, next: RtCarry) {
         self.dest.extend(next.dest);
         self.scratch.extend(next.scratch);
         self.pool.extend(next.pool);
+        self.read.extend(next.read);
     }
 }
 
@@ -743,18 +752,33 @@ impl Holder {
     /// with `hold` (`CMAC_AMD_RT_JOIN_CALLS`) its global barrier is held for the next command
     /// rather than recorded, with `carried` (what the joined calls before it wrote) and `carry` kept
     /// beside it. AMD cards alone (never called on another).
+    /// `hold` was decided by the caller with [`Holder::rt_room`]: the barrier after the builds is
+    /// left unrecorded there, so it is held here whatever the count (review of 2026-12-23: a
+    /// holder that let it go past the most ranges left the builds with no barrier after them).
     pub(crate) fn rt_end(&self, carry: RtCarry, carried: Option<RtCarry>, hold: bool) {
         let mut held = self.held();
         held.rt = carried.unwrap_or_default();
         held.rt.extend(carry);
-        let hold = hold && held.rt.len() <= RT_CARRY_MOST;
+        debug_assert!(!hold || held.rt.len() <= RT_CARRY_MOST, "the caller checks the room");
         drop(held);
+        // (What ended the tail of the call before while this call was recorded, its own cast
+        // included, says nothing of what ends this one: review of 2026-12-23.)
+        self.rt_by.store(0, Relaxed);
         self.state.fetch_or(if hold { RT_TAIL | RT_BARRIER } else { RT_TAIL }, Relaxed);
-        // (A tail with a barrier recorded is not followed by one of ours: that barrier was a
-        // barrier call, and so the last.)
-        if !hold {
+        // (A tail with its barrier recorded ends with that barrier call; a held one ends with the
+        // builds, commands.)
+        if hold {
+            self.state.fetch_and(!BARRIER_LAST, Relaxed);
+        } else {
             self.state.fetch_or(BARRIER_LAST, Relaxed);
         }
+    }
+
+    /// Commands were recorded around the holder (a ray-tracing call's builds, through its cast
+    /// interface): the next barrier call is not back to back with the one before them. AMD cards
+    /// alone (no mark is set on another).
+    pub(crate) fn commands_recorded(&self) {
+        self.state.fetch_and(!BARRIER_LAST, Relaxed);
     }
 
     /// Whether [`Holder::rt_end`] may hold a barrier of `carry` beside `carried`.
@@ -1124,12 +1148,38 @@ mod tests {
         h.rt_end(RtCarry::default(), None, true);
         assert_ne!(h.state.load(Relaxed) & DUE, 0);
         assert_ne!(h.state.load(Relaxed) & (HELD | MARKS), 0);
-        // Past the most ranges kept, nothing is held (the barrier is recorded).
+        // Past the most ranges kept the caller holds nothing (it records the barrier itself):
+        // review of 2026-12-23, the room is the caller's to check before it leaves the barrier out.
         let many = RtCarry { pool: (0..RT_CARRY_MOST as u64 + 1).map(|i| (i, i + 1)).collect(), ..RtCarry::default() };
+        assert!(!Holder::rt_room(None, &many));
         let h = Holder::default();
-        h.rt_end(many, None, true);
+        h.rt_end(many, None, false);
         assert!(h.rt_take().is_none());
         assert!(h.rt_adjacent());
+    }
+
+    /// Review of 2026-12-23: what ended the tail of the call before while a call was recorded is
+    /// not what ends the call's own; a held tail ends with commands.
+    #[test]
+    fn a_call_starts_its_own_reason_and_a_held_tail_ends_with_commands() {
+        let h = Holder::default();
+        h.rt_end(RtCarry::default(), None, false);
+        // The next call's own cast ends the tail of the one before (a command)...
+        assert_eq!(h.rt_entry(), RtEntry::Adjacent);
+        assert!(!h.marks_take(By::Command));
+        // ...and its end forgets that: a title barrier is what parts it from the next.
+        h.rt_end(RtCarry::default(), None, false);
+        assert_ne!(h.state.load(Relaxed) & BARRIER_LAST, 0);
+        h.title_barrier_coming();
+        assert!(!h.marks_take(By::Barrier));
+        assert_eq!(h.rt_entry(), RtEntry::Broken(By::TitleBarrier));
+        // A held tail: its builds came last.
+        h.state.fetch_or(BARRIER_LAST, Relaxed);
+        h.rt_end(RtCarry::default(), None, true);
+        assert_eq!(h.state.load(Relaxed) & BARRIER_LAST, 0);
+        h.state.fetch_or(BARRIER_LAST, Relaxed);
+        h.commands_recorded();
+        assert_eq!(h.state.load(Relaxed) & BARRIER_LAST, 0);
     }
 
     #[test]

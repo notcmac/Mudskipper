@@ -5025,6 +5025,10 @@ fn record_jobs(
     let give_back = |taken: &mut Option<join::Carry>| {
         if taken.take().is_some() {
             crate::barriers::tally::rt_tail_recorded();
+            // (Counted as the holder counts the barriers it records, review of 2026-12-23.)
+            if let Some((holder, _)) = behind {
+                holder.barrier_call_legacy();
+            }
             // SAFETY: an open list; nothing was recorded since the barrier was taken.
             unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
         }
@@ -5545,7 +5549,7 @@ fn record_jobs(
     // and the next, [`join`]. Nothing was recorded since the cast but what a pass above recorded,
     // which a call that may join has none of.)
     let mixed = jobs.iter().any(|j| j.top) && jobs.iter().any(|j| !j.top);
-    let carry = behind.map(|_| join::carry(&descs, &scratch_at, base, &writes));
+    let carry = behind.map(|_| join::carry(&descs, &scratch_at, base, &writes, &jobs));
     let own_why = behind.and(why).or_else(|| {
         behind?;
         join::own_why(scratch.is_some(), post.is_some(), join::one_global(&before))
@@ -5561,11 +5565,25 @@ fn record_jobs(
         });
         joined = taken.is_some() && why_adjacent.is_none();
     }
+    // (What the run wrote and read, this call's aside, for the counts and the holder: what was
+    // taken back where it joins; with the switch off, where it could have, what the holder kept,
+    // so the count looks at the whole run as the switch would. Review of 2026-12-23.)
+    let would_join = matches!(behind, Some((_, RtEntry::Adjacent))) && why_adjacent.is_none();
+    let run = match (behind, joined) {
+        (_, true) => taken.take(),
+        (Some((holder, _)), false) if would_join && !join_calls() => Some(holder.rt_carried()),
+        _ => None,
+    };
     if !joined {
         give_back(&mut taken);
     }
-    // (The call holds the barrier after its builds for the next, `CMAC_AMD_RT_JOIN_CALLS`.)
-    let hold = behind.is_some() && own_why.is_none() && join_calls();
+    // (The call holds the barrier after its builds for the next, `CMAC_AMD_RT_JOIN_CALLS`, where
+    // the holder has room for what the run wrote and read; else it records it as always. Review
+    // of 2026-12-23: the room is decided here, before the barrier is left out.)
+    let hold = behind.is_some()
+        && own_why.is_none()
+        && join_calls()
+        && carry.as_ref().is_some_and(|c| Holder::rt_room(run.as_ref(), c));
     // (Lane idle-barriers: the call's barrier calls and global barriers, counted in every build.)
     let (mut barrier_calls, mut globals) = (u64::from(!joined), u64::from(!joined && holds_global(&before)));
     if !joined {
@@ -5646,6 +5664,11 @@ fn record_jobs(
                 l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
             }
         }
+        // (The builds are commands: the barrier after them is not back to back with the one
+        // before, review of 2026-12-23.)
+        if let Some((holder, _)) = behind {
+            holder.commands_recorded();
+        }
         let mut after = order_of.barriers(&[
             scratch.as_ref(),
             (!writes.is_empty() || !tables.is_empty()).then_some(pool),
@@ -5715,7 +5738,7 @@ fn record_jobs(
     // (Lane idle2-rtbar, AMD cards: the call's builds are the list's last commands; the counts.)
     if let (Some((holder, entry)), Some(carry)) = (behind, carry) {
         crate::barriers::tally::rt_entry(entry, mixed, why_adjacent, joined);
-        holder.rt_end(carry, if joined { taken } else { None }, hold);
+        holder.rt_end(carry, run, hold);
     }
     drop(jobs);
     passes
