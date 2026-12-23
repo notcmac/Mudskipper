@@ -71,10 +71,12 @@ fn state() -> &'static State {
         let refused = refused(super::late(), super::dred_on(), cfg!(feature = "diagnostics"));
         let on = asked && refused.is_none();
         let why = refused.map_or("no", Refusal::why);
-        if asked && !on {
+        if asked && refused == Some(Refusal::Dred) {
             // Idle-2 lane LISTS (2026-12-23): a refusal of what was asked for is said as a warning
             // (and to the black box, `carriers_state`): it was silent, and hid for a day that
             // carriers had never run on an AMD card (the launcher's CMAC_D3D12_DRED=1 there).
+            // (The refusals of a diagnostics build and of CMAC_GPU_TIMING are what those modes
+            // are for: said at info below, as before.)
             tracing::warn!(
                 why,
                 "carriers asked for but refused: each title recording keeps a host list of its own \

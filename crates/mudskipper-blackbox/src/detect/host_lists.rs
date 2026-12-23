@@ -95,10 +95,12 @@ fn extra_held(code: u64) -> &'static str {
 }
 
 /// Lane idle2-lists (2026-12-23): what the title's sent host lists hold a
-/// frame, from `list_shapes` (947): with a draw or dispatch, with commands but
-/// no draw (copies, clears), with barriers alone, and the rest (timestamps of
-/// the card's times alone). The lists with no draw are the ones a join of
-/// lists (`CMAC_CARRIERS`) can fold. One verdict over the windows without the
+/// frame, from `list_shapes` (947): with a title draw or dispatch, with
+/// commands but no title draw (copies, clears, and the layer's own work recorded
+/// straight into a list: ray tracing builds and their dispatches, detiling),
+/// with barriers alone, and the rest (timestamps of the card's times alone).
+/// The lists with no draw are the ones a join of lists (`CMAC_CARRIERS`) can
+/// fold, less those with a ray tracing build (which keep a list of their own). One verdict over the windows without the
 /// extra lists and one over those with them, as for `host_lists`.
 pub fn list_shapes(view: &View<'_>) -> Vec<Verdict> {
     let all: Vec<&EventRec> = view.events_of(EventKind::ListShapes).filter(|e| e.aux & AUX_FRAMES > 0).collect();
@@ -123,18 +125,19 @@ pub fn list_shapes(view: &View<'_>) -> Vec<Verdict> {
         let mut v = Verdict::new(
             Severity::Info,
             format!(
-                "sent host lists a frame{held}: {sent:.1}, {drawn:.1} with a draw or dispatch, {no_draw:.1} without: \
-                 {commands:.1} with copies or clears, {barriers:.1} with barriers alone, {rest:.1} with timestamps alone"
+                "sent host lists a frame{held}: {sent:.1}, {drawn:.1} with a title draw or dispatch, {no_draw:.1} without: \
+                 {commands:.1} with other commands, {barriers:.1} with barriers alone, {rest:.1} with timestamps alone"
             ),
         );
         v.what = format!(
-            "Over {frames} frames in {} windows the title's host lists sent a frame were {sent:.1}: {drawn:.1} held a draw \
-             or dispatch, {commands:.1} commands but no draw (copies, clears, resolves), {barriers:.1} barriers alone and \
+            "Over {frames} frames in {} windows the title's host lists sent a frame were {sent:.1}: {drawn:.1} held a title \
+             draw or dispatch, {commands:.1} commands but no title draw (copies, clears, resolves, or the layer's own \
+             ray tracing builds, their dispatches and detiling), {barriers:.1} barriers alone and \
              {rest:.1} nothing but timestamps of the card's times.",
             windows.len()
         );
         v.cause = "each list sent is a boundary the card changes over; the ones without a draw are what a join of \
-                   lists (CMAC_CARRIERS) folds into their neighbours"
+                   lists (CMAC_CARRIERS) folds into their neighbours, but for those with a ray tracing build"
             .into();
         v.confidence = 0.8;
         v.frames = (u64::from(first.frame), u64::from(last.frame));
@@ -180,7 +183,10 @@ pub fn carriers(view: &View<'_>) -> Vec<Verdict> {
     let card = if amd { "an AMD card" } else { "this card" };
     let mut v = if asked && !on {
         let why = refusal(state.p[0]);
-        let mut v = Verdict::new(Severity::Warning, format!("carriers asked for but refused: {why}"));
+        // A warning for CMAC_D3D12_DRED's refusal alone, which a word in Extra lifts; a diagnostics
+        // build and CMAC_GPU_TIMING look at each list by themselves on purpose.
+        let severity = if state.p[0] == 3 { Severity::Warning } else { Severity::Info };
+        let mut v = Verdict::new(severity, format!("carriers asked for but refused: {why}"));
         v.what = format!(
             "CMAC_CARRIERS was asked for on {card}, but every title recording kept a host list of its own because {why} \
              (CMAC_D3D12_DRED {dred})."
@@ -240,6 +246,22 @@ pub fn carriers(view: &View<'_>) -> Vec<Verdict> {
         v.key = "speed:carriers".into();
         v
     };
+    // Idle-2 L2 (2026-12-23): carriers run on an AMD card for the first time with the launcher's
+    // CMAC_D3D12_DRED=hw, a new combination for its driver; a card lost with them on says so,
+    // and how to rule them out (DRED=hw names no program in flight).
+    if on && let Some(lost) = view.events_of(EventKind::DeviceLostContext).next() {
+        v.severity = Severity::Warning;
+        v.title = format!("the card was lost with carriers on {card}: {}", v.title);
+        v.cause = format!("{}; joined lists are a suspect of the loss until a run without them is lost too", v.cause);
+        v.next.insert(
+            0,
+            "the same run with CMAC_CARRIERS=0; with CMAC_D3D12_DRED=1 as well (it refuses carriers) the loss names the \
+             program in flight"
+                .into(),
+        );
+        v.events.push(lost.id);
+        v.key = "speed:carriers:lost".into();
+    }
     v.confidence = 0.9;
     if v.frames == (0, 0) {
         v.frames = (u64::from(state.frame), u64::from(state.frame));
@@ -311,7 +333,7 @@ mod tests {
         let v = run(list_shapes, &e);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].key, "speed:list_shapes");
-        assert!(v[0].title.contains("170.0, 80.0 with a draw or dispatch, 90.0 without: 30.0 with copies"), "{}", v[0].title);
+        assert!(v[0].title.contains("170.0, 80.0 with a title draw or dispatch, 90.0 without: 30.0 with other commands"), "{}", v[0].title);
         assert!(v[0].title.contains("10.0 with timestamps alone"), "{}", v[0].title);
         assert_eq!(v[1].key, "speed:list_shapes:extra");
         assert!(v[1].title.contains("one 4-byte copy"), "{}", v[1].title);
@@ -328,6 +350,10 @@ mod tests {
         assert_eq!(v[0].key, "speed:carriers:refused");
         assert!(v[0].title.contains("CMAC_D3D12_DRED"), "{}", v[0].title);
         assert!(v[0].next.iter().any(|n| n.contains("CMAC_D3D12_DRED=hw")));
+        // A diagnostics build's refusal is on purpose: said, not warned.
+        let diagnostics = [of(1, EventKind::CarriersState, 0b001, [1, 0, 0, 0])];
+        let v = run(carriers, &diagnostics);
+        assert_eq!((v[0].severity, v[0].key.as_str()), (Severity::Info, "speed:carriers:refused"));
 
         let off = [of(1, EventKind::CarriersState, 0b100, [3, 1, 0, 0])];
         let v = run(carriers, &off);
@@ -341,5 +367,21 @@ mod tests {
         assert_eq!((v[0].severity, v[0].key.as_str()), (Severity::Info, "speed:carriers"));
         assert!(v[0].title.contains("180.0 title recordings a frame in 60.0 host lists (120.0 list boundaries fewer)"), "{}", v[0].title);
         assert!(run(carriers, &[]).is_empty());
+    }
+
+    // Idle-2 L2: a card lost with carriers on warns and names them as a suspect; off, it does not.
+    #[test]
+    fn a_lost_card_with_carriers_on_names_them() {
+        let lost = [
+            of(1, EventKind::CarriersState, 0b111, [0, 2, 0, 0]),
+            of(2, EventKind::CarriersWindow, 100, [1800, 600, 0, 0]),
+            of(3, EventKind::DeviceLostContext, 0, [0, 0, 0, 0]),
+        ];
+        let v = run(carriers, &lost);
+        assert_eq!((v[0].severity, v[0].key.as_str()), (Severity::Warning, "speed:carriers:lost"));
+        assert!(v[0].next[0].contains("CMAC_CARRIERS=0"), "{:?}", v[0].next);
+        assert!(v[0].events.contains(&3));
+        let off = [of(1, EventKind::CarriersState, 0b100, [0, 0, 0, 0]), of(3, EventKind::DeviceLostContext, 0, [0; 4])];
+        assert_eq!(run(carriers, &off)[0].key, "speed:carriers:off");
     }
 }

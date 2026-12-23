@@ -4336,8 +4336,9 @@ event_kinds! {
     /// window's frames ([`AUX_FRAMES`]).
     CarriersWindow = 946, "carriers_window", ["recordings_x10", "lists_x10", "held_joined_x10", "parted_unused_x10"];
     /// Lane idle2-lists (the CMAC engine's `rec::line`, every run, the window of `host_lists`,
-    /// 905): what the title's host lists sent hold, a frame ×10: all sent, those with a draw or
-    /// dispatch, those with commands but no draw (copies, clears, resolves), those with barriers
+    /// 905): what the title's host lists sent hold, a frame ×10: all sent, those with a title draw
+    /// or dispatch, those with commands but no title draw (copies, clears, resolves, and the
+    /// layer's own ray tracing builds, their dispatches and detiling), those with barriers
     /// alone (low half) and what `CMAC_DEBUG_EXTRA_LISTS`' lists held (high half: 0 none, 1
     /// nothing, 2 one 4-byte copy, `CMAC_DEBUG_EXTRA_LISTS_COPY`). `aux` as in 905.
     ListShapes = 947, "list_shapes", ["sent_x10", "drawn_x10", "commands_x10", "barriers_extra"];

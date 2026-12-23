@@ -48,7 +48,9 @@
 //! **What the sent lists hold** (every run, 2026-12-23, idle-2 lane LISTS): of
 //! the title's host lists sent, those with a draw or a dispatch (one bound
 //! through `crate::draw`'s `State::bind`, [`Rec::drawn`]), those with commands
-//! but no draw or dispatch (copies, clears, resolves, queries; [`Rec::closing`]),
+//! but no title draw or dispatch (copies, clears, resolves, queries, and the
+//! layer's own work recorded straight into the list: its ray tracing builds and
+//! their dispatches, detiling, which a join of lists may not fold; [`Rec::closing`]),
 //! those with barriers alone, and the rest (timestamps of the card's times
 //! alone). The ~91 lists a frame with no draw seen in the timed run of 16:00 so
 //! split into what a join of lists could fold. Said in the same line and given
@@ -582,8 +584,8 @@ pub(crate) fn line(frames: f64) {
     tracing::info!(
         "host lists per frame: {:.1} of the title's submitted, {:.1} of them left out with nothing but state recorded \
          (CMAC_SKIP_EMPTY_LISTS{}), {:.1} sent; {:.1} sent with barriers alone, {:.2} runs of 2 or more of those next to \
-         each other (the longest {}); of those sent {:.1} with a draw or dispatch, {:.1} with commands but no draw \
-         (copies, clears), {:.1} with timestamps alone; {:.1} extra lists{} (CMAC_DEBUG_EXTRA_LISTS); over {:.0} frames",
+         each other (the longest {}); of those sent {:.1} with a title draw or dispatch, {:.1} with commands but no \
+         title draw (copies, clears, the layer's own builds and dispatches), {:.1} with timestamps alone; {:.1} extra lists{} (CMAC_DEBUG_EXTRA_LISTS); over {:.0} frames",
         w.submitted,
         w.left,
         if skip_on() { "" } else { " off" },
