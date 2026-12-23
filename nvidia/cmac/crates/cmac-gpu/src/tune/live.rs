@@ -90,6 +90,22 @@ pub(crate) struct Marker {
     pub entries: Vec<(Kind, u64, VariantId)>,
 }
 
+impl Marker {
+    /// What tells this marker from any other (its run, process and start), never 0; 0 for a
+    /// torn marker, which has none of them (the header's `judged`).
+    pub(crate) fn stamp(&self) -> u64 {
+        if self.pid == 0 && self.started == 0 {
+            return 0;
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(b"cmac tuning marker 1");
+        h.update(&self.run.to_le_bytes());
+        h.update(&self.pid.to_le_bytes());
+        h.update(&self.started.to_le_bytes());
+        u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap_or_default()) | 1
+    }
+}
+
 pub(crate) fn encode(m: &Marker) -> Vec<u8> {
     let mut out = Vec::with_capacity(32 + MOST * 17 + 4);
     out.extend_from_slice(&MAGIC);

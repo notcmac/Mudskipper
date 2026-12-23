@@ -915,7 +915,15 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     let id = if id.game == [0; 32] { carry::Identity { game: t.header.game, ..id } } else { id };
     o.carried = carry::carry(&mut t, &id);
     let marker = if read_only { None } else { live::read(dir) };
-    o.judged = live::judge(&mut t, marker.as_ref());
+    // A marker whose judgement was saved and whose removal then failed is not judged twice
+    // (review waves 0-2, mod.rs:928).
+    match &marker {
+        Some(m) if m.stamp() != 0 && m.stamp() == t.header.judged => {}
+        _ => o.judged = live::judge(&mut t, marker.as_ref()),
+    }
+    if let Some(m) = &marker {
+        t.header.judged = m.stamp();
+    }
     let run = t.header.runs.saturating_add(1);
     o.aged = carry::age(&mut t, run);
     o.pack = !pack::pack_of_card(id.card.vendor, id.card.device, id.knobs_version).is_empty();
@@ -930,11 +938,19 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
         if changed && file::write_whole(dir, TUNING, &file::encode(&r.t)).is_err() {
             o.write_failed = true;
         }
-        if mode.works() && !o.write_failed {
+        // With the judgement not saved the old marker stays, to be judged at the next start
+        // against the file it was not applied to (review waves 0-2, mod.rs:928).
+        if o.write_failed {
+            tracing::debug!("tuning: the judgement was not saved; the end marker stays");
+        } else if mode.works() {
             let m = live::Marker { state: End::Live, run, pid: std::process::id(), started: unix_now(), entries: unconfirmed_entries(&r) };
             match live::write(dir, &m) {
                 Ok(()) => o.marker = Some(m),
-                Err(_) => o.write_failed = true,
+                Err(_) => {
+                    o.write_failed = true;
+                    // Judged and saved (its stamp is in the file): never judged again.
+                    let _ = std::fs::remove_file(dir.join(live::NAME));
+                }
             }
         } else if marker.is_some() {
             // Judged once: never judged again.
@@ -1804,6 +1820,37 @@ mod tests {
         end_clean();
         assert_eq!(live::read(&dir).unwrap().state, End::Clean);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:928: an end marker is judged exactly once: kept when its
+    /// judgement could not be saved, and not judged again when its removal failed after.
+    #[test]
+    fn an_end_marker_is_judged_exactly_once() {
+        let dir = temp("judgedonce");
+        let p = 0x5151;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 1);
+        carry::made(&mut r.t, p, v(1), [1; 16], [2; 16], r.run);
+        file::write_whole(&dir, TUNING, &file::encode(&r.t)).unwrap();
+        let old = live::Marker { state: End::Live, run: 1, pid: 77, started: 1_700_000_000, entries: vec![(Kind::Check, p, v(1))] };
+        live::write(&dir, &old).unwrap();
+        // Judged (saved choices only: the marker is removed) ...
+        let (r, o) = open_in(&dir, false, amd(), true, false, 1);
+        assert_eq!((o.judged.suspects.len(), r.t.header.bad_ends), (1, 1));
+        assert!(!dir.join(live::NAME).exists());
+        // ... and its removal "failed": the same marker is not judged again.
+        live::write(&dir, &old).unwrap();
+        let (r, o) = open_in(&dir, false, amd(), true, false, 1);
+        assert_eq!((o.judged, r.t.header.bad_ends), (live::Judged::default(), 1));
+        assert_eq!(r.t.variants[r.index(p, v(1)).unwrap()].suspect, 1);
+        // The file cannot be written (a folder in its place): the marker stays for the next start.
+        let dir2 = temp("judgedkept");
+        std::fs::create_dir_all(dir2.join(TUNING)).unwrap();
+        live::write(&dir2, &old).unwrap();
+        let (r, o) = open_in(&dir2, false, amd(), true, false, 2);
+        assert!(o.write_failed && r.mode == Mode::Saved);
+        assert_eq!(live::read(&dir2), Some(old), "the crash evidence is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[test]

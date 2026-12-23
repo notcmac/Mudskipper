@@ -69,6 +69,10 @@ pub(crate) struct Header {
     pub bad_ends: u8,
     /// The last end as `live.bin` said it at this start (`live::End` code).
     pub last_end: u8,
+    /// The stamp ([`super::live::Marker::stamp`]) of the end marker this file's judgement came
+    /// from (bytes 120-127, reserved before: an older build reads and writes 0). A marker with
+    /// this stamp is never judged again (its removal failed after the judgement was saved).
+    pub judged: u64,
 }
 
 /// Kind 1: a program on the hot list.
@@ -296,7 +300,8 @@ fn header_bytes(h: &Header, records: u32) -> [u8; HEADER] {
         .u8(h.last_end)
         .bytes(&[0; 2])
         .u32(records)
-        .bytes(&[0; 36]);
+        .u64(h.judged)
+        .bytes(&[0; 28]);
     debug_assert_eq!(w.0.len(), HEADER - 4);
     let crc = crc32(&w.0);
     w.u32(crc);
@@ -402,7 +407,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
     let runs = r.u32();
     let bad_ends = r.u8();
     let last_end = r.u8();
-    let header = Header { flags, card, game, translator, knobs_version, runs, bad_ends, last_end };
+    let _reserved = r.take::<2>();
+    let _records = r.u32();
+    let judged = r.u64();
+    let header = Header { flags, card, game, translator, knobs_version, runs, bad_ends, last_end, judged };
     let mut t = Tuning { header, ..Tuning::default() };
     let mut dropped = 0u32;
     let mut at = HEADER;
@@ -532,6 +540,7 @@ mod tests {
                 runs: 5,
                 bad_ends: 1,
                 last_end: 1,
+                judged: 0x1234_5678_9abc_def1,
             },
             programs: vec![ProgramRec { program: 0x1234, stage: 5, flags: 0, chosen: 0, orig_dxil: [1; 16], last_seen_run: 5, dispatches_last_run: 900, ms_x1000: 1500 }],
             variants: vec![v, bad],
