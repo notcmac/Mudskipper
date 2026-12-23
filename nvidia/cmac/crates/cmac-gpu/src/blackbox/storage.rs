@@ -357,6 +357,11 @@ pub(crate) struct Picker {
     game_frames: u64,
     second: u64,
     slow_in_second: u32,
+    /// The frames' lengths summed: the time for a record whose [`Col::TimeUs`] is 0. The
+    /// engine's own copy of a record never has it (the black box fills it in its copy
+    /// only), so without this every slow frame of a run fell in one second and only the
+    /// first ten got an 897 (found at the learning plan's Gate 0, 2026-12-23).
+    clock_us: u64,
 }
 
 impl Picker {
@@ -365,6 +370,8 @@ impl Picker {
     /// rest.
     pub(crate) fn pick(&mut self, rec: &FrameRec, typical_us: u64) -> Option<Kind897> {
         let f = rec.get(Col::Flags);
+        let frame_us = rec.get(Col::FrameUs);
+        self.clock_us += frame_us;
         if f & (flags::LOADING | flags::OUR_MENU | flags::GENERATED) != 0 {
             return None;
         }
@@ -372,10 +379,13 @@ impl Picker {
         if f & flags::HITCH != 0 {
             return Some(Kind897::Hitch);
         }
-        let frame_us = rec.get(Col::FrameUs);
         let slow_line = SLOW_US.max((typical_us as f64 * SLOW_TIMES) as u64);
         if typical_us > 0 && frame_us >= slow_line {
-            let second = rec.time_us() / 1_000_000;
+            let now_us = match rec.time_us() {
+                0 => self.clock_us,
+                t => t,
+            };
+            let second = now_us / 1_000_000;
             if second != self.second {
                 self.second = second;
                 self.slow_in_second = 0;
@@ -709,6 +719,25 @@ mod tests {
             3
         );
         assert_eq!(kinds[59], Some(Kind897::Control));
+    }
+
+    #[test]
+    fn the_picker_counts_seconds_from_frame_lengths_when_a_record_has_no_time() {
+        // The engine's records carry no time: 40 slow frames of 100 ms are 4 seconds, so
+        // all 40 are picked (10 a second at most), not only the first 10 of the run.
+        let mut p = Picker::default();
+        let slow = (0..40)
+            .filter(|_| p.pick(&rec(100_000, 0, 0), 16_000) == Some(Kind897::Slow))
+            .count();
+        assert_eq!(slow, 40);
+        // 30 ms slow frames: 33 a second, so 10 of each second's are picked.
+        let mut q = Picker::default();
+        let picked = (0..100)
+            .filter(|_| q.pick(&rec(30_000, 0, 0), 16_000) == Some(Kind897::Slow))
+            .count();
+        // Frame i ends at 30 ms * i: seconds 0, 1 and 2 hold 33 frames each (10 picked
+        // each), and the 100th ends at 3.0 s, the first of second 3.
+        assert_eq!(picked, 10 + 10 + 10 + 1);
     }
 
     #[test]
