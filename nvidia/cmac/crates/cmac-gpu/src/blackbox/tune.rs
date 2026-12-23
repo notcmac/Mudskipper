@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_counts_read_as_words() {
-        let c = cmac_shader::emit::LdsTrimCounts { examined: 5, trimmed: 2, dwords_saved: 1024, kept: [0, 0, 1, 0, 0, 2] };
+        let c = cmac_shader::emit::LdsTrimCounts { examined: 5, trimmed: 2, dwords_saved: 1024, kept: [0, 0, 1, 0, 0, 2, 0] };
         assert_eq!(counts_text(&c), "examined 5, trimmed 2, KiB saved 4; kept: an index not bounded 1, no more groups would fit 2");
     }
 }

@@ -8,7 +8,7 @@
 //!   the same with the tuning's bit as without it;
 //! - in a process of its own (no `CMAC_` switch), an NVIDIA host with the tuning's part said on
 //!   makes no tuned translation and keys none (`translate_amd_tuned` refuses it as not AMD's,
-//!   `rules_for_amd_tuned` is `rules_for`); an AMD host with the part on and no scope keys and
+//!   `rules_for_amd_tuned` refuses it too); an AMD host with the part on and no scope keys and
 //!   translates every program as with it off. With the player's programs
 //!   (`CMAC_CORPUS_DXBC_DIR`) for the programs too; without them, the keys only.
 //!
@@ -171,6 +171,7 @@ fn run_as(run: &str) {
         for k in [knobs, passes] {
             let refused = emit::translate_amd_tuned(&[], k).unwrap_err();
             assert_eq!(refused.refusal, emit::TuneRefusal::NotAmd);
+            assert_eq!(emit::rules_for_amd_tuned(&[], k), Err(emit::TuneRefusal::NotAmd), "no tuned key either");
         }
         assert_eq!(emit::shader_opt(), word, "{run}: a refused vector leaves the pass word");
     }
@@ -181,10 +182,10 @@ fn run_as(run: &str) {
         let off = emit::with_new_work(0, || (emit::rules_for(&bytes), emit::translate(&bytes).ok()));
         assert_eq!(on, off, "{run} {hash:016x}: no scope, the part on or off");
         if !amd {
-            assert_eq!(emit::rules_for_amd_tuned(&bytes, knobs), on.0, "{hash:016x}: NVIDIA keys no tuned program");
-            assert_eq!(emit::rules_for_amd_tuned(&bytes, passes), on.0, "{hash:016x}: nor one with pass knobs");
+            assert_eq!(emit::rules_for_amd_tuned(&bytes, knobs), Err(emit::TuneRefusal::NotAmd), "{hash:016x}: NVIDIA keys no tuned program");
+            assert_eq!(emit::rules_for_amd_tuned(&bytes, passes), Err(emit::TuneRefusal::NotAmd), "{hash:016x}: nor one with pass knobs");
         } else {
-            assert_ne!(emit::rules_for_amd_tuned(&bytes, passes), on.0, "{hash:016x}: a pass vector keys its own");
+            assert_ne!(emit::rules_for_amd_tuned(&bytes, passes).expect("an AMD host keys it"), on.0, "{hash:016x}: a pass vector keys its own");
             assert_eq!(emit::rules_for(&bytes), on.0, "{hash:016x}: and the stock key stays");
         }
     }

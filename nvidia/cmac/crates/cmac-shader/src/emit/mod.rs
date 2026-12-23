@@ -512,7 +512,7 @@ fn passes_for_host(value: Option<&str>, amd: bool) -> u32 {
     parse_shader_opt(value)
 }
 
-// cmac-key:new-work-begin
+// cmac-key:new-work-begin keys
 // 2026-12-23 (plan §0b, §2.1). Which parts of the learning-and-tuning work this process's
 // translations are made with. The translator reads no switch for them: `cmac-gpu`'s resolver
 // (`new_work::resolve_at_host`) says them once ([`set_new_work`]) right after
