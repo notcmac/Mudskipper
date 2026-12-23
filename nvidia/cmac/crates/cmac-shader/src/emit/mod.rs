@@ -435,8 +435,12 @@ pub fn shader_opt_read() -> bool {
 /// keys: what only an AMD host runs lies between the `cmac-key:sibling` lines, so an NVIDIA
 /// card's kept translations do not move for it. `None`
 /// on any other host.
+///
+/// 2026-12-23 (plan §2.1): the sibling code with the learning-and-tuning work's all-program part
+/// (C2, the group-memory trim) and whether it is on ([`amd_code_key_for`]); B's and C1's code is
+/// in the keys of the programs they change, not here.
 pub fn amd_code_key() -> Option<&'static [u8; 32]> {
-    lower::host_is_amd().then(crate::sibling_code)
+    lower::host_is_amd().then(|| amd_code_key_cached(new_work_bits()))
 }
 
 /// The passes an AMD host runs with `CMAC_SHADER_OPT` unset: upstream LarpCity's AMD release set,
@@ -454,6 +458,151 @@ fn passes_for_host(value: Option<&str>, amd: bool) -> u32 {
     }
     parse_shader_opt(value)
 }
+
+// cmac-key:new-work-begin
+// 2026-12-23 (plan §0b, §2.1). Which parts of the learning-and-tuning work this process's
+// translations are made with. The translator reads no switch for them: `cmac-gpu`'s resolver
+// (`new_work::resolve_at_host`) says them once ([`set_new_work`]) right after
+// `set_host_amd` and before any translation is keyed, as `set_local_wave_body` is said.
+
+/// C2, the automatic group-memory trim (`CMAC_LDS_AUTO_TRIM`): every program's translation.
+pub const NEW_WORK_LDS_TRIM: u8 = crate::NewWorkPart::LdsTrim.bit();
+/// A, the learning library (`CMAC_LIBRARY`): not the translator's; its bit is kept free here so the
+/// layer's word can be given as it is.
+pub const NEW_WORK_LIBRARY: u8 = 1 << 1;
+/// C1, learned constants (`CMAC_CONST_LEARN`): the programs it specialises.
+pub const NEW_WORK_CONST_LEARN: u8 = crate::NewWorkPart::ConstLearn.bit();
+/// B, the per-program tuning (`CMAC_TUNE`): the programs it tunes.
+pub const NEW_WORK_TUNE: u8 = crate::NewWorkPart::Tune.bit();
+/// The bits that change what the translator makes (all but the library's).
+pub const NEW_WORK_TRANSLATOR: u8 = NEW_WORK_LDS_TRIM | NEW_WORK_CONST_LEARN | NEW_WORK_TUNE;
+
+/// The parts said by [`set_new_work`]: none until then, as on every card that is not AMD's while
+/// its parts are held off.
+static NEW_WORK_BITS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Whether a key read the parts ([`new_work_read`]).
+static NEW_WORK_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// A test's or a tool's parts for its thread only ([`with_new_work`]).
+    static NEW_WORK_FORCED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Says which parts (bits [`NEW_WORK_LDS_TRIM`] and the rest) translations from here on are made
+/// with. To be said once, before any program is translated or any key is made; the bits that are
+/// not the translator's are kept but change nothing here.
+pub fn set_new_work(bits: u8) {
+    NEW_WORK_BITS.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs `f` with this thread's parts as `bits`, whatever [`set_new_work`] said.
+pub fn with_new_work<R>(bits: u8, f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&NEW_WORK_FORCED, Some(bits), f)
+}
+
+/// The parts this thread's translations are made with (for the black box's event 860 too).
+pub fn new_work_bits() -> u8 {
+    NEW_WORK_FORCED.get().unwrap_or_else(|| NEW_WORK_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Whether the part of `bit` is on for this thread's translations.
+pub fn new_work_on(bit: u8) -> bool {
+    new_work_bits() & bit != 0
+}
+
+/// Whether a key has read the parts in this process: the host warns when it says them after
+/// that, as with [`shader_opt_read`].
+pub fn new_work_read() -> bool {
+    NEW_WORK_READ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`amd_code_key`] for the parts `bits`, made once for each state of C2.
+fn amd_code_key_cached(bits: u8) -> &'static [u8; 32] {
+    static KEYS: [std::sync::OnceLock<[u8; 32]>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    NEW_WORK_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    let trim = usize::from(bits & NEW_WORK_LDS_TRIM != 0);
+    KEYS[trim].get_or_init(|| amd_code_key_for(bits))
+}
+
+/// An AMD host's code key with the parts `bits`: the sibling code and C2's bit, and C2's code
+/// while it is on. Only C2 is in it (review C §3.2): B and C1 change only the programs they key
+/// one by one, so turning them on or off, or editing them, leaves every other AMD program's key.
+pub fn amd_code_key_for(bits: u8) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac amd code 2");
+    hash.update(crate::sibling_code());
+    let trim = bits & NEW_WORK_LDS_TRIM;
+    hash.update(&[trim]);
+    if trim != 0 {
+        hash.update(crate::new_work_code(crate::NewWorkPart::LdsTrim));
+    }
+    *hash.finalize().as_bytes()
+}
+
+/// On a host that is not AMD's: the code and the bit of the learning-and-tuning work's
+/// all-program part (C2) while it is on; `None` while it is off, so an NVIDIA card's keys are
+/// the ones they were (`shader_cache.rs` `build()` and the warm manifest take it beside
+/// [`amd_code_key`] once C2's lane adds the two calls). B and C1 key the programs they change.
+pub fn nv_new_work_key() -> Option<[u8; 32]> {
+    let bits = new_work_bits();
+    NEW_WORK_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    nv_new_work_key_for(lower::host_is_amd(), bits)
+}
+
+/// [`nv_new_work_key`] on a host that is AMD's or not (`amd`) with the parts `bits`.
+pub fn nv_new_work_key_for(amd: bool, bits: u8) -> Option<[u8; 32]> {
+    let global = bits & NEW_WORK_LDS_TRIM;
+    (!amd && global != 0).then(|| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"cmac nv new work 1");
+        hash.update(&[global]);
+        hash.update(crate::new_work_code(crate::NewWorkPart::LdsTrim));
+        *hash.finalize().as_bytes()
+    })
+}
+
+#[cfg(test)]
+mod new_work_key_tests {
+    //! 2026-12-23 (plan §2.1 T4-T6). In the new-work region: these tests move no key.
+    use super::*;
+
+    #[test]
+    fn an_nvidia_card_has_no_new_work_key_while_c2_is_off() {
+        for bits in 0..=u8::MAX {
+            assert_eq!(nv_new_work_key_for(true, bits), None, "an AMD host: {bits:#x}");
+            let nv = nv_new_work_key_for(false, bits);
+            assert_eq!(nv.is_some(), bits & NEW_WORK_LDS_TRIM != 0, "{bits:#x}");
+            // B, C1 and the library never enter the all-program key.
+            assert_eq!(nv, nv_new_work_key_for(false, bits & NEW_WORK_LDS_TRIM), "{bits:#x}");
+        }
+        with_new_work(0, || assert_eq!(nv_new_work_key_for(false, new_work_bits()), None));
+    }
+
+    #[test]
+    fn the_amd_key_moves_with_c2_alone() {
+        let off = amd_code_key_for(0);
+        let on = amd_code_key_for(NEW_WORK_LDS_TRIM);
+        assert_ne!(off, on);
+        for bits in 0..=u8::MAX {
+            let want = if bits & NEW_WORK_LDS_TRIM != 0 { on } else { off };
+            assert_eq!(amd_code_key_for(bits), want, "{bits:#x}");
+        }
+        assert_ne!(&off, crate::sibling_code(), "the key is not the bare sibling code");
+    }
+
+    #[test]
+    fn a_thread_can_have_its_own_parts() {
+        let all = NEW_WORK_TRANSLATOR | NEW_WORK_LIBRARY;
+        with_new_work(all, || {
+            assert_eq!(new_work_bits(), all);
+            assert!(new_work_on(NEW_WORK_TUNE) && new_work_on(NEW_WORK_CONST_LEARN) && new_work_on(NEW_WORK_LDS_TRIM));
+            with_new_work(0, || assert!(!new_work_on(NEW_WORK_TUNE)));
+        });
+        assert_eq!(NEW_WORK_TRANSLATOR, 0b1101);
+        assert_eq!([NEW_WORK_LDS_TRIM, NEW_WORK_LIBRARY, NEW_WORK_CONST_LEARN, NEW_WORK_TUNE], [1, 2, 4, 8]);
+    }
+}
+// cmac-key:new-work-end
 
 // cmac-key:sibling-end
 #[cfg(test)]

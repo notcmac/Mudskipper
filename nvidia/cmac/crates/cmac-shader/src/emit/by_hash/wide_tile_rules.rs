@@ -97,7 +97,9 @@ pub(super) fn feed(len: usize, fnv: impl FnOnce() -> u64, f: &mut Feed) -> bool 
         return false;
     }
     f.u64(WIDE_TILES_TAG);
-    f.bytes(crate::sibling_code());
+    // 2026-12-23 (plan §2.1, Q3): its own code, not all the sibling code, so an AMD-only sibling
+    // edit leaves these programs' keys on an NVIDIA card.
+    f.bytes(crate::feature_code(crate::Feature::WideTiles));
     true
 }
 

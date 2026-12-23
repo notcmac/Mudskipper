@@ -455,22 +455,372 @@ pub fn sibling_sources() -> &'static [&'static str] {
 }
 
 /// The digest of the siblings' code, without whole-line comments and blank lines: part of each
-/// sibling's own key ([`emit::rules_for_rr_raw`]).
-pub(crate) fn sibling_code() -> &'static [u8; 32] {
+/// sibling's own key ([`emit::rules_for_rr_raw`]) and of an AMD host's ([`emit::amd_code_key`]).
+///
+/// 2026-12-23 (plan §2.1). Without the learning-and-tuning work's lines ([`NEW_WORK`]), which
+/// [`new_work_code`] keys; and no longer in the three per-program features an NVIDIA card runs
+/// (local wave bodies, wide tiles, full-resolution reflections), which [`feature_code`] keys.
+pub fn sibling_code() -> &'static [u8; 32] {
     static CODE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-    CODE.get_or_init(|| {
-        let mut hash = blake3::Hasher::new();
-        for source in sources().iter().chain(sibling_sources()) {
-            let code: String = sibling_lines(source)
-                .filter(|(line, sibling)| *sibling && !line.trim().is_empty() && !line.trim_start().starts_with("//"))
-                .flat_map(|(line, _)| [line.trim_end(), "\n"])
-                .collect();
-            hash.update(&(code.len() as u64).to_le_bytes());
-            hash.update(code.as_bytes());
+    CODE.get_or_init(|| sibling_digest(sources().iter().chain(sibling_sources()).copied()))
+}
+
+/// [`sibling_code`] of `sources`.
+fn sibling_digest<'a>(sources: impl Iterator<Item = &'a str>) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    for source in sources {
+        let code: String = marked_lines(source)
+            .filter(|l| l.sibling && l.new_work.is_none() && is_code(l.text))
+            .flat_map(|l| [l.text.trim_end(), "\n"])
+            .collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
+
+/// Whether `line` is code for a key: not blank, not a whole-line comment.
+fn is_code(line: &str) -> bool {
+    !line.trim().is_empty() && !line.trim_start().starts_with("//")
+}
+
+/// A line of a keyed source and the regions it lies in.
+#[derive(Clone, Copy, Debug)]
+struct Marked<'a> {
+    /// The line, its end included.
+    text: &'a str,
+    /// In a sibling region ([`SIBLING`]).
+    sibling: bool,
+    /// In a new-work region ([`NEW_WORK`]): `Some(None)` untagged (every part's), `Some(Some(t))`
+    /// for the part whose [`NewWorkPart::tag`] is `t`.
+    new_work: Option<Option<&'a str>>,
+}
+
+/// The lines of `source`, marker lines included, with the regions they lie in. The sibling regions
+/// are [`sibling_lines`]'s.
+fn marked_lines(source: &str) -> impl Iterator<Item = Marked<'_>> {
+    let mut sibling = false;
+    let mut new_work: Option<Option<&str>> = None;
+    source.split_inclusive('\n').map(move |text| {
+        let marker = text.trim();
+        sibling |= marker == SIBLING[0];
+        if let Some(tag) = new_work_begin(marker) {
+            new_work = Some(tag);
         }
-        *hash.finalize().as_bytes()
+        let line = Marked { text, sibling, new_work };
+        sibling &= marker != SIBLING[1];
+        if marker == NEW_WORK[1] {
+            new_work = None;
+        }
+        line
     })
 }
+
+/// The tag of a trimmed new-work begin line (`Some(None)` with none), `None` for any other line.
+fn new_work_begin(marker: &str) -> Option<Option<&str>> {
+    let rest = marker.strip_prefix(NEW_WORK[0])?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    rest.strip_prefix(' ').map(|tag| Some(tag.trim()))
+}
+
+/// 2026-12-23 (plan §2.1, Q3). The per-program features of the sibling code that an NVIDIA
+/// card's stock programs take: each keys its programs by the digest of its own code
+/// ([`feature_code`]), not by all the sibling code ([`sibling_code`]), so an edit to code only an
+/// AMD host runs no longer moves those programs' keys on an NVIDIA card (it did in every release
+/// since 2.2.0: about 37 programs prepared again).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Feature {
+    /// `emit/by_hash/local_wave_body.rs` with `emit/lower/local_wave_body.rs`.
+    LocalWaveBody,
+    /// `emit/by_hash/wide_tile_rules.rs` with its table `emit/by_hash/wide_tiles.rs`.
+    WideTiles,
+    /// `emit/by_hash/full_res.rs` with its table `emit/by_hash/full_res_code.rs`.
+    FullRes,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 3] = [Feature::LocalWaveBody, Feature::WideTiles, Feature::FullRes];
+
+    /// Its own two source files (both in [`sibling_sources`]).
+    pub fn files(self) -> [&'static str; 2] {
+        match self {
+            Feature::LocalWaveBody => {
+                [include_str!("emit/by_hash/local_wave_body.rs"), include_str!("emit/lower/local_wave_body.rs")]
+            }
+            Feature::WideTiles => [include_str!("emit/by_hash/wide_tile_rules.rs"), include_str!("emit/by_hash/wide_tiles.rs")],
+            Feature::FullRes => [include_str!("emit/by_hash/full_res.rs"), include_str!("emit/by_hash/full_res_code.rs")],
+        }
+    }
+
+    /// What its hooks say: a sibling region of a keyed source with a line of code holding one of
+    /// these is the feature's ([`feature_code`]). A hook into a feature must name it so;
+    /// `tests/nv_new_work_stock.rs` checks the calls into the feature's own functions.
+    pub fn words(self) -> &'static [&'static str] {
+        match self {
+            Feature::LocalWaveBody => &["local_wave_body", "local_body"],
+            Feature::WideTiles => &["wide_tile", "wide::", "WIDE_TILES"],
+            Feature::FullRes => &["full_res", "FULL_RES"],
+        }
+    }
+}
+
+/// The digest a [`Feature`]'s programs are keyed by while they have it: its own files' code and
+/// the sibling regions of the keyed sources that hook into it, without whole-line comments,
+/// blank lines and new-work lines. `lib.rs` itself is left out: its sibling lines are the keys'
+/// own mechanism, not translation code.
+pub fn feature_code(feature: Feature) -> &'static [u8; 32] {
+    static CODES: [std::sync::OnceLock<[u8; 32]>; 3] = [const { std::sync::OnceLock::new() }; 3];
+    CODES[feature as usize].get_or_init(|| {
+        let keyed = sources().iter().copied().filter(|s| *s != include_str!("lib.rs"));
+        feature_digest(feature, keyed, feature.files().into_iter())
+    })
+}
+
+/// [`feature_code`] with `keyed` as the keyed sources and `own` as the feature's files.
+fn feature_digest<'a>(feature: Feature, keyed: impl Iterator<Item = &'a str>, own: impl Iterator<Item = &'a str>) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac feature code 1");
+    hash.update(&[feature as u8]);
+    fn code<'a>(lines: impl Iterator<Item = Marked<'a>>) -> String {
+        lines.filter(|l| l.new_work.is_none() && is_code(l.text)).flat_map(|l| [l.text.trim_end(), "\n"]).collect()
+    }
+    for source in own {
+        let text = code(marked_lines(source));
+        hash.update(&(text.len() as u64).to_le_bytes());
+        hash.update(text.as_bytes());
+    }
+    for source in keyed {
+        for region in sibling_regions(source) {
+            let text = code(region.into_iter());
+            if feature.words().iter().any(|w| text.contains(w)) {
+                hash.update(&(text.len() as u64).to_le_bytes());
+                hash.update(text.as_bytes());
+            }
+        }
+    }
+    *hash.finalize().as_bytes()
+}
+
+/// The sibling regions of `source`, each its lines from the begin line to the end line.
+fn sibling_regions(source: &str) -> Vec<Vec<Marked<'_>>> {
+    let mut regions: Vec<Vec<Marked<'_>>> = Vec::new();
+    let mut open = false;
+    for line in marked_lines(source) {
+        if !line.sibling {
+            open = false;
+            continue;
+        }
+        if !open {
+            regions.push(Vec::new());
+            open = true;
+        }
+        regions.last_mut().expect("pushed").push(line);
+        if line.text.trim() == SIBLING[1] {
+            open = false;
+        }
+    }
+    regions
+}
+
+// cmac-key:new-work-begin
+// 2026-12-23 (plan §0b, §2.1). The learning-and-tuning work's translator code: the automatic
+// group-memory trim (C2), the learned constants (C1) and the per-program tuning (B). Both makers
+// run it when its part is on; an NVIDIA card holds every part off until a tester turns it on.
+// Its lines lie between a new-work begin line and a new-work end line ([`NEW_WORK`]), as these
+// do, always inside a sibling region:
+//
+// - the stock keys leave them out with the siblings ([`code_of`]);
+// - [`sibling_code`] and [`feature_code`] leave them out too, so the per-program keys an NVIDIA
+//   card's stock programs take (wide tiles, local wave bodies, full-resolution reflections) and
+//   the Beer RR siblings' do not move for them;
+// - they are keyed by [`new_work_code`] alone: through `emit::amd_code_key` on an AMD host (C2's
+//   part only) and `emit::nv_new_work_key` on any other while C2 is on; B and C1 key the programs
+//   they change in their own per-program feeds, on both makers.
+//
+// A begin line may name one part after a space ([`NewWorkPart::tag`], e.g. `lds-trim`): its
+// lines are then that part's alone; untagged lines are every part's. The work's own files are in
+// [`new_work_sources`], never in [`sources`] (a file more there moves every key: `build()`
+// hashes each source's length). `tests/nv_new_work_stock.rs` pins that NVIDIA's keys stay.
+
+/// The first and last line (trimmed) around the learning-and-tuning work's code in a source.
+/// The first may carry one part's [`NewWorkPart::tag`] after a space.
+pub const NEW_WORK: [&str; 2] = ["// cmac-key:new-work-begin", "// cmac-key:new-work-end"];
+
+/// The parts of the learning-and-tuning work that change what the translator makes. Their bits
+/// are `cmac-gpu`'s `new_work::Part` bits (`emit::NEW_WORK_LDS_TRIM` and the rest; bit 1 is the
+/// library's, which is not the translator's).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NewWorkPart {
+    /// C2, `CMAC_LDS_AUTO_TRIM`: every program's translation (an all-program part).
+    LdsTrim,
+    /// C1, `CMAC_CONST_LEARN`: the programs it specialises, keyed one by one.
+    ConstLearn,
+    /// B, `CMAC_TUNE`: the programs it tunes, keyed one by one.
+    Tune,
+}
+
+impl NewWorkPart {
+    pub const ALL: [NewWorkPart; 3] = [NewWorkPart::LdsTrim, NewWorkPart::ConstLearn, NewWorkPart::Tune];
+
+    /// Its bit in `emit::set_new_work`'s word.
+    pub const fn bit(self) -> u8 {
+        match self {
+            NewWorkPart::LdsTrim => 1 << 0,
+            NewWorkPart::ConstLearn => 1 << 2,
+            NewWorkPart::Tune => 1 << 3,
+        }
+    }
+
+    /// The tag of a begin line whose region is this part's alone.
+    pub const fn tag(self) -> &'static str {
+        match self {
+            NewWorkPart::LdsTrim => "lds-trim",
+            NewWorkPart::ConstLearn => "const-learn",
+            NewWorkPart::Tune => "tune",
+        }
+    }
+}
+
+/// The learning-and-tuning work's own source files, with their parts. Empty until the parts'
+/// lanes add them: `emit/new_work/tune.rs` (B1), `emit/new_work/const_spec.rs` (C1) and
+/// `emit/bitcode/opt/lds_trim.rs` (C2), each as `(part, include_str!(..))`. Such a file starts
+/// with a sibling begin line and then a new-work begin line, and ends with the two end lines;
+/// `tests/sources.rs` lists it in `NEW_WORK`.
+const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[];
+
+/// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in
+/// [`sources`], keyed by [`new_work_code`] only.
+pub fn new_work_sources() -> &'static [&'static str] {
+    static FILES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| NEW_WORK_FILES.iter().map(|f| f.1).collect())
+}
+
+/// Every source whose new-work lines a part's digest takes: all the translator's lists but the
+/// work's own files and the auxiliary ones.
+fn new_work_keyed() -> impl Iterator<Item = &'static str> {
+    sources().iter().chain(scoped_sources()).chain(later_sources()).chain(sibling_sources()).chain(amd_sources()).copied()
+}
+
+/// The digest of `part`'s code: the untagged new-work lines of the keyed sources and those tagged
+/// with its [`NewWorkPart::tag`], and every line of its own files, without whole-line comments
+/// and blank lines.
+pub fn new_work_code(part: NewWorkPart) -> &'static [u8; 32] {
+    static CODES: [std::sync::OnceLock<[u8; 32]>; 3] = [const { std::sync::OnceLock::new() }; 3];
+    CODES[part as usize].get_or_init(|| {
+        let own = NEW_WORK_FILES.iter().filter(|f| f.0 == part).map(|f| f.1);
+        new_work_digest(part, new_work_keyed(), own)
+    })
+}
+
+/// [`new_work_code`] with `keyed` as the keyed sources and `own` as the part's files.
+fn new_work_digest<'a>(part: NewWorkPart, keyed: impl Iterator<Item = &'a str>, own: impl Iterator<Item = &'a str>) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac new work 1");
+    hash.update(part.tag().as_bytes());
+    for source in keyed {
+        let code: String = marked_lines(source)
+            .filter(|l| l.new_work.is_some_and(|tag| tag.is_none_or(|t| t == part.tag())) && is_code(l.text))
+            .flat_map(|l| [l.text.trim_end(), "\n"])
+            .collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    for source in own {
+        let code: String = source.lines().filter(|l| is_code(l)).flat_map(|l| [l.trim_end(), "\n"]).collect();
+        hash.update(&(code.len() as u64).to_le_bytes());
+        hash.update(code.as_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod new_work_tests {
+    //! 2026-12-23 (plan §2.1). In the new-work region: these tests move no key.
+    use super::*;
+
+    const BEGIN: &str = "// cmac-key:sibling-begin\n";
+    const END: &str = "// cmac-key:sibling-end\n";
+
+    /// `source` with `code` in a new-work region (tagged `tag`) at the end of its first sibling
+    /// region.
+    fn with_new_work(source: &str, tag: &str, code: &str) -> String {
+        let begin = if tag.is_empty() { NEW_WORK[0].to_owned() } else { format!("{} {tag}", NEW_WORK[0]) };
+        source.replacen(END, &format!("    {begin}\n    {code}\n    {}\n{END}", NEW_WORK[1]), 1)
+    }
+
+    #[test]
+    fn new_work_lines_move_neither_the_stock_code_nor_the_sibling_code_nor_a_feature() {
+        let before = format!("fn f() -> u32 {{\n    1\n}}\n{BEGIN}fn hook() {{ local_body::go(); wide::go(); full_res::go(); }}\n{END}");
+        let after = with_new_work(&before, "", "let trim = lds_trim::run();");
+        let tagged = with_new_work(&before, "tune", "let tune = 1;");
+        for after in [&after, &tagged] {
+            assert_ne!(&before, after);
+            assert_eq!(code_of(&before), code_of(after));
+            assert_eq!(stock_of(&before), stock_of(after));
+            assert_eq!(sibling_digest([before.as_str()].into_iter()), sibling_digest([after.as_str()].into_iter()));
+            for feature in Feature::ALL {
+                let own = feature.files();
+                assert_eq!(
+                    feature_digest(feature, [before.as_str()].into_iter(), own.into_iter()),
+                    feature_digest(feature, [after.as_str()].into_iter(), own.into_iter()),
+                    "{feature:?}"
+                );
+            }
+        }
+        // A sibling line (not new work) does move the sibling code.
+        let sibling = before.replacen(END, &format!("let amd = 1;\n{END}"), 1);
+        assert_ne!(sibling_digest([before.as_str()].into_iter()), sibling_digest([sibling.as_str()].into_iter()));
+    }
+
+    #[test]
+    fn a_part_takes_the_untagged_lines_and_its_own_tagged_ones() {
+        let base = format!("fn f() {{}}\n{BEGIN}fn g() {{}}\n{END}");
+        let digest = |s: &str, part| new_work_digest(part, [s].into_iter(), std::iter::empty());
+        let untagged = with_new_work(&base, "", "let all = 1;");
+        let trim = with_new_work(&base, NewWorkPart::LdsTrim.tag(), "let trim = 1;");
+        let tune = with_new_work(&base, NewWorkPart::Tune.tag(), "let tune = 1;");
+        for part in NewWorkPart::ALL {
+            assert_ne!(digest(&base, part), digest(&untagged, part), "{part:?}");
+        }
+        assert_ne!(digest(&base, NewWorkPart::LdsTrim), digest(&trim, NewWorkPart::LdsTrim));
+        assert_eq!(digest(&base, NewWorkPart::Tune), digest(&trim, NewWorkPart::Tune));
+        assert_eq!(digest(&base, NewWorkPart::ConstLearn), digest(&trim, NewWorkPart::ConstLearn));
+        assert_ne!(digest(&base, NewWorkPart::Tune), digest(&tune, NewWorkPart::Tune));
+        assert_eq!(digest(&base, NewWorkPart::LdsTrim), digest(&tune, NewWorkPart::LdsTrim));
+        // A part's own file, and the parts never share a digest.
+        let own = new_work_digest(NewWorkPart::Tune, [base.as_str()].into_iter(), ["fn own() {}\n"].into_iter());
+        assert_ne!(own, digest(&base, NewWorkPart::Tune));
+        assert_ne!(digest(&base, NewWorkPart::Tune), digest(&base, NewWorkPart::ConstLearn));
+    }
+
+    #[test]
+    fn a_feature_takes_the_regions_that_name_it_and_no_other() {
+        let base = format!("fn f() {{}}\n{BEGIN}let x = local_body::feed();\n{END}{BEGIN}let amd = 1;\n{END}");
+        let digest = |s: &str, f: Feature| feature_digest(f, [s].into_iter(), f.files().into_iter());
+        let amd_edit = base.replace("let amd = 1;", "let amd = 2;");
+        let hook_edit = base.replace("local_body::feed()", "local_body::feed2()");
+        for f in Feature::ALL {
+            assert_eq!(digest(&base, f), digest(&amd_edit, f), "{f:?}: an AMD-only edit");
+        }
+        assert_ne!(digest(&base, Feature::LocalWaveBody), digest(&hook_edit, Feature::LocalWaveBody));
+        assert_eq!(digest(&base, Feature::WideTiles), digest(&hook_edit, Feature::WideTiles));
+        assert_ne!(digest(&base, Feature::WideTiles), digest(&base, Feature::FullRes));
+    }
+
+    #[test]
+    fn the_part_bits_are_the_layers_and_the_begin_line_takes_a_tag() {
+        assert_eq!(NewWorkPart::ALL.map(NewWorkPart::bit), [1, 4, 8]);
+        assert_eq!(NewWorkPart::ALL.iter().fold(0, |a, p| a | p.bit()) & 0b10, 0, "bit 1 is the library's");
+        assert_eq!(new_work_begin("// cmac-key:new-work-begin"), Some(None));
+        assert_eq!(new_work_begin("// cmac-key:new-work-begin tune"), Some(Some("tune")));
+        assert_eq!(new_work_begin("// cmac-key:new-work-beginx"), None);
+        assert_eq!(new_work_begin("// cmac-key:sibling-begin"), None);
+        assert_eq!(new_work_sources().len(), NEW_WORK_FILES.len());
+    }
+}
+// cmac-key:new-work-end
 
 // cmac-key:sibling-end
 /// Crate source files outside shader translation (`emit::translate` /
