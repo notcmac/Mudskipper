@@ -15,9 +15,17 @@
 //!
 //! The skin is the painting thread's own: the window's, and each test's,
 //! so the pictures of one skin are never painted in another's colours.
+//!
+//! An accent of the player's own (2026-12-22, Settings > Launcher > Your
+//! colour; vodka v0.9.0's own accent colour, skuza-oss/vodka,
+//! GPL-3.0-or-later, written anew over `comfort::colour` and
+//! `comfort::accent_on`): it takes the place of the skin's five accent
+//! colours, whatever the skin, made lighter only where it could not be read
+//! on that skin's grounds. Kept in `launcher-colour.txt`; none by default.
 
 use std::cell::Cell;
 
+use super::super::comfort;
 use super::kit;
 
 /// Dusk's colours a skin gives its own for, in this order.
@@ -152,28 +160,93 @@ pub(super) const ALL: [Skin; 7] = [
 
 thread_local! {
     static CURRENT: Cell<usize> = const { Cell::new(0) };
+    /// The accent the player typed, where there is one, and the five
+    /// colours it gives on the skin in use ([`own_colours`]).
+    static OWN: Cell<Option<([u8; 3], [u32; ACCENTS])>> = const { Cell::new(None) };
 }
+
+/// The accent colours are Dusk's first five slots: the accent, its brighter
+/// and its hot one, the second colour of PLAY's sweep and that one hot.
+const ACCENTS: usize = 5;
 
 /// The skin in use, by its place in [`ALL`].
 pub(super) fn current() -> usize {
     CURRENT.get()
 }
 
+/// What is painted with now, for what is kept drawn (the ground, the logo's
+/// halo): the skin in use, and the player's own accent where there is one.
+/// The skin's place alone where there is none.
+pub(super) fn look() -> usize {
+    let own = OWN.get().map_or(0, |(wanted, _)| whole(wanted) as usize + 1);
+    CURRENT.get() + (own << 8)
+}
+
 /// Paints with skin `n` from now on (on this thread), without keeping it.
+/// An accent of the player's own stays, fitted to the new skin's grounds.
 pub(super) fn set(n: usize) {
     CURRENT.set(n.min(ALL.len() - 1));
+    set_own(own());
+}
+
+/// The accent of the player's own, as it was typed; none: the skin's.
+pub(super) fn own() -> Option<[u8; 3]> {
+    OWN.get().map(|(wanted, _)| wanted)
+}
+
+/// The same as it is written: `#F97316`.
+pub(super) fn own_text() -> Option<String> {
+    own().map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))
+}
+
+/// Paints with the accent `wanted` from now on (on this thread), or with
+/// the skin's own again, without keeping it.
+pub(super) fn set_own(wanted: Option<[u8; 3]>) {
+    OWN.set(wanted.map(|wanted| (wanted, own_colours(wanted, CURRENT.get()))));
+}
+
+fn parts(rgb: u32) -> [u8; 3] {
+    [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
+}
+
+fn whole([r, g, b]: [u8; 3]) -> u32 {
+    u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+}
+
+/// `colour` with `twentieths` of white in it.
+fn lighter(colour: [u8; 3], twentieths: u16) -> [u8; 3] {
+    std::array::from_fn(|i| ((u16::from(colour[i]) * (20 - twentieths) + 255 * twentieths) / 20) as u8)
+}
+
+/// The five accent colours `wanted` gives on skin `skin`. The accent is the
+/// colour as typed where words in it can be read on the skin's grounds (the
+/// night, a field, the side bar: a contrast of 4.5, as every skin's own
+/// accent has), else with as much white in it as that takes, from where it
+/// can be seen there at all (`comfort::accent_on`); the brighter one is the
+/// same, and the others are the accent with more white. The ink written on
+/// the accent stays the skin's dark one: it is darker than these grounds,
+/// so an accent that can be read on them can be written on.
+fn own_colours(wanted: [u8; 3], skin: usize) -> [u32; ACCENTS] {
+    // (Dusk's slots 5 to 7: `kit::NIGHT`, `kit::FIELD`, the side bar.)
+    let grounds = [5, 6, 7].map(|slot| parts(ALL[skin.min(ALL.len() - 1)].colours[slot]));
+    let read = |c: [u8; 3]| grounds.iter().all(|g| comfort::contrast(c, *g) >= 4.5);
+    let (seen, _) = comfort::accent_on(wanted, grounds[0]);
+    let accent = (0..=20).map(|n| lighter(seen, n)).find(|c| read(*c)).unwrap_or([255; 3]);
+    [accent, accent, lighter(accent, 4), lighter(accent, 6), lighter(accent, 9)].map(whole)
 }
 
 /// `argb` in the skin in use: one of Dusk's colours the skins know becomes
-/// the skin's own, its alpha kept; any other is as it was.
+/// the skin's own, its alpha kept; any other is as it was. An accent colour
+/// becomes the player's own where there is one.
 pub(super) fn paint(argb: u32) -> u32 {
     let n = CURRENT.get();
-    if n == 0 {
+    let own = OWN.get();
+    if n == 0 && own.is_none() {
         return argb;
     }
     let rgb = argb & 0x00ff_ffff;
     match DUSK.iter().position(|&c| c == rgb) {
-        Some(slot) => (argb & 0xff00_0000) | ALL[n].colours[slot],
+        Some(slot) => (argb & 0xff00_0000) | own.filter(|_| slot < ACCENTS).map_or(ALL[n].colours[slot], |(_, own)| own[slot]),
         None => argb,
     }
 }
@@ -200,10 +273,33 @@ fn of_text(text: &str) -> usize {
     })
 }
 
+/// The file an accent of the player's own is kept in, in the launcher's
+/// folder: `#rrggbb`. No file: the skin's own accent.
+const OWN_FILE: &str = "launcher-colour.txt";
+
 /// Reads the kept choice (once, as the window opens).
 pub(super) fn load() {
     if let Ok(root) = super::super::home() {
         set(std::fs::read_to_string(root.join(FILE)).map(|t| of_text(&t)).unwrap_or(0));
+        set_own(std::fs::read_to_string(root.join(OWN_FILE)).ok().and_then(|t| comfort::colour(&t)));
+    }
+}
+
+/// The accent `wanted` chosen in Settings (none: the skin's own again):
+/// painted at once and kept for the next start.
+pub(super) fn choose_own(wanted: Option<[u8; 3]>) {
+    set_own(wanted);
+    if let Ok(root) = super::super::home() {
+        let file = root.join(OWN_FILE);
+        match own_text() {
+            Some(text) => {
+                let _ = std::fs::create_dir_all(&root);
+                let _ = std::fs::write(file, format!("{text}\n"));
+            }
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
     }
 }
 
@@ -243,6 +339,55 @@ mod tests {
         for (i, a) in DUSK.iter().enumerate() {
             assert!(!DUSK[i + 1..].contains(a), "{a:06x} twice");
         }
+    }
+
+    /// An accent of the player's own (2026-12-22): it takes the five accent
+    /// colours' place on every skin and nothing else's, can be read on every
+    /// skin's grounds whatever was typed, carries the skin's dark ink, stays
+    /// when the skin is changed, and is gone again when it is taken back.
+    #[test]
+    fn an_accent_of_ones_own_takes_the_accents_place_and_stays_readable() {
+        let c = |rgb: u32| parts(rgb);
+        for wanted in [[0xf9, 0x73, 0x16], [0, 0, 0], [0x10, 0x10, 0x40], [255, 255, 255], [0x0c, 0x0b, 0x0a], [0, 0xff, 0]] {
+            for n in 0..ALL.len() {
+                set_own(None);
+                set(n);
+                let before: Vec<u32> = DUSK.iter().map(|&d| paint(0x8000_0000 | d)).collect();
+                set_own(Some(wanted));
+                assert_eq!((own(), look() & 0xff), (Some(wanted), n), "{}", ALL[n].id);
+                for (slot, &dusk) in DUSK.iter().enumerate() {
+                    let mine = paint(0x8000_0000 | dusk);
+                    assert_eq!(mine >> 24, 0x80, "{} {slot}: the alpha is kept", ALL[n].id);
+                    if slot >= ACCENTS {
+                        assert_eq!(mine, before[slot], "{} {slot}: not an accent, as the skin has it", ALL[n].id);
+                    }
+                }
+                for ground in [kit::NIGHT, kit::FIELD, super::super::shell::SIDE_RGB] {
+                    let ground = c(rgb(ground));
+                    assert!(comfort::contrast(c(rgb(kit::ROSE)), ground) >= 4.5, "{} {wanted:?}: words in the accent", ALL[n].id);
+                    for accent in [kit::ROSE_BRIGHT, kit::ROSE_HOT, kit::ORANGE, kit::ORANGE_HOT] {
+                        assert!(comfort::contrast(c(rgb(accent)), ground) >= 3.0, "{} {wanted:?}: {accent:06x} is seen", ALL[n].id);
+                    }
+                }
+                // (PLAY's words, the open tab's: the skin's dark ink on the accent.)
+                for accent in [kit::ROSE, kit::ROSE_BRIGHT, kit::ROSE_HOT, kit::ORANGE, kit::ORANGE_HOT] {
+                    assert!(comfort::contrast(c(rgb(kit::INK_DARK)), c(rgb(accent))) >= 4.5, "{} {wanted:?}: ink on {accent:06x}", ALL[n].id);
+                }
+            }
+        }
+        // As it was typed where it can be read; kept through a change of
+        // skin; a look of its own for what is kept drawn; gone when taken back.
+        set(0);
+        set_own(Some([0xf9, 0x73, 0x16]));
+        assert_eq!((rgb(kit::ROSE), rgb(kit::ROSE_BRIGHT), own_text().as_deref()), (0xf97316, 0xf97316, Some("#F97316")));
+        let dusk_look = look();
+        set(5);
+        assert_eq!(own(), Some([0xf9, 0x73, 0x16]));
+        assert!(look() != dusk_look && look() != 5);
+        set_own(None);
+        assert_eq!((own(), look(), rgb(kit::ROSE)), (None, 5, ALL[5].colours[0]));
+        set(0);
+        assert_eq!((look(), paint(0x80ff72a8)), (0, 0x80ff72a8));
     }
 
     /// The text on every skin stands out from its ground: the inks over the

@@ -719,6 +719,20 @@ pub(crate) fn before_present() {
     }
 }
 
+/// What the last present showed, for the panel's rate, and whether it is the first that showed a generated picture
+/// (for the line said once). A plain, failed or unreadable present clears the count: a present can be plain while
+/// the proxy stays enabled for the next frame, and the count of the last good one stood there before. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 `xefg.rs` `record_present`, 2026-12-22.
+fn record_present(shown: &AtomicU32, generated: &AtomicU64, enabled: bool, code: i32, status: &PresentStatus) -> bool {
+    let each = if enabled && code == SUCCESS && status.frame_gen_result >= 0 && status.frames_presented > 1 {
+        status.frames_presented
+    } else {
+        0
+    };
+    shown.store(each, Relaxed);
+    each > 1 && generated.fetch_add(u64::from(each - 1), Relaxed) == 0
+}
+
 /// Right after the present call: what the present showed.
 pub(crate) fn after_present() {
     // (Ours, 2026-12-10: as in `before_present`.)
@@ -730,11 +744,17 @@ pub(crate) fn after_present() {
     let Some(api) = api() else { return };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let code = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
-    }
+        (api.last_status)(r.fg, &mut status)
+    };
     r.id = r.id.wrapping_add(1);
+    let first = record_present(&SHOWN_EACH, &GENERATED, r.enabled, code, &status);
+    if code != SUCCESS {
+        // Nothing is known of this present: neither counted nor taken for a failed generation (vodka v0.9.0).
+        sleep(api, r);
+        return;
+    }
     r.meter.presented(status.frames_presented);
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
@@ -748,17 +768,41 @@ pub(crate) fn after_present() {
         set_enabled(api, r, false);
         return;
     }
-    if status.frames_presented > 1 {
-        if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
-            tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
-        }
-        SHOWN_EACH.store(status.frames_presented, Relaxed);
+    if first {
+        tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vodka v0.9.0's test of its `record_present` (2026-12-22).
+    #[test]
+    fn last_multiplier_clears_on_plain_disabled_and_failed_presents_then_recovers() {
+        for (enabled, code, result, frames) in [
+            (true, SUCCESS, 0, 1),
+            (true, SUCCESS, 0, 0),
+            (true, -1, 0, 2),
+            (true, SUCCESS, -1, 2),
+            (false, SUCCESS, 0, 2),
+        ] {
+            let shown = AtomicU32::new(0);
+            let generated = AtomicU64::new(0);
+            let first = PresentStatus { frames_presented: 2, ..Default::default() };
+            assert!(record_present(&shown, &generated, true, SUCCESS, &first));
+            assert_eq!(shown.load(Relaxed), 2);
+            assert_eq!(generated.load(Relaxed), 1);
+            let next = PresentStatus { frames_presented: frames, frame_gen_result: result, ..Default::default() };
+            assert!(!record_present(&shown, &generated, enabled, code, &next));
+            assert_eq!(shown.load(Relaxed), 0);
+            assert_eq!(generated.load(Relaxed), 1);
+            let resumed = PresentStatus { frames_presented: 4, ..Default::default() };
+            assert!(!record_present(&shown, &generated, true, SUCCESS, &resumed));
+            assert_eq!(shown.load(Relaxed), 4);
+            assert_eq!(generated.load(Relaxed), 4);
+        }
+    }
 
     #[test]
     fn startup_is_terminal_and_sleep_is_once_per_id_even_on_failure() {

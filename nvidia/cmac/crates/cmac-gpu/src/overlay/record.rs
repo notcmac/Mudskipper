@@ -277,6 +277,12 @@ pub fn stop() {
 
 /// F4: a mark at this moment ("something happened here").
 pub fn mark() {
+    // 2026-12-22. The log has the moment whether a recording runs or not (without one the key
+    // did nothing), with what the promoted bindings read so far.
+    static MARKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = MARKS.fetch_add(1, Relaxed) + 1;
+    tracing::info!(number, recording = recording(), "MARK (F4): the player marked this moment");
+    crate::draw::promoted::say_raws();
     // (The black box marks every F4, recording or not, 2026-12-22.)
     crate::blackbox::mark_f4();
     if !recording() {
@@ -350,13 +356,14 @@ pub(crate) fn corner() -> Vec<String> {
 
 /// One of the title's frames reached the host's present.
 pub(crate) fn frame() {
+    super::bench::frame();
     // (The test scripts' automatic recording and view line, 2026-12-22.)
     crate::testtools::frame();
     if super::script::active() {
         super::script::tick();
     }
     if !recording() {
-        if super::specs::shown() || super::script::active() || super::pictures::corner_busy() {
+        if super::specs::shown() || super::script::active() || super::bench::on() || super::pictures::corner_busy() {
             specs_tick();
         }
         return;
@@ -482,9 +489,9 @@ impl Recording {
             Some(shown) => format!("{shown:.1} fps ({fps:.1} real)"),
             None => format!("{fps:.1} fps"),
         });
-        let mut sorted: Vec<f32> = self.recent.iter().copied().collect();
-        sorted.sort_by(f32::total_cmp);
-        let low = sorted.get(((sorted.len() as f64 * 0.99) as usize).min(sorted.len().saturating_sub(1))).copied().unwrap_or(0.0);
+        // (2026-12-22: the mean of the slowest hundredth, as F3's panels and the summary have
+        // it, `super::perf::slowest`. It was the frame at the 99th percentile.)
+        let low = super::perf::slowest(self.recent.iter().copied()).map_or(0.0, |lows| lows[0]);
         parts.push(format!(
             "{:.1} ms, longest {:.0}, 1% low {:.0} fps over 10 s",
             s.ms / n,
@@ -542,7 +549,7 @@ pub(super) fn cpu_times() -> Option<[u64; 3]> {
 }
 
 // (The legend names the CMAC Engine and its CMAC_ switch name since 2026-12-12.)
-const LEGEND: &str = "frame N: every frame shown, its time | the graphics card's time in it (the frame less the card's idle with nothing of ours queued), our submitting thread's (preparing and waiting for the card), the draws run; HITCH if it was one (at least 50 ms and 1.6 times the typical frame), with a line of what was around it.\nEach second: frame rate over the whole second (with frame generation, the game's own in brackets) · its mean frame time and longest frame · 1% low over the last 10 s · graphics card busy and its time a frame · our submitting thread · draws a frame · shaders being made · video memory · system memory · CPU. MARK: F4. PICTURE: the output's size, the upscaler and frame generation, when they change. With CMAC_CARD_TIMES=1, every five seconds: COSTS: the card's time per frame by what ran (by pipeline's programs, the layer's own work, the time between lists), the heaviest forty, and the draws by their last stage's program, the heaviest thirty; WAITS: the title's calls into the layer (ms inside, calls a frame, the longest), its waits for a frame event, and from its signal of a fence to the fence's value; TIMELINE: draws and submissions by the millisecond after its present; SLEEPS: the title's own Sleep calls by the place that made them; STOOD: the time submissions stood sent and not begun, by the waits ahead of them. The NVIDIA engine (CMAC) does not measure what Mudskipper's lines hold beyond these.";
+const LEGEND: &str = "frame N: every frame shown, its time | the graphics card's time in it (the frame less the card's idle with nothing of ours queued), our submitting thread's (preparing and waiting for the card), the draws run; HITCH if it was one (at least 50 ms and 1.6 times the typical frame), with a line of what was around it.\nEach second: frame rate over the whole second (with frame generation, the game's own in brackets) · its mean frame time and longest frame · 1% low over the last 10 s · graphics card busy and its time a frame · our submitting thread · draws a frame · shaders being made · video memory · system memory · CPU. MARK: F4. PICTURE: the output's size, the upscaler and frame generation, when they change. With CMAC_CARD_TIMES=1, every five seconds: COSTS: the card's time per frame by what ran (by pipeline's programs, the layer's own work, the time between lists), the heaviest forty, and the draws by their last stage's program, the heaviest thirty; WAITS: the title's calls into the layer (ms inside, calls a frame, the longest), its waits for a frame event, and from its signal of a fence to the fence's value; TIMELINE: draws and submissions by the millisecond after its present; SLEEPS: the title's own Sleep calls by the place that made them; STOOD: the time submissions stood sent and not begun, by the waits ahead of them. The NVIDIA engine (CMAC) does not measure what Mudskipper's lines hold beyond these. The 1% low and the 0.1% low are the rate at the mean frame time of the slowest 1% and 0.1% of the frames (at least one frame), as the F3 panel shows them. Recordings made before 2026-12-22 gave the frame at the 99th and the 99.9th percentile instead, which reads higher: their lows are not comparable with these.";
 
 const TARGET_35: f32 = 1e3 / 35.0;
 const TARGET_40: f32 = 25.0;
@@ -555,13 +562,12 @@ fn share_over(frames: &[f32], ms: f32) -> f64 {
     frames.iter().filter(|&&f| f > ms).count() as f64 * 100.0 / frames.len() as f64
 }
 
-/// The rate (fps) the slowest hundredth of `frames` is at.
+/// The rate (fps) the slowest hundredth of `frames` is at: the mean time of the slowest 1% of
+/// them (at least one frame), as F3's panels have it (`super::perf::slowest`). 2026-12-22: it
+/// was the frame at the 99th percentile, the fastest of that hundredth, so the same frames read
+/// higher in the file than on F3; the legend says so, since older files are not comparable.
 fn low1(frames: &[f32]) -> f64 {
-    let mut sorted = frames.to_vec();
-    sorted.sort_by(f32::total_cmp);
-    sorted
-        .get(((sorted.len() as f64 * 0.99) as usize).min(sorted.len().saturating_sub(1)))
-        .map_or(0.0, |&ms| 1e3 / f64::from(ms).max(1e-3))
+    super::perf::slowest(frames.iter().copied()).map_or(0.0, |[ms, _, _]| 1e3 / f64::from(ms).max(1e-3))
 }
 
 /// The frames that carried the work of two (a present late, the next one
@@ -602,14 +608,16 @@ fn summary(
         let mut sorted = frames.to_vec();
         sorted.sort_by(f32::total_cmp);
         let at = |q: f64| sorted[((sorted.len() as f64 * q) as usize).min(sorted.len() - 1)];
+        // (2026-12-22: the lows as F3's panels have them; they were `at(0.99)` and `at(0.999)`.)
+        let lows = super::perf::slowest(frames.iter().copied()).unwrap_or([0.0; 3]);
         let mean = frames.iter().map(|&f| f64::from(f)).sum::<f64>() / frames.len() as f64;
         lines.push(format!(
             "Frames: mean {:.1} ms ({:.1} fps) · median {:.1} ms · 1% low {:.1} fps · 0.1% low {:.1} fps · longest {:.1} ms",
             mean,
             1e3 / mean.max(1e-3),
             at(0.5),
-            1e3 / f64::from(at(0.99)).max(1e-3),
-            1e3 / f64::from(at(0.999)).max(1e-3),
+            1e3 / f64::from(lows[0]).max(1e-3),
+            1e3 / f64::from(lows[1]).max(1e-3),
             sorted[sorted.len() - 1]
         ));
         lines.push(format!(
@@ -753,5 +761,24 @@ mod tests {
         assert!(head[0].starts_with("Mudskipper recording · started 2026-12-06 07:02:05.025"));
         assert!(head[0].ends_with("engine: NVIDIA (CMAC)"));
         assert!(head.iter().any(|l| l.starts_with("Switches given at launch: ")));
+    }
+
+    /// 2026-12-22, one meaning of "1% low": the same frames give the same lows in the recording
+    /// (its parts, its summary) and on F3's panels. The recording took the frame at the 99th
+    /// percentile: 16 ms here (62.5 fps), where F3 showed the slowest hundredth's 48 ms (20.8).
+    #[test]
+    fn the_lows_are_the_panels() {
+        let frames: Vec<f32> = (0..200).map(|i| if i == 100 { 80.0 } else { 16.0 }).collect();
+        let panel = super::super::perf::frame_lows(frames.iter().copied()).expect("200 frames");
+        assert_eq!(panel, [48.0, 80.0, 80.0]);
+        assert_eq!(low1(&frames), 1e3 / f64::from(panel[0]));
+        let lines = summary(&frames, &[], &[], &[], 4.0, 0, 0, &Sums::default());
+        let lows = format!("· 1% low {:.1} fps · 0.1% low {:.1} fps ·", 1e3 / f64::from(panel[0]), 1e3 / f64::from(panel[1]));
+        assert!(lines[1].contains(&lows), "{}", lines[1]);
+        // A part of fewer than 100 frames: its slowest hundredth is one frame, the longest.
+        assert_eq!(low1(&frames[90..110]), 12.5);
+        assert_eq!(low1(&[]), 0.0);
+        // The file says which meaning it has: older files are not comparable.
+        assert!(head([2026, 12, 22, 7, 2, 5, 25]).iter().any(|l| l.contains("mean frame time of the slowest 1%")));
     }
 }

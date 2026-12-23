@@ -88,6 +88,11 @@ static WINDOWS_IDENTITY: OnceLock<Option<WindowsIdentity>> = OnceLock::new();
 
 /// Called once the native device and its capture mode have been selected.
 pub(crate) fn set_windows_identity(identity: Option<WindowsIdentity>) {
+    // (2026-12-22, for a cache pack, `crate::cachepack`: the driver's version, the capture mode and how to
+    // ask where the blobs are. Nothing is asked or read with its switches unset.)
+    crate::cachepack::note_host(identity.as_ref().map(|identity| (identity.driver, identity.pix)), || {
+        entries_dir().map(Path::to_path_buf)
+    });
     let _ = WINDOWS_IDENTITY.set(identity);
 }
 
@@ -328,12 +333,16 @@ fn vkd3d_host() -> Option<&'static str> {
 /// Appends the title's creations the list on disk lacks
 /// (`super::created::save`), and says so.
 pub(crate) fn save_created() {
-    let _ = persist_lists();
+    let _ = persist_lists(false);
 }
 
 /// Also report I/O failure to preparation. Ordinary saves still retry at
 /// their usual cadence. A partial manifest must not earn a mark (2026-12-15).
-fn persist_lists() -> bool {
+/// `playing`: one of those saves with the world on screen, when the
+/// manifest's new entries are appended to its file and the whole file is not
+/// written for them (`super::manifest::flush`, 2026-12-22); the
+/// title's creations are appended as ever, a run that is ended has them listed.
+fn persist_lists(playing: bool) -> bool {
     let mut ok = true;
     match super::created::save() {
         Some(Ok((new, listed))) if new > 0 => {
@@ -345,8 +354,15 @@ fn persist_lists() -> bool {
         }
         _ => {}
     }
-    match super::manifest::flush() {
-        Some(Ok(entries)) => tracing::info!(entries, "pipeline warm manifest: saved for the next start"),
+    match super::manifest::flush(playing) {
+        Some(Ok(saved)) => match saved.appended {
+            Some(appended) => tracing::info!(
+                entries = saved.entries,
+                appended,
+                "pipeline warm manifest: new entries appended for the next start"
+            ),
+            None => tracing::info!(entries = saved.entries, "pipeline warm manifest: saved for the next start"),
+        },
         Some(Err(e)) => {
             ok = false;
             tracing::warn!(error = %e, "pipeline warm manifest: not saved");
@@ -1237,10 +1253,10 @@ fn send(job: Job) -> bool {
                     // 2026-12-15: persist metadata only after the preceding
                     // blob renames. A timed-out process never reports success.
                     Job::Finish(reply) => {
-                        let _ = reply.send(persist_lists());
+                        let _ = reply.send(persist_lists(false));
                     }
                     Job::Created => {
-                        save_created();
+                        let _ = persist_lists(super::make::entered_world());
                         say("a save of the list");
                     }
                 }
@@ -1302,7 +1318,10 @@ fn write(dir: &Path, name: &str, blob: &[u8], replace: bool) {
 /// Called once a second by the host's sweep: at most
 /// every 20 s, when the title created pipelines the list lacks or
 /// entries were written since the last time, the writer appends to the
-/// list and says the counts.
+/// list and says the counts. Also when only the warm manifest has
+/// something to write (`super::manifest::unsaved`, 2026-12-22): a pipeline
+/// loaded from its blob is neither, and its entry waited for whatever else
+/// asked for a save, or for the end.
 pub(crate) fn save_soon() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
@@ -1311,7 +1330,7 @@ pub(crate) fn save_soon() {
         return;
     }
     let written = COUNTS.written.load(Relaxed);
-    if !super::created::waiting() && WRITTEN.load(Relaxed) == written {
+    if !super::created::waiting() && WRITTEN.load(Relaxed) == written && !super::manifest::unsaved() {
         return;
     }
     LAST.store(now, Relaxed);

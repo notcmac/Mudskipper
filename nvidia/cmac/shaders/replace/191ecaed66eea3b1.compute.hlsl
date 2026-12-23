@@ -25,6 +25,11 @@
 // 2026-12-11 (round 3 upstream sync): this structured form is upstream LarpCity #5603 (jstBRA, 9e7b1c3c);
 // the CMAC_TILE_LIST_UINT build below (the unsigned tile list, the atomic marks) is carried over from
 // this tree's earlier form, where vodka efcd2ae had put it (2026-12-10).
+// (The build gives a variant one define: this one is both of the layer's forms.)
+#ifdef CMAC_WIDE_TILES_UINT
+#define CMAC_WIDE_TILES
+#define CMAC_TILE_LIST_UINT
+#endif
 
 #include "view_heap_layout.hlsli"
 
@@ -405,9 +410,15 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
         uint group = group_id.x + ud[1].w;
         uint k = (view_dword(cbv_at(e_1_c0, 0u), 0u) & 31u) << 3u;
         uint tile = typed_rw_x(e_0_780, view_dword(raw_const(e_1_20, sh_1_20, k), 0u) + group);
+#ifdef CMAC_WIDE_TILES // 2026-12-22, vodka v0.9.0 d43fc84 (after #3916, kelvaroq; GPL-3.0-or-later): lighting tiles past column 255
+        tile_x = (tile & 0x1ffu) << 4u;
+        tile_y = ((tile >> 9u) & 0xffu) << 4u;
+        tile_flags = (tile >> 16u) | 1u;
+#else
         tile_x = (tile & 0xffu) << 4u;
         tile_y = ((tile >> 8u) & 0xffu) << 4u;
         tile_flags = tile >> 16u;
+#endif
     }
 
     // Clear console-wave exchange flags for both paths before Barrier 1.

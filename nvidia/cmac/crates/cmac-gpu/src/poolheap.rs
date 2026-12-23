@@ -104,6 +104,8 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R11G11B10_FLOAT;
 
 const PAGE: usize = 64 << 10;
 
+mod pack;
+
 /// A title object at an address of the pool.
 struct Member {
     /// The object (several may be made at one address; the last is the
@@ -417,8 +419,10 @@ impl Ended {
     fn say(self) {
         let Replaced { placement, heaps, slots, looks, .. } = self.layout;
         // SAFETY: plain queries of live heaps.
-        let bytes: u64 = heaps.iter().map(|heap| unsafe { heap.GetDesc() }.SizeInBytes).sum();
-        drop(heaps);
+        let size = |heap: &ID3D12Heap| unsafe { heap.GetDesc() }.SizeInBytes;
+        let bytes: u64 = heaps.iter().map(size).sum();
+        // (Under the submission lock until 2026-12-22, some 100 MiB at once.)
+        crate::releases::release_each(heaps, size);
         tracing::info!(
             "alias pool: the title replaced its placement {placement}, {} MB shared: {slots} view slots let go of what they \
              showed there in {looks} look(s), {} resources are still placed in it: {}",
@@ -681,12 +685,15 @@ pub(crate) fn reserved_desc(desc: &D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_DESC {
 }
 
 /// Mappings to send ahead of the next submission's lists ([`send`]): each
-/// resource, its heap, the heap's tile ranges (first, count) its tiles go
-/// to in order, and its tiles.
+/// resource, its heap, the heap's tile ranges (first tiles, counts) its tiles
+/// go to in order, and its tiles. (Both arrays as D3D12 takes them, made here
+/// and not under the submission's lock: vodka v0.9.0 613d1d9, there from
+/// recompdev/tequila 49973e7, GPL-3.0; 2026-12-22.)
 struct Mapping {
     resource: ID3D12Resource,
     heap: ID3D12Heap,
-    ranges: Vec<(u32, u32)>,
+    starts: Vec<u32>,
+    counts: Vec<u32>,
     tiles: u32,
 }
 // SAFETY: D3D12 objects are free-threaded.
@@ -696,15 +703,18 @@ static MAPPINGS: Mutex<Vec<Mapping>> = Mutex::new(Vec::new());
 static MAPPINGS_DUE: AtomicBool = AtomicBool::new(false);
 
 /// The heap tiles `tiles` names, as ranges of tiles next to each other.
-fn ranges(tiles: &[u32]) -> Vec<(u32, u32)> {
-    let mut out: Vec<(u32, u32)> = Vec::new();
+fn ranges(tiles: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let (mut starts, mut counts) = (Vec::new(), Vec::<u32>::new());
     for &t in tiles {
-        match out.last_mut() {
-            Some((first, count)) if *first + *count == t => *count += 1,
-            _ => out.push((t, 1)),
+        match (starts.last(), counts.last_mut()) {
+            (Some(first), Some(count)) if u32::checked_add(*first, *count) == Some(t) => *count += 1,
+            _ => {
+                starts.push(t);
+                counts.push(1);
+            }
         }
     }
-    out
+    (starts, counts)
 }
 
 /// Reserved `resource` ([`Where::Tiled`]) gets its tiles mapped to `heap`'s
@@ -722,7 +732,8 @@ pub(crate) fn map(resource: &ID3D12Resource, heap: &ID3D12Heap, tiles: &[u32]) -
         COUNT[MORE_TILES].fetch_add(1, Relaxed);
         return false;
     }
-    let mapping = Mapping { resource: resource.clone(), heap: heap.clone(), ranges: ranges(&tiles[..count as usize]), tiles: count };
+    let (starts, counts) = ranges(&tiles[..count as usize]);
+    let mapping = Mapping { resource: resource.clone(), heap: heap.clone(), starts, counts, tiles: count };
     MAPPINGS.lock().unwrap_or_else(|e| e.into_inner()).push(mapping);
     MAPPINGS_DUE.store(true, Release);
     true
@@ -746,8 +757,6 @@ pub(crate) fn send(host: &crate::host::Host) -> bool {
         for m in &mappings {
             let first = [D3D12_TILED_RESOURCE_COORDINATE::default()];
             let size = [D3D12_TILE_REGION_SIZE { NumTiles: m.tiles, UseBox: false.into(), ..Default::default() }];
-            let starts: Vec<u32> = m.ranges.iter().map(|r| r.0).collect();
-            let counts: Vec<u32> = m.ranges.iter().map(|r| r.1).collect();
             // SAFETY: our queue, a live reserved resource and heap; one
             // region of every tile of the resource, from its first, in the
             // resource's tile order; ranges as many as their arrays, inside
@@ -759,10 +768,10 @@ pub(crate) fn send(host: &crate::host::Host) -> bool {
                     Some(first.as_ptr()),
                     Some(size.as_ptr()),
                     &m.heap,
-                    starts.len() as u32,
+                    m.starts.len() as u32,
                     None,
-                    Some(starts.as_ptr()),
-                    Some(counts.as_ptr()),
+                    Some(m.starts.as_ptr()),
+                    Some(m.counts.as_ptr()),
                     D3D12_TILE_MAPPING_FLAG_NONE,
                 );
             }
@@ -892,7 +901,6 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     // part, the smaller gets tiles of its own (bright fringes on foliage and water, vodka's #729). A
     // member taken off its pages here maps its tiles past them ([`tile_layout`]).
     if tiled {
-        let mut isolated = 0usize;
         for i in 0..ones.len() {
             if ones[i].desc.Format == DXGI_FORMAT_R11G11B10_FLOAT {
                 shares[i].iter_mut().for_each(|s| *s = false);
@@ -900,24 +908,19 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 pages_of[i].clear();
             }
         }
+        let mut conflicts = Vec::new();
         for i in 0..ones.len() {
             for j in (i + 1)..ones.len() {
-                if !shares[i][j] {
-                    continue;
-                }
                 let (a, b) = (&ones[i], &ones[j]);
-                if !incompatible_tiled_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), || common_bytes(&a.spans, &b.spans)) {
-                    continue;
-                }
-                shares[i][j] = false;
-                shares[j][i] = false;
-                let smaller = if a.size <= b.size { i } else { j };
-                if !pages_of[smaller].is_empty() {
-                    pages_of[smaller].clear();
-                    isolated += 1;
+                if shares[i][j]
+                    && incompatible_tiled_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), || common_bytes(&a.spans, &b.spans))
+                {
+                    conflicts.push((i, j));
                 }
             }
         }
+        let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
+        let isolated = isolate_tiled_conflicts(&sizes, &mut conflicts, &mut pages_of, &mut shares, alias_fewest_apart());
         if isolated != 0 {
             tracing::debug!(isolated, "alias pool: partly overlapping HDR targets kept on tiles of their own");
         }
@@ -1007,7 +1010,11 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         (offsets, vec![placed], 0)
     } else {
         let items: Vec<(u64, u64, usize, usize)> = ones.iter().map(|o| (o.size, o.alignment, o.heap, o.address)).collect();
-        pack_alias_heaps_within(&items, &shares, &allow, heaps_n, alias_pack())
+        let (offsets, placed, largest_first) = pack_alias_heaps_within(&items, &shares, &allow, heaps_n, alias_pack());
+        // (`CMAC_POOL_PACK`, on unless `0`: vodka v0.9.0, 2026-12-22.)
+        let under: Vec<_> = ones.iter().map(|o| (o.spans.as_slice(), o.bytes)).collect();
+        let (offsets, placed) = pack::smaller(&items, &shares, &allow, heaps_n, &under, (offsets, placed));
+        (offsets, placed, largest_first)
     };
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
         [D3D12_HEAP_FLAG_NONE; 3]
@@ -1026,8 +1033,12 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             Flags: flags[n],
         };
         let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation.
-        let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
+        // SAFETY: plain creation. (Once more where refused for want of memory: `CMAC_COMMIT_GIVE_BACK`,
+        // LARP More Better v0.8.1, 2026-12-22.)
+        let made = crate::cardmem::commit::again("the alias pool's heap", desc.SizeInBytes, || {
+            let _making = crate::releases::making();
+            unsafe { host.device.CreateHeap(&desc, &mut heap) }
+        });
         let Some(heap) = made.as_ref().ok().and(heap) else {
             tracing::warn!(
                 error = ?made.err(),
@@ -1196,6 +1207,59 @@ fn incompatible_tiled_2d_pair(
             && matches!(d.Format, DXGI_FORMAT_R11G11B10_FLOAT | DXGI_FORMAT_R16G16B16A16_FLOAT | DXGI_FORMAT_R32G32B32A32_FLOAT)
     };
     hdr(a) && hdr(b) && (bytes_a != bytes_b || common() < bytes_a)
+}
+
+/// `CMAC_ALIAS_FEWEST_APART` (on unless `0` or `off`): of HDR targets that may not share tiles, the fewest are
+/// taken off their pages ([`isolate_tiled_conflicts`]; vodka v0.9.0, which has no switch; 2026-12-22).
+fn alias_fewest_apart() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("CMAC_ALIAS_FEWEST_APART").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"));
+        tracing::info!(on, "alias pool: of overlapping HDR targets only the clashing one gets tiles of its own (CMAC_ALIAS_FEWEST_APART)");
+        on
+    })
+}
+
+/// Takes the smaller of each pair of `conflicts` (HDR targets that may not share a tile,
+/// [`incompatible_tiled_2d_pair`]) off its pages in the tiled heap, and returns how many were. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, 16437d3 (#4803, @yadavsachinX), 2026-12-22.
+///
+/// `fewest`: the pairs with the larger smaller member first, and none for a member that is off its pages
+/// already. In the order of their addresses a texture between a larger and a smaller one was first parted from
+/// the smaller one (which lost its pages, with all it shared) and then taken off its own by the larger one, so
+/// both had tiles of their own where one was enough. Its row and column in `shares` are cleared with its
+/// pages. Not `fewest`: as before.
+fn isolate_tiled_conflicts(
+    sizes: &[u64],
+    conflicts: &mut [(usize, usize)],
+    pages_of: &mut [Vec<[usize; 2]>],
+    shares: &mut [Vec<bool>],
+    fewest: bool,
+) -> usize {
+    if fewest {
+        conflicts.sort_by_key(|&(i, j)| (std::cmp::Reverse(sizes[i].min(sizes[j])), i, j));
+    }
+    let mut isolated = 0usize;
+    for &(i, j) in conflicts.iter() {
+        shares[i][j] = false;
+        shares[j][i] = false;
+        if fewest && (pages_of[i].is_empty() || pages_of[j].is_empty()) {
+            continue;
+        }
+        let smaller = if sizes[i] <= sizes[j] { i } else { j };
+        if pages_of[smaller].is_empty() {
+            continue;
+        }
+        pages_of[smaller].clear();
+        if fewest {
+            for k in 0..shares.len() {
+                shares[smaller][k] = false;
+                shares[k][smaller] = false;
+            }
+        }
+        isolated += 1;
+    }
+    isolated
 }
 
 /// The layout of a heap of tiles for members of `sizes` (bytes, alignment), the title's pages under each
@@ -1432,9 +1496,30 @@ mod tiled_tests {
 
     #[test]
     fn a_resources_tiles_go_to_the_heap_in_runs() {
-        assert_eq!(ranges(&[4, 5, 6, 0, 1, 9]), vec![(4, 3), (0, 2), (9, 1)]);
-        assert_eq!(ranges(&[]), vec![]);
-        assert_eq!(ranges(&[7, 7]), vec![(7, 1), (7, 1)]);
+        assert_eq!(ranges(&[4, 5, 6, 0, 1, 9]), (vec![4, 0, 9], vec![3, 2, 1]));
+        assert_eq!(ranges(&[]), (vec![], vec![]));
+        assert_eq!(ranges(&[7, 7]), (vec![7, 7], vec![1, 1]));
+        assert_eq!(ranges(&[u32::MAX, 0]), (vec![u32::MAX, 0], vec![1, 1]));
+    }
+
+    /// vodka 16437d3 (#4803), 2026-12-22.
+    #[test]
+    fn isolate_tiled_conflicts_prevents_cascading_detachments_and_clears_shares() {
+        // B (0, 8 MiB) clashes with C (1, 4 MiB) and with A (2, 16 MiB). C also shares pages with D (3, 4 MiB),
+        // which it may. By address (0, 1) comes before (0, 2).
+        let sizes = [8 << 20, 4 << 20, 16 << 20, 4 << 20];
+        let pages = || vec![vec![[0, 0], [0, 1]], vec![[0, 0]], vec![[0, 0], [0, 1], [0, 2], [0, 3]], vec![[0, 0]]];
+        let all = || (0..4).map(|i| (0..4).map(|j| i != j).collect::<Vec<bool>>()).collect::<Vec<_>>();
+        let (mut pages_of, mut shares) = (pages(), all());
+        assert_eq!(isolate_tiled_conflicts(&sizes, &mut [(0, 1), (0, 2)], &mut pages_of, &mut shares, true), 1);
+        let left: Vec<bool> = pages_of.iter().map(|p| !p.is_empty()).collect();
+        assert_eq!(left, [false, true, true, true], "B alone is taken off its pages");
+        assert!((0..4).all(|k| !shares[0][k] && !shares[k][0]), "B shares with none");
+        assert!(shares[1][3] && shares[3][1], "C and D still share");
+        // As before: C loses its pages to B, and then B its own to A.
+        let (mut pages_of, mut shares) = (pages(), all());
+        assert_eq!(isolate_tiled_conflicts(&sizes, &mut [(0, 1), (0, 2)], &mut pages_of, &mut shares, false), 2);
+        assert!(pages_of[0].is_empty() && pages_of[1].is_empty());
     }
 
     #[test]

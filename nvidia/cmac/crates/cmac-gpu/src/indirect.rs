@@ -41,6 +41,14 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
+// Vodka v0.9.0's two changes to the parts below, `CMAC_INDIRECT_ADAPTIVE_SPLIT` and `CMAC_CLAMP_HOIST` (2026-12-22).
+mod adaptive;
+pub(crate) mod hoist;
+pub(crate) use adaptive::{TileList, adaptive_split_enabled, decal_groups, gather_groups};
+// And its `PipelineFlags` (`CMAC_PIPELINE_FLAGS`, 2026-12-22).
+mod flags;
+pub(crate) use flags::PipelineFlags;
+
 // Written for both compilers `D3DCompile` may be: Microsoft's and, under
 // Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
 // methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
@@ -324,11 +332,31 @@ unsafe impl Sync for Clamp {}
 fn clamp() -> Option<&'static Clamp> {
     static CLAMP: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
     CLAMP
-        .get_or_init(|| match make() {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::warn!(error = %e, "no argument clamp: indirect execution dropped");
-                None
+        .get_or_init(|| {
+            // 2026-12-22. Timed and said once. It was made on the thread that records the
+            // first clamped indirect execution, in the first 3D scene, and no log had what
+            // it costs there (vodka 0a38d9b made its own early for a freeze at that scene;
+            // here the first 3D frame took 688 and 1047 ms in two starts, not shown to be this).
+            // Since the warm-map of the driver's cache (`crate::drivercache::warm_at_startup`, the
+            // same day) it is made on that thread, "cmac-cache-probe", at the render phases'
+            // fence, as vodka 0a38d9b does; with `CMAC_DRIVER_CACHE_WARM=0`, or on a card that
+            // is not NVIDIA's, at its first use as before. The line's wording is kept for its
+            // readers: `thread` says which it was.
+            let began = std::time::Instant::now();
+            let made = make();
+            let thread = std::thread::current();
+            tracing::info!(
+                ms = began.elapsed().as_millis(),
+                made = made.is_ok(),
+                thread = thread.name().unwrap_or("unnamed"),
+                "argument clamp: its pipeline made at its first use"
+            );
+            match made {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    tracing::warn!(error = %e, "no argument clamp: indirect execution dropped");
+                    None
+                }
             }
         })
         .as_ref()
@@ -347,7 +375,16 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, SOURCE)
+    // (The source with one more bit, for a clamp that dispatches share, `CMAC_CLAMP_HOIST`; the
+    // stock one with `0`, and where the other cannot be made.)
+    let source = hoist::clamp_source();
+    match make_from(device, &source) {
+        Err(_) if matches!(source, std::borrow::Cow::Owned(_)) => {
+            hoist::given_up();
+            make_from(device, SOURCE)
+        }
+        made => made,
+    }
 }
 
 /// The clamp compiled from `source`.
@@ -705,7 +742,7 @@ fn clamp_into_at(
 ) -> bool {
     let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
     if recorded {
-        crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
+        crate::barriers::groups::clamp_after(list, dst);
     }
     recorded
 }

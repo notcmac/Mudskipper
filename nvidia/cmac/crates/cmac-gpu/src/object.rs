@@ -90,6 +90,12 @@ pub(crate) unsafe fn add_ref_alive(this: This) -> bool {
         .is_ok()
 }
 
+/// The references to `this` there are now.
+pub(crate) fn references(this: This) -> u32 {
+    // SAFETY: `this` is one of our objects.
+    unsafe { &*this }.refs.load(Ordering::Acquire)
+}
+
 pub(crate) extern "system" fn release(this: This) -> u32 {
     // SAFETY: `this` is one of our objects.
     let refs = &unsafe { &*this }.refs;
@@ -175,7 +181,38 @@ pub(crate) fn release_boxed_held<T, G>(this: This, hold: impl FnOnce() -> G) -> 
             0
         }
         Ok(n) => n - 1,
-        Err(_) => 0,
+        Err(_) => {
+            released_with_none_left(this as usize, std::any::type_name::<T>());
+            0
+        }
+    }
+}
+
+/// Releases that reached a boxed object with no reference left, since the start. Such an object
+/// was freed at its last release (or never handed out): somebody released one more than was held,
+/// and the count taken is whatever lies at the address by now. Nothing is changed for it; it is
+/// counted and said, so that a play log shows it (2026-12-22, after `resource::held_texture` was
+/// found to release what it did not hold).
+static RELEASED_WITH_NONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many releases found no reference left, since the start.
+pub(crate) fn releases_with_none_left() -> u64 {
+    RELEASED_WITH_NONE.load(Ordering::Relaxed)
+}
+
+#[cold]
+#[inline(never)]
+fn released_with_none_left(address: usize, kind: &'static str) {
+    let seen = RELEASED_WITH_NONE.fetch_add(1, Ordering::Relaxed) + 1;
+    // The 1st, 2nd, 4th, 8th..: a fault that repeats every frame is a few lines, not a flood.
+    if seen.is_power_of_two() {
+        tracing::warn!(
+            seen,
+            address = format_args!("{address:#x}"),
+            kind,
+            "release: an object of ours had no reference left: one release more than was held. Nothing was freed by \
+             it; what took that count is not known (said at the 1st, 2nd, 4th, 8th.. time)"
+        );
     }
 }
 
@@ -528,6 +565,26 @@ mod tests {
         assert_eq!(get_private_data(this, &id1, &mut check_len, out.as_mut_ptr()), NOT_FOUND);
         assert_eq!(check_len, 0);
         assert_eq!(get_private_data(this, &id2, &mut check_len, out.as_mut_ptr()), NOT_FOUND);
+    }
+
+    /// A release with no reference left takes nothing and frees nothing, and is counted for the log.
+    #[test]
+    fn a_release_with_no_reference_left_is_counted_and_frees_nothing() {
+        // Never boxed: a free here would end the test.
+        let object = Dummy { header: Object::new(&DUMMY_TABLE), value: 7 };
+        let this: This = &raw const object.header;
+        assert_eq!(add_ref(this), 1);
+        assert_eq!(add_ref(this), 2);
+        assert_eq!(release_boxed::<Dummy>(this), 1);
+        // (The count is the process's, and other tests run beside this one: only "no fewer" can be asked.)
+        let before = releases_with_none_left();
+        // (The last one would free a box: taken by hand here.)
+        object.header.refs.store(0, Ordering::Relaxed);
+        assert_eq!(release_boxed::<Dummy>(this), 0);
+        assert_eq!(release_boxed::<Dummy>(this), 0);
+        assert!(releases_with_none_left() >= before + 2, "both are counted");
+        assert_eq!(object.header.refs.load(Ordering::Relaxed), 0, "and the count stays where it was");
+        assert_eq!(object.value, 7);
     }
 
     #[test]

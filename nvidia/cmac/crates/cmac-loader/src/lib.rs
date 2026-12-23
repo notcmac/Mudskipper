@@ -58,6 +58,7 @@ mod detour;
 mod frame_batch_take;
 mod hooks;
 mod minidump;
+mod parachute_guard;
 pub mod prepare;
 pub mod ps5_rumble;
 mod after;
@@ -65,6 +66,7 @@ pub mod callhook;
 mod relocate;
 mod replay;
 pub mod resolve;
+mod scrub;
 pub mod title_patches;
 /// A ceiling on the process's working set (`CMAC_WORKING_SET_MB`, off unless
 /// set; the twin of `MUD_WORKING_SET_MB`, the master plan's S3.4, from
@@ -80,11 +82,15 @@ pub mod vehicle_notch;
 mod windows;
 
 pub use crash::{
-    locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
+    crash_report_build, locate, log_crash, log_crashes_to, note_title_output, report_crashes,
+    report_unhandled, report_unhandled_crashes,
 };
+pub use scrub::folders as crash_report_folders;
 pub use after::call_after;
+pub use console_insn::exchange_code;
 pub use frame_batch_take::enable_frame_batch_take;
-pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
+pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, near_data, patch, replace};
+pub use parachute_guard::enable_parachute_guard;
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
@@ -94,7 +100,8 @@ pub use resolve::{ImportResolver, Provenance, Resolution};
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
 pub use threads::disable_thread_calls;
 pub use thunks::UnimplementedPolicy;
-pub use tls::title_tls_index;
+pub use tls::direct::title_code_as_loaded;
+pub use tls::{Rewrite, before_rewrites, redirect_loads, rewrites_between, title_code_before_tls, title_tls_block, title_tls_index};
 #[cfg(feature = "diagnostics")]
 pub use tls_watch::{TlsWatchCounts, tls_watch_counts};
 pub use windows::{

@@ -77,6 +77,8 @@ pub(crate) fn on() -> bool {
 pub(crate) struct Holder<T> {
     open: bool,
     lists: Vec<T>,
+    /// How many of `lists`, at their front, are uploads ([`Holder::hold_first`]).
+    first: usize,
     /// The signal behind the sends was asked for while lists were held.
     owed: bool,
 }
@@ -86,6 +88,7 @@ impl<T> Default for Holder<T> {
         Self {
             open: false,
             lists: Vec::new(),
+            first: 0,
             owed: false,
         }
     }
@@ -115,6 +118,19 @@ impl<T> Holder<T> {
         }
     }
 
+    /// As [`Holder::hold`], ahead of every list but those held so before it:
+    /// the submission's uploads, which any other held list may read whichever
+    /// was made first (`Host::uploads_ahead`, 2026-12-22).
+    pub(crate) fn hold_first(&mut self, list: T) -> Option<T> {
+        if self.open {
+            self.lists.insert(self.first, list);
+            self.first += 1;
+            None
+        } else {
+            Some(list)
+        }
+    }
+
     /// The signal behind the sends: owed if lists are held (true: the
     /// caller does not signal now), else to be signalled now (false).
     pub(crate) fn owe_signal(&mut self) -> bool {
@@ -129,6 +145,7 @@ impl<T> Holder<T> {
     /// What is held, staying open (an owed signal stays owed): for work
     /// sent to the queue apart from the submission's call.
     pub(crate) fn flush(&mut self) -> Vec<T> {
+        self.first = 0;
         std::mem::take(&mut self.lists)
     }
 
@@ -136,6 +153,7 @@ impl<T> Holder<T> {
     /// owed; closed.
     pub(crate) fn close(&mut self) -> (Vec<T>, bool) {
         self.open = false;
+        self.first = 0;
         (
             std::mem::take(&mut self.lists),
             std::mem::take(&mut self.owed),
@@ -148,6 +166,10 @@ thread_local! {
     /// Loaded mip handles whose upload is in a held list, to be told sent
     /// once it is on the queue ([`mips_sent`]; ours, 2026-12-10).
     static MIPS_HELD: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The number of the send of changed ranges to card copies whose list is
+    /// held, to be published once it goes to the queue (`crate::host`,
+    /// `QUEUE_ORDER`; 2026-12-22).
+    static CARD_HELD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Opens this thread's holder for a graphics submission ([`Holder::open`]).
@@ -168,6 +190,15 @@ pub(crate) fn holding() -> bool {
 /// [`Holder::hold`] on this thread.
 pub(crate) fn hold(list: ID3D12CommandList) -> Option<ID3D12CommandList> {
     let held = HELD.with(|h| h.borrow_mut().hold(list));
+    if held.is_none() {
+        COUNTS[n::HELD].fetch_add(1, Relaxed);
+    }
+    held
+}
+
+/// [`Holder::hold_first`] on this thread.
+pub(crate) fn hold_first(list: ID3D12CommandList) -> Option<ID3D12CommandList> {
+    let held = HELD.with(|h| h.borrow_mut().hold_first(list));
     if held.is_none() {
         COUNTS[n::HELD].fetch_add(1, Relaxed);
     }
@@ -211,6 +242,18 @@ pub(crate) fn mips_sent(handle: u64) {
     } else {
         crate::mips::sent(handle);
     }
+}
+
+/// The list of send `number` of changed ranges to card copies is held
+/// (`Host::card_before`, 2026-12-22).
+pub(crate) fn card_held(number: u64) {
+    CARD_HELD.with(|c| c.set(Some(number)));
+}
+
+/// The number of the held send of changed ranges, for whoever puts the held
+/// lists on the queue now: published under the order's lock, before them.
+pub(crate) fn take_card() -> Option<u64> {
+    CARD_HELD.with(std::cell::Cell::take)
 }
 
 /// After this thread's held lists went to the queue (a flush or the
@@ -320,6 +363,27 @@ mod tests {
             (vec![2], true),
             "the signal stays owed to the submission's call"
         );
+    }
+
+    #[test]
+    fn uploads_go_ahead_of_every_other_held_list_in_their_own_order() {
+        let mut h = Holder::<u32>::default();
+        assert_eq!(h.hold_first(9), Some(9), "closed: the caller keeps it");
+        h.open();
+        h.hold(10);
+        h.hold_first(1);
+        h.hold(11);
+        h.hold_first(2);
+        assert_eq!(h.flush(), vec![1, 2, 10, 11]);
+        // After a send of its own the next upload is first again.
+        h.hold(12);
+        h.hold_first(3);
+        assert!(h.owe_signal());
+        assert_eq!(h.close(), (vec![3, 12], true));
+        h.open();
+        h.hold(13);
+        h.hold_first(4);
+        assert_eq!(h.close(), (vec![4, 13], false));
     }
 
     #[test]

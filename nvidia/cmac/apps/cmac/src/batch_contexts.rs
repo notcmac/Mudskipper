@@ -1,7 +1,12 @@
 //! Frame-job context pool expansion from @notgoodatstocks (#4882),
 //! originally Vilocity 85e8db98 (GPL-3.0-or-later). Only the startup
 //! call for this pool changes. All other pool sizes use the original lookup.
-//! Taken from vodka (skuza-oss/vodka) d0f2baa, 2026-12-21.
+//! Taken from vodka (skuza-oss/vodka, GPL-3.0-or-later) d0f2baa, 2026-12-21;
+//! the two switches from its v0.9.0 `apps/larp/src/batch_contexts.rs`, 2026-12-22:
+//! - `CMAC_FRAME_BATCH_POOL`: 3 to 32 contexts in place of four times the
+//!   title's own count (the default); `0` (ours): the title's own count.
+//! - `CMAC_FRAME_BATCH_RECOVERY` (on unless `0`): an empty pool is waited for
+//!   (`cmac_loader::enable_frame_batch_take`) and not the title's end.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,7 +16,23 @@ const ORIGINAL: [u8; 5] = [0xe8, 0xdb, 0x4d, 0x5f, 0xff];
 const POOL_SIZE: usize = 0x50c_ef40;
 static LOOKUP: AtomicUsize = AtomicUsize::new(0);
 
-fn expanded(count: u32) -> u32 {
+fn recovery_enabled(raw: Option<&str>) -> bool {
+    raw.map(str::trim) != Some("0")
+}
+
+fn pool_count(count: u32, raw: Option<&str>) -> u32 {
+    let raw = raw.map(str::trim);
+    if raw == Some("0") {
+        return count;
+    }
+    // The known title requests three. Preserve the original safety bounds
+    // for unexpected lookup results, including a missing pool (zero).
+    if let Some(size) = raw.and_then(|s| s.parse::<u32>().ok()).filter(|n| (3..=32).contains(n))
+        && count != 0
+    {
+        return count.max(size);
+    }
+
     // About 38.5 KB each. Limit growth to 4096 contexts without ever shrinking the pool.
     count.saturating_mul(4).min(4096).max(count)
 }
@@ -21,7 +42,13 @@ extern "system" fn batch_count(table: usize, buckets: u32, pool: u32, default: u
     let lookup: extern "system" fn(usize, u32, u32, u32) -> u32 =
         unsafe { std::mem::transmute(LOOKUP.load(Ordering::Acquire)) };
     let original = lookup(table, buckets, pool, default);
-    let contexts = expanded(original);
+    let raw = std::env::var("CMAC_FRAME_BATCH_POOL").ok();
+    if let Some(value) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && value.parse::<u32>().ok().filter(|n| *n == 0 || (3..=32).contains(n)).is_none()
+    {
+        tracing::warn!(raw = value, "ignoring invalid CMAC_FRAME_BATCH_POOL (expected 0 or an integer 3..=32)");
+    }
+    let contexts = pool_count(original, raw.as_deref());
     tracing::info!(original, contexts, "frame batch pool size");
     contexts
 }
@@ -30,8 +57,13 @@ extern "system" fn batch_count(table: usize, buckets: u32, pool: u32, default: u
 /// The image for `hash` must be mapped at `base` and title execution must not have started.
 pub(super) unsafe fn install(hash: &str, base: usize) {
     // Each guard checks its own site. Either one can operate independently.
-    if cmac_loader::enable_frame_batch_take(hash, base) {
-        tracing::info!("frame batch take recovery enabled");
+    let enabled = recovery_enabled(std::env::var("CMAC_FRAME_BATCH_RECOVERY").ok().as_deref());
+    let stats = cmac_loader::enable_frame_batch_take(hash, if enabled { base } else { 0 });
+    if !enabled {
+        tracing::info!("frame batch take recovery disabled (CMAC_FRAME_BATCH_RECOVERY=0)");
+    } else if let Some(take) = stats {
+        cmac_gpu::on_frame_batch_stats(take);
+        tracing::info!("frame batch take recovery enabled (CMAC_FRAME_BATCH_RECOVERY)");
     } else {
         tracing::warn!("frame batch take recovery unavailable for this title image");
     }
@@ -72,7 +104,32 @@ mod tests {
             }
         }
         LOOKUP.store(lookup as *const () as usize, Ordering::Release);
-        assert_eq!(batch_count(0x1_2345_6789, 16, 73, 1), 12);
+        assert_eq!(
+            batch_count(0x1_2345_6789, 16, 73, 1),
+            pool_count(3, std::env::var("CMAC_FRAME_BATCH_POOL").ok().as_deref())
+        );
+    }
+
+    #[test]
+    fn pool_override_is_an_absolute_size_with_bounded_input() {
+        for raw in [None, Some(""), Some("2"), Some("33"), Some("-1"), Some("bad")] {
+            assert_eq!(pool_count(3, raw), 12);
+        }
+        for n in 3..=32 {
+            assert_eq!(pool_count(3, Some(&format!(" {n} "))), n);
+        }
+        assert_eq!(pool_count(0, Some("3")), 0);
+        assert_eq!(pool_count(40, Some("3")), 40);
+        // Off: the title's own.
+        assert_eq!(pool_count(3, Some(" 0 ")), 3);
+    }
+
+    #[test]
+    fn recovery_defaults_on_and_accepts_zero_and_one() {
+        for raw in [None, Some("1"), Some(" 1 "), Some(""), Some("bad")] {
+            assert!(recovery_enabled(raw));
+        }
+        assert!(!recovery_enabled(Some(" 0 ")));
     }
 
     #[test]
@@ -85,7 +142,7 @@ mod tests {
             (5000, 5000),
             (u32::MAX, u32::MAX),
         ] {
-            assert_eq!(expanded(count), expected);
+            assert_eq!(pool_count(count, None), expected);
         }
     }
 }

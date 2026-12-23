@@ -424,8 +424,11 @@ pub(crate) fn texture(
     // (The allocator's largest heap: vodka ed07de8, 2026-12-10.)
     let grow = crate::cardmem::may_grow(allocator.block);
     // SAFETY: the allocator and the device are live; `desc` is a whole
-    // description the caller holds; the out pointers are ours.
-    let made = unsafe {
+    // description the caller holds; the out pointers are ours. (Once more where refused for want of
+    // memory: `CMAC_COMMIT_GIVE_BACK`, LARP More Better v0.8.1, 2026-12-22.)
+    let mut place = || unsafe {
+        // (A texture placed, and the heap it may take.)
+        let _making = crate::releases::making();
         cmac_d3d12ma_texture(
             allocator.raw,
             host.device.as_raw(),
@@ -437,6 +440,10 @@ pub(crate) fn texture(
             &mut how,
             &mut saved,
         )
+    };
+    let made = match crate::cardmem::commit::again("a streamed texture", 0, || place().ok()) {
+        Ok(()) => windows::core::HRESULT(0),
+        Err(e) => e.code(),
     };
     if made.is_err() || texture.is_null() {
         static SAID: std::sync::Once = std::sync::Once::new();

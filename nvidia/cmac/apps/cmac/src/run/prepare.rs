@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config, stage: &str) -> Result<()> {
     let root = title_dir(exe);
-    let manifest = std::fs::read_to_string(root.join("MicrosoftGame.config"))?;
+    let manifest = cmac_hle::runtime::manifest(root).context("the game's folder has no MicrosoftGame.config")?;
     let title = cmac_hle::runtime::Title::from_manifest(&manifest);
     let data = cfg.data_dir.join(format!("{:08X}", title.id));
     let settings = data.join("settings.ini");
@@ -45,11 +45,31 @@ pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config,
     d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(cfg, &settings)?);
     d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     cmac_hle::settings::prepare_shaders(&settings);
+    // 2026-12-22. The launcher's question before a pass: what the warm
+    // manifest's identity follows from, answered before the device is made
+    // (`pipeline::preload_inputs`; the device is 6 to 33 s of a pass that
+    // then makes nothing). No answer is no line: the launcher runs its pass.
+    if stage == "inputs" {
+        if let Some((a, b)) = pipeline::preload_inputs() {
+            println!("PROGRESS inputs {a} {b}");
+        }
+        return Ok(());
+    }
     ensure!(
         pipeline::prepare_shader_device(),
         "No compatible device for offline translation"
     );
+    // 2026-12-22. Cache packs (`cmac_gpu::cachepack`; the file's layout from LARP More Better
+    // v0.8.1). The stage `pack` reads a pack the player put there into the cache and writes the
+    // cache to a pack, each if its switch names a file, and ends. The stage `shaders` reads one
+    // first, before it reads the cache: the launcher runs it before every other stage. With
+    // `CMAC_CACHE_PACK_READ` and `CMAC_CACHE_PACK_WRITE` unset nothing is read or written.
+    cmac_gpu::cachepack::set_game_file(exe);
+    if stage == "pack" {
+        return cmac_gpu::cachepack::stage().map_err(anyhow::Error::msg);
+    }
     if stage == "shaders" {
+        cmac_gpu::cachepack::read_at_start();
         return shaders(root, &cfg.cache_dir);
     }
     if d3d12x::preload_before_title() {
@@ -86,11 +106,22 @@ fn inputs(root: &Path, cache: &Path) -> Result<Vec<(std::path::PathBuf, u64)>> {
 
 // 2026-12-17. Backpressure caps queued containers. Throttle an existing
 // pool as commit and RAM change. Always drain the channel on worker zero.
+//
+// 2026-12-22. The pool is the threads the PC allows (`preparation_pool`), not
+// as many as could work at the instant the stage began: with the device just
+// made, the driver's cache files stood in memory, the PC had under 1 GB
+// available, and the pool was one thread for the whole stage (1,239 s for
+// what sixteen did in 129 s), though 3 GB were available a minute later and
+// the limit read every half second said sixteen. The limit still says how
+// many of the pool work now.
 fn shaders(root: &Path, cache: &Path) -> Result<()> {
+    let workers = pipeline::preparation_pool();
+    // (And the driver's cache out of the working set, as in the next stage.)
+    pipeline::preparation_translating(workers);
     let files = inputs(root, cache)?;
     let total = files.iter().map(|(_, len)| len).sum::<u64>();
-    let (workers, limit) = pipeline::preparation_workers();
-    let active = AtomicUsize::new(workers);
+    let (allowed, limit) = pipeline::preparation_workers();
+    let active = AtomicUsize::new(allowed.min(workers));
     let failed = AtomicU64::new(0);
     let (send, receive) = std::sync::mpsc::sync_channel::<Vec<u8>>(workers * 2);
     let receive = Mutex::new(receive);

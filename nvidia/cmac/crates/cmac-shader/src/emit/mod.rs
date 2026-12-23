@@ -109,6 +109,12 @@ mod widen_tests;
 pub(crate) mod by_hash;
 // (`shadow_atlas_packed` and its setter: the shadow atlas' layout, from vodka efcd2ae, 2026-12-10.)
 pub use by_hash::{code_key, rules_for, set_shadow_atlas_packed, shadow_atlas_packed};
+// cmac-key:sibling-begin
+pub use by_hash::{RR_RAW, RrRaw, rr_raw, rr_raw as rr_raw_for};
+pub use by_hash::{local_wave_body, set_local_wave_body, with_local_wave_body};
+pub use by_hash::{set_wide_tiles, wide_tiles, with_wide_tiles};
+pub use by_hash::{FULL_RES, full_res_reflections, set_full_res_reflections, with_full_res_reflections};
+// cmac-key:sibling-end
 pub mod sites;
 mod container;
 mod counted;
@@ -141,7 +147,7 @@ mod tail_tests;
 mod threading;
 pub mod validator;
 mod wave;
-// cmac-key:added-begin
+// cmac-key:sibling-begin
 // 2026-12-22. An AMD card's second try with 32-lane forms (`CMAC_WAVE32_RETRY`), ported from
 // upstream LarpCity's AMD release (larp-amd, GPL-3.0-or-later) as vodka 0.7.7 carries it.
 mod wave32_retry;
@@ -149,7 +155,7 @@ pub use wave32_retry::{
     SWITCH as WAVE32_RETRY_SWITCH, Wave32Retry, Wave32RetryCounts, armed as wave32_retry_armed, counts as wave32_retry_counts,
     key as wave32_retry_key, set_note as set_wave32_retry_note,
 };
-// cmac-key:added-end
+// cmac-key:sibling-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
@@ -397,18 +403,35 @@ pub fn shader_opt() -> u32 {
     if let Some(passes) = TEST_SHADER_OPT.get() {
         return passes;
     }
-    *PASSES.get_or_init(|| passes_for_host(std::env::var("CMAC_SHADER_OPT").ok().as_deref(), lower::host_is_amd()))
+    // cmac-key:sibling-begin
+    // (2026-12-22: an AMD host has a default of its own, [`AMD_SHADER_OPT`].)
+    PASSES_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    if lower::host_is_amd() {
+        static AMD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        return *AMD.get_or_init(|| passes_for_host(std::env::var("CMAC_SHADER_OPT").ok().as_deref(), true));
+    }
+    // cmac-key:sibling-end
+    static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("CMAC_SHADER_OPT").ok().as_deref()))
 }
 
-/// [`shader_opt`]'s value, read once. Module-level so that [`shader_opt_read`] can tell whether it
-/// was read before the host said what card it is (2026-12-22).
-static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+// cmac-key:sibling-begin
+/// Whether [`shader_opt`] was read in this process ([`shader_opt_read`]).
+static PASSES_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether [`shader_opt`] has been read in this process: the host logs it after
 /// [`lower::set_host_amd`], and on an AMD card a read before that would have taken the NVIDIA
 /// default (2026-12-22).
 pub fn shader_opt_read() -> bool {
-    PASSES.get().is_some()
+    PASSES_READ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 2026-12-23. The code an AMD host's translations are made with beside the stock code, for the
+/// keys: what only an AMD host runs lies between the `cmac-key:sibling` lines, so an NVIDIA
+/// card's kept translations do not move for it. `None`
+/// on any other host.
+pub fn amd_code_key() -> Option<&'static [u8; 32]> {
+    lower::host_is_amd().then(crate::sibling_code)
 }
 
 /// The passes an AMD host runs with `CMAC_SHADER_OPT` unset: upstream LarpCity's AMD release set,
@@ -427,6 +450,7 @@ fn passes_for_host(value: Option<&str>, amd: bool) -> u32 {
     parse_shader_opt(value)
 }
 
+// cmac-key:sibling-end
 #[cfg(test)]
 thread_local! {
     /// A test's choice for [`shader_opt`], for its thread only (as
@@ -588,6 +612,7 @@ fn the_inexact_bits_are_off_unless_asked() {
     assert_eq!(bits.iter().fold(0, |all, b| all | b).count_ones() as usize, bits.len());
 }
 
+// cmac-key:sibling-begin
 /// 2026-12-22. An AMD host takes upstream's AMD set (`0x7f`) with `CMAC_SHADER_OPT` unset or
 /// blank; a named value wins on any host, and an NVIDIA host keeps its default.
 #[cfg(test)]
@@ -608,6 +633,7 @@ fn an_amd_host_defaults_to_upstreams_amd_passes() {
     assert_eq!(passes_for_host(Some("0"), true), 0);
 }
 
+// cmac-key:sibling-end
 /// The switch for vodka's sampler waterfall collapse: on unless `CMAC_SHADER_OPT` leaves its
 /// bit out, and alone when only its bit is given (2026-12-10).
 #[cfg(test)]
@@ -806,13 +832,13 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    // cmac-key:added-begin
+    // cmac-key:sibling-begin
     // 2026-12-22. On an AMD card of 64-lane waves, a program the 64-lane forms do not translate
     // is translated once more with the 32-lane forms ([`wave32_retry`], `CMAC_WAVE32_RETRY`).
     if wave32_retry::takes(container) {
         return wave32_retry::translate(container, translate);
     }
-    // cmac-key:added-end
+    // cmac-key:sibling-end
     let _zone = cmac_tracy::zone!("shader: translate");
     let c = Container::parse(container)?;
     let mut native = translated_program(&c)?;
@@ -833,6 +859,21 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     translate_built(&c, &native, &p)
 }
 
+// cmac-key:sibling-begin
+/// [`translate`] of one of [`RR_RAW`] as its Beer RR sibling (LARP More Better v0.8.1,
+/// 82a3657, `emit/mod.rs`): the title's program with the named instructions changed. An
+/// error, never another shader, where one of them is not there. Every other program
+/// translates as by [`translate`].
+pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, ShaderError> {
+    by_hash::with_rr_raw(raw, || translate(container))
+}
+
+/// [`rules_for`] of the translation [`translate_rr_raw`] makes.
+pub fn rules_for_rr_raw(container: &[u8], raw: RrRaw) -> [u8; 32] {
+    by_hash::with_rr_raw(raw, || rules_for(container))
+}
+
+// cmac-key:sibling-end
 /// [`translate`] of a pixel program's container, as the variant that takes the
 /// quad sample mask: the program begins by killing every pixel whose bit of the
 /// [`USER_QUAD_MASK`] dword is clear, and is depth-tested after it runs
@@ -1004,20 +1045,22 @@ thread_local! {
     pub(crate) static TEST_STALE_ROW_FIXES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// 2026-12-18. `CMAC_STALE_ROW_FIXES` (off unless `1`, `on`, `true` or `yes`): the two reads of
-/// user data at a row the code names that were left in a graphics stage get the fix the
-/// translation's own reads have (`USER_ZERO`: NVIDIA drivers return stale values for some
-/// such reads; a row the driver cannot know when it compiles the program reads right). The
-/// pixel stage made for a pipeline without one ([`quad_mask_ps`]) reads its mask at row 0
-/// plus the host's zero on an NVIDIA host; and the hand-written replacement of pixel program
-/// c3f65a5eb6b8cbb3, which reads its two tables at row 2, is retired, so that the title's own
-/// program as translated (which adds the zero) runs (`cmac-gpu` `shader_replace.rs`).
+/// 2026-12-18, on by default since 2026-12-22. `CMAC_STALE_ROW_FIXES` (off only with `0`, `off`,
+/// `false` or `no`): the reads of user data at a row the code names that were left in a
+/// graphics stage get the fix the translation's own reads have (`USER_ZERO`: NVIDIA drivers
+/// return stale values for some such reads; a row the driver cannot know when it compiles the
+/// program reads right). The pixel stage made for a pipeline without one ([`quad_mask_ps`])
+/// reads its mask at row 0 plus the host's zero on an NVIDIA host; and the hand-written
+/// replacements of the title's object programs, which read their tables at rows they name, are
+/// retired, so that the title's own programs as translated (which add the zero) run (`cmac-gpu`
+/// `shader_replace.rs`, `RETIRED`).
 ///
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) pull request #3920 (Franco Soto Alva; open
-/// when this was taken, head 48c7a1b). Off by default here: both change what a pipeline is made
-/// of (another pixel stage for depth-only pipelines with a quad mask; a translation in
-/// place of a replacement), so they wait behind a switch as every change of this kind does.
-/// The shader cache's keys do not change: neither stage is one of its entries' own.
+/// when this was taken, head 48c7a1b) and its `retired_shaders.rs`. It waited behind the switch
+/// until whole objects were seen black, blue and flashing after long play with the replacements
+/// in use; `0` brings them back, to compare. The shader cache's keys change with the build that
+/// turned it on wherever a promotion switch is on (the launcher's profiles): this file is then
+/// hashed with its added lines (`code_of` in `lib.rs`), so every program is translated again once.
 pub fn stale_row_fixes_enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_STALE_ROW_FIXES.get() {
@@ -1025,11 +1068,29 @@ pub fn stale_row_fixes_enabled() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("CMAC_STALE_ROW_FIXES").is_ok_and(|v| {
-            let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
-            matches!(v.as_str(), "1" | "on" | "true" | "yes")
-        })
+        stale_row_fixes_asked(std::env::var("CMAC_STALE_ROW_FIXES").ok().as_deref())
     })
+}
+
+/// Whether a `CMAC_STALE_ROW_FIXES` value leaves the fixes on: none, and every one but `0`,
+/// `off`, `false` and `no` (in any case, the spaces and quotes around it left out).
+fn stale_row_fixes_asked(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
+        matches!(v.as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+// 2026-12-22. The fixes are on unless switched off by name.
+#[cfg(test)]
+#[test]
+fn the_stale_row_fixes_are_on_unless_switched_off() {
+    for on in [None, Some("1"), Some("on"), Some(""), Some("yes")] {
+        assert!(stale_row_fixes_asked(on), "{on:?}");
+    }
+    for off in ["0", "off", " OFF ", "\"0\"", "false", "No"] {
+        assert!(!stale_row_fixes_asked(Some(off)), "{off}");
+    }
 }
 
 #[cfg(test)]

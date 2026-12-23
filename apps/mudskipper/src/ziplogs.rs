@@ -6,7 +6,8 @@
 //!
 //! In the zip: `support.txt` (the last run in numbers and fixed words only,
 //! with its Observe markers: `crate::support`, 2026-12-06),
-//! `logs/launcher-output.txt`, the newest three play logs, the
+//! `logs/launcher-output.txt`, the newest three play logs (and, since
+//! 2026-12-22, the newest three plays' own outputs, `run-*-play.txt`), the
 //! newest two recordings (F2), the launcher's and the overlay's settings
 //! (`launcher.txt`, `overlay.txt`) and each title's `crashes.log`. Each
 //! file is cut to its last 32 MiB. Crash dumps are left out (they hold
@@ -44,15 +45,10 @@ const BUG_REPORT_TAILS: [usize; 6] = [16 << 20, 8 << 20, 4 << 20, 2 << 20, 1 << 
 fn sanitize_text(input: &str, user: Option<&str>, computer: Option<&str>) -> String {
     let mut out = input.to_owned();
     if let Some(user) = user.filter(|u| u.len() >= 2) {
-        for (from, to) in [
-            (format!("C:\\Users\\{user}"), "C:\\Users\\<user>".to_owned()),
-            (format!("c:\\users\\{user}"), "c:\\users\\<user>".to_owned()),
-            (format!("C:/Users/{user}"), "C:/Users/<user>".to_owned()),
-            (format!("c:/users/{user}"), "c:/users/<user>".to_owned()),
-            (format!("\\\\Users\\\\{user}"), "\\\\Users\\\\<user>".to_owned()),
-        ] {
-            out = out.replace(&from, &to);
-        }
+        // (Its place in a path is `replace_word`'s too since 2026-12-22: the
+        // five spellings of `C:\Users\<name>` replaced here before took the
+        // start of a longer name with them, `C:\Users\Pat` of `C:\Users\Patrick`,
+        // and knew no other drive.)
         out = replace_word(&out, user, "<user>");
     }
     if let Some(computer) = computer.filter(|c| c.len() >= 3) {
@@ -61,22 +57,56 @@ fn sanitize_text(input: &str, user: Option<&str>, computer: Option<&str>) -> Str
     out
 }
 
-/// Replaces `word` wherever it stands, in any case.
-fn replace_word(text: &str, word: &str, with: &str) -> String {
+/// Words the logs have of their own, which name no person: the launcher, its
+/// NVIDIA engine, and the accounts Windows or a shop sets up. A user or a
+/// computer called so is taken out only as a profile's folder
+/// (`C:\Users\<name>`), never where the word stands alone (2026-12-22,
+/// [`replace_word`]).
+const NOT_A_NAME: [&str; 9] = ["mudskipper", "cmac", "user", "admin", "administrator", "owner", "guest", "default", "public"];
+
+/// Replaces `word`, a Windows user's or a computer's name, where it stands
+/// as a word of its own, in any case, and where it is a profile's folder
+/// (`Users\<name>`, on any drive, in any case, with `\`, `/` or the doubled
+/// `\\` a JSON text has).
+///
+/// Since 2026-12-22. Until then it was replaced wherever its letters stood,
+/// inside other words too, which damaged the logs a bug report zips: on a
+/// PC whose Windows user is called as the NVIDIA engine is, 2,507 of the
+/// 2,876 replacements in one play log were module and switch names
+/// (`<user>_gpu::host`, `<user>_SHADER_TRANSLATOR`), and a player called Max
+/// had `<user>imum`. Now a match is the name only where no letter, digit or
+/// `_` stands beside it and it is no part of a module's path (`::`), and a
+/// word of [`NOT_A_NAME`] only as a profile's folder. A name that is also a
+/// plain word ("max 4096") is still replaced where it stands alone: the two
+/// cannot be told apart, and the name must not stay.
+pub(crate) fn replace_word(text: &str, word: &str, with: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let wanted = word.to_ascii_lowercase();
     if wanted.is_empty() || !lower.contains(&wanted) {
         return text.to_owned();
     }
+    let own = NOT_A_NAME.contains(&wanted.as_str());
+    let in_a_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(text.len());
-    let mut at = 0;
+    // (`at`: copied up to here; `from`: looked at up to here.)
+    let (mut at, mut from) = (0, 0);
     // ASCII lower-casing keeps every byte offset, and a UTF-8 match starts
     // and ends on character boundaries.
-    while let Some(found) = lower[at..].find(&wanted) {
-        let start = at + found;
-        out.push_str(&text[at..start]);
-        out.push_str(with);
-        at = start + wanted.len();
+    while let Some(found) = lower[from..].find(&wanted) {
+        let (start, end) = (from + found, from + found + wanted.len());
+        let (before, after) = (&lower[..start], &lower[end..]);
+        let whole = before.chars().next_back().is_none_or(|c| !in_a_word(c)) && after.chars().next().is_none_or(|c| !in_a_word(c));
+        let folders = before.trim_end_matches(['\\', '/']);
+        let profile = folders.len() < before.len() && folders.ends_with("users");
+        let alone = !own && !before.ends_with("::") && !after.starts_with("::");
+        if whole && (profile || alone) {
+            out.push_str(&text[at..start]);
+            out.push_str(with);
+            (at, from) = (end, end);
+        } else {
+            // Not the name: on from the match's second character.
+            from = start + lower[start..].chars().next().map_or(1, char::len_utf8);
+        }
     }
     out.push_str(&text[at..]);
     out
@@ -218,6 +248,26 @@ fn newest(dir: &Path, prefix: &str, count: usize) -> Vec<PathBuf> {
     found.into_iter().take(count).map(|(_, p)| p).collect()
 }
 
+/// The newest three plays' outputs in the logs folder `logs`
+/// (`run-<date>_<time>-play.txt`, a second one of the same second
+/// `-play-2.txt`: `crate::launcher::start_output`), the newest first, without
+/// `taken`: the output the zip has already, also where that is the same file
+/// under its second name, `launcher-output.txt` (2026-12-22, [`collect`]).
+fn plays(logs: &Path, taken: &Path) -> Vec<PathBuf> {
+    // (Two names of one file have one length and one time of writing.)
+    let of = |p: &Path| fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    let taken_is = of(taken);
+    newest(logs, "run-", usize::MAX)
+        .into_iter()
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name.ends_with("-play.txt") || name.contains("-play-")
+        })
+        .filter(|p| p.as_path() != taken && (taken_is.is_none() || of(p.as_path()) != taken_is))
+        .take(3)
+        .collect()
+}
+
 /// A text file's last `most` bytes ([`MOST`], or less for a bug report,
 /// 2026-12-11), cleaned.
 fn cleaned(path: &Path, most: usize, user: Option<&str>, computer: Option<&str>) -> Option<Vec<u8>> {
@@ -243,12 +293,22 @@ fn collect(home: &Path, most: usize, user: Option<&str>, computer: Option<&str>)
     for p in newest(&logs, "play-", 3) {
         wanted.push((format!("logs/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
     }
+    // 2026-12-22. The newest three plays' own outputs too ([`plays`]). The
+    // NVIDIA engine writes no `play-*.log`: a play's whole log is its run's
+    // output, and the newest output above is a shader or preparation pass's
+    // as soon as one has started after the game (one starts by itself when
+    // the launcher comes back), so the play that crashed was not in the zip.
+    for p in plays(&logs, &crate::launcher::latest_output(&logs)) {
+        wanted.push((format!("logs/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
+    }
     for p in newest(&home.join("recordings"), "recording-", 2) {
         wanted.push((format!("recordings/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
     }
     // With MUD_SETTINGS_STORE=1 the settings are in the one store (2026-12-07,
     // plan UI-2); each is left out when it is not there.
-    for name in ["launcher.txt", "overlay.txt", "settings.ini"] {
+    // (And the last failure with the choices it had, `launcher::diagnostics`,
+    // 2026-12-22.)
+    for name in ["launcher.txt", "overlay.txt", "settings.ini", "last-failure.txt"] {
         wanted.push((name.into(), home.join(name)));
     }
     let mut dumps = Vec::new();
@@ -256,6 +316,18 @@ fn collect(home: &Path, most: usize, user: Option<&str>, computer: Option<&str>)
         for title in read.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
             let id = title.file_name().unwrap_or_default().to_string_lossy().into_owned();
             wanted.push((format!("data/{id}/crashes.log"), title.join("crashes.log")));
+            if title.join("dumps").is_dir() {
+                dumps.push(title.join("dumps"));
+            }
+        }
+    }
+    // 2026-12-22. The NVIDIA engine's crash log too: it keeps its titles in
+    // `cmac\data` (where `launcher::crash` reads it for the crash box), which
+    // was not looked in here, so its crashes were in no bug report.
+    if let Ok(read) = fs::read_dir(home.join("cmac").join("data")) {
+        for title in read.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            let id = title.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            wanted.push((format!("cmac/data/{id}/crashes.log"), title.join("crashes.log")));
             if title.join("dumps").is_dir() {
                 dumps.push(title.join("dumps"));
             }
@@ -429,6 +501,69 @@ mod tests {
         assert!(clean.contains("Ünï <user>"));
         // Too short to take out safely.
         assert_eq!(sanitize_text("a b", Some("a"), Some("b")), "a b");
+    }
+
+    /// 2026-12-22. The name goes and nothing else does: until then it was
+    /// replaced inside other words too ([`replace_word`]).
+    #[test]
+    fn a_name_is_taken_out_without_damaging_other_words() {
+        // A play log's line on a PC whose Windows user is called as the NVIDIA
+        // engine is. It came out as "<user>_gpu::host: <user> keeps ...
+        // mudskipper\<user>\cache (<user>_SHADER_TRANSLATOR=vodka077)".
+        let line = "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\Cmac\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)";
+        assert_eq!(
+            sanitize_text(line, Some("Cmac"), None),
+            "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\<user>\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)"
+        );
+        // A name inside a longer word stays that word ("<user>imum" before);
+        // alone it goes, in any case.
+        assert_eq!(
+            sanitize_text("the maximum is max_slots, Max's PC: D:\\Games\\MAX\\saves", Some("Max"), None),
+            "the maximum is max_slots, <user>'s PC: D:\\Games\\<user>\\saves"
+        );
+        // A module's path is the log's own, whatever the player is called.
+        assert_eq!(sanitize_text("WARN cmac_gpu::page: full", Some("Page"), None), "WARN cmac_gpu::page: full");
+        // A profile's folder on any drive, in any case, with any separator;
+        // another account's longer name is not cut ("<user>rick" before).
+        assert_eq!(
+            sanitize_text("d:/users/pat/x E:\\\\Users\\\\PAT\\\\y C:\\Users\\Patrick\\z", Some("Pat"), None),
+            "d:/users/<user>/x E:\\\\Users\\\\<user>\\\\y C:\\Users\\Patrick\\z"
+        );
+        // An account Windows names itself: only its folder is taken out.
+        assert_eq!(sanitize_text("user settings in C:\\Users\\User\\AppData", Some("User"), None), "user settings in C:\\Users\\<user>\\AppData");
+        // The computer's name as a word of its own, as before.
+        assert_eq!(sanitize_text("on TOWER, in the towers", None, Some("Tower")), "on <computer>, in the towers");
+    }
+
+    /// 2026-12-22. A play that crashed is in the report after a later job
+    /// too, with the NVIDIA engine's crash log; the newest play is not there
+    /// twice where it is the newest output as well.
+    #[test]
+    fn a_crashed_play_and_its_crash_log_are_in_the_report() {
+        let home = tempfile::tempdir().unwrap();
+        let logs = home.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let play = logs.join("run-2026-12-22_01-14-32-play.txt");
+        fs::write(&play, "the game crashed here").unwrap();
+        // (The play is the older of the two, whatever the clock gave the writes.)
+        let earlier = SystemTime::now() - std::time::Duration::from_secs(1500);
+        fs::File::options().write(true).open(&play).unwrap().set_modified(earlier).unwrap();
+        let shaders = logs.join("run-2026-12-22_01-40-05-shaders.txt");
+        fs::write(&shaders, "a shader pass, after the crash").unwrap();
+        let title = home.path().join("cmac").join("data").join("0000ABCD");
+        fs::create_dir_all(&title).unwrap();
+        fs::write(title.join("crashes.log"), "unhandled exception").unwrap();
+        let text_of = |entries: &[(String, Vec<u8>)], name: &str| {
+            entries.iter().find(|(n, _)| n == name).map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+        };
+        let (entries, _) = collect(home.path(), MOST, None, None);
+        assert_eq!(text_of(&entries, "logs/launcher-output.txt").as_deref(), Some("a shader pass, after the crash"));
+        assert_eq!(text_of(&entries, "logs/run-2026-12-22_01-14-32-play.txt").as_deref(), Some("the game crashed here"));
+        assert_eq!(text_of(&entries, "cmac/data/0000ABCD/crashes.log").as_deref(), Some("unhandled exception"));
+        fs::remove_file(&shaders).unwrap();
+        let (entries, _) = collect(home.path(), MOST, None, None);
+        assert_eq!(text_of(&entries, "logs/launcher-output.txt").as_deref(), Some("the game crashed here"));
+        assert_eq!(text_of(&entries, "logs/run-2026-12-22_01-14-32-play.txt"), None);
     }
 
     #[test]

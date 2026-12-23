@@ -41,6 +41,9 @@ use anyhow::{Context, Result, bail, ensure};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+// 2026-12-22. An earlier version put back (vodka v0.9.0).
+pub(super) mod history;
+
 /// Where the releases are looked for, `owner/repo` on GitHub: one constant
 /// so it can be pointed elsewhere later (2026-12-10, the brief). The public
 /// repository since 2026-12-12 late evening (the user: "change repo to
@@ -396,7 +399,12 @@ fn check(test_builds: bool) -> Result<Option<Release>> {
 
 /// GitHub's list of the releases.
 fn releases() -> Result<json::Json> {
-    let url = format!("https://api.github.com/repos/{RELEASES}/releases?per_page=20");
+    releases_of(20)
+}
+
+/// GitHub's list of the last `count` releases (at most 100, 2026-12-22).
+fn releases_of(count: u32) -> Result<json::Json> {
+    let url = format!("https://api.github.com/repos/{RELEASES}/releases?per_page={count}");
     let mut body = Vec::new();
     http::get(&url, "application/vnd.github+json", MAX_LIST, |bytes, _| {
         body.extend_from_slice(bytes);
@@ -420,50 +428,67 @@ fn newest(list: &json::Json, current: &str, test_builds: bool) -> Option<Release
 fn newest_for(list: &json::Json, current: &str, test_builds: bool, public: bool) -> Option<Release> {
     let current = Version::parse(current)?;
     let mut best: Option<(Version, Release)> = None;
-    for release in list.items() {
-        let flag = |name: &str| release.get(name).and_then(json::Json::boolean).unwrap_or(false);
-        let Some(tag) = release.get("tag_name").and_then(json::Json::text) else { continue };
-        let Some(version) = Version::parse(tag) else { continue };
-        // (A release candidate published without GitHub's prerelease mark
-        // is still a test build.)
-        let test = flag("prerelease") || !version.pre.is_empty();
-        if flag("draft") || (test && !test_builds) || (!test && !public) || version <= current {
+    for (version, release) in list.items().iter().filter_map(published) {
+        let test = release.test_build;
+        if (test && !test_builds) || (!test && !public) || version <= current || best.as_ref().is_some_and(|(b, _)| version <= *b) {
             continue;
         }
-        let assets = release.get("assets").map(json::Json::items).unwrap_or_default();
-        let name_of = |a: &json::Json| a.get("name").and_then(json::Json::text).unwrap_or_default().to_owned();
-        let exe = assets.iter().find(|a| name_of(a).eq_ignore_ascii_case(ASSET)).or_else(|| {
-            assets.iter().find(|a| {
-                let name = name_of(a).to_ascii_lowercase();
-                name.starts_with("mudskipper") && name.ends_with(".exe")
-            })
-        });
-        let url_of = |a: &json::Json| a.get("browser_download_url").and_then(json::Json::text).map(str::to_owned);
-        let Some((exe, exe_url)) = exe.and_then(|a| Some((a, url_of(a)?))) else { continue };
-        let sums_url = assets.iter().find(|a| name_of(a).eq_ignore_ascii_case(CHECKSUMS)).and_then(url_of);
-        if best.as_ref().is_some_and(|(b, _)| version <= *b) {
-            continue;
-        }
-        let found = Release {
-            version: tag.trim().trim_start_matches(['v', 'V']).to_owned(),
-            page: release.get("html_url").and_then(json::Json::text).unwrap_or_default().to_owned(),
-            exe_name: name_of(exe),
-            exe_url,
-            size: exe.get("size").and_then(json::Json::number).map_or(0, |n| n.max(0.0) as u64),
-            sums_url,
-            // (2026-12-17: for the trial guard and the UI's notes.)
-            test_build: test,
-            notes: clean_notes(release.get("body").and_then(json::Json::text).unwrap_or_default()),
-        };
-        best = Some((version, found));
+        best = Some((version, release));
     }
     best.map(|(_, release)| release)
+}
+
+/// One of GitHub's releases: `None` for a draft, one without a version for
+/// its tag, or one without an executable. (Taken out of [`newest_for`],
+/// 2026-12-22: [`history`] reads the same list.)
+fn published(release: &json::Json) -> Option<(Version, Release)> {
+    let flag = |name: &str| release.get(name).and_then(json::Json::boolean).unwrap_or(false);
+    let tag = release.get("tag_name").and_then(json::Json::text)?;
+    let version = Version::parse(tag)?;
+    if flag("draft") {
+        return None;
+    }
+    // (A release candidate published without GitHub's prerelease mark
+    // is still a test build.)
+    let test = flag("prerelease") || !version.pre.is_empty();
+    let assets = release.get("assets").map(json::Json::items).unwrap_or_default();
+    let name_of = |a: &json::Json| a.get("name").and_then(json::Json::text).unwrap_or_default().to_owned();
+    let exe = assets.iter().find(|a| name_of(a).eq_ignore_ascii_case(ASSET)).or_else(|| {
+        assets.iter().find(|a| {
+            let name = name_of(a).to_ascii_lowercase();
+            name.starts_with("mudskipper") && name.ends_with(".exe")
+        })
+    });
+    let url_of = |a: &json::Json| a.get("browser_download_url").and_then(json::Json::text).map(str::to_owned);
+    let (exe, exe_url) = exe.and_then(|a| Some((a, url_of(a)?)))?;
+    let sums_url = assets.iter().find(|a| name_of(a).eq_ignore_ascii_case(CHECKSUMS)).and_then(url_of);
+    let found = Release {
+        version: tag.trim().trim_start_matches(['v', 'V']).to_owned(),
+        page: release.get("html_url").and_then(json::Json::text).unwrap_or_default().to_owned(),
+        exe_name: name_of(exe),
+        exe_url,
+        size: exe.get("size").and_then(json::Json::number).map_or(0, |n| n.max(0.0) as u64),
+        sums_url,
+        // (2026-12-17: for the trial guard and the UI's notes.)
+        test_build: test,
+        notes: clean_notes(release.get("body").and_then(json::Json::text).unwrap_or_default()),
+    };
+    Some((version, found))
 }
 
 /// Downloads `release` beside this program off the window's thread, then
 /// posts `window::UPDATE_READY` once it is in place, or says why not. The
 /// player said Yes first (`window`'s question).
 pub(super) fn install_soon(window: HWND, release: Release) {
+    let offered = Seen::Newer(release.clone());
+    // (Home's updater offers Retry where it failed.)
+    install_with(window, release, offered, true, install);
+}
+
+/// [`install_soon`] by `how`; where it fails `before` is what was seen, and
+/// `retry` says whether Home's updater offers to try again (2026-12-22: an
+/// earlier version is put back the same way, [`history`]).
+fn install_with(window: HWND, release: Release, before: Seen, retry: bool, how: fn(&Release, &mut dyn FnMut(u64, u64)) -> Result<()>) {
     if INSTALLING.swap(true, AtomicOrdering::AcqRel) {
         return;
     }
@@ -474,7 +499,7 @@ pub(super) fn install_soon(window: HWND, release: Release) {
     std::thread::spawn(move || {
         let window = target as HWND;
         let mut said = std::time::Instant::now();
-        let result = install(&release, |done, total| {
+        let result = how(&release, &mut |done, total| {
             if said.elapsed() >= std::time::Duration::from_millis(250) {
                 said = std::time::Instant::now();
                 // (Home's updater draws its bar from here, 2026-12-18; the
@@ -494,8 +519,8 @@ pub(super) fn install_soon(window: HWND, release: Release) {
             }
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"), "updates: not installed");
-                set(Seen::Newer(release));
-                INSTALL_FAILED.store(true, AtomicOrdering::Release);
+                set(before);
+                INSTALL_FAILED.store(retry, AtomicOrdering::Release);
                 INSTALLING.store(false, AtomicOrdering::Release);
                 super::window::update_failed(window, &format!("{e:#}"));
             }
@@ -514,23 +539,33 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// its SHA-256 against the release's `SHA256SUMS.txt` while it comes in, and
 /// puts it in this program's place ([`swap`]). `progress`: bytes so far and
 /// in all.
-fn install(release: &Release, progress: impl FnMut(u64, u64)) -> Result<()> {
+fn install(release: &Release, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    install_at(&own_place()?, CURRENT, release, progress)
+}
+
+/// Where this program is, unless it must not be replaced.
+fn own_place() -> Result<PathBuf> {
     // 2026-12-17. Do not lose an unsigned local test kit, even when
     // test builds are enabled. The installed helpers are version-pinned.
     ensure!(option_env!("MUD_COMPONENTS_HASH").is_none(), "This local trial cannot replace itself. Keep public builds separate.");
-    let me = std::env::current_exe().context("where this launcher is")?;
-    install_at(&me, CURRENT, release, progress)
+    std::env::current_exe().context("where this launcher is")
 }
 
 /// [`install`] over the launcher `me` of version `current` (a test's own
 /// copy in a folder of its own, 2026-12-18).
-fn install_at(me: &Path, current: &str, release: &Release, mut progress: impl FnMut(u64, u64)) -> Result<()> {
-    let me = me.to_path_buf();
+fn install_at(me: &Path, current: &str, release: &Release, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
     // 2026-12-17, the brief: no downgrade (nor the same version again), and
     // no public release over an active trial override, even where asked
     // for; both before anything is downloaded.
     ensure!(is_upgrade(&release.version, current), "{} is not newer than this launcher ({current}); nothing was changed", release.version);
     ensure!(!trial_blocks(release, trial_override()), "a trial is active: public release {} is not installed over it; nothing was changed", release.version);
+    put_in_place(me, release, progress)
+}
+
+/// `release` downloaded, checked and put in the place of the launcher `me`
+/// ([`install_at`] and [`history`] have said that it may).
+fn put_in_place(me: &Path, release: &Release, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    let me = me.to_path_buf();
     let sums_url = release.sums_url.as_deref().with_context(|| format!("the release has no {CHECKSUMS}: the download cannot be checked"))?;
     let mut sums = Vec::new();
     http::get(sums_url, "application/octet-stream", MAX_SUMS, |bytes, _| {
@@ -1570,14 +1605,14 @@ mod tests {
         let old = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         std::fs::write(&me, &old).unwrap();
         let mut last = (0, 0);
-        install_at(&me, "1.5.3", &release, |done, total| last = (done, total)).unwrap();
+        install_at(&me, "1.5.3", &release, &mut |done, total| last = (done, total)).unwrap();
         assert!(last.0 > 0 && last.0 == last.1 && last.0 == release.size, "{last:?} of {}", release.size);
         let new = std::fs::read(&me).unwrap();
         assert!(new.starts_with(b"MZ") && new.len() as u64 == release.size);
         assert!(std::fs::read(with_suffix(&me, ".old")).unwrap() == old, "the old launcher is kept as it was");
         assert!(!with_suffix(&me, ".new").exists());
         // Not again: the same version over itself, nor an older one.
-        assert!(install_at(&me, &release.version, &release, |_, _| {}).is_err());
+        assert!(install_at(&me, &release.version, &release, &mut |_, _| {}).is_err());
         println!("updated 1.5.3 to {} ({} bytes), checksum matched", release.version, release.size);
     }
 

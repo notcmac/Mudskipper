@@ -188,6 +188,8 @@ pub(crate) fn hang_after(value: Option<&str>) -> Option<Duration> {
 /// when `progress` (the frames begun) stops moving for `CMAC_HANG_DUMP`
 /// seconds. Does nothing when dumps are off.
 pub fn watch_for_hangs(progress: fn() -> u64) {
+    // Crash reports say the frame too, with the dumps on or off.
+    crate::crash::frames_from(progress);
     let Some(after) = hang_after(std::env::var("CMAC_HANG_DUMP").ok().as_deref()) else {
         return;
     };
@@ -215,7 +217,9 @@ pub fn watch_for_hangs(progress: fn() -> u64) {
                     after.as_secs_f64()
                 ),
             };
-            tracing::warn!("{text}");
+            // (The play log is posted as the crash log is: the dump's folder
+            // names the player there too. Review, 2026-12-22.)
+            tracing::warn!("{}", crate::scrub::text(&text));
             crate::crash::log_crash(&text);
         }
     });

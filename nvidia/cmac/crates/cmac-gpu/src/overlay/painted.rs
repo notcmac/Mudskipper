@@ -1,4 +1,5 @@
-//! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
+//! The small performance panel, painted: the frame thread only records frame times (in the one
+//! record of every view since 2026-12-22, `super::stats`, whose figures come here: [`show`]); a
 //! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
 //! overlay blends over the output. The drawing is the author's own, ported from his panels for
 //! VIctory and Darner (`painted/*`).
@@ -8,79 +9,46 @@ pub(super) mod canvas;
 mod paint;
 mod small;
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use paint::Snapshot;
 
 /// How often the panel is painted anew.
-const EVERY: Duration = Duration::from_millis(500);
-/// What the 1 % low is of.
-const MINUTE_MS: f64 = 60_000.0;
-/// After the panel opens, frames are not counted for this long (the first frames after a load or
-/// a switch are not the game's usual ones).
-const WARM_MS: f64 = 2000.0;
-/// The shortest while a rate is figured over.
-const MIN_RATE_MS: f64 = 100.0;
+pub(super) const EVERY: Duration = Duration::from_millis(500);
+// (What the 1 % low is of, and the 2 s after the panel opened whose frames were not counted,
+// went on 2026-12-22 with the panel's own record: every view reads the one of `super::stats`,
+// which counts every frame and starts anew after a pause.)
+/// The shortest while a rate is figured over (ms of frames).
+pub(super) const MIN_RATE_MS: f32 = 100.0;
 
 /// The output's size the panel was last asked for, as `width << 32 | height` (0: not yet).
 static OUTPUT: AtomicU64 = AtomicU64::new(0);
 
-/// The frames recorded while the panel shows.
+/// The small panel's painting thread, while the panel shows. (It was the panel's record of
+/// frames too, a minute of its own that began again whenever the small panel was shown, until
+/// 2026-12-22.)
 struct Recorder {
-    start: Instant,
-    /// The last minute's counted frames: when each ended (ms since `start`) and its time.
-    minute: VecDeque<(f64, f32)>,
-    /// The presents' count and the time at the last paint, and the title's frames since.
-    counts: (u64, f64, u32),
-    last_paint: f64,
-    /// When the last frame was noted.
-    last_frame: Option<Instant>,
     to_paint: Sender<Snapshot>,
 }
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
-/// One of the title's frames reached the host's present, while the small panel shows.
-pub(super) fn frame(presents: u64) {
+/// The small panel shows these figures from now on: the title's rate over the last second
+/// (`fps`), the last minute's lows and longest frame (`lows`, [`super::perf::frame_lows`]) and,
+/// while frames are generated, the rate they are shown at (`shown`). Called by `super::perf`'s
+/// sampler, under its lock, every [`EVERY`] while the small panel shows.
+pub(super) fn show(fps: f64, lows: Option<[f32; 3]>, shown: Option<f64>) {
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     // The size is read again under the lock that hiding the panel takes: a present that read it
     // before F9 turned the panel off must not make a record (and a thread) anew.
     if super::perf::size() != super::perf::Size::Small {
         return;
     }
-    let r = held.get_or_insert_with(|| Recorder {
-        start: Instant::now(),
-        minute: VecDeque::new(),
-        counts: (presents, 0.0, 0),
-        last_paint: -1e9,
-        last_frame: None,
-        to_paint: painter(),
-    });
-    let at = Instant::now();
-    let now = at.duration_since(r.start).as_secs_f64() * 1000.0;
-    // (The time since the last frame: none at the first.)
-    let ms = r
-        .last_frame
-        .replace(at)
-        .map_or(0.0, |last| at.duration_since(last).as_secs_f32() * 1000.0);
-    r.counts.2 += 1;
-    if ms > 0.0 && now >= WARM_MS {
-        r.minute.push_back((now, ms));
-        while r.minute.front().is_some_and(|f| now - f.0 > MINUTE_MS) {
-            r.minute.pop_front();
-        }
-    }
-    // (Not at the first frames: a rate over a few milliseconds is not one.)
-    if now - r.last_paint < EVERY.as_secs_f64() * 1000.0 || now - r.counts.1 < MIN_RATE_MS {
-        return;
-    }
-    r.last_paint = now;
-    let snapshot = r.snapshot(now, presents);
-    let _ = r.to_paint.send(snapshot);
+    let r = held.get_or_insert_with(|| Recorder { to_paint: painter() });
+    let _ = r.to_paint.send(snapshot(fps, lows, shown));
 }
 
 /// F9 or the menu changed the panel's size to `size`: the record goes with the panel.
@@ -99,34 +67,22 @@ pub(super) fn sized(size: super::perf::Size) {
     }
 }
 
-impl Recorder {
-    fn snapshot(&mut self, now: f64, presents: u64) -> Snapshot {
-        // Rates over the last paint's while.
-        let (presents0, at0, frames) = self.counts;
-        let secs = ((now - at0) / 1000.0).max(0.001);
-        let title = f64::from(frames) / secs;
-        let screen = (presents - presents0) as f64 / secs;
-        self.counts = (presents, now, 0);
-        let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
-        let (times, _, amd, streamline) = super::perf::generation();
-        let (_, height) = output();
-        Snapshot {
-            fps: title,
-            frame_ms: if title > 0.0 { 1000.0 / title } else { 0.0 },
-            low1_fps: lows.map_or(0.0, |[ms, _, _]| 1000.0 / f64::from(ms)),
-            generation: (times, amd),
-            // (Through Streamline our presents are the title's: the generated ones are its own.)
-            screen_fps: if times > 1 && streamline {
-                title * f64::from(times)
-            } else if times > 1 {
-                screen
-            } else {
-                title
-            },
-            counted: lows.is_some(),
+/// What the painter draws from [`show`]'s figures. (The rates were over the last paint's while,
+/// from the panel's own counts, and the rate shown through Streamline the title's times the
+/// last frame's count, until 2026-12-22: `super::perf::shown_fg_fps` measures it now.)
+fn snapshot(fps: f64, lows: Option<[f32; 3]>, shown: Option<f64>) -> Snapshot {
+    let (times, _, amd, _) = super::perf::generation();
+    let (_, height) = output();
+    Snapshot {
+        fps,
+        frame_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
+        low1_fps: lows.map_or(0.0, |[ms, _, _]| 1000.0 / f64::from(ms)),
+        // (No rate shown, frame generation set or not: the panel leaves its "shown" out.)
+        generation: (if shown.is_some() { times } else { 0 }, amd),
+        screen_fps: shown.unwrap_or(fps),
+        counted: lows.is_some(),
 
-            height,
-        }
+        height,
     }
 }
 
@@ -203,29 +159,31 @@ fn shows(strip: Strip) -> super::Painter {
 mod tests {
     use super::*;
 
-    /// A recorder with `frames` counted frames in its last minute, as 10 ms ones.
-    fn recorder_with(frames: usize) -> Recorder {
-        let (to_paint, _) = std::sync::mpsc::channel();
-        Recorder {
-            start: Instant::now(),
-            minute: (0..frames).map(|i| (i as f64, 10.0)).collect(),
-            counts: (0, 0.0, 0),
-            last_paint: -1e9,
-            last_frame: None,
-            to_paint,
-        }
+    /// The figures of a last minute of `frames` frames, the first `first` ms and the rest 10 ms.
+    fn figures_of(frames: usize, first: f32) -> Snapshot {
+        let times = (0..frames).map(|i| if i == 0 { first } else { 10.0 });
+        snapshot(100.0, super::super::perf::frame_lows(times), None)
     }
 
     /// The 1 % low is shown from 100 frames and includes the whole slow tail.
     #[test]
     fn low_needs_enough_frames() {
-        assert!(!recorder_with(0).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(1).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(99).snapshot(1000.0, 0).counted);
-        assert!(recorder_with(100).snapshot(1000.0, 0).counted);
-        let mut r = recorder_with(200);
-        r.minute[0].1 = 90.0;
-        assert_eq!(r.snapshot(2000.0, 0).low1_fps, 20.0);
+        assert!(!figures_of(0, 10.0).counted);
+        assert!(!figures_of(1, 10.0).counted);
+        assert!(!figures_of(99, 10.0).counted);
+        assert!(figures_of(100, 10.0).counted);
+        assert_eq!(figures_of(200, 90.0).low1_fps, 20.0);
+    }
+
+    /// The rate shown is the one handed over (measured, `super::perf::shown_fg_fps`), and with
+    /// none the panel has no "shown" segment (2026-12-22).
+    #[test]
+    fn the_shown_rate_is_the_measured_one_or_left_out() {
+        let with = snapshot(42.0, None, Some(79.5));
+        assert_eq!((with.fps, with.screen_fps), (42.0, 79.5));
+        assert!((with.frame_ms - 1000.0 / 42.0).abs() < 1e-9);
+        let without = snapshot(42.0, None, None);
+        assert_eq!((without.generation.0, without.screen_fps), (0, 42.0));
     }
 
     /// The panel over a grey picture, at several screens' sizes, written where
@@ -276,6 +234,46 @@ mod tests {
                 out,
             )
             .expect("written");
+        }
+        // The panel alone, close up, at each of the dot's colours (2026-12-22): a rate that is
+        // good, fair and poor, with and without frame generation, one under the other.
+        for h in [720u32, 1080, 1440, 2160] {
+            let strips: Vec<_> = [(144.0, 2), (60.0, 0), (47.0, 2), (28.0, 0)]
+                .into_iter()
+                .map(|(fps, generation)| {
+                    let s = Snapshot {
+                        fps,
+                        frame_ms: 1000.0 / fps,
+                        low1_fps: fps * 0.8,
+                        generation: (generation, false),
+                        screen_fps: fps * 1.9,
+                        counted: true,
+                        height: h,
+                    };
+                    let mut canvas = small::paint(&s, h);
+                    super::super::mud::card_under(&mut canvas.px, canvas.w, canvas.h, canvas.k);
+                    (canvas.w, canvas.h, straight(&canvas.px))
+                })
+                .collect();
+            let gap = 16u32;
+            let w = strips.iter().map(|s| s.0).max().unwrap_or(0) + 2 * gap;
+            let high = gap + strips.iter().map(|s| s.1 + gap).sum::<u32>();
+            let mut px = vec![[70u8, 80, 90]; (w * high) as usize];
+            let mut y0 = gap;
+            for (sw, sh, shown) in &strips {
+                for y in 0..*sh {
+                    for x in 0..*sw {
+                        let [r, g, b, a] = shown[(y * sw + x) as usize];
+                        let d = &mut px[((y0 + y) * w + gap + x) as usize];
+                        let mix = |o: u8, c: u8| ((u32::from(c) * u32::from(a) + u32::from(o) * (255 - u32::from(a))) / 255) as u8;
+                        *d = [mix(d[0], r), mix(d[1], g), mix(d[2], b)];
+                    }
+                }
+                y0 += sh + gap;
+            }
+            let mut out = format!("P6 {w} {high} 255\n").into_bytes();
+            out.extend(px.iter().flatten());
+            std::fs::write(std::path::Path::new(&dir).join(format!("small-close-{h}.ppm")), out).expect("written");
         }
     }
 }

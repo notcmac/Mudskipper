@@ -118,6 +118,12 @@ use windows::core::{Interface, PCSTR, s};
 
 // 2026-12-15: bounded short-description cache for repeated host RT sizing.
 mod sizes;
+// 2026-12-22: the savings in recording builds (LARP More Better v0.8.1, `rt/opt.rs`).
+mod opt;
+// 2026-12-22, vodka v0.9.0: what a frame may compact, and barriers that name their buffers.
+mod compactlimits;
+mod scoped;
+pub(crate) mod native;
 
 pub(crate) fn report_trial_sizes() { sizes::report(); }
 
@@ -455,7 +461,12 @@ fn made() -> Option<&'static Ready> {
 fn make_ready() -> Option<Ready> {
     let _zone = cmac_tracy::zone!("ray tracing: set-up");
     let host = host()?;
-    let tier = crate::host::raytracing_tier(&host.device).unwrap_or(0);
+    // A query that fails says so: it read as "tier 0.0" and then "needs tier 1.1", an old
+    // card's lines (vodka v0.9.0 8bd566e; 2026-12-22). No ray tracing either way.
+    let Some(tier) = crate::host::raytracing_tier(&host.device) else {
+        tracing::warn!("host ray tracing: D3D12 OPTIONS5 feature query failed");
+        return None;
+    };
     TIER.store(tier as u64, Ordering::Relaxed);
     tracing::info!(tier = %crate::host::tier_text(tier), "host ray tracing: the device's ray-tracing tier");
     if tier < D3D12_RAYTRACING_TIER_1_1.0 {
@@ -485,6 +496,10 @@ fn make_ready() -> Option<Ready> {
     } else {
         tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
     }
+    // (2026-12-22: what the savings in recording builds are set to, `opt`.)
+    opt::say();
+    // (2026-12-22: whether the driver gives a hit's triangle, `native`: before the first size is asked.)
+    native::settle();
     // The counts buffer in the card's own memory outside diagnostics builds,
     // which alone read it on the CPU (upstream #2335, release/v1.3.1 rc.4,
     // taken 2026-12-10).
@@ -2669,6 +2684,11 @@ fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placeme
         map().as_mut().and_then(|m| gone(m, dest));
         None
     };
+    // 2026-12-22 (`CMAC_OPT_RT_KEPT_PLACE`, LARP More Better v0.8.1 `placed_with_hint`): where a
+    // structure of this size stands in its block, its place is that one again.
+    if let Some((block, span)) = opt::kept_place(dest, need, top) {
+        return Some(Placement::Block(block, span));
+    }
     match range_at(dest) {
         None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
         Some((_, range, _)) if needs_blas_slab(top, range, need) && blas_slab() => Some(Placement::Slab),
@@ -3027,6 +3047,7 @@ fn heap_counts() -> [u64; 7] {
 
 /// The pool's address ([`SLOT_POOL`]); `None` before [`Ready`] is made.
 pub(crate) fn pool() -> Option<u64> {
+    native::copies_read();
     Some(made()?.copies.gpu)
 }
 
@@ -3038,6 +3059,10 @@ pub(crate) fn counters() -> Option<u64> {
 /// A listed program bound with its walks (its translation without queries).
 pub(crate) fn walks_bound(hash: &str) {
     count(hash, P_WALKS_BOUND);
+    // (2026-12-22, `CMAC_OPT_RT_SAID_LOCAL`: this thread knows the line was said.)
+    if opt::said_here(opt::SAID_BOUND, hash) {
+        return;
+    }
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if !said.iter().any(|h| h == hash) {
@@ -3052,6 +3077,10 @@ pub(crate) fn walks_bound(hash: &str) {
 /// builds a structure. The first of each program is said once; diagnostics builds count the
 /// dispatches by program for the report.
 pub(crate) fn walks_unbuilt(hash: &str) {
+    // (2026-12-22, `CMAC_OPT_RT_SAID_LOCAL`; a diagnostics build counts every dispatch below.)
+    if !cfg!(feature = "diagnostics") && opt::said_here(opt::SAID_UNBUILT, hash) {
+        return;
+    }
     {
         static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -3081,6 +3110,10 @@ static UNBUILT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 /// Reads a `T` of title memory.
 fn read<T: Copy + Default>(at: u64) -> Option<T> {
+    // (2026-12-22, `CMAC_OPT_RT_ONE_READ`: from the bytes `header` or `describe` just read.)
+    if let Some(v) = opt::windowed(at) {
+        return Some(v);
+    }
     if at == 0 {
         return None;
     }
@@ -3311,6 +3344,15 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     record(list, jobs, true);
 }
 
+/// Whether what Beer RR hangs on the layer's own compaction in larp-more-better is there: always
+/// (`crate::rrraw`; v0.8.1, 82a3657, GPL-3.0-or-later, `crates/larp-gpu/src/rt.rs` `own_compaction`,
+/// 2026-12-22). There the capture stamps need work that runs behind a submission's signal, which came with the
+/// compaction of the prebuilt bottom levels; here `HostList::after_signal` runs it behind every submission,
+/// with that compaction (`CMAC_RT_COMPACT_PREBUILT`) on or off.
+pub(crate) const fn own_compaction() -> bool {
+    true
+}
+
 // ---- 2026-12-17: opt-in compaction of prebuilt bottom levels (CMAC_RT_COMPACT_PREBUILT=1) ----
 //
 // What: with `CMAC_RT_COMPACT_PREBUILT=1`, a rehydrate's bottom level that takes no update is
@@ -3365,12 +3407,12 @@ fn rehydrate_flags(flags: u32, top: bool, enabled: bool) -> u32 {
     if enabled && !top && flags & 0x1 == 0 { flags | ALLOW_COMPACTION } else { flags }
 }
 
-/// Compaction copies recorded per top-level call at most: vodka v0.7.7's default for a card
-/// within its budget. It is a constant, not a switch (2026-12-17).
-const PREBUILT_COMPACT_MOST: usize = 64;
 /// Map entries looked at per call at most, from where the last look stopped, so a large map
 /// cannot starve later entries (vodka v0.7.7 `candidates`, 2026-12-17).
 const PREBUILT_WALK: usize = 1024;
+/// The same while the card's memory is past its target and the best are picked of what is found
+/// (vodka v0.9.0 `candidates`, 2026-12-22).
+const PREBUILT_WALK_PRESSED: usize = 4096;
 
 /// A compaction is worth a copy only if the compacted range is at least a tenth smaller than
 /// the range it leaves (vodka v0.7.7 `worthwhile`, 2026-12-17).
@@ -3596,17 +3638,22 @@ fn prebuilt_compactable(s: &Structure) -> Option<u64> {
     (n <= s.size && prebuilt_worthwhile(n, lease.len)).then_some(n)
 }
 
-/// Up to [`PREBUILT_COMPACT_MOST`] candidates (name, size, range, slot) among at most
-/// [`PREBUILT_WALK`] entries, skipping names with a writer or a copy in flight.
+/// Up to `most` candidates (name, size, range, slot) among at most [`PREBUILT_WALK`] entries,
+/// skipping names with a writer or a copy in flight; with `best_first`, those of
+/// [`PREBUILT_WALK_PRESSED`] entries that give the most back (vodka v0.9.0 07bf934).
 #[allow(clippy::type_complexity)]
-fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
+fn prebuilt_candidates(most: usize, best_first: bool) -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
     let mut found = Vec::new();
+    if most == 0 {
+        return found;
+    }
+    let walk = if best_first { PREBUILT_WALK_PRESSED } else { PREBUILT_WALK };
     let guard = map_read();
     let Some(m) = guard.as_ref() else { return found };
     let claims = prebuilt_claims();
     let start = PREBUILT_NEXT.load(Ordering::Relaxed);
     let mut next = start;
-    for (&name, s) in m.range(start..).chain(m.range(..start)).take(PREBUILT_WALK) {
+    for (&name, s) in m.range(start..).chain(m.range(..start)).take(walk) {
         next = name.wrapping_add(1);
         if claims.contains_key(&name) {
             continue;
@@ -3616,11 +3663,16 @@ fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
             continue;
         };
         found.push((name, size, lease.clone(), slot.clone()));
-        if found.len() == PREBUILT_COMPACT_MOST {
+        if !best_first && found.len() == most {
             break;
         }
     }
     PREBUILT_NEXT.store(next, Ordering::Relaxed);
+    drop(claims);
+    drop(guard);
+    if best_first {
+        compactlimits::prioritize(&mut found, most, slab_size(tight_vram()), |c| (c.2.len, c.1, c.0));
+    }
     found
 }
 
@@ -3764,10 +3816,15 @@ fn land_prebuilt_compactions() {
 /// records new ones (vodka v0.7.7 `compact_prebuilt`, 2026-12-17).
 fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     land_prebuilt_compactions();
-    let found = prebuilt_candidates();
+    // (2026-12-22, vodka v0.9.0: by count and bytes a frame, more with the card's memory short.)
+    static BUDGET: Mutex<compactlimits::Budget> = Mutex::new(compactlimits::Budget::new());
+    let pressed = compactlimits::pressed(crate::cardmem::figures());
+    let mut found = prebuilt_candidates(compactlimits::most(pressed), pressed && segregate_slabs());
     if found.is_empty() {
         return;
     }
+    let frame = crate::queue::presented();
+    BUDGET.lock().unwrap_or_else(|e| e.into_inner()).reserve(frame, pressed, &mut found, |c| c.2.len);
     let mut taken = Vec::with_capacity(found.len());
     for (name, size, old, slot) in found {
         // (may make a slab: neither the map's lock nor the claims are held here)
@@ -4330,6 +4387,7 @@ struct Header {
 }
 
 fn header(at: u64) -> Result<Header, Refusal> {
+    let _window = opt::window(at, 24);
     let (Some(kind), Some(flags), Some(count), Some(layout), Some(descs)) =
         (read::<u32>(at), read::<u32>(at + 4), read::<u32>(at + 8), read::<u32>(at + 12), read::<u64>(at + 16))
     else {
@@ -4370,6 +4428,7 @@ struct Described {
 /// field is not 0, an index buffer where there is an index format, a vertex buffer where there
 /// are vertices) is `stand_in` here, the others 0.
 fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
+    let _window = opt::window(g, 56);
     let r = |at: u64| read::<u32>(at).ok_or(Refusal::Unreadable);
     let r64 = |at: u64| read::<u64>(at).ok_or(Refusal::Unreadable);
     if r(g)? != 0 {
@@ -4823,7 +4882,7 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
         }
-        let passes = record_jobs(ready, l, jobs, rehydrate);
+        let passes = record_jobs(ready, l, jobs, rehydrate, scoped::Order::of(&copies));
         if passes {
             // Our passes set the compute root signature and pipeline.
             state.host_compute_lost();
@@ -4910,8 +4969,9 @@ mod indexed_table_tests {
     }
 }
 
-/// [`record`] on the host list `l`; whether a pass of ours ran.
-fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
+/// [`record`] on the host list `l`; whether a pass of ours ran. `order_of`: what the barriers
+/// around the builds are for ([`scoped`]).
+fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool, mut order_of: scoped::Order) -> bool {
     let _zone = cmac_tracy::zone!("ray tracing: host structure builds recorded");
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
     place_transforms(l, &mut jobs);
@@ -5237,6 +5297,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 info.ResultDataMaxSizeInBytes
             };
             scratch_at.push((scratch_pos, need.max(1), size.max(1)));
+            order_of.built(&resource);
             l.keep(&resource);
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
@@ -5267,7 +5328,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     .filter(|s| s.gpu == gpu)
                     .and_then(|s| s.range.clone())
                     .filter(|r| r.len >= len);
-                let range = if triangles == 0 {
+                // (2026-12-22: no copy while the driver gives the triangles, `native`.)
+                let range = if triangles == 0 || native::elide() {
                     None
                 } else if let Some(own) = own {
                     POS[X_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -5414,7 +5476,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // One barrier for the builds and the copies of the positions: both read what shaders
     // wrote earlier on this list (skinned vertices), and a copy written again in place may
     // have been read by a dispatch before it.
-    let mut before = vec![uav_barrier()];
+    let pool = &ready.copies._pool;
+    let mut before = order_of.barriers(&[scratch.as_ref(), (!writes.is_empty()).then_some(pool)]);
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
@@ -5471,7 +5534,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     local += 1;
                     l4.ResourceBarrier(&[uav_barrier_for(resource)]);
                 } else {
-                    l4.ResourceBarrier(&[uav_barrier()]);
+                    // (The title's scratch is among what the call uses.)
+                    l4.ResourceBarrier(&order_of.barriers(&[scratch.as_ref()]));
                 }
             }
             desc.ScratchAccelerationStructureData = s_addr;
@@ -5479,9 +5543,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
             });
-            l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            // (2026-12-22: a bottom level through NVAPI, `native`.)
+            if !native::build(&ready.device, &l4, desc, info.as_ref()) {
+                l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            }
         }
-        l4.ResourceBarrier(&[uav_barrier()]);
+        l4.ResourceBarrier(&order_of.barriers(&[
+            scratch.as_ref(),
+            (!writes.is_empty() || !tables.is_empty()).then_some(pool),
+            (!tables.is_empty()).then_some(&ready.counts),
+        ]));
     }
     crate::rev4::builds(descs.len(), barriers, local, scratch_only, concurrent);
     for (dest, resource, gpu, span, holds) in &tops {
@@ -5592,6 +5663,8 @@ fn give_sizes(
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
             // kept by its refresh).
             unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), &post.resource, 8 * u64::from(*slot), 8) };
+            // 2026-12-22. (As `copy_owned`: what was kept of the copy's bytes on the card is old.)
+            l.copied_on_card();
             C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
         }
     }

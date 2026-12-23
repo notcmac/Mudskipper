@@ -1,6 +1,9 @@
 //! The master plan's compile-before-play question (S2.2), one flow for both
-//! engines. When Play is pressed and many of the game's pipelines are still
-//! to be made, the launcher asks:
+//! engines. (Not asked since 2026-12-19, when Play began to prepare everything
+//! before the game without asking; what is below is how it came to be, and
+//! what is left of it: how much is still to be made, and how long that takes.)
+//! When Play was pressed and many of the game's pipelines were still to be
+//! made, the launcher asked:
 //!
 //! > Compile all N pipelines before playing? This removes stutters and
 //! > hitches. It can take 10 to 20 minutes or more depending on your PC and
@@ -82,8 +85,11 @@ impl Engine {
     }
 }
 
-/// The question Play asks, worked out for this PC.
+/// What is still to be made before a play on this PC. (Play asked about it
+/// until 2026-12-19; since then it prepares everything without asking, and only
+/// the engine is read. The question's words went on 2026-12-22.)
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Question {
     pub engine: Engine,
     /// Pipelines still to be made.
@@ -107,100 +113,7 @@ impl Question {
         let (rate, measured) = rate(home, engine);
         Some(Question { engine, missing, minutes: minutes(missing, rate), measured, no_play_now })
     }
-
-    /// The question's heading.
-    pub(super) fn heading(&self) -> String {
-        format!("Compile all {} pipelines before playing?", super::fmt_num(self.missing as usize))
-    }
-
-    /// The question's text under its heading (the plan's, with "or more":
-    /// on NVIDIA it can take longer than 20 minutes).
-    pub(super) fn text(&self) -> String {
-        format!(
-            "This removes stutters and hitches. It can take 10 to 20 minutes or more depending on your PC and the number \
-             of pipelines (about {} on this PC{}).",
-            duration(self.minutes),
-            if self.measured { "" } else { ", an estimate until it has compiled once" }
-        )
-    }
-
-    /// What each answer does, a line each, in the order of the buttons.
-    pub(super) fn answers(&self) -> [&'static str; 3] {
-        // ("Always do this" names its switch's place as the launcher has it
-        // since 2026-12-10, the launcher rework: Settings > Game & tools.)
-        match self.engine {
-            Engine::Cmac => [
-                "Compile now: they are compiled in passes before the game opens, with a bar. CANCEL stops; PLAY NOW \
-                 opens the game at any time, its start screen waiting for the rest.",
-                "Play now: the game opens at once and compiles them at its menu, the count at the top; the world starts \
-                 when they are made.",
-                "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
-            ],
-        }
-    }
-
-    /// The offer Play makes on the NVIDIA engine where "Always compile
-    /// pipelines before playing" is off and pipelines are left to make
-    /// (2026-12-12, the user: "when using nvidia engine change it so when you
-    /// click play if always compile pipelines is off that it prompts you if
-    /// you want it on or not, nice simple prompt in same style and format as
-    /// launcher itself"): its heading. On both engines since 2026-12-13 (the
-    /// user: "change laucnher so when complie all pipelines isnt turned on it
-    /// will prompt you to enable complile all before playing").
-    pub(super) fn offer_heading(&self) -> &'static str {
-        "Turn on Always compile pipelines?"
-    }
-
-    /// The offer's text under its heading (2026-12-12). (With the start
-    /// screen's wait since 2026-12-13: on, X or A there waits for any left.)
-    pub(super) fn offer_text(&self) -> String {
-        format!(
-            "{} of the game's pipelines are still to be made (about {} on this PC{}). With Always compile pipelines \
-             on, Play makes them all before the game opens and the start screen waits for any left, so it plays \
-             without stutters or hitching. Off, the game opens now and makes them as it goes.",
-            super::fmt_num(self.missing as usize),
-            duration(self.minutes),
-            if self.measured { "" } else { ", an estimate until it has compiled once" }
-        )
-    }
-
-    /// The offer's two answers with the small line under each, in the order
-    /// of the buttons (2026-12-12).
-    pub(super) fn offer_answers(&self) -> [(&'static str, String); 2] {
-        [("Turn it on", format!("compile first, about {}", duration(self.minutes))), ("Not now", "play and compile as it goes".to_owned())]
-    }
-
-    /// The small line under each button.
-    pub(super) fn button_notes(&self) -> [String; 3] {
-        [
-            format!("about {}", duration(self.minutes)),
-            match self.engine {
-                Engine::Cmac => "compile at the game's menu".to_owned(),
-            },
-            "compile first every time".to_owned(),
-        ]
-    }
 }
-
-/// The four steps in plain words, shown in the question in place of its
-/// answers by "What are pipelines? (H)" (2026-12-06, the master plan's S2.1:
-/// pipelines explained in the launcher itself, not only in
-/// `docs/pipelines.md`, which says the same at more length).
-pub(super) const FOUR_STEPS_HEADING: &str = "What compiling pipelines means";
-pub(super) const FOUR_STEPS: [&str; 4] = [
-    "1. Translating: the console's shaders become DXIL, the shader language Direct3D 12 on Windows understands. \
-     Mudskipper does it once for each new build of its translator and keeps the results; cmac brings its own \
-     shaders and skips this step.",
-    "2. Compiling a pipeline: the graphics driver turns a shader and the way it draws into code for your card. It \
-     takes processor time and memory, hardly the card. The driver keeps what it made on disk; a driver update \
-     starts again from nothing.",
-    "3. Preload: the pipelines earlier runs used are asked for before the game needs them. Fast where the driver \
-     has them already, slow where it does not.",
-    "4. In play: a pipeline the game needs that is not made yet is waited for, which is a hitch, or skipped, which \
-     is a missing object or flicker.",
-];
-pub(super) const FOUR_STEPS_END: &str =
-    "So the fewer are left to make when the game starts, the smoother it plays.";
 
 /// This PC's rate for `engine` in pipelines a second, and whether it was
 /// measured here (else the reference rate for its processor threads).
@@ -220,21 +133,6 @@ fn scaled(engine: Engine, threads: usize) -> f64 {
 /// Minutes to make `missing` pipelines at `rate` a second.
 pub(super) fn minutes(missing: u64, rate: f64) -> f64 {
     missing as f64 / rate.max(0.01) / 60.0
-}
-
-/// `minutes` in words: "under a minute", "12 minutes", "2 hours 5 minutes".
-pub(super) fn duration(minutes: f64) -> String {
-    let whole = minutes.round() as u64;
-    match whole {
-        0 => "under a minute".to_owned(),
-        1 => "1 minute".to_owned(),
-        2..60 => format!("{whole} minutes"),
-        _ => {
-            let (h, m) = (whole / 60, whole % 60);
-            let hours = if h == 1 { "1 hour".to_owned() } else { format!("{h} hours") };
-            if m == 0 { hours } else { format!("{hours} {m} minutes") }
-        }
-    }
 }
 
 /// Keeps a finished (or ended) compile's rate, `made` pipelines in `secs`,
@@ -902,18 +800,6 @@ mod tests {
     }
 
     #[test]
-    fn the_offer_says_how_many_and_how_long() {
-        // (The NVIDIA engine's Play offer, 2026-12-12.)
-        let q = Question { engine: Engine::Cmac, missing: 60_619, minutes: 21.4, measured: true, no_play_now: None };
-        assert_eq!(q.offer_heading(), "Turn on Always compile pipelines?");
-        let text = q.offer_text();
-        assert!(text.contains("60,619") && text.contains("about 21 minutes on this PC)"), "{text}");
-        let [(on, on_note), (off, _)] = q.offer_answers();
-        assert_eq!((on, off), ("Turn it on", "Not now"));
-        assert_eq!(on_note, "compile first, about 21 minutes");
-    }
-
-    #[test]
     fn rates_are_kept_a_line_for_each_engine() {
         let text = with_rate("", Engine::Cmac, 458, 43.0);
         // (A line of the AMD engine's, which went 2026-12-22, is kept as it is.)
@@ -935,31 +821,23 @@ mod tests {
     fn the_estimate_matches_the_plans_example() {
         let m = minutes(4_580, scaled(Engine::Cmac, 16));
         assert!((7.0..7.4).contains(&m), "{m}");
-        assert_eq!(duration(m), "7 minutes");
         let half = minutes(4_580, scaled(Engine::Cmac, 8));
         assert!((half / m - 2.0).abs() < 1e-9);
-        assert_eq!(duration(0.2), "under a minute");
-        assert_eq!(duration(1.2), "1 minute");
-        assert_eq!(duration(60.0), "1 hour");
-        assert_eq!(duration(125.4), "2 hours 5 minutes");
     }
 
     #[test]
-    fn few_pipelines_ask_nothing_and_the_text_says_n_and_m() {
+    fn few_pipelines_are_not_worth_a_pass_and_the_time_is_this_pcs() {
         let home = std::env::temp_dir().join(format!("mudskipper-compile-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Question::new(Engine::Cmac, ASK_FROM - 1, &home, None), None);
         let q = Question::new(Engine::Cmac, 12_345, &home, None).unwrap();
         assert!(!q.measured);
-        assert_eq!(q.heading(), "Compile all 12,345 pipelines before playing?");
-        assert!(q.text().contains("10 to 20 minutes") && q.text().contains("an estimate"), "{}", q.text());
         // (the file keeps tenths of a second)
         // (24,690 in 246.8 s: the same rate as 12,345 in 123.4 s, which is
         // too few to keep since 2026-12-12, `MEASURE_MADE`.)
         note(&home, Engine::Cmac, 24_690, 246.8);
         let q = Question::new(Engine::Cmac, 12_345, &home, None).unwrap();
         assert!(q.measured && (q.minutes - 123.4 / 60.0).abs() < 1e-6, "{q:?}");
-        assert!(!q.text().contains("estimate"));
         // (too short a compile to tell keeps the rate as it was)
         note(&home, Engine::Cmac, 10, 1.0);
         assert!((rate(&home, Engine::Cmac).0 - 24_690.0 / 246.8).abs() < 1e-9);

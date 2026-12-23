@@ -4,12 +4,7 @@ fn benchmark_submit_capacity_with_real_commands() {
     use std::hint::black_box;
     use std::time::Instant;
     for (batch, rounds) in [(1usize, 2000usize), (64, 2000), (4095, 300)] {
-        let scheduler = Scheduler {
-            lanes: Mutex::new(test_lanes(32 << 20)),
-            work: Condvar::new(),
-            finished: Condvar::new(),
-            workers_started: AtomicUsize::new(1),
-        };
+        let scheduler = Scheduler::new(test_lanes(32 << 20), 1);
         scheduler.lock().lanes.insert(1, Lane::new(0, 4160));
         let mut growth = 0usize;
         let mut submit_ns = Vec::with_capacity(rounds);
@@ -17,13 +12,13 @@ fn benchmark_submit_capacity_with_real_commands() {
         let mut retained = 0;
         for round in 0..rounds + 10 {
             for n in 0..batch {
-                let mut lanes = scheduler.lock();
-                let lane = lanes.lanes.get_mut(&1).unwrap();
-                let capacity = lane.unsubmitted.capacity();
+                let lanes = scheduler.lock();
+                let mut pending = lock_batch(&lanes.lanes[&1].unsubmitted);
+                let capacity = pending.commands.capacity();
                 let mut request = test_req(64 << 10, 0);
                 request.tag = black_box((round * batch + n) as u64);
-                lane.unsubmitted.push(Command::Read(QueuedRequest::new(request), None));
-                if round >= 10 && lane.unsubmitted.capacity() != capacity {
+                pending.commands.push(Command::Read(QueuedRequest::new(request), None));
+                if round >= 10 && pending.commands.capacity() != capacity {
                     growth += 1;
                 }
             }
@@ -33,7 +28,7 @@ fn benchmark_submit_capacity_with_real_commands() {
             lanes.submit(1);
             let submit = begin.elapsed().as_nanos();
             let lane = &lanes.lanes[&1];
-            retained = lane.unsubmitted.capacity();
+            retained = lock_batch(&lane.unsubmitted).commands.capacity();
             assert_eq!(lane.reads.len(), batch);
             let duration = held.elapsed().as_nanos();
             drop(lanes);

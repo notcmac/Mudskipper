@@ -16,6 +16,9 @@ pub(crate) mod host;
 #[cfg(test)]
 mod read_tests;
 pub(crate) mod stage;
+// 2026-12-22: vodka 0.9.0's shared write counters, waiting readers and copies of views
+// (skuza-oss/vodka, GPL-3.0-or-later); each on unless its switch is `0`.
+mod stripes;
 
 /// Offline translation as on a host whose view heap ends in the null slot
 /// `null_slot`: the translator gets the two clamps the game sets from its
@@ -77,7 +80,52 @@ pub(crate) struct Heap {
     /// descriptor order when a draw first uses them (decision 0007, step
     /// 3); slots written before wait in `pending`.
     host: std::sync::OnceLock<Option<host::HostHeap>>,
-    pending: std::sync::Mutex<Vec<u32>>,
+    pending: std::sync::Mutex<PendingWrites>,
+}
+
+/// The slots written before the host heap is made ([`Heap::host`]), and, once
+/// its making has failed, when it is tried again. 2026-12-22, from vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 3bf6b12, its #4842 by harkis123: a
+/// making that failed was remembered for the run (the cell held `None`), so
+/// the heap's slots were never made, whatever the card had room for later.
+/// Now the cell is left empty, the writes go on waiting, and the making is
+/// tried again: once at the next use, then once a second at most.
+#[derive(Default)]
+struct PendingWrites {
+    slots: Vec<u32>,
+    retry: Option<Box<HeapRetry>>,
+}
+
+/// Only there once a making has failed. The replay reads each slot's record
+/// as it is then, so a slot written again while the heap is tried again
+/// needs no second entry, and the list stays within the heap's count.
+struct HeapRetry {
+    seen: std::collections::HashSet<u32>,
+    next: std::time::Instant,
+}
+
+impl PendingWrites {
+    fn failed(&mut self, now: std::time::Instant) {
+        if let Some(retry) = &mut self.retry {
+            // One try at the next use, then no driver call per draw.
+            retry.next = now + std::time::Duration::from_secs(1);
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            self.slots.retain(|&i| seen.insert(i));
+            self.retry = Some(Box::new(HeapRetry { seen, next: now }));
+        }
+    }
+
+    fn queue(&mut self, index: u32) {
+        match &mut self.retry {
+            Some(retry) => {
+                if retry.seen.insert(index) {
+                    self.slots.push(index);
+                }
+            }
+            None => self.slots.push(index),
+        }
+    }
 }
 
 pub(crate) fn heap<'a>(this: This) -> &'a Heap {
@@ -95,6 +143,17 @@ impl Heap {
     /// Made late because a host view heap the size of the title's
     /// costs over 100 MB of commit, which its boot needs for its page pool.
     pub(crate) fn host(&self) -> Option<&host::HostHeap> {
+        self.host_with(std::time::Instant::now, host::HostHeap::new)
+    }
+
+    /// [`Heap::host`] by the clock `now` and the maker `make` (the tests'
+    /// own). A making that fails leaves the cell empty and the writes
+    /// waiting, and is tried again ([`PendingWrites`]; vodka 3bf6b12).
+    fn host_with(
+        &self,
+        now: impl Fn() -> std::time::Instant,
+        make: impl FnOnce(bool, u32) -> Option<host::HostHeap>,
+    ) -> Option<&host::HostHeap> {
         if let Some(h) = self.host.get() {
             return h.as_ref();
         }
@@ -103,18 +162,24 @@ impl Heap {
             return None;
         }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // Another recorder may have made it while this one waited.
+        if let Some(h) = self.host.get() {
+            return h.as_ref();
+        }
+        let step = u64::from(increment(self.desc.kind)?);
+        if pending.retry.as_ref().is_some_and(|retry| now() < retry.next) {
+            return None;
+        }
+        let Some(h) = make(self.samplers(), self.desc.count) else {
+            pending.failed(now());
+            return None;
+        };
+        for i in std::mem::take(&mut *pending).slots {
+            h.mirror(i, self.start + u64::from(i) * step, false);
+        }
         // A recorder can take the fast path as soon as the OnceLock is
         // initialized. Publish only after replaying the queued writes.
-        self.host
-            .get_or_init(|| {
-                let step = u64::from(increment(self.desc.kind)?);
-                let h = host::HostHeap::new(self.samplers(), self.desc.count)?;
-                for i in pending.drain(..) {
-                    h.mirror(i, self.start + u64::from(i) * step, false);
-                }
-                Some(h)
-            })
-            .as_ref()
+        self.host.get_or_init(|| Some(h)).as_ref()
     }
 
     /// The handle of descriptor `index` of this heap.
@@ -210,7 +275,7 @@ fn mirror(handle: u64, by: host::By) {
     }
     let mut pending = heap.pending.lock().unwrap_or_else(|e| e.into_inner());
     match heap.host.get() {
-        None => pending.push(index),
+        None => pending.queue(index),
         Some(host) => {
             drop(pending);
             if let Some(host) = host {
@@ -451,8 +516,9 @@ pub(crate) fn released(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Res
                     continue;
                 }
                 let _ = let_go_released(&gone);
-                // (The slots' references were retired by the unmaking; these go now.)
-                drop(gone);
+                // (The slots' references were retired by the unmaking; these go now, one
+                // at a time and beside no creation: `crate::releases`, 2026-12-22.)
+                crate::releases::release_each(gone, crate::host::about_bytes);
             }
         });
         if let Err(e) = spawned {
@@ -782,6 +848,9 @@ static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
 /// A shape's hash: its low bits place it in a thread's [`SHAPE_NUMBERS`],
 /// its high bits in [`SHAPE_INDEX`].
 fn shape_hash(shape: &Shape) -> u64 {
+    if let Some(h) = crate::lmbsmall::pair_hash(shape.0, [&shape.1, &shape.2]) {
+        return h;
+    }
     let mut h = u64::from(shape.0);
     for &word in shape.1.iter().chain(&shape.2) {
         h = (h ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -1643,11 +1712,12 @@ const STRIPE_PARKED: u64 = 1 << 16;
 const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
 const STRIPE_DONE: u64 = STRIPE_PARKED << 1;
 
-/// The stripe of the record at `handle`: by its 32-byte slot.
+/// The stripe of the record at `handle`: by its 32-byte slot (its 256 bytes with
+/// `CMAC_DESCRIPTOR_COARSE_STRIPES`, [`stripes::stripe_shift`]).
 #[inline(always)]
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
     const _: () = assert!(STRIPES.is_power_of_two());
-    let slot = (handle >> 5) as usize;
+    let slot = (handle >> (5 + stripes::stripe_shift())) as usize;
     &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) & (STRIPES - 1)].0
 }
 
@@ -1716,9 +1786,18 @@ fn park_enabled() -> bool {
 /// ([`Stripe`]).
 pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     #[cfg(test)]
-    use read_tests::{read_words, sleep, spin_loop};
+    use read_tests::read_words;
+    read_striped(handle, read_words::<N>)
+}
+
+/// [`read_record`] with the load `load` of the record at a handle (vodka's
+/// `read_striped`, 2026-12-22: the retries are one function for every load).
+#[inline]
+fn read_striped<W>(handle: u64, mut load: impl FnMut(u64) -> W) -> W {
+    #[cfg(test)]
+    use read_tests::{sleep, spin_loop, yield_now};
     #[cfg(not(test))]
-    use std::{hint::spin_loop, thread::sleep};
+    use std::{hint::spin_loop, thread::{sleep, yield_now}};
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
     let mut spins_left = READ_SPINS;
@@ -1727,7 +1806,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     loop {
         let before = stripe.load(Ordering::Acquire);
         if before & STRIPE_WRITERS == 0 {
-            let words = read_words::<N>(handle);
+            let words = load(handle);
             // The words are read before the stripe is read again.
             fence(Ordering::Acquire);
             if stripe.load(Ordering::Relaxed) == before {
@@ -1753,7 +1832,13 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
             spins_left = READ_SPINS;
         } else if spins_left > 0 {
             spins_left -= 1;
-            spin_loop();
+            // 2026-12-22, vodka 7a81222: four chances for a writer that lost its
+            // processor (`CMAC_DESC_READ_YIELD`).
+            if stripes::yield_on_retry(READ_SPINS - spins_left) {
+                yield_now();
+            } else {
+                spin_loop();
+            }
         } else {
             let since = crate::rev3::start();
             sleep(std::time::Duration::from_millis(1));
@@ -1775,6 +1860,14 @@ pub(crate) fn snapshot_table(table: u64, entries: &[u32], out: &mut [[u64; 4]]) 
 fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: impl FnMut(u64) -> [u32; 8]) {
     use std::sync::atomic::{Ordering, fence};
     assert_eq!(entries.len(), out.len());
+    // 2026-12-22, vodka a597aec (`CMAC_DESCRIPTOR_SINGLE_PASS`).
+    if stripes::single_pass() {
+        let handle_of = |&entry: &u32| match table.checked_add(u64::from(entry & crate::tablefill::INDEX) * 32) {
+            Some(handle) if table != 0 => handle,
+            _ => 0,
+        };
+        return stripes::read_records_single_pass(entries, out, handle_of, load, std::convert::identity);
+    }
     let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
     let slots = &mut pending[..entries.len()];
     // 2026-12-20. One pass samples each stripe and reads its slot, as vodka
@@ -1834,6 +1927,9 @@ fn read_records_with(
         // SAFETY: both arrays have identical size and admit every bit pattern.
         unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(w) }
     };
+    if stripes::single_pass() {
+        return stripes::read_records_single_pass(handles, out, |&handle| handle, load, std::mem::MaybeUninit::new);
+    }
     for (handles, out) in handles.chunks(TABLE_BATCH).zip(out.chunks_mut(TABLE_BATCH)) {
         let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
         let slots = &mut pending[..handles.len()];
@@ -1867,9 +1963,11 @@ fn read_records_handles_batches_and_retries_changed_slots() {
     handles[3] = 0;
     handles[5] = u64::MAX;
     let raced = handles[7];
+    // (Once: a read that checks each record as it is read loads it again itself.)
+    let mut met = false;
     let mut out = vec![std::mem::MaybeUninit::<[u64; 4]>::uninit(); handles.len()];
     read_records_with(&handles, &mut out, |handle| {
-        if handle == raced {
+        if handle == raced && !std::mem::replace(&mut met, true) {
             drop(writing(handle));
             [u32::MAX; 8]
         } else {
@@ -1895,8 +1993,12 @@ fn transient_snapshot_retries_changed_slots() {
     let table = data.as_ptr() as u64;
     let entries = [2, 1 << crate::tablefill::CLASS_SHIFT, 2];
     let mut words = [[0; 4]; 3];
+    // (At every other load: a read that checks each record as it is read loads it again
+    // itself.)
+    let mut loads = 0;
     snapshot_slots(table, &entries, &mut words, |handle| {
-        if handle == table + 64 {
+        loads += usize::from(handle == table + 64);
+        if handle == table + 64 && loads % 2 == 1 {
             drop(writing(handle));
             [u32::MAX; 8]
         } else {
@@ -2233,11 +2335,23 @@ pub(crate) fn staged_record_in(record: &[u64; 4]) -> Option<Record> {
 /// 2026-12-18. [`view`] of a record's 32 bytes read before (as [`staged_record_in`]): the
 /// view they name, if one is (and its resource is alive now).
 pub(crate) fn view_in(record: &[u64; 4]) -> Option<View> {
-    let (tag, i, generation) = (record[0] as u32, (record[0] >> 32) as u32, record[1] as u32);
+    view_of([record[0] as u32, (record[0] >> 32) as u32, record[1] as u32])
+}
+
+/// 2026-12-22. [`view`] of the first three words of a record read before (`read_record`).
+pub(crate) fn view_of([tag, i, generation]: [u32; 3]) -> Option<View> {
     if tag != VIEW_TAG {
         return None;
     }
     view_at(i, generation)
+}
+
+/// 2026-12-22. Whether the first three words of a record say for good what it names: no view,
+/// or one the words hold whole (a constant view, a view of placed memory, whose shape's
+/// number is given once). Any other names an entry of the views' table, whose view ends with
+/// its resource, or a mip handle.
+pub(crate) fn holds_its_view([tag, _, generation]: [u32; 3]) -> bool {
+    tag != VIEW_TAG || matches!(generation >> KIND_SHIFT, CONSTANT | PLACED)
 }
 
 // 2026-12-18. A record read whole and asked later names what the record at its handle names.
@@ -2341,6 +2455,9 @@ pub(crate) extern "system" fn create_placed_srv(
             }
             return;
         }
+        // (Only counts: no lock for it in a player's build. vodka v0.9.0
+        // 7d50450, 2026-12-22.)
+        #[cfg(feature = "diagnostics")]
         crate::texevents::left(&view);
         placed_record(handle, view);
     }
@@ -2481,15 +2598,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
         if kind == VIEWS_KIND {
             crate::tablefill::will_write(dst, len);
         }
-        for k in 0..u64::from(count) {
-            let at = (if back { u64::from(count) - 1 - k } else { k }) * step;
-            let _writing = writing(dst + at);
-            // SAFETY: both ranges are descriptor slots the title owns.
-            unsafe { std::ptr::copy((src + at) as *const u8, (dst + at) as *mut u8, step as usize) };
-        }
-        for i in 0..u64::from(count) {
-            mirror(dst + i * step, host::By::Write);
-        }
+        stripes::copy_and_mirror(count, dst, src, step, back, kind);
         // The only writes into the title's persistent tables.
         if kind == VIEWS_KIND {
             crate::tablefill::written(dst, len);
@@ -2645,6 +2754,59 @@ static FUNCTIONS: Table<24> = {
     f[10] = start as *const (); // 0x50 GPU
     Table(f)
 };
+
+/// vodka 3bf6b12's tests (skuza-oss/vodka, GPL-3.0-or-later; its #4842 by
+/// harkis123), 2026-12-22, a slot queued as [`mirror`] queues it.
+#[cfg(test)]
+mod host_retry_tests {
+    use std::time::{Duration, Instant};
+
+    use super::test_view_heap;
+
+    #[test]
+    fn failed_heap_creation_preserves_pending_writes_for_retry() {
+        let heap = test_view_heap();
+        let mut attempts = 0;
+        for i in [3, 5] {
+            heap.pending.lock().unwrap().queue(i);
+            let made = heap.host_with(Instant::now, |_, _| {
+                attempts += 1;
+                None
+            });
+            assert!(made.is_none());
+            // Nothing is remembered of the failure: the cell is empty for the next try.
+            assert!(heap.host.get().is_none());
+        }
+        assert_eq!(attempts, 2);
+        assert_eq!(heap.pending.lock().unwrap().slots, [3, 5]);
+    }
+
+    #[test]
+    fn persistent_heap_failure_bounds_retries_and_repeated_writes() {
+        let heap = test_view_heap();
+        let start = Instant::now();
+        let mut attempts = 0;
+        for _ in 0..1024 {
+            for i in [5, 6, 3] {
+                heap.pending.lock().unwrap().queue(i);
+            }
+            let made = heap.host_with(|| start, |_, _| {
+                attempts += 1;
+                None
+            });
+            assert!(made.is_none());
+        }
+        // The first use and the one after it, then none within the second.
+        assert_eq!(attempts, 2);
+        assert_eq!(heap.pending.lock().unwrap().slots, [5, 6, 3]);
+        let made = heap.host_with(|| start + Duration::from_secs(1), |_, _| {
+            attempts += 1;
+            None
+        });
+        assert!(made.is_none());
+        assert_eq!(attempts, 3);
+    }
+}
 
 #[cfg(test)]
 mod tests {

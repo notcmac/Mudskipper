@@ -57,12 +57,22 @@
 //! to a tick, an origin event or a present, so NVAPI is first called where
 //! the host device is sure to be there, and is not loaded at all while the
 //! mode stays off.
+//!
+//! 2026-12-22, from vodka v0.9.0's `reflex.rs` (skuza-oss/vodka, e71f45a,
+//! GPL-3.0-or-later): the simulation ends at the tick's first heap flip, with
+//! the tick's return only where there was none ([`sim_end_at_flip`]); the
+//! submission ends before a wait of ours and the present's markers stand tight
+//! around the swap chain's call ([`tight_present`], off unless set); and
+//! Streamline's sleep can be left out or given a limit ([`sl_sleep_now`],
+//! [`limit_now`]).
 
 // 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
 // Separate driver samples from the normal and scored Reflex paths.
 mod samples;
 // 2026-12-20. The CPU-bound sleep policy (vodka 0.8.1, CMAC_REFLEX_CPU_SLEEP).
 mod cpubound;
+// 2026-12-22. No marker after an off, and no end without its start (vodka v0.9.0, CMAC_REFLEX_PAIRED_MARKS).
+mod activation;
 pub(crate) use cpubound::{Load, frame_load};
 pub(crate) use samples::FrameTiming;
 #[cfg(test)]
@@ -70,7 +80,7 @@ pub(crate) use samples::{Cursor, latency_line_for_test};
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -229,9 +239,16 @@ fn reflex_with_xefg() -> bool {
     *ON.get_or_init(|| std::env::var_os("CMAC_REFLEX_WITH_XEFG").is_some_and(|v| v == "1"))
 }
 
+/// Whether what stands with the driver is another than what is asked for: the
+/// mode, or Streamline's limit ([`limit_now`], 0 unless `CMAC_SL_REFLEX_LIMIT`
+/// is set).
+fn stale(wanted: u8) -> bool {
+    GIVEN.load(Relaxed) != wanted || GIVEN_LIMIT.load(Relaxed) != limit_now(wanted)
+}
+
 fn api() -> Option<&'static Api> {
     let wanted = wanted_now();
-    if GIVEN.load(Relaxed) != wanted {
+    if stale(wanted) {
         give(wanted);
     }
     if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
@@ -242,12 +259,17 @@ fn api() -> Option<&'static Api> {
 fn give(wanted: u8) {
     static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    if GIVEN.load(Relaxed) == wanted {
+    if !stale(wanted) {
         return;
     }
     let on = wanted != Mode::Off as u8;
+    // Taken first: a limit that changes meanwhile is given again.
+    let limit_us = limit_now(wanted);
+    GIVEN_LIMIT.store(limit_us, Relaxed);
     // Off with NVAPI never loaded: nothing to tell the driver.
     let api = if on { Some(API.get_or_init(load)) } else { API.get() };
+    // (No marker goes to the driver while it is given the mode, [`activation`].)
+    let pairs = activation::changing();
     let active = match api {
         None => false,
         Some(Err(why)) => {
@@ -260,11 +282,12 @@ fn give(wanted: u8) {
             let boost = wanted == Mode::Boost as u8;
             let status = give_mode(api, on, boost);
             if status != 0 {
-                tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
+                tracing::warn!(status, limit_us, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
                 false
             } else if on {
                 tracing::info!(
                     boost,
+                    limit_us,
                     "Reflex: low latency mode on; the update thread sleeps before each game tick for as long as the driver says"
                 );
                 true
@@ -277,6 +300,13 @@ fn give(wanted: u8) {
     // 2026-12-20. Every mode given starts a new generation for the
     // CPU-bound policy, with its pause lifted (vodka 0.8.1).
     cpubound::given(LAST.load(Relaxed));
+    if pairs.is_some_and(|mut pairs| pairs.change(active, LAST.load(Relaxed))) {
+        // Nothing on its way is of the time that begins now.
+        for frame in [&TICK, &FLIPPED, &BUILT, &PRESENTING] {
+            frame.store(0, Relaxed);
+        }
+        *submitting() = Submitting::default();
+    }
     ACTIVE.store(active, Relaxed);
     GIVEN.store(wanted, Relaxed);
 }
@@ -285,7 +315,7 @@ fn give(wanted: u8) {
 /// The mode is the device's: a swap chain made later takes it.
 fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
     if api.streamline {
-        return crate::slfg::reflex_set(u32::from(on) + u32::from(boost));
+        return crate::slfg::reflex_set(u32::from(on) + u32::from(boost), GIVEN_LIMIT.load(Relaxed));
     }
     let mut mode = SleepMode {
         version: version::<SleepMode>(),
@@ -298,6 +328,142 @@ fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
     };
     // SAFETY: the host device and a structure of the version it names.
     unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
+}
+
+// Streamline's sleep and its limit, from vodka v0.9.0 (12b4397, 2f8e90c),
+// 2026-12-22.
+
+/// The limit last given to Streamline, in microseconds (0: none).
+static GIVEN_LIMIT: AtomicU32 = AtomicU32::new(0);
+
+/// `CMAC_SL_REFLEX_LIMIT`: the shortest frame Streamline's Reflex allows. Off
+/// unless set, as in vodka.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    Off,
+    /// The title's frame-rate cap.
+    Base,
+    /// The cap over the frames shown to each of the title's.
+    Output,
+    Fixed(u32),
+}
+
+fn parse_limit(value: &str) -> Limit {
+    match value.trim() {
+        "" | "0" | "off" => Limit::Off,
+        "base" => Limit::Base,
+        "output" => Limit::Output,
+        other => match other.parse::<u32>() {
+            Ok(us @ 1_000..=200_000) => Limit::Fixed(us),
+            _ => {
+                tracing::warn!(value, "Reflex: CMAC_SL_REFLEX_LIMIT is not off, base, output or 1000 to 200000 microseconds; no limit");
+                Limit::Off
+            }
+        },
+    }
+}
+
+fn sl_limit_us(limit: Limit, on: bool, interval_us: u32, generated_each: u32) -> u32 {
+    // (An interval of a microsecond is this tree's "uncapped", `crate::frame::cap`.)
+    if !on || (interval_us <= 1 && !matches!(limit, Limit::Fixed(_))) {
+        return 0;
+    }
+    match limit {
+        Limit::Off => 0,
+        Limit::Base => interval_us,
+        Limit::Output => interval_us.div_ceil(generated_each.saturating_add(1)),
+        Limit::Fixed(us) => us,
+    }
+}
+
+/// The limit as things stand; 0 without Streamline's Reflex.
+fn limit_now(wanted: u8) -> u32 {
+    static LIMIT: OnceLock<Limit> = OnceLock::new();
+    let limit = *LIMIT.get_or_init(|| {
+        let limit = parse_limit(&std::env::var("CMAC_SL_REFLEX_LIMIT").unwrap_or_default());
+        if limit != Limit::Off {
+            tracing::info!(?limit, "Reflex: Streamline's frame limit (CMAC_SL_REFLEX_LIMIT)");
+        }
+        limit
+    });
+    if limit == Limit::Off || !crate::slfg::reflex_ready() {
+        return 0;
+    }
+    sl_limit_us(limit, wanted != Mode::Off as u8, crate::frame::interval_us(), crate::slfg::generated_each())
+}
+
+/// `CMAC_SL_REFLEX_SLEEP`: when `slReflexSleep` is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlSleep {
+    /// Always, but for DLSS-G that runs through an unlocker (the MFG Unlocker
+    /// or the DLSS INT8 one) with no limit set. vodka measured on an RTX 4090
+    /// at 2x 17 to 20 stutters a lap without the sleep and 3.5 to 4 with it,
+    /// and on an RTX 3070 with an unlocker steadier frames without it. The
+    /// markers are given in every case.
+    Auto,
+    Always,
+    Off,
+}
+
+fn parse_sl_sleep(value: &str) -> SlSleep {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => SlSleep::Auto,
+        "1" | "on" | "true" | "always" => SlSleep::Always,
+        "0" | "off" | "false" => SlSleep::Off,
+        _ => {
+            tracing::warn!(value, "Reflex: CMAC_SL_REFLEX_SLEEP is not auto, 1 or 0; auto");
+            SlSleep::Auto
+        }
+    }
+}
+
+const fn should_sl_sleep(policy: SlSleep, generating: bool, unlocker: bool, limited: bool) -> bool {
+    match policy {
+        SlSleep::Auto => !(generating && unlocker) || limited,
+        SlSleep::Always => true,
+        SlSleep::Off => false,
+    }
+}
+
+fn sl_sleep_now() -> bool {
+    static POLICY: OnceLock<SlSleep> = OnceLock::new();
+    let policy = *POLICY.get_or_init(|| {
+        let policy = parse_sl_sleep(&std::env::var("CMAC_SL_REFLEX_SLEEP").unwrap_or_default());
+        tracing::info!(?policy, "Reflex: Streamline's sleep before each game tick (CMAC_SL_REFLEX_SLEEP); auto leaves it out only under an unlocker");
+        policy
+    });
+    should_sl_sleep(
+        policy,
+        crate::slfg::generated_each() != 0,
+        crate::streamline::dlss_fg_unlocker_active(),
+        GIVEN_LIMIT.load(Relaxed) != 0,
+    )
+}
+
+/// `CMAC_REFLEX_SIM_END` (on; `0`: at the tick's return, as before
+/// 2026-12-22): where a frame's simulation ends. After the first heap flip
+/// the tick waits for the render thread, which is no simulation: the driver
+/// took that wait for the title's own work.
+fn sim_end_at_flip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_REFLEX_SIM_END", "Reflex: the simulation ends at the tick's first heap flip")
+}
+
+/// `CMAC_REFLEX_TIGHT_PRESENT`, on unless `0`, as in vodka (it changes what the
+/// driver paces by; no drive was measured with it here): the
+/// submission ends before the first blocking wait of the frame clock, and the
+/// present's markers stand tight around the swap chain's call, also with
+/// Streamline. Not where the layer's own frame generation presents: its
+/// markers stay where they were.
+fn tight_present() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_REFLEX_TIGHT_PRESENT");
+        if on {
+            tracing::info!("Reflex: the submission ends before our waits and the present's markers stand tight around it (CMAC_REFLEX_TIGHT_PRESENT)");
+        }
+        on
+    })
 }
 
 /// NVAPI's `nvapi_QueryInterface`.
@@ -392,7 +558,9 @@ fn load() -> Result<Api, String> {
         return Err(format!("NvAPI_Initialize: status {status}"));
     }
     // 2026-12-15: LarpCity #6897. Missing telemetry must never turn off Reflex.
-    let get_latency = if crate::rev5::driver() {
+    // 2026-12-22: also for the automatic sleep policy, which goes by these
+    // reports (`cpubound`): it had none outside a trial run.
+    let get_latency = if crate::rev5::driver() || cpubound::policy() == cpubound::CpuSleep::Auto {
         find(0x1A58_7F9C, "NvAPI_D3D_GetLatency").ok().map(|f| {
             // SAFETY: the documented NVAPI function number and V1 signature.
             unsafe { std::mem::transmute::<*mut c_void, samples::GetLatency>(f) }
@@ -428,6 +596,42 @@ type Frame = (u64, bool);
 struct Submitting {
     posted: VecDeque<Frame>,
     current: Option<Frame>,
+    /// The frame whose submission ended before a wait of ours
+    /// ([`submit_end_before_pace`]), and the thread that submits: a wait of
+    /// another thread ends nothing.
+    paced: Option<Frame>,
+    thread: Option<std::thread::ThreadId>,
+}
+
+impl Submitting {
+    /// The submit thread begins the oldest posted frame, or one of its own.
+    fn begin(&mut self, number: impl FnOnce() -> u64) -> u64 {
+        let frame = self.posted.pop_front().unwrap_or_else(|| (number(), false));
+        self.paced = None;
+        self.thread = Some(std::thread::current().id());
+        self.current = Some(frame);
+        frame.0
+    }
+
+    /// The frame whose submission ends before this thread's wait, once.
+    fn end_before_pace(&mut self) -> Option<u64> {
+        if self.thread != Some(std::thread::current().id()) {
+            return None;
+        }
+        let current = self.current.take()?;
+        self.paced = Some(current);
+        Some(current.0)
+    }
+
+    /// The frame about to be presented, and whether its submission has yet to
+    /// be marked as ended.
+    fn present(&mut self, number: impl FnOnce() -> u64) -> (Frame, bool) {
+        match (self.paced.take(), self.current.take()) {
+            (Some(paced), _) => (paced, false),
+            (None, Some(current)) => (current, true),
+            (None, None) => ((number(), false), true),
+        }
+    }
 }
 
 /// The render thread ends a frame only when the submit thread has made the
@@ -456,6 +660,7 @@ static REFUSED: AtomicU64 = AtomicU64::new(0);
 static UNSLEPT: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
+    let Some(_pairs) = activation::admit(frame, kind) else { return };
     // 2026-12-15: use the same Reflex ID for cross-thread CPU timing.
     crate::rev5::phase(frame, kind as usize);
     if matches!(kind, Kind::PresentStart) {
@@ -508,7 +713,8 @@ pub fn tick_begin() {
     let frame = number();
     // 2026-12-20. Through NVAPI, the CPU-bound policy may pause the
     // driver's mode and skip its sleep (`CMAC_REFLEX_CPU_SLEEP`, vodka 0.8.1).
-    let paced = api.streamline || cpubound::pace(api);
+    // (2026-12-22: Streamline's has a policy of its own, `sl_sleep_now`.)
+    let paced = if api.streamline { sl_sleep_now() } else { cpubound::pace(api) };
     if sleep_enabled() && !paced {
         UNSLEPT.fetch_add(1, Relaxed);
     }
@@ -558,6 +764,13 @@ pub fn tick_end() {
 pub fn frame_built() {
     let frame = TICK.load(Relaxed);
     if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame {
+        // (The tick's number is taken, so that its return marks no second end.)
+        if sim_end_at_flip()
+            && TICK.swap(0, Relaxed) == frame
+            && let Some(api) = api()
+        {
+            mark(api, frame, Kind::SimulationEnd);
+        }
         crate::rev5::phase(frame, 6);
         if BUILT.swap(frame, Relaxed) != 0 {
             NOT_BEGUN.fetch_add(1, Relaxed);
@@ -592,13 +805,28 @@ pub fn frame_posted(token: u64) {
 /// posted one, or with none posted one of its own.
 pub(crate) fn submit_begin() {
     let Some(api) = api() else { return };
-    let frame = {
-        let mut submitting = submitting();
-        let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
-        submitting.current = Some(frame);
-        frame.0
-    };
+    let frame = submitting().begin(number);
     mark(api, frame, Kind::SubmitStart);
+}
+
+/// The submit thread is about to wait for the frame clock ([`crate::frame`]):
+/// its frame's submission ends here, before the wait and not after it
+/// ([`tight_present`]).
+pub(crate) fn submit_end_before_pace() {
+    if !tight_present() || layer_presents() {
+        return;
+    }
+    let Some(api) = api() else { return };
+    let ended = submitting().end_before_pace();
+    if let Some(frame) = ended {
+        mark(api, frame, Kind::SubmitEnd);
+    }
+}
+
+/// Whether the layer's own frame generation makes the presents, on a thread
+/// of its own (`crate::dlssfg`).
+fn layer_presents() -> bool {
+    crate::dlssfg::generated_each() != 0
 }
 
 // 2026-12-15: adapted from LarpCity #6864 (1d24bd6, GPL-3.0-or-later).
@@ -609,13 +837,17 @@ pub(crate) struct Presentation {
     frame: u64,
     deferred: bool,
     completed: bool,
+    /// The submission's end is still to be marked (`deferred` only).
+    submitting: bool,
 }
 
 impl Presentation {
     pub(crate) fn display<T>(&mut self, call: impl FnOnce() -> T) -> T {
         if self.deferred && !self.completed {
             if let Some(api) = api() {
-                mark(api, self.frame, Kind::SubmitEnd);
+                if self.submitting {
+                    mark(api, self.frame, Kind::SubmitEnd);
+                }
                 mark(api, self.frame, Kind::PresentStart);
             }
             let shown = call();
@@ -630,27 +862,32 @@ impl Presentation {
     pub(crate) fn finish(self) {
         if !self.deferred {
             present_end(self.frame);
-        } else if !self.completed && let Some(api) = api() {
+        } else if !self.completed && self.submitting && let Some(api) = api() {
             mark(api, self.frame, Kind::SubmitEnd);
         }
     }
 }
 
 pub(crate) fn present_begin() -> Presentation {
-    let Some(api) = api() else { return Presentation { frame: 0, deferred: false, completed: false } };
-    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let Some(api) = api() else { return Presentation { frame: 0, deferred: false, completed: false, submitting: false } };
+    let ((frame, ticked), submitting) = submitting().present(number);
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     // 2026-12-15: allow the same native boundaries without taking any
     // timing samples during a measured run. Keep generation on its own path.
     let deferred = (crate::rev5::markers() || crate::rev5::boundaries())
         && crate::dlssfg::asked_count() == 0
         && !crate::slfg::live() && !crate::xefg::on();
-    if !deferred {
+    // (2026-12-22, vodka v0.9.0: the submission ends here at the latest, and
+    // the present's start waits for the swap chain's call, [`tight_present`].)
+    let tight = tight_present() && !layer_presents();
+    if submitting && (tight || !deferred) {
         mark(api, frame, Kind::SubmitEnd);
+    }
+    if !tight && !deferred {
         mark(api, frame, Kind::PresentStart);
     }
     PRESENTING.store(frame, Relaxed);
-    Presentation { frame, deferred, completed: false }
+    Presentation { frame, deferred: deferred || tight, completed: false, submitting: submitting && deferred && !tight }
 }
 
 /// The number of the frame being presented (0: none, Reflex inactive), for
@@ -761,6 +998,87 @@ mod tests {
     }
 
     use super::parse_sleep_enabled;
+
+    // From vodka v0.9.0's tests, 2026-12-22.
+    #[test]
+    fn the_streamline_limit_follows_the_cap_and_only_where_one_is_set() {
+        use super::{Limit, parse_limit, sl_limit_us};
+        for limit in [Limit::Off, Limit::Base, Limit::Output, Limit::Fixed(12_000)] {
+            assert_eq!(sl_limit_us(limit, false, 33_333, 1), 0);
+        }
+        for limit in [Limit::Off, Limit::Base, Limit::Output] {
+            assert_eq!(sl_limit_us(limit, true, 0, 1), 0);
+            // Uncapped here is a tick every microsecond: no limit.
+            assert_eq!(sl_limit_us(limit, true, 1, 1), 0);
+        }
+        assert_eq!(sl_limit_us(Limit::Off, true, 33_333, 1), 0);
+        assert_eq!(sl_limit_us(Limit::Base, true, 33_333, 1), 33_333);
+        assert_eq!(sl_limit_us(Limit::Fixed(12_000), true, 33_333, 1), 12_000);
+        assert_eq!(sl_limit_us(Limit::Output, true, 33_333, 0), 33_333);
+        assert_eq!(sl_limit_us(Limit::Output, true, 33_333, 1), 16_667);
+        assert_eq!(sl_limit_us(Limit::Output, true, 33_333, 3), 8_334);
+        for (value, limit) in [
+            ("", Limit::Off),
+            (" off ", Limit::Off),
+            ("0", Limit::Off),
+            ("base", Limit::Base),
+            ("output", Limit::Output),
+            ("8333", Limit::Fixed(8_333)),
+            ("999", Limit::Off),
+            ("200001", Limit::Off),
+            ("fast", Limit::Off),
+        ] {
+            assert_eq!(parse_limit(value), limit, "{value}");
+        }
+    }
+
+    #[test]
+    fn the_streamline_sleep_is_left_out_only_under_an_unlocker_unless_asked_for() {
+        use super::{SlSleep, parse_sl_sleep, should_sl_sleep};
+        for (value, policy) in [
+            ("", SlSleep::Auto),
+            ("auto", SlSleep::Auto),
+            ("sometimes", SlSleep::Auto),
+            ("1", SlSleep::Always),
+            (" Always ", SlSleep::Always),
+            ("0", SlSleep::Off),
+            ("OFF", SlSleep::Off),
+        ] {
+            assert_eq!(parse_sl_sleep(value), policy, "{value}");
+        }
+        for (generating, unlocker) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(should_sl_sleep(SlSleep::Auto, generating, unlocker, false), !(generating && unlocker));
+            assert!(should_sl_sleep(SlSleep::Auto, generating, unlocker, true));
+            assert!(should_sl_sleep(SlSleep::Always, generating, unlocker, false));
+            assert!(!should_sl_sleep(SlSleep::Off, generating, unlocker, true));
+        }
+    }
+
+    #[test]
+    fn a_wait_ends_the_submission_once_and_only_on_the_thread_that_submits() {
+        use super::Submitting;
+        let mut s = Submitting::default();
+        s.posted.push_back((7, true));
+        assert_eq!(s.begin(|| unreachable!()), 7);
+        std::thread::scope(|scope| {
+            let s = &mut s;
+            scope.spawn(move || assert_eq!(s.end_before_pace(), None));
+        });
+        assert_eq!(s.end_before_pace(), Some(7));
+        assert_eq!(s.end_before_pace(), None);
+        // The present carries the frame, its submission marked already.
+        assert_eq!(s.present(|| unreachable!()), ((7, true), false));
+        // The next has no wait: the present ends its submission.
+        assert_eq!(s.begin(|| 8), 8);
+        assert_eq!(s.present(|| unreachable!()), ((8, false), true));
+        // A frame that ended before a wait and was never presented is not the next one's.
+        assert_eq!(s.begin(|| 9), 9);
+        assert_eq!(s.end_before_pace(), Some(9));
+        assert_eq!(s.begin(|| 10), 10);
+        assert_eq!(s.present(|| unreachable!()), ((10, false), true));
+        // A present with no origin event takes a number of its own.
+        assert_eq!(s.present(|| 11), ((11, false), true));
+    }
 
     #[test]
     fn reflex_sleep_defaults_on_and_honors_disable_values() {

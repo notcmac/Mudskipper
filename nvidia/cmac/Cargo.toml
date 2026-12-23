@@ -39,9 +39,6 @@ cmac-opus = { path = "crates/cmac-opus" }
 cmac-ultrawide = { path = "crates/cmac-ultrawide" }
 # The menu shared with Mudskipper (2026-12-07, plan UI-1).
 mudskipper-menu = { path = "../../crates/mudskipper-menu" }
-# The black box shared with Mudskipper (2026-12-22, one engine for both card makers): the
-# recorder, its session files and their report; `cmac-gpu`'s `blackbox` feeds it.
-mudskipper-blackbox = { path = "../../crates/mudskipper-blackbox" }
 
 # External crates
 anyhow = "1.0.104"

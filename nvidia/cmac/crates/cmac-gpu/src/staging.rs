@@ -12,7 +12,11 @@
 //!
 //! Each user keeps its own [`Staging`] behind its own lock (the buffer
 //! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`): the
-//! arenas are written only under it.
+//! arenas are cut and marked taken only under it. A piece is its upload's
+//! alone from its cut until the submission that takes it has finished, and
+//! a user may write it with the lock let go, if its takes wait for that
+//! write (`crate::shadow`'s closes, 2026-12-22; `crate::heapfeed`'s
+//! writers).
 //!
 //! The lock protects the arenas; the host's call that makes upload memory is
 //! made with no lock held, since the submitting thread waits for the users'
@@ -24,16 +28,18 @@
 //! thread's arena overtook meanwhile is a spare. Idle spares go back
 //! after the load ([`Staging::trim`]).
 //!
-//! What the users keep for it: a piece's bytes are read and its copy queued
-//! in one section of the user's lock, the cut included, so that a later
-//! copy holds later bytes whichever threads make them.
+//! What the users keep for it: a later copy of a place holds later bytes,
+//! whichever threads make them. A piece's cut and its copy's queueing are
+//! one section of the user's lock, and its bytes are read in that section
+//! too, or after it with the copies of one place read one after another
+//! (`crate::shadow`, `close_off_lock`).
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::host::host;
 
 /// Bytes of an upload arena.
-const ARENA: u64 = 16 << 20;
+pub(crate) const ARENA: u64 = 16 << 20;
 /// An upload of more than this gets a buffer of its own.
 const ARENA_PIECE_MOST: u64 = 4 << 20;
 const IDLE_MS: u64 = 5_000;
@@ -107,9 +113,11 @@ pub(crate) struct Staging {
     made: fn(bool, u64),
 }
 
-// SAFETY: the arenas' mappings are written only by the holder of the
-// `Staging` (each user keeps it behind its own lock); D3D12 objects are
-// free-threaded.
+// SAFETY: the arenas' bookkeeping is the holder's of the `Staging` (each
+// user keeps it behind its own lock), and each piece of their mappings is
+// written by its one upload alone, under that lock or with it let go, and
+// never while the arena is reused (it is not while the piece waits); D3D12
+// objects are free-threaded.
 unsafe impl Send for Staging {}
 
 impl Staging {
@@ -173,12 +181,12 @@ impl Staging {
             if made.len < len {
                 return Err(made);
             }
-            return Ok(Piece { buffer: made.buffer, offset: 0, data: made.data, arena: None });
+            return Ok(Piece { buffer: made.buffer.take(), offset: 0, data: made.data, arena: None });
         }
         if len > ARENA_PIECE_MOST {
             return Err(made);
         }
-        let arena = Some(Arena { buffer: made.buffer, data: made.data, used: 0, usage: Usage::default() });
+        let arena = Some(Arena { buffer: made.buffer.take(), data: made.data, used: 0, usage: Usage::default() });
         let i = self.arenas.iter().position(Option::is_none).unwrap_or(self.arenas.len());
         if i == self.arenas.len() {
             self.arenas.push(arena);
@@ -290,6 +298,38 @@ fn allocate_staging<T>(
 }
 
 impl Want {
+    /// The length asked for where this is a buffer of its own. (This and the two below, for the
+    /// buffers `crate::heapfeed` keeps, from LARP More Better v0.8.1, GPL-3.0-or-later, 2026-12-22.)
+    pub(crate) fn own_len(&self) -> Option<u64> {
+        self.own.then_some(self.len)
+    }
+
+    /// The same with another length.
+    pub(crate) fn with_len(mut self, len: u64) -> Self {
+        self.len = len;
+        self
+    }
+
+    /// [`Want::make`] for a close, which must keep the bytes now, before the
+    /// title uses the memory again: if a whole arena could not be made, a
+    /// buffer of its own for just this piece is tried, still with no lock
+    /// held. Without it the close's bytes never go up and the copy on the
+    /// card keeps the old ones until the next close.
+    ///
+    /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), its
+    /// `staging.rs`, 2026-12-22.
+    pub(crate) fn make_for_close(self) -> Option<Made> {
+        self.make_for_close_with(Want::make)
+    }
+
+    fn make_for_close_with<T>(self, mut make: impl FnMut(Self) -> Option<T>) -> Option<T> {
+        if self.own {
+            return make(self);
+        }
+        let dedicated = Self { own: true, ..self };
+        make(self).or_else(|| make(dedicated))
+    }
+
     /// Makes it on the host, with no lock of the user's held (the host's
     /// call may wait). `None` if the host made no upload buffer.
     pub(crate) fn make(self) -> Option<Made> {
@@ -306,16 +346,43 @@ impl Want {
             crate::host::name(&buffer, || name.into());
         }
         (self.made)(!self.own, bytes);
-        Some(Made { buffer, data, own: self.own, len: bytes })
+        Some(Made { buffer: Fresh(Some(buffer), bytes), data, own: self.own, len: bytes })
     }
 }
 
 /// Upload memory made for a [`Want`], for [`Staging::cut_with`].
 pub(crate) struct Made {
-    buffer: ID3D12Resource,
+    buffer: Fresh,
     data: *mut u8,
     own: bool,
     len: u64,
+}
+
+impl Made {
+    /// A buffer of its own used again: `len` bytes mapped at `data`.
+    pub(crate) fn own_buffer(buffer: ID3D12Resource, data: *mut u8, len: u64) -> Self {
+        Self { buffer: Fresh(Some(buffer), len), data, own: true, len }
+    }
+}
+
+/// A buffer just made (and its bytes), until a piece is cut from it. One that
+/// is not needed after all, another thread having made its own meanwhile, goes
+/// on the release thread (`crate::releases`, 2026-12-22): its maker holds no
+/// lock here, but other threads are just then making theirs.
+struct Fresh(Option<ID3D12Resource>, u64);
+
+impl Fresh {
+    fn take(mut self) -> ID3D12Resource {
+        self.0.take().expect("a fresh buffer is taken once")
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.0.take() {
+            crate::releases::release_one(buffer, self.1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -390,6 +457,34 @@ mod tests {
         assert!(staging.resume(16, 12, true));
         let recycled = staging.cut_current(16);
         assert_eq!((recycled.arena, recycled.offset), (first.arena, 0));
+    }
+
+    /// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), 2026-12-22.
+    #[test]
+    fn a_close_tries_just_its_own_piece_when_no_arena_can_be_made() {
+        let want = |len, own| Want { len, own, name: "test upload", made: |_, _| {} };
+        // The arena is made: nothing else is asked for.
+        let mut asked = Vec::new();
+        let got = want(4096, false).make_for_close_with(|w| {
+            asked.push((w.own, w.len));
+            Some(w.own)
+        });
+        assert_eq!((got, asked), (Some(false), vec![(false, 4096)]));
+        // Refused: the piece alone, of the same length.
+        let mut asked = Vec::new();
+        let got = want(4096, false).make_for_close_with(|w| {
+            asked.push((w.own, w.len));
+            w.own.then_some(true)
+        });
+        assert_eq!((got, asked), (Some(true), vec![(false, 4096), (true, 4096)]));
+        // A piece that is a buffer of its own already is asked for once.
+        let mut asked = 0;
+        let got: Option<()> = want(ARENA_PIECE_MOST + 1, true).make_for_close_with(|w| {
+            assert!(w.own);
+            asked += 1;
+            None
+        });
+        assert_eq!((got, asked), (None, 1));
     }
 
     #[test]

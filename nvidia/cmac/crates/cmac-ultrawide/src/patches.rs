@@ -203,6 +203,13 @@ fn pool_px(o: &Options) -> Option<u64> {
     (render > 3840 * 2160 || ui > 6450 * 2700).then_some(render.max(ui))
 }
 
+/// Whether the runner's own capacities (a 3840 MB heap for the render targets, 4 GB of pages, the back buffers' pool by
+/// the output) hold what `o` would grow, so its run can be `hosted`: the stock 2199 MB heap grows with [`pool_px`], and
+/// 3840 MB of it do for about 14.4 M pixels (vodka v0.9.0, 2026-12-22).
+pub fn host_covers(o: &Options) -> bool {
+    pool_px(o).is_none_or(|px| px <= 14_400_000)
+}
+
 /// The two `mov`s that size the back buffers' and UI plane's pool (`+0x247ad45`: `mov eax` Series S, `mov ecx`
 /// Series X) for an output of `(rx, ry)` with a UI plane of `(uw, uh)`, given `pool` (the output's two buffers, 4
 /// bytes a pixel, + 2 MB) and the bytes there now (`cur`): the bytes to expect, then the bytes to write.
@@ -246,7 +253,7 @@ fn ui_pools((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool: u32, cur: &[u8]) -
 
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
-fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, read: Read) -> Option<Vec<Patch>> {
+fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, hosted: bool, read: Read) -> Option<Vec<Patch>> {
     let (w, h) = (rx as f64, ry as f64);
     let mut p: Vec<Patch> = Vec::new();
     for i in 0..5usize {
@@ -274,6 +281,8 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // 4K output at 2/3; past that grow it with the pixel count (7680x4320: a 59 MB target failed in it, int3 at
     // +0x2219650; 3440x1440 rendered natively failed there too).
     let heap = |row: usize| 0x6186250 + row + 8 + 2 * 8;
+    // (`hosted`: the runner's own capacities are at these places already.)
+    if !hosted {
     let x_cur = read(heap(0x50), 8)?;
     let mut x_size = u64::from_le_bytes(x_cur[..].try_into().unwrap());
     if let Some(px) = pool_px {
@@ -299,6 +308,7 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     if pool_px.is_none() && read(0x1d488ac, 5) == Some(hex("b890120000")) {
         p.push((0x1d488ac, hex("b890120000"), hex("b8602c0000")));
     }
+    }
     // Series S upscales with FSR4 (type 7, chosen at +0x7e93f0 when capability bit 0x40 is set), which only ships
     // 1920x1080 tables: any other output logs "maxUpscaleSize must be 1920x1080" and divides by zero at +0x28f03e8.
     // Take the title's own upscaler (type 6, what Series X uses) instead.
@@ -308,10 +318,12 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // UI_SIZE is the output size, except on Series S (flag +0xa9438f4) where +0x1de411f takes a fixed 3840x2160 and the
     // HUD came out 1.5x at 2560x1080. Always take the output size (Series X's branch).
     p.push((0x1de411f, hex("490f44c7490f44f6"), hex("4c89f8904c89f690")));
-    let cur_pool = read(0x247ad45, 10)?;
-    let (expected_pool, new_pool) = ui_pools((rx, ry), (uw, uh), pool, &cur_pool);
-    if new_pool != expected_pool {
-        p.push((0x247ad45, expected_pool, new_pool));
+    if !hosted {
+        let cur_pool = read(0x247ad45, 10)?;
+        let (expected_pool, new_pool) = ui_pools((rx, ry), (uw, uh), pool, &cur_pool);
+        if new_pool != expected_pool {
+            p.push((0x247ad45, expected_pool, new_pool));
+        }
     }
     let cave = ui_cave(w, h);
     p.push((CAVE, vec![0xcc; cave.len()], cave));
@@ -781,7 +793,7 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     let mut p = Vec::new();
     if let Some(res) = o.res {
         let ui = hud_k(o).map_or(res, |k| ((res.0 as f64 * k).round() as u32, (res.1 as f64 * k).round() as u32));
-        p.extend(resolution(res, ui, pool_px(o), read).ok_or_else(Vec::new)?);
+        p.extend(resolution(res, ui, pool_px(o), o.hosted, read).ok_or_else(Vec::new)?);
     }
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);
@@ -875,7 +887,7 @@ pub fn plan(o: &Options, read: Read, near: &mut dyn FnMut(usize) -> Option<usize
     let native_render = o.native_render || full_render_scale(read).is_some_and(|p| p.is_empty());
     let o = &Options { native_render, ..o.clone() };
     let hud_at = (hud_k(o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68"))).then(|| near(HUD_MEM)).flatten();
-    let pages_at = (pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000"))).then(|| near(PAGES_MEM)).flatten();
+    let pages_at = (!o.hosted && pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000"))).then(|| near(PAGES_MEM)).flatten();
     let extra = memory_only(o, hud_at, pages_at);
     let left_out = differing(&extra, read);
     let mut patches = patch_list(o, read).map_err(Refused::Differs)?;

@@ -8,7 +8,7 @@ use super::{Arc, Recording, VecDeque, demand};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static SUBMITTING: AtomicUsize = AtomicUsize::new(0);
+pub(super) static SUBMITTING: AtomicUsize = AtomicUsize::new(0);
 
 // 2026-12-15: keep explicit worker layouts, low-thread-count machines and
 // the older timing/prediction experiments independent of this trial.
@@ -58,6 +58,10 @@ pub(super) fn submitting() -> bool {
 
 pub(super) struct Ready {
     pub(super) queue: VecDeque<Arc<Recording>>,
+    /// Translators that watch for an entry instead of sleeping
+    /// ([`super::spin`], 2026-12-22). Each takes this lock and looks at the
+    /// queue once more before it sleeps.
+    pub(super) spinning: usize,
     // 2026-12-16: caller and worker selection counters share this lock.
     pub(super) demand: demand::Stats,
     serve_front: bool,
@@ -67,7 +71,7 @@ pub(super) struct Ready {
 
 impl Ready {
     pub(super) const fn new() -> Self {
-        Self { queue: VecDeque::new(), demand: demand::Stats::new(), serve_front: false, large_picks: 0, urgent_picks: 0 }
+        Self { queue: VecDeque::new(), spinning: 0, demand: demand::Stats::new(), serve_front: false, large_picks: 0, urgent_picks: 0 }
     }
 
     // 2026-12-15: look only at independent entries, never behind a waiter.
@@ -127,6 +131,15 @@ pub(super) fn report() {
     let (large_picks, urgent_picks) = (ready.large_picks, ready.urgent_picks);
     let stats = ready.demand;
     drop(ready);
+    // 2026-12-22: groups sent before the rest was translated, their lists, and
+    // how long before (a group's lead, not time saved in a frame).
+    let [early_groups, early_lists, early_lead_us] = super::send::early_counts();
+    // How often one translator went a step higher for a submission's end.
+    let tail_boosts = super::boost::tail().map(super::boost::TailBoost::grants);
+    // Spins that saw what they waited for and that did not; first and second
+    // places withheld from translating ahead (nothing with either switch off).
+    let spins = super::spin::counts().map(|n| format!("{n:?}"));
+    let shed = super::reserve::adaptive_shed().map(|s| format!("{:?}", s.steps()));
     // Rev 9, 2026-12-16: count real exchanges separately from requested
     // notifications. Neither is an estimate of GPU or CPU time saved.
     if demand::enabled() {
@@ -134,11 +147,15 @@ pub(super) fn report() {
             frame, required = stats.picks, handoffs = stats.handoffs, wake_requests = stats.wakes,
             // 2026-12-16: caller elapsed time, including steals and sleep.
             thin_us = demand::SUBMISSION_US.load(Relaxed),
+            early_groups, early_lists, early_lead_us, tail_boosts, early_picks = stats.early_picks, spins, shed,
             "rev9 translator selections since launch"
         );
         return;
     }
-    tracing::info!(frame, large_picks, urgent_picks, "rev8 translator selections since launch");
+    tracing::info!(
+        frame, large_picks, urgent_picks, early_groups, early_lists, early_lead_us,
+        "rev8 translator selections since launch"
+    );
 }
 
 #[cfg(test)]

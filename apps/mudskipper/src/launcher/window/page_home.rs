@@ -20,7 +20,15 @@
 //!   is and a "Change";
 //! - **the extras**, right above that row (2026-12-21, the owner: "make it
 //!   easily visible ... like the home screen"): a switch each for the Ultimate
-//!   Edition and the Vice City Pack, off until the player says they own it.
+//!   Edition and the Vice City Pack, off until the player says they own it;
+//! - **the picture**, above the extras (2026-12-23, the owner: "have like an easy option or easy
+//!   way to turn on like really nice reflections and quality"): three presets of the profile
+//!   bar as one choice, which of them suits the card, and a step to another one offered by how
+//!   fast the last play ran ([`Look`]);
+//! - **the achievements**, at the extras' right end, above the last session
+//!   and PLAY (2026-12-22, `super::achievements`): how many the NVIDIA engine
+//!   has recorded as complete, their score and share; a click opens their
+//!   page (`page_achievements`).
 //!
 //! Reworked 2026-12-11 (the user: "put the game chosen to bottom; remove
 //! everything is in place ready to play thing, too messy"): the big line of
@@ -40,8 +48,9 @@ use mudskipper_core::i18n::text as t;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK};
 
+use super::achievements::Shown;
 use super::super::choices::Choices;
-use super::kit::{AMBER, BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Ui, with_alpha};
+use super::kit::{AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Ui, mix, with_alpha};
 
 // The numbers of the page's clickable places (`click` gets them back).
 /// Browse for the game, and "Change" once it is chosen.
@@ -52,6 +61,12 @@ const UPDATE: u32 = 2;
 /// The extras' switches (2026-12-21): this and the next, in `OWNED`'s order.
 const EXTRA: u32 = 4;
 const EXTRA_LAST: u32 = EXTRA + 1;
+/// The achievements' card: opens their page (2026-12-22).
+const ACHIEVEMENTS: u32 = 6;
+/// The picture's three choices (2026-12-23): this and the next two, in
+/// `profiles::LOOKS`' order.
+const LOOK: u32 = 7;
+const LOOK_LAST: u32 = LOOK + 2;
 // (2, "Change" on the "Next run" card, went with the card to the left panel
 // on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
 // the line of state, went with that line, 2026-12-11; 10 and 11, the engine
@@ -104,6 +119,14 @@ const ROW_BELOW: i32 = 24;
 /// between the two.
 const EXTRAS_H: i32 = 56;
 const EXTRAS_GAP: i32 = 12;
+/// The picture's card above the extras (2026-12-23), with the same room between.
+const LOOK_H: i32 = 56;
+/// The achievements' card at the extras' right end (2026-12-22): its width.
+/// (Its longest line is Polish's title with "recorded on this PC", 239 of
+/// the 250 its text has; the extras' card needs 592 at the most, French's,
+/// of the 620 this leaves it at the window's own size. Measured in all nine
+/// languages; `home_in_every_language` keeps both.)
+const ACHIEVEMENTS_W: i32 = 316;
 
 /// Everything the page shows, gathered once per paint ([`View::of`]; the
 /// tests make it by hand for every state). (The line of state, its colour
@@ -123,10 +146,69 @@ struct View {
     update: Updater,
     /// The last session, beside the game's row (2026-12-18, `super::session`).
     session: Option<super::session::Session>,
+    /// What that card says under its figures: how the session went and what
+    /// held it back, a line each (2026-12-22, `super::session::recap`).
+    recap: Vec<String>,
     /// The extras the player says they own, and whether the switches can be
     /// used now (not while something runs: a change is not kept then).
     owned: [bool; 2],
     owned_enabled: bool,
+    /// What the achievements' card says (2026-12-22, `super::achievements`).
+    achievements: Shown,
+    /// The picture's card (2026-12-23).
+    look: Look,
+}
+
+/// The picture's card (2026-12-23): one plain choice in place of the many settings behind it.
+/// Its three are presets of the profile bar (`profiles::LOOKS`), so Settings shows the same one
+/// in use, and Undo there takes a click here back.
+#[derive(Clone, Debug, PartialEq)]
+struct Look {
+    /// The one in use; `None` with another profile.
+    chosen: Option<usize>,
+    /// The one for this PC's card, where the card is known.
+    suits: Option<usize>,
+    /// What the one in use is, or what the last play says of it.
+    text: String,
+    /// The last play says it: another one is offered.
+    offered: bool,
+}
+
+impl Look {
+    /// The three, by the names shown.
+    fn names() -> [&'static str; 3] {
+        [t("launcher.settings.tab.performance"), t("menu.choice.balanced"), t("launcher.home.look.best")]
+    }
+
+    /// For the choices `c`, as things are now. Safe in `draw`.
+    fn of(c: &Choices) -> Look {
+        use super::super::recommend;
+        let (chosen, name, changed) = super::profiles::look_in_use(c);
+        let reflections = recommend::ray_reconstruction_suits();
+        let suits = recommend::profile_now().and_then(super::profiles::look_named);
+        Look::told(chosen, &name, changed, reflections, suits, super::session::played())
+    }
+
+    /// `chosen` in use, of the profile `name`, its settings `changed` since or not; whether the
+    /// better two have Ray Reconstruction's `reflections` here; the one that `suits` the card;
+    /// and the last play.
+    fn told(chosen: Option<usize>, name: &str, changed: bool, reflections: bool, suits: Option<usize>, played: Option<super::session::Played>) -> Look {
+        use mudskipper_core::i18n::format as tf;
+        let names = Look::names();
+        let offer = chosen.filter(|_| !changed).and_then(|now| played.and_then(|p| p.offer(now).map(|to| (now, to, p.average))));
+        let text = match (chosen, offer) {
+            (_, Some((now, to, fps))) => {
+                let key = if to < now { "launcher.home.look.lower" } else { "launcher.home.look.higher" };
+                tf(key, &[&format!("{fps:.0}"), &names[to]])
+            }
+            (None, _) => tf("launcher.home.look.own", &[&name]),
+            (Some(now), _) if changed => tf("launcher.setup.picture.kept_changed", &[&names[now]]),
+            (Some(0), _) => t("launcher.home.look.performance_text").to_owned(),
+            (Some(1), _) => t(if reflections { "launcher.home.look.balanced_text" } else { "launcher.setup.preset.balanced" }).to_owned(),
+            (Some(_), _) => t(if reflections { "launcher.home.look.best_text" } else { "launcher.setup.preset.cmac" }).to_owned(),
+        };
+        Look { chosen, suits, text, offered: offer.is_some() }
+    }
 }
 
 /// Where the launcher's own update stands, for the updater under the hero
@@ -171,7 +253,7 @@ impl View {
     /// nothing here takes the window.
     fn of(c: &Choices) -> View {
         View {
-            engine_tag: super::engine_tag(c),
+            engine_tag: super::engine_tag(),
             // 2026-12-17. Keep the requested comparison visible even if
             // the stored frame cap and generation settings differ.
             // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
@@ -181,8 +263,11 @@ impl View {
             theme: c.theme_tune,
             update: Updater::now(),
             session: super::session::last(),
+            recap: super::session::recap::lines(),
             owned: c.owned,
             owned_enabled: !super::BUSY.load(std::sync::atomic::Ordering::Acquire),
+            achievements: super::achievements::shown(),
+            look: Look::of(c),
         }
         .sampled()
     }
@@ -191,7 +276,10 @@ impl View {
     #[cfg(test)]
     fn sampled(self) -> View {
         let session = super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, shown: Some(107.2), low: Some(40.0) };
-        View { session: self.session.or(Some(session)), ..self }
+        // (And a count where the NVIDIA engine plays: no store is read in tests either.)
+        let count = Shown::Counts(mudskipper_menu::achievements::totals(&super::achievements::store()));
+        let achievements = if self.achievements == Shown::NotYet { count } else { self.achievements };
+        View { session: self.session.or(Some(session)), achievements, ..self }
     }
 
     #[cfg(not(test))]
@@ -249,6 +337,8 @@ struct Layout {
     x: i32,
     column_w: i32,
     stack: Stack,
+    /// The picture's card, right above the extras'.
+    look: Rect,
     /// The extras' card, right above the game's row.
     extras: Rect,
     /// The game's row.
@@ -262,8 +352,9 @@ fn layout(area: Rect, row_h: i32) -> Layout {
     let (x, w) = (ax + PAGE_PAD, aw - 2 * PAGE_PAD);
     let row = [x, ay + ah - ROW_BELOW - row_h, w, row_h];
     let extras = [x, row[1] - EXTRAS_GAP - EXTRAS_H, w, EXTRAS_H];
-    let room = extras[1] - ROW_ABOVE - ay;
-    Layout { x, column_w: w, stack: stack(ay, room), extras, row }
+    let look = [x, extras[1] - EXTRAS_GAP - LOOK_H, w, LOOK_H];
+    let room = look[1] - ROW_ABOVE - ay;
+    Layout { x, column_w: w, stack: stack(ay, room), look, extras, row }
 }
 
 #[cfg(test)]
@@ -273,6 +364,8 @@ thread_local! {
     /// Single lines that did not fit their place in this thread's paints
     /// ([`line`]): a test in every language keeps it empty.
     static CUT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Where this thread's last paint drew the achievements' card, if it did.
+    static ACHIEVEMENTS_AT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
 }
 
 /// One line of text in `at`, cut with "..." where it does not fit. (The
@@ -305,21 +398,56 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) {
     let w = area[2] - 2 * PAGE_PAD;
     // (Beside the last session's card, two lines high, 2026-12-18.)
     let with_session = v.game.is_some() && v.session.is_some();
-    let row_h = if with_session { SESSION_H } else { step_height(ui, w, v.game.is_some()) };
+    // (Taller by what it says under its figures, 2026-12-22.)
+    let row_h = if with_session { SESSION_H + recap_height(ui, session_room(w), &v.recap) } else { step_height(ui, w, v.game.is_some()) };
     let l = layout(area, row_h);
 
     hero(ui, l.x, l.column_w, &l.stack, v);
     updater(ui, l.x + l.column_w / 2, l.stack.update, &v.update);
-    extras(ui, l.extras, v);
+    look(ui, l.look, v);
+    // (The achievements' card at their right end, 2026-12-22.)
+    let (owned, card) = beside_extras(l.extras, extras_least(ui));
+    extras(ui, owned, v);
+    #[cfg(test)]
+    ACHIEVEMENTS_AT.set(card);
+    if let Some(card) = card {
+        achievements(ui, card, v.achievements);
+    }
     match (&v.session, with_session) {
         (Some(session), true) => {
             let [x, y, w, h] = l.row;
             let session_w = (w * 9 / 20).min(SESSION_W);
             step(ui, [x, y, w - session_w - 12, h], v);
-            last_session(ui, [x + w - session_w, y, session_w, h], session);
+            last_session(ui, [x + w - session_w, y, session_w, h], session, &v.recap);
         }
         _ => step(ui, l.row, v),
     }
+}
+
+/// The graphics preset's card in `at` (2026-12-23, [`Look`]): its name, the preset recommended
+/// for the card beside it, and under them what the one in use sets or what the last play says of
+/// it; the three on the right. A click takes the preset, as the profile bar's in Settings does.
+/// (It was "Picture and speed" for a day; the owner: "people might think that's the settings for
+/// everything, make it clearer".)
+fn look(ui: &mut Ui, at: Rect, v: &View) {
+    let [x, y, w, h] = at;
+    let offered = v.look.offered;
+    ui.c.round_argb(at, RADIUS, if offered { with_alpha(ROSE, 0.09) } else { 0x08ffffff });
+    ui.c.stroke_round_argb(at, RADIUS, 1.0, if offered { with_alpha(ROSE, 0.42) } else { 0x14ffffff });
+    ui.icon(Icon::Screen, [x + 16, y, 22, h], 14, ROSE);
+    let names = Look::names();
+    let choices_w = ui.segmented_w(&names).max(330);
+    let choices = [x + w - 12 - choices_w, y + (h - CHOICE_H) / 2, choices_w, CHOICE_H];
+    ui.segmented(choices, &names, v.look.chosen.unwrap_or(names.len()), v.owned_enabled, |n| super::kit::Hit::Page(LOOK + n as u32));
+    let (left, room) = (x + 50, choices[0] - 16 - x - 50);
+    let title = t("launcher.setup.picture.title");
+    let title_w = ui.c.text_width(title, 13, 600);
+    line(ui, title, [left, y + 8, title_w + 2, 20], 13, 600, INK, LINE);
+    if let Some(suits) = v.look.suits {
+        let beside = mudskipper_core::i18n::format("launcher.home.look.for_card", &[&names[suits]]);
+        line(ui, &beside, [left + title_w + 10, y + 9, room - title_w - 10, 20], 12, 400, FAINT, LINE);
+    }
+    line(ui, &v.look.text, [left, y + 28, room, 20], 12, 400, if offered { INK } else { DIM }, LINE);
 }
 
 /// The game's paid extras in `at` (2026-12-21): what the card is for on the
@@ -344,14 +472,86 @@ fn extras(ui: &mut Ui, at: Rect, v: &View) {
     line(ui, t("launcher.home.owned.sub"), [left, y + 28, room, 20], 12, 400, DIM, LINE);
 }
 
+/// The least width the extras' card needs, as [`extras`] lays it out: its
+/// two lines on the left, each name with its switch on the right.
+fn extras_least(ui: &Ui) -> i32 {
+    let words = ui.c.text_width(t("launcher.home.owned.title"), 13, 600).max(ui.c.text_width(t("launcher.home.owned.sub"), 12, 400));
+    let names: i32 = [t("launcher.home.owned.ultimate"), t("launcher.home.owned.vice_city")].iter().map(|name| 30 + ui.c.text_width(name, 13, 600) + 12 + SWITCH_W).sum();
+    50 + words + names + 18
+}
+
+/// Where the extras' card and the achievements' stand in the extras' place
+/// `band` (2026-12-22): the achievements at its right end, [`ACHIEVEMENTS_W`]
+/// wide, above the last session and PLAY, where the extras keep the `least`
+/// they need (at the window's own size, in every language); else the extras
+/// alone, as before.
+fn beside_extras(band: Rect, least: i32) -> (Rect, Option<Rect>) {
+    let [x, y, w, h] = band;
+    let rest = w - EXTRAS_GAP - ACHIEVEMENTS_W;
+    if rest < least {
+        return (band, None);
+    }
+    ([x, y, rest, h], Some([x + rest + EXTRAS_GAP, y, ACHIEVEMENTS_W, h]))
+}
+
+/// The achievements' card in `at` (2026-12-22, the owner, on LARP More
+/// Better's summary beside its Play: "a Mudskipper-style start-screen
+/// summary"; `super::achievements` reads and says what there is). The crown's
+/// badge as far as they have come; the title with "recorded on this PC"
+/// beside it: this PC's record, not all the player has earned; under it how
+/// many of the game's are complete, their score and share. With nothing
+/// recorded, or on the AMD engine (which records none), one quiet line says
+/// so. A click opens their page.
+fn achievements(ui: &mut Ui, at: Rect, shown: Shown) {
+    use mudskipper_menu::badge::Kind;
+    let [x, y, w, h] = at;
+    let over = ui.hit(at, ACHIEVEMENTS);
+    ui.c.round_argb(at, RADIUS, mix(0x08ffffff, 0x1cffffff, over));
+    ui.c.stroke_round_argb(at, RADIUS, 1.0, mix(0x14ffffff, with_alpha(ROSE_BRIGHT, 0.75), over));
+    let kind = if let Shown::Counts(sums) = &shown { super::page_achievements::crown_of(sums) } else { Kind::Locked };
+    super::page_achievements::badge(ui, kind, [x + 10, y + (h - 34) / 2, 34, 34]);
+    let counted = matches!(shown, Shown::Counts(_));
+    let (left, room) = (x + 50, w - 50 - 16);
+    let title = t("launcher.home.achievements.title");
+    let title_w = ui.c.text_width(title, 13, 600);
+    line(ui, title, [left, y + 8, title_w + 2, 20], 13, 600, INK, LINE);
+    let (beside, under) = shown.words();
+    if let Some(beside) = beside {
+        line(ui, beside, [left + title_w + 10, y + 9, room - title_w - 10, 20], 12, 400, FAINT, LINE);
+    }
+    // The way in, at the second line's end: its word where there is room.
+    let (size, ink) = if counted { (13, INK) } else { (12, DIM) };
+    let under_w = ui.c.text_width(&under, size, 400);
+    let lit = mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, over) & 0x00ff_ffff;
+    let end = x + w - 12;
+    ui.icon(Icon::Right, [end - 14, y + 28, 14, 20], 9, lit);
+    let open = t("launcher.home.achievements.open");
+    let open_w = ui.c.text_width(open, 12, 600);
+    if left + under_w + 12 + open_w + 18 <= end {
+        line(ui, open, [end - 18 - open_w, y + 28, open_w + 2, 20], 12, 600, lit, LINE);
+    }
+    line(ui, &under, [left, y + 28, end - 20 - left, 20], size, 400, ink, LINE);
+}
 /// The last session's card's height and its widest (2026-12-18).
 const SESSION_H: i32 = 64;
 const SESSION_W: i32 = 480;
 
+/// The width the card's lines have, in a game's row `w` wide.
+fn session_room(w: i32) -> i32 {
+    (w * 9 / 20).min(SESSION_W) - 50 - 16
+}
+
+/// The height the card grows by for what it says under its figures
+/// (2026-12-22): each line wrapped in `room`, 2 above it.
+fn recap_height(ui: &Ui, room: i32, recap: &[String]) -> i32 {
+    recap.iter().map(|l| 2 + ui.c.text_height(l, room, 13, 400)).sum()
+}
+
 /// The last session (2026-12-18, `super::session`): when it began, then how
 /// long it ran, its average frame rate and its slowest 5%, as the engine
-/// logged them.
-fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session) {
+/// logged them. Under them, `recap`: how it went and what held it back,
+/// whole sentences, wrapped rather than cut (2026-12-22).
+fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session, recap: &[String]) {
     use mudskipper_core::i18n::format as tf;
     let [x, y, w, h] = at;
     ui.c.round_argb(at, RADIUS, 0x08ffffff);
@@ -389,6 +589,12 @@ fn last_session(ui: &mut Ui, at: Rect, s: &super::session::Session) {
     }
     let stats_w = ui.c.text_width(&stats, 13, 400);
     line(ui, &stats, [left, y + 33, stats_w.min(room) + 2, 20], 13, 400, INK, LINE);
+    let mut top = y + 53;
+    for l in recap {
+        let text_h = ui.c.text_height(l, room, 13, 400);
+        ui.c.text(l, [left, top + 2, room, text_h], 13, 400, SUBTEXT, DT_WORDBREAK);
+        top += 2 + text_h;
+    }
 }
 
 /// The hero, in the middle of the column from `x`, `w` wide: the logo over
@@ -605,6 +811,9 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     match id {
         BROWSE => super::browse(window),
         UPDATE => super::update_pressed(window),
+        ACHIEVEMENTS => super::switch_page(window, super::Page::Achievements),
+        // (Refused while something runs, as in Settings.)
+        LOOK..=LOOK_LAST => super::profiles::act(window, super::profiles::Action::Pick(super::profiles::LOOKS[(id - LOOK) as usize])),
         EXTRA | EXTRA_LAST => {
             if super::BUSY.load(std::sync::atomic::Ordering::Acquire) {
                 return;
@@ -804,11 +1013,32 @@ mod tests {
         assert!(has(tables, BROWSE), "{name}");
         // (The extras' switches, 2026-12-21: there in every state but while something runs.)
         assert!((0..2).all(|n| has(tables, EXTRA + n) == v.owned_enabled), "{name}: the extras");
+        // (The picture's choices, 2026-12-23: every one but the one in use, while nothing runs.)
+        for n in 0..3 {
+            assert_eq!(has(tables, LOOK + n), v.owned_enabled && v.look.chosen != Some(n as usize), "{name}: the picture's choice {n}");
+        }
         let browse = regions.iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at[1]).unwrap_or_default();
         for r in regions.iter().filter(|r| r.hit != Hit::Page(BROWSE)) {
             assert!(r.at[1] + r.at[3] <= browse, "{name}: {r:?} stands below the game's row");
         }
         assert!(cut.is_empty(), "{name}: text cut: {cut:?}");
+        // The achievements' card (2026-12-22): there at the window's own
+        // size in every state (the words and switches of the extras keep
+        // their room beside it), inside the page, above the game's row and
+        // over none of the page's other clickable places; all of it opens
+        // their page.
+        let card = ACHIEVEMENTS_AT.take();
+        assert!(card.is_some() || area != AREA, "{name}: no achievements' card");
+        if let Some(card) = card {
+            assert_eq!(meet(card, area), Some(card), "{name}: the achievements' card lies outside the page");
+            assert!(card[1] + card[3] <= browse, "{name}: the achievements' card stands below the game's row");
+            assert_eq!(card[0] + card[2], area[0] + area[2] - PAGE_PAD, "{name}: at the right end");
+            for r in regions {
+                let own = r.hit == Hit::Page(ACHIEVEMENTS);
+                assert_eq!(meet(r.at, card), own.then_some(card), "{name}: {r:?} under the achievements' card");
+            }
+            assert!(has(tables, ACHIEVEMENTS), "{name}: the card opens their page");
+        }
     }
 
     /// Every state the page has, on every kind of card: named, and as a
@@ -822,6 +1052,13 @@ mod tests {
             all.push((format!("{card}-choose"), view(maker, false)));
             // The last session beside the game (2026-12-18).
             let session = super::super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, shown: Some(107.2), low: Some(40.0) };
+            // And every line it can say under its figures (2026-12-22).
+            let recap = vec![
+                mudskipper_core::i18n::format("launcher.home.session.hitches", &[&147]),
+                t("launcher.home.session.limit_card").to_owned(),
+                t("launcher.home.session.ended_badly").to_owned(),
+            ];
+            all.push((format!("{card}-recap"), View { session: Some(session.clone()), recap, ..view(maker, true) }));
             all.push((format!("{card}-session"), View { session: Some(session), ..view(maker, true) }));
             // (The Series S's own state, the longest "Next run", went with
             // the card to the left panel, 2026-12-11.)
@@ -829,6 +1066,34 @@ mod tests {
         // The extras on, and while something runs (2026-12-21).
         all.push(("extras-on".into(), View { owned: [true, true], ..view(Maker::NvidiaRtx, true) }));
         all.push(("extras-running".into(), View { owned: [true, false], owned_enabled: false, ..view(Maker::NvidiaRtx, true) }));
+        // The picture's card in each of its states (2026-12-23): each choice in use, changed, with
+        // and without the reflections; another profile, its name as long as it may be; and each
+        // offer of the last play. For the card as long a name as there is.
+        let played = |look, average| Some(super::super::session::Played { look, average, low: Some(average * 0.7), card: true });
+        for (name, look) in [
+            ("performance", Look::told(Some(0), "", false, true, Some(2), None)),
+            ("balanced", Look::told(Some(1), "", false, true, Some(1), None)),
+            ("best", Look::told(Some(2), "", false, true, Some(2), None)),
+            ("balanced-plain", Look::told(Some(1), "", false, false, Some(2), None)),
+            ("best-plain", Look::told(Some(2), "", false, false, Some(2), None)),
+            ("changed", Look::told(Some(2), "", true, true, Some(1), played(2, 27.0))),
+            ("own", Look::told(None, "My evening settings for the rain", false, true, Some(1), None)),
+            ("slow", Look::told(Some(2), "", false, true, Some(1), played(2, 27.0))),
+            ("slower", Look::told(Some(1), "", false, true, Some(1), played(1, 27.0))),
+            ("room", Look::told(Some(1), "", false, true, Some(1), played(1, 144.0))),
+        ] {
+            assert_eq!(look.offered, matches!(name, "slow" | "slower" | "room"), "{name}");
+            all.push((format!("look-{name}"), View { look, ..view(Maker::NvidiaRtx, true) }));
+        }
+        // The achievements' card in each of its states (2026-12-22): nothing
+        // recorded, not looked yet, one, and the widest count the engine's
+        // store can hold. (The cards above show a usual count,
+        // `View::sampled`.)
+        let sums = |complete, score| mudskipper_menu::achievements::Totals { complete, total: 54, started: 0, score, score_total: 1000 };
+        let (wide, one) = (sums(54, 1000), sums(1, 10));
+        for (name, achievements) in [("none", Shown::Nothing), ("not-yet", Shown::NotYet), ("one", Shown::Counts(one)), ("widest", Shown::Counts(wide))] {
+            all.push((format!("achievements-{name}"), View { achievements, ..view(Maker::NvidiaRtx, true) }));
+        }
         // The updater in each of its states (2026-12-18).
         for (name, update) in [
             ("idle", Updater::Idle),
@@ -874,7 +1139,8 @@ mod tests {
             assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - ROW_BELOW, row_h), "{l:?}: at the page's bottom");
             assert_eq!(row_w, AREA[2] - 2 * PAGE_PAD, "{l:?}: the whole width");
             assert_eq!(l.extras, [row_x, row_y - EXTRAS_GAP - EXTRAS_H, row_w, EXTRAS_H], "{l:?}: the extras between");
-            assert!(l.stack.end + ROW_ABOVE <= l.extras[1], "{l:?}: the column above them");
+            assert_eq!(l.look, [row_x, l.extras[1] - EXTRAS_GAP - LOOK_H, row_w, LOOK_H], "{l:?}: the picture above those");
+            assert!(l.stack.end + ROW_ABOVE <= l.look[1], "{l:?}: the column above them");
             assert!(l.stack.top >= AREA[1] + 4, "{l:?}");
             // The column is the page's width: the logo in the page's middle.
             assert_eq!((l.x, l.column_w), (row_x, row_w), "{l:?}: centred");
@@ -884,7 +1150,7 @@ mod tests {
         // the room above the row.
         let roomy = layout(AREA, DONE_H);
         assert_eq!(roomy.stack.side, LOGO_MOST);
-        let room = roomy.extras[1] - ROW_ABOVE - AREA[1];
+        let room = roomy.look[1] - ROW_ABOVE - AREA[1];
         assert_eq!(roomy.stack.top - AREA[1], AREA[1] + room - roomy.stack.end, "in the middle, up and down");
         // The lines follow each other, none over another.
         for s in [roomy.stack, layout(AREA, 80).stack, stack(0, 400)] {
@@ -893,6 +1159,30 @@ mod tests {
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
         assert_eq!(stack(0, 100).side, LOGO_LEAST, "never smaller than its least");
+    }
+
+    /// The achievements' card stands at the extras' right end, as high as
+    /// they are, where they keep the width they need; else they stand alone
+    /// (2026-12-22). And the card has a count on every card.
+    #[test]
+    fn the_achievements_stand_beside_the_extras_where_there_is_room() {
+        let band = layout(AREA, DONE_H).extras;
+        let (owned, card) = beside_extras(band, 500);
+        let card = card.expect("room at the window's own size");
+        assert_eq!(card, [band[0] + band[2] - ACHIEVEMENTS_W, band[1], ACHIEVEMENTS_W, band[3]], "the right end, as high");
+        assert_eq!(owned, [band[0], band[1], band[2] - ACHIEVEMENTS_W - EXTRAS_GAP, band[3]], "the rest, a gap between");
+        // Above PLAY: the card's right half is over the button (the bottom bar's, `shell::play_at`).
+        let play = super::super::shell::play_at();
+        assert!(card[0] + card[2] / 2 >= play[0] && card[0] + card[2] <= play[0] + play[2], "{card:?} {play:?}");
+        // To the unit: enough is enough, one less is not.
+        assert_eq!(beside_extras(band, owned[2]), (owned, Some(card)));
+        assert_eq!(beside_extras(band, owned[2] + 1), (band, None));
+        assert_eq!(beside_extras([0, 0, ACHIEVEMENTS_W, 56], 1), ([0, 0, ACHIEVEMENTS_W, 56], None));
+
+        let tally = |v: &View| matches!(v.achievements, Shown::Counts(_));
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            assert!(tally(&view(maker, true)), "one engine, one count: {maker:?}");
+        }
     }
 
     /// Every state on every card, drawn: the pictures `home-...` (with
@@ -912,6 +1202,32 @@ mod tests {
         picture("home-hover-browse", Some(BROWSE), AREA, Of::View(&v));
     }
 
+    /// What the last session's card says under its figures (2026-12-22): the
+    /// card grows by its lines and the game's row with it, so "Change", in
+    /// the row's middle, stands higher by half of what they take; and the
+    /// column above keeps its room.
+    #[test]
+    fn the_session_card_grows_by_what_it_says() {
+        let change = |name: &str, v: &View| {
+            let (tables, cut) = picture(name, None, AREA, Of::View(v));
+            check(name, AREA, v, &tables, &cut);
+            let at = tables.regions().iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at);
+            at.expect("Change")
+        };
+        let (_, said) = states().into_iter().find(|(name, _)| name == "nv-recap").expect("the state");
+        assert_eq!(said.recap.len(), 3, "every line it has");
+        let quiet = View { recap: Vec::new(), ..view(Maker::NvidiaRtx, true) };
+        let (short, tall) = (change("home-recap-none", &quiet), change("home-recap-all", &said));
+        // (Three lines of 13 and the 2 above each, at the least.)
+        assert!(short[1] - tall[1] >= 3 * (2 + 13) / 2, "{short:?} {tall:?}");
+        assert_eq!((short[0], short[2], short[3]), (tall[0], tall[2], tall[3]), "moved up alone");
+        // Every line there (three of 22): the logo still at its largest. Every line wrapped once
+        // (six): smaller, since the picture's card (2026-12-23), and the column clear of it.
+        assert_eq!(layout(AREA, SESSION_H + 3 * 22).stack.side, LOGO_MOST);
+        let l = layout(AREA, SESSION_H + 6 * 22);
+        assert!(l.stack.side >= LOGO_LEAST && l.stack.end + ROW_ABOVE <= l.look[1], "{l:?}");
+    }
+
     /// The page as the window draws it, through `draw` and the samples the
     /// window's own pictures use.
     #[test]
@@ -921,7 +1237,7 @@ mod tests {
         // removed), and "Next run" with its way to Settings is the left
         // panel's since the same day: Home's only place is Browse.
         // (And the updater's button since 2026-12-18.)
-        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST)));
+        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST | ACHIEVEMENTS | LOOK..=LOOK_LAST)));
         for n in 0..=3 {
             sample(n);
             let (tables, _) = picture(&format!("home-sample-{n}"), None, AREA, Of::Choices(&amd));

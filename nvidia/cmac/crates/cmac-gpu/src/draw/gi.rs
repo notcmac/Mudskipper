@@ -29,6 +29,7 @@ fn placed_words<'a>(state: &'a State, p: &Placed, base: u32, compute: bool) -> O
     }
     let slice = match p.source {
         Source::Own(first) => state.scratch.words.get(first..)?,
+        Source::Kept(n) => state.own_tables.words(n),
         Source::Table(at) => {
             let built = state.built_ref_opt(compute, at)?;
             if !built.made || (built.chunk, built.offset, built.words.len()) != (p.chunk, p.offset, p.len) {

@@ -12,6 +12,10 @@
 //! `super::painted`), off the present; a picture painted for a place whose panel was taken away
 //! since is not shown (`super::put_since`). Where the thread cannot start or a panel cannot be
 //! painted, the grid draws it as before.
+//!
+//! 2026-12-22: F3's medium panel and the FPS counter come as figures and are painted as a card
+//! by `super::card`, on this same thread ([`submit_card`]); the rows' painter here is as it was,
+//! for the other panels and for the F3 panel where it still comes as rows.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -38,11 +42,19 @@ pub(super) fn epoch(place: Place) -> u64 {
     EPOCH[place as usize].load(Ordering::Acquire)
 }
 
+/// What a job paints: a panel's rows, or F3's performance card from its figures
+/// (`super::card`, 2026-12-22).
+#[derive(Clone)]
+enum What {
+    Panel(Panel),
+    Card(Box<super::card::Card>),
+}
+
 /// A panel to paint, for the output it was asked for.
 struct Job {
     place: Place,
     epoch: u64,
-    panel: Panel,
+    what: What,
     output: (u32, u32),
 }
 
@@ -70,15 +82,28 @@ fn painter() -> Option<&'static Mutex<Sender<Job>>> {
 /// Has `panel` painted for `place` and shown there; gives it back where there is no painting
 /// thread (the grid then draws it).
 pub(super) fn submit(place: Place, panel: Panel) -> Result<(), Panel> {
-    send(place, epoch(place), panel)
+    send(place, epoch(place), What::Panel(panel)).map_err(|what| match what {
+        What::Panel(panel) => panel,
+        // (What comes back is what was sent.)
+        What::Card(_) => Panel { columns: 0, rows: Vec::new() },
+    })
 }
 
-fn send(place: Place, epoch: u64, panel: Panel) -> Result<(), Panel> {
+/// Has F3's performance card painted from `card`'s figures and shown at `place`; gives it back
+/// where there is no painting thread (the sampler then shows the grid's panel as before).
+pub(super) fn submit_card(place: Place, card: super::card::Card) -> Result<(), super::card::Card> {
+    send(place, epoch(place), What::Card(Box::new(card))).map_err(|what| match what {
+        What::Card(card) => *card,
+        What::Panel(_) => super::card::Card::default(),
+    })
+}
+
+fn send(place: Place, epoch: u64, what: What) -> Result<(), What> {
     let Some(to) = painter() else {
-        return Err(panel);
+        return Err(what);
     };
-    let job = Job { place, epoch, panel, output: output() };
-    to.lock().unwrap_or_else(|e| e.into_inner()).send(job).map_err(|e| e.0.panel)
+    let job = Job { place, epoch, what, output: output() };
+    to.lock().unwrap_or_else(|e| e.into_inner()).send(job).map_err(|e| e.0.what)
 }
 
 fn paint_loop(from: Receiver<Job>) {
@@ -92,10 +117,31 @@ fn paint_loop(from: Receiver<Job>) {
             newest[place] = Some(more);
         }
         for job in newest.into_iter().flatten() {
-            let Job { place, epoch, panel, output } = job;
-            let content = match paint(&panel, place, output.1) {
-                Some(picture) => Content::Painted(shows(place, epoch, panel, output, Arc::new(picture))),
-                None => Content::Panel(panel),
+            let Job { place, epoch, mut what, output } = job;
+            if let What::Card(card) = &mut what {
+                let installed = card.ram.map_or(0, |ram| ram.1);
+                if let Some(large) = card.large.as_mut().filter(|large| large.names.is_none()) {
+                    large.names = super::specs::names(installed);
+                }
+            }
+            // (The graph's line is left to the card where it can draw it at every present.)
+            let (picture, line) = match &what {
+                What::Panel(panel) => (paint(panel, place, output.1), None),
+                What::Card(card) => {
+                    let (picture, line) = super::card::paint_for(card, output.1, super::stage::possible());
+                    (Some(picture), line)
+                }
+            };
+            let content = match (picture, what) {
+                (Some(picture), what) => {
+                    let painter = shows(place, epoch, what, output, picture);
+                    match line {
+                        Some(line) => Content::Lined(painter, line),
+                        None => Content::Painted(painter),
+                    }
+                }
+                (None, What::Panel(panel)) => Content::Panel(panel),
+                (None, What::Card(_)) => continue,
             };
             super::put_since(place, epoch, content);
         }
@@ -111,21 +157,23 @@ const PAUSE: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// The overlay's painter giving `picture`, painted for an output `painted_for`; for another, it
 /// has the panel painted again for it (once) and gives nothing until then.
-fn shows(
-    place: Place,
-    epoch: u64,
-    panel: Panel,
-    painted_for: (u32, u32),
-    picture: Arc<(u32, u32, Vec<[u8; 4]>)>,
-) -> super::Painter {
+///
+/// 2026-12-22: the present that draws the picture takes the pixels themselves. It was given a
+/// copy made there and then, at each new picture, on the thread that presents; the copy is made
+/// here now, by the painting thread, and kept for a present that asks again (the output's format
+/// changed, so the place is drawn anew), which is rare.
+fn shows(place: Place, epoch: u64, what: What, painted_for: (u32, u32), picture: (u32, u32, Vec<[u8; 4]>)) -> super::Painter {
     let asked = AtomicBool::new(false);
+    let (wide, high, kept) = picture;
+    let first = Mutex::new(Some(kept.clone()));
     Arc::new(move |w, h| {
         OUTPUT.store((u64::from(w) << 32) | u64::from(h), Ordering::Relaxed);
         if (w, h) == painted_for {
-            return Some((picture.0, picture.1, picture.2.clone()));
+            let taken = first.lock().unwrap_or_else(|e| e.into_inner()).take();
+            return Some((wide, high, taken.unwrap_or_else(|| kept.clone())));
         }
         if !asked.swap(true, Ordering::AcqRel) {
-            let _ = send(place, epoch, panel.clone());
+            let _ = send(place, epoch, what.clone());
         }
         None
     })
@@ -137,6 +185,12 @@ const REF_H: f32 = 1080.0;
 /// takes up a decnt chunk of screen, and make the pipeline one slightly smaller too ... same with
 /// the system specs one"): F3's panel, the pipelines' bar and F5's specs.
 const SMALLER: f32 = 0.85;
+
+/// Reference pixels to the output's, for an output `height` high: the panels' own size, a little
+/// smaller ([`SMALLER`]), times the menu's panel scale. (`pub(super)`: the card's, `super::card`.)
+pub(super) fn scale(height: u32) -> f32 {
+    (height as f32 / REF_H).max(0.75) * SMALLER * super::panels::scale()
+}
 /// Between the card's sides and its text.
 const PAD: f32 = 16.0;
 /// The rose-to-orange stripe along the card's top, and the room under it.
@@ -154,7 +208,7 @@ fn least(place: Place) -> f32 {
     match place {
         Place::Corner => 292.0,
         Place::Right => 330.0,
-        Place::Top | Place::Middle | Place::Alert => 400.0,
+        Place::Top | Place::Middle | Place::Alert | Place::Achievement => 400.0,
     }
 }
 
@@ -290,7 +344,7 @@ fn paint(panel: &Panel, place: Place, height: u32) -> Option<(u32, u32, Vec<[u8;
     if panel.rows.is_empty() {
         return None;
     }
-    let k = (height as f32 / REF_H).max(0.75) * SMALLER * super::panels::scale();
+    let k = scale(height);
     let width = panel.rows.iter().map(|r| needs(panel, r, k)).fold(least(place) * k, f32::max);
     let tall = (TOP + BOTTOM) * k + panel.rows.iter().map(|r| row_height(&r.band) * k).sum::<f32>();
     let (w, h) = (width.ceil() as u32, tall.ceil() as u32);
@@ -343,8 +397,9 @@ const ORANGE: [u8; 3] = [255, 154, 82];
 const LINE: [u8; 3] = [132, 96, 156];
 
 /// A box `(x0, y0, x1, y1)` of `rgb` at `alpha` over what is there, its edges' pixels covered
-/// in part.
-fn fill(c: &mut Canvas, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: [u8; 3], alpha: f32) {
+/// in part. (`pub(super)`, as the shapes below it, since 2026-12-22: the card draws with them,
+/// `super::card`.)
+pub(super) fn fill(c: &mut Canvas, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: [u8; 3], alpha: f32) {
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -359,7 +414,7 @@ fn fill(c: &mut Canvas, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: [u8; 3], al
 
 /// How far `(x, y)` is outside a box `(x0, y0, x1, y1)` with corners rounded by `r` (less than 0
 /// inside).
-fn outside((x, y): (f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32), r: f32) -> f32 {
+pub(super) fn outside((x, y): (f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32), r: f32) -> f32 {
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
     let (qx, qy) = ((x - cx).abs() - hx, (y - cy).abs() - hy);
@@ -367,7 +422,7 @@ fn outside((x, y): (f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32), r: f32) -
 }
 
 /// A box with rounded corners of `rgb` at `alpha` over what is there.
-fn round_fill(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, rgb: [u8; 3], alpha: f32) {
+pub(super) fn round_fill(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, rgb: [u8; 3], alpha: f32) {
     let r = r.min((b.2 - b.0) / 2.0).min((b.3 - b.1) / 2.0).max(0.0);
     for y in b.1.floor() as i32..b.3.ceil() as i32 {
         for x in b.0.floor() as i32..b.2.ceil() as i32 {
@@ -380,8 +435,9 @@ fn round_fill(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, rgb: [u8; 3], alp
 }
 
 /// The frames' graph in `area`: a slim bar a frame, the newest at the right, on a faint
-/// baseline; a hitch in its own colour.
-fn graph(c: &mut Canvas, bars: &[(u8, Tone)], (x0, y0, x1, y1): (f32, f32, f32, f32), k: f32) {
+/// baseline; a hitch in its own colour. (Since 2026-12-22 the card's graph of the last minute's
+/// seconds too, `super::card`, where a line took the frames' place.)
+pub(super) fn graph(c: &mut Canvas, bars: &[(u8, Tone)], (x0, y0, x1, y1): (f32, f32, f32, f32), k: f32) {
     fill(c, (x0, y1 - k.max(1.0), x1, y1), WHITE, 0.14);
     if bars.is_empty() {
         return;
@@ -462,10 +518,16 @@ fn card_colours() -> [[f32; 3]; 4] {
 /// fine light line round it and the rose-to-orange stripe along its top. Also under the small
 /// panel (`super::painted`).
 pub(super) fn card_under(px: &mut [u8], w: u32, h: u32, k: f32) {
+    card_under_round(px, w, h, k, RADIUS);
+}
+
+/// [`card_under`] with corners rounded by `radius` (reference pixels): F3's performance card is
+/// rounder than the other panels (2026-12-22).
+pub(super) fn card_under_round(px: &mut [u8], w: u32, h: u32, k: f32, radius: f32) {
     let corners = card_colours();
     let solid = (0.3 + 0.7 * super::panels::opacity()).clamp(0.0, 1.0);
     let b = (0.0, 0.0, w as f32, h as f32);
-    let r = (RADIUS * k).max(2.0).min(h as f32 / 2.0);
+    let r = (radius * k).max(2.0).min(h as f32 / 2.0);
     let stripe = (STRIPE * k).max(2.0);
     let span = |v: u32| (v.max(2) - 1) as f32;
     for y in 0..h {
@@ -508,7 +570,7 @@ pub(super) fn card_under(px: &mut [u8], w: u32, h: u32, k: f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn span(column: u16, text: &str, tone: Tone) -> Span {
@@ -598,56 +660,119 @@ mod tests {
         assert_eq!(tidy("  60 fps     16.7 ms "), "60 fps  16.7 ms");
     }
 
+    /// The present that draws a picture is given its pixels, and one that asks again the same
+    /// (2026-12-22: the first takes them, the next a copy of those kept).
+    #[test]
+    fn a_picture_is_given_to_every_present_that_asks() {
+        let picture = (2u32, 1u32, vec![[1u8, 2, 3, 255], [4, 5, 6, 128]]);
+        let painter = shows(Place::Corner, epoch(Place::Corner), What::Panel(performance()), (1920, 1080), picture.clone());
+        assert_eq!(painter(1920, 1080), Some(picture.clone()));
+        assert_eq!(painter(1920, 1080), Some(picture.clone()));
+        assert_eq!(painter(1920, 1080), Some(picture));
+    }
+
+    /// `pictures` side by side over a busy picture (a gradient with stripes), as a 24-bit BMP
+    /// at `path`.
+    pub(in crate::overlay) fn write_over_stripes(path: &std::path::Path, pictures: &[(u32, u32, Vec<[u8; 4]>)]) {
+        let gap = 20u32;
+        let bw = gap + pictures.iter().map(|p| p.0 + gap).sum::<u32>();
+        let bh = pictures.iter().map(|p| p.1).max().unwrap_or(0) + 2 * gap;
+        let mut out = vec![[0u8; 3]; (bw * bh) as usize];
+        for y in 0..bh {
+            for x in 0..bw {
+                let v = ((x * 255 / bw) as u8, (y * 255 / bh) as u8, if (x / 24 + y / 24) % 2 == 0 { 170 } else { 90 });
+                out[(y * bw + x) as usize] = [v.0, v.1, v.2];
+            }
+        }
+        let mut left = gap;
+        for (w, h, px) in pictures {
+            for y in 0..*h {
+                for x in 0..*w {
+                    let [r, g, b, a] = px[(y * w + x) as usize];
+                    let d = &mut out[((y + gap) * bw + x + left) as usize];
+                    let mix = |o: u8, c: u8| ((u32::from(c) * u32::from(a) + u32::from(o) * (255 - u32::from(a))) / 255) as u8;
+                    *d = [mix(d[0], r), mix(d[1], g), mix(d[2], b)];
+                }
+            }
+            left += w + gap;
+        }
+        // Rows bottom up.
+        let row = (bw * 3).next_multiple_of(4);
+        let size = 54 + row * bh;
+        let mut bmp = Vec::with_capacity(size as usize);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&size.to_le_bytes());
+        bmp.extend_from_slice(&[0, 0, 0, 0]);
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&(bw as i32).to_le_bytes());
+        bmp.extend_from_slice(&(bh as i32).to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&24u16.to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 24]);
+        for y in (0..bh).rev() {
+            for x in 0..bw {
+                let [r, g, b] = out[(y * bw + x) as usize];
+                bmp.extend_from_slice(&[b, g, r]);
+            }
+            bmp.resize(bmp.len() + (row - bw * 3) as usize, 0);
+        }
+        std::fs::write(path, bmp).expect("written");
+    }
+
     /// The panels over a picture, as BMP files where `CMAC_PANEL_PICTURES` says (nothing is
-    /// written without it).
+    /// written without it): the grid's panels in Mudskipper's look (`mud-*`; `mud-f3` is the
+    /// medium panel as it was until 2026-12-22 and still is where the card cannot be painted),
+    /// and F3's card from sample figures (`card-<sample>-<height>`, and `card-all-<height>` with
+    /// every sample side by side) at four outputs' heights.
     #[test]
     fn pictures() {
         let Some(dir) = std::env::var_os("CMAC_PANEL_PICTURES") else {
             return;
         };
+        let dir = std::path::Path::new(&dir);
         for (name, panel, place) in [("mud-f3", performance(), Place::Corner), ("mud-f5", specs(), Place::Right)] {
             for height in [1080u32, 1440] {
-                let (w, h, px) = paint(&panel, place, height).expect("painted");
-                // Over a busy picture: a gradient with stripes.
-                let (bw, bh) = (w + 40, h + 40);
-                let mut out = vec![[0u8; 3]; (bw * bh) as usize];
-                for y in 0..bh {
-                    for x in 0..bw {
-                        let v = ((x * 255 / bw) as u8, (y * 255 / bh) as u8, if (x / 24 + y / 24) % 2 == 0 { 170 } else { 90 });
-                        out[(y * bw + x) as usize] = [v.0, v.1, v.2];
-                    }
-                }
-                for y in 0..h {
-                    for x in 0..w {
-                        let [r, g, b, a] = px[(y * w + x) as usize];
-                        let d = &mut out[((y + 20) * bw + x + 20) as usize];
-                        let mix = |o: u8, c: u8| ((u32::from(c) * u32::from(a) + u32::from(o) * (255 - u32::from(a))) / 255) as u8;
-                        *d = [mix(d[0], r), mix(d[1], g), mix(d[2], b)];
-                    }
-                }
-                // A 24-bit BMP, rows bottom up.
-                let row = (bw * 3).next_multiple_of(4);
-                let size = 54 + row * bh;
-                let mut bmp = Vec::with_capacity(size as usize);
-                bmp.extend_from_slice(b"BM");
-                bmp.extend_from_slice(&size.to_le_bytes());
-                bmp.extend_from_slice(&[0, 0, 0, 0]);
-                bmp.extend_from_slice(&54u32.to_le_bytes());
-                bmp.extend_from_slice(&40u32.to_le_bytes());
-                bmp.extend_from_slice(&(bw as i32).to_le_bytes());
-                bmp.extend_from_slice(&(bh as i32).to_le_bytes());
-                bmp.extend_from_slice(&1u16.to_le_bytes());
-                bmp.extend_from_slice(&24u16.to_le_bytes());
-                bmp.extend_from_slice(&[0u8; 24]);
-                for y in (0..bh).rev() {
-                    for x in 0..bw {
-                        let [r, g, b] = out[(y * bw + x) as usize];
-                        bmp.extend_from_slice(&[b, g, r]);
-                    }
-                    bmp.resize(bmp.len() + (row - bw * 3) as usize, 0);
-                }
-                std::fs::write(std::path::Path::new(&dir).join(format!("{name}-{height}.bmp")), bmp).expect("written");
+                let picture = paint(&panel, place, height).expect("painted");
+                write_over_stripes(&dir.join(format!("{name}-{height}.bmp")), &[picture]);
             }
         }
+        let samples = super::super::card::tests::samples();
+        for height in [720u32, 1080, 1440, 2160] {
+            // (Painted twice, the second timed: the first draws every text, the second finds
+            // them kept, as in play, where the figures change and the words do not.)
+            let _ = samples.iter().map(|(_, card)| super::super::card::paint(card, height)).count();
+            let began = std::time::Instant::now();
+            let painted: Vec<_> = samples.iter().map(|(_, card)| super::super::card::paint(card, height)).collect();
+            eprintln!("cards at {height}: {:.1} ms each to paint (this build)", began.elapsed().as_secs_f32() * 1000.0 / samples.len() as f32);
+            write_over_stripes(&dir.join(format!("card-all-{height}.bmp")), &painted);
+            for ((name, _), picture) in samples.iter().zip(&painted) {
+                write_over_stripes(&dir.join(format!("card-{name}-{height}.bmp")), std::slice::from_ref(picture));
+            }
+        }
+    }
+
+    /// F3's card in every language of the catalogs (`card-language-<tag>.bmp`, four samples
+    /// side by side), where `CMAC_PANEL_PICTURES` says: whether the translated labels and the
+    /// line under the memory fit. Ignored, because it sets the process's language, which other
+    /// tests read: run it alone (`cargo test -p cmac-gpu pictures_in_every_language -- --ignored`).
+    #[test]
+    #[ignore = "sets the process's language: run alone"]
+    fn pictures_in_every_language() {
+        let Some(dir) = std::env::var_os("CMAC_PANEL_PICTURES") else {
+            return;
+        };
+        let samples = super::super::card::tests::samples();
+        let tags: Vec<&str> = cmac_core::i18n::languages().map(|(tag, _)| tag).collect();
+        for tag in tags {
+            cmac_core::i18n::set_language(Some(tag));
+            let painted: Vec<_> = samples
+                .iter()
+                .filter(|(name, _)| matches!(*name, "fg-on" | "tags" | "unknown" | "large-cap"))
+                .map(|(_, card)| super::super::card::paint(card, 1080))
+                .collect();
+            write_over_stripes(&std::path::Path::new(&dir).join(format!("card-language-{tag}.bmp")), &painted);
+        }
+        cmac_core::i18n::set_language(Some("en"));
     }
 }

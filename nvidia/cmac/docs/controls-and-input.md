@@ -106,8 +106,10 @@ Enhanced `cmac.exe` includes **native HID support** over **both USB and Bluetoot
 5. **Optional Customization** (live in **`F10 → Controls → Pad`**, or via `Cmac\bin\launch.ps1`):
    - **DualSense trigger intensity** (`CMAC_DS_TRIGGER_STRENGTH`): scale adaptive trigger strength live between `Strong` (default), `Medium`, `Weak`, or `Off`
    - **DualSense light bar** (`CMAC_DS_LIGHTBAR`): switch live between `Dynamic (game)`, `Off`, `Blue`, `Red`, `Amber`, `Magenta`, `White` (or set any `#RRGGBB` hex color in env)
-   - **DualSense USB haptics & gain** (`CMAC_DS_HAPTICS`, `CMAC_HAPTICS_GAIN_DB`): toggle USB actuator haptics and adjust gain (`0` to `+14 dB`, default `+8 dB`) live in `F10 → Controls`
-   - `$env:CMAC_DS_TRIGGER_RUMBLE = 'wall'` (use rigid wall instead of 28–80 Hz vibration for scalar trigger rumble fallback)
+   - **DualSense USB haptics & gain** (`CMAC_DS_HAPTICS`, `CMAC_HAPTICS_GAIN_DB`): toggle USB actuator haptics and adjust gain (`0` to `+14 dB`, default `+8 dB`, or `0 dB` with the PS5 feel) live in `F10 → Controls`
+   - `$env:CMAC_DS_TRIGGER_RUMBLE = 'wall'` (use rigid wall instead of 28–80 Hz vibration for scalar trigger rumble fallback), or `'0'` to play no trigger rumble and leave the triggers to the game's own PS5 effects (also **DualSense trigger rumble** in `F1 → Controls`, at the next start)
+   - `$env:CMAC_DS_TRIGGER_PULL = '0'` (no resistance of the engine's own on a pulled trigger where the game sets no effect; `'1'` adds it without the launcher's RTX mode; not set, it follows that mode as before; also **DualSense trigger pull resistance** in `F1 → Controls`, at the next start). Only a DualSense or DualSense Edge has adaptive triggers: a DualShock 4 gets rumble and its light bar, on USB and on Bluetooth
+   - `$env:CMAC_DS_TRIGGER_STRENGTH = '70'` (a whole number from `0` to `100` is a percentage of the game's trigger strength; the words `strong`, `medium`, `weak` and `off` are as before)
    - `$env:CMAC_PROMPTS = 'xbox'` (if you prefer Xbox ABXY icons on a PlayStation pad)
 
 ---

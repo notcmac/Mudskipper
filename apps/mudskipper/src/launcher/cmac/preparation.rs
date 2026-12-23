@@ -4,6 +4,7 @@
 
 use super::{BTreeMap, Cmac, HWND, Mark, Path, Result};
 use crate::launcher::{self, Choices, Progress, compile, window};
+use mudskipper_core::i18n::{format as tf, text as t};
 use std::fs::File;
 use std::io::Write as _;
 use std::process::Child;
@@ -99,6 +100,24 @@ pub(super) fn wait_for_ready(c: &Choices) -> bool {
     !launcher::CANCELLED.load(Ordering::Acquire)
 }
 
+/// 2026-12-22. The shader pass begun at the launcher's start ended, where one
+/// runs: a cache pack is about to bring what it would make (`cachepack`). It
+/// begins again once that is over (`window::refresh_cache`) and takes what
+/// the cache holds by then. False where the player pressed Stop meanwhile.
+pub(super) fn leave_early() -> bool {
+    let handle = READY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(handle) = handle {
+        while !handle.is_finished() {
+            if let Some(child) = SHADERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                let _ = child.kill();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = handle.join();
+    }
+    !launcher::CANCELLED.load(Ordering::Acquire)
+}
+
 // A pass stamp is only a shortcut. CMAC checks every shader and pipeline
 // against its actual content, translator and adapter before accepting it.
 // Modes have different coverage, but translate the same shader profile.
@@ -167,6 +186,30 @@ pub(super) fn effects(c: &Choices, own: &Path) -> String {
             }
         }
     }
+    // 2026-12-22. 16x filtering (the static samplers) is a compiler input too, and so are two
+    // switches of the group "New picture work" and two of "Newest speed work" (native ray tracing
+    // triangles, the shared root signatures): the rows are kept in the menu's own file, or in the
+    // launcher's Extra settings until Play, so without this their pipelines would be made in the
+    // game instead of before it. (On is the default and says nothing.)
+    let menus = match super::store_for(c).and_then(|s| s.read(mudskipper_menu::store::CMAC_MENU)) {
+        Some(text) => vec![text],
+        None => std::fs::read_dir(own.join("data"))
+            .map(|entries| {
+                entries.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("menu_style.ini")).ok()).collect()
+            })
+            .unwrap_or_default(),
+    };
+    let rows = [
+        ("aniso16", "aniso0"),
+        (super::test_build::PICTURE, "picture0"),
+        (super::test_build::NEWEST, "newest0"),
+    ];
+    for (key, mark) in rows {
+        let here = super::test_build::row(key).is_some_and(|row| super::test_build::handed(&c.extra, row) == "0");
+        if here || menus.iter().any(|text| super::ini_value(text, key).as_deref() == Some("0")) {
+            values.push(mark.to_owned());
+        }
+    }
     values.sort_unstable();
     values.join("-")
 }
@@ -224,7 +267,7 @@ pub(super) fn shaders(
     let missing = super::to_compile(cmac, c, home);
     let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).0.max(0.01)).round() as u64;
     let mut eta = compile::StageEta::new(own, true, following);
-    let mut detail = "Checking the game's shader files for this graphics profile".to_owned();
+    let mut detail = t("launcher.pop.job.checking").to_owned();
     let status = loop {
         {
             let mut slot = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,12 +315,9 @@ pub(super) fn shaders(
             let read = if of > 0 { at.min(of) as f64 / of as f64 } else { 0.0 };
             let items = eta.items();
             launcher::countdown::with(|cd, now| cd.shaders_count(now, read, hits, fresh, items, workers));
-            detail = format!(
-                "Preparing GPU programs  ·  {} reused, {} new  ·  {}  ·  {} so far",
-                launcher::fmt_num(hits),
-                launcher::fmt_num(fresh),
-                workers_note(workers, limit),
-                launcher::fmt_elapsed(elapsed as u64)
+            detail = tf(
+                "launcher.pop.job.shaders",
+                &[&launcher::fmt_num(hits), &launcher::fmt_num(fresh), &workers_note(workers, limit), &launcher::fmt_elapsed(elapsed as u64)],
             );
         }
         window::progress(
@@ -285,7 +325,7 @@ pub(super) fn shaders(
             Some(Progress {
                 step: 1,
                 steps: if c.prepare_mode == 2 { 1 } else { 3 },
-                title: "Translating shaders".to_owned(),
+                title: t("launcher.pop.job.title_shaders").to_owned(),
                 done,
                 total,
                 detail: detail.clone(),
@@ -368,9 +408,9 @@ fn shader_counts(tail: &str) -> Option<[usize; 6]> {
 
 pub(super) fn workers_note(workers: usize, limit: usize) -> String {
     if workers < limit {
-        format!("{workers}/{limit} workers (memory limit)")
+        tf("launcher.pop.job.workers_limit", &[&workers, &limit])
     } else {
-        format!("{workers} workers")
+        tf("launcher.pop.job.workers", &[&workers])
     }
 }
 
@@ -379,7 +419,7 @@ pub(super) fn workers_note(workers: usize, limit: usize) -> String {
 pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::StageEta, progress: &mut Progress) {
     progress.step = 2;
     progress.steps = 3;
-    progress.title = "Building pipelines".to_owned();
+    progress.title = t("launcher.pop.job.title_card").to_owned();
     let Some([cached, fresh, workers, limit]) = said.lines().rev().find_map(|line| {
         let mut words = line.strip_prefix("PROGRESS preload ")?.split_whitespace().skip(4);
         let mut values = [0; 4];
@@ -402,20 +442,14 @@ pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::Stage
     launcher::countdown::with(|cd, at| {
         cd.pipelines_count(at, progress.done as u64, progress.total as u64, cached as u64, fresh as u64, workers);
     });
-    progress.detail = format!(
-        "Matching shaders to draw states  ·  {} / {} ready  ·  {}  ·  {} so far",
-        launcher::fmt_num(progress.done),
-        launcher::fmt_num(progress.total),
-        workers_note(workers, limit),
-        launcher::fmt_elapsed(elapsed as u64)
+    progress.detail = tf(
+        "launcher.pop.job.card",
+        &[&launcher::fmt_num(progress.done), &launcher::fmt_num(progress.total), &workers_note(workers, limit), &launcher::fmt_elapsed(elapsed as u64)],
     );
     if said.lines().any(|line| line.trim() == "PROGRESS flush") {
         progress.step = 3;
-        progress.title = "Warming the driver cache".to_owned();
-        progress.detail = format!(
-            "Saving {} ready pipelines and checking the driver cache writes",
-            launcher::fmt_num(progress.done)
-        );
+        progress.title = t("launcher.pop.job.title_saving").to_owned();
+        progress.detail = tf("launcher.pop.job.saving", &[&launcher::fmt_num(progress.done)]);
     }
 }
 
@@ -470,6 +504,25 @@ mod tests {
         assert!(enabled(&c));
     }
 
+    /// 16x filtering turned off in F1 (`menu_style.ini`) is another preparation's mark; without the
+    /// row's value the mark is the one there was before the row (2026-12-22).
+    #[test]
+    fn filtering_chosen_in_the_menu_asks_for_its_own_preparation() {
+        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_SETTINGS_STORE=0".into(), ..Choices::default() };
+        if super::super::store_for(&c).is_some() {
+            return; // One settings store asked for where the tests run: not this folder's files.
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let title = tmp.path().join("data").join("0000AAAA");
+        std::fs::create_dir_all(&title).unwrap();
+        std::fs::write(title.join("settings.ini"), "[picture]\nheat_haze = off\n").unwrap();
+        assert_eq!(effects(&c, tmp.path()), "heat_haze");
+        for (text, wanted) in [("aniso16 = 16\n", "heat_haze"), ("vsync = 1\naniso16 = 0\n", "aniso0-heat_haze"), ("new_picture_work = 0\n", "heat_haze-picture0"), ("newest_speed_work = 0\n", "heat_haze-newest0")] {
+            std::fs::write(title.join("menu_style.ini"), text).unwrap();
+            assert_eq!(effects(&c, tmp.path()), wanted, "{text:?}");
+        }
+    }
+
     #[test]
     fn progress_ignores_partial_lines_and_distinguishes_driver_flush() {
         assert_eq!(
@@ -489,7 +542,7 @@ mod tests {
         let said = "PROGRESS preload 10 100 8 80 7 3 2 8\n";
         pipeline_banner(said, 2.0, &mut eta, &mut progress);
         assert_eq!(progress.step, 2);
-        assert!(progress.detail.contains("2/8 workers (memory limit)"));
+        assert!(progress.detail.contains("2 of 8 at a time (memory is short)"));
         pipeline_banner(&format!("{said}PROGRESS flush\n"), 3.0, &mut eta, &mut progress);
         assert_eq!(progress.step, 3);
     }

@@ -3278,7 +3278,7 @@ impl Module {
         }
     }
 
-    fn fold_idiom(&mut self, i: u32, uniform: &[bool], keep_rlf: Option<&[bool]>, changed: &mut bool) -> Option<V> {
+    fn fold_idiom(&mut self, i: u32, uniform: &[bool], changed: &mut bool) -> Option<V> {
         if let Some((opcode, width, offset, value)) = self.bitfield_extract(i) {
             let ty = self.int(32);
             let sig = self.func_ty(ty, vec![ty; 4]);
@@ -3324,13 +3324,15 @@ impl Module {
             let n = self.low_ones_width(bits)?;
             return (self.unsigned_max(n, 32, 6) <= 31).then_some(n);
         }
+        // cmac-key:sibling-begin
         // 2026-12-22 (one engine for both makers; larp-amd 4.7.1, iceboerg00/larp-amd,
         // GPL-3.0-or-later, 9fc9808c: every RX 6000 lost the device entering the world when its
         // translator clean-up removed these): a first-lane read made for a heap index on an AMD
-        // host (`keep_rlf`, `heap_first_lane_reads`) stays, uniform or not.
-        if keep_rlf.is_some_and(|keep| keep.get(i as usize) == Some(&true)) {
+        // host ([`Module::keep_rlf`]) stays, uniform or not.
+        if self.keep_rlf.get(i as usize) == Some(&true) {
             return None;
         }
+        // cmac-key:sibling-end
         let x = self
             .unary_arg(v, "dx.op.waveReadLaneFirst.i32", 118)
             .or_else(|| {
@@ -5680,11 +5682,16 @@ impl Module {
         // (2026-12-10, vodka 2a524c5: [`IDIOMS`]) Per instruction walked: whether every lane
         // that runs it gets the same value, whichever way the lanes came.
         let mut uniform = (passes & IDIOMS != 0).then(|| vec![false; self.insts.len()]);
+        // cmac-key:sibling-begin
         // 2026-12-22. The first-lane reads an AMD host made for heap indices, which IDIOMS' read
         // fold must leave (`fold_idiom`; larp-amd 4.7.1). None on any other host
         // (`lower::heap_first_lane_enabled`; `CMAC_HEAP_FIRST_LANE=0` turns both off).
-        let keep_rlf = (passes & IDIOMS != 0 && crate::emit::lower::heap_first_lane_enabled())
-            .then(|| self.heap_first_lane_reads());
+        self.keep_rlf = if passes & IDIOMS != 0 && crate::emit::lower::heap_first_lane_enabled() {
+            self.heap_first_lane_reads()
+        } else {
+            Vec::new()
+        };
+        // cmac-key:sibling-end
         // (2026-12-10, vodka 6afd6b4 and 4cfce85: with [`PEEPHOLES`]) How each value indexes
         // heap handles: one that indexes them uniformly is not joined with one that does not
         // (`heap_index_kinds`, an AMD compiler crash).
@@ -5963,7 +5970,7 @@ impl Module {
                 // integer folds as there; what is kept is then marked uniform or not
                 // (2026-12-10).
                 if let Some(uniform) = &mut uniform {
-                    if let Some(v) = self.fold_idiom(i, uniform, keep_rlf.as_deref(), &mut changed) {
+                    if let Some(v) = self.fold_idiom(i, uniform, &mut changed) {
                         repl[i as usize] = Some(v);
                         changed = true;
                         continue;
@@ -7934,15 +7941,11 @@ impl Module {
             .collect()
     }
 
-    /// [`WAVE_UNIFORM`]: drops `dx.op.waveReadLaneFirst.*(v)` where `v` is provably
-    /// wave-uniform, and clears `nonUniformIndex` on `dx.op.createHandleFromHeap` where its
-    /// index is provably wave-uniform. From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae,
-    /// with the `getDimensions` guard of 6afd6b4 (LarpCity #1723, AMD's `amdxc64`) and the
-    /// live-block walk of 4cfce85, as they stand at v0.5.2 (2026-12-10).
+    // cmac-key:sibling-begin
     /// The first-lane reads that make a heap index, by instruction: the index as `shader.rs`
     /// `heap_handle` makes it on an AMD host, the first-lane read, then a `UMin` with the
-    /// heap's last slot (ours, 2026-12-10; its own function since 2026-12-22, for
-    /// [`WAVE_UNIFORM`] and [`IDIOMS`] both).
+    /// heap's last slot (2026-12-22, for [`IDIOMS`]; [`WAVE_UNIFORM`]'s fold below marks the
+    /// same ones itself, 2026-12-10).
     fn heap_first_lane_reads(&self) -> Vec<bool> {
         let mut keep = vec![false; self.insts.len()];
         let mut mark = |v: V| {
@@ -7970,7 +7973,12 @@ impl Module {
         }
         keep
     }
-
+    // cmac-key:sibling-end
+    /// [`WAVE_UNIFORM`]: drops `dx.op.waveReadLaneFirst.*(v)` where `v` is provably
+    /// wave-uniform, and clears `nonUniformIndex` on `dx.op.createHandleFromHeap` where its
+    /// index is provably wave-uniform. From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae,
+    /// with the `getDimensions` guard of 6afd6b4 (LarpCity #1723, AMD's `amdxc64`) and the
+    /// live-block walk of 4cfce85, as they stand at v0.5.2 (2026-12-10).
     fn fold_uniform_wave_reads(&mut self) -> bool {
         self.fold_uniform_wave_reads_with(crate::emit::lower::heap_first_lane_enabled())
     }
@@ -7990,9 +7998,8 @@ impl Module {
         // Keep `nonUniformIndex = true` on handles that feed `dx.op.getDimensions`
         // (directly or via `annotateHandle`) to prevent AMD `amdxc64.dll+0x861b9f` crashes.
         let mut keep_nu = vec![false; self.insts.len()];
-        // (ours, 2026-12-10: the first-lane reads made for a heap index, see above;
-        // `heap_first_lane_reads` since 2026-12-22, which IDIOMS asks too)
-        let keep_rlf = if heap_first_lane { self.heap_first_lane_reads() } else { vec![false; self.insts.len()] };
+        // (ours, 2026-12-10: the first-lane reads made for a heap index, see above)
+        let mut keep_rlf = vec![false; self.insts.len()];
         for blk in &self.blocks {
             for &id in &blk.body {
                 let Some(inst) = self.insts.get(id as usize) else { continue };
@@ -8012,6 +8019,26 @@ impl Module {
                         if let Some(slot) = keep_nu.get_mut(h as usize) {
                             *slot = true;
                         }
+                    }
+                }
+                if heap_first_lane
+                    && let Op::Call(f, args) = &inst.op
+                    && self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
+                    && let Some(&index) = args.get(1)
+                {
+                    // the index as `shader.rs` `heap_handle` makes it: the first-lane read,
+                    // then a `UMin` with the heap's last slot
+                    let mut mark = |v: V| {
+                        if self.wave_rlf_arg(v).is_some()
+                            && let V::Inst(r) = v
+                        {
+                            keep_rlf[r as usize] = true;
+                        }
+                    };
+                    mark(index);
+                    if let Some((a, b)) = self.op_of(index).and_then(|op| self.binary_i32_operands(op, 40)) {
+                        mark(a);
+                        mark(b);
                     }
                 }
             }
@@ -19861,6 +19888,7 @@ mod set_b_tests {
         }
     }
 
+    // cmac-key:sibling-begin
     /// 2026-12-22 (larp-amd 4.7.1): IDIOMS' read fold leaves a heap index's first-lane read
     /// where the host keeps them, and folds it (the value every lane holds) where not.
     #[test]
@@ -19888,11 +19916,14 @@ mod set_b_tests {
         assert!(!keep[o as usize], "a read for anything else is not");
         let uniform = vec![true; m.insts.len()];
         let mut changed = false;
-        assert_eq!(m.fold_idiom(r, &uniform, Some(&keep), &mut changed), None);
-        assert_eq!(m.fold_idiom(o, &uniform, Some(&keep), &mut changed), Some(gid));
-        assert_eq!(m.fold_idiom(r, &uniform, None, &mut changed), Some(gid));
+        m.keep_rlf = keep;
+        assert_eq!(m.fold_idiom(r, &uniform, &mut changed), None);
+        assert_eq!(m.fold_idiom(o, &uniform, &mut changed), Some(gid));
+        m.keep_rlf = Vec::new();
+        assert_eq!(m.fold_idiom(r, &uniform, &mut changed), Some(gid));
     }
 
+    // cmac-key:sibling-end
     #[test]
     fn a_waterfall_whose_way_out_is_its_preheader_stays() {
         let Kit {

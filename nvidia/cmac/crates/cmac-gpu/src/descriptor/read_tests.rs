@@ -30,6 +30,12 @@ pub(super) fn spin_loop() {
     SPINS.set(SPINS.get().saturating_add(1));
 }
 
+/// (A spin that gives the processor away is one of the same budget, 2026-12-22.)
+pub(super) fn yield_now() {
+    std::thread::yield_now();
+    SPINS.set(SPINS.get().saturating_add(1));
+}
+
 pub(super) fn sleep(duration: Duration) {
     std::thread::sleep(duration);
     pause_at(Step::Slept {

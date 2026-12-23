@@ -75,6 +75,9 @@ fn fingerprint() -> &'static str {
     FP.get_or_init(|| {
         let mut h = blake3::Hasher::new();
         for source in cmac_shader::sources() {
+            // (2026-12-22: without the Beer RR siblings' lines, so what is remembered stays
+            // remembered: they change no stock translation.)
+            let source = cmac_shader::stock_of(source);
             h.update(&(source.len() as u64).to_le_bytes());
             h.update(source.as_bytes());
         }
@@ -97,7 +100,9 @@ fn is_hex(s: &str, len: usize) -> bool {
 /// The keys of `text` (the file's lines) that apply to `fingerprint`.
 fn parse(text: &str, fingerprint: &str) -> HashSet<String> {
     let mut keys = HashSet::new();
-    for line in text.lines() {
+    // The file is meant to be edited by hand too: an editor's UTF-8
+    // signature is no part of the first key (vodka v0.9.0 4a770ce's fault).
+    for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
         let line = line.trim_start();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -312,5 +317,7 @@ mod tests {
         assert!(keys.contains("k3"));
         assert!(keys.contains("k4"));
         assert_eq!(keys.len(), 3);
+        assert_eq!(parse(&format!("\u{feff}k1 by hand\r\nk5\r\n"), fp), HashSet::from(["k1".to_owned(), "k5".to_owned()]));
+        assert!(parse("\u{feff}# comment\n", fp).is_empty());
     }
 }
