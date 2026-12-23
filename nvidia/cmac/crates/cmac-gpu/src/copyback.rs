@@ -269,6 +269,7 @@ pub(crate) fn behind(
         to.extend(there);
         from.extend(back);
     }
+    let order_first = crate::host::copylane::copyback_order(host);
     let list = last.record_behind(|list| {
         // More Better's two calls instead of three (`crate::barriers::groups`, 2026-12-22).
         if let Some(list7) = crate::barriers::groups::copyback(list) {
@@ -277,6 +278,17 @@ pub(crate) fn behind(
             buffers::record(list, &kept);
             readbacks::record_copies(list, &buffer_copies);
             crate::barriers::groups::record_buffers_and_textures(&list7, &after, &from);
+            return;
+        }
+        // `CMAC_AMD_COPYBACK_ORDER` (AMD only, idle-2 plan C4; lane idle2-copy, 2026-12-23): the
+        // objects' copies first, behind the same unordered-access barrier, then the textures'.
+        // The same bytes and the same order against the runs' writes; the objects' copies, the
+        // list's last commands with no barrier behind them otherwise, run under the textures'.
+        if order_first {
+            readbacks::record(list, &buffer_copies);
+            crate::barriers::record_textures(list, &to);
+            buffers::record(list, &kept);
+            crate::barriers::record_textures(list, &from);
             return;
         }
         // The textures are live (the runs and the work hold them).
@@ -290,12 +302,43 @@ pub(crate) fn behind(
         readbacks::not_recorded(&buffer_copies);
         return None;
     };
+    // The window's counts (idle-2 plan K1): lists, texture copies and bytes, object copies,
+    // ranges and bytes.
+    for (i, v) in [
+        1,
+        kept.len() as u64,
+        buffers::bytes(&kept),
+        buffer_copies.len() as u64,
+        buffer_copies.iter().map(|c| c.ranges() as u64).sum(),
+        buffer_copies.iter().map(|c| c.bytes()).sum(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        WINDOW[i].fetch_add(v, Relaxed);
+    }
     readbacks::recorded(last, buffer_copies, frame);
     buffers::sent(&kept, frame);
     if !kept.is_empty() {
         last.defer_texture_backs(kept.into_iter().map(|(k, _)| Back(k, frame)).collect());
     }
     Some(Behind { list, sources: scope })
+}
+
+/// Since the last window ([`take_window`]): copy-back lists, texture copies,
+/// their bytes, readback object copies, their ranges, their bytes.
+static WINDOW: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// The copies back since the last call, as [`WINDOW`] counts them, taken
+/// (`crate::host::copylane::window`, lane idle2-copy, 2026-12-23).
+///
+/// Not built (idle-2 plan C3): gathering the copies back of several
+/// submissions into fewer lists. A copy held past its own submission lands
+/// later, and the title reads a readback object's newest landed copy 2 to 3
+/// frames after the write with no fence: a later landing hands it an older
+/// value than today, which is not exact.
+pub(crate) fn take_window() -> [u64; 6] {
+    std::array::from_fn(|i| WINDOW[i].swap(0, Relaxed))
 }
 
 /// The copies into textures' readback buffers of a submission that has

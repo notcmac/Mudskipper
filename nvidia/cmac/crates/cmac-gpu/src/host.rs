@@ -136,6 +136,10 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether `adapter` is an AMD card ([`Host::is_amd`]), read once at the
+    /// device's making: it was an adapter query and a string a call, on
+    /// paths that ask per submission (lane idle2-copy, 2026-12-23).
+    amd: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -796,6 +800,9 @@ pub(crate) mod sendprep;
 // (SyncBefore/SyncAfter NONE, Debug Layer ID 1417), inside the fence groups (2026-12-11, round 5
 // upstream sync).
 mod scopes;
+/// The copy boundary's counts and AMD switches (`CMAC_AMD_COPY_POLL`,
+/// `CMAC_AMD_COPYBACK_ORDER`, `CMAC_AMD_BUDGET_QUIET`; lane idle2-copy, 2026-12-23).
+pub(crate) mod copylane;
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -1420,6 +1427,8 @@ pub(crate) fn copy_line(frames: f64) {
     prelude::line(frames);
     let skips = take_early_skips();
     copy_waits_event(frames, waits, skips, crate::cardzones::take_copy_wait_us());
+    // (The copy boundary's counts: where, how soon, copies back; lane idle2-copy, 2026-12-23.)
+    copylane::window(frames);
     if c.iter().all(|&v| v == 0) && waits == [0, 0] && skips == [0, 0] {
         return;
     }
@@ -4050,6 +4059,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     crate::thinhitch::present(interval);
     let thresh = hitch_threshold_us();
     let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    // (Taken at every present, said in a hitch line; lane idle2-copy's hook for lane 4, 2026-12-23.)
+    let places = copylane::hitch_places();
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
     // (The frame's waits for the black box's wait columns, 2026-12-22.)
     crate::blackbox::note_waits(&h_us);
@@ -4102,6 +4113,9 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
         making = crate::pipeline::making(),
         batch_recovers = (batch_recovers != 0).then_some(batch_recovers),
         batch_wait_ms = (batch_wait_us != 0).then_some(batch_wait_us as f64 / 1e3),
+        // (Lane 4's sub-timers: the frame's two heaviest places of a submission, AMD cards only;
+        // the hook is lane idle2-copy's, 2026-12-23.)
+        prep_places = places.map(copylane::hitch_places_said).as_deref(),
         "hitch: frame interval exceeded threshold (CMAC_HITCH_MS; the times overlap across threads)"
     );
 }
@@ -5672,6 +5686,7 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             pix_queue_events: [Mutex::default(), Mutex::default()],
+            amd: adapter_is_amd(adapter.as_ref()),
             adapter,
         })
     }
@@ -8464,6 +8479,14 @@ struct Deferred {
     /// Whether the indirect-work budget is zeroed for this recording (a
     /// step on the CPU, or in the list for the card's copy).
     budget_zeroed: bool,
+    /// `CMAC_AMD_BUDGET_QUIET` left the card's copy of the budget in
+    /// unordered access at a recording's close in the native list as it is
+    /// open now ([`HostList::card_budget_out`]): a recording that goes on in
+    /// the list (`CMAC_CARRIERS`) zeroes it from there, not from common
+    /// ([`HostList::zero_card_budget`]). False again when the list is opened
+    /// ([`HostList::open`]): its last submission finished, and the buffer
+    /// went back to common at the end of its `ExecuteCommandLists` call.
+    budget_unordered: bool,
     /// The bytes of the indirect scratch buffer the clamps of this
     /// recording wrote, from its start ([`HostList::indirect_slot`]).
     indirect_used: u64,
@@ -8560,6 +8583,7 @@ impl Deferred {
             readbacks,
             readback_backs,
             budget_zeroed,
+            budget_unordered,
             indirect_used,
             open_uses,
             at_close,
@@ -8590,6 +8614,7 @@ impl Deferred {
         readbacks.reuse();
         readback_backs.reuse();
         *budget_zeroed = false;
+        *budget_unordered = false;
         *indirect_used = 0;
         open_uses.reuse();
         at_close.reuse();
@@ -11455,6 +11480,10 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     let us = waiting.elapsed().as_micros() as u64;
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
+    // (The card is the limit: `CMAC_AMD_COPY_POLL`'s guard; lane idle2-copy, 2026-12-23.)
+    if why == WHY_MOST {
+        copylane::most_settled();
+    }
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
     note_hitch_us(HITCH_GPU_WAIT, us);
@@ -12781,6 +12810,7 @@ impl Host {
                     fail(format_args!("copies could not be sent on the copy queue ({e})"));
                 }
                 keep_copy(number, (lease, list));
+                copylane::sent(&local);
                 for (idx, val) in local.into_iter().enumerate() {
                     if val != 0 {
                         COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
@@ -12813,6 +12843,7 @@ impl Host {
                 fail(format_args!("copies could not be sent on the copy queue ({e})"));
             }
             keep_copy(number, (lease, list));
+            copylane::sent(&local);
             for (idx, val) in local.into_iter().enumerate() {
                 if val != 0 {
                     COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
@@ -12877,6 +12908,7 @@ impl Host {
             fail(format_args!("copies could not be sent on the copy queue ({e})"));
         }
         keep_copy(number, (lease, list));
+        copylane::sent(&batch.counts);
         for (counter, count) in COPY_COUNTS.iter().zip(std::mem::take(&mut batch.counts)) {
             if count != 0 {
                 counter.fetch_add(count, Ordering::Relaxed);
@@ -12900,6 +12932,7 @@ impl Host {
             }
             self.copy_sent.store(value, Ordering::Release);
             COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
+            copylane::signalled(value);
         }
     }
 
@@ -12913,6 +12946,11 @@ impl Host {
     /// under the lock of [`Host::copy_waited`], so that whatever any thread
     /// sends to the queue after it returns is behind the copies.
     fn behind_copies(&self, queue: usize) {
+        self.behind_copies_at(queue, copylane::Site::Other);
+    }
+
+    /// [`Host::behind_copies`] at `site`, for the counts by place (`copylane`).
+    fn behind_copies_at(&self, queue: usize, site: copylane::Site) {
         self.signal_copies();
         let value = self.copy_sent.load(Ordering::Acquire);
         let mut waited = self.copy_waited.lock().unwrap_or_else(|e| e.into_inner());
@@ -12923,8 +12961,12 @@ impl Host {
         COPY_WAITS[0].fetch_add(1, Ordering::Relaxed);
         // SAFETY: a plain query.
         if unsafe { self.copy_fence.GetCompletedValue() } >= value {
+            copylane::placed(site, false);
+            copylane::behind(value, false);
             return;
         }
+        copylane::placed(site, true);
+        copylane::behind(value, true);
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
         if let Err(e) = self.with_queue(queue, |q| unsafe { q.Wait(&self.copy_fence, value) }) {
@@ -13964,7 +14006,7 @@ impl Host {
         // object's): the graphics queue, which runs them, goes behind
         // those first, as the submission's lists do.
         if !copies.is_empty() {
-            self.behind_copies(crate::queues::GRAPHICS);
+            self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::CardBefore);
         }
         // Held for the submission's own call, or sent now (`ahead`). A copy
         // that has no card side may lie in memory that keeps one state for
@@ -15251,12 +15293,15 @@ impl Host {
         if !crate::perf_flags::submit_scopes() {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
+            crate::cardzones::calling(lists);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
             return;
         }
         scopes.execute(lists, base, |call| {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
+            // (With `CMAC_CARD_TIMES`, the list that begins a call; lane idle2-copy, 2026-12-23.)
+            crate::cardzones::calling(call);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
         });
     }
@@ -15481,7 +15526,7 @@ impl Host {
     pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
         Self::send_tile_mappings(
             unmaps,
-            || self.behind_copies(crate::queues::GRAPHICS),
+            || self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::TilesSend),
             || self.graphics_send(crate::queues::SEND_TILES, |_| false),
             || self.sends_made.store(true, Ordering::Relaxed),
             || {
@@ -15517,7 +15562,7 @@ impl Host {
     /// larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5, by
     /// larp-amd-fix (2026-12-10; `CMAC_TILES_AFTER_COPIES`).
     pub(crate) fn tiles_behind_copies(&self) {
-        self.behind_copies(crate::queues::GRAPHICS);
+        self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Tiles);
     }
 
     /// A send mapped chunks of the pieces' buffers on the graphics queue
@@ -15979,7 +16024,8 @@ impl Host {
             // submission, which may be this one: their list, its allocator
             // and their upload memory are used again once it has finished,
             // so it must not finish before the copy queue has run them.
-            self.behind_copies(crate::queues::GRAPHICS);
+            self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Present);
+            crate::cardzones::origin(crate::cardzones::ORIGIN_PRESENT);
             self.send_lists(&mut submitted, crate::queues::GRAPHICS, &[list.list.cast().ok()], &scopes::Scopes::default(), 0)
         });
         let fence = match fence {
@@ -16739,6 +16785,9 @@ impl Host {
                 }
                 owed
             };
+            // (`CMAC_AMD_COPY_POLL`, AMD only: a bounded poll of the copy fence before the queue is
+            // put behind it, outside the queue-order lock below; lane idle2-copy, 2026-12-23.)
+            self.copies_settle_briefly(queue);
             let signalled = crate::submitzones::host(|| {
                 // The compute queue's lists and the relay's fetch go to the
                 // queues one at a time ([`Host::behind_fetch`]).
@@ -16759,7 +16808,8 @@ impl Host {
                 // Behind every copy the copy queue was sent so far, whichever
                 // thread queued it: the lists may read what any of them
                 // copies.
-                self.behind_copies(queue);
+                self.behind_copies_at(queue, copylane::Site::Submit);
+                crate::cardzones::origin(crate::cardzones::ORIGIN_TITLE);
                 self.send_groups(&mut submitted, queue, &lists, &ends, &scopes)
             });
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -16873,7 +16923,10 @@ impl Host {
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
         // Behind every copy the copy queue was sent so far, as above.
-        self.behind_copies(crate::queues::GRAPHICS);
+        // (`CMAC_AMD_COPY_POLL`, AMD only: a bounded poll first; lane idle2-copy, 2026-12-23.)
+        self.copies_settle_briefly(crate::queues::GRAPHICS);
+        self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Sync);
+        crate::cardzones::origin(crate::cardzones::ORIGIN_SYNC);
         let mut base = 0;
         for (i, group) in groups.iter().enumerate() {
             let _zone = cmac_tracy::zone!("synchronous submission: run and wait");
@@ -17529,6 +17582,9 @@ impl HostList {
     /// it held before.
     pub(crate) fn open(&self) {
         self.close_left_open();
+        // (`CMAC_AMD_BUDGET_QUIET`: the budget is in the common state again, whether or not
+        // `clear` ran; lane idle2-copy review, 2026-12-23.)
+        self.deferred().budget_unordered = false;
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -18687,7 +18743,7 @@ impl HostList {
         // SAFETY: as above; the caller records commands on live objects.
         let recorded = unsafe {
             self.open_side(LEASE_BEHIND, list).and_then(|()| {
-                crate::cardzones::layer(list, false, "layer: copies back behind the lists");
+                crate::cardzones::layer(list, false, crate::cardzones::COPYBACK_NAME);
                 record(list);
                 crate::cardzones::layer_close(list);
                 list.Close()
@@ -18907,9 +18963,12 @@ impl HostList {
                     words.add(k).write_volatile(0);
                 }
             })));
+            // (Left in unordered access by a recording before this one in the native list:
+            // `CMAC_AMD_BUDGET_QUIET` under `CMAC_CARRIERS`.)
+            let unordered = std::mem::take(&mut deferred.budget_unordered);
             drop(deferred);
             if let Some(card) = card {
-                self.zero_card_budget(card);
+                self.zero_card_budget(card, unordered);
             }
         }
         // SAFETY: a live buffer.
@@ -18934,7 +18993,10 @@ impl HostList {
     /// Records, before the list's first clamp, the zeroing of the card's
     /// copy of the budget: common, written as a copy, then left for
     /// unordered access until the list closes ([`HostList::card_budget_out`]).
-    fn zero_card_budget(&self, card: &ID3D12Resource) {
+    /// `unordered`: a recording before this one in the native list left it in
+    /// unordered access (`CMAC_AMD_BUDGET_QUIET`), so it is taken from there,
+    /// behind that recording's clamps, instead of from common.
+    fn zero_card_budget(&self, card: &ID3D12Resource, unordered: bool) {
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
         let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
@@ -18945,13 +19007,11 @@ impl HostList {
         // (2026-12-12, round 8).
         // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList2); the
         // buffer is the list's own and in the common state at the start of
-        // every recording.
+        // every recording, or in unordered access where a recording before
+        // this one in the native list left it there (`unordered`).
+        let before = copylane::budget_before_zeroing(unordered);
         unsafe {
-            self.list.ResourceBarrier(&[transition(
-                card,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            )]);
+            self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
             self.list.list7().WriteBufferImmediate(zeros.len() as u32, zeros.as_ptr(), None);
             self.list.ResourceBarrier(&[transition(
                 card,
@@ -18973,6 +19033,17 @@ impl HostList {
         else {
             return;
         };
+        // `CMAC_AMD_BUDGET_QUIET` (AMD only, idle-2 plan B-M3; lane idle2-copy, 2026-12-23): the
+        // notes copied back feed only debug lines and the diagnostics check, so with neither the
+        // copy and both transitions are left out. The buffer stays in unordered access; a buffer
+        // is back in the common state when its `ExecuteCommandLists` call ends, as the next
+        // recording's zeroing takes it; a recording that goes on in the same native list
+        // (`CMAC_CARRIERS`) takes it from unordered access (`Deferred::budget_unordered`; the
+        // first recording of a carried list cannot know at its close that one will follow).
+        if copylane::budget_quiet() {
+            self.deferred().budget_unordered = true;
+            return;
+        }
         // SAFETY: an open list; both buffers are the list's own. The
         // mapped one is promoted from common to the copy destination.
         unsafe {
@@ -26570,15 +26641,10 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
-    /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]).
+    /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]), as read
+    /// once at the device's making ([`adapter_is_amd`]).
     pub(crate) fn is_amd(&self) -> bool {
-        self.adapter
-            .as_ref()
-            .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .is_some_and(|d| {
-                let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
-                amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
-            })
+        self.amd
     }
 
     /// The generation of the host's AMD card by its PCI device id (`crate::amdgen`): `None`
@@ -29509,6 +29575,15 @@ mod compare_own_call_tests {
         assert_eq!(call_groups(&lists, Some(0)), vec![&lists[..]]);
         assert_eq!(call_groups(&lists, Some(3)), vec![&lists[..]]);
     }
+}
+
+/// Whether `adapter` is an AMD GPU ([`amd_adapter`]); `false` without one.
+fn adapter_is_amd(adapter: Option<&IDXGIAdapter3>) -> bool {
+    // SAFETY: a plain query of a live adapter.
+    adapter.and_then(|a| unsafe { a.GetDesc1() }.ok()).is_some_and(|d| {
+        let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+        amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
+    })
 }
 
 /// Whether an adapter with this vendor id and description is AMD's
