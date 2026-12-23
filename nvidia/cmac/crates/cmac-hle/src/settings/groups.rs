@@ -288,8 +288,10 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_COPYBACK_GROUPS",
     "CMAC_DEPTH_READ_STICKY",
     "CMAC_RT_SCOPED_BARRIERS",
-    // What goes to the card together, and on which queue.
-    "CMAC_CARRIERS",
+    // What goes to the card together, and on which queue. (`CMAC_CARRIERS` left this list
+    // on 2026-12-23, idle-2 L2, with the launcher's `CMAC_D3D12_DRED=hw` on AMD, which no
+    // longer refuses it: the owner's OK to test list joins there. Back on the list if the
+    // standing pair shows it saving under 0.1 ms of the card's span a frame.)
     "CMAC_QUEUE_COALESCE",
     "CMAC_PRELUDE_UPLOADS",
     "CMAC_TEXTURE_ASYNC_UPLOAD",
@@ -484,10 +486,16 @@ mod tests {
             assert!(TABLE.iter().any(|(_, s, _)| s == switch), "{switch} is in no group");
             assert!(!NOT_YET_ON_AMD[..n].contains(switch), "{switch} twice");
         }
-        let amd = sets(|_| false, true, |s| s == "CMAC_CARRIERS");
+        // A switch given by itself (here CMAC_QUEUE_COALESCE) keeps its value.
+        let amd = sets(|_| false, true, |s| s == "CMAC_QUEUE_COALESCE");
         assert_eq!(amd.len() + 1, NOT_YET_ON_AMD.len());
-        assert!(amd.iter().all(|(_, s, _)| NOT_YET_ON_AMD.contains(s) && *s != "CMAC_CARRIERS"));
+        assert!(amd.iter().all(|(_, s, _)| NOT_YET_ON_AMD.contains(s) && *s != "CMAC_QUEUE_COALESCE"));
         assert!(amd.contains(&(Newest, "CMAC_DEEP_BARRIERS", "0")));
+        // Idle-2 L2 (2026-12-23): carriers are no longer held back on an AMD card (the launcher's
+        // CMAC_D3D12_DRED=hw there does not refuse them); a group that is off still turns them off.
+        assert!(!NOT_YET_ON_AMD.contains(&"CMAC_CARRIERS"));
+        assert!(!sets(|_| false, true, |_| false).iter().any(|(_, s, _)| *s == "CMAC_CARRIERS"));
+        assert!(sets(|g| g == Newest, true, |_| false).iter().any(|(_, s, _)| *s == "CMAC_CARRIERS"));
         // A group that is off takes its own as before, each once.
         let both = sets(|g| g == Newest, true, |_| false);
         assert!((0..both.len()).all(|n| !both[..n].iter().any(|b| b.1 == both[n].1)));
