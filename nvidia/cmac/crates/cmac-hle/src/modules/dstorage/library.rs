@@ -14,8 +14,9 @@
 //!   fewest, then the oldest record, then by key. An entry used or stored in this run is never
 //!   dropped. A dropped entry gets a tombstone index record (offset `u64::MAX`), which an older
 //!   engine reads as bad and skips.
-//! - **Giving the space back:** `data.bin` is a sparse file and the dead records' whole 64 KiB
-//!   blocks are freed in place (`FSCTL_SET_ZERO_DATA`); no byte moves. Rarely (a drive without
+//! - **Giving the space back:** `data.bin` is made a sparse file at its first punch (a sparse
+//!   file's cached reads cost more, so not before; review of waves 0-2) and the dead records'
+//!   whole 64 KiB blocks are freed in place (`FSCTL_SET_ZERO_DATA`); no byte moves. Rarely (a drive without
 //!   sparse files, much dead space, or an index mostly of dead records), a copy on a thread in
 //!   background mode (low CPU and drive priority, [`lower_this_thread`])
 //!   writes the live records, each checked, to `*.next.bin` and a journal; the next start puts
@@ -40,7 +41,7 @@ use std::hash::BuildHasherDefault;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -155,7 +156,7 @@ impl UseRecord {
 #[derive(Default)]
 struct UseCell {
     last_run: AtomicU32,
-    /// `runs_used` (bits 0-7) | flags (8-15).
+    /// `runs_used` (bits 0-7) | flags (8-15) | [`CELL_DIRTY`] (16).
     count_flags: AtomicU32,
     /// `first_cell` | `last_cell << 32`.
     cells: AtomicU64,
@@ -181,19 +182,43 @@ impl UseCell {
     }
 
     fn blank(&self) -> bool {
-        self.last_run.load(Relaxed) == 0 && self.count_flags.load(Relaxed) == 0 && self.cells.load(Relaxed) == 0
+        self.last_run.load(Relaxed) == 0 && self.count_flags.load(Relaxed) & !CELL_DIRTY == 0 && self.cells.load(Relaxed) == 0
     }
 }
+
+/// A cell's first use in this run is not written to `use.bin` yet (set by a hit without a
+/// lock, collected by the writer's flush).
+const CELL_DIRTY: u32 = 1 << 16;
 
 /// The cells by slot, in chunks made once and never moved: a hit reads one without a lock
 /// (review A A1-9); only the writer thread makes chunks.
 struct Uses {
     chunks: Box<[OnceLock<Box<[UseCell]>>]>,
+    /// A chunk with a [`CELL_DIRTY`] cell (so a flush looks only at those chunks).
+    dirty_chunks: Box<[AtomicBool]>,
 }
 
 impl Uses {
     fn new() -> Self {
-        Self { chunks: (0..MAX_CHUNKS).map(|_| OnceLock::new()).collect() }
+        Self {
+            chunks: (0..MAX_CHUNKS).map(|_| OnceLock::new()).collect(),
+            dirty_chunks: (0..MAX_CHUNKS).map(|_| AtomicBool::new(false)).collect(),
+        }
+    }
+
+    /// Takes the slots whose cells are marked dirty, clearing the marks.
+    fn take_dirty(&self, out: &mut Vec<u32>) {
+        for (c, flag) in self.dirty_chunks.iter().enumerate() {
+            if !flag.swap(false, Acquire) {
+                continue;
+            }
+            let Some(cells) = self.chunks[c].get() else { continue };
+            for (i, cell) in cells.iter().enumerate() {
+                if cell.count_flags.fetch_and(!CELL_DIRTY, Acquire) & CELL_DIRTY != 0 {
+                    out.push((c * CHUNK + i) as u32);
+                }
+            }
+        }
     }
 
     #[inline]
@@ -273,7 +298,10 @@ pub(super) struct Library {
     pub(super) live_zlib: AtomicU64,
     /// Record bytes of dead (dropped or superseded) records still in `data.bin`.
     dead_bytes: AtomicU64,
+    /// Space can be given back in place: `data.bin` is sparse or its drive has sparse files.
     pub(super) sparse: AtomicBool,
+    /// `data.bin` is a sparse file (made one at the first punch, [`Library::make_sparse`]).
+    made_sparse: AtomicBool,
     /// The live bytes were over the cap at the start (the player lowered it).
     over_cap_at_start: AtomicBool,
     evicted_keys: Mutex<HashSet<Key, BuildHasherDefault<KeyHasher>>>,
@@ -296,7 +324,7 @@ fn sub(a: &AtomicU64, n: u64) {
 impl Library {
     /// Opens (or makes) `use.bin` for the index just read, fills the cells (a record missing,
     /// damaged or of another index reads neutral: used one run ago, in one run), sums the
-    /// live bytes from the map, makes `data.bin` sparse, and reports the start's upkeep.
+    /// live bytes from the map, notes whether `data.bin` can be made sparse, and reports the start's upkeep.
     pub(super) fn open(o: Opened<'_>) -> Library {
         let anchor = o.first_record.as_ref().map_or(0, |r| anchor_of(r));
         let path = o.dir.join(USE_FILE);
@@ -354,7 +382,8 @@ impl Library {
             live_bcpack: AtomicU64::new(0),
             live_zlib: AtomicU64::new(0),
             dead_bytes: AtomicU64::new(0),
-            sparse: AtomicBool::new(set_sparse(o.data)),
+            sparse: AtomicBool::new(is_sparse(o.data) || drive_has_sparse(o.data)),
+            made_sparse: AtomicBool::new(is_sparse(o.data)),
             over_cap_at_start: AtomicBool::new(false),
             evicted_keys: Mutex::new(HashSet::default()),
             stored_this_run: AtomicU64::new(0),
@@ -491,8 +520,12 @@ impl Library {
         if cell.last_run.swap(run, Relaxed) == run {
             return;
         }
-        let _ = cell.count_flags.fetch_update(Relaxed, Relaxed, |w| ((w & 0xff) < 0xff).then_some(w + 1));
-        self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+        // No lock on a hit (the plan's A1-9; review of waves 0-2): the cell is marked dirty
+        // and the writer's flush collects it.
+        let _ = cell.count_flags.fetch_update(Release, Relaxed, |w| Some((if (w & 0xff) < 0xff { w + 1 } else { w }) | CELL_DIRTY));
+        if let Some(flag) = self.uses.dirty_chunks.get(slot as usize / CHUNK) {
+            flag.store(true, Release);
+        }
     }
 
     /// The use record of `slot` (neutral if it has none).
@@ -566,6 +599,7 @@ impl Library {
         }
         let Some(file) = file else { return };
         let mut slots = std::mem::take(&mut *self.dirty.lock().unwrap_or_else(|e| e.into_inner()));
+        self.uses.take_dirty(&mut slots);
         let run = self.run.load(Relaxed);
         if slots.is_empty() && run == 0 {
             return;
@@ -672,6 +706,18 @@ fn tombstone(key: &Key) -> [u8; INDEX_RECORD] {
 /// bytes are freed: their tombstones in one index write, then out of the map, then their
 /// space given back. A write error is returned (the writer stops for the run).
 pub(super) fn evict(store: &Store, lib: &Library, files: &mut Files, zlib: bool, need: u64) -> std::io::Result<Evicted> {
+    evict_with(store, lib, files, zlib, need, || {})
+}
+
+/// [`evict`], with `picked` called once the victims are picked (a test's hit lands there).
+pub(super) fn evict_with(
+    store: &Store,
+    lib: &Library,
+    files: &mut Files,
+    zlib: bool,
+    need: u64,
+    picked: impl FnOnce(),
+) -> std::io::Result<Evicted> {
     let run = lib.run_now();
     let mut candidates: Vec<Candidate> = {
         let index = store.index.read().unwrap_or_else(|e| e.into_inner());
@@ -687,24 +733,28 @@ pub(super) fn evict(store: &Store, lib: &Library, files: &mut Files, zlib: bool,
     if n == 0 {
         return Ok(Evicted::default());
     }
-    let mut buf = Vec::with_capacity(n * INDEX_RECORD);
-    for c in &candidates {
-        buf.extend_from_slice(&tombstone(&c.key));
-    }
-    // The index first: killed after this, the next start reads the same state.
-    write_all_at(&files.index, &buf, files.index_end)?;
+    picked();
     let (mut entries, mut bytes) = (0u64, 0u64);
     let mut dead = Vec::with_capacity(n);
     {
+        // Under the write lock no hit can find a victim: one that a hit used since it was
+        // picked (`touch` set this run) is kept, and only the rest get tombstones (review of
+        // waves 0-2: the plan's "used in this run is never dropped"). The tombstones are
+        // written before the keys leave the map: killed after this, the next start reads the
+        // same state.
         let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+        candidates.retain(|c| index.get(&c.key) == Some(&c.loc) && lib.use_of(c.loc.slot).last_run < run);
+        let mut buf = Vec::with_capacity(candidates.len() * INDEX_RECORD);
+        for c in &candidates {
+            buf.extend_from_slice(&tombstone(&c.key));
+        }
+        write_all_at(&files.index, &buf, files.index_end)?;
         files.index_end += buf.len() as u64;
         for c in &candidates {
-            if index.get(&c.key) == Some(&c.loc) {
-                index.remove(&c.key);
-                entries += 1;
-                bytes += c.loc.record_len();
-                dead.push((c.loc.offset, c.loc.offset + c.loc.record_len()));
-            }
+            index.remove(&c.key);
+            entries += 1;
+            bytes += c.loc.record_len();
+            dead.push((c.loc.offset, c.loc.offset + c.loc.record_len()));
         }
         lib.publish(files);
         ENTRIES.store(index.len() as u64, Relaxed);
@@ -725,7 +775,7 @@ pub(super) fn evict(store: &Store, lib: &Library, files: &mut Files, zlib: bool,
             }
         }
     }
-    let punched = if lib.sparse.load(Relaxed) {
+    let punched = if lib.sparse.load(Relaxed) && lib.make_sparse(&files.data) {
         match punch(&files.data, &mut dead) {
             Ok(freed) => freed,
             Err(error) => {
@@ -825,6 +875,51 @@ fn report_eviction(store: &Store, lib: &Library, what: u8, e: Evicted, began: In
 }
 
 // ---- giving space back in place
+
+/// Whether `file` is a sparse file already (an earlier run punched it).
+fn is_sparse(file: &File) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+    file.metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0)
+}
+
+/// Whether `file`'s drive has sparse files (NTFS, ReFS; not exFAT or FAT32).
+fn drive_has_sparse(file: &File) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    const FILE_SUPPORTS_SPARSE_FILES: u32 = 0x40;
+    let mut flags = 0u32;
+    // SAFETY: a handle we own; only the flags are asked for (no buffers).
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    ok != 0 && flags & FILE_SUPPORTS_SPARSE_FILES != 0
+}
+
+impl Library {
+    /// Makes `data.bin` sparse before its first punch: whether it is one. Where that is
+    /// refused, space is no longer given back in place in this run (a compaction will).
+    fn make_sparse(&self, data: &File) -> bool {
+        if self.made_sparse.load(Relaxed) {
+            return true;
+        }
+        if set_sparse(data) {
+            self.made_sparse.store(true, Relaxed);
+            return true;
+        }
+        self.sparse.store(false, Relaxed);
+        tracing::warn!("dstorage library: data.bin cannot be made sparse; a later compaction gives the space back");
+        false
+    }
+}
 
 /// Makes `file` a sparse file (NTFS; not on exFAT or FAT32): whether it is one.
 fn set_sparse(file: &File) -> bool {
@@ -994,6 +1089,9 @@ impl Ticker {
 /// work: `use.bin` every ten seconds; once a minute the status file and a look at whether a
 /// compaction is due. `last`: the writer stops (everything now).
 pub(super) fn tick(store: &Store, lib: &Library, files: &Files, dir: &Path, t: &mut Ticker, last: bool) {
+    // The start's 901 and 905 go out here too, so they reach the black box whenever the
+    // library is on (its own ticks only run where the streaming is measured).
+    super::super::bb::drain();
     if last || t.flushed.elapsed() >= TICK {
         lib.flush(super::hit_permille());
         t.flushed = Instant::now();
@@ -1011,6 +1109,7 @@ pub(super) fn tick(store: &Store, lib: &Library, files: &Files, dir: &Path, t: &
 
 /// At the end of a run (`super::at_exit`).
 pub(super) fn at_exit(store: &Store, lib: &Library) {
+    super::super::bb::drain();
     lib.try_flush(super::hit_permille());
     if let Some(cache) = lib.dir.parent() {
         write_status(cache, store, lib);
@@ -1282,6 +1381,11 @@ pub(super) enum Recovered {
     Swapped { carried: u64, dropped_tail: bool },
     /// The files are held by another process: tried again at the next start.
     Blocked,
+    /// A rename failed after `data.bin` or `index.bin` (not both) was replaced: the two do not
+    /// belong together, so the store must not open in this run (its writer would append to the
+    /// new data under the old index and cut what the waiting index points to); the rest of
+    /// the swap is tried at the next start.
+    HalfSwapped,
 }
 
 /// Before the store opens any file: finishes a compaction an earlier run wrote (or removes
@@ -1293,6 +1397,11 @@ pub(super) enum Recovered {
 ///    snapshot are carried over, and all is made durable;
 /// 3. then each `.next` file still there replaces its file, in order; the journal goes last.
 pub(super) fn recover(dir: &Path, identity: &[u8; 32]) -> Recovered {
+    recover_with(dir, identity, TAIL_CARRY_MAX)
+}
+
+/// [`recover`] carrying at most `tail_max` bytes stored after the snapshot.
+pub(super) fn recover_with(dir: &Path, identity: &[u8; 32], tail_max: u64) -> Recovered {
     let nexts = [DATA_NEXT, INDEX_NEXT, USE_NEXT].map(|n| dir.join(n));
     let journal = std::fs::read(dir.join(JOURNAL)).ok().and_then(|b| Journal::decode(&b)).filter(|j| j.identity == *identity);
     let discard = || {
@@ -1310,7 +1419,7 @@ pub(super) fn recover(dir: &Path, identity: &[u8; 32]) -> Recovered {
     };
     let (mut carried, mut dropped_tail) = (0, false);
     if nexts.iter().all(|p| p.exists()) {
-        match carry(dir, &journal) {
+        match carry(dir, &journal, tail_max) {
             Ok((c, d)) => (carried, dropped_tail) = (c, d),
             Err(error) => {
                 tracing::warn!(%error, "dstorage library: a finished compaction does not check; it is dropped");
@@ -1320,15 +1429,30 @@ pub(super) fn recover(dir: &Path, identity: &[u8; 32]) -> Recovered {
         }
     }
     let mut plain_renames = 0u32;
-    for (next, name) in nexts.iter().zip(["data.bin", "index.bin", USE_FILE]) {
+    // Which of data.bin and index.bin hold the compaction's files (a `.next` file gone: put
+    // in place by this call or by an earlier start killed between the renames).
+    let mut swapped = [!nexts[0].exists(), !nexts[1].exists()];
+    for (i, (next, name)) in nexts.iter().zip(["data.bin", "index.bin", USE_FILE]).enumerate() {
         if !next.exists() {
             continue;
         }
         match rename_durable(next, &dir.join(name)) {
-            Ok(write_through) => plain_renames += u32::from(!write_through),
+            Ok(write_through) => {
+                plain_renames += u32::from(!write_through);
+                if let Some(s) = swapped.get_mut(i) {
+                    *s = true;
+                }
+            }
             Err(error) => {
-                tracing::warn!(%error, "dstorage library: a compaction cannot be put in place now; it is tried at the next start");
-                return Recovered::Blocked;
+                // Both or neither swapped: the store's two files belong together (an old
+                // use.bin then reads neutral by its anchor); one alone: they do not.
+                let half = swapped[0] != swapped[1];
+                tracing::warn!(
+                    %error,
+                    half,
+                    "dstorage library: a compaction cannot be put in place now; it is tried at the next start"
+                );
+                return if half { Recovered::HalfSwapped } else { Recovered::Blocked };
             }
         }
     }
@@ -1337,9 +1461,17 @@ pub(super) fn recover(dir: &Path, identity: &[u8; 32]) -> Recovered {
     Recovered::Swapped { carried, dropped_tail }
 }
 
+/// 901 for [`Recovered::HalfSwapped`] (the store stays shut this run; its 898 says failed).
+pub(super) fn report_half_swap() {
+    super::super::bb::library_upkeep(
+        LibraryUpkeep { what: what::COMPACTED, ..LibraryUpkeep::default() },
+        "applied_at_start=0; half_swapped=1; store_shut_this_run=1".into(),
+    );
+}
+
 /// Step 2 of [`recover`]: the `.next` files cut to the journal, checked, the tail carried,
 /// made durable. `(entries carried, tail dropped)`.
-fn carry(dir: &Path, j: &Journal) -> std::io::Result<(u64, bool)> {
+fn carry(dir: &Path, j: &Journal, tail_max: u64) -> std::io::Result<(u64, bool)> {
     let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
     let open_rw = |name: &str| OpenOptions::new().read(true).write(true).open(dir.join(name));
     let (data_next, index_next, use_next) = (open_rw(DATA_NEXT)?, open_rw(INDEX_NEXT)?, open_rw(USE_NEXT)?);
@@ -1364,44 +1496,105 @@ fn carry(dir: &Path, j: &Journal) -> std::io::Result<(u64, bool)> {
         };
         let tail_from = HEADER + u64::from(j.slots) * INDEX_RECORD as u64;
         let old_index_len = old_index.metadata()?.len();
-        if ours(&old_data) && ours(&old_index) && old_index_len > tail_from {
-            let whole = ((old_index_len - tail_from) / INDEX_RECORD as u64) as usize;
-            let mut tail = vec![0u8; whole * INDEX_RECORD];
-            read_all_at(&old_index, &mut tail, tail_from)?;
-            let old_data_len = old_data.metadata()?.len();
-            let carry_data = old_data_len.saturating_sub(j.end) <= TAIL_CARRY_MAX;
-            let (mut data_at, mut out) = (j.data_len, Vec::new());
-            let mut record = Vec::new();
-            for r in tail.chunks_exact(INDEX_RECORD) {
-                let Some((key, loc)) = parse_index_record(r, 0) else { continue };
-                if loc.offset == TOMBSTONE {
-                    out.extend_from_slice(r);
-                    continue;
+        if ours(&old_data) && ours(&old_index) {
+            if old_index_len > tail_from {
+                let whole = ((old_index_len - tail_from) / INDEX_RECORD as u64) as usize;
+                let mut tail = vec![0u8; whole * INDEX_RECORD];
+                read_all_at(&old_index, &mut tail, tail_from)?;
+                let old_data_len = old_data.metadata()?.len();
+                let (mut data_at, mut out) = (j.data_len, Vec::new());
+                let mut record = Vec::new();
+                for r in tail.chunks_exact(INDEX_RECORD) {
+                    let Some((key, loc)) = parse_index_record(r, 0) else { continue };
+                    if loc.offset == TOMBSTONE {
+                        out.extend_from_slice(r);
+                        continue;
+                    }
+                    let len = loc.record_len();
+                    if loc.offset < j.end || loc.offset.saturating_add(len) > old_data_len {
+                        continue;
+                    }
+                    // The first TAIL_CARRY_MAX bytes stored after the snapshot are carried, and
+                    // only the records past them dropped (review of waves 0-2: it was all or none).
+                    if data_at - j.data_len + len > tail_max {
+                        dropped = true;
+                        continue;
+                    }
+                    record.resize(len as usize, 0);
+                    if read_all_at(&old_data, &mut record, loc.offset).is_err() || !record_checks(&record, &loc, &key, None) {
+                        continue;
+                    }
+                    write_all_at(&data_next, &record, data_at)?;
+                    out.extend_from_slice(&index_record(&key, &Loc { offset: data_at, ..loc }));
+                    data_at += len;
+                    carried += 1;
                 }
-                if !carry_data {
-                    dropped = true;
-                    continue;
-                }
-                let len = loc.record_len();
-                if loc.offset < j.end || loc.offset.saturating_add(len) > old_data_len {
-                    continue;
-                }
-                record.resize(len as usize, 0);
-                if read_all_at(&old_data, &mut record, loc.offset).is_err() || !record_checks(&record, &loc, &key, None) {
-                    continue;
-                }
-                write_all_at(&data_next, &record, data_at)?;
-                out.extend_from_slice(&index_record(&key, &Loc { offset: data_at, ..loc }));
-                data_at += len;
-                carried += 1;
+                write_all_at(&index_next, &out, j.index_len)?;
+                index.extend_from_slice(&out);
             }
-            write_all_at(&index_next, &out, j.index_len)?;
+            // The uses learned after the snapshot, from the old use.bin (advisory: where it
+            // cannot be read, the snapshot's uses stay).
+            if let Err(error) = carry_uses(dir, j, &old_index, old_index_len, &index, &use_next) {
+                tracing::debug!(%error, "dstorage library: the uses after a compaction's snapshot were not carried");
+            }
         }
     }
     for file in [&data_next, &index_next, &use_next] {
         file.sync_all()?;
     }
     Ok((carried, dropped))
+}
+
+/// Brings into `use.next.bin` what the old `use.bin` learned after a compaction's snapshot
+/// (later hits, and the entries carried from the tail), matched by key: the old record wins
+/// where it is as new as the snapshot's or newer (review of waves 0-2: those uses were lost).
+/// `new_index`: the whole new index, header and carried tail included.
+fn carry_uses(dir: &Path, j: &Journal, old_index: &File, old_index_len: u64, new_index: &[u8], use_next: &File) -> std::io::Result<()> {
+    let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+    let old_use = std::fs::read(dir.join(USE_FILE))?;
+    let whole = (old_index_len.saturating_sub(HEADER) / INDEX_RECORD as u64) as usize;
+    let mut old = vec![0u8; whole * INDEX_RECORD];
+    read_all_at(old_index, &mut old, HEADER)?;
+    let word = |b: &[u8], at: usize| u64::from_le_bytes(b.get(at..at + 8).and_then(|s| s.try_into().ok()).unwrap_or_default());
+    if old_use.len() < USE_HEADER as usize
+        || old_use[..16] != *USE_MAGIC
+        || old_use[16..48] != j.identity
+        || word(&old_use, 56) != old.get(..INDEX_RECORD).map_or(0, anchor_of)
+    {
+        return Err(bad("the old use.bin belongs to another index"));
+    }
+    // The old index's slot of each key (a later record wins; a tombstone removes it).
+    let mut slot_of: std::collections::HashMap<Key, u32, BuildHasherDefault<KeyHasher>> = Default::default();
+    for (slot, r) in old.chunks_exact(INDEX_RECORD).enumerate() {
+        let Some((key, loc)) = parse_index_record(r, 0) else { continue };
+        if loc.offset == TOMBSTONE {
+            slot_of.remove(&key);
+        } else {
+            slot_of.insert(key, slot as u32);
+        }
+    }
+    let record_at = |b: &[u8], slot: usize| -> Option<UseRecord> {
+        let at = USE_HEADER as usize + slot * USE_RECORD;
+        UseRecord::decode(b.get(at..at + USE_RECORD)?.try_into().ok()?)
+    };
+    let mut next = vec![0u8; j.use_len as usize];
+    read_all_at(use_next, &mut next, 0)?;
+    // The run counter and the hit ‰ of the later of the two.
+    let run = |b: &[u8]| u32::from_le_bytes([b[48], b[49], b[50], b[51]]);
+    if next.len() >= USE_HEADER as usize && run(&old_use) > run(&next) {
+        next[48..56].copy_from_slice(&old_use[48..56]);
+    }
+    let records = new_index.len().saturating_sub(HEADER as usize) / INDEX_RECORD;
+    next.resize(next.len().max(USE_HEADER as usize + records * USE_RECORD), 0);
+    for (slot, r) in new_index[HEADER as usize..].chunks_exact(INDEX_RECORD).enumerate() {
+        let Some((key, _)) = parse_index_record(r, 0) else { continue };
+        let Some(was) = slot_of.get(&key).and_then(|&s| record_at(&old_use, s as usize)) else { continue };
+        if record_at(&next, slot).is_none_or(|have| was.last_run >= have.last_run) {
+            let at = USE_HEADER as usize + slot * USE_RECORD;
+            next[at..at + USE_RECORD].copy_from_slice(&was.encode());
+        }
+    }
+    write_all_at(use_next, &next, 0)
 }
 
 /// Removes the library's own files (another identity emptied the store).
@@ -1456,8 +1649,14 @@ pub(super) fn status_text(maker: &str, entries: u64, bytes: u64, cap: u64, extra
     text
 }
 
+/// One writer of the status file at a time (the writer's minute and the end of the run can
+/// meet; review of waves 0-2): the counts are taken under it, so the last writer's are the
+/// newest.
+static STATUS_WRITE: Mutex<()> = Mutex::new(());
+
 /// Writes `<cache>\learning.txt` (through a temporary file and a rename).
 fn write_status(cache: &Path, store: &Store, lib: &Library) {
+    let _one = STATUS_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let entries = store.index.read().unwrap_or_else(|e| e.into_inner()).len() as u64;
     let mut extra = StatusLines::new();
     let hooks = STATUS_HOOKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1465,10 +1664,18 @@ fn write_status(cache: &Path, store: &Store, lib: &Library) {
         hook(&mut extra);
     }
     let text = status_text(maker(), entries, lib.live_bytes(), store.cap, &extra, &utc_stamp(std::time::SystemTime::now()));
+    put_status(cache, &text);
+}
+
+/// `text` into `<cache>\learning.txt` through `learning.txt.tmp` (callers hold
+/// [`STATUS_WRITE`]); whether it went in.
+fn put_status(cache: &Path, text: &str) -> bool {
     let tmp = cache.join(format!("{STATUS_FILE}.tmp"));
     if std::fs::write(&tmp, text).and_then(|()| rename_durable(&tmp, &cache.join(STATUS_FILE))).is_err() {
         let _ = std::fs::remove_file(&tmp);
+        return false;
     }
+    true
 }
 
 /// `2026-12-23T12:00:00Z`.
@@ -1583,6 +1790,20 @@ pub(super) mod test_access {
 
     pub(in super::super) fn allocated(path: &Path) -> Option<u64> {
         super::allocated(path)
+    }
+
+    pub(in super::super) fn dirty_queued(lib: &Library) -> usize {
+        lib.dirty.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub(in super::super) fn is_sparse(file: &File) -> bool {
+        super::is_sparse(file)
+    }
+
+    /// One status write as the writer and the end of the run make it.
+    pub(in super::super) fn put_status(cache: &Path, text: &str) -> bool {
+        let _one = STATUS_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        super::put_status(cache, text)
     }
 
     pub(in super::super) fn rename_one(dir: &Path) {

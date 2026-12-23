@@ -114,6 +114,8 @@ static STATE: AtomicU8 = AtomicU8::new(OFF);
 /// Cleared when a write fails or the cap is reached: nothing more is stored.
 static WRITING: AtomicBool = AtomicBool::new(true);
 static FULL: AtomicBool = AtomicBool::new(false);
+/// What set [`FULL`] first was the drive's reserve, not the cap (898 tells them apart).
+static DRIVE_FULL: AtomicBool = AtomicBool::new(false);
 /// The plain zlib entries' cap reached (BCPack entries still go in).
 static FULL_ZLIB: AtomicBool = AtomicBool::new(false);
 /// Bytes of the data file held by plain zlib records.
@@ -563,6 +565,13 @@ fn file_header(identity: &[u8; 32]) -> [u8; HEADER as usize] {
 fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     let identity = identity();
     let recovered = library::recover(dir, &identity);
+    if recovered == library::Recovered::HalfSwapped {
+        // (Review of waves 0-2: opened now, the old index would cut the new data.)
+        if store.library_on {
+            library::report_half_swap();
+        }
+        return Err(std::io::Error::other("a compaction is half in place; the store opens at the next start"));
+    }
     let open = |name: &str| {
         OpenOptions::new()
             .read(true)
@@ -1033,6 +1042,7 @@ fn write(store: &Store, mut files: Files) {
                 }
                 WriteOutcome::DriveFull => {
                     if !FULL.swap(true, Relaxed) {
+                        DRIVE_FULL.store(true, Relaxed);
                         tracing::warn!(
                             dir = %dir.display(),
                             gb = files.data_end >> 30,
@@ -1418,7 +1428,17 @@ impl Wanted<'_> {
     }
 
     fn get_from(&self, store: &Store) -> Option<Stored> {
-        let Some(loc) = store.index.read().unwrap_or_else(|e| e.into_inner()).get(&self.key).copied() else {
+        let found = {
+            let index = store.index.read().unwrap_or_else(|e| e.into_inner());
+            let found = index.get(&self.key).copied();
+            // The use counted under the index's lock, so an eviction (which checks under its
+            // write lock) never drops an entry found in this run (review of waves 0-2).
+            if let (Some(loc), Some(lib)) = (found, store.library()) {
+                lib.touch(loc.slot);
+            }
+            found
+        };
+        let Some(loc) = found else {
             MISSES.fetch_add(1, Relaxed);
             return None;
         };
@@ -1426,9 +1446,6 @@ impl Wanted<'_> {
             Ok(stored) => {
                 HITS.fetch_add(1, Relaxed);
                 HIT_BYTES.fetch_add(u64::from(loc.len), Relaxed);
-                if let Some(lib) = store.library() {
-                    lib.touch(loc.slot);
-                }
                 Some(stored)
             }
             Err(Unread::Bad) => {
@@ -1542,6 +1559,8 @@ pub(crate) struct StoreSnap {
     /// 0 off, 1 being read, 2 ready, 3 failed.
     pub(crate) state: u8,
     pub(crate) full: bool,
+    /// `full` came from the drive's reserve, not the cap.
+    pub(crate) drive_full: bool,
     pub(crate) writing: bool,
     /// The learning library (A1): on in this run, the live bytes, its run counter, the last
     /// two runs' hit ‰ ([`library::Library`]); the store emptied at this start for another
@@ -1571,6 +1590,7 @@ pub(crate) fn snap() -> StoreSnap {
         data_end: DATA_END.load(Relaxed),
         state: STATE.load(Acquire),
         full: FULL.load(Relaxed),
+        drive_full: DRIVE_FULL.load(Relaxed),
         writing: WRITING.load(Acquire),
         library: lib.is_some(),
         live_bytes: lib.map_or(0, library::Library::live_bytes),
@@ -2315,6 +2335,22 @@ mod tests {
     /// cached reads of a sparse file were slower in every 1-thread run (about 1 µs a 4 KiB hit
     /// here), and appends to it faster (why is UNVERIFIED). The game's hits come
     /// mostly from the drive, not the cache, where this was not measured.
+    ///
+    /// So `data.bin` is now made sparse only at its first punch (review of waves 0-2), and
+    /// "on" here is a library store that has not punched yet. Again five runs (same PC, same
+    /// profile, other compiles running), 2026-12-23 evening:
+    ///
+    /// | case                   | off (ms)     | off + sparse     | on (not sparse)  |
+    /// |------------------------|--------------|------------------|------------------|
+    /// | hit 4 KiB, 1 thread    | 87 - 104     | +15% to +87%     | +5% to +13%      |
+    /// | hit 4 KiB, 8 threads   | 57 - 169     | -24% to +22%     | -18% to +38%     |
+    /// | hit 512 KiB, 1 thread  | 137 - 157    | +0% to +22%      | -10% to +7%      |
+    /// | write 4 KiB, b256      | 20 - 22      | -15% to +0%      | -1% to +41%      |
+    /// | write 64 KiB, b64      | 40 - 45      | -19% to -14%     | -2% to +9%       |
+    ///
+    /// The 1-thread hits' cost fell from +13%..+115% to +5%..+13% (the learning's own share);
+    /// the sparse file's faster appends went with it. Once the cap is reached and space is
+    /// given back, the file is sparse and pays as "off + sparse" does.
     #[test]
     #[ignore = "benchmark"]
     fn benchmark_library_off_vs_on() {
@@ -3085,6 +3121,187 @@ mod tests {
         assert!(!a.exists());
         assert!(library::rename_durable(&a, &b).is_err(), "nothing to move");
         assert_eq!(std::fs::read(&b).unwrap(), b"new");
+    }
+
+    /// Review of waves 0-2: a rename that fails after data.bin went in keeps the store shut
+    /// (opened, the old index would cut the new data); the next start finishes the swap.
+    #[test]
+    fn a_half_done_swap_keeps_the_store_shut_until_it_finishes() {
+        let (_t, dir) = library_dir("lib-half-swap");
+        let file = fake_file("G:\\data\\half.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let all = entries(&file, 6, 3000, 0);
+        store_all(&store, &mut files, &all);
+        compact_now(&store, &dir);
+        close(store, files);
+        // Another program holds index.bin (no delete sharing): it cannot be replaced, but the
+        // store could open it.
+        let held = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(dir.join("index.bin")).unwrap();
+        assert_eq!(library::recover(&dir, &identity()), Recovered::HalfSwapped);
+        assert_eq!(test_access::journal_files(&dir), [false, true, true, true], "data.bin went in alone");
+        READER.with(|c| c.borrow_mut().open = None);
+        let shut = Store::with_library(&dir, 64 << 20);
+        assert!(load(&shut, &dir).is_err(), "the store stays shut while the swap is half done");
+        drop(shut);
+        drop(held);
+        assert!(matches!(library::recover(&dir, &identity()), Recovered::Swapped { .. }));
+        let (store, files) = open_library(&dir, 64 << 20);
+        for e in &all {
+            assert_eq!(Wanted { key: e.key, file: &file }.get_from(&store).expect("hit").bytes(), e.bytes.0.as_slice());
+        }
+        close(store, files);
+    }
+
+    /// Review of waves 0-2: past the carry's limit only the records beyond it are dropped,
+    /// not the whole tail.
+    #[test]
+    fn a_long_tail_is_carried_up_to_its_limit() {
+        let (_t, dir) = library_dir("lib-tail-limit");
+        let file = fake_file("G:\\data\\tail-limit.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let first = entries(&file, 3, 2500, 0);
+        store_all(&store, &mut files, &first);
+        let later = entries(&file, 10, 1500, 0x100_0000);
+        let mut once = false;
+        library::compact_with(&store, store.library().unwrap(), &dir, |_| {
+            if !once {
+                once = true;
+                store_all(&store, &mut files, &later);
+            }
+        })
+        .expect("compact");
+        let one = store.index.read().unwrap()[&later[0].key].record_len();
+        close(store, files);
+        assert_eq!(
+            library::recover_with(&dir, &identity(), 4 * one + one / 2),
+            Recovered::Swapped { carried: 4, dropped_tail: true }
+        );
+        let (store, files) = open_library(&dir, 64 << 20);
+        for e in first.iter().chain(&later[..4]) {
+            assert_eq!(Wanted { key: e.key, file: &file }.get_from(&store).expect("hit").bytes(), e.bytes.0.as_slice());
+        }
+        for e in &later[4..] {
+            assert!(Wanted { key: e.key, file: &file }.get_from(&store).is_none(), "past the limit");
+        }
+        close(store, files);
+    }
+
+    /// Review of waves 0-2: a use after a compaction's snapshot comes along at the swap.
+    #[test]
+    fn uses_after_the_snapshot_are_carried() {
+        let (_t, dir) = library_dir("lib-tail-uses");
+        let file = fake_file("G:\\data\\tail-uses.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let all = entries(&file, 4, 2000, 0);
+        store_all(&store, &mut files, &all);
+        close(store, files);
+        // Run 2: the compaction's snapshot, then a hit.
+        let (store, files) = open_library(&dir, 64 << 20);
+        compact_now(&store, &dir);
+        assert!(Wanted { key: all[2].key, file: &file }.get_from(&store).is_some());
+        close(store, files);
+        assert!(matches!(library::recover(&dir, &identity()), Recovered::Swapped { .. }));
+        let (store, files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert_eq!(test_access::header_run(lib), 2, "run 2 counted");
+        let slot = store.index.read().unwrap()[&all[2].key].slot;
+        assert_eq!(test_access::use_record(lib, slot), UseRecord { last_run: 2, runs_used: 2, ..UseRecord::default() });
+        let other = store.index.read().unwrap()[&all[1].key].slot;
+        assert_eq!(test_access::use_record(lib, other).last_run, 1, "unused since run 1");
+        close(store, files);
+    }
+
+    /// Review of waves 0-2: a hit on a picked victim before the keys leave the map keeps it
+    /// (the plan: used in this run, never dropped), with no tombstone.
+    #[test]
+    fn a_victim_hit_while_an_eviction_runs_is_kept() {
+        let (_t, dir) = library_dir("lib-evict-race");
+        let file = fake_file("G:\\data\\race.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let old = entries(&file, 6, 4096, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        let e = library::evict_with(&store, lib, &mut files, false, u64::MAX, || {
+            assert!(Wanted { key: old[0].key, file: &file }.get_from(&store).is_some());
+        })
+        .expect("evict");
+        assert_eq!(e.entries, 5);
+        assert!(store.index.read().unwrap().contains_key(&old[0].key));
+        assert_eq!(test_access::thrash(lib), 0);
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert!(Wanted { key: old[0].key, file: &file }.get_from(&store).is_some(), "no tombstone was written for it");
+        assert!(Wanted { key: old[1].key, file: &file }.get_from(&store).is_none());
+        close(store, files);
+    }
+
+    /// Review of waves 0-2 (the plan's A1-9): a first use takes no lock; the flush finds it.
+    #[test]
+    fn a_first_use_takes_no_lock_and_is_still_written() {
+        let (_t, dir) = library_dir("lib-first-use");
+        let file = fake_file("G:\\data\\first.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let old = entries(&file, 3, 1024, 0);
+        store_all(&store, &mut files, &old);
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert!(Wanted { key: old[1].key, file: &file }.get_from(&store).is_some());
+        assert_eq!(test_access::dirty_queued(lib), 0, "nothing pushed on the locked list");
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        let slot = store.index.read().unwrap()[&old[1].key].slot;
+        assert_eq!(test_access::use_record(lib, slot), UseRecord { last_run: 2, runs_used: 2, ..UseRecord::default() });
+        close(store, files);
+    }
+
+    /// Review of waves 0-2: the writer's minute and the end of the run write the status file
+    /// one at a time, each whole.
+    #[test]
+    fn status_writes_never_meet() {
+        let temp = TempDir::new("status-race");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let cache = &temp.0;
+                s.spawn(move || {
+                    for i in 0..40 {
+                        let text = format!("version=1\nwriter={t}\nround={i}\nwritten=x\n");
+                        assert!(test_access::put_status(cache, &text), "writer {t} round {i}");
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(temp.0.join(library::STATUS_FILE)).unwrap();
+        assert!(text.starts_with("version=1\nwriter=") && text.ends_with("written=x\n") && text.lines().count() == 4, "{text}");
+        assert!(!temp.0.join(format!("{}.tmp", library::STATUS_FILE)).exists());
+    }
+
+    /// Review of waves 0-2 (A1-hard's benchmark): data.bin is made sparse at its first punch,
+    /// not at the start (a sparse file's cached reads cost more).
+    #[test]
+    fn data_bin_turns_sparse_only_at_the_first_punch() {
+        let (_t, dir) = library_dir("lib-lazy-sparse");
+        let file = fake_file("G:\\data\\lazy.pak");
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let old = entries(&file, 4, 256 << 10, 0);
+        store_all(&store, &mut files, &old);
+        assert!(!test_access::is_sparse(&files.data), "not sparse before anything is dropped");
+        close(store, files);
+        let (store, mut files) = open_library(&dir, 64 << 20);
+        let lib = store.library().unwrap();
+        assert!(!test_access::is_sparse(&files.data));
+        let e = library::evict(&store, lib, &mut files, false, u64::MAX).expect("evict");
+        eprintln!("lazy sparse: can={} punched={}", lib.sparse.load(Relaxed), e.punched);
+        if lib.sparse.load(Relaxed) {
+            assert!(test_access::is_sparse(&files.data) && e.punched > 0, "made sparse for the punch");
+        }
+        close(store, files);
+        let (store, files) = open_library(&dir, 64 << 20);
+        assert_eq!(test_access::is_sparse(&files.data), store.library().unwrap().sparse.load(Relaxed), "kept sparse");
+        close(store, files);
     }
 
     /// The compaction's thread is lowered to background mode (CPU and I/O), here on a
