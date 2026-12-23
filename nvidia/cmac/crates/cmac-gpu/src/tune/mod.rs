@@ -410,16 +410,37 @@ pub(crate) fn use_dispatches(f: fn(u64) -> Option<u64>) {
     let _ = DISPATCHES.set(f);
 }
 
-/// The translator's identity, from outside it (`cmac_shader::sources()` and the AMD code key):
-/// no `Cache:` file is touched for it. The DXIL rule is what really judges a translator change.
+/// The translator's identity, from outside it (`cmac_shader::sources()`'s code as the keys
+/// read it, B's and C1's own code, and the AMD code key): no `Cache:` file is touched for it.
+/// The DXIL rule is what really judges a translator change.
+///
+/// Review waves 0-2, tune/mod.rs:384: the sources' code (`cmac_shader::code_of`, no whole-line
+/// comments) instead of their raw text, so a comment edit keeps the saved tuning; and
+/// `new_work_code(Tune)` / `new_work_code(ConstLearn)`, so a change to the knobs' own code
+/// (`emit/new_work/tune.rs`, not in `sources()`) moves it. (Version 2: the identity changes
+/// once, nothing was saved under version 1 outside tests.)
 pub(crate) fn translator_identity() -> [u8; 32] {
+    use cmac_shader::NewWorkPart;
+    identity_of(
+        cmac_shader::sources(),
+        cmac_shader::new_work_code(NewWorkPart::Tune),
+        cmac_shader::new_work_code(NewWorkPart::ConstLearn),
+        cmac_shader::emit::amd_code_key().unwrap_or(&[0; 32]),
+    )
+}
+
+/// [`translator_identity`] over given inputs.
+fn identity_of(sources: &[&str], tune: &[u8; 32], constants: &[u8; 32], amd: &[u8; 32]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(b"cmac tuning translator 1");
-    for s in cmac_shader::sources() {
-        h.update(&(s.len() as u64).to_le_bytes());
-        h.update(s.as_bytes());
+    h.update(b"cmac tuning translator 2");
+    for s in sources {
+        let code = cmac_shader::code_of(s);
+        h.update(&(code.len() as u64).to_le_bytes());
+        h.update(code.as_bytes());
     }
-    h.update(cmac_shader::emit::amd_code_key().unwrap_or(&[0; 32]));
+    h.update(tune);
+    h.update(constants);
+    h.update(amd);
     *h.finalize().as_bytes()
 }
 
@@ -1983,6 +2004,20 @@ mod tests {
         assert!(!dir.join(BAD).exists());
         assert_eq!(live::read(&dir), Some(marker), "its marker too");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, tune/mod.rs:384: a comment edit keeps the tuning's translator identity;
+    /// B's or C1's own code, the sources' code and the AMD key move it.
+    #[test]
+    fn the_translator_identity_follows_code_not_comments() {
+        let (z, one) = ([0u8; 32], [1u8; 32]);
+        let base = identity_of(&["fn a() {}\n// a note\n"], &z, &z, &z);
+        assert_eq!(identity_of(&["// another note\nfn a() {}\n\n"], &z, &z, &z), base, "comments and blank lines");
+        assert_ne!(identity_of(&["fn b() {}\n"], &z, &z, &z), base);
+        assert_ne!(identity_of(&["fn a() {}\n"], &one, &z, &z), base, "B's knob code");
+        assert_ne!(identity_of(&["fn a() {}\n"], &z, &one, &z), base, "C1's code");
+        assert_ne!(identity_of(&["fn a() {}\n"], &z, &z, &one), base, "the AMD code key");
+        assert_eq!(translator_identity(), translator_identity());
     }
 
     #[test]
