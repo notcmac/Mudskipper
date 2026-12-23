@@ -138,13 +138,48 @@ fn mouse_gave_way_at(changes: &[(u64, bool)], us: u64) -> Option<bool> {
     n.checked_sub(1).map(|i| changes[i].1)
 }
 
+/// Draws a frame from which a run is in play (the test chain's bar).
+pub const PLAY_DRAWS: u64 = 2000;
+
+/// When play began: the first frame with [`PLAY_DRAWS`] draws or more; `None`
+/// without frames (then every block counts).
+fn play_from_us(view: &View<'_>) -> Option<u64> {
+    if view.frames.is_empty() {
+        return None;
+    }
+    Some(
+        view.frames
+            .iter()
+            .find(|f| f.get(crate::schema::Col::Draws) >= PLAY_DRAWS)
+            .map_or(u64::MAX, |f| f.get(crate::schema::Col::TimeUs)),
+    )
+}
+
 /// One verdict over the run's `present_block` events: a warning, or info
 /// when every block was a VSync present (sync interval 1 or more: the call
 /// waits for the screen's refresh by design).
 pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
-    let blocks: Vec<&EventRec> = view.events_of(EventKind::PresentBlock).collect();
-    if blocks.is_empty() {
+    let all: Vec<&EventRec> = view.events_of(EventKind::PresentBlock).collect();
+    if all.is_empty() {
         return Vec::new();
+    }
+    // (Lane idle2-copy for lane 4, 2026-12-23: only in play, from the first frame of
+    // [`PLAY_DRAWS`] draws; a load's block (204.6 ms with 36 draws) is no play block.)
+    let play_us = play_from_us(view);
+    let blocks: Vec<&EventRec> = all.iter().copied().filter(|e| play_us.is_none_or(|at| e.us >= at)).collect();
+    if blocks.is_empty() {
+        let longest = all.iter().map(|e| e.p[0]).max().unwrap_or(0);
+        let mut v = Verdict::new(
+            Severity::Info,
+            format!("present blocks: {} before play, none in play (longest {:.1} ms)", all.len(), longest as f64 / 1000.0),
+        );
+        v.what = format!("{} Present calls of 8 ms or more, all before the first frame of {PLAY_DRAWS} draws.", all.len());
+        v.cause = "loading: the swap chain waits while the world is made".into();
+        v.confidence = 0.6;
+        v.frames = (u64::from(all[0].frame), u64::from(all[all.len() - 1].frame));
+        v.us = (all[0].us, all[all.len() - 1].us);
+        v.key = "speed:present_blocks".into();
+        return vec![v];
     }
     let longest = blocks.iter().map(|e| e.p[0]).max().unwrap_or(0);
     let total: u64 = blocks.iter().map(|e| e.p[0]).sum();
@@ -283,5 +318,30 @@ mod tests {
         let v = present_blocks(&view(&synced));
         assert_eq!(v[0].severity, Severity::Info);
         assert!(v[0].cause.contains("VSync") && v[0].what.contains("1 with VSync"), "{} / {}", v[0].cause, v[0].what);
+    }
+
+    /// Lane idle2-copy for lane 4: a block before the first frame of 2000 draws is the load's.
+    #[test]
+    fn present_blocks_count_in_play_only() {
+        use crate::schema::{Col, FrameRec};
+        let frames: Vec<FrameRec> = (0..10u64)
+            .map(|i| {
+                let mut r = FrameRec::ZERO;
+                r.set(Col::TimeUs, i * 1000);
+                r.set(Col::Draws, if i < 5 { 36 } else { 5000 });
+                r
+            })
+            .collect();
+        let load = rec(2, EventKind::PresentBlock, 0, [204_600, 0, 3, 0]);
+        let play = rec(7, EventKind::PresentBlock, 0, [15_000, 0, 3, 0]);
+        let v = |e: &[EventRec]| {
+            present_blocks(&View { frames: &frames, events: e, history: &[], source: Source::None, online: false })
+        };
+        let only_load = v(&[load]);
+        assert_eq!(only_load[0].severity, Severity::Info);
+        assert!(only_load[0].title.contains("1 before play, none in play"), "{}", only_load[0].title);
+        let both = v(&[load, play]);
+        assert_eq!(both[0].severity, Severity::Warning);
+        assert!(both[0].title.contains("1 Present calls of 8 ms or more, longest 15.0 ms"), "{}", both[0].title);
     }
 }

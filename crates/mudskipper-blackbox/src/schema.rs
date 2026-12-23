@@ -4322,6 +4322,43 @@ event_kinds! {
     /// among them ×10 (high, low); the trailing barriers `CMAC_RT_BARRIER_FOLD` left out ×10; the
     /// window's frames.
     RtBuildBarriers = 932, "rt_build_barriers", ["calls_builds_x10", "barriers_globals_x10", "folded_x10", "frames"];
+    /// Lane idle2-copy (the CMAC engine's `cardzones::report`, 2026-12-23, idle-2 plan 2c), each
+    /// `CMAC_CARD_TIMES` window: the graphics queue's time between lists in eight parts, each as
+    /// µs a frame and stretches ×10 a frame, two parts to a word (`pack_u16x4(µs, ×10, µs, ×10)`):
+    /// `copyback_wait` after the copies back at a submission behind a wait for the copy queue,
+    /// and at one with no wait; `copyback_inside` after the copies back inside their submission,
+    /// and after the read-backs of the timestamps at a submission; `other` after any other list
+    /// at a submission, and after the present's copy; `calls` inside a submission at a call after
+    /// its first, and inside one call. `aux` the window's frames.
+    CopyBoundary = 940, "copy_boundary", ["copyback_wait", "copyback_inside", "other", "calls"];
+    /// Lane idle2-copy (the CMAC engine's `host::copylane`, idle-2 plan M0), each window with
+    /// `CMAC_CARD_TIMES` or `CMAC_COPY_LATENCY`: when the copy queue finished what a host
+    /// submission was put behind, timed from the wait placed on the graphics queue, ×10 a frame
+    /// `pack_u16x4(<100 µs, <250, <500, <1000)`; `late` `pack_u16x4(1 ms or more, reached when the
+    /// wait would have been placed (no wait), not seen in 1 s, 0)` ×10 a frame; `lead`
+    /// `pack_u32x2(mean µs from the copy fence's signal to the wait, p90 µs from the signal to
+    /// done)`; `sends` `pack_u32x2(mean KB a fence signal, largest KB)`. `aux` the window's frames.
+    CopyLatency = 941, "copy_latency", ["after_wait_x10", "late_x10", "lead", "sends"];
+    /// Lane idle2-copy (`host::copylane`), each window, every build: the host submissions put
+    /// behind the copy queue ×10 a frame by where (`placed` `pack_u16x4(the title's submission, the
+    /// card copies' compare, tile mappings, tile unmaps)`, `placed2` `pack_u16x4(the present's
+    /// copy, a submission waited for at once, CMAC_AMD_COPY_POLL hits, misses)`), and of them
+    /// those the copy queue had not reached (a wait on the queue): `waited` as `placed`, `waited2`
+    /// `pack_u16x4(the present's, waited for at once, polls skipped by a guard, µs spun a frame)`.
+    /// `aux` the window's frames.
+    CopyWaitSites = 942, "copy_wait_sites", ["placed", "placed2", "waited", "waited2"];
+    /// Lane idle2-copy (`copyback`, idle-2 plan K1), each window, every build: the copies back
+    /// behind submissions a frame: `lists` `pack_u32x2(lists ×10, texture copies ×10)`,
+    /// `texture_bytes` bytes a frame, `objects` `pack_u32x2(readback object copies ×10, their
+    /// ranges ×10)`, `object_bytes` bytes a frame. `aux` the window's frames (low 12 bits) and
+    /// bit 12 CMAC_AMD_COPYBACK_ORDER on, bit 13 CMAC_AMD_COPY_POLL on, bit 14
+    /// CMAC_AMD_BUDGET_QUIET on, bit 15 an AMD card.
+    CopybackBytes = 943, "copyback_bytes", ["lists", "texture_bytes", "objects", "object_bytes"];
+    /// Lane idle2-copy (`host::HostList::card_budget_out`, idle-2 plan B-M3), each window, every
+    /// build: lists closed with a clamped indirect budget ×10 a frame, of them those whose
+    /// 40-byte copy back of the budget's notes was left out (`CMAC_AMD_BUDGET_QUIET`) ×10, the
+    /// window's frames, 0. `aux` as `copyback_bytes`'.
+    BudgetQuiet = 944, "budget_quiet", ["closes_x10", "quiet_x10", "frames", "spare"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

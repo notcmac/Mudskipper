@@ -271,6 +271,8 @@ pub mod copy_waits;
 pub mod host_lists;
 // Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932).
 pub mod our_barriers;
+// Lane idle2-copy (2026-12-23): the copy boundary, its tail, latency, places, copies back, budgets (events 940-944).
+pub mod copy_boundary;
 
 use history::{History, Second};
 
@@ -790,6 +792,13 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 905, name: "host_lists", run: host_lists::host_lists },
     // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
     Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
+    // Lane idle2-copy (2026-12-23): the boundary after the copies back by the wait (940), the copy queue's
+    // latency (941), where submissions go behind it and the poll (942), copies back (943), budgets (944).
+    Detector { id: 940, name: "copyback_tail", run: copy_boundary::copyback_tail },
+    Detector { id: 941, name: "copy_latency_late", run: copy_boundary::copy_latency_late },
+    Detector { id: 942, name: "copy_wait_sites", run: copy_boundary::copy_wait_sites },
+    Detector { id: 943, name: "copyback_bytes", run: copy_boundary::copyback_bytes },
+    Detector { id: 944, name: "budget_quiet", run: copy_boundary::budget_quiet },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
