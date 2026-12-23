@@ -965,6 +965,10 @@ const RUNTIME_ONLY_CARRIERS: [&str; 5] = [
 /// Nor do the input port's switches (lane inputa, 2026-12-22, from larp-more-better v0.8.1): the mouse
 /// camera's feel and mixed input, read in `cmac_hle`'s input module, never a pipeline.
 const RUNTIME_ONLY_INPUT_PORT: [&str; 3] = ["CMAC_MOUSE_PORT", "CMAC_MOUSE_CAMERA_SMOOTH", "CMAC_MIXED_INPUT"];
+/// Nor does the switch for the ray tracing build calls' trailing barrier (lane idle-barriers,
+/// 2026-12-23; `crate::rt`'s `fold`): which barriers a list records, never a pipeline's description.
+/// Its A/B runs (`0`, `named`) keep the warm manifest.
+const RUNTIME_ONLY_IDLE_BARRIERS: [&str; 1] = ["CMAC_RT_BARRIER_FOLD"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -1972,6 +1976,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_CARRIERS.contains(&key.as_str())
         // (The input port's, lane inputa, 2026-12-22.)
         && !RUNTIME_ONLY_INPUT_PORT.contains(&key.as_str())
+        // (The ray tracing build calls' trailing barrier, lane idle-barriers, 2026-12-23.)
+        && !RUNTIME_ONLY_IDLE_BARRIERS.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2625,6 +2631,8 @@ mod tests {
             .chain(RUNTIME_ONLY_OUTPUT_SIZES)
             .chain(RUNTIME_ONLY_BENCH)
             .chain(RUNTIME_ONLY_CARRIERS)
+            // (2026-12-23.)
+            .chain(RUNTIME_ONLY_IDLE_BARRIERS)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
