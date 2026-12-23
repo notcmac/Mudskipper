@@ -34,6 +34,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Condvar;
 use std::sync::Mutex;
 
+// LARP More Better v0.8.1's later parts of this file (PS5 feel, pad speaker, police radio, rumble
+// as a hum, Bluetooth haptics), in files of their own; each use below is one line (2026-12-22).
+pub(super) mod more;
+
 /// The mixer's per-group output step (title offset) and its first 17 bytes
 /// (`push rsi; push rdi; push rbx; sub rsp, 0xa0; mov rsi, [rcx+0x7b0]`, all
 /// position independent).
@@ -272,6 +276,7 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
             if pad_haptics_group(base) == Some(group) {
                 take(group);
             }
+            more::step(group);
         }
     }
     let original = TRAMPOLINE.load(Ordering::Relaxed);
@@ -633,6 +638,7 @@ mod player {
                             tracing::warn!(error = %e, "haptics: playback stopped; looking for the controller again");
                         }
                 }
+                Ok(None) if super::more::play_bluetooth() => announced = false,
                 Ok(None) if !announced => {
                     tracing::warn!(
                         "haptics: no 4-channel DualSense audio endpoint (connect it by USB); looking again every few seconds"
@@ -769,6 +775,7 @@ mod player {
             let size = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
+            let mut pad_more = super::more::Player::start(size as usize);
             tracing::info!(
                 name,
                 channels,
@@ -807,6 +814,7 @@ mod player {
                     }
                     (got, stats)
                 };
+                let got = pad_more.fill(&mut frames, got, want);
                 // Nothing to play: let the endpoint run dry (it plays silence)
                 // rather than add latency ahead of the next haptic sound.
                 if got > 0 {
@@ -814,6 +822,7 @@ mod player {
                     let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
                     let out = &mut mixed[..got * channels];
                     interleave(&frames[..got], gain, channels, out);
+                    pad_more.mix(out, channels);
                     if float {
                         std::ptr::copy_nonoverlapping(out.as_ptr(), data.cast::<f32>(), out.len());
                     } else {
@@ -861,6 +870,8 @@ pub(super) fn install() {
     };
     // SAFETY: called while the HLE modules are set up, before the title runs.
     unsafe { apply_asked(base, crate::runtime::image_size(base)) };
+    // SAFETY: as above.
+    unsafe { more::install(base, crate::runtime::image_size(base)) };
 }
 
 #[cfg(test)]

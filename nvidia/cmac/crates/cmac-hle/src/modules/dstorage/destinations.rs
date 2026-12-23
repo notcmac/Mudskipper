@@ -3,6 +3,8 @@
 //! block it tries to reuse. Overlaps, duplicates and adjacent requests are
 //! distinct; a read remains indexed until its destination has actually landed.
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
 pub(super) struct Destinations {
@@ -10,6 +12,12 @@ pub(super) struct Destinations {
     // class only starts within one maximum length of the query can meet it.
     ranges: [BTreeMap<(usize, usize), usize>; 32],
     nonempty: u32,
+    // Shared with the scheduler for lock-free negative probes. Only the
+    // index writes this count, under the index's own lock (merged 2026-12-22;
+    // the lanes lock in the source), including duplicates.
+    // (With its two updates below from LARP More Better v0.8.1, 82a3657,
+    // GPL-3.0-or-later, `crates/larp-hle/src/modules/dstorage/destinations.rs`; 2026-12-22.)
+    pub(super) active: Arc<AtomicUsize>,
 }
 
 impl Destinations {
@@ -21,6 +29,8 @@ impl Destinations {
     pub(super) fn add(&mut self, dest: Option<(usize, usize)>) {
         let Some(dest) = dest else { return };
         let (class, key) = Self::key(dest);
+        // Publish before inserting. A positive probe waits for the lock.
+        self.active.fetch_add(1, Ordering::Release);
         *self.ranges[class].entry(key).or_default() += 1;
         self.nonempty |= 1 << class;
     }
@@ -32,6 +42,7 @@ impl Destinations {
         if let std::collections::btree_map::Entry::Occupied(mut e) = range.entry(key) {
             *e.get_mut() -= 1;
             if *e.get() == 0 { e.remove(); }
+            self.active.fetch_sub(1, Ordering::Release);
         }
         if range.is_empty() { self.nonempty &= !(1 << class); }
     }

@@ -24,11 +24,24 @@ pub mod perfpage;
 pub(crate) mod pictures;
 pub mod record;
 pub mod script;
+/// What the launcher's Benchmark page measures (2026-12-22).
+mod bench;
 pub mod specs;
 mod painted;
+// The one record of frames behind every performance view (2026-12-22).
+mod stats;
 pub mod panels;
 // Mudskipper's look for the corner's, the top's and the top right's panels (2026-12-08).
 mod mud;
+// F3's performance card, the medium panel and the FPS counter (2026-12-22).
+mod card;
+// Panels that move on the card, not in the painting (2026-12-22): the F1 menu's drawers.
+pub mod stage;
+// The springs those move by, and the edge panels' way in, out and from size to size (2026-12-22).
+pub mod spring;
+mod glide;
+// The pop-up of an unlocked achievement, at the bottom right (2026-12-22).
+pub mod toast_achievement;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -181,9 +194,11 @@ enum Place {
     Right = 3,
     // Independent from startup progress and recording panels, 2026-12-18.
     Alert = 4,
+    // An unlocked achievement's pop-up, 2026-12-22 ([`toast_achievement`]).
+    Achievement = 5,
 }
 
-const PLACES: [Place; 5] = [Place::Middle, Place::Corner, Place::Top, Place::Right, Place::Alert];
+const PLACES: [Place; 6] = [Place::Middle, Place::Corner, Place::Top, Place::Right, Place::Alert, Place::Achievement];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -202,6 +217,11 @@ pub type Painter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8;
 enum Content {
     Panel(Panel),
     Painted(Painter),
+    /// A picture with a line of frame times on it that the card draws at every present, its
+    /// place given on the picture (F3's card, 2026-12-22).
+    Lined(Painter, stage::Plot),
+    /// A picture its owner stages at every present (`stage`, 2026-12-22): the middle's only.
+    Staged(std::sync::Arc<dyn stage::Staged>),
 }
 
 static SLOTS: [Slot; PLACES.len()] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; PLACES.len()];
@@ -211,6 +231,29 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// place hiding does not clear [`SHOWN`] while the other is being shown.
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
+/// The places whose panel is seen or on its way out, a bit each (`copy::glided`): while there is
+/// one the presents go on asking, so that a panel taken away can leave.
+static GLIDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether a present has anything to draw. Asked with [`CHANGING`] held.
+fn any_shown() -> bool {
+    SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)) || GLIDING.load(Ordering::Acquire) != 0
+}
+
+/// `place`'s panel is seen (`yes`) or out of sight.
+fn gliding(place: Place, yes: bool) {
+    let bit = 1u32 << place as u32;
+    if (GLIDING.load(Ordering::Acquire) & bit != 0) == yes {
+        return;
+    }
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    if yes {
+        GLIDING.fetch_or(bit, Ordering::AcqRel);
+    } else {
+        GLIDING.fetch_and(!bit, Ordering::AcqRel);
+    }
+    SHOWN.store(any_shown(), Ordering::Release);
+}
 
 fn put(place: Place, panel: Panel) {
     // The corner's, the top's and the top right's panels are painted in Mudskipper's look on a
@@ -241,7 +284,31 @@ fn put_since(place: Place, epoch: u64, content: Content) {
     SHOWN.store(true, Ordering::Release);
 }
 
+/// The middle's painter moves: it is asked at every present, not only when shown anew.
+static MIDDLE_MOVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The middle's painter is being asked again for a picture it already gave.
+static MIDDLE_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says whether the middle's painted picture moves (the F1 menu's animations, 2026-12-22).
+/// While it does, its painter is called at every present and returns a picture only when
+/// there is a new one. Whatever is shown in the middle next starts still.
+pub fn middle_moves(moving: bool) {
+    MIDDLE_MOVES.store(moving, Ordering::Relaxed);
+}
+
+/// For the middle's painter, while it paints: whether it is asked again for the picture it
+/// gave before (it may then give none to keep it) or for a new showing (it must give one).
+pub fn middle_asked_again() -> bool {
+    MIDDLE_AGAIN.load(Ordering::Relaxed)
+}
+
 fn put_content(place: Place, panel: Content) {
+    if place == Place::Middle {
+        MIDDLE_MOVES.store(false, Ordering::Relaxed);
+        if !matches!(panel, Content::Staged(_)) {
+            stage::let_go();
+        }
+    }
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
@@ -251,11 +318,15 @@ fn put_content(place: Place, panel: Content) {
 }
 
 fn take_away(place: Place) {
+    if place == Place::Middle {
+        MIDDLE_MOVES.store(false, Ordering::Relaxed);
+        stage::let_go();
+    }
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     // A picture still being painted for it is not shown after (2026-12-08, `mud`).
     mud::forget(place);
     SLOTS[place as usize].shown.store(false, Ordering::Release);
-    SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
+    SHOWN.store(any_shown(), Ordering::Release);
 }
 
 /// Shows `panel` in the middle from the next present on, in place of the
@@ -268,6 +339,29 @@ pub fn show(panel: Panel) {
 /// paints for the output (called again on each show and output change).
 pub fn show_painted(painter: Painter) {
     put_content(Place::Middle, Content::Painted(painter));
+}
+
+/// Shows in the middle, from the next present on, the picture `owner` stages at each present
+/// (`stage`); shown until its owner says that it is over, or [`hide`]. False where the card
+/// cannot (the owner then shows itself another way).
+pub fn show_staged(owner: std::sync::Arc<dyn stage::Staged>) -> bool {
+    if !stage::possible() {
+        return false;
+    }
+    put_content(Place::Middle, Content::Staged(owner));
+    true
+}
+
+/// The size [`copy::record`] was last called for.
+static OUTPUT: AtomicU64 = AtomicU64::new(0);
+
+/// The output's size as last presented over, if one was (the F1 menu is painted for it before
+/// the present that first shows it).
+pub fn output() -> Option<(u32, u32)> {
+    match OUTPUT.load(Ordering::Relaxed) {
+        0 => None,
+        v => Some(((v >> 32) as u32, v as u32)),
+    }
 }
 
 /// Shows no panel in the middle from the next present on.
@@ -313,6 +407,28 @@ pub(crate) fn hide_right() {
     take_away(Place::Right);
 }
 
+/// Has F3's performance card painted from `card`'s figures and shown in the corner, in place of
+/// what is shown there (2026-12-22); gives the figures back where nothing can paint it, and the
+/// corner is left as it was (the sampler then shows the grid's panel).
+fn show_card_in_corner(card: card::Card) -> Result<(), card::Card> {
+    mud::submit_card(Place::Corner, card)
+}
+
+/// Makes ready what blending a painted picture over a back buffer of `format` takes (the blend
+/// pass's two shaders compiled, its pipeline for the format made), where the swap chain is made
+/// and where its buffers are made again for another format: `crate::host`'s two calls.
+///
+/// 2026-12-22, with F3's card: both were made by the present that first drew a painted panel
+/// (`copy::record_one`'s `blend::ready`), in the middle of play, the first time F3 was pressed.
+/// That path is as it was and finds them made. Where they cannot be made here it is said once,
+/// and nothing else changes: a panel is then copied solid, as it was before too.
+pub(crate) fn warm(host: &crate::host::Host, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if blend::warm(host, format) == Some(false) && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::warn!(format = format.0, "overlay: the blend pass was not made ready with the swap chain; panels are drawn solid");
+    }
+    stage::warm(host, format);
+}
 
 /// Whether a panel is to be drawn.
 pub(crate) fn shown() -> bool {
@@ -708,17 +824,32 @@ fn picture(
     let (number, panel) = {
         let panel = SLOTS[place as usize].panel.lock().unwrap_or_else(|e| e.into_inner());
         let (number, panel) = panel.as_ref()?;
-        if *number == drawn {
+        // The middle's painter is asked again for the picture already drawn while it says
+        // that it moves ([`middle_moves`]); it gives none when nothing changed since.
+        let again = *number == drawn;
+        let moves = match place {
+            Place::Middle => matches!(panel, Content::Painted(_)) && MIDDLE_MOVES.load(Ordering::Relaxed),
+            Place::Achievement => toast_achievement::moving(),
+            _ => false,
+        };
+        if again && !moves {
             return None;
+        }
+        match place {
+            Place::Middle => MIDDLE_AGAIN.store(again, Ordering::Relaxed),
+            Place::Achievement => toast_achievement::asking(again),
+            _ => {}
         }
         (*number, panel.clone())
     };
     match panel {
+        // (Drawn by `stage::record`, not from here.)
+        Content::Staged(_) => None,
         Content::Panel(panel) => {
             let (picture, inset) = draw(&panel)?;
             Some((number, picture, inset))
         }
-        Content::Painted(paint) => {
+        Content::Painted(paint) | Content::Lined(paint, _) => {
             let (width, height, pixels) = paint(output.0, output.1)?;
             if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
                 return None;
@@ -872,6 +1003,14 @@ fn squeeze_of(width: u32, height: u32) -> (u32, u32) {
     }
 }
 
+/// The line that goes with the picture numbered `number` at `place`, if it has one.
+fn plot_of(place: Place, number: u64) -> Option<stage::Plot> {
+    match SLOTS[place as usize].panel.lock().unwrap_or_else(|e| e.into_inner()).as_ref()? {
+        (n, Content::Lined(_, plot)) if *n == number => Some(*plot),
+        _ => None,
+    }
+}
+
 pub(crate) use copy::record;
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
@@ -934,22 +1073,25 @@ float4 shade(float4 at : SV_Position) : SV_Target {
     // SAFETY: as above.
     unsafe impl Sync for Pass {}
 
+    /// The pass on `device`: its shaders compiled and its root signature made. (On a device
+    /// and not the host since 2026-12-22, so a test can make it without one.)
+    fn make(device: &ID3D12Device) -> windows::core::Result<Pass> {
+        let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
+        let ps = crate::host::compile(SOURCE, s!("shade"), s!("ps_5_1"))?;
+        // SAFETY: the root signature is inside the pixel shader.
+        let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, &ps[..])? };
+        Ok(Pass { root, vs, ps, made: Mutex::default() })
+    }
+
     fn pass(host: &Host) -> Option<&'static Pass> {
         static PASS: OnceLock<Option<Pass>> = OnceLock::new();
         PASS.get_or_init(|| {
-            let made = || -> windows::core::Result<Pass> {
-                let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-                let ps = crate::host::compile(SOURCE, s!("shade"), s!("ps_5_1"))?;
-                // SAFETY: the root signature is inside the pixel shader.
-                let root: ID3D12RootSignature = unsafe { host.device.CreateRootSignature(0, &ps[..])? };
-                Ok(Pass { root, vs, ps, made: Mutex::default() })
-            };
-            made().inspect_err(|e| tracing::warn!(error = %e, "overlay: no blend pass, the menu is drawn solid")).ok()
+            make(&host.device).inspect_err(|e| tracing::warn!(error = %e, "overlay: no blend pass, the menu is drawn solid")).ok()
         })
         .as_ref()
     }
 
-    fn pipeline(host: &Host, pass: &Pass, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
+    fn pipeline(device: &ID3D12Device, pass: &Pass, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
         let mut made = pass.made.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, p)) = made.iter().find(|m| m.0 == format.0) {
             return p.clone();
@@ -989,7 +1131,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 ..Default::default()
             };
-            host.device.CreateGraphicsPipelineState::<ID3D12PipelineState>(&desc)
+            device.CreateGraphicsPipelineState::<ID3D12PipelineState>(&desc)
         }
         .inspect_err(|e| tracing::warn!(error = %e, format = format.0, "overlay: no blend pipeline for this format"))
         .ok();
@@ -997,14 +1139,21 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         p
     }
 
-    fn takes(format: DXGI_FORMAT) -> bool {
+    pub(super) fn takes(format: DXGI_FORMAT) -> bool {
         [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT]
             .contains(&format)
     }
 
     /// Whether a picture can be blended over a back buffer of `format`.
     pub(super) fn ready(host: &Host, format: DXGI_FORMAT) -> bool {
-        takes(format) && pass(host).is_some_and(|p| pipeline(host, p, format).is_some())
+        takes(format) && pass(host).is_some_and(|p| pipeline(&host.device, p, format).is_some())
+    }
+
+    /// [`ready`], asked ahead of the first panel (`super::warm`): whether the pass and its
+    /// pipeline for `format` are made now; `None` for a format no picture is blended over,
+    /// where there is nothing to make.
+    pub(super) fn warm(host: &Host, format: DXGI_FORMAT) -> Option<bool> {
+        takes(format).then(|| ready(host, format))
     }
 
     /// Records `picture` (RGBA rows `pitch` bytes apart, `size` pixels)
@@ -1025,7 +1174,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
             return false;
         }
         let Some(pass) = pass(host) else { return false };
-        let Some(pipeline) = pipeline(host, pass, format) else { return false };
+        let Some(pipeline) = pipeline(&host.device, pass, format) else { return false };
         let rtv = host.rtv(0, Some(back), None);
         let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
         let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active());
@@ -1059,6 +1208,42 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         }
         true
     }
+
+    #[cfg(test)]
+    mod tests {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+
+        use super::*;
+
+        /// What `super::super::warm` makes ahead is all the first painted panel needs: on a
+        /// device, the pass compiles and a pipeline is made for each format a swap chain of
+        /// ours has, once (asked again, it is the one kept and nothing is made); a format no
+        /// picture is blended over has none and is not asked of the device. (Skipped where the
+        /// machine has no D3D12 device.)
+        #[test]
+        fn the_blend_pass_is_made_ahead_for_every_format_it_takes() {
+            let mut device: Option<ID3D12Device> = None;
+            // SAFETY: plain device creation on the default adapter.
+            if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.is_err() {
+                eprintln!("no D3D12 device: skipped");
+                return;
+            }
+            let device = device.expect("a device");
+            let pass = make(&device).expect("the blend pass compiles and its root signature is made");
+            let formats =
+                [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
+            for (i, format) in formats.into_iter().enumerate() {
+                assert!(takes(format));
+                let first = pipeline(&device, &pass, format).expect("a pipeline for the format");
+                assert_eq!(pass.made.lock().unwrap().len(), i + 1);
+                // Asked again (each present that draws a painted panel asks): the same one.
+                let again = pipeline(&device, &pass, format).expect("kept");
+                assert_eq!(first, again);
+                assert_eq!(pass.made.lock().unwrap().len(), i + 1, "nothing is made twice");
+            }
+            assert!(!takes(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) && !takes(DXGI_FORMAT_UNKNOWN));
+        }
+    }
 }
 
 /// The copy of the drawn panel into the back buffer (D3D12).
@@ -1068,6 +1253,7 @@ mod copy {
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
 
+    use super::glide::{self, Glide, Hold, Stand};
     use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze, squeeze_of};
 
     /// A reusable upload buffer with its persistent CPU mapping.
@@ -1085,8 +1271,9 @@ mod copy {
 
     /// Token returned to callers (`host.rs`, `dlssfg.rs`) so their retire
     /// queues keep the upload buffer alive until the GPU finishes reading it.
+    /// (Any buffer a panel's drawing reads since 2026-12-22: `stage`'s too.)
     #[allow(dead_code)]
-    pub(crate) struct Held(Arc<UploadSlot>);
+    pub(crate) struct Held(super::stage::Kept);
 
     /// A place's drawn panel: an upload buffer laid out as a texture of the
     /// back buffer's format, for one output, and the number of the panel in
@@ -1103,6 +1290,11 @@ mod copy {
         inset: u32,
         /// The buffer holds RGBA blended over the frame, not a texture copied.
         blend: bool,
+        /// Where the panel is on its way ([`glided`]), the line on its picture, and the picture
+        /// of the size before with its line, while it is still seen.
+        glide: Option<Glide>,
+        plot: Option<super::stage::Plot>,
+        before: Option<(Arc<UploadSlot>, (u32, u32), Option<super::stage::Plot>)>,
     }
 
     /// Pops an idle pooled slot (`Arc::strong_count == 1`) whose capacity fits
@@ -1172,6 +1364,44 @@ mod copy {
 
     static DRAWN: [Mutex<Option<Drawn>>; PLACES.len()] = [const { Mutex::new(None) }; PLACES.len()];
 
+    /// Where the top right's panel (F5's specs, F2's mark) last ended on the output, from its
+    /// top (0: not drawn yet). 2026-12-22: with the corner set to the top right, F3's panel was
+    /// drawn in the same place, the two over each other; it goes under this one now.
+    static RIGHT_ENDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// The corner's panel, `h` high and at `at` by [`super::panels::place`], moved under the
+    /// top right's while that shows and the corner is the top right one, `gap` between them
+    /// (two atomic reads at a present that draws it). The top right's place is the one it was
+    /// last drawn at: it is drawn after the corner's, so the corner's follows it a present later.
+    fn under_right(at: (u32, u32), h: u32, height: u32, gap: u32) -> (u32, u32) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        if super::panels::sides() != (true, false) || !SLOTS[Place::Right as usize].shown.load(Acquire) {
+            return at;
+        }
+        (at.0, below(at.1, RIGHT_ENDS.load(Relaxed), h, height, gap))
+    }
+
+    /// Where the pipelines' progress last ended on the output, as [`RIGHT_ENDS`]: F3's card goes
+    /// under it where it stands in the middle of the top (2026-12-22).
+    static TOP_ENDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    fn under_top(at: (u32, u32), h: u32, height: u32, gap: u32) -> (u32, u32) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        if !super::panels::centred() || !SLOTS[Place::Top as usize].shown.load(Acquire) {
+            return at;
+        }
+        (at.0, below(at.1, TOP_ENDS.load(Relaxed), h, height, gap))
+    }
+
+    /// The top of a box `h` high that would be at `y`, moved to `gap` under one that ends at
+    /// `ends` (0: none): as far down as it fits on an output `height` high, and never up.
+    pub(super) fn below(y: u32, ends: u32, h: u32, height: u32, gap: u32) -> u32 {
+        if ends == 0 {
+            return y;
+        }
+        ends.saturating_add(gap).min(height.saturating_sub(h)).max(y)
+    }
+
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
             DXGI_FORMAT_R8G8B8A8_UNORM => Texel::Rgba8,
@@ -1204,15 +1434,283 @@ mod copy {
         let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         // (2026-12-11, round 3 upstream sync: upstream #2268, Kisanae, merge
         // 1c319030, keeps each place's upload as a pooled `Held`.)
-        let buffers: Vec<Held> = PLACES
-            .iter()
-            .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
-            .filter(|&&place| !(menu && matches!(place, Place::Corner | Place::Right)))
-            // 2026-12-18: the alert yields the top centre to loading and F1.
-            .filter(|&&place| place != Place::Alert || !(menu || SLOTS[Place::Top as usize].shown.load(std::sync::atomic::Ordering::Acquire)))
-            .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
-            .collect();
+        super::OUTPUT.store(u64::from(width) << 32 | u64::from(height), std::sync::atomic::Ordering::Relaxed);
+        let staged = if menu { staged(host, list, back, format, (width, height)) } else { None };
+        let is_staged = staged.is_some();
+        // 2026-12-22: where the card can (`stage`), the panels at the edges slide in and out of
+        // sight and grow from size to size ([`glided`]): those not wanted are asked too, until
+        // they are gone. F3's card may stay beside the menu (its row, off by default: the rule
+        // of 2026-12-09 above) where the drawers leave it room.
+        let glides = super::stage::possible() && super::blend::ready(host, format);
+        let beside = is_staged && super::panels::beside_menu();
+        let wanted = |place: Place| {
+            let shown = |p: Place| SLOTS[p as usize].shown.load(std::sync::atomic::Ordering::Acquire);
+            shown(place)
+                && match place {
+                    Place::Corner => !menu || beside,
+                    Place::Right | Place::Achievement => !menu,
+                    // 2026-12-18: the alert yields the top centre to loading and F1.
+                    Place::Alert => !(menu || shown(Place::Top)),
+                    Place::Top | Place::Middle => true,
+                }
+        };
+        let mut buffers: Vec<Held> = Vec::new();
+        for &place in PLACES.iter().filter(|&&place| !(is_staged && place == Place::Middle)) {
+            // (The achievement's pop-up brings its own way in and out: it rolls out of its badge.)
+            if glides && !matches!(place, Place::Middle | Place::Achievement) {
+                buffers.extend(glided(host, &surface(list, back, format, (width, height)), place, wanted(place)));
+            } else if wanted(place) {
+                buffers.extend(record_one(host, list, back, format, texel, width, height, place));
+            } else {
+                note(place, None);
+            }
+        }
+        buffers.extend(staged.into_iter().flatten());
         (!buffers.is_empty()).then_some(buffers)
+    }
+
+    /// The back buffer as the staged parts are drawn into it.
+    fn surface<'a>(
+        list: &'a ID3D12GraphicsCommandList,
+        back: &'a ID3D12Resource,
+        format: DXGI_FORMAT,
+        size: (u32, u32),
+    ) -> super::stage::Surface<'a> {
+        let sq = squeeze_of(size.0, size.1);
+        super::stage::Surface {
+            list,
+            back,
+            format,
+            size,
+            squeeze: (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0),
+            pq: format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active(),
+            paper_white: crate::hdr::paper_white(),
+        }
+    }
+
+    /// The middle's staged picture drawn, where it is one (2026-12-22): the buffers the list
+    /// reads. Its owner done, the middle is taken away.
+    fn staged(
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+        back: &ID3D12Resource,
+        format: DXGI_FORMAT,
+        size: (u32, u32),
+    ) -> Option<Vec<Held>> {
+        let number_and_owner = || {
+            let panel = SLOTS[Place::Middle as usize].panel.lock().unwrap_or_else(|e| e.into_inner());
+            match panel.as_ref() {
+                Some((number, super::Content::Staged(owner))) => Some((*number, Arc::clone(owner))),
+                _ => None,
+            }
+        };
+        let (number, owner) = number_and_owner()?;
+        let (kept, over) = super::stage::record(host, &surface(list, back, format, size), &owner);
+        if over && number_and_owner().is_some_and(|n| n.0 == number) {
+            super::take_away(Place::Middle);
+        }
+        Some(kept.into_iter().map(Held).collect())
+    }
+
+    /// Where the panel at `place`, `size` large, stands in an output of `whole` pixels.
+    fn stands(place: Place, size: (u32, u32), whole: (u32, u32)) -> (u32, u32) {
+        let inset = (14 * whole.1).div_ceil(941);
+        match place {
+            Place::Corner => {
+                let at = under_right(super::panels::place(size, whole, inset), size.1, whole.1, inset);
+                under_top(at, size.1, whole.1, inset)
+            }
+            Place::Top | Place::Alert => ((whole.0 - size.0) / 2, inset.min(whole.1 - size.1)),
+            Place::Right => (whole.0 - size.0 - inset.min(whole.0 - size.0), inset.min(whole.1 - size.1)),
+            Place::Middle => ((whole.0 - size.0) / 2, (whole.1 - size.1) / 2),
+            Place::Achievement => popup_at(size, whole, inset),
+        }
+    }
+
+    /// Where F3's card and F5's specs stand on the output, by [`Place`] (0: nowhere), for the
+    /// achievement's pop-up, whose turn at a present is the last.
+    static BOXES: [std::sync::atomic::AtomicU64; PLACES.len()] = [const { std::sync::atomic::AtomicU64::new(0) }; PLACES.len()];
+
+    /// The panel at `place` is drawn there now, or not at all.
+    fn note(place: Place, r: Option<super::toast_achievement::Box4>) {
+        let short = |v: u32| u64::from(v.min(0xFFFF));
+        let v = r.map_or(0, |(x, y, w, h)| short(x) << 48 | short(y) << 32 | short(w) << 16 | short(h));
+        BOXES[place as usize].store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn popup_at(size: (u32, u32), whole: (u32, u32), inset: u32) -> (u32, u32) {
+        let taken = [Place::Corner, Place::Right].map(|p| BOXES[p as usize].load(std::sync::atomic::Ordering::Relaxed)).map(|v| {
+            let part = |by: u32| (v >> by & 0xFFFF) as u32;
+            (part(48), part(32), part(16), part(0))
+        });
+        let taken: Vec<_> = taken.into_iter().filter(|t| t.2 > 0).collect();
+        super::toast_achievement::eased(super::toast_achievement::placed(size, whole, inset, &taken), whole, std::time::Instant::now())
+    }
+
+    /// [`stands`] as `glide` takes it: the point the panel is held at, on the output before the
+    /// window's stretch is made up for, and which way it is out of sight.
+    fn stand(place: Place, size: (u32, u32), to: &super::stage::Surface) -> Option<Stand> {
+        let (w, h) = (((size.0 as f32 * to.squeeze.0).round() as u32).max(1), ((size.1 as f32 * to.squeeze.1).round() as u32).max(1));
+        if w > to.size.0 || h > to.size.1 {
+            return None;
+        }
+        let at = stands(place, (w, h), to.size);
+        if place == Place::Right {
+            RIGHT_ENDS.store(at.1 + h, std::sync::atomic::Ordering::Relaxed);
+        }
+        if place == Place::Top {
+            TOP_ENDS.store(at.1 + h, std::sync::atomic::Ordering::Relaxed);
+        }
+        let centre = to.centre();
+        let x = |v: u32| (v as f32 - centre[0]) / to.squeeze.0 + centre[0];
+        let y = |v: u32| (v as f32 - centre[1]) / to.squeeze.1 + centre[1];
+        let (left, top) = (x(at.0), y(at.1));
+        let (wide, high) = (size.0 as f32, size.1 as f32);
+        let hold = match place {
+            Place::Corner => {
+                let (right, bottom) = super::panels::sides();
+                let across = if super::panels::centred() { Hold::Middle } else if right { Hold::End } else { Hold::Start };
+                (across, if bottom { Hold::End } else { Hold::Start })
+            }
+            Place::Right => (Hold::End, Hold::Start),
+            Place::Top | Place::Alert | Place::Middle => (Hold::Middle, Hold::Start),
+            Place::Achievement => (Hold::End, Hold::End),
+        };
+        let held = |hold, start: f32, long: f32| match hold {
+            Hold::Start => start,
+            Hold::Middle => start + long / 2.0,
+            Hold::End => start + long,
+        };
+        // Out of sight past the nearest edge, its shadow too.
+        let more = 24.0;
+        let away = match hold.0 {
+            Hold::Start => (-(left - x(0) + wide + more), 0.0),
+            Hold::End => (x(to.size.0) - left + more, 0.0),
+            Hold::Middle => (0.0, -(top - y(0) + high + more)),
+        };
+        Some(Stand { hold, at: (held(hold.0, left, wide), held(hold.1, top, high)), away })
+    }
+
+    /// The panel at `place` drawn by the card on its way in, in its place or on its way out
+    /// (2026-12-22, `glide`): what the list reads.
+    fn glided(host: &crate::host::Host, to: &super::stage::Surface, place: Place, wanted: bool) -> Vec<Held> {
+        let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
+        let output = (to.size.0, to.size.1, to.format.0, squeeze_of(to.size.0, to.size.1));
+        if drawn.as_ref().is_some_and(|d| d.output != output || !d.blend) {
+            *drawn = None;
+        }
+        if !wanted && drawn.is_none() {
+            super::gliding(place, false);
+            note(place, None);
+            return Vec::new();
+        }
+        let d = drawn.get_or_insert_with(|| Drawn {
+            output,
+            buffer: None,
+            pool: Vec::new(),
+            number: 0,
+            inset: 0,
+            blend: true,
+            glide: None,
+            plot: None,
+            before: None,
+        });
+        let now = std::time::Instant::now();
+        if wanted {
+            // (The grid's own panel, where nothing can paint, with every pixel of it solid.)
+            let grid = |panel: &Panel| Some((raster(panel, Look::corner(corner_scale(to.size.1))), 0));
+            if let Some((number, picture, _)) = picture(place, d.number, to.size, (1.0, 1.0), false, grid) {
+                let rgba = picture.rgba.unwrap_or_else(|| picture.pixels.iter().map(|&[r, g, b]| [r, g, b, 255]).collect());
+                let was = d.buffer.as_ref().map(|(slot, f)| (Arc::clone(slot), (f.Footprint.Width, f.Footprint.Height), d.plot));
+                let need = u64::from(picture.width) * 4 * u64::from(picture.height);
+                let Some(slot) = d.take_slot(host, need) else { return Vec::new() };
+                // SAFETY: `slot` is exclusively owned (`strong_count == 1`) with `capacity >= need`.
+                unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().cast::<u8>(), slot.data, rgba.len() * 4) };
+                let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        Width: picture.width,
+                        Height: picture.height,
+                        Depth: 1,
+                        RowPitch: picture.width * 4,
+                    },
+                };
+                d.buffer = Some((slot, footprint));
+                d.number = number;
+                d.plot = super::plot_of(place, number);
+                // Another width is another size of F3's: the one before is seen a moment longer.
+                if place == Place::Corner
+                    && let Some(was) = was.filter(|was| was.1.0 != picture.width)
+                    && let Some(glide) = &mut d.glide
+                {
+                    glide.swapped(now);
+                    d.before = Some(was);
+                }
+            }
+        }
+        let gone = |d: &mut Drawn| {
+            // Out of sight: its memory goes with it, but for one buffer for the next time.
+            d.before = None;
+            d.glide = None;
+            d.plot = None;
+            d.number = 0;
+            if let Some((slot, _)) = d.buffer.take() {
+                d.pool.truncate(1);
+                d.pool.push(slot);
+            }
+            super::gliding(place, false);
+            note(place, None);
+        };
+        let Some((slot, footprint)) = d.buffer.as_ref().map(|(s, f)| (Arc::clone(s), *f)) else {
+            gone(d);
+            return Vec::new();
+        };
+        let size = (footprint.Footprint.Width, footprint.Footprint.Height);
+        let Some(stand) = stand(place, size, to) else { return Vec::new() };
+        let shown = (size.0 as f32, size.1 as f32);
+        // Beside the menu only where the drawers leave room for all of it.
+        let wanted = wanted && !(place == Place::Corner && super::stage::covers(glide::frame(&stand, &glide::Pose { out: 1.0, at: stand.at, boxed: shown, before: 0.0 })));
+        let (moves, corner) = (super::panels::motion(), place == Place::Corner);
+        let state = d.glide.get_or_insert_with(|| Glide::new(&stand, shown, now));
+        let Some(mut pose) = state.step(wanted, &stand, shown, moves, now) else {
+            gone(d);
+            return Vec::new();
+        };
+        if !corner {
+            // (What is at the top or the right changes its size with its text: no way for that.)
+            (pose.boxed, pose.before, pose.at) = (shown, 0.0, stand.at);
+        }
+        if pose.before <= 0.0 {
+            d.before = None;
+        }
+        super::gliding(place, true);
+        let r = to.real(glide::frame(&stand, &pose)).map(|v| v.round().max(0.0) as u32);
+        note(place, (r[0] < to.size.0 && r[2] > r[0] && r[3] > r[1]).then(|| (r[0], r[1], r[2] - r[0], r[3] - r[1])));
+        let clip = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+        let k = (to.size.1 as f32 / 1080.0).max(0.5);
+        let lip = 14.0 * k;
+        let mut parts = vec![glide::shadow(&stand, &pose, 12.0 * k, k, clip)];
+        // (From size to size the new picture comes as the old one, over it, goes.)
+        parts.extend(glide::pieces(shown, &stand, &pose, lip, pose.now(), clip));
+        if let Some(plot) = &d.plot {
+            parts.push(glide::line(plot, shown, &stand, &pose, pose.now(), clip));
+        }
+        let mut held: Vec<Held> = Vec::new();
+        if let Some(more) = super::stage::draw_over(host, to, &parts, (&slot.resource, footprint.Footprint.RowPitch)) {
+            held.push(Held(slot as super::stage::Kept));
+            held.extend(more.map(Held));
+        }
+        if let Some((slot, size, plot)) = &d.before {
+            let was = (size.0 as f32, size.1 as f32);
+            let mut parts = glide::pieces(was, &stand, &pose, lip, pose.before, clip);
+            parts.extend(plot.as_ref().map(|plot| glide::line(plot, was, &stand, &pose, pose.before, clip)));
+            if let Some(more) = super::stage::draw_over(host, to, &parts, (&slot.resource, size.0 * 4)) {
+                held.push(Held(Arc::clone(slot) as super::stage::Kept));
+                held.extend(more.map(Held));
+            }
+        }
+        held
     }
 
     /// [`record`] for the panel at `place`.
@@ -1240,6 +1738,9 @@ mod copy {
             number: 0,
             inset: 0,
             blend: false,
+            glide: None,
+            plot: None,
+            before: None,
         });
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
         let can_blend = super::blend::ready(host, format);
@@ -1250,7 +1751,7 @@ mod copy {
                     (s > 0).then_some(())?;
                     (raster(panel, Look::menu(s)), 0)
                 }
-                Place::Corner | Place::Top | Place::Right | Place::Alert => {
+                Place::Corner | Place::Top | Place::Right | Place::Alert | Place::Achievement => {
                     let look = Look::corner(corner_scale(height));
                     let (w, h) = size(panel, &look);
                     (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
@@ -1316,10 +1817,15 @@ mod copy {
         // The corners as before plan UI-8b (restored 2026-12-07, the user's word).
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
+            Place::Corner => under_right(super::panels::place((f.Width, f.Height), (width, height), inset), f.Height, height, inset),
             Place::Top | Place::Alert => ((width - f.Width) / 2, inset),
             Place::Right => (width - f.Width - inset, inset),
+            Place::Achievement => popup_at((f.Width, f.Height), (width, height), inset),
         };
+        note(place, Some((x, y, f.Width, f.Height)));
+        if place == Place::Right {
+            RIGHT_ENDS.store(y + f.Height, std::sync::atomic::Ordering::Relaxed);
+        }
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },
@@ -1336,7 +1842,7 @@ mod copy {
         // holds the footprint at (x, y); the caller keeps the buffer until
         // the list has run.
         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
-        Some(Held(Arc::clone(slot)))
+        Some(Held(Arc::clone(slot) as super::stage::Kept))
     }
 
     /// The painted picture in `d`, blended over the middle of the output.
@@ -1358,15 +1864,13 @@ mod copy {
             return None;
         }
         // (The top's and the top right's too since 2026-12-08: Mudskipper's look paints them.)
-        let inset = (14 * height).div_ceil(941);
-        let at = match place {
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
-            Place::Top | Place::Alert => ((width - f.Width) / 2, inset.min(height - f.Height)),
-            Place::Right => (width - f.Width - inset.min(width - f.Width), inset.min(height - f.Height)),
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-        };
+        let at = stands(place, (f.Width, f.Height), (width, height));
+        note(place, Some((at.0, at.1, f.Width, f.Height)));
+        if place == Place::Right {
+            RIGHT_ENDS.store(at.1 + f.Height, std::sync::atomic::Ordering::Relaxed);
+        }
         super::blend::draw(host, list, back, format, (width, height), &slot.resource, f.RowPitch, at, (f.Width, f.Height))
-            .then(|| Held(Arc::clone(slot)))
+            .then(|| Held(Arc::clone(slot) as super::stage::Kept))
     }
 
 }
@@ -1598,6 +2102,19 @@ mod tests {
         current = Some(slot);
         let (_, allocated_next) = acquire(&mut pool, &mut current, large);
         assert!(!allocated_next, "steady-state refresh after growth must reuse without allocating");
+    }
+
+    /// 2026-12-22: with the corner at the top right, F3's panel goes under F5's (and F2's
+    /// mark) and is not drawn over it.
+    #[test]
+    fn the_corners_panel_goes_under_the_top_rights() {
+        // None drawn at the top right: where it was.
+        assert_eq!(super::copy::below(14, 0, 200, 1080, 14), 14);
+        // One that ends at 314: 14 under it.
+        assert_eq!(super::copy::below(14, 314, 200, 1080, 14), 328);
+        // No room for all of it under: as far down as it fits, and never up.
+        assert_eq!(super::copy::below(14, 900, 200, 1080, 14), 880);
+        assert_eq!(super::copy::below(14, 314, 1075, 1080, 14), 14);
     }
 
     #[test]

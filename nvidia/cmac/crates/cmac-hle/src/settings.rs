@@ -18,13 +18,21 @@
 //! boundary before it makes the renderer's resources again
 //! (`cmac_game::settings::When::Reset`).
 
+// Beer RR's boot gate and LARP More Better's graphics presets (2026-12-22).
+pub mod beer_rr;
 mod extra;
 mod file;
+// The four rows of "Test build 3", each a group of new switches (2026-12-22).
+pub mod groups;
+mod lmb_presets;
 mod look;
 mod menu;
+pub mod output_fit;
 mod perftab;
 pub mod recommend;
 mod share;
+// The F1 menu's animated painter, this engine's own (2026-12-22).
+mod sheet;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -39,8 +47,13 @@ pub use menu::{
     input_with_state, is_open,
 };
 pub(crate) use menu::reshow;
+// An achievement unlocked just now: its pop-up (2026-12-22).
+pub(crate) use sheet::awards::announce as achievement_news;
+// What the menu has not written yet, written as the game ends (2026-12-22).
+pub(crate) use menu::save_at_exit;
 // Clicks and the wheel on the open F1 menu, from the window's hook (2026-12-09).
 pub(crate) use menu::{menu_click, menu_wheel};
+pub(crate) use sheet::pointed;
 #[cfg(test)]
 pub(crate) use menu::{SWALLOW_MAX, Swallow};
 
@@ -185,6 +198,8 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 /// made while the title runs takes effect at once, and [`asking`] runs
 /// every frame (the LOD scale's hold rides on it).
 static LIVE: AtomicBool = AtomicBool::new(false);
+/// The title's settings apply was hooked ([`applied`]).
+static APPLIED: AtomicBool = AtomicBool::new(false);
 /// The key of the option whose value the world LOD scale is held at
 /// ([`lod_scale_once`]): `object_detail_distance`, `lod_scale` before #2309
 /// renamed it (the file's old key is read as this one,
@@ -235,11 +250,14 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
 
 /// Held by every test that installs [`STATE`] or reads or writes the LOD
 /// hold's globals ([`LOD_WANT`], [`LOD_SCALE_AT`], [`QUEUED`]): the test
-/// harness runs tests on parallel threads, and these are the process's.
+/// harness runs tests on parallel threads, and these are the process's. Beer
+/// RR's tests are held off too (`crate::rrtitle::title_guard::serial`, always
+/// taken second): what they arm holds the reflections' level here
+/// ([`raw_reflections_held`]).
 #[cfg(test)]
-pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn test_globals() -> (std::sync::MutexGuard<'static, ()>, std::sync::MutexGuard<'static, ()>) {
     static HELD: Mutex<()> = Mutex::new(());
-    HELD.lock().unwrap_or_else(|e| e.into_inner())
+    (HELD.lock().unwrap_or_else(|e| e.into_inner()), crate::rrtitle::title_guard::serial())
 }
 
 fn output_size_alias(text: &str) -> &str {
@@ -300,6 +318,10 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 /// each option's index in `opts` and its pick (`None`: the title's own).
 fn preset_picks(opts: &[Opt], preset: f64) -> Vec<(usize, Pick)> {
     use cmac_game::settings::{GRAPHICS_PRESETS, HIGH_PRESET, HIGH_RAISES, PRESET_KEYS, RAISED_TO};
+    // LARP More Better's presets have a table of their own (2026-12-22).
+    if let Some(theirs) = lmb_presets::levels(opts, preset) {
+        return theirs;
+    }
     let Some(levels) = GRAPHICS_PRESETS.get(preset as usize) else {
         return Vec::new();
     };
@@ -403,7 +425,16 @@ fn env_with(
                 .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
         }
         // DLSS 5's rows: one of their own values, by its text.
-        Target::NeuralRendering | Target::NeuralRenderingScale => {
+        Target::NeuralRendering
+        | Target::NeuralRenderingScale
+        | Target::NeuralRenderingPasses
+        | Target::NeuralRenderingStyle
+        | Target::NeuralRenderingStrength
+        | Target::NeuralRenderingDetail
+        | Target::NeuralRenderingLocalTone
+        | Target::NeuralRenderingSkinDetail
+        | Target::NeuralRenderingAutoMask
+        | Target::NeuralRenderingPreset => {
             let t = text.trim();
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value)
         }
@@ -440,7 +471,9 @@ fn env_with(
         // One of the option's own values, by its text.
         // 2026-12-18: keep the canonical controller choices when reloading settings.
         Target::StickSensitivity(_) | Target::StickCurve(_)
-        | Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        | Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_)
+        // (The reflection test's variable is the measure rig's, 2026-12-22.)
+        | Target::ReflectionTest => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // `frame_warp` is settings-only (`env: None`), as in vodka 0.8.1.
         Target::FrameWarp => None,
         // Degrees, by the same parse and clamp as `cmac_gpu::framewarp` (vodka 0.8.1).
@@ -453,17 +486,20 @@ fn env_with(
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
-        // to each frame, 3 two, 4 three.
+        // to each frame, 3 two, 4 three, 5 four, 6 five (5x and 6x from More
+        // Better v0.8.1, 2026-12-22: `5x` and `6x` are choices of the row).
         Target::FrameGeneration => match text.trim() {
             "0" => Some(0.0),
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
+            "5" => Some(4.0),
+            "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A preset, by its text (`high`) or its number.
         Target::GraphicsPreset => match text.trim() {
-            t @ ("0" | "1" | "2" | "3") => t.parse::<f64>().ok(),
+            t @ ("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => t.parse::<f64>().ok(),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand
@@ -483,6 +519,7 @@ fn env_with(
         // 2026-12-18: F1 owns both live choices. No launcher variable
         // locks either row or changes the existing defaults.
         Target::RainFix | Target::PerfAlerts => None,
+        Target::VariedWeather => crate::weather::varied::parse(&text),
         Target::NvapiCvv
         | Target::Hdr
         | Target::HdrOutput
@@ -570,7 +607,18 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => cmac_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::NeuralRendering => cmac_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => cmac_gpu::dlss::nr::ask_scale(value),
+        // DLSS 5's eight live controls. From vodka (skuza-oss/vodka,
+        // GPL-3.0-or-later) 10616aa (2026-12-22).
+        Target::NeuralRenderingPasses => cmac_gpu::dlss::nr::ask_passes(value.map(|v| v as u32)),
+        Target::NeuralRenderingStyle => cmac_gpu::dlss::nr::ask_style(value.map(|v| v as u32)),
+        Target::NeuralRenderingStrength => cmac_gpu::dlss::nr::ask_strength(value),
+        Target::NeuralRenderingDetail => cmac_gpu::dlss::nr::ask_detail(value),
+        Target::NeuralRenderingLocalTone => cmac_gpu::dlss::nr::ask_local_tone(value),
+        Target::NeuralRenderingSkinDetail => cmac_gpu::dlss::nr::ask_skin_detail(value),
+        Target::NeuralRenderingAutoMask => cmac_gpu::dlss::nr::ask_auto_mask(value.map(|v| v != 0.0)),
+        Target::NeuralRenderingPreset => cmac_gpu::dlss::nr::ask_preset(value.map(|v| v as u32)),
         Target::RayReconstruction => cmac_gpu::rr::ask(value.map(|v| v != 0.0)),
+        Target::ReflectionTest => cmac_gpu::rr::test_reflections(cmac_gpu::rr::ReflectionTest::of(value.unwrap_or(0.0) as u8)),
         Target::Exposure => cmac_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => cmac_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => cmac_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -593,7 +641,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::StickCurve(stick) => crate::modules::gameinput::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
-        Target::RainFix => crate::weather::rain::set(value == Some(1.0)),
+        Target::VariedWeather => crate::weather::varied::set(value),
+        // (2026-12-22: on where nothing is chosen, as vodka 6cbc42c; `asks`.)
+        Target::RainFix => crate::weather::rain::set(crate::weather::rain::asks(value)),
         Target::PerfAlerts => cmac_gpu::overlay::alerts::set(value),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
@@ -640,6 +690,12 @@ fn display_choice(target: Target, text: &str) -> String {
         "high" => Some("menu.choice.high"),
         "console" => Some("menu.choice.console"),
         "ultra" => Some("menu.choice.ultra"),
+        // The ray-tracing structures' level above ultra (2026-12-22).
+        "ultra+" => return format!("{}+", cmac_core::i18n::lookup("menu.choice.ultra").unwrap_or("Ultra")),
+        // LARP More Better's presets by their names, the same in every language.
+        t if target == Target::GraphicsPreset && mudskipper_menu::lmb_presets::by_key(t).is_some() => {
+            return mudskipper_menu::lmb_presets::by_key(t).map_or(t, |p| p.name).to_owned();
+        }
         "custom" => Some("menu.choice.custom"),
         "special" => Some("menu.choice.special"),
         "native" => Some("menu.choice.native"),
@@ -654,6 +710,18 @@ fn display_choice(target: Target, text: &str) -> String {
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
         "always" => Some("menu.choice.always"),
+        // 2026-12-22: DLSS 5's styles (vodka 10616aa's row), by name in the
+        // display language; the file keeps the English words.
+        "natural" => Some("menu.choice.natural"),
+        "standard" => Some("menu.choice.standard"),
+        "cinematic" => Some("menu.choice.cinematic"),
+        // 2026-12-22: the reflection test's picks.
+        "all new" => Some("menu.choice.all_new"),
+        "old water" => Some("menu.choice.old_water"),
+        "old distance" => Some("menu.choice.old_distance"),
+        "old highlights" => Some("menu.choice.old_highlights"),
+        "all old" => Some("menu.choice.all_old"),
+        "wet roads" => Some("menu.choice.wet_roads"),
         // The upscaler's and frame generator's choices showed as typed
         // ("dlss", "mvfg"): names now, the same in every language, and the
         // layer's own generator as what it is (master plan UI-0, 2026-12-07).
@@ -684,8 +752,17 @@ fn ours_status(target: Target) -> String {
         Target::FrameGeneration => cmac_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => cmac_gpu::dlss::status(),
         Target::Sharpening => cmac_gpu::sharpen::status(),
-        Target::NeuralRendering | Target::NeuralRenderingScale => cmac_gpu::dlss::nr::status(),
-        Target::RayReconstruction => cmac_gpu::rr::status(),
+        Target::NeuralRendering
+        | Target::NeuralRenderingScale
+        | Target::NeuralRenderingPasses
+        | Target::NeuralRenderingStyle
+        | Target::NeuralRenderingStrength
+        | Target::NeuralRenderingDetail
+        | Target::NeuralRenderingLocalTone
+        | Target::NeuralRenderingSkinDetail
+        | Target::NeuralRenderingAutoMask
+        | Target::NeuralRenderingPreset => cmac_gpu::dlss::nr::status(),
+        Target::RayReconstruction | Target::ReflectionTest => cmac_gpu::rr::status(),
         Target::Exposure => cmac_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         // 2026-12-18: unknown builds retain full travel and keep the player's preferences.
@@ -701,6 +778,7 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => cmac_gpu::nvapi::status(),
         Target::Hdr => cmac_gpu::hdr::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::VariedWeather => crate::weather::varied::status(),
         Target::RainFix => crate::weather::rain::status(),
         Target::PerfAlerts => String::new(),
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
@@ -722,7 +800,7 @@ fn ours_status(target: Target) -> String {
     }
 }
 
-pub use extra::{env_chooses, set_by_menu, shader_heap_is};
+pub use extra::{env_chooses, free_translators_row, set_by_menu, shader_heap_is};
 
 /// The settings' rows as the shared menu sees them (plan UI-3, 2026-12-07;
 /// `look::CmacRows`): for the menus' parity test and Mudskipper's menu
@@ -764,7 +842,8 @@ fn read_text(path: &Path) -> std::io::Result<String> {
     let ns = ns_of(path);
     // 2026-12-17. Ready Check and recipe replay are read-only. Only a
     // foreground Play may migrate legacy files into the shared store.
-    if std::env::var("CMAC_PRELOAD_STAGE").is_ok_and(|stage| matches!(stage.as_str(), "shaders" | "full" | "balanced")) {
+    // (2026-12-22: `inputs`, the launcher's question before a pass, reads only too.)
+    if std::env::var("CMAC_PRELOAD_STAGE").is_ok_and(|stage| matches!(stage.as_str(), "shaders" | "full" | "balanced" | "inputs")) {
         return s.read(ns).map_or_else(|| read_file_text(path), Ok);
     }
     let text = s.read_or_take(ns, &[path.to_owned()]);
@@ -1243,6 +1322,7 @@ fn alt_enter_switched(borderless: bool) {
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    APPLIED.store(true, Ordering::Relaxed);
     LIVE.store(live, Ordering::Relaxed);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
@@ -1260,6 +1340,52 @@ pub fn hooked(manager: &'static SettingsManager, live: bool) {
 /// scale's hold in it) runs every frame.
 pub fn live() -> bool {
     LIVE.load(Ordering::Relaxed)
+}
+
+/// Whether the title's settings apply is hooked, so that a value held here
+/// ([`raw_reflections_held`]) reaches the title. From LARP More Better v0.8.1
+/// (82a3657, GPL-3.0-or-later), `settings.rs`; 2026-12-22.
+pub fn applied() -> bool {
+    APPLIED.load(Ordering::Relaxed)
+}
+
+/// Beer RR stood down (`crate::rrtitle::stand_down`): the reflections' level it
+/// held ([`raw_reflections_held`]) goes back to the one chosen, or the title's
+/// own, at the title's next look at its settings; without that hook at its
+/// next apply.
+pub(crate) fn raw_hold_ended() {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let live = s.live;
+    let Some(o) = s.opts.iter_mut().find(|o| raw_reflections_held(o.def.key, true)) else { return };
+    if live && o.queued.is_none() {
+        // The choice of the value in force: an environment's value has no pick of its own.
+        let written = o.written();
+        o.queued = Some(o.def.choices.iter().position(|c| written == Some(c.value)));
+        QUEUED.store(true, Ordering::Release);
+    }
+}
+
+/// The upscaler this run starts with, for Beer RR's gate
+/// (`crate::rrtitle::startup_backend`): `None` without settings.
+pub(crate) fn boot_upscaler() -> Option<u32> {
+    let written = {
+        let state = state();
+        let opt = state.as_ref()?.opts.iter().find(|o| o.def.target == Target::Upscaler)?;
+        opt.written().map(|v| v as u32)
+    };
+    boot_upscaler_of(written, cmac_gpu::rr::asked())
+}
+
+/// [`boot_upscaler`] of the upscaler row's value and whether Ray Reconstruction
+/// is asked for. LARP More Better has Ray Reconstruction as an upscaler of its
+/// own; here it is a switch beside DLSS, so DLSS (or the row's default, which
+/// is DLSS where it is there) with the switch on is that upscaler.
+fn boot_upscaler_of(written: Option<u32>, ray_reconstruction: bool) -> Option<u32> {
+    match written {
+        None | Some(cmac_gpu::dlss::DLSS) if ray_reconstruction => Some(cmac_gpu::dlss::DLSS_RR),
+        other => other,
+    }
 }
 
 /// Where the title keeps its world LOD scale, in the image
@@ -1467,7 +1593,16 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Sharpening
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingPasses
+            | Target::NeuralRenderingStyle
+            | Target::NeuralRenderingStrength
+            | Target::NeuralRenderingDetail
+            | Target::NeuralRenderingLocalTone
+            | Target::NeuralRenderingSkinDetail
+            | Target::NeuralRenderingAutoMask
+            | Target::NeuralRenderingPreset
             | Target::RayReconstruction
+            | Target::ReflectionTest
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1475,6 +1610,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::VariedWeather
             | Target::RainFix
             | Target::PerfAlerts
             | Target::NvapiCvv
@@ -1513,7 +1649,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
         match target {
             Target::Field { at, kind } => write(block, at, kind, v),
             Target::OutputSize { width_at, height_at } => {
-                let (w, h) = size_of(v);
+                let (w, h) = output_fit::in_place_of(size_of(v));
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));
                 // When rendering below 4K (e.g. 2560x1440 or 1920x1080 on Series X), enable
@@ -1540,7 +1676,16 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Sharpening
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingPasses
+            | Target::NeuralRenderingStyle
+            | Target::NeuralRenderingStrength
+            | Target::NeuralRenderingDetail
+            | Target::NeuralRenderingLocalTone
+            | Target::NeuralRenderingSkinDetail
+            | Target::NeuralRenderingAutoMask
+            | Target::NeuralRenderingPreset
             | Target::RayReconstruction
+            | Target::ReflectionTest
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1548,6 +1693,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::VariedWeather
             | Target::RainFix
             | Target::PerfAlerts
             | Target::NvapiCvv
@@ -1657,8 +1803,19 @@ fn taa_skipped(key: &str) -> bool {
     key == "taa" && skip_game_taa() && cmac_gpu::dlss::external_active()
 }
 
+/// Whether Beer RR holds `key` at Ultra this run: its patches of the title are
+/// made for that level alone. The choice itself is kept for a run without
+/// Beer RR. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later),
+/// `settings.rs`; 2026-12-22.
+fn raw_reflections_held(key: &str, armed: bool) -> bool {
+    armed && key == "reflection_quality"
+}
+
 /// The value the block takes for `key`: the one chosen, else 0 for a
 /// skipped TAA ([`skip_game_taa`]), else none (the title's own).
+///
+/// With `CMAC_RT_GI_ULTRA_HOLD=1` an ultra global illumination becomes high
+/// while the Ultra GI layer is not in ([`gi_ultra_held`]).
 ///
 /// 2026-12-21: a TAA chosen off gives way to the title's own (`title`, or its
 /// default) while an external upscaler runs: the title moves its camera by
@@ -1667,13 +1824,52 @@ fn taa_skipped(key: &str) -> bool {
 /// is kept. After vodka 8c0a147 (larp-more-better v0.8.0, GPL-3.0-or-later);
 /// `CMAC_ALLOW_TAA_OFF=1` lets it be off.
 fn effective_block_value(key: &str, explicit: Option<f64>, external_upscaler: bool, skip_taa: bool, title: Option<f64>) -> Option<f64> {
+    if raw_reflections_held(key, crate::rrtitle::armed()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| println!("settings       reflection_quality held at Ultra: raw reflections run only at that level"));
+        return Some(3.0);
+    }
     if key == "taa" && explicit == Some(0.0) && external_upscaler && !skip_taa && !allow_taa_off() {
         return Some(title.filter(|&v| v > 0.0).unwrap_or(1.0));
+    }
+    if key == "global_illumination_quality"
+        && gi_ultra_hold()
+        && let Some(high) = gi_ultra_held(explicit, title, crate::rtguards::gi_ultra_requested(), crate::rtguards::q3_ready())
+    {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!(
+                "settings       global illumination held at high in place of ultra (CMAC_RT_GI_ULTRA_HOLD=1): the ultra global \
+                 illumination layer is not in (CMAC_RT_GI_ULTRA=1 and a restart)"
+            );
+        });
+        return Some(high);
     }
     if explicit.is_some() {
         return explicit;
     }
     (key == "taa" && external_upscaler && skip_taa).then_some(0.0)
+}
+
+/// Ultra and high, as `global_illumination_quality` has them.
+const GI_ULTRA: f64 = 3.0;
+const GI_HIGH: f64 = 2.0;
+
+/// `CMAC_RT_GI_ULTRA_HOLD=1` ([`gi_ultra_held`]); off unless asked, as a level
+/// the player chose is not lowered by itself here.
+fn gi_ultra_hold() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CMAC_RT_GI_ULTRA_HOLD").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// High in place of an ultra global illumination, chosen or the title's own,
+/// unless the Ultra GI layer (`crate::rtguards`) is asked for by its own switch
+/// (`requested`; the experimental one does not count) and is in (`ready`); none
+/// where nothing is held. From LARP More Better v0.8.1 (commit 82a3657,
+/// GPL-3.0-or-later), `crates/larp-hle/src/settings.rs:296-316`
+/// (`clamp_gi_ultra`), which always holds it; 2026-12-22.
+fn gi_ultra_held(written: Option<f64>, title: Option<f64>, requested: bool, ready: bool) -> Option<f64> {
+    (!(requested && ready) && written.or(title).is_some_and(|v| v >= GI_ULTRA)).then_some(GI_HIGH)
 }
 
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
@@ -1696,6 +1892,8 @@ pub unsafe fn applying(block: *mut u8) {
     let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     let mut own = Vec::new();
+    // The two levels the title gets, for Beer RR's log line (`crate::rrtitle`).
+    let (mut reflection, mut gi) = (None, None);
     for o in &mut s.opts {
         // The hold follows `object_detail_distance` (upstream #4079's
         // `LOD_KEY`; taken 2026-12-10 in place of our own fix of the same
@@ -1717,7 +1915,13 @@ pub unsafe fn applying(block: *mut u8) {
         if o.def.key == "frame_rate" {
             cmac_gpu::frame::cap(o.written().map(|v| v as u32));
         }
-        match effective_block_value(o.def.key, o.written(), external_upscaler, skip_taa, o.title.or(Some(was))) {
+        let effective = effective_block_value(o.def.key, o.written(), external_upscaler, skip_taa, o.title.or(Some(was)));
+        match o.def.key {
+            "reflection_quality" => reflection = Some(effective.unwrap_or(was)),
+            "global_illumination_quality" => gi = Some(effective.unwrap_or(was)),
+            _ => {}
+        }
+        match effective {
             // A field the draw distance scale sets keeps the title's value read before
             // the scale was first written in (from vodka 225e47f, 2026-12-10).
             None if !first
@@ -1747,6 +1951,9 @@ pub unsafe fn applying(block: *mut u8) {
             }
         }
     }
+    // The title's own saved output size where nothing asks for one (2026-12-22).
+    // SAFETY: the caller's block, as above.
+    unsafe { output_fit::own(block, first) };
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10): the draw distance
     // scale over the fields left at the title's own.
     if let Some(scale) = draw_scale {
@@ -1776,6 +1983,9 @@ pub unsafe fn applying(block: *mut u8) {
         );
         println!("{}", title_values_line(&own));
     }
+    drop(guard);
+    // One atomic load unless Beer RR or its probe was asked for.
+    crate::rrtitle::settings_applied(reflection, gi);
 }
 
 /// The line of the title's own value of every option at its first apply,
@@ -1834,6 +2044,12 @@ pub unsafe fn asking(manager: usize) {
     // SAFETY: the caller's.
     unsafe { hand_over(manager) };
     lod_scale_once();
+    // The ray tracing guards' look and Crisp's values (`crate::rtguards`; from
+    // LARP More Better v0.8.1, whose settings update calls its `rtultra::frame`
+    // the same way; 2026-12-22): one atomic load where neither is on.
+    crate::rtguards::frame();
+    // Beer RR's probe line (`CMAC_RR_RAW_PROBE`): one atomic load without it.
+    crate::rrtitle::probe();
 }
 
 /// [`asking`]'s hand-over of a waiting change to the manager's set.
@@ -1964,6 +2180,37 @@ fn thread() -> String {
 mod our_tests {
     use super::*;
 
+    /// The source's `gi_ultra_stays_clamped_at_high_even_when_q3_ready_unless_opted_in`
+    /// (LARP More Better v0.8.1), for the hold as it is here; and with the
+    /// switch not set nothing is held: an ultra choice stays ultra.
+    #[test]
+    fn ultra_global_illumination_is_held_at_high_only_when_asked() {
+        // The source's six cases: the level the title is given.
+        for (written, title, requested, ready, given) in [
+            (Some(3.0), Some(2.0), false, true, Some(2.0)),
+            (None, Some(3.0), false, true, Some(2.0)),
+            (Some(2.0), Some(2.0), false, true, Some(2.0)),
+            (Some(3.0), Some(2.0), true, true, Some(3.0)),
+            (Some(3.0), Some(2.0), true, false, Some(2.0)),
+            (None, Some(3.0), true, false, Some(2.0)),
+        ] {
+            assert_eq!(gi_ultra_held(written, title, requested, ready).or(written), given, "{written:?} {title:?} {requested} {ready}");
+        }
+        for (written, title) in [(Some(2.0), Some(3.0)), (Some(0.0), None), (None, Some(2.0)), (None, None)] {
+            assert_eq!(gi_ultra_held(written, title, false, false), None, "{written:?} {title:?}");
+        }
+        assert_eq!(gi_ultra_held(None, Some(3.0), true, true), None, "the layer asked for and in: ultra is ultra");
+        if std::env::var_os("CMAC_RT_GI_ULTRA_HOLD").is_none() {
+            let value = |chosen, title| effective_block_value("global_illumination_quality", chosen, true, false, title);
+            assert_eq!(value(Some(3.0), Some(2.0)), Some(3.0));
+            assert_eq!(value(None, Some(3.0)), None);
+        }
+        // The two levels are the option's own.
+        let def = cmac_game::settings::SETTINGS.iter().find(|s| s.key == "global_illumination_quality").expect("the option");
+        let level = |text: &str| def.choices.iter().find(|c| c.text == text).map(|c| c.value);
+        assert_eq!((level("high"), level("ultra")), (Some(GI_HIGH), Some(GI_ULTRA)));
+    }
+
     /// (Upstream b76c36ced's test, for the opt-in form; 2026-12-07.)
     #[test]
     fn taa_skip_follows_the_upscaler_and_a_chosen_value() {
@@ -1979,6 +2226,80 @@ mod our_tests {
         assert_eq!(effective_block_value("taa", Some(0.0), false, false, Some(2.0)), Some(0.0));
         assert_eq!(effective_block_value("motion_blur", Some(0.0), true, false, Some(1.0)), Some(0.0));
         assert_eq!(effective_block_value("sharpen", None, true, true, None), None);
+    }
+
+    /// (LARP More Better v0.8.1's test, 2026-12-22.)
+    #[test]
+    fn an_armed_boot_holds_the_reflections_at_ultra_and_no_other_option() {
+        assert!(raw_reflections_held("reflection_quality", true));
+        assert!(!raw_reflections_held("reflection_quality", false));
+        assert!(!raw_reflections_held("mirror_quality", true));
+        assert!(!raw_reflections_held("global_illumination_quality", true));
+    }
+
+    /// What reaches the title: Ultra while Beer RR is armed, whatever the row
+    /// says; without it the row's value or the title's own, as before.
+    #[test]
+    fn the_reflections_level_is_the_rows_own_unless_beer_rr_is_armed() {
+        let _serial = crate::rrtitle::title_guard::serial();
+        let level = |chosen| effective_block_value("reflection_quality", chosen, true, false, Some(1.0));
+        assert_eq!((level(None), level(Some(0.0)), level(Some(2.0))), (None, Some(0.0), Some(2.0)));
+        {
+            let _armed = crate::rrtitle::title_guard::ArmedAs::new(crate::rrtitle::TitleMode::Beer);
+            assert_eq!((level(None), level(Some(0.0)), level(Some(2.0))), (Some(3.0), Some(3.0), Some(3.0)));
+            assert_eq!(effective_block_value("global_illumination_quality", Some(1.0), true, false, Some(2.0)), Some(1.0));
+        }
+        assert_eq!((level(None), level(Some(0.0))), (None, Some(0.0)));
+    }
+
+    /// After a stand-down the reflections' level is handed over again, as the
+    /// row, the variable or the title has it; nothing else is.
+    #[test]
+    fn a_stand_down_hands_the_reflections_own_level_over_again() {
+        let _serial = test_globals();
+        let def = SETTINGS.iter().find(|s| s.key == "reflection_quality").expect("the row exists");
+        let last = def.choices.len() - 1;
+        let was = QUEUED.load(Ordering::Relaxed);
+        for (live, env, want) in [
+            (true, None, Some(Some(0))),
+            (true, Some(("x".to_owned(), def.choices[last].value)), Some(Some(last))),
+            (false, None, None),
+        ] {
+            for wanted in [Some(0), None] {
+                QUEUED.store(false, Ordering::Relaxed);
+                let opt = Opt { def, wanted, running: wanted, queued: None, title: Some(1.0), env: env.clone(), typed: None };
+                *state() = Some(State {
+                    path: PathBuf::new(),
+                    file: file::File::parse(""),
+                    opts: vec![opt],
+                    menu: menu::Menu::default(),
+                    manager: None,
+                    live,
+                    applied: false,
+                });
+                raw_hold_ended();
+                let queued = state().as_ref().unwrap().opts[0].queued;
+                let want = if wanted.is_none() && env.is_none() && live { Some(None) } else { want };
+                assert_eq!((queued, QUEUED.load(Ordering::Relaxed)), (want, live), "{live} {env:?} {wanted:?}");
+            }
+        }
+        state().take();
+        QUEUED.store(was, Ordering::Relaxed);
+        raw_hold_ended();
+    }
+
+    /// Ray Reconstruction counts as the boot's upscaler only over DLSS, chosen
+    /// or by the row's default.
+    #[test]
+    fn the_boot_upscaler_is_ray_reconstruction_only_over_dlss() {
+        use cmac_gpu::dlss::{DITTO, DLSS, DLSS_RR, FSR, OWN, XESS};
+        assert_eq!(boot_upscaler_of(None, true), Some(DLSS_RR));
+        assert_eq!(boot_upscaler_of(Some(DLSS), true), Some(DLSS_RR));
+        assert_eq!((boot_upscaler_of(None, false), boot_upscaler_of(Some(DLSS), false)), (None, Some(DLSS)));
+        for other in [OWN, FSR, DITTO, XESS] {
+            assert_eq!(boot_upscaler_of(Some(other), true), Some(other));
+            assert_eq!(boot_upscaler_of(Some(other), false), Some(other));
+        }
     }
 
     /// vodka's scale variables (skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
@@ -2084,15 +2405,22 @@ mod tests {
         env_with,
     };
 
-    // 2026-12-18: these opt-in choices are live and owned by the layer.
+    // 2026-12-18: these choices are live and owned by the layer.
     // In particular "auto" must stay distinct from the off-by-default mode.
+    // (2026-12-22: the rain fix is on where nothing is chosen, as vodka
+    // 6cbc42c; its saved "off" comes through the start as the others do.)
     #[test]
-    fn rain_and_performance_alerts_round_trip_as_live_opt_ins() {
-        for (key, value, number) in [("rain_fix", "on", 1.0), ("perf_alerts", "auto", 1.0), ("perf_alerts", "always", 2.0)] {
+    fn rain_and_performance_alerts_round_trip_as_live_choices() {
+        for (key, value, number, default) in [
+            ("rain_fix", "on", 1.0, "on"),
+            ("rain_fix", "off", 0.0, "on"),
+            ("perf_alerts", "auto", 1.0, "off"),
+            ("perf_alerts", "always", 2.0, "off"),
+        ] {
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             assert_eq!(def.when, cmac_game::settings::When::Now);
             assert!(!def.target.in_block());
-            assert_eq!(def.target.layer_default(), Some("off"));
+            assert_eq!(def.target.layer_default(), Some(default));
             assert_eq!(def.env, None);
             assert_eq!(parse(def, "default"), Some(None));
             let mut file = file::File::parse("");
@@ -2130,6 +2458,64 @@ mod tests {
             assert_eq!(pick.value, expected);
             assert_eq!(parse(o.def, "default"), Some(None));
         }
+    }
+
+    /// DLSS 5's ten rows from the settings file to the presenter's asks and
+    /// back. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 10616aa, its
+    /// `neural_rendering_round_trips_launcher_and_f10_choices`; 2026-12-22.
+    /// What the launcher handed over is applied as at the start, a change in
+    /// F1 applies at once and is saved beside the player's own lines, and
+    /// default brings every row back. In a process of its own
+    /// (`with_controls`): the asks are the whole process's.
+    #[test]
+    fn neural_rendering_round_trips_launcher_and_f1_choices() {
+        use cmac_gpu::dlss::nr;
+        super::look::tests::with_controls(b"", |s, _| {
+            let launcher = "[picture]\nneural_rendering = off\nneural_rendering_scale = 75%\nneural_rendering_passes = 2x\nneural_rendering_style = standard\nneural_rendering_strength = 60%\nneural_rendering_detail = 50%\nneural_rendering_local_tone = 75%\nneural_rendering_skin_detail = 25%\nneural_rendering_auto_mask = off\nneural_rendering_preset = B\n; keep\n";
+            std::fs::write(&s.path, launcher).unwrap();
+            s.file = file::File::parse(launcher);
+            s.opts = super::startup_options(&s.path, &s.file);
+            let all = [
+                Target::NeuralRendering,
+                Target::NeuralRenderingScale,
+                Target::NeuralRenderingPasses,
+                Target::NeuralRenderingStyle,
+                Target::NeuralRenderingStrength,
+                Target::NeuralRenderingDetail,
+                Target::NeuralRenderingLocalTone,
+                Target::NeuralRenderingSkinDetail,
+                Target::NeuralRenderingAutoMask,
+                Target::NeuralRenderingPreset,
+            ]
+            .map(|target| s.opts.iter().position(|o| o.def.target == target).unwrap());
+            // As `load` applies the file at the start.
+            for i in all {
+                let o = &mut s.opts[i];
+                assert!(o.def.env.is_none() && o.env.is_none(), "{}", o.def.key);
+                assert_eq!(o.when(false), cmac_game::settings::When::Now, "{}", o.def.key);
+                o.running = o.wanted;
+                super::ours(o.def.target, o.written());
+            }
+            let asks = || {
+                (nr::asked(), nr::scale(), nr::passes(), nr::style(), nr::strength(), nr::detail(), nr::local_tone(), nr::skin_detail(), nr::auto_mask(), nr::preset())
+            };
+            assert_eq!(asks(), (false, 0.75, 2, nr::STYLE_STANDARD, 0.6, 0.5, 0.75, 0.25, false, nr::PRESET_B));
+            // F1's changes, each at once.
+            for (i, pick) in all.into_iter().zip([1, 2, 2, 2, 3, 3, 2, 4, 1, 1]) {
+                menu::change(s, i, Some(pick));
+            }
+            assert_eq!(asks(), (true, 0.5, 3, nr::STYLE_CINEMATIC, 0.4, 0.25, 0.5, 0.75, true, nr::PRESET_A));
+            let saved = std::fs::read_to_string(&s.path).unwrap();
+            assert!(saved.contains("; keep"), "{saved}");
+            let reread = super::startup_options(&s.path, &file::File::parse(&saved));
+            let values = all.map(|i| reread[i].wanted.map(|pick| reread[i].def.choices[pick].value));
+            assert_eq!(values, [1.0, 0.5, 3.0, 2.0, 0.4, 0.25, 0.5, 0.75, 1.0, 1.0].map(Some));
+            // Default brings every row back, the style to natural.
+            for i in all {
+                menu::change(s, i, None);
+            }
+            assert_eq!(asks(), (false, 1.0, 1, nr::STYLE_NATURAL, 1.0, 1.0, 0.0, -1.0, true, nr::PRESET_AUTO));
+        });
     }
 
     #[test]
@@ -2517,6 +2903,33 @@ mod tests {
         assert_eq!(from_env("crowd_density", "CMAC_TEST_VODKA_CROWD", "0"), Some(0.0));
         assert_eq!(from_env("traffic_density", "CMAC_TEST_VODKA_TRAFFIC", "1.25"), Some(1.25));
         assert_eq!(from_env("frame_rate", "CMAC_TEST_VODKA_RATE", "20"), Some(20.0));
+    }
+
+    /// 5x and 6x (LARP More Better v0.8.1, 2026-12-22): the row's two new
+    /// choices, by their text and by the variable's numbers; every value there
+    /// was reads as it did, and nothing above 6x is a value.
+    #[test]
+    fn frame_generation_reads_five_and_six_times() {
+        const VAR: &str = "CMAC_TEST_FG_TIMES";
+        for (text, value) in [
+            ("off", 0.0), ("0", 0.0), ("1", 1.0), ("2", 1.0), ("2x", 1.0), ("3", 2.0), ("3x", 2.0), ("4", 3.0), ("4x", 3.0),
+            ("5", 4.0), ("5x", 4.0), ("6", 5.0), ("6x", 5.0), ("6X", 5.0), (" 5x ", 4.0),
+        ] {
+            assert_eq!(from_env("frame_generation", VAR, text), Some(value), "{text:?}");
+        }
+        for text in ["7", "7x", "8x", "1x", "on"] {
+            assert_eq!(from_env("frame_generation", VAR, text), None, "{text:?}");
+        }
+        // The row's choices, in order: the menu (F1) steps through exactly these.
+        let def = SETTINGS.iter().find(|s| s.key == "frame_generation").unwrap();
+        let texts: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["off", "2x", "3x", "4x", "5x", "6x"]);
+        let values: Vec<f64> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(values, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0], "a choice's value is the frames generated");
+        // The row is still unset in a new file: off until a player says so.
+        let file = file::File::parse(&file::default_text());
+        let entry = file.entries().find(|e| e.key == "frame_generation").expect("the row is in the file");
+        assert_eq!(parse(def, entry.value), Some(None), "frame_generation = {}", entry.value);
     }
 
     // (cmac's two HDR row tests are left out with the rows, 2026-12-09.)

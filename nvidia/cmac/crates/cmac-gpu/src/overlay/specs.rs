@@ -306,6 +306,14 @@ pub(crate) fn short_gpu(name: &str) -> String {
     if short.is_empty() { name.trim().to_owned() } else { short }
 }
 
+/// The graphics card, its driver, the processor and the memory as people name them, for F3's
+/// large panel (2026-12-22); `installed` is the memory as the system counts it, in bytes. None
+/// before there is a device.
+pub(crate) fn names(installed: u64) -> Option<[String; 4]> {
+    let i = info()?;
+    Some([short_gpu(&i.gpu), i.driver.clone(), short_cpu(&i.cpu), ram_line(&i.ram, installed)])
+}
+
 /// The RAM as the firmware describes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ram {

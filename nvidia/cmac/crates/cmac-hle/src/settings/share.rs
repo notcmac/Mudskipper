@@ -384,7 +384,7 @@ fn start_needs_restart(key: &str) -> bool {
 }
 
 fn start_needs_restart_with_haptics(key: &str, haptics_live: bool) -> bool {
-    !matches!(key, "display_mode" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain")
+    !matches!(key, "display_mode" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain" | "vsync" | "fps_counter")
         && !key.starts_with("panel_")
         && !(key == "ds_haptics" && haptics_live)
 }
@@ -400,7 +400,11 @@ fn controls_need_restart(c: &ControlsImport, auto_center_now: AutoCenterMode, ho
 pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     let mut applied = 0;
     let mut restart = false;
-    for (i, pick) in std::mem::take(&mut plan.settings) {
+    // The graphics preset first: one of LARP More Better's sets rows that stand before it in
+    // the table too, and the file's own values of those go over it (2026-12-22).
+    let mut settings = std::mem::take(&mut plan.settings);
+    settings.sort_by_key(|(i, _)| SETTINGS[*i].key != "graphics_preset");
+    for (i, pick) in settings {
         let key = SETTINGS[i].key;
         if let Some(var) = s.opts[i].def.env.filter(|_| s.opts[i].env.is_some()) {
             plan.skipped.push((format!("{SETTINGS_SECTION}.{key}"), format!("fixed by {var} in the environment")));
@@ -1126,6 +1130,10 @@ mod tests {
         assert!(!start_needs_restart("panel_anything"));
         assert!(!start_needs_restart("ds_lightbar"));
         assert!(!start_needs_restart("haptics_gain"));
+        // (Every present reads it: 2026-12-22, as `extra::live_now` has it.)
+        assert!(!start_needs_restart("vsync"));
+        // (The overlay's counter is switched at once: 2026-12-22.)
+        assert!(!start_needs_restart("fps_counter"));
         assert!(!start_needs_restart_with_haptics("ds_haptics", true));
         assert!(start_needs_restart_with_haptics("ds_haptics", false));
         assert!(start_needs_restart("advisor"));

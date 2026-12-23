@@ -1,0 +1,413 @@
+//! "Test build 3" (2026-12-22): four rows that each turn a whole group of new
+//! switches off at once, so that a player gets past one bad piece without a
+//! new build and without typing a switch. All four are on unless turned off.
+//!
+//! [`TABLE`] is the one place that says what belongs to which group: the
+//! group, the switch, and the value that turns it off (what the build before
+//! had). **A new switch is one line there.**
+//!
+//! When it is applied, and why that is early enough: `cmac run` calls
+//! [`apply`] in `run::menu_choices`, directly after the rows of the menu's own
+//! file became variables and before anything else of the run: the run guard,
+//! the advisor, the mods, the title's image, the card and every thread come
+//! after it. What `main` does before (the speed pack, the allocator, the
+//! Direct3D runtime's place, the log, the process's name and icon, the
+//! driver's shader heap) reads no switch of the table. The launcher's
+//! preparation passes come by the same way, so they and the game agree.
+//!
+//! Who wins: the environment, then a row the player set by hand (it is in the
+//! menu's file, so it is a variable by then), then the group, then the
+//! engine's own default.
+
+use std::path::Path;
+
+/// One of the four rows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    /// New, and only about speed.
+    Speed,
+    /// New, and changes the picture.
+    Picture,
+    /// New in how the world is read and kept.
+    Streaming,
+    /// The last pieces that went into the build.
+    Newest,
+}
+
+impl Group {
+    pub const ALL: [Group; 4] = [Group::Speed, Group::Picture, Group::Streaming, Group::Newest];
+
+    /// Its row: the key in the menu's own file (F1 and the launcher).
+    pub const fn row(self) -> &'static str {
+        match self {
+            Group::Speed => "new_speed_work",
+            Group::Picture => "new_picture_work",
+            Group::Streaming => "new_streaming_work",
+            Group::Newest => "newest_speed_work",
+        }
+    }
+
+    /// Its switch (`0` turns the group off).
+    pub const fn switch(self) -> &'static str {
+        match self {
+            Group::Speed => "CMAC_NEW_SPEED_WORK",
+            Group::Picture => "CMAC_NEW_PICTURE_WORK",
+            Group::Streaming => "CMAC_NEW_STREAMING_WORK",
+            Group::Newest => "CMAC_NEWEST_SPEED_WORK",
+        }
+    }
+
+    /// Whether it is off in this run, once [`apply`] has been here.
+    pub fn is_off(self) -> bool {
+        std::env::var(self.switch()).is_ok_and(|v| off_word(&v))
+    }
+}
+
+use Group::{Newest, Picture, Speed, Streaming};
+
+/// What each group turns off: the group, the switch, its off value.
+/// (Not here on purpose: guards against crashes, saves, input repairs, tidying
+/// up and the log: `CMAC_HEAP_PASS_SETTLE` and `CMAC_COMMIT_GIVE_BACK` are such
+/// guards. Nor what stays off: `CMAC_FEED_MERGE`, `CMAC_ASYNC_PRELUDE_SPLIT`,
+/// `CMAC_RT_COMPACT_PREBUILT`, `CMAC_INLINE_GRAPHICS_BIND`, `CMAC_INLINE_COMPUTE_BIND`,
+/// `CMAC_DRIVER_CACHE_WARM=auto`, the second shader translator and Frame Warp itself.
+/// Varied weather is an option of the settings file: its
+/// default follows the picture group by itself, `crate::weather::varied`.)
+pub const TABLE: &[(Group, &str, &str)] = &[
+    // ---- Speed. From LARP More Better v0.8.1 (`title_opt.rs`, `spinfix.rs`, `joinwake.rs`).
+    (Speed, "CMAC_PSO_CACHE", "0"),
+    (Speed, "CMAC_CAS_TO_LOCK_ADD", "0"),
+    (Speed, "CMAC_DIV4_PATCH", "0"),
+    (Speed, "CMAC_FAST_TANF", "0"),
+    (Speed, "CMAC_FAST_SCAN_4DA9EC0", "0"),
+    (Speed, "CMAC_TTAS_SPINFIX", "0"),
+    (Speed, "CMAC_JOIN_WAKE", "0"),
+    (Speed, "CMAC_JOINWAKE_5DF640", "0"),
+    (Speed, "CMAC_MAIN_PRIO", "0"),
+    (Speed, "CMAC_WIDE_SMALL", "0"),
+    (Speed, "CMAC_DSP_SILENCE_SKIP", "0"),
+    (Speed, "CMAC_THREAD_ROLES", "0"),
+    // From vodka v0.9.0: what is let go and made, on threads of its own and with short locks.
+    (Speed, "CMAC_RELEASE_LATER", "0"),
+    (Speed, "CMAC_HEAP_SHORT_LOCKS", "0"),
+    (Speed, "CMAC_READBACK_COMMON", "0"),
+    (Speed, "CMAC_CARD_PRELUDE", "0"),
+    (Speed, "CMAC_LAYOUT_JOIN", "0"),
+    (Speed, "CMAC_ALIAS_FEWEST_APART", "0"),
+    // From vodka v0.9.0: the frame's clock, its presents and Reflex.
+    (Speed, "CMAC_FRAME_PACING", "0"),
+    (Speed, "CMAC_FRAME_CLOCK_KEEP", "0"),
+    (Speed, "CMAC_FLIP_REBASE", "0"),
+    (Speed, "CMAC_VSYNC_CAPS", "0"),
+    (Speed, "CMAC_REFLEX_SIM_END", "0"),
+    (Speed, "CMAC_SL_REARM", "0"),
+    (Speed, "CMAC_SL_REFLEX_SLEEP", "1"),
+    (Speed, "CMAC_PRESENT_MAX_INFLIGHT", "0"),
+    (Speed, "CMAC_SWAP_BUFFERS", "2"),
+    // From vodka v0.9.0: the translation of the draw lists and the copies of title memory.
+    (Speed, "CMAC_THIN_SCHEDULER", "cmac"),
+    (Speed, "CMAC_SUBRENDER_DEFER_WAKE", "0"),
+    (Speed, "CMAC_UNLOCK_COPY_OFFLOCK", "0"),
+    (Speed, "CMAC_READ_SLOTS", "0"),
+    (Speed, "CMAC_OWNED_MEMO", "0"),
+    (Speed, "CMAC_FED_DIRECT_PACK", "0"),
+    (Speed, "CMAC_GEOMETRY_HEAPS", "0"),
+    (Speed, "CMAC_PIECES_READ_IN_PLACE", "0"),
+    (Speed, "CMAC_GEOMETRY_FULLEST_FIRST", "0"),
+    // From LARP More Better v0.8.1: the occlusion test, what is made ahead, thread-local reads.
+    (Speed, "CMAC_OCCLUSION_AVX512", "0"),
+    (Speed, "CMAC_COPY_SLABS", "0"),
+    (Speed, "CMAC_ONE_MAKER", "0"),
+    (Speed, "CMAC_BUFFER_AHEAD", "0"),
+    (Speed, "CMAC_CARD_POOL", "0"),
+    (Speed, "CMAC_NEXT_HEAP_AHEAD", "0"),
+    (Speed, "CMAC_TLS_DIRECT", "0"),
+    // From vodka v0.9.0: the process and its audio threads.
+    (Speed, "CMAC_DISABLE_ECOQOS", "0"),
+    (Speed, "CMAC_AUDIO_CORES", "all"),
+    // ---- Picture.
+    (Picture, "CMAC_SECONDARY_MIP_BIAS", "off"),
+    (Picture, "CMAC_ANISO", "0"),
+    (Picture, "CMAC_RR_RAW", "0"),
+    (Picture, "CMAC_SHARPEN_BRIGHT_LIGHT", "0"),
+    (Picture, "CMAC_HAIR_TILE_SHADOWS", "0"),
+    (Picture, "CMAC_TREE_QUALITY_HOOK", "0"),
+    (Picture, "CMAC_WATER_DISTURBER_ORDER", "0"),
+    (Picture, "CMAC_RT_ULTRA_FIXES", "0"),
+    (Picture, "CMAC_RR_WATER", "0"),
+    (Picture, "CMAC_RR_AUTO_EXPOSURE", "1"),
+    (Picture, "CMAC_LIGHT_62EB", "0"),
+    // Pictures of another size than 2560x1440.
+    (Picture, "CMAC_OUTPUT_SIZES", "0"),
+    // Streamline's frame generation without its picture without the interface.
+    (Picture, "CMAC_SL_HUDLESS", "0"),
+    // DLSS and Ray Reconstruction, from vodka v0.9.0.
+    (Picture, "CMAC_DLSS_PRESET_AUTO", "0"),
+    (Picture, "CMAC_RR_PREWARM_SR", "0"),
+    (Picture, "CMAC_DLSS_KEEP_SR", "1"),
+    (Picture, "CMAC_RR_HOLD_FRAMES", "0"),
+    (Picture, "CMAC_RR_MENU_PLAIN", "0"),
+    (Picture, "CMAC_RR_FREE_GUIDES", "0"),
+    (Picture, "CMAC_SHARPEN_TRIM", "0"),
+    (Picture, "CMAC_SHARPEN_DIRECT", "0"),
+    // Frame Warp by depth, and More Better's own warp where NVIDIA's cannot run.
+    (Picture, "CMAC_FRAME_WARP_PARALLAX", "0"),
+    (Picture, "CMAC_FRAME_WARP_BACKEND", "ngx"),
+    // (These two are part of the shaders' key: the preparation makes 37 programs again.)
+    (Picture, "CMAC_LOCAL_WAVE_BODY", "0"),
+    (Picture, "CMAC_WIDE_TILES", "0"),
+    // ---- Streaming. Reading from the disk.
+    (Streaming, "CMAC_DSTORAGE_LOW_IO_PRIO", "0"),
+    (Streaming, "CMAC_DSTORAGE_FAST_EMPTY_PROBE", "0"),
+    (Streaming, "CMAC_DSTORAGE_STORE_ZLIB", "1"),
+    (Streaming, "CMAC_DSTORAGE_BARRIER_PRIO", "0"),
+    (Streaming, "CMAC_DSTORAGE_LAND_PROTECT", "0"),
+    (Streaming, "CMAC_DSTORAGE_OWN_LOCK", "0"),
+    (Streaming, "CMAC_DSTORAGE_SPARES", "0"),
+    (Streaming, "CMAC_DSTORAGE_STORE_YIELD", "0"),
+    (Streaming, "CMAC_DSTORAGE_ZLIB_RECLAIM", "0"),
+    // Streamed textures and the memory they are kept in.
+    (Streaming, "CMAC_MIPS_PRECREATE", "0"),
+    (Streaming, "CMAC_STREAM_KEEP_COMMIT", "0"),
+    (Streaming, "CMAC_STREAM_AUTO_HALF", "0"),
+    (Streaming, "CMAC_PLACED_UNMAP_EVICT", "0"),
+    (Streaming, "CMAC_PLACED_DROP_EVICT", "0"),
+    (Streaming, "CMAC_LINGER_TWO_PHASE", "0"),
+    (Streaming, "CMAC_BUFFER_SEQ_ISOLATE", "0"),
+    (Streaming, "CMAC_TEXEVENTS_DEFER_BLOCKED", "0"),
+    (Streaming, "CMAC_WARM_MANIFEST_WAITS", "0"),
+    // ---- The last pieces that went in.
+    // The title's job workers and the buffers a thread remembers.
+    (Newest, "CMAC_JOB_FUTEX", "0"),
+    (Newest, "CMAC_PHASE_AWARE_SPIN", "0"),
+    (Newest, "CMAC_SYSDEP_QUEUE_WAKE", "0"),
+    (Newest, "CMAC_LOCK_SHARD", "0"),
+    // vodka v0.9.0's draw path.
+    (Newest, "CMAC_TRANSIENT_KEEP_ON_STREAM", "0"),
+    (Newest, "CMAC_CARRY_STREAM_ISOLATE", "0"),
+    (Newest, "CMAC_STAND_PREFETCH", "0"),
+    (Newest, "CMAC_DEPTH_READ_STICKY", "0"),
+    (Newest, "CMAC_DESCRIPTOR_COARSE_STRIPES", "0"),
+    (Newest, "CMAC_DESC_READ_YIELD", "0"),
+    (Newest, "CMAC_DESCRIPTOR_SINGLE_PASS", "0"),
+    (Newest, "CMAC_COPY_SIMPLE_FAST_WRITE", "0"),
+    (Newest, "CMAC_VIEW_CACHE_HOST_KEY", "0"),
+    (Newest, "CMAC_BIND_UNIFIED", "0"),
+    (Newest, "CMAC_PROMOTED_CONTENT_REPLAY", "0"),
+    (Newest, "CMAC_STAGE_QUICK_META", "0"),
+    (Newest, "CMAC_PIPELINE_FLAGS", "0"),
+    // Several title lists of one submission in one host list, vodka v0.9.0's carriers.
+    (Newest, "CMAC_CARRIERS", "0"),
+    // LARP More Better v0.8.1's small savings in a draw.
+    (Newest, "CMAC_HELD_LATELY_64", "0"),
+    (Newest, "CMAC_DRAW_BORROW_FED", "0"),
+    (Newest, "CMAC_CONSTANTS_ONCE", "0"),
+    (Newest, "CMAC_FEED_KEEP_UPLOAD", "0"),
+    (Newest, "CMAC_HEAPFEED_FAST_COPY", "0"),
+    (Newest, "CMAC_STAGE_ELIDE", "0"),
+    (Newest, "CMAC_OWN_TABLE_CACHE", "0"),
+    (Newest, "CMAC_MIPS_READ_POOL", "0"),
+    (Newest, "CMAC_TWIN_ASKED_GATE", "0"),
+    (Newest, "CMAC_PLACED_SRV_CACHE", "0"),
+    (Newest, "CMAC_ENTRY_BUSY_DIRECT", "0"),
+    (Newest, "CMAC_STAGE_FAST", "0"),
+    (Newest, "CMAC_DESC_SHAPE_FAST", "0"),
+    (Newest, "CMAC_DESCRIPTOR_STRIPES", "0"),
+    (Newest, "CMAC_WATCH_BUCKETS", "0"),
+    (Newest, "CMAC_ALLOCATOR_TRIM", "0"),
+    // The title's graphics heap and larger buffers written straight into card memory.
+    (Newest, "CMAC_REBAR_FED_HEAP", "0"),
+    (Newest, "CMAC_HEAPFEED_COALESCE", "0"),
+    (Newest, "CMAC_HEAPFEED_SHARD_INFLIGHT", "0"),
+    (Newest, "CMAC_HEAPFEED_FAST", "0"),
+    (Newest, "CMAC_OBJECT_DIRECT", "0"),
+    (Newest, "CMAC_UNLOCK_SKIP_UNCHANGED", "0"),
+    // Ray tracing: recording the builds, and the triangles from NVIDIA's driver.
+    (Newest, "CMAC_OPT_RT_PREBUILD_MEMO", "0"),
+    (Newest, "CMAC_OPT_RT_KEPT_PLACE", "0"),
+    (Newest, "CMAC_OPT_RT_ONE_READ", "0"),
+    (Newest, "CMAC_OPT_RT_SAID_LOCAL", "0"),
+    (Newest, "CMAC_RT_NVAPI_NATIVE", "0"),
+    (Newest, "CMAC_RT_NVAPI_ELIDE_COPIES", "0"),
+    (Newest, "CMAC_RT_SCOPED_BARRIERS", "0"),
+    // Pipelines, barriers, indirect dispatches, copies, Reflex's markers and presents.
+    (Newest, "CMAC_INLINE_COMPUTE_V2", "0"),
+    (Newest, "CMAC_CANON_ROOT", "0"),
+    (Newest, "CMAC_COPYBACK_GROUPS", "0"),
+    (Newest, "CMAC_CLAMP_SCOPED", "0"),
+    (Newest, "CMAC_DEEP_BARRIERS", "0"),
+    (Newest, "CMAC_COPY_BATCH_BARRIERS", "0"),
+    (Newest, "CMAC_SAFECOPY_SSE2_CUTOFF", "0"),
+    (Newest, "CMAC_INDIRECT_ADAPTIVE_SPLIT", "0"),
+    (Newest, "CMAC_CLAMP_HOIST", "0"),
+    (Newest, "CMAC_REFLEX_PAIRED_MARKS", "0"),
+    (Newest, "CMAC_PRESENT_QUEUE", "0"),
+    // What vodka v0.9.0 and LARP More Better have off and this build turned on last (2026-12-22).
+    (Newest, "CMAC_THIN_ADAPTIVE_SHED", "0"),
+    (Newest, "CMAC_QUEUE_COALESCE", "0"),
+    (Newest, "CMAC_PRELUDE_UPLOADS", "0"),
+    (Newest, "CMAC_TEXTURE_ASYNC_UPLOAD", "0"),
+    (Newest, "CMAC_POOL_PACK", "0"),
+    (Newest, "CMAC_SAFECOPY_COMPACT", "0"),
+    (Newest, "CMAC_TRANSIENT_SKIP_RETIRED", "0"),
+    (Newest, "CMAC_SUBRENDER_SKIP_YIELD", "0"),
+    (Newest, "CMAC_SUBRENDER_TARGETED_WAKE", "0"),
+    (Newest, "CMAC_SUBRENDER_LATE_PRODUCER", "0"),
+    (Newest, "CMAC_SUBRENDER_WAVE_BOOST", "0"),
+    (Newest, "CMAC_REFLEX_TIGHT_PRESENT", "0"),
+    (Newest, "CMAC_JOIN_WAKE_LEAN", "0"),
+    // The card's memory.
+    (Newest, "CMAC_BUDGET_ZERO_UNKNOWN", "0"),
+    (Newest, "CMAC_FG_HEADROOM", "0"),
+    (Newest, "CMAC_FEATURE_RESERVE", "0"),
+    (Newest, "CMAC_KEPT_FOLLOW", "0"),
+    (Newest, "CMAC_KEPT_HOLES", "auto"),
+    (Newest, "CMAC_VRAM_TRIM", "0"),
+    (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
+];
+
+/// The rows of a single switch that a group turns off too: the row's key, the
+/// group, and the row's value then. While the group is off and the row was not
+/// set by hand, the row shows this value: what the game does.
+/// (The launcher's twin: `launcher::cmac::test_build` `ROWS`.)
+pub const ROWS: &[(&str, Group, &str)] = &[
+    ("texture_sharpness", Picture, "off"),
+    ("aniso16", Picture, "0"),
+    ("hair_tile_shadows", Picture, "0"),
+    ("rr_raw", Picture, "0"),
+    ("thread_roles", Speed, "0"),
+    ("frame_pacing", Speed, "0"),
+    ("thin_scheduler", Speed, "cmac"),
+    ("occlusion_avx512", Speed, "0"),
+    ("next_heap_ahead", Speed, "0"),
+    ("tls_direct", Speed, "0"),
+    ("job_futex", Newest, "0"),
+    ("sysdep_queue_wake", Newest, "0"),
+    ("lock_shard", Newest, "0"),
+    ("rt_nvapi_native", Newest, "0"),
+    ("inline_compute_v2", Newest, "0"),
+];
+
+/// The group that turns the row `key` off too, and the row's value then.
+pub(super) fn of_row(key: &str) -> Option<(Group, &'static str)> {
+    ROWS.iter().find(|(row, ..)| *row == key).map(|&(_, group, value)| (group, value))
+}
+
+/// Whether `value` turns a group off (every other value leaves it on).
+pub(super) fn off_word(value: &str) -> bool {
+    ["0", "off", "false", "no"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
+}
+
+/// Whether a group is off: its variable says so, else its row.
+fn off_by(var: Option<String>, row: Option<String>) -> bool {
+    var.filter(|v| !v.trim().is_empty()).or(row).is_some_and(|v| off_word(&v))
+}
+
+/// What the groups that are off set: every switch of theirs that is not given.
+fn sets(off: impl Fn(Group) -> bool, given: impl Fn(&str) -> bool) -> Vec<(Group, &'static str, &'static str)> {
+    TABLE.iter().copied().filter(|&(group, switch, _)| off(group) && !given(switch)).collect()
+}
+
+/// Puts the groups that are off into the environment (see the head of this
+/// file for when). `menu`: the title's settings file, beside which the menu's
+/// own file lies.
+pub fn apply(menu: &Path) {
+    let off = Group::ALL.map(|g| off_by(std::env::var(g.switch()).ok(), super::menu_value(menu, g.row())));
+    // Given: in the environment, or by a row of its own that the menu's file has.
+    let given = |name: &str| {
+        super::env_chooses(std::env::var_os(name).as_deref())
+            || ROWS.iter().any(|(key, ..)| {
+                super::extra::start(key).is_some_and(|i| super::extra::STARTS[i].first == Some(name))
+                    && super::menu_value(menu, key).is_some_and(|v| !v.trim().is_empty())
+            })
+    };
+    for (group, off) in Group::ALL.into_iter().zip(off) {
+        if off && !given(group.switch()) {
+            // SAFETY: at the start, before any thread of ours reads the environment.
+            unsafe { std::env::set_var(group.switch(), "0") };
+            super::set_by_menu(group.switch());
+        }
+    }
+    let set = sets(|g| off[g as usize], given);
+    for &(_, switch, value) in &set {
+        // SAFETY: as above.
+        unsafe { std::env::set_var(switch, value) };
+        super::set_by_menu(switch);
+    }
+    for group in Group::ALL.into_iter().filter(|g| off[*g as usize]) {
+        let names: Vec<String> = set.iter().filter(|(g, ..)| *g == group).map(|(_, s, v)| format!("{s}={v}")).collect();
+        println!("settings       test build 3: {} is off: {}", group.row(), names.join(" "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::extra;
+    use super::*;
+
+    /// Every switch of the table is read somewhere in this engine: a name that
+    /// was dropped, renamed or misspelt fails here.
+    #[test]
+    fn every_switch_of_the_table_is_in_the_tree() {
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut text = String::new();
+        let mut dirs = vec![engine.join("crates"), engine.join("apps")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the engine's folders").flatten() {
+                let path = entry.path(); // (compared by its last parts below)
+                let name = entry.file_name();
+                if path.is_dir() {
+                    if name != "target" && name != "tests" {
+                        dirs.push(path);
+                    }
+                } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("settings/groups.rs") {
+                    let source = std::fs::read_to_string(&path).unwrap_or_default();
+                    // (The pipelines' manifest lists names it does not read.)
+                    let read = |line: &&str| name != "manifest.rs" || line.contains("env::var");
+                    source.lines().filter(read).for_each(|line| text.push_str(line));
+                }
+            }
+        }
+        for (group, switch, value) in TABLE {
+            assert!(text.contains(&format!("\"{switch}\"")), "{group:?}: no source file reads {switch}");
+            assert!(!value.trim().is_empty(), "{switch} has no off value");
+        }
+    }
+
+    /// One switch, one group; and a row that a group turns off too is a start row
+    /// with that value.
+    #[test]
+    fn a_switch_is_in_one_group_and_the_rows_are_rows() {
+        for (n, (_, switch, _)) in TABLE.iter().enumerate() {
+            assert!(!TABLE[..n].iter().any(|(_, s, _)| s == switch), "{switch} twice");
+        }
+        for (key, group, value) in ROWS {
+            let row = &extra::STARTS[extra::start(key).unwrap_or_else(|| panic!("{key} is no row"))];
+            assert!(row.values.iter().any(|v| v.0 == *value), "{key} has no {value}");
+            let switch = row.first.expect("a row of a switch");
+            assert!(TABLE.iter().any(|(g, s, v)| g == group && *s == switch && v == value), "{key}: {switch}={value} is not in {group:?}");
+        }
+        for group in Group::ALL {
+            let row = &extra::STARTS[extra::start(group.row()).unwrap_or_else(|| panic!("{group:?} has no row"))];
+            assert_eq!((row.first, row.values[0].0), (Some(group.switch()), "1"), "{group:?}: on first");
+            assert_eq!(Group::ALL[group as usize], group);
+        }
+    }
+
+    /// On unless an off word; the variable goes before the row; and what is given
+    /// stays as it is.
+    #[test]
+    fn a_group_is_on_until_it_is_turned_off_and_what_is_given_wins() {
+        let some = |v: &str| Some(v.to_owned());
+        assert!(!off_by(None, None));
+        assert!(off_by(None, some("0")));
+        assert!(!off_by(None, some("1")));
+        assert!(off_by(some("off"), some("1")), "the variable first");
+        assert!(!off_by(some(" "), None), "blank is unset");
+        assert!(sets(|_| false, |_| false).is_empty());
+        let speed = sets(|g| g == Speed, |s| s == "CMAC_MAIN_PRIO");
+        assert!(speed.iter().all(|(g, ..)| *g == Speed));
+        assert!(!speed.iter().any(|(_, s, _)| *s == "CMAC_MAIN_PRIO"), "a switch that is given keeps its value");
+        assert_eq!(speed.len() + 1, TABLE.iter().filter(|(g, ..)| *g == Speed).count());
+    }
+}

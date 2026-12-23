@@ -82,6 +82,12 @@ pub fn sources() -> &'static [&'static str] {
         // lane pairs even without an entry in the rules by hash.
         include_str!("emit/bitcode/pairs.rs"),
         include_str!("emit/by_hash.rs"),
+        // cmac-key:sibling-begin
+        include_str!("emit/by_hash/local_wave_body.rs"),
+        include_str!("emit/by_hash/rr_raw.rs"),
+        include_str!("emit/by_hash/wide_tile_rules.rs"),
+        include_str!("emit/by_hash/wide_tiles.rs"),
+        // cmac-key:sibling-end
         include_str!("emit/container.rs"),
         include_str!("emit/counted.rs"),
         include_str!("emit/f16native.rs"),
@@ -91,6 +97,10 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/intersect.rs"),
         include_str!("emit/key.rs"),
         include_str!("emit/lower.rs"),
+        // cmac-key:sibling-begin
+        include_str!("emit/lower/local_wave_body.rs"),
+        include_str!("emit/lower/rr_raw.rs"),
+        // cmac-key:sibling-end
         include_str!("emit/made.rs"),
         include_str!("emit/meshcounts.rs"),
         include_str!("emit/meshexact.rs"),
@@ -120,6 +130,23 @@ pub fn sources() -> &'static [&'static str] {
     ]
 }
 
+// cmac-key:sibling-begin
+/// The digest of the code that belongs to the sibling translations alone ([`emit::RR_RAW`]):
+/// no part of the translator's own digest (`translation_format::sources_digest`), so a stock
+/// translation's key does not know of it; part of each sibling's ([`emit::rules_for_rr_raw`]).
+pub(crate) fn sibling_code() -> &'static [u8; 32] {
+    static CODE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let mut hash = blake3::Hasher::new();
+        for source in sources() {
+            let code = emit::key::sibling_code_of(source);
+            hash.update(&(code.len() as u64).to_le_bytes());
+            hash.update(code.as_bytes());
+        }
+        *hash.finalize().as_bytes()
+    })
+}
+// cmac-key:sibling-end
 /// The switches the translation of a shader reads (`LARP_...`): part of
 /// what a kept translation was made with. The screen effect options
 /// (`LARP_DEPTH_OF_FIELD`, `LARP_VIGNETTE`, `LARP_DARK_EDGES` and their `F10`

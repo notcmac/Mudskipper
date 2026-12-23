@@ -28,6 +28,13 @@
 //!   sampler met only in this run is made without a blob and not stored
 //!   ([`skip_blob`]; its sampler joins the list, and the next run primes it)
 //!   ([`making`]).
+//! - The samplers `super::samplers` makes first (every one the title's shaders
+//!   have, and what `CMAC_ANISO` and `CMAC_MIP_BIAS` make of them) join the
+//!   list in [`prime`], at its end, so they are primed in this run already.
+//!   Without it the first preparation after a change of those, or on a new PC,
+//!   made every pipeline with a sampler not in the list yet without a blob,
+//!   and all of them again in a second pass. (Ours, 2026-12-22, when 16x
+//!   became the default.)
 //!
 //! `CMAC_BLOB_STATIC_SAMPLERS=1`: every pipeline with static samplers is
 //! loaded and stored as before (the places not in its name); `0`: none is.
@@ -121,7 +128,7 @@ pub(crate) fn prime(device: &ID3D12Device, adapter: Option<&IDXGIAdapter3>) {
         return;
     }
     ON.store(true, Ordering::Relaxed);
-    let (made, new) = sync(device, &[]);
+    let (made, new) = sync(device, &super::samplers::first(), true);
     let places = new.into_iter().zip(0u32..).collect();
     let _ = PRIMED.set(places);
     tracing::info!(
@@ -148,7 +155,7 @@ fn know(device: &ID3D12Device, words: &[Words]) {
             return;
         }
     }
-    sync(device, words);
+    sync(device, words, false);
 }
 
 fn words(s: &D3D12_STATIC_SAMPLER_DESC) -> Words {
@@ -200,8 +207,10 @@ fn open_alone() -> Option<std::fs::File> {
 
 /// Makes what the list holds and this run has not made yet, in the list's
 /// order, then `mine` where new (added to the list). How many this run has
-/// made in all, and those of this call the driver took, in order.
-fn sync(device: &ID3D12Device, mine: &[Words]) -> (usize, Vec<Words>) {
+/// made in all, and those of this call the driver took, in order. `priming`:
+/// for [`prime`], whose own are this device's to use, so no other device is
+/// needed for them ([`EXTENDED`]).
+fn sync(device: &ID3D12Device, mine: &[Words], priming: bool) -> (usize, Vec<Words>) {
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     let made = made.get_or_insert_with(|| Made { known: HashSet::new(), kept: Vec::new() });
     let mut file = open_alone();
@@ -209,20 +218,7 @@ fn sync(device: &ID3D12Device, mine: &[Words]) -> (usize, Vec<Words>) {
     if let Some(file) = &mut file {
         let _ = file.read_to_string(&mut listed);
     }
-    let mut new = Vec::new();
-    for w in listed.lines().filter_map(parse) {
-        if made.known.insert(w) {
-            new.push(w);
-        }
-    }
-    let mut added = String::new();
-    for w in mine {
-        if made.known.insert(*w) {
-            new.push(*w);
-            added.push_str(&line(w));
-            added.push('\n');
-        }
-    }
+    let (new, mut added) = joined(&mut made.known, &listed, mine);
     let mut taken = Vec::with_capacity(new.len());
     for w in &new {
         match root_with(device, w) {
@@ -243,7 +239,7 @@ fn sync(device: &ID3D12Device, mine: &[Words]) -> (usize, Vec<Words>) {
             // 2026-12-15: an unwritten list cannot be primed by a new process.
             SAVE_FAILED.store(true, Ordering::Release);
             tracing::warn!(error = %e, "the list of static samplers was not written");
-        } else {
+        } else if !priming {
             EXTENDED.store(true, Ordering::Release);
         }
     } else if file.is_none() && !added.is_empty() && super::blobs::dir().is_some() {
@@ -253,6 +249,30 @@ fn sync(device: &ID3D12Device, mine: &[Words]) -> (usize, Vec<Words>) {
     let mut seen = SEEN.write().unwrap_or_else(|e| e.into_inner());
     seen.get_or_insert_default().extend(new);
     (made.known.len(), taken)
+}
+
+/// What a call of [`sync`] makes, in order: the samplers of the list's text
+/// not `known` yet, then those of `mine`; and the lines `mine` adds to the
+/// list. All are `known` after it.
+fn joined(known: &mut HashSet<Words>, listed: &str, mine: &[Words]) -> (Vec<Words>, String) {
+    let mut new = Vec::new();
+    // Without an editor's UTF-8 signature: a lost first line would move
+    // every sampler after it one place down (vodka v0.9.0 4a770ce's fault,
+    // here in the one list whose order counts).
+    for w in listed.strip_prefix('\u{feff}').unwrap_or(listed).lines().filter_map(parse) {
+        if known.insert(w) {
+            new.push(w);
+        }
+    }
+    let mut added = String::new();
+    for w in mine {
+        if known.insert(*w) {
+            new.push(*w);
+            added.push_str(&line(w));
+            added.push('\n');
+        }
+    }
+    (new, added)
 }
 
 /// A root signature with the one static sampler `w`.
@@ -376,6 +396,32 @@ mod tests {
         assert_eq!(parse("15 3 3"), None);
         assert_eq!(parse("15 3 3 3 0 1 1 0 0 41400000 7"), None);
         assert_eq!(parse(""), None);
+    }
+
+    /// The samplers made first join the list at its end: every sampler already
+    /// in it keeps its place, and with it the names of the blobs on the disk;
+    /// the new ones are primed in this run; and the next run adds nothing.
+    #[test]
+    fn the_samplers_made_first_join_the_list_at_its_end() {
+        let first: Vec<Words> = super::super::samplers::first();
+        assert!(first.len() > 27, "the title's and what 16x makes of them: {}", first.len());
+        // A list as 2.1 wrote it: some of the title's, in the order met, and
+        // one of a program that is no more.
+        let old = [first[9], first[0], [0x15, 5, 5, 5, 0, 1, 1, 0, 0, 0x4140_0000], first[14], first[3]];
+        let text = old.iter().map(line).collect::<Vec<_>>().join("\n") + "\n";
+        let mut known = HashSet::new();
+        let (new, added) = joined(&mut known, &text, &first);
+        assert_eq!(new[..old.len()], old, "each in its place");
+        assert_eq!(new.len(), first.len() + 1);
+        assert!(first.iter().all(|w| new.contains(w)), "all primed in this run");
+        assert_eq!(added.lines().count(), first.len() - 4);
+        // The next run reads the longer list: the same places, no more lines.
+        let mut known = HashSet::new();
+        let (again, more) = joined(&mut known, &(text + &added), &first);
+        assert_eq!((again, more), (new, String::new()));
+        // One met later in a run is added after them.
+        let other: Words = [0x15, 5, 5, 1, 0, 1, 1, 0, 0, 0x4140_0000];
+        assert_eq!(joined(&mut known, "", &[first[0], other]), (vec![other], line(&other) + "\n"));
     }
 
     #[test]

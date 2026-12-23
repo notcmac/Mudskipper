@@ -43,6 +43,11 @@ struct Queue {
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
     held: std::sync::Mutex<Vec<Held>>,
+    /// Held by one of the title's calls on this queue from its first effect to
+    /// its last ([`guest_order`]): a submission that sent its first lists
+    /// early keeps every later call behind the rest of it. Taken before
+    /// `held`, never while `held` is (vodka v0.9.0, 2026-12-22).
+    order: std::sync::Mutex<()>,
     /// Unique ID of this title queue so shared host queues can unwind and
     /// re-open scopes safely across interleaved `BeginEvent` / `EndEvent`
     /// and queue drops.
@@ -95,8 +100,8 @@ enum PixOp {
     EndEvent,
 }
 
-/// One thing a waiting queue holds back.
-enum Held {
+/// One thing a waiting queue holds back. (`T`: a test's own lists; 2026-12-22.)
+enum Held<T = crate::list::Detached> {
     /// The queue waits for the fence to reach the value.
     Wait(crate::fence::FenceRef, u64),
     /// A list of the next submission waits for a memory value.
@@ -106,7 +111,7 @@ enum Held {
     /// host queue (`crate::queues`) the fence value from which the card has
     /// run what came before the bottom-of-pipe write that met a wait before
     /// it ([`value_met`]; 0: none).
-    Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
+    Run(Vec<T>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
     Signal(crate::fence::FenceRef, u64),
     /// A PIX marker/event operation ordered behind held waits/submissions.
@@ -284,13 +289,196 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 //
 // A present can run what the presenting queue still holds past an unmet wait.
 
+/// Whether a submission may send its first lists before the rest is translated
+/// ([`EarlyGroup`]). Not in builds with diagnostics, whose captures and pass
+/// lines look at every list of a call before it is sent, and not with
+/// `CMAC_SUBMIT_AHEAD`, which has a line of its own.
+///
+/// This, [`guest_order`], [`EarlyGroup`] and [`send_late`] are from vodka
+/// v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
+/// crates/larp-gpu/src/queue.rs (`pipeline_enabled`, `guest_order`,
+/// `ThinBatch`, `send_late`; 86f9bf3), ported 2026-12-22.
+fn early_group_enabled() -> bool {
+    early_group_possible() && !crate::submitahead::on()
+}
+
+/// The same for a submission `cmac-submit-ahead` waits for, in whose line every
+/// later call of the title's stands behind it anyway (2026-12-22).
+fn early_group_possible() -> bool {
+    !cfg!(feature = "diagnostics") && crate::list::thin_prefix_flush() && crate::host::late()
+}
+
+/// `CMAC_SUBMIT_AHEAD_TRANSLATE` (on unless `0`, with `CMAC_SUBMIT_AHEAD=1`
+/// only; vodka's `LARP_SUBMIT_AHEAD_TRANSLATE`): `cmac-submit-ahead` also waits
+/// for the lists' translation, and the title's call returns before it. `0`
+/// waits on the title's thread and hands over the finished lists.
+///
+/// Not with the diagnostics' per-call records, which look at every list of ours
+/// inside the title's call. This, [`Translation`], [`Untaken`] and [`deferred`]
+/// are from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
+/// crates/larp-gpu/src/queue.rs (f20dbcb, 08a579b), ported 2026-12-22.
+/// Not with `CMAC_THIN_SCHEDULER=cmac`: test build 2 had no such thing.
+fn ahead_translates() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !cfg!(feature = "diagnostics")
+        && crate::submitahead::on()
+        && crate::list::thin_vodka_rules()
+        && crate::perf_flags::env_bool(
+            &ON,
+            "CMAC_SUBMIT_AHEAD_TRANSLATE",
+            "cmac-submit-ahead also waits for the lists' translation",
+        )
+}
+
+/// The lists of a submission that may still be translated, owned apart from the
+/// title's (`crate::list::thin_defer` makes it).
+pub(crate) trait Translation: Send {
+    /// Waits for all of them: the lists to run, in the submission's order,
+    /// which live as long as `self`. `send` is given the part before the first
+    /// memory wait once that part is done, at most once.
+    fn finish(&mut self, send: Option<&mut dyn FnMut(&[This])>) -> Vec<This>;
+}
+
+/// Submissions given to `cmac-submit-ahead` before their host lists were taken,
+/// and how many of them have them by now.
+struct Taking {
+    given: u64,
+    taken: u64,
+}
+
+static TAKING: (std::sync::Mutex<Taking>, std::sync::Condvar) =
+    (std::sync::Mutex::new(Taking { given: 0, taken: 0 }), std::sync::Condvar::new());
+
+/// One of them, until its host lists are taken (or it is let go of).
+struct Untaken(());
+
+impl Untaken {
+    fn new() -> Self {
+        lock(&TAKING.0).given += 1;
+        Untaken(())
+    }
+
+    /// Waits until every submission given so far has its host lists.
+    /// `cmac-submit-ahead` goes through them in order, so a count says which.
+    ///
+    /// A list submitted twice runs with the first submission, and nothing is
+    /// left of it for the second. So a submission whose lists are taken on the
+    /// title's thread must not do that ahead of an earlier one in the line.
+    /// Called with no queue locked: that thread locks them on its way.
+    fn wait_for_earlier() {
+        if crate::submitahead::on_worker() {
+            return;
+        }
+        let mut taking = lock(&TAKING.0);
+        let given = taking.given;
+        while taking.taken < given {
+            taking = TAKING.1.wait(taking).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for Untaken {
+    fn drop(&mut self) {
+        lock(&TAKING.0).taken += 1;
+        TAKING.1.notify_all();
+    }
+}
+
+/// Gives a submission to `cmac-submit-ahead` while its lists are translated. If
+/// one of them cannot wait for that (`crate::list::thin_defer`), false: the
+/// title's thread goes on with the submission, and may take its lists now.
+fn deferred(this: This, lists: &[This]) -> bool {
+    let began = std::time::Instant::now();
+    // 2026-12-22: the submission's recordings are placed when it is taken off the title's
+    // lists, and it may wait for one that placed a recording of its before it. The thread of
+    // the line finishes submissions in the line's order, so each has to be in the line in the
+    // order it was placed in: its turn is kept from before the one until after the other.
+    let turn = crate::list::thin_turn();
+    // (Beer RR asks whether they are the direct queue's; merged 2026-12-22.)
+    let graphics = this.is_null() || crate::queues::for_kind(queue(this).kind) == crate::queues::GRAPHICS;
+    let Some(translation) = crate::list::thin_defer(lists, graphics) else {
+        // (Nothing was placed. Not across the wait: the line is what moves.)
+        drop(turn);
+        Untaken::wait_for_earlier();
+        return false;
+    };
+    cmac_tracy::title_thread_name("title: submits");
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
+    crate::submitahead::push_lists(Ahead::translating(this, lists.len(), translation), began);
+    drop(turn);
+    true
+}
+
+/// The queue's place in the order of the title's calls, for the length of one
+/// ([`Queue::order`]); none where no submission is sent in two steps, nor with
+/// `CMAC_DEFER_LISTS=0`. (A test has no host device to defer lists for.)
+fn guest_order<'a>(this: This) -> Option<std::sync::MutexGuard<'a, ()>> {
+    (!this.is_null() && early_group_enabled() && (cfg!(test) || crate::list::thin_on())).then(|| lock(&queue(this).order))
+}
+
+/// One of the title's submissions, while its lists are being translated. Only
+/// the queue knows whether its first group can run at once. The order of the
+/// title's calls is kept from the early sending on, but no lock of the
+/// translators, `Queue::held` or the host's submission lock is held while the
+/// rest is waited for.
+struct EarlyGroup<'a> {
+    host: &'a crate::host::Host,
+    queue: &'a Queue,
+    order: Option<std::sync::MutexGuard<'a, ()>>,
+    /// How many lists were sent.
+    sent: usize,
+}
+
+impl EarlyGroup<'_> {
+    /// Sends `lists`, the ones before the submission's first memory wait: just
+    /// the group [`submit_cut`] would send by itself, so there are no more
+    /// submissions than without it. Nothing if none of them does any work, or
+    /// if the queue holds something: then they go behind it, with the rest.
+    fn send(&mut self, lists: &[This]) {
+        if !lists.iter().any(|&l| crate::list::closed_hosts(l).any(|h| !h.untouched())) {
+            return;
+        }
+        let order = lock(&self.queue.order);
+        let held = lock(&self.queue.held);
+        if !held.is_empty() {
+            return;
+        }
+        self.order = Some(order);
+        send_late(self.host, lists, self.queue.kind, held);
+        self.sent = lists.len();
+    }
+}
+
+/// Sends `lists` to the card and does not wait for them.
+///
+/// A large submission is sent in groups as each is prepared
+/// (`CMAC_SEND_AS_PREPARED`, `crate::host::sendprep`), with the queue's held
+/// line locked meanwhile: a signal or wait the title gives this queue on
+/// another thread goes after every group, as after one call. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, GIMZZY's send-as-prepared,
+/// ported 2026-12-10.
+fn send_late(host: &crate::host::Host, lists: &[This], kind: u32, held: std::sync::MutexGuard<'_, Vec<Held>>) {
+    let to = crate::queues::for_kind(kind);
+    let sent = crate::host::sendprep::execute(host, lists, to);
+    drop(held);
+    if !sent {
+        // Their host sides are taken from the title's lists (which it may
+        // reset before they have run) and come back, with their tables'
+        // slots, when they are settled.
+        let (taken, order) = crate::list::detach(lists);
+        host.execute_late(taken, order, to, [0; 2]);
+    }
+}
+
 /// A submission to a queue whose lists are cut at their waits.
 /// The lists before the first one that waits run at once if the queue
 /// holds nothing; the rest goes behind what the queue holds, part by part
 /// (`crate::list::detach_parts`): the waits of a part, then its host
 /// lists. [`release_held`] runs the queue's line as far as the values are
-/// there, now and whenever a submission has run.
-fn submit_cut(this: This, lists: &[This]) {
+/// there, now and whenever a submission has run. `sent`: how many of the lists
+/// went to the card already ([`EarlyGroup`]). `placed`: the submission's hold on the
+/// recordings of its lists, let go of once they are taken (2026-12-22).
+fn submit_cut(this: This, lists: &[This], sent: usize, placed: Option<crate::list::ThinPlacing>) {
     let Some(host) = crate::host::host() else {
         return;
     };
@@ -304,19 +492,31 @@ fn submit_cut(this: This, lists: &[This]) {
         let ahead = Ahead::take(this, lists);
         crate::dlssfg::submitted(lists);
         crate::overlay::pictures::submitted(lists);
+        // (Before the line, which may be full of submissions that wait for this hold.)
+        drop(placed);
         crate::submitahead::push_lists(ahead, began);
         return;
     }
+    submit_now(this, host, lists, sent);
+    drop(placed);
+}
+
+/// [`submit_cut`] on the thread that sends: the title's, or `cmac-submit-ahead`
+/// in the order of the title's calls (vodka v0.9.0, 2026-12-22).
+fn submit_now(this: This, host: &crate::host::Host, lists: &[This], sent: usize) {
     // (Held until the lists that run at once are sent: below; vodka
     // 64253c8, 2026-12-10.)
-    let held = lock(&queue(this).held);
-    let first = if held.is_empty() {
-        lists
+    // With a group sent early the order of the calls is this one's already,
+    // and that group is gone: the rest starts at the wait it was sent up to
+    // (2026-12-22).
+    let held = (sent == 0).then(|| lock(&queue(this).held));
+    let first = match &held {
+        None => sent,
+        Some(held) if held.is_empty() => lists
             .iter()
             .position(|&l| crate::list::cut_list(l))
-            .unwrap_or(lists.len())
-    } else {
-        0
+            .unwrap_or(lists.len()),
+        Some(_) => 0,
     };
     #[cfg(feature = "diagnostics")]
     crate::capture::op(this as usize, || {
@@ -333,22 +533,10 @@ fn submit_cut(this: This, lists: &[This]) {
             first < lists.len()
         )
     });
-    let late = first > 0 && crate::host::late();
-    // A large one is sent in groups as each is prepared
-    // (`CMAC_SEND_AS_PREPARED`, `crate::host::sendprep`), with the queue's
-    // held line locked meanwhile: a signal or wait the title gives this
-    // queue on another thread goes after every group, as after one call.
-    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, GIMZZY's
-    // send-as-prepared, ported 2026-12-10.
-    let sent = late && crate::host::sendprep::execute(host, &lists[..first], crate::queues::for_kind(queue(this).kind));
-    drop(held);
-    if late && !sent {
-        // Sent to the card and not waited for: their host sides are taken
-        // from the title's lists (which it may reset before they have run)
-        // and come back, with their tables' slots, when they are settled.
-        let (taken, order) = crate::list::detach(&lists[..first]);
-        host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
-    } else if first > 0 && !late {
+    let late = crate::host::late();
+    if let Some(held) = held.filter(|_| first > 0 && late) {
+        send_late(host, &lists[..first], queue(this).kind, held);
+    } else if first > 0 && sent == 0 {
         let now: Vec<_> = lists[..first]
             .iter()
             .flat_map(|&l| crate::list::host_lists_of(l))
@@ -402,16 +590,27 @@ fn submit_cut(this: This, lists: &[This]) {
 /// LarpCity's pull request #5706; ported 2026-12-11 to this tree's held line
 /// (a `Vec`, no length mirror). Sends as [`submit_cut`]'s late path does,
 /// without send-as-prepared (the title's lists are detached by then).
+///
+/// 2026-12-22: or one whose lists are still translated ([`ahead_translates`]).
+/// Either way the title's lists are its own again when its call returns. What
+/// they read stays as it is until the title sees its fence, and a queue's signal
+/// goes behind this in the same line ([`signal`]), so the fence moves only after
+/// the lists were translated, sent and run.
 pub(crate) struct Ahead {
     queue: usize,
-    to: usize,
-    head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
-    tail: crate::list::Parts,
     lists: usize,
+    work: AheadWork,
 }
 
-// SAFETY: detached host command lists are Send, and the queue stays live until `release`,
-// which drains `submitahead` first.
+enum AheadWork {
+    /// Translated on the title's thread, and the host lists taken.
+    Detached { to: usize, head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>, tail: crate::list::Parts },
+    /// Still being translated.
+    Translating(Box<dyn Translation>, Untaken),
+}
+
+// SAFETY: detached host command lists and a `Translation` are Send, and the queue stays
+// live until `release`, which drains `submitahead` first.
 unsafe impl Send for Ahead {}
 
 impl Ahead {
@@ -421,11 +620,13 @@ impl Ahead {
         let tail = if cut < lists.len() { crate::list::detach_parts(&lists[cut..]) } else { Vec::new() };
         Ahead {
             queue: this as usize,
-            to: crate::queues::for_kind(queue(this).kind),
-            head,
-            tail,
             lists: lists.len(),
+            work: AheadWork::Detached { to: crate::queues::for_kind(queue(this).kind), head, tail },
         }
+    }
+
+    fn translating(this: This, lists: usize, translation: Box<dyn Translation>) -> Ahead {
+        Ahead { queue: this as usize, lists, work: AheadWork::Translating(translation, Untaken::new()) }
     }
 
     pub(crate) fn lists(&self) -> usize {
@@ -440,13 +641,29 @@ impl Ahead {
         let Some(host) = crate::host::host() else {
             return;
         };
+        let (to, head, tail) = match self.work {
+            AheadWork::Detached { to, head, tail } => (to, head, tail),
+            AheadWork::Translating(mut translation, _untaken) => {
+                // The way of a submission without the switch, on this thread.
+                let mut group = EarlyGroup { host, queue: queue(this), order: None, sent: 0 };
+                let mut early = |ready: &[This]| group.send(ready);
+                let send: Option<&mut dyn FnMut(&[This])> =
+                    if early_group_possible() { Some(&mut early) } else { None };
+                let lists = translation.finish(send);
+                submit_now(this, host, &lists, group.sent);
+                // `translation` kept the lists of ours until they were taken, and their
+                // recordings the submission's own (`crate::list::ThinPlacing`).
+                drop(translation);
+                return;
+            }
+        };
         let (now, behind) = if lock(&queue(this).held).is_empty() {
-            (self.head, Vec::new())
+            (head, Vec::new())
         } else {
-            (Vec::new(), self.head)
+            (Vec::new(), head)
         };
         for (taken, order) in now {
-            host.execute_late(taken, order, self.to, [0; 2]);
+            host.execute_late(taken, order, to, [0; 2]);
         }
         let mut pushed = false;
         {
@@ -455,7 +672,7 @@ impl Ahead {
                 held.push(Held::Run(taken, order, [0; 2]));
                 pushed = true;
             }
-            for (waits, taken, order) in self.tail {
+            for (waits, taken, order) in tail {
                 held.extend(waits.into_iter().map(Held::Value));
                 held.push(Held::Run(taken, order, [0; 2]));
                 pushed = true;
@@ -499,6 +716,71 @@ fn present_release_scoped() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_PRESENT_RELEASE_SCOPED", "a present forces only its own queue's waits")
 }
+
+/// `CMAC_QUEUE_COALESCE` (on unless `0`; vodka's `LARP_QUEUE_COALESCE`, off there):
+/// [`coalesce_runs`] in the drain.
+fn coalesce_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_QUEUE_COALESCE");
+        tracing::info!(on, "queues: parts of a queue's line that can go now go to the card as one submission (CMAC_QUEUE_COALESCE)");
+        on
+    })
+}
+
+/// Joins to a submission about to be sent (`lists` in `order`) those that
+/// stand right behind it in the queue's line and could go now: fewer calls into
+/// the driver, one signal and one wait for them all. At most 32 lists.
+///
+/// Fence waits, signals and the title's markers are hard boundaries, also at a
+/// present that passes unmet waits. Only a wait for a memory value that the
+/// memory meets already is taken; one that a flight will meet, or none, is left
+/// to the drain, which knows what it goes behind. And a submission is not
+/// joined when it needs the other host queue further than this one does, or when
+/// its preparation on the CPU would read what the lists before it write
+/// (`blocked`, `crate::host::coalesce_blocked`).
+///
+/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, efb4938),
+/// crates/larp-gpu/src/queue.rs (6319af1, 773405c, after QuantumOracle's
+/// #4089), ported 2026-12-22 to this tree's `Vec`.
+fn coalesce_runs<T>(
+    held: &mut Vec<Held<T>>,
+    lists: &mut Vec<T>,
+    order: &mut Vec<usize>,
+    after: [u64; 2],
+    queue: usize,
+    completed: impl FnOnce(usize) -> u64,
+    mut met: impl FnMut(&crate::list::ValueWait) -> bool,
+    blocked: impl Fn(&[T], &[T]) -> bool,
+) {
+    const MOST_LISTS: usize = 32;
+    if !matches!(held.first(), Some(Held::Run(..) | Held::Value(_))) {
+        return;
+    }
+    let other = crate::queues::other(queue);
+    let done = completed(other);
+    if done == u64::MAX {
+        return; // The device was removed.
+    }
+    loop {
+        let waits = held.iter().take_while(|item| matches!(item, Held::Value(_))).count();
+        let Some(Held::Run(next, indices, required)) = held.get(waits) else { break };
+        if required[other] > after[other].max(done)
+            || indices.is_empty()
+            || order.len() + indices.len() > MOST_LISTS
+            || lists.len() + next.len() > MOST_LISTS
+            || !held[..waits].iter().all(|item| matches!(item, Held::Value(wait) if met(wait)))
+            || blocked(lists, next)
+        {
+            break;
+        }
+        let Some(Held::Run(next, indices, _)) = held.drain(..=waits).last() else { unreachable!() };
+        let base = lists.len();
+        lists.extend(next);
+        order.extend(indices.into_iter().map(|i| base + i));
+    }
+}
+
 /// Drains ready work on every queue, allowing only the presenting queue to
 /// pass unmet waits when a presenting queue address is supplied.
 fn drain_held(presenting: Option<usize>) {
@@ -588,7 +870,7 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                         #[cfg(feature = "diagnostics")]
                         {
                             let waits = held.iter().take_while(|h| matches!(h, Held::Value(_))).count();
-                            if waits > 0
+                            if !coalesce_enabled() && waits > 0
                                 && matches!(held.get(waits), Some(Held::Run(..)))
                                 && held[..waits].iter().all(|h| matches!(h, Held::Value(w) if w.met()))
                             {
@@ -602,7 +884,26 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                             // until they are settled.
                             // SAFETY: a live queue, as above.
                             let kind = unsafe { (*(q as *const Queue)).kind };
-                            host.execute_late(lists, order, crate::queues::for_kind(kind), after);
+                            let to = crate::queues::for_kind(kind);
+                            let (mut lists, mut order) = (lists, order);
+                            if coalesce_enabled() {
+                                coalesce_runs(
+                                    &mut held,
+                                    &mut lists,
+                                    &mut order,
+                                    after,
+                                    to,
+                                    |other| host.completed_fence(other),
+                                    crate::list::ValueWait::met,
+                                    |earlier, next| {
+                                        crate::host::coalesce_blocked(
+                                            earlier.iter().map(crate::list::Detached::host),
+                                            next.iter().map(crate::list::Detached::host),
+                                        )
+                                    },
+                                );
+                            }
+                            host.execute_late(lists, order, to, after);
                         } else {
                             let _ = after;
                             let ran = {
@@ -835,6 +1136,7 @@ pub(crate) extern "system" fn create(
         kind: desc.kind,
         desc,
         held: Default::default(),
+        order: Default::default(),
         pix_owner: next_pix_owner(),
         pix_active: AtomicBool::new(false),
     });
@@ -927,9 +1229,28 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         // whole batch taken at once, 9ac7af7; 2026-12-10). What follows
         // (the cut at waits, send-as-prepared, the fold of sends, frame
         // generation's and the F2 pictures' notes) sees only lists of ours.
+        // 2026-12-22: the lists before the first memory wait are sent while
+        // the rest is still translated ([`EarlyGroup`]). With
+        // `CMAC_SUBMIT_AHEAD=1` the translation itself is another thread's to wait for.
+        if !this.is_null() && ahead_translates() && crate::list::thin_on() && deferred(this, lists) {
+            return;
+        }
         let made;
+        let mut early = None;
+        let mut placed = None;
         let lists = if crate::list::thin_on() {
-            made = crate::list::thin_submitted(lists);
+            // (Merged 2026-12-22: whether these are the direct queue's lists, which Beer RR asks, with the early group.)
+            let graphics = this.is_null() || crate::queues::for_kind(queue(this).kind) == crate::queues::GRAPHICS;
+            let (translated, hold) = if !this.is_null() && lists.len() > 1 && early_group_enabled() {
+                let mut group = EarlyGroup { host, queue: queue(this), order: None, sent: 0 };
+                let made = crate::list::thin_submitted_prefix(lists, graphics, &mut |ready| group.send(ready));
+                early = Some(group);
+                made
+            } else {
+                crate::list::thin_submitted(lists, graphics)
+            };
+            made = translated;
+            placed = Some(hold);
             &made[..]
         } else {
             lists
@@ -943,8 +1264,16 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             lists.iter().flat_map(|&l| crate::list::host_parts(l)),
         );
         if !this.is_null() {
-            submit_cut(this, lists);
+            let (sent, order) = early.map_or((0, None), |group| (group.sent, group.order));
+            let _order = order.or_else(|| guest_order(this));
+            submit_cut(this, lists, sent, placed);
             return;
+        }
+        // 2026-12-22: the submissions ahead in the line come first, and one of them may name
+        // these lists and wait for this hold: it ends before the wait, with none of the lists
+        // left open for another to go on in.
+        if let Some(placed) = placed {
+            placed.release_closed();
         }
         // `CMAC_SUBMIT_AHEAD`: a submission with no queue runs after what was
         // queued before it. From vodka c0014e1 (GPL-3.0-or-later), 2026-12-11.
@@ -1063,6 +1392,8 @@ fn apply_pix_marker_with(
     }
     let q = queue(this);
     let op = pix_op_from(marker);
+    // (Behind the rest of a submission whose first lists were sent early.)
+    let _order = guest_order(this);
     let mut held = lock(&q.held);
     if !held.is_empty() {
         held.push(Held::Pix(op));
@@ -1130,6 +1461,8 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    // (Behind the rest of a submission whose first lists were sent early.)
+    let _order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: with submissions still queued for
     // `cmac-submit-ahead`, the signal goes behind them there. From vodka
     // c0014e1 (GPL-3.0-or-later), after LarpCity's #5706; 2026-12-11.
@@ -1171,6 +1504,8 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    // (Behind the rest of a submission whose first lists were sent early.)
+    let _order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: with submissions still queued for
     // `cmac-submit-ahead`, the wait goes behind them there. From vodka
     // c0014e1 (GPL-3.0-or-later), after LarpCity's #5706; 2026-12-11.
@@ -1341,6 +1676,12 @@ pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
 }
 
+// From larp-more-better v0.8.1 (82a3657, GPL-3.0-or-later), for the tests of Beer RR (`crate::rrraw`); 2026-12-22.
+#[cfg(test)]
+pub(crate) fn record_present_for_test() {
+    FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
 /// The plane the others are laid over: the first in the HDR10 colour space
 /// that has a resource, else the first plane.
 ///
@@ -1378,6 +1719,8 @@ extern "system" fn present(
     cmac_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    // (Behind the rest of a submission whose first lists were sent early.)
+    let order = guest_order(this);
     // `CMAC_SUBMIT_AHEAD`: every queued submission is sent before the present
     // (vodka c0014e1, GPL-3.0-or-later, after LarpCity's #5706; 2026-12-11).
     crate::submitahead::drain(crate::submitahead::Drain::Present);
@@ -1430,7 +1773,7 @@ extern "system" fn present(
             "present: draws and dispatches since the last line, and those run on the host"
         );
         if frame >= 256 {
-            let (hits, misses) = crate::shader_cache::counts();
+            let (hits, misses) = crate::lmb081::counts();
             tracing::debug!(hits, misses, "shaders: from the cache and translated so far");
         }
     }
@@ -1489,6 +1832,7 @@ extern "system" fn present(
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);
+    drop(order);
     if let Some(hook) = ON_PRESENT.get() {
         hook();
     }
@@ -1723,6 +2067,7 @@ mod tests {
             kind: desc.kind,
             desc,
             held: Default::default(),
+            order: Default::default(),
             pix_owner: next_pix_owner(),
             pix_active: AtomicBool::new(false),
         };
@@ -1731,6 +2076,7 @@ mod tests {
             kind: desc.kind,
             desc,
             held: Default::default(),
+            order: Default::default(),
             pix_owner: next_pix_owner(),
             pix_active: AtomicBool::new(false),
         };
@@ -1808,6 +2154,7 @@ mod tests {
             kind: desc.kind,
             desc,
             held: Default::default(),
+            order: Default::default(),
             pix_owner: next_pix_owner(),
             pix_active: AtomicBool::new(false),
         };
@@ -1816,6 +2163,7 @@ mod tests {
             kind: desc.kind,
             desc,
             held: Default::default(),
+            order: Default::default(),
             pix_owner: next_pix_owner(),
             pix_active: AtomicBool::new(false),
         };
@@ -1934,6 +2282,7 @@ mod tests {
             kind: desc.kind,
             desc,
             held: Default::default(),
+            order: Default::default(),
             pix_owner: next_pix_owner(),
             pix_active: AtomicBool::new(true),
         };
@@ -1941,6 +2290,286 @@ mod tests {
         assert!(empty.get().is_none());
         assert!(!q.pix_active.load(std::sync::atomic::Ordering::Relaxed));
         drop(q);
+    }
+
+    /// A call the title makes on the queue from another thread, while a
+    /// submission has sent its first lists and not queued the rest, goes behind
+    /// the rest: a signal, a wait and a marker. The first from vodka v0.9.0's
+    /// `prefix_order_blocks_a_racing_signal_until_the_tail_is_queued`.
+    #[test]
+    fn later_calls_go_behind_the_rest_of_a_submission_sent_in_two_steps() {
+        let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let desc = QueueDesc { kind: 0, priority: 0, flags: 0, nodes: 0 };
+        let mut q: This = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), &raw const desc, &QUEUE_IIDS[0], &mut q), S_OK);
+        let mut fence: This = std::ptr::null();
+        assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence), S_OK);
+        assert!(guest_order(std::ptr::null()).is_none(), "a submission without a queue has no order to keep");
+        let order = guest_order(q);
+        assert_eq!(order.is_some(), early_group_enabled());
+        if let Some(order) = order {
+            let calls: [fn(This, This); 3] = [
+                |q, fence| assert_eq!(signal(q, fence, 7), S_OK),
+                |q, fence| assert_eq!(wait(q, fence, 9), S_OK),
+                |q, _| {
+                    let marker = crate::pix::DecodedMarker {
+                        kind: crate::pix::EventKind::SetMarker,
+                        name: "after".to_owned(),
+                        color: crate::pix::MarkerColor::None,
+                        timestamp: 0,
+                    };
+                    apply_pix_marker_with(q, marker, true, |_, _| panic!("it was to be held"));
+                },
+            ];
+            let mut order = Some(order);
+            for (i, call) in calls.into_iter().enumerate() {
+                let kept = order.take().unwrap_or_else(|| guest_order(q).unwrap());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (a, b) = (q as usize, fence as usize);
+                std::thread::scope(|scope| {
+                    let other = scope.spawn(move || {
+                        assert!(queue(a as This).order.try_lock().is_err());
+                        tx.send(()).unwrap();
+                        call(a as This, b as This);
+                    });
+                    rx.recv().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    assert_eq!(crate::fence::value(fence), 0);
+                    assert!(lock(&queue(q).held).len() == if i == 0 { 0 } else { i + 1 }, "call {i} did not wait");
+                    if i == 0 {
+                        // The rest of the submission: held behind its wait.
+                        lock(&queue(q).held).push(Held::Wait(crate::fence::FenceRef::retain(fence), 1));
+                    }
+                    drop(kept);
+                    other.join().unwrap();
+                });
+            }
+            let held = lock(&queue(q).held);
+            assert!(matches!(
+                held.as_slice(),
+                [Held::Wait(_, 1), Held::Signal(_, 7), Held::Wait(_, 9), Held::Pix(PixOp::SetMarker(_))]
+            ));
+            assert_eq!(crate::fence::value(fence), 0);
+        }
+        assert_eq!(release(q), 0);
+        // SAFETY: our live fence's IUnknown slot 2 is Release.
+        let release_fence: extern "system" fn(This) -> u32 = unsafe { std::mem::transmute(*(*fence).table().add(2)) };
+        assert_eq!(release_fence(fence), 0);
+    }
+
+    /// Joined submissions keep the order of the queue's line, and every fence
+    /// wait and signal stands between them. From vodka v0.9.0's
+    /// `coalesce_preserves_run_order_and_every_fence_boundary` (2026-12-22),
+    /// with a marker of the title's as one more boundary.
+    #[test]
+    fn coalesced_submissions_keep_their_order_and_every_boundary() {
+        let mut fence: This = std::ptr::null();
+        assert_eq!(crate::fence::create(std::ptr::null(), 7, 0, &crate::fence::FENCE_IIDS[0], &mut fence), S_OK);
+        let retain = || crate::fence::FenceRef::retain(fence);
+        let run = |id: u64| Held::Run(vec![id], vec![0], [0; 2]);
+        let met = || Held::Value(crate::list::ValueWait::for_test(0, 8, 0, None));
+        let mut held = vec![
+            Held::Run(vec![1, 2], vec![1, 0, 1], [0; 2]),
+            run(3),
+            Held::Wait(retain(), 7),
+            run(4),
+            Held::Signal(retain(), 9),
+            run(5),
+            met(),
+            run(6),
+            Held::Pix(PixOp::EndEvent),
+            run(7),
+            Held::Wait(retain(), 12),
+            run(8),
+        ];
+        let mut events = Vec::new();
+        let mut checks = 0;
+        while !held.is_empty() {
+            match held.remove(0) {
+                Held::Run(mut lists, mut order, after) => {
+                    coalesce_runs(&mut held, &mut lists, &mut order, after, 0, |_| 0, |wait| {
+                        checks += 1;
+                        wait.met()
+                    }, |_, _| false);
+                    events.push(("run", order.iter().map(|&i| lists[i]).collect::<Vec<u64>>()));
+                }
+                Held::Wait(_, v) => events.push(("wait", vec![v])),
+                Held::Signal(_, v) => events.push(("signal", vec![v])),
+                Held::Value(_) => events.push(("value", vec![])),
+                Held::Pix(_) => events.push(("marker", vec![])),
+            }
+        }
+        assert_eq!(
+            events,
+            [
+                ("run", vec![2, 1, 2, 3]),
+                ("wait", vec![7]),
+                ("run", vec![4]),
+                ("signal", vec![9]),
+                ("run", vec![5, 6]),
+                ("marker", vec![]),
+                ("run", vec![7]),
+                ("wait", vec![12]),
+                ("run", vec![8]),
+            ]
+        );
+        assert_eq!(checks, 1);
+        // A wait the memory does not meet yet is the drain's.
+        let mut blocked = vec![met(), run(6), Held::Signal(retain(), 11), run(7)];
+        let (mut lists, mut order) = (vec![5], vec![0]);
+        coalesce_runs(&mut blocked, &mut lists, &mut order, [0; 2], 0, |_| 0, |_| false, |_, _| false);
+        assert_eq!((lists, order), (vec![5], vec![0]));
+        assert!(matches!(blocked.as_slice(), [
+            Held::Value(_), Held::Run(a, _, _), Held::Signal(_, 11), Held::Run(b, _, _)
+        ] if a == &[6] && b == &[7]));
+        drop(blocked);
+        // SAFETY: the original reference is live; IUnknown slot 2 is Release.
+        let release: extern "system" fn(This) -> u32 = unsafe { std::mem::transmute(*(*fence).table().add(2)) };
+        assert_eq!(release(fence), 0);
+    }
+
+    /// From vodka v0.9.0's `coalesce_keeps_wait_and_run_when_an_earlier_write_overlaps`.
+    #[test]
+    fn coalesced_submissions_stop_where_one_reads_what_an_earlier_one_writes() {
+        for overlap in [true, false] {
+            let (mut lists, mut order) = (vec![1], vec![0]);
+            let mut held = vec![
+                Held::Run(vec![2], vec![0], [0; 2]),
+                Held::Value(crate::list::ValueWait::for_test(0, 8, 0, None)),
+                Held::Run(vec![3, 4], vec![1, 0], [0; 2]),
+            ];
+            coalesce_runs(&mut held, &mut lists, &mut order, [0; 2], 0, |_| 0, crate::list::ValueWait::met, |earlier, next| {
+                if next == [2] {
+                    return false;
+                }
+                assert_eq!((earlier, next), (&[1, 2][..], &[3, 4][..]));
+                overlap
+            });
+            if overlap {
+                assert_eq!((lists, order), (vec![1, 2], vec![0, 1]));
+                assert!(matches!(held.as_slice(), [Held::Value(_), Held::Run(a, o, _)] if a == &[3, 4] && o == &[1, 0]));
+            } else {
+                assert_eq!((lists, order), (vec![1, 2, 3, 4], vec![0, 1, 3, 2]));
+                assert!(held.is_empty());
+            }
+        }
+    }
+
+    /// From vodka v0.9.0's
+    /// `coalesce_bounds_batches_and_rejects_new_dependencies_and_device_loss`.
+    #[test]
+    fn coalesced_submissions_are_bounded_and_take_no_new_dependency() {
+        for queue in 0..2 {
+            let other = crate::queues::other(queue);
+            for (done, prior, joins) in [(4, 0, false), (5, 0, true), (0, 5, true), (u64::MAX, 5, false)] {
+                let (mut after, mut required) = ([0; 2], [99; 2]);
+                after[other] = prior;
+                required[other] = 5;
+                let mut held = vec![Held::Run(vec![1], vec![0], required)];
+                let (mut lists, mut order) = (vec![0], vec![0]);
+                coalesce_runs(&mut held, &mut lists, &mut order, after, queue, |q| {
+                    assert_eq!(q, other);
+                    done
+                }, |_| unreachable!(), |_, _| false);
+                assert_eq!(held.is_empty(), joins);
+                assert_eq!(lists.len(), 1 + usize::from(joins));
+            }
+        }
+        let mut held: Vec<_> = (0..65).map(|i| Held::Run(vec![i], vec![0], [0; 2])).collect();
+        for expected in [0..32, 32..64, 64..65] {
+            let Held::Run(mut lists, mut order, after) = held.remove(0) else { panic!() };
+            coalesce_runs(&mut held, &mut lists, &mut order, after, 0, |_| 0, |_| unreachable!(), |_, _| false);
+            assert_eq!(lists, expected.collect::<Vec<_>>());
+            assert_eq!(order, (0..lists.len()).collect::<Vec<_>>());
+        }
+        assert!(held.is_empty());
+        let mut repeats = vec![Held::Run(vec![1], vec![0; 32], [0; 2])];
+        coalesce_runs(&mut repeats, &mut vec![0], &mut vec![0], [0; 2], 0, |_| 0, |_| unreachable!(), |_, _| false);
+        assert_eq!(repeats.len(), 1);
+    }
+
+    /// The longest a test waits for another thread. The calls below wait no
+    /// longer either: with no `cmac-submit-ahead` they run on the test's own.
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The title's call is over while its lists are translated, and a signal made
+    /// after it stays behind it in the line: the fence, by which the title frees
+    /// what the lists read, must not move first. From vodka v0.9.0.
+    #[test]
+    fn ahead_signal_waits_for_the_translation_of_the_submission_before_it() {
+        struct Slow {
+            begun: std::sync::mpsc::Sender<()>,
+            go: std::sync::mpsc::Receiver<()>,
+            fence: usize,
+        }
+        impl Translation for Slow {
+            fn finish(&mut self, _: Option<&mut dyn FnMut(&[This])>) -> Vec<This> {
+                self.begun.send(()).unwrap();
+                let _ = self.go.recv_timeout(BOUND);
+                assert_eq!(crate::fence::value(self.fence as This), 0, "the fence moved before the lists were ready");
+                Vec::new()
+            }
+        }
+        let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !crate::submitahead::on() {
+            assert!(!ahead_translates(), "without CMAC_SUBMIT_AHEAD the title's thread keeps its own way");
+        }
+        let mut fence: This = std::ptr::null();
+        assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence), S_OK);
+        let (begun, begins) = std::sync::mpsc::channel();
+        let (go, goes) = std::sync::mpsc::channel();
+        let (done, ran) = std::sync::mpsc::channel();
+        let mut work: Box<dyn Translation> = Box::new(Slow { begun, go: goes, fence: fence as usize });
+        crate::submitahead::push_call(move || assert!(work.finish(None).is_empty()));
+        let held = crate::fence::FenceRef::retain(fence);
+        crate::submitahead::push_call(move || {
+            assert_eq!(signal_now(std::ptr::null(), held.as_this(), 5), S_OK);
+            done.send(()).unwrap();
+        });
+        // Both calls have returned here, with the first still at work.
+        begins.recv_timeout(BOUND).unwrap();
+        assert_eq!(crate::fence::value(fence), 0);
+        assert!(ran.try_recv().is_err());
+        go.send(()).unwrap();
+        ran.recv_timeout(BOUND).unwrap();
+        assert_eq!(crate::fence::value(fence), 5);
+        // SAFETY: our live fence's IUnknown slot 2 is Release.
+        let release_fence: extern "system" fn(This) -> u32 = unsafe { std::mem::transmute(*(*fence).table().add(2)) };
+        release_fence(fence);
+    }
+
+    /// A list written down is submitted, then again beside one recorded directly,
+    /// which keeps the second submission on the title's thread. The list belongs
+    /// to the first, still being translated. From vodka v0.9.0.
+    #[test]
+    fn ahead_mixed_submission_leaves_an_earlier_one_its_lists() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let host_list = Arc::new(Mutex::new(Some(7)));
+        let (begun, begins) = mpsc::channel();
+        let (go, goes) = mpsc::channel::<()>();
+        let (first, untaken) = (host_list.clone(), Untaken::new());
+        let (gave, given) = mpsc::channel();
+        crate::submitahead::push_call(move || {
+            let _untaken = untaken;
+            begun.send(()).unwrap();
+            let _ = goes.recv_timeout(BOUND);
+            gave.send(lock(&first).take()).unwrap();
+        });
+        begins.recv_timeout(BOUND).unwrap();
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            // (No list: none that can be waited for elsewhere.)
+            let ahead = deferred(std::ptr::null(), &[]);
+            tell.send((ahead, lock(&host_list).take())).unwrap();
+        });
+        let early = told.recv_timeout(std::time::Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert!(early.is_err(), "it went on before the first had its lists: {early:?}");
+        assert_eq!(given.recv_timeout(BOUND), Ok(Some(7)));
+        assert_eq!(told.recv_timeout(BOUND), Ok((false, None)));
+        // With nothing left in the line it does not wait.
+        assert!(!deferred(std::ptr::null(), &[]));
     }
 
     #[test]

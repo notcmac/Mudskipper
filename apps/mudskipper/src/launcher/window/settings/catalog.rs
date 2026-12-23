@@ -17,7 +17,9 @@ use mudskipper_core::i18n::text as t;
 
 use super::super::super::choices::{Choices, GRAPHICS, Maker, PROFILE_SCALES, RT_LEVELS};
 use super::super::super::cmac::experimental::{self, Sub};
+use super::super::super::cmac::test_build;
 use super::super::super as launcher;
+use super::super::super::more_better;
 use super::super::profiles;
 use super::super::{What, choose, switch_of, values};
 use super::{Kind, kind_of};
@@ -33,11 +35,23 @@ pub(in super::super) enum Group {
     Launcher,
     Advanced,
     Experimental,
+    /// What is new in this build of CMAC, four rows (2026-12-22, `cmac::test_build`):
+    /// first on the page.
+    TestBuild,
 }
 
 impl Group {
-    pub(in super::super) const ALL: [Group; 8] =
-        [Group::Upscaling, Group::Display, Group::Quality, Group::Game, Group::Controller, Group::Launcher, Group::Advanced, Group::Experimental];
+    pub(in super::super) const ALL: [Group; 9] = [
+        Group::TestBuild,
+        Group::Upscaling,
+        Group::Display,
+        Group::Quality,
+        Group::Game,
+        Group::Controller,
+        Group::Launcher,
+        Group::Advanced,
+        Group::Experimental,
+    ];
 
     /// Its name (the catalog's where it has one; the rest in English).
     pub(in super::super) fn name(self) -> &'static str {
@@ -50,6 +64,7 @@ impl Group {
             Group::Launcher => t("launcher.hub.launcher"),
             Group::Advanced => t("launcher.hub.advanced"),
             Group::Experimental => t("look.section.untested"),
+            Group::TestBuild => t("look.section.test_build"),
         }
     }
 
@@ -69,10 +84,30 @@ pub(in super::super) enum Mine {
     Remember,
     /// A shortcut to the launcher on the desktop (a button).
     Shortcut,
+    /// The launcher added to the player's Steam library (a button;
+    /// 2026-12-22, `launcher::steam`).
+    Steam,
+    /// The first setup run again (a button; 2026-12-22, `window::setup`).
+    Setup,
+    /// An earlier version of the launcher put back (a button; 2026-12-22,
+    /// `update::history`). Only where updates are on.
+    Earlier,
+    /// How large the launcher is drawn (2026-12-22, `window::SIZE`): by
+    /// itself, or one of `comfort::SIZES`.
+    Size,
+    /// An accent colour of the player's own in place of the theme's (a
+    /// button that asks for it; 2026-12-22, `skin::choose_own`).
+    Colour,
     /// Shader preparation: Full, Balanced, Fast (`Choices::prepare_mode`).
     Mode,
     /// Pipelines built on demand (`Choices::lazy_pipelines`).
     Lazy,
+    /// LARP More Better's one-click Beer RR (2026-12-22, `launcher::more_better`).
+    BeerRr,
+    /// The prepared shaders saved into one file, and such a file read (two
+    /// buttons; 2026-12-22, `cmac::cachepack`). Only where cmac has packs.
+    PackSave,
+    PackUse,
 }
 
 /// A setting.
@@ -122,6 +157,25 @@ const LIGHTBAR: [&str; 6] = ["look.lightbar.blue", "look.lightbar.red", "look.li
 pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_VSYNC", label: "look.start.vsync.label", help: "Waits for the screen so the picture never tears.", values: OFF_ON },
     KeyRow { key: "CMAC_ULTRAWIDE", label: "Ultrawide", help: "Widens the picture for 21:9 and wider screens.", values: OFF_ON },
+    // 2026-12-22: the black bars of cutscenes and the idle camera left out (cmac's
+    // `hooks::letterbox`). From vodka (skuza-oss/vodka, GPL-3.0-or-later) a5c12d3, its
+    // Display toggle and its words; not set is the picture as it was.
+    KeyRow { key: "CMAC_NO_LETTERBOX", label: "look.start.no_letterbox.label", help: "Removes the black bars at the top and bottom of cutscenes and the idle camera.", values: OFF_ON },
+    // 2026-12-22: two rows of LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later;
+    // `larp-settings-core` `registry.rs`), the twins of F1's: not set is what cmac did before.
+    // (Its 16x filtering and hair shadows are start rows, as all of `cmac::test_build`.)
+    KeyRow {
+        key: "CMAC_UNFOCUSED_FPS",
+        label: "look.start.background_fps.label",
+        help: "Limits the frame rate while another window is in front, so the PC stays cooler and quieter.",
+        values: &[("", "launcher.value.off"), ("15", "15"), ("30", "30"), ("60", "60"), ("120", "120")],
+    },
+    KeyRow {
+        key: "CMAC_FG_CAMERA",
+        label: "look.start.fg_camera.label",
+        help: "What DLSS frame generation is told about the camera: its real position and direction, or only the lens.",
+        values: &[("", "look.fg_camera.real"), ("projection", "look.fg_camera.projection")],
+    },
     KeyRow {
         key: "CMAC_TEXTURE_DETAIL",
         label: "setting.texture_quality.label",
@@ -156,6 +210,56 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     // 2026-12-19, vodka 0.8.1's Effects rows (cmac's switches since 2026-12-10).
     KeyRow { key: "CMAC_DARK_EDGES", label: "Dark screen edges", help: "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on.", values: ON_OFF },
     KeyRow { key: "CMAC_HEAT_HAZE", label: "Heat haze", help: "Shimmer above hot roads and engines.", values: ON_OFF },
+    // 2026-12-22: the game's own ray tracing tuned (cmac's `cmac_hle::rtguards`). From LARP
+    // More Better v0.8.1 (82a3657, GPL-3.0-or-later): its "Ray tracing quality" row with
+    // all its values, and the rest of the same module, a row each. Not set is Off or the
+    // source's default, nothing changed. In no preset: what they cost is not measured here.
+    KeyRow {
+        key: "CMAC_RT_QUALITY",
+        label: "look.start.rt_quality.label",
+        help: "Crisp traces ray-traced reflections farther and cleans them in two passes, and lighting reacts faster. Auto is the same as Crisp, and both work only while DLSS Ray Reconstruction is running. Max is stronger, Raw and RR leave the cleaning to DLSS Ray Reconstruction. It costs frame rate. Needs ray tracing on.",
+        values: &[("", "launcher.value.off"), ("auto", "menu.choice.auto"), ("crisp", "Crisp"), ("max", "Max"), ("raw", "Raw"), ("rr", "RR")],
+    },
+    KeyRow {
+        key: "CMAC_RT_GI_ULTRA",
+        label: "look.start.rt_gi_ultra.label",
+        help: "Higher-quality ray-traced indirect light, the bounce lighting in shade and interiors. Set the game's Global illumination to ultra as well. Costs frame rate and video memory, so it suits high-end cards.",
+        values: OFF_ON,
+    },
+    KeyRow {
+        key: "CMAC_RT_EXPERIMENTAL",
+        label: "look.start.rt_experimental.label",
+        help: "Reflections search 32 steps instead of 24 at high global illumination, and Ultra ray-traced lighting is on with it. Experimental. It costs frame rate.",
+        values: OFF_ON,
+    },
+    KeyRow {
+        key: "CMAC_RT_Q3_PROBES",
+        label: "look.start.rt_q3_probes.label",
+        help: "For Ultra ray-traced lighting: 32 is the usual choice, 16 and 8 (the game's own) measure light more often and cost much more frame rate.",
+        values: &[("", "32"), ("16", "16"), ("8", "8")],
+    },
+    KeyRow {
+        key: "CMAC_RT_PROBE_ATLAS_32",
+        label: "look.start.rt_probe_atlas_32.label",
+        help: "Finer stored light for the two rows above. Warning: it breaks mirror reflections indoors, which turn bright pink and blue.",
+        values: OFF_ON,
+    },
+    KeyRow {
+        key: "CMAC_RR_DENOISER",
+        label: "look.start.rr_denoiser.label",
+        help: "How the game cleans its reflections while DLSS Ray Reconstruction is working. Light is shorter, Raw is not at all and costs frame rate. Only while Ray tracing quality is off.",
+        values: &[("", "launcher.value.game_own"), ("light", "Light"), ("raw", "Raw")],
+    },
+    KeyRow {
+        key: "CMAC_RT_GI_ULTRA_HOLD",
+        label: "look.start.rt_gi_ultra_hold.label",
+        help: "On: ultra Global illumination without Ultra ray-traced lighting is played at high. Off: ultra stays ultra, as you set it.",
+        values: OFF_ON,
+    },
+    // 2026-12-22: Beer RR (Raw Reflections) of LARP More Better v0.8.1 (82a3657,
+    // GPL-3.0-or-later), by Beer; needs Ray Reconstruction, whose row it stands under.
+    // On by default (off there), as F1's row.
+    KeyRow { key: "CMAC_RR_RAW", label: "look.start.rr_raw.label", help: "launcher.beer_rr.help", values: ON_OFF },
     // 2026-12-19, vodka 0.8.1's Overlays, Controller and Advanced switches
     // that cmac has: not set is the engine's own.
     KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
@@ -184,6 +288,21 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
     KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
     KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "Try this if the weather stops changing.", values: OFF_ON },
+    // 2026-12-22: varied weather (cmac's `cmac_hle::weather::varied`). From LARP More Better
+    // v0.8.1 (82a3657, GPL-3.0-or-later), its `LARP_WEATHER=varied` and the strengths of its
+    // `LARP_WEATHER_VARIANCE`; not set is High, as cmac has it since that day (the owner). In no preset.
+    KeyRow {
+        key: "CMAC_VARIED_WEATHER",
+        label: "setting.varied_weather.label",
+        help: "More kinds of weather, more often: fair spells take turns with clouds, rain and storms. High is the usual one. Missions keep their own weather, and the weather fix is left out while this is on.",
+        values: &[
+            ("off", "launcher.value.off"),
+            ("low", "menu.choice.low"),
+            ("medium", "menu.choice.medium"),
+            ("", "menu.choice.high"),
+            ("extreme", "menu.choice.extreme"),
+        ],
+    },
     KeyRow {
         key: "CMAC_PROMPTS",
         label: "launcher.hub.prompts",
@@ -197,6 +316,13 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "How hard a DualSense's triggers push back.",
         values: &[("", "look.intensity.strong"), ("medium", "look.intensity.medium"), ("weak", "look.intensity.weak"), ("off", "launcher.value.off")],
     },
+    // 2026-12-22: the two parts of a DualSense's trigger feedback that are not the game's own
+    // PS5 effects (cmac's `gameinput/playstation.rs`). The pull is cmac's own curve, which the
+    // default RTX mode turns on: its row stands only there, where not set is On
+    // (`launcher::cmac::trial_pad_pull`); F1 has the row on every card. Trigger rumble's Off is
+    // LARP More Better v0.8.1's row (82a3657, GPL-3.0-or-later).
+    KeyRow { key: "CMAC_DS_TRIGGER_PULL", label: "look.start.ds_trigger_pull.label", help: "A DualSense's triggers resist your pull where the game sets no effect of its own. Off leaves only the game's own effects.", values: ON_OFF },
+    KeyRow { key: "CMAC_DS_TRIGGER_RUMBLE", label: "look.start.ds_trigger_rumble.label", help: "The game's trigger rumble, played as a vibration in a DualSense's triggers. Off leaves only the game's own effects.", values: ON_OFF },
     KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "A DualSense's triggers push back.", values: ON_OFF },
     KeyRow {
         key: "CMAC_DS_LIGHTBAR",
@@ -224,11 +350,28 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_DLSS_PRESET",
         label: "DLSS preset",
-        help: "Changes how DLSS rebuilds the picture. Leave it on M if unsure.",
-        values: &[("", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
+        help: "Which model DLSS rebuilds the picture with. Leave it on Auto if unsure.",
+        // (Not set, or `auto` as the CMAC profile types it: by the mode and the card, 2026-12-22.)
+        values: &[("", "look.start.dlss_preset.auto"), ("M", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
+    },
+    // 2026-12-22: which translator writes the shaders on an RTX card (cmac's `lmb081.rs`): the
+    // usual one, or LARP More Better v0.8.1's (82a3657, GPL-3.0-or-later), a trial. Not set is
+    // the default mode's own, vodka 0.7.7's.
+    KeyRow {
+        key: "CMAC_SHADER_TRANSLATOR",
+        label: "look.start.shader_translator.label",
+        help: "A trial: shaders written by LARP More Better 0.8.1. The first start with it prepares every shader again and takes long. If something looks wrong, choose Standard.",
+        values: &[("", "look.start.shader_translator.standard"), ("lmb081", "LARP More Better 0.8.1")],
     },
     KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
-    KeyRow { key: "CMAC_MIP_BIAS", label: "Texture sharpness", help: "Sharper textures at a distance, at some cost to shimmer.", values: &[("", "menu.value.default"), ("auto", "Match upscaler"), ("-0.5", "\u{2212}0.5"), ("-1", "\u{2212}1")] },
+    // 2026-12-22: F1's twin. Not set is the engine's own count (half the processors, 8 at most); LARP More Better
+    // v0.8.1 keeps to 4 on 16 processors.
+    KeyRow {
+        key: "CMAC_THIN_THREADS",
+        label: "look.start.thin_threads.label",
+        help: "Processor threads that turn the game's recorded drawing into work for the graphics card. Fewer leave more room for the game's own threads.",
+        values: &[("", "By processor"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6")],
+    },
     KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "By processor"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
     KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "By card"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
     KeyRow { key: "CMAC_DSTORAGE_CACHE_GB", label: "Load cache size", help: "Disk space kept for decoded game data between runs.", values: &[("2", "2 GB"), ("4", "4 GB"), ("8", "8 GB"), ("16", "16 GB"), ("", "256 GB")] },
@@ -244,8 +387,14 @@ pub(in super::super) fn key_row(key: &str) -> Option<&'static KeyRow> {
 
 /// Labels of the start options ([`experimental::STARTS`]).
 fn start_label(key: &str) -> (&'static str, &'static str) {
+    if let Some(row) = test_build::row(key) {
+        return (t(row.label), t(row.about));
+    }
     match key {
         "stream_budget" => ("Stream budget", "Video memory the game streams its world into."),
+        "achievement_popup" => (t("launcher.achievements.popup"), t("achievements.options.popup.about")),
+        "achievement_sound" => (t("launcher.achievements.sound"), t("achievements.options.sound.about")),
+        "achievement_notes" => (t("launcher.achievements.notes"), t("achievements.options.notes.about")),
         _ => ("Card budget", "Video memory the engine counts on having."),
     }
 }
@@ -267,14 +416,37 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     let mut all = Vec::new();
     let mut add = |group: Group, ids: &[Id]| all.extend(ids.iter().map(|&id| Entry { id, group, sub: None }));
     use Id::{Key, Row};
+    // What is new in CMAC (2026-12-22): four rows, each a whole group of new switches; the
+    // single pieces stand where they belong below (`cmac::test_build`).
+    if cmac {
+        add(Group::TestBuild, &[Id::Start("new_speed_work"), Id::Start("new_picture_work"), Id::Start("new_streaming_work"), Id::Start("newest_speed_work")]);
+    }
     // Upscaling and frame generation.
     if cmac {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
         if rtx {
             add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
+            // DLSS 5's eight live controls under it, only while it is on
+            // (2026-12-22, as vodka 10616aa's launcher shows them).
+            if c.neural != 0 {
+                add(
+                    Group::Upscaling,
+                    &[
+                        Row(What::NeuralPasses),
+                        Row(What::NeuralStyle),
+                        Row(What::NeuralStrength),
+                        Row(What::NeuralDetail),
+                        Row(What::NeuralLocalTone),
+                        Row(What::NeuralSkinDetail),
+                        Row(What::NeuralAutoMask),
+                        Row(What::NeuralPreset),
+                    ],
+                );
+            }
             // DLSS Ray Reconstruction (2026-12-19, vodka 0.8.1's Image
-            // quality row): handed to cmac's settings.ini as F1's row.
-            add(Group::Upscaling, &[Id::Ini("ray_reconstruction")]);
+            // quality row): handed to cmac's settings.ini as F1's row. Around it, as in
+            // LARP More Better (2026-12-22): the one click above, Beer RR's own row below.
+            add(Group::Upscaling, &[Id::Mine(Mine::BeerRr), Id::Ini("ray_reconstruction"), Key(BEER)]);
             // Reflex 2 Frame Warp (vodka 0.8.1's Input delay row, 2026-12-19): RTX
             // cards, greyed until Ready Check installs its runtime.
             add(Group::Upscaling, &[Id::Ini("frame_warp"), Id::Ini("frame_warp_reach")]);
@@ -284,6 +456,8 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         // rows, then frame generation's backend, the unlocker and XeSS's.
         if rtx {
             add(Group::Upscaling, &[Row(What::Int8), Row(What::FgBackend), Row(What::MfgUnlocker)]);
+            // (2026-12-22, LARP More Better v0.8.1's.)
+            add(Group::Upscaling, &[Key("CMAC_FG_CAMERA"), Id::Start("sl_hudless")]);
         }
         add(Group::Upscaling, &[Row(What::XessFg)]);
         // (Sharpening's filter beside its strength, as vodka 0.8.1's Image
@@ -298,7 +472,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // Display and console.
     add(Group::Display, &[Row(What::Console), Row(What::Output), Row(What::Borderless)]);
     if cmac {
-        add(Group::Display, &[Key("CMAC_VSYNC"), Key("CMAC_ULTRAWIDE"), Id::Ini("gamma")]);
+        add(Group::Display, &[Key("CMAC_VSYNC"), Key("CMAC_ULTRAWIDE"), Key("CMAC_NO_LETTERBOX"), Id::Ini("gamma")]);
+        // (2026-12-22, LARP More Better v0.8.1's.)
+        add(Group::Display, &[Key("CMAC_UNFOCUSED_FPS"), Id::Start("frame_pacing")]);
         // Overlays (vodka 0.8.1's Display > Overlays, 2026-12-19): the
         // performance overlay moved here from Advanced.
         add(Group::Display, &[Row(What::PerfOverlay), Id::Ini("perf_alerts"), Key("CMAC_HIDE_PIPELINE_BANNER")]);
@@ -315,6 +491,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
             Group::Quality,
             &[
                 Key("CMAC_TEXTURE_DETAIL"),
+                Id::Start("texture_sharpness"),
                 Key("CMAC_DRAW_SCALE"),
                 Key("CMAC_CROWD_DENSITY"),
                 Key("CMAC_TRAFFIC_DENSITY"),
@@ -324,6 +501,19 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
                 Key("CMAC_AIM_VIGNETTE"),
                 Key("CMAC_DARK_EDGES"),
                 Key("CMAC_HEAT_HAZE"),
+                // (2026-12-22, LARP More Better v0.8.1's.)
+                Id::Start("aniso16"),
+                Id::Start("hair_tile_shadows"),
+                Id::Start("yellow_cast"),
+                // (2026-12-22: ray tracing quality and the rest of its module; LARP More Better v0.8.1's.)
+                Key("CMAC_RT_QUALITY"),
+                Id::Start("full_reflections"),
+                Key("CMAC_RT_GI_ULTRA"),
+                Key("CMAC_RT_EXPERIMENTAL"),
+                Key("CMAC_RT_Q3_PROBES"),
+                Key("CMAC_RT_PROBE_ATLAS_32"),
+                Key("CMAC_RR_DENOISER"),
+                Key("CMAC_RT_GI_ULTRA_HOLD"),
             ],
         );
     }
@@ -338,7 +528,13 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
                 Id::Ini("fov_first_on_foot"),
                 Id::Ini("fov_first_vehicle"),
                 Key("CMAC_WEATHER_FIX"),
+                Key("CMAC_VARIED_WEATHER"),
                 Id::Ini("rain_fix"),
+                // (2026-12-22: the achievements' pop-up, its sound and the progress notes, as
+                // in the F1 menu's list of them.)
+                Id::Start("achievement_popup"),
+                Id::Start("achievement_sound"),
+                Id::Start("achievement_notes"),
             ],
         );
     } else {
@@ -346,13 +542,24 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     }
     // Controller.
     if cmac {
+        add(Group::Controller, &[Key("CMAC_PROMPTS"), Key("CMAC_DUALSENSE"), Key("CMAC_DS_TRIGGER_STRENGTH")]);
+        // 2026-12-22: the pull curve's row only where the next Play's mode turns the curve on
+        // (the default RTX mode), so that not set is On; then trigger rumble's, on every card.
+        if launcher::cmac::trial_pad_pull(c) {
+            add(Group::Controller, &[Key("CMAC_DS_TRIGGER_PULL")]);
+        }
         add(
             Group::Controller,
             &[
-                Key("CMAC_PROMPTS"),
-                Key("CMAC_DUALSENSE"),
-                Key("CMAC_DS_TRIGGER_STRENGTH"),
+                Key("CMAC_DS_TRIGGER_RUMBLE"),
                 Key("CMAC_DS_HAPTICS"),
+                // (2026-12-22, LARP More Better v0.8.1's PS5 controller work.)
+                Id::Start("ds_ps5_feel"),
+                Id::Start("ds_speaker"),
+                Id::Start("ds_speaker_gain"),
+                Id::Start("ds_police_radio"),
+                Id::Start("ds_rumble_hum"),
+                Id::Start("ds_bt_haptics"),
                 Key("CMAC_DS_LIGHTBAR"),
                 Id::Ini("left_stick_sensitivity"),
                 Id::Ini("left_stick_curve"),
@@ -364,14 +571,27 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Controller, &[Key("MUD_PROMPTS"), Key("MUD_DS_TRIGGERS"), Key("MUD_DS_LIGHTBAR")]);
     }
     // Launcher.
-    add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Row(What::ThemeTune), Id::Mine(Mine::Shortcut)]);
+    // (Add to Steam beside the desktop shortcut, 2026-12-22: where LARP More
+    // Better's Tools page has its two.)
+    // (Your colour and Interface size under the theme, 2026-12-22.)
+    add(Group::Launcher, &[Id::Mine(Mine::Skin), Id::Mine(Mine::Colour), Id::Mine(Mine::Size), Id::Mine(Mine::Minimise), Id::Mine(Mine::Remember), Row(What::ThemeTune), Id::Mine(Mine::Shortcut), Id::Mine(Mine::Steam), Id::Mine(Mine::Setup)]);
+    // (An earlier version, last, 2026-12-22: where the launcher updates itself.)
+    if launcher::update::LIVE {
+        add(Group::Launcher, &[Id::Mine(Mine::Earlier)]);
+    }
     // Advanced.
     if cmac {
-        add(Group::Advanced, &[Id::Mine(Mine::Mode), Id::Mine(Mine::Lazy), Row(What::CompileFirst), Key("CMAC_CRASH_DUMP"), Key("CMAC_D3D12_DRED")]);
-        if rtx {
-            add(Group::Advanced, &[Key("CMAC_DLSS_PRESET")]);
+        add(Group::Advanced, &[Id::Mine(Mine::Mode), Id::Mine(Mine::Lazy), Row(What::CompileFirst)]);
+        // (Cache packs under what is prepared, 2026-12-22.)
+        if launcher::cmac::cachepack::OFFERED {
+            add(Group::Advanced, &[Id::Mine(Mine::PackSave), Id::Mine(Mine::PackUse)]);
         }
-        add(Group::Advanced, &[Key("CMAC_MIP_BIAS"), Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_DSTORAGE_CACHE_GB"), Key("CMAC_NO_TEARING")]);
+        add(Group::Advanced, &[Key("CMAC_CRASH_DUMP"), Key("CMAC_D3D12_DRED")]);
+        if rtx {
+            // (2026-12-22: and the shader translator, for these cards alone.)
+            add(Group::Advanced, &[Key("CMAC_DLSS_PRESET"), Key("CMAC_SHADER_TRANSLATOR")]);
+        }
+        add(Group::Advanced, &[Key("CMAC_SUBRENDER_WORKERS"), Key("CMAC_THIN_THREADS"), Key("CMAC_KEPT_MIPS_MB"), Key("CMAC_DSTORAGE_CACHE_GB"), Key("CMAC_NO_TEARING")]);
         add(Group::Advanced, &[Id::Start("stream_budget"), Id::Start("card_budget")]);
         add(Group::Advanced, &experimental::PICTURE.iter().map(|f| Id::Ini(f.key)).collect::<Vec<_>>());
         // (The unlocker's typed switch left for its own row in Upscaling,
@@ -387,8 +607,27 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Advanced, &[Row(What::Safe), Row(What::Prepare), Row(What::CompileFirst), Row(What::Shaders), Row(What::Warm), Row(What::WarmAll)]);
     }
     add(Group::Advanced, &[Row(What::Overrides)]);
-    // Experimental: the title's untested settings, cmac's alone.
+    // Experimental: the title's untested settings, cmac's alone; before them the single new
+    // pieces of the engine (2026-12-22).
     if cmac {
+        for key in [
+            "thin_scheduler",
+            "thread_roles",
+            "job_futex",
+            "sysdep_queue_wake",
+            "lock_shard",
+            "occlusion_avx512",
+            "tls_direct",
+            "next_heap_ahead",
+            "inline_compute_v2",
+            "rt_nvapi_native",
+            "driver_background",
+            "cache_cleanup",
+        ] {
+            if rtx || key != "rt_nvapi_native" {
+                all.push(Entry { id: Id::Start(key), group: Group::Experimental, sub: None });
+            }
+        }
         for sub in Sub::ALL {
             all.extend(experimental::ALL.iter().filter(|f| f.sub == sub).map(|f| Entry { id: Id::Ini(f.key), group: Group::Experimental, sub: Some(sub) }));
         }
@@ -407,8 +646,16 @@ pub(in super::super) fn label(id: Id) -> &'static str {
         Id::Mine(Mine::Skin) => t("launcher.hub.theme"),
         Id::Mine(Mine::Remember) => "Remember window",
         Id::Mine(Mine::Shortcut) => "Desktop shortcut",
+        Id::Mine(Mine::Steam) => t("launcher.steam.label"),
+        Id::Mine(Mine::Setup) => t("launcher.setup.again.label"),
+        Id::Mine(Mine::Earlier) => t("launcher.update.earlier.label"),
+        Id::Mine(Mine::Size) => t("launcher.size.label"),
+        Id::Mine(Mine::Colour) => t("launcher.colour.label"),
         Id::Mine(Mine::Mode) => t("launcher.hub.mode"),
         Id::Mine(Mine::Lazy) => t("launcher.hub.lazy"),
+        Id::Mine(Mine::BeerRr) => t("launcher.beer_rr.once"),
+        Id::Mine(Mine::PackSave) => t("launcher.pack.save.label"),
+        Id::Mine(Mine::PackUse) => t("launcher.pack.use.label"),
     }
 }
 
@@ -416,15 +663,24 @@ pub(in super::super) fn label(id: Id) -> &'static str {
 pub(in super::super) fn help(id: Id) -> &'static str {
     match id {
         Id::Row(what) => super::super::lang::short(what),
-        Id::Key(key) => key_row(key).map_or("", |k| k.help),
+        // (A key of the catalog, or English as it is.)
+        Id::Key(key) => key_row(key).map_or("", |k| t(k.help)),
         Id::Ini(key) => experimental::field(key).map_or("", |f| f.about),
         Id::Start(key) => start_label(key).1,
         Id::Mine(Mine::Minimise) => "The launcher steps aside while you play.",
         Id::Mine(Mine::Skin) => "The launcher's colours.",
         Id::Mine(Mine::Remember) => "Opens maximised and where it was, if it was.",
         Id::Mine(Mine::Shortcut) => "Puts a shortcut to the launcher on your desktop.",
+        Id::Mine(Mine::Steam) => t("launcher.steam.help"),
+        Id::Mine(Mine::Setup) => t("launcher.setup.again.help"),
+        Id::Mine(Mine::Earlier) => t("launcher.update.earlier.help"),
+        Id::Mine(Mine::Size) => t("launcher.size.help"),
+        Id::Mine(Mine::Colour) => t("launcher.colour.help"),
         Id::Mine(Mine::Mode) => "How much is prepared before the game starts.",
         Id::Mine(Mine::Lazy) => "Loads faster but new areas may stutter the first time.",
+        Id::Mine(Mine::BeerRr) => t("launcher.beer_rr.once.help"),
+        Id::Mine(Mine::PackSave) => t("launcher.pack.save.help"),
+        Id::Mine(Mine::PackUse) => t("launcher.pack.use.help"),
     }
 }
 
@@ -432,7 +688,7 @@ pub(in super::super) fn help(id: Id) -> &'static str {
 pub(in super::super) fn kind(id: Id) -> Kind {
     match id {
         Id::Row(what) => kind_of(what),
-        Id::Mine(Mine::Shortcut) => Kind::Button,
+        Id::Mine(Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::Colour | Mine::PackSave | Mine::PackUse) => Kind::Button,
         _ => Kind::Step,
     }
 }
@@ -444,7 +700,10 @@ pub(in super::super) fn mine_on(m: Mine) -> usize {
         Mine::Minimise => usize::from(profiles::MINIMISE.load(std::sync::atomic::Ordering::Acquire)),
         Mine::Remember => usize::from(super::window_place::remembered()),
         Mine::Skin => super::super::skin::current(),
-        Mine::Mode | Mine::Lazy | Mine::Shortcut => 0,
+        // (Automatic is the first of the sizes; a colour of one's own is there or not.)
+        Mine::Size => launcher::comfort::SIZES.iter().position(|&p| p == super::super::size_chosen()).unwrap_or(0),
+        Mine::Colour => usize::from(super::super::skin::own().is_some()),
+        Mine::Mode | Mine::Lazy | Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::PackSave | Mine::PackUse | Mine::BeerRr => 0,
     }
 }
 
@@ -457,6 +716,8 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
             Kind::Switch => (off_on(), usize::from(switch_of(what, &mut c.clone()).is_some_and(|b| *b))),
             _ => (Vec::new(), 0),
         },
+        // Beer RR's row by what it comes to: "New picture work" turns it off too (2026-12-22).
+        Id::Key(BEER) => (vec![t("launcher.value.on").to_owned(), t("launcher.value.off").to_owned()], usize::from(!more_better::beer_row_on(c))),
         Id::Key(key) => {
             let Some(row) = key_row(key) else { return (Vec::new(), 0) };
             let kept = profiles::extra(c, key).unwrap_or("");
@@ -474,9 +735,15 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
             let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key));
             (f.values.iter().map(|v| (*v).to_owned()).collect(), at)
         }
+        Id::Start(key) if test_build::row(key).is_some() => test_build::row(key)
+            .map_or_else(Default::default, |row| (row.values.iter().map(|v| t(v.1).to_owned()).collect(), test_build::at(&c.extra, row))),
         Id::Start(key) => {
             let values = experimental::STARTS.iter().find(|(k, _)| *k == key).map_or(&[][..], |(_, v)| v);
             let kept = profiles::extra(c, &format!("{}{key}", experimental::START_PREFIX)).unwrap_or("");
+            // (Off or On alone where it is a switch: not set shows what F1 holds now.)
+            if experimental::start_usual(key).is_some() {
+                return (off_on(), values.iter().position(|v| *v == kept).unwrap_or_else(|| start_shown(key)));
+            }
             let at = values.iter().position(|v| *v == kept).map_or(0, |n| n + 1);
             (std::iter::once(t("menu.value.default").to_owned()).chain(values.iter().map(|v| format!("{v} MB"))).collect(), at)
         }
@@ -485,15 +752,22 @@ pub(in super::super) fn options(id: Id, c: &Choices) -> (Vec<String>, usize) {
             usize::from(c.prepare_mode.min(2)),
         ),
         Id::Mine(Mine::Lazy) => (off_on(), usize::from(c.lazy_pipelines)),
+        Id::Mine(Mine::BeerRr) => (off_on(), usize::from(more_better::beer_on(c))),
         Id::Mine(Mine::Skin) => (super::super::skin::ALL.iter().map(|s| t(s.name).to_owned()).collect(), super::super::skin::current()),
-        Id::Mine(Mine::Shortcut) => (Vec::new(), 0),
+        Id::Mine(Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::Colour | Mine::PackSave | Mine::PackUse) => (Vec::new(), 0),
+        Id::Mine(Mine::Size) => (launcher::comfort::SIZES.iter().map(|&p| if p == 0 { t("launcher.size.auto").to_owned() } else { mudskipper_core::i18n::format("launcher.size.percent", &[&p]) }).collect(), mine_on(Mine::Size)),
         Id::Mine(m) => (off_on(), mine_on(m)),
     }
 }
 
 /// The typed default of `key`: the CMAC profile's ([`launcher::choices::CMAC_EXTRA`]),
-/// not the player's own Extra, which [`defaults`] carries for the rest.
+/// not the player's own Extra, which [`defaults`] carries for the rest. (Ray Reconstruction
+/// and what goes with it: none on a card too slow for it, 2026-12-23.)
 fn typed_default(key: &str) -> Option<&'static str> {
+    let own = key.trim_start_matches(experimental::PREFIX);
+    if (more_better::is_ray_reconstructions(key) || own == "ray_reconstruction") && !launcher::recommend::ray_reconstruction_suits() {
+        return None;
+    }
     launcher::choices::CMAC_EXTRA
         .split("; ")
         .filter_map(|part| part.split_once('='))
@@ -512,6 +786,8 @@ pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
                 f.values.iter().position(|x| x.eq_ignore_ascii_case(v))
             })
             .unwrap_or_else(|| ini_shown(key)),
+        // (What a group row that is off turns off too rests there: `test_build::rest`, 2026-12-22.)
+        Id::Key(BEER) => usize::from(test_build::off(&defaults.extra, test_build::PICTURE)),
         Id::Key(key) if typed_default(key).is_some() => key_row(key)
             .and_then(|row| row.values.iter().position(|(v, _)| Some(*v) == typed_default(key)))
             .unwrap_or(0),
@@ -519,6 +795,13 @@ pub(in super::super) fn default_of(id: Id, defaults: &Choices) -> usize {
         // Auto row, 100% sits last in Draw distance and the densities; taking the first
         // value reset them to 20% and 0%, no cars or people).
         Id::Key(key) => key_row(key).and_then(|row| row.values.iter().position(|(v, _)| v.is_empty())).unwrap_or(0),
+        Id::Start(key) => match test_build::row(key) {
+            Some(row) => test_build::rest(&defaults.extra, row),
+            None => experimental::start_usual(key).map_or(0, usize::from),
+        },
+        // (On with the CMAC profile, 2026-12-23, where the card is one for it: off, Reset took
+        // Ray Reconstruction away from the profile.)
+        Id::Mine(Mine::BeerRr) => usize::from(defaults.maker == Maker::NvidiaRtx && typed_default("ini.ray_reconstruction") == Some("on")),
         // (The launcher's own, off.)
         _ => 0,
     }
@@ -537,6 +820,7 @@ pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
             }
             _ => {}
         },
+        Id::Key(BEER) => more_better::set_beer_row(c, n == 0),
         Id::Key(key) => {
             let Some(row) = key_row(key) else { return };
             let value = row.values.get(n).map_or("", |(v, _)| v);
@@ -555,13 +839,22 @@ pub(in super::super) fn set(id: Id, n: usize, c: &mut Choices) {
             let value = if n == ini_shown(key) { "" } else { experimental::field(key).and_then(|f| f.values.get(n)).copied().unwrap_or("") };
             profiles::set(c, &format!("{}{key}", experimental::PREFIX), value);
         }
+        Id::Start(key) if test_build::row(key).is_some() => {
+            if let Some(row) = test_build::row(key) {
+                c.extra = test_build::set(&c.extra, row, n);
+            }
+        }
         Id::Start(key) => {
             let values = experimental::STARTS.iter().find(|(k, _)| *k == key).map_or(&[][..], |(_, v)| v);
-            let value = n.checked_sub(1).and_then(|n| values.get(n)).copied().unwrap_or("");
+            // (A switch has no "default" before its two values, and is kept whatever it is:
+            // turned back on, it reaches the file F1 has it off in.)
+            let place = if experimental::start_usual(key).is_some() { Some(n) } else { n.checked_sub(1) };
+            let value = place.and_then(|n| values.get(n)).copied().unwrap_or("");
             profiles::set(c, &format!("{}{key}", experimental::START_PREFIX), value);
         }
         Id::Mine(Mine::Mode) => c.prepare_mode = n.min(2) as u8,
         Id::Mine(Mine::Lazy) => c.lazy_pipelines = n == 1,
+        Id::Mine(Mine::BeerRr) => more_better::beer(c, n == 1),
         Id::Mine(_) => {}
     }
 }
@@ -613,8 +906,18 @@ pub(in super::super) fn summary(group: Group, c: &Choices, cmac: bool) -> String
     };
     let cut = |text: String| text.split(" (").next().unwrap_or("").to_owned();
     let parts: Vec<String> = match group {
+        // (Which of the four are off, 2026-12-22.)
+        Group::TestBuild => {
+            let off: Vec<String> = test_build::ROWS
+                .iter()
+                .take(4)
+                .filter(|r| test_build::off(&c.extra, r.key))
+                .map(|r| format!("{} {}", t(r.label), t("launcher.value.off").to_lowercase()))
+                .collect();
+            if off.is_empty() { vec![t("launcher.value.on").to_owned()] } else { off }
+        }
         Group::Upscaling => {
-            let fg = if c.framegen && c.fsr != 0 { format!("{} {}x", t("launcher.framegen.label"), c.framegen_times.clamp(2, 4)) } else { format!("{} {}", t("launcher.framegen.label"), t("launcher.value.off").to_lowercase()) };
+            let fg = if c.framegen && c.fsr != 0 { format!("{} {}x", t("launcher.framegen.label"), c.framegen_times_in_effect()) } else { format!("{} {}", t("launcher.framegen.label"), t("launcher.value.off").to_lowercase()) };
             vec![cut(shown(Id::Row(What::Fsr))), fg, shown(Id::Row(What::Cap))]
         }
         Group::Display => {
@@ -630,7 +933,9 @@ pub(in super::super) fn summary(group: Group, c: &Choices, cmac: bool) -> String
         Group::Advanced => vec![if c.safe() { t("launcher.value.safe").to_owned() } else { t("launcher.value.fast").to_owned() }],
         Group::Experimental => {
             let set = experimental::chosen(&c.extra).iter().filter(|(k, _)| experimental::ALL.iter().any(|f| f.key == *k)).count();
-            vec![if set == 0 { "All at the game's own".to_owned() } else { format!("{set} set by hand") }]
+            // (LARP More Better's presets with levels of their own, 2026-12-22.)
+            let preset = more_better::of(c).filter(|p| !p.levels.is_empty()).map(|p| p.name.to_owned());
+            vec![if set == 0 { preset.unwrap_or_else(|| "All at the game's own".to_owned()) } else { format!("{set} set by hand") }]
         }
     };
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
@@ -660,8 +965,12 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             if !(c.framegen && c.fsr != 0) {
                 "Every frame shown is drawn by the game.".to_owned()
             } else {
-                let n = c.framegen_times.clamp(2, 4) - 1;
-                format!("{n} generated frame{} for each drawn one; adds a little delay.", if n == 1 { "" } else { "s" })
+                // (Up to 6x where cmac plays, 2026-12-22. There the card and
+                // its driver say how many are really made: 5x and 6x are
+                // what is asked for, and the line says so.)
+                let n = c.framegen_times_in_effect() - 1;
+                let made = format!("{n} generated frame{} for each drawn one; adds a little delay.", if n == 1 { "" } else { "s" });
+                if n >= 4 { format!("{made} Needs a card and driver that give {}x; otherwise the most they give is used.", n + 1) } else { made }
             }
         }
         Id::Row(What::Cap) => {
@@ -671,7 +980,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             } else {
                 let fps = 1000.0 / ms;
                 if c.framegen && c.fsr != 0 {
-                    let times = f64::from(c.framegen_times.clamp(2, 4));
+                    let times = f64::from(c.framegen_times_in_effect());
                     format!("Shows {fps:.0} frames a second; the game draws {:.0} of them.", fps / times)
                 } else {
                     format!("Holds the game at {fps:.0} frames a second.")
@@ -716,6 +1025,15 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
                 format!("{} ray-traced shadows, about 0.8 GB more video memory.", RT_LEVELS[c.rt_level.min(RT_LEVELS.len() - 1)].1)
             }
         }
+        // LARP More Better's five (2026-12-22): what each sets, in a line.
+        Id::Row(What::MediumGraphics) if more_better::of(c).is_some() => t(match GRAPHICS[c.graphics].0 {
+            "ps5_pro" => "launcher.graphics.ps5_pro",
+            "series_x" => "launcher.graphics.series_x",
+            "series_s" => "launcher.graphics.series_s",
+            "low_spec_8gb" => "launcher.graphics.low_spec_8gb",
+            _ => "launcher.graphics.high_end_pc",
+        })
+        .to_owned(),
         Id::Row(What::MediumGraphics) => match GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0 {
             "console" => "The Series X's own levels.",
             "high" => "Above the Series X: more detail, heavier on the card.",
@@ -790,11 +1108,22 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         // DLSS Ray Reconstruction (2026-12-19): what is missing first, as
         // [`ray_reconstruction_usable`] greys it.
+        // (Off and On since the Auto rows went, 2026-12-20: On said Off's line and
+        // Off F1's until 2026-12-22.)
         Id::Ini("ray_reconstruction") => match ray_reconstruction_missing(c) {
             Some(why) => why.to_owned(),
-            None if at == 2 => "DLSS cleans up ray-traced reflections, shadows and light. Costs some frame rate and video memory.".to_owned(),
-            None if at == 1 => "DLSS upscales as usual; the game's own denoisers clean up ray tracing.".to_owned(),
-            None => "As F1 has it (off unless turned on there).".to_owned(),
+            None if at == 1 => "DLSS cleans up ray-traced reflections, shadows and light. Costs some frame rate and video memory.".to_owned(),
+            None => "DLSS upscales as usual; the game's own denoisers clean up ray tracing.".to_owned(),
+        },
+        // Beer RR (2026-12-22): what is missing first, as its row and the one
+        // click are greyed ([`beer_rr_missing`], [`beer_rr_once_missing`]).
+        Id::Key(BEER) => match beer_rr_missing(c) {
+            Some(why) => why.to_owned(),
+            None => t(if at == 0 { "launcher.beer_rr.on" } else { "launcher.beer_rr.off" }).to_owned(),
+        },
+        Id::Mine(Mine::BeerRr) => match beer_rr_once_missing(c) {
+            Some(why) => why.to_owned(),
+            None => t(if at == 1 { "launcher.beer_rr.once.on" } else { "launcher.beer_rr.once.off" }).to_owned(),
         },
         // Reflex 2 Frame Warp (2026-12-19): what is missing first.
         Id::Ini("frame_warp" | "frame_warp_reach") if launcher::addons::installed("dlss-latewarp").is_none() => {
@@ -811,15 +1140,54 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
 /// and Ready Check's component; `None` where it can run.
 pub(in super::super) fn ray_reconstruction_missing(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx {
-        Some("Needs a GeForce RTX card.")
+        Some(t("launcher.rr.needs_rtx"))
     } else if !(c.fsr != 0 && c.uses_dlss()) {
-        Some("Needs DLSS as the upscaler.")
+        Some(t("launcher.rr.needs_dlss"))
     } else if !c.ray_tracing {
-        Some("Needs ray tracing on: it cleans up ray-traced light.")
-    } else if launcher::addons::installed("dlss-rr").is_none() {
-        Some("Install DLSS Ray Reconstruction in Ready Check > Components to use it.")
+        Some(t("launcher.rr.needs_rt"))
+    } else if !ray_reconstruction_installed() {
+        Some(t("launcher.rr.needs_component"))
     } else {
         None
+    }
+}
+
+/// Whether Ray Reconstruction's runtime is there. (Not asked of the PC the
+/// tests run on: there, unless a test says so.)
+fn ray_reconstruction_installed() -> bool {
+    #[cfg(test)]
+    if let Some(there) = RR_THERE.get() {
+        return there;
+    }
+    launcher::addons::ray_reconstruction().is_some()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the tests say of the component; `None`: as it is on this PC.
+    pub(in super::super) static RR_THERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Beer RR's row in the Extra settings.
+const BEER: &str = more_better::BEER;
+
+/// What Beer RR's own row lacks on `c` (2026-12-22): all that Ray
+/// Reconstruction needs, and Ray Reconstruction itself on; `None` where it can
+/// be chosen.
+pub(in super::super) fn beer_rr_missing(c: &Choices) -> Option<&'static str> {
+    ray_reconstruction_missing(c).or_else(|| (!more_better::ray_reconstruction_on(c)).then(|| t("launcher.beer_rr.needs_rr")))
+}
+
+/// What the one click lacks on `c`: the card and the component, for it turns on
+/// the rest by itself (as LARP More Better's pill). On, it can always be turned
+/// off.
+pub(in super::super) fn beer_rr_once_missing(c: &Choices) -> Option<&'static str> {
+    if more_better::beer_on(c) {
+        None
+    } else if c.maker != Maker::NvidiaRtx {
+        Some(t("launcher.rr.needs_rtx"))
+    } else {
+        (!ray_reconstruction_installed()).then(|| t("launcher.rr.needs_component"))
     }
 }
 
@@ -872,11 +1240,11 @@ mod tests {
                     }
                 }
             }
-            // Every group has something on every card, but Experimental,
-            // which is cmac's alone.
+            // Every group has something on every card, but Experimental and
+            // Test build 3, which are cmac's alone.
             for g in Group::ALL {
                 let some = all.iter().any(|e| e.group == g);
-                assert_eq!(some, g != Group::Experimental || cmac, "{maker:?}: {g:?}");
+                assert_eq!(some, !matches!(g, Group::Experimental | Group::TestBuild) || cmac, "{maker:?}: {g:?}");
             }
         }
     }
@@ -890,7 +1258,7 @@ mod tests {
         let found = |q: &str| all.iter().filter(|e| matches(&haystack(e, &c), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
         assert!(found("vsync").contains(&Id::Key("CMAC_VSYNC")));
         assert!(found("water reflection").contains(&Id::Ini("water_reflection_quality")));
-        assert!(found("CMAC_MIP_BIAS").contains(&Id::Key("CMAC_MIP_BIAS")));
+        assert!(found("texture sharpness").contains(&Id::Start("texture_sharpness")));
         assert!(found("zzzz nothing").is_empty());
     }
 
@@ -919,6 +1287,57 @@ mod tests {
         assert!(cmac && entries(&c, cmac).iter().any(|e| e.id == Id::Row(What::XessFg)));
     }
 
+    /// DLSS 5's eight controls (2026-12-22, from vodka 10616aa) stand under
+    /// its row only while it is on, in F1's order: each named and found by
+    /// "dlss 5", F1's default first, a value set read back, and nothing of
+    /// them kept in the Extra settings.
+    #[test]
+    fn dlss_5s_controls_stand_only_while_it_is_on() {
+        const ROWS: [What; 8] = [
+            What::NeuralPasses,
+            What::NeuralStyle,
+            What::NeuralStrength,
+            What::NeuralDetail,
+            What::NeuralLocalTone,
+            What::NeuralSkinDetail,
+            What::NeuralAutoMask,
+            What::NeuralPreset,
+        ];
+        let usable = super::super::super::usable;
+        let (off, cmac) = with(Maker::NvidiaRtx);
+        assert!(cmac && off.neural == 0);
+        assert!(!entries(&off, cmac).iter().any(|e| ROWS.iter().any(|w| e.id == Id::Row(*w))), "hidden with DLSS 5 off");
+        let on = Choices { neural: 1, ..off.clone() };
+        let all = entries(&on, cmac);
+        let at = all.iter().position(|e| e.id == Id::Row(What::Neural)).unwrap();
+        let found = |q: &str| all.iter().filter(|e| matches(&haystack(e, &on), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
+        let d = defaults(&on);
+        for (n, what) in ROWS.into_iter().enumerate() {
+            let id = Id::Row(what);
+            assert_eq!((all[at + 1 + n].id, all[at + 1 + n].group), (id, Group::Upscaling), "under DLSS 5's row, in F1's order");
+            assert!(!label(id).is_empty() && !help(id).is_empty() && help(id).chars().count() <= 110, "{what:?}");
+            assert!(!super::super::super::lang::help(what).is_empty(), "{what:?}: no help");
+            assert!(found("dlss 5").contains(&id), "{what:?} not found");
+            // Greyed with DLSS 5 off, else usable where DLSS 5's own row is.
+            assert!(!usable(what, &off, false), "{what:?}");
+            assert_eq!(usable(what, &on, false), usable(What::Neural, &on, false), "{what:?}");
+            // F1's default stands first, and is the launcher's.
+            let (values, chosen) = options(id, &on);
+            let words = super::super::super::super::choices::NEURAL_ROWS[n].values;
+            assert_eq!((values.len(), chosen, default_of(id, &d)), (words.len(), 0, 0), "{what:?}");
+            let mut changed = on.clone();
+            let last = values.len() - 1;
+            set(id, last, &mut changed);
+            assert_eq!((options(id, &changed).1, changed.neural_more[n]), (last, last), "{what:?}");
+            assert_eq!(changed.extra, on.extra, "{what:?}: nothing in the Extra settings");
+            assert_eq!(Choices { neural_more: on.neural_more, ..changed }, on, "{what:?}: nothing else changes");
+        }
+        // No DLSS 5 on another card cmac plays on: none.
+        let (other, cmac) = with(Maker::Other);
+        let other = Choices { neural: 1, ..other };
+        assert!(cmac && !entries(&other, cmac).iter().any(|e| ROWS.iter().any(|w| e.id == Id::Row(*w))));
+    }
+
     /// A choice made and reset by its default comes back; Extra keeps what
     /// it held besides.
     #[test]
@@ -936,6 +1355,472 @@ mod tests {
         // (The CMAC profile's typed defaults come back with it since 2026-12-20.)
         assert!(!changed.extra.contains("CMAC_VSYNC") && !changed.extra.contains("ini.water_reflection_quality"), "{}", changed.extra);
     }
+
+    /// The black bars' row (2026-12-22, vodka a5c12d3): in Display after Ultrawide where
+    /// cmac plays, on no card where Mudskipper does; not set is Off, the picture as it
+    /// was, and only On types its `CMAC_NO_LETTERBOX=1`, which Off takes away again.
+    #[test]
+    fn the_black_bars_row_is_cmacs_and_off_until_chosen() {
+        let id = Id::Key("CMAC_NO_LETTERBOX");
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            assert!(entries(&c, false).iter().all(|e| e.id != id), "{maker:?}: a row where Mudskipper plays");
+            if maker == Maker::Amd {
+                continue;
+            }
+            let display: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Display).map(|e| e.id).collect();
+            let at = display.iter().position(|e| *e == id).unwrap_or_else(|| panic!("{maker:?}: no row"));
+            assert_eq!(display[at - 1], Id::Key("CMAC_ULTRAWIDE"), "{maker:?}");
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        assert_eq!(options(id, &c), (vec![t("launcher.value.off").to_owned(), t("launcher.value.on").to_owned()], 0));
+        assert_eq!(default_of(id, &defaults(&c)), 0);
+        let mut changed = c.clone();
+        set(id, 1, &mut changed);
+        assert!(changed.extra.contains("CMAC_NO_LETTERBOX=1"), "{}", changed.extra);
+        assert_eq!(options(id, &changed).1, 1);
+        set(id, 0, &mut changed);
+        assert!(!changed.extra.contains("CMAC_NO_LETTERBOX"), "{}", changed.extra);
+        // Its name is in the catalog, as F1's row of the same words.
+        assert_ne!(label(id), "look.start.no_letterbox.label");
+    }
+
+    /// Two rows of LARP More Better v0.8.1 and the translator threads' (2026-12-22): where cmac plays and nowhere else, the
+    /// frame generation camera on RTX cards alone; not set is what cmac did before each row, no
+    /// default or preset types one, and the first value takes the switch away again.
+    #[test]
+    fn the_more_better_rows_are_cmacs_and_change_nothing_until_chosen() {
+        let rows = [
+            ("CMAC_UNFOCUSED_FPS", Group::Display, "30", 2, "launcher.value.off"),
+            ("CMAC_FG_CAMERA", Group::Upscaling, "projection", 1, "look.fg_camera.real"),
+            ("CMAC_THIN_THREADS", Group::Advanced, "4", 2, "By processor"),
+        ];
+        for (key, group, value, at, first) in rows {
+            let id = Id::Key(key);
+            for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+                let c = Choices { maker, ..Choices::default() };
+                assert!(entries(&c, false).iter().all(|e| e.id != id), "{key} {maker:?}: a row where Mudskipper plays");
+                if maker == Maker::Amd {
+                    continue;
+                }
+                let wanted = usize::from(key != "CMAC_FG_CAMERA" || maker == Maker::NvidiaRtx);
+                assert_eq!(entries(&c, true).iter().filter(|e| e.group == group && e.id == id).count(), wanted, "{key} {maker:?}");
+            }
+            let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            let (names, shown) = options(id, &c);
+            assert_eq!((names[0].as_str(), shown), (t(first), 0), "{key}");
+            assert!(!c.extra.contains(key) && !defaults(&c).extra.contains(key), "{key}");
+            let mut changed = c.clone();
+            set(id, at, &mut changed);
+            assert!(changed.extra.contains(&format!("{key}={value}")), "{key}: {}", changed.extra);
+            assert_eq!(options(id, &changed).1, at, "{key}");
+            set(id, 0, &mut changed);
+            assert!(!changed.extra.contains(key), "{key}: {}", changed.extra);
+            assert!(!label(id).starts_with("look.") && !help(id).is_empty(), "{key}");
+            assert!(names.iter().all(|n| !n.starts_with("look.")), "{key}: {names:?}");
+        }
+    }
+
+    /// The rows for what is new in CMAC (2026-12-22, `cmac::test_build`): where cmac plays and
+    /// nowhere else, each once, "Test build 3" with its four first on the page; the rows of
+    /// RTX features on RTX cards alone; nothing typed by a default, a choice and its reset.
+    #[test]
+    fn the_test_builds_rows_stand_where_cmac_plays() {
+        use super::super::super::super::cmac::test_build::ROWS;
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            let ours = |e: &&Entry| ROWS.iter().any(|r| e.id == Id::Start(r.key));
+            assert!(!entries(&c, false).iter().any(|e| ours(&e)), "{maker:?}: a row where Mudskipper plays");
+            if maker == Maker::Amd {
+                continue;
+            }
+            let all = entries(&c, true);
+            assert_eq!(all[..4].iter().map(|e| (e.id, e.group)).collect::<Vec<_>>(), ROWS[..4].iter().map(|r| (Id::Start(r.key), Group::TestBuild)).collect::<Vec<_>>());
+            for r in ROWS {
+                let wanted = usize::from(maker == Maker::NvidiaRtx || !matches!(r.key, "sl_hudless" | "rt_nvapi_native"));
+                assert_eq!(all.iter().filter(|e| e.id == Id::Start(r.key)).count(), wanted, "{maker:?}: {}", r.key);
+                assert!(!c.extra.contains(r.key), "{}", r.key);
+            }
+        }
+        // A group turned off shows its rows at the old behaviour, unmarked; reset brings all back.
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let mut changed = c.clone();
+        set(Id::Start("new_picture_work"), 1, &mut changed);
+        for id in [Id::Start("aniso16"), Id::Start("texture_sharpness"), Id::Key(BEER)] {
+            assert_eq!(options(id, &changed).1, options(id, &changed).0.len() - 1, "{id:?}");
+            assert_eq!(options(id, &changed).1, default_of(id, &defaults(&changed)), "{id:?}");
+        }
+        super::super::reset(&mut changed, Some(Group::TestBuild)).unwrap();
+        assert_eq!(changed.extra, c.extra);
+    }
+    /// A DualSense's pull curve and trigger rumble (2026-12-22): rows of cmac's Controller
+    /// group, on no card where Mudskipper plays. Not set is On for both, which is what the
+    /// engine does then: trigger rumble on every card, the pull curve where the next Play's
+    /// mode turns it on (the default RTX mode), so its row stands only there. Only Off types
+    /// a switch, and On takes it away again.
+    #[test]
+    fn the_trigger_pull_and_rumble_rows_are_on_until_turned_off() {
+        let (pull, rumble) = (Id::Key("CMAC_DS_TRIGGER_PULL"), Id::Key("CMAC_DS_TRIGGER_RUMBLE"));
+        let mode_pulls = super::super::super::super::cmac::trial_pad_pull;
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            assert!(entries(&c, false).iter().all(|e| e.id != pull && e.id != rumble), "{maker:?}: a row where Mudskipper plays");
+            if maker == Maker::Amd {
+                continue;
+            }
+            let pad: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Controller).map(|e| e.id).collect();
+            assert!(pad.contains(&rumble), "{maker:?}: no trigger rumble row");
+            assert_eq!(pad.contains(&pull), mode_pulls(&c), "{maker:?}: the pull row follows the mode");
+            // A mode is an RTX card's alone: elsewhere no pull curve unless asked for, so no row that reads On.
+            assert!(maker == Maker::NvidiaRtx || !mode_pulls(&c), "{maker:?}");
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, extra: String::new(), ..Choices::default() };
+        // (Where no mode is named in this test's own environment.)
+        if std::env::var_os("MUD_NV_TRIAL").is_none() {
+            assert!(mode_pulls(&c), "the default RTX mode has the pull curve");
+            assert!(!mode_pulls(&Choices { extra: "MUD_NV_TRIAL=off".into(), ..c.clone() }), "the ordinary launch has none");
+            let pad: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Controller).map(|e| e.id).collect();
+            let at = pad.iter().position(|e| *e == pull).expect("the pull row");
+            assert_eq!((pad[at - 1], pad[at + 1]), (Id::Key("CMAC_DS_TRIGGER_STRENGTH"), rumble));
+        }
+        for (id, key) in [(pull, "CMAC_DS_TRIGGER_PULL"), (rumble, "CMAC_DS_TRIGGER_RUMBLE")] {
+            assert_eq!(options(id, &c), (vec![t("launcher.value.on").to_owned(), t("launcher.value.off").to_owned()], 0), "{key}");
+            assert_eq!(default_of(id, &defaults(&c)), 0, "{key}");
+            let mut changed = c.clone();
+            set(id, 1, &mut changed);
+            assert!(changed.extra.contains(&format!("{key}=0")), "{key}: {}", changed.extra);
+            assert_eq!(options(id, &changed).1, 1, "{key}");
+            set(id, 0, &mut changed);
+            assert!(!changed.extra.contains(key), "{key}: {}", changed.extra);
+            // Its name is in the catalog, as F1's row of the same words.
+            assert!(!label(id).starts_with("look.start."), "{key}");
+        }
+        // Trigger rumble's other style, typed by hand, is still On.
+        let wall = Choices { extra: "CMAC_DS_TRIGGER_RUMBLE=wall".into(), ..c.clone() };
+        assert_eq!(options(rumble, &wall).1, 0);
+    }
+
+    /// The varied weather row (2026-12-22, LARP More Better v0.8.1's): beside the weather fix
+    /// where cmac plays, on no card where Mudskipper does; High until chosen, and each other
+    /// strength, or Off, types its own word, which High takes away again.
+    #[test]
+    fn the_varied_weather_row_is_cmacs_and_high_until_chosen() {
+        let id = Id::Key("CMAC_VARIED_WEATHER");
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            assert!(entries(&c, false).iter().all(|e| e.id != id), "{maker:?}: a row where Mudskipper plays");
+            if maker != Maker::Amd {
+                assert_eq!(entries(&c, true).iter().filter(|e| e.group == Group::Game && e.id == id).count(), 1, "{maker:?}");
+            }
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        assert_eq!((options(id, &c).0.len(), options(id, &c).1, default_of(id, &defaults(&c))), (5, 3, 3));
+        assert!(!c.extra.contains("CMAC_VARIED_WEATHER") && !defaults(&c).extra.contains("CMAC_VARIED_WEATHER"));
+        let mut changed = c.clone();
+        for (i, word) in [(0, "off"), (1, "low"), (2, "medium"), (4, "extreme")] {
+            set(id, i, &mut changed);
+            assert!(changed.extra.contains(&format!("CMAC_VARIED_WEATHER={word}")), "{}", changed.extra);
+            assert_eq!(options(id, &changed).1, i);
+        }
+        set(id, 3, &mut changed);
+        assert!(!changed.extra.contains("CMAC_VARIED_WEATHER"), "{}", changed.extra);
+        // Its names are texts, not keys.
+        assert_ne!(label(id), "setting.varied_weather.label");
+        assert!(options(id, &c).0.iter().all(|v| !v.contains('.')), "{:?}", options(id, &c).0);
+    }
+
+    /// The rows beside ray tracing quality (2026-12-22, the rest of LARP More Better
+    /// v0.8.1's `rtultra.rs`): cmac's alone, each once, not set (off, or the source's
+    /// default) until chosen, each value typing its own switch and the first taking it
+    /// away again; the source's warning about the finer probes is in that row's help.
+    #[test]
+    fn the_other_ray_tracing_rows_are_cmacs_and_not_set_until_chosen() {
+        for (key, values, word) in [
+            ("CMAC_RT_GI_ULTRA", &["1"][..], "Global illumination to ultra"),
+            ("CMAC_RT_EXPERIMENTAL", &["1"], "costs frame rate"),
+            ("CMAC_RT_Q3_PROBES", &["16", "8"], "32 is the usual choice"),
+            ("CMAC_RT_PROBE_ATLAS_32", &["1"], "breaks mirror reflections indoors"),
+            ("CMAC_RR_DENOISER", &["light", "raw"], "Only while Ray tracing quality is off"),
+            ("CMAC_RT_GI_ULTRA_HOLD", &["1"], "Off: ultra stays ultra"),
+        ] {
+            let id = Id::Key(key);
+            let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            assert!(entries(&c, false).iter().all(|e| e.id != id), "{key}: a row where Mudskipper plays");
+            let all = entries(&c, true);
+            assert_eq!(all.iter().filter(|e| e.group == Group::Quality && e.id == id).count(), 1, "{key}: once in Quality");
+            assert_eq!((options(id, &c).0.len(), options(id, &c).1), (values.len() + 1, 0), "{key}");
+            assert_eq!(default_of(id, &defaults(&c)), 0, "{key}");
+            assert!(!c.extra.contains(key) && !defaults(&c).extra.contains(key), "{key}: typed by itself");
+            let mut changed = c.clone();
+            for (k, value) in values.iter().enumerate() {
+                set(id, k + 1, &mut changed);
+                assert!(changed.extra.split_whitespace().any(|w| w == format!("{key}={value}")), "{key}: {}", changed.extra);
+                assert_eq!(options(id, &changed).1, k + 1, "{key}={value}");
+            }
+            set(id, 0, &mut changed);
+            assert!(!changed.extra.contains(key), "{key}: {}", changed.extra);
+            assert!(!label(id).starts_with("look.start."), "{key} has no name: {}", label(id));
+            assert!(help(id).contains(word), "{key}: {}", help(id));
+        }
+    }
+
+    /// The ray tracing quality row (2026-12-22, LARP More Better v0.8.1's, with all its
+    /// values): among Quality where cmac plays, on no card where Mudskipper does; Crisp
+    /// by default, the CMAC profile's (2026-12-23); a chosen value types its
+    /// `CMAC_RT_QUALITY`, which Off takes away again. Its help says what it does and what it costs.
+    #[test]
+    fn the_ray_tracing_quality_row_is_cmacs_and_crisp_by_default() {
+        let id = Id::Key("CMAC_RT_QUALITY");
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            assert!(entries(&c, false).iter().all(|e| e.id != id), "{maker:?}: a row where Mudskipper plays");
+            if maker == Maker::Amd {
+                continue;
+            }
+            let quality: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Quality).map(|e| e.id).collect();
+            assert_eq!(quality.iter().filter(|e| **e == id).count(), 1, "{maker:?}: once");
+            assert!(quality.contains(&Id::Key("CMAC_HEAT_HAZE")), "{maker:?}: among cmac's Quality rows");
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let shown = [t("launcher.value.off"), t("menu.choice.auto"), "Crisp", "Max", "Raw", "RR"].map(str::to_owned);
+        assert_eq!(options(id, &c), (shown.to_vec(), 2));
+        assert_eq!(default_of(id, &defaults(&c)), 2);
+        assert!(c.extra.contains("CMAC_RT_QUALITY=crisp") && defaults(&c).extra.contains("CMAC_RT_QUALITY=crisp"));
+        let mut changed = c.clone();
+        for (k, value) in ["auto", "crisp", "max", "raw", "rr"].into_iter().enumerate() {
+            set(id, k + 1, &mut changed);
+            assert!(changed.extra.contains(&format!("CMAC_RT_QUALITY={value}")), "{}", changed.extra);
+            assert_eq!(options(id, &changed).1, k + 1);
+        }
+        set(id, 0, &mut changed);
+        assert!(!changed.extra.contains("CMAC_RT_QUALITY"), "{}", changed.extra);
+        assert_ne!(label(id), "look.start.rt_quality.label");
+        let about = help(id);
+        assert!(about.contains("farther") && about.contains("costs frame rate"), "{about}");
+    }
+
+    /// Beer RR (2026-12-22, LARP More Better v0.8.1): its one click and its row
+    /// around Ray Reconstruction's on an RTX card where cmac plays, on no other;
+    /// both on by default (the click since the CMAC profile has all of it, 2026-12-23), and
+    /// nothing of their own typed; the row greyed with a reason until Ray Reconstruction
+    /// is usable and on.
+    #[test]
+    fn beer_rrs_rows_stand_around_ray_reconstruction() {
+        let (once, rr, row) = (Id::Mine(Mine::BeerRr), Id::Ini("ray_reconstruction"), Id::Key(BEER));
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            for cmac in [false, true] {
+                let ids: Vec<Id> = entries(&c, cmac).iter().map(|e| e.id).collect();
+                if maker == Maker::NvidiaRtx && cmac {
+                    let at = ids.iter().position(|e| *e == rr).expect("Ray Reconstruction's row");
+                    assert_eq!((ids[at - 1], ids[at + 1]), (once, row));
+                } else {
+                    assert!(!ids.contains(&once) && !ids.contains(&row), "{maker:?}, cmac {cmac}");
+                }
+            }
+        }
+        let c = Choices::default().for_maker(Maker::NvidiaRtx);
+        let d = defaults(&c);
+        for id in [once, row] {
+            let usual = usize::from(id == once);
+            assert_eq!((options(id, &c).1, default_of(id, &d)), (usual, usual), "{id:?}");
+            let (first, then) = if id == once { ("launcher.value.off", "launcher.value.on") } else { ("launcher.value.on", "launcher.value.off") };
+            assert_eq!(options(id, &c).0, vec![t(first), t(then)]);
+            for text in [label(id), help(id)] {
+                assert!(!text.is_empty() && !text.starts_with("launcher.") && !text.starts_with("look."), "{text}");
+            }
+            assert!(help(id).chars().count() <= 130, "{}", help(id));
+        }
+        assert!(!c.extra.contains(BEER) && !d.extra.contains(BEER));
+        RR_THERE.set(Some(true));
+        // Reset on the one click alone gives the profile's own back.
+        let mut again = c.clone();
+        set(once, 0, &mut again);
+        assert_eq!(options(once, &again).1, 0);
+        set(once, default_of(once, &d), &mut again);
+        assert!(more_better::beer_on(&again), "{}", again.extra);
+        // Why each is greyed, one thing after the other.
+        let mut off = Choices { fsr: 1, ray_tracing: true, rt_level: 2, dlss: true, ..c.clone() };
+        more_better::set_ray_reconstruction_whole(&mut off, false);
+        for (c, missing) in [
+            (Choices { maker: Maker::Other, ..off.clone() }, "launcher.rr.needs_rtx"),
+            (Choices { fsr: 0, ..off.clone() }, "launcher.rr.needs_dlss"),
+            (Choices { ray_tracing: false, ..off.clone() }, "launcher.rr.needs_rt"),
+            (off.clone(), "launcher.beer_rr.needs_rr"),
+        ] {
+            assert_eq!(beer_rr_missing(&c), Some(t(missing)));
+            assert_eq!(why(row, &c).as_deref(), Some(t(missing)));
+        }
+        let mut on = off.clone();
+        set(rr, 1, &mut on);
+        assert_eq!(beer_rr_missing(&on), None);
+        assert_eq!(why(row, &on).as_deref(), Some(t("launcher.beer_rr.on")));
+        set(row, 1, &mut on);
+        assert!(on.extra.contains("CMAC_RR_RAW=0"), "{}", on.extra);
+        assert_eq!((options(row, &on).1, why(row, &on).as_deref()), (1, Some(t("launcher.beer_rr.off"))));
+        set(row, 0, &mut on);
+        assert!(!on.extra.contains(BEER), "{}", on.extra);
+        // Ray Reconstruction's own lines: On's with On, Off's with Off.
+        assert!(why(rr, &on).unwrap().contains("cleans up ray-traced"));
+        assert!(why(rr, &off).unwrap().contains("own denoisers"));
+        // The one click needs the card and the component alone.
+        assert_eq!(beer_rr_once_missing(&Choices { fsr: 0, ray_tracing: false, ..off.clone() }), None);
+        RR_THERE.set(Some(false));
+        assert_eq!(beer_rr_once_missing(&off), Some(t("launcher.rr.needs_component")));
+        assert_eq!(beer_rr_missing(&off), Some(t("launcher.rr.needs_component")));
+        let mut all = off.clone();
+        set(once, 1, &mut all);
+        assert_eq!((options(once, &all).1, beer_rr_once_missing(&all)), (1, None), "on: it can be turned off");
+        set(once, 0, &mut all);
+        assert_eq!(options(once, &all).1, 0);
+        assert_eq!((all.fsr, all.ray_tracing, all.extra.contains("CMAC_RR_RAW=0")), (off.fsr, off.ray_tracing, true));
+        RR_THERE.set(None);
+    }
+
+    /// "Game graphics" ends with LARP More Better's five where cmac plays, each
+    /// saying in a line what it sets, and has the four as before on Mudskipper's
+    /// engine.
+    #[test]
+    fn the_graphics_row_offers_more_betters_five_where_cmac_plays() {
+        let id = Id::Row(What::MediumGraphics);
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let (c, cmac) = with(maker);
+            let (names, at) = options(id, &c);
+            assert_eq!((names.len(), at), (if cmac { 9 } else { 4 }, 2), "{maker:?}");
+            if !cmac {
+                continue;
+            }
+            let mut said = Vec::new();
+            for n in 4..names.len() {
+                let mut changed = c.clone();
+                set(id, n, &mut changed);
+                assert_eq!(options(id, &changed).1, n);
+                assert!(names[n].ends_with("(More Better)"), "{}", names[n]);
+                let line = why(id, &changed).unwrap();
+                assert!(line.starts_with("More Better: ") && !said.contains(&line), "{line}");
+                said.push(line);
+                set(id, 2, &mut changed);
+                assert_eq!((changed.graphics, changed.fsr, changed.reflex), (2, c.fsr, c.reflex));
+            }
+        }
+    }
+
+    /// The achievements' three options (2026-12-22): rows of cmac's Game group, on no card where
+    /// Mudskipper plays (its engine shows no achievements). Not set is the engine's own: the
+    /// pop-up and its sound on, the progress notes off. Each is handed to the menu's own file as
+    /// F1 keeps it.
+    #[test]
+    fn the_achievements_rows_are_cmacs_and_as_the_engine_has_them() {
+        let rows = [("achievement_popup", 1), ("achievement_sound", 1), ("achievement_notes", 0)];
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, ..Choices::default() };
+            let ids = |cmac: bool| entries(&c, cmac).iter().filter(|e| matches!(e.id, Id::Start(k) if k.starts_with("achievement"))).map(|e| (e.id, e.group)).collect::<Vec<_>>();
+            assert!(ids(false).is_empty(), "{maker:?}: a row where Mudskipper plays");
+            assert_eq!(ids(true), rows.map(|(k, _)| (Id::Start(k), Group::Game)), "{maker:?}");
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        for (key, usual) in rows {
+            let id = Id::Start(key);
+            assert_eq!(options(id, &c), (vec![t("launcher.value.off").to_owned(), t("launcher.value.on").to_owned()], usual), "{key}");
+            assert_eq!(default_of(id, &defaults(&c)), usual, "{key}");
+            assert!(!label(id).starts_with("launcher.") && !help(id).starts_with("achievements.") && help(id).chars().count() <= 110, "{key}");
+            let mut changed = c.clone();
+            for n in [1 - usual, usual] {
+                set(id, n, &mut changed);
+                assert_eq!(options(id, &changed).1, n, "{key}");
+                assert_eq!(experimental::starts(&changed.extra), [(key, n.to_string())], "{key}");
+            }
+        }
+    }
+
+    /// The shader translator's row (2026-12-22, LARP More Better v0.8.1's): on RTX cards where
+    /// cmac plays and nowhere else; not set is Standard, nothing typed; its other value types
+    /// `CMAC_SHADER_TRANSLATOR=lmb081`, which Standard takes away again.
+    #[test]
+    fn the_shader_translators_row_is_for_rtx_cards_and_standard_until_chosen() {
+        let id = Id::Key("CMAC_SHADER_TRANSLATOR");
+        for (maker, cmac, there) in [(Maker::NvidiaRtx, true, 1), (Maker::NvidiaRtx, false, 0), (Maker::Other, true, 0), (Maker::Amd, false, 0)] {
+            let c = Choices { maker, ..Choices::default() };
+            assert_eq!(entries(&c, cmac).iter().filter(|e| e.id == id && e.group == Group::Advanced).count(), there, "{maker:?} {cmac}");
+        }
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        assert_eq!((options(id, &c).1, default_of(id, &defaults(&c))), (0, 0));
+        assert!(!c.extra.contains("CMAC_SHADER_TRANSLATOR"));
+        let mut changed = c.clone();
+        set(id, 1, &mut changed);
+        assert!(changed.extra.contains("CMAC_SHADER_TRANSLATOR=lmb081"), "{}", changed.extra);
+        set(id, 0, &mut changed);
+        assert!(!changed.extra.contains("CMAC_SHADER_TRANSLATOR"), "{}", changed.extra);
+        assert!(!label(id).starts_with("look.start."));
+    }
+
+    /// "Add to Steam" (2026-12-22, `launcher::steam`): a button in Launcher
+    /// just under the desktop shortcut, on every card and engine; named
+    /// from the catalog, found by "steam", with no value to change or reset.
+    #[test]
+    fn add_to_steam_stands_under_the_desktop_shortcut() {
+        let id = Id::Mine(Mine::Steam);
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let (c, cmac) = with(maker);
+            let all = entries(&c, cmac);
+            let launcher: Vec<Id> = all.iter().filter(|e| e.group == Group::Launcher).map(|e| e.id).collect();
+            let at = launcher.iter().position(|e| *e == id).unwrap_or_else(|| panic!("{maker:?}: no row"));
+            assert_eq!(launcher[at - 1], Id::Mine(Mine::Shortcut), "{maker:?}");
+            assert!(all.iter().filter(|e| matches(&haystack(e, &c), &terms("steam"))).any(|e| e.id == id), "{maker:?}: not found by its name");
+            assert!(matches!(kind(id), Kind::Button) && !has_value(id) && options(id, &c) == (Vec::<String>::new(), 0), "{maker:?}");
+        }
+        assert_eq!((label(id), help(id)), ("Steam library", "Adds Mudskipper to your Steam library as a non-Steam game."));
+    }
+
+    /// "Your colour" and "Interface size" (2026-12-22, `comfort`): under the
+    /// theme in Launcher on every card and engine; the size steps through
+    /// Automatic and the five sizes and stands on Automatic, the colour is a
+    /// button with no value; both are named from the catalog.
+    #[test]
+    fn the_colour_and_the_size_stand_under_the_theme() {
+        use mudskipper_core::i18n::english;
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let (c, cmac) = with(maker);
+            let launcher: Vec<Id> = entries(&c, cmac).iter().filter(|e| e.group == Group::Launcher).map(|e| e.id).collect();
+            assert_eq!(launcher[..3], [Id::Mine(Mine::Skin), Id::Mine(Mine::Colour), Id::Mine(Mine::Size)], "{maker:?}");
+            let (sizes, chosen) = options(Id::Mine(Mine::Size), &c);
+            assert_eq!((sizes.len(), chosen), (launcher::comfort::SIZES.len(), 0), "{maker:?}");
+            assert!(matches!(kind(Id::Mine(Mine::Size)), Kind::Step) && has_value(Id::Mine(Mine::Size)));
+            assert!(matches!(kind(Id::Mine(Mine::Colour)), Kind::Button) && !has_value(Id::Mine(Mine::Colour)) && options(Id::Mine(Mine::Colour), &c).0.is_empty());
+        }
+        assert_eq!(english("launcher.size.label"), Some("Interface size"));
+        assert_eq!(english("launcher.colour.label"), Some("Your colour"));
+        for key in ["launcher.size.help", "launcher.colour.help"] {
+            assert!(english(key).is_some_and(|help| help.chars().count() <= 110), "{key}");
+        }
+        for key in ["launcher.size.auto", "launcher.size.percent", "launcher.colour.button", "launcher.colour.ask", "launcher.colour.bad"] {
+            assert!(english(key).is_some(), "{key}");
+        }
+    }
+
+    /// "Earlier version" (2026-12-22, `update::history`): a button, the last
+    /// of Launcher, on every card and engine where the launcher updates
+    /// itself; named from the catalog, found by "version" and by "update",
+    /// with no value to change or reset.
+    #[test]
+    fn an_earlier_version_is_the_last_of_launcher() {
+        use mudskipper_core::i18n::english;
+        let id = Id::Mine(Mine::Earlier);
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let (c, cmac) = with(maker);
+            let all = entries(&c, cmac);
+            let launcher: Vec<Id> = all.iter().filter(|e| e.group == Group::Launcher).map(|e| e.id).collect();
+            assert_eq!(launcher.last() == Some(&id), launcher::update::LIVE, "{maker:?}");
+            assert_eq!(launcher.iter().filter(|e| **e == id).count(), usize::from(launcher::update::LIVE), "{maker:?}");
+            assert!(matches!(kind(id), Kind::Button) && !has_value(id) && options(id, &c) == (Vec::<String>::new(), 0), "{maker:?}");
+        }
+        let (name, about) = (english("launcher.update.earlier.label").unwrap(), english("launcher.update.earlier.help").unwrap());
+        assert_eq!(name, "Earlier version");
+        assert!(about.contains("update") && about.contains("saves") && about.chars().count() <= 110, "{about}");
+        for key in ["button", "looking", "none", "failed", "listed", "waits"] {
+            assert!(english(&format!("launcher.update.earlier.{key}")).is_some(), "{key}");
+        }
+    }
 }
 
 /// Where an F1 row the launcher has no value for stands: what cmac's settings file
@@ -947,4 +1832,15 @@ fn ini_shown(key: &str) -> usize {
     }
     // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
     super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
+}
+
+/// The same for a start option that is on or off (2026-12-22): what the menu's own file holds,
+/// else the engine's usual.
+fn start_shown(key: &str) -> usize {
+    let held = if cfg!(test) { None } else { super::super::super::cmac::menu_start(key) };
+    match held.as_deref() {
+        Some("0") => 0,
+        Some("1") => 1,
+        _ => experimental::start_usual(key).map_or(0, usize::from),
+    }
 }

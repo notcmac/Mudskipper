@@ -39,6 +39,10 @@ use std::time::{Duration, Instant};
 use super::{PipelineKey, Shader};
 use super::host::{GraphicsState, HostPipeline};
 
+// The pipelines the memory guard kept back at the start, made later
+// (2026-12-22).
+mod resume;
+
 /// Sentinel for [`Pending::dropped_frame`] when no budgeted wait has missed yet.
 const NO_DROPPED_FRAME: u64 = u64::MAX;
 
@@ -287,6 +291,13 @@ impl Pending {
         // pipelines that draws asked for in earlier runs (`drawn-pipelines.txt`)
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
+        // 2026-12-22, vodka v0.8.1's re-check at each admission near the floor
+        // ([`admissions_until_sample`]): before the world shows, one the guard
+        // stands over has it sampled again when its count is spent, so a pause
+        // ends at the memory's return and not 64 kept builds or 30 s later.
+        if !compute && before_world() && resume::wanted(self) {
+            guard_admission(&GUARD_ADMISSIONS_LEFT, refresh_drawn_commit_guard);
+        }
         let keep_drawn = !compute && keep_drawn_pipeline(self.key);
         // Loading draw history for the first time can publish a commit pause.
         let commit_low = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
@@ -418,6 +429,8 @@ impl Pending {
             if let Some(p) = made.as_ref() {
                 super::prebind::record(p);
                 index_pipeline_name(&p.name);
+                // (`CMAC_INLINE_GRAPHICS_BIND=1`: its inline sibling, before the world or never; 2026-12-22.)
+                super::inline_v2::graphics_made(p, self.key, &self.shaders, self.graphics.as_ref());
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -672,10 +685,98 @@ const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
 const DRAWN_RESUME_COMMIT_HEADROOM_BYTES: u64 = 6 << 30;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
+/// The progress thread's pace before the world shows (2026-12-22): a pause of
+/// the guard ends within a second of the memory's return, not up to 30 s after
+/// (in the owner's last run the guard resumed 8.7 s before the render phases
+/// were built, with some 3,266 pipelines still to make).
+const COMMIT_SAMPLE_INTERVAL_START: Duration = Duration::from_secs(1);
+
+/// How often the progress thread samples for the guard: every second before
+/// the world shows (the start pass, the menu, the fence), every 30 s in play,
+/// as before.
+fn commit_sample_interval(before_world: bool) -> Duration {
+    if before_world { COMMIT_SAMPLE_INTERVAL_START } else { COMMIT_SAMPLE_INTERVAL }
+}
+
+#[cfg(test)]
+#[test]
+fn the_guard_is_sampled_each_second_before_the_world_and_every_30_s_in_play() {
+    assert_eq!(commit_sample_interval(true), Duration::from_secs(1));
+    assert_eq!(commit_sample_interval(false), COMMIT_SAMPLE_INTERVAL);
+    assert_eq!(COMMIT_SAMPLE_INTERVAL, Duration::from_secs(30));
+    // The phases ([`before_world_for`]): the start pass, the menu after it, the
+    // fence; not once the render phases are built.
+    assert!(before_world_for(false, false, true, true), "the start pass");
+    assert!(before_world_for(false, false, true, false), "the menu and the world's load");
+    assert!(before_world_for(true, false, true, false), "the fence");
+    assert!(!before_world_for(false, true, true, false), "play");
+    assert!(before_world_for(true, true, true, false), "a later build of the render phases");
+    assert!(before_world_for(false, false, false, true), "no fence placed: the start pass");
+    assert!(!before_world_for(false, false, false, false), "no fence placed: play from the hold's end");
+}
 
 static GUARDED_BUILDS: AtomicU64 = AtomicU64::new(0);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
+/// The guard is paused for want of free memory alone, the commit headroom at
+/// its resume line or above: what a trim of the driver's cache views can cure
+/// ([`Queue::hold`]). Set with [`DRAWN_COMMIT_LOW`].
+static DRAWN_LOW_FOR_RAM: AtomicBool = AtomicBool::new(false);
+/// Admissions the guard stands over that pass before it is sampled again
+/// ([`guard_admission`]).
+static GUARD_ADMISSIONS_LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// How many admissions pass before the next sample, after a reading that left
+/// the guard `paused` or not: 63 while it is paused (it only polls for the
+/// memory's return), 31 with both readings at their resume lines or above, and
+/// none near the floor: every admission is checked there. From vodka v0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/pipeline/make.rs`
+/// `RetentionChecks::allows`, lines 180-208), ported 2026-12-22 with this
+/// tree's two floors (commit 4 and 6 GiB, free memory 2 and 2.5 GiB) in place
+/// of its one over the tighter of the two.
+fn admissions_until_sample(paused: bool, headroom_bytes: u64, physical: Option<u64>) -> u64 {
+    if paused {
+        63
+    } else if headroom_bytes >= DRAWN_RESUME_COMMIT_HEADROOM_BYTES
+        && physical.is_none_or(|n| n >= DRAWN_PHYS_RESUME_BYTES)
+    {
+        31
+    } else {
+        0
+    }
+}
+
+/// One admission the guard stands over: `refresh` (a sample) when the count
+/// [`admissions_until_sample`] left is spent. Before the world shows only
+/// ([`Pending::make`]): in play the guard keeps the pace it had.
+fn guard_admission(left: &AtomicU64, refresh: impl FnOnce()) {
+    if left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_err() {
+        refresh();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn near_the_floor_every_admission_is_checked() {
+    const GIB: u64 = 1 << 30;
+    // vodka v0.8.1's `RetentionChecks::allows`.
+    assert_eq!(admissions_until_sample(true, 41 * GIB, Some(257 << 20)), 63, "paused: polls for recovery");
+    assert_eq!(admissions_until_sample(false, 41 * GIB, Some(8 * GIB)), 31);
+    assert_eq!(admissions_until_sample(false, 41 * GIB, None), 31, "a reading not given is not low");
+    assert_eq!(admissions_until_sample(false, 41 * GIB, Some(2 * GIB + GIB / 4)), 0, "between floor and resume line");
+    assert_eq!(admissions_until_sample(false, 5 * GIB, Some(8 * GIB)), 0, "the commit near its floor");
+    let left = AtomicU64::new(2);
+    let mut samples = 0;
+    for _ in 0..3 {
+        guard_admission(&left, || samples += 1);
+    }
+    assert_eq!(samples, 1, "two pass, the third samples");
+    // Near the floor (none left) each one samples.
+    for _ in 0..3 {
+        guard_admission(&left, || samples += 1);
+    }
+    assert_eq!(samples, 4);
+}
 
 fn parse_keep_drawn_pipelines(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
@@ -779,6 +880,16 @@ fn drawn_retention_pauses_under_vodkas_physical_floor_too() {
     assert!(!drawn_paused(false, 36 * GIB, None));
 }
 
+/// Whether the guard, `paused` after a reading (`was` before it), is paused
+/// for want of free memory alone: the commit headroom would not pause it
+/// ([`drawn_commit_paused`]). Then the driver's cache views taken out of the
+/// working set end the pause; under a commit pause no trim helps (vodka
+/// v0.8.1's `preload_delay` never waits "for commit pressure to be relieved by
+/// a trim"). 2026-12-22.
+fn paused_for_ram(was: bool, paused: bool, headroom_bytes: u64) -> bool {
+    paused && !drawn_commit_paused(was, headroom_bytes)
+}
+
 /// Serializes [`refresh_drawn_commit_guard`].
 static GUARD_REFRESH: Mutex<()> = Mutex::new(());
 
@@ -787,6 +898,9 @@ static GUARD_REFRESH: Mutex<()> = Mutex::new(());
 fn apply_drawn_commit_guard(commit: &SystemCommit, physical: Option<u64>) {
     let was = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
     let paused = drawn_paused(was, commit.headroom(), physical);
+    // (2026-12-22: when the next admission samples, and whether a trim can end the pause.)
+    GUARD_ADMISSIONS_LEFT.store(admissions_until_sample(paused, commit.headroom(), physical), Ordering::Relaxed);
+    DRAWN_LOW_FOR_RAM.store(paused_for_ram(was, paused, commit.headroom()), Ordering::Relaxed);
     if paused == was {
         return;
     }
@@ -1455,7 +1569,7 @@ fn wait_for_critical_memory() {
     loop {
         // (Both read at every look while it waits, so it goes on only once both are back.)
         left = headroom();
-        if !(waits_critical(1, free, left, true) && bulk_building()) {
+        if !(waits_critical(1, free, left, true) && memory_waits_hold()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1555,7 +1669,8 @@ fn wait_for_commit_headroom(worker: usize) {
     // 2026-12-11: and only while the bulk is made: once the hold and the render phases are over, a waiting
     // worker goes on at once instead of sleeping on a low figure for the rest of the run (vodka 79a6612, its
     // PR #209 by Ioneelll: "exiting cleanly once bulk startup finishes").
-    while (waits_for_commit(worker, commit.headroom(), true) || waits_for_phys(worker, free, true)) && bulk_building() {
+    // (2026-12-22: and for the whole of the launcher's preparation, [`memory_waits_hold`].)
+    while (waits_for_commit(worker, commit.headroom(), true) || waits_for_phys(worker, free, true)) && memory_waits_hold() {
         std::thread::sleep(Duration::from_millis(100));
         match SystemCommit::sample() {
             Some(next) => commit = next,
@@ -2324,6 +2439,9 @@ pub(crate) fn frame_presented(interval: Duration) {
     // The pace of the listed pipelines made in play (`CMAC_PLAY_COMPILE`,
     // S2.3, 2026-12-07; nothing unless on).
     super::play_compile::frame(interval);
+    // A slow frame holds back the pipelines made later (`resume`, 2026-12-22;
+    // one load unless the memory guard kept some back).
+    resume::frame(interval);
     static LAST: Mutex<[u64; 6]> = Mutex::new([0; 6]);
     static SAID: AtomicU64 = AtomicU64::new(0);
     let now = [
@@ -2428,7 +2546,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let here = claim(p);
+    let here = makes_here_now() && claim(p);
     if here {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
@@ -2705,6 +2823,44 @@ fn bump(p: &Arc<Pending>) {
 /// Takes `p` from the queue for the calling thread to make, if it is queued
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
+/// Whether the title's own thread may make a pipeline itself ([`claim`],
+/// [`make_here`]), with a warm-map of the driver's cache begun and not ended
+/// or not (`warm_pending`, `crate::drivercache::warm_pending`).
+///
+/// From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+/// `crates/larp-gpu/src/pipeline/make.rs:1197-1198`): `(startup ||
+/// !drivercache::adaptive() || drivercache::warm_mapped()) && claim(p)`, the
+/// game's own thread makes a pipeline itself only at startup or once the
+/// driver's cache is warm-mapped. Ported 2026-12-22 as far as it fits here:
+/// the one state it is needed for is a warm-map that ran into its time limit,
+/// the driver still walking a cache file when the world shows. A pipeline made
+/// on the title's thread then would stand in the driver for the rest of that
+/// walk; left to a worker, the draw waits for it as for any pipeline a worker
+/// makes, with `CMAC_PIPELINE_WAIT_MOST_S` as its bound. In every other state
+/// (no warm-map, one that ended, one that failed) the title's thread makes it
+/// as before: vodka also keeps its thread off while no view of 1 GiB is
+/// mapped, which here would send every first use on a PC with a small cache
+/// through a worker for nothing measured.
+fn makes_here(warm_pending: bool, before_world: impl FnOnce() -> bool) -> bool {
+    !warm_pending || before_world()
+}
+
+/// [`makes_here`] now.
+fn makes_here_now() -> bool {
+    makes_here(crate::drivercache::warm_pending(), before_world)
+}
+
+#[cfg(test)]
+#[test]
+fn the_titles_thread_leaves_pipelines_to_a_worker_while_the_drivers_cache_is_being_mapped() {
+    // No warm-map, one that ended or one that failed: as before, whatever the phase.
+    assert!(makes_here(false, || panic!("not asked")));
+    // The probe ran into its limit: at the start the title's thread still makes them
+    // (vodka's `startup`), in play it does not until the probe's thread ends.
+    assert!(makes_here(true, || true));
+    assert!(!makes_here(true, || false));
+}
+
 fn claim(p: &Pending) -> bool {
     let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let state = p.queue_state.load(Ordering::Relaxed);
@@ -2726,6 +2882,8 @@ fn claim(p: &Pending) -> bool {
 /// Its creation is counted towards the in-play split
 /// ([`super::blobs::in_play`]).
 fn make_here(p: &Pending) {
+    // 2026-12-22: not at a translator's highest step (vodka v0.9.0).
+    let _compile = crate::list::inline_compile();
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
     let began = Instant::now();
     // (A panic in it kept as not made, not unwound into the title's call:
@@ -2807,7 +2965,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
     }
     let started = Instant::now();
     // Rev 5, 2026-12-15. Count only the extra lasting wait here.
-    let here = !p.computes() && claim(p);
+    let here = !p.computes() && makes_here_now() && claim(p);
     if here {
         make_here(p);
     } else {
@@ -3238,6 +3396,11 @@ pub(crate) fn render_phases_hooked() {
     PHASES_HOOKED.store(true, Ordering::Relaxed);
 }
 
+/// Whether [`wait_until_all_made`] is called in this run.
+pub(crate) fn render_phases_are_hooked() -> bool {
+    PHASES_HOOKED.load(Ordering::Relaxed)
+}
+
 /// The title began building its render phases (the world's load) while the startup compile was still
 /// under way: possible since the menu gets its input then ([`holding_input`], vodka b419376). Ours, on
 /// top of vodka's change (2026-12-12): the world-load window ([`in_world_load`]) then opens here, not
@@ -3418,6 +3581,7 @@ fn listed() {
             peak_working_mib = peak_working >> 20,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
+        LISTED_NOT_QUEUED.store(deferred + without_shader, Ordering::Release);
         // 2026-12-15: publish the final enqueue before permitting the writer fence.
         LISTED_QUEUED.store(true, Ordering::Release);
     });
@@ -3458,6 +3622,12 @@ fn parse_quad_prewarm(value: Option<&str>) -> bool {
 /// Quad mask variants queued with their pipeline's creation before the
 /// render phases (`CMAC_QUAD_PREWARM`).
 static QUAD_AT_CREATION: AtomicU64 = AtomicU64::new(0);
+
+/// The listed pipelines [`listed`] did not queue in this run: those a
+/// `balanced` preparation leaves for later and those without a stored shader.
+/// A clean-up asked for (`crate::cache_gc`) stands back while there are any:
+/// this run's manifest does not name them (the review of 2026-12-22).
+static LISTED_NOT_QUEUED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether [`listed`] has queued all it had.
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
@@ -3664,7 +3834,7 @@ fn notice_due(held: bool, pressed_ms: u64, now_ms: u64) -> bool {
 static PHASES_DONE: AtomicBool = AtomicBool::new(false);
 
 // 2026-12-17. A run stopped at the menu cannot supply a zero-miss drive.
-pub(super) fn entered_world() -> bool {
+pub(crate) fn entered_world() -> bool {
     PHASES_DONE.load(Ordering::Acquire)
 }
 
@@ -3697,8 +3867,59 @@ pub fn wait_until_all_made() {
     while WAITING.load(Ordering::Relaxed).saturating_sub(LISTED_LEFT.load(Ordering::Relaxed)) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
+    // 2026-12-22, the stutter at the start of play: the pipelines the memory
+    // guard kept back are made here too, before the world shows ([`resume::fence`]):
+    // at the first build only (a later one comes with the title in play), the
+    // title's watchdog fed as above, and for `CMAC_KEPT_BACK_WAIT_S` at most
+    // ([`kept_back_wait`]).
+    if !PHASES_DONE.load(Ordering::Relaxed) {
+        // The driver maps what it has not mapped of its shader cache now, not
+        // in play (`crate::drivercache::warm_at_startup`; vodka v0.8.1 calls
+        // its own at this place, `pipeline/make.rs:2182-2203`). Before the wait
+        // below: the driver's walk of a cache file takes the free memory that
+        // wait needs, and the trimmer gives it back after. Once a run, before
+        // the world shows, never in play.
+        crate::drivercache::warm_at_startup();
+        // Ray Reconstruction's own pass, asked for when the title made its
+        // upscaler's context, is waited for here: the first frame of the world
+        // found it still being made (2026-12-22, `crate::rr`).
+        crate::rr::prepare_before_world(GUIDES_WAIT);
+        // More Better's own camera warp (`crate::framewarp::native`, 2026-12-22).
+        crate::framewarp::native::prepare_before_world();
+        let limit = kept_back_wait();
+        let guard_paused_before = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+        let fence = resume::fence(limit);
+        tracing::info!(
+            kept_back = fence.kept_back,
+            made_before_the_fence = fence.made_before,
+            waited_for = fence.waited_for,
+            made_at_the_fence = fence.made,
+            refused = fence.refused,
+            left = fence.left,
+            why = fence.why,
+            waited_ms = fence.waited.as_millis() as u64,
+            limit_s = limit.as_secs(),
+            guard_paused_before,
+            guard_paused = DRAWN_COMMIT_LOW.load(Ordering::Relaxed),
+            free_physical_mib = ?avail_phys_bytes().map(|n| n >> 20),
+            "pipelines kept back: the render phases' fence waited for the ones the memory guard kept back \
+             (what is left is made at its first draw; CMAC_KEPT_BACK_WAIT_S)"
+        );
+        // Beer RR's passes and sibling pipelines, all of them or a stock run (`crate::rrraw::state`, 2026-12-22): one
+        // load of a flag without it.
+        crate::rrraw::state::close_preparation();
+        // The inline siblings (`CMAC_INLINE_COMPUTE_V2`): none is begun from here on, and nothing is waited for.
+        super::inline_v2::close_preparation();
+    }
     AT_PHASES.store(false, Ordering::Relaxed);
     sync_driver_compiler_priority(false);
+    // The driver's background work (`CMAC_D3D12_BG_MODE`), with every pipeline
+    // of the start made and the world not shown yet: once a run (vodka v0.9.0
+    // 15449c1 calls it at this place; 2026-12-22).
+    // (At the merge of 2026-12-22 two ports of the same switch met here, two lines apart: the small safety
+    // changes' `driverwork` and the engine fixes' `bgmode`, each setting the mode once. `driverwork` is the
+    // one kept: it takes every word the other took and `off` besides, in either case.)
+    crate::driverwork::before_the_world();
     PHASES_DONE.store(true, Ordering::Release);
     // Rev 6, 2026-12-15. Check real reuse by the end of the load, before play.
     super::host::states::report();
@@ -3719,6 +3940,45 @@ pub fn wait_until_all_made() {
             "pipelines (CMAC_KEEP_WORLD_LOAD): the world's load is over"
         );
     }
+}
+
+/// The most the render phases' fence waits for the pass that makes Ray
+/// Reconstruction's guides (`crate::rr::prepare_before_world`). It took a
+/// tenth of a second in the owner's run; past this the title goes on.
+const GUIDES_WAIT: Duration = Duration::from_secs(20);
+
+/// The most the render phases' fence waits for the pipelines the memory guard
+/// kept back, in seconds (2026-12-22). The basis: some 3,300 of them in the
+/// owner's runs, each loaded from its blob. Loaded so by the eight workers the
+/// launcher's pass took 4,118 in 4.6 s (1.1 ms each) and the world's first frame
+/// 336 in about a second (3 ms each, one thread), so the making is 4 to 10 s
+/// with the memory there. The rest of the minute is for the memory itself: the
+/// fence may come while the guard is still paused, and in those runs the pause
+/// lasted 16 to 30 s from its start with the trimmer at the pace it had. Past
+/// it the title goes on as before this change, so a start cannot hang on it.
+const KEPT_BACK_WAIT_S: u64 = 60;
+
+/// `CMAC_KEPT_BACK_WAIT_S`: seconds the fence waits at most
+/// ([`KEPT_BACK_WAIT_S`] unset or unreadable; `0`: no wait, as before
+/// 2026-12-22; ten minutes at most). Read once.
+fn kept_back_wait() -> Duration {
+    static WAIT: OnceLock<Duration> = OnceLock::new();
+    *WAIT.get_or_init(|| kept_back_wait_for(std::env::var("CMAC_KEPT_BACK_WAIT_S").ok().as_deref()))
+}
+
+/// [`kept_back_wait`] for a value.
+fn kept_back_wait_for(value: Option<&str>) -> Duration {
+    Duration::from_secs(value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(KEPT_BACK_WAIT_S).min(600))
+}
+
+#[cfg(test)]
+#[test]
+fn the_fences_wait_for_the_kept_back_ones_is_a_minute_unless_set() {
+    assert_eq!(kept_back_wait_for(None), Duration::from_secs(60));
+    assert_eq!(kept_back_wait_for(Some(" 20 ")), Duration::from_secs(20));
+    assert_eq!(kept_back_wait_for(Some("0")), Duration::ZERO, "off: the title goes on at once, as before");
+    assert_eq!(kept_back_wait_for(Some("soon")), Duration::from_secs(60));
+    assert_eq!(kept_back_wait_for(Some("86400")), Duration::from_secs(600), "never a start that hangs");
 }
 
 /// Pipelines made of those ever queued (by workers and by title threads).
@@ -3867,7 +4127,7 @@ fn progress() {
             std::thread::sleep(Duration::from_millis(250));
             let paused = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
             if commit_sample_wanted(keep_graphics_pipelines(), keep_drawn_pipelines_enabled(), paused)
-                && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
+                && last_commit_sample.elapsed() >= commit_sample_interval(before_world())
             {
                 last_commit_sample = Instant::now();
                 let _one = GUARD_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
@@ -3935,7 +4195,7 @@ fn progress() {
                     // The driver's compiler below normal from now on
                     // (`CMAC_THROTTLE_NV_COMPILER=1`; vodka abd2817, 2026-12-10).
                     sync_driver_compiler_priority(false);
-                    let (shader_cache_hits, shader_cache_misses) = crate::shader_cache::counts();
+                    let (shader_cache_hits, shader_cache_misses) = crate::lmb081::counts();
                     // The `_s` times are thread-seconds summed over every
                     // thread since the start, as in the "host pipelines: all
                     // made" line: they run past the wall time with workers
@@ -4276,7 +4536,7 @@ fn wait(p: &Pending, frame: u64) {
         // one made here can take longer, and the frame's budget is spent then.)
         // Rev 5, 2026-12-15. No timed event when the wait budget ran out.
         let started = crate::rev5::trace().then(Instant::now);
-        let here = !p.computes() && claim(p);
+        let here = !p.computes() && makes_here_now() && claim(p);
         if here {
             make_here(p);
         } else {
@@ -4335,6 +4595,31 @@ struct Queue {
     /// Of those, the ones the first pipeline is still being made with, and
     /// by which worker: until that worker pops again ([`Queue::done`]).
     compiling: Vec<(usize, usize)>,
+    /// Queued graphics pipelines the memory guard stands over, set aside while
+    /// it is paused for want of free memory ([`Queue::hold`], 2026-12-22):
+    /// still `QUEUED`, so a draw that asks moves one among those asked for as
+    /// it would any other.
+    held: VecDeque<Arc<Pending>>,
+    /// When the wait for the held ones ends, once it has begun
+    /// ([`Queue::hold`]; vodka v0.8.1's `preload_deadline`): never begun twice.
+    hold_until: Option<Instant>,
+}
+
+/// How long the workers wait for the memory's return once only the pipelines
+/// set aside are left ([`Queue::hold`]): vodka v0.8.1's 2.5 s ("two 1 s samples
+/// on the cache worker plus a short allowance for the first mapped pages").
+const DRAWN_HOLD: Duration = Duration::from_millis(2500);
+
+/// What the workers do about the queued pipelines the guard stands over
+/// ([`Queue::hold`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// Nothing: they are taken like the rest, those set aside first.
+    Off,
+    /// They are set aside and stay queued; the others are made meanwhile.
+    Aside,
+    /// Only they are left: the workers wait this long and look again.
+    Wait(Duration),
 }
 
 impl Queue {
@@ -4346,7 +4631,72 @@ impl Queue {
             listed: VecDeque::new(),
             started: BTreeSet::new(),
             compiling: Vec::new(),
+            held: VecDeque::new(),
+            hold_until: None,
         }
+    }
+
+    /// What to do about the queued pipelines the guard stands over, at `now`,
+    /// the guard paused for want of free memory alone or not (`paused_for_ram`,
+    /// [`DRAWN_LOW_FOR_RAM`], asked only in the start pass and at the fence
+    /// with the driver cache's trimmer running).
+    ///
+    /// From vodka v0.8.1 (skuza-oss/vodka, GPL-3.0-or-later,
+    /// `crates/larp-gpu/src/pipeline/make.rs` `preload_delay`, lines 2804-2847,
+    /// used in its `next`, 3177-3188), ported 2026-12-22: "A transient DXCache
+    /// mapping can consume the entire preload lane in skipped blob hits before a
+    /// trim frees RAM. Leave unrequested work in QUEUED so it can still be
+    /// promoted. Never delay a draw or a compute job, or wait for commit
+    /// pressure to be relieved by a trim." Its drawn preloads have a lane of
+    /// their own, so it stops every worker for its 2.5 s the moment the memory
+    /// is short. Here they stand in one queue with some 80,000 others, and the
+    /// driver's view takes longer to take out than that (53 to 68 s in the
+    /// owner's runs, at the pace it had): so while the guard is paused they are
+    /// set aside and the others made ([`Hold::Aside`]), and only once nothing
+    /// else is left do the workers wait, its 2.5 s, once a run ("an expired
+    /// deadline stays expired"). The guard resumed, or the wait over, they are
+    /// taken like the rest: kept, or passed over as before this change and made
+    /// later ([`resume`]).
+    fn hold(&mut self, now: Instant, paused_for_ram: bool) -> Hold {
+        if !paused_for_ram || self.hold_until.is_some_and(|end| now >= end) {
+            return Hold::Off;
+        }
+        // Match pop's treatment of asked-for and title-claimed entries (vodka's
+        // words): a stale entry neither starts the wait nor puts it off.
+        while self.requested.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != REQUESTED) {
+            self.requested.pop_front();
+        }
+        for lane in [&mut self.compute_queued, &mut self.queued] {
+            while lane.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
+                lane.pop_front();
+            }
+        }
+        if !self.requested.is_empty() || !self.compute_queued.is_empty() || !self.queued.is_empty() {
+            return Hold::Aside;
+        }
+        self.held.retain(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED);
+        if self.held.is_empty() {
+            return Hold::Off;
+        }
+        let held = self.held.len();
+        let end = *self.hold_until.get_or_insert_with(|| {
+            tracing::info!(
+                held,
+                wait_ms = DRAWN_HOLD.as_millis() as u64,
+                "pipelines: the ones the memory guard stands over stay queued while the driver's cache is taken out \
+                 of the working set (vodka's `preload_delay`; once a run)"
+            );
+            now + DRAWN_HOLD
+        });
+        Hold::Wait(end.saturating_duration_since(now).min(Duration::from_millis(100)))
+    }
+
+    /// [`Queue::pop`] under [`Hold::Aside`]: a queued graphics pipeline `aside`
+    /// names is set aside ([`Queue::held`]) and the next one taken; none of
+    /// those set aside is taken. One asked for, a compute pipeline and the
+    /// paced list go as in [`Queue::pop`].
+    fn pop_aside(&mut self, worker: usize, listed_now: bool, aside: impl Fn(&Pending) -> bool) -> Option<Arc<Pending>> {
+        self.pop_with(worker, listed_now, Some(&aside))
     }
 
     /// Worker `worker` made what it popped last (or leaves).
@@ -4383,6 +4733,11 @@ impl Queue {
     /// list only where `listed_now` (`super::play_compile::may_take`,
     /// 2026-12-07, kept in the R5-3 merge and in the one of 2026-12-09).
     fn pop(&mut self, worker: usize, listed_now: bool) -> Option<Arc<Pending>> {
+        self.pop_with(worker, listed_now, None)
+    }
+
+    /// [`Queue::pop`], or [`Queue::pop_aside`] with `aside`.
+    fn pop_with(&mut self, worker: usize, listed_now: bool, aside: Option<&dyn Fn(&Pending) -> bool>) -> Option<Arc<Pending>> {
         self.done(worker);
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
@@ -4393,10 +4748,23 @@ impl Queue {
                 std::iter::from_fn(|| self.compute_queued.pop_front())
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })
+            // Those a hold set aside, first again once it is over (2026-12-22).
+            .or_else(|| match aside {
+                Some(_) => None,
+                None => std::iter::from_fn(|| self.held.pop_front())
+                    .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED),
+            })
             // The graphics pipeline whose shaders no other worker is
             // compiling first (cmac's `pop_graphics`, #4434, merged
             // 2026-12-09); the paced list after all of them, as before.
-            .or_else(|| self.pop_graphics()) {
+            .or_else(|| loop {
+                let p = self.pop_graphics()?;
+                if aside.is_some_and(|aside| aside(&p)) {
+                    self.held.push_back(p);
+                } else {
+                    break Some(p);
+                }
+            }) {
             Some(p) => (p, false),
             None if listed_now => {
                 let p = std::iter::from_fn(|| self.listed.pop_front())
@@ -4526,7 +4894,26 @@ fn next(worker: usize) -> Arc<Pending> {
         let unbounded = unbounded_now();
         let take = in_world_take(worker, unbounded, if unbounded { None } else { in_world_caps() });
         let popped = match take {
-            Take::Any => queue.pop(worker, super::play_compile::may_take()),
+            // 2026-12-22, vodka v0.8.1's `preload_delay` ([`Queue::hold`]): in the
+            // start pass and at the fence, with the guard paused for want of the
+            // memory the driver cache's trimmer is taking back, the pipelines the
+            // guard stands over stay queued. Never one asked for or a compute one.
+            Take::Any => match queue.hold(Instant::now(), holds_now()) {
+                Hold::Off => queue.pop(worker, super::play_compile::may_take()),
+                Hold::Aside => match queue.pop_aside(worker, super::play_compile::may_take(), resume::wanted) {
+                    Some(p) => Some(p),
+                    // All that was left was set aside: the wait, or the hold is over.
+                    None => continue,
+                },
+                Hold::Wait(wait) => {
+                    queue.done(worker);
+                    // The guard's own reading may be a second old: read again, so
+                    // the wait ends with the memory's return.
+                    refresh_drawn_commit_guard();
+                    queue = AVAILABLE.wait_timeout(queue, wait).unwrap_or_else(|e| e.into_inner()).0;
+                    continue;
+                }
+            },
             Take::Requested => queue.pop_requested(worker),
             Take::Nothing => {
                 queue.done(worker);
@@ -4545,6 +4932,125 @@ fn next(worker: usize) -> Arc<Pending> {
             // 2026-12-07): looked at again in a tenth of a second.
             AVAILABLE.wait_timeout(queue, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0
         };
+    }
+}
+
+/// Whether [`Queue::hold`] may keep pipelines queued now: the guard paused for
+/// want of free memory alone, pipelines made in bulk (the start pass, the
+/// fence) and the driver cache's trimmer looking under pressure (vodka's
+/// `pressure_check_pending`): without it nothing would bring the memory back.
+fn holds_now() -> bool {
+    DRAWN_LOW_FOR_RAM.load(Ordering::Relaxed) && bulk_building() && crate::drivercache::pressure_trims()
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    fn of(name: &str) -> Arc<Pending> {
+        Arc::new(Pending::new(vec![Arc::new(Shader::for_test("vertex", name))], None))
+    }
+
+    fn compute(name: &str) -> Arc<Pending> {
+        Arc::new(Pending::new(vec![Arc::new(Shader::for_test("compute", name))], None))
+    }
+
+    /// 2026-12-22, vodka v0.8.1's `drawn_preloads_wait_once_and_promote_on_request`
+    /// in this queue: while the guard is paused for memory a drawn pipeline is
+    /// set aside and stays queued, the others are made, and a draw that asks for
+    /// it gets it at once.
+    #[test]
+    fn a_paused_guard_keeps_a_drawn_pipeline_queued_and_a_draw_still_gets_it() {
+        let now = Instant::now();
+        let mut queue = Queue::new();
+        let (drawn, other, asked) = (of("hold-drawn"), of("hold-other"), of("hold-asked"));
+        let guarded = |p: &Pending| std::ptr::eq(p, &*drawn) || std::ptr::eq(p, &*asked);
+        for p in [&drawn, &asked, &other] {
+            assert_eq!(queue.push(p, QUEUED, false), Some(true));
+        }
+        assert_eq!(queue.hold(now, false), Hold::Off, "the guard is not paused");
+        assert_eq!(queue.hold(now, true), Hold::Aside, "other work first");
+        let taken = queue.pop_aside(0, false, guarded).expect("the one the guard does not stand over");
+        assert!(Arc::ptr_eq(&taken, &other));
+        assert_eq!(drawn.queue_state.load(Ordering::Relaxed), QUEUED, "queued, not made and released");
+        assert_eq!(queue.held.len(), 2);
+        assert!(queue.pop_aside(1, false, guarded).is_none(), "none of those set aside is taken");
+        assert!(queue.hold_until.is_none(), "no wait yet");
+        // A draw asks for one: it is taken at once, wait or no wait.
+        assert_eq!(queue.push(&asked, REQUESTED, false), Some(false));
+        assert_eq!(queue.hold(now, true), Hold::Aside);
+        assert!(Arc::ptr_eq(&queue.pop_aside(1, false, guarded).expect("the one asked for"), &asked));
+        // Only the drawn one is left: the workers wait, a tenth of a second at a time.
+        assert_eq!(queue.hold(now, true), Hold::Wait(Duration::from_millis(100)));
+        assert_eq!(queue.held.len(), 1, "the entry of the one asked for is gone");
+        assert_eq!(queue.hold(now + DRAWN_HOLD - Duration::from_millis(40), true), Hold::Wait(Duration::from_millis(40)));
+        // The guard resumes: it is taken, and its maker keeps it (`Pending::make`).
+        assert_eq!(queue.hold(now + Duration::from_secs(1), false), Hold::Off);
+        let kept = queue.pop(2, false).expect("the drawn one, first");
+        assert!(Arc::ptr_eq(&kept, &drawn));
+        assert_eq!(kept.queue_state.load(Ordering::Relaxed), MAKING);
+        assert!(queue.pop(2, false).is_none());
+    }
+
+    /// The bounded wait ends at its limit and is never begun again (vodka's
+    /// `preload_grace_does_not_hold_compute_or_renew_on_another_dip`).
+    #[test]
+    fn the_wait_ends_at_its_limit_holds_no_compute_pipeline_and_is_not_renewed() {
+        let now = Instant::now();
+        let mut queue = Queue::new();
+        let (drawn, job) = (of("limit-drawn"), compute("limit-compute"));
+        let guarded = |p: &Pending| std::ptr::eq(p, &*drawn);
+        assert_eq!(queue.push(&drawn, QUEUED, false), Some(true));
+        assert_eq!(queue.push(&job, QUEUED, false), Some(true));
+        // A compute pipeline is never set aside or waited on.
+        assert_eq!(queue.hold(now, true), Hold::Aside);
+        assert!(Arc::ptr_eq(&queue.pop_aside(0, false, |_| true).expect("the compute one"), &job));
+        assert_eq!(queue.hold(now, true), Hold::Aside, "the drawn one is still in its lane");
+        assert!(queue.pop_aside(0, false, guarded).is_none());
+        assert_eq!(queue.hold(now, true), Hold::Wait(Duration::from_millis(100)));
+        let end = now + DRAWN_HOLD;
+        assert_eq!(queue.hold_until, Some(end));
+        assert_eq!(queue.hold(end - Duration::from_millis(1), true), Hold::Wait(Duration::from_millis(1)));
+        // At the limit the guard is still paused: it goes on as before this change.
+        assert_eq!(queue.hold(end, true), Hold::Off);
+        assert!(Arc::ptr_eq(&queue.pop(0, false).expect("taken, to be passed over and made later"), &drawn));
+        // Another dip later in the run: no second wait, nothing set aside.
+        let later = of("limit-later");
+        assert_eq!(queue.push(&later, QUEUED, false), Some(true));
+        assert_eq!(queue.hold(end + Duration::from_secs(30), true), Hold::Off);
+        assert_eq!(queue.hold_until, Some(end), "an expired deadline stays expired");
+    }
+
+    /// vodka's `stale_priority_entries_do_not_force_a_drawn_preload_through_the_floor`:
+    /// entries a title thread claimed neither start the wait nor put it off.
+    #[test]
+    fn stale_entries_neither_start_the_wait_nor_put_it_off() {
+        let now = Instant::now();
+        let mut queue = Queue::new();
+        let (drawn, claimed) = (of("stale-drawn"), of("stale-claimed"));
+        assert_eq!(queue.push(&claimed, REQUESTED, false), Some(true));
+        // Claimed by the title's thread ([`claim`]): its entry is stale.
+        claimed.queue_state.store(MAKING, Ordering::Relaxed);
+        assert_eq!(queue.hold(now, true), Hold::Off, "nothing is queued");
+        assert!(queue.hold_until.is_none());
+        assert_eq!(queue.push(&drawn, QUEUED, false), Some(true));
+        assert!(queue.pop_aside(0, false, |_| true).is_none());
+        assert_eq!(queue.hold(now, true), Hold::Wait(Duration::from_millis(100)));
+        // The one set aside is claimed meanwhile: no wait for an entry that is stale.
+        drawn.queue_state.store(MAKING, Ordering::Relaxed);
+        assert_eq!(queue.hold(now, true), Hold::Off);
+    }
+
+    /// What a trim cannot cure is not waited for: only a pause for free memory
+    /// with the commit headroom fine holds anything.
+    #[test]
+    fn only_a_pause_for_free_memory_holds_pipelines() {
+        const GIB: u64 = 1 << 30;
+        assert!(paused_for_ram(false, true, 41 * GIB), "257 MB free, 41 GiB of headroom: the owner's runs");
+        assert!(paused_for_ram(true, true, 6 * GIB));
+        assert!(!paused_for_ram(true, true, 5 * GIB), "the commit keeps it paused too");
+        assert!(!paused_for_ram(false, true, 3 * GIB), "a commit pause");
+        assert!(!paused_for_ram(true, false, 41 * GIB), "resumed");
     }
 }
 
@@ -4720,16 +5226,7 @@ fn resolve_asked_workers(
 // vodka v0.7.7 (GPL-3.0-or-later). Both stages and their progress display
 // read the same physical and commit guard. Always let one worker drain.
 fn preparation_limit(logical: usize, ram: Option<u64>, free: Option<u64>, headroom: Option<u64>) -> (usize, usize) {
-    // Every processor before play since 2026-12-20 (the owner: 16 workers on a
-    // 16-thread PC, where three quarters gave 12), and 16 on a 32 GB PC, where
-    // the memory cap gave 12; nothing else runs then, and the waits below
-    // still hold workers back while memory is short.
-    let target = logical.clamp(1, 24);
-    let cap = match ram {
-        Some(gb) if (25..=32).contains(&gb) => 16,
-        _ => memory_cap(ram),
-    };
-    let max = target.min(cap);
+    let (max, target) = preparation_most(logical, ram);
     let workers = if waits_critical(1, free, headroom, false) {
         1
     } else if waits_for_phys(2, free, false) {
@@ -4740,9 +5237,67 @@ fn preparation_limit(logical: usize, ram: Option<u64>, free: Option<u64>, headro
     (workers, target)
 }
 
+/// The most workers a preparation stage has on a PC of `logical` processors
+/// and `ram` GiB, and the count the launcher shows them against: what the PC
+/// is, never what is free at the moment ([`preparation_limit`] is that).
+fn preparation_most(logical: usize, ram: Option<u64>) -> (usize, usize) {
+    // Every processor before play since 2026-12-20 (the owner: 16 workers on a
+    // 16-thread PC, where three quarters gave 12), and 16 on a 32 GB PC, where
+    // the memory cap gave 12; nothing else runs then, and the waits
+    // still hold workers back while memory is short.
+    let target = logical.clamp(1, 24);
+    let cap = match ram {
+        Some(gb) if (25..=32).contains(&gb) => 16,
+        _ => memory_cap(ram),
+    };
+    (target.min(cap), target)
+}
+
 pub fn preparation_workers() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     preparation_limit(logical, total_ram_gib(), avail_phys_bytes(), commit_headroom_now())
+}
+
+/// How many threads a preparation stage starts ([`preparation_most`]).
+///
+/// 2026-12-22, the owner's first start of a new build: both stages started
+/// as many threads as [`preparation_workers`] allowed at that instant. The
+/// device had just been made, so the driver's cache files (32 and 16 GB,
+/// `crate::drivercache`) stood in the working set and the PC had 0.2 GB
+/// available: one thread each. The memory was back two minutes later (17 GB
+/// available), and a stage cannot add threads: the translation took 1,239 s
+/// where sixteen threads had taken 129 s the day before, and the pipelines
+/// came at 1 to 7 a second with 84,000 to make. So the threads are what the
+/// PC allows, and how many of them work follows the memory as it is
+/// (`apps/cmac` `run/prepare.rs` for the translation; [`memory_waits_hold`]
+/// for the pipelines).
+pub fn preparation_pool() -> usize {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    preparation_most(logical, total_ram_gib()).0
+}
+
+/// The translation stage of the launcher's preparation begins with `pool`
+/// threads (2026-12-22): a preparation runs ([`preparing`]), and on an NVIDIA
+/// card the driver's cache is taken out of the working set as in the pipeline
+/// stage (`crate::drivercache`, at its preparation pace). The translation
+/// makes no pipeline, so nothing reads those pages back, and they stood
+/// between this stage and its threads for the whole of it (14 GB of a 14.5 GB
+/// working set, the layer's own memory 0.3 GB).
+pub fn preparation_translating(pool: usize) {
+    PREPARATION_POOL.store(pool.max(1), Ordering::Relaxed);
+    if crate::card_is_nvidia() {
+        crate::drivercache::start();
+    }
+}
+
+/// Whether a worker's wait for memory goes on: while the title's bulk is
+/// made ([`bulk_building`]), and for the whole of the launcher's preparation
+/// ([`preparing`], 2026-12-22), where no title is held and so nothing ever
+/// set the first: the waits let every worker go on at once there, which left
+/// the count of threads read once at the start as the stage's only guard
+/// ([`preparation_pool`]).
+fn memory_waits_hold() -> bool {
+    bulk_building() || preparing()
 }
 
 // 2026-12-17. Append measured work classes and active worker allowance
@@ -4785,6 +5340,35 @@ fn preparation_scales_then_yields_under_pressure() {
     assert_eq!(preparation_limit(16, Some(16), None, None), (4, 16));
     assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 16));
     assert_eq!(preparation_limit(16, Some(64), None, Some(0)), (1, 16));
+}
+
+#[cfg(test)]
+#[test]
+fn a_preparation_stage_starts_the_threads_the_pc_allows_whatever_is_free() {
+    // 2026-12-22, the owner's PC (16 threads, 31 GiB) with 0.2 GB available as the stage began:
+    // one may work then, and sixteen threads are there for when the memory is back.
+    const MIB: u64 = 1 << 20;
+    assert_eq!(preparation_limit(16, Some(31), Some(200 * MIB), Some(37 << 30)), (1, 16));
+    assert_eq!(preparation_most(16, Some(31)), (16, 16));
+    // What is free a little later: two, then all.
+    assert_eq!(preparation_limit(16, Some(31), Some(1500 * MIB), Some(37 << 30)), (2, 16));
+    assert_eq!(preparation_limit(16, Some(31), Some(17 << 30), Some(37 << 30)), (16, 16));
+    // What the PC is still caps the threads, as before.
+    assert_eq!(preparation_most(16, Some(16)), (4, 16));
+    assert_eq!(preparation_most(8, Some(15)), (4, 8));
+    assert_eq!(preparation_most(64, Some(96)), (24, 24));
+    assert_eq!(preparation_most(1, None), (1, 1));
+    // The limit is never more than the threads, so a stage never counts on a thread it has not.
+    for (logical, ram) in [(1, Some(8)), (8, Some(15)), (16, Some(31)), (32, Some(63)), (64, None)] {
+        for free in [None, Some(0), Some(1500 * MIB), Some(64 << 30)] {
+            for headroom in [None, Some(0), Some(3 << 30), Some(64 << 30)] {
+                let (n, target) = preparation_limit(logical, ram, free, headroom);
+                let (most, shown) = preparation_most(logical, ram);
+                assert!((1..=most).contains(&n), "{logical} {ram:?} {free:?} {headroom:?}");
+                assert_eq!(target, shown);
+            }
+        }
+    }
 }
 
 /// How many workers make pipelines: three quarters of the logical
@@ -4835,7 +5419,10 @@ fn worker_count() -> (usize, usize) {
     // 2026-12-17. Only the launcher's adaptive preset changes this policy.
     // Existing numeric user overrides and Play retain their precedence.
     let asked = if preload_pass && env_val.as_deref() == Some("adaptive") {
-        let (n, _) = preparation_workers();
+        // 2026-12-22: the threads the PC allows; what is free now holds them back one by one as
+        // it changes ([`preparation_pool`], [`memory_waits_hold`]), where the count read here once
+        // (one, with the driver's cache just read in) stood for the whole pass.
+        let n = preparation_pool();
         Some((n, n))
     } else if preload_pass && max_asked {
         let n = preload_max_workers(logical, ram_gib, preload_ram_cap_asked());
@@ -5183,6 +5770,46 @@ pub(crate) fn bulk_building() -> bool {
     startup_active() || AT_PHASES.load(Ordering::Relaxed)
 }
 
+/// Whether the world has not shown yet: the start pass, the menu after it, the
+/// world's load and the render phases' fence ([`wait_until_all_made`]); not
+/// once the render phases are built (2026-12-22). The driver cache's trimmer
+/// and the memory guard's samples keep a fast pace then, and their quiet one
+/// in play (`crate::drivercache::Pace`, [`commit_sample_interval`]).
+pub(crate) fn before_world() -> bool {
+    before_world_for(
+        AT_PHASES.load(Ordering::Relaxed),
+        PHASES_DONE.load(Ordering::Relaxed),
+        PHASES_HOOKED.load(Ordering::Relaxed),
+        startup_active(),
+    )
+}
+
+/// [`before_world`] for the title standing at the fence or not, its render
+/// phases built or not, their wait placed or not, and the startup compile
+/// under way or not: the fence, or not in play as [`resume::in_play`] has it.
+fn before_world_for(at_phases: bool, phases_done: bool, phases_hooked: bool, holding: bool) -> bool {
+    at_phases || !resume::in_play(phases_done, phases_hooked, holding)
+}
+
+/// Whether pipelines the memory guard kept back wait for free memory before
+/// the world shows ([`resume`]): the driver cache's trimmer then looks under
+/// pressure as it does while pipelines are queued (2026-12-22).
+pub(crate) fn memory_wanted() -> bool {
+    resume::waiting() != 0 && before_world()
+}
+
+/// The driver cache's trimmer took views out of the working set: the guard
+/// reads the memory again at once (vodka v0.8.1, skuza-oss/vodka,
+/// GPL-3.0-or-later, `resample_drawn_preloads` after a trim; ported
+/// 2026-12-22), and the workers a hold keeps waiting look again
+/// ([`Queue::hold`]).
+pub(crate) fn memory_freed() {
+    if keep_drawn_pipelines_enabled() || DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+        refresh_drawn_commit_guard();
+        AVAILABLE.notify_all();
+    }
+}
+
 /// Sets the driver's compiler threads to normal (`bulk`) or to the priority
 /// in play (`CMAC_NV_COMPILER_PRIO`), with `CMAC_THROTTLE_NV_COMPILER=1` on
 /// an NVIDIA card; looks again at most every 5 s while nothing changes.
@@ -5466,7 +6093,9 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                 // while Windows' commit headroom is low (`CMAC_PIPELINE_COMMIT_WAIT`,
                 // [`wait_for_commit_headroom`]) (2026-12-10).
                 // (the startup compile, not the input gate: vodka b419376, 2026-12-12)
-                if startup_active() || AT_PHASES.load(Ordering::Relaxed) {
+                // (2026-12-22: and in the launcher's preparation, where it is the only guard
+                // of memory the pass has: [`memory_waits_hold`].)
+                if memory_waits_hold() {
                     wait_for_commit_headroom(i);
                 }
                 let asked = Instant::now();
@@ -5516,6 +6145,9 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                     p.make_caught();
                 }
                 making(i, None);
+                // One the memory guard kept back is made later (`resume`,
+                // 2026-12-22; two loads unless the guard ever paused).
+                resume::note(&p);
                 // (The pace of `CMAC_PLAY_COMPILE`, S2.3, 2026-12-07.)
                 listed_made(&p);
                 BUSY.fetch_sub(1, Ordering::Relaxed);
@@ -6120,6 +6752,17 @@ pub fn finish_preload() {
     if !saved || !listed || made < total || LISTED_FAILED.load(Ordering::Acquire) {
         tracing::warn!(made, total, saved, listed, "pipeline preparation incomplete, keeping progress for the next pass");
         std::process::exit(2);
+    }
+    // 2026-12-22. The clean-up of old files, unless it is off (`CMAC_CACHE_GC`,
+    // `0`): only here, with everything of this run on disk, no world and none
+    // to come (the run leaves). `listed` is true here, so the count of those
+    // not queued is the final one.
+    if !entered_world() {
+        crate::cache_gc::after_preparation(
+            LISTED_NOT_QUEUED.load(Ordering::Acquire),
+            super::manifest::known,
+            super::manifest::cleaned,
+        );
     }
 }
 

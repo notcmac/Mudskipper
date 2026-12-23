@@ -21,6 +21,10 @@ cmac-pipeline.workspace = true
 cmac-shader.workspace = true
 # (2026-12-18: vodka 0.7.7's translator, `src/vodka077.rs`, `CMAC_SHADER_TRANSLATOR=vodka077`.)
 larp-shader.workspace = true
+# (2026-12-22: LARP More Better v0.8.1's translator, `src/lmb081.rs`, `CMAC_SHADER_TRANSLATOR=lmb081`. Its path is
+# here and not in the workspace's `Cargo.toml`: that whole file is part of `larp-shader`'s digest
+# (`translation_format.rs`, `INPUTS`), so one line there has every player translate every shader again.)
+lmb-shader = { path = "../lmb-shader" }
 # (2026-12-20: inline lists on the submission path, as vodka 0.8.1 d0456a4; the
 # version Cargo.lock already pins.)
 smallvec = "1.16"

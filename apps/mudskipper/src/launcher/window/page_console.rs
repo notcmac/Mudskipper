@@ -22,7 +22,8 @@ use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_NOCLIP, DT_SINGLELI
 
 use super::super::choices::Choices;
 use super::super::console::{self, Level, Line};
-use super::kit::{self, BUTTON_H, Button, Face, Icon, Rect, Ui};
+use super::ask;
+use super::kit::{self, BUTTON_H, Button, Face, Icon, Rect, Tone, Ui};
 
 /// The log's scroll view, as the kit knows it.
 const VIEW: &str = "console";
@@ -34,6 +35,8 @@ const OPEN_LOGS: u32 = 4;
 const JUMP: u32 = 5;
 /// The bug report's button (2026-12-11).
 const BUG_REPORT: u32 = 6;
+/// "Copy diagnostics" (2026-12-22, `super::copy_report`).
+const COPY_REPORT: u32 = 7;
 /// The size of the log's text and the height of one row of it.
 const SIZE: i32 = 13;
 const ROW_H: i32 = 19;
@@ -245,8 +248,8 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
 }
 
 /// The toolbar in `at`: Auto-scroll on the left (lit while it is on), then
-/// Copy, Clear, Open logs folder and Bug report on the right. `some`: there
-/// are lines (Copy and Clear have something to do).
+/// Copy, Clear, Copy diagnostics, Open logs folder and Bug report on the
+/// right. `some`: there are lines (Copy and Clear have something to do).
 fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     let [x, y, w, _] = at;
     let follow = Button::secondary(t("launcher.console.auto_scroll")).icon(Icon::Down).active(auto);
@@ -258,7 +261,12 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     // the logs a bug report needs, on the Desktop (`super::bug_report`). It
     // was a row of the Game & tools tab before.
     let report = Button::primary(t("launcher.bug_report.label")).icon(Icon::Page);
-    let all = [(&follow, AUTO_SCROLL), (&copy, COPY), (&clear, CLEAR), (&logs, OPEN_LOGS), (&report, BUG_REPORT)];
+    // With the two that are for someone who helps (2026-12-22, from vodka
+    // v0.9.0's "Copy diagnostics"): the short text for a chat, where the bug
+    // report is the zip. It has something to say with an empty console too
+    // (the PC, the choices, the last failure kept).
+    let short = Button::secondary(t("launcher.console.copy_report")).icon(Icon::Pc);
+    let all = [(&follow, AUTO_SCROLL), (&copy, COPY), (&clear, CLEAR), (&short, COPY_REPORT), (&logs, OPEN_LOGS), (&report, BUG_REPORT)];
     let gaps = (all.len() as i32 - 1) * 8;
     let natural = all.iter().map(|(b, _)| ui.button_w(b)).sum::<i32>() + gaps;
     if natural > w {
@@ -272,7 +280,7 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     }
     ui.button([x, y, ui.button_w(&follow), BUTTON_H], &follow, AUTO_SCROLL);
     let mut right = x + w;
-    for (b, id) in [(&report, BUG_REPORT), (&logs, OPEN_LOGS), (&clear, CLEAR), (&copy, COPY)] {
+    for (b, id) in [(&report, BUG_REPORT), (&logs, OPEN_LOGS), (&short, COPY_REPORT), (&clear, CLEAR), (&copy, COPY)] {
         right = ui.button_right(right, y, b, id);
     }
 }
@@ -388,7 +396,6 @@ fn log(ui: &mut Ui, panel: Rect, lines: &[Line]) -> (bool, bool) {
 /// A click on one of this page's own regions: `id` is the number the page
 /// gave when it drew it. The window paints again afterwards.
 pub(super) fn click(window: HWND, id: u32, c: &Choices) {
-    let _ = c;
     match id {
         // Off: the view stays where it is, and the kit no longer keeps it
         // to its end.
@@ -412,22 +419,23 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
             if AUTO.load(Ordering::Relaxed) {
                 kit::scroll_to_end(VIEW);
             }
-            super::status(window, t("launcher.console.cleared"));
+            ask::toast(window, Tone::Accent, t("launcher.console.cleared"));
         }
         OPEN_LOGS => super::open_logs(window),
         // (2026-12-11: from the Game & tools tab, beside Open logs folder.)
         BUG_REPORT => super::bug_report(window),
+        COPY_REPORT => super::copy_report(window, c),
         _ => {}
     }
 }
 
-/// Copy: every line of the console on the clipboard, and how many in the
-/// status line.
+/// Copy: every line of the console on the clipboard, and how many said for a
+/// few seconds.
 fn copy(window: HWND) {
     let text = console::text();
     let count = text.lines().count();
     if count == 0 {
-        return super::status(window, t("launcher.console.copy_empty"));
+        return ask::toast(window, Tone::Accent, t("launcher.console.copy_empty"));
     }
     // Another program may hold the clipboard for a moment (a clipboard
     // manager reading the last copy): a few tries, a tenth of a second in all.
@@ -438,9 +446,9 @@ fn copy(window: HWND) {
         kit::copy_text(window, &text)
     });
     if put {
-        super::status(window, &tf("launcher.console.copied", &[&count]));
+        ask::toast(window, Tone::Good, &tf("launcher.console.copied", &[&count]));
     } else {
-        super::status(window, t("launcher.console.copy_failed"));
+        ask::toast(window, Tone::Warn, t("launcher.console.copy_failed"));
     }
 }
 
@@ -484,7 +492,7 @@ pub(super) fn sample(n: u32) {
                 console::line(line);
             }
             console::line("2026-12-10T21:09:47.310000Z ERROR cmac_gpu::host: device: removed by the driver (0x887A0005) while 3 lists were in flight");
-            console::line("  the card hung or ran out of memory: lower Output and Graphics, then start again");
+            console::line("  the card hung or ran out of memory: update the graphics driver and close programs that use the card");
             console::note(Level::Error, "=== The game: ended with exit code 0x887A0005 ===");
             kit::scroll_to_end(VIEW);
         }
@@ -634,6 +642,9 @@ mod tests {
             "launcher.console.copy_empty",
             "launcher.console.copy_failed",
             "launcher.console.cleared",
+            "launcher.console.copy_report",
+            "launcher.status.report_making",
+            "launcher.status.report_copied",
         ] {
             // (The English text: another test may have chosen a language.)
             assert!(mudskipper_core::i18n::english(key).is_some_and(|text| !text.trim().is_empty()), "{key}");

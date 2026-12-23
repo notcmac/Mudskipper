@@ -133,6 +133,14 @@ use windows::Win32::Graphics::Direct3D12::*;
 use super::{KIND_SHIFT, MIP, PLACED, Record, View, view_at};
 use crate::object::This;
 
+// 2026-12-22, from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later): `CMAC_PLACED_SRV_CACHE`,
+// `CMAC_ENTRY_BUSY_DIRECT`, `CMAC_STAGE_FAST`.
+mod savings;
+
+// 2026-12-22, from vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later): `CMAC_STAGE_QUICK_META`.
+mod quickmeta;
+pub(crate) use quickmeta::{Looked, find_looked, look, take_looked};
+
 /// Slots a thread takes from the region at a time.
 const BLOCK: u32 = 256;
 /// Frames after its last use at which a kept view is let go, and how often
@@ -227,6 +235,179 @@ struct Heap {
     /// The staging slots' copy in a heap the CPU reads ([`Mirror`]; none with
     /// `CMAC_STAGED_MIRROR=0` or in a diagnostics build).
     mirror: Option<Mirror>,
+    /// 2026-12-22. The raw views made for typed buffer views in staging slots
+    /// ([`Twins`], [`make_twin`]).
+    twins: Twins,
+}
+
+/// 2026-12-22. The raw twins of the staged typed buffer views: for a staged
+/// view of a typed buffer that a stage's code reads or writes raw
+/// (`super::host::raw_twin_to` says why), one raw view of the same bytes in a
+/// staging slot of its own, made at the first bind that takes the view raw
+/// ([`make_twin`]) and named by every list after it ([`twin`]) until the
+/// typed view ends, when its slot goes back with the typed view's and its
+/// buffer is let go ([`end_twin`]). So a twin stands exactly as long as its
+/// typed view: what a live list found stands until the list ends (the module
+/// notes, "The order of lists"), for the twin as for the view.
+///
+/// Before this the twin was a single dynamic slot of each list that named
+/// the view, made again in every list of every frame: the dynamic slots are
+/// the scarce ones (`super::host::HostHeap::dynamic`), and a list that finds
+/// none free drops its draw.
+struct Twins<R = ID3D12Resource> {
+    /// Of each staging slot: 0, nothing asked; [`TWIN_REFUSED`], its view can
+    /// have no twin; else its twin's staging slot plus one. Read with no lock
+    /// at a bind. Made at the first twin asked for: a run in which no stage
+    /// takes a typed view raw has none.
+    of: OnceLock<Box<[AtomicU32]>>,
+    slots: u32,
+    /// The twins made, by their typed view's staging slot: the twin's staging
+    /// slot and the buffer it shows. Locked where a twin is made, refused or
+    /// ended, never where one is found.
+    held: Mutex<HashMap<u32, (u32, R)>>,
+}
+
+/// In [`Twins::of`]: the slot's view can have no twin.
+const TWIN_REFUSED: u32 = u32::MAX;
+
+/// What a staged typed buffer view has for a stage that takes it raw
+/// ([`twin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Twin {
+    /// Nothing asked yet ([`make_twin`]).
+    Unasked,
+    /// It can have none: the stage takes the typed view, as before.
+    Refused,
+    /// Its raw view: a staging slot's number here, the slot's index in the
+    /// heap from [`twin`].
+    Shown(u32),
+}
+
+impl<R> Twins<R> {
+    fn new(slots: u32) -> Self {
+        Self { of: OnceLock::new(), slots, held: Mutex::new(HashMap::new()) }
+    }
+
+    fn word(&self, slot: u32) -> Option<&AtomicU32> {
+        self.of.get()?.get(slot as usize)
+    }
+
+    /// What staging slot `slot` has.
+    fn get(&self, slot: u32) -> Twin {
+        match self.word(slot).map_or(0, |w| w.load(Acquire)) {
+            0 => Twin::Unasked,
+            TWIN_REFUSED => Twin::Refused,
+            twin => Twin::Shown(twin - 1),
+        }
+    }
+
+    /// Staging slot `twin`, which shows `resource`, is the twin of the view in
+    /// staging slot `slot`, unless the slot has an answer already (another
+    /// thread's came first): then that answer, with what was offered given
+    /// back.
+    fn put(&self, slot: u32, twin: u32, resource: R) -> Result<(), (Twin, R)> {
+        let of = self.of.get_or_init(|| (0..self.slots).map(|_| AtomicU32::new(0)).collect());
+        let Some(word) = of.get(slot as usize) else { return Err((Twin::Refused, resource)) };
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        match self.get(slot) {
+            Twin::Unasked => {
+                held.insert(slot, (twin, resource));
+                word.store(twin + 1, Release);
+                Ok(())
+            }
+            other => Err((other, resource)),
+        }
+    }
+
+    /// The view in staging slot `slot` can have no twin, unless the slot has
+    /// an answer already: what it has from now on.
+    fn refuse(&self, slot: u32) -> Twin {
+        let of = self.of.get_or_init(|| (0..self.slots).map(|_| AtomicU32::new(0)).collect());
+        let Some(word) = of.get(slot as usize) else { return Twin::Refused };
+        let _held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if self.get(slot) == Twin::Unasked {
+            word.store(TWIN_REFUSED, Release);
+        }
+        self.get(slot)
+    }
+
+    /// The view in staging slot `slot` ends, or the slot is given another:
+    /// nothing is asked of it from now on, and its twin's staging slot and
+    /// buffer, if it had one, are the caller's to give back.
+    fn end(&self, slot: u32) -> Option<(u32, R)> {
+        let word = self.word(slot)?;
+        if word.load(Acquire) == 0 {
+            return None;
+        }
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        word.store(0, Release);
+        held.remove(&slot)
+    }
+}
+
+/// 2026-12-22. What the typed buffer view in heap slot `index` has for a
+/// stage that takes it raw; none where `index` is no staging slot. A live
+/// list asks it of a slot its own list names: the twin stands as long as that
+/// view ([`Twins`]).
+pub(crate) fn twin(index: u32) -> Option<Twin> {
+    let heap = heap()?;
+    let slot = index.checked_sub(heap.base).filter(|&s| s < heap.slots)?;
+    Some(match heap.twins.get(slot) {
+        Twin::Shown(twin) => Twin::Shown(heap.base + twin),
+        other => other,
+    })
+}
+
+/// 2026-12-22. Makes the raw twin of `view`, the typed buffer view in heap
+/// slot `index` (a staging slot a live list names), in a staging slot of its
+/// own, for every list from now on: its index in the heap. None where it has
+/// none: `view` can have no raw view (`super::host::raw_twin_to`; remembered
+/// for the view's life, [`Twin::Refused`]), `index` is no staging slot, or no
+/// staging slot is free (asked again by the next list). The stage then takes
+/// the typed view, as before.
+pub(crate) fn make_twin(index: u32, view: &View) -> Option<u32> {
+    let heap = heap()?;
+    let slot = index.checked_sub(heap.base).filter(|&s| s < heap.slots)?;
+    let standing = |twin: Twin| match twin {
+        Twin::Shown(twin) => Some(heap.base + twin),
+        _ => None,
+    };
+    // (Another list's thread may have asked since the caller looked.)
+    match heap.twins.get(slot) {
+        Twin::Unasked => {}
+        other => return standing(other),
+    }
+    let at = with_mine(|m| m.slot(heap))?;
+    let made = write_slot(heap, at, |cpu| super::host::raw_twin_to(view, cpu), Option::is_some);
+    let Some((resource, shift)) = made else {
+        with_mine(|m| m.slots.push(at));
+        return standing(heap.twins.refuse(slot));
+    };
+    // Before a list can find it: a list reads the slot's shift with its index.
+    super::host::write_shift(heap.shifts.as_deref(), heap.base + at, shift);
+    match heap.twins.put(slot, at, resource) {
+        Ok(()) => Some(heap.base + at),
+        Err((other, resource)) => {
+            // No list named it: it goes back at once.
+            write_slot(heap, at, |cpu| super::host::null_for_retired(view, cpu, &resource), |_| true);
+            super::host::write_shift(heap.shifts.as_deref(), heap.base + at, 0);
+            with_mine(|m| m.slots.push(at));
+            standing(other)
+        }
+    }
+}
+
+/// The view `view` in staging slot `slot` ends, or the slot is about to be
+/// given another view: its raw twin, if it has one ([`Twins`]), ends with it.
+/// The twin's slot shows nothing and goes back, and its buffer is let go as
+/// a staged view's is.
+fn end_twin(heap: &Heap, slot: u32, view: &View) {
+    let Some((twin, resource)) = heap.twins.end(slot) else { return };
+    write_slot(heap, twin, |at| super::host::null_for_retired(view, at, &resource), |_| true);
+    super::host::write_shift(heap.shifts.as_deref(), heap.base + twin, 0);
+    heap.free.lock().unwrap_or_else(|e| e.into_inner()).push(twin);
+    // A running submission may still read it.
+    crate::host::retire_release(0, resource);
 }
 
 /// 2026-12-19. A CPU-only heap of as many slots as the staging region: each
@@ -370,6 +551,7 @@ pub(crate) fn use_region(
         owner: (0..slots).map(|_| AtomicU64::new(0)).collect(),
         framed: (0..slots).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect(),
         mirror: if REGION.get().is_none() { mirror_for(slots) } else { None },
+        twins: Twins::new(slots),
     });
     if made.is_err() {
         tracing::warn!("staged views: a second shader-visible view heap, the lists of its tables name single slots, not staged views");
@@ -422,7 +604,7 @@ impl Drop for Staged {
         }
         // A running submission may still read it.
         if let Some(resource) = self.resource.take() {
-            crate::host::retire_release(0, resource);
+            crate::host::retire_staged(resource);
         }
     }
 }
@@ -735,6 +917,8 @@ impl Drop for Ended {
             && !slots.is_empty()
         {
             for f in &framed {
+                // (2026-12-22: its raw twin goes with it.)
+                end_twin(heap, f.slot, &f.view);
                 // Per-frame views describe placed memory inline. Their title object is never needed.
                 write_slot(heap, f.slot, |at| super::host::null_for(&f.view, at), |_| true);
                 super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
@@ -745,7 +929,7 @@ impl Drop for Ended {
         drop(framed);
         // A running submission may still read them.
         for resource in resources {
-            crate::host::retire_release(0, resource);
+            crate::host::retire_staged(resource);
         }
     }
 }
@@ -856,6 +1040,13 @@ impl Drop for Live {
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 
+/// The changes among [`SEQ`]'s that may be of a buffer's copy: what only
+/// keeps buffers' copies need not drop them for a texture's
+/// ([`buffer_seq`]). From vodka (skuza-oss/vodka, v0.9.0,
+/// crates/larp-gpu/src/descriptor/stage.rs, GPL-3.0-or-later) 8df4d24, after
+/// tequila (recompdev/tequila, GPL-3.0) 49973e7, 2026-12-22.
+static BUFFER_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// The host copy that answers for addresses in `[start, end)` may be
 /// another from now on (`crate::shadow`): the staged buffer views there
 /// answer no more and are made again at their next use, and the answers
@@ -863,11 +1054,28 @@ static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 /// the copies' table locked: it takes no lock a making holds while it
 /// finds a copy.
 pub(crate) fn changed(start: u64, end: u64) {
+    tell(start, end, true);
+}
+
+/// The texture that a view at each of `addresses` shows may be another from
+/// now on (the registry's entry there, a texture object, a placed
+/// texture): as [`changed`], but no buffer's copy is ([`buffer_seq`]).
+pub(crate) fn textures_changed(addresses: &[u64]) {
+    for &at in addresses {
+        tell(at, at.saturating_add(1), false);
+    }
+}
+
+fn tell(start: u64, end: u64, buffer: bool) {
     if end <= start {
         return;
     }
     {
         let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+        // (Before the other count: who has seen that one sees this one.)
+        if buffer {
+            BUFFER_SEQ.fetch_add(1, SeqCst);
+        }
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
@@ -979,6 +1187,14 @@ pub(crate) fn changed(start: u64, end: u64) {
 /// kept by address let go as idle ([`sweep`]) ends uncounted: a slot a live
 /// list named shows the same view until the list ends ([`Live`]), and
 /// nothing met it, so the list's word for it stands.
+///
+/// 2026-12-22, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8b30b14.
+/// That holds only until a change: nothing can meet such a view afterwards
+/// (the set is no longer among [`OPEN_SETS`], the idle view is in no
+/// index), so a change of its memory then moves [`SEQ`] alone and this
+/// count stays. A list that hands such a word on to its next build asks
+/// [`quick`] again once [`seq`] has moved (`crate::draw`'s
+/// `carries_past_change`).
 static MOVED: AtomicU64 = AtomicU64::new(0);
 
 fn moved_now() {
@@ -995,6 +1211,51 @@ pub(crate) fn moved() -> u64 {
 /// is.
 pub(crate) fn seq() -> u64 {
     SEQ.load(SeqCst)
+}
+
+/// [`seq`] for what keeps only buffers' copies (`crate::shadow`'s `find`): a
+/// streamed texture's change does not move it. No index into
+/// [`changes_in`]. `CMAC_BUFFER_SEQ_ISOLATE` (default on; `0`: [`seq`]).
+#[inline]
+pub(crate) fn buffer_seq() -> u64 {
+    if isolate().0 { BUFFER_SEQ.load(SeqCst) } else { seq() }
+}
+
+/// [`buffer_seq`] for this tree's own per-list memo (`super::host`'s
+/// `find_in_list`, `CMAC_COPY_MEMO`), which vodka does not have: the same
+/// count, unless `CMAC_BUFFER_SEQ_ISOLATE=0` ([`seq`]). (On since 2026-12-22,
+/// the owner's word: everything on; not yet seen in the game.)
+#[inline]
+pub(crate) fn list_memo_seq() -> u64 {
+    if isolate().1 { buffer_seq() } else { seq() }
+}
+
+/// What a `CMAC_BUFFER_SEQ_ISOLATE` value asks: whether texture changes leave
+/// the kept buffer lookups vodka has ([`buffer_seq`]: not set, or anything
+/// but `0` and `off`), and whether they leave the per-list memo's too
+/// ([`list_memo_seq`]: the same, but for `lookups`, which asks for the first
+/// alone).
+fn isolate_asked(value: Option<&str>) -> (bool, bool) {
+    match value.map(str::trim) {
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => (false, false),
+        Some(v) if v.eq_ignore_ascii_case("lookups") => (true, false),
+        _ => (true, true),
+    }
+}
+
+/// [`isolate_asked`] of the environment, read once and said once.
+fn isolate() -> (bool, bool) {
+    static ASKED: OnceLock<(bool, bool)> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let (on, memo) = isolate_asked(std::env::var("CMAC_BUFFER_SEQ_ISOLATE").ok().as_deref());
+        tracing::info!(
+            on,
+            memo,
+            "perf: texture changes leave the kept buffer lookups and the per-list memo's (CMAC_BUFFER_SEQ_ISOLATE; \
+             `lookups`: not the memo's, `0`: none)"
+        );
+        (on, memo)
+    })
 }
 
 /// The changes told with counts in `(after, upto]` as (start, end); `None`
@@ -1124,9 +1385,12 @@ pub(crate) struct Kept {
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        if let Some(resource) = &self.staged.resource
-            && let Some(heap) = heap()
-        {
+        let Some(heap) = heap() else { return };
+        // (2026-12-22: its raw twin goes with it, before `Staged::drop` gives the slot away.
+        // Also where this view holds no resource of its own: a twin is of the bytes found
+        // when it was asked for, which may be later than this view's making.)
+        end_twin(heap, self.staged.slot, &self.view);
+        if let Some(resource) = &self.staged.resource {
             // Staged::drop publishes the slot to other threads and retires the resource.
             // Replace the descriptor while we still own both.
             write_slot(heap, self.staged.slot, |at| super::host::null_for_retired(&self.view, at, resource), |_| true);
@@ -1138,7 +1402,15 @@ impl Drop for Kept {
 /// The kept views of table entries, by the entry's index, in pages made at
 /// their first use.
 #[derive(Default)]
+#[repr(align(64))]
 struct Entry {
+    /// 2026-12-22 (`quickmeta`, `CMAC_STAGE_QUICK_META`): odd while its view is being put here,
+    /// another even number after each; 0 with the switch off.
+    version: AtomicU64,
+    /// Under `version`: the record's words ([`Kept::key`]) and the shift of the slot, of the view
+    /// at `view`. They answer nothing by themselves: `key` does.
+    words: AtomicU64,
+    meta: AtomicU32,
     /// The record words it answers and its slot: the generation (with
     /// [`TEXTURE`] for what it views) above, the heap slot below; 0 none.
     key: AtomicU64,
@@ -1155,6 +1427,8 @@ struct Entry {
     /// (0: never given), moved when it ends ([`left`]).
     generation: AtomicU32,
 }
+// (One cache line, which `prefetch_entry` fetches whole.)
+const _: () = assert!(std::mem::size_of::<Entry>() == 64);
 const PAGE: usize = 1 << 12;
 const PAGES: usize = 1 << 10;
 
@@ -1192,6 +1466,26 @@ fn entry(i: u32) -> Option<&'static Entry> {
 /// The table's entry `i`, if its page is made.
 fn entry_made(i: u32) -> Option<&'static Entry> {
     TABLE.made(i)
+}
+
+/// From vodka (skuza-oss/vodka, v0.9.0, crates/larp-gpu/src/descriptor/stage.rs,
+/// GPL-3.0-or-later) d1bcdd2, its `prefetch_entry` (2026-12-22). The entry [`quick`] would
+/// load for record `r`, fetched towards the cache: no page is made, nothing is read and no
+/// view is followed. A record that carries a set's slot has no entry.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn prefetch_entry(r: &Record) {
+    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+    let entry = match r.generation >> KIND_SHIFT {
+        0 => entry_made(r.i),
+        PLACED | MIP => carried_entry(r).and_then(|(i, _)| PLACED_TABLE.made(i)),
+        _ => None,
+    };
+    if let Some(entry) = entry {
+        // SAFETY: `made` checks both indices against a page that is made and kept for the
+        // run; the hint is at the entry's own address.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(entry).cast()) };
+    }
 }
 
 /// Whether the entry key `key` answers for records of `generation`.
@@ -1443,6 +1737,9 @@ pub(crate) struct Quick {
     pub(crate) texture: bool,
     /// The slot was carried in the record (else the table answered).
     pub(crate) carried: bool,
+    /// 2026-12-22 (`quickmeta`). The shift a table's word carries for the slot (0, 4, 8, 12), as
+    /// long as the slot is the record's; none: the host is asked (`crate::draw`).
+    pub(crate) shift: Option<u8>,
 }
 
 /// The slot of the view record `r` names, if a kept view of the table
@@ -1450,6 +1747,9 @@ pub(crate) struct Quick {
 /// whose set still has it: one load each. (A bind whose list named the
 /// slot already names it so; the first use in a list asks [`take`].)
 pub(crate) fn quick(r: &Record) -> Option<Quick> {
+    if quickmeta::enabled() {
+        return look(r, &mut None);
+    }
     match r.generation >> KIND_SHIFT {
         0 => {
             let key = entry_made(r.i)?.key.load(Acquire);
@@ -1458,13 +1758,14 @@ pub(crate) fn quick(r: &Record) -> Option<Quick> {
                 index: key as u32,
                 texture: flags & TEXTURE != 0,
                 carried: false,
+                shift: None,
             })
         }
         PLACED | MIP => {
             if r.generation >> KIND_SHIFT == PLACED
                 && let Some(c) = carried(r)
             {
-                return Some(Quick { index: c.index, texture: false, carried: true });
+                return Some(Quick { index: c.index, texture: false, carried: true, shift: None });
             }
             let (i, generation) = carried_entry(r)?;
             let key = PLACED_TABLE.made(i)?.key.load(Acquire);
@@ -1473,6 +1774,7 @@ pub(crate) fn quick(r: &Record) -> Option<Quick> {
                 index: key as u32,
                 texture: flags & TEXTURE != 0,
                 carried: false,
+                shift: None,
             })
         }
         _ => None,
@@ -1754,9 +2056,10 @@ fn now() -> u64 {
 }
 
 /// A use at frame `now` noted in `used`: written only if it is another
-/// frame's, so a view's word is written once a frame, not at every use.
+/// frame's, so a view's word is written once a frame, not at every use
+/// (every 4th frame with `CMAC_STAGE_FAST`, 2026-12-22).
 fn touch(used: &AtomicU64, now: u64) {
-    if used.load(Relaxed) != now {
+    if savings::writes_use(used.load(Relaxed), now) {
         used.store(now, Relaxed);
     }
 }
@@ -1778,6 +2081,10 @@ fn kept_answers(k: &Kept, key: u64, generation: u32, words: Option<u64>) -> bool
 /// with no lock. For a live list's look ([`take`], [`find`]): a view whose
 /// place it read is let go only after it ends.
 fn kept_answering(e: &Entry, key: u64, generation: u32, words: Option<u64>) -> Option<*const Kept> {
+    // (2026-12-22, `quickmeta`: the record's words are the entry's, the view is not looked at.)
+    if quickmeta::enabled() {
+        return e.snapshot(generation, words).and_then(|(.., kept)| (!kept.is_null()).then_some(kept));
+    }
     if !answers(key, generation) {
         return None;
     }
@@ -1791,9 +2098,15 @@ fn kept_answering(e: &Entry, key: u64, generation: u32, words: Option<u64>) -> O
 /// this returns, and the caller retires it ([`retire`]).
 fn put_kept(e: &Entry, held: &mut Option<Arc<Kept>>, kept: &Arc<Kept>, new: u64, now: u64) -> Option<Arc<Kept>> {
     let old = held.replace(kept.clone());
-    e.view.store(Arc::as_ptr(kept).cast_mut(), Release);
-    e.used.store(now, Relaxed);
-    let was = e.key.swap(new, AcqRel);
+    let view = Arc::as_ptr(kept).cast_mut();
+    let was = if quickmeta::enabled() {
+        e.used.store(now, Relaxed);
+        e.publish(view, kept.key, quickmeta::shift_held(kept.staged.index), new)
+    } else {
+        e.view.store(view, Release);
+        e.used.store(now, Relaxed);
+        e.key.swap(new, AcqRel)
+    };
     if was != 0 && was != new {
         moved_now();
     }
@@ -1819,7 +2132,15 @@ fn take_kept(i: u32, generation: u32) -> Got {
         return Got::Staged(Taken { shows: Shows::Kept(kept), found: Found::Table, made: false });
     }
     // Made here, under the entry's lock (once, whoever asks meanwhile).
-    let mut held = e.kept.lock().unwrap_or_else(|e| e.into_inner());
+    // (2026-12-22, `CMAC_ENTRY_BUSY_DIRECT`: one still being made is not waited for.)
+    let mut held = match savings::turn(e, generation, None) {
+        savings::Turn::Held(held) => held,
+        savings::Turn::Answered(kept) => {
+            touch(&e.used, now);
+            return Got::Staged(Taken { shows: Shows::Kept(kept), found: Found::Table, made: false });
+        }
+        savings::Turn::Busy => return savings::busy(view_at(i, generation)),
+    };
     let key = e.key.load(Acquire);
     if let Some(kept) = held.as_ref().filter(|k| kept_answers(k, key, generation, None)) {
         touch(&e.used, now);
@@ -1892,7 +2213,20 @@ fn take_entry(r: &Record, make: bool) -> Got {
         return Got::Staged(Taken { shows: Shows::Kept(kept), found: Found::Table, made: false });
     }
     // Made here, under the entry's lock (once, whoever asks meanwhile).
-    let mut held = e.kept.lock().unwrap_or_else(|e| e.into_inner());
+    // (2026-12-22, `CMAC_ENTRY_BUSY_DIRECT`: one still being made is not waited for.)
+    let mut held = match savings::turn(e, generation, Some(words)) {
+        savings::Turn::Held(held) => held,
+        savings::Turn::Answered(kept) => {
+            touch(&e.used, now);
+            return Got::Staged(Taken { shows: Shows::Kept(kept), found: Found::Table, made: false });
+        }
+        savings::Turn::Busy if e.generation.load(Acquire) != generation => {
+            count(N::NamedGone);
+            return take_placed(r.i, r.generation, make);
+        }
+        savings::Turn::Busy if make => return savings::busy(view_at(r.i, r.generation)),
+        savings::Turn::Busy => return Got::Gone,
+    };
     let key = e.key.load(Acquire);
     if let Some(kept) = held.as_ref().filter(|k| kept_answers(k, key, generation, Some(words))) {
         touch(&e.used, now);
@@ -2075,6 +2409,9 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         count(N::Direct);
         return Err(Got::Direct(view));
     };
+    // (2026-12-22: a slot given a view has no raw twin of the view before it. One ends with
+    // its view, so there is none here; this is one load that keeps it so whatever comes.)
+    end_twin(heap, slot, &view);
     // Before the making: a change it does not see comes after.
     let stamp = SEQ.load(SeqCst);
     let null = of_nothing(&view);
@@ -2103,7 +2440,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     });
     let resource = match made {
         Some(Some((resource, shift))) => {
-            super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, shift);
+            super::host::write_view(heap.shifts.as_deref(), heap.base + slot, shift, super::host::typed_buffer(&view));
             #[cfg(feature = "diagnostics")]
             if let Some(resource) = &resource {
                 crate::host::shown_after_let_go(resource, heap.base + slot, "a staged view");
@@ -2117,6 +2454,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         None => {
             with_mine(|m| m.slots.push(slot));
             count(N::Refused + refused_kind(&view));
+            refused_watched(&view);
             return Err(Got::Refused(view));
         }
     };
@@ -2243,9 +2581,14 @@ pub(crate) fn carry(view: &View, i: u32, generation: u32) -> [u32; 5] {
         if !within(&m.heap, range.0, range.1) {
             return [0; 5];
         }
+        // 2026-12-22, `CMAC_PLACED_SRV_CACHE`: an equal view this thread made in its set.
+        if let Some(kept) = m.kept_view(heap, view) {
+            return carried_words(&Record { i, generation, carried: [0; 5] }, &kept);
+        }
         let Ok((framed, position)) = m.frame(heap, view.clone(), range) else {
             return [0; 5];
         };
+        m.keep_view(view, &framed, position);
         count(N::Carried);
         #[cfg(feature = "diagnostics")]
         count(N::CarriedClass + memory_class(&m.heap, range));
@@ -2273,6 +2616,8 @@ struct Mine {
     /// `heap_told` reservations told.
     heap: Vec<(u64, u64)>,
     heap_told: u64,
+    /// Where the views it made in `set` lie (2026-12-22, `savings`).
+    kept: savings::KeptViews,
 }
 
 static MINES: Mutex<Vec<Arc<Mutex<Mine>>>> = Mutex::new(Vec::new());
@@ -2287,6 +2632,7 @@ thread_local! {
             made: 0,
             heap: Vec::new(),
             heap_told: u64::MAX,
+            kept: Default::default(),
         }));
         MINES.lock().unwrap_or_else(|e| e.into_inner()).push(mine.clone());
         mine
@@ -2338,8 +2684,11 @@ impl Mine {
     fn frame(&mut self, heap: &Heap, view: View, range: (u64, u64)) -> Result<(Arc<Framed>, u32), Got> {
         let Some(slot) = self.slot(heap) else {
             count(N::Direct);
+            crate::flickerwatch::add(crate::flickerwatch::Count::StagedNoSlot, 1);
             return Err(Got::Direct(view));
         };
+        // (2026-12-22: as in [`make_kept`], no raw twin of the view before it.)
+        end_twin(heap, slot, &view);
         // Before the making: a change it does not see comes after.
         let stamp = SEQ.load(SeqCst);
         #[cfg(feature = "diagnostics")]
@@ -2352,9 +2701,10 @@ impl Mine {
         let Some((resource, shift)) = made else {
             self.slots.push(slot);
             count(N::Refused + refused_kind(&view));
+            refused_watched(&view);
             return Err(Got::Refused(view));
         };
-        super::host::write_shift(heap.shifts.as_deref(), heap.base + slot, shift);
+        super::host::write_view(heap.shifts.as_deref(), heap.base + slot, shift, super::host::typed_buffer(&view));
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
             crate::host::shown_after_let_go(resource, heap.base + slot, "a staged view");
@@ -2458,6 +2808,16 @@ fn refused_kind(view: &View) -> usize {
     }
 }
 
+/// A staged making of `view` the host refused, counted in every build for
+/// the session watch's flicker line (`crate::flickerwatch`): of a placed
+/// texture, or of anything else. Its list makes it at a single slot of its
+/// own, where a refusal leaves a null view. 2026-12-22.
+fn refused_watched(view: &View) {
+    use crate::flickerwatch::Count;
+    let texture = matches!(view, View::Placed(false, resource, _) if resource[0] != BUFFER);
+    crate::flickerwatch::add(if texture { Count::StagedRefusedTexture } else { Count::StagedRefusedOther }, 1);
+}
+
 /// The addresses whose changes ([`changed`]) `view` is made again for: the
 /// title memory a buffer view's host copy is found by; the address of a
 /// placed texture (for the title's texture events, and for
@@ -2513,7 +2873,7 @@ fn sweep_table_incremental(
                 continue;
             }
             let key = e.key.load(Acquire);
-            if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
+            if key != 0 && (used + savings::idle_frames() >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
                 continue;
             }
             if key != 0 {
@@ -2527,7 +2887,7 @@ fn sweep_table_incremental(
             e.used.store(0, Relaxed);
             // Its key cleared, then its place: it answers no more, and
             // ends.
-            e.view.store(std::ptr::null_mut(), Release);
+            e.detach();
             if let Some(kept) = held.take() {
                 count(let_go);
                 if kept.range.is_some()
@@ -2575,7 +2935,7 @@ pub(crate) fn sweep() {
         if let Some(shared) = shared.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let idle: Vec<u64> = shared
                 .iter()
-                .filter(|(_, view)| view.used.load(Relaxed) + IDLE_FRAMES < now)
+                .filter(|(_, view)| view.used.load(Relaxed) + savings::idle_frames() < now)
                 .map(|(key, _)| *key)
                 .collect();
             gone.extend(idle.iter().filter_map(|key| shared.remove(key)));
@@ -2958,14 +3318,181 @@ pub(crate) fn line(frames: f64) {
     ways::line(frames);
 }
 
+// 2026-12-22. Records for `crate::draw`'s test of `carries_past_change`.
+#[cfg(test)]
+pub(crate) use tests::{framed_test_record, indexed_test_record};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-22 (review). A staged typed view has one raw twin, for every list and every
+    /// frame: the first that is made stands, a later one offered for the same view is given
+    /// back with the standing one as the answer, and nothing is made again while the view
+    /// stands. (No device: the buffers are numbers.)
+    #[test]
+    fn a_staged_view_has_one_raw_twin_for_all_lists() {
+        let twins: Twins<u32> = Twins::new(8);
+        // Nothing asked: no memory taken, nothing to end.
+        assert_eq!(twins.get(3), Twin::Unasked);
+        assert!(twins.of.get().is_none());
+        assert_eq!(twins.end(3), None);
+        // The first list's bind makes it, in staging slot 5, showing buffer 70.
+        assert_eq!(twins.put(3, 5, 70), Ok(()));
+        // Every bind after it, of any list, finds it: the same slot, nothing made.
+        for _ in 0..3 {
+            assert_eq!(twins.get(3), Twin::Shown(5));
+        }
+        // Another thread that made one at the same time (slot 6, buffer 71) gets its own
+        // back, to return, and the answer that stands.
+        assert_eq!(twins.put(3, 6, 71), Err((Twin::Shown(5), 71)));
+        assert_eq!(twins.get(3), Twin::Shown(5));
+        // Other views are not touched, and staging slot 0 can be a twin (the word holds the
+        // slot plus one).
+        assert_eq!(twins.get(2), Twin::Unasked);
+        assert_eq!(twins.put(2, 0, 72), Ok(()));
+        assert_eq!(twins.get(2), Twin::Shown(0));
+        assert_eq!(twins.held.lock().unwrap().len(), 2);
+    }
+
+    /// 2026-12-22 (review). A twin ends with its typed view and at no other time: its slot and
+    /// its buffer come back exactly once, the slot answers nothing after it, and the next view
+    /// given the same staging slot starts with no twin (it never finds the old view's).
+    #[test]
+    fn a_raw_twin_ends_with_its_view_and_is_not_found_after_the_slot_is_used_again() {
+        let twins: Twins<u32> = Twins::new(8);
+        assert_eq!(twins.put(3, 5, 70), Ok(()));
+        // The view ends: the twin's slot and buffer are the caller's to give back, once.
+        assert_eq!(twins.end(3), Some((5, 70)));
+        assert_eq!(twins.end(3), None);
+        assert!(twins.held.lock().unwrap().is_empty());
+        // The slot's next view: nothing asked yet, and its own twin is made anew.
+        assert_eq!(twins.get(3), Twin::Unasked);
+        assert_eq!(twins.put(3, 6, 80), Ok(()));
+        assert_eq!(twins.get(3), Twin::Shown(6));
+        assert_eq!(twins.end(3), Some((6, 80)));
+    }
+
+    /// 2026-12-22 (review). A view that can have no raw view is not asked again while it
+    /// stands (every bind would otherwise look its copy up again), a twin made first is not
+    /// lost to a refusal that comes after it, and the refusal ends with the view too. A slot
+    /// outside the region has no twin and is never written.
+    #[test]
+    fn a_view_with_no_raw_twin_is_not_asked_again_until_it_ends() {
+        let twins: Twins<u32> = Twins::new(8);
+        assert_eq!(twins.refuse(4), Twin::Refused);
+        assert_eq!(twins.get(4), Twin::Refused);
+        // A twin offered after it is given back: the typed view stays.
+        assert_eq!(twins.put(4, 5, 70), Err((Twin::Refused, 70)));
+        assert!(twins.held.lock().unwrap().is_empty());
+        // Ended with its view: nothing to give back, and the slot's next view is asked anew.
+        assert_eq!(twins.end(4), None);
+        assert_eq!(twins.get(4), Twin::Unasked);
+        // A refusal after a twin was made leaves the twin.
+        assert_eq!(twins.put(1, 7, 90), Ok(()));
+        assert_eq!(twins.refuse(1), Twin::Shown(7));
+        assert_eq!(twins.get(1), Twin::Shown(7));
+        // Outside the region.
+        assert_eq!(twins.get(8), Twin::Unasked);
+        assert_eq!(twins.put(8, 2, 91), Err((Twin::Refused, 91)));
+        assert_eq!(twins.refuse(8), Twin::Refused);
+        assert_eq!(twins.end(8), None);
+        assert_eq!(twins.held.lock().unwrap().len(), 1);
+    }
+
+    /// 2026-12-22 (review). Threads of several lists that ask for the same view's twin at once
+    /// end with one twin: every other offer comes back to its maker, none is lost and none is
+    /// kept twice.
+    #[test]
+    fn threads_that_make_a_twin_at_once_keep_one() {
+        let twins: Arc<Twins<u32>> = Arc::new(Twins::new(64));
+        let threads: Vec<_> = (0..8u32)
+            .map(|t| {
+                let twins = twins.clone();
+                std::thread::spawn(move || {
+                    let mut back = Vec::new();
+                    for slot in 0..32u32 {
+                        // (Each thread offers a slot of its own, as each takes its own.)
+                        let offered = 1000 + t * 100 + slot;
+                        if let Err((standing, resource)) = twins.put(slot, offered, offered) {
+                            assert!(matches!(standing, Twin::Shown(_)));
+                            back.push(resource);
+                        }
+                        assert!(matches!(twins.get(slot), Twin::Shown(_)));
+                    }
+                    back
+                })
+            })
+            .collect();
+        let back: Vec<u32> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        // 8 threads offered one each for 32 views: 32 stand, 224 came back.
+        assert_eq!(back.len(), 8 * 32 - 32);
+        let mut kept = Vec::new();
+        for slot in 0..32 {
+            let Twin::Shown(twin) = twins.get(slot) else { panic!("no twin for {slot}") };
+            let (ended, resource) = twins.end(slot).unwrap();
+            assert_eq!((ended, resource), (twin, twin));
+            kept.push(resource);
+        }
+        // What stands and what came back are all that was offered, each once.
+        let mut all: Vec<u32> = kept.into_iter().chain(back).collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 8 * 32);
+    }
 
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437, its three
     /// tests of the filter: it never says a change misses a view it meets
     /// (at the views' edges, for wide views, against a plain search over
     /// random views, and with a view added while a change looks).
+    /// vodka v0.9.0 8df4d24 (its `buffer_seq_ignores_texture_changes_by_default`
+    /// and `buffer_seq_rollback_uses_shared_history`).
+    #[test]
+    fn texture_changes_leave_the_kept_buffer_lookups() {
+        const NAME: &str = "descriptor::stage::tests::texture_changes_leave_the_kept_buffer_lookups";
+        if crate::pager::alone::run(NAME, &[]) {
+            assert!(crate::pager::alone::run(NAME, &[("CMAC_BUFFER_SEQ_ISOLATE", "0")]));
+            assert!(crate::pager::alone::run(NAME, &[("CMAC_BUFFER_SEQ_ISOLATE", "lookups")]));
+            return;
+        }
+        let asked = std::env::var("CMAC_BUFFER_SEQ_ISOLATE").ok();
+        let isolated = asked.as_deref() != Some("0");
+        // The per-list memo's count is the same one, unless `lookups` or `0` asks.
+        let memo = !matches!(asked.as_deref(), Some("0" | "lookups"));
+        let addr = 0x20000;
+        let (start, buffers, list) = (seq(), buffer_seq(), list_memo_seq());
+        textures_changed(&[addr, addr + 0x100]);
+        assert_eq!(seq(), start + 2);
+        assert_eq!(buffer_seq(), if isolated { buffers } else { buffers + 2 });
+        assert_eq!(list_memo_seq(), if memo { list } else { list + 2 });
+        // (The newest first.)
+        assert_eq!(changes_in(start, seq()), Some(vec![(addr + 0x100, addr + 0x101), (addr, addr + 1)]));
+        changed(addr, addr);
+        assert_eq!(seq(), start + 2);
+        // One byte can be a buffer's too.
+        changed(addr, addr + 1);
+        assert_eq!((seq(), buffer_seq()), (start + 3, if isolated { buffers + 1 } else { buffers + 3 }));
+        assert_eq!(list_memo_seq(), if memo { list + 1 } else { list + 3 });
+    }
+
+    /// The switch's values: off is `0` or `off`, `lookups` leaves the per-list
+    /// memo out, anything else is both (2026-12-22).
+    #[test]
+    fn buffer_seq_isolate_values() {
+        for (value, asked) in [
+            (None, (true, true)),
+            (Some("1"), (true, true)),
+            (Some(""), (true, true)),
+            (Some("memo"), (true, true)),
+            (Some("lookups"), (true, false)),
+            (Some(" LOOKUPS "), (true, false)),
+            (Some("0"), (false, false)),
+            (Some("0 "), (false, false)),
+            (Some("Off"), (false, false)),
+        ] {
+            assert_eq!(isolate_asked(value), asked, "{value:?}");
+        }
+    }
     #[test]
     fn range_filter_never_has_false_negatives_across_edges_and_wide_ranges() {
         let filter = RangeFilter::new();
@@ -3241,7 +3768,8 @@ mod tests {
     ) {
         let e = table.entry(idx).expect("valid page index");
         e.used.store(used, Relaxed);
-        e.key.store(key_val, Release);
+        // (The key as the record's words, as `fake_kept` has them here: the generation is compared.)
+        e.publish(std::ptr::null_mut(), key_val, 0, key_val);
         if let Some((a, b)) = range {
             ranged
                 .lock()
@@ -3250,6 +3778,106 @@ mod tests {
                 .insert(idx, 1, a, b);
         }
         *e.kept.lock().unwrap() = Some(fake_kept(key_val, range));
+    }
+
+    /// The 32 bytes of a record: its tag, its two words and the five it
+    /// carries, as `super::super::write_words` lays them.
+    fn record_bytes(i: u32, generation: u32, [a, b, c, d, e]: [u32; 5]) -> [u64; 4] {
+        let pair = |lo: u32, hi: u32| u64::from(lo) | u64::from(hi) << 32;
+        [pair(super::super::VIEW_TAG, i), pair(generation, a), pair(b, c), pair(d, e)]
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8b30b14, its helper of
+    /// the same name (2026-12-22). The record of entry `i` of the table at
+    /// generation 1, which answers with slot `index` until a change meets
+    /// `range` ([`quick`], [`changed`]). No device is needed. Each caller
+    /// takes an entry and a range no other test uses: the table is the
+    /// process's.
+    pub(crate) fn indexed_test_record(i: u32, index: u32, range: (u64, u64)) -> [u64; 4] {
+        put_entry(&TABLE, &RANGED, i, 0, 1 << 32 | u64::from(index), Some(range));
+        record_bytes(i, 1, [0; 5])
+    }
+
+    /// From vodka 8b30b14, its helper of the same name (2026-12-22). A set
+    /// with one slot whose view lies at `range`, and the record that carries
+    /// that slot. No device is needed: with none no slot has an owner, so
+    /// [`quick`] gives nothing for the record before the set ends as after.
+    /// Dropping the set ends it by [`FrameSet`]'s own drop. (Never where a
+    /// staging region is: the slot is not the set's to give back.)
+    pub(crate) fn framed_test_record(range: (u64, u64)) -> (Arc<FrameSet>, [u64; 4]) {
+        assert!(heap().is_none());
+        let set = FrameSet::new();
+        let [i, generation] = super::super::placed_words(1, range.0);
+        let record = Record { i, generation, carried: [0; 5] };
+        let carried = Carried { index: 1, slot: 1, serial: set.serial, position: 0 };
+        {
+            let mut inner = set.inner.lock().unwrap();
+            inner.slots.push(carried.slot);
+            inner.ranges.push((range.0, range.1, carried.slot));
+        }
+        (set, record_bytes(i, generation, carried_words(&record, &carried)))
+    }
+
+    /// 2026-12-22. What `crate::draw`'s `carries_past_change` (vodka
+    /// 8b30b14) stands on: a set that ended is not among the sets a change
+    /// looks through, so a change of its views' memory afterwards is told
+    /// by [`seq`] alone; and [`quick`] gives no slot for its record. (No
+    /// device: this shows the set leaving the sets looked through, not an
+    /// owner cleared.)
+    #[test]
+    fn a_change_does_not_look_through_a_set_that_ended() {
+        let range = (0x12_3457_0000, 0x12_3457_0040);
+        let (set, record) = framed_test_record(range);
+        let serial = set.serial;
+        // The sets a change looks through, as [`changed`] takes them.
+        let looked_through = || {
+            let sets: Vec<Arc<FrameSet>> =
+                OPEN_SETS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
+            sets.iter().any(|s| s.serial == serial)
+        };
+        assert!(looked_through());
+        drop(set);
+        assert!(!looked_through());
+        let before = seq();
+        changed(range.0, range.1);
+        assert!(seq() > before);
+        let r = super::super::staged_record_in(&record).expect("a record of a staged view");
+        assert!(quick(&r).is_none());
+    }
+
+    /// From vodka (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later) d1bcdd2, its
+    /// `prefetch_skips_missing_pages_and_out_of_range_indices` (2026-12-22): the hint makes
+    /// no page, takes an index past the table, and changes no entry. (The tables' last page
+    /// is this test's: no other test names an entry of it.)
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_prefetch_makes_no_page_and_changes_no_entry() {
+        let last = (PAGE * PAGES - 1) as u32;
+        let mut record = Record { i: last, generation: 5, carried: [0; 5] };
+        assert!(TABLE.made(last).is_none());
+        prefetch_entry(&record);
+        prefetch_entry(&Record { i: last + 1, ..record });
+        prefetch_entry(&Record { i: u32::MAX, ..record });
+        assert!(TABLE.made(last).is_none());
+        let entry = TABLE.entry(last).unwrap();
+        prefetch_entry(&record);
+        assert_eq!(entry.key.load(Relaxed), 0);
+        assert!(entry.view.load(Relaxed).is_null());
+        for kind in [PLACED, MIP] {
+            record.generation = kind << KIND_SHIFT;
+            record.carried = entry_words(&record, last, 1);
+            assert_eq!(carried_entry(&record), Some((last, 1)));
+            prefetch_entry(&record);
+            assert!(PLACED_TABLE.made(last).is_none());
+            record.carried = entry_words(&record, u32::MAX, 1);
+            prefetch_entry(&record);
+        }
+        record.carried = entry_words(&record, last, 1);
+        let placed = PLACED_TABLE.entry(last).unwrap();
+        prefetch_entry(&record);
+        assert_eq!((placed.key.load(Relaxed), placed.generation.load(Relaxed)), (0, 0));
+        // A record of neither kind has no entry.
+        prefetch_entry(&Record { i: last, generation: 3 << KIND_SHIFT, carried: [0; 5] });
     }
 
     #[test]

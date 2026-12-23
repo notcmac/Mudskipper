@@ -7,6 +7,7 @@
 //! Administrator).
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::modules::gameinput::mouse;
 
@@ -41,6 +42,116 @@ const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.of
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
+    // "Test build 3" (2026-12-22): four rows, each a group of new switches (`super::groups`
+    // has what is in which, and who wins). On first: off is what the build before did.
+    Start { key: "new_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_SPEED_WORK") },
+    Start { key: "new_picture_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_PICTURE_WORK") },
+    Start { key: "new_streaming_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_STREAMING_WORK") },
+    Start { key: "newest_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEWEST_SPEED_WORK") },
+    // How sharp textures are sampled under an upscaler (`cmac_gpu::sampler`): the title's own
+    // bias whole, softened by one level, or left out as in test build 2. Read once.
+    Start {
+        key: "texture_sharpness",
+        store: Store::Menu,
+        values: &[("sharp", "look.start.texture_sharpness.sharp"), ("soft", "look.start.texture_sharpness.soft"), ("off", "menu.choice.off")],
+        first: Some("CMAC_SECONDARY_MIP_BIAS"),
+    },
+    // Ray-traced reflections traced for every pixel (`crate::rtguards`): another way to the
+    // same picture as Beer RR's raw rays, and dearer, so off first.
+    Start { key: "full_reflections", store: Store::Menu, values: OFF_ON, first: Some("CMAC_FULL_REFLECTIONS") },
+    // What the driver may do with shaders while the game runs (`cmac_gpu` `driverwork.rs`).
+    Start {
+        key: "driver_background",
+        store: Store::Menu,
+        values: &[
+            ("", "look.start.driver_background.normal"),
+            ("no-work", "look.start.driver_background.no_work"),
+            ("no-profiling", "look.start.driver_background.no_profiling"),
+        ],
+        first: Some("CMAC_D3D12_BG_MODE"),
+    },
+    // Old files of the pipeline cache deleted at the end of a preparation (`cmac_gpu`
+    // `cache_gc.rs`): on since 2026-12-22 (the owner).
+    Start {
+        key: "cache_cleanup",
+        store: Store::Menu,
+        values: &[("1", "menu.choice.on"), ("list", "look.start.cache_cleanup.list"), ("0", "menu.choice.off")],
+        first: Some("CMAC_CACHE_GC"),
+    },
+    // Rows the ports of vodka v0.9.0 and LARP More Better v0.8.1 asked for (2026-12-22), each
+    // read once at the start by the switch it names; the first value is the engine's own.
+    // Two pictures of the interface for Streamline's frame generation (`cmac_gpu` `slfg.rs`).
+    Start {
+        key: "sl_hudless",
+        store: Store::Menu,
+        values: &[("", "look.start.sl_hudless.standard"), ("title", "look.start.sl_hudless.clean")],
+        first: Some("CMAC_SL_HUDLESS"),
+    },
+    Start { key: "frame_pacing", store: Store::Menu, values: ON_OFF, first: Some("CMAC_FRAME_PACING") },
+    Start {
+        key: "yellow_cast",
+        store: Store::Menu,
+        values: &[
+            ("0", "menu.choice.off"),
+            ("10", "10%"),
+            ("20", "20%"),
+            ("30", "30%"),
+            ("40", "40%"),
+            ("50", "50%"),
+            ("60", "60%"),
+            ("70", "70%"),
+            ("80", "80%"),
+            ("90", "90%"),
+            ("100", "100%"),
+        ],
+        first: Some("CMAC_COLOR_FILTER"),
+    },
+    Start {
+        key: "thin_scheduler",
+        store: Store::Menu,
+        values: &[("vodka", "vodka"), ("cmac", "Mudskipper 2.1")],
+        first: Some("CMAC_THIN_SCHEDULER"),
+    },
+    Start {
+        key: "occlusion_avx512",
+        store: Store::Menu,
+        values: &[("1", "menu.choice.on"), ("avx2", "AVX2"), ("0", "menu.choice.off")],
+        first: Some("CMAC_OCCLUSION_AVX512"),
+    },
+    Start { key: "next_heap_ahead", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEXT_HEAP_AHEAD") },
+    Start { key: "tls_direct", store: Store::Menu, values: ON_OFF, first: Some("CMAC_TLS_DIRECT") },
+    Start { key: "job_futex", store: Store::Menu, values: ON_OFF, first: Some("CMAC_JOB_FUTEX") },
+    Start { key: "sysdep_queue_wake", store: Store::Menu, values: ON_OFF, first: Some("CMAC_SYSDEP_QUEUE_WAKE") },
+    Start { key: "lock_shard", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LOCK_SHARD") },
+    Start { key: "rt_nvapi_native", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RT_NVAPI_NATIVE") },
+    Start { key: "inline_compute_v2", store: Store::Menu, values: ON_OFF, first: Some("CMAC_INLINE_COMPUTE_V2") },
+    // The PS5 controller's part of LARP More Better v0.8.1 (its section "controls").
+    Start {
+        key: "ds_ps5_feel",
+        store: Store::Menu,
+        values: &[("auto", "menu.choice.auto"), ("on", "menu.choice.on"), ("off", "menu.choice.off")],
+        first: Some("CMAC_DS_PS5_FEEL"),
+    },
+    Start { key: "ds_speaker", store: Store::Menu, values: ON_OFF, first: Some("CMAC_DS_SPEAKER") },
+    Start {
+        key: "ds_speaker_gain",
+        store: Store::Menu,
+        values: &[
+            ("0", "0 dB"),
+            ("-12", "-12 dB"),
+            ("-9", "-9 dB"),
+            ("-6", "-6 dB"),
+            ("-3", "-3 dB"),
+            ("3", "+3 dB"),
+            ("6", "+6 dB"),
+            ("9", "+9 dB"),
+            ("12", "+12 dB"),
+        ],
+        first: Some("CMAC_DS_SPEAKER_GAIN_DB"),
+    },
+    Start { key: "ds_police_radio", store: Store::Menu, values: ON_OFF, first: Some("CMAC_DS_POLICE_RADIO") },
+    Start { key: "ds_rumble_hum", store: Store::Menu, values: ON_OFF, first: Some("CMAC_DS_RUMBLE_HUM") },
+    Start { key: "ds_bt_haptics", store: Store::Menu, values: ON_OFF, first: Some("CMAC_DS_BT_HAPTICS") },
     Start {
         key: "vehicle_auto_center",
         store: Store::VehicleAutoCenter,
@@ -85,6 +196,21 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("CMAC_DS_TRIGGER_STRENGTH"),
     },
+    // 2026-12-22: the two parts of a DualSense's trigger feedback that are not
+    // the title's own PS5 effects, each with a choice. The pull is this engine's
+    // own resistance where the title sets none (`gameinput/playstation/pull.rs`):
+    // Auto is what it did before the row (it follows the trial), Off is LARP More
+    // Better v0.8.1's and vodka's behaviour, which have no such curve. Trigger
+    // rumble is the trigger levels of the title's `SetRumble`; its Off is LARP
+    // More Better v0.8.1's "DualSense trigger rumble" row (82a3657,
+    // GPL-3.0-or-later). Both are read when a pad's reader starts: at the next start.
+    Start {
+        key: "ds_trigger_pull",
+        store: Store::Menu,
+        values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("CMAC_DS_TRIGGER_PULL"),
+    },
+    Start { key: "ds_trigger_rumble", store: Store::Menu, values: ON_OFF, first: Some("CMAC_DS_TRIGGER_RUMBLE") },
     Start {
         key: "ds_lightbar",
         store: Store::Menu,
@@ -148,16 +274,70 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "perf_overlay",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        // (Large since 2026-12-22, after the others: the saved words before it mean what they did.)
+        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium"), ("large", "look.perf.large")],
         first: Some("CMAC_PERF_OVERLAY"),
     },
     // The darner_cmac_merge tree's RAYS row (`cmac_gpu::rt`, `CMAC_RT=off`).
     Start { key: "ray_tracing", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RT") },
+    // What else `crate::rtguards` offers beside ray tracing quality (the row below): the
+    // Ultra GI layer, the experimental layer and the reflection denoiser that follows DLSS
+    // Ray Reconstruction. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later), which
+    // has a row for the first (`LARP_RT_GI_ULTRA`) and only switches for the next four
+    // (`LARP_RT_EXPERIMENTAL`, `LARP_RT_Q3_PROBES`, `LARP_RT_PROBE_ATLAS_32`,
+    // `LARP_RR_DENOISER`); each off or the title's own unless chosen, as there. The last,
+    // the hold, is the source's own behaviour with the first row off; here it is asked for
+    // (`gi_ultra_held` in `crate::settings`). Rows here, 2026-12-22. In no preset.
+    Start { key: "rt_gi_ultra", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_GI_ULTRA") },
+    Start { key: "rt_experimental", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_EXPERIMENTAL") },
+    Start { key: "rt_q3_probes", store: Store::Menu, values: &[("32", "32"), ("16", "16"), ("8", "8")], first: Some("CMAC_RT_Q3_PROBES") },
+    Start { key: "rt_probe_atlas_32", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_PROBE_ATLAS_32") },
+    Start {
+        key: "rr_denoiser",
+        store: Store::Menu,
+        values: &[("stock", "launcher.value.game_own"), ("light", "Light"), ("raw", "Raw")],
+        first: Some("CMAC_RR_DENOISER"),
+    },
+    Start { key: "rt_gi_ultra_hold", store: Store::Menu, values: OFF_ON, first: Some("CMAC_RT_GI_ULTRA_HOLD") },
+    // The title's own ray tracing tuned (`crate::rtguards`, `CMAC_RT_QUALITY`), read at
+    // the start, at a cost in frame rate. From LARP More Better v0.8.1 (82a3657,
+    // GPL-3.0-or-later), its "Ray tracing quality" row with all its values in its
+    // order; a row here, 2026-12-22. Off, the default, writes nothing. In no preset.
+    Start {
+        key: "rt_quality",
+        store: Store::Menu,
+        values: &[
+            ("off", "menu.choice.off"),
+            ("auto", "menu.choice.auto"),
+            ("crisp", "Crisp"),
+            ("max", "Max"),
+            ("raw", "Raw"),
+            ("rr", "RR"),
+        ],
+        first: Some("CMAC_RT_QUALITY"),
+    },
+    // Beer RR (Raw Reflections), 2026-12-22: the reflection rays go to DLSS Ray
+    // Reconstruction as they are traced. From LARP More Better v0.8.1 (82a3657,
+    // GPL-3.0-or-later), its `rr_raw` row; by Beer, as credited there. On, the default (off
+    // there; the owner's word, 2026-12-22): `super::beer_rr` sets its two variables at the next
+    // start, and only with DLSS and Ray Reconstruction on. Off sets nothing.
+    Start { key: "rr_raw", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RR_RAW") },
+    // Which translator makes the host's shaders on an NVIDIA card, read at the start
+    // (`cmac_gpu::lmb081`, `CMAC_SHADER_TRANSLATOR=lmb081`): the engine's usual one, or LARP
+    // More Better v0.8.1's (82a3657, GPL-3.0-or-later), a trial. Every shader is translated
+    // again at the first start with it, before the world appears. A row here, 2026-12-22; the
+    // launcher hands its own row's choice here and takes this one's back.
+    Start {
+        key: "shader_translator",
+        store: Store::Menu,
+        values: &[("standard", "look.start.shader_translator.standard"), ("lmb081", "LARP More Better 0.8.1")],
+        first: Some(TRANSLATOR),
+    },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NO_ADVISOR") },
     Start {
         key: "panel_shown",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium"), ("large", "look.perf.large")],
         first: None,
     },
     Start {
@@ -176,9 +356,15 @@ pub(super) const STARTS: &[Start] = &[
             ("top-right", "look.corner.top_right"),
             ("bottom-left", "look.corner.bottom_left"),
             ("bottom-right", "look.corner.bottom_right"),
+            // (2026-12-22: the middle of the top, a place of LARP More Better v0.8.1's HUD.)
+            ("top", "look.corner.top"),
         ],
         first: Some("CMAC_PANEL_CORNER"),
     },
+    // F3's card stays on while F1 is open where the menu leaves it room (2026-12-22, as LARP
+    // More Better v0.8.1's HUD does beside its menu). Off by default: that F1 takes the panels
+    // away is the owner's rule of 2026-12-09.
+    Start { key: "panel_beside", store: Store::Menu, values: OFF_ON, first: Some("CMAC_PANEL_BESIDE") },
     Start {
         key: "panel_opacity",
         store: Store::Menu,
@@ -214,6 +400,41 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("", "100%"), ("0.8", "80%"), ("0.9", "90%"), ("1.1", "110%"), ("1.2", "120%"), ("1.5", "150%"), ("2", "200%")],
         first: Some("CMAC_ULTRAWIDE_HUD"),
     },
+    // The black bars of cutscenes and the idle camera left out (`apps/cmac`
+    // `hooks::letterbox`, `CMAC_NO_LETTERBOX`), read at the start. From vodka
+    // (skuza-oss/vodka, GPL-3.0-or-later) a5c12d3, its launcher's toggle; a
+    // row here, 2026-12-22. Off, the default, is the picture as it was.
+    Start { key: "no_letterbox", store: Store::Menu, values: OFF_ON, first: Some("CMAC_NO_LETTERBOX") },
+    // Four rows of LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later; `larp-settings-core`
+    // `registry.rs`: background_fps, aniso_16, hair_tile_shadows, fg_camera), 2026-12-22. The first
+    // value is the engine's own; two of them are not the source's (30 and projection there).
+    Start {
+        key: "background_fps",
+        store: Store::Menu,
+        values: &[("0", "menu.choice.off"), ("15", "15"), ("30", "30"), ("60", "60"), ("120", "120")],
+        first: Some("CMAC_UNFOCUSED_FPS"),
+    },
+    Start { key: "aniso16", store: Store::Menu, values: &[("16", "menu.choice.on"), ("0", "menu.choice.off")], first: Some("CMAC_ANISO") },
+    Start { key: "hair_tile_shadows", store: Store::Menu, values: ON_OFF, first: Some("CMAC_HAIR_TILE_SHADOWS") },
+    Start {
+        key: "fg_camera",
+        store: Store::Menu,
+        values: &[("real", "look.fg_camera.real"), ("projection", "look.fg_camera.projection")],
+        first: Some("CMAC_FG_CAMERA"),
+    },
+    // How many threads of the engine translate the drawing the title recorded (`cmac_gpu` `list::thin`),
+    // 2026-12-22. Its own count is half the processors, 8 at most; LARP More Better v0.8.1 keeps to 4 on
+    // 16 processors so that the title's own threads have room (its `list/thin.rs`, `threads_for`).
+    Start {
+        key: "thin_threads",
+        store: Store::Menu,
+        values: &[("auto", "menu.choice.auto"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6")],
+        first: Some("CMAC_THIN_THREADS"),
+    },
+    // The title's recording and render threads before its job workers (`modules::placement::roles`;
+    // review, 2026-12-22). On first, as LARP More Better v0.8.1 has it (the owner, 2026-12-22:
+    // everything on); not measured on this engine yet, so it is a row.
+    Start { key: "thread_roles", store: Store::Menu, values: ON_OFF, first: Some("CMAC_THREAD_ROLES") },
     // Mudskipper's rows on cmac (2026-12-07, plan UI-7): the pipeline wait and
     // F2's pictures, as start rows (cmac reads their switches once); the
     // default is cmac's own. (HDR paper white, here too, removed by Round 5's
@@ -259,7 +480,8 @@ pub(super) const STARTS: &[Start] = &[
         key: "dlss_preset",
         store: Store::Menu,
         values: &[
-            ("M", "M"), ("K", "K"), ("L", "L"), ("N", "N"), ("O", "O"), ("0", "NGX"),
+            // (Auto, no line and no switch, since 2026-12-22: by the mode and the card, as vodka v0.9.0.)
+            ("", "look.start.dlss_preset.auto"), ("M", "M"), ("K", "K"), ("L", "L"), ("N", "N"), ("O", "O"), ("0", "NGX"),
             ("A", "A"), ("B", "B"), ("C", "C"), ("D", "D"), ("E", "E"),
             ("F", "F"), ("G", "G"), ("H", "H"), ("I", "I"), ("J", "J"),
         ],
@@ -272,7 +494,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "stream_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
+        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("3600", "3600 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
         first: Some("--stream-budget"),
     },
     Start {
@@ -288,6 +510,19 @@ pub(super) const STARTS: &[Start] = &[
             ("performance", "menu.choice.performance"),
             ("restore", "look.preset.performance.restore"),
         ],
+        first: None,
+    },
+    // The F1 menu's motion (2026-12-22, `super::sheet`): on unless set off. Off, the menu is
+    // painted and behaves as before the animated painter. Read at each showing, so it
+    // changes at once ([`live_now`]).
+    Start { key: "menu_motion", store: Store::Menu, values: ON_OFF, first: None },
+    // Which side of the screen the animated F1 menu pulls out from (2026-12-22, `super::sheet`;
+    // the right one is LARP More Better v0.8.1's place, the middle where the menu was before).
+    // Read at each showing. Without the animations it has no say.
+    Start {
+        key: "menu_side",
+        store: Store::Menu,
+        values: &[("right", "look.menu_side.right"), ("left", "look.menu_side.left"), ("centre", "look.menu_side.centre")],
         first: None,
     },
 ];
@@ -317,15 +552,80 @@ pub(super) fn name(text: &'static str) -> &'static str {
 }
 
 /// The restart hint for a vehicle edit depends on whether its hook was installed.
+///
+/// The one rule for "applies now" or "after a restart" of a start row since
+/// 2026-12-22 (the F1 plan's step 4): the menu's `look::waits_for_restart`
+/// kept a list of its own, and the two disagreed about VSync, which every
+/// present reads ([`set`]; vodka 9ce1d88, 2026-12-10).
 pub(super) fn live_now(o: &Start) -> bool {
     match o.store {
         Store::VehicleAutoCenter => crate::vehicle::auto_center_hook_active(),
         Store::Sensitivity | Store::InvertY | Store::WheelInvert => true,
+        // (2026-12-22: the FPS counter with them; the overlay reads an atomic now, [`set`].)
         Store::Menu => matches!(
             o.key,
-            "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain"
+            "display_mode"
+                | "graphics_preset"
+                | "ds_trigger_strength"
+                | "ds_lightbar"
+                | "haptics_gain"
+                | "vsync"
+                | "fps_counter"
+                | "menu_motion"
+                | "menu_side"
         ) || o.key.starts_with("panel_")
             || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live()),
+    }
+}
+
+/// Whether a start row's change waits for the next start (2026-12-22, the
+/// row's mark): a row of the menu's own file that is not applied at once
+/// ([`live_now`]) nor fixed elsewhere, whose value is no longer the one this
+/// run started with. Set back to that, it waits no more.
+pub(super) fn waiting(s: &State, i: usize) -> bool {
+    let o = &STARTS[i];
+    // Nothing of the menu's file was changed in this run: nothing waits (and
+    // the file is not read for the asking).
+    let Some(started) = menu::started(s) else { return false };
+    if o.store != Store::Menu || live_now(o) || fixed(i) {
+        return false;
+    }
+    // By the value's place among the row's values: nothing kept and the
+    // default written out are the same value. One that is none of them (set
+    // by hand) is told by its text.
+    let at = |kept: Option<String>, unset: usize| match kept {
+        None => Ok(unset),
+        Some(k) => o.values.iter().position(|v| v.0 == k).ok_or(k),
+    };
+    at(menu::value(s, o.key), resting(o, |k| menu::value(s, k)))
+        != at(started.get(o.key).cloned(), resting(o, |k| started.get(k).cloned()))
+}
+
+/// The value a row has while its own line is not in the menu's file, by what
+/// that file has (`kept`): [`unkept`], or a group row's off value while that
+/// group is off ([`super::groups`], 2026-12-22).
+fn resting(o: &Start, kept: impl Fn(&str) -> Option<String>) -> usize {
+    let off = super::groups::of_row(o.key).and_then(|(group, value)| {
+        let i = start(group.row())?;
+        let word = if fixed(i) { first_raw(group.switch()) } else { kept(group.row()) };
+        word.is_some_and(|w| super::groups::off_word(&w)).then_some(value)
+    });
+    off.and_then(|value| o.values.iter().position(|v| v.0 == value)).unwrap_or_else(|| unkept(o))
+}
+
+/// What a row goes back to: [`resting`] by the menu's file as it is now.
+pub(super) fn rest_of(s: &State, i: usize) -> usize {
+    resting(&STARTS[i], |k| menu::value(s, k))
+}
+
+/// The value a start row had when this run started, by its name as the row
+/// shows its values (for the note of a row that waits, [`waiting`]).
+pub(super) fn started_name(s: &State, i: usize) -> String {
+    let o = &STARTS[i];
+    let started = menu::started(s);
+    match started.and_then(|v| v.get(o.key)) {
+        None => name(o.values[resting(o, |k| started.and_then(|v| v.get(k).cloned()))].1).to_owned(),
+        Some(k) => o.values.iter().find(|v| v.0 == *k).map_or_else(|| k.clone(), |v| name(v.1).to_owned()),
     }
 }
 
@@ -369,9 +669,27 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
         Store::Menu if o.key == "panel_shown" => cmac_gpu::overlay::perf::size() as usize,
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
-            .unwrap_or_else(|| default_of(o)),
+            .unwrap_or_else(|| rest_of(s, i)),
     };
     Selection { index, custom: None }
+}
+
+/// The value a row of the menu's file has while the file keeps none: [`default_of`], but for the
+/// haptics gain, which is the engine's own start value. That is +8 dB, or 0 dB with the PS5
+/// feel's gain in the title's code (`gameinput/haptics/more.rs`, LARP More Better v0.8.1's
+/// default), so the row's first value is not always it (2026-12-22, the review of that port: the
+/// row said +8 dB while the pad played at 0 dB, and +8 dB chosen there was not kept, so the next
+/// start was at 0 dB again). [`set`] keeps every value but this one.
+fn unkept(o: &Start) -> usize {
+    if o.key == "haptics_gain" {
+        return gain_index(o, crate::modules::gameinput::dualsense_haptics_start_gain_db());
+    }
+    default_of(o)
+}
+
+/// The row's value of `db` decibels; the usual default where it has none.
+fn gain_index(o: &Start, db: f32) -> usize {
+    o.values.iter().position(|(v, _)| v.parse::<f32>().is_ok_and(|v| v == db)).unwrap_or_else(|| default_of(o))
 }
 
 /// The preset index used by menu navigation and settings import/export.
@@ -430,6 +748,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
         // 2026-12-18: NGX also accepts 1 through 15 for presets A through
         // O. Reflect numeric launcher overrides on the locked F1 row.
         "xess_fg" => find(lower.trim_end_matches('x')),
+        "dlss_preset" if lower == "auto" => find(""),
         "dlss_preset" => match lower.parse::<u8>().ok()? {
             0 => find("0"),
             n @ 1..=15 => find(&char::from(b'A' + n - 1).to_string()),
@@ -457,6 +776,66 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
             "mnk" | "kbm" | "keyboard" => find("keys"),
             _ => None,
         },
+        // 2026-12-22: `wall` is trigger rumble on, in its other style; `none` is one of its off words.
+        "ds_trigger_rumble" => match lower.as_str() {
+            "true" | "on" | "yes" | "wall" => find("1"),
+            "false" | "off" | "no" | "none" => find("0"),
+            _ => None,
+        },
+        // `CMAC_RT_QUALITY` takes these as off too (`crate::rtguards`, 2026-12-22).
+        "rt_quality" => match lower.as_str() {
+            "0" | "false" | "no" | "stock" | "keep" => find("off"),
+            _ => None,
+        },
+        "rr_denoiser" => match lower.as_str() {
+            "off" | "0" => find("stock"),
+            _ => None,
+        },
+        // The words `cmac_gpu` takes for these (`sampler::parse_aniso`, `frame::parse_background`,
+        // `dlssfg::parse_fg_camera`; 2026-12-22).
+        "aniso16" => match lower.as_str() {
+            "1" | "on" => find("16"),
+            "off" => find("0"),
+            _ => None,
+        },
+        // The words `cmac_gpu` takes for these (`sampler::UpscalerBias::parse`, `driverwork.rs`).
+        "texture_sharpness" => match lower.as_str() {
+            "1" | "on" | "true" | "yes" => find("sharp"),
+            "0" | "false" | "no" => find("off"),
+            _ => None,
+        },
+        "driver_background" => match lower.as_str() {
+            "default" | "0" | "off" => find(""),
+            _ => None,
+        },
+        "sl_hudless" => match lower.as_str() {
+            "1" | "on" | "0" | "off" => find(""),
+            _ => None,
+        },
+        "ds_ps5_feel" => match lower.as_str() {
+            "1" | "true" | "yes" => find("on"),
+            "0" | "false" | "no" => find("off"),
+            _ => None,
+        },
+        // (`grid` is the same on another way, `crate::rtguards`.)
+        "full_reflections" if lower == "grid" => find("1"),
+        "background_fps" => match lower.as_str() {
+            "off" | "false" | "no" => find("0"),
+            _ => None,
+        },
+        "thin_threads" => match lower.as_str() {
+            "0" | "" => find("auto"),
+            _ => None,
+        },
+        "fg_camera" => match lower.as_str() {
+            "synced" | "gpu" | "0" | "off" => find("projection"),
+            _ => None,
+        },
+        // 2026-12-22: the launcher's RTX default, and this tree's own (`cmac_gpu::lmb081`).
+        "shader_translator" => match lower.as_str() {
+            "vodka077" | "cmac" => find("standard"),
+            _ => None,
+        },
         "panel_scale" | "panel_opacity" => find(lower.trim_end_matches('%').trim()),
         "panel_corner" => find(&lower.replace('_', "-")),
         "sensitivity" => {
@@ -475,13 +854,15 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
 
 /// The value an option has when the file has none: the first, but for the panels' size, whose
 /// default (100 %) is in the middle so that smaller sizes come before it.
-fn default_of(o: &Start) -> usize {
+pub(super) fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
 }
 
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
     match STARTS[i].first {
+        // (2026-12-22: the launcher's own choice, which the row says too.)
+        Some(TRANSLATOR) if TRANSLATOR_FREE.load(Relaxed) => false,
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
         Some(var) => env_chooses(std::env::var_os(var).as_deref()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
         None => false,
@@ -498,6 +879,43 @@ pub(super) fn fixed(i: usize) -> bool {
 /// row from junk (e.g. `CMAC_FG_BACKEND=\xFF`) the runtime never reads.
 pub fn env_chooses(value: Option<&std::ffi::OsStr>) -> bool {
     value.and_then(|v| v.to_str()).is_some_and(|v| !v.trim().is_empty())
+}
+
+/// The variable of the shader translator's row.
+const TRANSLATOR: &str = "CMAC_SHADER_TRANSLATOR";
+
+/// Whether that row is the player's although its variable is set ([`free_translators_row`]).
+static TRANSLATOR_FREE: AtomicBool = AtomicBool::new(false);
+
+/// 2026-12-22. Whether the variable of the translator's row, set to `set` at the start, says
+/// what the row's kept choice `kept` says: the launcher sets it for every RTX card (its
+/// default mode's, or LMB's where that is chosen in its Settings or here), so that alone does
+/// not fix the row. Another value, or one against the kept choice, was typed: it does.
+fn translator_is_the_rows(kept: Option<&str>, set: &str) -> bool {
+    match set.trim() {
+        "lmb081" => kept == Some("lmb081"),
+        "vodka077" => kept != Some("lmb081"),
+        _ => false,
+    }
+}
+
+/// Asked once at the start, with the row's kept choice: leaves the row to the player where the
+/// variable says the same ([`translator_is_the_rows`]).
+pub fn free_translators_row(kept: Option<&str>) {
+    if std::env::var(TRANSLATOR).is_ok_and(|set| translator_is_the_rows(kept, &set)) {
+        TRANSLATOR_FREE.store(true, Relaxed);
+    }
+}
+
+/// The variable for a run started again from the menu, where the row is the player's: what the
+/// row says now, the usual one by the launcher's name for it. `set`: what this run was given;
+/// `promoted`: whether the launcher's default mode is on, which is where the usual one is vodka
+/// 0.7.7's (elsewhere it sets none).
+fn translator_for_restart(kept: Option<&str>, set: &str, promoted: bool) -> Option<&'static str> {
+    if kept == Some("lmb081") {
+        return Some("lmb081");
+    }
+    (set.trim() == "vodka077" || promoted).then_some("vodka077")
 }
 
 /// The variables `cmac run` set from the menu's file (not fixed by the user).
@@ -541,11 +959,21 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         }
         return;
     }
-    menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value));
+    // (2026-12-22: the translator's usual one by its name, not by no entry: the launcher follows
+    // a choice it finds, and would hand its own back for one that is gone.)
+    // (And a value the row would have anyway is no line, so that a group row still speaks for it.)
+    let said = to != rest_of(s, i) || o.key == "shader_translator";
+    menu::set_value(s, o.key, (said && !value.is_empty()).then_some(value));
     if o.key.starts_with("panel_") {
         // At once: the panels read it at their next painting.
         cmac_gpu::overlay::panels::set(o.key, value);
         println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
+    }
+    if o.key == "menu_motion" {
+        // At once: the menu reads it at each showing, and F3's and F5's panels move by it too.
+        cmac_gpu::overlay::panels::set("panel_motion", value);
+        println!("settings       menu: menu_motion -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "display_mode" {
@@ -558,6 +986,13 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // At once: every present reads it (vodka 9ce1d88's VSync, 2026-12-10).
         cmac_gpu::set_vsync(value == "1");
         println!("settings       menu: vsync -> {}", name(o.values[to].1));
+        return;
+    }
+    if o.key == "fps_counter" {
+        // At once, 2026-12-22: the counter was read from the environment once for the run, so
+        // the row did nothing until the next start (`cmac_gpu::overlay::perf::set_counter`).
+        cmac_gpu::overlay::perf::set_counter(value == "1");
+        println!("settings       menu: fps_counter -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "ds_trigger_strength" {
@@ -703,12 +1138,25 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
 /// Starts cmac again with the same command line and ends this run. The
 /// variables `cmac run` set from the menu's file are left out, so the new
 /// run reads that file again. False if the new run could not be started.
-pub(super) fn restart() -> bool {
+pub(super) fn restart(s: &mut State) -> bool {
+    // What the menu has not written yet is, before the new run reads the
+    // files (2026-12-22: the menu writes after a short pause, `menu::flush`).
+    menu::flush(s);
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         cmd.env_remove(var);
+    }
+    // 2026-12-22. The launcher's variable for the translator would else hold the new run to
+    // the choice of the start.
+    if TRANSLATOR_FREE.load(Relaxed) {
+        let set = std::env::var(TRANSLATOR).unwrap_or_default();
+        let promoted = std::env::var("CMAC_PROMOTE_BINDINGS").is_ok_and(|v| v.trim() == "1");
+        match translator_for_restart(menu::value(s, "shader_translator").as_deref(), &set, promoted) {
+            Some(name) => cmd.env(TRANSLATOR, name),
+            None => cmd.env_remove(TRANSLATOR),
+        };
     }
     match cmd.spawn() {
         Ok(_) => {
@@ -722,6 +1170,16 @@ pub(super) fn restart() -> bool {
             false
         }
     }
+}
+
+/// Ends the game from the menu (2026-12-22, the "Exit game" row): what the menu has not written
+/// yet is, and the rest is a restart's way out ([`restart`]) without the new run.
+pub(super) fn exit(s: &mut State) {
+    menu::flush(s);
+    println!("settings       menu: the game is ended");
+    crate::playtime::checkpoint();
+    crate::modules::gameinput::shutdown();
+    std::process::exit(0);
 }
 
 // ------------------------------------------------------------ shader heap
@@ -908,6 +1366,54 @@ mod tests {
         assert!(!file_off.contains("display_mode"), "{file_off:?}");
     }
 
+    /// A row the next start reads waits from its first change, says what this
+    /// run started with, and waits no more once it is set back to that; a row
+    /// applied at once (VSync, which every present reads) never waits
+    /// (2026-12-22, the F1 plan's step 4: one rule, and the mark on the row).
+    #[test]
+    fn a_changed_start_row_waits_until_it_is_set_back() {
+        let _env = FG_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("cmac-extra-waiting-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let mut seen = Vec::new();
+        // (Rows whose change is kept and nothing else: no device is asked.)
+        for key in ["fg_backend", "ray_tracing", "dlss_preset", "upscaler_sharpener", "stream_budget"] {
+            let i = start(key).unwrap_or_else(|| panic!("missing start {key}"));
+            if fixed(i) {
+                continue; // its variable is set where the tests run
+            }
+            let o = &STARTS[i];
+            let was = current(&s, i);
+            let before = waiting(&s, i);
+            set(&mut s, i, (was + 1) % o.values.len());
+            let changed = waiting(&s, i);
+            let named = started_name(&s, i) == name(o.values[was].1);
+            set(&mut s, i, was);
+            seen.push((key, live_now(o), before, changed, named, waiting(&s, i)));
+        }
+        let vsync = start("vsync").expect("vsync");
+        menu::set_value(&mut s, "vsync", Some("1"));
+        let vsync_waits = waiting(&s, vsync);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(live_now(&STARTS[vsync]) && !vsync_waits, "vsync is applied at once");
+        for (key, live, before, changed, named, back) in seen {
+            assert!(!live, "{key} is applied at once");
+            assert!(!before, "{key} waits before a change");
+            assert!(changed, "{key} changed and does not wait");
+            assert!(named, "{key}: not the value this run started with");
+            assert!(!back, "{key} set back still waits");
+        }
+    }
+
     #[test]
     fn every_start_option_has_a_default_first_and_distinct_values() {
         for o in STARTS {
@@ -960,7 +1466,10 @@ mod tests {
         assert_eq!(val("perf_overlay", "medium"), Some("1"));
         assert_eq!(val("perf_overlay", "small"), Some("mini"));
         assert_eq!(val("panel_scale", "120%"), Some("120"));
+        assert_eq!(val("perf_overlay", " LARGE "), Some("large"));
         assert_eq!(val("panel_corner", "top_right"), Some("top-right"));
+        assert_eq!(val("panel_corner", "top"), Some("top"));
+        assert_eq!(val("panel_beside", "on"), Some("1"));
         assert_eq!(val("sensitivity", "1.0"), Some("1"));
         assert_eq!(val("stream_budget", "4000"), Some("4000"));
 
@@ -975,8 +1484,394 @@ mod tests {
         );
     }
 
+    /// The haptics gain row with nothing kept (2026-12-22): the engine's start value, which is
+    /// 0 dB with the PS5 feel's gain in the title and +8 dB without, and every other row its usual
+    /// default. `cmac run` hands each of the row's values on, +8 dB too, so one that is kept
+    /// because it is not the start value is what the next start plays at.
+    #[test]
+    fn the_haptics_gain_row_shows_the_engine_s_start_value() {
+        let o = &STARTS[start("haptics_gain").expect("haptics_gain start")];
+        assert_eq!((o.values[0].0, o.values[1].0, o.first), ("8", "0", Some("CMAC_HAPTICS_GAIN_DB")));
+        assert_eq!((gain_index(o, 8.0), gain_index(o, 0.0)), (0, 1));
+        // A start value the row has no value for (there is none today): its first.
+        assert_eq!(gain_index(o, 3.0), default_of(o));
+        // No test of this crate puts the feel into a title: +8 dB, the row's first value.
+        assert_eq!(crate::modules::gameinput::dualsense_haptics_start_gain_db(), 8.0);
+        assert_eq!(unkept(o), 0);
+        assert!(live_now(o));
+        for other in STARTS.iter().filter(|other| other.key != "haptics_gain") {
+            assert_eq!(unkept(other), default_of(other), "{}", other.key);
+        }
+    }
+
+    /// The pull curve's and trigger rumble's rows (2026-12-22): each has what the
+    /// engine did before the row first, so a menu file without them changes nothing;
+    /// each follows its variable where that is set; neither is applied at once; and
+    /// each has its words in the catalog.
+    #[test]
+    fn the_trigger_pull_and_rumble_rows_keep_what_was_first_and_follow_their_variables() {
+        let pull = &STARTS[start("ds_trigger_pull").expect("ds_trigger_pull start")];
+        assert_eq!((pull.values[0].0, pull.first, pull.store), ("auto", Some("CMAC_DS_TRIGGER_PULL"), Store::Menu));
+        assert_eq!(default_of(pull), 0);
+        for (raw, shown) in [("auto", Some("auto")), ("1", Some("1")), (" ON ", Some("1")), ("true", Some("1")), ("0", Some("0")), ("off", Some("0")), ("no", Some("0")), ("2", None)] {
+            assert_eq!(match_first_value(pull, raw).map(|i| pull.values[i].0), shown, "{raw}");
+        }
+        let rumble = &STARTS[start("ds_trigger_rumble").expect("ds_trigger_rumble start")];
+        assert_eq!((rumble.values[0].0, rumble.first, rumble.store), ("1", Some("CMAC_DS_TRIGGER_RUMBLE"), Store::Menu));
+        assert_eq!(default_of(rumble), 0);
+        for (raw, shown) in [("wall", Some("1")), (" WALL ", Some("1")), ("1", Some("1")), ("on", Some("1")), ("0", Some("0")), ("off", Some("0")), ("false", Some("0")), ("none", Some("0")), ("loud", None)] {
+            assert_eq!(match_first_value(rumble, raw).map(|i| rumble.values[i].0), shown, "{raw}");
+        }
+        for o in [pull, rumble] {
+            assert!(!live_now(o), "{} is read when a pad's reader starts", o.key);
+            for part in ["label", "about"] {
+                let key = format!("look.start.{}.{part}", o.key);
+                assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+            }
+        }
+    }
+
+    /// LARP More Better v0.8.1's four rows and the translator threads' (2026-12-22): each has the engine's own value
+    /// first, so a menu file without them changes nothing; each follows its variable as `cmac_gpu`
+    /// or [`crate::hairshadow`] reads it; none is applied at once; each has its words. (Their
+    /// places in F1 are the shared layout table's, `mudskipper_menu::rows`.)
+    #[test]
+    fn the_more_better_rows_keep_what_was_first_and_follow_their_variables() {
+        let rows: [(&str, &str, &str, &[(&str, Option<&str>)]); 5] = [
+            ("background_fps", "0", "CMAC_UNFOCUSED_FPS", &[("30", Some("30")), (" 60 ", Some("60")), ("off", Some("0")), ("0", Some("0")), ("45", None)]),
+            ("aniso16", "16", "CMAC_ANISO", &[("16", Some("16")), ("1", Some("16")), ("ON", Some("16")), ("0", Some("0")), ("off", Some("0")), ("8", None)]),
+            ("hair_tile_shadows", "1", "CMAC_HAIR_TILE_SHADOWS", &[("on", Some("1")), ("off", Some("0")), ("0", Some("0")), ("maybe", None)]),
+            ("fg_camera", "real", "CMAC_FG_CAMERA", &[("real", Some("real")), ("Projection", Some("projection")), ("synced", Some("projection")), ("0", Some("projection")), ("title", None)]),
+            ("thin_threads", "auto", "CMAC_THIN_THREADS", &[("4", Some("4")), (" 6 ", Some("6")), ("0", Some("auto")), ("auto", Some("auto")), ("12", None)]),
+        ];
+        for (key, first, var, raws) in rows {
+            let o = &STARTS[start(key).unwrap_or_else(|| panic!("{key} start"))];
+            assert_eq!((o.values[0].0, o.first, o.store, default_of(o)), (first, Some(var), Store::Menu, 0), "{key}");
+            assert!(!live_now(o), "{key} is read once at the start");
+            assert!(mudskipper_menu::rows::place(&format!("+{key}")).is_some(), "{key} has no place in F1");
+            for (raw, shown) in raws {
+                assert_eq!(match_first_value(o, raw).map(|i| o.values[i].0), *shown, "{key}: {raw}");
+            }
+            for part in ["label", "about"] {
+                let key = format!("look.start.{key}.{part}");
+                assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+            }
+            for (_, name) in o.values.iter().filter(|v| v.1.contains('.')) {
+                assert_ne!(cmac_core::i18n::text(name), *name, "{name} has no text");
+            }
+        }
+    }
+
+    /// The thread priorities' row (review, 2026-12-22): on first, as `modules::placement::roles` is
+    /// with nothing set; it follows `CMAC_THREAD_ROLES`, is read once at the start, and has its words.
+    #[test]
+    fn the_thread_priorities_row_is_on_first_and_follows_its_variable() {
+        let o = &STARTS[start("thread_roles").expect("thread_roles start")];
+        assert_eq!((o.values[0].0, o.first, o.store, default_of(o)), ("1", Some("CMAC_THREAD_ROLES"), Store::Menu, 0));
+        assert!(!live_now(o), "read once at the start");
+        for (raw, shown) in [("1", Some("1")), (" ON ", Some("1")), ("true", Some("1")), ("yes", Some("1")), ("0", Some("0")), ("off", Some("0")), ("2", None)] {
+            assert_eq!(match_first_value(o, raw).map(|i| o.values[i].0), shown, "{raw}");
+        }
+        for part in ["label", "about"] {
+            let key = format!("look.start.thread_roles.{part}");
+            assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+        }
+    }
+
+    /// The third test build's rows (2026-12-22): each has a place in F1 and its words, and none is
+    /// applied at once.
+    #[test]
+    fn the_third_test_builds_rows_have_a_place_and_words() {
+        for key in [
+            "new_speed_work", "new_picture_work", "new_streaming_work", "newest_speed_work", "texture_sharpness", "full_reflections",
+            "driver_background", "cache_cleanup", "sl_hudless", "frame_pacing", "yellow_cast", "thin_scheduler", "occlusion_avx512",
+            "next_heap_ahead", "tls_direct", "job_futex", "sysdep_queue_wake", "lock_shard", "rt_nvapi_native", "inline_compute_v2",
+            "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio", "ds_rumble_hum", "ds_bt_haptics",
+        ] {
+            let o = &STARTS[start(key).unwrap_or_else(|| panic!("{key} start"))];
+            assert!(!live_now(o) && o.store == Store::Menu && o.first.is_some(), "{key}");
+            assert!(mudskipper_menu::rows::place(&format!("+{key}")).is_some(), "{key} has no place in F1");
+            for part in ["label", "about"] {
+                let key = format!("look.start.{key}.{part}");
+                assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+            }
+            // (A key has no space: "Mudskipper 2.1" is a name shown as it is.)
+            for (_, name) in o.values.iter().filter(|v| v.1.contains('.') && !v.1.contains(' ')) {
+                assert_ne!(cmac_core::i18n::text(name), *name, "{name} has no text");
+            }
+        }
+    }
+
+    /// A row that a group turns off shows the group's off value while the group is off and it has
+    /// no line of its own; else its default (2026-12-22, `super::super::groups`).
+    #[test]
+    fn a_row_rests_at_its_groups_off_value_while_the_group_is_off() {
+        for &(key, group, value) in super::super::groups::ROWS {
+            let o = &STARTS[start(key).expect("a row")];
+            if start(group.row()).is_some_and(fixed) {
+                continue; // set where the tests run
+            }
+            assert_eq!(resting(o, |_| None), default_of(o), "{key}");
+            assert_eq!(resting(o, |k| (k == group.row()).then(|| "1".to_owned())), default_of(o), "{key}");
+            assert_eq!(o.values[resting(o, |k| (k == group.row()).then(|| "0".to_owned()))].0, value, "{key}");
+        }
+        let gain = &STARTS[start("haptics_gain").expect("haptics_gain")];
+        assert_eq!(resting(gain, |_| Some("0".to_owned())), unkept(gain), "in no group: the engine's start value");
+    }
+
+    /// The black bars' row (2026-12-22, vodka a5c12d3): off first, the picture as it
+    /// was, placed on the Display page after Ultrawide with its words in the catalog;
+    /// where `CMAC_NO_LETTERBOX` fixes it, it shows what `apps/cmac` `hooks::letterbox` does.
+    #[test]
+    fn the_black_bars_row_is_off_first_and_follows_its_variable() {
+        let o = &STARTS[start("no_letterbox").expect("no_letterbox start")];
+        assert_eq!((o.values[0].0, o.first), ("0", Some("CMAC_NO_LETTERBOX")));
+        assert_eq!(default_of(o), 0);
+        assert_eq!(
+            mudskipper_menu::rows::place("+no_letterbox"),
+            Some((mudskipper_menu::rows::Tab::Display, "look.section.display"))
+        );
+        for (raw, shown) in [("1", Some("1")), (" ON ", Some("1")), ("true", Some("1")), ("yes", Some("1")), ("0", Some("0")), ("off", Some("0")), ("2", None)] {
+            assert_eq!(match_first_value(o, raw).map(|i| o.values[i].0), shown, "{raw}");
+        }
+        for part in ["label", "about"] {
+            let key = format!("look.start.no_letterbox.{part}");
+            assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+        }
+    }
+
+    /// The rows beside ray tracing quality (2026-12-22, the rest of LARP More Better
+    /// v0.8.1's `rtultra.rs`): each off, or the source's default, first; read at the
+    /// next start from the switch the engine reads; its words in the catalog, with the
+    /// game version where it writes game memory, the cost where there is one, and the
+    /// source's warning about the finer probes in that row's own help. (Their places in
+    /// F1 are the shared layout table's, `mudskipper_menu::rows`.)
+    #[test]
+    fn the_other_ray_tracing_rows_are_off_first_and_say_what_they_do() {
+        let english = include_str!("../../../../../../locales/en.json");
+        let rows: [(&str, &str, &[&str], &[&str]); 6] = [
+            ("rt_gi_ultra", "CMAC_RT_GI_ULTRA", &["0", "1"], &["Set Global illumination to ultra as well", "video memory", "frame rate", "1.0.2.1"]),
+            ("rt_experimental", "CMAC_RT_EXPERIMENTAL", &["0", "1"], &["32 steps", "Ultra ray-traced lighting", "frame rate", "1.0.2.1"]),
+            ("rt_q3_probes", "CMAC_RT_Q3_PROBES", &["32", "16", "8"], &["32 is the usual choice", "frame rate"]),
+            ("rt_probe_atlas_32", "CMAC_RT_PROBE_ATLAS_32", &["0", "1"], &["Warning: it breaks mirror reflections indoors", "pink and blue", "1.0.2.1"]),
+            ("rr_denoiser", "CMAC_RR_DENOISER", &["stock", "light", "raw"], &["only while Ray tracing quality is off", "1.0.2.1"]),
+            ("rt_gi_ultra_hold", "CMAC_RT_GI_ULTRA_HOLD", &["0", "1"], &["the game uses high instead", "Off: ultra stays ultra"]),
+        ];
+        for (key, var, values, words) in rows {
+            let o = &STARTS[start(key).unwrap_or_else(|| panic!("{key}: no start"))];
+            assert_eq!(o.values.iter().map(|v| v.0).collect::<Vec<_>>(), values, "{key}");
+            assert_eq!((o.store == Store::Menu, o.first, default_of(o)), (true, Some(var), 0), "{key}");
+            assert!(!live_now(o), "{key}: read once at the start");
+            for (k, (value, shown)) in o.values.iter().enumerate() {
+                assert_eq!(match_first_value(o, value), Some(k), "{key}={value}");
+                assert!(!shown.contains('.') || cmac_core::i18n::text(shown) != *shown, "{key}: {shown} has no text");
+            }
+            let label = format!("look.start.{key}.label");
+            assert_ne!(cmac_core::i18n::text(&label), label, "{key} has no name");
+            let line = english.lines().find(|l| l.contains(&format!("\"look.start.{key}.about\""))).expect("the English help");
+            for word in words {
+                assert!(line.contains(word), "{key}: {word}: {line}");
+            }
+            assert!(line.contains("Takes effect at the next start."), "{key}");
+        }
+        let ultra = &STARTS[start("rt_gi_ultra").unwrap()];
+        for (raw, shown) in [("on", "1"), ("true", "1"), ("off", "0"), ("no", "0")] {
+            assert_eq!(match_first_value(ultra, raw).map(|k| ultra.values[k].0), Some(shown), "{raw}");
+        }
+        assert_eq!(match_first_value(&STARTS[start("rr_denoiser").unwrap()], "off"), Some(0));
+    }
+
+    /// The ray tracing quality row (2026-12-22, LARP More Better v0.8.1's,
+    /// `crate::rtguards`): off first, so nothing is written until it is chosen; it
+    /// follows `CMAC_RT_QUALITY` as that module reads it; a preset is kept in the menu's
+    /// file for the next start (`apps/cmac` `run::menu_choices`) and never applied at
+    /// once, as in the source; its words are in the catalog and say what it costs.
+    /// (Its place in F1 is the shared layout table's, `mudskipper_menu::rows`.)
+    #[test]
+    fn the_ray_tracing_quality_row_is_off_first_kept_and_read_at_the_next_start() {
+        let i = start("rt_quality").expect("rt_quality start");
+        let o = &STARTS[i];
+        assert_eq!(o.values.iter().map(|v| v.0).collect::<Vec<_>>(), ["off", "auto", "crisp", "max", "raw", "rr"]);
+        assert_eq!((o.store == Store::Menu, o.first, default_of(o)), (true, Some("CMAC_RT_QUALITY"), 0));
+        assert!(!live_now(o), "read once at the start");
+        // Its place in F1: the shared table lists it on the Quality page, after ray tracing.
+        assert_eq!(
+            mudskipper_menu::rows::place("+rt_quality"),
+            Some((mudskipper_menu::rows::Tab::Quality, "look.tab.quality"))
+        );
+        for (raw, shown) in [
+            ("crisp", Some("crisp")),
+            (" CRISP ", Some("crisp")),
+            ("off", Some("off")),
+            ("0", Some("off")),
+            ("false", Some("off")),
+            ("no", Some("off")),
+            ("Auto", Some("auto")),
+            ("max", Some("max")),
+            ("raw", Some("raw")),
+            ("rr", Some("rr")),
+            // Off too; they also keep `CMAC_RR_DENOISER` out, which the row does not show.
+            ("stock", Some("off")),
+            ("keep", Some("off")),
+            // On is not a quality.
+            ("1", None),
+        ] {
+            assert_eq!(match_first_value(o, raw).map(|k| o.values[k].0), shown, "{raw}");
+        }
+        for part in ["label", "about"] {
+            let key = format!("look.start.rt_quality.{part}");
+            assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+        }
+        // The help says what it does and what it costs: read from the English catalog's
+        // file, as another test may have another language chosen at this moment.
+        let english = include_str!("../../../../../../locales/en.json");
+        let about = english.lines().find(|l| l.contains("\"look.start.rt_quality.about\"")).expect("the English help");
+        assert!(about.contains("farther") && about.contains("frame rate"), "{about}");
+        for part in ["Off:", "Crisp:", "Auto:", "Max:", "Raw and RR:"] {
+            assert!(about.contains(part), "{part} is not explained: {about}");
+        }
+        if fixed(i) {
+            return; // CMAC_RT_QUALITY set where the tests run: the row is fixed
+        }
+        let dir = std::env::temp_dir().join(format!("cmac-extra-rt-quality-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let shown_first = current(&s, i);
+        let crisp = o.values.iter().position(|v| v.0 == "crisp").expect("Crisp");
+        set(&mut s, i, crisp);
+        let (kept_on, shown_on, waits_on) = (menu::value(&s, "rt_quality"), current(&s, i), waiting(&s, i));
+        let file_on = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        set(&mut s, i, 0);
+        let (kept_off, waits_off) = (menu::value(&s, "rt_quality"), waiting(&s, i));
+        let file_off = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(shown_first, 0, "off until chosen");
+        assert_eq!((kept_on.as_deref(), shown_on), (Some("crisp"), crisp));
+        assert!(file_on.contains("rt_quality = crisp"), "{file_on:?}");
+        assert!(waits_on, "Crisp waits for the next start");
+        assert_eq!(kept_off, None, "off is the default: taken out of the file");
+        assert!(!file_off.contains("rt_quality"), "{file_off:?}");
+        assert!(!waits_off, "set back, it waits no more");
+    }
+
+    /// The Beer RR row (2026-12-22, LARP More Better v0.8.1's `rr_raw`): on first, so
+    /// only Off is written; kept in the menu's file for the next start
+    /// (`super::beer_rr`) and never applied at once, as in the source; its words are in the
+    /// catalog and say what it needs. The note under its help stands only while it is on and
+    /// what it runs on is not chosen.
+    /// (Its place in F1 is the shared layout table's, `mudskipper_menu::rows`.)
+    #[test]
+    fn the_beer_rr_row_is_on_first_kept_and_read_at_the_next_start() {
+        let i = start("rr_raw").expect("rr_raw start");
+        let o = &STARTS[i];
+        assert_eq!(o.values.iter().map(|v| v.0).collect::<Vec<_>>(), ["1", "0"]);
+        assert_eq!((o.store == Store::Menu, o.first, default_of(o)), (true, Some("CMAC_RR_RAW"), 0));
+        assert!(!live_now(o), "read once at the start");
+        for part in ["label", "about", "needs"] {
+            let key = format!("look.start.rr_raw.{part}");
+            assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+        }
+        let english = include_str!("../../../../../../locales/en.json");
+        let about = english.lines().find(|l| l.contains("\"look.start.rr_raw.about\"")).expect("the English help");
+        assert!(about.contains("Ray Reconstruction") && about.contains("next start") && about.contains("Beer"), "{about}");
+        if fixed(i) || ["CMAC_UPSCALER", "CMAC_RR", "CMAC_RT"].iter().any(|v| std::env::var_os(v).is_some()) {
+            return; // set where the tests run: the rows are fixed
+        }
+        let dir = std::env::temp_dir().join(format!("cmac-extra-rr-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let path = dir.join("settings.ini");
+        let state = |text: &str| {
+            let file = super::super::file::File::parse(text);
+            State {
+                opts: super::super::startup_options(&path, &file),
+                path: path.clone(),
+                file,
+                menu: super::super::menu::Menu::default(),
+                manager: None,
+                live: false,
+                applied: false,
+            }
+        };
+        let mut s = state("[picture]\nupscaler = dlss\nray_reconstruction = on\n");
+        let first = (current(&s, i), super::super::beer_rr::idle(&s));
+        set(&mut s, i, 1);
+        let off = (current(&s, i), waiting(&s, i), super::super::beer_rr::idle(&s));
+        let file_off = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        // The row on with something missing: the note.
+        let mut idle = Vec::new();
+        for text in ["", "[picture]\nupscaler = fsr\nray_reconstruction = on\n", "[picture]\nupscaler = dlss\nray_reconstruction = off\n"] {
+            let mut other = state(text);
+            set(&mut other, i, 0);
+            idle.push(super::super::beer_rr::idle(&other));
+        }
+        set(&mut s, i, 0);
+        let on = (current(&s, i), waiting(&s, i), super::super::beer_rr::idle(&s));
+        let file_on = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first, (0, false), "on until turned off, and nothing is said");
+        assert_eq!(off, (1, true, false), "off, it waits for the next start");
+        assert!(file_off.contains("rr_raw = 0"), "{file_off:?}");
+        assert_eq!(idle, [true; 3], "something it runs on is missing");
+        assert_eq!(on, (0, false, false), "set back, it waits no more");
+        assert!(!file_on.contains("rr_raw"), "on is the default: {file_on:?}");
+    }
+
+    /// The translator's row (2026-12-22, `cmac_gpu::lmb081`): the usual one first, so nothing
+    /// is set until the other is chosen; kept for the next start; free where the launcher set
+    /// its variable to what the row says, fixed where someone typed another.
+    #[test]
+    fn the_translators_row_is_the_usual_one_first_and_free_under_the_launchers_default() {
+        let o = &STARTS[start("shader_translator").expect("shader_translator start")];
+        assert_eq!(o.values.iter().map(|v| v.0).collect::<Vec<_>>(), ["standard", "lmb081"]);
+        assert_eq!((o.store == Store::Menu, o.first, default_of(o)), (true, Some("CMAC_SHADER_TRANSLATOR"), 0));
+        assert!(!live_now(o), "read once at the start");
+        for (raw, shown) in [("lmb081", Some("lmb081")), ("vodka077", Some("standard")), ("cmac", Some("standard")), ("larp", None)] {
+            assert_eq!(match_first_value(o, raw).map(|k| o.values[k].0), shown, "{raw}");
+        }
+        for (kept, set, free) in [
+            (None, "vodka077", true),
+            (Some("standard"), "vodka077", true),
+            (Some("lmb081"), "lmb081", true),
+            (Some("lmb081"), "vodka077", false),
+            (None, "lmb081", false),
+            (None, "cmac", false),
+        ] {
+            assert_eq!(translator_is_the_rows(kept, set), free, "{kept:?} {set}");
+        }
+        // Started again from the menu: the row's choice of now, whatever the launcher had set.
+        for (kept, set, promoted, next) in [
+            (Some("lmb081"), "vodka077", true, Some("lmb081")),
+            (Some("lmb081"), "lmb081", true, Some("lmb081")),
+            (Some("standard"), "lmb081", true, Some("vodka077")),
+            (Some("standard"), "lmb081", false, None),
+            (Some("standard"), "vodka077", true, Some("vodka077")),
+            (None, "vodka077", true, Some("vodka077")),
+        ] {
+            assert_eq!(translator_for_restart(kept, set, promoted), next, "{kept:?} {set} {promoted}");
+        }
+        for part in ["label", "about", "standard"] {
+            let key = format!("look.start.shader_translator.{part}");
+            assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+        }
+    }
+
+    /// 2026-12-22. Held by the test that sets `CMAC_FG_BACKEND` for a moment and by the one that
+    /// asks whether that variable fixes its row: run together on a loaded PC, the second saw the
+    /// first's variable between its own check and its change ("fg_backend changed and does not
+    /// wait"). The run's own environment does not change while the game runs.
+    static FG_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn current_shows_env_override_when_fixed_by_environment() {
+        let _env = FG_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let fg_idx = start("fg_backend").expect("fg_backend");
         let dir = std::env::temp_dir().join(format!("cmac-extra-env-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch folder");

@@ -40,6 +40,8 @@ mod scopezoom;
 mod script;
 mod sdl;
 mod stats;
+// The switches of the input fixes from vodka 0.9.0 (2026-12-22).
+mod switches;
 // 2026-12-18: physical stick controls are shared with the live F1 settings.
 pub(crate) mod sticks;
 #[cfg(any(windows, test))]
@@ -134,6 +136,12 @@ pub fn dualsense_haptics_live() -> bool {
 /// Updates the USB PadHaptics actuator gain live in dB from the F10 menu.
 pub fn set_dualsense_haptics_gain_db(db: f32) {
     haptics::set_gain_db(db);
+}
+
+/// The gain the actuators start with when nothing sets one, in dB: +8, or 0 with the PS5 feel's
+/// gain in the title's code (`haptics/more.rs`, `CMAC_DS_PS5_FEEL`). F1's gain row shows it (2026-12-22).
+pub fn dualsense_haptics_start_gain_db() -> f32 {
+    haptics::more::start_gain_db()
 }
 
 /// Updates the DualSense adaptive trigger effect intensity live from the F10 menu
@@ -1351,6 +1359,15 @@ impl State {
             let pad = pad.map(|p| with_keys(p, &keys));
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
+        // The keys as the title gets them (none while the menu is open), against those it was given
+        // last: a new one takes the open map back from the mouse (vodka v0.9.0, a2442c8; 2026-12-22).
+        if switches::map_key_takeback() {
+            let previous = match self.slots[KEYBOARD].history.back().map(|r| &r.value) {
+                Some(Value::Keys(keys)) => keys.as_slice(),
+                _ => &[],
+            };
+            mouse::on_new_keys(&keys, previous, crate::mapmouse::is_map_active);
+        }
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }
@@ -1469,7 +1486,10 @@ fn no_sdl_note_names_the_hid_pads_only_when_they_are_read() {
     assert!(off.ends_with(": SDL3.dll not loaded from X"));
 }
 
-static HUB: LazyLock<&'static Hub> = LazyLock::new(|| Hub::start(script::wrap(host())));
+static HUB: LazyLock<&'static Hub> = LazyLock::new(|| {
+    switches::log();
+    Hub::start(script::wrap(host()))
+});
 
 type This = *const Object;
 type Out = *mut *const c_void;

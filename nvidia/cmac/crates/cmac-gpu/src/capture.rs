@@ -8,8 +8,12 @@
 
 use std::path::PathBuf;
 
+use anyhow::{Context, Result, ensure};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+
+// The game's Photo Mode pictures (vodka 0baee1c, 2026-12-22).
+pub mod photo;
 
 /// The folder frames go to, if capturing.
 pub(crate) fn folder() -> Option<&'static PathBuf> {
@@ -337,6 +341,98 @@ pub(crate) fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     png
 }
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c, 2026-12-22: the
+// checked rows and the PNG of a Photo Mode picture ([`photo`]), down to
+// [`PngRows::encode`]. vodka also moved `save_as` and `save_read_back` onto
+// them; ours stay as they were (the diagnostic pictures are not touched).
+fn rgb8(p: &[u8], bgra: bool) -> [u8; 3] {
+    if bgra {
+        [p[2], p[1], p[0]]
+    } else {
+        [p[0], p[1], p[2]]
+    }
+}
+
+fn pixel_span(width: u32, height: u32, pitch: usize, pixel_size: usize) -> Option<usize> {
+    let row = (width as usize).checked_mul(pixel_size)?;
+    if row == 0 || row > pitch {
+        return None;
+    }
+    (height.checked_sub(1)? as usize)
+        .checked_mul(pitch)?
+        .checked_add(row)
+}
+
+struct PngRows {
+    width: u32,
+    height: u32,
+    raw: Vec<u8>,
+}
+
+fn png_rows(
+    width: u32,
+    height: u32,
+    pitch: usize,
+    rows: &[u8],
+    step: usize,
+    pixel_size: usize,
+    rgb: impl Fn(&[u8]) -> [u8; 3],
+) -> Result<PngRows> {
+    let span = pixel_span(width, height, pitch, pixel_size)
+        .filter(|&len| len <= rows.len())
+        .context("invalid capture dimensions or row pitch")?;
+    let w = (width as usize / step).max(1);
+    let h = (height as usize / step).max(1);
+    let capacity = w
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_mul(h))
+        .context("capture is too large")?;
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(capacity)?;
+    for row in rows[..span].chunks(pitch).step_by(step).take(h) {
+        raw.push(0); // PNG filter type None.
+        for pixel in row.chunks_exact(pixel_size).step_by(step).take(w) {
+            raw.extend(rgb(pixel));
+        }
+    }
+    Ok(PngRows {
+        width: w as u32,
+        height: h as u32,
+        raw,
+    })
+}
+
+impl PngRows {
+    fn encode(self) -> Result<Vec<u8>> {
+        let Self { width, height, raw } = self;
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = [0; 13];
+        header[..4].copy_from_slice(&width.to_be_bytes());
+        header[4..8].copy_from_slice(&height.to_be_bytes());
+        header[8..10].copy_from_slice(&[8, 2]); // 8-bit RGB.
+        chunk(&mut png, b"IHDR", &header);
+        let bound = zlib_rs::compress_bound(raw.len());
+        let mut compressed = Vec::new();
+        compressed.try_reserve_exact(bound)?;
+        compressed.resize(bound, 0);
+        let (idat, rc) =
+            zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
+        ensure!(
+            rc == zlib_rs::ReturnCode::Ok,
+            "PNG compression failed: {rc:?}"
+        );
+        ensure!(
+            idat.len() <= i32::MAX as usize,
+            "capture is too large for a PNG chunk"
+        );
+        png.try_reserve_exact(idat.len() + 24)?;
+        chunk(&mut png, b"IDAT", idat);
+        chunk(&mut png, b"IEND", &[]);
+        Ok(png)
+    }
+}
+
 fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     png.extend((data.len() as u32).to_be_bytes());
     let start = png.len();
@@ -439,6 +535,51 @@ fn read_back_of(
         };
         list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
         Some((buffer, footprint))
+    }
+}
+
+/// The rows of a finished [`read_back`] given to `read`, after the footprint
+/// is checked against the buffer (from vodka 0baee1c, for [`photo`]).
+fn with_read_back<T>(
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    pixel_size: usize,
+    read: impl FnOnce(u32, u32, usize, &[u8]) -> Result<T>,
+) -> Result<T> {
+    let f = footprint.Footprint;
+    let pitch = f.RowPitch as usize;
+    let len =
+        pixel_span(f.Width, f.Height, pitch, pixel_size).context("invalid capture footprint")?;
+    let offset = usize::try_from(footprint.Offset)?;
+    let end = offset
+        .checked_add(len)
+        .filter(|&n| n <= isize::MAX as usize)
+        .context("capture readback range overflow")?;
+
+    // SAFETY: callers wait for the copy to finish. The checked footprint
+    // fits the mapped buffer and the borrow ends before Unmap.
+    unsafe {
+        ensure!(
+            end as u64 <= buffer.GetDesc().Width,
+            "short capture readback buffer"
+        );
+        let mut data = std::ptr::null_mut();
+        buffer.Map(
+            0,
+            Some(&D3D12_RANGE {
+                Begin: offset,
+                End: end,
+            }),
+            Some(&mut data),
+        )?;
+        let result = if data.is_null() {
+            Err(anyhow::anyhow!("empty capture readback mapping"))
+        } else {
+            let rows = std::slice::from_raw_parts(data.cast::<u8>().add(offset), len);
+            read(f.Width, f.Height, pitch, rows)
+        };
+        buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+        result
     }
 }
 

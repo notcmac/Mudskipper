@@ -216,6 +216,7 @@ dependencies = [
  "cmac-shader",
  "cmac-tracy",
  "larp-shader",
+ "lmb-shader",
  "mudskipper-menu",
  "smallvec",
  "tracing",
@@ -406,6 +407,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "lmb-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cmac-tracy",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
 ]
 
 [[package]]

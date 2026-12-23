@@ -6,10 +6,14 @@
 //! played at 3 frames a second, an RX 9070 XT started a lone copy of the
 //! game's executable: 2026-12-06).
 
-use super::choices::{Choices, GRAPHICS, OUTPUTS};
+use mudskipper_core::i18n::{format as tf, text as t};
+
+use super::choices::{Choices, GRAPHICS};
 
 /// One thing found: a short name (to tell the same findings apart), what
-/// is wrong and how to fix it.
+/// is wrong and how to fix it, in the display language (`launcher.doctor.*`
+/// since 2026-12-22: these are the words of the launcher's own boxes before
+/// Play and after a crash, and were English alone).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Finding {
     pub key: &'static str,
@@ -17,10 +21,18 @@ pub(super) struct Finding {
     pub fix: String,
 }
 
+/// The finding `key` with the text of `launcher.doctor.<at>.issue` and `.fix`,
+/// where neither has anything put in.
+macro_rules! finding {
+    ($key:literal, $at:literal) => {
+        Finding { key: $key, issue: t(concat!("launcher.doctor.", $at, ".issue")).to_owned(), fix: t(concat!("launcher.doctor.", $at, ".fix")).to_owned() }
+    };
+}
+
 /// A card under this much memory is one of 10 GB or less: the 8 GB class
 /// (as `mudskipper_gpu::fit`'s small card).
 const SMALL_CARD: u64 = 10_752 << 20;
-/// The graphics preset above the console's ([`GRAPHICS`]).
+/// The graphics preset above the console's (`choices::GRAPHICS`).
 const HIGH: usize = 3;
 /// The lowest graphics preset.
 const LOW: usize = 0;
@@ -31,11 +43,7 @@ const OUTPUT_1080P: usize = 1;
 /// The output's height in lines for an index of [`OUTPUTS`] (the game's
 /// own: 4K).
 fn height(output: usize) -> u32 {
-    OUTPUTS
-        .get(output)
-        .and_then(|(size, _)| size.split_once('x'))
-        .and_then(|(_, h)| h.parse().ok())
-        .unwrap_or(2160)
+    super::outputs::lines(output)
 }
 
 /// The card the game runs on, as the launcher found it: PCI vendor, name
@@ -65,19 +73,11 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
     let mut found = Vec::new();
     let mut fixed = c.clone();
     match card {
-        None => found.push(Finding {
-            key: "no_card",
-            issue: "No graphics card was found: Windows is using its basic display driver.".to_owned(),
-            fix: "Install the graphics card's driver from NVIDIA, AMD or Intel, restart the PC, then start the game.".to_owned(),
-        }),
+        None => found.push(finding!("no_card", "no_card")),
         Some((vendor, name, _)) if !able(vendor, name) => found.push(Finding {
             key: "card",
-            issue: format!(
-                "{name} cannot run the game: it needs a DirectX 12 Ultimate card (ray tracing hardware and mesh shaders)."
-            ),
-            fix: "A DirectX 12 Ultimate card: NVIDIA RTX 20 series or newer, AMD RX 6000 or newer, or Intel Arc. \
-                  On a laptop, plug it in and make sure the game uses the graphics card, not the processor's own graphics."
-                .to_owned(),
+            issue: tf("launcher.doctor.card.issue", &[&name]),
+            fix: t("launcher.doctor.card.fix").to_owned(),
         }),
         _ => {}
     }
@@ -87,23 +87,24 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         if lines > 1080 && !c.series_s {
             found.push(Finding {
                 key: "output",
-                issue: format!(
-                    "Output {} on a {gb} GB graphics card. At more than 1080p the game needs more of the card's memory than \
-                     Windows gives it (about 5 GB on an 8 GB card); the rest spills into the PC's memory and the game runs \
-                     at a few frames a second.",
-                    if lines >= 2160 { "4K".to_owned() } else { format!("{lines}p") }
-                ),
-                fix: "Output 1920 \u{d7} 1080".to_owned(),
+                // (Above 1080p it needs more of the card's memory than Windows
+                // gives it, about 5 GB on an 8 GB card; the rest spills into
+                // the PC's memory.)
+                issue: tf("launcher.doctor.output.issue", &[&super::outputs::name(c.output_in_effect()), &gb]),
+                fix: t("launcher.doctor.output.fix").to_owned(),
             });
             fixed.output = OUTPUT_1080P;
         }
-        if c.graphics == HIGH {
+        // (And LARP More Better's two with raised levels, 2026-12-22.)
+        if c.graphics == HIGH || super::more_better::of(c).is_some_and(|p| !p.levels.is_empty()) {
+            // (More Better's two by their own names.)
+            let level = if c.graphics == HIGH { t("menu.choice.high") } else { GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].1 };
             found.push(Finding {
                 key: "graphics",
-                issue: format!("Graphics High on a {gb} GB graphics card: its shadows and detail need more card memory than it has."),
-                fix: format!("Graphics {}", GRAPHICS[LOW].1),
+                issue: tf("launcher.doctor.graphics.issue", &[&level, &gb]),
+                fix: tf("launcher.doctor.graphics.fix", &[&t("menu.choice.low")]),
             });
-            fixed.graphics = LOW;
+            super::more_better::choose(&mut fixed, LOW);
         }
         // With the card memory plan's words since 2026-12-06 (an RTX 4060
         // with ray tracing on held 107% of what Windows gave it): what the
@@ -114,12 +115,10 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         if c.ray_tracing && (c.plays_mudskipper() || plan.rt_fits == 0) {
             found.push(Finding {
                 key: "ray_tracing",
-                issue: format!(
-                    "Ray tracing on a {gb} GB graphics card: it needs about 0.8 GB more of the card's memory than it has room \
-                     for. {}",
-                    super::memory::advice(c, &plan)
-                ),
-                fix: "Ray tracing off".to_owned(),
+                // (The plan's own words, `memory::advice`, are the run's and
+                // `mudskipper doctor`'s: too much for a box, 2026-12-22.)
+                issue: tf("launcher.doctor.ray_tracing.issue", &[&gb]),
+                fix: t("launcher.doctor.ray_tracing.fix").to_owned(),
             });
             fixed.ray_tracing = false;
             fixed.rt_level = 0;
@@ -143,8 +142,8 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         } else {
             found.push(Finding {
                 key: "extra",
-                issue: format!("\"{part}\" in Extra settings does nothing: settings there are NAME=value, with a MUD_ or CMAC_ name."),
-                fix: format!("\"{part}\" taken out of Extra settings"),
+                issue: tf("launcher.doctor.extra.issue", &[&part]),
+                fix: tf("launcher.doctor.extra.fix", &[&part]),
             });
         }
     }
@@ -172,12 +171,8 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
     // 28000 MB: `pcchecks::PAGE_FLOOR_MB`); before, "let Windows manage it,
     // or set it to 64 GB or more".
     let want = super::pcchecks::page_target_mb(ram);
-    let page_fix = format!(
-        "Set the page file to a fixed {want} MB: the PC Checks page's Windows page file row does it, or by hand press \
-         Win+R, type sysdm.cpl, then Advanced > Performance Settings > Advanced > Virtual memory Change, untick \
-         \"Automatically manage paging file size for all drives\", choose the system drive, Custom size, {want} for both \
-         Initial size and Maximum size, Set, OK, and restart the PC."
-    );
+    // (2026-12-22. The page by the name on its tab, Ready Check: there is no "PC Checks" to look for.)
+    let page_fix = tf("launcher.doctor.page_file.fix", &[&want]);
     // (Drives whose page file Windows grows, which needs room there.)
     let mut grows = Vec::new();
     if let Some(paging) = paging {
@@ -196,9 +191,7 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
         if entries.is_empty() {
             found.push(Finding {
                 key: "page_file_none",
-                issue: "Windows has no page file. The game and its pipeline compiles need more memory than the PC has; \
-                        without a page file it stops when the memory runs out."
-                    .to_owned(),
+                issue: t("launcher.doctor.page_file.none").to_owned(),
                 fix: page_fix.clone(),
             });
         // (Under the user's 28000 MB since 2026-12-13, as the PC Checks page;
@@ -206,13 +199,7 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
         } else if grows.is_empty() && set_mb < super::pcchecks::PAGE_FLOOR_MB {
             found.push(Finding {
                 key: "page_file",
-                issue: format!(
-                    "The page file is set to at most {} GB, with {} GB of memory: {} GB in all. The game and its pipeline \
-                     compiles can need more, and it stops when it runs out.",
-                    set_mb >> 10,
-                    ram / GB,
-                    (ram + (set_mb << 20)) / GB
-                ),
+                issue: tf("launcher.doctor.page_file.small", &[&(set_mb >> 10), &(ram / GB), &((ram + (set_mb << 20)) / GB)]),
                 fix: page_fix.clone(),
             });
         }
@@ -226,13 +213,11 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
                 // Under 20 GB free Play waits ([`blocking`]; Round 5 R5-1.3,
                 // 2026-12-07); above it, as before, only told.
                 key: if bytes < BLOCKING_FREE { "disk_full" } else { "disk" },
-                issue: format!(
-                    "Drive {drive}: has {:.1} GB free. The game's shaders, pipelines and the graphics driver's cache are kept \
-                     there{}, and they grow while it plays.",
-                    bytes as f64 / GB as f64,
-                    if page_file_here { ", and Windows grows its page file there" } else { "" }
+                issue: tf(
+                    if page_file_here { "launcher.doctor.disk.issue_page" } else { "launcher.doctor.disk.issue" },
+                    &[&drive, &format!("{:.1}", bytes as f64 / GB as f64)],
                 ),
-                fix: format!("Free at least {} GB on drive {drive}:.", need / GB),
+                fix: tf("launcher.doctor.disk.fix", &[&(need / GB), &drive]),
             });
         }
     }
@@ -295,10 +280,11 @@ pub(super) fn system_now() -> Vec<Finding> {
 /// The memory running below its rated speed (`crate::advisor`), as a
 /// finding: only told, the fix is the firmware's (added 2026-12-06, G3).
 pub(super) fn ram_speed(speed: Option<(u16, u16)>) -> Option<Finding> {
+    let (configured, rated) = speed?;
     Some(Finding {
         key: "ram_speed",
-        issue: crate::advisor::ram_text(speed)?,
-        fix: "Turn on XMP (Intel) or EXPO (AMD) in the PC's firmware (BIOS) settings, then start the PC again.".to_owned(),
+        issue: tf("launcher.doctor.ram_speed.issue", &[&configured, &rated]),
+        fix: t("launcher.doctor.ram_speed.fix").to_owned(),
     })
 }
 
@@ -363,31 +349,11 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
         .map(|(who, b)| format!("{who} {}", gb(*b)))
         .collect();
     let discord = named.iter().any(|(who, _)| who.to_ascii_lowercase().starts_with("discord"));
-    Some(Finding {
-        key: "sharing",
-        issue: format!(
-            "Other programs are holding {} of the {name}'s {} of memory: {}. Once the game is running Windows gives \
-             them their part, the game's textures stop loading (a black, grey or broken picture) and it slows to a crawl.{}",
-            gb(total),
-            gb(memory),
-            list.join(", "),
-            if past {
-                format!(
-                    " With them open, these choices pass the {}% the game should stay under; without them they fit.",
-                    super::memory::AIM_PERCENT
-                )
-            } else {
-                String::new()
-            }
-        ),
-        fix: if discord {
-            "Close them before playing. Discord: right-click its icon by the clock > Quit Discord (or turn off Clips \
-             and the in-game overlay in its settings)."
-                .to_owned()
-        } else {
-            "Close them before playing (browsers, recording, streaming or wallpaper programs).".to_owned()
-        },
-    })
+    let mut issue = tf("launcher.doctor.sharing.issue", &[&gb(total), &name, &gb(memory), &list.join(", ")]);
+    if past {
+        issue = format!("{issue} {}", t("launcher.doctor.sharing.past"));
+    }
+    Some(Finding { key: "sharing", issue, fix: t(if discord { "launcher.doctor.sharing.fix_discord" } else { "launcher.doctor.sharing.fix" }).to_owned() })
 }
 
 /// The master plan's S1.3d (added 2026-12-06 evening): other programs on
@@ -423,82 +389,38 @@ pub(super) fn keys(found: &[Finding]) -> String {
 /// none).
 // (7 since `memory_check`, G4, 2026-12-06.)
 const STOPS: [(&[&str], &str, &str, &str); 7] = [
-    (
-        &["+0x3e42541"],
-        "files",
-        "The game stopped entering the world: one of its data files is missing from the game's folder (some downloads \
-         leave one out).",
-        "Copy the whole game again, or let your download tool check and repair the game's files.",
-    ),
-    (
-        &["+0x247af2d"],
-        "output",
-        "The game stopped at its start over the output size.",
-        "Set Output to Game default and pick the upscaler profile (Quality, Balanced, Performance) for the render size instead.",
-    ),
-    (
-        &["+0x2237178", "+0x2237320"],
-        "package",
-        "The game could not open its own archives: one is missing, renamed (a \" (1)\" added by a download) or not in the \
-         same folder as the game's executable.",
-        "Keep the game's executable in the same folder as all of the game's other files, with their own names.",
-    ),
-    (
-        &["+0x1ce6e13", "+0x29defb1"],
-        "damaged",
-        "The game's archives are damaged (a file cut short or zero-filled, often from a paused download).",
-        "Let your download tool check and repair the game's files (a \"force recheck\"), or copy the game again.",
-    ),
-    (
-        &["+0x4dcbc9d"],
-        "audio",
-        "The game could not set up the sound device.",
-        "Settings > System > Sound > your output device > Spatial sound: choose Windows Sonic for Headphones once \
-         (you can turn it off again), then start the game.",
-    ),
+    // (Some downloads leave a file out.)
+    (&["+0x3e42541"], "files", "launcher.doctor.files.issue", "launcher.doctor.files.fix"),
+    (&["+0x247af2d"], "output", "launcher.doctor.start_size.issue", "launcher.doctor.start_size.fix"),
+    (&["+0x2237178", "+0x2237320"], "package", "launcher.doctor.package.issue", "launcher.doctor.package.fix"),
+    // (2026-12-22: the last two from vodka v0.9.0, cd4a8c7, #4904.)
+    (&["+0x1ce6e13", "+0x29defb1", "+0x1330a44", "+0x1330a4a"], "damaged", "launcher.doctor.damaged.issue", "launcher.doctor.damaged.fix"),
+    (&["+0x4dcbc9d"], "audio", "launcher.doctor.audio.issue", "launcher.doctor.audio.fix"),
     // The master plan's G4 (2026-12-06): the one stop in the reviewed bug
     // reports the doctor did not know, an RTX 4060 of 8 GB with ray tracing
     // on, 107% of the card's share and 93% of the PC's memory in use when
     // the game stopped at its own check (bug report rtx4060-vram-rt). An
     // offset in the title, so it reads the same from either engine.
-    (
-        &["+0x2279daa"],
-        "memory_check",
-        "The game stopped at one of its own checks while the graphics card and the PC were nearly out of memory (the \
-         last time: an 8 GB card with ray tracing on, and 93% of the PC's memory in use).",
-        "Turn ray tracing off on a card of 8 GB, choose Output 1920 \u{d7} 1080, close browsers, Discord and OBS, and let \
-         Windows manage the page file size.",
-    ),
-    (
-        &["+0x2215c35", "+0x23cf683"],
-        "watchdog",
-        "The game stood still for 30 seconds (most often building shaders the first time) and its own watchdog stopped it.",
-        "Start it again: what was built is kept, and it goes on from there.",
-    ),
+    (&["+0x2279daa"], "memory_check", "launcher.doctor.memory_check.issue", "launcher.doctor.memory_check.fix"),
+    (&["+0x2215c35", "+0x23cf683"], "watchdog", "launcher.doctor.watchdog.issue", "launcher.doctor.watchdog.fix"),
 ];
 
 /// The fix for a card the driver stopped (`explain`'s "driver"), by the
 /// card's maker: the shader-heap advice is NVIDIA's alone (an AMD card's
 /// driver has no such setting; the user saw it on an RX 7900 XTX,
 /// 2026-12-07), and host ray tracing on AMD is still a test.
+///
+/// None of them says to turn frame generation off, or to lower the picture
+/// (2026-12-22, the owner: frame generation stays on, and a lower quality is
+/// no fix; all three said both until then). Each ends with where the run's
+/// logs are. (The words are the review's of that day.)
 fn driver_fix(maker: crate::launcher::choices::Maker) -> &'static str {
     use crate::launcher::choices::Maker;
-    match maker {
-        Maker::NvidiaRtx => {
-            "On NVIDIA, say Yes when the launcher offers to raise the driver's shader heap (it asks at the next \
-             start). Update the graphics driver, then lower Output and Graphics and turn frame generation off. \
-             Close programs that use the card (browsers, Discord, OBS)."
-        }
-        Maker::Amd => {
-            "If ray tracing was on, start again with it off: hardware ray tracing on AMD cards (MUD_RT_HOST=1) \
-             is still being tested. Otherwise update the AMD driver, then lower Output and Graphics and turn \
-             frame generation off. Close programs that use the card (browsers, Discord, OBS)."
-        }
-        Maker::Other => {
-            "Update the graphics driver, then lower Output and Graphics and turn frame generation off. Close \
-             programs that use the card (browsers, Discord, OBS)."
-        }
-    }
+    t(match maker {
+        Maker::NvidiaRtx => "launcher.doctor.driver.fix_nvidia",
+        Maker::Amd => "launcher.doctor.driver.fix_amd",
+        Maker::Other => "launcher.doctor.driver.fix",
+    })
 }
 
 /// What a run's output `text` (the end of `launcher-output.txt`) and its
@@ -508,50 +430,34 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
     let has = |needle: &str| text.contains(needle);
     let lower = text.to_ascii_lowercase();
     let stopped = has("unhandled exception 0x80000003") || code == Some(0x8000_0003);
+    // The game's own watchdog first (2026-12-22): it may end the game with an
+    // access violation, and what the game says after that is no cause.
+    if super::crash::by_the_watchdog(text) {
+        return Some(finding!("watchdog", "watchdog"));
+    }
     if stopped
         && let Some((_, key, issue, fix)) = STOPS.iter().find(|(at, ..)| at.iter().any(|a| has(a)))
     {
-        return Some(Finding { key, issue: (*issue).to_owned(), fix: (*fix).to_owned() });
+        return Some(Finding { key, issue: t(issue).to_owned(), fix: t(fix).to_owned() });
     }
     // cmac's own stop when a texture of the water has no copy on the card:
     // the game ran on a processor's own graphics, or an 8 GB card was full.
     if has("WaterTarget") || code == Some(0xC000_0409) {
-        return Some(Finding {
-            key: "igpu",
-            issue: "The game ran on the processor's own graphics instead of the graphics card, or the card ran out of memory."
-                .to_owned(),
-            fix: "Start it again: the launcher now tells Windows to use the graphics card for it. On a card of 8 GB, \
-                  choose Output 1920 \u{d7} 1080 and close browsers, Discord and OBS."
-                .to_owned(),
-        });
+        return Some(finding!("igpu", "igpu"));
     }
     if has("the title's own DLLs are missing") {
-        return Some(Finding {
-            key: "folder",
-            // Told without naming the DLLs: the run's own line names them
-            // (no game file is named in the repository, 2026-12-06).
-            issue: "The game's folder is not the whole game: DLLs the game's executable needs are not beside it."
-                .to_owned(),
-            // (The launcher's places by their names since 2026-12-10, the
-            // launcher rework: Home, or Settings > Game & tools.)
-            fix: "Extract the whole game into one folder, put mudskipper.exe in it and start it from there (or choose \
-                  the game's executable in that folder on Home, or under Settings > Game & tools)."
-                .to_owned(),
-        });
+        // (Told without naming the DLLs: the run's own line names them, and no
+        // game file is named in the repository, 2026-12-06. The fix names Home
+        // alone, whose Browse takes the folder: Settings has had no row for the
+        // game since its page of 2026-12-18.)
+        return Some(finding!("folder", "folder"));
     }
     // The game stops itself when its own fixed memory pool is full: the
     // graphics levels above the console's on an RX 7900 XTX and an RTX 5070
     // Ti alike (2026-12-06); on a Series S also at its native size without
     // an upscaler (cmac's guide).
     if stopped && has("+0x2219650") {
-        return Some(Finding {
-            key: "game_memory",
-            issue: "The game stopped itself: its own memory pool was full (graphics levels above the console's do that)."
-                .to_owned(),
-            fix: "Choose Graphics: Console (Series X) or Medium. As a Series S, pick an upscaler profile (Quality or \
-                  Performance) rather than the game's full size."
-                .to_owned(),
-        });
+        return Some(finding!("game_memory", "game_memory"));
     }
     if has("DXGI_ERROR_DEVICE_REMOVED")
         || has("DXGI_ERROR_DEVICE_HUNG")
@@ -563,45 +469,34 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
     {
         return Some(Finding {
             key: "driver",
-            issue: "The graphics driver stopped the game: the card hung or ran out of memory.".to_owned(),
+            issue: t("launcher.doctor.driver.issue").to_owned(),
             fix: driver_fix(crate::launcher::choices::Maker::of_this_pc()).to_owned(),
         });
     }
     if has("0x800705AF") || lower.contains("commitment limit") || lower.contains("paging file is too small") {
         return Some(Finding {
             key: "page_file",
-            issue: "Windows ran out of memory for the game (its page file is too small).".to_owned(),
-            fix: "Let Windows manage the page file size, or set it to 64 GB or more: Settings > System > About > \
-                  Advanced system settings > Performance Settings > Advanced > Virtual memory. Then restart the PC."
-                .to_owned(),
+            // (The crash table's own words, 2026-12-22: the fixed size Ready Check
+            // asks for and sets. "Let Windows manage it" was the advice until
+            // 2026-12-13, and Ready Check asks to change that while the file
+            // is small.)
+            issue: t("launcher.crash.page_file.cause").to_owned(),
+            fix: t("launcher.crash.page_file.fix").to_owned(),
         });
     }
-    if lower.contains("could not be started") || lower.contains("access is denied") {
-        return Some(Finding {
-            key: "blocked",
-            issue: "Windows or an antivirus stopped the game from starting.".to_owned(),
-            fix: "Allow mudskipper.exe in your antivirus (or add the game's folder as an exclusion), then start it again."
-                .to_owned(),
-        });
+    // (Not where the game ran and crashed, 2026-12-22: a refused file in its
+    // log has nothing to do with it.)
+    if !super::crash::reported(text) && (lower.contains("could not be started") || lower.contains("access is denied")) {
+        return Some(finding!("blocked", "blocked"));
     }
     // (The CMAC Engine's words for it since 2026-12-12, as `cmac::find` writes them.)
     if lower.contains("cmac's files built into this program could not be unpacked") {
-        return Some(Finding {
-            key: "unpack",
-            issue: "The NVIDIA engine could not be unpacked into %LOCALAPPDATA%\\mudskipper.".to_owned(),
-            fix: "Free some disk space on drive C: (about 100 MB) and start it again.".to_owned(),
-        });
+        return Some(finding!("unpack", "unpack"));
     }
     if has("unhandled exception") || has("panicked at") {
-        return Some(Finding {
-            key: "crash",
-            issue: "The game crashed.".to_owned(),
-            // (Restore defaults is under Settings > Performance since
-            // 2026-12-10, the launcher rework.)
-            fix: "Restore the defaults (Settings > Performance > Restore defaults), update the graphics driver and start \
-                  it again. If it crashes again, send %LOCALAPPDATA%\\mudskipper\\logs\\launcher-output.txt."
-                .to_owned(),
-        });
+        // (Settings' Reset all since 2026-12-18, and the bug report in the one
+        // log's place: Settings > Console > Bug report.)
+        return Some(finding!("crash", "crash"));
     }
     None
 }
@@ -804,11 +699,46 @@ mod tests {
         assert_eq!(explain("", Some(0x887A_0005)).unwrap().key, "driver");
         // The shader-heap advice is NVIDIA's alone (seen on an RX 7900 XTX).
         use crate::launcher::choices::Maker;
-        assert!(driver_fix(Maker::NvidiaRtx).contains("shader heap"));
-        assert!(!driver_fix(Maker::Amd).contains("NVIDIA") && !driver_fix(Maker::Amd).contains("shader heap"));
+        assert!(driver_fix(Maker::NvidiaRtx).contains("when Windows asks for permission"));
+        assert!(!driver_fix(Maker::Amd).contains("NVIDIA") && !driver_fix(Maker::Amd).contains("when Windows asks"));
         assert!(!driver_fix(Maker::Other).contains("NVIDIA"));
+        // (2026-12-22, the owner: frame generation stays on, and a lower quality is
+        // no fix. None says to turn it off or to lower the picture, and each says
+        // where the run's logs are.)
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            let fix = driver_fix(maker);
+            let lower = fix.to_ascii_lowercase();
+            assert!(!lower.contains("frame generation") && !lower.contains("lower output"), "{maker:?}: {fix}");
+            assert!(fix.contains("Bug report") && fix.contains("launcher-output.txt"), "{maker:?}: {fix}");
+        }
         assert_eq!(explain("Mudskipper: unhandled exception 0xc0000005 at x.dll+0x10", None).unwrap().key, "crash");
         assert!(explain("INFO all well", Some(1)).is_none());
+    }
+
+    /// 2026-12-22. The fixes send the player to places the launcher has:
+    /// Ready Check, Home, Settings' Reset all and the Console tab's Bug
+    /// report. They named the PC Checks page, Settings > Game & tools and
+    /// Settings > Performance > Restore defaults, none of which is there to
+    /// find, and a page file Windows manages, which Ready Check asks to change.
+    #[test]
+    fn the_fixes_name_places_the_launcher_has() {
+        const GB: u64 = 1 << 30;
+        let small = system(16 * GB, Some("C:\\pagefile.sys 4096 16384"), &[]);
+        let lone = "Error: the title's own DLLs are missing: a.dll not in C:\\Users\\x\\Downloads";
+        let fixes = [
+            small[0].fix.clone(),
+            explain(lone, Some(1)).unwrap().fix,
+            explain("error 0x800705AF", Some(1)).unwrap().fix,
+            explain("Mudskipper: unhandled exception 0xc0000005 at x.dll+0x10", None).unwrap().fix,
+        ];
+        for fix in &fixes {
+            for gone in ["PC Checks", "Game & tools", "Settings > Performance", "Let Windows manage", "launcher-output.txt"] {
+                assert!(!fix.contains(gone), "{gone}: {fix}");
+            }
+        }
+        assert!(fixes[0].contains("Ready Check") && fixes[2].contains("Ready Check"));
+        assert!(fixes[1].contains("that folder on Home"), "{}", fixes[1]);
+        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Settings > Console > Bug report"));
     }
 
     #[test]
@@ -819,6 +749,9 @@ mod tests {
             ("+0x247af2d", "output"),
             ("+0x2237320", "package"),
             ("+0x29defb1", "damaged"),
+            // vodka v0.9.0 (2026-12-22).
+            ("+0x1330a44", "damaged"),
+            ("+0x1330a4a", "damaged"),
             ("+0x4dcbc9d", "audio"),
             ("+0x23cf683", "watchdog"),
             ("+0x2219650", "game_memory"),
@@ -833,6 +766,25 @@ mod tests {
         assert_eq!(explain(mud, None).unwrap().key, "game_memory");
         assert_eq!(explain("WaterTarget: no host copy of the texture; stopping", None).unwrap().key, "igpu");
         assert_eq!(explain("", Some(0xC000_0409)).unwrap().key, "igpu");
+    }
+
+    /// 2026-12-22. A record of 2026-12-20: the watchdog ended the game with an
+    /// access violation, and four seconds later the game's own reporter
+    /// failed a check of the memory pool. It was told as "graphics too high".
+    #[test]
+    fn the_watchdog_is_told_whatever_comes_after_it() {
+        let image = "cmac-image-0123456789abcdef.dll";
+        let first = format!(
+            "cmac: unhandled exception 0xc0000005 at {image}+0x29e0880 (write 0x0: nothing mapped there)\n  #0  {image}+0x29e0880\n  #1  {image}+0x2215c35\n"
+        );
+        let after = format!("cmac: unhandled exception 0x80000003 at {image}+0x2219650 (breakpoint)\n  #0  {image}+0x2219650\n");
+        assert_eq!(explain(&format!("{first}{after}"), Some(0xC000_0005)).unwrap().key, "watchdog");
+        assert_eq!(explain(&first, Some(0xC000_0005)).unwrap().key, "watchdog");
+        assert_eq!(explain(&after, Some(0x8000_0003)).unwrap().key, "game_memory", "alone it is what it says");
+        // A refused file in the log of a game that ran and crashed is not why.
+        let refused = "WARN a mod was not read: Access is denied. (os error 5)\n";
+        assert_eq!(explain(refused, Some(1)).unwrap().key, "blocked");
+        assert_eq!(explain(&format!("{refused}cmac: unhandled exception 0xc0000005 at x.dll+0x10"), None).unwrap().key, "crash");
     }
 
     #[test]

@@ -72,7 +72,7 @@ const KEPT: u64 = 256 << 20;
 /// `crate::commit`).
 pub(crate) fn let_go_spare() {
     let spare = std::mem::take(&mut *SPARE.lock().unwrap_or_else(|e| e.into_inner()));
-    drop(spare);
+    crate::releases::release_each(spare, |m| m.size);
 }
 
 /// Since the last look: bytes taken into snapshots, and memory made.
@@ -329,9 +329,13 @@ impl Drop for Sent {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         spare.push(memory);
         spare.sort_by_key(|m| std::cmp::Reverse(m.size));
+        let mut gone = Vec::new();
         while spare.iter().map(|m| m.size).sum::<u64>() > KEPT {
-            spare.remove(0);
+            gone.push(spare.remove(0));
         }
+        drop(spare);
+        // (Released under the lock, on the thread that lands, until 2026-12-22.)
+        crate::releases::release_each(gone, |m| m.size);
     }
 }
 

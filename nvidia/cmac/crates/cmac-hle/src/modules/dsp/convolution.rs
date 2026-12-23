@@ -145,6 +145,24 @@ pub(super) struct ConvolutionState {
     ring: Vec<Spectrum>,
     ring_head: usize,
     fft_buf: Box<Spectrum>,
+    /// Blocks of silence in a row, up to `num_partitions`: from there on the
+    /// whole history is silence, and so is the output ([`silence_skip`]).
+    silent_blocks: usize,
+    #[cfg(test)]
+    skipped_blocks: usize,
+}
+
+/// `CMAC_DSP_SILENCE_SKIP` (on unless `0`, `off`, `false` or `no`): a reverb stream that has
+/// been silent for as long as its response lasts writes silence without computing it. From
+/// LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later), `crates/larp-hle/src/modules/dsp.rs`
+/// `LARP_DSP_SILENCE_SKIP`, with its default; 2026-12-22.
+fn silence_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| silence_skip_for(std::env::var("CMAC_DSP_SILENCE_SKIP").ok().as_deref()))
+}
+
+fn silence_skip_for(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 impl ConvolutionState {
@@ -190,10 +208,17 @@ impl ConvolutionState {
             ring: vec![Spectrum::ZERO; num_partitions],
             ring_head: 0,
             fft_buf: Box::new(Spectrum::ZERO),
+            silent_blocks: 0,
+            #[cfg(test)]
+            skipped_blocks: 0,
         })
     }
 
     pub(super) fn process(&mut self, input: &[f32], output: &mut [f32], gains: [f32; 2]) {
+        self.process_with(input, output, gains, silence_skip());
+    }
+
+    fn process_with(&mut self, input: &[f32], output: &mut [f32], gains: [f32; 2], skip: bool) {
         let input: &[f32; BLOCK_SIZE] = input[..BLOCK_SIZE].try_into().unwrap();
         let output: &mut [f32; BLOCK_SIZE] = (&mut output[..BLOCK_SIZE]).try_into().unwrap();
 
@@ -203,6 +228,21 @@ impl ConvolutionState {
         let mut clean = [0.0f32; BLOCK_SIZE];
         for (c, &s) in clean.iter_mut().zip(input) {
             *c = if s.is_finite() { s } else { 0.0 };
+        }
+        // (Every spectrum of the ring is of silence once as many blocks of it came as there are
+        // partitions: the head need not move, all its places are alike.)
+        if clean.iter().all(|&s| s == 0.0) {
+            if skip && self.silent_blocks >= self.num_partitions {
+                #[cfg(test)]
+                {
+                    self.skipped_blocks += 1;
+                }
+                output.fill(0.0);
+                return;
+            }
+            self.silent_blocks = (self.silent_blocks + 1).min(self.num_partitions);
+        } else {
+            self.silent_blocks = 0;
         }
         let plan = fft_plan();
         pack_zero_padded_input(&clean, &mut self.fft_buf, plan);
@@ -291,6 +331,47 @@ mod tests {
                 "sample {i}: got {sample}, expected {expected}"
             );
         }
+    }
+
+    /// With the skip and without it the same samples come out, through a tail, a long silence and
+    /// sound again; the skip starts only once the whole response has run out. 2026-12-22.
+    #[test]
+    fn a_long_silence_is_skipped_and_sounds_the_same() {
+        for on in [None, Some("1"), Some("")] {
+            assert!(silence_skip_for(on), "{on:?}");
+        }
+        for off in [Some("0"), Some(" off "), Some("FALSE"), Some("no")] {
+            assert!(!silence_skip_for(off), "{off:?}");
+        }
+        const PARTITIONS: usize = 3;
+        let mut ir = vec![0.0f32; PARTITIONS * FFT_SIZE];
+        for p in 0..PARTITIONS {
+            ir[p * FFT_SIZE + 2 * (3 + p)] = 1.0 / (p + 1) as f32;
+        }
+        let desc = test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+        let mut plain = ConvolutionState::from_desc(&desc).expect("three partitions");
+        let mut skipping = ConvolutionState::from_desc(&desc).expect("three partitions");
+        let mut heard_tail = false;
+        for block in 0..16 {
+            let mut input = vec![0.0f32; BLOCK_SIZE];
+            if matches!(block, 0 | 1 | 11) {
+                input[7 * (block + 1)] = 0.5;
+            }
+            if block == 5 {
+                input[3] = f32::NAN; // (Silence, like every sample that is not finite.)
+            }
+            let (mut a, mut b) = (vec![1.0f32; BLOCK_SIZE], vec![1.0f32; BLOCK_SIZE]);
+            plain.process_with(&input, &mut a, [0.5, 1.0], false);
+            skipping.process_with(&input, &mut b, [0.5, 1.0], true);
+            heard_tail |= block == 3 && a.iter().any(|s| s.abs() > 1e-6);
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert!((x - y).abs() < 1e-6, "block {block} sample {i}: {x} and {y}");
+            }
+        }
+        assert!(heard_tail, "the response outlasts its input");
+        assert_eq!(plain.skipped_blocks, 0);
+        // (Blocks 2 to 4 are computed, 5 to 10 skipped, 12 to 14 computed, 15 skipped.)
+        assert_eq!(skipping.skipped_blocks, 7);
     }
 
     #[test]

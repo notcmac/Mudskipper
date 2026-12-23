@@ -30,6 +30,7 @@ use super::super::addons::{self, Job, Place, Status};
 use super::super::choices::Choices;
 use super::super::pcchecks::{self, Check, Fix, Level, Report};
 use super::super::recommend::{self, Advice};
+use super::ask;
 use super::kit::{self, BUTTON_H, Button, Icon, LINE, Rect, Row, Tone, Ui};
 
 /// The page's own clickable places.
@@ -213,8 +214,9 @@ fn check_row(ui: &mut Ui, x: i32, y: i32, w: i32, k: &Check, busy: bool, last: b
     h
 }
 
-/// "PC recommendations": vodka's checks card. Its height.
-fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
+/// "PC recommendations": vodka's checks card. Its height. (The first setup's
+/// "This PC" step shows it too, 2026-12-22.)
+pub(super) fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     let busy = r.looking || r.fixing || (!r.looked && !r.off);
     if r.off {
         ui.empty([x, y, w, 200], Icon::Shield, t("launcher.checks.page.off"), t("launcher.checks.page.off_text"));
@@ -467,13 +469,12 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
         }
         FIX_ALL => make(window, c, &pcchecks::fixable(&pcchecks::report().checks)),
         UNDO => {
-            if let Some(question) = pcchecks::undo_question()
-                && super::yes(window, &question)
-            {
+            let kept = pcchecks::undoable();
+            if !kept.is_empty() && ask::yes(window, undo_box(&kept)) {
                 if pcchecks::undo(window, c) {
                     super::hub::watch_fix();
                 } else {
-                    super::status(window, t("launcher.checks.page.busy"));
+                    busy(window);
                 }
             }
         }
@@ -513,23 +514,44 @@ fn parts(window: HWND, c: &Choices, ids: Vec<&'static str>, remove: bool) {
     }
     let v = addons::view();
     let rows: Vec<&addons::Row> = v.recommended.iter().chain(v.optional.iter()).filter(|r| ids.contains(&r.id)).collect();
-    let mut text = t(if remove { "launcher.parts.ask.remove" } else { "launcher.parts.ask.install" }).to_owned();
-    text.push('\n');
-    for r in &rows {
-        let how = match (&r.place, remove) {
-            (Place::BuiltIn(..), false) => t("launcher.parts.ask.from_exe").to_owned(),
+    if ask::yes(window, parts_box(&rows, remove)) && !addons::start(window, c.maker, ids, remove) {
+        busy(window);
+    }
+}
+
+/// Components installed or taken out: each, and where it comes from or goes.
+pub(super) fn parts_box(rows: &[&addons::Row], remove: bool) -> ask::Popup {
+    let mut popup = ask::Popup::question(t(if remove { "launcher.pop.parts.remove_title" } else { "launcher.pop.parts.title" })).icon(Icon::Layers);
+    for r in rows {
+        popup = popup.line(r.title, match (&r.place, remove) {
+            (Place::BuiltIn(..), false) => t("launcher.pop.parts.from_exe").to_owned(),
             (Place::Folder(dir), _) => dir.display().to_string(),
             _ => String::new(),
-        };
-        text.push_str(&format!("\n\u{2022} {}  ({how})", r.title));
+        });
     }
-    if !remove {
-        text.push_str(&format!("\n\n{}", t("launcher.parts.ask.verified")));
+    if remove {
+        popup.yes_danger(t("launcher.pop.parts.remove_go")).cancel(t("launcher.pop.cancel"))
+    } else {
+        popup.note(t("launcher.pop.parts.note")).yes(t("launcher.pop.parts.go")).cancel(t("launcher.pop.cancel"))
     }
-    text.push_str(&format!("\n\n{}", t("launcher.checks.ask.go")));
-    if super::yes(window, &text) && !addons::start(window, c.maker, ids, remove) {
-        super::status(window, t("launcher.checks.page.busy"));
-    }
+}
+
+/// What the fixes change on this PC, a line each, and what they ask of the
+/// player.
+pub(super) fn fix_box(asked: &pcchecks::Asked) -> ask::Popup {
+    let popup = ask::Popup::question(t("launcher.pop.fix.title")).icon(Icon::Repair).note(asked.notes.join("\n"));
+    asked.lines.iter().fold(popup, |p, line| p.line(line.as_str(), "")).yes(t("launcher.pop.fix.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// What Undo puts back, a line each.
+pub(super) fn undo_box(kept: &[String]) -> ask::Popup {
+    let popup = ask::Popup::question(t("launcher.pop.undo.title")).icon(Icon::Clock);
+    kept.iter().fold(popup, |p, line| p.line(line.as_str(), "")).yes(t("launcher.pop.undo.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// Something of these pages runs already: only said.
+fn busy(window: HWND) {
+    ask::toast(window, Tone::Warn, t("launcher.checks.page.busy"));
 }
 
 /// Makes `fixes`, asking first where one changes this PC.
@@ -537,13 +559,13 @@ fn make(window: HWND, c: &Choices, fixes: &[Fix]) {
     if fixes.is_empty() {
         return;
     }
-    if let Some(question) = pcchecks::question(fixes)
-        && !super::yes(window, &question)
+    if let Some(asked) = pcchecks::question(fixes)
+        && !ask::yes(window, fix_box(&asked))
     {
         return;
     }
     if !pcchecks::apply(window, c, fixes) {
-        super::status(window, t("launcher.checks.page.busy"));
+        busy(window);
     } else if fixes.iter().any(|f| f.changes()) {
         super::hub::watch_fix();
     }
@@ -552,17 +574,32 @@ fn make(window: HWND, c: &Choices, fixes: &[Fix]) {
 /// Apply on the lower-end card: the choices changed and kept at once.
 fn apply_low(window: HWND, c: &Choices) {
     if running() {
-        super::status(window, t("launcher.recommend.busy"));
+        ask::toast(window, Tone::Warn, t("launcher.recommend.busy"));
         return;
     }
-    let advice = { let (name, bytes) = card(); recommend::advice(c, &name, bytes, None) };
-    let n = super::with(|s| recommend::apply(&mut s.choices, &advice)).unwrap_or_default();
+    let (name, bytes) = card();
+    let n = show_low(window, c, &name, bytes);
     super::saved(window);
     let text = match n {
         1 => t("launcher.recommend.applied_one").to_owned(),
         n => tf("launcher.recommend.applied_many", &[&n]),
     };
-    super::status(window, &text);
+    ask::toast(window, Tone::Good, &text);
+}
+
+/// The recommendation for the card `name` of `bytes` put into the choices `c`
+/// and shown in the window; how many settings it changed.
+///
+/// 2026-12-22. Shown before it is kept: `saved` reads the launch overrides
+/// back from their box, so the texture detail and the stream budget, which
+/// are kept there, were lost. (Apart from [`apply_low`] so that a test can
+/// ask the box what `saved` would keep, without keeping anything.)
+fn show_low(window: HWND, c: &Choices, name: &str, bytes: Option<u64>) -> usize {
+    let advice = recommend::advice(c, name, bytes, None);
+    let mut c = c.clone();
+    let n = recommend::apply(&mut c, &advice);
+    super::show(window, c);
+    n
 }
 
 /// The mouse wheel: the kit moves the page.
@@ -603,4 +640,94 @@ pub(super) fn offered(n: u32, ids: &[u32]) {
         _ => assert!(ids.contains(&AGAIN) && !ids.contains(&FIX_ALL), "{n}: {ids:?}"),
     }
     assert!(ids.iter().filter(|id| (FIX..PART).contains(*id)).all(|id| ((id - FIX) as usize) < Fix::ALL.len()), "{ids:?}");
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_CHILD, WS_POPUP};
+
+    use super::super::super::choices::Maker;
+    use super::super::{EXE, EXTRA, TARGET, text};
+    use super::*;
+
+    /// A window of the test's own with the launcher's three text boxes in it,
+    /// as `window::edits` makes them. Never shown, and not the launcher's:
+    /// nothing is drawn, and nothing of the player's is read or kept.
+    struct Boxes(HWND);
+
+    impl Boxes {
+        fn new() -> Boxes {
+            let wide = super::super::super::wide;
+            // SAFETY: Windows' own classes, texts that end in 0 and outlive the calls.
+            unsafe {
+                let instance = GetModuleHandleW(std::ptr::null());
+                let none = std::ptr::null_mut();
+                let window = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("").as_ptr(), WS_POPUP, 0, 0, 200, 100, none, none, instance, std::ptr::null());
+                assert!(!window.is_null(), "{}", std::io::Error::last_os_error());
+                for id in [EXE, EXTRA, TARGET] {
+                    let edit = CreateWindowExW(0, wide("EDIT").as_ptr(), wide("").as_ptr(), WS_CHILD, 0, 0, 100, 20, window, id as usize as _, instance, std::ptr::null());
+                    assert!(!edit.is_null(), "{}", std::io::Error::last_os_error());
+                }
+                Boxes(window)
+            }
+        }
+    }
+
+    impl Drop for Boxes {
+        fn drop(&mut self) {
+            // SAFETY: the test's own window, with its boxes.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    /// 2026-12-22. Apply on the lower-end card: the texture detail and the
+    /// stream budget, which are kept in the launch overrides, are in their box
+    /// when the choices are kept. `saved` keeps what the boxes hold
+    /// (`window::chosen`); until that day the advice was put into the choices
+    /// alone, the box still held the old text, and both were lost while the
+    /// status line said how many settings had been changed.
+    ///
+    /// Nothing is kept here (`saved` writes the player's own file, so it is
+    /// not called): the box is asked what it would give.
+    #[test]
+    fn the_lower_end_cards_advice_is_in_the_box_it_is_kept_from() {
+        // A 6 GB RTX card: Series S, textures two steps down, the game's own stream budget.
+        let (card, memory) = ("NVIDIA GeForce RTX 2060", Some(6u64 << 30));
+        let before = Choices {
+            maker: Maker::NvidiaRtx,
+            exe: r"D:\Games\Some Game\game.exe".into(),
+            target_fps: "60".into(),
+            extra: "MUD_X=1; start.stream_budget=3000".into(),
+            ..Choices::default()
+        };
+        // (The NVIDIA engine has those two settings; where a switch gives this PC the other, the advice names neither.)
+        if !super::super::super::cmac::chosen(&before) {
+            return;
+        }
+        let boxes = Boxes::new();
+        super::super::show(boxes.0, before.clone());
+        assert_eq!(text(boxes.0, EXTRA), before.extra, "the box as the launcher opens");
+
+        let mut wanted = before.clone();
+        let advised = recommend::apply(&mut wanted, &recommend::advice(&before, card, memory, None));
+        assert!(wanted.extra.contains("CMAC_TEXTURE_DETAIL=2") && !wanted.extra.contains("stream_budget"), "the advice itself: {}", wanted.extra);
+
+        let changed = show_low(boxes.0, &before, card, memory);
+        assert_eq!(changed, advised);
+        assert!(changed >= 2, "{changed}");
+        // What `saved` reads back and keeps.
+        let kept = text(boxes.0, EXTRA);
+        assert_eq!(kept, wanted.extra);
+        assert!(kept.contains("CMAC_TEXTURE_DETAIL=2"), "the texture detail is lost: {kept}");
+        assert!(!kept.contains("start.stream_budget"), "the old stream budget stays: {kept}");
+        assert!(kept.contains("MUD_X=1"), "what the player typed is gone: {kept}");
+        // The game's place and the target rate are as they were.
+        assert_eq!((text(boxes.0, EXE), text(boxes.0, TARGET)), (before.exe.clone(), before.target_fps.clone()));
+
+        // Pressed again, nothing is left to change, and the box holds the same.
+        let again = Choices { extra: kept.clone(), ..wanted };
+        assert_eq!(show_low(boxes.0, &again, card, memory), 0);
+        assert_eq!(text(boxes.0, EXTRA), kept);
+    }
 }

@@ -42,7 +42,12 @@ fn host_gpu_failed(what: &str) -> ! {
 /// `pipelines` (beside it, `<cache>/pipelines`, unless the user names
 /// another folder: `CMAC_PIPELINE_CACHE_DIR`).
 pub fn use_shader_cache(dir: std::path::PathBuf, pipelines: std::path::PathBuf) {
+    // (2026-12-22: the same two folders for a cache pack, `cmac_gpu::cachepack`, which says its
+    // switches here and opens nothing with them unset.)
+    cmac_gpu::cachepack::use_dirs(&dir, &pipelines);
     cmac_gpu::pipeline::use_pipeline_cache(pipelines);
+    // (2026-12-22: the third translator's entries lie in the same folder, `CMAC_SHADER_TRANSLATOR=lmb081`.)
+    cmac_gpu::lmb081::use_cache(&dir);
     cmac_gpu::shader_cache::use_shader_cache(dir);
 }
 

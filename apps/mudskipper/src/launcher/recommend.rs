@@ -27,6 +27,12 @@
 //! detail distance at High. Textures go down only under 7 GB (vodka's fix
 //! for black textures there).
 //!
+//! Since 2026-12-23 it agrees with the CMAC profile on a card of 10 GB or more: the
+//! console's detail distances (they pay for Ray Reconstruction with raw reflections, as in
+//! LARP More Better's presets) and Ray Reconstruction where the card is quick enough for it
+//! ([`ray_reconstruction_suits`]). Frame generation is no longer recommended to anyone: the
+//! owner's word of that day, "best fps no frame gen"; whoever has it on keeps it.
+//!
 //! Nothing changes until the player presses Apply.
 
 use mudskipper_core::i18n::{format as tf, text as t};
@@ -50,8 +56,8 @@ pub(super) enum Set {
     Upscaler(usize),
     /// A level of [`RT_LEVELS`] (0: off).
     RayTracing(usize),
-    /// Frames shown a frame made (1: off).
-    FrameGen(u8),
+    /// DLSS Ray Reconstruction with Crisp ray tracing.
+    RayReconstruction(bool),
     Draw(usize),
     /// MB, `None`: the game's own.
     Stream(Option<u32>),
@@ -136,7 +142,6 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
     let tall = screen_h.is_none_or(|h| h >= 1440);
     let at_1440 = |yes: bool| Set::Output(if yes && tall { 2 } else { 1 });
     let console = GRAPHICS.iter().position(|g| g.0 == "console").unwrap_or(2);
-    let fg_dlss = card.rtx >= 40;
     let mut out = vec![Set::Graphics(console)];
     if card.amd || card.rtx == 0 {
         // Mudskipper's engine (AMD): its whole need, 8.5 GB at 1080p, 10 at
@@ -156,7 +161,6 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Output(1),
             Set::Upscaler(3),
             Set::RayTracing(0),
-            Set::FrameGen(1),
             Set::Draw(1),
             Set::Stream(None),
             Set::Textures(2),
@@ -172,7 +176,6 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Output(1),
             Set::Upscaler(if card.slow { 3 } else { 2 }),
             Set::RayTracing(0),
-            Set::FrameGen(if fg_dlss { 2 } else { 1 }),
             Set::Draw(1),
             Set::Stream(None),
             Set::Textures(0),
@@ -186,29 +189,76 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
         10..=13 => out.extend([
             Set::Console(false),
             at_1440(!card.slow),
-            Set::Upscaler(if card.slow { 2 } else { 1 }),
+            // (DLSS Balanced pays for Ray Reconstruction at 1440p, 2026-12-23, as in LARP More
+            // Better's own two presets with it: the Balanced profile, [`profile_for`].)
+            Set::Upscaler(if card.slow || card.runs_ray_reconstruction() && tall { 2 } else { 1 }),
             Set::RayTracing(1),
-            Set::FrameGen(if fg_dlss { 2 } else { 1 }),
-            Set::Draw(1),
+            Set::RayReconstruction(card.runs_ray_reconstruction()),
+            Set::Draw(0),
             Set::Stream(None),
             Set::Textures(0),
         ]),
         // 16 GB and more: Series X with the game's own budget, rays Medium (Low on a
-        // slower card, never Off: above) and the detail distance High (2026-12-21, the
-        // owner: High rays and Ultra detail on a 5070 Ti would cost players too much
-        // of their frame rate; they were High and Ultra).
+        // slower card, never Off: above; High before 2026-12-21, the owner: it would cost
+        // players too much of their frame rate) and the console's detail distances (High
+        // until 2026-12-23, Ultra before).
         _ => out.extend([
             Set::Console(false),
             at_1440(true),
             Set::Upscaler(if card.slow { 2 } else { 1 }),
             Set::RayTracing(if card.slow { 1 } else { 2 }),
-            Set::FrameGen(if fg_dlss { 2 } else { 1 }),
-            Set::Draw(1),
+            Set::RayReconstruction(card.runs_ray_reconstruction()),
+            Set::Draw(0),
             Set::Stream(None),
             Set::Textures(0),
         ]),
     }
     out
+}
+
+impl Card {
+    /// Whether Ray Reconstruction is worth its time on this card: an RTX 40 or 50 that is
+    /// none of the slower ones, with the memory for it. (Its model takes an older card far
+    /// longer; it can be turned on there by hand.)
+    fn runs_ray_reconstruction(self) -> bool {
+        self.rtx >= 40 && !self.slow && self.gb >= 10
+    }
+}
+
+/// The preset a card starts from on a screen of `screen_h` lines, by its name in the profile
+/// bar's files (`window::profiles`). The recommended settings for the card go on top
+/// ([`apply`]), which know its generation and memory; this is the rest: the crowds, the traffic
+/// and the distances. (The first setup's since 2026-12-22, Home's choice of the picture too
+/// since 2026-12-23. An RTX 40 or 50 with 10 to 13 GB has Balanced at 1440p since that day: the
+/// CMAC profile's reflections, drawn smaller.)
+pub(super) fn profile_for(card: Card, screen_h: Option<u32>) -> &'static str {
+    match card.gb {
+        ..=6 => "max_fps",
+        7..=9 => "performance",
+        _ if card.slow => "performance",
+        10..=13 if card.runs_ray_reconstruction() && screen_h.is_none_or(|h| h >= 1440) => "balanced",
+        _ => "cmac",
+    }
+}
+
+/// [`profile_for`] this PC's card and screen; `None` where the card is not known, and in the
+/// tests. (Asked at every paint of Home: worked out once.)
+pub(super) fn profile_now() -> Option<&'static str> {
+    static NOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    if cfg!(test) {
+        return None;
+    }
+    *NOW.get_or_init(|| {
+        let (_, name, bytes) = mudskipper_hle::maker::pc().card.as_ref()?;
+        (*bytes > 0).then(|| profile_for(card(name, *bytes), super::choices::screen().map(|(_, h, _)| h)))
+    })
+}
+
+/// Whether the CMAC profile has Ray Reconstruction on this PC's card. Yes where the card is
+/// not known, and in the tests. (Asked at every paint of the page: worked out once.)
+pub(super) fn ray_reconstruction_suits() -> bool {
+    static SUITS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(test) || *SUITS.get_or_init(|| mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, bytes)| card(name, *bytes).runs_ray_reconstruction()))
 }
 
 /// The value of `key` in Extra settings' text, where typed (the last one, as
@@ -232,7 +282,6 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
         if rtx && fsr != 0 { name.replacen("FSR", "DLSS", 1) } else { name.to_owned() }
     };
     let rt_now = if c.ray_tracing { c.rt_level.clamp(1, RT_LEVELS.len() - 1) } else { 0 };
-    let fg_now = if c.framegen && c.fsr != 0 { c.framegen_times.max(2) } else { 1 };
     let stream_now = typed(&c.extra, STREAM_BUDGET).and_then(|v| v.parse::<u32>().ok());
     let tex_now: u8 = typed(&c.extra, TEXTURE_DETAIL).and_then(|v| v.parse().ok()).unwrap_or(0);
     let textures = |n: u8| match n {
@@ -251,9 +300,9 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
                 Set::Output(o) => (t("launcher.output.label"), OUTPUTS.get(c.output).map_or("", |x| x.1).to_owned(), OUTPUTS[o].1.to_owned(), c.output == o, false),
                 Set::Upscaler(p) => (t("launcher.fsr.label"), upscaler(c.fsr), upscaler(p), c.fsr == p && (!rtx || c.dlss), false),
                 Set::RayTracing(r) => (t("launcher.ray_tracing.label"), RT_LEVELS[rt_now].1.to_owned(), RT_LEVELS[r].1.to_owned(), rt_now == r, false),
-                Set::FrameGen(n) => {
-                    let shown = |n: u8| if n <= 1 { on_off(false) } else { format!("{n}x") };
-                    (t("launcher.framegen.label"), shown(fg_now), shown(n), fg_now == n, false)
+                Set::RayReconstruction(on) if cmac => {
+                    let now = super::more_better::ray_reconstruction_on(c);
+                    ("Ray Reconstruction", on_off(now), on_off(on), now == on, false)
                 }
                 Set::Draw(d) if cmac => (t("launcher.draw.label"), DRAW[c.draw.min(DRAW.len() - 1)].1.to_owned(), DRAW[d].1.to_owned(), c.draw == d, false),
                 Set::Stream(mb) if cmac => (t("launcher.lowend.stream"), stream(stream_now), stream(mb), stream_now == mb, false),
@@ -264,7 +313,7 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
                     let now = if cmac { textures(tex_now) } else { t("launcher.lowend.no_setting").to_owned() };
                     (t("launcher.lowend.textures"), now, textures(n), cmac && tex_now == n, !cmac)
                 }
-                Set::Draw(_) | Set::Stream(_) => return None,
+                Set::Draw(_) | Set::Stream(_) | Set::RayReconstruction(_) => return None,
             };
             Some(Line { name, now, wanted, matches, unmapped, set })
         })
@@ -277,7 +326,8 @@ pub(super) fn apply(c: &mut Choices, advice: &Advice) -> usize {
     let mut changed = 0;
     for line in advice.lines.iter().filter(|l| !l.matches && !l.unmapped) {
         match line.set {
-            Set::Graphics(g) => c.graphics = g,
+            // (One of LARP More Better's presets left takes its rows back first.)
+            Set::Graphics(g) => super::more_better::choose(c, g),
             Set::Console(s) => c.series_s = s,
             Set::Output(o) => c.output = o,
             Set::Upscaler(p) => {
@@ -292,12 +342,7 @@ pub(super) fn apply(c: &mut Choices, advice: &Advice) -> usize {
                     c.rt_level = r;
                 }
             }
-            Set::FrameGen(n) => {
-                c.framegen = n > 1;
-                if n > 1 {
-                    c.framegen_times = n;
-                }
-            }
+            Set::RayReconstruction(on) => super::more_better::set_ray_reconstruction_whole(c, on),
             Set::Draw(d) => c.draw = d,
             Set::Stream(mb) => c.extra = with_typed(&c.extra, STREAM_BUDGET, mb.map(|mb| mb.to_string()).as_deref()),
             Set::Textures(n) => c.extra = with_typed(&c.extra, TEXTURE_DETAIL, (n > 0).then(|| n.to_string()).as_deref()),
@@ -309,7 +354,7 @@ pub(super) fn apply(c: &mut Choices, advice: &Advice) -> usize {
 
 /// Extra settings' text with `key=value` in place of any `key` typed before
 /// (`None`: `key` taken out), everything else as it was.
-fn with_typed(extra: &str, key: &str, value: Option<&str>) -> String {
+pub(super) fn with_typed(extra: &str, key: &str, value: Option<&str>) -> String {
     let mut parts: Vec<String> = extra
         .split([';', '\n'])
         .map(str::trim)
@@ -340,18 +385,18 @@ mod tests {
     }
 
     /// No card of 10 GB or more is sent to the Series S profile, and none of
-    /// 7 GB or more gets lower textures or the console's detail distance.
+    /// 7 GB or more gets lower textures; an 8 GB one, with no rays, the longer distances.
     #[test]
     fn mid_range_cards_keep_their_fidelity() {
         for (name, gb) in [("RTX 4070", 12), ("RTX 4070 Ti", 12), ("RTX 3080", 10), ("RTX 3060", 12), ("RTX 5070", 12), ("RTX 4080", 16)] {
             let s = sets(name, gb);
             assert!(s.contains(&Set::Console(false)), "{name}");
-            assert!(!s.iter().any(|x| matches!(x, Set::Draw(0))), "{name}");
+            assert!(s.contains(&Set::Draw(0)), "{name}: the console's, as the CMAC profile");
         }
         for (name, gb) in [("RTX 3070", 8), ("RTX 4060", 8), ("RTX 3060 Ti", 8), ("RTX 4070", 12), ("RTX 4090", 24)] {
             let s = sets(name, gb);
             assert!(s.contains(&Set::Textures(0)), "{name}");
-            assert!(s.contains(&Set::Draw(1)) || s.contains(&Set::Draw(2)), "{name}");
+            assert_eq!(s.contains(&Set::Draw(1)), gb < 10, "{name}");
         }
         // 10 GB and more: the game's own streaming budget, as vodka 0.7.7
         // (a lower one scales the title's texture budgets down).
@@ -359,13 +404,41 @@ mod tests {
             assert!(sets(name, gb).contains(&Set::Stream(None)), "{name}");
         }
         assert!(sets("RTX 4070", 12).contains(&Set::Output(2)));
-        assert!(sets("RTX 4070", 12).contains(&Set::FrameGen(2)));
-        assert!(sets("RTX 3080", 10).contains(&Set::FrameGen(1)));
-        // 16 GB: rays Medium and detail High, never Ultra (2026-12-21), the game's own budget.
+        // Ray Reconstruction on the cards that have the time and the memory for it; nothing
+        // said of it where there are no rays.
+        for (name, gb, wanted) in [
+            ("RTX 4070", 12, Some(true)),
+            ("RTX 5070 Ti", 16, Some(true)),
+            ("RTX 4060 Ti", 16, Some(false)),
+            ("RTX 3080", 10, Some(false)),
+            ("RTX 3090", 24, Some(false)),
+            ("RTX 4060", 8, None),
+            ("RTX 2060", 6, None),
+        ] {
+            let said = sets(name, gb).into_iter().find_map(|s| if let Set::RayReconstruction(on) = s { Some(on) } else { None });
+            assert_eq!(said, wanted, "{name}");
+        }
+        // Ray Reconstruction at 1440p on 10 to 13 GB: DLSS Balanced pays for it, and the preset is
+        // Balanced; at 1080p, and with more memory, DLSS Quality and the CMAC profile.
+        for (name, gb, lines, upscaler, preset) in [
+            ("RTX 4070 Ti", 12, 1440, 2, "balanced"),
+            ("RTX 5070", 12, 2160, 2, "balanced"),
+            ("RTX 4070 Ti", 12, 1080, 1, "cmac"),
+            ("RTX 3080", 10, 1440, 1, "cmac"),
+            ("RTX 5070 Ti", 16, 1440, 1, "cmac"),
+            ("RTX 4060 Ti", 16, 1440, 2, "performance"),
+            ("RTX 4060", 8, 1440, 3, "performance"),
+            ("RTX 2060", 6, 1080, 3, "max_fps"),
+        ] {
+            let card = card(name, gb * GB);
+            assert!(table(card, Some(lines)).contains(&Set::Upscaler(upscaler)), "{name} at {lines}");
+            assert_eq!(profile_for(card, Some(lines)), preset, "{name} at {lines}");
+        }
+        // 16 GB: rays Medium (2026-12-21) and the console's detail distances (2026-12-23).
         for (name, gb) in [("RTX 5070 Ti", 16), ("RTX 4080", 16), ("RTX 4090", 24), ("RTX 5090", 32)] {
             let s = sets(name, gb);
-            assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(1)), "{name}");
-            assert!(!s.contains(&Set::RayTracing(3)) && !s.contains(&Set::Draw(2)), "{name}");
+            assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(0)), "{name}");
+            assert!(!s.contains(&Set::RayTracing(3)), "{name}");
         }
         // No RTX card of 10 GB or more is told to turn rays Off (every ray
         // misses then: no reflections in windows).
@@ -387,7 +460,7 @@ mod tests {
         assert!(!a.summary().contains("launcher."));
         if super::super::cmac::chosen(&c) {
             apply(&mut c, &a);
-            assert!(!c.series_s);
+            assert!(!c.series_s && super::super::more_better::ray_reconstruction_on(&c) && c.extra.contains("CMAC_RT_QUALITY=crisp"));
             assert!(c.extra.contains("MUD_X=1") && !c.extra.contains("start.stream_budget") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
             assert_eq!(advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440)).to_apply(), 0);
         }

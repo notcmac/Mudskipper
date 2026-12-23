@@ -77,6 +77,29 @@ pub mod title_cheats;
 /// helicopter 1 etc").
 mod vehicle_names;
 pub mod weather;
+// Three guards of the title's ray tracing (`CMAC_RT_GUARDS`) and, only when asked, what
+// tunes it (`CMAC_RT_GI_ULTRA`, `CMAC_RT_EXPERIMENTAL`, `CMAC_RR_DENOISER`,
+// `CMAC_RT_QUALITY`), build 1.0.2.1 only. From LARP More Better v0.8.1 (82a3657,
+// GPL-3.0-or-later), `crates/larp-hle/src/rtultra.rs`; 2026-12-22.
+pub mod rtguards;
+// The water disturbers' order against their rotation (`CMAC_WATER_DISTURBER_ORDER`) and hair in the
+// sun's tiled shadows at `rt_local_shadows` Low (`CMAC_HAIR_TILE_SHADOWS`), both on unless `0`. From
+// LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later), `crates/larp-hle/src/water_order.rs` and
+// `apps/larp/src/hair.rs`; 2026-12-22.
+pub mod hairshadow;
+pub mod water_order;
+// Two guards against crashes of the title's own on build 1.0.2.1, on unless `0`: a child object that
+// is gone (`CMAC_CHILD_GUARD`) and a list whose 16-bit size wraps in a long session
+// (`CMAC_RECSET_GUARD`). From LARP More Better v0.8.1, `crates/larp-hle/src`; 2026-12-22.
+pub mod crashguard;
+pub mod recguard;
+// Job workers woken for queued work when the title's main thread starts to wait
+// (`CMAC_JOIN_WAKE`). From LARP More Better v0.8.1, `crates/larp-hle/src`; 2026-12-22.
+pub mod joinwake;
+// Beer RR's part in the title's code (`CMAC_RR_RAW`, set by its row), from the same source;
+// it calls the guards' module by the source's name for it.
+pub mod rrtitle;
+pub use rtguards as rtultra;
 pub mod spatial_fallback;
 pub mod vehicle;
 pub mod actionnames;

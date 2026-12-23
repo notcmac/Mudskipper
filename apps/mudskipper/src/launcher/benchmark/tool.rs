@@ -1,0 +1,358 @@
+//! The scene tool vodka's benchmark page uses, as an extra of ours: VIrage by
+//! The VIrage Team (github.com/VIrage-bench/VIrage, GPL-3.0-or-later), which
+//! starts the game itself and flies a fixed track through it.
+//!
+//! It is not part of this program. Nothing of it is downloaded until the
+//! player presses its button, which says what it is, how large, and from
+//! where; the archive is kept only where its SHA-256 is the one vodka v0.9.0
+//! pins. How it is started is vodka's (skuza-oss/vodka, GPL-3.0-or-later,
+//! `launcher/src-tauri/src/benchmark.rs`), with our engine's switches in place
+//! of its own. 2026-12-22.
+
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
+
+use super::super::choices::Choices;
+use super::super::update::json;
+use super::super::{BUSY, CREATE_NO_WINDOW, addons, cmac};
+use super::{Entry, Figures, Plan, Status, Step, stopping};
+
+pub(in crate::launcher) const VERSION: &str = "0.7.3.post1";
+const PACKAGE: &str = "virage-v0.7.3.post1-win-x64";
+pub(in crate::launcher) const URL: &str = "https://github.com/skuza-oss/vodka/releases/download/v0.9.0/virage-v0.7.3.post1-win-x64.zip";
+/// The archive's SHA-256, as vodka v0.9.0 pins it.
+const PIN: &str = "6cf62eefc08fa4f4b754e2d645f490c2cffeb32c93f35244c0749e9d197d1423";
+/// What the button says the download is.
+pub(in crate::launcher) const SIZE_MB: &str = "6.4";
+const LIMIT: u64 = 64 << 20;
+
+/// Its tracks: the first three in `tracks`, the others in `tracks\zones`.
+pub(in crate::launcher) const TRACKS: [&str; 10] = [
+    "virage-reference",
+    "atlantic",
+    "atlantic-day-night",
+    "abismo-key-road",
+    "vice-city-downtown-1",
+    "atlantic-coast",
+    "port-gellhorn-road",
+    "jason-house",
+    "fast-drive",
+    "emerald-spring",
+];
+
+/// A track's name as it is shown.
+pub(in crate::launcher) fn track_name(track: &str) -> String {
+    track
+        .split('-')
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn tools() -> Result<PathBuf> {
+    Ok(super::super::home()?.join("benchmark-tools"))
+}
+
+fn complete(dir: &Path) -> bool {
+    ["virage.exe", "tools\\virage.dll", "manifest.json"].iter().all(|f| dir.join(f).is_file())
+}
+
+/// Where it is, once it is installed.
+pub(in crate::launcher) fn place() -> Option<PathBuf> {
+    tools().ok().map(|t| t.join(PACKAGE)).filter(|d| complete(d))
+}
+
+/// What the page shows of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::launcher) struct View {
+    pub(in crate::launcher) installed: bool,
+    /// Bytes so far, and of how many where known, while it downloads.
+    pub(in crate::launcher) downloading: Option<(u64, Option<u64>)>,
+    pub(in crate::launcher) failed: Option<String>,
+}
+
+static VIEW: Mutex<View> = Mutex::new(View { installed: false, downloading: None, failed: None });
+
+fn with_view<R>(f: impl FnOnce(&mut View) -> R) -> R {
+    f(&mut VIEW.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+pub(in crate::launcher) fn view() -> View {
+    with_view(|v| v.clone())
+}
+
+pub(super) fn look() {
+    let there = place().is_some();
+    with_view(|v| v.installed = there);
+}
+
+/// Downloads and unpacks it: only ever at the player's press on its button.
+pub(in crate::launcher) fn install(window: HWND) {
+    static BUSY_HERE: AtomicBool = AtomicBool::new(false);
+    if BUSY_HERE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    with_view(|v| (v.downloading, v.failed) = (Some((0, None)), None));
+    let target = window as usize;
+    std::thread::spawn(move || {
+        let went = fetch(target);
+        with_view(|v| {
+            v.downloading = None;
+            v.failed = went.as_ref().err().map(|e| format!("{e:#}"));
+        });
+        look();
+        BUSY_HERE.store(false, Ordering::Release);
+        super::refresh(target);
+    });
+}
+
+fn fetch(window: usize) -> Result<()> {
+    let tools = tools()?;
+    let to = tools.join(PACKAGE);
+    if complete(&to) {
+        return Ok(());
+    }
+    // (vodka's: a half one is the player's to look at, never written over.)
+    ensure!(!to.exists(), "{} is there but not whole: remove it and try again", to.display());
+    let staging = tools.join(format!(".{PACKAGE}.new"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).with_context(|| format!("making {}", staging.display()))?;
+    let went = (|| {
+        addons::fetch_zip(URL, PIN, LIMIT, &staging, &mut |done, total| {
+            with_view(|v| v.downloading = Some((done, total)));
+            super::refresh(window);
+        })?;
+        let unpacked = staging.join(PACKAGE);
+        ensure!(complete(&unpacked), "the archive is not whole");
+        std::fs::rename(&unpacked, &to).with_context(|| format!("moving into {}", to.display()))
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    went
+}
+
+/// A job object that ends its processes with it: the tool, and the game the
+/// tool started.
+struct Tree(HANDLE);
+
+impl Tree {
+    fn of(child: &std::process::Child) -> Option<Tree> {
+        // SAFETY: a job of ours with the size it is given; the child's own handle.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size);
+            AssignProcessToJobObject(job, child.as_raw_handle());
+            Some(Tree(job))
+        }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: our own job, closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The launcher's one job at a time: Play waits while the tool plays.
+struct Taken;
+
+impl Taken {
+    fn take() -> Result<Taken> {
+        ensure!(!BUSY.swap(true, Ordering::AcqRel), "the game or another job runs");
+        Ok(Taken)
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Flies the track `at` with the choices `c`: the warm-up, then the runs,
+/// each a start of the game by the tool. The figures go to `entry`.
+pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
+    let package = place().context("the scene tool is not installed")?;
+    let name = TRACKS[at.min(TRACKS.len() - 1)];
+    let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
+    ensure!(track.is_file(), "the track is not there: {}", track.display());
+    let _taken = Taken::take()?;
+    let home = super::super::home()?;
+    let engine = cmac::find(&super::super::here()).map_err(|why| anyhow::anyhow!("{why}"))?;
+    let game = PathBuf::from(&c.exe);
+    let play = cmac::play_command(&engine, c, &game, &home)?;
+    let own = home.join("cmac");
+    // The run's own copy of the engine's settings: the player's are only read.
+    let title = dir.join("settings");
+    std::fs::create_dir_all(&title)?;
+    if let Some(ini) = cmac::title_settings(&own).into_iter().find(|p| p.is_file()) {
+        std::fs::copy(&ini, title.join("settings.ini")).with_context(|| format!("copying {}", ini.display()))?;
+    }
+    // (One folder for all: the tool puts its own mod there for a run.)
+    let mods = home.join("benchmark-mods");
+    for run in u32::from(!plan.warm)..=plan.repeats {
+        if stopping() {
+            return Ok(());
+        }
+        say(Step::Flying(run));
+        std::fs::create_dir_all(&mods)?;
+        clear_leftover(&mods.join("virage.dll"))?;
+        let runs = dir.join(if run == 0 { "warm-up".to_owned() } else { format!("run {run}") });
+        std::fs::create_dir_all(&runs)?;
+        let mut tool = Command::new(package.join("virage.exe"));
+        // Play's environment, the player's mods left out (`CMAC_MODS_DIR_ONLY`).
+        tool.env_clear().envs(play.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        for name in ["CMAC_NO_MODS", "CMAC_VISE_DIR", "BENCHMARK_BOOT_FALLBACK", "VIRAGE_SCOUT"] {
+            tool.env_remove(name);
+        }
+        tool.env("CMAC_MODS_DIR", &mods).env("CMAC_MODS_DIR_ONLY", "1");
+        tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
+        tool.arg("--title-settings").arg(&title).arg("--runs").arg(&runs).arg("--cache").arg(own.join("cache")).arg("--mods-dir").arg(&mods);
+        tool.args(["--env-prefix", "CMAC_", "--startup-timeout", "900"]);
+        tool.args(engine_args(play.get_args().map(|a| a.to_string_lossy().into_owned())));
+        tool.current_dir(&package).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+        tool.stdout(std::fs::File::create(runs.join("runner.log"))?).stderr(std::fs::File::create(runs.join("runner-errors.log"))?);
+        let code = supervise(tool)?;
+        if stopping() {
+            return Ok(());
+        }
+        let Some(report) = report(&runs) else {
+            bail!("the scene tool ended with code {code} and left no report ({})", runs.join("runner-errors.log").display());
+        };
+        entry.track = report.track;
+        entry.note = report.reason;
+        entry.status = report.status;
+        match report.figures {
+            Some(f) if report.status == Status::Complete && code == 0 => entry.runs.push(Figures { run, ..f }),
+            // A disturbed or a failed one is said, and ends the series.
+            _ => {
+                if entry.status == Status::Complete {
+                    entry.status = Status::Failed;
+                }
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Play's arguments for the engine between `--execute` and the game's own,
+/// each as the tool takes them.
+fn engine_args(all: impl Iterator<Item = String>) -> Vec<String> {
+    all.skip_while(|a| a != "--execute").skip(1).take_while(|a| a != "--").map(|a| format!("--arg={a}")).collect()
+}
+
+/// Runs `tool` to its end, or ends it with the game where the series is
+/// stopped; its exit code.
+fn supervise(mut tool: Command) -> Result<i32> {
+    let mut child = tool.spawn().context("the scene tool could not be started")?;
+    let tree = Tree::of(&child);
+    loop {
+        if let Some(code) = child.try_wait()? {
+            return Ok(code.code().unwrap_or(-1));
+        }
+        if stopping() {
+            drop(tree);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(-1);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// The tool refuses a mods folder that still holds its own mod, which the
+/// game of the run before may keep open for a moment.
+fn clear_leftover(dll: &Path) -> Result<()> {
+    for _ in 0..60 {
+        match std::fs::remove_file(dll) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(500)),
+            _ => return Ok(()),
+        }
+    }
+    bail!("{} is still in use", dll.display())
+}
+
+struct Report {
+    status: Status,
+    reason: String,
+    track: String,
+    figures: Option<Figures>,
+}
+
+/// The `run.json` in the one folder the tool made under `runs`.
+fn report(runs: &Path) -> Option<Report> {
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(runs).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    folders.sort();
+    let text = folders.iter().rev().find_map(|d| std::fs::read_to_string(d.join("run.json")).ok())?;
+    read(&text)
+}
+
+fn read(text: &str) -> Option<Report> {
+    let all = json::parse(text.trim_start_matches('\u{feff}')).ok()?;
+    let status = match all.get("status")?.text()? {
+        "complete" => Status::Complete,
+        "contaminated" => Status::Disturbed,
+        "cancelled" => Status::Stopped,
+        _ => Status::Failed,
+    };
+    let figures = all.get("summary").and_then(|s| {
+        let of = |name: &str| s.get(name).and_then(json::Json::number).filter(|v| v.is_finite() && *v >= 0.0);
+        // (It says neither a 1% low nor what frame generation showed: 0.)
+        Some(Figures { run: 0, fps: of("fps_mean")?, low: 0.0, p95: of("frametime_p95_ms")?, p99: of("frametime_p99_ms")?, shown: 0.0 })
+    });
+    Some(Report {
+        status,
+        reason: all.get("reason").and_then(json::Json::text).unwrap_or("").trim().to_owned(),
+        track: all.get("track").and_then(|t| t.get("sha256")).and_then(json::Json::text).unwrap_or("").to_owned(),
+        figures,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_of_the_tool_is_read() {
+        let r = read(r#"{"status":"complete","reason":null,"track":{"sha256":"ab"},"summary":{"fps_mean":71.5,"frametime_p95_ms":16.1,"frametime_p99_ms":18.9},"passes":[]}"#).unwrap();
+        assert_eq!((r.status, r.track.as_str(), r.reason.as_str()), (Status::Complete, "ab", ""));
+        assert_eq!(r.figures.unwrap().fps, 71.5);
+        let r = read(r#"{"status":"contaminated","reason":"another program","summary":null}"#).unwrap();
+        assert_eq!((r.status, r.reason.as_str()), (Status::Disturbed, "another program"));
+        assert!(r.figures.is_none() && read("not json").is_none());
+    }
+
+    #[test]
+    fn the_engines_arguments_reach_the_tool_without_the_games() {
+        let play = ["run", "game.exe", "--execute", "--console", "series-s", "--", "-skipToIIS"].map(str::to_owned);
+        assert_eq!(engine_args(play.into_iter()), ["--arg=--console", "--arg=series-s"]);
+    }
+
+    #[test]
+    fn a_tracks_name_reads_as_words() {
+        assert_eq!(track_name("port-gellhorn-road"), "Port Gellhorn Road");
+        assert_eq!(PIN.len(), 64);
+    }
+}

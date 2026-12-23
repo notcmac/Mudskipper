@@ -1,7 +1,8 @@
 //! 2026-12-17. Use the actual hit map so arrows and gamepads follow the
 //! layout in every language and scale. Read only the foreground window.
+use super::super::comfort;
 use super::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 pub(super) const POLL: usize = 7;
 
@@ -9,6 +10,143 @@ thread_local! {
     static FOCUS: Cell<Option<Hit>> = const { Cell::new(None) };
     static LAST: Cell<(u32,u64)> = const { Cell::new((0,0)) };
     static SCAN: Cell<u64> = const { Cell::new(0) };
+    /// The open list the keys are in ([`in_list`]): which one, and where
+    /// the keyboard is in it with what is being typed.
+    static LIST: RefCell<Option<(u8, comfort::List)>> = const { RefCell::new(None) };
+}
+
+// 2026-12-22. An open list by keyboard (`comfort::List`, after vodka v0.9.0's
+// `launcher/src/dropdown.ts`): in the Play settings menu and in the profile
+// menu, Up and Down move a row and stop at the ends, Home and End go to the
+// first and the last, Enter and the space choose the row that is lit, and a
+// letter goes to the next row that starts with it (more letters typed quickly
+// go on with the word). Esc closes the list as before (`window::procedure`,
+// `settings::keys`). Before, the arrows went by the places of the regions,
+// Home, End and letters did nothing, and a letter that is a key of the
+// window's (Q, E, H) did its own work under the open list.
+
+/// The list that is open: which (0 the Play settings menu, 1 the profile
+/// menu) and its rows from the top, each with what a press on it is and its
+/// name. A row that cannot be pressed now is not among them.
+fn open_list() -> Option<(u8, Vec<(Hit, String)>)> {
+    if hub::modal() {
+        return None;
+    }
+    if play_menu::is_open() {
+        return Some((0, play_menu::rows()));
+    }
+    let (settings, c) = with(|s| (s.page == Page::Settings && s.tab != Tab::Console, s.choices.clone()))?;
+    if !settings {
+        return None;
+    }
+    Some((1, settings::menu_rows(&c)?))
+}
+
+/// What a key did in an open list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// The keys' focus goes to this row.
+    Light(usize),
+    /// This row is pressed.
+    Choose(usize),
+    /// The key is the list's, and changes nothing.
+    Nothing,
+}
+
+/// `key` in the open list of `names`, the keys' focus on its row `lit` (none
+/// where it is on no row yet: the list was opened with the mouse). With no
+/// row lit, Down and Home light the first, Up and End the last, a letter the
+/// first row that starts with it, and nothing is chosen: Enter never presses
+/// a row the player has not seen lit. Esc is not the list's here.
+fn step(list: &mut comfort::List, lit: Option<usize>, key: comfort::Key, names: &[&str], now: std::time::Instant) -> Step {
+    use comfort::{Did, Key};
+    let Some(last) = names.len().checked_sub(1) else { return Step::Nothing };
+    let Some(lit) = lit.filter(|&n| n <= last) else {
+        return match key {
+            Key::Down | Key::Home => Step::Light(0),
+            Key::Up | Key::End => Step::Light(last),
+            Key::Letter(letter) if letter != ' ' => {
+                // (From the last row on: the first that starts with it.)
+                *list = comfort::List::open(last);
+                let wanted: String = letter.to_lowercase().collect();
+                match list.press(key, names, now) {
+                    Did::Lit(n) if names[n].to_lowercase().starts_with(&wanted) => Step::Light(n),
+                    _ => Step::Nothing,
+                }
+            }
+            _ => Step::Nothing,
+        };
+    };
+    // (The focus moved by the mouse or a controller meanwhile: from there.)
+    if list.lit() != lit {
+        *list = comfort::List::open(lit);
+    }
+    if key == Key::Escape {
+        return Step::Nothing;
+    }
+    match list.press(key, names, now) {
+        Did::Lit(n) => Step::Light(n),
+        Did::Chose(n) => Step::Choose(n),
+        Did::Closed => Step::Nothing,
+    }
+}
+
+/// `key` (a virtual key of `WM_KEYDOWN`, or a character of `WM_CHAR`) where
+/// a list is open: `true` where the key was the list's. A letter's, a
+/// digit's or the space's `WM_KEYDOWN` is taken and does nothing, so that
+/// no key of the window's works under an open list; its `WM_CHAR` is what
+/// is typed.
+fn in_list(window: HWND, key: usize, typed: bool) -> bool {
+    use comfort::Key;
+    let Some((which, rows)) = open_list() else {
+        LIST.set(None);
+        return false;
+    };
+    let key = if typed {
+        match char::from_u32(key as u32) {
+            Some(c) if c == ' ' || c.is_alphanumeric() => Key::Letter(c),
+            _ => return false,
+        }
+    } else {
+        match key {
+            0x26 => Key::Up,
+            0x28 => Key::Down,
+            0x24 => Key::Home,
+            0x23 => Key::End,
+            13 => Key::Enter,
+            // (Left and right have nowhere to go in a list; the letters,
+            // digits and the space come as `WM_CHAR`.)
+            0x25 | 0x27 | 32 | 0x30..=0x5a => return true,
+            _ => return false,
+        }
+    };
+    let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
+    let lit = FOCUS.get().and_then(|hit| rows.iter().position(|(row, _)| *row == hit));
+    let did = LIST.with_borrow_mut(|list| {
+        if list.as_ref().is_none_or(|(of, _)| *of != which) {
+            *list = Some((which, comfort::List::open(lit.unwrap_or(0))));
+        }
+        list.as_mut().map_or(Step::Nothing, |(_, list)| step(list, lit, key, &names, std::time::Instant::now()))
+    });
+    match did {
+        Step::Light(n) => FOCUS.set(Some(rows[n].0)),
+        Step::Choose(n) => {
+            let hit = rows[n].0;
+            let region = kit_tables().regions().iter().find(|r| r.hit == hit).copied();
+            if let Some(region) = region {
+                clicked(window, hit, centre(region.at).1, false);
+            }
+        }
+        Step::Nothing => {}
+    }
+    again(window);
+    true
+}
+
+/// `WM_CHAR`: a letter, a digit or the space typed where a list is open
+/// (2026-12-22); `true` where it was the list's.
+pub(super) fn typed(window: HWND, character: usize) -> bool {
+    OPENING.load(Ordering::Relaxed) == OPEN_IN && in_list(window, character, true)
 }
 
 pub(super) fn clear() {
@@ -32,7 +170,7 @@ pub(super) fn ring(ui: &mut Ui) {
 }
 
 fn allowed(hit: Hit) -> bool {
-    if hub::modal() {
+    if ask::modal() {
         matches!(hit, Hit::Own(Own::Answer(_)))
     } else {
         !matches!(hit, Hit::Own(Own::Thumb(_) | Own::Answer(_)))
@@ -77,9 +215,19 @@ pub(super) fn key(window: HWND, key: usize) -> bool {
     if OPENING.load(Ordering::Relaxed) != OPEN_IN {
         return false;
     }
+    // (The achievements' tiles are gone over also where they are scrolled out of sight.)
+    if !hub::modal() && !play_menu::is_open() && with(|s| s.page == Page::Achievements).unwrap_or(false) && page_achievements::key(key) {
+        again(window);
+        return true;
+    }
+    // (An open list's keys are its own, 2026-12-22.)
+    if in_list(window, key, false) {
+        return true;
+    }
     match key {
         0x25..=0x28 => {
-            let to = next(kit_tables().regions(), FOCUS.get(), key);
+            // (In a box the arrows start from the answer Enter takes, 2026-12-22.)
+            let to = next(kit_tables().regions(), FOCUS.get().or_else(ask::enters), key);
             if let Some(to) = to {
                 FOCUS.set(Some(to))
             }
@@ -224,7 +372,9 @@ pub(super) fn poll(window: HWND) {
         (0x1000, 13),
         (0x2000, 27),
     ] {
-        if changed & flag != 0 {
+        // (The shoulder buttons are Q and E, which a box's line would take as
+        // letters: 2026-12-22.)
+        if changed & flag != 0 && !(ask::modal() && matches!(vk, 0x51 | 0x45)) {
             // SAFETY: post a key, never a pointer. No action may hold a
             // reference into the paint tables when a dialog takes focus.
             unsafe {
@@ -251,5 +401,74 @@ mod tests {
         assert_eq!(next(&row, Some(Hit::Page(0)), 0x27), Some(Hit::Page(1)));
         assert_eq!(next(&row, Some(Hit::Page(0)), 0x28), Some(Hit::Page(2)));
         assert_eq!(next(&row, Some(Hit::Page(0)), 0x25), None);
+    }
+
+    /// An open list by keyboard (2026-12-22): from no row lit, the first key
+    /// lights a row and chooses nothing; then the rows are moved through,
+    /// found by their first letters and chosen, as `comfort::List` goes.
+    #[test]
+    fn an_open_list_is_moved_through_by_keyboard() {
+        use comfort::{Key, List};
+        use std::time::{Duration, Instant};
+        let names = ["Prepare and play", "Play now", "Play without mods", "Mods"];
+        let now = Instant::now();
+        let mut list = List::open(0);
+        // Opened with the mouse: no row has the keys yet.
+        for (key, to) in [(Key::Down, Step::Light(0)), (Key::Home, Step::Light(0)), (Key::Up, Step::Light(3)), (Key::End, Step::Light(3))] {
+            assert_eq!(step(&mut list, None, key, &names, now), to, "{key:?}");
+        }
+        for key in [Key::Enter, Key::Letter(' '), Key::Escape, Key::Letter('x')] {
+            assert_eq!(step(&mut list, None, key, &names, now), Step::Nothing, "{key:?}: nothing chosen blind");
+        }
+        assert_eq!(step(&mut list, None, Key::Letter('m'), &names, now), Step::Light(3));
+        assert_eq!(step(&mut list, None, Key::Letter('P'), &names, now), Step::Light(0));
+        // A row is lit: down to the end and no further, Home, End, Enter.
+        let mut list = List::open(0);
+        assert_eq!(step(&mut list, Some(0), Key::Down, &names, now), Step::Light(1));
+        assert_eq!(step(&mut list, Some(1), Key::End, &names, now), Step::Light(3));
+        assert_eq!(step(&mut list, Some(3), Key::Down, &names, now), Step::Light(3));
+        assert_eq!(step(&mut list, Some(3), Key::Home, &names, now), Step::Light(0));
+        assert_eq!(step(&mut list, Some(0), Key::Up, &names, now), Step::Light(0));
+        assert_eq!(step(&mut list, Some(0), Key::Enter, &names, now), Step::Choose(0));
+        assert_eq!(step(&mut list, Some(0), Key::Letter(' '), &names, now), Step::Choose(0));
+        assert_eq!(step(&mut list, Some(0), Key::Escape, &names, now), Step::Nothing, "Esc is the window's");
+        // The same letter again: the next row with it, and round.
+        let mut list = List::open(0);
+        let mut lit = 0;
+        for (n, to) in [1, 2, 0].into_iter().enumerate() {
+            let Step::Light(row) = step(&mut list, Some(lit), Key::Letter('p'), &names, now + Duration::from_secs(n as u64 * 2)) else { panic!("{n}") };
+            assert_eq!(row, to, "{n}");
+            lit = row;
+        }
+        // More letters typed quickly go on with the word.
+        let later = now + Duration::from_secs(60);
+        let mut lit = 0;
+        for (letter, to) in "play w".chars().zip([1, 1, 1, 1, 1, 2]) {
+            let Step::Light(row) = step(&mut list, Some(lit), Key::Letter(letter), &names, later) else { panic!("{letter:?}") };
+            assert_eq!(row, to, "{letter:?}");
+            lit = row;
+        }
+        // The focus moved by the mouse meanwhile: the keys go on from there.
+        assert_eq!(step(&mut list, Some(3), Key::Up, &names, later + Duration::from_secs(5)), Step::Light(2));
+        // A row that is gone, and a list with no rows.
+        assert_eq!(step(&mut list, Some(9), Key::Down, &names, later), Step::Light(0));
+        assert_eq!(step(&mut list, Some(0), Key::Enter, &[], later), Step::Nothing);
+    }
+
+    /// The Play settings menu's rows are its four choices, from the top; and
+    /// with it closed (and no window, as in a test) no list is open.
+    #[test]
+    fn the_play_settings_menu_is_a_list_of_its_four_choices() {
+        play_menu::set_open(false);
+        assert!(open_list().is_none());
+        play_menu::set_open(true);
+        let found = open_list();
+        play_menu::set_open(false);
+        let (which, rows) = found.expect("the Play settings menu");
+        assert_eq!((which, rows.len()), (0, 4));
+        for (n, (hit, name)) in rows.iter().enumerate() {
+            assert_eq!(*hit, Hit::Own(Own::PlayChoice(n as u8)));
+            assert!(!name.is_empty());
+        }
     }
 }

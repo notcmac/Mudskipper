@@ -36,7 +36,11 @@
 //! ([`first_sends`]), protect what they hold; a host call that makes memory
 //! is made with no such lock held, since the frame's threads wait for
 //! them, and its result is stored under the lock with the entry looked up
-//! again ([`lookup`], [`owned_upload`], `crate::staging`).
+//! again ([`lookup`], [`owned_upload`], `crate::staging`). The bytes of a
+//! close go into their piece with no lock of these held either: the upload
+//! is queued first and a submission waits for the closes it takes
+//! ([`close_off_lock`], [`Writers`]; from vodka v0.9.0, skuza-oss/vodka,
+//! GPL-3.0-or-later, c54de2c, 2026-12-22).
 //!
 //! shortcut: only the ranges draws are known to read are brought up to
 //! date (vertex and index buffer views, constant buffers in tables, root
@@ -56,6 +60,12 @@ use crate::watch::PAGE;
 // CaullenOmdahl/Boxon (2026-12-10): the chunk marks a refresh passes over cold memory by
 // (`CMAC_COLD_SKIP`), kept by the striped write watch's journals (`CMAC_WATCH_STRIPED=1`).
 pub(crate) mod cold_skip;
+// The card's copies the trimmer by age lets go (LARP More Better v0.8.1, 2026-12-22).
+pub(crate) mod trim;
+/// Buffer objects written in place on the card (`CMAC_OBJECT_DIRECT`; vodka v0.9.0, 2026-12-22).
+pub(crate) mod objdirect;
+/// Closes that send nothing because nothing changed (`CMAC_UNLOCK_SKIP_UNCHANGED`; vodka v0.9.0, 2026-12-22).
+mod unchanged;
 
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
@@ -63,6 +73,9 @@ pub(crate) struct Shadow {
     /// `buffer`'s bytes and creation flags, asked of the host once
     /// ([`Shadow::host_shape`]).
     host_shape: std::sync::OnceLock<(u64, windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS)>,
+    /// What on the card may have written `buffer`, asked of the host once
+    /// ([`Shadow::copy_writers`]).
+    copy_writers: std::sync::OnceLock<crate::barriers::CopyWriters>,
     data: *mut u8,
     gpu: u64,
     /// Where the title buffer starts and how long it is.
@@ -159,6 +172,16 @@ pub(crate) struct Shadow {
     /// `len` to the buffer's 64 KiB) have gone out with an upload
     /// ([`OwnedSend::tail`]), the first one.
     tail_zeroed: AtomicBool,
+    /// Of an uploaded copy or a taken buffer's: held by a close from the cut
+    /// of its upload until its bytes are in the piece, so that closes of one
+    /// copy read one after the other ([`close_off_lock`]; vodka v0.9.0,
+    /// skuza-oss/vodka, GPL-3.0-or-later, c54de2c, 2026-12-22).
+    closing: Mutex<()>,
+    /// Of an uploaded copy in card memory the CPU maps: written in place
+    /// ([`objdirect`]).
+    object_direct: Option<Box<objdirect::Direct>>,
+    /// Of an uploaded copy: what its newest upload carried ([`unchanged`]).
+    sent: unchanged::Sent,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
     /// memory behind their submission.
@@ -169,6 +192,11 @@ pub(crate) struct Shadow {
     held: crate::finals::Held,
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
+    /// Of a small mirrored copy whose buffer is a ready piece of the standing
+    /// slabs of PC memory (`crate::copyslab`, `CMAC_COPY_SLABS`): the piece,
+    /// which goes back to the slabs when the copy is dropped (LARP More
+    /// Better v0.8.1, GPL-3.0-or-later, 82a3657, its `slab`; 2026-12-22).
+    copy_slab: Option<crate::copyslab::Slab>,
     /// The GPU address of `buffer`'s start: `gpu` but for a copy that is
     /// a slice of a packed slab (`crate::directslab`), which begins further in.
     buffer_gpu: u64,
@@ -1580,6 +1608,9 @@ const PIECE: usize = 64 << 10;
 // own copies write title memory and not the copy, and the card runs the
 // lists only afterwards).
 
+mod wide_small;
+pub(crate) use wide_small::Work;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Threads kept for [`wide`]: what they are to do, a batch to each call
@@ -1628,6 +1659,11 @@ fn next_job(batches: &mut Vec<WideBatch>) -> Option<Job> {
     job
 }
 
+/// How many threads are kept for [`wide`].
+fn wide_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6)
+}
+
 fn workers() -> &'static Workers {
     static WORKERS: std::sync::OnceLock<Workers> = std::sync::OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -1636,7 +1672,7 @@ fn workers() -> &'static Workers {
         more: std::sync::Condvar::new(),
     });
     STARTED.call_once(|| {
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6);
+        let n = wide_threads();
         for i in 0..n {
             let _ = std::thread::Builder::new().name(format!("cmac-wide-{i}")).spawn(move || {
                 crate::host::frame_thread();
@@ -1661,16 +1697,23 @@ fn workers() -> &'static Workers {
     workers
 }
 
-/// Runs `jobs` on the kept threads and on this one, and returns when all
-/// of them are done. The jobs copy and compare memory; they do not panic.
-fn wide(jobs: Vec<Job>) {
+/// Runs `jobs` (about `work` in all) on the kept threads and on this one, and
+/// returns when all of them are done. The jobs copy and compare memory; they do
+/// not panic. With `CMAC_WIDE_SMALL` (on unless `0`), work too small to be worth
+/// a wake runs here, and larger work wakes as many helpers as it has shares
+/// ([`wide_small`]; from LARP More Better v0.8.1, GPL-3.0-or-later, 2026-12-22).
+fn wide(work: Work, jobs: Vec<Job>) {
+    wide_with(wide_small::on(), work, jobs);
+}
+
+fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
     let _zone = cmac_tracy::zone!("refreshes spread over threads");
-    if jobs.len() < 2 {
+    let wide_small::Plan::Wake(wake) = wide_small::plan(small, work, jobs.len(), wide_threads()) else {
         for job in jobs {
             job();
         }
         return;
-    }
+    };
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let id = CALLS.fetch_add(1, Ordering::Relaxed);
     let behind = WIDE_BEHIND.with(|b| b.get());
@@ -1695,7 +1738,10 @@ fn wide(jobs: Vec<Job>) {
             .collect();
         queue.push(WideBatch { id, jobs });
     }
-    workers.more.notify_all();
+    // (As many as can find a job; every one of them with the switch off.)
+    for _ in 0..wake {
+        workers.more.notify_one();
+    }
     loop {
         let job = {
             let mut queue = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -1730,8 +1776,8 @@ fn wide(jobs: Vec<Job>) {
 
 /// [`wide`], for the host's own work on host copies (a submission's
 /// refreshes, the merge of what shaders wrote to card copies).
-pub(crate) fn wide_run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
-    wide(jobs);
+pub(crate) fn wide_run(work: Work, jobs: Vec<Box<dyn FnOnce() + Send>>) {
+    wide(work, jobs);
 }
 
 /// About this many bytes to a piece of work for [`wide`].
@@ -1754,7 +1800,8 @@ pub(crate) fn take_snapshots() {
     let _timed = Timed(std::time::Instant::now(), 9);
     #[cfg(feature = "diagnostics")]
     SNAP_STATS[8].fetch_add(1, Ordering::Relaxed);
-    wide(copy_jobs(snaps));
+    let work = Work::bytes(snaps.len(), snaps.iter().map(|s| s.2).sum());
+    wide(work, copy_jobs(snaps));
 }
 
 /// Diagnostics, since the last frame-rate line: refreshes around declared
@@ -1931,6 +1978,7 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
         }));
     };
     let count = scans.len();
+    let work = Work::bytes(count, scans.iter().map(|s| s.4.saturating_sub(s.3)).sum());
     for (which, (data, before, start, from, to)) in scans.into_iter().enumerate() {
         let (mut at, mut place) = (from, 0);
         while at < to {
@@ -1954,7 +2002,7 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
         }
     }
     flush(&mut group, &mut jobs);
-    wide(jobs);
+    wide(work, jobs);
     let mut found = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
     found.sort_unstable_by_key(|f| (f.0, f.1));
     let mut out = vec![Vec::new(); count];
@@ -2748,6 +2796,8 @@ impl Shadow {
     pub(crate) fn used_again(&self) {
         if self.window {
             crate::host::note_used(&self.used);
+        } else {
+            trim::used(self);
         }
     }
 
@@ -2860,6 +2910,9 @@ impl Shadow {
             if crate::heapfeed::check_on() {
                 list.fed_read(address, len, ask);
             }
+            // (`CMAC_REBAR_FED_HEAP`, 2026-12-22: not written in place while
+            // the list is on the card.)
+            crate::heapfeed::reads(list.fed_names(), address, len, ask.who() == crate::askwhy::Who::HeapViews);
             return first;
         }
         #[cfg(feature = "diagnostics")]
@@ -2899,6 +2952,17 @@ impl Shadow {
         })
     }
 
+    /// 2026-12-22. What on the card may have written the host buffer, for the
+    /// barriers of a copy on the card that reads it
+    /// (`crate::barriers::card_copy_before`, `HostList::card_copy_padded`): by
+    /// what the buffer was made as, asked of the host once a copy and kept,
+    /// as [`Shadow::host_shape`] is. Such copies come some 1,800 times a
+    /// second in the world, and the two calls into the host are not made at
+    /// each of them.
+    pub(crate) fn copy_writers(&self) -> crate::barriers::CopyWriters {
+        *self.copy_writers.get_or_init(|| crate::barriers::CopyWriters::of(&self.buffer))
+    }
+
     fn new(buffer: ID3D12Resource, data: *mut u8, gpu: u64, start: u64, len: u64) -> Shadow {
         let pages = (start + len).div_ceil(PAGE as u64) - start / PAGE as u64;
         LIVE[0].fetch_add(1, Ordering::Relaxed);
@@ -2906,6 +2970,7 @@ impl Shadow {
         Shadow {
             buffer,
             host_shape: std::sync::OnceLock::new(),
+            copy_writers: std::sync::OnceLock::new(),
             data,
             gpu,
             start,
@@ -2936,11 +3001,15 @@ impl Shadow {
             fed: false,
             lines: None,
             uploaded: None,
+            object_direct: None,
+            sent: unchanged::Sent::new(),
             unzeroed: false,
             tail_zeroed: AtomicBool::new(false),
+            closing: Mutex::new(()),
             readback: None,
             held: Default::default(),
             slab: None,
+            copy_slab: None,
             buffer_gpu: gpu,
             direct_slab: None,
             place: crate::cardmem::placeline::Mark::new(),
@@ -3259,8 +3328,14 @@ impl Shadow {
         // Where small copies are packed, a small one is: its place is new
         // and zeroed, so it serves a `zeroed` one as well.
         let packed = crate::copyheaps::buffer(size, |heap, offset| host.uav_buffer_from(heap, offset, size));
+        let mut direct = None;
         let (buffer, made_zeroed) = match packed {
             Some(buffer) => (buffer, true),
+            // In card memory the CPU maps, to be written in place ([`objdirect`]).
+            None if !zeroed && let Some((buffer, map)) = objdirect::buffer(host, size) => {
+                direct = Some(Box::new(map));
+                (buffer, false)
+            }
             // No piece without the zeros its tail takes.
             None => uploaded_buffer(&host.device, size, zeroed || host.zeros().is_none(), committed)?,
         };
@@ -3271,6 +3346,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.uploaded = Some(object);
+        shadow.object_direct = direct;
         shadow.unzeroed = !made_zeroed;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
@@ -4852,6 +4928,24 @@ impl Found {
 
 /// Answers a thread keeps at a time.
 const KEPT: usize = 4;
+/// The same unless `CMAC_LOCK_SHARD=0`: fewer asks go to the table and its lock. From LARP More Better
+/// v0.8.1 (commit 82a3657, GPL-3.0-or-later), `crates/larp-gpu/src/shadow.rs` (`KEPT_SHARDED`; on
+/// there too). Of that switch only this part is here: its lock per block of the global table,
+/// `apps/cmac` `hooks.rs` has already, by vodka's gate. 2026-12-22.
+const KEPT_SHARDED: usize = 32;
+
+/// How many answers a thread keeps, read once.
+fn kept_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        if cmac_core::switch::on_unless_off("CMAC_LOCK_SHARD") {
+            tracing::info!("shadow: each thread keeps {KEPT_SHARDED} of its last answers (CMAC_LOCK_SHARD=0: {KEPT})");
+            KEPT_SHARDED
+        } else {
+            KEPT
+        }
+    })
+}
 
 thread_local! {
     /// The thread's kept answers and the place of the next one.
@@ -4898,14 +4992,15 @@ fn kept<R>(address: u64, end: u64, f: impl FnOnce(&std::rc::Rc<Arc<Shadow>>) -> 
 /// change has ended, with their copies; with none ended and no place free,
 /// in the place of the oldest.
 fn keep(answer: Kept) {
+    let cap = kept_cap();
     KEPT_ANSWERS.with_borrow_mut(|(kept, next)| {
         kept.retain(|k| k.opened == answer.opened);
-        if kept.len() < KEPT {
+        if kept.len() < cap {
             kept.push(answer);
         } else {
-            *next %= KEPT;
+            *next %= cap;
             kept[*next] = answer;
-            *next = (*next + 1) % KEPT;
+            *next = (*next + 1) % cap;
         }
     });
 }
@@ -5111,6 +5206,18 @@ pub(crate) fn taken_written(start: u64) -> Option<bool> {
 /// its copy ahead of the next submission, or when the copy is made if it is
 /// not yet. True if it went up now.
 pub(crate) fn readback_written(start: u64) -> bool {
+    // Its copy made, as at most closes: found with the table left as it is,
+    // as [`taken_written`] does (vodka v0.9.0, skuza-oss/vodka,
+    // GPL-3.0-or-later, 2026-12-22).
+    let made = buffers()
+        .range((start, 0)..=(start, usize::MAX))
+        .map(|(_, e)| e)
+        .find(|e| e.taken)
+        .and_then(|e| e.shadow.clone().filter(|s| s.readback.is_some()));
+    if let Some(shadow) = made {
+        owned_upload(&shadow, Upload::Readback);
+        return true;
+    }
     let shadow = {
         let mut map = buffers_mut();
         let Some(entry) = map.range_mut((start, 0)..=(start, usize::MAX)).map(|(_, e)| e).find(|e| e.taken) else {
@@ -5200,12 +5307,168 @@ impl OwnedSend {
 struct Sends {
     sends: Vec<OwnedSend>,
     staging: crate::staging::Staging,
+    /// Moved on by each take of `sends` ([`owned_sends`]). A close that
+    /// copies its bytes with the lock let go is a writer of the generation
+    /// it queued its upload in ([`OWNED_WRITERS`]).
+    generation: usize,
 }
 
 static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
     sends: Vec::new(),
     staging: crate::staging::Staging::new("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
+    generation: 0,
 });
+
+/// Uploads queued whose bytes are still being copied into their pieces of
+/// upload memory, with [`OWNED_SENDS`] let go ([`owned_upload`]): how many,
+/// by the parity of the generation they were queued in, and the takes
+/// blocked for them. The shape is the fed heap's (`crate::heapfeed`, its
+/// writers and `writers_done`). An upload is queued and its writer counted
+/// in one section of the lock, and a take ends the generation in the
+/// section that empties the list, so a take finds an upload in the list and
+/// its writer in the generation it ends, or neither. Writers that enter
+/// later count in the other parity until the next take, which begins only
+/// when this one has returned (the submission lock): by then every writer
+/// of this parity has left.
+///
+/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
+/// `shadow.rs`, 2026-12-22.
+struct Writers {
+    writing: [AtomicUsize; 2],
+    /// Takes past the spin and yield phases, blocked on a count.
+    blocked: AtomicUsize,
+    /// Since the last line: takes that had to yield for writers, and the
+    /// microseconds they waited.
+    waited: [AtomicU64; 2],
+}
+
+static OWNED_WRITERS: Writers = Writers::new();
+
+/// A writer of [`Writers`], from its upload's queueing until its bytes are
+/// all in the piece: it leaves when this is dropped.
+struct Writing<'a> {
+    writers: &'a Writers,
+    writing: &'a AtomicUsize,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.writers.leave(self.writing, crate::fence::wake_address);
+    }
+}
+
+impl Writers {
+    const fn new() -> Writers {
+        Writers {
+            writing: [const { AtomicUsize::new(0) }; 2],
+            blocked: AtomicUsize::new(0),
+            waited: [const { AtomicU64::new(0) }; 2],
+        }
+    }
+
+    /// With the uploads' lock held, in the section that queues the upload:
+    /// its writer enters `generation`, the list's now.
+    fn enter(&self, generation: usize) -> Writing<'_> {
+        let writing = &self.writing[generation & 1];
+        writing.fetch_add(1, Ordering::SeqCst);
+        Writing { writers: self, writing }
+    }
+
+    /// A writer's bytes are all in its piece. In one order with a take's
+    /// registration and its look at the count ([`Writers::wait`]): the last
+    /// writer sees a blocked take, or the take sees the count at zero
+    /// before it sleeps.
+    fn leave(&self, writing: &AtomicUsize, wake: impl FnOnce(*const std::ffi::c_void)) {
+        if writing.fetch_sub(1, Ordering::SeqCst) == 1 && self.blocked.load(Ordering::SeqCst) != 0 {
+            wake(writing.as_ptr().cast());
+        }
+    }
+
+    /// With the uploads' lock let go: until every writer of `generation`,
+    /// which the caller's take ended, has left. Spins, then yields, then
+    /// sleeps on the count so that a writer of lower priority gets to
+    /// finish.
+    fn wait(&self, generation: usize) {
+        let writing = &self.writing[generation & 1];
+        let mut spins = 0u32;
+        let mut since = None;
+        while writing.load(Ordering::SeqCst) != 0 {
+            spins += 1;
+            if spins < 64 {
+                std::hint::spin_loop();
+            } else if spins < 320 {
+                since.get_or_insert_with(std::time::Instant::now);
+                std::thread::yield_now();
+            } else {
+                self.blocked.fetch_add(1, Ordering::SeqCst);
+                loop {
+                    let count = writing.load(Ordering::SeqCst);
+                    if count == 0 {
+                        break;
+                    }
+                    // SAFETY: both values are live, aligned and of one
+                    // width for the call. Where address waits are missing
+                    // this is the 1 ms sleep.
+                    unsafe {
+                        crate::fence::wait_on_address(
+                            writing.as_ptr().cast(),
+                            std::ptr::from_ref(&count).cast(),
+                            size_of::<usize>(),
+                            1,
+                        );
+                    }
+                }
+                self.blocked.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        if let Some(since) = since {
+            let waited = since.elapsed();
+            self.waited[0].fetch_add(1, Ordering::Relaxed);
+            self.waited[1].fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+            if waited >= std::time::Duration::from_millis(2) {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::warn!(
+                        waited_ms = waited.as_secs_f64() * 1e3,
+                        "buffer objects and taken buffers: a submission waited for closes still copying their bytes \
+                         (said once; CMAC_UNLOCK_COPY_OFFLOCK=0 copies them under the uploads' lock instead)"
+                    );
+                });
+            }
+        }
+    }
+
+    /// With the frame line: the takes that yielded for writers, if any.
+    fn line(&self, frames: f64) {
+        let [takes, us] = std::array::from_fn(|i| self.waited[i].swap(0, Ordering::Relaxed));
+        if takes > 0 {
+            tracing::debug!(
+                "buffer objects and taken buffers: takes of their uploads that yielded for closes still copying, per frame: \
+                 {:.2} ({:.3} ms)",
+                takes as f64 / frames,
+                us as f64 / 1e3 / frames,
+            );
+        }
+    }
+}
+
+/// `CMAC_UNLOCK_COPY_OFFLOCK` (on unless `0`; vodka's
+/// `LARP_UNLOCK_COPY_OFFLOCK`): a close copies its bytes into its piece of
+/// upload memory with [`OWNED_SENDS`] let go ([`owned_upload`]). Off, the
+/// cut, the read and the queueing are one section of the lock, as before.
+/// Read once, said once.
+fn copy_off_lock() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_UNLOCK_COPY_OFFLOCK");
+        tracing::info!(
+            on,
+            "buffer objects and taken buffers: a close's bytes are copied with the uploads' lock let go \
+             (CMAC_UNLOCK_COPY_OFFLOCK)"
+        );
+        on
+    })
+}
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
     // Packed slabs' slices whose wait is over, and empty slabs (vodka 0.8.1,
@@ -5217,6 +5480,8 @@ pub(crate) fn trim_uploads(finished: u64, now: u64) {
     };
     if !released.is_empty() {
         tracing::debug!(arenas = released.len(), "buffer objects: released idle upload arenas");
+        // (By the release thread: vodka v0.9.0, 48490e3, `shadow.rs`; 2026-12-22.)
+        crate::releases::release_each(released, |_| crate::staging::ARENA);
     }
 }
 
@@ -5271,16 +5536,40 @@ fn first_sends(
 /// The bytes of title memory under the copy `shadow` (a taken buffer's, a
 /// buffer object's), now, into upload memory that goes to the copy on the
 /// card ahead of the next submission's lists ([`owned_sends`];
-/// `Host::small_send`). The piece is cut, the bytes read and the upload
-/// queued in one section of [`OWNED_SENDS`]: a later upload holds later
-/// bytes, whichever threads make them. Upload memory is made with the lock
-/// let go (`crate::staging`): the submitting thread waits for this lock.
+/// `Host::small_send`). Upload memory is made with the lock let go
+/// (`crate::staging`): the submitting thread waits for this lock.
+///
+/// A close ([`copy_off_lock`], [`close_off_lock`]): the piece is cut and
+/// the upload queued in one section of [`OWNED_SENDS`], and the bytes are
+/// read into the piece with the lock let go, before this returns. The
+/// uploads go to the card in the order they were cut, whichever threads
+/// make them and whichever read ends first, and a take waits for the
+/// readers of what it took ([`Writers`]). Closes of one copy go one after
+/// the other (`Shadow::closing`): a later upload of a copy is cut after
+/// the one before it has read, and holds later bytes, as before. Closes
+/// of different copies read at once, and title threads and the submitting
+/// thread no longer wait for one another's copies behind the lock.
+///
+/// The cut, the read and the queueing stay one section of the lock, a
+/// later upload holding later bytes, for a first upload (which nests the
+/// table's lock, [`first_sends`]), for a readback object (its bytes are
+/// hashed beside in the order they are queued) and for a buffer object with
+/// `CMAC_OBJECT_SPANS` (what is kept of its last upload changes in the
+/// section that queues the next, [`owned_upload_span`]).
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    // `CMAC_OBJECT_DIRECT`: in place on the card where nothing on its way sees it.
+    if matches!(why, Upload::Written) && let Some(write) = objdirect::begin(shadow, why) {
+        return write.finish();
+    }
+    let spans = object_spans() && shadow.uploaded.is_some();
     // `CMAC_OBJECT_SPANS` (off unless set): a buffer object's upload at a
     // lock's close is cut to the bytes that differ from its last upload
     // ([`owned_upload_span`], 2026-12-18).
-    if matches!(why, Upload::Written) && object_spans() && shadow.uploaded.is_some() && owned_upload_span(shadow) {
+    if matches!(why, Upload::Written) && spans && owned_upload_span(shadow) {
         return;
+    }
+    if may_read_off_lock(why, spans, shadow.readback.is_some()) && copy_off_lock() {
+        return close_off_lock(shadow, why);
     }
     let mut made: Option<crate::staging::Made> = None;
     loop {
@@ -5295,7 +5584,109 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
             Err(want) => {
                 drop(sends);
                 drop(made.take());
-                match want.make() {
+                match want.make_for_close() {
+                    Some(m) => made = Some(m),
+                    None => {
+                        no_upload(shadow);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which uploads may read their bytes with [`OWNED_SENDS`] let go
+/// ([`close_off_lock`]), the switch aside: the close of a write lock alone,
+/// and not of a readback object (`readback`: what it sends is hashed beside in
+/// the order the uploads are queued) nor of a buffer object with
+/// `CMAC_OBJECT_SPANS` (`spans`: what is kept of its last upload changes in
+/// the section that queues the next). A first upload nests the table's lock
+/// and stays one section too. Apart from [`owned_upload`] so that the table
+/// is tested (review, 2026-12-22).
+fn may_read_off_lock(why: Upload, spans: bool, readback: bool) -> bool {
+    matches!(why, Upload::Written) && !spans && !readback
+}
+
+/// [`owned_upload`] of a close that reads with [`OWNED_SENDS`] let go.
+///
+/// The copy's own lock (`Shadow::closing`) is held from before the cut
+/// until the bytes are in the piece, so two closes of one copy never read
+/// at once: the second is cut only when the first has read, into the
+/// list's generation as it is then. Without it a take between the two
+/// would send the first one's upload while it could still be reading
+/// bytes the title wrote for the second. What each close notes of its
+/// bytes (the check's hash in diagnostics builds, `crate::bufobj`; the
+/// blocks' hashes of `CMAC_SAME_COUNT`, `crate::sameness`) is noted under
+/// it too, in the order of the cuts. It is taken before `OWNED_SENDS` and
+/// never with it held, and nothing waits for a thread that holds it but a
+/// later close of the same copy: a take waits only for closes that have cut
+/// ([`Writers`]), and one waiting for this lock has not. The submitting
+/// thread closes objects too (`Host::submit`: one a list uses under a write
+/// lock still open), before its take and never inside it.
+///
+/// It is let go while upload memory is made (ours; vodka holds it): the
+/// host's call may wait, and nothing of this close is queued yet. A close
+/// of the same copy that goes ahead meanwhile has read and queued before
+/// this one cuts, and this one's bytes are read after that.
+///
+/// (A write of the title's into the object while a close of it reads still
+/// lands in that close's upload in part, as it always could: the read was
+/// never atomic against the title's own writes. The close that follows the
+/// write sends all of it.)
+///
+/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
+/// `shadow.rs`, 2026-12-22.
+fn close_off_lock(shadow: &Arc<Shadow>, why: Upload) {
+    let mut made: Option<crate::staging::Made> = None;
+    // (Asked once a close, also where upload memory is made in between.)
+    let mut look = None;
+    loop {
+        let closing = shadow.closing.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        close_upload_tests::closing();
+        // `CMAC_UNLOCK_SKIP_UNCHANGED`: a buffer object whose bytes are those
+        // its newest upload carried sends nothing, and takes no lock of the
+        // uploads.
+        let looks = *look.get_or_insert_with(|| unchanged::look(shadow));
+        if matches!(looks, unchanged::Look::Probe) {
+            if unchanged::same(shadow) {
+                drop(closing);
+                drop(made);
+                return;
+            }
+            // (Looked once: not again after upload memory was made.)
+            look = Some(unchanged::Look::Plain);
+        }
+        let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+        match sends.staging.cut_from(shadow.len, &mut made) {
+            Ok(piece) => {
+                let (data, cut) = queue(&mut sends, piece, shadow.clone());
+                let writing = OWNED_WRITERS.enter(sends.generation);
+                drop(sends);
+                // SAFETY: the piece cut for this upload alone, `shadow.len`
+                // bytes at least, in upload memory that stays mapped while
+                // the upload waits and until the submission that takes it
+                // has finished; that take waits for `writing`, so the piece
+                // is read by nobody and reused by nobody until it is
+                // dropped.
+                let into = unsafe { std::slice::from_raw_parts_mut(data, shadow.len as usize) };
+                #[cfg(test)]
+                close_upload_tests::copying();
+                if let Some(hash) = fill(shadow, why, into, matches!(looks, unchanged::Look::Learn)) {
+                    shadow.sent.carried(cut, hash);
+                }
+                drop(writing);
+                drop(closing);
+                // (Made for another length: dropped unlocked.)
+                drop(made);
+                return;
+            }
+            Err(want) => {
+                drop(sends);
+                drop(closing);
+                drop(made.take());
+                match want.make_for_close() {
                     Some(m) => made = Some(m),
                     None => {
                         no_upload(shadow);
@@ -5349,6 +5740,10 @@ static OBJECT_SPANS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Behind the copy queue's line, with [`object_spans`].
 pub(crate) fn object_spans_line(frames: f64) {
+    // (and the takes that waited for closes still copying, [`Writers`])
+    OWNED_WRITERS.line(frames);
+    objdirect::line(frames);
+    unchanged::line(frames);
     if !object_spans() {
         return;
     }
@@ -5626,28 +6021,13 @@ fn uploaded_buffer(
     }
 }
 
-/// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
-/// piece of upload memory cut in that same section (`piece`, of
-/// `shadow.len` bytes at least).
-fn owned_upload_held(
-    mut sends: std::sync::MutexGuard<'static, Sends>,
-    piece: crate::staging::Piece,
-    shadow: &Arc<Shadow>,
-    why: Upload,
-) {
+/// The bytes of title memory under the copy `shadow`, now, into `into` (its
+/// piece of upload memory, `shadow.len` bytes), counted and checked as the
+/// upload they are. With `hashed`, the hash of a buffer object's bytes, taken
+/// of memory of ours on their way ([`unchanged`]); `None` without it, and
+/// where a page was not readable (zeros went up).
+fn fill(shadow: &Arc<Shadow>, why: Upload, into: &mut [u8], hashed: bool) -> Option<u64> {
     let len = shadow.len;
-    let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
-    // SAFETY: the upload memory's mapping, `len` bytes at least.
-    let into = unsafe { std::slice::from_raw_parts_mut(data, len as usize) };
-    // `CMAC_OBJECT_SPANS`: this upload goes whole and keeps no bytes, so
-    // what [`owned_upload_span`] kept of the copy is let go in the section
-    // of [`OWNED_SENDS`] that queues it (2026-12-18).
-    if shadow.uploaded.is_some()
-        && object_spans()
-        && let Some(state) = object_last().as_mut()
-    {
-        state.last.remove(&(Arc::as_ptr(shadow) as usize));
-    }
     match &shadow.uploaded {
         Some(object) => {
             let why = match why {
@@ -5659,11 +6039,13 @@ fn owned_upload_held(
             #[cfg(feature = "diagnostics")]
             {
                 let mut beside = vec![0u8; len as usize];
-                if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                let read = crate::host::read_title(shadow.start as *const u8, &mut beside);
+                if !read {
                     beside.fill(0);
                 }
                 into.copy_from_slice(&beside);
                 crate::bufobj::sent(object, why, &beside);
+                (hashed && read).then(|| unchanged::hash(&beside))
             }
             #[cfg(not(feature = "diagnostics"))]
             {
@@ -5671,6 +6053,7 @@ fn owned_upload_held(
                 // bytes are read beside first, hashed there (the upload
                 // memory is write-combined) and go up from there, the same
                 // bytes as without it (2026-12-18).
+                let mut hash = None;
                 if crate::sameness::on() {
                     let mut beside = vec![0u8; len as usize];
                     if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
@@ -5678,10 +6061,16 @@ fn owned_upload_held(
                     }
                     into.copy_from_slice(&beside);
                     crate::sameness::owned(shadow, true, &beside);
+                } else if hashed {
+                    hash = unchanged::read_hashed(shadow.start as usize, into);
+                    if hash.is_none() {
+                        into.fill(0);
+                    }
                 } else if !crate::host::read_title(shadow.start as *const u8, into) {
                     into.fill(0);
                 }
                 crate::bufobj::sent(object, why, into);
+                hash
             }
         }
         None => {
@@ -5712,14 +6101,52 @@ fn owned_upload_held(
                 OWNED_UPLOADS[i].fetch_add(1, Ordering::Relaxed);
                 OWNED_UPLOADS[i + 1].fetch_add(len, Ordering::Relaxed);
             }
+            None
         }
     }
+}
+
+/// With [`OWNED_SENDS`] held (`sends`): the upload of `shadow` out of
+/// `piece` (of `shadow.len` bytes at least) joins the uploads waiting.
+/// Returns where the piece's bytes are written, and the number of this upload
+/// among the copy's ([`unchanged::Sent::cut`]).
+fn queue(sends: &mut Sends, piece: crate::staging::Piece, shadow: Arc<Shadow>) -> (*mut u8, u64) {
+    let crate::staging::Piece { buffer: upload, offset, data, arena } = piece;
+    let (at, len) = (shadow.base_offset(), shadow.len);
     // Once: under `OWNED_SENDS`, with the upload that is ahead of the
     // copy's first use.
     let first = shadow.unzeroed && !shadow.tail_zeroed.swap(true, Ordering::Relaxed);
     let tail = if first { unfilled_tail(shadow.host_shape().0, len) } else { 0 };
-    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: shadow.base_offset(), len, tail, arena });
+    objdirect::queued(&shadow);
+    let cut = shadow.sent.cut();
+    sends.sends.push(OwnedSend { copy: shadow, upload, offset, at, len, tail, arena });
     OWNED_WAITING.store(true, Ordering::Release);
+    (data, cut)
+}
+
+/// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
+/// piece of upload memory cut in that same section (`piece`, of
+/// `shadow.len` bytes at least): the bytes are read and the upload queued
+/// before the lock is let go.
+fn owned_upload_held(
+    mut sends: std::sync::MutexGuard<'static, Sends>,
+    piece: crate::staging::Piece,
+    shadow: &Arc<Shadow>,
+    why: Upload,
+) {
+    // `CMAC_OBJECT_SPANS`: this upload goes whole and keeps no bytes, so
+    // what [`owned_upload_span`] kept of the copy is let go in the section
+    // of [`OWNED_SENDS`] that queues it (2026-12-18).
+    if shadow.uploaded.is_some()
+        && object_spans()
+        && let Some(state) = object_last().as_mut()
+    {
+        state.last.remove(&(Arc::as_ptr(shadow) as usize));
+    }
+    // SAFETY: the upload memory's mapping, `shadow.len` bytes at least.
+    let into = unsafe { std::slice::from_raw_parts_mut(piece.data, shadow.len as usize) };
+    fill(shadow, why, into, false);
+    queue(&mut sends, piece, shadow.clone());
 }
 
 /// The bytes of a buffer of `width` bytes that an upload of `len` bytes to
@@ -5738,14 +6165,26 @@ pub(crate) fn owned_sends_waiting() -> bool {
 /// `number`: the caller copies each ahead of the submission's lists and
 /// retires the upload buffers of their own once they are on the queue. The
 /// arenas they were cut from are used again once that submission has
-/// finished.
+/// finished (`number` is a submission still being prepared, so none is
+/// rewound while a close of this take is still writing its piece).
+///
+/// Returns once the bytes of every upload taken are in its piece: a close
+/// that queued one and is still copying, with the lock let go, is waited
+/// for here ([`Writers`]), with no lock of the uploads held.
 pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
-    let mut s = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
-    OWNED_WAITING.store(false, Ordering::Release);
-    let sends = std::mem::take(&mut s.sends);
-    for send in &sends {
-        s.staging.taken(send.arena, number);
-    }
+    let (sends, generation) = {
+        let mut s = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+        OWNED_WAITING.store(false, Ordering::Release);
+        let sends = std::mem::take(&mut s.sends);
+        for send in &sends {
+            s.staging.taken(send.arena, number);
+            objdirect::taken(&send.copy, number);
+        }
+        let generation = s.generation;
+        s.generation = generation.wrapping_add(1);
+        (sends, generation)
+    };
+    OWNED_WRITERS.wait(generation);
     sends
 }
 
@@ -5831,6 +6270,74 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
 /// ask that uses the copy and lets it go.
 #[track_caller]
 pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
+    found_inner(address, len, LooseAsk::Draw)
+}
+
+/// [`find`] for a copy made ahead of its first draw (`crate::bufahead`'s worker): any
+/// registered buffer's or piece's copy, made if it is not yet; but no window outside buffers
+/// is opened where it would begin in the first 64 KiB or lie over memory the card owns or a
+/// taken buffer, and an ask that finds nothing is not counted or said as a draw's is. (LARP
+/// More Better v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22.)
+#[track_caller]
+pub(crate) fn find_ahead(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let copy = found_inner(address, len, LooseAsk::Ahead).map(Found::shared);
+    // The worker keeps no answer for the fed heap past its ask (this tree's): a kept answer
+    // holds the heap's copy until the thread's next ask after the table changed, which a
+    // recording thread makes within the frame and the worker may not make for a long time.
+    KEPT_ANSWERS.with_borrow_mut(|(kept, _)| kept.clear());
+    copy
+}
+
+/// Gives back `copy`, one made ahead that no draw came for (`crate::bufahead`, its hard total;
+/// this tree's, 2026-12-22). Only a window outside buffers is given back, and only as the
+/// sweep lets one go ([`let_go_idle`]): it is not memory the card owns, only the table of
+/// windows and the caller hold the copy, only the copy holds its host buffer (no slot views
+/// it), and nothing asked for it for a second and four frames. It is taken out of the table
+/// under the windows' lock, under which `loose` hands a copy out, and retired as the sweep
+/// retires. A window something holds or asked for is in use, and stays. The copy of a buffer
+/// the title registered stays too: it goes when its buffer goes.
+pub(crate) fn let_go_ahead(copy: Arc<Shadow>) -> crate::bufahead::LetGo {
+    use crate::bufahead::LetGo;
+    if !copy.window || copy.owned {
+        return LetGo::Kept;
+    }
+    let gone = {
+        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (copy.start, copy.len);
+        match map.get(&key) {
+            Some(stored) if Arc::ptr_eq(stored, &copy) => {
+                // (The table's and the caller's.)
+                if Arc::strong_count(stored) != 2
+                    || crate::host::references(&stored.buffer) != 1
+                    || !crate::host::long_ago(stored.used.load(Ordering::Relaxed), 1_000, 4)
+                {
+                    return LetGo::InUse;
+                }
+                map.remove(&key)
+            }
+            // Out of the table already (the sweep's, or another window in its place).
+            _ => return LetGo::Dead,
+        }
+    };
+    drop(copy);
+    // RELEASES: as the sweep's windows go ([`retire_idle`]).
+    if let Some(gone) = gone {
+        retire_idle(vec![gone]);
+    }
+    LetGo::Gone
+}
+
+/// Who asks [`found_inner`]: a draw (or anything that needs the copy now), or the worker that
+/// makes copies ahead. (More Better's third, `HeapPick`, is its heap picker's, which this tree
+/// does not have.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LooseAsk {
+    Draw,
+    Ahead,
+}
+
+#[track_caller]
+fn found_inner(address: u64, len: u64, loose_ask: LooseAsk) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
     // A piece's address (`crate::pieces`): its buffer's host copy object.
     if crate::pieces::holds(address, len) {
@@ -5857,7 +6364,43 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
             kept.retain(|k| k.opened == opened);
         }
     });
-    lookup(address, len, end).map(Found::Shared)
+    lookup(address, len, end, loose_ask).map(Found::Shared)
+}
+
+/// [`find`] for work of the layer's own that must not open a window outside
+/// buffers over memory the GPU owns, nor one that begins in the null page
+/// ([`NULL_PAGE`]): `None` there. (Beer RR, `crate::rrraw`; after `find_ahead`
+/// of larp-more-better v0.8.1, commit 82a3657, GPL-3.0-or-later, 2026-12-22. Merged the same day:
+/// [`find_ahead`] is the copy worker's own, which also drops the asking thread's kept answers.)
+#[track_caller]
+pub(crate) fn find_not_taken(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let end = address.checked_add(len.max(1))?;
+    let loose = !crate::pieces::holds(address, len)
+        && kept(address, end, |_| ()).is_none()
+        && holding(&buffers(), address, end).is_none();
+    if loose {
+        let (start, window) = window_of(address, end, WINDOW);
+        let (at, bytes) = window_reach(address, end, start + window, len <= 1);
+        if start < NULL_PAGE || crate::regions::touches_taken(at as usize, bytes as usize) {
+            return None;
+        }
+    }
+    find(address, len)
+}
+
+/// The copy of title memory `[address, address + len)` that is there already:
+/// makes none. (Beer RR, `crate::rrraw`; after `peek_existing` of
+/// larp-more-better v0.8.1, commit 82a3657, GPL-3.0-or-later, 2026-12-22.)
+pub(crate) fn peek_existing(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let end = address.checked_add(len.max(1))?;
+    if crate::pieces::holds(address, len) {
+        return crate::pieces::answer(address);
+    }
+    if let Some(copy) = kept(address, end, |copy| Arc::clone(copy)) {
+        return Some(copy);
+    }
+    let map = buffers();
+    map.get(&holding(&map, address, end)?)?.shadow.clone()
 }
 
 /// The first 64 KiB of the address space: never mapped on Windows (nor
@@ -6179,6 +6722,7 @@ fn windows_in_heaps() -> (u64, u64) {
 
 /// Small copies asked for this frame, by placement ([`SMALL`]).
 fn note_small(shadow: &Shadow) {
+    trim::used(shadow);
     if !shadow.owned && !shadow.mapped && shadow.len.next_multiple_of(1 << 16) < card_least() {
         // Read first: most asks find it noted (a store each time made
         // every binding thread write the copy's line).
@@ -6258,7 +6802,7 @@ static LOST: AtomicU64 = AtomicU64::new(0);
 /// alive, the bytes of copies in the card's memory, the small copies) its
 /// drop takes back (`impl Drop for Shadow`).
 #[track_caller]
-fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
+fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<Shadow>> {
     // Upload memory made for a copy's first upload ([`first_sends`]),
     // carried to the next try. Declared before the table's guards: what is
     // left of it is dropped after they are let go.
@@ -6270,7 +6814,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
         let (key, seen, plan) = {
             let map = buffers();
             let Some((key, from, until)) = holding_span(&map, address, end) else {
-                return missed(map, address, end, len);
+                return missed(map, address, end, len, loose_ask);
             };
             let entry = &map[&key];
             if let Some(shadow) = &entry.shadow {
@@ -6326,7 +6870,24 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             (key, Seen::of(entry), plan)
         };
         let bytes = seen.end - key.0;
+        // `CMAC_ONE_MAKER` (`crate::copyslab`; LARP More Better v0.8.1, GPL-3.0-or-later,
+        // 82a3657; 2026-12-22): one thread makes a buffer's new copy; another that asks for
+        // the same one meanwhile waits for it and asks again, where it made a second copy and
+        // threw it away (`lost`). `Plan::Fed` has a lock of its own (`fed_for`). The table is
+        // let go above, and the turn is given back when this try ends.
+        let _maker = if matches!(plan, Plan::Fed(..)) {
+            None
+        } else {
+            let object = seen.object.as_ref().map_or(0, |o| Arc::as_ptr(o) as usize);
+            match crate::copyslab::turn(key.0, seen.end, object, seen.in_class) {
+                crate::copyslab::Turn::Make(guard) => guard,
+                crate::copyslab::Turn::Waited => continue 'ask,
+            }
+        };
         // Made with no lock held.
+        // (Said to the worker that makes copies ahead, which counts what it made itself apart
+        // from what it found made: `crate::bufahead`, More Better 82a3657.)
+        crate::bufahead::creating();
         let mut copy = match plan {
             Plan::Uploaded(object) => Arc::new(Shadow::uploaded_copy(object, false)?),
             Plan::Owned => Arc::new(Shadow::owned_copy(key.0, bytes, false)?),
@@ -6372,7 +6933,10 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             // submission, queued before another thread can find the copy
             // ([`first_sends`]).
             let first = copy.uploaded.is_some() || (entry.taken && entry.upload && copy.taken);
-            let sends = if first && !no_memory {
+            // (Written in place, `CMAC_OBJECT_DIRECT`: decided here, before the copy is in the
+            // table, so that no submission that uses it is cut without the bytes.)
+            let direct = if first { objdirect::begin(&copy, Upload::First) } else { None };
+            let sends = if first && direct.is_none() && !no_memory {
                 match first_sends(copy.len, &mut upload) {
                     Ok(sends) => Some(sends),
                     Err(want) => {
@@ -6418,10 +6982,11 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             }
             entry.shadow = Some(copy.clone());
             drop(map);
-            match sends {
-                Some((sends, piece)) => owned_upload_held(sends, piece, &copy, Upload::First),
-                None if first => no_upload(&copy),
-                None => {}
+            match (direct, sends) {
+                (Some(write), _) => write.finish(),
+                (None, Some((sends, piece))) => owned_upload_held(sends, piece, &copy, Upload::First),
+                (None, None) if first => no_upload(&copy),
+                (None, None) => {}
             }
             if let Some(old) = old {
                 crate::host::retire(old);
@@ -6429,6 +6994,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             // (one that fell back to the PC's memory for room: the placement mover's list,
             // vodka 64253c8, 2026-12-10; the table is unlocked above)
             crate::cardmem::placeline::note(&copy);
+            trim::made(key.0);
             note_small(&copy);
             return Some(copy);
         }
@@ -6496,6 +7062,17 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let host = host()?;
+    // A small one, which gets no side on the card (`card_for` refuses a size under
+    // `card_least`): a ready piece of the standing slabs of PC memory, zeroed as a committed
+    // buffer is, where the recording thread made a committed buffer here in the middle of a
+    // frame (`crate::copyslab`, `CMAC_COPY_SLABS`; LARP More Better v0.8.1, GPL-3.0-or-later,
+    // 82a3657; 2026-12-22). None ready: committed, as before.
+    if !card_only
+        && size < card_least()
+        && let Some(slab) = crate::copyslab::take(size)
+    {
+        return Some(slab_copy(start, len, slab));
+    }
     let mut spilled = false;
     let mut on_card = None;
     if card_only {
@@ -6547,16 +7124,40 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     Some(shadow)
 }
 
+/// [`mirrored`]'s copy over a ready piece of the standing slabs (`crate::copyslab`): counted as
+/// any small copy in the PC's memory, the piece held until the copy's drop. (LARP More Better
+/// v0.8.1, GPL-3.0-or-later, 82a3657; 2026-12-22.)
+fn slab_copy(start: u64, len: u64, slab: crate::copyslab::Slab) -> Shadow {
+    let buffer = slab.resource().clone();
+    let data = slab.data();
+    crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x} (slab)"));
+    // SAFETY: a live placed buffer from our standing slab heap.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    tracing::trace!(start = format_args!("{start:#x}"), len, "host copy: a buffer's made (slab)");
+    let mut shadow = Shadow::new(buffer, data, gpu, start, len);
+    SMALL[0].fetch_add(1, Ordering::Relaxed);
+    shadow.copy_slab = Some(slab);
+    shadow
+}
+
 /// An ask that no registered title buffer holds (`map`, the table as the
 /// lookup read it, is let go first): no copy in the first 64 KiB, else the
 /// window outside buffers ([`loose`]).
 #[track_caller]
-fn missed<M: std::ops::Deref<Target = Buffers>>(map: M, address: u64, end: u64, len: u64) -> Option<Arc<Shadow>> {
+fn missed<M: std::ops::Deref<Target = Buffers>>(
+    map: M,
+    address: u64,
+    end: u64,
+    len: u64,
+    loose_ask: LooseAsk,
+) -> Option<Arc<Shadow>> {
     // The miss count (`crate::bufobj`): an ask in the two heaps that
     // finds no registered object, and whether it begins inside a
     // registered buffer and ends beyond it.
+    // (Not for the worker that makes copies ahead, here and below: its asks are no draw's.
+    // `crate::bufahead`, More Better 82a3657; 2026-12-22.)
     #[cfg(feature = "diagnostics")]
-    let crossing = crate::bufobj::counts_miss(address as usize).then(|| {
+    let crossing = (loose_ask != LooseAsk::Ahead && crate::bufobj::counts_miss(address as usize)).then(|| {
         map.range(..=(address, usize::MAX)).rev().take(64).any(|(k, e)| k.0 <= address && e.end > address)
     });
     drop(map);
@@ -6564,10 +7165,24 @@ fn missed<M: std::ops::Deref<Target = Buffers>>(map: M, address: u64, end: u64, 
     // at 0 refreshed 2.2 times a frame, 15 ms, reaching a thread's
     // stack at 0x10000; a refresh of 0x0+0x20).
     if address < NULL_PAGE {
-        #[cfg(feature = "diagnostics")]
-        say_null_ask(address, len, std::panic::Location::caller());
-        NULL_ASKS.fetch_add(1, Ordering::Relaxed);
+        if loose_ask != LooseAsk::Ahead {
+            #[cfg(feature = "diagnostics")]
+            say_null_ask(address, len, std::panic::Location::caller());
+            NULL_ASKS.fetch_add(1, Ordering::Relaxed);
+        }
         return None;
+    }
+    // Ahead of a draw no window is opened that a draw's ask would be refused or reported
+    // for: one that would begin in the first 64 KiB, or lie over memory the card owns or a
+    // taken buffer (More Better's `missed_finish`). The draw, if it comes, asks itself.
+    if loose_ask == LooseAsk::Ahead {
+        let (start, win_len) = window_of(address, end, WINDOW);
+        if start < NULL_PAGE
+            || crate::regions::owned(start as usize, win_len as usize)
+            || crate::regions::touches_taken(start as usize, win_len as usize)
+        {
+            return None;
+        }
     }
     #[cfg(feature = "diagnostics")]
     if let Some(crossing) = crossing {
@@ -6575,7 +7190,7 @@ fn missed<M: std::ops::Deref<Target = Buffers>>(map: M, address: u64, end: u64, 
         let what = if crossing { Miss::Crossing } else { Miss::Unknown };
         crate::bufobj::missed(address as usize, (end - address) as usize, std::panic::Location::caller(), what);
     }
-    loose(address, end, len <= 1)
+    loose(address, end, len <= 1, loose_ask == LooseAsk::Ahead)
 }
 
 /// Titles also use memory outside any buffer object as GPU memory (
@@ -6640,8 +7255,16 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
 }
 
 #[track_caller]
-fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
-    let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+fn loose(address: u64, end: u64, unsized_ask: bool, ahead: bool) -> Option<Arc<Shadow>> {
+    // With copies made ahead (`CMAC_BUFFER_AHEAD=1`, the default; `crate::bufahead`) a
+    // window's buffer is made with `LOOSE` let go, as More Better makes it (LARP More Better
+    // v0.8.1, GPL-3.0-or-later, 82a3657, its #100; 2026-12-22): the lock is held for the two
+    // looks at the table only, so neither the worker that makes copies ahead nor a recording
+    // thread holds up every other thread's ask for a window through a host call of 4 MiB.
+    // Two threads may then make the same window at once: the second finds the first's stored
+    // and drops its own ([`loose_store`]). With `0` or `report` the lock is held from here to
+    // the end, as before.
+    let held = (!crate::bufahead::making()).then(|| LOOSE.lock().unwrap_or_else(|e| e.into_inner()));
     let (start, len) = window_of(address, end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
     // ([`NULL_PAGE`]): none either. One run refused every ask below
@@ -6654,7 +7277,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
     // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
     if start < NULL_PAGE {
-        drop(map);
+        drop(held);
         #[cfg(feature = "diagnostics")]
         say_null_ask(address, end - address, std::panic::Location::caller());
         NULL_ASKS.fetch_add(1, Ordering::Relaxed);
@@ -6662,30 +7285,47 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     // Under the lock, with the handing out: see `let_go_idle`.
     let note = |shadow: &Shadow| {
-        crate::host::note_used(&shadow.used);
+        // (Not for the worker that makes copies ahead, `ahead`: a window that only its asks
+        // marked as used would never be idle, and never go, while the title writes a view of
+        // it and draws with none. A window it makes is marked at its making. This tree's,
+        // 2026-12-22.)
+        if !ahead {
+            crate::host::note_used(&shadow.used);
+        }
         shadow.asked[0].fetch_min(address, Ordering::Relaxed);
         shadow.asked[1].fetch_max(end, Ordering::Relaxed);
         if unsized_ask {
             shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
         }
     };
-    if let Some(shadow) = map.get(&(start, len)) {
-        // Every ask is checked here as when a window is made: a buffer
-        // taken since the window was made may lie in its reach (an ask
-        // without a length reads on to the window's end; a sized ask may
-        // start below the buffer and run into it).
-        let (at, bytes) = window_reach(address, end, start + len, unsized_ask);
-        if crate::regions::touches_taken(at as usize, bytes as usize) {
-            crate::regions::ask_reaches_taken(
-                address as usize,
-                bytes as usize,
-                start as usize,
-                len as usize,
-                std::panic::Location::caller(),
-            );
+    {
+        // (The lock held from the start, or taken for this look alone.)
+        let fresh;
+        let map: &BTreeMap<(u64, u64), Arc<Shadow>> = match &held {
+            Some(map) => &**map,
+            None => {
+                fresh = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+                &*fresh
+            }
+        };
+        if let Some(shadow) = map.get(&(start, len)) {
+            // Every ask is checked here as when a window is made: a buffer
+            // taken since the window was made may lie in its reach (an ask
+            // without a length reads on to the window's end; a sized ask may
+            // start below the buffer and run into it).
+            let (at, bytes) = window_reach(address, end, start + len, unsized_ask);
+            if crate::regions::touches_taken(at as usize, bytes as usize) {
+                crate::regions::ask_reaches_taken(
+                    address as usize,
+                    bytes as usize,
+                    start as usize,
+                    len as usize,
+                    std::panic::Location::caller(),
+                );
+            }
+            note(shadow);
+            return Some(shadow.clone());
         }
-        note(shadow);
-        return Some(shadow.clone());
     }
     // Memory the GPU owns: a window of its own in the card's memory, kept
     // for the run. Outside buffers there it shows bytes no buffer's copy
@@ -6694,10 +7334,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     if crate::regions::owned(start as usize, len as usize) {
         crate::regions::refused(crate::regions::Refused::Window, address as usize, (end - address) as usize);
         let shadow = Arc::new(Shadow::owned_copy(start, len, true)?);
-        note(&shadow);
-        map.insert((start, len), shadow.clone());
-        crate::descriptor::stage::changed(start, start + len);
-        return Some(shadow);
+        return Some(loose_store(held, start, len, shadow, false, note));
     }
     // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
     // its bytes there title memory's (counted). That is wrong only for an
@@ -6725,6 +7362,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`); else
     // with a copy there (`CMAC_CARD_WINDOWS_MB`); else in the PC's memory.
+    crate::bufahead::creating();
     let mapped = window_mapped_for(len);
     let is_mapped = mapped.is_some();
     let mut card = None;
@@ -6770,14 +7408,46 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     shadow.mapped = is_mapped;
     let carded = card.is_some();
     shadow.card = card;
-    let shadow = Arc::new(shadow);
-    if carded {
-        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
-    }
-    note(&shadow);
-    map.insert((start, len), shadow.clone());
-    crate::descriptor::stage::changed(start, start + len);
-    Some(shadow)
+    Some(loose_store(held, start, len, Arc::new(shadow), carded, note))
+}
+
+/// [`loose`]'s end: the window's copy `candidate` goes into the table of windows and is the
+/// answer, under `held` (the windows' lock as [`loose`] held it all along) or the lock taken
+/// here. With the lock let go while the buffer was made, another thread may have stored the
+/// same window meanwhile: that one is the answer then, and `candidate` is dropped with the
+/// lock let go; no submission named it, and its drop takes back what its making counted
+/// (`impl Drop for Shadow`). `carded`: it has a side on the card, and goes on the list the
+/// card's sends walk before another thread can find it. `note`: the ask is noted on the
+/// answer under the lock, with the handing out (`let_go_idle`). (LARP More Better v0.8.1,
+/// GPL-3.0-or-later, 82a3657; 2026-12-22.)
+fn loose_store(
+    held: Option<std::sync::MutexGuard<'static, BTreeMap<(u64, u64), Arc<Shadow>>>>,
+    start: u64,
+    len: u64,
+    candidate: Arc<Shadow>,
+    carded: bool,
+    note: impl Fn(&Shadow),
+) -> Arc<Shadow> {
+    let (winner, redundant) = {
+        let mut map = held.unwrap_or_else(|| LOOSE.lock().unwrap_or_else(|e| e.into_inner()));
+        match map.get(&(start, len)) {
+            Some(existing) => {
+                note(existing);
+                (existing.clone(), Some(candidate))
+            }
+            None => {
+                if carded {
+                    CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&candidate));
+                }
+                note(&candidate);
+                map.insert((start, len), candidate.clone());
+                crate::descriptor::stage::changed(start, start + len);
+                (candidate, None)
+            }
+        }
+    };
+    drop(redundant);
+    winner
 }
 
 /// The placement mover's swap (`crate::cardmem::placeline`; from vodka, skuza-oss/vodka,
@@ -7358,6 +8028,22 @@ mod window_reach_tests {
         assert!(reaches_taken(ask, ask + 0x200, window_end, false));
         // One that ends below the buffer does not.
         assert!(!reaches_taken(ask, ask + 0x100, window_end, false));
+        assert!(untake(taken as usize));
+    }
+
+    /// The worker that makes copies ahead opens no window over a taken buffer: no copy, and
+    /// nothing stored. (The first half of LARP More Better v0.8.1 82a3657's
+    /// `find_ahead_skips_loose_window_touching_taken_while_find_still_reports`; its second half
+    /// asks as a draw does, which in this tree goes on to make the window's buffer on the host,
+    /// and its count of reports is shared with tests that run beside this one. 2026-12-22.)
+    #[test]
+    fn find_ahead_opens_no_window_over_a_taken_buffer() {
+        const BASE: u64 = 0x7e00_0200_0000;
+        let taken = BASE + 0x2000;
+        assert!(take(taken as usize, 0x1000));
+        assert!(super::find_ahead(taken, 0x100).is_none());
+        let window = super::window_of(taken, taken + 0x100, super::WINDOW);
+        assert!(!super::LOOSE.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&window));
         assert!(untake(taken as usize));
     }
 }
@@ -8226,5 +8912,691 @@ mod scratch_tests {
             big.resize(crate::host::KEEP_BYTES / std::mem::size_of::<(usize, u64)>() + 1, (0, 0));
         }
         assert_eq!(Scratch::take(&HOME).capacity(), 0);
+    }
+}
+
+/// The closes' uploads ([`owned_upload`]): the writers a take waits for
+/// ([`Writers`]), on plain memory, and the path itself on a D3D12 device.
+///
+/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) c54de2c, its
+/// `shadow.rs`, 2026-12-22.
+#[cfg(test)]
+mod close_upload_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::Barrier;
+    use std::time::Duration;
+
+    thread_local! {
+        /// Run by this thread's next close once its upload is queued and
+        /// the lock let go, before it reads its bytes.
+        static COPYING: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    /// A close on this thread is about to copy its bytes, its upload queued.
+    pub(super) fn copying() {
+        if let Some(then) = COPYING.take() {
+            then();
+        }
+    }
+
+    thread_local! {
+        /// Run by this thread's next close once it holds its copy's own
+        /// lock, before it cuts.
+        static CLOSING: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    /// A close on this thread holds its copy's lock and is about to cut.
+    pub(super) fn closing() {
+        if let Some(then) = CLOSING.take() {
+            then();
+        }
+    }
+
+    /// The uploads' list with plain memory for title bytes and pieces: what
+    /// `OWNED_SENDS` keeps, and the closes and takes as [`owned_upload`]
+    /// and [`owned_sends`] make them.
+    struct Model {
+        writers: Writers,
+        list: Mutex<(Vec<usize>, usize)>,
+        pieces: Vec<Vec<AtomicU8>>,
+    }
+
+    impl Model {
+        fn new(pieces: usize, len: usize) -> Model {
+            Model {
+                writers: Writers::new(),
+                list: Mutex::new((Vec::new(), 0)),
+                pieces: (0..pieces).map(|_| (0..len).map(|_| AtomicU8::new(0)).collect()).collect(),
+            }
+        }
+
+        /// A close: the upload out of `piece` queued and its writer counted
+        /// in one section, then `title` copied into the piece with the lock
+        /// let go, `midway` run at its middle.
+        fn close(&self, piece: usize, title: &[AtomicU8], midway: impl FnOnce()) {
+            self.close_of(&Mutex::new(()), piece, title, midway)
+        }
+
+        /// [`Model::close`] of the object whose own lock is `object`, held
+        /// from before the cut until the bytes are in the piece.
+        fn close_of(&self, object: &Mutex<()>, piece: usize, title: &[AtomicU8], midway: impl FnOnce()) {
+            let _closing = object.lock().unwrap();
+            let writing = {
+                let mut list = self.list.lock().unwrap();
+                list.0.push(piece);
+                self.writers.enter(list.1)
+            };
+            let into = &self.pieces[piece];
+            let half = title.len() / 2;
+            for i in 0..half {
+                into[i].store(title[i].load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            midway();
+            for i in half..title.len() {
+                into[i].store(title[i].load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            drop(writing);
+        }
+
+        /// A take: the pieces queued, in order, once their bytes are in.
+        fn take(&self) -> Vec<usize> {
+            let (taken, generation) = {
+                let mut list = self.list.lock().unwrap();
+                let generation = list.1;
+                list.1 = generation.wrapping_add(1);
+                (std::mem::take(&mut list.0), generation)
+            };
+            self.writers.wait(generation);
+            taken
+        }
+
+        fn bytes(&self, piece: usize) -> Vec<u8> {
+            self.pieces[piece].iter().map(|b| b.load(Ordering::Relaxed)).collect()
+        }
+    }
+
+    fn title(len: usize, value: u8) -> Vec<AtomicU8> {
+        (0..len).map(|_| AtomicU8::new(value)).collect()
+    }
+
+    #[test]
+    fn only_the_last_writer_wakes_a_blocked_take() {
+        let writers = Writers::new();
+        let (first, second) = (writers.enter(4), writers.enter(4));
+        let other = writers.enter(5);
+        assert_eq!([writers.writing[0].load(Ordering::Relaxed), writers.writing[1].load(Ordering::Relaxed)], [2, 1]);
+        writers.blocked.store(1, Ordering::Relaxed);
+        writers.leave(first.writing, |_| panic!("another close of the generation is still copying"));
+        let mut woken = None;
+        writers.leave(second.writing, |address| woken = Some(address));
+        assert_eq!(woken, Some(writers.writing[0].as_ptr().cast_const().cast()));
+        // Nobody blocked: no call into the system.
+        writers.blocked.store(0, Ordering::Relaxed);
+        writers.leave(other.writing, |_| panic!("no take is blocked"));
+        assert_eq!([writers.writing[0].load(Ordering::Relaxed), writers.writing[1].load(Ordering::Relaxed)], [0, 0]);
+        // (Left by hand above: their drops would leave again.)
+        std::mem::forget((first, second, other));
+    }
+
+    #[test]
+    fn a_take_waits_for_the_closes_it_took_and_not_for_later_ones() {
+        let writers = Writers::new();
+        let taken = writers.enter(0);
+        // Queued after the take ended generation 0: the next take's.
+        let later = writers.enter(1);
+        let returned = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let take = scope.spawn(|| {
+                writers.wait(0);
+                returned.store(true, Ordering::Release);
+            });
+            // Past the spin and yield phases, blocked on the count.
+            let began = std::time::Instant::now();
+            while writers.blocked.load(Ordering::Acquire) == 0 && began.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            assert_eq!(writers.blocked.load(Ordering::Acquire), 1);
+            assert!(!returned.load(Ordering::Acquire), "returned while a close it took was still copying");
+            drop(taken);
+            take.join().unwrap();
+        });
+        assert!(returned.load(Ordering::Acquire));
+        assert_eq!(writers.blocked.load(Ordering::Acquire), 0);
+        // The later close is still copying: nothing of generation 0 waits
+        // for it.
+        writers.wait(0);
+        assert_eq!(writers.waited[0].load(Ordering::Relaxed), 1, "only the first take had to yield");
+        drop(later);
+        writers.wait(1);
+    }
+
+    #[test]
+    fn every_upload_taken_has_its_bytes_once_the_take_returns() {
+        const CLOSERS: usize = 6;
+        const EACH: usize = 300;
+        const LEN: usize = 8 << 10;
+        let model = Model::new(CLOSERS * EACH, LEN);
+        let titles: Vec<Vec<AtomicU8>> = (0..CLOSERS).map(|t| title(LEN, t as u8 + 1)).collect();
+        let stop = AtomicBool::new(false);
+        let mut checked = 0;
+        std::thread::scope(|scope| {
+            let closers: Vec<_> = (0..CLOSERS)
+                .map(|t| {
+                    let (model, titles) = (&model, &titles);
+                    scope.spawn(move || {
+                        for i in 0..EACH {
+                            model.close(t * EACH + i, &titles[t], || {});
+                        }
+                    })
+                })
+                .collect();
+            let taker = scope.spawn(|| {
+                let mut seen = 0;
+                let mut next = [0usize; CLOSERS];
+                while !stop.load(Ordering::Acquire) || seen < CLOSERS * EACH {
+                    for piece in model.take() {
+                        let (t, i) = (piece / EACH, piece % EACH);
+                        assert_eq!(i, next[t], "closer {t}'s uploads out of the order it cut them in");
+                        next[t] += 1;
+                        assert!(
+                            model.pieces[piece].iter().all(|b| b.load(Ordering::Relaxed) == t as u8 + 1),
+                            "an upload taken before its bytes were all in its piece"
+                        );
+                        seen += 1;
+                    }
+                    std::thread::yield_now();
+                }
+                seen
+            });
+            for closer in closers {
+                closer.join().unwrap();
+            }
+            stop.store(true, Ordering::Release);
+            checked = taker.join().unwrap();
+        });
+        assert_eq!(checked, CLOSERS * EACH);
+    }
+
+    /// A take begun while a close it finds is half copied returns only with
+    /// the rest of the bytes in the piece. Not left to chance, as the test
+    /// above is: the close goes on only once the take has emptied the list,
+    /// and then still copies for a while. (Ours, 2026-12-22.)
+    #[test]
+    fn a_take_begun_inside_a_closes_copy_returns_with_all_its_bytes() {
+        const LEN: usize = 4096;
+        let model = Model::new(1, LEN);
+        let object = title(LEN, 7);
+        let half = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                model.close(0, &object, || {
+                    half.store(true, Ordering::Release);
+                    let began = std::time::Instant::now();
+                    while model.list.lock().unwrap().1 == 0 && began.elapsed() < Duration::from_secs(10) {
+                        std::thread::yield_now();
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                })
+            });
+            while !half.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            assert_eq!(model.take(), [0]);
+            assert_eq!(model.bytes(0), [7; LEN], "the take returned with the close half copied");
+        });
+    }
+    /// Two closes of one object, the second begun and ended inside the
+    /// first one's copy, with the object written in between: the uploads
+    /// reach the card in the order they were cut, the first one holds no
+    /// byte older than its cut, the second all of the later bytes, and the
+    /// card ends with them.
+    #[test]
+    fn a_close_inside_another_ones_copy_lands_after_it_with_the_later_bytes() {
+        const LEN: usize = 4096;
+        let model = Model::new(2, LEN);
+        let object = title(LEN, 1);
+        let (midway, resume) = (Barrier::new(2), Barrier::new(2));
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                model.close(0, &object, || {
+                    midway.wait();
+                    resume.wait();
+                })
+            });
+            midway.wait();
+            // The first close has cut and is half copied. The title writes
+            // the object and closes it again on this thread.
+            for b in &object {
+                b.store(2, Ordering::Relaxed);
+            }
+            model.close(1, &object, || {});
+            // A take now finds both and waits for the first.
+            let take = scope.spawn(|| model.take());
+            let began = std::time::Instant::now();
+            while model.writers.blocked.load(Ordering::Acquire) == 0 && began.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            assert!(!take.is_finished(), "returned with the first close half copied");
+            resume.wait();
+            first.join().unwrap();
+            assert_eq!(take.join().unwrap(), [0, 1], "in the order they were cut, not the order their copies ended");
+        });
+        let (first, second) = (model.bytes(0), model.bytes(1));
+        assert_eq!(&first[..LEN / 2], &[1; LEN / 2][..], "read before the write");
+        assert_eq!(&first[LEN / 2..], &[2; LEN / 2][..], "read after it: newer than its cut, never older");
+        assert_eq!(second, [2; LEN]);
+        // The card, with both applied in the list's order.
+        let mut card = [0u8; LEN];
+        for upload in [&first, &second] {
+            card.copy_from_slice(upload);
+        }
+        assert_eq!(card, [2; LEN]);
+    }
+
+    /// Two closes of one object with a take between their cuts: the take
+    /// ends the generation while the first close is half copied, and the
+    /// title writes the object and closes it again. The second close is
+    /// not cut while the first still reads, so the take that got the first
+    /// never sends it beside an upload of the same object still being
+    /// read for, and the second, whole, is the next take's.
+    #[test]
+    fn a_second_close_of_an_object_is_cut_only_when_the_first_has_read_across_a_take() {
+        const LEN: usize = 4096;
+        let model = Model::new(2, LEN);
+        let object = title(LEN, 1);
+        let lock = Mutex::new(());
+        let (midway, resume) = (Barrier::new(2), Barrier::new(2));
+        let closing = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                model.close_of(&lock, 0, &object, || {
+                    midway.wait();
+                    resume.wait();
+                })
+            });
+            midway.wait();
+            // The first close has cut in generation 0 and is half copied.
+            // A take ends that generation and waits for it.
+            let take = scope.spawn(|| model.take());
+            let began = std::time::Instant::now();
+            while model.writers.blocked.load(Ordering::Acquire) == 0 && began.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            assert_eq!(model.list.lock().unwrap().1, 1, "the take ended generation 0");
+            // The title writes the object and closes it again.
+            let second = scope.spawn(|| {
+                for b in &object {
+                    b.store(2, Ordering::Relaxed);
+                }
+                closing.store(true, Ordering::Release);
+                model.close_of(&lock, 1, &object, || {});
+            });
+            while !closing.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(model.list.lock().unwrap().0.is_empty(), "the second close cut while the first was still reading");
+            assert_eq!(model.writers.writing[1].load(Ordering::Acquire), 0, "the second close is no writer yet");
+            assert!(!take.is_finished() && !second.is_finished());
+            resume.wait();
+            first.join().unwrap();
+            assert_eq!(take.join().unwrap(), [0], "the take that ended generation 0 got the first close alone");
+            second.join().unwrap();
+        });
+        assert_eq!(model.take(), [1], "the second close is the next take's");
+        assert_eq!(model.bytes(1), [2; LEN], "read whole, after the first close had read");
+        // (The title wrote while the first close read: that upload holds
+        // bytes of before and after the write, none older than its cut.)
+        assert!(model.bytes(0).iter().all(|&b| b == 1 || b == 2));
+        let mut card = [0u8; LEN];
+        for upload in [model.bytes(0), model.bytes(1)] {
+            card.copy_from_slice(&upload);
+        }
+        assert_eq!(card, [2; LEN]);
+    }
+
+    /// The tests below use the uploads' own list and writers (`OWNED_SENDS`,
+    /// `OWNED_WRITERS`), which are the process's: one at a time.
+    static REAL: Mutex<()> = Mutex::new(());
+
+    /// The real take ([`owned_sends`]) on the uploads' own list and writers,
+    /// with no device (nothing is cut): a writer entered as a close enters
+    /// it, in a section of the lock and in the list's generation, is waited
+    /// for by the take that ends that generation, and a writer of the next
+    /// generation is not. The tests above model the take: without this one
+    /// the wait could be taken out of `owned_sends`, or made for the other
+    /// generation, and only the device tests, which do not run by default,
+    /// would say so. (Review, 2026-12-22.)
+    #[test]
+    fn the_real_take_waits_for_a_close_still_copying_and_not_for_a_later_one() {
+        let _real = REAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (writing, generation) = {
+            let sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+            (OWNED_WRITERS.enter(sends.generation), sends.generation)
+        };
+        let (took, taken) = std::sync::mpsc::channel();
+        let take = std::thread::spawn(move || {
+            // (A number no submission finishes at: nothing taken is rewound.)
+            took.send(owned_sends(u64::MAX).len()).unwrap();
+        });
+        // Past the spin and yield phases, blocked on the count.
+        let began = std::time::Instant::now();
+        while OWNED_WRITERS.blocked.load(Ordering::Acquire) == 0 {
+            assert!(taken.try_recv().is_err(), "the take returned while a close of its generation was still copying");
+            assert!(began.elapsed() < Duration::from_secs(10), "the take neither returned nor blocked");
+            std::thread::yield_now();
+        }
+        assert!(taken.try_recv().is_err(), "the take returned while a close of its generation was still copying");
+        // The take ended the generation in the section that emptied the
+        // list: a close that cuts now is the next take's.
+        let later = {
+            let sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(sends.generation, generation.wrapping_add(1), "the take ended the generation it took");
+            OWNED_WRITERS.enter(sends.generation)
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(taken.try_recv().is_err(), "the take returned while a close of its generation was still copying");
+        drop(writing);
+        // The later close still copies: this take does not wait for it.
+        taken.recv_timeout(Duration::from_secs(10)).expect("the take ends once the closes it took have copied");
+        take.join().unwrap();
+        drop(later);
+        // Nobody copies: the next take returns at once.
+        owned_sends(u64::MAX);
+        assert_eq!(OWNED_WRITERS.blocked.load(Ordering::Acquire), 0);
+    }
+
+    /// A close that panics while it copies still leaves: its writer goes
+    /// with the unwinding ([`Writing`]'s drop), so a take that waits for it
+    /// returns. A writer left by hand at the end of the copy would hold
+    /// every later submission for good. (Review, 2026-12-22.)
+    #[test]
+    fn a_close_that_panics_while_copying_leaves_and_the_take_returns() {
+        let writers = Writers::new();
+        let returned = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (writers, returned) = (&writers, &returned);
+            let writing = writers.enter(0);
+            let take = scope.spawn(move || {
+                writers.wait(0);
+                returned.store(true, Ordering::Release);
+            });
+            let began = std::time::Instant::now();
+            while writers.blocked.load(Ordering::Acquire) == 0 && began.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            assert!(!returned.load(Ordering::Acquire));
+            let copy = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _writing = writing;
+                panic!("the copy failed (the test's own panic)");
+            }));
+            assert!(copy.is_err());
+            let left = writers.writing[0].swap(0, Ordering::SeqCst);
+            // (Set to zero above so that a take still waiting ends, and the
+            // test fails instead of hanging in the scope's join.)
+            assert_eq!(left, 0, "the writer of a close that panicked never left");
+            take.join().unwrap();
+        });
+        assert!(returned.load(Ordering::Acquire));
+    }
+
+    /// Which uploads read with the lock let go ([`may_read_off_lock`]): the
+    /// close of a write lock of a copy that is neither a readback object's
+    /// nor a buffer object's with `CMAC_OBJECT_SPANS`, and no other. Each of
+    /// the others keeps something in the order its uploads are queued in.
+    /// (Review, 2026-12-22.)
+    #[test]
+    fn only_a_plain_close_reads_with_the_lock_let_go() {
+        assert!(may_read_off_lock(Upload::Written, false, false));
+        for (spans, readback) in [(true, false), (false, true), (true, true)] {
+            assert!(!may_read_off_lock(Upload::Written, spans, readback), "spans {spans}, readback {readback}");
+        }
+        for why in [Upload::First, Upload::Readback] {
+            for (spans, readback) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert!(!may_read_off_lock(why, spans, readback), "upload {}, spans {spans}, readback {readback}", why as usize);
+            }
+        }
+    }
+
+    /// The bytes of `send` in its upload memory.
+    #[cfg(windows)]
+    fn uploaded(send: &OwnedSend) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct3D12::D3D12_RANGE;
+
+        let (from, len) = (send.offset as usize, send.len as usize);
+        let read = D3D12_RANGE { Begin: from, End: from + len };
+        let mut data = std::ptr::null_mut();
+        // SAFETY: an upload buffer the send holds, with no GPU user (nothing
+        // is submitted); the extra mapping is balanced before returning.
+        unsafe {
+            send.upload.Map(0, Some(&read), Some(&mut data)).unwrap();
+            assert!(!data.is_null());
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>().add(from), len).to_vec();
+            send.upload.Unmap(0, Some(&D3D12_RANGE::default()));
+            bytes
+        }
+    }
+
+    /// Takes are numbered above every finished submission, as a real one
+    /// is: no arena rewinds while a test still reads its pieces.
+    #[cfg(windows)]
+    fn take(number: &mut u64) -> Vec<OwnedSend> {
+        *number += 1;
+        owned_sends(*number)
+    }
+
+    /// A taken buffer over `bytes`, with its copy made and nothing queued.
+    #[cfg(windows)]
+    struct Taken(usize);
+
+    #[cfg(windows)]
+    impl Taken {
+        fn new(bytes: &[u8]) -> (Taken, Arc<Shadow>) {
+            let start = bytes.as_ptr() as usize;
+            assert!(crate::regions::take(start, bytes.len()));
+            let taken = Taken(start);
+            insert(start, start as u64, bytes.len() as u64, Registered::Taken(false));
+            let copy = find(start as u64, bytes.len() as u64).expect("a taken buffer's copy");
+            assert!(copy.taken && copy.owned() && copy.readback.is_none());
+            (taken, copy)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Taken {
+        fn drop(&mut self) {
+            COPYING.set(None);
+            CLOSING.set(None);
+            unregister_from(buffers_mut, self.0, self.0 as u64, crate::descriptor::stage::changed, drop);
+            crate::regions::untake(self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    fn device() {
+        crate::host::host().expect("a D3D12 device with enhanced barriers");
+        assert!(copy_off_lock(), "run without CMAC_UNLOCK_COPY_OFFLOCK=0");
+        assert!(buffers().is_empty() && !owned_sends_waiting(), "run in isolation");
+    }
+
+    /// One close on the real path: its upload is queued and the lock let go
+    /// before it reads; the title writes the buffer meanwhile; a take on
+    /// another thread waits for the copy and gets the later bytes.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
+    fn a_close_reads_with_the_lock_let_go_and_a_take_waits_for_it() {
+        device();
+        let mut number = 0;
+        let mut bytes = vec![0x11u8; 20_003];
+        let at = bytes.as_ptr() as u64;
+        let (_taken, copy) = Taken::new(&bytes);
+        let (took, taken) = std::sync::mpsc::channel();
+        let title = bytes.as_mut_ptr() as usize;
+        let len = bytes.len();
+        let reached = std::rc::Rc::new(Cell::new(false));
+        let seen = reached.clone();
+        COPYING.set(Some(Box::new(move || {
+            seen.set(true);
+            assert!(OWNED_SENDS.try_lock().is_ok(), "the close reads its bytes under the uploads' lock");
+            assert!(owned_sends_waiting());
+            assert_eq!(OWNED_SENDS.lock().unwrap().sends.len(), 1, "queued before its bytes are read");
+            std::thread::spawn(move || {
+                let mut number = 100;
+                let sends = take(&mut number);
+                let bytes: Vec<Vec<u8>> = sends.iter().map(uploaded).collect();
+                took.send((sends, bytes)).unwrap();
+            });
+            assert!(
+                taken.recv_timeout(Duration::from_millis(100)).is_err(),
+                "a take returned an upload whose bytes were not read yet"
+            );
+            // The title writes after the cut and before the read.
+            // SAFETY: the test's own buffer, alive until the test ends.
+            unsafe { std::slice::from_raw_parts_mut(title as *mut u8, len) }.fill(0x22);
+            COPYING.set(Some(Box::new(move || {
+                let (sends, bytes) = taken.recv_timeout(Duration::from_secs(10)).expect("the take ends once the close has copied");
+                assert_eq!(sends.len(), 1);
+                assert_eq!(bytes[0], vec![0x22; len], "the upload holds the bytes as the close read them, after its cut");
+            })));
+        })));
+        assert_eq!(taken_written(at), Some(true));
+        assert!(reached.get(), "the close did not copy with the lock let go");
+        // The close has returned: the take's wait is over.
+        COPYING.take().expect("the check of what the take got")();
+        assert!(!owned_sends_waiting());
+        assert!(take(&mut number).is_empty());
+        drop(copy);
+        drop(bytes);
+    }
+
+    /// Two closes of one buffer on the real path with a take between
+    /// their cuts: while the first reads, a take ends the generation and
+    /// the title writes the buffer and closes it again on another thread.
+    /// The second close is not cut until the first has read; the take gets
+    /// the first alone and the next take the second, whole.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
+    fn a_second_close_of_a_buffer_waits_for_the_first_ones_read_across_a_take() {
+        device();
+        let mut bytes = vec![0x11u8; 20_003];
+        let at = bytes.as_ptr() as u64;
+        let (title, len) = (bytes.as_mut_ptr() as usize, bytes.len());
+        let (_taken, copy) = Taken::new(&bytes);
+        let (took, taken) = std::sync::mpsc::channel();
+        let (closed, second) = std::sync::mpsc::channel();
+        let reached = std::rc::Rc::new(Cell::new(false));
+        let seen = reached.clone();
+        COPYING.set(Some(Box::new(move || {
+            seen.set(true);
+            // A take ends the generation the first close cut in.
+            std::thread::spawn(move || {
+                let mut number = 100;
+                let sends = take(&mut number);
+                let bytes: Vec<Vec<u8>> = sends.iter().map(uploaded).collect();
+                took.send((sends, bytes)).unwrap();
+            });
+            let began = std::time::Instant::now();
+            while OWNED_SENDS.lock().unwrap().generation == 0 && began.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            assert!(OWNED_SENDS.lock().unwrap().sends.is_empty(), "the take has the first close's upload");
+            // The title writes the buffer and closes it again elsewhere.
+            let (about, about_to) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // SAFETY: the test's own buffer, alive until the test ends.
+                unsafe { std::slice::from_raw_parts_mut(title as *mut u8, len) }.fill(0x22);
+                about.send(()).unwrap();
+                CLOSING.set(Some(Box::new(|| {
+                    assert!(OWNED_SENDS.try_lock().is_ok(), "the copy's own lock is taken with the uploads' lock held");
+                })));
+                closed.send(taken_written(at)).unwrap();
+            });
+            about_to.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                OWNED_SENDS.lock().unwrap().sends.is_empty() && !owned_sends_waiting(),
+                "the second close cut while the first was still reading"
+            );
+            assert!(taken.try_recv().is_err(), "the take returned while the first close was still reading");
+            COPYING.set(Some(Box::new(move || {
+                let (sends, bytes) = taken.recv_timeout(Duration::from_secs(10)).expect("the take ends once the first close has read");
+                assert_eq!(sends.len(), 1, "the take that ended the generation got the first close alone");
+                assert_eq!(bytes[0].len(), len);
+            })));
+        })));
+        assert_eq!(taken_written(at), Some(true));
+        assert!(reached.get(), "the close did not copy with the lock let go");
+        COPYING.take().expect("the check of what the take got")();
+        // The first close has returned: the second cuts now, and reads.
+        assert_eq!(second.recv_timeout(Duration::from_secs(10)).expect("the second close ends"), Some(true));
+        let mut number = 200;
+        let sends = take(&mut number);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(uploaded(&sends[0]), vec![0x22; len], "the second close's upload holds the later bytes, whole");
+        assert!(!owned_sends_waiting());
+        drop(copy);
+        drop(bytes);
+    }
+
+    /// Closes of several buffers on several threads while another thread
+    /// takes: every upload taken is one whole snapshot, and each buffer's
+    /// come in the order it closed.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
+    fn closes_on_many_threads_are_taken_whole_and_in_each_buffers_order() {
+        const CLOSERS: usize = 4;
+        const CLOSES: u8 = 200;
+        const LEN: usize = 12_291;
+        device();
+        let mut buffers: Vec<Vec<u8>> = (0..CLOSERS).map(|_| vec![0u8; LEN]).collect();
+        let registered: Vec<(Taken, Arc<Shadow>)> = buffers.iter().map(|b| Taken::new(b)).collect();
+        let copies: Vec<usize> = registered.iter().map(|(_, copy)| Arc::as_ptr(copy) as usize).collect();
+        let stop = AtomicBool::new(false);
+        let mut last = [0u8; CLOSERS];
+        std::thread::scope(|scope| {
+            let closers: Vec<_> = buffers
+                .iter_mut()
+                .map(|bytes| {
+                    scope.spawn(move || {
+                        let at = bytes.as_ptr() as u64;
+                        for version in 1..=CLOSES {
+                            bytes.fill(version);
+                            assert_eq!(taken_written(at), Some(true));
+                        }
+                    })
+                })
+                .collect();
+            let taker = scope.spawn(|| {
+                let mut number = 0;
+                let mut last = [0u8; CLOSERS];
+                loop {
+                    let done = stop.load(Ordering::Acquire);
+                    for send in take(&mut number) {
+                        let which = copies.iter().position(|&c| c == Arc::as_ptr(&send.copy) as usize).expect("a copy of the test's");
+                        let bytes = uploaded(&send);
+                        let version = bytes[0];
+                        assert!(bytes.iter().all(|&b| b == version), "an upload taken before its bytes were all in its piece");
+                        assert_eq!(version, last[which] + 1, "buffer {which}'s uploads out of the order it closed in");
+                        last[which] = version;
+                    }
+                    if done {
+                        break last;
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            for closer in closers {
+                closer.join().unwrap();
+            }
+            stop.store(true, Ordering::Release);
+            last = taker.join().unwrap();
+        });
+        assert_eq!(last, [CLOSES; CLOSERS]);
+        assert!(!owned_sends_waiting());
+        drop(registered);
     }
 }

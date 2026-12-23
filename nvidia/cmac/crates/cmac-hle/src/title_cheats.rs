@@ -692,7 +692,14 @@ fn verify(base: usize) -> Vec<(Cheat, Result<(), String>)> {
         let skip = hooked_head(c.at).min(expected.len());
         let found = match read(base + c.at, expected.len()) {
             None => Err("not readable".to_owned()),
-            Some(live) => same(&live[skip..], &expected[skip..]).map_err(|o| format!("first difference at +{:#x}", o + skip)),
+            // (2026-12-22: with `CMAC_TLS_DIRECT`, on by default, the loader turns some of the calls it
+            // made of the TLS-array loads back into loads and writes the TLS index into the
+            // function; the view below takes that back out, so the bytes compared are the
+            // ones the loader's redirect left. With the switch off it is `live` itself.)
+            Some(live) => {
+                let live = cmac_loader::title_code_as_loaded(base + c.at, &live);
+                same(&live[skip..], &expected[skip..]).map_err(|o| format!("first difference at +{:#x}", o + skip))
+            }
         };
         if let Err(first) = found {
             tracing::info!(what = c.what, at = format_args!("{:#x}", c.at), first = %first, "title cheats: the game's code differs from the expected");

@@ -1,10 +1,11 @@
 //! Frame generation between the title's presented frames, by one of two
 //! generators: NVIDIA's DLSS frame generation, or AMD's FSR frame
 //! generation ([`crate::fsrfg`]). How many frames are generated to each of
-//! the title's (none, or one, two or three: 2x to 4x) and by which
+//! the title's (none, or one to five: 2x to 6x) and by which
 //! generator are asked for at any time ([`ask`], [`ask_generator`], from the
 //! layer's settings: at the start and from its menu), within what the
-//! generator offers ([`offered`]: DLSS up to three, FSR one); off until
+//! generator offers ([`offered`]: DLSS what the card's driver says, up to
+//! five, FSR one); off until
 //! asked. Unless one is named, DLSS generates where NGX offers frame
 //! generation, else FSR where AMD's runtime does. Either generator works
 //! with either of the layer's upscalers: both answer the title's upscaler
@@ -38,7 +39,7 @@
 //! and the title's own picture, kept in a texture of ours, are shown at
 //! even steps of the title's frame time by a thread of ours ([`pacer`]).
 //! At 2x an early next present waits for the kept picture's time before reusing
-//! its textures (vodka 0.8.1's cadence); at 3x and 4x it never waits.
+//! its textures (vodka 0.8.1's cadence); from 3x up it never waits.
 //!
 //! Where the title presents more planes than its picture (`crate::planes`:
 //! its interface, of another size), frames are generated from the picture
@@ -103,12 +104,16 @@ use crate::object::This;
 /// `NVSDK_NGX_Feature_FrameGeneration`.
 const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
 
-// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3782 (31931924, chefulano): after an evaluation fails with 0xbad00005, one warning when the loaded DLSS and DLSS-G DLLs' versions differ (2026-12-11, round 6 upstream sync). Our `MOST_GENERATED` below stays 3.
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3782 (31931924, chefulano): after an evaluation fails with 0xbad00005, one warning when the loaded DLSS and DLSS-G DLLs' versions differ (2026-12-11, round 6 upstream sync). Our `MOST_GENERATED` below stayed 3 then; 5 since 2026-12-22.
 /// `NVSDK_NGX_Result_FAIL_InvalidParameter`.
 const NGX_INVALID_PARAMETER: u32 = 0xBAD0_0005;
 
-/// The most frames generated to one of the title's (a 4x rate).
-const MOST_GENERATED: u32 = 3;
+/// The most frames generated to one of the title's (a 6x rate). It was 3 (4x)
+/// until 2026-12-22: 5x and 6x from LARP More Better v0.8.1 (82a3657,
+/// GPL-3.0-or-later, `crates/larp-gpu/src/dlssfg.rs` `MOST_GENERATED`). What
+/// is generated stays within what each generator says it gives ([`offered`],
+/// and DLSS-G's own word through Streamline, `crate::slfg`).
+pub(crate) const MOST_GENERATED: u32 = 5;
 
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -268,7 +273,7 @@ fn chosen() -> Generator {
 }
 
 /// The generator that generates when frames are asked for, and the most
-/// frames it can generate to one of the title's (DLSS 1 to 3, FSR 1); or
+/// frames it can generate to one of the title's (DLSS and MVFG 1 to 5, FSR 1); or
 /// why there is no frame generation in this run (no upscaler of the
 /// layer's, no camera hook, an old driver, no AMD runtime, given up after
 /// failures, ...).
@@ -381,6 +386,22 @@ fn wanted() -> (Generator, u32) {
     }
 }
 
+/// Whether a generator of the layer's own is asked for and can run now: what
+/// a plain swap chain made now gets a queue of its own for
+/// (`crate::present_queue::wanted`, 2026-12-22; More Better asks only whether
+/// frame generation is set, so it also makes the queue where no generator of
+/// its own can run and every present then pays the copy for nothing).
+pub(crate) fn own_wanted() -> bool {
+    wanted().1 != 0
+}
+
+/// Whether the presents of the layer's own frame generation are paced for a
+/// single queue (`CMAC_FG_MIDFRAME`, [`midframe_on`]): then a plain swap
+/// chain gets no queue of its own by itself (`crate::present_queue::wanted`).
+pub(crate) fn paced_for_one_queue() -> bool {
+    midframe_on()
+}
+
 /// The frames generated to each of the title's as of its last present (0:
 /// off), and the generator (its index and one; 0: off); changed only by
 /// [`switch`], under the lock of [`PRESENTING`], which holds a presenting
@@ -433,6 +454,18 @@ pub fn running() -> Option<Generator> {
     Generator::ALL.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
 }
 
+/// Whether a generator of the layer's, or DLSS-G through Streamline, runs now
+/// or will (also across a menu's pause). A request that cannot be served, or
+/// one while the title's own upscaler answers, is none: the title's flips are
+/// then paced as without frame generation (`crate::frame`; vodka v0.9.0's
+/// `generator_effective`, 2026-12-22).
+pub(crate) fn generator_effective() -> bool {
+    running().is_some()
+        || (!crate::xefg::on()
+            && crate::dlss::on()
+            && (wanted().1 != 0 || (crate::slfg::live() && asked() != 0)))
+}
+
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -456,6 +489,88 @@ static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
 /// upscaler dispatch. Without one no frame is generated.
 pub fn set_camera_source(source: fn() -> Option<Camera>) {
     let _ = CAMERA_SOURCE.set(source);
+}
+
+// From larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later), `crates/larp-gpu/src/dlssfg.rs`
+// (`TitleFrameInputs`, `camera_matrices`, `perspective_lh`), for Beer RR (`crate::rrraw`); 2026-12-22.
+/// What [`dispatched`] reads of the title at the moment of its upscaler
+/// dispatch, taken there for a dispatch that is recorded later
+/// (`crate::list::defer_rr_evaluate`, with Beer RR alone).
+#[derive(Clone, Copy)]
+pub(crate) struct TitleFrameInputs {
+    camera: Option<Camera>,
+    consumed: crate::framewarp::ConsumedInput,
+}
+
+thread_local! {
+    static TITLE_FRAME_INPUTS: std::cell::Cell<Option<TitleFrameInputs>> = const { std::cell::Cell::new(None) };
+}
+
+impl TitleFrameInputs {
+    pub(crate) fn capture() -> Self {
+        Self { camera: title_camera(), consumed: crate::framewarp::snapshot_consumed() }
+    }
+
+    /// Runs `run` with these in place of what the title has by then.
+    pub(crate) fn replay<T>(self, run: impl FnOnce() -> T) -> T {
+        let previous = TITLE_FRAME_INPUTS.replace(Some(self));
+        let result = run();
+        TITLE_FRAME_INPUTS.set(previous);
+        result
+    }
+}
+
+fn title_camera() -> Option<Camera> {
+    match TITLE_FRAME_INPUTS.get() {
+        Some(kept) => kept.camera,
+        None => CAMERA_SOURCE.get().and_then(|read| read()),
+    }
+}
+
+/// The title's viewport camera as the left-handed pair `[world to view, view
+/// to clip]` (`+Z` forward), if it is the camera the dispatch names.
+pub(crate) fn camera_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<[[[f32; 4]; 4]; 2]> {
+    let view = View::of_dispatch(&title_camera()?, planes, fov, depth_inverted)?;
+    // (`View` looks down its negative third axis: that axis is turned round in both.)
+    let world_to_view = view.from_world.map(|[x, y, z, w]| [x, y, -z, w]);
+    let mut to_clip = view.to_clip;
+    to_clip[2] = to_clip[2].map(|v| -v);
+    Some([single(&world_to_view), single(&to_clip)])
+}
+
+/// Upper bound on far-plane distance when a title uses an infinite or very large far plane.
+const FAR_LIMIT: f64 = 1e30;
+
+/// Left-handed row-vector perspective (`+X` right, `+Y` up, `+Z` forward), its inverse and the far plane used.
+/// Depth maps to `[0, 1]` (or `[1, 0]` when `depth_inverted` is true).
+pub(crate) fn perspective_lh(near: f64, far: f64, fov: f64, aspect: f64, depth_inverted: bool) -> Option<(M4, M4, f32)> {
+    if !(near.is_finite()
+        && !far.is_nan()
+        && near > 0.0
+        && near < far.min(FAR_LIMIT)
+        && fov.is_finite()
+        && fov > 0.01
+        && fov < 3.1
+        && aspect.is_finite()
+        && aspect > 0.1
+        && aspect < 10.0)
+    {
+        return None;
+    }
+    let sy = 1.0 / (fov * 0.5).tan();
+    let sx = sy / aspect;
+    let (a, b) = match (far >= FAR_LIMIT, depth_inverted) {
+        (false, false) => (far / (far - near), -near * far / (far - near)),
+        (false, true) => (-near / (far - near), near * far / (far - near)),
+        (true, false) => (1.0, -near),
+        (true, true) => (0.0, near),
+    };
+    let to_clip = [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, a, 1.0], [0.0, 0.0, b, 0.0]];
+    let from_clip = [[1.0 / sx, 0.0, 0.0, 0.0], [0.0, 1.0 / sy, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, 1.0, -a / b]];
+    if !to_clip.iter().chain(&from_clip).flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((to_clip, from_clip, far.min(FAR_LIMIT) as f32))
 }
 
 /// Asks each generator whether it is there, and keeps the answers for
@@ -538,7 +653,29 @@ fn available_dlss() -> Result<u32, String> {
     if let Some(note) = count_note(most, crate::dlss::model_folder().is_some(), dlssg_version) {
         tracing::info!("{note}");
     }
-    Ok(most.unwrap_or(1).clamp(1, MOST_GENERATED))
+    Ok(held_to_most(most))
+}
+
+/// What a generator reports as its most generated frames (`None`: it reports
+/// none), within what the layer generates at all: 1 to [`MOST_GENERATED`]. A
+/// driver that reports more is held to five (6x), one that reports none or 0
+/// makes one (2x), as More Better does (its `available_dlss`, and
+/// `num_frames_to_generate_max.clamp(1, 5)` under Streamline).
+pub(crate) fn held_to_most(reported: Option<u32>) -> u32 {
+    reported.unwrap_or(1).clamp(1, MOST_GENERATED)
+}
+
+#[cfg(test)]
+#[test]
+fn a_reported_most_is_held_to_one_to_five() {
+    assert_eq!(MOST_GENERATED, 5, "6x is the highest rate, as in More Better v0.8.1");
+    assert_eq!(held_to_most(None), 1, "no word: one frame (2x)");
+    assert_eq!(held_to_most(Some(0)), 1);
+    for most in 1..=5 {
+        assert_eq!(held_to_most(Some(most)), most);
+    }
+    assert_eq!(held_to_most(Some(6)), 5);
+    assert_eq!(held_to_most(Some(u32::MAX)), 5);
 }
 
 /// Where NGX looks for the model `nvngx_dlssg.dll`, as a message says it:
@@ -566,7 +703,7 @@ fn count_note(
     most.is_none().then(|| {
         format!(
             "frame generation by DLSS: NGX reports no maximum number of generated frames \
-             (DLSSG.MultiFrameCountMax), so at most 1 is generated to each frame of the title (2x)\n  3x and 4x may \
+             (DLSSG.MultiFrameCountMax), so at most 1 is generated to each frame of the title (2x)\n  3x and up may \
              need a newer nvngx_dlssg.dll in {}; {}",
             models_place(folder_named),
             dlssg_version()
@@ -904,7 +1041,7 @@ mod dlssg_version_tests {
         assert!(note.starts_with("frame generation by DLSS: "), "{note}");
         assert!(note.contains("DLSSG.MultiFrameCountMax"), "{note}");
         assert!(
-            note.contains("3x and 4x may need a newer nvngx_dlssg.dll"),
+            note.contains("3x and up may need a newer nvngx_dlssg.dll"),
             "{note}"
         );
         assert!(
@@ -1443,8 +1580,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         depth_inverted: d.depth_inverted,
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
-        camera: CAMERA_SOURCE.get().and_then(|read| read()),
-        consumed: crate::framewarp::snapshot_consumed(),
+        camera: title_camera(),
+        consumed: TITLE_FRAME_INPUTS.get().map_or_else(crate::framewarp::snapshot_consumed, |kept| kept.consumed),
         serial,
         nr_epoch,
     };
@@ -1639,13 +1776,32 @@ fn framewarp_inputs(i: &Inputs) -> Option<crate::framewarp::WarpFrameInputs> {
     })
 }
 
-/// Whether DLSS Frame Generation is asked for now (vodka 0.7.7, for
-/// `crate::dlss::nr`'s conflict check).
+/// The frames DLSS Frame Generation is asked to make to each of the title's
+/// now (0: none; vodka 0.7.7, for `crate::dlss::nr`'s conflict check; the
+/// count, within what the runtime offers, since vodka 15449c1, 2026-12-22).
+/// Through Streamline it is the count asked for: what it offers is one on an
+/// RTX 40 also where the MFG Unlocker makes more of it.
+pub(crate) fn dlss_wanted_count() -> u32 {
+    let own = match wanted() {
+        (Generator::Dlss, count) if !crate::xefg::on() => count,
+        _ => 0,
+    };
+    if crate::slfg::live() { own.max(asked()) } else { own }
+}
+
+/// Whether DLSS Frame Generation is asked for now ([`dlss_wanted_count`]).
 pub(crate) fn dlss_wanted() -> bool {
-    (!crate::xefg::on() && {
+    dlss_wanted_count() != 0
+}
+
+/// Whether one of the layer's other generators (FSR's, DittoSR's) is asked
+/// for now: its pacing needs Reflex's sleep before its first present too
+/// (`crate::reflex::cpubound`; vodka v0.9.0's `fsr_wanted`, 2026-12-22).
+pub(crate) fn fsr_wanted() -> bool {
+    !crate::xefg::on() && {
         let (generator, count) = wanted();
-        generator == Generator::Dlss && count != 0
-    }) || (crate::slfg::live() && asked() != 0)
+        generator != Generator::Dlss && count != 0
+    }
 }
 
 /// What DLSS 5 neural rendering ([`crate::dlss::nr`]) reads of the frame
@@ -1836,6 +1992,25 @@ impl View {
         let to_clip = [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, a, -1.0], [0.0, 0.0, b, 0.0]];
         let from_clip = [[1.0 / sx, 0.0, 0.0, 0.0], [0.0, 1.0 / sy, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, -1.0, a / b]];
         Some(View { to_world, from_world, to_clip, from_clip, near: near as f32, far: far as f32, fov: fov as f32, aspect: aspect as f32 })
+    }
+
+    /// The projection of an upscaler dispatch alone: a camera at the origin that never moves, with
+    /// the dispatch's planes, field of view and render size's aspect. Two of them name no motion
+    /// between their frames, which leaves the camera's motion to the motion vectors
+    /// ([`FgCamera::Projection`]). From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later,
+    /// `crates/larp-gpu/src/dlssfg.rs`, `View::projection_only`), in this file's axes; 2026-12-22.
+    fn projection_only(planes: [f32; 2], fov: f32, render: [u32; 2], depth_inverted: bool) -> Option<View> {
+        if render.contains(&0) {
+            return None;
+        }
+        let still = Camera {
+            matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            near: planes[0],
+            far: planes[1],
+            fov_degrees: fov.to_degrees(),
+            aspect: render[0] as f32 / render[1] as f32,
+        };
+        View::of_dispatch(&still, planes, fov, depth_inverted)
     }
 
     /// This camera's clip space to `other`'s.
@@ -2147,7 +2322,7 @@ impl Cadence {
     }
 }
 
-fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
+pub(crate) fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
     // SAFETY: query the live chain and compare window handles without taking focus.
     unsafe {
         swap_chain.GetHwnd().ok().is_none_or(|hwnd| {
@@ -2240,6 +2415,18 @@ fn drop_finished(presenting: &mut Option<Presenting>) {
 
 struct Presenting {
     swap_chain: IDXGISwapChain3,
+    /// The queue `swap_chain` was made on, where that is not the graphics
+    /// queue (`crate::present_queue`; LARP More Better v0.8.1, 82a3657,
+    /// GPL-3.0-or-later; 2026-12-22). The lists that put a picture into the
+    /// swap chain's buffer then run there ([`Presenting::show`]), and its
+    /// presents are made there; the lists that make the pictures stay on the
+    /// graphics queue. One fence for both, as before: each list runs behind
+    /// the one sent before it, on whichever queue that was
+    /// (`crate::present_queue::wait_before`), so `sent` and the fence mean
+    /// what they meant. None: everything on the graphics queue, as before.
+    own: Option<Arc<crate::present_queue::PresentQueue>>,
+    /// The queue the list sent last ran on; none before the first.
+    last_on: Option<crate::present_queue::On>,
     // 2026-12-15: LarpCity #103. The pacer must use the chain it owns.
     tearing: Option<bool>,
     /// The size and format of the swap chain's buffers.
@@ -2303,6 +2490,20 @@ fn midframe_on() -> bool {
         Some("0") => false,
         _ => crate::host::on_wine(),
     })
+}
+
+/// [`Presenting::midframe`]'s rule: the pacing for one queue only where the
+/// swap chain is on the graphics queue (2026-12-22).
+fn midframe_single_queue(on: bool, own_queue: bool) -> bool {
+    on && !own_queue
+}
+
+#[test]
+fn single_queue_pacing_is_not_armed_beside_a_present_queue() {
+    assert!(midframe_single_queue(true, false), "as before on the graphics queue");
+    assert!(!midframe_single_queue(true, true));
+    assert!(!midframe_single_queue(false, false));
+    assert!(!midframe_single_queue(false, true));
 }
 
 struct Midframe {
@@ -2452,11 +2653,18 @@ static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
 static WAITING: Condvar = Condvar::new();
 
 impl Presenting {
-    fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
+    fn new(
+        host: &Host,
+        swap_chain: &IDXGISwapChain3,
+        own: Option<&Arc<crate::present_queue::PresentQueue>>,
+        window: ([u32; 2], DXGI_FORMAT),
+    ) -> Option<Presenting> {
         // SAFETY: plain object creation.
         let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
         Some(Presenting {
             swap_chain: swap_chain.clone(),
+            own: own.cloned(),
+            last_on: None,
             tearing: crate::host::chain_tearing(swap_chain),
             window,
             fence,
@@ -2486,7 +2694,8 @@ impl Presenting {
     /// of ours that has run lands its marks, in the order the lists ran.
     /// (A list landed already lands nothing.)
     fn land(&mut self) {
-        if !crate::cardzones::times() {
+        // (Or by pass, `CMAC_CARD_PASS_TIMES`: 2026-12-22.)
+        if !crate::cardzones::summed() {
             return;
         }
         // SAFETY: our fence.
@@ -2501,12 +2710,30 @@ impl Presenting {
     /// signals our fence behind it. False if there was no list or it did
     /// not run. The card's time in the list goes under `name` up to where
     /// `record` marks another (`crate::cardzones::OwnerLanded::mark`).
+    ///
+    /// With `turn` (2026-12-22; LARP More Better v0.8.1, 82a3657,
+    /// GPL-3.0-or-later, `run_on_present_queue` there): the list writes the
+    /// swap chain's buffer, and the swap chain has a queue of its own
+    /// (`crate::present_queue`), whose turn the caller holds; the list runs
+    /// there. Either way the queue it runs on first waits for the list of
+    /// ours sent before it, where that went to the other queue
+    /// (`crate::present_queue::wait_before`): a list that makes pictures
+    /// never runs while one that shows the last ones still reads them, nor a
+    /// list that shows them before they are made. More Better keeps a fence
+    /// and a count for each queue; one of each does here, as that wait puts
+    /// every list of ours behind the one before it, so the fence only rises
+    /// and `sent` stays what every user of it takes it for. The card's time
+    /// (`crate::cardzones`) is summed for the graphics queue's lists only.
     fn run(
         &mut self,
         host: &Host,
         name: &'static str,
+        turn: Option<&crate::present_queue::Present<'_>>,
         record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded),
     ) -> bool {
+        use crate::present_queue::{On, Ran};
+        let on = if turn.is_some() { On::Present } else { On::Graphics };
+        let after = crate::present_queue::wait_before(self.own.is_some(), self.last_on, on, self.sent);
         let finished = self.reap();
         // (Behind the fence's reading: the list taken below has landed.)
         self.land();
@@ -2544,28 +2771,64 @@ impl Presenting {
         // SAFETY: the list's last run has finished; `record` records into
         // an open list; the list is closed before it runs.
         let ran = unsafe {
-            (|| -> windows::core::Result<()> {
+            (|| -> windows::core::Result<Ran> {
                 own.allocator.Reset()?;
                 own.list.Reset(&own.allocator, None)?;
-                own.zones.begin(&own.list, name);
+                if turn.is_none() {
+                    own.zones.begin(&own.list, name);
+                }
                 record(&own.list, &own.zones);
-                own.zones.close(host, &own.list);
+                if turn.is_none() {
+                    own.zones.close(host, &own.list);
+                }
                 own.list.Close()?;
                 let Some(next) = next_signal(self.sent) else {
                     crate::host::fail(format_args!("frame generation: fence values exhausted at {}", self.sent));
                 };
-                host.run_own(&own.list, &self.fence, next)
+                match turn {
+                    None => {
+                        if let Some(after) = after {
+                            host.graphics_waits_for(&self.fence, after)?;
+                        }
+                        host.run_own(&own.list, &self.fence, next)?;
+                        Ok(Ran::Sent)
+                    }
+                    Some(turn) => Ok(turn.run(&own.list, &self.fence, after, next)),
+                }
             })()
         };
-        match ran {
-            Ok(()) => {
+        match ran.unwrap_or_else(Ran::Unsent) {
+            Ran::Sent => {
                 self.sent += 1;
                 own.sent = self.sent;
+                self.last_on = Some(on);
                 true
             }
-            Err(e) => {
+            Ran::Unsent(e) => {
                 own.zones.not_sent();
                 tracing::warn!(error = %e, "frame generation: a list of ours did not run");
+                false
+            }
+            Ran::Unsignalled(e) => {
+                // The list runs on the present queue and no value of our
+                // fence says when it has: the queue is waited for (at most
+                // 2 s). Known to have run everything, the list is as one that
+                // was never sent. Otherwise it is never used again, and the
+                // queue keeps it, and the pictures it reads, until it is known
+                // to have run everything (`PresentQueue::keeps`): this side
+                // may be let go before.
+                let drained = self.own.as_deref().map(crate::present_queue::PresentQueue::idle)
+                    == Some(crate::present_queue::DrainOutcome::Drained);
+                tracing::warn!(error = %e, drained, "frame generation: a list of ours ran on the present queue with no signal behind it");
+                if !drained {
+                    let OwnList { allocator, list, .. } = self.lists.swap_remove(index);
+                    if let Some(queue) = self.own.as_deref() {
+                        queue.keeps(allocator, list);
+                        if let Some(pictures) = self.pictures.clone() {
+                            queue.keeps_read(Box::new(pictures));
+                        }
+                    }
+                }
                 false
             }
         }
@@ -2576,13 +2839,23 @@ impl Presenting {
         unsafe { self.fence.GetCompletedValue() }
     }
 
+    /// Whether this side paces its presents for a single queue
+    /// ([`midframe_on`], `CMAC_FG_MIDFRAME`): not where its swap chain has a
+    /// queue of its own (`crate::present_queue`, 2026-12-22), whose presents
+    /// do not wait behind the next frame's draws, so there is no place in
+    /// those draws to put one at. (By itself no such queue is made where
+    /// `CMAC_FG_MIDFRAME` is on; this is for one asked for outright.)
+    fn midframe(&self) -> bool {
+        midframe_single_queue(midframe_on(), self.own.is_some())
+    }
+
     /// What has run of ours: things held for finished lists are let go. A
     /// removed device ends the run, as anything let go now could still be
     /// named by a list the card never finished (vodka 0.8.1 0e53bc9).
     fn reap(&mut self) -> u64 {
         let value = self.observe();
         let Some(done) = completion(value) else {
-            crate::host::fail(format_args!("frame generation: device removed, sent {}, observed {value}", self.sent));
+            crate::host::fail_hr(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED, format_args!("frame generation: device removed, sent {}, observed {value}", self.sent));
         };
         retire_completed(&mut self.retiring, done);
         done.0
@@ -2601,6 +2874,13 @@ impl Presenting {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
         };
+        // On a queue of its own (`crate::present_queue`, 2026-12-22): one
+        // present at a time there, from before the buffer is chosen until the
+        // signal behind the `Present` ([`Presenting::present`]). Held by
+        // nothing else of ours; the title's plain present takes it the same
+        // way (`Host::present`). None on the graphics queue, as before.
+        let own = self.own.clone();
+        let turn = own.as_deref().map(crate::present_queue::PresentQueue::present);
         // SAFETY: our swap chain.
         let back = unsafe {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
@@ -2614,7 +2894,7 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
-        let ran = self.run(host, CARD_SHOWN, |list, _| {
+        let ran = self.run(host, CARD_SHOWN, turn.as_ref(), |list, _| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 if *state != next {
@@ -2648,8 +2928,13 @@ impl Presenting {
             }
         });
         if let Some(panel) = panel {
-            // Until that list has run (or at once, if it did not).
-            self.retire(Box::new(panel));
+            // Until that list has run (or at once, if it did not). Where it may
+            // still run with no signal behind it, the present queue keeps the
+            // panel with the list (`Presenting::run`).
+            match own.as_deref() {
+                Some(queue) if !ran && queue.keeps_any() => queue.keeps_read(Box::new(panel)),
+                _ => self.retire(Box::new(panel)),
+            }
         }
         let kept = matches!(shown, Shown::Kept);
         if !ran {
@@ -2660,7 +2945,7 @@ impl Presenting {
             return None;
         }
         let entered = Instant::now();
-        let hr = self.present(host, !kept);
+        let hr = self.present(host, !kept, turn);
         if kept {
             if hr != 0 {
                 UNDELIVERED.fetch_add(1, Relaxed);
@@ -2690,13 +2975,24 @@ impl Presenting {
         let _ = self.show(host, Shown::Kept);
     }
 
-    /// Presents our swap chain's current buffer; the call's result.
-    fn present(&self, host: &Host, generated: bool) -> i32 {
+    /// Presents our swap chain's current buffer; the call's result. With
+    /// `turn`, the present queue's that [`Presenting::show`] took: the swap
+    /// chain is on that queue, the call is made there, and the signal the
+    /// title's plain present waits for goes behind it
+    /// (`crate::present_queue::Present::presented`, 2026-12-22).
+    fn present(&self, host: &Host, generated: bool, turn: Option<crate::present_queue::Present<'_>>) -> i32 {
         let _zone = cmac_tracy::zone!("frame generation: swap chain Present");
-        // Serialize Present against concurrent GRAPHICS queue submissions
-        // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
-        // (`nvwgf2umx.dll` crash #4785 / #2568).
-        let hr = host.present_swap_chain(&self.swap_chain, self.tearing);
+        let hr = match turn {
+            Some(turn) => {
+                let hr = host.present_on_its_queue(&self.swap_chain, self.tearing);
+                turn.presented();
+                hr
+            }
+            // Serialize Present against concurrent GRAPHICS queue submissions
+            // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
+            // (`nvwgf2umx.dll` crash #4785 / #2568).
+            None => host.present_swap_chain(&self.swap_chain, self.tearing),
+        };
         ATTEMPTS.fetch_add(1, Relaxed);
         match hr.0 {
             0 if generated => {
@@ -2758,7 +3054,7 @@ impl Presenting {
                 Ok(done)
             }
             Err(ResizeError::Removed(_)) => {
-                crate::host::fail(format_args!("frame generation: device removed, sent {sent}, observed {}", u64::MAX))
+                crate::host::fail_hr(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED, format_args!("frame generation: device removed, sent {sent}, observed {}", u64::MAX))
             }
             Err(e) => Err(e),
         }
@@ -3470,7 +3766,7 @@ fn forget_inputs() {
 fn switch(
     presenting: &mut Option<Presenting>,
     host: &Host,
-    swap_chain: &IDXGISwapChain3,
+    (swap_chain, present_queue): (&IDXGISwapChain3, Option<&Arc<crate::present_queue::PresentQueue>>),
     window: ([u32; 2], DXGI_FORMAT),
     (generator, wanted): (Generator, u32),
 ) -> u32 {
@@ -3504,7 +3800,7 @@ fn switch(
         None => {
             // Of frames before it was on, and maybe of one long before.
             forget_inputs();
-            let Some(made) = Presenting::new(host, swap_chain, window) else {
+            let Some(made) = Presenting::new(host, swap_chain, present_queue, window) else {
                 give_up(generator, format_args!("no fence"), || None);
                 return 0;
             };
@@ -3536,12 +3832,16 @@ fn switch(
 /// swap chain's, which fits `shown`. True: its picture is shown by us,
 /// after the frames generated before it. False: the caller presents it as
 /// it always did (`plain`: it has to, the frame is read back at once), and
-/// nothing of ours waits to be shown.
+/// nothing of ours waits to be shown. `present_queue` is the queue
+/// `swap_chain` was made on where that is not the graphics queue
+/// (`crate::present_queue`, 2026-12-22): our pictures are then put into its
+/// buffers and presented there.
 // Eight parts, each its own thing (2026-12-07, for the code checker).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn present(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
+    present_queue: Option<&Arc<crate::present_queue::PresentQueue>>,
     shown: &crate::resource::HostTexture,
     over: &[Over],
     size: [u32; 2],
@@ -3572,7 +3872,7 @@ pub(crate) fn present(
     }
     let mut presenting = held(&PRESENTING);
     let _zone = cmac_tracy::zone!("frame generation: present");
-    let each = switch(&mut presenting, host, swap_chain, (window, format), target);
+    let each = switch(&mut presenting, host, (swap_chain, present_queue), (window, format), target);
     if each == 0 {
         return false;
     }
@@ -3580,6 +3880,14 @@ pub(crate) fn present(
     let Some(p) = presenting.as_mut() else { return false };
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
+        // Its queue goes with the swap chain (`crate::present_queue`,
+        // 2026-12-22). The one before was let go only once its queue had run
+        // everything (`Host::present`); the next list of ours waits for the
+        // last one all the same, whichever queue either is on.
+        p.own = present_queue.cloned();
+        if p.last_on.is_some() {
+            p.last_on = Some(crate::present_queue::On::Elsewhere);
+        }
         p.reset_cadence();
     }
     // (A frame that steps aside below records no list of ours.)
@@ -3630,7 +3938,12 @@ pub(crate) fn present(
         return false;
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
-    let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
+    // (`CMAC_FG_CAMERA`: the title's camera, or the dispatch's projection alone; 2026-12-22.)
+    let view = match fg_camera() {
+        FgCamera::Real => inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)),
+        FgCamera::Projection => View::projection_only(inputs.planes, inputs.fov, inputs.render, inputs.depth_inverted),
+    };
+    let Some(view) = view else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(
@@ -3696,7 +4009,8 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() { hudless } else { None };
-    let ran = p.run(host, CARD_KEPT, |list, zones| {
+    // The pictures are made on the graphics queue, with or without a queue for the presents.
+    let ran = p.run(host, CARD_KEPT, None, |list, zones| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
             feature = made.clone().flatten();
@@ -3940,7 +4254,7 @@ pub(crate) fn present(
             }
             return true;
         };
-        if midframe_on() {
+        if p.midframe() {
             let prev = MIDFRAME_LISTS.swap(0, Relaxed);
             let target = p.mid.arm_for_next_frame(prev, each);
             if p.sent > before {
@@ -3960,7 +4274,7 @@ pub(crate) fn present(
     // even steps of its frame time.
     let before = p.sent;
     let _ = p.show(host, Shown::Generated(0));
-    if midframe_on() {
+    if p.midframe() {
         let prev = MIDFRAME_LISTS.swap(0, Relaxed);
         let target = p.mid.arm_for_next_frame(prev, each);
         if p.sent > before {
@@ -4064,7 +4378,7 @@ fn clamp_step(step: Duration) -> Duration {
 /// `present()` queues `Shown::Kept` at `interval * each / (each + 1)` after the
 /// title's present, and `pacer()` adds the anchor shift to every waiting entry.
 /// Capping the shift at `interval / (each + 1)` minus a small margin keeps
-/// `Kept` strictly ahead of the next title present at 2x, 3x, and 4x.
+/// `Kept` strictly ahead of the next title present at every rate, 2x to 6x.
 fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
     let slot = interval / (each.max(1) + 1);
     let margin = Duration::from_millis(1).min(slot / 4);
@@ -4090,7 +4404,7 @@ fn pacer() {
     loop {
         if let Some(p) = presenting.as_mut() {
             p.land();
-            if midframe_on() {
+            if p.midframe() {
                 p.mid.drain_completed(&p.fence);
             }
         }
@@ -4100,7 +4414,7 @@ fn pacer() {
         // millisecond; waited for and shifted by at most `anchor_wait_cap`
         // (`interval / (each + 1) - margin`), so the title's own picture
         // (`Kept`, queued at `interval * each / (each + 1)`) always stays
-        // strictly ahead of its next present across 2x, 3x, and 4x.
+        // strictly ahead of its next present across 2x to 6x.
         // From 4x up, `anchor_deadlines` keeps `Kept` at its own time
         // and fits the generated pictures before it.
         if let Some(p) = presenting.as_mut()
@@ -4170,7 +4484,7 @@ fn pacer() {
                         let _zone = cmac_tracy::zone!("frame generation: show a waiting picture");
                         let before = p.sent;
                         p.show(host, shown);
-                        if midframe_on() {
+                        if p.midframe() {
                             MIDFRAME_TARGET.store(0, Release);
                             if p.sent > before {
                                 p.mid.push_observe(p.sent, false, false);
@@ -4257,10 +4571,17 @@ pub(crate) fn report(frames: f64) {
 
 
 /// The frames asked to be generated to each of the title's (0 off, up to
-/// three), for Streamline's frame generation (`crate::slfg`), which says
+/// five), for Streamline's frame generation (`crate::slfg`), which says
 /// itself what the card gives.
 pub(crate) fn asked_count() -> u32 {
     asked()
+}
+
+/// Whether the title's upscaler gave inputs for the frame about to be
+/// presented, which [`for_streamline`] then takes (2026-12-22, for the
+/// picture without the interface: `crate::slfg::interface`).
+pub(crate) fn has_inputs() -> bool {
+    held(&SUBMITTED).is_some()
 }
 
 /// A frame's inputs for Streamline's frame generation: the copies of its
@@ -4270,6 +4591,9 @@ pub(crate) struct ForStreamline {
     pub vectors: ID3D12Resource,
     pub render: [u32; 2],
     pub vectors_size: [u32; 2],
+    /// The formats of the two copies, depth then motion vectors (what DLSS-G
+    /// is told of them, `crate::slfg`; 2026-12-22).
+    pub formats: [DXGI_FORMAT; 2],
     projection: StreamlineProjection,
     /// The title's camera of the frame and of the frame before it, when the
     /// viewport record is the camera of the dispatch (#3838).
@@ -4339,6 +4663,87 @@ fn streamline_without_camera() -> bool {
         }
         on
     })
+}
+
+/// The camera frame generation is told of (`CMAC_FG_CAMERA`, the "Frame generation camera" row of
+/// F1 and the launcher; read once). From LARP More Better v0.8.1's `LARP_FG_CAMERA` (82a3657,
+/// GPL-3.0-or-later, `crates/larp-gpu/src/dlssfg.rs`), 2026-12-22. Its default is `projection`;
+/// ours stays `real`, which is what this layer always did: with no camera, what stands still on
+/// screen while the world moves (a driven car) flickered in the generated frames (#3838). Its third
+/// word, `synced` (the camera read back with the frame's own ray tracing constants), needs the ray
+/// capture of its Beer RR; until this tree has one, `synced` is `projection`, which is also what
+/// the source does for a frame it has no such camera for. Frame Warp and XeSS are given the title's
+/// camera either way, as there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FgCamera {
+    /// The title's own camera, with its motion between two frames.
+    Real,
+    /// The dispatch's projection, with no camera motion.
+    Projection,
+}
+
+fn parse_fg_camera(word: Option<&str>) -> FgCamera {
+    match word.map(|w| w.trim().to_ascii_lowercase()).as_deref() {
+        Some("projection" | "synced" | "gpu" | "0" | "off") => FgCamera::Projection,
+        _ => FgCamera::Real,
+    }
+}
+
+fn fg_camera() -> FgCamera {
+    static MODE: OnceLock<FgCamera> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let word = std::env::var("CMAC_FG_CAMERA").ok();
+        let mode = parse_fg_camera(word.as_deref());
+        if mode == FgCamera::Projection {
+            tracing::info!(
+                "frame generation: given the upscaler dispatch's projection and no camera motion (CMAC_FG_CAMERA={})",
+                word.as_deref().unwrap_or_default().trim()
+            );
+        }
+        mode
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn the_frame_generation_camera_is_the_titles_unless_projection_is_asked_for() {
+    for word in [None, Some(""), Some("real"), Some(" Camera "), Some("1"), Some("on"), Some("something")] {
+        assert_eq!(parse_fg_camera(word), FgCamera::Real, "{word:?}");
+    }
+    for word in ["projection", " Projection ", "synced", "0", "off"] {
+        assert_eq!(parse_fg_camera(Some(word)), FgCamera::Projection, "{word}");
+    }
+}
+
+/// Two frames told by their projection alone name no camera motion, and the projection is the one the
+/// title's own camera gives for the same dispatch.
+#[cfg(test)]
+#[test]
+fn a_projection_alone_moves_nothing_between_two_frames() {
+    let (planes, fov, render) = ([900.0f32, 0.2], 60f32.to_radians(), [2560, 1440]);
+    let (a, b) = (
+        View::projection_only(planes, fov, render, true).expect("a projection"),
+        View::projection_only(planes, fov, render, true).expect("a projection"),
+    );
+    for (i, row) in a.clip_to_clip_of(&b).iter().enumerate() {
+        for (j, v) in row.iter().enumerate() {
+            assert!((v - f64::from(i == j)).abs() < 1e-6, "[{i}][{j}] = {v}");
+        }
+    }
+    let camera = Camera {
+        matrix: [[0.0, 0.0, -1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [10.0, 2.0, 5.0, 1.0]],
+        near: 0.2,
+        far: 900.0,
+        fov_degrees: 60.0,
+        aspect: 16.0 / 9.0,
+    };
+    let real = View::of_dispatch(&camera, planes, fov, true).expect("a camera");
+    for (got, want) in a.to_clip.iter().flatten().zip(real.to_clip.iter().flatten()) {
+        assert!((got - want).abs() < 1e-5, "{got} for {want}");
+    }
+    assert!(View::projection_only(planes, fov, [0, 1440], true).is_none());
+    assert!(View::projection_only([f32::NAN, 0.2], fov, render, true).is_none());
+    assert!(View::projection_only([0.2, 0.2], fov, render, true).is_none());
 }
 
 /// The camera to give Streamline for a frame whose view is `now`, after a
@@ -4628,7 +5033,7 @@ fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
             return None;
         }
     };
-    let view = if streamline_without_camera() { None } else { inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) };
+    let view = if streamline_without_camera() || fg_camera() == FgCamera::Projection { None } else { inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) };
     let gap = {
         let mut pace = held(&SL_PACE);
         let now = Instant::now();
@@ -4644,6 +5049,7 @@ fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
         vectors: inputs.copies.vectors.clone(),
         render: inputs.render,
         vectors_size: inputs.vectors_size,
+        formats: inputs.copies.made_for.map(|(_, _, format)| DXGI_FORMAT(format)),
         projection,
         camera,
         jitter: inputs.jitter,
@@ -4815,6 +5221,78 @@ mod streamline_camera_tests {
 
 /// The frame cap counts generated frames only while frames are generated
 /// (2026-12-09: the map renders at the cap, as the game shows it).
+// Of `perspective_lh` above, from larp-more-better v0.8.1's `dlssfg.rs` (82a3657, GPL-3.0-or-later), 2026-12-22.
+#[cfg(test)]
+mod left_handed_tests {
+    use super::{Camera, M4, TitleFrameInputs, camera_matrices, mul, perspective_lh};
+
+    fn mul_vec(v: [f64; 4], m: &M4) -> [f64; 4] {
+        [0, 1, 2, 3].map(|j| (0..4).map(|k| v[k] * m[k][j]).sum())
+    }
+
+    #[test]
+    fn perspective_lh_maps_positive_z_depth_and_inverts_cleanly() {
+        let near = 0.2;
+        let aspect = 2560.0 / 1440.0;
+        for far in [900.0, f64::INFINITY, f64::from(f32::MAX)] {
+            for inverted in [false, true] {
+                let (to_clip, from_clip, far_clamped) =
+                    perspective_lh(near, far, 1.0, aspect, inverted).expect("valid lh projection");
+                assert!(far_clamped.is_finite());
+                assert_eq!(to_clip[2][3], 1.0, "LH row-vector projection must set w = +z");
+                assert_eq!(from_clip[3][2], 1.0, "LH inverse projection must reconstruct +z");
+                let depth = |z: f64| to_clip[2][2] + to_clip[3][2] / z;
+                let near_ndc = if inverted { 1.0 } else { 0.0 };
+                assert!((depth(near) - near_ndc).abs() < 1e-9);
+                assert!((depth(far) - (1.0 - near_ndc)).abs() < 1e-9);
+                // Unproject a mid-depth point and verify +Z forward sign.
+                let z_mid = 10.0;
+                let clip = mul_vec([0.0, 0.0, z_mid, 1.0], &to_clip);
+                let ndc = [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3], 1.0];
+                let unproj = mul_vec(ndc, &from_clip);
+                let view_z = unproj[2] / unproj[3];
+                assert!((view_z - z_mid).abs() < 1e-6, "expected +10.0, got {view_z}");
+                // Exact matrix inverse.
+                let id = mul(&to_clip, &from_clip);
+                for (i, row) in id.iter().enumerate() {
+                    for (j, &v) in row.iter().enumerate() {
+                        assert!((v - f64::from(i == j)).abs() < 1e-9);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pair of the title's camera, as a deferred evaluate reads it (`TitleFrameInputs`): the same point in the
+    /// picture as the right-handed view gives, forward positive.
+    #[test]
+    fn camera_matrices_are_the_title_cameras_left_handed_pair() {
+        let camera = Camera {
+            // (Right, up, back, position: looking down the world's -z.)
+            matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [10.0, -20.0, 30.0, 1.0]],
+            near: 0.1,
+            far: 1000.0,
+            fov_degrees: 60.0,
+            aspect: 16.0 / 9.0,
+        };
+        let fov = 60f32.to_radians();
+        assert!(camera_matrices([0.1, 1000.0], fov, true).is_none(), "no camera in a test process");
+        let inputs = TitleFrameInputs { camera: Some(camera), consumed: crate::framewarp::snapshot_consumed() };
+        let [view, clip] = inputs.replay(|| camera_matrices([0.1, 1000.0], fov, true)).expect("the title's camera");
+        assert!(camera_matrices([0.1, 1000.0], fov, true).is_none(), "the kept camera goes with the replay");
+        let double = |m: [[f32; 4]; 4]| m.map(|row| row.map(f64::from));
+        // Five metres in front, one to the right, half up.
+        let at = mul_vec([11.0, -19.5, 25.0, 1.0], &double(view));
+        assert!((at[0] - 1.0).abs() < 1e-4 && (at[1] - 0.5).abs() < 1e-4 && (at[2] - 5.0).abs() < 1e-4, "{at:?}");
+        let shown = mul_vec(at, &double(clip));
+        assert!((shown[3] - 5.0).abs() < 1e-4 && shown[0] > 0.0 && shown[1] > 0.0, "{shown:?}");
+        assert!((shown[2] / shown[3]) > 0.0 && (shown[2] / shown[3]) < 1.0);
+        for planes in [[0.0, 1000.0], [f32::NAN, 1000.0]] {
+            assert!(inputs.replay(|| camera_matrices(planes, fov, true)).is_none(), "{planes:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod cap_count_tests {
     use super::{PASSED_OVER_FOR_FULL_RATE, counted};
@@ -4855,7 +5333,8 @@ mod pacing_tests {
             Duration::from_micros(66_667),
             Duration::from_millis(160),
         ] {
-            for each in 1..=3 {
+            // (Up to five generated, 6x, since 2026-12-22.)
+            for each in 1..=super::MOST_GENERATED {
                 let step = interval / (each + 1);
                 let cap = anchor_wait_cap(interval, each);
                 let kept_at = step * each + cap;
@@ -4871,6 +5350,8 @@ mod pacing_tests {
         assert_eq!(anchor_wait_cap(Duration::from_millis(34), 1), Duration::from_millis(16));
         // At 4x (each=3), cap stays below 1/4 interval so 4x never overflows the next present.
         assert_eq!(anchor_wait_cap(Duration::from_millis(64), 3), Duration::from_millis(15));
+        // At 6x (each=5) likewise below a sixth: 60 ms / 6 = 10 ms, less the 1 ms margin.
+        assert_eq!(anchor_wait_cap(Duration::from_millis(60), 5), Duration::from_millis(9));
     }
 
     #[test]

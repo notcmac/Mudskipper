@@ -54,9 +54,40 @@ pub enum Target {
     /// The size the DLSS 5 model works at, as a part of each side: 1, 0.75,
     /// 0.5 or 0.25.
     NeuralRenderingScale,
+    // DLSS 5's eight live picture controls. From vodka (skuza-oss/vodka,
+    // GPL-3.0-or-later) 10616aa, after @amazedturnip (vodka #2531);
+    // 2026-12-22.
+    /// Number of stacked DLSS 5 passes per frame (`cmac_gpu::dlss::nr::ask_passes`):
+    /// 1 (default), 2 or 3.
+    NeuralRenderingPasses,
+    /// DLSS 5 style (`cmac_gpu::dlss::nr::ask_style`): 0 standard, 1 natural
+    /// (default), 2 cinematic.
+    NeuralRenderingStyle,
+    /// DLSS 5 linear-light blend strength (`cmac_gpu::dlss::nr::ask_strength`):
+    /// 0.2 to 1.0.
+    NeuralRenderingStrength,
+    /// DLSS 5 local structure / micro-contrast (`cmac_gpu::dlss::nr::ask_detail`):
+    /// 0.0 to 1.0.
+    NeuralRenderingDetail,
+    /// DLSS 5 local tone strength (`cmac_gpu::dlss::nr::ask_local_tone`):
+    /// 0.0 (default) to 1.0.
+    NeuralRenderingLocalTone,
+    /// DLSS 5 skin detail strength (`cmac_gpu::dlss::nr::ask_skin_detail`):
+    /// -1.0 (auto) or 0.0 to 1.0.
+    NeuralRenderingSkinDetail,
+    /// DLSS 5 automatic character/foreground mask (`cmac_gpu::dlss::nr::ask_auto_mask`):
+    /// 1 on (default), 0 off.
+    NeuralRenderingAutoMask,
+    /// DLSS 5 model preset (`cmac_gpu::dlss::nr::ask_preset`): 0 auto, 1 A, 2 B.
+    NeuralRenderingPreset,
     /// DLSS Ray Reconstruction in place of Super Resolution
     /// (`cmac_gpu::rr`): 0 off, 1 on (vodka 0.8.1, 2026-12-19).
     RayReconstruction,
+    /// Which corrections of what Ray Reconstruction is told of reflections are
+    /// left out (`cmac_gpu::rr::ReflectionTest`): 0 none, 1 the water's, 2 the
+    /// distance's, 3 the highlights', 4 all; 5 none, and wet surfaces told as the
+    /// film of water on them (2026-12-22).
+    ReflectionTest,
     /// Live exposure brightness offset in EV (`cmac_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// HDR10 output (`cmac_gpu::hdr`): 0 off, 1 on.
@@ -110,6 +141,8 @@ pub enum Target {
     /// The title's stuck weather put right (`cmac_hle::weather`): 0 off,
     /// 1 on.
     WeatherFix,
+    /// Varied weather and its strength (`cmac-hle`'s `weather::varied`; 2026-12-22).
+    VariedWeather,
     /// 2026-12-18: live free-roam rain restoration and performance warnings
     /// (vodka v0.7.7, 6a4f304, GPL-3.0-or-later). Both opt in.
     RainFix,
@@ -180,7 +213,17 @@ impl Target {
             Target::Sharpening => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
+            // As vodka 10616aa has them: one natural pass at full strength.
+            Target::NeuralRenderingPasses => Some("1x"),
+            Target::NeuralRenderingStyle => Some("natural"),
+            Target::NeuralRenderingStrength => Some("100%"),
+            Target::NeuralRenderingDetail => Some("100%"),
+            Target::NeuralRenderingLocalTone => Some("0%"),
+            Target::NeuralRenderingSkinDetail => Some("auto"),
+            Target::NeuralRenderingAutoMask => Some("on"),
+            Target::NeuralRenderingPreset => Some("auto"),
             Target::RayReconstruction => Some("off"),
+            Target::ReflectionTest => Some("all new"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -205,7 +248,13 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
-            Target::RainFix | Target::PerfAlerts => Some("off"),
+            // On since 2026-12-22, at the reference's own strength.
+            Target::VariedWeather => Some("high"),
+            // 2026-12-22: the rain fix on unless switched off, as vodka
+            // (skuza-oss/vodka, GPL-3.0-or-later, 6cbc42c) and LARP More
+            // Better have it.
+            Target::RainFix => Some("on"),
+            Target::PerfAlerts => Some("off"),
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and 225e47f: the
             // effects kept, the world at the title's own density (2026-12-10).
             Target::ScreenEffect(_) => Some("on"),
@@ -229,7 +278,16 @@ impl Target {
             | Target::Sharpening
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingPasses
+            | Target::NeuralRenderingStyle
+            | Target::NeuralRenderingStrength
+            | Target::NeuralRenderingDetail
+            | Target::NeuralRenderingLocalTone
+            | Target::NeuralRenderingSkinDetail
+            | Target::NeuralRenderingAutoMask
+            | Target::NeuralRenderingPreset
             | Target::RayReconstruction
+            | Target::ReflectionTest
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -240,6 +298,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::VariedWeather
             | Target::RainFix
             | Target::PerfAlerts
             | Target::NvapiCvv
@@ -438,12 +497,16 @@ const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c(
 // Upstream LarpCity #5393 (5253e0d9, by ruoye; taken 2026-12-10): the title's two quality
 // values the menu does not offer, named where the title's own value is shown.
 const QUALITY_EXTRA: &[Choice] = &[c("custom", 4.0), c("special", 5.0)];
+// Ported from LARP More Better v0.8.1 (commit 82a3657), crates/larp-game/src/settings.rs
+// `QUALITY_BVH`, GPL-3.0-or-later (2026-12-22): the ray-tracing structures have one level
+// above ultra, "ultra+", which uses full-detail geometry. Its High-End PC preset sets it.
+const QUALITY_BVH: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0), c("ultra+", 4.0)];
 
 impl Setting {
     /// Text of a value this setting's field can carry in the title's own
     /// settings block even though it is not offered in [`Self::choices`].
     pub fn title_only_choice(&self, value: f64) -> Option<&'static str> {
-        if self.choices == QUALITY {
+        if self.choices == QUALITY || self.choices == QUALITY_BVH {
             QUALITY_EXTRA
                 .iter()
                 .find(|c| (c.value - value).abs() < 1e-4)
@@ -617,15 +680,35 @@ pub const SETTINGS: &[Setting] = &[
         // buffers again for a changed size.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
-            c("3840x2160", size(3840, 2160)),
+            // (The common sizes of every shape, vodka v0.9.0's list and 3840x1200, 2026-12-22:
+            // those the title does not list go in by the any-size edits, `output_sizes`.)
+            c("5120x2160", size(5120, 2160)),
             c("5120x1440", size(5120, 1440)),
-            c("3440x1440", size(3440, 1440)),
+            c("3840x2400", size(3840, 2400)),
+            c("3840x2160", size(3840, 2160)),
+            c("3840x1600", size(3840, 1600)),
             c("3840x1200", size(3840, 1200)),
+            c("3840x1080", size(3840, 1080)),
+            c("3440x1440", size(3440, 1440)),
+            c("2880x1920", size(2880, 1920)),
+            c("2880x1800", size(2880, 1800)),
+            c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("2560x1080", size(2560, 1080)),
+            c("2160x1440", size(2160, 1440)),
+            c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
+            c("1680x1050", size(1680, 1050)),
             c("1664x936", size(1664, 936)),
+            c("1600x1200", size(1600, 1200)),
+            c("1600x900", size(1600, 900)),
+            c("1440x1080", size(1440, 1080)),
+            c("1440x900", size(1440, 900)),
+            c("1280x960", size(1280, 960)),
+            c("1280x800", size(1280, 800)),
             c("1280x720", size(1280, 720)),
         ],
+
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("CMAC_RESOLUTION"),
     },
@@ -777,6 +860,89 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
+    // DLSS 5's eight live picture controls. From vodka (skuza-oss/vodka,
+    // GPL-3.0-or-later) 10616aa, after @amazedturnip (vodka #2531);
+    // 2026-12-22. No variable: F1, settings.ini and the launcher share them.
+    Setting {
+        key: "neural_rendering_passes",
+        page: Page::Picture,
+        label: "Neural Rendering passes",
+        about: "Extra passes cost GPU time and VRAM. Cards with 8 GB or low available memory run at 1x even when you choose 2x or 3x.",
+        target: Target::NeuralRenderingPasses,
+        choices: &[c("1x", 1.0), c("2x", 2.0), c("3x", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_style",
+        page: Page::Picture,
+        label: "Neural Rendering style",
+        about: "Natural keeps the game's exposure and colours. Standard and cinematic add stronger contrast and shadow darkening.",
+        target: Target::NeuralRenderingStyle,
+        choices: &[c("natural", 1.0), c("standard", 0.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_strength",
+        page: Page::Picture,
+        label: "Neural Rendering strength",
+        about: "Blends the neural picture with the game's own picture in linear light. Lower values keep more of the original lighting.",
+        target: Target::NeuralRenderingStrength,
+        choices: &[c("100%", 1.0), c("80%", 0.8), c("60%", 0.6), c("40%", 0.4), c("20%", 0.2)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_detail",
+        page: Page::Picture,
+        label: "Neural Rendering detail",
+        about: "Fine surface detail and micro-contrast added by DLSS 5. Lower values reduce sharpening without lowering resolution.",
+        target: Target::NeuralRenderingDetail,
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25), c("0%", 0.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_local_tone",
+        page: Page::Picture,
+        label: "Neural Rendering local tone",
+        about: "Local contrast and tone mapping strength applied by DLSS 5 (default 0%). Updates live without recreating the model.",
+        target: Target::NeuralRenderingLocalTone,
+        choices: &[c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_skin_detail",
+        page: Page::Picture,
+        label: "Neural Rendering skin detail",
+        about: "Detail strength on character skin: Auto follows the model default, or set 0% to 100% live without recreating the model.",
+        target: Target::NeuralRenderingSkinDetail,
+        choices: &[c("auto", -1.0), c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_auto_mask",
+        page: Page::Picture,
+        label: "Neural Rendering auto mask",
+        about: "Lets DLSS 5 automatically mask characters and foreground elements (default on). Updates live.",
+        target: Target::NeuralRenderingAutoMask,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_preset",
+        page: Page::Picture,
+        label: "Neural Rendering preset",
+        about: "Model variant: Auto lets the driver choose, A is the main model, and B is the lighter, faster model.",
+        target: Target::NeuralRenderingPreset,
+        choices: &[c("auto", 0.0), c("A", 1.0), c("B", 2.0)],
+        when: When::Now,
+        env: None,
+    },
     // DLSS Ray Reconstruction (vodka 0.8.1, skuza-oss/vodka,
     // GPL-3.0-or-later, `crates/larp-game/src/settings.rs`, 2026-12-19): the
     // owner, "Ray reconstruction should already be in there because that
@@ -791,13 +957,32 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_RR"),
     },
+    // 2026-12-22, for the light shimmer the owner sees on wet and reflecting
+    // surfaces: each pick puts one correction back to how it was before, at the
+    // next frame, so an eye can tell which of them the shimmer hangs on. "wet
+    // roads" is one more to try, not yet seen in the game. A test row: "all new"
+    // is the default, and the variable is for the measure rig.
+    Setting {
+        key: "reflection_test",
+        page: Page::Picture,
+        label: "Reflection test",
+        about: "For finding a shimmer on wet and reflecting surfaces. All new is normal. Each other pick puts one part back to how it was before this version: what Ray Reconstruction knows about water, about how far away a reflection is, and about small bright spots. Wet roads tries something new on top: it is told that a wet road is smooth. Changes at once.",
+        target: Target::ReflectionTest,
+        choices: &[c("all new", 0.0), c("old water", 1.0), c("old distance", 2.0), c("old highlights", 3.0), c("all old", 4.0), c("wet roads", 5.0)],
+        when: When::Now,
+        env: Some("CMAC_RR_TEST"),
+    },
     Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
+        // 5x and 6x from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later,
+        // `crates/larp-game/src/settings.rs` `frame_generation`), 2026-12-22:
+        // the two values are there to choose; what is generated is held to what
+        // the card and its driver give (`cmac_gpu::dlssfg`, `cmac_gpu::slfg`).
+        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Where the card or its driver gives fewer than chosen, the most it gives is used. Needs DLSS, FSR or DittoSR upscaling.",
         target: Target::FrameGeneration,
-        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
+        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
         when: When::Now,
         env: Some("CMAC_FRAME_GENERATION"),
     },
@@ -805,7 +990,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 4x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)],
         when: When::Now,
@@ -1038,6 +1223,18 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("the hook is placed once, before the title starts"),
         env: Some("CMAC_WEATHER_FIX"),
     },
+    // 2026-12-22. From LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later): its `LARP_WEATHER=varied` and the
+    // strengths of its `LARP_WEATHER_VARIANCE`, whose own is high.
+    Setting {
+        key: "varied_weather",
+        page: Page::Picture,
+        label: "Varied weather",
+        about: "More kinds of weather, more often: fair spells take turns with clouds, rain and storms. The value is how much it varies; High is the usual one. Missions keep their own weather, and a weather picked with a mod stays. The weather fix is left out while this is on. Game build 1.0.2.1 only.",
+        target: Target::VariedWeather,
+        choices: &[c("off", 0.0), c("low", 1.0), c("medium", 2.0), c("high", 3.0), c("extreme", 4.0)],
+        when: When::Start("the hook is placed once, before the title starts"),
+        env: Some("CMAC_VARIED_WEATHER"),
+    },
     Setting {
         key: "graphics_preset",
         page: Page::Picture,
@@ -1045,9 +1242,22 @@ pub const SETTINGS: &[Setting] = &[
         // (High raises every quality level to high at least since 2026-12-12,
         // `HIGH_RAISES`: the to-do list's "graphics preset high but all
         // graphics stay on console style".)
-        about: "The game's quality levels at once: Low and Medium lighter for the card, Console the game's own, High every level at high or above (ray-traced shadows aside). Each level stays changeable on its own after. Game build 1.0.2.1 only.",
+        // (LARP More Better v0.8.1's five after them since 2026-12-22, by their names there:
+        // `mudskipper_menu::lmb_presets` has what each sets, `cmac_hle` `settings/lmb_presets.rs`
+        // puts it in and takes it back. The first four are as they were.)
+        about: "The game's quality levels at once: Low and Medium lighter for the card, Console the game's own, High every level at high or above (ray-traced shadows aside). Each level stays changeable on its own after. The five More Better presets also set the upscaler, frame generation and Reflex; PS5 Pro and High-End PC turn on Ray Reconstruction and Beer RR. Choosing another preset brings back what was there before. Game build 1.0.2.1 only.",
         target: Target::GraphicsPreset,
-        choices: &[c("low", 0.0), c("medium", 1.0), c("console", 2.0), c("high", 3.0)],
+        choices: &[
+            c("low", 0.0),
+            c("medium", 1.0),
+            c("console", 2.0),
+            c("high", 3.0),
+            c("ps5_pro", 4.0),
+            c("series_x", 5.0),
+            c("series_s", 6.0),
+            c("low_spec_8gb", 7.0),
+            c("high_end_pc", 8.0),
+        ],
         when: When::Now,
         env: Some("CMAC_GRAPHICS_PRESET"),
     },
@@ -1204,7 +1414,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
-    untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY, When::Now),
+    untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY_BVH, When::Now),
     untested("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", 0x4fc, Kind::Bool, SWITCH, When::Now),
     untested("decal_quality", "Decal quality", "Quality of decals.", 0x500, Kind::I32, QUALITY, When::Now),
     untested("decoration_texture_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", 0x504, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Reset),
@@ -1305,8 +1515,39 @@ mod tests {
         for preset in GRAPHICS_PRESETS {
             assert!(preset.iter().flatten().all(|l| QUALITY.iter().any(|c| c.value == f64::from(*l))));
         }
+        // LARP More Better's five follow these four (2026-12-22), by the shared table's
+        // names and numbers.
         let p = SETTINGS.iter().find(|s| s.key == "graphics_preset").unwrap();
-        assert_eq!(p.choices.len(), GRAPHICS_PRESETS.len());
+        let (own, theirs) = p.choices.split_at(GRAPHICS_PRESETS.len());
+        assert_eq!(own.iter().map(|c| c.text).collect::<Vec<_>>(), ["low", "medium", "console", "high"]);
+        assert_eq!(theirs.iter().map(|c| c.text).collect::<Vec<_>>(), mudskipper_menu::lmb_presets::ALL.map(|p| p.key));
+        assert!(p.choices.iter().enumerate().all(|(n, c)| c.value == n as f64));
+        assert_eq!(mudskipper_menu::lmb_presets::FIRST, GRAPHICS_PRESETS.len());
+    }
+
+    /// Everything LARP More Better's presets set in `settings.ini` is a row of
+    /// the table with a value it offers (2026-12-22): the levels fields of the
+    /// title, each once, the rest the layer's own rows and the Picture page's.
+    #[test]
+    fn more_betters_presets_name_rows_and_values_of_the_table() {
+        let row = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no row"));
+        for p in mudskipper_menu::lmb_presets::ALL {
+            let mut seen = Vec::new();
+            for (key, value) in p.all_levels() {
+                let s = row(key);
+                assert_eq!(s.page, Page::Untested, "{key}");
+                assert!(s.choices.iter().any(|c| c.text == value), "{}: {key} = {value}", p.key);
+                assert!(!seen.contains(&key), "{}: {key} twice", p.key);
+                seen.push(key);
+            }
+            for dlss in [true, false] {
+                for (key, value) in p.options(dlss) {
+                    let s = row(key);
+                    assert_eq!(s.page, Page::Picture, "{key}");
+                    assert!(value == "default" || s.choices.iter().any(|c| c.text == value), "{}: {key} = {value}", p.key);
+                }
+            }
+        }
     }
 
     /// Only Low, chosen by the player, lowers the textures: Medium (the
@@ -1341,7 +1582,15 @@ mod tests {
             let s = SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{}", f.key));
             assert_eq!(s.target, field(f.offset + CMAC_BLOCK, kind(f.kind)), "{}", f.key);
             let ours: Vec<(&str, f64)> = s.choices.iter().map(|c| (c.text, c.value)).collect();
-            assert_eq!(ours, f.choices, "{}", f.key);
+            // One value of this engine's alone: the ray-tracing structures' "ultra+"
+            // (LARP More Better v0.8.1, 2026-12-22).
+            let shared = if f.key == "bvh_quality" {
+                assert_eq!(ours.last(), Some(&("ultra+", 4.0)));
+                &ours[..ours.len() - 1]
+            } else {
+                &ours[..]
+            };
+            assert_eq!(shared, f.choices, "{}", f.key);
         }
         // Each untested field row is one of the table; the table's other
         // rows are the Picture page's motion blur (2026-12-18).
@@ -1455,6 +1704,29 @@ mod picture_effect_tests {
         assert_eq!(s.env, None);
         // A field's default is the title's value.
         assert_eq!(s.target.layer_default(), None);
+    }
+
+    /// DLSS 5's eight controls (vodka 10616aa, 2026-12-22): live rows of the
+    /// picture page with no variable, each default one of its own choices.
+    #[test]
+    fn neural_rendering_controls_are_live_picture_settings_with_no_environment_lock() {
+        use super::Page;
+        for (key, default) in [
+            ("neural_rendering_passes", "1x"),
+            ("neural_rendering_style", "natural"),
+            ("neural_rendering_strength", "100%"),
+            ("neural_rendering_detail", "100%"),
+            ("neural_rendering_local_tone", "0%"),
+            ("neural_rendering_skin_detail", "auto"),
+            ("neural_rendering_auto_mask", "on"),
+            ("neural_rendering_preset", "auto"),
+        ] {
+            let s = option(key);
+            assert_eq!((s.page, s.when, s.env), (Page::Picture, When::Now, None), "{key}");
+            assert_eq!(s.target.layer_default(), Some(default), "{key}");
+            assert!(s.choices.iter().any(|c| c.text == default), "{key}");
+            assert!(!s.target.in_block(), "{key}");
+        }
     }
 }
 

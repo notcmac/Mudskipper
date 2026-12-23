@@ -26,9 +26,11 @@ pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
 /// Not the menu's: F7 switches the `first_person` option, menu open or not.
 pub const FIRST_PERSON: u32 = 0x200;
-/// The row picked back to its default (X on a pad, Space).
+/// The row picked back to its default (X on a pad, Space); an option's row
+/// to this PC's recommended value where it has one (2026-12-22, `look`'s
+/// `reset_opt`).
 pub const RESET: u32 = 0x400;
-/// Every option of the tab back to its default, asked first (Y on a pad, F).
+/// Every option of the tab reset so, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
@@ -71,9 +73,25 @@ fn take_mouse() -> (Vec<(f32, f32, f32, f32)>, i32) {
 }
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
-/// A direction held repeats after this, then this often.
-const REPEAT_AFTER: Duration = Duration::from_millis(350);
-const REPEAT_EVERY: Duration = Duration::from_millis(90);
+/// A direction held repeats after this, then this often at first and this often once it was held
+/// a while: a long list goes by faster the longer the key is down. (LARP More Better v0.8.1's
+/// times, 82a3657, GPL-3.0-or-later, `larp-ingame-ui/src/input.rs`; 350 and 90 ms and never
+/// faster until 2026-12-22.)
+const REPEAT_AFTER: Duration = Duration::from_millis(320);
+const REPEAT_EVERY: Duration = Duration::from_millis(95);
+const REPEAT_FASTEST: Duration = Duration::from_millis(45);
+const REPEAT_RAMP: Duration = Duration::from_millis(1200);
+
+/// How long to the next repeat of a direction that began to repeat `since` ago.
+fn repeat_every(since: Duration) -> Duration {
+    let share = (since.as_secs_f32() / REPEAT_RAMP.as_secs_f32()).min(1.0);
+    REPEAT_EVERY - (REPEAT_EVERY - REPEAT_FASTEST).mul_f32(share)
+}
+/// How long a change waits for the next one before its file is written
+/// (2026-12-22, the F1 plan's step 3): a row stepped through, a graphics
+/// preset's levels or an import are one write, where every step and every
+/// level was one. [`flush`] writes sooner wherever nothing may wait.
+const SAVE_AFTER: Duration = Duration::from_millis(300);
 /// Upper bound on post-close / post-rebind input swallowing: long enough for
 /// a slow controller close chord (e.g. holding View+Menu for ~1 s so View does
 /// not leak into the title and open the map), yet short enough that a genuinely
@@ -179,7 +197,7 @@ struct Rebind {
 
 #[derive(Default)]
 pub(super) struct Menu {
-    open: bool,
+    pub(super) open: bool,
     playtime: Option<crate::playtime::Minutes>,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
@@ -204,6 +222,8 @@ pub(super) struct Menu {
     last_vks: Vec<u8>,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
+    /// When the direction held began to repeat (2026-12-22, `repeat_every`).
+    repeat_from: Option<Instant>,
     /// Closed, and the title ignores everything held at close until released (bounded by `SWALLOW_MAX`).
     swallow: Option<Swallow>,
     /// A line for the next panel (a confirmation or refused change).
@@ -211,6 +231,15 @@ pub(super) struct Menu {
     /// The menu's own file (style, console, see-through and the start
     /// options), as key and value; `None` until read.
     values: Option<std::collections::BTreeMap<String, String>>,
+    /// That file as this run found it, kept at its first change (2026-12-22):
+    /// a start row set back to what it was no longer waits for a restart
+    /// (`super::extra::waiting`). `None`: nothing was changed yet.
+    started: Option<std::collections::BTreeMap<String, String>>,
+    /// The settings file has changes not written yet: when they are written
+    /// at the latest (2026-12-22, [`SAVE_AFTER`]).
+    unsaved: Option<Instant>,
+    /// The same for the menu's own file.
+    unsaved_own: Option<Instant>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
     /// The recommended settings for this PC, asked about (`super::recommend`):
@@ -225,6 +254,11 @@ fn values(s: &State) -> std::collections::BTreeMap<String, String> {
     s.menu.values.clone().unwrap_or_else(|| super::menu_values(&s.path))
 }
 
+/// The menu's own file as it stands (2026-12-22, `super::look`'s way back from a change).
+pub(super) fn own(s: &State) -> std::collections::BTreeMap<String, String> {
+    values(s)
+}
+
 /// A value of the menu's own file.
 pub(super) fn value(s: &State, key: &str) -> Option<String> {
     match &s.menu.values {
@@ -233,18 +267,84 @@ pub(super) fn value(s: &State, key: &str) -> Option<String> {
     }
 }
 
+/// The menu's own file as this run found it at its start, once one of its
+/// values was changed (2026-12-22, the menu's `started`); `None` until then.
+pub(super) fn started(s: &State) -> Option<&std::collections::BTreeMap<String, String>> {
+    s.menu.started.as_ref()
+}
+
 /// A value of the menu's own file set (`None`: taken out) and the file written.
 pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     let mut v = values(s);
+    // Before the first change: what this run started with (2026-12-22).
+    if s.menu.started.is_none() {
+        s.menu.started = Some(v.clone());
+    }
     match to {
         Some(to) => v.insert(key.to_owned(), to.to_owned()),
         None => v.remove(key),
     };
     let text: String = v.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     s.menu.values = Some(v);
+    // While the menu is open the file is written after a short pause, as the
+    // settings file is (2026-12-22, `SAVE_AFTER`: a start row stepped through
+    // wrote it at every step); [`flush`] does it.
+    if s.menu.open {
+        s.menu.unsaved_own = Some(Instant::now() + SAVE_AFTER);
+        return;
+    }
+    s.menu.unsaved_own = None;
     if let Err(e) = save(&super::menu_path(&s.path), &text) {
         println!("settings       menu: menu file not written ({e})");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The settings file's writes by [`flush`] on this thread, for the tests.
+    static WRITES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Writes now what waits to be written ([`SAVE_AFTER`]): at the poll after
+/// the pause, and before anything a change must not be lost to (the menu's
+/// closing, a restart, an export, the end of an import, the game's end).
+pub(super) fn flush(s: &mut State) {
+    if s.menu.unsaved.take().is_some() {
+        #[cfg(test)]
+        WRITES.with(|n| n.set(n.get() + 1));
+        match save(&s.path, &s.file.text()) {
+            Ok(()) => println!("settings       menu: written to {}", s.path.display()),
+            Err(e) => println!("settings       menu: not written to {} ({e})", s.path.display()),
+        }
+    }
+    if s.menu.unsaved_own.take().is_some() {
+        let text: String = values(s).iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
+        if let Err(e) = save(&super::menu_path(&s.path), &text) {
+            println!("settings       menu: menu file not written ({e})");
+        }
+    }
+}
+
+/// The game ends (`crate::modules::lifecycle`'s `end`: the window closed with
+/// the menu open): what still waits is written first (2026-12-22). The
+/// settings are tried for a moment and not waited for, as the thread that
+/// holds them may be the one that ends.
+pub(crate) fn save_at_exit() {
+    for _ in 0..40 {
+        let mut guard = match super::STATE.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        };
+        if let Some(s) = guard.as_mut() {
+            flush(s);
+        }
+        return;
+    }
+    println!("settings       menu: the settings were busy as the game ended, a change of the last moment may not be written");
 }
 
 /// Whether the classic panel is shown: only when the menu file asks for it
@@ -553,6 +653,12 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         return false;
     };
     let now = Instant::now();
+    // What waits to be written is, once nothing changed for a moment
+    // (2026-12-22, `SAVE_AFTER`); at every poll, the menu open or not.
+    let due = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+    if due(s.menu.unsaved) || due(s.menu.unsaved_own) {
+        flush(s);
+    }
     s.menu.last_pad_buttons = pad_buttons;
     // The keys pressed since the last poll, for a typed value (2026-12-12,
     // the typed frame-rate cap, `look::type_key`).
@@ -563,6 +669,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     // result, and give the title and the menu nothing while it is open.
     if let Some(result) = share::take_picked() {
         let note = share::finish_pick(s, result);
+        // An import's values are one write, at its end (2026-12-22).
+        flush(s);
         s.menu.note = Some(note);
         s.menu.held = held;
         s.menu.dialog_release = Some((now, now + DIALOG_RELEASE));
@@ -680,6 +788,10 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         if super::recommend::open(s, true) {
             s.menu.open = true;
             super::set_menu_open(true);
+            // (2026-12-22, at the merge: as at the F1 opening below; without it a player who had
+            // touched a controller could be shown no pointer on the question.)
+            #[cfg(windows)]
+            mouse::on_settings_opened();
             s.menu.swallow = None;
             s.menu.held = held;
             // (The look starts afresh at each opening: 2026-12-09.)
@@ -709,6 +821,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             if super::look::may_close(s) {
                 close(s);
             } else {
+                super::sheet::awards::leave();
                 show(s);
             }
         } else {
@@ -720,13 +833,18 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             // The page list has the keys and every group is closed at each
             // opening; what waits for a restart now is noted (2026-12-09).
             super::look::opened(s);
+            super::sheet::awards::from_toast();
             show(s);
         }
         return true;
     }
+    if !s.menu.open {
+        super::look::hint(s, now);
+    }
     // Clicks and the wheel on the open menu (2026-12-09), taken as the keys
     // would act; none go to the title.
-    let (clicks, notches) = take_mouse();
+    // (The achievements' page takes them first while it is open: 2026-12-22.)
+    let (clicks, notches) = super::sheet::awards::mouse(s, take_mouse());
     if s.menu.open && s.menu.review.is_none() && !classic(s) && (!clicks.is_empty() || notches != 0) {
         for (x, y, w, h) in clicks {
             super::look::click(s, x, y, w, h);
@@ -743,6 +861,11 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
     }
     if !s.menu.open {
+        // A closing picture that outlived its fade's limit is taken away here too (the
+        // painter does it itself at a present; 2026-12-22, `super::sheet`).
+        if super::sheet::overdue(now) {
+            overlay::hide();
+        }
         let snapshot = s.menu.swallow.as_ref().map(|sw| (sw.actions, sw.pad_buttons));
         let (block, expired_while_held) = post_close_step(&mut s.menu.swallow, held, pad_buttons, raw_vks, now);
         if expired_while_held && let Some((actions, sw_pad)) = snapshot {
@@ -772,21 +895,33 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         _ if pressed & DIRECTIONS != 0 => {
             let d = pressed & DIRECTIONS;
             s.menu.repeat = Some((d & d.wrapping_neg(), now + REPEAT_AFTER));
+            s.menu.repeat_from = Some(now + REPEAT_AFTER);
         }
         Some((d, _)) if held & d == 0 => s.menu.repeat = None,
         Some((d, at)) if now >= at => {
             act |= d;
-            s.menu.repeat = Some((d, now + REPEAT_EVERY));
+            let since = s.menu.repeat_from.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+            s.menu.repeat = Some((d, now + repeat_every(since)));
         }
         _ => {}
     }
+    // The animated painter lights the caps of the keys held and learns what acted
+    // (2026-12-22, `super::sheet`); it shows nothing of its own while another look is up.
+    // (Before it, the keys that are no action: the search's, 2026-12-22.)
+    let shown_again = super::look::keys(s, &fresh, raw_vks, &mut act);
+    super::sheet::keys(super::look::shown_keys(s, held), act, now);
     if act != 0 {
         act_on(s, act);
+    }
+    // A second after a change that applied at once, the frame rate is read again for the
+    // toast's "+N FPS" (the Performance tab's own figure).
+    if super::sheet::fps_due(now) {
+        super::sheet::fps_now(super::look::fps());
     }
     // (2026-12-11, round 3 upstream sync: upstream #3649, Youness El Alami,
     // 8351b169, draws the menu again when the playtime's minute turns; this
     // tree's Performance tab is still drawn again once a second.)
-    if s.menu.open && (act != 0 || s.menu.playtime != crate::playtime::minutes(now)) {
+    if s.menu.open && (act != 0 || shown_again || super::sheet::fell() || s.menu.playtime != crate::playtime::minutes(now)) {
         show(s);
     } else if act == 0 && super::perftab::due() && super::look::on_performance(s) {
         // The Performance tab's figures, drawn again once a second while it shows.
@@ -796,6 +931,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 }
 
 pub(super) fn close(s: &mut State) {
+    // Nothing waits past the menu's closing (2026-12-22, `SAVE_AFTER`).
+    flush(s);
     s.menu.open = false;
     s.menu.review = None;
     s.menu.look.choosing = None;
@@ -815,7 +952,11 @@ pub(super) fn close(s: &mut State) {
         &s.menu.last_vks,
         Instant::now(),
     ));
-    overlay::hide();
+    // The input is back with the game at once (above); only the animated painter's picture
+    // may fade out, and takes itself away after (2026-12-22, `super::sheet::close`).
+    if !super::sheet::close(Instant::now()) {
+        overlay::hide();
+    }
 }
 
 fn keep_cursor_in_view(s: &mut State) {
@@ -830,6 +971,9 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
+    if super::sheet::awards::act_on(s, act) {
+        return;
+    }
     if s.menu.review.is_some() {
         super::recommend::act_on(s, act);
         return;
@@ -852,6 +996,8 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if o == EXPORT_ROW && act & CONFIRM != 0 {
+        // (The two files are as the export is: 2026-12-22, `SAVE_AFTER`.)
+        flush(s);
         s.menu.note = Some(share::export(s));
         return;
     }
@@ -1133,8 +1279,9 @@ fn act_on_controls(s: &mut State, act: u32) {
     keep_cursor_in_view(s);
 }
 
-/// The file's value of option `o` becomes `to`: written to the file at
-/// once, and given to the title at once or at the next start.
+/// The file's value of option `o` becomes `to`: written to the file after a
+/// short pause (2026-12-22, [`flush`]; at once with the menu closed), and
+/// given to the title at once or at the next start.
 /// The menu's own file's key of the typed frame-rate cap (2026-12-12, the
 /// to-do list: "fps cap, allow user input in f1 settings under frame rate cap
 /// in display").
@@ -1188,14 +1335,15 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     if opt.wanted == to {
         return;
     }
-    let (was, def) = (opt.text(opt.wanted), opt.def);
+    let (was, was_pick, def) = (opt.text(opt.wanted), opt.wanted, opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
-    };
+    // Not written here since 2026-12-22 (the F1 plan's step 3; it was, at
+    // every step of a row and for each level of a graphics preset): [`flush`]
+    // writes once nothing changed for `SAVE_AFTER`, and before the menu
+    // closes. `outer`: no write waited, so this is not one of a preset's levels.
+    let outer = s.menu.unsaved.replace(Instant::now() + SAVE_AFTER).is_none();
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
@@ -1221,7 +1369,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         When::Start(why) => format!("at the next start ({why})"),
     };
     println!(
-        "settings       menu: {} {} -> {}, {when}; {saved}",
+        "settings       menu: {} {} -> {}, {when}",
         def.key,
         was,
         opt.text(to)
@@ -1229,6 +1377,10 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     // A graphics preset changes the levels it covers, each as the menu
     // would (default: the console's own levels).
     if def.target == Target::GraphicsPreset {
+        // One of LARP More Better's presets put in, or what it changed taken back
+        // before cmac's own preset follows (2026-12-22, `super::lmb_presets`).
+        let name = |p: Pick| p.map(|i| def.choices[i].text);
+        super::lmb_presets::switched(s, name(was_pick), name(to));
         let v = to.map_or(2.0, |i| def.choices[i].value);
         for (i, pick) in super::preset_picks(&s.opts, v) {
             if s.opts[i].env.is_none() {
@@ -1260,6 +1412,11 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     {
         taa.queued = Some(taa.running);
         QUEUED.store(true, std::sync::atomic::Ordering::Release);
+    }
+    // With the menu closed (F7) no closing follows that would write it:
+    // written at once, once for a preset with its levels (2026-12-22).
+    if outer && !s.menu.open {
+        flush(s);
     }
 }
 
@@ -1603,16 +1760,23 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
 /// the classic panel if it is chosen or the new look cannot be painted.
 /// (`&mut`: the new look keeps where each page's list stands scrolled,
 /// upstream LarpCity #4408, taken 2026-12-10.)
-fn show(s: &mut State) {
+pub(super) fn show(s: &mut State) {
     // (The playtime as it stands, for its line: upstream #3649, 2026-12-11.)
     s.menu.playtime = crate::playtime::minutes(Instant::now());
-    if s.menu.review.is_some() {
+    // The achievements' page over the menu's own, while it is open (2026-12-22); it comes before
+    // a panel that asks something, which shows once it is left.
+    super::sheet::awards::refresh(s);
+    if s.menu.review.is_some() && !super::sheet::awards::is_open() {
+        // (Another panel takes the middle: the animated painter's picture has no say
+        // there any more, 2026-12-22.)
+        super::sheet::forget();
         super::recommend::show(s);
         return;
     }
     if !classic(s) && super::look::show(s) {
         return;
     }
+    super::sheet::forget();
     show_classic(s);
 }
 
@@ -1945,5 +2109,121 @@ mod dialog_cap_tests {
             assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
             assert!(s.menu.dialog_release.is_none());
         }
+    }
+}
+
+// 2026-12-22, the F1 plan's step 3: a change is written after a pause
+// (`SAVE_AFTER`) and before the menu closes, where every step of a row and
+// every level of a graphics preset was a write of its own.
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    /// A state on a scratch folder of its own (returned, to be removed), every
+    /// option at its default and none fixed by the environment.
+    fn state_in(name: &str) -> (std::path::PathBuf, State) {
+        let dir = std::env::temp_dir().join(format!("cmac-menu-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let s = State {
+            path: dir.join("settings.ini"),
+            file: file::File::parse(""),
+            opts: cmac_game::settings::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None, typed: None })
+                .collect(),
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        (dir, s)
+    }
+
+    /// The settings file's writes on this thread so far.
+    fn writes() -> u32 {
+        WRITES.with(|n| n.get())
+    }
+
+    /// With the menu closed (F7, an import, the recommended settings' yes) a
+    /// change is written at once, and a graphics preset with all its levels
+    /// is one write.
+    #[test]
+    fn a_graphics_preset_is_one_write() {
+        let (dir, mut s) = state_in("preset");
+        let o = s.opts.iter().position(|o| o.def.key == "graphics_preset").expect("the preset's option");
+        let low = s.opts[o].def.choices.iter().position(|c| c.text == "low").expect("its low");
+        let before = writes();
+        change(&mut s, o, Some(low));
+        let after = writes();
+        let text = std::fs::read_to_string(&s.path).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(after - before, 1, "{text}");
+        assert!(s.menu.unsaved.is_none());
+        assert!(text.contains("graphics_preset = low"), "{text}");
+        // Its levels are in that one write.
+        let levels: Vec<String> = s
+            .opts
+            .iter()
+            .filter(|o| cmac_game::settings::PRESET_KEYS.contains(&o.def.key))
+            .filter_map(|o| o.wanted.map(|i| format!("{} = {}", o.def.key, o.def.choices[i].text)))
+            .collect();
+        assert!(levels.len() > 1, "{levels:?}");
+        for line in &levels {
+            assert!(text.contains(line.as_str()), "{line} missing from {text}");
+        }
+    }
+
+    /// While the menu is open a change waits for the pause and the next one
+    /// moves it; the menu's closing writes what waits, both files, so nothing
+    /// is lost.
+    #[test]
+    fn an_open_menu_writes_once_at_its_closing() {
+        let _held = super::super::test_globals();
+        let (dir, mut s) = state_in("open");
+        s.menu.open = true;
+        let o = s.opts.iter().position(|o| o.def.key == "motion_blur").expect("motion blur's option");
+        let before = writes();
+        change(&mut s, o, Some(0));
+        let first = s.menu.unsaved.expect("a write waits");
+        change(&mut s, o, Some(1));
+        change(&mut s, o, Some(0));
+        assert!(s.menu.unsaved.expect("a write waits") >= first);
+        assert_eq!(writes(), before, "written before the pause");
+        assert!(!s.path.exists());
+        // The menu's own file waits the same way.
+        set_value(&mut s, "see", Some("40"));
+        assert!(s.menu.unsaved_own.is_some());
+        assert!(!super::super::menu_path(&s.path).exists());
+        close(&mut s);
+        let text = std::fs::read_to_string(&s.path).unwrap_or_default();
+        let own = std::fs::read_to_string(super::super::menu_path(&s.path)).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(writes(), before + 1, "three steps are one write");
+        assert!(s.menu.unsaved.is_none() && s.menu.unsaved_own.is_none());
+        assert!(text.contains("motion_blur = off"), "{text}");
+        assert!(own.contains("see = 40"), "{own}");
+    }
+
+    /// What waits is written at the first poll after the pause, and not at
+    /// one before it.
+    #[test]
+    fn the_poll_after_the_pause_writes() {
+        let _held = super::super::test_globals();
+        let (dir, mut s) = state_in("poll");
+        let before = writes();
+        s.menu.unsaved = Some(Instant::now() + Duration::from_secs(60));
+        *state() = Some(s);
+        input_with_state(0, 0, &[]);
+        let early = writes();
+        if let Some(s) = state().as_mut() {
+            s.menu.unsaved = Some(Instant::now());
+        }
+        input_with_state(0, 0, &[]);
+        let s = state().take().expect("the installed state");
+        let written = s.path.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(early, before, "written before the pause");
+        assert_eq!(writes(), before + 1);
+        assert!(written && s.menu.unsaved.is_none());
     }
 }

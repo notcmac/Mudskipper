@@ -1087,6 +1087,36 @@ unsafe fn exchange(span: Span, old: &[u8], new: &[u8]) -> Result<(), &'static st
     done
 }
 
+/// Writes `new` over the bytes `old` of the title's image at `at` while the
+/// title's threads run: one compare-exchange of the aligned 8 or 16 bytes that
+/// hold them, so a thread that comes to them reads the old bytes or the new,
+/// never a mix. For what has to change after the start; before it
+/// [`crate::patch`] does. On an error the bytes are as they were. (For Beer
+/// RR's stand-down, `cmac_hle::rrtitle`; 2026-12-22.)
+///
+/// # Safety
+/// `at` is mapped memory of the image, and either run of bytes may stand there
+/// at any moment. Where `old` is more than one instruction, no thread may stand
+/// between two of them.
+#[cfg(windows)]
+pub unsafe fn exchange_code(at: usize, old: &[u8], new: &[u8]) -> Result<(), &'static str> {
+    if old.is_empty() || old.len() != new.len() {
+        return Err("the two are not of one length");
+    }
+    let Some(span) = span(at as u64, new.len()) else {
+        return Err("crosses a 16-byte boundary");
+    };
+    // One thread at a time, so that each gives the page back the protection
+    // it found (as the replacements above).
+    while REPLACING.swap(true, std::sync::atomic::Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    // SAFETY: forwarded from the caller.
+    let done = unsafe { exchange(span, old, new) };
+    REPLACING.store(false, std::sync::atomic::Ordering::Release);
+    done
+}
+
 /// The zeroing loop at `ctx.Rip`, `end` the address after its `jb`: runs
 /// it to its end, region by region, or until a line that may not be written
 /// or [`ZERO_BUDGET`]; then `Rip` stays at the `clzero` and the loop goes on
@@ -1473,6 +1503,48 @@ mod tests {
         assert_eq!(next >> 64, 0);
         assert_eq!(&next.to_le_bytes()[2..5], &MONITORX_PATCHED);
         assert_eq!(&next.to_le_bytes()[..2], &[0xcc, 0xcc]);
+    }
+
+    /// (For Beer RR's stand-down, 2026-12-22.) Whole or not at all, the bytes
+    /// around them kept, the page's protection given back.
+    #[test]
+    fn code_is_exchanged_whole_or_left_as_it_was() {
+        use super::exchange_code;
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualProtect, VirtualQuery,
+        };
+        // SAFETY: a page of our own, read and exchanged inside its bounds.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast::<u8>();
+            assert!(!page.is_null());
+            for i in 0..64 {
+                page.add(i).write(i as u8);
+            }
+            let mut was = 0;
+            assert_ne!(VirtualProtect(page.cast(), 0x1000, PAGE_EXECUTE_READ, &mut was), 0);
+            let now = || std::slice::from_raw_parts(page, 64).to_vec();
+            let stock = now();
+            let at = page as usize;
+            // In 8 bytes, across 8, and the first 12 of 16.
+            for (from, len) in [(0x19usize, 3usize), (0x14, 7), (0x20, 12)] {
+                let new = vec![0xee; len];
+                assert_eq!(exchange_code(at + from, &stock[from..from + len], &new), Ok(()));
+                let mut want = stock.clone();
+                want[from..from + len].fill(0xee);
+                assert_eq!(now(), want, "{from:#x}");
+                assert_eq!(exchange_code(at + from, &new, &stock[from..from + len]), Ok(()));
+                assert_eq!(now(), stock, "{from:#x}");
+            }
+            assert_eq!(exchange_code(at + 4, &[0xaa, 0xbb], &[1, 2]), Err("its bytes are not the instruction's"));
+            assert_eq!(exchange_code(at + 0xe, &stock[0xe..0x11], &[1, 2, 3]), Err("crosses a 16-byte boundary"));
+            assert!(exchange_code(at, &[0, 1], &[1]).is_err() && exchange_code(at, &[], &[]).is_err());
+            assert_eq!(now(), stock);
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            assert_ne!(VirtualQuery(page.cast(), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()), 0);
+            assert_eq!(info.Protect, PAGE_EXECUTE_READ);
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
+        }
     }
 
     #[test]

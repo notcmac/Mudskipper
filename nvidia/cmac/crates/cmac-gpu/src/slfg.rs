@@ -27,7 +27,7 @@
 //! back buffers of the swap chain while Streamline owns it.
 //!
 //! How many frames are generated follows the layer's frame generation
-//! setting (its menu: 2x to 4x), within what DLSS-G says this card gives.
+//! setting (its menu: 2x to 6x), within what DLSS-G says this card gives.
 //! Anything missing leaves our plain present as it was, with a warning.
 //! Without `CMAC_FG_BACKEND=streamline` nothing of this module runs:
 //! [`init`] is not called, nothing is loaded, and every hook in
@@ -43,6 +43,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 // 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
 mod samples;
 pub(crate) use samples::reflex_latency_reports;
+// 2026-12-22, from vodka v0.9.0: the picture without the interface, and DLSS-G taken up again.
+pub(crate) mod interface;
+mod rearm;
 
 use std::sync::{Mutex, OnceLock};
 
@@ -167,6 +170,15 @@ pub(crate) fn ready() -> bool {
     FG_READY.load(Acquire)
 }
 
+/// The device and its direct queue were made through Streamline's proxies
+/// for frame generation at some point of this run, whether or not frame
+/// generation through it is still ready: a swap chain made then gets no
+/// queue of its own (`crate::present_queue`, 2026-12-22), as Streamline
+/// knows the one queue it was given.
+pub(crate) fn has_device() -> bool {
+    PROXIES.get().is_some()
+}
+
 /// Reflex goes through Streamline ([`crate::reflex`]).
 pub(crate) fn reflex_ready() -> bool {
     REFLEX_READY.load(Acquire)
@@ -210,6 +222,12 @@ pub(crate) fn init() {
         // The DLSS INT8 runtime before Streamline starts NGX (vodka 0.7.7's
         // `init`, 2026-12-19).
         crate::streamline::load_dlss_int8();
+        // (Not where nothing of this run could use it: vodka v0.9.0 e64bf0c, 2026-12-22.)
+        if let Some(why) = crate::streamline::start_skipped() {
+            tracing::info!("Streamline: {why}");
+            let _ = WHY_NOT.set(why.into());
+            return;
+        }
         match load_and_init() {
             Ok(()) => {}
             Err(why) => {
@@ -745,6 +763,9 @@ pub(crate) fn swap_chain_factory(factory: &IDXGIFactory2) -> Option<(IDXGIFactor
 pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error>) {
     SWAP_CHAIN_PROXIED.store(proxied, Release);
     if proxied {
+        // (Their lines in the log at the start, not at the first generated frame.)
+        interface::mode();
+        rearm::on();
         tracing::info!(buffers = buffers(), "Streamline: our swap chain is Streamline's proxy; DLSS Frame Generation runs on its presents");
     } else {
         FG_READY.store(false, Release);
@@ -770,13 +791,14 @@ fn index(frame: u64) -> u32 {
 // Reflex through Streamline, for `crate::reflex` (same frame numbers, same
 // marker kinds: SL's PCL markers are NVAPI's).
 
-/// `slReflexSetOptions`: 0 off, 1 low latency, 2 with boost. The SL result.
-pub(crate) fn reflex_set(mode: u32) -> i32 {
+/// `slReflexSetOptions`: 0 off, 1 low latency, 2 with boost, and the shortest
+/// frame it allows in microseconds (0: no limit). The SL result.
+pub(crate) fn reflex_set(mode: u32, frame_limit_us: u32) -> i32 {
     let Some(set) = FUNCTIONS.get().and_then(|f| f.reflex_set_options) else { return -1 };
     let options = abi::ReflexOptions {
         base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
         mode,
-        frame_limit_us: 0,
+        frame_limit_us,
         // 2026-12-15: separate two-buffer comparison, following vodka
         // v0.7.5 (926b76c, GPL-3.0-or-later). Keep normal Reflex untouched.
         use_markers_to_optimize: crate::rev5::slmarkers(),
@@ -820,8 +842,14 @@ struct State {
     most: u32,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
-    /// Render, motion-vector and output sizes of the last usable present.
-    previous_sizes: Option<[[u32; 2]; 3]>,
+    /// Render, motion-vector and output sizes of the last usable present,
+    /// and the formats DLSS-G was told of with it (vodka v0.9.0 starts the
+    /// history anew when they change too; 2026-12-22).
+    previous: Option<([[u32; 2]; 3], interface::Formats)>,
+    /// The formats last given to `slDLSSGSetOptions`.
+    formats: interface::Formats,
+    /// When DLSS-G is to be switched off and on again.
+    rearm: rearm::Rearm,
     /// The most frames DLSS-G took after it refused a higher count (0: it
     /// refused none): later asks are held to it, so its options are not
     /// asked again and refused at every present ([`step_down`]; from vodka
@@ -830,6 +858,14 @@ struct State {
     /// The result of the last `slDLSSGSetOptions` that was refused (0: the
     /// last one was taken): a refusal is said once, not at every present.
     refused: i32,
+    /// DLSS-G was last switched off with its resources kept (a pause): an
+    /// off that is no pause still has them to let go ([`lets_go`]; from
+    /// vodka fabbe24, 2026-12-22).
+    kept_off: bool,
+    /// The present about to be made is the one DLSS-G was switched off for
+    /// ([`off_for_one_present`]): it is asked what it showed after that one
+    /// too ([`drains`]; added in review, 2026-12-22).
+    rearmed: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -931,10 +967,10 @@ fn picture_extent(v: &D3D12_VIEWPORT) -> abi::Extent {
 }
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of
-/// `size` (the back buffer's): the frame's constants and tags, and frame
-/// generation switched as the layer's setting asks. Call only on a swap
-/// chain that is Streamline's ([`live`]).
-pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+/// `size` and `format` (the back buffer's) on `swap_chain`: the frame's
+/// constants and tags, and frame generation switched as the layer's setting
+/// asks. Call only on a swap chain that is Streamline's ([`live`]).
+pub(crate) fn before_present(frame: u64, size: [u32; 2], format: Common::DXGI_FORMAT, swap_chain: &IDXGISwapChain3) {
     if !live() {
         return;
     }
@@ -944,26 +980,37 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = state.get_or_insert_with(State::default);
     let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0);
-    let previous_sizes = state.previous_sizes.take();
+    let previous = state.previous.take();
+    // The picture without the interface, where the present's list recorded one.
+    let hudless = interface::recorded();
+    if wanted == 0 {
+        // Turned off by the player: the textures go once the card is through
+        // with them, as DLSS-G's own do ([`retain_when_off`]; 2026-12-22).
+        interface::let_go(false);
+        for old in state.kept.drain(..) {
+            crate::host::retire(old);
+        }
+    }
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
         }
-        switch(functions, state, false, wanted, size);
+        switch(functions, state, false, wanted, size, None);
         return;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
-        switch(functions, state, false, wanted, size);
+        switch(functions, state, false, wanted, size, None);
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-    let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
+    let formats = inputs.as_ref().map(|f| interface::formats(format, f.formats[1], f.formats[0]));
+    let made = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]).zip(formats);
     let field_recorded = std::mem::take(&mut warp_field().recorded);
     let mut kept_field: Option<crate::framewarp::field::Field> = None;
     let tagged = inputs.as_ref().is_some_and(|f| {
-        let constants = f.constants(previous_sizes != sizes);
+        let constants = f.constants(previous != made);
         // SAFETY: constants for this frame and viewport.
         let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
         if code != 0 {
@@ -984,6 +1031,15 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
             abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
         ];
+        // The picture before the interface and our panel went over it (vodka
+        // v0.9.0's `streamline_frame`, 2026-12-22): what is only in the back
+        // buffer, DLSS-G leaves where it is. None recorded for this present:
+        // said so, so that it takes none of an earlier one.
+        let mut hudless_resource = hudless.as_ref().map(|t| abi::Resource::texture(t.as_raw(), interface::REST.0 as u32));
+        if interface::on() {
+            let resource = hudless_resource.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
+            tags.push(abi::ResourceTag::new(resource, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, picture));
+        }
         // Frame Warp's distortion field, where the host's present list
         // recorded one for this present (vodka 0.8.1 0e53bc9 and its
         // `streamline_frame`): DLSS-G pairs the warped picture with these
@@ -1027,33 +1083,85 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             jitter = ?constants.jitter_offset,
             mvec_scale = ?constants.mvec_scale,
             picture = ?picture,
+            without_interface = hudless.is_some(),
+            formats = ?formats,
             "Streamline: the first frame with depth and motion vectors tagged"
         );
         true
     });
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER]
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER, abi::BUFFER_HUDLESS_COLOR]
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+        // (`CMAC_SL_HUDLESS=0`: the three as before.)
+        let count = interface::null_kinds(interface::on()).min(tags.len());
         // SAFETY: null tags.
-        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-    if let Some(field) = kept_field {
-        state.kept.push(Box::new(field));
-    }
     if let Some(f) = inputs {
-        state.kept.push(f.keep);
+        // (One entry a present, so that the limit counts presents: the
+        // distortion field had one of its own before 2026-12-22.)
+        state.kept.push(Box::new((f.keep, kept_field, hudless)));
         let keep_limit = kept_limit(buffers());
         while state.kept.len() > keep_limit {
             let old = state.kept.remove(0);
             crate::host::retire(old);
         }
     }
-    switch(functions, state, tagged, wanted, size);
-    if tagged && state.on {
-        state.previous_sizes = sizes;
+    // DLSS-G taken up again (vodka v0.9.0, 2026-12-22): off for this present,
+    // on at the next. The two are never given at one present (vodka #227).
+    let why = if tagged && rearm::on() {
+        let focused = crate::dlssfg::focused_window(swap_chain);
+        state.rearm.before(focused, state.on)
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        off_for_one_present(functions, state, size, why);
+        return;
     }
+    switch(functions, state, tagged, wanted, size, formats);
+    if tagged && state.on {
+        state.previous = made;
+    }
+}
+
+/// DLSS-G off for the present about to be made, its resources kept; the next
+/// present with inputs switches it on again ([`switch`], as `state.on` says
+/// off; also where this call was refused). The count for the frame clock's cap
+/// ([`GENERATING`]) stays, so the pace does not jump for one present. From
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 `dlssg_rearm`, 2026-12-22.
+fn off_for_one_present(functions: &Functions, state: &mut State, size: [u32; 2], why: rearm::Why) {
+    let Some(set_options) = functions.dlssg_set_options else { return };
+    let mut options = abi::DlssgOptions::new(abi::DLSSG_OFF);
+    options.num_frames_to_generate = state.generated.max(1);
+    options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+    options.num_back_buffers = buffers();
+    options.color_width = size[0];
+    options.color_height = size[1];
+    set_formats(&mut options, state.formats);
+    options.on_error_callback = Some(present_error);
+    // SAFETY: filled options for viewport 0, on the presenting thread.
+    let code = unsafe { set_options(&abi::ViewportHandle::new(VIEWPORT_FG), &options) };
+    state.on = false;
+    state.kept_off = true;
+    state.rearmed = true;
+    tracing::info!(
+        ?why,
+        code,
+        status = format_args!("{:#x}", FG_STATUS.load(Relaxed)),
+        "Streamline: DLSS Frame Generation switched off for one present, on again at the next (CMAC_SL_REARM)"
+    );
+}
+
+/// The formats DLSS-G is told of: 0 leaves them to it.
+fn set_formats(options: &mut abi::DlssgOptions, formats: interface::Formats) {
+    options.color_buffer_format = formats.color;
+    options.mvec_buffer_format = formats.mvec;
+    options.depth_buffer_format = formats.depth;
+    options.hud_less_buffer_format = formats.hudless;
+    options.ui_buffer_format = formats.ui;
 }
 
 /// Keeps enough prior tagged input textures alive to cover the proxy
@@ -1062,8 +1170,17 @@ fn kept_limit(swapchain_buffers: u32) -> usize {
     (swapchain_buffers as usize).saturating_add(2)
 }
 
-fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2]) {
+fn switch(
+    functions: &Functions,
+    state: &mut State,
+    on: bool,
+    wanted: u32,
+    size: [u32; 2],
+    formats: Option<interface::Formats>,
+) {
     let Some(set_options) = functions.dlssg_set_options else { return };
+    // Off is given with the last ones, as vodka does.
+    let formats = formats.unwrap_or(state.formats);
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let on = on && wanted != 0;
     if on && state.most == 0 {
@@ -1076,30 +1193,49 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         let code = functions.dlssg_get_state.map_or(-1, |get| unsafe { get(&viewport, &mut s, &options) });
         // 2026-12-11: DLSS-G's eWarnOutOfVRAM (39) is a filled state, not a failure: the most it generates
         // is read from it too, instead of falling to one frame (vodka 901ec6c, its v0.5.4 hotfix; vodka issue #205).
-        state.most = if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM { s.num_frames_to_generate_max.max(1) } else { 1 };
         // The MFG Unlocker generates up to 4x whatever DLSS-G reports here
         // (vodka 0.7.7's `dlssfg`, its #198; 2026-12-19): a count it refuses
         // is still stepped down below.
-        if crate::streamline::mfg_unlocker_loaded() {
-            state.most = state.most.max(3);
-        }
+        state.most = most_of(code, s.num_frames_to_generate_max, crate::streamline::mfg_unlocker_loaded());
         tracing::info!(most = state.most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
     }
     // Held to what DLSS-G took before, where it refused more ([`step_down`];
     // from vodka 9ce1d88, 2026-12-10).
     let asked = if on { wanted.min(state.most.max(1)) } else { 0 };
+    // More chosen than the card and its driver give (5x and 6x are there to
+    // choose since 2026-12-22): its most is used, said once for each choice.
+    if let Some((chosen, given)) = fewer_than_chosen(wanted, asked) {
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.swap(wanted, Relaxed) != wanted {
+            tracing::info!(
+                chosen = format_args!("{chosen}x"),
+                used = format_args!("{given}x"),
+                "Streamline: DLSS Frame Generation: this card and driver give fewer generated frames than chosen; \
+                 the most they give is used"
+            );
+        }
+    }
     let generated = held_to(asked, state.stepped_down, step_down());
-    if on == state.on && generated == state.generated {
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fabbe24 (#4814), 2026-12-22: only a pause keeps
+    // DLSS-G's resources while it is off. Turned off by the player, it is told to let them go, also
+    // when the last frame was a pause (the menu the player turned it off in).
+    let retain = retain_when_off(wanted);
+    if on == state.on
+        && generated == state.generated
+        && (!on || formats == state.formats)
+        && !lets_go(on, state.on, state.kept_off, retain)
+    {
         return;
     }
     let mut count = generated;
     let code = loop {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         options.num_frames_to_generate = count.max(1);
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        options.flags = if retain { abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF } else { 0 };
         options.num_back_buffers = buffers();
         options.color_width = size[0];
         options.color_height = size[1];
+        set_formats(&mut options, formats);
         options.on_error_callback = Some(present_error);
         // SAFETY: filled options for viewport 0, on the presenting thread.
         let code = unsafe { set_options(&viewport, &options) };
@@ -1131,12 +1267,75 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         }
         state.on = on;
         state.generated = count;
+        state.formats = formats;
+        state.kept_off = !on && retain;
         // For the frame clock's cap (`crate::frame`, 2026-12-08).
         GENERATING.store(if on { count } else { 0 }, Relaxed);
+        RESERVED_EACH.store(reserved(RESERVED_EACH.load(Relaxed), on, count, retain), Relaxed);
         if !on {
             FG_PER.store(1, Relaxed);
         }
     }
+}
+
+/// The most frames DLSS-G generates to each of the title's: what
+/// `slDLSSGGetState` reports (`code` its result, `reported` its
+/// `numFramesToGenerateMax`), held to one to five (2x to 6x), one where the
+/// call failed; at least three with the MFG Unlocker (`unlocker`). The hold
+/// to five is from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later,
+/// `crates/larp-gpu/src/slfg.rs` `set_switch`:
+/// `num_frames_to_generate_max.clamp(1, 5)`), 2026-12-22; its own unlocker's
+/// limit (`mfg::effective_max_generated`) is not part of this.
+fn most_of(code: i32, reported: u32, unlocker: bool) -> u32 {
+    let most = if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
+        crate::dlssfg::held_to_most(Some(reported))
+    } else {
+        1
+    };
+    if unlocker { most.max(3) } else { most }
+}
+
+/// Where fewer frames are generated than chosen (`wanted` chosen, `asked` of
+/// DLSS-G, both as frames generated to each of the title's): the rate chosen
+/// and the rate used, for the log's line. None while it is off (`asked` 0).
+fn fewer_than_chosen(wanted: u32, asked: u32) -> Option<(u32, u32)> {
+    (asked != 0 && wanted > asked).then_some((wanted + 1, asked + 1))
+}
+
+/// For the row's status line: the rate to name as the card's most where
+/// DLSS-G generates fewer frames than chosen (its own most, or what it took
+/// after refusing more, [`step_down`]). None where it generates what was
+/// chosen, or is off.
+fn most_to_say(chosen: u32, generated: u32) -> Option<u32> {
+    (generated != 0 && chosen > generated).then_some(generated + 1)
+}
+
+#[cfg(test)]
+#[test]
+fn the_cards_most_is_held_to_six_x_and_a_lower_one_is_said() {
+    // What the driver reports is taken up to five generated (6x).
+    assert_eq!(most_of(abi::RESULT_OK, 5, false), 5, "an RTX 50 driver that reports five: 6x");
+    assert_eq!(most_of(abi::RESULT_OK, 3, false), 3);
+    assert_eq!(most_of(abi::RESULT_OK, 1, false), 1, "an RTX 40 card: 2x");
+    assert_eq!(most_of(abi::RESULT_OK, 0, false), 1, "no word is one frame");
+    assert_eq!(most_of(abi::RESULT_OK, 9, false), 5, "more than the layer generates is held to five");
+    assert_eq!(most_of(abi::RESULT_WARN_OUT_OF_VRAM, 5, false), 5, "a filled state, not a failure");
+    assert_eq!(most_of(-1, 5, false), 1, "a failed call: one frame");
+    // The MFG Unlocker's floor stays where it was (4x), and takes nothing from a card that gives more.
+    assert_eq!(most_of(abi::RESULT_OK, 1, true), 3);
+    assert_eq!(most_of(-1, 0, true), 3);
+    assert_eq!(most_of(abi::RESULT_OK, 5, true), 5);
+    // 6x chosen on a card that gives 4x: said, as rates.
+    assert_eq!(fewer_than_chosen(5, 3), Some((6, 4)));
+    assert_eq!(fewer_than_chosen(5, 5), None, "what was chosen is given");
+    assert_eq!(fewer_than_chosen(1, 1), None, "2x on any card: nothing to say");
+    assert_eq!(fewer_than_chosen(5, 0), None, "off for a pause is no lower most");
+    // The status line names the rate generated, where it is below the one chosen.
+    assert_eq!(most_to_say(5, 3), Some(4));
+    assert_eq!(most_to_say(4, 1), Some(2), "stepped down to one frame");
+    assert_eq!(most_to_say(1, 1), None);
+    assert_eq!(most_to_say(3, 3), None);
+    assert_eq!(most_to_say(5, 0), None, "off: the status says so itself");
 }
 
 /// `CMAC_SL_STEP_DOWN` (on unless `0` or `off`): a count of generated frames
@@ -1168,33 +1367,91 @@ fn a_stepped_down_count_holds_later_asks() {
     assert_eq!(held_to(3, 1, false), 3, "CMAC_SL_STEP_DOWN=0: asked as it is");
 }
 
+/// Whether DLSS-G keeps its resources while it is off: only while frame
+/// generation is still asked for (`wanted` frames to each of the title's: a
+/// pause for a menu, a load or a frame without inputs), so it comes back
+/// without a stall. Turned off by the player (0), it lets them go, and the
+/// card has that memory back (how much was not measured here). From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) fabbe24 (#4814, its `retain_when_off`),
+/// ported 2026-12-22.
+fn retain_when_off(wanted: u32) -> bool {
+    wanted != 0
+}
+
+/// Whether an off that changes nothing else is still to be given: DLSS-G went
+/// off for a pause with its resources kept (`kept_off`), and is now off for
+/// good (no `retain`). Vodka's key for the options last given says the same
+/// (fabbe24, `dlssg_key`: "releasing after a pause must reach Streamline even
+/// when the mode and generated count did not change").
+fn lets_go(on: bool, was_on: bool, kept_off: bool, retain: bool) -> bool {
+    !on && !was_on && kept_off && !retain
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_pause_keeps_dlss_g_resources() {
+    // From vodka fabbe24 (2026-12-22).
+    assert!(retain_when_off(1) && retain_when_off(3), "still asked for: a pause");
+    assert!(!retain_when_off(0), "turned off by the player");
+    // Off for good after a pause that kept them: given once more, to let them go.
+    assert!(lets_go(false, false, true, false));
+    // Still a pause, nothing kept, or a switch that is given anyway: nothing more to give.
+    assert!(!lets_go(false, false, true, true), "a pause goes on");
+    assert!(!lets_go(false, false, false, false), "already let go, or never on");
+    assert!(!lets_go(false, true, false, false), "going off is given as a switch");
+    assert!(!lets_go(true, false, true, true), "coming back on is given as a switch");
+}
+
 unsafe extern "C" fn present_error(error: *const i32) {
     // SAFETY: the error for the call.
     let code = unsafe { error.as_ref() }.copied().unwrap_or(0);
     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline: DLSS Frame Generation: a present failed");
 }
 
-/// After the present: what DLSS-G says it showed.
-pub(crate) fn after_present() {
+/// After the present on `swap_chain`: what DLSS-G says it showed. `accepted`:
+/// the present took the picture ([`crate::host::presented`]).
+pub(crate) fn after_present(swap_chain: &IDXGISwapChain3, accepted: bool) {
     if !live() {
         return;
     }
     let Some(get_state) = FUNCTIONS.get().and_then(|f| f.dlssg_get_state) else { return };
-    let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.on);
-    if !on {
-        return;
-    }
+    let (on, rearmed) = STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .map_or((false, false), |s| (s.on, std::mem::take(&mut s.rearmed)));
     let mut state = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+    if !on {
+        if drains(on, rearmed) {
+            // SAFETY: a structure to fill, no options. What it says is not used.
+            unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
+        }
+        return;
+    }
     // SAFETY: a structure to fill, no options.
     let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
     // 2026-12-11: eWarnOutOfVRAM (39) still fills the state; reading it keeps the shown-frame count and the
     // pacing going while DLSS-G is short of memory: 8 GB cards past ~7 GB (vodka 901ec6c, v0.5.4).
-    if code != abi::RESULT_OK && code != abi::RESULT_WARN_OUT_OF_VRAM {
+    let filled = code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM;
+    if rearm::on() {
+        // Unreadable counts as one frame shown (vodka's issue #205, v0.9.0; 2026-12-22).
+        let shown = if filled { state.num_frames_actually_presented } else { 1 };
+        let focused = crate::dlssfg::focused_window(swap_chain);
+        if let Some(s) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            s.rearm.shown(std::time::Instant::now(), focused, shown);
+        }
+    }
+    if !filled {
         return;
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
     SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+    // 2026-12-22: what it showed beyond the title's own frame goes into the overlay's count of
+    // presents, which is never set back (`SHOWN` is, by the log's line), so the rate shown on
+    // F3, on F1's page and in the recording is measured. It was the title's rate times the
+    // last present's count above. One atomic add, at a present it generated for.
+    crate::overlay::perf::presented_more(shown_more(accepted, state.num_frames_actually_presented));
     // Whether DLSS-G can hold its presents to the refresh, for `CMAC_VSYNC`
     // (`crate::host::present_params`; from vodka 9ce1d88, 2026-12-10).
     let vsync = if state.is_vsync_support_available != 0 { 2 } else { 1 };
@@ -1212,6 +1469,75 @@ pub(crate) fn after_present() {
             "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
         );
     }
+}
+
+/// Whether DLSS-G is asked what it showed after a present it was off for, the answer thrown away:
+/// only after the one present it was switched off for to take it up again (`rearmed`). Its count is
+/// of the frames since it was last asked, so without this the first present after that one could
+/// say two frames while still showing one to each: [`rearm::Rearm::shown`] would take that for a
+/// generated frame and start its three tries anew, and a DLSS-G that never showed one would be
+/// switched off and on every 91 presents for the whole run. Vodka (v0.9.0) asks at every tagged
+/// present, the one it re-arms at among them. Added in review, 2026-12-22. (Whether Streamline
+/// counts a present made with DLSS-G off is not known here; asking costs one call at that present.)
+fn drains(on: bool, rearmed: bool) -> bool {
+    !on && rearmed
+}
+
+/// A DLSS-G that shows one frame to each of the title's, its count kept as Streamline's is taken to
+/// be (every present since it was last asked): how often it is switched off in `presents`, with
+/// the present it is off for asked too (`asked_off`) or not.
+#[cfg(test)]
+fn stuck_tries(presents: u32, asked_off: bool) -> u32 {
+    let now = std::time::Instant::now();
+    let (mut r, mut on, mut since, mut tries) = (rearm::Rearm::default(), false, 0u32, 0u32);
+    for _ in 0..presents {
+        let mut rearmed = false;
+        if r.before(true, on).is_some() {
+            (on, rearmed) = (false, true);
+            tries += 1;
+        } else {
+            on = true;
+        }
+        since += 1;
+        if on {
+            r.shown(now, true, since);
+            since = 0;
+        } else if asked_off && drains(on, rearmed) {
+            since = 0;
+        }
+    }
+    tries
+}
+
+#[cfg(test)]
+#[test]
+fn a_stuck_dlssg_spends_three_tries_where_the_present_it_is_off_for_is_asked_too() {
+    assert!(drains(false, true));
+    assert!(!drains(false, false), "a pause is not asked");
+    assert!(!drains(true, true) && !drains(true, false), "on: asked as ever");
+    // Three tries, then left alone: it never showed a generated frame.
+    assert_eq!(stuck_tries(2_000, true), 3);
+    // Not asked, the count of two after each try read as a generated frame: tried without end.
+    assert!(stuck_tries(2_000, false) > 15, "{}", stuck_tries(2_000, false));
+}
+
+/// The frames DLSS-G showed at a present beyond the title's own, from what it says it presented
+/// since it was last asked (`num_frames_actually_presented`, the title's among them): none when
+/// it made none for the frame (1) or says it presented nothing (0). As vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 2c10381 counts them for its panel (`presented - 1` from 2 on), without its
+/// grace after a re-arm (it adds the frames asked for at up to five presents that showed none:
+/// a count that was not measured); 2026-12-22. None either where the present did not take the
+/// picture (`accepted`; a hidden or lost window): vodka v0.9.0's `shown_extra`, same day.
+pub(crate) fn shown_more(accepted: bool, presented: u32) -> u64 {
+    if accepted { u64::from(presented.saturating_sub(1)) } else { 0 }
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_frames_beyond_the_titles_own_are_added() {
+    assert_eq!([0u32, 1, 2, 3, 4].map(|n| shown_more(true, n)), [0u64, 0, 1, 2, 3]);
+    // From vodka v0.9.0's test: a hidden or failed present adds no generated frame.
+    assert_eq!([0u32, 1, 2, 3, 4].map(|n| shown_more(false, n)), [0; 5]);
 }
 
 /// What DLSS-G last said of VSync (`is_vsync_support_available`): 0 not
@@ -1243,6 +1569,7 @@ pub(crate) fn resizing() {
         slot.recorded = false;
         slot.refused = false;
     }
+    interface::let_go(true);
     let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = state.as_mut().filter(|s| s.on) {
@@ -1252,7 +1579,7 @@ pub(crate) fn resizing() {
         unsafe { set_options(&viewport, &options) };
         s.on = false;
         s.generated = 0;
-        s.previous_sizes = None;
+        s.previous = None;
         FG_PER.store(1, Relaxed);
         GENERATING.store(0, Relaxed);
     }
@@ -1277,6 +1604,35 @@ pub(crate) fn generated_each() -> u32 {
     if live() { GENERATING.load(Relaxed) } else { 0 }
 }
 
+/// The frames DLSS-G was last set to generate to each of the title's, kept while a pause or a new
+/// size has it off and 0 once it is turned off: the room its bursts need on the card is kept
+/// through a menu. After vodka v0.9.0's `dlssfg.rs` `RESERVED_EACH` and `reserved_generated_each`
+/// (skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22), for the card memory's reserve (`crate::cardmem`).
+static RESERVED_EACH: AtomicU32 = AtomicU32::new(0);
+
+#[allow(dead_code)]
+pub(crate) fn reserved_generated_each() -> u32 {
+    if live() { RESERVED_EACH.load(Relaxed) } else { 0 }
+}
+
+/// [`RESERVED_EACH`] after a switch Streamline took: `retain`, an off that is only a pause.
+fn reserved(before: u32, on: bool, count: u32, retain: bool) -> u32 {
+    match (on, retain) {
+        (true, _) => count,
+        (false, true) => before,
+        (false, false) => 0,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_reserved_count_survives_a_pause_and_not_the_off() {
+    assert_eq!(reserved(0, true, 3, true), 3);
+    assert_eq!(reserved(3, false, 0, true), 3, "a pause");
+    assert_eq!(reserved(3, true, 1, true), 1);
+    assert_eq!(reserved(3, false, 0, false), 0, "turned off");
+}
+
 /// For the layer's menu: what Streamline does, or why it does not.
 pub(crate) fn status() -> Option<String> {
     if !backend_streamline() {
@@ -1290,7 +1646,17 @@ pub(crate) fn status() -> Option<String> {
     }
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     Some(match state.as_ref() {
-        Some(s) if s.on => format!("DLSS-G through Streamline: {}x (shown {}x).", s.generated + 1, FG_PER.load(Relaxed)),
+        Some(s) if s.on => {
+            let mut said = format!("DLSS-G through Streamline: {}x (shown {}x).", s.generated + 1, FG_PER.load(Relaxed));
+            // Fewer than chosen (the card's most, or what DLSS-G took after
+            // refusing more): the row says so, in the words the layer's own
+            // generators have for it (`crate::dlssfg::status`). 2026-12-22.
+            if let Some(most) = most_to_say(crate::dlssfg::asked_count(), s.generated) {
+                said.push(' ');
+                said.push_str(&cmac_core::i18n::format("status.fg_most", &[&most]));
+            }
+            said
+        }
         _ => "DLSS-G through Streamline: off (on at the next frame with the upscaler's inputs).".to_owned(),
     })
 }

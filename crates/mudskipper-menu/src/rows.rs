@@ -90,6 +90,10 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // 2026-12-18: F1 follows the available picture controls in
             // vodka v0.7.7 (commit 6a4f304, GPL-3.0-or-later).
             // Keep presentation separate from HUD, effects and maintenance.
+            // cmac's four rows of the third test build, first of all: each turns a whole group of
+            // new switches off (`cmac_hle::settings::groups`; 2026-12-22). Mudskipper has none of
+            // them: passed over there.
+            ("look.section.test_build", &["+new_speed_work", "+new_picture_work", "+new_streaming_work", "+newest_speed_work"]),
             (
                 "look.section.display",
                 &[
@@ -107,11 +111,25 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     // 2026-12-10). A row the engine does not have is passed over.
                     "+vsync",
                     "sync_interval",
+                    // cmac's frame-rate cap while the game's window is not in front (LARP More
+                    // Better v0.8.1's background cap, GPL-3.0-or-later; added 2026-12-22, off by
+                    // default). Mudskipper has no such row: passed over there.
+                    "+background_fps",
+                    // cmac's even frame times (vodka v0.9.0; added 2026-12-22): passed over in Mudskipper.
+                    "+frame_pacing",
                     "+stretch",
                     // cmac's Ultrawide rows (VI-Ultrawide by outcome, by way of vodka
                     // 0e0b3ca, skuza-oss/vodka, GPL-3.0-or-later; added 2026-12-10).
                     "+ultrawide",
+                    // cmac's black bars row (vodka a5c12d3; added 2026-12-22). Mudskipper has
+                    // no such row: passed over there, and the rows after keep their order.
+                    "+no_letterbox",
                     "*text",
+                    // cmac's menu animations row (the animated F1 painter, 2026-12-22).
+                    // Mudskipper has no such row: passed over there.
+                    "+menu_motion",
+                    // Which edge cmac's menu pulls out from (2026-12-22). Mudskipper has no such row.
+                    "+menu_side",
                     "language",
                 ],
             ),
@@ -132,7 +150,10 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field", "aim_vignette", "dark_edges", "heat_haze"]),
             // 2026-12-18: vodka v0.7.7's live rain choice and alert threshold
             // are separate from the existing startup fixes and diagnostics.
-            ("look.section.weather", &["rain_fix", "weather_fix"]),
+            // cmac's varied weather row after the weather fix (LARP More Better v0.8.1's
+            // `larp-weather`, GPL-3.0-or-later; added 2026-12-22). Mudskipper has no such
+            // row: passed over there.
+            ("look.section.weather", &["rain_fix", "weather_fix", "varied_weather"]),
             ("look.section.panels", &["perf_alerts"]),
         ],
     ),
@@ -150,7 +171,32 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // Upstream LarpCity's controls choice and DualSense rows (trigger
             // strength, light bar, haptics; the R5-3 merge, 2026-12-07). A row
             // the engine does not have is passed over.
-            ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
+            (
+                "look.section.pad",
+                &[
+                    "+controls",
+                    "+prompts",
+                    "+ds_triggers",
+                    "+ds_trigger_strength",
+                    // cmac's pull resistance row (its own curve on a pulled trigger where the title sets no
+                    // effect; added 2026-12-22). Mudskipper has no such row: passed over there.
+                    "+ds_trigger_pull",
+                    // cmac's trigger rumble row (its Off is LARP More Better v0.8.1's, 82a3657,
+                    // GPL-3.0-or-later; added 2026-12-22). Mudskipper has no such row: passed over there.
+                    "+ds_trigger_rumble",
+                    "+ds_lightbar",
+                    "+ds_haptics",
+                    "+haptics_gain",
+                    // cmac's six rows of LARP More Better v0.8.1's PS5 controller work (82a3657,
+                    // GPL-3.0-or-later; added 2026-12-22). Mudskipper has none: passed over there.
+                    "+ds_ps5_feel",
+                    "+ds_speaker",
+                    "+ds_speaker_gain",
+                    "+ds_police_radio",
+                    "+ds_rumble_hum",
+                    "+ds_bt_haptics",
+                ],
+            ),
             // (The mod menu's key and pad chord left with the menu itself on
             // 2026-12-18: VISE's menu opens with Insert or RB + d-pad left.)
         ],
@@ -164,17 +210,37 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             ("look.tab.hud", &["hud_placement", "hud_scale", "+ultrawide_hud", "*see"]),
             ("look.section.indicators", &["+perf_overlay", "+fps_counter", "+advisor"]),
             // Upstream LarpCity's panel rows (the R5-3 merge, 2026-12-07).
-            ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"]),
+            ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_beside", "+panel_scale", "+panel_opacity", "+panel_color"]),
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
     ),
     // Mudskipper's rows on cmac as start rows (2026-12-07, plan UI-7): the
     // pipeline wait and F2's pictures. On cmac's "Memory & Tools" page with
     // the memory rows since 2026-12-09.
-    (Tab::Engine, &[("look.section.perf_pipelines", &["+pipeline_wait"])]),
+    // cmac's rows of single new pieces after them, under "Experimental" in this folded group
+    // (vodka v0.9.0's and LARP More Better v0.8.1's, GPL-3.0-or-later; laid out for good
+    // 2026-12-22). Mudskipper has no such rows: passed over there.
+    (Tab::Engine, &[
+        ("look.section.perf_pipelines", &["+pipeline_wait", "+shader_translator"]),
+        ("look.section.experimental_work", &[
+            "+thin_scheduler",
+            "+thin_threads",
+            "+thread_roles",
+            "+job_futex",
+            "+sysdep_queue_wake",
+            "+lock_shard",
+            "+occlusion_avx512",
+            "+tls_direct",
+            "+next_heap_ahead",
+            "+inline_compute_v2",
+            "+rt_nvapi_native",
+            "+driver_background",
+            "+cache_cleanup",
+        ]),
+    ]),
     (Tab::Tools, &[
         // 2026-12-18: group configuration actions with the existing tools.
-        ("look.section.menu", &["*recommend", "*export", "*import", "*console", "+show_vars", "*restart"]),
+        ("look.section.menu", &["*recommend", "*export", "*import", "*console", "+show_vars", "*restart", "*exit"]),
         ("look.section.indicators", &["+rec_pictures"]),
     ]),
     (Tab::Memory, &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])]),
@@ -189,7 +255,10 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // shows it only where its runtime is installed.
             // 2026-12-19: DLSS Ray Reconstruction (cmac, from vodka 0.8.1's
             // Image quality section) after the DLSS rows.
-            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8", "ray_reconstruction", "+fsr_version", "neural_rendering", "neural_rendering_scale"]),
+            // 2026-12-22: DLSS 5's eight live controls after its two rows, in
+            // vodka's order (cmac, from vodka 10616aa; the AMD engine has no
+            // such rows and passes them over).
+            ("look.section.upscaler", &["upscaler", "upscaler_mode", "scaling_mode", "taa", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8", "ray_reconstruction", "reflection_test", "+fsr_version", "neural_rendering", "neural_rendering_scale", "neural_rendering_passes", "neural_rendering_style", "neural_rendering_strength", "neural_rendering_detail", "neural_rendering_local_tone", "neural_rendering_skin_detail", "neural_rendering_auto_mask", "neural_rendering_preset"]),
             // The frames rows on the Upscaling page (2026-12-09, the user: "put
             // all of the frames section in upscaling"), multi-frame generation
             // on RTX 30/40 under the frame generator with no heading of its own
@@ -199,7 +268,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // from startup and has a separate multiplier.
             // 2026-12-19: Streamline's backend shown again, under the frame
             // generator, where its folder is there (cmac's menu decides).
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+xess_fg", "+mfg_unlocker"]),
+            // 2026-12-22: which camera frame generation is given, after the generator's own rows
+            // (cmac, LARP More Better v0.8.1; Mudskipper has no such row: passed over there).
+            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+xess_fg", "+mfg_unlocker", "+fg_camera", "+sl_hudless"]),
             // AMD Anti-Lag 2 beside Reflex (2026-12-10, cmac on an AMD card; as
             // upstream LarpCity's AMD releases place it). Not shown on an NVIDIA
             // card: cmac's menu decides, as for the FSR version.
@@ -210,7 +281,15 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         Tab::Quality,
         &[
             // 2026-12-18: core quality and world controls precede experimental fields.
-            ("look.tab.quality", &["graphics_preset", "texture_detail", "+ray_tracing"]),
+            // cmac's ray tracing quality row, Off or Crisp (LARP More Better v0.8.1's `crisp`,
+            // `cmac_hle::rtguards`; added 2026-12-22). Mudskipper has no such row: passed over
+            // there, and the rows after keep their order.
+            // cmac's 16x filtering row (`CMAC_ANISO`: the one switch and the one row of it) and its
+            // hair shadows row (LARP More Better v0.8.1, GPL-3.0-or-later; added 2026-12-22).
+            // Mudskipper has no such rows: passed over there.
+            // (2026-12-22, the Beer RR merge: Beer RR's own row right after ray tracing quality, then the rest of More
+            // Better's ray tracing module in its notes' order. Ray Reconstruction's reflection test stands after its row.)
+            ("look.tab.quality", &["graphics_preset", "texture_detail", "+texture_sharpness", "+ray_tracing", "+rt_quality", "+rr_raw", "+full_reflections", "+rt_gi_ultra", "+rt_experimental", "+rt_q3_probes", "+rt_probe_atlas_32", "+rr_denoiser", "+rt_gi_ultra_hold", "+aniso16", "+hair_tile_shadows", "+yellow_cast"]),
             // vodka's world rows: draw distance, crowds and traffic, live (skuza-oss/vodka,
             // GPL-3.0-or-later, 225e47f, after larpcity/larp #2563; added 2026-12-10).
             ("look.section.world_detail", &["draw_scale", "crowd_density", "traffic_density"]),

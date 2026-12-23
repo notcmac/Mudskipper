@@ -46,6 +46,8 @@ pub(super) enum Action {
     OpenPlugins,
     OpenScripts,
     OpenSaves,
+    /// The Photo Mode pictures' folder (2026-12-22).
+    OpenPhotos,
     Backup,
     Fresh,
     Cancel,
@@ -144,6 +146,10 @@ struct Library {
     newest: Option<SystemTime>,
     sources: Vec<Place>,
     backups: Vec<Place>,
+    /// The folder the game's Photo Mode pictures are saved to and the
+    /// pictures in it; `None` on the AMD engine, which saves none
+    /// (2026-12-22, vodka 0baee1c).
+    photos: Option<(PathBuf, usize)>,
     folders: Vec<Folder>,
     native: bool,
     /// The switch that turned the loader off, where one did.
@@ -423,6 +429,19 @@ fn backups(root: &Path, engine: &str) -> Vec<Place> {
     out
 }
 
+/// The folder of CMAC's data folder its Photo Mode pictures go to (`cmac-hle`
+/// `modules/display.rs` `PHOTO_FOLDER`, as vodka names it: one changes with
+/// the other).
+const PHOTO_FOLDER: &str = "screenshots";
+
+/// The Photo Mode pictures' folder under `data` and the PNG files in it
+/// (2026-12-22). Read only; the folder need not be there yet.
+fn photos_of(data: &Path) -> (PathBuf, usize) {
+    let dir = data.join(PHOTO_FOLDER);
+    let pictures = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))).count();
+    (dir, pictures)
+}
+
 pub(super) fn refresh(c: &Choices) {
     let (Ok(root), Some(config)) = (home(), config()) else {
         return;
@@ -450,6 +469,7 @@ pub(super) fn refresh(c: &Choices) {
     LIB.set(Library {
         sources: sources(&root, &data, cmac_plays, c),
         backups: backups(&root, engine),
+        photos: cmac_plays.then(|| photos_of(&data)),
         data,
         slots,
         newest,
@@ -560,6 +580,15 @@ fn date(time: Option<SystemTime>) -> String {
     time.map(local_stamp).unwrap_or_default()
 }
 
+/// [`date`] as a sentence has it, to the minute: "2026-12-18 05:46".
+fn when(time: Option<SystemTime>) -> String {
+    let stamp = date(time);
+    match (stamp.get(..10), stamp.get(11..13), stamp.get(14..16)) {
+        (Some(day), Some(hour), Some(minute)) => format!("{day} {hour}:{minute}"),
+        _ => stamp.clone(),
+    }
+}
+
 pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let mods = s.page == Page::Mods;
     let [x, y, w, h] = ui.page_header(
@@ -576,20 +605,12 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
 }
 
 fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) {
+    // (Banners since 2026-12-22, `kit::Ui::notice`: text of any length wraps.)
     if !idle {
-        ui.banner([x, *at, w, 44], Tone::Busy);
-        ui.c.text(t("launcher.mods.busy"), [x + 18, *at, w - 36, 44], 14, 600, kit::INK, LINE);
-        *at += 56;
+        *at += ui.notice([x, *at, w], Tone::Busy, "", t("launcher.mods.busy")) + 12;
     }
     if !l.warnings.is_empty() {
-        let lines = l.warnings.join("\n");
-        let text_h = ui.c.text_height(&lines, w - 66, 13, 400);
-        let hh = 50 + text_h;
-        ui.banner([x, *at, w, hh], Tone::Warn);
-        ui.icon(Icon::Warning, [x + 16, *at + 12, 20, 22], 14, kit::AMBER);
-        ui.c.text(t("launcher.mods.check"), [x + 44, *at + 12, w - 66, 22], 14, 600, kit::INK, LINE);
-        ui.c.text(&lines, [x + 44, *at + 38, w - 66, text_h], 13, 400, kit::SUBTEXT, DT_WORDBREAK);
-        *at += hh + 14;
+        *at += ui.notice([x, *at, w], Tone::Warn, t("launcher.mods.check"), &l.warnings.join("\n")) + 14;
     }
     let forced = l.forced.map(|s| mudskipper_core::i18n::format("launcher.mods.forced", &[&s]));
     let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(
@@ -825,6 +846,18 @@ fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State,
             .collect();
         group(ui, x, at, w, rows);
     }
+    // The game's Photo Mode pictures (2026-12-22, vodka 0baee1c): where CMAC
+    // saves them and the way in, so the player finds them. Not on the AMD
+    // engine, which saves none.
+    if let Some((dir, pictures)) = &l.photos {
+        heading(ui, x, at, w, t("launcher.saves.photos"), t("launcher.saves.photos_note"));
+        let dir = dir.display().to_string();
+        let count = mudskipper_core::i18n::format("launcher.saves.photos_count", &[pictures]);
+        group(ui, x, at, w, vec![(
+            Row::new(t("launcher.saves.photos_folder")).text(&count).note(&dir),
+            Ctl::Buttons(vec![(Button::secondary(t("launcher.runtimes.open_folder")).icon(Icon::Folder), Action::OpenPhotos)]),
+        )]);
+    }
 }
 
 // Reject junctions and symlinks before following a tree. A partial copy
@@ -915,7 +948,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     let open = |folder: PathBuf| -> Result<()> {
         fs::create_dir_all(&folder)?;
         if !open_folder(window, &folder) {
-            say(window, &folder.display().to_string())
+            ask::tell(window, folder_box(&folder))
         }
         Ok(())
     };
@@ -939,7 +972,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Browse => {
             if let Some(dir) = pick_folder(window, t("launcher.mods.extra")) {
                 anyhow::ensure!(extra_ok(Path::new(&dir)), "{}", t("launcher.mods.extra_bad"));
-                if yes(window, &format!("{}\n\n{dir}", t("launcher.hub.trust"))) {
+                if ask::yes(window, trust_box(&dir)) {
                     fs::create_dir_all(&config)?;
                     fs::write(config.join("native-mods.txt"), dir)?;
                 }
@@ -965,15 +998,25 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::OpenPlugins => open(LIB.with_borrow(|l| l.vise.plugins_dir.clone()))?,
         Action::OpenScripts => open(LIB.with_borrow(|l| l.vise.scripts_dir.clone()))?,
         Action::OpenSaves => open(data)?,
+        // (Made where it is not there yet: `open` does, so the button shows
+        // the folder before the first picture too.)
+        Action::OpenPhotos => {
+            if let Some(dir) = LIB.with_borrow(|l| l.photos.as_ref().map(|(dir, _)| dir.clone())) {
+                open(dir)?
+            }
+        }
         Action::OpenBackup(i) => {
             if let Some(p) = LIB.with_borrow(|l| l.backups.get(i).map(|b| b.path.clone())) {
                 open(p)?
             }
         }
-        // (Said in the status bar, not a box: 2026-12-19, the owner's "remove the done screen".)
-        Action::Backup => status(window, &mudskipper_core::i18n::format("launcher.saves.backed_up", &[&manual(&root, engine, &data)?.display()])),
+        // (Said for a few seconds, not in a box: 2026-12-19, the owner's "remove the done screen".)
+        Action::Backup => {
+            let made = manual(&root, engine, &data)?;
+            ask::toast(window, Tone::Good, &tf("launcher.saves.backed_up", &[&made.file_name().unwrap_or(made.as_os_str()).to_string_lossy()]));
+        }
         Action::Fresh => {
-            if yes(window, t("launcher.fresh_game.short")) {
+            if ask::yes(window, fresh_box()) {
                 if !backup::saves_of(&data).is_empty() {
                     manual(&root, engine, &data)?;
                 }
@@ -991,16 +1034,16 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Restore(_) | Action::Import(_) | Action::Pick => {
             let (src, question) = match a {
-                Action::Restore(i) => (LIB.with_borrow(|l| l.backups.get(i).map(|b| b.path.clone())), t("launcher.saves.ask_restore").to_owned()),
+                Action::Restore(i) => (LIB.with_borrow(|l| l.backups.get(i).map(|b| b.path.clone())), restore_box()),
                 Action::Import(i) => {
-                    let Some((path, text)) = LIB.with_borrow(|l| l.sources.get(i).map(|p| (p.path.clone(), import_question(l, p)))) else { return Ok(()) };
-                    (Some(path), text)
+                    let Some((path, asked)) = LIB.with_borrow(|l| l.sources.get(i).map(|p| (p.path.clone(), import_box(l, p)))) else { return Ok(()) };
+                    (Some(path), asked)
                 }
                 _ => {
                     let Some(path) = pick_folder(window, t("launcher.pick.save_title")).map(PathBuf::from) else { return Ok(()) };
                     let (slots, newest) = place_of(&path);
-                    let text = LIB.with_borrow(|l| import_question(l, &Place { path: path.clone(), slots, newest, ..Place::default() }));
-                    (Some(path), text)
+                    let asked = LIB.with_borrow(|l| import_box(l, &Place { path: path.clone(), slots, newest, ..Place::default() }));
+                    (Some(path), asked)
                 }
             };
             let Some(src) = src else { return Ok(()) };
@@ -1009,7 +1052,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 checked_tree(p)?;
                 anyhow::ensure!(fs::read_dir(p)?.next().is_some(), "{}", t("launcher.hub.empty"));
             }
-            if yes(window, &question) {
+            if ask::yes(window, question) {
                 // Your current saves are backed up first; the move-aside and
                 // rollback of `launcher::start` do the rest at the next Play.
                 if !backup::saves_of(&data).is_empty() {
@@ -1028,12 +1071,39 @@ fn perform(window: HWND, a: Action) -> Result<()> {
 
 /// Vodka's "Import saves?" sheet as one question: where from, its slots and
 /// newest save, the warning where it is older than yours, the backup first.
-fn import_question(l: &Library, p: &Place) -> String {
-    let mut text = format!("{}\n\n{}\n{} · {}", t("launcher.saves.ask_import"), p.path.display(), slots_text(p.slots), mudskipper_core::i18n::format("launcher.saves.newest", &[&date(p.newest)]));
-    if p.newest.is_some() && p.newest < l.newest {
-        text = format!("{text}\n\n{}", mudskipper_core::i18n::format("launcher.saves.ask_older", &[&date(l.newest)]));
-    }
-    format!("{text}\n\n{}", t("launcher.saves.ask_backup"))
+fn import_box(l: &Library, p: &Place) -> ask::Popup {
+    let popup = ask::Popup::question(t("launcher.saves.ask_import"));
+    let popup = if p.newest.is_some() && p.newest < l.newest { popup.text(tf("launcher.saves.ask_older", &[&when(l.newest)])) } else { popup };
+    popup
+        .line(slots_text(p.slots), tf("launcher.saves.newest", &[&when(p.newest)]))
+        .place(p.path.display().to_string())
+        .note(t("launcher.saves.ask_backup"))
+        .yes(t("launcher.saves.import_head"))
+        .cancel(t("launcher.pop.cancel"))
+}
+
+/// [`import_box`] for the sample's other installs ([`sample`] 1): one with
+/// older saves than the player's, and one with newer.
+#[cfg(test)]
+pub(super) fn import_boxes() -> Vec<ask::Popup> {
+    sample(1);
+    let boxes = LIB.with_borrow(|l| l.sources.iter().map(|p| import_box(l, p)).collect());
+    sample(0);
+    boxes
+}
+
+/// Mods run code: only from a folder the player trusts.
+pub(super) fn trust_box(dir: &str) -> ask::Popup {
+    ask::Popup::warning(t("launcher.pop.trust.title")).text(t("launcher.hub.trust")).place(dir).yes(t("launcher.pop.trust.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// A new story at the next Play: the saves are moved aside, never deleted.
+pub(super) fn fresh_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.fresh.title")).text(t("launcher.fresh_game.short")).yes(t("launcher.saves.fresh")).cancel(t("launcher.pop.cancel"))
+}
+
+pub(super) fn restore_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.pop.restore.title")).icon(Icon::Clock).text(t("launcher.pop.restore.text")).yes(t("launcher.saves.restore")).cancel(t("launcher.pop.cancel"))
 }
 
 pub(super) fn act(window: HWND, a: Action) {
@@ -1041,7 +1111,8 @@ pub(super) fn act(window: HWND, a: Action) {
         return;
     }
     if let Err(e) = perform(window, a) {
-        say(window, &format!("{e:#}"));
+        let mods = matches!(a, Action::Native | Action::Toggle(..) | Action::OpenMods(_) | Action::Browse | Action::Clear | Action::Vise | Action::Plugin(_) | Action::Script(_) | Action::OpenPlugins | Action::OpenScripts);
+        ask::tell(window, ask::failed(t(if mods { "launcher.pop.failed.mods" } else { "launcher.pop.failed.saves" }), &e));
     }
     refresh(&chosen(window));
     again(window);
@@ -1108,6 +1179,7 @@ pub(super) fn sample(n: u32) {
                 Place { label: "2026-12-17 21-04-11".into(), path: PathBuf::new(), slots: 3, newest: day(9), reason: "launcher.saves.reason.manual" },
                 Place { label: "2026-12-16 18-30-02".into(), path: PathBuf::new(), slots: 3, newest: day(8), reason: "launcher.saves.reason.play" },
             ],
+            photos: Some((at(r"mudskipper\cmac\data").join(PHOTO_FOLDER), 12)),
             forced: None,
         }
     };
@@ -1131,6 +1203,22 @@ mod tests {
         let copy = manual(root, "test", root).unwrap();
         assert_eq!(fs::read(copy.join("a/saves/slot")).unwrap(), b"one");
         assert!(copy.join("complete").is_file());
+    }
+
+    #[test]
+    fn photo_mode_pictures_are_found_in_the_data_folders_screenshots() {
+        let root = temp();
+        let data = root.path();
+        // Before the first picture: the folder is named, not made, and holds none.
+        assert_eq!(photos_of(data), (data.join("screenshots"), 0));
+        assert!(!data.join("screenshots").exists());
+        fs::create_dir_all(data.join("screenshots")).unwrap();
+        fs::write(data.join("screenshots/photo-1-2-0.png"), b"one").unwrap();
+        fs::write(data.join("screenshots/photo-3-2-1.PNG"), b"two").unwrap();
+        fs::write(data.join("screenshots/notes.txt"), b"no picture").unwrap();
+        assert_eq!(photos_of(data), (data.join("screenshots"), 2));
+        // A folder of pictures is no save: backups and a fresh game leave it.
+        assert!(backup::saves_of(data).is_empty());
     }
 
     /// A 64-bit DLL's first bytes.

@@ -1,0 +1,725 @@
+//! The Benchmark page's work (`window\page_benchmark.rs`): the game is started
+//! once with the settings as they are and once for each set of changes to
+//! them, measured with a warm-up and so many runs, and every result is kept
+//! and can be compared.
+//!
+//! After vodka v0.9.0's benchmark page (skuza-oss/vodka, GPL-3.0-or-later,
+//! `launcher/src-tauri/src/benchmark.rs`): the warm-up, the repeats, the
+//! current settings first and up to three variants of them, the uncapped
+//! frame rate, a folder for each result with what it was made with, a failed
+//! run that ends the series, only results made the same way compared, and
+//! mods kept out. Written anew, with these differences:
+//! - it measures without any download: the CMAC Engine's own measuring
+//!   (`cmac-gpu` `overlay/bench.rs`), at the place the player goes to. vodka's
+//!   scene tool, which flies a fixed track by itself, is an extra the player
+//!   may add with a press ([`tool`]);
+//! - frame generation stays as it is set. What the game itself drew is the
+//!   result, and the rate shown with frame generation stands beside it as a
+//!   figure of its own.
+//!
+//! A run's changes go to the engine for that start alone, as launch overrides
+//! typed for it: no setting of the player's is written.
+//!
+//! 2026-12-22.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use mudskipper_core::i18n::{format as tf, text as t};
+use windows_sys::Win32::Foundation::HWND;
+
+use super::choices::{Choices, OUTPUTS};
+use super::recommend::with_typed;
+use super::{BUSY, Job};
+
+pub(super) mod tool;
+
+/// The most variants beside the settings as they are, and the most results
+/// compared at once.
+pub(super) const VARIANTS: usize = 3;
+pub(super) const COMPARED: usize = 4;
+pub(super) const REPEATS: [u32; 3] = [1, 3, 5];
+/// How long a run of the timed test is (s), and its warm-up.
+pub(super) const SECONDS: [u32; 3] = [30, 60, 120];
+const WARM_S: u32 = 30;
+/// The game stands this long after its last run, so that the corner is read.
+const CLOSE_AFTER: Duration = Duration::from_secs(6);
+
+/// What a variant may change, in the order of [`Variant`]'s places.
+pub(super) const FIELDS: [&str; 6] = [
+    "launcher.output.label",
+    "launcher.row.upscaler",
+    "setting.upscaler_mode.label",
+    "launcher.framegen.label",
+    "setting.texture_detail.label",
+    "launcher.bench.profile",
+];
+const OUTPUT: usize = 0;
+const FRAME_GENERATION: usize = 3;
+const PROFILE: usize = 5;
+
+/// A variant's changes: 0 as set, else a place in [`choices`] and one.
+pub(super) type Variant = [u8; FIELDS.len()];
+
+/// What `field` may be changed to: the word shown, and the engine's switches
+/// for it (empty for the console profile, which is a choice of the launcher's).
+pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
+    let of = |name: &str, all: &[(&'static str, &str)]| all.iter().map(|(shown, value)| (*shown, format!("{name}={value}"))).collect();
+    match field {
+        OUTPUT => OUTPUTS.iter().skip(1).map(|(size, shown)| (*shown, format!("CMAC_RESOLUTION={size}"))).collect(),
+        1 => of("CMAC_UPSCALER", &[(t("launcher.value.off"), "off"), ("DLSS", "dlss"), ("FSR", "fsr"), ("XeSS", "xess")]),
+        2 => of(
+            "CMAC_UPSCALER_SCALE",
+            &[
+                (t("menu.choice.native"), "native"),
+                (t("menu.choice.ultra_quality"), "ultra quality"),
+                (t("menu.choice.quality"), "quality"),
+                (t("menu.choice.balanced"), "balanced"),
+                (t("menu.choice.performance"), "performance"),
+                (t("menu.choice.ultra_performance"), "ultra performance"),
+            ],
+        ),
+        // (Intel's own frame generation would stand in its place.)
+        FRAME_GENERATION => of("CMAC_XESS_FG=0;CMAC_FRAME_GENERATION", &[(t("launcher.value.off"), "off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")]),
+        4 => of("CMAC_TEXTURE_DETAIL", &[(t("launcher.value.full"), "full"), ("-1", "1 level down"), ("-2", "2 levels down")]),
+        _ => vec![("Series X", String::new()), ("Series S", String::new())],
+    }
+}
+
+/// How it is measured: at the player's place, or along a track of the scene
+/// tool's ([`tool::TRACKS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum How {
+    Here,
+    Track(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Plan {
+    pub(super) how: How,
+    pub(super) repeats: u32,
+    pub(super) seconds: u32,
+    pub(super) warm: bool,
+    pub(super) uncapped: bool,
+    pub(super) variants: Vec<Variant>,
+}
+
+/// The switches `extra` with those of `switches` (`;` between) in place of
+/// any typed before.
+fn with_switches(extra: &str, switches: &str) -> String {
+    switches.split(';').filter_map(|part| part.split_once('=')).fold(extra.to_owned(), |extra, (name, value)| with_typed(&extra, name, Some(value)))
+}
+
+/// The choices `c` for one start with the changes of `variant`.
+fn applied(c: &Choices, variant: &Variant, uncapped: bool) -> Choices {
+    let mut c = c.clone();
+    // (A benchmark starts no new game and imports no save.)
+    (c.fresh_game, c.import_save) = (false, false);
+    // (Nor varied weather, on by default since 2026-12-22: each run would be measured in another weather.)
+    c.extra = with_switches(&c.extra, "CMAC_VARIED_WEATHER=off");
+    if uncapped {
+        c.extra = with_switches(&c.extra, "CMAC_FRAME_RATE=uncapped;CMAC_VSYNC=0");
+    }
+    for (field, &picked) in variant.iter().enumerate() {
+        let Some(at) = usize::from(picked).checked_sub(1) else { continue };
+        if field == PROFILE {
+            c.series_s = at == 1;
+        } else if let Some((_, switches)) = choices(field).get(at) {
+            c.extra = with_switches(&c.extra, switches);
+        }
+    }
+    c
+}
+
+/// What a start with the choices `c` plays with, for the results: the name of
+/// each field (a catalog key) and its value, `variant`'s in place of the
+/// launcher's.
+pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, String)> {
+    let set = |field: usize| -> String {
+        match field {
+            OUTPUT => super::outputs::size(c.output_in_effect()).map_or_else(|| "3840 \u{d7} 2160".to_owned(), |(w, h)| format!("{w} \u{d7} {h}")),
+            1 if c.fsr == 0 => t("launcher.value.off").to_owned(),
+            1 => (if c.xess_sr { "XeSS" } else if c.uses_dlss() { "DLSS" } else { "FSR" }).to_owned(),
+            2 => match c.fsr {
+                0 => "\u{2013}".to_owned(),
+                1 => t("menu.choice.quality").to_owned(),
+                2 => t("menu.choice.balanced").to_owned(),
+                3 => t("menu.choice.performance").to_owned(),
+                5 => t("menu.choice.native").to_owned(),
+                6 => t("menu.choice.ultra_performance").to_owned(),
+                _ => t("menu.choice.ultra_quality").to_owned(),
+            },
+            FRAME_GENERATION if c.framegen && c.fsr != 0 => format!("{}x", c.framegen_times.clamp(2, 4)),
+            FRAME_GENERATION => t("launcher.value.off").to_owned(),
+            4 => t("launcher.bench.as_set").to_owned(),
+            _ => (if c.series_s { "Series S" } else { "Series X" }).to_owned(),
+        }
+    };
+    FIELDS
+        .iter()
+        .enumerate()
+        .map(|(field, name)| {
+            let picked = usize::from(variant[field]).checked_sub(1).and_then(|at| choices(field).get(at).map(|(shown, _)| (*shown).to_owned()));
+            (*name, picked.unwrap_or_else(|| set(field)))
+        })
+        .collect()
+}
+
+// ---- results -------------------------------------------------------------
+
+/// The figures of one run; `run` 0 is the warm-up, which counts for nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Figures {
+    pub(super) run: u32,
+    /// The rate of the frames the game drew: the result.
+    pub(super) fps: f64,
+    /// The slowest hundredth's rate; 0 where it was not measured.
+    pub(super) low: f64,
+    pub(super) p95: f64,
+    pub(super) p99: f64,
+    /// The rate shown with frame generation; 0 where it was not measured.
+    pub(super) shown: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Status {
+    /// Begun, and never ended: the launcher was closed meanwhile.
+    #[default]
+    Broken,
+    Complete,
+    /// The player stopped it, or closed the game before it was over.
+    Stopped,
+    /// The scene tool says something disturbed it.
+    Disturbed,
+    Failed,
+}
+
+impl Status {
+    const ALL: [(Status, &'static str); 5] = [
+        (Status::Broken, "broken"),
+        (Status::Complete, "complete"),
+        (Status::Stopped, "stopped"),
+        (Status::Disturbed, "disturbed"),
+        (Status::Failed, "failed"),
+    ];
+
+    fn word(self) -> &'static str {
+        Status::ALL.iter().find(|(s, _)| *s == self).map_or("broken", |(_, w)| w)
+    }
+
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Status::Broken | Status::Stopped => t("launcher.bench.status.stopped"),
+            Status::Complete => t("launcher.bench.status.complete"),
+            Status::Disturbed => t("launcher.bench.status.disturbed"),
+            Status::Failed => t("launcher.bench.status.failed"),
+        }
+    }
+}
+
+/// A result: one set of settings, measured.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Entry {
+    /// Its folder's name.
+    pub(super) id: String,
+    /// The series it is of, and its place in it (0: the settings as they were).
+    pub(super) series: String,
+    pub(super) variant: usize,
+    /// When it began, as this PC's clock said.
+    pub(super) when: String,
+    /// `here <seconds>`, or the track.
+    pub(super) how: String,
+    /// Which file the track was (its SHA-256, as the tool says), if any.
+    pub(super) track: String,
+    pub(super) status: Status,
+    pub(super) note: String,
+    pub(super) version: String,
+    pub(super) card: String,
+    /// What the game says it ran with.
+    pub(super) picture: String,
+    pub(super) settings: Vec<(String, String)>,
+    pub(super) runs: Vec<Figures>,
+}
+
+impl Entry {
+    /// The mean of its runs, the warm-up left out.
+    pub(super) fn mean(&self) -> Option<Figures> {
+        let runs: Vec<&Figures> = self.runs.iter().filter(|f| f.run > 0).collect();
+        let n = runs.len() as f64;
+        let mean = |of: fn(&Figures) -> f64| runs.iter().map(|f| of(f)).sum::<f64>() / n;
+        (!runs.is_empty()).then(|| Figures { run: runs.len() as u32, fps: mean(|f| f.fps), low: mean(|f| f.low), p95: mean(|f| f.p95), p99: mean(|f| f.p99), shown: mean(|f| f.shown) })
+    }
+
+    /// Whether it can stand in a comparison.
+    pub(super) fn whole(&self) -> bool {
+        self.status == Status::Complete && self.mean().is_some()
+    }
+
+    /// Whether both were measured the same way.
+    pub(super) fn like(&self, other: &Entry) -> bool {
+        self.how == other.how && self.track == other.track
+    }
+
+    /// Whether frames were generated in it.
+    pub(super) fn generated(&self) -> bool {
+        self.mean().is_some_and(|m| m.shown > m.fps * 1.02)
+    }
+
+    pub(super) fn how_text(&self) -> String {
+        match self.how.strip_prefix("here ") {
+            Some(seconds) => tf("launcher.bench.here_for", &[&seconds]),
+            None => tool::track_name(&self.how),
+        }
+    }
+
+    pub(super) fn name(&self) -> String {
+        variant_name(self.variant)
+    }
+
+    fn said(&self) -> String {
+        let one = |s: &str| s.replace(['\r', '\n'], " ");
+        let mut text = format!(
+            "series={}\nvariant={}\nwhen={}\nhow={}\ntrack={}\nstatus={}\nnote={}\nversion={}\ncard={}\npicture={}\n",
+            self.series, self.variant, self.when, self.how, self.track, self.status.word(), one(&self.note), self.version, one(&self.card), one(&self.picture)
+        );
+        for (name, value) in &self.settings {
+            text.push_str(&format!("set={name} {}\n", one(value)));
+        }
+        for f in &self.runs {
+            text.push_str(&format!("run={} {:.3} {:.3} {:.3} {:.3} {:.3}\n", f.run, f.fps, f.low, f.p95, f.p99, f.shown));
+        }
+        text
+    }
+
+    fn read(id: &str, text: &str) -> Entry {
+        let mut e = Entry { id: id.to_owned(), ..Entry::default() };
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let value = value.to_owned();
+            match key {
+                "series" => e.series = value,
+                "variant" => e.variant = value.parse().unwrap_or(0),
+                "when" => e.when = value,
+                "how" => e.how = value,
+                "track" => e.track = value,
+                "status" => e.status = Status::ALL.iter().find(|(_, w)| *w == value).map_or(Status::Broken, |(s, _)| *s),
+                "note" => e.note = value,
+                "version" => e.version = value,
+                "card" => e.card = value,
+                "picture" => e.picture = value,
+                "set" => e.settings.extend(value.split_once(' ').map(|(n, v)| (n.to_owned(), v.to_owned()))),
+                "run" => e.runs.extend(figures_of(&value)),
+                _ => {}
+            }
+        }
+        e
+    }
+}
+
+pub(super) fn variant_name(variant: usize) -> String {
+    if variant == 0 { t("launcher.bench.current").to_owned() } else { tf("launcher.bench.variant", &[&variant]) }
+}
+
+/// `<run> <fps> <low> <p95> <p99> <shown>`, as the engine and [`Entry::said`]
+/// write a run.
+fn figures_of(text: &str) -> Option<Figures> {
+    let mut parts = text.split_whitespace();
+    let run = parts.next()?.parse().ok()?;
+    let mut next = || parts.next()?.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    Some(Figures { run, fps: next()?, low: next()?, p95: next()?, p99: next()?, shown: next()? })
+}
+
+/// Where the results are kept, one folder each.
+pub(super) fn folder() -> Result<PathBuf> {
+    Ok(super::home()?.join("benchmarks"))
+}
+
+/// The folder of the result `id`: only ever one of ours, by its name.
+fn folder_of(id: &str) -> Result<PathBuf> {
+    ensure!(id.starts_with("run-") && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')), "not a benchmark result: {id}");
+    let dir = folder()?.join(id);
+    ensure!(dir.join(ENTRY).is_file(), "the result is not there any more: {}", dir.display());
+    Ok(dir)
+}
+
+const ENTRY: &str = "result.txt";
+const MEASURED: &str = "measured.txt";
+
+static HISTORY: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
+
+fn history_now() -> MutexGuard<'static, Option<Vec<Entry>>> {
+    HISTORY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The results, the newest first, as last looked at.
+pub(super) fn history() -> Vec<Entry> {
+    history_now().clone().unwrap_or_default()
+}
+
+fn read_all(root: &Path) -> Vec<Entry> {
+    let mut all: Vec<Entry> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().into_string().ok().filter(|n| n.starts_with("run-"))?;
+            let text = std::fs::read_to_string(e.path().join(ENTRY)).ok()?;
+            Some(Entry::read(&id, &text))
+        })
+        .collect();
+    all.sort_by(|a, b| b.id.cmp(&a.id));
+    all
+}
+
+/// Reads the results again, on a thread of its own; the window paints after.
+pub(super) fn look(window: HWND) {
+    let target = window as usize;
+    std::thread::spawn(move || {
+        tool::look();
+        let all = folder().map(|f| read_all(&f)).unwrap_or_default();
+        *history_now() = Some(all);
+        refresh(target);
+    });
+}
+
+fn refresh(window: usize) {
+    // SAFETY: a message to our window (gone: not delivered).
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(window as HWND, super::window::REFRESH, 0, 0) };
+}
+
+/// Takes the result `id` away, with its folder.
+pub(super) fn delete(id: &str) -> Result<()> {
+    let dir = folder_of(id)?;
+    std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    if let Some(all) = history_now().as_mut() {
+        all.retain(|e| e.id != id);
+    }
+    Ok(())
+}
+
+pub(super) fn place_of(id: &str) -> Option<PathBuf> {
+    folder_of(id).ok()
+}
+
+// ---- a series ------------------------------------------------------------
+
+/// What a series does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Starting,
+    /// The game is up and waits for `]`.
+    Ready,
+    Shaders,
+    /// A run, 0 the warm-up.
+    Run(u32),
+    Closing,
+    /// The scene tool flies.
+    Flying(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Now {
+    pub(super) variant: usize,
+    pub(super) of: usize,
+    pub(super) repeats: u32,
+    pub(super) step: Step,
+}
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static STOP: AtomicBool = AtomicBool::new(false);
+static NOW: Mutex<Option<Now>> = Mutex::new(None);
+/// Why the last series did not go through.
+static SAID: Mutex<Option<String>> = Mutex::new(None);
+
+pub(super) fn running() -> Option<Now> {
+    if !RUNNING.load(Ordering::Acquire) {
+        return None;
+    }
+    *NOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn said() -> Option<String> {
+    SAID.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(super) fn stopping() -> bool {
+    STOP.load(Ordering::Acquire)
+}
+
+fn now(window: usize, to: Now) {
+    let mut held = NOW.lock().unwrap_or_else(|e| e.into_inner());
+    if *held != Some(to) {
+        *held = Some(to);
+        drop(held);
+        refresh(window);
+    }
+}
+
+/// Stops the series: the game that runs for it is asked to close (or its
+/// start called off), and no other is started.
+pub(super) fn stop() {
+    if RUNNING.load(Ordering::Acquire) {
+        STOP.store(true, Ordering::Release);
+    }
+}
+
+/// Starts the series `plan` with the choices `c`. False where one runs, or
+/// the game or another job does.
+pub(super) fn start(window: HWND, c: Choices, plan: Plan) -> bool {
+    if BUSY.load(Ordering::Acquire) || RUNNING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    STOP.store(false, Ordering::Release);
+    *SAID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let of = plan.variants.len() + 1;
+    now(window as usize, Now { variant: 0, of, repeats: plan.repeats, step: Step::Starting });
+    let target = window as usize;
+    std::thread::spawn(move || {
+        if let Err(e) = series(target, &c, &plan) {
+            tracing::warn!("benchmark: {e:#}");
+            *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
+        }
+        RUNNING.store(false, Ordering::Release);
+        *NOW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        look(target as HWND);
+    });
+    true
+}
+
+fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
+    let root = folder()?;
+    std::fs::create_dir_all(&root).with_context(|| format!("making {}", root.display()))?;
+    let stamp = super::local_stamp(std::time::SystemTime::now());
+    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+    let all: Vec<Variant> = std::iter::once(Variant::default()).chain(plan.variants.iter().copied()).collect();
+    let of = all.len();
+    for (n, variant) in all.iter().enumerate() {
+        if stopping() {
+            break;
+        }
+        now(window, Now { variant: n, of, repeats: plan.repeats, step: Step::Starting });
+        let id = format!("run-{stamp}-{n}");
+        let dir = root.join(&id);
+        std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        let mut entry = Entry {
+            id,
+            series: stamp.clone(),
+            variant: n,
+            when: words(&super::local_stamp(std::time::SystemTime::now())),
+            how: match plan.how {
+                How::Here => format!("here {}", plan.seconds),
+                How::Track(at) => tool::TRACKS[at.min(tool::TRACKS.len() - 1)].to_owned(),
+            },
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            card: card.clone(),
+            settings: settings(c, variant).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+            ..Entry::default()
+        };
+        write(&dir, &entry)?;
+        let choices = applied(c, variant, plan.uncapped);
+        let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
+        let went = match plan.how {
+            How::Here => here(window, choices, plan, &dir, &mut entry, &say),
+            How::Track(at) => tool::fly(&choices, at, plan, &dir, &mut entry, &say),
+        };
+        if let Err(e) = &went {
+            entry.status = Status::Failed;
+            entry.note = format!("{e:#}");
+        } else if stopping() && entry.status != Status::Complete {
+            entry.status = Status::Stopped;
+        }
+        write(&dir, &entry)?;
+        look(window as HWND);
+        went?;
+        // (vodka's: a result that is not whole ends the series.)
+        if entry.status != Status::Complete {
+            if !stopping() {
+                bail!("{}", if entry.note.is_empty() { t("launcher.bench.ended_early").to_owned() } else { entry.note });
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// `2026-12-22_22-05-10` as it is read: `2026-12-22 22:05`.
+fn words(stamp: &str) -> String {
+    match stamp.split_once('_') {
+        Some((day, time)) => format!("{day} {}", time.get(..5).unwrap_or(time).replace('-', ":")),
+        None => stamp.to_owned(),
+    }
+}
+
+fn write(dir: &Path, entry: &Entry) -> Result<()> {
+    let to = dir.join(ENTRY);
+    std::fs::write(&to, entry.said()).with_context(|| format!("writing {}", to.display()))
+}
+
+/// Waits while `on` says so; false where the series is stopped first.
+fn wait_while(on: impl Fn() -> bool, most: Duration) -> bool {
+    let until = Instant::now() + most;
+    while on() {
+        if stopping() || Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
+/// The timed test at the player's place: the game is started as Play starts
+/// it, without mods, and measures itself; its file is read until it is over,
+/// and the game is then asked to close.
+fn here(window: usize, mut c: Choices, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
+    let out = dir.join(MEASURED);
+    let warm = if plan.warm { WARM_S } else { 0 };
+    c.extra = with_switches(&c.extra, &format!("CMAC_NO_MODS=1;CMAC_BENCH={warm},{},{}", plan.repeats, plan.seconds));
+    c.extra = with_typed(&c.extra, "CMAC_BENCH_OUT", Some(&out.to_string_lossy()));
+    // (The run before may still be closing, and the window has its end to show.)
+    if !wait_while(|| BUSY.load(Ordering::Acquire), Duration::from_secs(60)) {
+        ensure!(stopping(), "the game before has not closed");
+        return Ok(());
+    }
+    if entry.variant > 0 {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    super::start(window as HWND, vec![Job::Play], c);
+    let (mut asked, mut over) = (false, None::<Instant>);
+    while BUSY.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(250));
+        let (step, done) = read_measured(&out, entry);
+        if done {
+            over.get_or_insert_with(Instant::now);
+        } else {
+            over = None;
+        }
+        say(if asked { Step::Closing } else { step.unwrap_or(Step::Starting) });
+        if !asked && (stopping() || over.is_some_and(|at| at.elapsed() >= CLOSE_AFTER)) {
+            asked = super::stop::request();
+            if !asked && stopping() {
+                // (Not up yet: its preparing is called off, as Cancel does.)
+                super::cancel();
+                asked = true;
+            }
+        }
+    }
+    let (_, done) = read_measured(&out, entry);
+    entry.status = if done && entry.mean().is_some() { Status::Complete } else { Status::Stopped };
+    Ok(())
+}
+
+/// What the engine's file says: what it does now, and whether it is over; the
+/// runs and the picture go to `entry`.
+fn read_measured(out: &Path, entry: &mut Entry) -> (Option<Step>, bool) {
+    let Ok(text) = std::fs::read_to_string(out) else { return (None, false) };
+    let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or("").trim();
+    entry.runs = text.lines().filter_map(|l| figures_of(l.strip_prefix("run=")?)).collect();
+    let picture: Vec<&str> = ["size", "upscaler", "generation"].into_iter().map(value).filter(|v| !v.is_empty()).collect();
+    entry.picture = picture.join(" \u{b7} ");
+    let state = value("state");
+    let step = match state {
+        "ready" | "stopped" => Some(Step::Ready),
+        "waiting" => Some(Step::Shaders),
+        "done" => Some(Step::Closing),
+        _ => state.strip_prefix("run ").and_then(|n| n.parse().ok()).map(Step::Run),
+    };
+    (step, state == "done")
+}
+
+/// The comparison as text, for the clipboard.
+pub(super) fn as_text(all: &[Entry]) -> String {
+    let mut text = format!("Mudskipper {}\n", t("launcher.bench.report"));
+    for e in all {
+        let Some(m) = e.mean() else { continue };
+        text.push_str(&format!("\n{}: {}, {}, Mudskipper {}\n", e.name(), e.when, e.how_text(), e.version));
+        text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.drawn"), m.fps));
+        if m.low > 0.0 {
+            text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.low"), m.low));
+        }
+        text.push_str(&format!("  p95: {:.2} ms, p99: {:.2} ms\n", m.p95, m.p99));
+        if e.generated() {
+            text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.shown"), m.shown));
+        }
+        for (name, value) in &e.settings {
+            text.push_str(&format!("  {}: {value}\n", label(name)));
+        }
+        if !e.card.is_empty() {
+            text.push_str(&format!("  {}\n", e.card));
+        }
+    }
+    text.push_str(&format!("\n{}\n", t("launcher.bench.shown_note")));
+    text
+}
+
+/// The name of a setting kept in a result.
+pub(super) fn label(name: &str) -> &'static str {
+    FIELDS.iter().find(|f| **f == name).map_or("", |f| t(f))
+}
+
+#[cfg(test)]
+pub(super) fn sample() -> Vec<Entry> {
+    let c = Choices::default();
+    // (As the file keeps them: three places.)
+    let kept = |v: f64| (v * 1000.0).round() / 1000.0;
+    let entry = |n: usize, fps: f64, shown: f64| Entry {
+        id: format!("run-2026-12-22_22-00-00-{n}"),
+        series: "2026-12-22_22-00-00".into(),
+        variant: n,
+        when: words("2026-12-22_22-00-00"),
+        how: "here 60".into(),
+        status: Status::Complete,
+        version: "2.1.3".into(),
+        card: "NVIDIA GeForce RTX 5070 Ti".into(),
+        picture: "2560x1440 \u{b7} DLSS \u{b7} DLSS 2x".into(),
+        settings: settings(&c, &[0, n as u8, 0, 0, 0, 0]).into_iter().map(|(a, b)| (a.to_owned(), b)).collect(),
+        runs: (0..4).map(|run| Figures { run, fps: fps + f64::from(run), low: kept(fps * 0.7), p95: kept(1200.0 / fps), p99: kept(1500.0 / fps), shown }).collect(),
+        ..Entry::default()
+    };
+    vec![entry(1, 104.0, 104.0), entry(0, 88.0, 171.0), Entry { status: Status::Stopped, runs: Vec::new(), ..entry(2, 1.0, 1.0) }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_is_read_as_it_was_written() {
+        for e in sample() {
+            assert_eq!(Entry::read(&e.id, &e.said()), e);
+        }
+        // Nothing in a note makes a line of its own.
+        let e = Entry { id: "run-1".into(), note: "a\nstatus=complete".into(), ..Entry::default() };
+        assert_eq!(Entry::read("run-1", &e.said()).status, Status::Broken);
+    }
+
+    #[test]
+    fn the_warm_up_counts_for_nothing_and_generated_frames_are_not_the_result() {
+        let e = &sample()[1];
+        let m = e.mean().unwrap();
+        assert_eq!((m.run, m.fps), (3, 90.0));
+        assert!(e.generated() && m.shown == 171.0);
+        assert!(!sample()[0].generated());
+        assert!(!sample()[2].whole());
+    }
+
+    #[test]
+    fn a_variant_changes_only_what_it_names_and_for_its_start_alone() {
+        let c = Choices { extra: "CMAC_REFLEX=on; CMAC_RESOLUTION=1280x720".into(), ..Choices::default() };
+        let same = applied(&c, &Variant::default(), false);
+        assert_eq!((same.extra, same.series_s), (with_switches(&c.extra, "CMAC_VARIED_WEATHER=off"), c.series_s));
+        let changed = applied(&c, &[2, 0, 3, 1, 0, 2], true);
+        for part in ["CMAC_REFLEX=on", "CMAC_RESOLUTION=2560x1440", "CMAC_UPSCALER_SCALE=quality", "CMAC_FRAME_GENERATION=off", "CMAC_XESS_FG=0", "CMAC_FRAME_RATE=uncapped"] {
+            assert_eq!(changed.extra.matches(part).count(), 1, "{part} in {}", changed.extra);
+        }
+        assert!(!changed.extra.contains("1280x720") && changed.series_s);
+    }
+
+    #[test]
+    fn only_our_own_folders_are_ever_named() {
+        for bad in ["", "run-..\\x", "run-a/b", "..", "logs", "run-1:2"] {
+            assert!(folder_of(bad).is_err(), "{bad}");
+        }
+    }
+}

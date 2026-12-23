@@ -226,6 +226,7 @@ fn count(queue: usize, at: usize) {
 
 /// A submission is prepared for host queue `queue` (diagnostics).
 pub(crate) fn submitted(queue: usize) {
+    crate::host::preludesplit::submitted(queue);
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
     #[cfg(not(feature = "diagnostics"))]

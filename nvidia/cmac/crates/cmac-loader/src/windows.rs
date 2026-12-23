@@ -83,6 +83,8 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     // A DLL indexes its TLS properly; only an exe assumes index 0.
     if !loaded.info.is_dll() {
         // SAFETY: just mapped, and no title code has run.
+        unsafe { crate::tls::direct::before_redirect(loaded.base(), &loaded.info, &prepared.original_hash) };
+        // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
     tracing::debug!(
@@ -697,6 +699,10 @@ impl LoadedImage {
             .stack_size(stack)
             .spawn(move || {
                 on_start();
+                // Every hook is in and no title code has run: the one moment for the
+                // direct thread-local reads (`CMAC_TLS_DIRECT`, on unless `0`).
+                // SAFETY: no thread runs title code before this thread does, below.
+                unsafe { crate::tls::direct::commit(self.base(), &self.info) };
                 #[cfg(feature = "diagnostics")]
                 crate::tls_watch::arm_this_thread();
                 for (name, dll) in &dlls {
@@ -705,6 +711,11 @@ impl LoadedImage {
                 }
                 // SAFETY: forwarded from the caller of `spawn_main`.
                 unsafe { self.run_tls_callbacks(DLL_PROCESS_ATTACH) };
+                // Only when guards were elided (`CMAC_TLS_ELIDE`): the CRT's `__dyn_tls_init`
+                // as a thread attach on this thread. Later threads get it from
+                // `threads::on_thread`.
+                // SAFETY: forwarded from the caller of `spawn_main`.
+                unsafe { crate::tls::direct::main_thread_attach(self.module, self.base(), &self.info) };
                 crate::threads::attached(self.base());
                 type Entry = unsafe extern "system" fn(*mut c_void) -> u32;
                 // SAFETY: the entry RVA came from the original image header.

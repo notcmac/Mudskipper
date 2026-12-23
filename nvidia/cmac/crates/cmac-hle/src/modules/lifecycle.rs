@@ -497,6 +497,10 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
         let mut then = then.lock().unwrap_or_else(|e| e.into_inner());
         tracing::info!("title: ending ({how})");
         if let Some(then) = then.take() {
+            // A save the suspend is still writing is waited for, before a
+            // relaunch too, also where the deadline came first (vodka v0.9.0
+            // `end_title`, GPL-3.0-or-later; 2026-12-22).
+            super::xgamesave::drain(true);
             then();
         }
         end();
@@ -581,11 +585,17 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // A setting changed in the F1 menu's last moment is written first
+    // (2026-12-22: the menu writes after a short pause, `settings::menu`).
+    crate::settings::save_at_exit();
     crate::playtime::checkpoint();
     // Release any stiff DualSense triggers and stop pad rumble before terminating.
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     cmac_gpu::pipeline::save_pipeline_cache();
+    // The whole cache to a pack the player can carry, if `CMAC_CACHE_PACK_WRITE` names a file
+    // (off unless set; `cmac_gpu::cachepack`, 2026-12-22).
+    cmac_gpu::cachepack::write_at_exit();
     cmac_gpu::dlss::nr::clean_exit(0);
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };

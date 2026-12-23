@@ -24,7 +24,7 @@
 #[allow(clippy::all)]
 mod patches;
 
-pub use patches::{HUD_MEM, PAGES_MEM, Patch, Plan, Read, Refused, plan, ui_size};
+pub use patches::{HUD_MEM, PAGES_MEM, Patch, Plan, Read, Refused, host_covers, plan, ui_size};
 
 /// What is asked of the edits.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -42,6 +42,9 @@ pub struct Options {
     pub loading_fill: bool,
     /// The title renders at the output's size, not at two thirds of it: its render pools are sized for that.
     pub native_render: bool,
+    /// The runner sizes the render-target heap, the page pool and the back buffers' pool itself, at places it
+    /// compares with the stock bytes: the edits leave those alone (vodka v0.9.0's `hosted`, 2026-12-22).
+    pub hosted: bool,
 }
 
 /// The sizes [`Options::res`] takes: 640 to 7680 wide, 360 to 4320 high, as VI-Ultrawide's options do.

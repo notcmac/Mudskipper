@@ -506,4 +506,86 @@ mod tests {
         s.advance();
         assert_eq!(s.buttons & B, B);
     }
+
+    /// A script whose clock the test sets.
+    struct Timed(std::sync::Arc<std::sync::Mutex<Scripted>>);
+
+    impl Source for Timed {
+        fn pad(&mut self, slot: usize) -> Option<PadState> {
+            self.0.lock().unwrap().pad(slot)
+        }
+        fn scripted_sticks(&self) -> [bool; 2] {
+            self.0.lock().unwrap().scripted_sticks()
+        }
+        fn keys(&mut self) -> Vec<super::super::KeyState> {
+            self.0.lock().unwrap().keys()
+        }
+        fn rumbler(&self) -> super::super::Rumbler {
+            self.0.lock().unwrap().rumbler()
+        }
+    }
+
+    /// The test rig drives the game with a script, so what a step does to what the title reads must
+    /// not change with the work on mouse, keyboard and pads (2026-12-22): every kind of step, one
+    /// poll each, read back through the calls the title makes. One reading a change, none without.
+    #[test]
+    fn a_scripts_steps_reach_the_title_exactly() {
+        use super::super::{Hub, PADS, Reading, current_reading, gamepad_state, kind, reading_release, sequence_number};
+        use crate::modules::xgameruntime::S_OK;
+
+        let _guard = super::super::mouse::test_lock();
+        let script = std::sync::Arc::new(std::sync::Mutex::new(scripted(
+            "10s press A 600000\n20s down x\n30s up A\n40s stick l -0.25 1\n50s trigger r 0.75\n\
+             60s stick r 0.5 -0.5\n60s trigger l 1\n70s up X\n70s stick l 0 0\n80s trigger r 0\n\
+             80s trigger l 0\n80s stick r 0 0\n80s press MENU 1\n",
+        )));
+        let hub = Hub::new(Box::new(Timed(script.clone())));
+        // One poll `seconds` into the script, then the title's reading of pad 0 and its number.
+        let read_at = |seconds: u64| {
+            script.lock().unwrap().started = Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+            let (mut pads, keys, held) = {
+                let mut source = super::super::lock(&hub.source);
+                let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+                (pads, source.keys(), source.scripted_sticks())
+            };
+            super::super::sticks::apply(&mut pads, held, || true);
+            let _ = hub.state().poll(&hub.devices, pads, keys, false);
+            let mut reading = std::ptr::null();
+            assert_eq!(current_reading(&hub.object, kind(0), &hub.devices[0], &mut reading), S_OK);
+            let reading = reading.cast::<Reading>();
+            let mut pad = PadState::default();
+            assert!(gamepad_state(reading, &mut pad));
+            let number = sequence_number(reading, kind(0));
+            reading_release(reading);
+            (pad, number)
+        };
+
+        let rest = PadState::default();
+        let with_x = PadState { buttons: X, ..rest };
+        let left = PadState { left_x: -0.25, left_y: 1.0, ..with_x };
+        let shooting = PadState { right_trigger: 0.75, ..left };
+        let all = PadState { right_x: 0.5, right_y: -0.5, left_trigger: 1.0, ..shooting };
+        for (number, (seconds, expected)) in [
+            (0, rest),
+            (10, PadState { buttons: A, ..rest }),
+            (20, PadState { buttons: A | X, ..rest }),
+            (30, with_x),
+            (40, left),
+            (50, shooting),
+            (60, all),
+            (70, PadState { buttons: 0, left_x: 0.0, left_y: 0.0, ..all }),
+            (80, PadState { buttons: MENU, ..rest }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(read_at(seconds), (expected, number as u64 + 1), "{seconds} s");
+            if seconds < 80 {
+                assert_eq!(read_at(seconds), (expected, number as u64 + 1), "{seconds} s, asked again");
+            }
+        }
+        // The press lets go by itself.
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(read_at(81), (rest, 10));
+    }
 }

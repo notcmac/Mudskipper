@@ -5,6 +5,8 @@
 //!   unlocking DLSS Frame Generation / MFG on RTX 20/30/40 GPUs with Streamline's frame generation.
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<cmac-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\cmac\mods` (deduplicated by filename). Set `CMAC_NO_MODS=1` to disable.
+//!   `CMAC_MODS_DIR=<folder>` is searched before them, and with `CMAC_MODS_DIR_ONLY=1` it is the
+//!   only one (the Benchmark page's runs; vodka v0.9.0's `LARP_MODS_DIR_ONLY`, 2026-12-22).
 //! - A `winmm.dll` proxy beside `cmac.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
 //!   loaded here, first, by its full path, instead of while Windows starts the process (the
 //!   log and the run summary say which `winmm.dll` was loaded and from where).
@@ -170,12 +172,22 @@ pub fn load_mods() {
     if std::env::var("CMAC_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
+    let (own, only) = folder_asked(
+        std::env::var_os("CMAC_MODS_DIR").map(PathBuf::from),
+        std::env::var("CMAC_MODS_DIR_ONLY").is_ok_and(|v| v.trim() == "1"),
+    );
+    if only {
+        tracing::info!("mods: only those of CMAC_MODS_DIR (CMAC_MODS_DIR_ONLY=1)");
+        return load_from(own.into_iter().collect());
+    }
     // 2026-12-17. Only Play supplies a menu folder, never preparation.
     #[cfg(windows)]
     if let Some(folder) = std::env::var_os("CMAC_VISE_DIR") {
         vise::start(Path::new(&folder));
+        // (2026-12-22: varied weather leaves a weather picked in a mod's menu alone; so below.)
+        cmac_hle::weather::varied::mods_are_in();
     }
-    let mut dirs = Vec::new();
+    let mut dirs: Vec<PathBuf> = own.into_iter().collect();
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
     if let Ok(exe) = std::env::current_exe()
         && let Some(bin_dir) = exe.parent() {
@@ -200,6 +212,20 @@ pub fn load_mods() {
         }
     }
 
+    load_from(dirs);
+}
+
+/// The mods folder asked for, searched first, and whether it is the only one:
+/// only where one is named. From vodka v0.9.0's `mod_dirs_from` (skuza-oss/vodka,
+/// GPL-3.0-or-later; 2026-12-22).
+fn folder_asked(dir: Option<PathBuf>, only: bool) -> (Option<PathBuf>, bool) {
+    let dir = dir.filter(|d| !d.as_os_str().is_empty());
+    let only = only && dir.is_some();
+    (dir, only)
+}
+
+/// Loads the mods of `dirs`, a file name seen in an earlier folder skipped.
+fn load_from(dirs: Vec<PathBuf>) {
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut dlls: Vec<PathBuf> = Vec::new();
 
@@ -234,6 +260,7 @@ pub fn load_mods() {
             .unwrap_or_default();
         match load_library(&dll) {
             Ok(()) => {
+                cmac_hle::weather::varied::mods_are_in();
                 tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
                 eprintln!("Mod {name} loaded ({}).", dll.display());
             }
@@ -296,6 +323,9 @@ fn load_winmm(host_name: Option<&str>) {
     let system = String::from_utf16_lossy(&system[..n as usize]).to_ascii_lowercase();
     let is_system = path.to_ascii_lowercase().starts_with(&system);
     let kind = if is_system { "Windows' own" } else { "proxy beside cmac" };
+    if !is_system {
+        cmac_hle::weather::varied::mods_are_in();
+    }
     let when = if already { "already loaded at startup" } else { "loaded now" };
     let host = host_name.map_or("real name".to_owned(), |n| format!("shown as {n}"));
     tracing::info!(path = %path, kind, when, host = %host, "winmm.dll");
@@ -320,6 +350,16 @@ mod tests {
 
     /// vodka's: the first-start menu marked seen in an empty file, in an
     /// `[Overlay]` section that says otherwise, and left where it says so.
+    #[test]
+    fn only_a_named_mods_folder_stands_alone() {
+        use super::folder_asked;
+        assert_eq!(folder_asked(Some("bench".into()), true), (Some("bench".into()), true));
+        assert_eq!(folder_asked(Some("bench".into()), false), (Some("bench".into()), false));
+        for dir in [None, Some(std::path::PathBuf::new())] {
+            assert_eq!(folder_asked(dir, true), (None, false));
+        }
+    }
+
     #[test]
     fn the_unlockers_first_menu_is_marked_seen() {
         assert_eq!(mfg_menu_marked_seen("").as_deref(), Some("[Overlay]\r\nFirstLaunchMenuShown=1\r\n"));

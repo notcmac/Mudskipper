@@ -389,6 +389,7 @@ fn chunk() -> Option<Chunk> {
     // SAFETY: plain object creation; a read-back buffer stays mapped (it
     // is read only after the lists that resolve into it have run).
     let made = unsafe {
+        let _making = crate::releases::making();
         device
             .CreateQueryHeap(
                 &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION, Count: CHUNK, NodeMask: 0 },

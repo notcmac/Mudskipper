@@ -333,14 +333,15 @@ struct Summary {
 /// flights' writes in the air, joined, and by copy), what planning may take
 /// to the card is counted among the writes: copies that meet the flights'
 /// writes, and the bytes other copies' flights write under a refresh (a
-/// refresh followed by card copies closes them as that copy's writes).
-fn summary<'a>(
+/// refresh followed by card copies closes them as that copy's writes). Into
+/// `s`, an empty one.
+fn summarize<'a>(
+    s: &mut Summary,
     hosts: impl Iterator<Item = &'a super::HostList>,
     line: Option<(&[(usize, usize)], &[(usize, usize, usize)])>,
     textures: &mut Option<Vec<usize>>,
-) -> Summary {
+) {
     use super::Step;
-    let mut s = Summary::default();
     for h in hosts {
         let d = h.deferred();
         // 2026-12-15: collect just the keys under the existing lock. No
@@ -396,7 +397,6 @@ fn summary<'a>(
             }
         }
     }
-    s
 }
 
 /// The prefix's writes and reads, joined, for the checks of what follows.
@@ -408,10 +408,15 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn take(&mut self, summaries: &[Summary]) {
+    /// `reads`: whether something behind the prefix writes title memory, which
+    /// alone asks for its reads (a list of many refreshes has thousands).
+    fn take(&mut self, summaries: &[Summary], reads: bool) {
         let writes = || summaries.iter().flat_map(|s| s.writes.iter().copied());
         super::join_ranges(&mut self.written, writes().map(|(_, a, b)| (a, b)));
         super::join_copy_ranges(&mut self.by_copy, writes());
+        if !reads {
+            return;
+        }
         super::join_ranges(
             &mut self.read,
             summaries.iter().flat_map(|s| s.reads.iter().map(|&(_, a, b, _)| (a, b))),
@@ -461,8 +466,72 @@ fn rest_reason(p: &Prefix, rest: &[Summary]) -> Option<usize> {
 struct Plan {
     readback: bool,
     bounds: Vec<usize>,
+    /// Told in the report mode alone.
     hosts: Vec<usize>,
+    summaries: Kept,
+}
+
+/// What planning uses again, kept by thread: the summaries' lists, the lists'
+/// set and the flights' writes were allocated for each large call. No list and
+/// no texture is held from one call to the next. (vodka v0.9.0 d0456a4,
+/// 2026-12-22; it reads the summaries in its diagnostics builds alone, here
+/// [`sent`] looks at them always: they come back when the call is over.)
+#[derive(Default)]
+struct PlanScratch {
+    seen: super::FastSet<This>,
+    written: Vec<(usize, usize)>,
+    by_copy: Vec<(usize, usize, usize)>,
     summaries: Vec<Summary>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<PlanScratch> = RefCell::new(PlanScratch::default());
+}
+
+/// A call's summaries, one for each title list (then empty ones, maybe): their
+/// memory goes back to this thread's [`PlanScratch`].
+#[derive(Default)]
+struct Kept(Vec<Summary>);
+
+impl std::ops::Deref for Kept {
+    type Target = [Summary];
+    fn deref(&self) -> &[Summary] {
+        &self.0
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if self.0.capacity() == 0 {
+            return;
+        }
+        let mut summaries = std::mem::take(&mut self.0);
+        empty(&mut summaries);
+        let _ = SCRATCH.try_with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                s.summaries = summaries;
+            }
+        });
+    }
+}
+
+/// Empties `summaries` for the next plan, their lists' memory kept up to
+/// [`super::KEEP_BYTES`] together.
+fn empty(summaries: &mut Vec<Summary>) {
+    let mut bytes = summaries.capacity() * size_of::<Summary>();
+    for s in summaries.iter_mut() {
+        bytes += s.reads.capacity() * size_of::<(usize, usize, usize, u8)>()
+            + s.writes.capacity() * size_of::<(usize, usize, usize)>()
+            + s.title_writes.capacity() * size_of::<(usize, usize)>();
+        s.weight = 0;
+        s.run = false;
+        s.reads.clear();
+        s.writes.clear();
+        s.title_writes.clear();
+    }
+    if bytes > super::KEEP_BYTES {
+        *summaries = Vec::new();
+    }
 }
 
 /// Fast zero-allocation lower-bound weight estimate for `lists` so small
@@ -501,33 +570,55 @@ fn plan(lists: &[This]) -> Plan {
 }
 
 fn plan_with(lists: &[This], threshold: u64, groups: usize) -> Plan {
+    use super::Reuse;
+    let mut scratch = SCRATCH.with(|s| s.try_borrow_mut().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default());
+    let plan = plan_in(lists, threshold, groups, &mut scratch);
+    scratch.seen.reuse();
+    scratch.written.reuse();
+    scratch.by_copy.reuse();
+    SCRATCH.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            *s = scratch;
+        }
+    });
+    plan
+}
+
+fn plan_in(lists: &[This], threshold: u64, groups: usize, scratch: &mut PlanScratch) -> Plan {
+    let PlanScratch { seen, written, by_copy, summaries } = scratch;
     let n = lists.len();
-    let mut seen = super::FastSet::<This>::default();
     if lists.iter().copied().filter(|list| !list.is_null()).any(|list| !seen.insert(list)) {
         add(CUT_TWICE, 1);
-        return Plan { readback: false, bounds: vec![0, n], hosts: Vec::new(), summaries: Vec::new() };
+        return Plan { readback: false, bounds: vec![0, n], hosts: Vec::new(), summaries: Kept::default() };
     }
     // 2026-12-15: the lists are closed. Count each iterator in the same pass
     // as its summary and avoid the nested temporary vectors.
-    let mut counts = Vec::with_capacity(n);
+    let report = mode() == REPORT;
+    let mut counts = Vec::with_capacity(if report { n } else { 0 });
     // 2026-12-15: compare ordering and splitting with identical pending-readback protection.
     let mut textures = (crate::rev4::adaptive() || crate::rev5::guard() || crate::rev5::split() || crate::rev5::order())
         .then(Vec::new);
-    let (written, by_copy) = {
+    {
         let line = super::line();
-        (line.written.clone(), line.by_copy.clone())
-    };
-    let sums: Vec<Summary> = lists.iter().map(|&list| {
+        written.extend_from_slice(&line.written);
+        by_copy.extend_from_slice(&line.by_copy);
+    }
+    let mut sums = Kept(std::mem::take(summaries));
+    if sums.0.len() < n {
+        sums.0.resize_with(n, Summary::default);
+    }
+    for (&list, summary) in lists.iter().zip(&mut sums.0) {
         let mut count = 0;
         let hosts = crate::list::closed_hosts(list).inspect(|_| count += 1);
-        let mut summary = summary(hosts, Some((&written, &by_copy)), &mut textures);
-        counts.push(count);
+        summarize(summary, hosts, Some((written, by_copy)), &mut textures);
+        if report {
+            counts.push(count);
+        }
         // Keep setup syncs in the first group because they order the whole
         // submission behind earlier work on the other queue.
         summary.run |= crate::list::has_setup_sync(list);
-        summary
-    }).collect();
-    let bounds = cut_bounds_with(&sums, groups, threshold);
+    }
+    let bounds = cut_bounds_with(&sums[..n], groups, threshold);
     // 2026-12-15: vodka v0.7.5 / CUWF #1048, GPL-3.0-or-later.
     // Ask only for a legal split and only after releasing all deferred locks.
     let readback = retain_whole(&bounds, textures.as_deref(), crate::copyback::buffers::pending_for);
@@ -559,6 +650,7 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
     let mut weight = 0u64;
     let mut prefix = Prefix::default();
     let mut covered = 0;
+    let last_title_write = sums.iter().rposition(|s| !s.title_writes.is_empty());
     let mut tries = 0;
     for j in 1..n {
         weight += sums[j - 1].weight;
@@ -568,7 +660,7 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
         if weight < total >> remaining {
             continue;
         }
-        prefix.take(&sums[covered..j]);
+        prefix.take(&sums[covered..j], last_title_write.is_some_and(|i| i >= j));
         covered = j;
         match rest_reason(&prefix, &sums[j..]) {
             None => {
@@ -597,7 +689,7 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
 struct Call {
     mode: u8,
     bounds: Vec<usize>,
-    summaries: Vec<Summary>,
+    summaries: Kept,
     /// Report: where each group's runs end in the one submission.
     run_ends: Vec<usize>,
     /// Live: the group being submitted.
@@ -693,7 +785,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
                 *c.borrow_mut() = Some(Call {
                     mode: m,
                     bounds: plan.bounds,
-                    summaries: Vec::new(),
+                    summaries: Kept::default(),
                     run_ends,
                     group: 0,
                     last_sent: None,
@@ -858,14 +950,14 @@ pub(super) fn sent(sent: &super::Sent, runs: usize) {
         call.last_sent = Some((g, *fence));
         call.sends.push(now);
         let end = call.bounds[g + 1];
-        let rest = &call.summaries[end..];
+        let rest = &call.summaries[end..call.bounds[call.bounds.len() - 1]];
         if rest.is_empty() {
             return;
         }
         // Check against this group's actual write ranges, including
         // the card copies that preparation added.
         let mut p = Prefix::default();
-        p.take(&call.summaries[call.bounds[g]..end]);
+        p.take(&call.summaries[call.bounds[g]..end], rest.iter().any(|s| !s.title_writes.is_empty()));
         let more: Vec<(usize, usize, usize)> = back
             .iter()
             .flat_map(|(s, r)| {
@@ -1009,6 +1101,38 @@ mod tests {
         assert_eq!(plan(&[list, list]).bounds, [0, 2]);
     }
 
+    // vodka v0.9.0 d0456a4's, on ours.
+    #[test]
+    fn a_calls_summaries_come_back_empty_with_their_memory() {
+        drop(Kept(vec![Summary {
+            weight: 1024,
+            run: true,
+            reads: vec![(0, 1, 2, K_FILL)],
+            writes: vec![(0, 2, 3)],
+            title_writes: vec![(3, 4)],
+        }]));
+        SCRATCH.with(|s| {
+            let s = &s.borrow().summaries[0];
+            assert!(!s.run && s.weight == 0);
+            assert!(s.reads.is_empty() && s.writes.is_empty() && s.title_writes.is_empty());
+            assert!(s.reads.capacity() > 0);
+        });
+        // (Nothing is kept of a plan's large one.)
+        drop(Kept(vec![Summary { reads: Vec::with_capacity(super::super::KEEP_BYTES), ..Summary::default() }]));
+        SCRATCH.with(|s| assert_eq!(s.borrow().summaries.capacity(), 0));
+    }
+
+    #[test]
+    fn prefix_reads_cover_later_title_writes_and_can_stop_after_the_last_writer() {
+        let mut lists = [64, 64, 64, 64].map(|weight| Summary { weight, ..Summary::default() });
+        lists[0].reads.push((0, 10, 15, K_FILL));
+        lists[2].title_writes.push((14, 20));
+        assert_eq!(cut_bounds(&lists, 3), [0, 3, 4]);
+        lists[2].writes.push((0, 14, 20));
+        lists[3].reads.push((0, 19, 22, K_HOST));
+        assert_eq!(cut_bounds(&lists, 3), [0, 4]);
+    }
+
     #[test]
     fn rejects_a_cut_with_a_dependency_in_either_direction() {
         let mut prefix = Prefix::default();
@@ -1016,7 +1140,7 @@ mod tests {
             reads: vec![(1, 10, 20, K_REFRESH)],
             writes: vec![(1, 30, 40)],
             ..Summary::default()
-        }]);
+        }], true);
         assert_eq!(rest_reason(&prefix, &[Summary { run: true, ..Summary::default() }]), Some(CUT_RUN));
         let write = Summary { title_writes: vec![(19, 22)], ..Summary::default() };
         assert_eq!(rest_reason(&prefix, &[write]), Some(CUT_TITLE_WRITE));

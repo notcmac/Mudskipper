@@ -108,6 +108,46 @@ pub(in super::super) fn restore(window: HWND) {
     }
 }
 
+/// The interface size chosen is kept in this file of the launcher's folder,
+/// in percent (2026-12-22, `window::SIZE`). No file: automatic.
+const SIZE_FILE: &str = "launcher-size.txt";
+
+/// The size a kept `text` names: one of those offered (`comfort::SIZES`),
+/// else 0, automatic.
+fn size_of_text(text: &str) -> u32 {
+    text.trim().trim_end_matches('%').trim().parse().ok().filter(|p| super::super::super::comfort::SIZES.contains(p)).unwrap_or(0)
+}
+
+/// The interface size kept, in percent; 0 is automatic.
+pub(in super::super) fn size_kept() -> u32 {
+    super::super::home().ok().and_then(|h| std::fs::read_to_string(h.join(SIZE_FILE)).ok()).map_or(0, |t| size_of_text(&t))
+}
+
+/// Keeps the interface size `percent` for the next start; automatic (0)
+/// takes the file away.
+pub(in super::super) fn keep_size(percent: u32) -> Result<()> {
+    let home = super::super::home()?;
+    let path = home.join(SIZE_FILE);
+    if percent == 0 {
+        if path.is_file() {
+            std::fs::remove_file(path)?;
+        }
+    } else {
+        std::fs::create_dir_all(&home)?;
+        std::fs::write(path, format!("{percent}\n"))?;
+    }
+    Ok(())
+}
+
+/// The shortcut's file name.
+const SHORTCUT: &str = "Mudskipper.lnk";
+
+/// Whether the desktop has the launcher's shortcut (2026-12-22, the first
+/// setup).
+pub(in super::super) fn has_shortcut() -> bool {
+    desktop().is_some_and(|desktop| desktop.join(SHORTCUT).is_file())
+}
+
 /// Puts a shortcut to this launcher on the desktop (`Mudskipper.lnk`):
 /// where it was made.
 pub(in super::super) fn shortcut() -> Result<PathBuf> {
@@ -116,7 +156,7 @@ pub(in super::super) fn shortcut() -> Result<PathBuf> {
     use windows::core::{HSTRING, Interface};
     let exe = std::env::current_exe().context("the launcher's own place")?;
     let desktop = desktop().context("the desktop's folder")?;
-    let file = desktop.join("Mudskipper.lnk");
+    let file = desktop.join(SHORTCUT);
     // SAFETY: COM for this thread around the call, balanced; the link and
     // its file interface are released when dropped.
     unsafe {
@@ -165,5 +205,13 @@ mod tests {
         assert_eq!(parse("x=10\ny=20\nwidth=1600\nheight=900\nmaximised=0\n"), Some(Place { x: 10, y: 20, size: Some((1600, 900)), maximised: false }));
         assert_eq!(parse("x=10\ny=20\nwidth=0\nheight=900\n").unwrap().size, None);
         assert_eq!(parse("x=10\n"), None);
+    }
+
+    /// The interface size kept is one of those offered, else automatic.
+    #[test]
+    fn a_kept_size_is_one_of_those_offered() {
+        for (text, size) in [("130\n", 130), (" 90 % ", 90), ("150", 150), ("100", 100), ("", 0), ("0", 0), ("125", 0), ("big", 0), ("-90", 0)] {
+            assert_eq!(super::size_of_text(text), size, "{text:?}");
+        }
     }
 }

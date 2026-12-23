@@ -101,6 +101,13 @@ thread_local! {
     static WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether the caller is the `cmac-submit-ahead` worker thread (for
+/// `crate::slotfree`'s stamps, 2026-12-22; vodka, skuza-oss/vodka,
+/// GPL-3.0-or-later, 8df4d24).
+pub(crate) fn on_worker() -> bool {
+    WORKER.get()
+}
+
 fn lock() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
 }

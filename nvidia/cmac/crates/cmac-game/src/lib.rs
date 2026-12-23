@@ -4,6 +4,7 @@
 
 pub mod hooks;
 pub mod mips;
+pub mod output_sizes;
 pub mod prompts;
 pub mod settings;
 pub mod sgd5;

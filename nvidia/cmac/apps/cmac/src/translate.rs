@@ -312,6 +312,8 @@ pub fn run(
         s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
     });
     cmac_shader::emit::set_host_nvidia(nvidia);
+    // (2026-12-22: `CMAC_SHADER_TRANSLATOR=lmb081` follows from more of the host than that.)
+    cmac_gpu::lmb081::offline_host();
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -501,6 +503,10 @@ fn translate(
     if cmac_gpu::vodka077::translates(&bytes) {
         return translate_by_vodka(&bytes, &example, t, checks);
     }
+    // 2026-12-22. `CMAC_SHADER_TRANSLATOR=lmb081`: by LMB v0.8.1's, likewise.
+    if cmac_gpu::lmb081::translates(&bytes) {
+        return translate_by_lmb(&bytes, &example, t, checks);
+    }
     translate_programs(&container, &hash, programs, &example, t, checks);
 }
 
@@ -524,6 +530,34 @@ fn translate_by_vodka(bytes: &[u8], example: &dyn Fn() -> String, t: &mut Tally,
                 t.live_quads_before += usize::from(p.without_live_quads);
                 if p.as_at_run_time == Some(false) {
                     t.fail("vodka077: the translation at run time is other bytes".into(), label);
+                }
+                check(shader, t, checks, label);
+            }
+            Err(reason) => t.fail(reason, label),
+        }
+    }
+}
+
+/// 2026-12-22. [`translate_programs`] by LMB v0.8.1's translator (`cmac_gpu::lmb081::offline`):
+/// each program in every form a run may ask for (as it is, without promoted bindings, and a
+/// pixel program with the quad mask), each translated twice and compared. Counted as one
+/// program a form. A program that took vodka 0.7.7's translation in its place is listed with
+/// the reason, and so is what each form promotes (`promoted` counts: constant views, shader
+/// resource views, unordered-access views, tables).
+fn translate_by_lmb(bytes: &[u8], example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
+    for p in cmac_gpu::lmb081::offline(bytes) {
+        let label = || format!("{} {}", example(), p.form);
+        t.programs += 1;
+        match p.shader {
+            Ok(shader) => {
+                t.translated += 1;
+                *counter(t, shader.stage, 0) += 1;
+                *counter(t, shader.stage, 1) += 1;
+                if let Some(reason) = &p.fell_back {
+                    t.lines.push(format!("{}  lmb081: by vodka 0.7.7's translator: {reason}", label()));
+                } else if t.list {
+                    let [cbvs, srvs, uavs, tables] = p.promoted;
+                    t.lines.push(format!("{}  lmb081: promoted cbv {cbvs} srv {srvs} uav {uavs} table {tables}", label()));
                 }
                 check(shader, t, checks, label);
             }

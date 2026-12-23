@@ -90,6 +90,10 @@ fn deliberate_motion(dx: i32, dy: i32) -> bool {
 // (skuza-oss/vodka, GPL-3.0-or-later) 79a6612; added 2026-12-11.
 #[cfg(windows)]
 mod raw_thread;
+// Who has the mouse's raw input, and taking it back after an overlay (`CMAC_MOUSE_RECLAIM`), from
+// vodka v0.9.0 (ff08ad6, e9debac); 2026-12-22.
+#[cfg(windows)]
+mod raw_owner;
 
 /// Whether `CMAC_MOUSE_RAW_THREAD` asks for the raw input thread (on by default except on an AMD
 /// card; never in tests), for the direct camera's same-tick sharing (`crate::mousehook`,
@@ -166,6 +170,10 @@ const PRESSED_SHIFT: u32 = 16;
 const HELD: u32 = (1 << PRESSED_SHIFT) - 1;
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 static RAW_INPUT_HWND: Mutex<usize> = Mutex::new(0);
+/// The title's window the mouse was noted for last, kept when [`RAW_INPUT_HWND`] is cleared: the raw
+/// input thread asks whether it is in front (`raw_thread::check_owner`, 2026-12-22).
+#[cfg(windows)]
+static MOUSE_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static CAPTURE_HWND: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static CAPTURE_STATE_LOCK: Mutex<()> = Mutex::new(());
@@ -293,6 +301,22 @@ pub(super) fn note_pad_activity() {
         crate::mapmouse::on_pad_activity();
     }
 }
+
+/// A newly pressed key gives the open world map back to the keys after the mouse moved its cursor,
+/// as a pad's stick does ([`note_pad_activity`]): without it the arrows and WASD stayed without
+/// effect until the map was closed (`CMAC_MAP_KEY_TAKEBACK`). `previous`: the keys the title was
+/// given last. A held key and a mouse button change nothing, and the map is asked for only when a
+/// key went down. From vodka (skuza-oss/vodka) v0.9.0, a2442c8 (its #4179, @HombaGay420's
+/// vodka-rdna #323), `gameinput/menumouse.rs` `on_keys`, GPL-3.0-or-later; 2026-12-22.
+pub(super) fn on_new_keys(keys: &[KeyState], previous: &[KeyState], map_open: impl FnOnce() -> bool) {
+    let pressed = keys.iter().any(|key| {
+        !matches!(key.virtual_key, 1..=6) && !previous.iter().any(|old| old.virtual_key == key.virtual_key)
+    });
+    if pressed && map_open() {
+        crate::mapmouse::on_pad_activity();
+    }
+}
+
 /// Capture handoff across the F10 settings menu open/close lifecycle (matching
 /// `MAP_RELEASED`): 0 = idle, 1 = F10 released capture before the 8 ms poll
 /// thread opened the menu, 2 = menu observed open (re-capture once it closes).
@@ -754,6 +778,8 @@ struct Bindings {
     flight: FlightBinds,
 }
 
+/// The key a name in `controls.ini` or `settings.ini` stands for. `MB4`, `MB5` and `Bksp`, what the
+/// key pictures say, are from vodka v0.9.0 (ed4f9fb, #4944, `mnk.rs` `key`; 2026-12-22).
 fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
@@ -771,8 +797,8 @@ fn parse_vk(name: &str) -> Option<u8> {
         "MOUSE1" | "LMB" | "LEFTMOUSE" => Some(0x01),
         "MOUSE2" | "RMB" | "RIGHTMOUSE" => Some(0x02),
         "MOUSE3" | "MMB" => Some(0x04),
-        "MOUSE4" | "XBUTTON1" => Some(0x05),
-        "MOUSE5" | "XBUTTON2" => Some(0x06),
+        "MOUSE4" | "MB4" | "XBUTTON1" => Some(0x05),
+        "MOUSE5" | "MB5" | "XBUTTON2" => Some(0x06),
         "SPACE" | "SPACEBAR" => Some(0x20),
         "SHIFT" => Some(0x10),
         "LSHIFT" | "LEFT_SHIFT" | "LEFTSHIFT" => Some(0xA0),
@@ -786,7 +812,7 @@ fn parse_vk(name: &str) -> Option<u8> {
         "TAB" => Some(0x09),
         "ENTER" | "RETURN" => Some(0x0D),
         "ESC" | "ESCAPE" => Some(0x1B),
-        "BACKSPACE" | "BACK" => Some(0x08),
+        "BACKSPACE" | "BKSP" | "BACK" => Some(0x08),
         "UP" | "ARROW_UP" => Some(0x26),
         "DOWN" | "ARROW_DOWN" => Some(0x28),
         "LEFT" | "ARROW_LEFT" => Some(0x25),
@@ -2540,6 +2566,8 @@ struct MockOsState {
     register_result: bool,
     register_hook: Option<RegisterHook>,
     raw_mouse_delta: Option<(i32, i32)>,
+    /// Another component took the mouse since the window registered it.
+    raw_elsewhere: bool,
     ops: Vec<MockOsOp>,
     thread_cursor_counts: HashMap<std::thread::ThreadId, (usize, usize)>,
 }
@@ -2570,6 +2598,19 @@ fn os_register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
         hwndTarget: hwnd,
     };
     unsafe { RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
+}
+
+/// Whether the mouse's raw input, last asked for by the title's window `hwnd`, goes somewhere else
+/// now (`CMAC_MOUSE_RECLAIM`; 2026-12-22). vodka asks this for its raw input thread alone; without
+/// that thread (`CMAC_MOUSE_RAW_THREAD=0`, an AMD card, or the thread gave up) an overlay that took
+/// the mouse left the look dead here.
+#[cfg(windows)]
+fn os_raw_mouse_elsewhere(hwnd: usize) -> bool {
+    #[cfg(test)]
+    if let Some(elsewhere) = with_mock_os(|mock| mock.raw_elsewhere) {
+        return elsewhere;
+    }
+    super::switches::mouse_reclaim() && raw_owner::is_elsewhere(hwnd)
 }
 
 #[cfg(windows)]
@@ -2699,8 +2740,23 @@ fn register_raw_mouse_for(hwnd: usize) -> bool {
     register_raw_mouse_inner(hwnd, true)
 }
 
+/// `force_retarget`: the window came to the front or takes the mouse for the look. Then the mouse is
+/// also asked for again where an overlay took it meanwhile, and the raw input thread looks at once
+/// whether it still has it (`CMAC_MOUSE_RECLAIM`, 2026-12-22).
 #[cfg(windows)]
 fn register_raw_mouse_inner(hwnd: usize, force_retarget: bool) -> bool {
+    let has_it = register_or_note_raw_mouse(hwnd, force_retarget);
+    if has_it {
+        MOUSE_WINDOW.store(hwnd, Ordering::Release);
+        if force_retarget {
+            raw_thread::check_soon();
+        }
+    }
+    has_it
+}
+
+#[cfg(windows)]
+fn register_or_note_raw_mouse(hwnd: usize, force_retarget: bool) -> bool {
     if hwnd == 0 || !mnk_enabled() {
         return false;
     }
@@ -2723,9 +2779,21 @@ fn register_raw_mouse_inner(hwnd: usize, force_retarget: bool) -> bool {
     let raw_hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
     let outcome = {
         let mut guard = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
-        let current = *guard;
-        if current == hwnd {
+        let mut current = *guard;
+        // The raw input thread took the mouse back while this waited: the window is only noted.
+        if raw_thread::active() && (current == hwnd || needs_raw_input_registration(current, hwnd, force_retarget)) {
+            *guard = hwnd;
             return true;
+        }
+        if current == hwnd {
+            if !force_retarget || !os_raw_mouse_elsewhere(hwnd) {
+                return true;
+            }
+            tracing::info!(
+                hwnd = format_args!("{raw_hwnd:p}"),
+                "mouse: another component took the raw mouse input; the title's window asks for it again (CMAC_MOUSE_RECLAIM)"
+            );
+            current = 0;
         }
         if !needs_raw_input_registration(current, hwnd, force_retarget) {
             return false;
@@ -3080,6 +3148,7 @@ pub fn handle_window_message(
     if target != 0
         && !matches!(message, wm::WM_INPUT | wm::WM_DESTROY | wm::WM_NCDESTROY)
         && raw_input_hwnd() == 0
+        && raw_thread::window_may_take(target)
     {
         let _ = register_raw_mouse_if_unset(target);
     }
@@ -3219,6 +3288,17 @@ pub fn handle_window_message(
     }
 
     match message {
+        // The pointer over the open menu: what it is on lights up (2026-12-22,
+        // `crate::settings::pointed`).
+        wm::WM_MOUSEMOVE if menu_open => {
+            let (x, y) = (f32::from(lparam as u16 as i16), f32::from((lparam >> 16) as u16 as i16));
+            // SAFETY: a plain query of this window's client area, on its own thread.
+            let mut client: windows_sys::Win32::Foundation::RECT = unsafe { std::mem::zeroed() };
+            if unsafe { wm::GetClientRect(hwnd, &mut client) } != 0 {
+                crate::settings::pointed(x, y, (client.right - client.left) as f32, (client.bottom - client.top) as f32);
+            }
+            false
+        }
         wm::WM_SIZE | wm::WM_MOVE | wm::WM_WINDOWPOSCHANGED | wm::WM_DISPLAYCHANGE => {
             if owns_capture(target) {
                 keep_clipped(hwnd, true);
@@ -3386,7 +3466,7 @@ pub fn handle_window_message(
                 } else {
                     i32::from(delta)
                 };
-                WHEEL_ACCUM.fetch_add(signed, Ordering::Relaxed);
+                add_wheel(signed, super::switches::wheel_reverse_drop());
             }
             false
         }
@@ -3509,10 +3589,32 @@ fn raw_thread_input(lparam: isize) {
     if foreground != target {
         return;
     }
+    if super::switches::mouse_reclaim() && panel_has_the_mouse(target, super::now()) {
+        return;
+    }
     if let Some((dx, dy)) = os_raw_mouse_delta(lparam) {
         add_raw_report(dx, dy);
     }
 }
+
+/// Whether an in-game panel is open while the look still has the mouse of the title's window
+/// `target`: one opened without a message to that window (by the pad, or the question at the first
+/// start). The motion is then the panel's, not the look's (as vodka v0.9.0's `raw_wndproc`), and the
+/// window is woken to let the mouse go, at most every [`CLIP_CHECK_US`]. 2026-12-22.
+#[cfg(windows)]
+fn panel_has_the_mouse(target: usize, now: u64) -> bool {
+    if !crate::settings::is_open() {
+        return false;
+    }
+    if now.saturating_sub(PANEL_WOKE_AT.load(Ordering::Relaxed)) >= CLIP_CHECK_US {
+        PANEL_WOKE_AT.store(now, Ordering::Relaxed);
+        os_post_cursor_sync(target);
+    }
+    true
+}
+
+#[cfg(windows)]
+static PANEL_WOKE_AT: AtomicU64 = AtomicU64::new(0);
 
 struct LookFilter {
     vx: f32,
@@ -4044,6 +4146,18 @@ fn polled_mouse_buttons(captured: bool) -> u32 {
     } else {
         0
     }
+}
+
+/// Adds what one `WM_MOUSEWHEEL` turned to the wheel's waiting notches. Turned the other way, the ones
+/// still waiting are dropped (`drop_reversed`, `CMAC_WHEEL_REVERSE_DROP`): the weapon wheel then goes
+/// back at once instead of first finishing the old turn. Before, the new notches were taken from the
+/// waiting ones, so three up and one down still went two more up. From vodka (skuza-oss/vodka) v0.9.0,
+/// c9d12af (#3589, @amazedturnip), `gameinput/mnk.rs` `Wheel::scroll`, GPL-3.0-or-later; 2026-12-22.
+fn add_wheel(delta: i32, drop_reversed: bool) {
+    let _ = WHEEL_ACCUM.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |waiting| {
+        let reversed = delta.signum() * waiting.signum() < 0;
+        Some(if reversed && drop_reversed { delta } else { waiting.saturating_add(delta) })
+    });
 }
 
 /// One wheel notch (`WHEEL_DELTA`, 120) a press, and a poll with none
@@ -5140,6 +5254,91 @@ mod tests {
         discard_motion();
     }
 
+    /// vodka v0.9.0's `reversing_drops_queued_presses_from_the_previous_direction` (c9d12af), and
+    /// what `CMAC_WHEEL_REVERSE_DROP=0` keeps.
+    #[test]
+    fn reversing_drops_queued_presses_from_the_previous_direction() {
+        let _guard = INPUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let presses = |turns: &[i32], drop_reversed: bool| -> Vec<i32> {
+            discard_motion();
+            for &turn in turns {
+                add_wheel(turn, drop_reversed);
+            }
+            let presses = (0..40).map(|_| wheel_press()).filter(|&notch| notch != 0).collect();
+            discard_motion();
+            presses
+        };
+        assert_eq!(presses(&[3 * 120, -120], true), [-120]);
+        assert_eq!(presses(&[-120, -120, -120, 2 * 120], true), [120, 120]);
+        assert_eq!(presses(&[120, 120], true), [120, 120]);
+        // A part notch the other way (a smooth wheel) turns back too.
+        assert_eq!(presses(&[2 * 120, -30], true), [-30]);
+        // As before: the steps back are taken from the waiting ones.
+        assert_eq!(presses(&[3 * 120, -120], false), [120, 120]);
+    }
+
+    /// vodka #3702's case (48246e6), which cannot happen here: notches are counted in polls, not
+    /// milliseconds, so however late a poll comes two notches stay two presses with one poll
+    /// without between them.
+    #[test]
+    fn a_late_poll_keeps_two_wheel_notches_apart() {
+        let _guard = INPUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        discard_motion();
+        add_wheel(2 * 120, true);
+        assert_eq!(wheel_press(), 120);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert_eq!([wheel_press(), wheel_press(), wheel_press(), wheel_press()], [0, 120, 0, 0]);
+        discard_motion();
+    }
+
+    /// vodka v0.9.0's `launcher_key_labels_work_in_bindings_ini` (ed4f9fb, #4944), for this tree's
+    /// `controls.ini`.
+    #[test]
+    fn launcher_key_labels_work_in_controls_ini() {
+        for (label, canonical, vk) in [("MB4", "Mouse4", 5), ("mb5", "Mouse5", 6), ("Bksp", "Backspace", 8)] {
+            assert_eq!(parse_vk(label), Some(vk), "{label}");
+            assert_eq!(vk_name(vk), canonical);
+            let entries = parse_ini_text(&format!("horn = R, {label}\n"));
+            assert_eq!(build_bindings(&entries).horn_vks, [b'R', vk], "{label}");
+        }
+        assert_eq!(parse_vk("MB6"), None);
+    }
+
+    /// vodka v0.9.0's `keyboard_recovers_map_cursor_only_on_a_new_press` and
+    /// `mouse_buttons_and_f10_navigation_leave_map_input_alone` (a2442c8).
+    #[test]
+    fn a_new_key_takes_the_open_map_back_from_the_mouse() {
+        let _guard = INPUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _restore = crate::mapmouse::CursorForTest::save();
+        let mouse_moved = || crate::mapmouse::CursorForTest::set(true);
+        let mouse_has_it = crate::mapmouse::CursorForTest::get;
+        let down = ks(0x28);
+
+        mouse_moved();
+        on_new_keys(&[down], &[], || true);
+        assert!(!mouse_has_it());
+
+        // Held: the mouse, moved since, keeps the map. Another key takes it back.
+        mouse_moved();
+        on_new_keys(&[down], &[down], || panic!("asked for the map without a new key"));
+        assert!(mouse_has_it());
+        on_new_keys(&[down, ks(b'W')], &[down], || true);
+        assert!(!mouse_has_it());
+
+        // Mouse buttons among the keys, a key let go, and a key while no map is open.
+        mouse_moved();
+        on_new_keys(&[1, 2, 4, 5, 6].map(ks), &[], || panic!("asked for the map for a mouse button"));
+        on_new_keys(&[], &[down], || panic!("asked for the map for a key let go"));
+        on_new_keys(&[down], &[], || false);
+        assert!(mouse_has_it());
+    }
+
     /// A button's up message (the window thread) between two polls.
     fn mouse_up_for_test(bit: u32) {
         MOUSE_BUTTONS.fetch_and(!bit, Ordering::Relaxed);
@@ -5991,6 +6190,7 @@ mod tests {
                 register_result: true,
                 register_hook: None,
                 raw_mouse_delta: None,
+                raw_elsewhere: false,
                 ops: Vec::new(),
                 thread_cursor_counts: HashMap::new(),
             });
@@ -6015,6 +6215,13 @@ mod tests {
             let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mock) = guard.as_mut() {
                 mock.raw_mouse_delta = delta;
+            }
+        }
+
+        fn set_raw_elsewhere(elsewhere: bool) {
+            let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mock) = guard.as_mut() {
+                mock.raw_elsewhere = elsewhere;
             }
         }
 
@@ -6252,6 +6459,80 @@ mod tests {
         crate::settings::set_menu_open_for_test(false);
         assert!(handle_window_message(hwnd, pad_cursor::SETTINGS_OPENED, 0, 0));
         assert!(MockOsGuard::take_ops().is_empty());
+    }
+
+    /// The raw input thread hears the mouse also while a panel opened by the pad shows: that motion
+    /// is not the look's, and the window is woken to let the mouse go, not at every report.
+    #[cfg(windows)]
+    #[test]
+    fn an_open_panel_has_the_mouse_and_wakes_the_window_now_and_then() {
+        let _guard = INPUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mock = MockOsGuard::install();
+        let _reset = CaptureStateReset::save_and_reset(false);
+        let target = 0x1001;
+        let start = 10 * CLIP_CHECK_US;
+        PANEL_WOKE_AT.store(0, Ordering::Relaxed);
+        crate::settings::set_menu_open_for_test(false);
+        assert!(!panel_has_the_mouse(target, start));
+        assert!(MockOsGuard::take_ops().is_empty());
+
+        crate::settings::set_menu_open_for_test(true);
+        for later in [0, 1, CLIP_CHECK_US - 1, CLIP_CHECK_US] {
+            assert!(panel_has_the_mouse(target, start + later));
+        }
+        assert_eq!(MockOsGuard::take_ops(), [MockOsOp::PostCursorSync(target), MockOsOp::PostCursorSync(target)]);
+        crate::settings::set_menu_open_for_test(false);
+        assert!(!panel_has_the_mouse(target, start + 2 * CLIP_CHECK_US));
+        assert!(MockOsGuard::take_ops().is_empty());
+    }
+
+    /// Without the raw input thread the title's window asks for the mouse again where an overlay
+    /// took it (`CMAC_MOUSE_RECLAIM`): when it comes back to the front and when the look takes the
+    /// mouse, not at every message, and not while the mouse is still its own.
+    #[cfg(windows)]
+    #[test]
+    fn the_titles_window_asks_for_the_mouse_again_after_an_overlay_took_it() {
+        use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+        let _guard = INPUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mock = MockOsGuard::install();
+        let _reset = CaptureStateReset::save_and_reset(false);
+        let target = 0x1001;
+        let hwnd = target as windows_sys::Win32::Foundation::HWND;
+        let registered = || {
+            let ops = MockOsGuard::take_ops();
+            ops.iter().filter(|op| **op == MockOsOp::RegisterRaw(target)).count()
+        };
+        assert!(set_capture(hwnd, true));
+        assert_eq!(registered(), 1);
+        assert_eq!(MOUSE_WINDOW.load(Ordering::Relaxed), target);
+
+        // The mouse is still its own: nothing is asked for again.
+        assert!(!handle_window_message(hwnd, wm::WM_SETFOCUS, 0, 0));
+        assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+        assert_eq!(registered(), 0);
+
+        // An overlay took it. The window's other messages do not fight it.
+        MockOsGuard::set_raw_elsewhere(true);
+        assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+        assert_eq!(registered(), 0);
+        assert!(!handle_window_message(hwnd, wm::WM_SETFOCUS, 0, 0));
+        assert_eq!(registered(), 1);
+        assert_eq!(raw_input_hwnd(), target);
+
+        // A menu opened and closed, and the overlay took the mouse meanwhile: taking the mouse for
+        // the look again asks for it.
+        crate::settings::set_menu_open_for_test(true);
+        assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+        assert!(!mouse_captured());
+        crate::settings::set_menu_open_for_test(false);
+        assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+        assert!(mouse_captured());
+        assert_eq!(registered(), 1);
     }
 
     #[cfg(windows)]
