@@ -40,9 +40,6 @@
 //! `tuning_safety`; the meta `shader.tune`; event 860's bits 41-44 and 54-55 are
 //! `crate::new_work`'s (a run turned off after bad ends says why 5 there).
 
-// (The B lanes use these; the allowance goes with the first of them, B2.)
-#![allow(dead_code)]
-
 // B3: the exactness check on the card.
 pub(crate) mod check;
 pub(crate) mod carry;
@@ -50,6 +47,8 @@ pub(crate) mod file;
 pub(crate) mod live;
 pub(crate) mod pack;
 pub(crate) mod sched;
+// B2: the siblings, and the glue that runs B3 and B4 on them in play (wave 3).
+pub(crate) mod siblings;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -240,13 +239,8 @@ impl Ticket {
     }
 }
 
-/// The one pick: what program `program` runs with now, and the duel's ticket while it is under
-/// test. It reads the duel's ticket only while [`ACTIVE`] is `program`, else the program's slot.
-/// No slot exists yet: the original, no ticket, and nothing touched.
-pub(crate) fn current<P>(program: u64, original: P) -> (P, Option<Ticket>) {
-    let _ = program;
-    (original, None)
-}
+// The one pick (F4) is `siblings::pick`: what a dispatch of a stock pipeline runs now, and the duel's
+// ticket while its program is under test (`ACTIVE`); slot 0, what runs today, otherwise.
 
 // ---- The run: B5's saved choices, B6's schedule, B8's safety (wave 2, 2026-12-23) ----
 
@@ -413,9 +407,13 @@ pub(crate) enum Refusal {
     /// The host compile crashed (`pipeline/guard.rs`).
     CompileCrash,
     /// The host compile hung.
+    // (Not caught on the siblings' worker in v1: `pipeline::guard`'s hang watch looks at the title's workers only.)
+    #[allow(dead_code)]
     CompileHang,
     /// Over the card's memory budget.
     OverBudget,
+    /// B3 cannot check the program (its classifier, or the original differs from itself): never tuned.
+    NotCheckable,
 }
 
 /// A variant's proof from its counts (B3's rule): `Passed` over runs, `CheckedThisRun` in this
@@ -694,6 +692,7 @@ impl Run {
             Refusal::CompileCrash => (Verdict::BadCrashed, 3, ev::reject::CRASH),
             Refusal::CompileHang => (Verdict::BadCrashed, 4, ev::reject::CRASH),
             Refusal::OverBudget => (Verdict::BadRefused, carry::REFUSED_BUDGET, ev::reject::MEMORY),
+            Refusal::NotCheckable => (Verdict::BadRefused, carry::REFUSED_NOT_CHECKABLE, ev::reject::NOT_CHECKABLE),
         };
         self.reject(i, state, detail, reason, ev::NO_OFFSET);
     }
@@ -722,6 +721,10 @@ impl Run {
         }
         let mut out: Vec<(u64, VariantId)> =
             self.t.variants.iter().filter(|v| !v.dormant() && v.state.may_be_chosen()).map(|v| (v.program, v.variant)).collect();
+        // ("Tune my PC" confirms the winners waiting from earlier runs: they are made too, wave 3.)
+        if self.mode == Mode::Session {
+            out.extend(self.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)));
+        }
         if self.mode.works() {
             for p in self.hot_list() {
                 if let Some(v) = self.candidates(p).into_iter().find(|&v| self.sched_verdict(p, v).is_none_or(sched::open)) {
@@ -1207,6 +1210,7 @@ pub(crate) fn chosen() -> Vec<(u64, VariantId)> {
 }
 
 /// What to try of `program`, in order: the starting pack's first, then B1's.
+#[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
 pub(crate) fn candidates(program: u64) -> Vec<VariantId> {
     with_run(|r| if r.mode.works() { r.candidates(program) } else { Vec::new() }).unwrap_or_default()
 }
@@ -1260,6 +1264,28 @@ pub(crate) fn dueled(program: u64, variant: VariantId, d: DuelOutcome) {
 /// B4's whole-frame confirmation ("Tune my PC" only).
 pub(crate) fn whole_frame(kept: &[(u64, VariantId)], dropped: &[(u64, VariantId)]) {
     with_run(|r| r.whole_frame(kept, dropped));
+}
+
+/// B2: a variant it did not make (refused for now, or late): its end-marker entry goes.
+pub(crate) fn not_made(program: u64, variant: VariantId) {
+    live_remove(program, variant);
+}
+
+/// The scheduler's armed program and variant with its verdict (B2's glue, once a second).
+pub(crate) fn armed() -> Option<(u64, VariantId, Verdict)> {
+    if ARMED.load(Relaxed) == 0 {
+        return None;
+    }
+    with_run(|r| {
+        let (p, v) = r.sched.armed()?;
+        Some((p, v, r.verdict(p, v)?))
+    })
+    .flatten()
+}
+
+/// The variants that won their duel and wait for "Tune my PC"'s whole-frame confirmation.
+pub(crate) fn won() -> Vec<(u64, VariantId)> {
+    with_run(|r| r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)).collect()).unwrap_or_default()
 }
 
 /// B2: a variant it cannot use.
@@ -1506,8 +1532,8 @@ mod tests {
     /// for this stub: no thread, file or pool exists to be made).
     #[test]
     fn off_the_pick_is_the_original() {
-        let original = "pipeline";
-        assert_eq!(current(42, original), (original, None));
+        // (The pick is `siblings::pick`: with no sibling made nothing is asked of it.)
+        assert!(!siblings::ready());
         assert!(!may_run_live(42, VariantId::ORIGINAL, LiveUse::Chosen));
         assert_eq!(ACTIVE.load(std::sync::atomic::Ordering::Relaxed), 0);
         let t = Ticket::new(9, Arm::Variant, 3);

@@ -94,6 +94,8 @@ impl Unchecked {
     }
 
     /// Refuses this one sample only (the next may pass); the others are verdicts.
+    // (For the cost event's split; no caller in wave 3.)
+    #[allow(dead_code)]
     pub(crate) const fn refuses_a_sample(self) -> bool {
         matches!(
             self,
@@ -349,6 +351,7 @@ impl Tally {
     }
 
     /// The variant's verdict in F4's state machine (none for a twin).
+    #[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
     pub(crate) fn verdict(&self) -> Option<crate::tune::Verdict> {
         use crate::tune::Verdict as V;
         if self.twin {
@@ -544,6 +547,8 @@ pub(crate) fn tally(program: u64, variant: u64) -> Option<Tally> {
 
 /// B5 at the session's start: the runs a variant already reached `CheckedThisRun` in, and the
 /// program's twin result kept in the file (a twin already passed starts as passed).
+// (No caller in wave 3: B5's own coverage judges the runs; the tally's is this run's.)
+#[allow(dead_code)]
 pub(crate) fn carry(program: u64, variant: u64, runs_before: u32) {
     let mut tallies = TALLIES.lock().unwrap_or_else(|e| e.into_inner());
     tallies.get_or_insert_with(HashMap::new).entry((program, variant)).or_insert_with(|| Tally::variant(runs_before));

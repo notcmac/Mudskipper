@@ -1844,6 +1844,8 @@ pub(crate) use make::frame_presented;
 pub(crate) use make::{bulk_building, draws_without_pipeline, preparing};
 // Before the world shows, and the memory guard's kept-back pipelines (`crate::drivercache`, 2026-12-22).
 pub(crate) use make::{before_world, entered_world, memory_freed, memory_wanted};
+// The self-tuning's siblings: their guarded maker and the commit headroom (`crate::tune::siblings`, 2026-12-23).
+pub(crate) use make::{SideJob, commit_headroom_now as commit_headroom, side_close, side_job};
 mod manifest;
 // A kept pipeline set once on a list of ours before play (`CMAC_PSO_PREBIND`; from vodka v0.7.7,
 // 2026-12-18).
@@ -1854,6 +1856,8 @@ mod inline_v1;
 pub(crate) mod inline_v2;
 // Beer RR's sibling pipelines (larp-more-better v0.8.1, 2026-12-22).
 pub(crate) mod raw;
+// What a second pipeline of a program shares with the stock one; the self-tuning's siblings (2026-12-23).
+pub(crate) mod abi;
 pub(crate) mod samplers;
 
 /// A real bind's `SetPipelineState` took `time` (`crate::draw`, timed only

@@ -23,6 +23,8 @@ pub(crate) const DORMANT_RUNS: u32 = 8;
 pub(crate) const REFUSED_ABI: u32 = 1;
 pub(crate) const REFUSED_NOT_MADE: u32 = 2;
 pub(crate) const REFUSED_BUDGET: u32 = 3;
+/// B3 cannot check its program (wave 3).
+pub(crate) const REFUSED_NOT_CHECKABLE: u32 = 4;
 
 /// This run's identity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

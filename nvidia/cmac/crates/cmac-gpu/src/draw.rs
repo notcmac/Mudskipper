@@ -4499,6 +4499,7 @@ pub(crate) use promoted::PROMOTED_ROWS_WORDS;
 mod inline_bind;
 // 2026-12-23: the self-tuning shaders' exactness check, its outputs and halves (B3; `crate::tune::check`).
 mod check;
+pub(crate) use check::CheckAsk;
 
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
 /// overflow instead of wrapping: a wrapped size would hand the GPU a tiny
@@ -7367,8 +7368,11 @@ impl State {
         // Beer RR (`crate::rrraw`): the raw sibling in the place of one of its five programs. One load without it.
         let raw = if crate::rrraw::armed() && x != 0 && y != 0 && z != 0 { self.raw_dispatch(p) } else { None };
         let p = raw.as_ref().and_then(|raw| raw.sibling).unwrap_or(p);
-        let p = inline_bind::pick(p, raw.is_some());
-        if p.hair_resolve {
+        // The self-tuning's siblings (`crate::tune::siblings`, 2026-12-23): `p` is bound, `hooks` is what runs today,
+        // which the hooks after the dispatch read. With no sibling made in the run both are `pick`'s, as before.
+        let picked = inline_bind::pick_dispatch(p, raw.is_some());
+        let (p, hooks) = (picked.p, picked.hooks);
+        if hooks.hair_resolve {
             self.note_hair_tables();
         }
         // 2026-12-22, `CMAC_DEEP_BARRIERS`: the title's barriers held back are recorded for a dispatch,
@@ -7384,10 +7388,10 @@ impl State {
         }
         // Ray Reconstruction's camera and hit distance, where vodka 2c10381
         // has them: after the bind, so only a dispatch that runs is read.
-        self.observe_rr_dispatch(list, p);
+        self.observe_rr_dispatch(list, hooks);
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
-        let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
+        let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -7399,6 +7403,100 @@ impl State {
         list.note_program(|| self.program_text("dispatch"));
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
+        match picked.check {
+            // B3's shadow check (`draw/check.rs`): the sibling (or the original itself, the twin check) runs on
+            // saved outputs, they are put back, then the game's own dispatch runs exactly as today.
+            Some(check) => {
+                let variant = check.sibling.unwrap_or(p);
+                let begun =
+                    self.check_begin(list, p, &variant.pso, &variant.root, check.ask, &mut |s: &mut State| s.run_groups(list, p, x, y, z));
+                self.run_groups(list, p, x, y, z);
+                if let Some(begun) = begun {
+                    self.check_finish(list, begun);
+                }
+            }
+            None => {
+                // B4: the duel's two timestamps around the program under test, or the listing's (1 list in 16);
+                // after what is held back is recorded. One load each with nothing running.
+                let timed_pair = match picked.ticket {
+                    Some(ticket) => {
+                        let _ = &*list.list;
+                        crate::cardzones::duel::before(list, &ticket);
+                        true
+                    }
+                    None if crate::cardzones::duel::listing() => {
+                        let program = hooks.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+                        let _ = &*list.list;
+                        crate::cardzones::duel::list_before(list, program);
+                        true
+                    }
+                    None => false,
+                };
+                self.run_groups(list, p, x, y, z);
+                if timed_pair {
+                    crate::cardzones::duel::after(list);
+                }
+            }
+        }
+        drop(dispatching);
+        drop(timed);
+        // (`CMAC_CARD_TIMES`: the dispatch and its groups under its mark, 2026-12-23.)
+        crate::cardzones::work(list, || {
+            crate::cardzones::Work::Dispatch([x, y, z], hooks.stages.first().and_then(|s| s.translated().threads))
+        });
+        let _timed = crate::thinhitch::part(crate::thinhitch::Part::After);
+        slow::mark(slow::CALL);
+        // 2026-12-17. Count one logical dispatch even if the group range was split.
+        if let Some((pass, hit)) = self.gi_bind.take() && x != 0 && y != 0 && z != 0 {
+            gi::recorded(pass, hit, false);
+        }
+        self.keep_rr_water(list, hooks);
+        // The light estimate for ray tracing Off (2026-12-06, `crate::light`):
+        // the user asked that players who cannot use ray tracing get a very
+        // good light estimate. With `CMAC_RT=off` every ray of the title's
+        // indirect light finds nothing; after its light programs (screen
+        // probes' resolve, surfaces' radiance, the air, the see-through
+        // volume) Darner's stand-in writes their images instead. It binds
+        // its own root signature, pipeline and heap, so the title's are set
+        // again at the next bind. Ray tracing on: none of it runs (only the
+        // green speck scrub below, 2026-12-08).
+        if crate::rt::off() {
+            let roots = self.roots_ref(true);
+            let table = |param: u8| match roots.get(usize::from(param)) {
+                Some(&Root::Table(t)) => Some(t),
+                _ => None,
+            };
+            if crate::light::after_dispatch(list, hooks, table) {
+                self.after_foreign(list);
+            }
+        } else {
+            // Ray tracing on (2026-12-08, the user's screenshots: "fix this
+            // green shit", acid-green specks on leaf edges and hair): only the
+            // scrub of those specks after the diffuse resolve, when asked for
+            // (`crate::light::scrub_after`, `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB`).
+            let roots = self.roots_ref(true);
+            let table = |param: u8| match roots.get(usize::from(param)) {
+                Some(&Root::Table(t)) => Some(t),
+                _ => None,
+            };
+            if crate::light::scrub_after(list, hooks, table) {
+                self.after_foreign(list);
+            }
+        }
+        if let Some(raw) = &raw {
+            self.raw_dispatched(list, raw);
+        }
+        #[cfg(feature = "diagnostics")]
+        crate::passrec::after(list, recorded);
+        #[cfg(feature = "diagnostics")]
+        self.note_views(list, true, None);
+        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The host `Dispatch` of `x` × `y` × `z` groups of bound pipeline `p`: in parts where its program takes the number
+    /// of its first group and `x` is more than the host runs in one dimension. Shared by the dispatch and B3's shadow
+    /// check, which runs it once more for the variant (2026-12-23).
+    fn run_groups(&mut self, list: &HostList, p: &HostPipeline, x: u32, y: u32, z: u32) {
         match group_base(p) {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -7418,59 +7516,6 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
-        drop(dispatching);
-        drop(timed);
-        // (`CMAC_CARD_TIMES`: the dispatch and its groups under its mark, 2026-12-23.)
-        crate::cardzones::work(list, || {
-            crate::cardzones::Work::Dispatch([x, y, z], p.stages.first().and_then(|s| s.translated().threads))
-        });
-        let _timed = crate::thinhitch::part(crate::thinhitch::Part::After);
-        slow::mark(slow::CALL);
-        // 2026-12-17. Count one logical dispatch even if the group range was split.
-        if let Some((pass, hit)) = self.gi_bind.take() && x != 0 && y != 0 && z != 0 {
-            gi::recorded(pass, hit, false);
-        }
-        self.keep_rr_water(list, p);
-        // The light estimate for ray tracing Off (2026-12-06, `crate::light`):
-        // the user asked that players who cannot use ray tracing get a very
-        // good light estimate. With `CMAC_RT=off` every ray of the title's
-        // indirect light finds nothing; after its light programs (screen
-        // probes' resolve, surfaces' radiance, the air, the see-through
-        // volume) Darner's stand-in writes their images instead. It binds
-        // its own root signature, pipeline and heap, so the title's are set
-        // again at the next bind. Ray tracing on: none of it runs (only the
-        // green speck scrub below, 2026-12-08).
-        if crate::rt::off() {
-            let roots = self.roots_ref(true);
-            let table = |param: u8| match roots.get(usize::from(param)) {
-                Some(&Root::Table(t)) => Some(t),
-                _ => None,
-            };
-            if crate::light::after_dispatch(list, p, table) {
-                self.after_foreign(list);
-            }
-        } else {
-            // Ray tracing on (2026-12-08, the user's screenshots: "fix this
-            // green shit", acid-green specks on leaf edges and hair): only the
-            // scrub of those specks after the diffuse resolve, when asked for
-            // (`crate::light::scrub_after`, `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB`).
-            let roots = self.roots_ref(true);
-            let table = |param: u8| match roots.get(usize::from(param)) {
-                Some(&Root::Table(t)) => Some(t),
-                _ => None,
-            };
-            if crate::light::scrub_after(list, p, table) {
-                self.after_foreign(list);
-            }
-        }
-        if let Some(raw) = &raw {
-            self.raw_dispatched(list, raw);
-        }
-        #[cfg(feature = "diagnostics")]
-        crate::passrec::after(list, recorded);
-        #[cfg(feature = "diagnostics")]
-        self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
     }
 
     // Beer RR's part of the draw path, from larp-more-better v0.8.1, commit 82a3657 (GPL-3.0-or-later),

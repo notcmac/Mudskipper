@@ -32,6 +32,7 @@ pub(crate) const BACK_S: u32 = 10;
 pub(crate) const CHECK_EVERY_PLAY: u32 = 30;
 pub(crate) const CHECK_EVERY_SESSION: u32 = 4;
 /// The duel's blocks of frames (A B B A), in both modes.
+#[allow(dead_code)] // (`cardzones::duel::BLOCK` is the one used.)
 pub(crate) const DUEL_BLOCK: u32 = 8;
 /// Programs on the hot list.
 pub(crate) const HOT: usize = 24;
@@ -114,6 +115,7 @@ impl Sched {
         self.armed
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
     pub(crate) fn parked(&self) -> usize {
         self.parked.len()
     }

@@ -5215,6 +5215,25 @@ fn tiers_are_written_as_their_version() {
     assert_eq!(tier_text(0), "0.0");
 }
 
+/// The card the self-tuning's saved choices belong to (`crate::tune::file::Card`, 2026-12-23): its PCI ids and
+/// driver package version; zeros for what cannot be read (then nothing saved matches it).
+fn tune_card(adapter: Option<&IDXGIAdapter3>) -> crate::tune::file::Card {
+    let Some(adapter) = adapter else {
+        return crate::tune::file::Card { vendor: 0, device: 0, subsys: 0, revision: 0, driver: 0 };
+    };
+    // SAFETY: the live adapter fills a descriptor with value fields.
+    let desc = unsafe { adapter.GetDesc1() }.ok();
+    // SAFETY: as `windows_pipeline_identity`: the driver package version.
+    let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.map_or(0, |v| v as u64);
+    crate::tune::file::Card {
+        vendor: desc.as_ref().map_or(0, |d| d.VendorId),
+        device: desc.as_ref().map_or(0, |d| d.DeviceId),
+        subsys: desc.as_ref().map_or(0, |d| d.SubSysId),
+        revision: desc.as_ref().map_or(0, |d| d.Revision),
+        driver,
+    }
+}
+
 /// Native driver blob compatibility for the adapter selected by D3D12.
 pub(crate) fn windows_pipeline_identity(adapter: &IDXGIAdapter3, pix: bool) -> Option<WindowsIdentity> {
     // SAFETY: the live adapter fills a descriptor with value fields.
@@ -5522,6 +5541,10 @@ fn create() -> windows::core::Result<Host> {
         // `crate::amdgen`): split joins default off (`CMAC_AMD_SPLIT_JOINS`; the compiler crash
         // they avoid is RDNA 4's). Said with the vendor, before any translation is keyed.
         cmac_shader::emit::set_host_amd_pre_rdna4(crate::amdgen::host_pre_rdna4(ids));
+        // 2026-12-23. The self-tuning shaders (`CMAC_TUNE`, `crate::tune`): the saved choices read, the last end
+        // judged, the run's mode fixed and its siblings planned, before any pipeline is made. With the tuning off (every
+        // card until its gate) nothing is read or written.
+        crate::tune::siblings::start(tune_card(adapter.as_ref()));
         // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
         // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
         crate::blackbox::wave32_retry_start(is_amd);
@@ -14833,6 +14856,12 @@ impl Host {
                     for (run, &i) in flight.order.iter().enumerate() {
                         crate::cardzones::layers_landed(&mut flight.layers, run, flight.sent_at);
                         read_backs(flight.lists[i].host());
+                        // (The self-tuning duel's and listing's pairs: a list run twice in the flight wrote its
+                        // timestamps twice, and its frames are dropped. One load with none, 2026-12-23.)
+                        if crate::cardzones::duel::active() {
+                            let repeated = flight.order.iter().filter(|&&j| j == i).count() > 1;
+                            crate::cardzones::duel::landed(flight.queue, flight.lists[i].host(), repeated);
+                        }
                         if uses.as_ref().is_some_and(|counts| counts[i] > 1) {
                             crate::cardzones::repeated();
                         } else {
@@ -17371,6 +17400,8 @@ impl HostList {
     /// The native close, behind [`HostList::prepare_close`].
     fn close_native(&self) {
         crate::cardzones::close(self);
+        // (The self-tuning duel's and listing's pairs into their read-back; one load with none.)
+        crate::cardzones::duel::close(self);
         self.end_pix_events();
         #[cfg(feature = "diagnostics")]
         if let Some((heap, back)) = self.stamps() {
@@ -21456,7 +21487,10 @@ impl Meter {
     /// Counts a frame at `now`, also allowing the meter's interval boundaries
     /// to be tested without depending on how long the test machine takes.
     fn frame_at(&mut self, hwnd: HWND, now: std::time::Instant) {
+        // (The time between presents, for the self-tuning's duel, 2026-12-23.)
+        let mut interval = std::time::Duration::ZERO;
         if let Some(before) = self.presented.replace(now) {
+            interval = now - before;
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
             crate::pipeline::frame_presented(now - before);
         }
@@ -21475,6 +21509,9 @@ impl Meter {
         // (The black box's frame record, from the same clocks; 2026-12-22.)
         crate::blackbox::frame();
         crate::cardzones::frame();
+        // The self-tuning (`CMAC_TUNE`, 2026-12-23): the duel's frame, the checks in flight read back. Two loads with
+        // nothing running (every run with the tuning off).
+        crate::tune::siblings::frame(interval);
         crate::rtstate::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
@@ -21598,6 +21635,10 @@ impl Meter {
             crate::drivercache::second();
         }
         crate::sessionwatch::second(elapsed.as_secs_f64(), fps, gpu, draws);
+        // The self-tuning (`CMAC_TUNE`, 2026-12-23): the scheduler's second, then the check, the duel, the confirmation
+        // and the listing for what it armed. One load each with the tuning off.
+        crate::tune::second(fps, gpu, draws);
+        crate::tune::siblings::second(fps, gpu);
         // (Once a minute when changed: the render targets placed, LarpCity #3285, 2026-12-12, round 8.)
         crate::placedrt::second();
         crate::heapfeed::line(frames);
@@ -25765,6 +25806,8 @@ fn lost_window_ends(title_has_one: bool) -> bool {
             "present: the game window was destroyed and no window of the title's came in its place; exiting \
              (CMAC_EXIT_ON_LOST_WINDOW=0 keeps running)"
         );
+        // (The self-tuning's clean end beside the black box's, 2026-12-23; nothing with it off.)
+        crate::tune::end_clean();
         crate::blackbox::stop();
         std::process::exit(0);
     }
@@ -25809,6 +25852,8 @@ fn window_gone() {
     match ON_WINDOW_GONE.get() {
         Some(end) => end(),
         None => {
+            // (The self-tuning's clean end beside the black box's, 2026-12-23; nothing with it off.)
+            crate::tune::end_clean();
             crate::blackbox::stop();
             crate::pipeline::save_pipeline_cache();
             use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
