@@ -130,7 +130,7 @@ fn title_barriers(list: &HostList, entries: &[TextureRecord]) {
         count: entries.len() as u32,
         records: entries.as_ptr().cast(),
     };
-    title_groups(list, 1, from_ref(&group).cast());
+    title_groups(list, 1, from_ref(&group).cast(), super::held::Hold::No);
 }
 
 // Host::execute drains its info queue before returning; observe messages as emitted.
@@ -341,6 +341,10 @@ fn terminal_depth_uav_twin_copy_on_hardware() {
                 .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, CLEAR, 0, None)
         };
 
+        // (2026-12-22: a twin no view was made of is not copied, `crate::twingate`.)
+        if let Some((_, Some(twin))) = resource::host_side(depth.guest()) {
+            twin.ask_colour();
+        }
         // The inbound counter advances inside record_twin_copy, not at submission or readback.
         let copies = || resource::TWINS[3].load(Relaxed);
         let before = copies();
@@ -789,13 +793,328 @@ fn a_replaced_pool_goes_once_no_live_view_shows_it_on_hardware() {
     assert_eq!(shared(), 2 * one);
 
     // The title releases it: its view ends, and the heap goes.
+    let texture = live.1.texture.clone();
     drop(live);
     host.let_replaced_pools_go_at(later + 10_000);
     assert_eq!(slots.kept_by(LIVE), None);
+    // 2026-12-22: not at once. A target the title releases is also held by
+    // the thread that ends the slots still showing it (`descriptor::released`,
+    // CMAC_RELEASED_SLOTS, larp-amd's, in this tree beside LarpCity's look at
+    // the slots since the day this test came): it looks every two seconds, and
+    // only then are the texture and with it the heap free. This test asked at
+    // once and had failed since; no heap stayed. So: wait until nothing but
+    // the reference above holds the texture, for a few seconds at most.
+    let began = std::time::Instant::now();
+    while crate::host::references(&texture) > 1 {
+        assert!(began.elapsed().as_secs() < 10, "something holds the released member for good");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    eprintln!("the released member was let go of after {} ms", began.elapsed().as_millis());
+    assert_eq!(shared(), 2 * one, "held by the reference of this test alone");
+    drop(texture);
     host.let_replaced_pools_go_at(later + 20_000);
     assert_eq!(shared(), one);
     still(ALONE, &alone);
     still(NEXT, &next);
     assert!(next.1.pooled());
     callback.assert_clean();
+}
+
+// 2026-12-22, at the merge of test build 3. The barriers of a copy on the card (`super::card_copy_before`,
+// `super::card_copy_after`: the list's padded copies of a host copy, on by default with the rain fix, and Beer RR's
+// copies) had run on no card. The three tests below run them there. Nothing of LarpCity's above is changed.
+
+/// A committed buffer in memory of `kind`, made with `flags` in `state`, or D3D12's refusal.
+fn committed_buffer(
+    host: &Host,
+    kind: D3D12_HEAP_TYPE,
+    flags: D3D12_RESOURCE_FLAGS,
+    state: D3D12_RESOURCE_STATES,
+    size: u64,
+) -> windows::core::Result<ID3D12Resource> {
+    let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: flags,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation of a buffer.
+    unsafe { host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut buffer) }?;
+    Ok(buffer.expect("a buffer with D3D12's success"))
+}
+
+/// A buffer in the card's memory made without unordered access, in the common state. No host copy is one (the
+/// rule's second row, `super::CopyWriters::Copies`).
+fn card_buffer_without_unordered_access(host: &Host, size: u64) -> ID3D12Resource {
+    committed_buffer(host, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, size).unwrap()
+}
+
+/// Every kind of buffer a host copy can be (the makers `crate::shadow` calls), and three kinds a host copy never
+/// is, as the source of two copies on the card into one buffer the list's shaders read: the list closes (D3D12
+/// refuses one whose barrier names an access its buffer was not made for, and a list that does not close ends the
+/// program), runs, and the bytes that arrive are the source's.
+#[test]
+#[ignore = "requires a hardware D3D12 adapter with enhanced barriers; run in isolation"]
+fn a_copy_on_the_card_closes_and_carries_its_bytes_for_every_kind_of_source_on_hardware() {
+    use super::{COPY_READS, CopyWriters, card_copy_after, card_copy_before, card_copy_scopes, record_copy_barriers, whole_buffer};
+    use crate::hostmem::Pool;
+    const SIZE: u64 = 64 << 10;
+    const LEN: usize = 200;
+    const SECOND: usize = 256;
+    let host = host().expect("D3D12 host with enhanced barriers");
+    eprintln!("D3D12 adapter: {}", wait_test_support::adapter_name(host));
+    static ERROR: AtomicI32 = AtomicI32::new(-1);
+    // (Heard with CMAC_D3D12_DEBUG=1 and Windows' Graphics Tools; without them the close and the bytes decide.)
+    let callback = Callback::listen(host, &ERROR);
+    eprintln!("D3D12 validation messages are listened to: {}", callback.is_some());
+    let on_card = |buffer: Option<ID3D12Resource>| buffer.map(|buffer| (buffer, std::ptr::null_mut::<u8>()));
+    // What it is, the buffer with the CPU's pointer to its bytes (null: none), what the rule says of it, and
+    // whether bytes are copied (a reserved buffer has no memory here, and nothing on the card reads read-back
+    // memory: their barriers alone are recorded).
+    let kinds: [(&str, Option<(ID3D12Resource, *mut u8)>, CopyWriters, bool); 9] = [
+        (
+            "the card's memory, committed (Host::uav_buffer: a title buffer's side on the card, an uploaded copy, the fed heap, pieces)",
+            on_card(host.uav_buffer(Pool::Copies, SIZE)),
+            CopyWriters::Shaders,
+            true,
+        ),
+        (
+            "the card's memory, made with no layout (Host::owned_title_buffer: memory the GPU owns)",
+            on_card(host.owned_title_buffer(SIZE, None)),
+            CopyWriters::Shaders,
+            true,
+        ),
+        (
+            "system memory the CPU maps (Host::shared_buffer: a title buffer or a window in the PC's memory)",
+            host.shared_buffer(Pool::Copies, SIZE),
+            CopyWriters::Shaders,
+            true,
+        ),
+        (
+            "card memory the CPU maps (Host::card_mapped_buffer_as: a window mapped in the card's memory)",
+            host.card_mapped_buffer_as(Pool::Copies, SIZE, true),
+            CopyWriters::Shaders,
+            true,
+        ),
+        (
+            "card memory the CPU maps, made with no layout (Host::direct_slab_buffer: a packed slab's slices)",
+            host.direct_slab_buffer(SIZE),
+            CopyWriters::Shaders,
+            true,
+        ),
+        (
+            "a reserved buffer, no memory mapped (Host::owned_title_buffer_reserved: the alias pool in tiles; large pieces are reserved too): barriers alone",
+            on_card(host.owned_title_buffer_reserved(SIZE)),
+            CopyWriters::Shaders,
+            false,
+        ),
+        (
+            "upload memory (Host::upload_buffer), which no host copy lies in",
+            host.upload_buffer(Pool::Upload, SIZE),
+            CopyWriters::Nothing,
+            true,
+        ),
+        (
+            "the card's memory made without unordered access, which no host copy is",
+            on_card(Some(card_buffer_without_unordered_access(host, SIZE))),
+            CopyWriters::Copies,
+            true,
+        ),
+        (
+            "read-back memory (Host::read_back_buffer), which no host copy lies in and no copy on the card reads: barriers alone",
+            on_card(host.read_back_buffer(Pool::ReadBack, SIZE)),
+            CopyWriters::Nothing,
+            false,
+        ),
+    ];
+    let mut ran = 0;
+    for (index, (what, made, expected, copies)) in kinds.into_iter().enumerate() {
+        let Some((source, mapped)) = made else {
+            eprintln!("NOT MADE on this PC, so not run: {what}");
+            continue;
+        };
+        let writers = CopyWriters::of(&source);
+        assert_eq!(writers, expected, "{what}");
+        let pattern: [u8; LEN] = std::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(index as u8 * 31 + 1));
+        let into = host.uav_buffer(Pool::Bind, 4096).unwrap();
+        let back = host.read_back_buffer(Pool::ReadBack, 512).unwrap();
+        let list = host.new_list().unwrap();
+        // SAFETY: an open list; buffers of ours that outlive the submission, which is waited for; ranges inside
+        // them; mapped memory of the source's size.
+        unsafe {
+            if copies && mapped.is_null() {
+                let (upload, bytes) = list.upload(host, LEN as u64).unwrap();
+                bytes.copy_from(pattern.as_ptr(), LEN);
+                list.list.CopyBufferRegion(&source, 0, &upload, 0, LEN as u64);
+            } else if copies {
+                mapped.copy_from(pattern.as_ptr(), LEN);
+            }
+            card_copy_before(&list, &source, writers, &into, false);
+            if copies {
+                list.list.CopyBufferRegion(&into, 0, &source, 0, LEN as u64);
+            }
+            card_copy_after(&list, &source, writers, &into);
+            // A second copy into the same buffer, which the list's shaders read by now.
+            card_copy_before(&list, &source, writers, &into, true);
+            if copies {
+                list.list.CopyBufferRegion(&into, SECOND as u64, &source, 8, (LEN - 8) as u64);
+            }
+            card_copy_after(&list, &source, writers, &into);
+            // Back to the CPU, from what the list's shaders read the destination as.
+            let reads = card_copy_scopes(false, writers).reads;
+            record_copy_barriers(list.list.list7(), &[whole_buffer(into.as_raw() as usize, reads, COPY_READS)]);
+            list.list.CopyBufferRegion(&back, 0, &into, 0, 512);
+        }
+        let mut out = [0xAAu8; 512];
+        list.defer_read_back(back, out.as_mut_ptr(), [512, 1, 512]);
+        list.close();
+        host.execute(&[&list]);
+        unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+        if let Some(callback) = &callback {
+            callback.assert_clean();
+        }
+        if copies {
+            assert_eq!(out[..LEN], pattern, "{what}: the first copy");
+            assert_eq!(out[SECOND..SECOND + LEN - 8], pattern[8..], "{what}: the second copy");
+        }
+        eprintln!("closed and ran{}: {what} ({writers:?})", if copies { ", bytes as written" } else { "" });
+        ran += 1;
+    }
+    eprintln!("{ran} of 9 kinds of source ran");
+    assert!(ran >= 5, "too few kinds of buffer could be made here to say anything");
+}
+
+/// The list's own padded copy of a host copy (`HostList::card_constants_at`: the path the weather's particle
+/// count takes), twice into the list's buffer on the card: the list closes and runs, and each copy holds the host
+/// copy's bytes followed by zeros up to the next 256 bytes.
+#[test]
+#[ignore = "requires a hardware D3D12 adapter with enhanced barriers; run in isolation"]
+fn the_lists_padded_copy_of_a_host_copy_closes_and_carries_its_bytes_on_hardware() {
+    use super::{COPY_READS, CopyWriters, card_copy_scopes, record_copy_barriers, whole_buffer};
+    use crate::hostmem::Pool;
+    const LEN: usize = 100;
+    // The title memory the host copy stands for. Its bytes on the card are put there by a copy, as the feed
+    // puts them; nothing here reads or writes the title's side.
+    static TITLE: [u8; 4096] = [0; 4096];
+    let host = host().expect("D3D12 host with enhanced barriers");
+    eprintln!("D3D12 adapter: {}", wait_test_support::adapter_name(host));
+    static ERROR: AtomicI32 = AtomicI32::new(-1);
+    let callback = Callback::listen(host, &ERROR);
+    eprintln!("D3D12 validation messages are listened to: {}", callback.is_some());
+    let copy = crate::shadow::Shadow::test_fed(&TITLE);
+    assert_eq!(copy.copy_writers(), CopyWriters::Shaders);
+    let address = TITLE.as_ptr() as u64;
+    let pattern: [u8; 512] = std::array::from_fn(|i| (i as u8).wrapping_mul(13).wrapping_add(5));
+    let back = host.read_back_buffer(Pool::ReadBack, 512).unwrap();
+    let list = host.new_list().unwrap();
+    // SAFETY: an open list; the list's upload memory and the host copy's buffer, the range inside both.
+    unsafe {
+        let (upload, bytes) = list.upload(host, 512).unwrap();
+        bytes.copy_from(pattern.as_ptr(), 512);
+        list.list.CopyBufferRegion(&copy.buffer, copy.offset_in(address).unwrap(), &upload, 0, 512);
+    }
+    // Neither on 256 bytes nor a multiple of them long: zeros follow each to the next 256.
+    let (into, at) = list.card_constants_at(&copy, address + 4, LEN as u64).expect("the first padded copy");
+    let (again, at_again) = list.card_constants_at(&copy, address + 300, LEN as u64).expect("the second padded copy");
+    assert_eq!(into, again, "one buffer on the card a list");
+    assert_eq!((at, at_again), (0, 256));
+    // SAFETY: as above; the list's buffer on the card and a read-back buffer of ours.
+    unsafe {
+        let reads = card_copy_scopes(false, CopyWriters::Shaders).reads;
+        record_copy_barriers(list.list.list7(), &[whole_buffer(into.as_raw() as usize, reads, COPY_READS)]);
+        list.list.CopyBufferRegion(&back, 0, &into, 0, 512);
+    }
+    let mut out = [0xAAu8; 512];
+    list.defer_read_back(back, out.as_mut_ptr(), [512, 1, 512]);
+    list.close();
+    host.execute(&[&list]);
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    if let Some(callback) = &callback {
+        callback.assert_clean();
+    }
+    assert_eq!(out[..LEN], pattern[4..4 + LEN], "the first copy");
+    assert!(out[LEN..256].iter().all(|&b| b == 0), "zeros behind the first copy");
+    assert_eq!(out[256..256 + LEN], pattern[300..300 + LEN], "the second copy");
+    assert!(out[256 + LEN..].iter().all(|&b| b == 0), "zeros behind the second copy");
+    drop(list);
+    drop(copy);
+}
+
+/// What the two tests above and the rule (`super::CopyWriters::of`) lean on, and the kind of list none of ours is
+/// today: on lists of its own that are closed and never run, D3D12 here refuses at the close a barrier that names
+/// unordered access of a buffer made without it (so a wrong barrier of a copy would have been seen above), takes
+/// the same copy named by the rule, and takes the barriers of a copy as a compute list names them. And it makes
+/// no buffer for unordered access in upload or read-back memory, so the rule need not ask such a buffer's heap.
+#[test]
+#[ignore = "requires a hardware D3D12 adapter with enhanced barriers; run in isolation"]
+fn d3d12_refuses_a_copy_barrier_its_buffer_was_not_made_for_and_takes_a_compute_lists_on_hardware() {
+    use super::{CopyWriters, after_card_copy, before_card_copy, card_copy_scopes, record_copy_barriers};
+    use crate::hostmem::Pool;
+    const SIZE: u64 = 64 << 10;
+    let host = host().expect("D3D12 host with enhanced barriers");
+    eprintln!("D3D12 adapter: {}", wait_test_support::adapter_name(host));
+    let plain = card_buffer_without_unordered_access(host, SIZE);
+    let unordered = host.uav_buffer(Pool::Copies, SIZE).unwrap();
+    let into = host.uav_buffer(Pool::Bind, 4096).unwrap();
+    // A list of `kind` with the barriers of a copy from `source` named as `writers`, as a `compute` list or
+    // not, and (`copies`) the copy between them: its close.
+    let closes = |kind: D3D12_COMMAND_LIST_TYPE, compute: bool, source: &ID3D12Resource, writers: CopyWriters, copies: bool| {
+        // SAFETY: plain creation; an open list of ours and live buffers; the list is closed and never run.
+        unsafe {
+            let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(kind)?;
+            let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(0, kind, &allocator, None)?;
+            let list7: ID3D12GraphicsCommandList7 = list.cast()?;
+            let scopes = card_copy_scopes(compute, writers);
+            let (source_at, into_at) = (source.as_raw() as usize, into.as_raw() as usize);
+            let (before, count) = before_card_copy(scopes, source_at, into_at, true);
+            record_copy_barriers(&list7, &before[..count]);
+            if copies {
+                list.CopyBufferRegion(&into, 0, source, 0, 64);
+            }
+            let (after, count) = after_card_copy(scopes, source_at, into_at);
+            record_copy_barriers(&list7, &after[..count]);
+            list.Close()
+        }
+    };
+    let (direct, compute) = (D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE);
+    // LARP More Better's way: unordered access named whatever the buffer was made as.
+    let wrong = closes(direct, false, &plain, CopyWriters::Shaders, true);
+    eprintln!("unordered access named of a buffer made without it: the list's close says {wrong:?}");
+    assert!(wrong.is_err(), "D3D12 here takes a barrier its buffer was not made for: the tests above would not see a wrong one");
+    closes(direct, false, &plain, CopyWriters::Copies, true).expect("a direct list, a buffer made without unordered access");
+    closes(direct, false, &unordered, CopyWriters::Shaders, true).expect("a direct list, a buffer made for unordered access");
+    closes(compute, true, &unordered, CopyWriters::Shaders, true).expect("a compute list, a buffer made for unordered access");
+    closes(compute, true, &plain, CopyWriters::Copies, true).expect("a compute list, a buffer made without unordered access");
+    // And a compute list refuses the stages a direct list names, which is why the two are told apart.
+    let stages = closes(compute, false, &unordered, CopyWriters::Shaders, true);
+    eprintln!("a direct list's stages named on a compute list: the list's close says {stages:?}");
+
+    // The rule's short way (`CopyWriters::of`): no buffer for unordered access lies in upload or read-back memory.
+    let unordered_flag = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    let upload = committed_buffer(host, D3D12_HEAP_TYPE_UPLOAD, unordered_flag, D3D12_RESOURCE_STATE_GENERIC_READ, SIZE);
+    eprintln!("a buffer for unordered access in upload memory: D3D12 says {:?}", upload.as_ref().map(|_| "made"));
+    assert!(upload.is_err(), "D3D12 here makes a buffer for unordered access in upload memory: `CopyWriters::of` must ask its heap first");
+    let read_back = committed_buffer(host, D3D12_HEAP_TYPE_READBACK, unordered_flag, D3D12_RESOURCE_STATE_COPY_DEST, SIZE);
+    eprintln!("a buffer for unordered access in read-back memory: D3D12 says {:?}", read_back.as_ref().map(|_| "made"));
+    assert!(read_back.is_err(), "D3D12 here makes a buffer for unordered access in read-back memory: `CopyWriters::of` must ask its heap first");
+
+    // For the record, not asserted: what the close says where a barrier does name upload or read-back memory as
+    // a buffer copies write (the rule names neither: `CopyWriters::Nothing`).
+    let none = D3D12_RESOURCE_FLAG_NONE;
+    let upload = committed_buffer(host, D3D12_HEAP_TYPE_UPLOAD, none, D3D12_RESOURCE_STATE_GENERIC_READ, SIZE).unwrap();
+    let read_back = committed_buffer(host, D3D12_HEAP_TYPE_READBACK, none, D3D12_RESOURCE_STATE_COPY_DEST, SIZE).unwrap();
+    assert_eq!(CopyWriters::of(&upload), CopyWriters::Nothing);
+    assert_eq!(CopyWriters::of(&read_back), CopyWriters::Nothing);
+    eprintln!("upload memory named by a copy's barriers: the list's close says {:?}", closes(direct, false, &upload, CopyWriters::Copies, true));
+    eprintln!("read-back memory named by a copy's barriers: the list's close says {:?}", closes(direct, false, &read_back, CopyWriters::Copies, false));
+    closes(direct, false, &upload, CopyWriters::Nothing, true).expect("a direct list, upload memory named by no barrier");
+    closes(direct, false, &read_back, CopyWriters::Nothing, false).expect("a direct list, read-back memory named by no barrier");
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
 }

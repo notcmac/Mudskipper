@@ -119,14 +119,14 @@ const KNOWN_ENDS: &[KnownEnd] = &[
 /// What is known of an end at `rva` in the image named `image` (the name
 /// `PreparedImage::file_name` gives the title's copy, which carries its
 /// build); `None` for another module, another build, or a place not in
-/// [`KNOWN_ENDS`].
+/// [`KNOWN_ENDS`]. (Allocates nothing: the exception path asks.)
 pub(crate) fn known_end(image: &str, rva: usize) -> Option<&'static KnownEnd> {
-    let build = image
-        .to_ascii_lowercase()
-        .strip_prefix("cmac-image-")?
-        .strip_suffix(".dll")?
-        .to_owned();
-    if build != BUILD_1_0_2_1 {
+    let (name, build) = image.split_at_checked("cmac-image-".len())?;
+    let (build, extension) = build.split_at_checked(BUILD_1_0_2_1.len())?;
+    if !(name.eq_ignore_ascii_case("cmac-image-")
+        && build.eq_ignore_ascii_case(BUILD_1_0_2_1)
+        && extension.eq_ignore_ascii_case(".dll"))
+    {
         return None;
     }
     KNOWN_ENDS.iter().find(|end| end.rvas.contains(&rva))

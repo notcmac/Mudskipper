@@ -108,6 +108,11 @@ mod partial_wave_tests;
 mod buffer_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{classifier_uint, code_key, rules_for};
+// cmac-key:sibling-begin
+pub use by_hash::{RR_RAW, RrRaw, rr_raw, rr_raw as rr_raw_for};
+pub use by_hash::{local_wave_body, set_local_wave_body, with_local_wave_body};
+pub use by_hash::{set_wide_tiles, wide_tiles, with_wide_tiles};
+// cmac-key:sibling-end
 pub mod sites;
 mod container;
 mod counted;
@@ -497,7 +502,7 @@ pub struct HostShader {
     /// promoted to 1-DWORD native root descriptor tables (`t<t_reg>` in
     /// [`PROMOTED_TABLE_SRV_SPACE`]):
     /// `(t_reg, table_root_slot, table_entry_index, dxil_shape)` where `dxil_shape` is
-    /// `1,2,4,5,6,7,10,11` with bit `0x80` set for unsigned-integer typed views.
+    /// `1,2,4,5,6,7,9,10,11` with bit `0x80` set for unsigned-integer typed views.
     pub promoted_table_srvs: Vec<(u8, u8, u32, u8)>,
     /// How many of [`Self::promoted_table_srvs`], counted from its end, share
     /// one root descriptor table (a *bundle*, `LARP_BUNDLE_TABLE_SRVS`).
@@ -659,6 +664,20 @@ fn translate_for_host(container: &[u8]) -> Result<HostShader, ShaderError> {
     translate_built(&c, &native, &p)
 }
 
+// cmac-key:sibling-begin
+/// [`translate`] of one of [`RR_RAW`] as its Beer RR sibling (LARP More Better v0.8.1,
+/// 82a3657, `emit/mod.rs`): the title's program with the named instructions changed. An
+/// error, never another shader, where one of them is not there. Every other program
+/// translates as by [`translate`].
+pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, ShaderError> {
+    by_hash::with_rr_raw(raw, || translate(container))
+}
+
+/// [`rules_for`] of the translation [`translate_rr_raw`] makes.
+pub fn rules_for_rr_raw(container: &[u8], raw: RrRaw) -> [u8; 32] {
+    by_hash::with_rr_raw(raw, || rules_for(container))
+}
+// cmac-key:sibling-end
 /// A pixel variant paired only with a reduced mesh output signature.
 /// Preserve the normal and quad variants' original interpolation and ABI.
 pub fn link_pixel(original: &[u8], quad: bool, lean: bool) -> Result<HostShader, ShaderError> {

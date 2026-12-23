@@ -154,6 +154,46 @@ impl Title {
     }
 }
 
+/// The text of the title's manifest in its folder `dir`; `None` without one.
+///
+/// 2026-12-22, from vodka v0.9.0's 14ba971 (skuza-oss/vodka,
+/// GPL-3.0-or-later, `crates/larp-game/src/manifest.rs`): the file is found in
+/// any case of its letters (a folder may tell them apart), and as
+/// `MicrosoftGame.config.txt`, what it is called once an editor has saved it
+/// or a download has added the ending Windows hides. Our own: it is read as
+/// UTF-16 too, as the launcher reads it since 2026-12-06. Without this the
+/// title ran as 00000000 and its saves were kept under that id.
+pub fn manifest(dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(manifest_file(dir)?).ok()?;
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let words: Vec<u16> = rest.chunks_exact(2).map(|p| word([p[0], p[1]])).collect();
+        String::from_utf16_lossy(&words)
+    };
+    Some(match &bytes[..] {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [b, 0, ..] if *b != 0 => utf16(&bytes, u16::from_le_bytes),
+        [0, b, ..] if *b != 0 => utf16(&bytes, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// The manifest's file in `dir`: under its own name before one ending in
+/// `.txt`.
+fn manifest_file(dir: &Path) -> Option<PathBuf> {
+    const NAMES: [&str; 2] = ["MicrosoftGame.config", "MicrosoftGame.config.txt"];
+    let listed = || -> Vec<PathBuf> { std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect() };
+    let mut there = None;
+    NAMES.iter().find_map(|name| {
+        let named = dir.join(name);
+        if named.is_file() {
+            return Some(named);
+        }
+        let there = there.get_or_insert_with(listed);
+        there.iter().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)) && p.is_file()).cloned()
+    })
+}
+
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
 /// and its trimmed text up to the first child, the predefined entities
 /// decoded; comments, CDATA sections, declarations and attributes are
@@ -225,26 +265,95 @@ pub fn title() -> Title {
 /// process opts out. Process-wide, for the whole run.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
+
+    disable_ecoqos();
+    // SAFETY: process-wide timer resolution request.
+    unsafe {
+        timeBeginPeriod(1);
+    }
+}
+
+/// `CMAC_DISABLE_ECOQOS` (on unless `0`): Windows may not run the process at
+/// the saving speed it gives one whose window is covered or not in front
+/// (EcoQoS). With `0` that is left to Windows, and only the timers above are
+/// kept. All of it goes to Windows in one call: a later one with another mask
+/// would take the first back.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
+/// `crates/larp-hle/src/runtime.rs` (`LARP_DISABLE_ECOQOS`), 2026-12-22.
+fn disable_ecoqos() {
+    let setting = std::env::var("CMAC_DISABLE_ECOQOS").ok();
+    let set = configure_throttling(setting.as_deref(), set_power_throttling);
+    tracing::info!(
+        on = !matches!(setting.as_deref().map(str::trim), Some("0")),
+        set,
+        "power: the process keeps its full speed and its timers when its window is covered (CMAC_DISABLE_ECOQOS)"
+    );
+}
+
+/// Whether everything asked of `apply` was taken.
+fn configure_throttling(setting: Option<&str>, mut apply: impl FnMut(u32) -> bool) -> bool {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
+    };
+    if setting.map(str::trim) == Some("0") {
+        return apply(TIMER);
+    }
+    // If the combined update is rejected, apply each opt-out independently
+    // so the 1 ms mixer timer opt-out is never dropped silently.
+    apply(SPEED | TIMER) || {
+        let speed = apply(SPEED);
+        apply(TIMER) && speed
+    }
+}
+
+fn set_power_throttling(mask: u32) -> bool {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
     };
     let keep = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        ControlMask: mask,
         StateMask: 0,
     };
-    // SAFETY: plain process settings; `keep` outlives the call.
-    unsafe {
+    // SAFETY: the current process pseudo-handle and state are valid for this call.
+    let ok = unsafe {
         SetProcessInformation(
             GetCurrentProcess(),
             ProcessPowerThrottling,
             (&raw const keep).cast(),
             size_of_val(&keep) as u32,
-        );
-        timeBeginPeriod(1);
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::debug!(mask, %error, "could not set process power throttling");
     }
+    ok != 0
+}
+
+/// From vodka v0.9.0 (see [`disable_ecoqos`]).
+#[cfg(test)]
+#[test]
+fn ecoqos_opt_out_preserves_timers_and_handles_older_windows() {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
+    };
+    let masks = |setting, success| {
+        let mut calls = Vec::new();
+        configure_throttling(setting, |mask| {
+            calls.push(mask);
+            success
+        });
+        calls
+    };
+    assert_eq!(masks(None, true), [SPEED | TIMER]);
+    assert_eq!(masks(Some("1"), false), [SPEED | TIMER, SPEED, TIMER]);
+    assert_eq!(masks(Some(" 0 "), true), [TIMER]);
+    assert_eq!(masks(Some("0"), false), [TIMER]);
 }
 
 // (2026-12-11, round 3 upstream sync: upstream #4222's tests, turnip, 7c263453,
@@ -322,5 +431,32 @@ mod tests {
         let max_u64 =
             "<Game><PersistentLocalStorage><SizeMB>18446744073709551615</SizeMB></PersistentLocalStorage></Game>";
         assert_eq!(Title::from_manifest(max_u64).storage_bytes, MAX_ALIGNED);
+    }
+
+    /// 2026-12-22 (vodka v0.9.0, 14ba971): the manifest under another case,
+    /// with a `.txt` ending, or as UTF-16 still gives the title its id.
+    #[test]
+    fn the_manifest_is_found_under_its_other_names_and_as_utf16() {
+        let dir = std::env::temp_dir().join(format!("cmac-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |id: &str| format!("<Game><TitleId>{id}</TitleId></Game>");
+        let id = || manifest(&dir).map(|text| Title::from_manifest(&text).id);
+        assert_eq!(id(), None, "no manifest");
+        let text = dir.join("MICROSOFTGAME.Config.TXT");
+        std::fs::write(&text, of("00001234")).unwrap();
+        assert_eq!(id(), Some(0x1234));
+        // Its own name goes first, whatever the case.
+        let own = dir.join("microsoftgame.CONFIG");
+        let wide: Vec<u8> = format!("\u{feff}{}", of("7952987A")).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&own, wide).unwrap();
+        assert_eq!(id(), Some(0x7952_987A), "as UTF-16");
+        std::fs::write(&own, of("00005678")).unwrap();
+        assert_eq!(id(), Some(0x5678));
+        // A folder of that name is no manifest.
+        std::fs::remove_file(&own).unwrap();
+        std::fs::create_dir(&own).unwrap();
+        assert_eq!(id(), Some(0x1234));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -270,6 +270,15 @@ pub(crate) fn behind(
         from.extend(back);
     }
     let list = last.record_behind(|list| {
+        // More Better's two calls instead of three (`crate::barriers::groups`, 2026-12-22).
+        if let Some(list7) = crate::barriers::groups::copyback(list) {
+            let (before, after) = readbacks::around_reads(&buffer_copies);
+            crate::barriers::groups::record_buffers_and_textures(&list7, &before, &to);
+            buffers::record(list, &kept);
+            readbacks::record_copies(list, &buffer_copies);
+            crate::barriers::groups::record_buffers_and_textures(&list7, &after, &from);
+            return;
+        }
         // The textures are live (the runs and the work hold them).
         crate::barriers::record_textures(list, &to);
         buffers::record(list, &kept);

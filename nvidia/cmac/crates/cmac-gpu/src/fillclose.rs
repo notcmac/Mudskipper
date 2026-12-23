@@ -159,6 +159,13 @@ impl AtClose {
         true
     }
 
+    /// Where in title memory the fills still held will read (from, to): those of
+    /// a list that comes to its submission without a close
+    /// (`crate::host::coalesce_blocked`; vodka 773405c, 2026-12-22).
+    pub(crate) fn pending_reads(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.fills.iter().map(|&(_, src, len)| (src, src.saturating_add(len)))
+    }
+
     /// The held fills, done now on this thread: at the list's close, or
     /// (`closed` false) by the submission for a list that came to it
     /// without one.

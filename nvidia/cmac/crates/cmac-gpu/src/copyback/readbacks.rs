@@ -506,6 +506,22 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
     }
 }
 
+/// The barriers around `copies` on their card buffers, for the grouped copy-back list
+/// (`crate::barriers::groups`; More Better's, 2026-12-22).
+pub(super) fn around_reads(copies: &[Copy]) -> (Vec<crate::barriers::Buffer>, Vec<crate::barriers::Buffer>) {
+    crate::barriers::groups::around_reads(copies.iter().map(|c| &c.shadow.buffer))
+}
+
+/// The copies of `copies` alone, between the barriers of [`around_reads`].
+pub(super) fn record_copies(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
+    for c in copies {
+        for &(from, to) in &c.ranges {
+            // SAFETY: as in [`record`]: an open list, live buffers, a range inside both.
+            unsafe { list.CopyBufferRegion(&c.buffer, from as u64, &c.shadow.buffer, from as u64, (to - from) as u64) };
+        }
+    }
+}
+
 /// The list holding `copies` could not be recorded.
 pub(super) fn not_recorded(copies: &[Copy]) {
     add(NO_LIST, copies.len() as u64);

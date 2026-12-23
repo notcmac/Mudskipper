@@ -128,7 +128,20 @@ float2 spvUnpackHalf2x16(uint value)
 
 void frag_main()
 {
+    // 2026-12-22. Built a second time with CMAC_USER_ZERO (`apps/cmac/build.rs`, into `user-zero/`), the build
+    // an NVIDIA host runs (cmac-gpu `shader_replace`, `KEPT_ON_NVIDIA`): the tables' row is then read at a row
+    // the driver cannot know when it compiles this, 2 plus the dword the host sets to 0 (cmac-shader
+    // `USER_ZERO`: dword 10 of this program's interface on an NVIDIA host, `ud[2].z`; `shader_replace` refuses
+    // that build where the translation has the zero anywhere else). NVIDIA drivers can answer a read of root
+    // constants at a row the code names with an older draw's values (LarpCity #2811): here another draw's
+    // tables, so items sorted into another draw's views. The one row still named is the zero's own, as in the
+    // translation. After vodka's `user_at` (skuza-oss/vodka, GPL-3.0-or-later, d45aa95). Without the define:
+    // the read it was.
+#ifdef CMAC_USER_ZERO
+    uint4 _54 = ud[2u + ud[2].z];
+#else
     uint4 _54 = ud[2];
+#endif
     uint _55 = _54.y;
     uint _57 = uint(gl_FragCoord.y);
     uint _58 = uint(gl_FragCoord.x);

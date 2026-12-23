@@ -12,6 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed=d3d12ma/seh_guard.c");
     // The tests' virtual heaps (LarpCity #3700, 2026-12-12, round 8).
     println!("cargo:rerun-if-changed=d3d12ma/test_shim.cpp");
+    println!("cargo:rerun-if-changed=../cmac-hle/src/weather/varied/guard.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -32,4 +33,7 @@ fn main() {
     // C, for MSVC's `__try`/`__except`. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later)
     // fdfe2bd, by Gabriel (2026-12-10).
     cc::Build::new().file("d3d12ma/seh_guard.c").warnings(false).compile("cmac_seh_guard");
+    // 2026-12-22. The varied weather's guarded calls into the title (`cmac-hle`'s `weather::varied`). Compiled here
+    // because this crate under it compiles C already: a build step of its own would change `Cargo.lock`.
+    cc::Build::new().file("../cmac-hle/src/weather/varied/guard.c").warnings(false).compile("cmac_weather_guard");
 }

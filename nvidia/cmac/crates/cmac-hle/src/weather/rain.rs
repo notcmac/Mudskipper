@@ -1,17 +1,36 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //! 2026-12-18: port of vodka v0.7.7 (6a4f304) apps/larp/src/rain.rs
 //! and the matching larp-game/src/hooks.rs data, adapted to CMAC's existing
-//! weather update site. Restores missing free-roam rain only on request.
+//! weather update site. Restores missing free-roam rain unless switched
+//! off ([`DEFAULT_ON`]).
 //! Upstream rain work (#2326, originally #1652, GPL-3.0-or-later) based
 //! on Larp Universal Rain Fix (MIT, <https://github.com/KetcappDev/Larp-Universal-Rain-Fix>).
+//! (2026-12-22, compared file by file: the code below also has vodka's two
+//! later rain changes, 3f8b7d7 and 3bfdc0f, the rainy sky and the tags'
+//! strength. It is vodka's `rain.rs` as of 2c10381 but for three lines of
+//! vodka's log. Later on 2026-12-22 the default too: on, as vodka has it
+//! since 6cbc42c, "Enable free-roam Rain Fix by default and preserve
+//! launcher and F10 overrides"; a saved `rain_fix = off` still turns it
+//! off. Its line for the fix switched off in dry wet weather is the watch's
+//! `Dry::Off` here.)
 //!
 //! Only the two records being blended can affect this update. Re-read both
 //! after every dynamic update, including the first one after a save load.
 //! This avoids keeping a table of stale pointers or hooking save loading.
 //! F1 publishes a choice. Only the weather thread touches title memory.
+//!
+//! 2026-12-22, the log's watch (`Watch`). About every three seconds, while
+//! this fix or the stuck-weather fix is on, it writes: the weather the
+//! title is in when that changes, by name, with whether it is a rain type;
+//! once an in-game day how long a rain type was in the weather; and, a
+//! reason at most once an in-game day, why no rain is driven while a rain
+//! type is in the weather (`Dry`). It reads the records the fix reads,
+//! through the same checks, and writes nothing to the title. With this fix
+//! off it is the only thing here that reads the type table.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 // Only the four globals used by this fix. Reuse the verified update site,
 // forced weather index and image hash from CMAC's existing weather code.
@@ -25,11 +44,28 @@ struct WeatherGlobals {
     override_type_idx: usize,
 }
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Whether the fix is on where the settings file says nothing. On since
+/// 2026-12-22, as vodka (6cbc42c) and LARP More Better have it: only a saved
+/// `rain_fix = off` (F1's row, or the launcher's) turns it off.
+pub(crate) const DEFAULT_ON: bool = true;
+
+static ENABLED: AtomicBool = AtomicBool::new(DEFAULT_ON);
+
+/// What the option's value asks for: on or off as chosen, and [`DEFAULT_ON`]
+/// where nothing is chosen (`None`).
+pub(crate) fn asks(value: Option<f64>) -> bool {
+    value.map_or(DEFAULT_ON, |v| v >= 0.5)
+}
 
 /// Settings publish intent only. The weather callback owns all edits.
 pub(crate) fn set(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Whether the option is on (the stuck-weather fix's install asks, for a
+/// line in the log on a build this is not for).
+pub(super) fn wanted() -> bool {
+    ENABLED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn available() -> bool {
@@ -505,6 +541,82 @@ impl Types {
         ))
     }
 
+    /// Type `index` for the log: its name's hash, its kind, whether that is
+    /// a rain kind, and whether the data it has now rains. `None` where
+    /// `index` is no type of the table.
+    fn seen(&self, index: i32, cache: &mut MappedCache) -> Option<Seen> {
+        let index = usize::try_from(index).ok()?;
+        let record = self.record(index)?;
+        // SAFETY: checked, aligned record within the current table.
+        let name = unsafe { word(record) };
+        let kind = self.kind(index, cache);
+        let wet = kind.is_some_and(|k| rainy_base_for(k, self.precipitation_tag(index)).is_some());
+        let rains = self
+            .preset(index)
+            .and_then(|preset| preset_rain_with(preset, cache))
+            .map(|rain| rain > 0.0);
+        Some(Seen {
+            index,
+            name,
+            kind,
+            wet,
+            rains,
+        })
+    }
+
+    /// Why no rain is driven for `blend`, for the log: `None` where no rain
+    /// type is in it with any weight, so there is nothing to drive. Reads
+    /// what [`Types::plan`] reads and writes nothing; `fx_now` is the
+    /// title's rain override as it stands.
+    fn why_dry(
+        &self,
+        blend: Blend,
+        old: &[Option<Patch>; 2],
+        fx_now: u32,
+        cache: &mut MappedCache,
+    ) -> Option<Dry> {
+        let interp = sanitize_interp(blend.interp);
+        let two = blend.next != -1 && blend.next != blend.prev;
+        let ends = [
+            (blend.prev, if two { 1.0 - interp } else { 1.0 }),
+            (if two { blend.next } else { -1 }, interp),
+        ];
+        let mut wet = false;
+        for (index, weight) in ends {
+            let Some(seen) = self.seen(index, cache) else {
+                continue;
+            };
+            if seen.kind.is_none() {
+                return Some(Dry::Record);
+            }
+            wet |= seen.wet && weight > 0.0;
+        }
+        if !wet {
+            return None;
+        }
+        if self.plan(blend, old, cache).is_some() {
+            // There is rain to drive: the override was not ours to take, or
+            // a write of this update was lost to the title.
+            let now = f32::from_bits(fx_now);
+            return Some(if now.is_finite() && now < 0.0 {
+                Dry::Lost
+            } else {
+                Dry::OverrideTaken
+            });
+        }
+        for base in RAINY_BASE_TYPES {
+            match self
+                .preset(base)
+                .and_then(|preset| preset_rain_with(preset, cache))
+            {
+                Some(rain) if rain <= 0.0 => return Some(Dry::BaseDry),
+                Some(_) => {}
+                None => return Some(Dry::Record),
+            }
+        }
+        Some(Dry::Record)
+    }
+
     fn plan(
         &self,
         blend: Blend,
@@ -579,6 +691,198 @@ struct Blend {
     interp: f32,
 }
 
+/// A weather type as the log's watch sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    index: usize,
+    /// The hash of the type's name.
+    name: u32,
+    /// The hash of its kind's name, 0 with none; `None` where unreadable.
+    kind: Option<u32>,
+    /// A rain kind: one the fix would drive rain for.
+    wet: bool,
+    /// Whether the data the type has now rains; `None` where unreadable.
+    rains: Option<bool>,
+}
+
+impl Seen {
+    fn text(&self) -> String {
+        let kind = match self.kind {
+            Some(0) => "none".to_owned(),
+            Some(kind) => super::names::text(kind),
+            None => "unreadable".to_owned(),
+        };
+        let rains = match self.rains {
+            Some(true) => "its data rains",
+            Some(false) => "its data has no rain",
+            None => "its data is unreadable",
+        };
+        format!(
+            "#{} {} (kind {kind}, {}, {rains})",
+            self.index,
+            super::names::text(self.name),
+            if self.wet { "a rain type" } else { "not a rain type" }
+        )
+    }
+}
+
+/// Who else owns the weather, so that the fix stands back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// The title's mission flag is set.
+    Mission,
+    /// The atmosphere preset manager has presets on (a cutscene).
+    Presets,
+    /// The manager's pointer could not be read: taken for a cutscene.
+    PresetsUnreadable,
+}
+
+/// Why no rain is driven though a rain type is in the weather, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dry {
+    Mission,
+    Presets,
+    PresetsUnreadable,
+    Table,
+    Record,
+    BaseDry,
+    OverrideTaken,
+    Lost,
+    Off,
+}
+
+const DRYS: usize = 9;
+
+impl Dry {
+    fn text(self) -> &'static str {
+        match self {
+            Dry::Mission => {
+                "the title's mission flag is set (a mission or an activity owns the weather), so the fix stands back"
+            }
+            Dry::Presets => {
+                "an atmosphere preset is on (a cutscene or a scripted scene owns the sky), so the fix stands back"
+            }
+            Dry::PresetsUnreadable => {
+                "the atmosphere preset manager could not be read; that is taken for a cutscene and the fix stands back"
+            }
+            Dry::Table => "the weather type table is not loaded or could not be read, so nothing is looked at",
+            Dry::Record => {
+                "a type's record, its data or a base rain type's data could not be read, or has no rain amount at all"
+            }
+            Dry::BaseDry => {
+                "a base rain type (drizzle, rain, thunderstorm, hurricane, shower) has no rain in its own data just now, so there is nothing to borrow"
+            }
+            Dry::OverrideTaken => {
+                "the title's rain override is already set, by the title or a mod, and is left alone"
+            }
+            Dry::Lost => {
+                "the title rewrote a record or the override as the fix wrote it, or the table changed size; tried again at the next update"
+            }
+            Dry::Off => {
+                "the rain fix is off (rain_fix) and this rain type's own data has no rain, so the title shows none"
+            }
+        }
+    }
+}
+
+/// What the log's watch remembers. Nothing here is read to decide what the
+/// fix does.
+struct Watch {
+    /// The next look (one every [`super::POLL`]).
+    next: Option<Instant>,
+    /// The blend's two types last seen, and the changes not yet in a line.
+    seen: Option<(i32, i32)>,
+    unsaid: u32,
+    /// The weather last written to the log, and when.
+    said: Option<(i32, i32)>,
+    said_text: String,
+    said_at: Option<Instant>,
+    /// The tally: the in-game day it is for, when it began, and the looks
+    /// in it: all, with a rain type in the weather, with rain driven by the
+    /// fix, and with a mission or cutscene owning the weather.
+    day: Option<super::Day>,
+    since: Option<Instant>,
+    looks: u32,
+    wet: u32,
+    driven: u32,
+    owned: u32,
+    limits: [super::Limit; DRYS],
+}
+
+impl Watch {
+    const fn new() -> Self {
+        Self {
+            next: None,
+            seen: None,
+            unsaid: 0,
+            said: None,
+            said_text: String::new(),
+            said_at: None,
+            day: None,
+            since: None,
+            looks: 0,
+            wet: 0,
+            driven: 0,
+            owned: 0,
+            limits: [super::Limit::new(); DRYS],
+        }
+    }
+
+    /// Whether a look is due at `now`; if so the next one is set.
+    fn due(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next = Some(now + super::POLL);
+        true
+    }
+
+    /// The tally's line when the in-game `day` is another than the tally's
+    /// (with no date: after the real stretch that stands for a day), then
+    /// this look counted into the tally.
+    fn tally(&mut self, now: Instant, day: Option<super::Day>, date: &str, wet: bool, driven: bool, owned: bool) {
+        let over = match (day, self.day) {
+            (Some(day), Some(last)) => day != last,
+            (Some(_), None) => false,
+            (None, _) => self
+                .since
+                .is_some_and(|since| now.saturating_duration_since(since) >= super::NOTE_REAL_DAY),
+        };
+        if over && self.looks > 0 {
+            let minutes = self
+                .since
+                .map_or(0, |since| now.saturating_duration_since(since).as_secs() / 60);
+            tracing::info!(
+                date,
+                looks = self.looks,
+                rain_type_looks = self.wet,
+                rain_driven_looks = self.driven,
+                mission_or_cutscene_looks = self.owned,
+                real_minutes = minutes,
+                "weather watch: an in-game day ended (one look every 3 seconds; rain_type_looks is how many had a rain type in the weather)"
+            );
+            (self.looks, self.wet, self.driven, self.owned) = (0, 0, 0, 0);
+            self.since = None;
+        }
+        if self.since.is_none() {
+            self.since = Some(now);
+        }
+        if day.is_some() {
+            self.day = day;
+        }
+        self.looks += 1;
+        self.wet += u32::from(wet);
+        self.driven += u32::from(driven);
+        self.owned += u32::from(owned);
+    }
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 struct Plan {
     patches: [Option<Patch>; 2],
     intensity: f32,
@@ -595,6 +899,8 @@ struct State {
     // Root pointers (`WEATHER_TYPES_PTR`, `atmos_preset_mgr_ptr`) for `mapped_cache` invalidation.
     last_roots: (usize, usize),
     mapped_cache: MappedCache,
+    // 2026-12-22: the log's watch.
+    watch: Watch,
 }
 
 impl State {
@@ -752,6 +1058,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     logged_active: None,
     last_roots: (0, 0),
     mapped_cache: MappedCache::new(),
+    watch: Watch::new(),
 });
 static ORIG_UPDATE_DYNAMIC: AtomicUsize = AtomicUsize::new(0);
 
@@ -793,54 +1100,198 @@ impl Site {
     /// Free-roam weather locks (`force_type_idx`, `override_type_idx`, `over_type_idx`,
     /// `freeze_weather`) are intentionally allowed so player/trainer weather selection
     /// still receives working rain presets and falling drops.
-    fn mission_or_cutscene_with(&self, cache: &mut MappedCache) -> bool {
+    ///
+    /// 2026-12-22: which of the two it is comes back, for the log (it was
+    /// `mission_or_cutscene_with`, a `bool`; the reads and their order are
+    /// the same, and `Some` is what `true` was).
+    fn owner_with(&self, cache: &mut MappedCache) -> Option<Owner> {
         let g = &self.globals;
         // SAFETY: valid_image checked each fixed global before installation.
         unsafe {
             if byte(self.base + g.on_mission_flag) != 0 {
-                return true;
+                return Some(Owner::Mission);
             }
             let mgr = pointer(self.base + g.atmos_preset_mgr_ptr);
-            mgr != 0
-                && (!mgr.is_multiple_of(4) || !cache.check(mgr, 8, false) || word(mgr + 4) != 0)
+            if mgr == 0 {
+                return None;
+            }
+            if !mgr.is_multiple_of(4) || !cache.check(mgr, 8, false) {
+                return Some(Owner::PresetsUnreadable);
+            }
+            (word(mgr + 4) != 0).then_some(Owner::Presets)
         }
     }
 
     #[cfg(test)]
     fn mission_or_cutscene(&self) -> bool {
         let mut cache = MappedCache::new();
-        self.mission_or_cutscene_with(&mut cache)
+        self.owner_with(&mut cache).is_some()
     }
 
     /// Resolve the active weather blend, honoring forced/overridden weather indices
     /// before falling back to the dynamic cycle's prev/next/interp fields.
     fn active_blend(&self) -> Blend {
+        self.active_blend_from().0
+    }
+
+    /// [`Site::active_blend`], and for the log where the blend comes from.
+    fn active_blend_from(&self) -> (Blend, &'static str) {
         let g = &self.globals;
         // SAFETY: valid_image checked each fixed global before installation.
         unsafe {
             let override_idx = word(self.base + g.override_type_idx) as i32;
             if override_idx >= 0 {
-                return Blend {
-                    prev: override_idx,
-                    next: -1,
-                    interp: 0.0,
-                };
+                return (
+                    Blend {
+                        prev: override_idx,
+                        next: -1,
+                        interp: 0.0,
+                    },
+                    "an override",
+                );
             }
             let force_idx = word(self.base + g.force_type_idx) as i32;
             if force_idx >= 0 {
-                return Blend {
-                    prev: force_idx,
-                    next: -1,
-                    interp: 0.0,
-                };
+                return (
+                    Blend {
+                        prev: force_idx,
+                        next: -1,
+                        interp: 0.0,
+                    },
+                    "a forced type",
+                );
             }
-            Blend {
-                prev: word(self.base + PREV_TYPE_IDX) as i32,
-                next: word(self.base + NEXT_TYPE_IDX) as i32,
-                interp: f32::from_bits(word(self.base + INTERP)),
-            }
+            (
+                Blend {
+                    prev: word(self.base + PREV_TYPE_IDX) as i32,
+                    next: word(self.base + NEXT_TYPE_IDX) as i32,
+                    interp: f32::from_bits(word(self.base + INTERP)),
+                },
+                "the title's schedule",
+            )
         }
     }
+}
+
+/// One look of the log's watch (`Watch`): the weather the title is in, the
+/// tally of the in-game day, and why no rain is driven where a rain type is
+/// in the weather. Reads only; the reason found is returned for the tests.
+///
+/// # Safety
+/// As [`tick`], after this update's own work, with `types` and `owner` as
+/// this update read them.
+unsafe fn watch(
+    site: &Site,
+    state: &mut State,
+    types: Option<Types>,
+    owner: Option<Owner>,
+    enabled: bool,
+    now: Instant,
+) -> Option<Dry> {
+    let today = super::today();
+    let (day, date) = today
+        .as_ref()
+        .map_or((None, ""), |(day, date)| (Some(*day), date.as_str()));
+    let (blend, from) = site.active_blend_from();
+    let driven = state.fx.is_some();
+    let Some(types) = types else {
+        state.watch.tally(now, day, date, false, driven, owner.is_some());
+        if !enabled {
+            return None;
+        }
+        if let Some(quiet) = state.watch.limits[Dry::Table as usize].pass(now, day) {
+            // SAFETY: a checked global of the image.
+            let count = unsafe { word(site.base + WEATHER_TYPE_COUNT) };
+            tracing::info!(
+                date,
+                looks_since_last_line = quiet,
+                types = count,
+                "rain fix: no rain driven: {}",
+                Dry::Table.text()
+            );
+        }
+        return Some(Dry::Table);
+    };
+    let cache = &mut state.mapped_cache;
+    let interp = sanitize_interp(blend.interp);
+    let two = blend.next != -1 && blend.next != blend.prev;
+    let prev = types.seen(blend.prev, cache);
+    let next = if two { types.seen(blend.next, cache) } else { None };
+    let wet = prev.is_some_and(|s| s.wet && (!two || interp < 1.0)) || next.is_some_and(|s| s.wet && interp > 0.0);
+    let text = |seen: Option<Seen>, index: i32| seen.map_or_else(|| format!("#{index} (no type of the table)"), |s| s.text());
+    let weather = if two {
+        format!(
+            "{} going to {} ({:.0}% there)",
+            text(prev, blend.prev),
+            text(next, blend.next),
+            interp * 100.0
+        )
+    } else {
+        text(prev, blend.prev)
+    };
+
+    // The weather the title is in, when its two types change.
+    let pair = (blend.prev, if two { blend.next } else { -1 });
+    if state.watch.seen != Some(pair) {
+        state.watch.unsaid += u32::from(state.watch.seen.is_some());
+        state.watch.seen = Some(pair);
+    }
+    if state.watch.said != Some(pair)
+        && state
+            .watch
+            .said_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= super::TYPE_LINE_APART)
+    {
+        tracing::info!(
+            date,
+            weather = %weather,
+            rain_type = wet,
+            from,
+            was = %state.watch.said_text,
+            changes_since_last_line = state.watch.unsaid,
+            mission_or_cutscene = owner.is_some(),
+            "weather watch: the title's weather changed"
+        );
+        state.watch.said = Some(pair);
+        state.watch.said_text = weather.clone();
+        state.watch.said_at = Some(now);
+        state.watch.unsaid = 0;
+    }
+    state.watch.tally(now, day, date, wet, driven, owner.is_some());
+
+    // Why no rain is driven, where a rain type is in the weather.
+    if driven {
+        return None;
+    }
+    let why = if !enabled {
+        // The fix is off: only said where the title's own data has no rain.
+        let dry = |seen: Option<Seen>| seen.is_some_and(|s| s.wet && s.rains == Some(false));
+        (wet && (dry(prev) || dry(next))).then_some(Dry::Off)
+    } else if let Some(owner) = owner {
+        wet.then_some(match owner {
+            Owner::Mission => Dry::Mission,
+            Owner::Presets => Dry::Presets,
+            Owner::PresetsUnreadable => Dry::PresetsUnreadable,
+        })
+    } else {
+        // SAFETY: a checked, writable global of the image.
+        let fx_now = unsafe { word(site.base + RAIN_FX_OVERRIDE) };
+        types.why_dry(blend, &state.patches, fx_now, &mut state.mapped_cache)
+    };
+    let why = why?;
+    if let Some(quiet) = state.watch.limits[why as usize].pass(now, day) {
+        // SAFETY: as above.
+        let rain_override = f32::from_bits(unsafe { word(site.base + RAIN_FX_OVERRIDE) });
+        tracing::info!(
+            date,
+            looks_since_last_line = quiet,
+            weather = %weather,
+            rain_override,
+            "rain fix: no rain driven: {}",
+            why.text()
+        );
+    }
+    Some(why)
 }
 
 /// # Safety
@@ -852,13 +1303,26 @@ unsafe fn tick() {
     let enabled = ENABLED.load(Ordering::Relaxed);
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: SITE was validated at install and the caller keeps the records live.
-    unsafe { tick_at(site, &mut state, enabled) }
+    unsafe { tick_watched(site, &mut state, enabled, enabled || super::watching()) };
 }
 
 // Same safety requirements as tick, with a validated site and exclusive state.
+#[cfg(test)]
 unsafe fn tick_at(site: &Site, state: &mut State, enabled: bool) {
-    if !enabled && state.fx.is_none() && state.patches == [None; 2] {
-        return;
+    // SAFETY: the caller's promise.
+    unsafe { tick_watched(site, state, enabled, enabled) };
+}
+
+// As tick_at; `watching` is whether the log's watch runs (2026-12-22: this
+// fix on, or the stuck-weather fix). The reason the watch found, for tests.
+unsafe fn tick_watched(site: &Site, state: &mut State, enabled: bool, watching: bool) -> Option<Dry> {
+    // Nothing of ours in the title and the fix off: nothing to do here but
+    // the watch's look, now and then.
+    let idle = !enabled && state.fx.is_none() && state.patches == [None; 2];
+    let now = watching.then(Instant::now);
+    let due = now.filter(|&now| state.watch.due(now));
+    if idle && due.is_none() {
+        return None;
     }
     // SAFETY: on the weather thread after its update. All globals were checked
     // at install. Only this tick holds references into the live weather table.
@@ -866,7 +1330,9 @@ unsafe fn tick_at(site: &Site, state: &mut State, enabled: bool) {
         let base = site.base;
         let raw_table = pointer(base + WEATHER_TYPES_PTR);
         let raw_mgr = pointer(base + site.globals.atmos_preset_mgr_ptr);
-        if raw_table == 0 || (raw_table, raw_mgr) != state.last_roots {
+        // While idle the roots are only seen every few seconds, so what was
+        // probed before is not trusted: every address is probed again.
+        if idle || raw_table == 0 || (raw_table, raw_mgr) != state.last_roots {
             state.mapped_cache.clear();
             state.last_roots = (raw_table, raw_mgr);
         }
@@ -875,7 +1341,21 @@ unsafe fn tick_at(site: &Site, state: &mut State, enabled: bool) {
             word(base + WEATHER_TYPE_COUNT),
             &mut state.mapped_cache,
         );
-        let mission = site.mission_or_cutscene_with(&mut state.mapped_cache);
+        let owner = site.owner_with(&mut state.mapped_cache);
+        if !idle {
+            tick_fix(site, state, enabled, types, owner.is_some());
+        }
+        let now = due?;
+        watch(site, state, types, owner, enabled, now)
+    }
+}
+
+// The fix's own work of one update, as it was before the watch was added.
+// Same safety requirements as tick_at; `types` and `mission` as just read.
+unsafe fn tick_fix(site: &Site, state: &mut State, enabled: bool, types: Option<Types>, mission: bool) {
+    // SAFETY: as tick_at.
+    unsafe {
+        let base = site.base;
         let blend = (enabled && !mission).then(|| site.active_blend());
         let fx = AtomicU32::from_ptr((base + RAIN_FX_OVERRIDE) as *mut u32);
         state.update(types, blend, fx);
@@ -957,6 +1437,10 @@ extern "system" fn hook_update_dynamic() {
 pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> bool {
     let Some(globals) = supported(hash) else { return false };
     if !valid_image(base, size, &globals) {
+        // 2026-12-22: this said nothing (vodka's says "invalid weather image ranges").
+        tracing::warn!(
+            "rain fix: left out, nothing placed: the weather's globals are not inside the game's image as expected"
+        );
         return false;
     }
     // SAFETY: verified image, function bounds and exact displaced bytes,
@@ -974,12 +1458,33 @@ pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> bool {
         return false;
     }
     let _ = SITE.set(Site { base, globals });
+    // 2026-12-22: one line that the hook is there and how the option stands
+    // (vodka's says "live toggle available").
+    tracing::info!(
+        "rain fix: ready for build 1.0.2.1 (the weather update is hooked); rain_fix is {} as the run starts, and F1 changes it while playing",
+        if wanted() { "on" } else { "off" }
+    );
     true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-22, vodka 6cbc42c's `rain_fix_defaults_on_unless_explicitly_disabled`
+    /// for this option, which has no variable: on where nothing is chosen, off
+    /// only where off is chosen, and the settings name the same default.
+    #[test]
+    fn the_rain_fix_is_on_unless_switched_off() {
+        assert!(DEFAULT_ON);
+        assert!(asks(None), "nothing chosen");
+        assert!(asks(Some(1.0)), "on chosen");
+        assert!(!asks(Some(0.0)), "off chosen");
+        let option = cmac_game::settings::SETTINGS.iter().find(|s| s.key == "rain_fix").expect("the option");
+        assert_eq!(option.target.layer_default(), Some(if DEFAULT_ON { "on" } else { "off" }));
+        assert_eq!(option.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        assert_eq!(option.env, None, "F1's row and the launcher's alone choose it");
+    }
 
     #[test]
     fn interp_and_missing_next_type_preserve_rain() {
@@ -1515,18 +2020,24 @@ mod tests {
         assert_eq!(world.intensity(), 0.75);
 
         // Mission flag and cutscene atmosphere manager DO yield ownership.
+        // (2026-12-22: and the log is told which of them it is.)
+        let owner = || site.owner_with(&mut MappedCache::new());
+        assert_eq!(owner(), None);
         mission.store(1, Ordering::Relaxed);
         assert!(site.mission_or_cutscene());
+        assert_eq!(owner(), Some(Owner::Mission));
         mission.store(0, Ordering::Relaxed);
         assert!(!site.mission_or_cutscene());
 
         manager[1].store(1, Ordering::Relaxed);
         assert!(site.mission_or_cutscene());
+        assert_eq!(owner(), Some(Owner::Presets));
         manager[1].store(0, Ordering::Relaxed);
         assert!(!site.mission_or_cutscene());
 
         mgr.store(usize::MAX - 3, Ordering::Relaxed);
         assert!(site.mission_or_cutscene());
+        assert_eq!(owner(), Some(Owner::PresetsUnreadable));
     }
 
     #[test]
@@ -1569,6 +2080,188 @@ mod tests {
         );
         assert_eq!(types.preset(17), orig_17);
         assert_eq!(types.preset(18), orig_18);
+    }
+
+    // 2026-12-22: the log's watch.
+
+    /// The hashes in `rainy_base` are the hashes of the names its comments
+    /// give (checked when the port was compared with its sources).
+    #[test]
+    fn the_rain_kinds_are_the_names_their_comments_give() {
+        use super::super::names::{joaat, name};
+        for (kind, base) in [
+            ("rain", 8),
+            ("heavyrain", 10),
+            ("shower", 12),
+            ("showers", 12),
+            ("heavyshower", 10),
+            ("drizzle", 7),
+            ("thunderstorm", 10),
+            ("tropicalstorm", 11),
+            ("hurricane", 11),
+            ("thunder", 8),
+            ("thunderlightning", 10),
+        ] {
+            assert_eq!(rainy_base(joaat(kind)), Some(base), "{kind}");
+            assert_eq!(name(joaat(kind)), Some(kind));
+        }
+        assert_eq!(rainy_base(joaat("sunny")), None);
+        assert_eq!(DRYS, Dry::Off as usize + 1);
+    }
+
+    #[test]
+    fn a_type_is_written_by_its_names() {
+        let world = World::new();
+        world.kind.store(SHOWER, Ordering::Relaxed);
+        let types = world.init();
+        let name = super::super::names::joaat("am_shower_sp");
+        set_word(types, 17, 0, name);
+        let mut cache = MappedCache::new();
+        let seen = types.seen(17, &mut cache).unwrap();
+        assert_eq!(
+            seen,
+            Seen {
+                index: 17,
+                name,
+                kind: Some(SHOWER),
+                wet: true,
+                rains: Some(false),
+            }
+        );
+        assert_eq!(seen.text(), "#17 am_shower_sp (kind shower, a rain type, its data has no rain)");
+        // A base type goes by its own name; one with no name is no rain type.
+        set_word(types, 8, 0, 0x54A6_9840);
+        assert_eq!(
+            types.seen(8, &mut cache).unwrap().text(),
+            "#8 rain (kind rain, a rain type, its data rains)"
+        );
+        assert_eq!(
+            types.seen(0, &mut cache).unwrap().text(),
+            "#0 0x00000000 (kind none, not a rain type, its data has no rain)"
+        );
+        assert_eq!(types.seen(-1, &mut cache), None);
+        assert_eq!(types.seen(19, &mut cache), None);
+    }
+
+    #[test]
+    fn the_watch_says_why_no_rain_is_driven() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        let fx_now = || world.fx.load(Ordering::Relaxed);
+        // Dry weather: nothing to say.
+        assert_eq!(types.why_dry(DRY, &state.patches, fx_now(), &mut state.mapped_cache), None);
+        // A rain type not blended in yet: nothing to drive, nothing to say.
+        let coming = Blend {
+            prev: 0,
+            next: 17,
+            interp: 0.0,
+        };
+        assert_eq!(types.why_dry(coming, &state.patches, fx_now(), &mut state.mapped_cache), None);
+        // The override already set by someone else: left alone, and said.
+        world.fx.store(0.5f32.to_bits(), Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert!(state.fx.is_none());
+        assert_eq!(world.intensity(), 0.5);
+        assert_eq!(
+            types.why_dry(WET, &state.patches, fx_now(), &mut state.mapped_cache),
+            Some(Dry::OverrideTaken)
+        );
+        // Free again: driven. Had the write been lost to the title, that is said.
+        world.fx.store((-1.0f32).to_bits(), Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), 0.75);
+        assert_eq!(
+            types.why_dry(WET, &state.patches, (-1.0f32).to_bits(), &mut state.mapped_cache),
+            Some(Dry::Lost)
+        );
+        state.update(Some(types), None, &world.fx);
+        // The base rain types' data has no rain: nothing to borrow.
+        for word in &world.wet {
+            word.store(0, Ordering::Relaxed);
+        }
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+        assert_eq!(
+            types.why_dry(WET, &state.patches, fx_now(), &mut state.mapped_cache),
+            Some(Dry::BaseDry)
+        );
+        // A kind that cannot be read.
+        world.records[(17 * TYPE_STRIDE + TYPE_KIND) / 8].store(usize::MAX - 3, Ordering::Relaxed);
+        assert_eq!(
+            types.why_dry(WET, &state.patches, fx_now(), &mut state.mapped_cache),
+            Some(Dry::Record)
+        );
+    }
+
+    #[test]
+    fn the_watch_reads_counts_and_writes_nothing_of_its_own() {
+        let world = World::new();
+        let table = world.init().table;
+        let manager = [AtomicU32::new(0), AtomicU32::new(0)];
+        let mut state = State::default();
+        let mut image = vec![0u64; (INTERP - RAIN_FX_OVERRIDE) / 8 + 1];
+        let site = Site {
+            base: image.as_mut_ptr() as usize - RAIN_FX_OVERRIDE,
+            globals: WeatherGlobals {
+                on_mission_flag: RAIN_FX_OVERRIDE + 4,
+                atmos_preset_mgr_ptr: RAIN_FX_OVERRIDE + 8,
+                force_type_idx: RAIN_FX_OVERRIDE + 16,
+                override_type_idx: RAIN_FX_OVERRIDE + 20,
+            },
+        };
+        // SAFETY: aligned, disjoint fields of `image`, live to the last look.
+        let field = |rva| unsafe { AtomicU32::from_ptr((site.base + rva) as *mut u32) };
+        field(WEATHER_TYPE_COUNT).store(19, Ordering::Relaxed);
+        field(site.globals.force_type_idx).store(u32::MAX, Ordering::Relaxed);
+        field(site.globals.override_type_idx).store(u32::MAX, Ordering::Relaxed);
+        field(RAIN_FX_OVERRIDE).store((-1.0f32).to_bits(), Ordering::Relaxed);
+        field(PREV_TYPE_IDX).store(17, Ordering::Relaxed);
+        field(NEXT_TYPE_IDX).store(u32::MAX, Ordering::Relaxed);
+        // SAFETY: pointer-aligned fields of `image`.
+        unsafe {
+            ((site.base + WEATHER_TYPES_PTR) as *mut usize).write(table);
+            ((site.base + site.globals.atmos_preset_mgr_ptr) as *mut usize).write(manager.as_ptr() as usize);
+        }
+        let look = |state: &mut State, enabled: bool| {
+            state.watch.next = None;
+            // SAFETY: the live image, table and manager above.
+            unsafe { tick_watched(&site, state, enabled, true) }
+        };
+        let rain_override = || f32::from_bits(field(RAIN_FX_OVERRIDE).load(Ordering::Relaxed));
+        let tally = |state: &State| (state.watch.looks, state.watch.wet, state.watch.driven, state.watch.owned);
+
+        // The fix off, the stuck-weather fix watching: a rain type with no
+        // rain is said, and nothing is written.
+        assert_eq!(look(&mut state, false), Some(Dry::Off));
+        assert_eq!(Types::checked(table, 19).unwrap().preset(17), Some(world.dry.as_ptr() as usize));
+        assert_eq!(rain_override(), -1.0);
+        assert_eq!(state.patches, [None; 2]);
+        assert_eq!(tally(&state), (1, 1, 0, 0));
+        // Not due again at once; and with neither fix on nothing is looked at.
+        // SAFETY: as `look`.
+        assert_eq!(unsafe { tick_watched(&site, &mut state, false, true) }, None);
+        state.watch.next = None;
+        assert_eq!(unsafe { tick_watched(&site, &mut state, false, false) }, None);
+        assert_eq!(tally(&state), (1, 1, 0, 0));
+
+        // The fix on in a mission, then in a cutscene: it stands back and says which.
+        field(site.globals.on_mission_flag).store(1, Ordering::Relaxed);
+        assert_eq!(look(&mut state, true), Some(Dry::Mission));
+        field(site.globals.on_mission_flag).store(0, Ordering::Relaxed);
+        manager[1].store(1, Ordering::Relaxed);
+        assert_eq!(look(&mut state, true), Some(Dry::Presets));
+        assert_eq!(rain_override(), -1.0);
+        manager[1].store(0, Ordering::Relaxed);
+        // Free roam: driven, so nothing to say; the tally has all of it.
+        assert_eq!(look(&mut state, true), None);
+        assert_eq!(rain_override(), 0.75);
+        assert_eq!(tally(&state), (4, 4, 1, 2));
+        // The type table gone (a load): said.
+        // SAFETY: as above.
+        unsafe { ((site.base + WEATHER_TYPES_PTR) as *mut usize).write(0) };
+        assert_eq!(look(&mut state, true), Some(Dry::Table));
+        assert_eq!(rain_override(), -1.0);
     }
 
     #[test]

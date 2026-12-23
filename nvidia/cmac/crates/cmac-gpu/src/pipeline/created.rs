@@ -1213,17 +1213,32 @@ pub(crate) fn drawn() -> HashSet<PipelineKey> {
 /// make::key_of emits 32 hex digits. Only a short hex suffix is a torn key.
 /// Preserve complete keys without LF and leave unfamiliar records intact.
 fn drawn_index(bytes: &[u8]) -> (HashSet<PipelineKey>, usize) {
-    let start = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let signature = bytes.len() - without_signature(bytes).len();
+    let start = bytes[signature..].iter().rposition(|&b| b == b'\n').map_or(signature, |i| signature + i + 1);
     let tail = &bytes[start..];
     let partial = !tail.is_empty() && tail.len() < 32 && tail.iter().all(u8::is_ascii_hexdigit);
     let whole = if partial { start } else { bytes.len() };
-    let keys = bytes[..whole]
+    (key_lines(&bytes[..whole]), whole)
+}
+
+/// `bytes` without a text editor's UTF-8 signature (BOM), which stands
+/// only at a file's first byte. With it the first line was no key, and the
+/// first pipeline of the history was lost (vodka (skuza-oss/vodka) v0.9.0,
+/// 4a770ce, `larp-gpu/src/pipeline/created.rs`, GPL-3.0-or-later).
+fn without_signature(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+/// The whole keys of a key file's bytes, one a line. A line that is no key
+/// (damaged, or with a signature that is not the file's first bytes) loses
+/// itself alone.
+fn key_lines(bytes: &[u8]) -> HashSet<PipelineKey> {
+    without_signature(bytes)
         .split(|&b| b == b'\n')
         .filter_map(|line| std::str::from_utf8(line).ok())
         .map(str::trim)
         .filter_map(PipelineKey::parse)
-        .collect();
-    (keys, whole)
+        .collect()
 }
 
 fn read_key_file(dir: &Path, file: &str) -> HashSet<PipelineKey> {
@@ -1232,12 +1247,13 @@ fn read_key_file(dir: &Path, file: &str) -> HashSet<PipelineKey> {
 
 /// [`read_key_file`], with an error other than a missing file returned.
 fn try_read_key_file(dir: &Path, file: &str) -> io::Result<HashSet<PipelineKey>> {
-    let listed = match std::fs::read_to_string(dir.join(file)) {
+    // Bytes, not a string: one damaged byte must not lose every other key.
+    let listed = match std::fs::read(dir.join(file)) {
         Ok(listed) => listed,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    Ok(listed.lines().map(str::trim).filter_map(PipelineKey::parse).collect())
+    Ok(key_lines(&listed))
 }
 
 /// One creation read back from the file, borrowing its raw subobject bytes
@@ -2156,6 +2172,52 @@ mod tests {
         let raw = std::fs::read_to_string(dir.join(DRAWN_FILE)).unwrap();
         let lines: Vec<&str> = raw.lines().collect();
         assert_eq!(lines, vec![aaa.to_string(), bbb.to_string(), ccc.to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After vodka v0.9.0's two tests of 4a770ce, on both key files' readers.
+    #[test]
+    fn key_files_accept_a_utf8_signature_only_at_byte_zero() {
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        let c = "11111111111111111111111111111111";
+        let keys = |keys: &[&str]| -> HashSet<PipelineKey> { keys.iter().map(|k| PipelineKey::parse(k).unwrap()).collect() };
+        for ending in ["", "\n", "\r\n"] {
+            let text = format!("\u{feff}{a}{ending}");
+            assert_eq!(key_lines(text.as_bytes()), keys(&[a]));
+            assert_eq!(drawn_index(text.as_bytes()), (keys(&[a]), text.len()));
+        }
+        for prefix in ["", "\u{feff}", "\u{feff}\u{feff}"] {
+            let text = format!("{prefix}{a}0\n\u{feff}{a}\n{b}");
+            assert_eq!(key_lines(text.as_bytes()), keys(&[b]));
+            assert_eq!(drawn_index(text.as_bytes()), (keys(&[b]), text.len()));
+        }
+        // One inside the file spoils its own line alone.
+        for bad in [format!("\u{feff}{b}"), format!("{}\u{feff}{}", &b[..16], &b[16..])] {
+            let text = format!("{a}\r\n{bad}\r\n{c}");
+            assert_eq!(key_lines(text.as_bytes()), keys(&[a, c]));
+        }
+        // A torn key right behind the signature is cut, the signature kept.
+        assert_eq!(drawn_index("\u{feff}0123".as_bytes()), (HashSet::new(), 3));
+        assert_eq!(drawn_index("\u{feff}".as_bytes()), (HashSet::new(), 3));
+    }
+
+    #[test]
+    fn a_signature_or_a_damaged_byte_loses_no_other_key_of_the_files() {
+        let dir = temp_dir("key-file-signature");
+        std::fs::create_dir_all(&dir).unwrap();
+        let [aaa, bbb, ccc] = [0xaa, 0xbb, 0xcc].map(|b| PipelineKey([b; 16]));
+        let mut raw = format!("\u{feff}{aaa}\n").into_bytes();
+        raw.extend_from_slice(b"\xff\xfe\n");
+        raw.extend_from_slice(format!("{bbb}\n").as_bytes());
+        std::fs::write(dir.join(QUADS_FILE), &raw).unwrap();
+        std::fs::write(dir.join(DRAWN_FILE), &raw).unwrap();
+        assert_eq!(try_read_key_file(&dir, QUADS_FILE).unwrap(), HashSet::from([aaa, bbb]));
+        // A save adds the new key alone: the first one is known.
+        let noted = Mutex::new(Some(Noted { fresh_drawn: vec![aaa, bbb, ccc], ..Noted::default() }));
+        assert!(matches!(save_to(&dir, &mut None, &noted, append_shaders), Some(Ok((0, 0)))));
+        raw.extend_from_slice(format!("{ccc}\n").as_bytes());
+        assert_eq!(std::fs::read(dir.join(DRAWN_FILE)).unwrap(), raw);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

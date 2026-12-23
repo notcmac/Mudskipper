@@ -38,6 +38,8 @@ pub(crate) fn background_thread() {
 // that the title's own threads need.
 static FRAME_LOGICAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static FRAME_PHYSICAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// 2026-12-22 (vodka v0.9.0, `set_stream_topology`'s second count).
+static BACKGROUND_LOGICAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Sets the frame threads' logical processors and the physical cores among
 /// them (0: not known). Called once by thread placement.
@@ -45,6 +47,18 @@ pub fn set_frame_topology(logical: usize, physical: usize) {
     use std::sync::atomic::Ordering::Relaxed;
     FRAME_LOGICAL.store(logical, Relaxed);
     FRAME_PHYSICAL.store(physical, Relaxed);
+}
+
+/// Sets how many logical processors of the slower cores are left beside the
+/// frame threads' (0: none, or the frame threads are not bound to the faster
+/// ones). Called once by thread placement, before the title runs.
+pub fn set_background_logical(logical: usize) {
+    BACKGROUND_LOGICAL.store(logical, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`set_background_logical`]'s count.
+pub fn background_logical() -> usize {
+    BACKGROUND_LOGICAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The logical processors the frame threads may use: placement's count,

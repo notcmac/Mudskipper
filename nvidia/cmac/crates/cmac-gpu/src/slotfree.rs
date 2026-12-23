@@ -36,6 +36,19 @@
 //! ([`defer`] clears the word the push will overwrite with the list's link;
 //! no title code reads a freed slot's record).
 //!
+//! Since 2026-12-22 the wait is longer than the count above, in two ways,
+//! both from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8df4d24, adapted there
+//! from tequila (recompdev/tequila, GPL-3.0) 49973e7. The frames are one more
+//! than the swap chain has buffers, four at least ([`frames_for`]; vodka's
+//! reason: the title can still record the freed index into the next frame).
+//! And only [`send`] takes a slot's stamp, which names the submission it is
+//! about to start (`started + 1`), not the last one started: a free runs on
+//! any title thread, where lists handed to `crate::submitahead` may still
+//! wait for their numbers, and the slot waits for that next submission even
+//! if the card has finished everything started so far. [`defer`] pushes only
+//! what an earlier [`send`] stamped. (Unlike vodka, [`LIMIT`] below still
+//! pushes early: an empty pool is a crash, a view shown a frame early is not.)
+//!
 //! The same wait keeps the host slot: a slot freed while it showed a texture
 //! of `crate::texevents`' registry keeps showing it while the slot waits here
 //! (`crate::texevents::freed_held`), for the lists above, which may run up to
@@ -60,8 +73,54 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 /// Frames the submit thread must have begun since a free before its stamp
-/// is taken (module comment).
-const FRAMES: u64 = 3;
+/// is taken, at least (module comment); a run's count is [`frames_for`] its
+/// swap chain's buffers. (3 before 2026-12-22.)
+const FRAMES: u64 = 4;
+
+/// No submission to wait for is named: [`Queue::take_ready`] stamps nothing.
+const NO_FENCE: u64 = 0;
+
+/// The frames to wait with a swap chain of `buffers` back buffers: one more
+/// than it has, [`FRAMES`] at least. vodka 8df4d24's `frames_for`.
+fn frames_for(buffers: u64) -> u64 {
+    buffers.max(FRAMES - 1) + 1
+}
+
+/// The swap chain's back buffers as `crate::host` makes it (its `buffers`):
+/// Streamline's count where its frame generation owns the swap chain, else
+/// what `CMAC_SWAP_BUFFERS` names (2 to 4), else three (the host makes two or
+/// three then, and the wait is for three at least). vodka 8df4d24's
+/// `swap_buffers`.
+pub(crate) fn swap_buffers() -> u64 {
+    if crate::slfg::ready() {
+        return u64::from(crate::slfg::buffers());
+    }
+    static ASKED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| plain_swap_buffers(std::env::var("CMAC_SWAP_BUFFERS").ok().as_deref()))
+}
+
+/// [`swap_buffers`] of what `CMAC_SWAP_BUFFERS` holds, without Streamline.
+fn plain_swap_buffers(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(3)
+}
+
+/// Whether [`send`] may take stamps now: not while calls handed to
+/// `crate::submitahead` still wait for their turn, whose lists have no
+/// submission number yet. Its worker itself may: the calls before the one it
+/// runs have run. vodka 8df4d24's `may_stamp`.
+pub(crate) fn may_stamp() -> bool {
+    stamp_allowed(crate::submitahead::busy(), crate::submitahead::on_worker)
+}
+
+fn stamp_allowed(busy: bool, on_worker: impl FnOnce() -> bool) -> bool {
+    !busy || on_worker()
+}
+
+/// The stamp [`send`] gives with `started` submissions started: the one it
+/// is about to start, or [`NO_FENCE`] where it may take none.
+fn fence(started: u64, may_stamp: bool) -> u64 {
+    if may_stamp { started.saturating_add(1) } else { NO_FENCE }
+}
 
 /// Slots waiting at most. The pool holds 327,680; a driven run frees up to
 /// some 2,800 a frame.
@@ -140,8 +199,8 @@ struct Waiting {
     slot: u64,
     /// The frame of the free.
     frame: u64,
-    /// The last submission started when [`FRAMES`] frames had begun since
-    /// the free; 0 until then.
+    /// The submission the slot waits for: the one the [`send`] that found
+    /// the frames begun since the free was about to start; 0 until then.
     stamp: u64,
 }
 
@@ -167,18 +226,27 @@ impl Queue {
     }
 
     /// Stamps newly eligible entries starting at `self.stamped` and drains all
-    /// entries whose wait is over (or that exceed `LIMIT`).
-    fn take_ready(&mut self, frame: u64, started: u64, finished: u64) -> (ReadyBatch, u64, u64) {
+    /// entries whose wait is over (or that exceed `LIMIT`). The frames waited
+    /// are [`FRAMES`], the fewest of any run ([`Queue::take_ready_after`]).
+    fn take_ready(&mut self, frame: u64, fence: u64, finished: u64) -> (ReadyBatch, u64, u64) {
+        self.take_ready_after(FRAMES, frame, fence, finished)
+    }
+
+    /// [`Queue::take_ready`] with `wait` frames to wait. An entry whose frames
+    /// are over is stamped with `fence`, the submission it waits for; with
+    /// [`NO_FENCE`] none is stamped (a free, [`defer`]), and only what an
+    /// earlier call stamped can go.
+    fn take_ready_after(&mut self, wait: u64, frame: u64, fence: u64, finished: u64) -> (ReadyBatch, u64, u64) {
         if self.entries.is_empty() {
             return (ReadyBatch::empty(), 0, 0);
         }
         // Oldest first, so the frames and the stamps rise along the queue.
-        let stamp_value = started.max(1);
-        while let Some(w) = self.entries.get_mut(self.stamped) {
-            if frame < w.frame.saturating_add(FRAMES) {
+        let stamping = fence != NO_FENCE;
+        while let Some(w) = self.entries.get_mut(self.stamped).filter(|_| stamping) {
+            if frame < w.frame.saturating_add(wait) {
                 break;
             }
-            w.stamp = stamp_value;
+            w.stamp = fence;
             self.stamped += 1;
         }
         let mut ready = ReadyBatch::take();
@@ -225,6 +293,13 @@ const COUNTS: usize = 6;
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static MOST: AtomicU64 = AtomicU64::new(0);
 static EARLY_SAID: AtomicU64 = AtomicU64::new(0);
+/// The slots given back early since the start, for the session watch's minute
+/// (`crate::pager::minute`); must stay 0.
+static EARLY_ALL: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn early() -> u64 {
+    EARLY_ALL.load(Relaxed)
+}
 /// Diagnostics: the slots in [`QUEUE`], by their record's address, for
 /// [`nulled`].
 #[cfg(feature = "diagnostics")]
@@ -266,8 +341,9 @@ pub fn defer(slot: u64) {
         q.push(slot, frame);
         MOST.fetch_max(q.entries.len() as u64, Relaxed);
         let out = if push != 0 {
-            let (started, finished) = (crate::host::started(), crate::host::finished());
-            q.take_ready(frame, started, finished)
+            // No stamp from a free (module comment, 2026-12-22): what an
+            // earlier `send` stamped goes, once its submission has finished.
+            q.take_ready(frame, NO_FENCE, crate::host::finished())
         } else {
             (ReadyBatch::empty(), 0, 0)
         };
@@ -295,8 +371,13 @@ pub(crate) fn send() {
             return;
         }
         let frame = crate::frame::current();
-        let (started, finished) = (crate::host::started(), crate::host::finished());
-        let out = q.take_ready(frame, started, finished);
+        // What has finished is read before what has started, so a stamp taken
+        // here never reads as finished here; and whether a stamp may be taken
+        // before the count it is taken from (vodka 8df4d24: the worker may
+        // just have gone idle, and then every number it gave is counted).
+        let finished = crate::host::finished();
+        let may = may_stamp();
+        let out = q.take_ready_after(frames_for(swap_buffers()), frame, fence(crate::host::started(), may), finished);
         if q.entries.is_empty() {
             HAS_WAITING.store(false, Release);
         }
@@ -311,6 +392,7 @@ fn finish_send(push: usize, ready: ReadyBatch, early: u64, waited_frames: u64) {
     }
     if early > 0 {
         FRAME[EARLY].fetch_add(early, Relaxed);
+        EARLY_ALL.fetch_add(early, Relaxed);
         if EARLY_SAID.swap(1, Relaxed) == 0 {
             tracing::warn!(
                 "freed view slots: more than {LIMIT} wait to go back to the title's pool; the oldest go back before \
@@ -575,6 +657,51 @@ mod tests {
         assert_eq!(got.1, 5);
         assert_eq!(fast.stamped, LIMIT - 5);
         check_invariant(&fast, &reference);
+    }
+
+    /// 2026-12-22, vodka 8df4d24 (after tequila 49973e7): a free takes no
+    /// stamp, and the stamp `send` takes names the submission it is about to
+    /// start, not the last one started.
+    #[test]
+    fn only_send_stamps_and_the_stamp_is_the_next_submission() {
+        let mut q = Queue::new();
+        q.push(0x1000, 10);
+        // A free, the frames over and everything ever started finished: no stamp, nothing goes.
+        let (ready, early, _) = q.take_ready(10 + FRAMES, NO_FENCE, u64::MAX);
+        assert!(ready.is_empty());
+        assert_eq!((early, q.stamped, q.entries[0].stamp), (0, 0, 0));
+        // `send` one frame short of the wait: no stamp.
+        let (ready, _, _) = q.take_ready(10 + FRAMES - 1, fence(7, true), 7);
+        assert!(ready.is_empty());
+        assert_eq!(q.stamped, 0);
+        // `send` with 7 submissions started and all finished: the stamp is 8, which the slot waits for.
+        let (ready, _, _) = q.take_ready(10 + FRAMES, fence(7, true), 7);
+        assert!(ready.is_empty());
+        assert_eq!((q.stamped, q.entries[0].stamp), (1, 8));
+        // A free while submission 8 is on the card: the slot still waits.
+        let (ready, _, _) = q.take_ready(10 + FRAMES, NO_FENCE, 7);
+        assert!(ready.is_empty());
+        // Submission 8 has finished: a free pushes it.
+        let (ready, early, _) = q.take_ready(10 + FRAMES, NO_FENCE, 8);
+        assert_eq!(ready.as_slice(), [0x1000u64].as_slice());
+        assert_eq!((early, q.stamped), (0, 0));
+        assert!(q.entries.is_empty());
+        // A longer wait for a deeper swap chain: `send` stamps at its count of frames, not before.
+        q.push(0x2000, 20);
+        let (ready, _, _) = q.take_ready_after(frames_for(4), 20 + FRAMES, fence(9, true), 9);
+        assert!(ready.is_empty());
+        assert_eq!(q.stamped, 0);
+        let (ready, _, _) = q.take_ready_after(frames_for(4), 20 + frames_for(4), fence(9, true), 9);
+        assert!(ready.is_empty());
+        assert_eq!((q.stamped, q.entries[0].stamp), (1, 10));
+        // While calls handed ahead still wait for their turn, only their worker stamps.
+        assert_eq!(fence(7, false), NO_FENCE);
+        assert!(stamp_allowed(false, || unreachable!()));
+        assert!(stamp_allowed(true, || true));
+        assert!(!stamp_allowed(true, || false));
+        // One frame more than the swap chain has buffers, four at least.
+        assert_eq!((frames_for(2), frames_for(3), frames_for(4), frames_for(8)), (FRAMES, 4, 5, 9));
+        assert_eq!((plain_swap_buffers(None), plain_swap_buffers(Some("4")), plain_swap_buffers(Some("9"))), (3, 4, 3));
     }
 
     #[test]

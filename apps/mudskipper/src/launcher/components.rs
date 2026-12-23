@@ -5,10 +5,7 @@ use windows_sys::Win32::Foundation::HWND;
 pub(super) fn open(window: HWND) {
     if let Err(reason) = start() {
         tracing::warn!("Ready Check component manager: {reason}");
-        super::window::say(
-            window,
-            &format!("Could not open the component manager. {reason}"),
-        );
+        super::window::say_failed(window, mudskipper_core::i18n::text("launcher.pop.failed.manager"), &reason.into());
     }
 }
 

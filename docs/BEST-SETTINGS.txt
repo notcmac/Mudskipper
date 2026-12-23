@@ -1,431 +1,173 @@
 BEST SETTINGS FOR YOUR GRAPHICS CARD
 ====================================
+Mudskipper 2.2
 
-What to choose in the Mudskipper launcher (mudskipper.exe) and in the game's F1 menu, for two goals:
+The launcher knows this list. The quickest way to use it:
 
-  MAX QUALITY (SMOOTH)  the best picture that still plays evenly
-  MAX FPS               the most frames on screen
+  Home > Graphics preset ............ the one marked "Recommended" is your card's
+  Ready Check > Recommended settings  each setting for your card; nothing changes until you
+                                      press Apply
 
-THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the rules behind LarpCity's
-"Recommend settings for my PC" (LarpCity v1.3.1, built from about 170 player reports read on
-2026-12-09), from the size of your card's memory, and from the launcher's own memory check.
-Nobody has measured every card listed here. Start here, then check in the game (see CHECK IT).
+THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the size of your card's memory, its
+generation, about 170 player reports read on 2026-12-09, and play on an RTX 5070 Ti. Nobody has
+measured every card listed here, and 2.2 has not been measured on a Radeon card. Start here, then
+check in the game (see CHECK IT).
 
 
 FOUR THINGS TO KNOW FIRST
 -------------------------
 
-1. The processor sets the frame rate. Players report about 20 to 30 frames a second on nearly
-   every card, from an RTX 2070 to an RTX 4090. Upscaler mode and output size change the picture
-   and the card's memory far more than the frame rate. Frame generation is what raises the number
-   on screen, where your card has it.
+1. One engine plays on every card since 2.2: the CMAC Engine. NVIDIA RTX cards get DLSS, Radeon
+   cards get FSR.
 
-2. NVIDIA cards play with the CMAC Engine. AMD Radeon cards play with Mudskipper's own engine.
+2. In busy streets the processor often sets the frame rate. Then a lower upscaler mode changes the
+   picture and not the frame rate. F3 shows which of the two is the limit.
 
-3. Keep the game's own quality levels: "Game graphics" at "Console (Series X)". On NVIDIA (CMAC)
-   the launcher starts there since 2026-12-10, and moves a Medium it saved before to it once. On
-   an AMD card Mudskipper's engine starts at "Medium", which lowers shadows, mirrors, water and
-   more (textures stay). "Console (Series X)" changes nothing: the game uses its own levels for
-   the console profile you run. This sheet only changes the options it names.
+3. Frame generation puts more frames on screen; it does not make the game itself run faster. It is
+   off in these lists. If you like it, turn it on after the rest feels right.
 
-4. Give it a few games. Let the launcher compile the pipelines before your first game (Play, then
-   Compile now). Your first few games can still meet new ones (a place, a mission or an effect
-   you haven't seen yet), and each stutters once. Each is kept, so play a few sessions, or for a
-   while, and the stutter goes away for good. Judge your settings after that, not in the first
-   game.
+4. Give it a few games. Let the launcher prepare the shaders before your first one. The first few
+   sessions can still meet new ones, and each stutters once. Judge your settings after that.
 
 
 FIND YOUR CARD
 --------------
 
-  RTX 2060 (6 GB), RTX 3050 (6 GB) .................................... NVIDIA 6 GB
-  RTX 2060 Super, 2070, 2070 Super, 2080, 2080 Super .................. NVIDIA 8 GB, RTX 20/30
-  RTX 3050 (8 GB), 3060 (8 GB), 3060 Ti, 3070, 3070 Ti ................ NVIDIA 8 GB, RTX 20/30
-  RTX 4060, 4060 Ti (8 GB), 5050, 5060, 5060 Ti (8 GB) ................ NVIDIA 8 GB, RTX 40/50
-  RTX 2060 (12 GB), 2080 Ti (11 GB) ................................... NVIDIA 10-12 GB, RTX 20/30
-  RTX 3060 (12 GB), 3080 (10 GB), 3080 (12 GB), 3080 Ti ............... NVIDIA 10-12 GB, RTX 20/30
-  RTX 4070, 4070 Super, 4070 Ti, 5070 ................................. NVIDIA 12 GB, RTX 40/50
-  RTX 3090, 3090 Ti ................................................... NVIDIA 16 GB+, RTX 30
-  RTX 4060 Ti (16 GB), 4070 Ti Super, 4080, 4080 Super, 4090 .......... NVIDIA 16 GB+, RTX 40/50
-  RTX 5060 Ti (16 GB), 5070 Ti, 5080, 5090 ............................ NVIDIA 16 GB+, RTX 40/50
-  RX 6600, 6600 XT, 6650 XT, RX 7600, RX 9060 XT (8 GB) ............... AMD 8 GB
-  RX 6700 XT, 6750 XT, 7700 XT ........................................ AMD 12 GB
-  RX 6800, 6800 XT, 6900 XT, 6950 XT .................................. AMD 16 GB
-  RX 7600 XT (16 GB), 7800 XT, 7900 GRE ............................... AMD 16 GB
-  RX 9060 XT (16 GB), 9070, 9070 XT ................................... AMD 16 GB
-  RX 7900 XT (20 GB), 7900 XTX (24 GB) ................................ AMD 20 GB+
+  6 GB .... RTX 2060, RTX 3050 (6 GB)
+  8 GB .... RTX 2060 Super, 2070, 2070 Super, 2080, 2080 Super, 3050, 3060 (8 GB), 3060 Ti, 3070,
+            3070 Ti, 4060, 4060 Ti, 5050, 5060, 5060 Ti (8 GB)
+            RX 6600, 6600 XT, 6650 XT, 7600, 9060 XT (8 GB)
+  10-12 GB  RTX 2060 (12 GB), 2080 Ti, 3060 (12 GB), 3080, 3080 Ti, 4070, 4070 Super, 4070 Ti, 5070
+            RX 6700 XT, 6750 XT, 7700 XT
+  16 GB ... RTX 4060 Ti (16 GB), 4070 Ti Super, 4080, 4080 Super, 5060 Ti (16 GB), 5070 Ti, 5080
+            RX 6800, 6800 XT, 6900 XT, 6950 XT, 7600 XT, 7800 XT, 7900 GRE, 7900 XT, 9060 XT
+            (16 GB), 9070, 9070 XT
+  24 GB+ .. RTX 3090, 3090 Ti, 4090, 5090
+            RX 7900 XTX
 
-A laptop card or one not listed: use the group with the same maker, series and memory size.
+A laptop card or one not listed: use the group with the same memory. Where a line says "xx50 or
+xx60 card", an RX x600 counts too.
 
 
-====================================================================================================
-NVIDIA CARDS (CMAC engine)
-====================================================================================================
-
-EVERY NVIDIA CARD, BOTH GOALS
------------------------------
-  Launcher, GAME & TOOLS:
-    ADD DLSS FILES ........ if "Upscaled by" does not say DLSS (without them FSR does the work)
-  Launcher, GRAPHICS:
-    Upscaled by ........... DLSS
-    Game graphics ......... Console (Series X)       [launcher.txt graphics; settings.ini
-                                                       graphics_preset = console]
-    NVIDIA Reflex ......... On (the default)         [settings.ini reflex]
-    Frame cap ............. Uncapped (the default)   [settings.ini frame_rate]
-    Sharpening ............ Off at Quality; 0.2 to 0.5 at Balanced or Performance
-                                                     [settings.ini upscaler_sharpening]
-  In the game, F1:
-    Memory & Tools > Streaming budget ...... Default [menu_style.ini stream_budget]
-    Memory & Tools > VRAM limit ............ Default [menu_style.ini card_budget]
-    Memory & Tools > NVIDIA shader heap .... 1024 or 2048 MiB (see your group)
-    Graphics > Texture detail .............. Full    [settings.ini texture_detail]
-
-  Why: CMAC sizes the streaming budget for your card (a third of its memory under 10 GB). Higher
-  fills the card and the frame rate collapses; lower starves the textures and can crash
-  (+0x2279daa). A VRAM limit above your card's memory limits nothing. Mudskipper never lowers
-  textures by the card's size.
-
-THE NVIDIA SHADER HEAP
-  At the driver's 512 MiB the game can stop with a lost device (0x887A0005). The launcher raises it:
-  when you press Play, Windows asks once for Administrator rights. Say Yes. It picks 1024 MiB on a
-  card under 10 GB and 2048 MiB otherwise. Or: F1 > Memory & Tools > NVIDIA shader heap (asks for
-  Administrator rights, takes effect at the next start).
-
-XBOX SERIES S ON NVIDIA
-  With Console set to Xbox Series S the launcher greys out Upscaler, Frame generation and
-  Sharpening, and Home shows "Game's own" and frame generation Off. Your DLSS and frame generation
-  choices are still handed to the game (on purpose). So choose Upscaler and Frame generation FIRST,
-  then switch Console to Xbox Series S. In the game, F1 > Upscaling shows what is really in use.
-
-XBOX SERIES X IN THE LAUNCHER DOES NOT FORCE SERIES X
-  The launcher passes the console only for Series S. With Series X chosen, the game takes it from
-  F1 > Display > Console [menu_style.ini console]. If you once applied F1's own recommendation it
-  may still say Xbox Series S. Check it; a change there takes effect at the next start.
-
-CHANGES IN F1 STAY
-  The launcher writes an option to the game only when you change that option in the launcher.
-
-FRAME GENERATION ON RTX 20 AND RTX 30
-  These cards have no DLSS frame generation. Since 2026-12-10 the launcher gives them FSR's frame
-  generator by itself (before, with nvngx_dlssg.dll among the DLSS files, it asked for DLSS's and
-  nothing generated). If you set it in the game: F1 > Upscaling > Frame generator = FSR
-  [settings.ini frame_generator = fsr]. FSR makes one in-between frame (2x). LarpCity does not
-  propose it on RTX 20/30 (poor reports at a base under 25 fps), so it is only under Max FPS.
-
-3x AND 4x
-  Work on RTX 50 cards only (DLSS). The launcher shows them on every card; elsewhere you get at
-  most 2x. Mudskipper does not use MFG Unlocker or other third-party tools.
-
-Small print for the rows below:
-  Console [launcher.txt series_s]   Output resolution [launcher.txt output; settings.ini resolution]
-  Upscaler [overlay.txt fsr_profile; settings.ini upscaler, upscaler_mode]
-  Frame generation [settings.ini frame_generation]
-  Ray tracing [launcher.txt nv_rt; menu_style.ini ray_tracing]
+6 GB (below the 8 GB the game needs: expect trouble)
+----------------------------------------------------
+  Graphics preset ....... Max FPS
+  Console ............... Xbox Series S
+  Output resolution ..... 1920 x 1080
+  Upscaler .............. Performance
+  Ray tracing ........... Off
+  Texture detail ........ 2 levels down
 
 
-NVIDIA 6 GB: RTX 2060 (6 GB), RTX 3050 (6 GB)
----------------------------------------------
-  Below the 8 GB Mudskipper needs: expect trouble. Both goals are the same here.
-    Console ............... Xbox Series S
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. DLSS Performance
-    Frame generation ...... Off
-    Ray tracing ........... Off
-    NVIDIA shader heap .... 1024 MiB
+8 GB
+----
+  Graphics preset ....... Performance
+  Console ............... Xbox Series S
+  Output resolution ..... 1920 x 1080
+  Upscaler .............. Balanced (Performance on an xx50 or xx60 card)
+  Ray tracing ........... Off
+  Draw distance ......... High
+  Texture detail ........ Full
+  Why: as Xbox Series X, 8 GB cards gave 2 to 12 fps in 10 player reports. Series S keeps the
+  memory free, and the High draw distance puts back most of what Series S takes away.
 
 
-NVIDIA 8 GB, RTX 20/30
+10 TO 12 GB
+-----------
+  Graphics preset ....... Balanced (Performance on an xx50 or xx60 card)
+  Console ............... Xbox Series X
+  Output resolution ..... 2560 x 1440 (1920 x 1080 on an xx50 or xx60 card or a 1080p screen)
+  Upscaler .............. Balanced (Quality on a 1080p screen)
+  Ray tracing ........... Low
+  Ray Reconstruction .... On with an RTX 4070 or 5070 of any kind, otherwise Off
+  Draw distance ......... Console
+  Texture detail ........ Full
+  Why Low and not Off: with rays Off, shop windows lose their reflections and lit signs their
+  glow. As a 12 GB card on our test PC, Low cost about 3 of 57 fps.
+
+
+16 GB
+-----
+  Graphics preset ....... Balanced (Performance on an xx60 card)
+  Console ............... Xbox Series X
+  Output resolution ..... 2560 x 1440 (1920 x 1080 on a 1080p screen)
+  Upscaler .............. Balanced (Quality on a 1080p screen)
+  Ray tracing ........... Medium (Low on an xx60 card or an RX 6000)
+  Ray Reconstruction .... On with an RTX 4070 Ti Super, 4080, 5070 Ti or 5080, otherwise Off
+  Draw distance ......... Console
+  Texture detail ........ Full
+
+
+24 GB AND MORE
+--------------
+  Graphics preset ....... CMAC (Balanced on an RTX 3090 or 3090 Ti)
+  Console ............... Xbox Series X
+  Output resolution ..... 2560 x 1440 or your screen's
+  Upscaler .............. Quality (Balanced on an RTX 3090 or 3090 Ti)
+  Ray tracing ........... Medium
+  Ray Reconstruction .... On with an RTX 4090 or 5090, otherwise Off
+  Draw distance ......... Console
+  Texture detail ........ Full
+
+
+WANT MORE FRAMES?  In this order
+--------------------------------
+  1. Graphics preset one step faster: CMAC > Balanced > Performance > Max FPS.
+  2. Upscaler one step lower (Quality > Balanced > Performance). Never Ultra Performance: it draws
+     blue faults on shorelines.
+  3. Ray tracing one step lower.
+  4. Frame generation, for more frames on screen: DLSS on RTX 40 and 50, FSR on every other card.
+
+WANT A BETTER PICTURE?
 ----------------------
-RTX 2060 Super, 2070, 2070 Super, 2080, 2080 Super, 3050 (8 GB), 3060 (8 GB), 3060 Ti, 3070, 3070 Ti
-  MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series S
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. DLSS Balanced
-    Frame generation ...... Off
-    Ray tracing ........... Off
-    NVIDIA shader heap .... 1024 MiB
-  MAX FPS
-    As above, but:
-    Upscaler .............. DLSS Performance
-    Frame generation ...... 2x, with F1 > Upscaling > Frame generator = FSR (try it and judge)
-  Why: as Xbox Series X, 8 GB cards gave 2 to 12 fps in 10 or more reports. Balanced is the
-  sharpest mode that keeps an 8 GB card's memory free. Ray tracing needs about 0.8 GB more.
+  - The CMAC preset, at Upscaler Quality.
+  - Raw Reflections (Beer RR), RTX cards: Settings, one click. It works through Ray
+    Reconstruction, so it costs an RTX 20 or 30 more than it does an RTX 40 or 50.
+  - Texture sharpness: Sharp.
 
 
-NVIDIA 8 GB, RTX 40/50
-----------------------
-RTX 4060, 4060 Ti (8 GB), 5050, 5060, 5060 Ti (8 GB)
-  MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series S
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. DLSS Balanced
-    Frame generation ...... Off
-    Ray tracing ........... Off
-    NVIDIA shader heap .... 1024 MiB
-  MAX FPS
-    As above, but:
-    Upscaler .............. DLSS Performance
-    Frame generation ...... 2x (RTX 50: up to 4x), F1 > Upscaling > Frame generator = DLSS
-  Note: upstream left frame generation out on 8 GB (2 players saw the game's own rate drop). The
-  launcher's memory check says 2x fits at 1080p with ray tracing off. If the 1% low gets worse or
-  VRAM goes over budget, turn it off.
+ALWAYS
+------
+  - Radeon cards: the launcher picks FSR 4 on RX 9000 and FSR 3.1 on RX 6000 and 7000.
+  - NVIDIA shader heap: the launcher raises it once and Windows asks for Administrator rights. Say
+    Yes. At the driver's own 512 MB the game can stop with "Device Removed".
+  - Leave the Streaming budget and the VRAM limit at Default. More than the card has makes the
+    frame rate collapse; less starves the textures.
+  - A fixed page file of 32 GB or more on an SSD (40 GB with 16 GB of memory). Ready Check sets it.
+  - NVIDIA cards only: DLSS files. If the launcher says FSR on an RTX card, add them in Settings.
 
 
-NVIDIA 10-12 GB, RTX 20/30
---------------------------
-RTX 2060 (12 GB), 2080 Ti (11 GB), 3060 (12 GB), 3080 (10 GB), 3080 (12 GB), 3080 Ti
-  MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series X
-    Streaming budget ...... Default
-    Detail distance ....... High
-    Output resolution ..... 2560 x 1440 on a 16:9 screen of 1440p or more; otherwise Game default
-    Upscaler .............. DLSS Quality
-    Frame generation ...... Off
-    Ray tracing ........... High
-    NVIDIA shader heap .... 2048 MiB (RTX 3080 10 GB: 1024 MiB)
-  MAX FPS
-    As above, but:
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. DLSS Balanced
-    Frame generation ...... 2x, with F1 > Upscaling > Frame generator = FSR (try it and judge)
-    Ray tracing ........... Off
-  RTX 3080 (10 GB): the launcher treats it as a small card (Game default gives 1080p, ray tracing
-  starts Off). Choose 2560 x 1440 yourself. High ray tracing fits at 1440p by the launcher's
-  memory check; turn it Off if VRAM goes over budget.
-  RTX 2060 (12 GB), RTX 3060 (12 GB): slower cards with a lot of memory. If F1's "Card busy" reads
-  95% or more, use the Max FPS output and upscaler.
-
-
-NVIDIA 12 GB, RTX 40/50
------------------------
-RTX 4070, 4070 Super, 4070 Ti, 5070
-  MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series X
-    Streaming budget ...... Default
-    Detail distance ....... High
-    Output resolution ..... 2560 x 1440 on a 16:9 screen of 1440p or more; otherwise Game default
-    Upscaler .............. DLSS Quality
-    Frame generation ...... 2x, F1 > Upscaling > Frame generator = DLSS
-    Ray tracing ........... High
-    NVIDIA shader heap .... 2048 MiB
-  MAX FPS
-    As above, but:
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. DLSS Balanced
-    Frame generation ...... 2x (RTX 5070: 4x)
-    Ray tracing ........... Off
-  With 2x the game's 25 to 30 fps show as 50 to 60. Turn it off if you notice input delay.
-  Xbox Series X with the Streaming budget at Default, as vodka 0.7.7 runs a 12 GB card: Series S's
-  shorter detail distances make trees, cars and shadows pop in, and a lower streaming budget makes
-  the game's textures coarser. As a 12 GB card on the test rig, Series X at 1440p with DLSS Quality,
-  ray tracing Low and Detail distance High used 8.5 GB of the card.
-
-
-NVIDIA 16 GB+, RTX 30: RTX 3090, 3090 Ti
-----------------------------------------
-  MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series X
-    Output resolution ..... 2560 x 1440 on a 16:9 screen of 1440p or more; otherwise Game default
-    Upscaler .............. DLSS Quality
-    Frame generation ...... Off
-    Ray tracing ........... High
-    NVIDIA shader heap .... 2048 MiB
-  MAX FPS
-    As above, but:
-    Upscaler .............. DLSS Balanced
-    Frame generation ...... 2x, with F1 > Upscaling > Frame generator = FSR (try it and judge)
-    Ray tracing ........... Off
-
-
-NVIDIA 16 GB+, RTX 40/50
-------------------------
-RTX 4060 Ti (16 GB), 4070 Ti Super, 4080, 4080 Super, 4090, 5060 Ti (16 GB), 5070 Ti, 5080, 5090
-  MAX QUALITY (SMOOTH)
-    Console ............... Xbox Series X
-    Output resolution ..... 2560 x 1440 on a 16:9 screen of 1440p or more; otherwise Game default
-    Upscaler .............. DLSS Quality
-    Frame generation ...... 2x, F1 > Upscaling > Frame generator = DLSS
-    Ray tracing ........... High
-    NVIDIA shader heap .... 2048 MiB
-  MAX FPS
-    As above, but:
-    Upscaler .............. DLSS Balanced
-    Frame generation ...... RTX 40: 2x. RTX 50: 4x
-    Ray tracing ........... Off
-  4K screen: upstream proposes 2560 x 1440 here too. 3840 x 2160 with ray tracing fits a 16 GB
-  card by the launcher's memory check, but no player report shows it better. If you try it, keep
-  DLSS Quality and watch VRAM.
-  RTX 4060 Ti (16 GB), RTX 5060 Ti (16 GB): slower cards with a lot of memory. If F1's "Card busy"
-  reads 95% or more, use 1920 x 1080 and DLSS Balanced.
-
-
-====================================================================================================
-AMD RADEON CARDS (Mudskipper engine)
-====================================================================================================
-
-LarpCity's player reports are for the CMAC engine, so these rows lean on this launcher's own
-memory check and on the PC Mudskipper is tuned on (an RX 7900 XTX). Treat them as a first guess.
-
-EVERY AMD CARD, BOTH GOALS
---------------------------
-  Launcher, GRAPHICS:
-    Console ............... Xbox Series X    [launcher.txt series_s]
-                            (on this engine Xbox Series S turns FSR and frame generation off)
-    Upscaled by ........... FSR 4 on RX 9000; FSR 3.1 on RX 6000 and 7000 [overlay.txt fsr_version]
-    Ray tracing ........... Off              [launcher.txt ray_tracing]
-                            (on this engine it about halves the frame rate; still being tested)
-    Game graphics ......... Console (Series X), unless your group says otherwise
-    Frame cap ............. Uncapped         [overlay.txt frame_interval_ms]
-  Launcher, PERFORMANCE:
-    Fast renderer, Larger streaming limits, Software page table ... On (marked Recommended;
-    RESTORE DEFAULTS sets them). If something goes wrong, SAFE SETTINGS turns them off.
-
-  Frame generation on this engine: "Frame generation" On, then "Frames per game frame" (2x, 3x,
-  4x) and "Target frame rate" (the rate shown). The launcher's own examples: 60 with 2x, 90 with
-  3x, 120 with 4x each hold the game at 30. It adds about one frame of delay and about 0.65 GB of
-  card memory (measured with FSR Quality).
-  In the game (since 1.4, the same menu as CMAC): F1 > Upscaling has the FSR profile, "FSR
-  version" and FSR frame generation with its frames per game frame. F1 > Display
-  has the frame cap and, for the next start, the output resolution.
-
-  Small print: Output resolution [launcher.txt output]  Upscaler [overlay.txt fsr_profile]
-  Frame generation [overlay.txt fsr_framegen]  Frames per game frame [launcher.txt framegen_times]
-
-
-AMD 8 GB: RX 6600, 6600 XT, 6650 XT, RX 7600, RX 9060 XT (8 GB)
----------------------------------------------------------------
-  Mudskipper's engine wants 12 GB or more. The launcher's memory check puts it at about 8.5 GB
-  at 1080p, more than an 8 GB card gives a game.
-  MAX QUALITY (SMOOTH)
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. FSR Balanced
-    Frame generation ...... Off
-    Game graphics ......... Console (Series X); Medium if VRAM goes over budget
-  MAX FPS
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. FSR Performance
-    Frame generation ...... On, 2x, Target frame rate 60
-    Game graphics ......... Medium
-  Medium keeps the game's own textures and lowers shadows, mirrors, water and more. The launcher's
-  own advice when the card does not fit is a lower output or Game graphics Low; Low also lowers
-  the textures, so try Medium first.
-
-
-AMD 12 GB: RX 6700 XT, 6750 XT, 7700 XT
----------------------------------------
-  MAX QUALITY (SMOOTH)
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. FSR Quality
-    Frame generation ...... On, 2x, Target frame rate 60
-  MAX FPS
-    Output resolution ..... 1920 x 1080
-    Upscaler .............. FSR Performance
-    Frame generation ...... On, 3x or 4x (Target frame rate 90 or 120)
-  Choose 1920 x 1080 yourself: on this engine Game default is 4K on a card over 10 GB. By the
-  launcher's memory check 1080p fits a 12 GB card and 1440p does not.
-
-
-AMD 16 GB: RX 6800, 6800 XT, 6900 XT, 6950 XT, 7600 XT, 7800 XT, 7900 GRE, 9060 XT (16 GB),
-           9070, 9070 XT
--------------------------------------------------------------------------------------------
-  MAX QUALITY (SMOOTH)
-    Output resolution ..... 2560 x 1440
-    Upscaler .............. FSR Quality
-    Frame generation ...... On, 2x, Target frame rate 60
-  MAX FPS
-    Output resolution ..... 2560 x 1440
-    Upscaler .............. FSR Performance
-    Frame generation ...... On, 3x or 4x (Target frame rate 90 or 120)
-  3840 x 2160 needs about 12 GB by the launcher's check, which a 16 GB card only has with nothing
-  else using it (Discord, recorders and browsers take their share).
-
-
-AMD 20 GB+: RX 7900 XT (20 GB), 7900 XTX (24 GB)
-------------------------------------------------
-  MAX QUALITY (SMOOTH)
-    Output resolution ..... 3840 x 2160
-    Upscaler .............. FSR Quality
-    Upscaled by ........... FSR 3.1
-    Frame generation ...... On, 2x, Target frame rate 60
-  MAX FPS (what the RX 7900 XTX Mudskipper is tuned on starts with)
-    Output resolution ..... Game default (4K)
-    Upscaler .............. FSR Performance
-    Upscaled by ........... FSR 3.1
-    Frame generation ...... On, 2x; 3x or 4x for more
-    Extra GPU optimizations  On [launcher.txt gpu_opt] (needs Translate and warm, GAME & TOOLS)
-
-
-
-====================================================================================================
 CHECK IT IN THE GAME
-====================================================================================================
-
-NVIDIA (CMAC): F1 > Graphics > Performance. Figures only, read once a second while shown.
-  Frame rate ................... the game's own frames
-  Shown with generated frames .. with frame generation
-  1% low ....................... the stutter figure (a pink dot marks anything under 30 fps)
-  VRAM used / target / budget .. marked when "used" is above "budget": see MEMORY FULL below
-  Card busy .................... 95% or more: the card is the limit, a lower upscaler mode or output
-                                 helps. Under that the processor is the limit: graphics options
-                                 will not raise the frame rate, frame generation will.
-  Output, upscaler / Frame generation ... what is really in use
-
-F3 or F9: the performance panel while you play (its VRAM line is marked when over budget). The
-launcher's "Performance overlay" row (PERFORMANCE tab) shows it from the start.
-
-F1 > Display > "Recommend settings for my PC": CMAC's proposal for your PC, each line with its
-reason. Nothing changes until you choose Apply. It follows the same rules as this sheet.
-
-AMD (Mudskipper engine, since 1.4): the same as NVIDIA. F3 or F9 for the panel; F1 > Graphics >
-Performance for the frame rate, 1% low, card time, video memory and a frame-time graph.
+--------------------
+  F3 ........ the panel. The first number is what the game really draws. "1% low" is the stutter.
+              Video memory is marked when it goes over its budget.
+  F1 ........ every setting while you play. A mark on each row says whether it changes at once or
+              after a restart.
+  Launcher .. the Benchmark page flies the same route with each of your settings and compares them.
 
 
-MEMORY FULL (VRAM over budget, stutter, missing or blurry textures, a few fps)
---------------------------------------------------------------------------------
-Try in this order:
+MEMORY FULL (stutter, blurry or missing textures, a few fps)
+------------------------------------------------------------
   1. Ray tracing Off.
   2. Output resolution 1920 x 1080.
-  3. Close programs that hold the card (Discord, screen recorders, browsers). The launcher names
-     them.
-  4. NVIDIA, 8 GB or less: Console Xbox Series S. (On 10 to 12 GB keep Xbox Series X: Series S
-     makes trees, cars and shadows pop in.)
-  5. Upscaler one step lower (never Ultra Performance).
-  6. Last: Texture detail 1 level down (the launcher's own advice).
-Never set the Streaming budget below Default.
-
-Every PC: a fixed page file of 32 GB (32768 MB) or more, on an SSD; 40 GB (40960 MB) with 16 GB of
-system memory. PC Checks sets it for you and says how to do it by hand. One Windows sizes grows while
-the game plays, and that stutters. With 16 GB or less, also close browsers and overlays: players with
-16 GB report crashes every 1 to 2 hours otherwise.
-8 processor threads or fewer: expect 15 to 25 fps whatever the graphics settings.
+  3. Close programs that hold the card: Discord, recorders, browsers. The launcher names them.
+  4. On 8 GB: Console Xbox Series S. (Not on 10 GB and more: trees, cars and shadows pop in.)
+  5. Upscaler one step lower.
+  6. Last: Texture detail 1 level down.
 
 
 NEVER USE
 ---------
-  - Ultra Performance upscaling: blue artifacts on shorelines. Also F1's "Performance preset" row,
-    if you see it: it sets Ultra Performance and textures two levels down.
-  - Native AA (DLAA) with Xbox Series S: the game crashes at start (+0x2219650).
-  - Xbox Series X or 4K on an NVIDIA card of 12 GB or less.
-  - "Screen-space samples" at 1 [settings.ini ssro_sample_count]: blocky sun shadows.
-  - A Streaming budget above Default, or a VRAM limit above your card's memory.
-  - Third-party frame generation (MFG Unlocker, OptiScaler, Lossless Scaling), and F1's
-    "Multi-frame generation on RTX 30/40" row: Mudskipper does not use or recommend them.
-
-
-NOT COVERED: NVIDIA CONTROL PANEL "SHADER CACHE SIZE"
------------------------------------------------------
-Nothing in Mudskipper or CMAC sets or measures the driver's Shader Cache Size, so this sheet has
-no advice on it. It is not the NVIDIA shader heap above, which is the one that stops the
-lost-device crash.
+  - Ultra Performance upscaling.
+  - Native AA (DLAA) with Xbox Series S: the game crashes at the start.
+  - A VRAM limit above your card's memory.
 
 
 WHERE THE SETTINGS ARE KEPT
 ---------------------------
-  Launcher ........... %LOCALAPPDATA%\mudskipper\launcher.txt and overlay.txt
-  CMAC engine ........ %LOCALAPPDATA%\mudskipper\cmac\data\<title id>\settings.ini,
-                       and menu_style.ini beside it
-  NVIDIA shader heap . the NVIDIA driver's profile for cmac.exe (cmac.exe nv-profile --mb 2048)
+  Launcher ... %LOCALAPPDATA%\mudskipper\launcher.txt
+  Engine ..... %LOCALAPPDATA%\mudskipper\cmac\data\<title id>\settings.ini and menu_style.ini
 
 
-Thanks to the players in LarpCity's settings-by-spec forum whose measurements these rules rest on.
-If a group is wrong for your card, tell us what you set and what F1 > Graphics > Performance showed.
+If a group is wrong for your card, tell us what you set and what F3 showed:
+https://github.com/notcmac/Mudskipper/issues

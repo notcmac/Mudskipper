@@ -94,6 +94,18 @@
 //! behind its last timestamp. That last is measured: one
 //! close in [`PROBE_EVERY`] reads its timestamps back twice with a
 //! timestamp between, and the report scales what the first took.
+//!
+//! 2026-12-22. By pass (`CMAC_CARD_PASS_TIMES`, [`pass`]): the same marks as
+//! the profiler's (draws by their targets, not by their pipeline), summed
+//! by the title's render phase and the layer's own stages into a line every
+//! ten seconds with each group's average and worst frame. With it, and with
+//! the sums, a title list that is written down and translated by a thread
+//! of ours (`crate::list::thin`) carries the title's render phase in its
+//! stream ([`phased`], [`phase_words`], [`phase_told`]): the phase is the
+//! recording thread's, and the marks are taken where the list is
+//! translated.
+
+mod pass;
 
 use crate::host::HostList;
 use std::borrow::Cow;
@@ -161,7 +173,15 @@ static REPEATED: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 pub(crate) fn sparse() -> bool {
-    crate::rev5::sample() && !times() && !cmac_tracy::ON
+    // (Not with the sums by pass, which need every list: 2026-12-22.)
+    crate::rev5::sample() && !times() && !cmac_tracy::ON && !pass::on()
+}
+
+/// Whether the card's time is summed at all: by what ran ([`times`]) or by
+/// pass ([`pass::on`], `CMAC_CARD_PASS_TIMES`). 2026-12-22.
+#[inline(always)]
+pub(crate) fn summed() -> bool {
+    times() || pass::on()
 }
 
 fn chosen(id: u64, frame: u64) -> bool {
@@ -221,9 +241,54 @@ fn sample_report() {
 }
 
 /// Whether lists take timestamps at all in this run.
+/// 2026-12-22: answered by one byte once known (1 off, 2 on), as every
+/// switch it is made of is read once a run; a bind with everything off
+/// loads that byte and nothing else, where it looked at two switches.
 #[inline(always)]
 pub fn on() -> bool {
-    cmac_tracy::ON || times() || sparse()
+    static ANY: AtomicU8 = AtomicU8::new(0);
+    match ANY.load(Ordering::Relaxed) {
+        0 => on_init(&ANY),
+        state => state == 2,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn on_init(state: &AtomicU8) -> bool {
+    let on = cmac_tracy::ON || times() || sparse() || pass::on();
+    state.store(1 + u8::from(on), Ordering::Relaxed);
+    on
+}
+
+/// Whether a written-down title list carries the title's render phase in
+/// its stream (`crate::list::thin`): whenever lists take timestamps, as the
+/// phase is what their marks are grouped by. 2026-12-22.
+#[inline(always)]
+pub(crate) fn phased() -> bool {
+    on()
+}
+
+/// The render phase the title records on this thread ([`title_records`]),
+/// as two words for a written-down list's stream: the address and length of
+/// its name (0, 0: none). Read back by [`phase_told`].
+pub(crate) fn phase_words() -> [u64; 2] {
+    SCOPE.get().map_or([0, 0], |name| [name.as_ptr() as u64, name.len() as u64])
+}
+
+/// On a thread that translates a written-down list, at the phase word of
+/// its stream: the title recorded what follows in this render phase
+/// ([`phase_words`]'s two words), so this thread's marks are under it from
+/// here on. The translation puts the thread's own phase back when it leaves
+/// the list (`crate::list::thin`).
+pub(crate) fn phase_told(words: [u64; 2]) {
+    let [at, len] = words;
+    let name = (at != 0).then(|| {
+        // SAFETY: the two words are of a `&'static str` that `phase_words`
+        // wrote into the stream in this process: its text lives for good.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(at as *const u8, len as usize)) }
+    });
+    SCOPE.set(name);
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
@@ -235,7 +300,9 @@ pub(crate) fn draws_by_pipeline() -> bool {
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if times() { 4095 } else if sparse() { 1023 } else { 255 }
+    // (By pass 1023 since 2026-12-23: with 255 a drive left 200 marks a frame out, whose work
+    // went to their list's last group.)
+    if times() { 4095 } else if sparse() || pass::on() { 1023 } else { 255 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -251,6 +318,10 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn frame() {
     if times() {
         FRAMES.fetch_add(1, Ordering::Relaxed);
+    }
+    // (By pass: a frame begins on each queue's clock, 2026-12-22.)
+    if pass::on() {
+        pass::frame();
     }
 }
 
@@ -398,8 +469,22 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
-        marked(&list.list, &list.zones, key, scope, name());
+        // (By pass alone, the timestamp is no work of the list's: [`unseen`]. 2026-12-22.)
+        let to = if unseen() { list.list.quiet() } else { &*list.list };
+        marked(to, &list.zones, key, scope, name());
     }
+}
+
+/// 2026-12-22. Whether a title list's timestamps are kept from counting as
+/// work of the list's (`crate::rec`): with the times by pass alone
+/// (`CMAC_CARD_PASS_TIMES` without `CMAC_CARD_TIMES` or the profiler). A
+/// list in which nothing but state was recorded then takes no read-back
+/// ([`close`]) and is left out of its submission as in a run that measures
+/// nothing, so the run sends the lists an unmeasured one sends. With
+/// `CMAC_CARD_TIMES` every list is sent, as before.
+#[inline]
+fn unseen() -> bool {
+    pass::on() && !times() && !cmac_tracy::ON
 }
 
 /// [`mark`] for work of the layer's own, by its name.
@@ -421,7 +506,7 @@ fn marked(
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = times() || sparse() || cmac_tracy::connected();
+        m.on = summed() || sparse() || cmac_tracy::connected();
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit as u32 + 2);
             m.on = m.stamps.is_some();
@@ -455,6 +540,12 @@ pub(crate) fn close(list: &HostList) {
     if sparse() && list.zones.key.load(Ordering::Relaxed) == SKIP_SAMPLE {
         return;
     }
+    // (By pass alone: a list with nothing but state and our own timestamps
+    // drops its marks and stays as it would be unmeasured; [`unseen`].)
+    if unseen() && !list.list.worked() {
+        list.zones.reset();
+        return;
+    }
     close_on(&list.list, &list.zones);
 }
 
@@ -472,7 +563,7 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     // read-back first, into the buffer's second half, and a timestamp
     // behind it. The read-back that counts then takes that timestamp too.
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
-    let probed = times() && PROBES.fetch_add(1, Ordering::Relaxed).is_multiple_of(PROBE_EVERY);
+    let probed = summed() && PROBES.fetch_add(1, Ordering::Relaxed).is_multiple_of(PROBE_EVERY);
     // SAFETY: an open list, its own heap and read-back buffer.
     unsafe {
         list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
@@ -512,6 +603,9 @@ pub(crate) struct Layer {
     /// the order they run (their number: behind all of them). Set by
     /// [`layers_before`].
     at: Option<usize>,
+    /// Ahead of the others of its place, whenever it was recorded
+    /// ([`layer_first`]).
+    first: bool,
     /// Sent ahead: how it was sent, a submission of its own. Among the
     /// submission's lists, it is sent as they are.
     sent: Sending,
@@ -536,7 +630,7 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// (`crate::foldsends`) runs among them, before its first title list.
 /// [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
-    if !on() || !(times() || cmac_tracy::connected()) {
+    if !on() || !(summed() || cmac_tracy::connected()) {
         return;
     }
     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
@@ -549,7 +643,7 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
             };
             let zones = OnList::default();
             zones.marks().stamps = Some(stamps);
-            Layer { list: 0, zones, queue: 0, ahead: false, at: None, sent: Sending::default() }
+            Layer { list: 0, zones, queue: 0, ahead: false, at: None, first: false, sent: Sending::default() }
         }
     };
     layer.zones.reset();
@@ -559,7 +653,7 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
     let held = ahead && crate::foldsends::holding();
     (layer.list, layer.queue, layer.ahead, layer.at) =
         (list.as_raw() as usize, crate::queues::GRAPHICS, ahead && !held, held.then_some(0));
-    layer.sent = Sending::default();
+    (layer.first, layer.sent) = (false, Sending::default());
     marked(list, &layer.zones, key(name), None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
 }
@@ -581,6 +675,20 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
             {
                 layer.sent = Sending::now(host, crate::queues::GRAPHICS);
             }
+        }
+    });
+}
+
+/// `list`, one that [`layer`] began, runs ahead of the lists of its place
+/// recorded before it (`crate::foldsends::hold_first`).
+pub(crate) fn layer_first(list: &ID3D12GraphicsCommandList) {
+    if !on() {
+        return;
+    }
+    let at = list.as_raw() as usize;
+    LAYERS.with(|layers| {
+        if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at) {
+            layer.first = true;
         }
     });
 }
@@ -611,7 +719,7 @@ impl OwnerLanded {
     /// The marks of a run before it that did not land ([`Self::landed`])
     /// are dropped.
     pub(crate) fn begin(&mut self, list: &ID3D12GraphicsCommandList, name: &'static str) {
-        if !times() {
+        if !summed() {
             return;
         }
         self.zones.reset();
@@ -633,7 +741,7 @@ impl OwnerLanded {
     /// took no timestamp; a mark past [`OWNER_LANDED_MARKS`] is not taken
     /// but counted ([`FULL`]).
     pub(crate) fn mark(&self, list: &ID3D12GraphicsCommandList, name: &'static str) {
-        if !times() {
+        if !summed() {
             return;
         }
         let key = key(name);
@@ -654,18 +762,20 @@ impl OwnerLanded {
     /// Before `list` is closed and sent to the graphics queue, behind
     /// everything recorded into it: [`close`] for it, and how it is sent.
     pub(crate) fn close(&mut self, host: &crate::host::Host, list: &ID3D12GraphicsCommandList) {
-        if !times() {
+        if !summed() {
             return;
         }
         close_on(list, &self.zones);
-        if self.zones.marks().closed != 0 {
+        // (How it was sent is for the time between lists, which the sums
+        // by what ran alone say.)
+        if times() && self.zones.marks().closed != 0 {
             self.sent = Sending::now(host, crate::queues::GRAPHICS);
         }
     }
 
     /// The list was closed and not sent after all: nothing of it lands.
     pub(crate) fn not_sent(&mut self) {
-        if times() {
+        if summed() {
             self.zones.reset();
         }
     }
@@ -674,7 +784,7 @@ impl OwnerLanded {
     /// signalled behind it: [`landed`] for it, once for each run. Lists of
     /// one owner land in the order they ran.
     pub(crate) fn landed(&mut self) {
-        if !times() {
+        if !summed() {
             return;
         }
         landed_on(crate::queues::GRAPHICS, &self.zones, self.sent);
@@ -790,7 +900,7 @@ pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
     }
     layers_before(runs, queue);
     let mut layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    layers.sort_by_key(|l| (l.at.unwrap_or(0), !l.ahead));
+    layers.sort_by_key(|l| (l.at.unwrap_or(0), !l.ahead, !l.first));
     layers
 }
 
@@ -894,6 +1004,12 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
         LANDED.fetch_add(1, Ordering::Relaxed);
         sum(queue, &m.marks, t);
         return;
+    }
+    // (By pass, `CMAC_CARD_PASS_TIMES`: each stretch to its group and the
+    // frame it began in; a measured read-back as the cost it is. 2026-12-22.)
+    if pass::on() {
+        let read_back = m.probed.then(|| t[m.closed].saturating_sub(t[m.closed - 1]));
+        pass::landed(queue, &m.marks, &t[..m.closed], read_back);
     }
     if times() {
         sum(queue, &m.marks, t);

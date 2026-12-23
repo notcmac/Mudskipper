@@ -290,7 +290,7 @@ fn make(logo: usize, w: i32, h: i32, inset: i32) -> Option<Halo> {
     // for a place between pixels, 2026-12-12 afternoon.)
     let most = halo_scale(1.0);
     let frame = frame((w as f32 * most).ceil() as i32 + 2, (h as f32 * most).ceil() as i32 + 2)?;
-    Some(Halo { key: (logo, w, h, inset, super::skin::current()), pixels: halo, frame })
+    Some(Halo { key: (logo, w, h, inset, super::skin::look()), pixels: halo, frame })
 }
 
 /// The halo of `logo` around its place `at` (layout units: the logo's own
@@ -319,7 +319,7 @@ pub(super) fn draw(c: &Canvas, logo: usize, at: [i32; 4], brightness: f32) {
     let (bx, by) = (left.floor() as i32, top.floor() as i32);
     let (bw, bh) = ((left + dw).ceil() as i32 - bx, (top + dh).ceil() as i32 - by);
     HALO.with_borrow_mut(|halo| {
-        if halo.as_ref().is_none_or(|made| made.key != (logo, w, h, inset, super::skin::current())) {
+        if halo.as_ref().is_none_or(|made| made.key != (logo, w, h, inset, super::skin::look())) {
             *halo = None;
             *halo = make(logo, w, h, inset);
         }

@@ -749,6 +749,20 @@ fn raise_for_audio() {
         }
     });
     tracing::info!(critical, mmcss, "XMA decoder thread: time-critical and MMCSS Pro Audio (CMAC_AUDIO_PRIORITY)");
+    if let Some(hint) = mmcss_failure_hint(true, mmcss) {
+        tracing::warn!("XMA decoder thread priority: {hint}");
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 220fbdc, its #3208
+/// (bmarcnhii1-max), 2026-12-22: what to look at when Windows refuses the
+/// "Pro Audio" class, without which audio can crackle on a busy PC.
+fn mmcss_failure_hint(requested: bool, registered: bool) -> Option<&'static str> {
+    (requested && !registered).then_some(concat!(
+        "MMCSS registration failed; audio may crackle on CPU-bound systems. ",
+        "On Windows, check the Multimedia Class Scheduler service (Get-Service MMCSS) ",
+        "and repair it if stopped/broken.",
+    ))
 }
 
 /// A voice's buffers: decoded samples waiting for the ring, one frame's
@@ -1677,6 +1691,7 @@ fn wake_decoder() {
             .spawn(move || {
                 // Denormals flushed (`CMAC_DENORMALS`; vodka b766927).
                 super::placement::console_float_mode();
+                super::placement::audio_worker();
                 #[cfg(windows)]
                 if raise {
                     raise_for_audio();
@@ -3045,6 +3060,14 @@ mod tests {
     /// b766927, 2026-12-10).
     fn gimzzy() -> Tuning {
         Tuning { priority: false, lead_ms: 60, hold: Duration::from_millis(50), refill: true }
+    }
+
+    /// From vodka v0.9.0 220fbdc (#3208), 2026-12-22.
+    #[test]
+    fn mmcss_failure_hint_only_when_registration_failed() {
+        assert!(mmcss_failure_hint(true, false).is_some_and(|hint| hint.contains("Get-Service MMCSS")));
+        assert!(mmcss_failure_hint(true, true).is_none());
+        assert!(mmcss_failure_hint(false, false).is_none());
     }
 
     /// The tuning's switches read as vodka's do (b766927, 2026-12-10).

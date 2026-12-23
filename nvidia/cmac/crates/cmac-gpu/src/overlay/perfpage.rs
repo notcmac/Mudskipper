@@ -74,7 +74,7 @@ pub fn sections() -> Vec<Section> {
     out[1].stats = steps(figures.as_ref(), super::perf::card_second());
     out[2].stats = hardware(cpu_load());
     out[3].stats = memory();
-    out[4].stats = pipelines(crate::pipeline::host_counts(), crate::shader_cache::counts());
+    out[4].stats = pipelines(crate::pipeline::host_counts(), crate::lmb081::counts());
     out[5].stats = costs(crate::cardzones::times(), crate::cardzones::last_costs().as_ref());
     out
 }

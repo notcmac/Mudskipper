@@ -26,7 +26,7 @@
 //! 2.5 GB, so about 3.6 GB besides the textures and 0.8 GB of it ray
 //! tracing's; an RX 9070 XT at 4K on Mudskipper held 11 to 12 GB.
 
-use super::choices::{Choices, OUTPUTS, RT_LEVELS};
+use super::choices::{Choices, RT_LEVELS};
 
 /// The share of the card Windows gives a game: about nine tenths (the RTX
 /// 4060's 7,956 MB gave a budget of 7,188 MB at the start, 90.3%).
@@ -67,7 +67,7 @@ pub(super) struct Plan {
 
 /// Lines of the output (`OUTPUTS`), 4K for the game's own.
 fn lines(output: usize) -> u32 {
-    OUTPUTS.get(output).and_then(|(size, _)| size.split_once('x')).and_then(|(_, h)| h.parse().ok()).unwrap_or(2160)
+    super::outputs::lines(output)
 }
 
 /// Cmac's need besides the streamed textures at `lines` of output, with
@@ -90,6 +90,33 @@ fn cmac_need(lines: u32, rt: usize, framegen: bool) -> u64 {
     base + rays + generated
 }
 
+/// What DLSS 5 takes at `lines` of output as chosen in `c` (MB), 0 where it
+/// is off or cannot run: 260 MB and 160 MB for each 1920x1080 picture it
+/// works on, for every pass, and one more picture between passes. vodka's
+/// figures (skuza-oss/vodka, v0.9.0, GPL-3.0-or-later,
+/// `launcher/src/vram-model.json` and `budget.ts`), not measured here.
+fn neural_need(c: &Choices, lines: u32) -> u64 {
+    const FULL_HD: u64 = 1920 * 1080;
+    // (The part of each side the model works at, `choices::NEURAL`.)
+    let part: u64 = match c.neural {
+        1 => 100,
+        2 => 75,
+        3 => 50,
+        4 => 25,
+        _ => return 0,
+    };
+    if !c.uses_dlss() || c.fsr == 0 {
+        return 0;
+    }
+    let lines = u64::from(lines);
+    let work = lines * lines * 16 / 9 * part * part / 10_000;
+    // (`choices::NEURAL_ROWS`' first row: 1x, 2x, 3x.)
+    let passes = c.neural_more[0].min(2) as u64 + 1;
+    let between = if passes > 1 { (work * 4).div_ceil(1 << 20) } else { 0 };
+    passes * (260 + 160 * work / FULL_HD) + between
+}
+
+
 /// The plan for choices `c` on a card of `card_mb` with `others_mb` held by
 /// other programs.
 pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
@@ -98,10 +125,12 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
     let lines = lines(c.output_in_effect());
     let framegen = c.framegen && c.fsr != 0;
     let rt = if c.ray_tracing { c.rt_level.max(1) } else { 0 };
-    let need_mb = cmac_need(lines, rt, framegen);
+    // (DLSS 5 since 2026-12-22: the plan did not count it.)
+    let neural = neural_need(c, lines);
+    let need_mb = cmac_need(lines, rt, framegen) + neural;
     let room = aim_mb.saturating_sub(need_mb);
     let textures_mb = Some((room / 100 * 100).clamp(LEAST_TEXTURES_MB, GAME_TEXTURES_MB));
-    let rays_fit = aim_mb.saturating_sub(cmac_need(lines, 1, framegen)) >= LEAST_TEXTURES_MB;
+    let rays_fit = aim_mb.saturating_sub(cmac_need(lines, 1, framegen) + neural) >= LEAST_TEXTURES_MB;
     let rt_fits = if rays_fit { RT_LEVELS.len() - 1 } else { 0 };
     Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb, rt_fits, fits: room >= LEAST_TEXTURES_MB }
 }
@@ -146,25 +175,32 @@ pub(super) fn others(users: &[(String, u64)]) -> u64 {
 /// "Trim to fit" (2026-12-19, vodka 0.8.0's VRAM estimator,
 /// launcher/src/vram-fit.ts, skuza-oss/vodka, GPL-3.0-or-later): `c` with
 /// the fewest steps down that bring the plan on a card of `card_mb` under
-/// the aim, the heaviest first: ray tracing off, frame generation off, then
-/// the output a size down. `None` where it fits already or nothing left to
-/// take off helps (the advice then says what else to do).
+/// the aim: first DLSS 5 off, an extra on top of the game's own picture
+/// (2026-12-22, vodka v0.9.0's 03d4372, #5226: extras go before the main
+/// settings), then ray tracing off, then the output a size down. `None` where
+/// it fits already or nothing left to take off helps (the advice then says
+/// what else to do). Frame generation stays as it is (2026-12-22, the owner:
+/// it stays on; Trim turned it off before it lowered the output).
+///
+/// Of vodka's other extras none is here: Ray Reconstruction is left alone at
+/// the owner's word, and Frame Warp is no choice of this launcher's.
 pub(super) fn trim(c: &Choices, card_mb: u64) -> Option<Choices> {
     if plan(c, card_mb, 0).fits {
         return None;
     }
     let mut t = c.clone();
     let steps: [fn(&mut Choices) -> bool; 3] = [
+        // (Only where the plan counts it: where it cannot run, its choice
+        // takes nothing and stays.)
+        |t| neural_need(t, lines(t.output_in_effect())) > 0 && std::mem::replace(&mut t.neural, 0) != 0,
         |t| std::mem::replace(&mut t.ray_tracing, false) && {
             t.rt_level = 0;
             true
         },
-        |t| std::mem::replace(&mut t.framegen, false),
         |t| {
-            // (The game's own output is 4K: one down from it is 1440p.)
             let now = t.output_in_effect();
-            let down = if now == 0 { OUTPUTS.len() - 2 } else { now.saturating_sub(1).max(1) };
-            let moved = down != now && (now == 0 || now > 1);
+            let down = super::outputs::a_step_down(now);
+            let moved = down != now;
             if moved {
                 t.output = down;
             }
@@ -271,9 +307,33 @@ mod tests {
         // 4K with nothing else to take off: the output comes down.
         let t = trim(&nvidia(3, 0), 8_000).expect("a smaller output fits");
         assert!(t.output == 2 && plan(&t, 8_000, 0).fits, "{t:?}");
+        // Frame generation stays on where the output has to come down.
+        let t = trim(&Choices { framegen: true, fsr: 1, ..nvidia(3, 0) }, 8_000).expect("a smaller output fits");
+        assert!(t.framegen && t.output < 3 && plan(&t, 8_000, 0).fits, "{t:?}");
         // An AMD card of 8 GB at 1080p: nothing left to take off.
         let amd = Choices { maker: Maker::Amd, output: 1, ray_tracing: false, ..Choices::default() };
         assert!(trim(&amd, 8_176).is_none(), "nothing helps: told, not changed");
+    }
+
+    /// 2026-12-22 (vodka v0.9.0, 03d4372): DLSS 5 goes before ray tracing,
+    /// and alone where that is enough.
+    #[test]
+    fn trim_turns_dlss_5_off_before_the_games_own_settings() {
+        let dlss5 = |c: Choices| Choices { dlss: true, fsr: 1, neural: 1, ..c };
+        // 8 GB at 1080p fits without it (2,100 MB for textures), not with it
+        // at three passes; ray tracing off already.
+        let c = Choices { neural_more: [2, 0, 0, 0, 0, 0, 0, 0], framegen: true, ..dlss5(nvidia(1, 0)) };
+        assert_eq!(neural_need(&c, 1080), 3 * 420 + 8);
+        assert!(!plan(&c, 7_956, 0).fits);
+        let t = trim(&c, 7_956).expect("a trim fits");
+        assert!(t == Choices { neural: 0, ..c.clone() }, "nothing else: {t:?}");
+        // With ray tracing on, both go, frame generation and the output stay.
+        let t = trim(&dlss5(Choices { framegen: true, ..nvidia(1, 3) }), 7_956).expect("a trim fits");
+        assert!(t.neural == 0 && !t.ray_tracing && t.framegen && t.output == 1, "{t:?}");
+        // A smaller model takes less, and where it cannot run nothing.
+        assert_eq!(neural_need(&Choices { neural: 3, ..dlss5(nvidia(3, 0)) }, 2160), 420, "half of each side of 4K is 1080p");
+        assert_eq!(neural_need(&Choices { dlss: false, ..c.clone() }, 1080), 0);
+        assert_eq!(neural_need(&Choices { maker: Maker::Amd, ..c }, 1080), 0);
     }
 
     /// 2026-12-22. An AMD card gets cmac's plan, as any card cmac plays

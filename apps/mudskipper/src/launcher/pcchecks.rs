@@ -244,32 +244,36 @@ impl Fix {
     }
 }
 
-/// The question to ask before [`apply`] makes `fixes`: each change in a
-/// line, then whether Windows asks for an administrator and whether a
-/// restart is needed. `None` where nothing of `fixes` changes this PC.
-pub(super) fn question(fixes: &[Fix]) -> Option<String> {
+/// What [`apply`] would change on this PC, for the box that asks first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Asked {
+    /// Each change, in a sentence.
+    pub(super) lines: Vec<String>,
+    /// What they ask of the player: an administrator's yes, a restart; and
+    /// that Undo puts them back.
+    pub(super) notes: Vec<&'static str>,
+}
+
+/// What to ask before [`apply`] makes `fixes`: each change, then whether
+/// Windows asks for an administrator and whether a restart is needed. `None`
+/// where nothing of `fixes` changes this PC.
+pub(super) fn question(fixes: &[Fix]) -> Option<Asked> {
     let changing: Vec<Fix> = fixes.iter().copied().filter(|f| f.changes()).collect();
     if changing.is_empty() {
         return None;
     }
-    let mut text = t("launcher.checks.ask.intro").to_owned();
-    text.push('\n');
-    for fix in &changing {
-        text.push_str(&format!("\n\u{2022} {}", fix.does()));
-    }
-    text.push('\n');
+    let mut notes = Vec::new();
     if changing.iter().any(|f| f.admin()) {
-        text.push_str(&format!("\n{}", t("launcher.checks.ask.admin")));
+        notes.push(t("launcher.checks.ask.admin"));
     }
     if changing.iter().any(|f| f.restart()) {
-        text.push_str(&format!("\n{}", t("launcher.checks.ask.restart")));
+        notes.push(t("launcher.checks.ask.restart"));
     }
     // 2026-12-18: what Undo can put back.
     if changing.iter().any(|f| !matches!(f, Fix::ShaderHeap | Fix::Shaders)) {
-        text.push_str(&format!("\n{}", t("launcher.checks.ask.undo")));
+        notes.push(t("launcher.checks.ask.undo"));
     }
-    text.push_str(&format!("\n\n{}", t("launcher.checks.ask.go")));
-    Some(text)
+    Some(Asked { lines: changing.iter().map(|fix| fix.does()).collect(), notes })
 }
 
 /// One check: its short name, what was found in a plain sentence, and its
@@ -546,6 +550,9 @@ struct Facts {
     /// AMD Software's version of the card's driver (`25.3.1`).
     amd_software: Option<String>,
     ram: Option<u64>,
+    /// The memory fitted, in kilobytes ([`fitted_memory_kb`]; 2026-12-22,
+    /// for the figure shown alone: [`memory_gb`]).
+    ram_fitted: Option<u64>,
     /// `PagingFiles` (entries NUL-separated); `None`: not readable.
     paging: Option<String>,
     /// The page files' size now, in bytes ([`memory_now`]; 2026-12-13, for
@@ -653,7 +660,7 @@ fn all(f: &Facts) -> Vec<Check> {
     out.push(remappers(&f.running));
     out.extend(overlays(&f.running));
     out.extend(memory_speed(f.ram_speed));
-    out.extend(disk(f.cache_drive.and_then(|d| Some((d, f.free_on(d)?)))).map(|k| with_memory(k, f.ram)));
+    out.extend(disk(f.cache_drive.and_then(|d| Some((d, f.free_on(d)?)))).map(|k| with_memory(k, f.ram, f.ram_fitted)));
     out
 }
 
@@ -696,7 +703,11 @@ fn shaders(audit: Option<(usize, usize, usize, usize)>) -> Check {
 
 /// vodka's "Memory and disk" (2026-12-18): the PC's memory beside the free
 /// space; under 15 GB of memory is worth a look.
-fn with_memory(mut disk: Check, ram: Option<u64>) -> Check {
+/// (2026-12-22. Where there is enough, the figure is what is fitted
+/// ([`memory_gb`] of `fitted_kb`): a PC's 32 GB stood here as "31 GB of
+/// memory". Where it is low it stays what Windows can use, which the 16 GB
+/// asked for are measured against.)
+fn with_memory(mut disk: Check, ram: Option<u64>, fitted_kb: Option<u64>) -> Check {
     disk.name = t("launcher.checks.name.memory_disk").to_owned();
     let Some(ram) = ram.filter(|&r| r > 0) else { return disk };
     let gb = (ram + GB / 2) / GB;
@@ -704,7 +715,7 @@ fn with_memory(mut disk: Check, ram: Option<u64>) -> Check {
         disk.found = format!("{} {}", tf("launcher.checks.memory.low", &[&gb]), disk.found);
         disk.level = disk.level.max(Level::Recommended);
     } else {
-        disk.found = format!("{} {}", tf("launcher.checks.memory.ok", &[&gb]), disk.found);
+        disk.found = format!("{} {}", tf("launcher.checks.memory.ok", &[&memory_gb(ram, fitted_kb)]), disk.found);
     }
     disk
 }
@@ -892,6 +903,34 @@ fn memory_now() -> Option<(u64, u64)> {
     m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: `m` is ours and of the stated length.
     (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then(|| (m.ullTotalPhys, m.ullTotalPageFile.saturating_sub(m.ullTotalPhys)))
+}
+
+/// The PC's memory in whole GB as it is shown (Home, "Your PC" and the
+/// Memory and disk check): what is fitted (2026-12-22). `usable` is what
+/// Windows can use, in bytes (`mudskipper_gpu::maker::Pc::ram`), which is
+/// less than what is fitted by what the firmware and a processor's own
+/// graphics keep for themselves: a PC with 32 GB fitted was shown as 31 GB
+/// (33,346,146,304 bytes usable). `fitted_kb` is the modules' own size
+/// ([`fitted_memory_kb`]); where it is not known, or is less than Windows
+/// uses, the usable memory to the nearest, as before. Only the figure shown:
+/// the page file's size and what fits in memory are still worked out from
+/// what Windows can use.
+pub(super) fn memory_gb(usable: u64, fitted_kb: Option<u64>) -> u64 {
+    let usable = usable.saturating_add(GB / 2) / GB;
+    // (A gigabyte is 2^20 kilobytes.)
+    fitted_kb.map(|kb| kb.saturating_add(1 << 19) >> 20).filter(|&fitted| fitted >= usable).unwrap_or(usable)
+}
+
+/// The memory fitted in this PC in kilobytes, as its firmware's tables have
+/// it, read once (`None`: they do not say, as in some virtual machines).
+pub(super) fn fitted_memory_kb() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+    static FITTED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *FITTED.get_or_init(|| {
+        let mut kb = 0u64;
+        // SAFETY: a number of ours, which the call fills.
+        (unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) } != 0 && kb > 0).then_some(kb)
+    })
 }
 
 /// The page file's drive and size for this PC now (2026-12-13): what the
@@ -1220,6 +1259,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         card: pc.card.clone(),
         amd_software: amd.as_ref().map(|(version, _)| version.clone()),
         ram: pc.ram,
+        ram_fitted: fitted_memory_kb(),
         paging: paging_setting,
         page_now: memory_now().map(|(_, page)| page),
         system_drive,
@@ -1291,7 +1331,7 @@ fn reg_bytes(root: HKEY, key: &str, name: &str) -> Option<Vec<u8>> {
 }
 
 /// A text value of the registry.
-fn reg_text(root: HKEY, key: &str, name: &str) -> Option<String> {
+pub(super) fn reg_text(root: HKEY, key: &str, name: &str) -> Option<String> {
     use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
     let (key, name) = (super::wide(key), super::wide(name));
     let mut buffer = vec![0u16; 2048];
@@ -1306,7 +1346,7 @@ fn reg_text(root: HKEY, key: &str, name: &str) -> Option<String> {
 }
 
 /// A number value of the registry.
-fn reg_dword(root: HKEY, key: &str, name: &str) -> Option<u32> {
+pub(super) fn reg_dword(root: HKEY, key: &str, name: &str) -> Option<u32> {
     use windows_sys::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
     let (key, name) = (super::wide(key), super::wide(name));
     let mut value = 0u32;
@@ -1633,7 +1673,7 @@ unsafe extern "system" {
 }
 
 /// The running programs' names, lower-case (vodka read `tasklist`'s).
-fn running() -> Vec<String> {
+pub(super) fn running() -> Vec<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     // SAFETY: a snapshot of the processes (TH32CS_SNAPPROCESS), closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(2, 0) };
@@ -2057,7 +2097,7 @@ fn remember(fixes: &[Fix]) {
     }
 }
 
-/// What Undo would put back, a line each for the question asked first;
+/// What Undo would put back, a line each for the box that asks first;
 /// empty where nothing is kept.
 pub(super) fn undoable() -> Vec<String> {
     let kept = undo_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| kept_in(&t)).unwrap_or_default();
@@ -2077,21 +2117,6 @@ fn undo_lines(kept: &[(String, String)]) -> Vec<String> {
             })
         })
         .collect()
-}
-
-/// The question asked before Undo; `None` where nothing is kept.
-pub(super) fn undo_question() -> Option<String> {
-    let lines = undoable();
-    if lines.is_empty() {
-        return None;
-    }
-    let mut text = t("launcher.checks.undo.intro").to_owned();
-    text.push('\n');
-    for line in &lines {
-        text.push_str(&format!("\n\u{2022} {line}"));
-    }
-    text.push_str(&format!("\n\n{}", t("launcher.checks.ask.go")));
-    Some(text)
 }
 
 /// The administrator's run of Undo: the page file put back as `plan` asks
@@ -2278,6 +2303,7 @@ mod samples {
             ],
             amd_software: None,
             ram: Some(32 * GB),
+            ram_fitted: None,
             // The page file the check asks for since 2026-12-13: a fixed
             // 32 GB (Windows sizing it before).
             paging: Some("C:\\pagefile.sys 32768 32768".into()),
@@ -2649,9 +2675,11 @@ mod tests {
         assert!(!Fix::Open(Page::AmdDrivers).changes());
         assert_eq!(question(&[Fix::Open(Page::NvidiaDrivers)]), None, "a page opened changes nothing");
         let asked = question(&[Fix::PageFile, Fix::GpuChoice]).unwrap();
-        assert!(asked.contains("administrator") && asked.contains("restart") && asked.matches('\u{2022}').count() == 2, "{asked}");
+        let notes = asked.notes.join(" ");
+        assert!(notes.contains("administrator") && notes.contains("restart") && asked.lines.len() == 2, "{asked:?}");
         let plain = question(&[Fix::GpuChoice]).unwrap();
-        assert!(!plain.contains("administrator") && !plain.contains("restart"), "{plain}");
+        let notes = plain.notes.join(" ");
+        assert!(!notes.contains("administrator") && !notes.contains("restart") && plain.lines.len() == 1, "{plain:?}");
         // One administrator prompt's work: each setting of the PC once. The
         // page file at a fixed size, its first and largest alike (2026-12-13;
         // one PowerShell run with the heap too since 2026-12-17, `reg_adds`
@@ -2789,9 +2817,33 @@ mod tests {
         assert!(overlays(&[]).is_none());
         assert_eq!((shaders(Some((10, 1, 0, 0))).level, shaders(Some((10, 1, 0, 0))).fix), (Level::Problem, Some(Fix::Shaders)));
         assert_eq!(shaders(None).level, Level::Info);
-        let low = with_memory(disk(Some(('C', 100 * GB))).unwrap(), Some(8 * GB));
+        let low = with_memory(disk(Some(('C', 100 * GB))).unwrap(), Some(8 * GB), None);
         assert_eq!(low.level, Level::Recommended);
         assert!(!Fix::Shaders.admin() && !Fix::Shaders.restart());
+    }
+
+    /// 2026-12-22. The memory shown is what is fitted: a PC's 32 GB stood
+    /// on Home, in "Your PC" and in this check as 31, the part Windows can
+    /// use to the nearest.
+    #[test]
+    fn the_memory_shown_is_what_is_fitted() {
+        // The PC it was seen on: 33,346,146,304 bytes usable of 32 GB fitted.
+        const USABLE: u64 = 33_346_146_304;
+        assert_eq!((USABLE + GB / 2) / GB, 31, "what was shown");
+        assert_eq!(memory_gb(USABLE, Some(32 << 20)), 32);
+        // A 16 GB laptop whose own graphics keep 2 GB.
+        assert_eq!(memory_gb(14 * GB, Some(16 << 20)), 16);
+        // The firmware does not say, or says less than Windows uses: as before.
+        assert_eq!(memory_gb(USABLE, None), 31);
+        assert_eq!(memory_gb(64 * GB, Some(32 << 20)), 64);
+        // The check's own words: what is fitted where there is enough, and
+        // what Windows can use where it asks for more.
+        let row = |ram: u64, fitted_kb: Option<u64>| with_memory(disk(Some(('C', 100 * GB))).unwrap(), Some(ram), fitted_kb);
+        assert!(row(USABLE, Some(32 << 20)).found.starts_with(&tf("launcher.checks.memory.ok", &[&32])), "{}", row(USABLE, Some(32 << 20)).found);
+        assert!(row(USABLE, None).found.starts_with(&tf("launcher.checks.memory.ok", &[&31])));
+        let low = row(14 * GB, Some(16 << 20));
+        assert!(low.found.starts_with(&tf("launcher.checks.memory.low", &[&14])), "{}", low.found);
+        assert_eq!(low.level, Level::Recommended);
     }
 
     /// Every text of the checks is in the English catalog (a missing one
@@ -2806,7 +2858,8 @@ mod tests {
             shown.push(fix.label().to_owned());
             shown.extend(fix.notes().into_iter().map(str::to_owned));
         }
-        shown.extend(question(&[Fix::PageFile, Fix::Scheduling, Fix::GpuChoice, Fix::GameMode, Fix::PowerPlan]));
+        let asked = question(&[Fix::PageFile, Fix::Scheduling, Fix::GpuChoice, Fix::GameMode, Fix::PowerPlan]).unwrap();
+        shown.extend(asked.lines.into_iter().chain(asked.notes.into_iter().map(str::to_owned)));
         shown.extend([said(1, 0, true, None), said(1, 0, false, None), said(2, 1, false, None), said(1, 1, false, None)].map(|s| s.text));
         assert!(shown.iter().all(|s| !s.contains("launcher.checks.")), "{shown:#?}");
     }

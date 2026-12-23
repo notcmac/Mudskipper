@@ -48,6 +48,15 @@
 //! gone, without a fault) and only the copies are looked at, with their
 //! sizes capped.
 //!
+//! What it sees is in the log (2026-12-22; `docs/weather.md`, "Reading the
+//! log"): the "on" line whichever way the hook was placed; one line with the
+//! date, the season, the story chapter and what holds the weather at the
+//! first look and after a load or a time skip; a line, at most one a reason
+//! an in-game day, each time a look does nothing and why; a line when the
+//! weather the title is in changes, with whether it is a rain type; and one
+//! line an in-game day with how long a rain type was in the weather. These
+//! lines read what the fix and the rain fix already read, and write nothing.
+//!
 //! Credits. Portions are ported from lowbit's weather analysis
 //! (GPL-3.0-only; the stale lock and season state machine, the expired
 //! hold), by way of boludoz's port to this build (PR 4458). The hook, the
@@ -69,6 +78,10 @@ use cmac_loader::callhook::{self, Regs};
 // 2026-12-18: CMAC and vodka v0.7.7 use the same dynamic weather entry.
 // One callback keeps the stuck-weather check separate from rain restoration.
 pub(crate) mod rain;
+// 2026-12-22: varied weather (LARP More Better's), on unless turned off; never beside this fix.
+pub mod varied;
+// 2026-12-22: the title's weather type names, for the log only.
+mod names;
 
 /// Whether the fix is on where the settings file and `CMAC_WEATHER_FIX`
 /// say nothing. Off: no run on a save that has the stuck weather is known
@@ -90,6 +103,18 @@ const STALE_PIN_MINUTES: i64 = 24 * 60;
 const SAVE_GRACE_MINUTES: i64 = 10;
 /// Asks for a season the title did not take, before that chapter is left.
 const MOST_ASKS: u32 = 8;
+/// The log: two lines for one reason are never closer than this, whatever
+/// the in-game date does.
+const NOTE_APART: Duration = Duration::from_secs(60);
+/// The log: with no in-game date to count days by (the clock is no date),
+/// a real stretch that stands for a day.
+const NOTE_REAL_DAY: Duration = Duration::from_secs(48 * 60);
+/// The log: the line with the date, season and chapter (the first look, a
+/// load, a time skip) is not written twice in this time.
+const STATE_LINE_APART: Duration = Duration::from_secs(30);
+/// The log: the line for a change of the weather is not written twice in
+/// this time; changes in between are counted into the next line.
+const TYPE_LINE_APART: Duration = Duration::from_secs(20);
 
 /// `CWeather::UpdateDynamic`: push rsi ; sub rsp, 0x50.
 const WEATHER_UPDATE: usize = 0x237_0f50;
@@ -151,6 +176,8 @@ const MAX_FLAG_SLOTS: u32 = 65_536;
 
 /// The season sets by their names' hashes, in the year's order.
 const SEASON_HASHES: [u32; SEASONS] = [0x3eac_282a, 0x6a4f_dbc9, 0x91f6_d955, 0x6c51_f409];
+/// Their names (the hashes are these names', `names::tests`), for the log.
+const SEASON_NAMES: [&str; SEASONS] = ["winter", "spring", "summer", "autumn"];
 
 /// The chapters, latest first: the story flag, the season set and its
 /// cycle (by hash), and a name for the log (the community fix's mapping).
@@ -183,12 +210,17 @@ pub fn set(on: Option<bool>) {
     ON.store(on.unwrap_or(DEFAULT_ON), Relaxed);
 }
 
+/// Whether the fix is asked for. (2026-12-22: not where the varied weather runs, whose forced
+/// weather this fix would let go of.)
 pub fn on() -> bool {
-    ON.load(Relaxed)
+    ON.load(Relaxed) && !varied::running()
 }
 
 /// The option's line in the menu.
 pub fn status() -> String {
+    if varied::running() {
+        return if ON.load(Relaxed) { "left out while varied weather runs".to_owned() } else { String::new() };
+    }
     status_of(PLACED.load(Relaxed), on()).to_owned()
 }
 
@@ -221,6 +253,10 @@ pub fn saved(container: &str) {
 /// `base` is the mapped title image of `size` bytes; no title thread runs
 /// yet.
 pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
+    // 2026-12-22: first, as the weather fix stays out where this one runs ([`on`]).
+    // On the retail build alone, like the two fixes below: on any other image
+    // nothing of the title is looked through and nothing hooked (review).
+    varied::install(blake3_hex.eq_ignore_ascii_case(RETAIL_BUILD), base);
     // 2026-12-18: validate the original bytes before the shared hook is
     // installed. Keep the existing stuck-weather hook as a fallback if rain
     // cannot run. Neither feature is enabled by installing the callback.
@@ -231,12 +267,27 @@ pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
             if on() {
                 BASE.store(base, Relaxed);
                 PLACED.store(PLACED_YES, std::sync::atomic::Ordering::Release);
+                // 2026-12-22: this way of placing it (the usual one on the
+                // retail build) said nothing, so a log could not tell
+                // whether the fix was on at all.
+                tracing::info!("{}", on_line(true));
             }
             return;
         }
+    } else if rain::wanted() {
+        tracing::info!("rain fix: not for this game build (1.0.2.1 only), nothing placed");
     }
     // SAFETY: the caller's promise.
     PLACED.store(unsafe { place(on(), blake3_hex, base, size) }, Relaxed);
+}
+
+/// The line that says the fix is on: `shared` with the rain fix's hook (the
+/// weather update hooked once for both), or with its own.
+fn on_line(shared: bool) -> String {
+    let hook = if shared { ", on the hook it shares with the rain fix" } else { "" };
+    format!(
+        "weather fix: on for build 1.0.2.1 (expired weather holds, weather locks left behind, the season of the story's chapter){hook}; weather_fix = off or CMAC_WEATHER_FIX=0 turns it off"
+    )
 }
 
 /// [`install`] with the option's value given; how the hook stands after
@@ -264,9 +315,7 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
     });
     match placed {
         Ok(()) => {
-            tracing::info!(
-                "weather fix: on for build 1.0.2.1 (expired weather holds, weather locks left behind, the season of the story's chapter); weather_fix = off or CMAC_WEATHER_FIX=0 turns it off"
-            );
+            tracing::info!("{}", on_line(false));
             PLACED_YES
         }
         Err(why) => {
@@ -370,6 +419,148 @@ fn clock_valid(c: &Clock) -> bool {
         && (0..24).contains(&c.hour)
         && (0..60).contains(&c.minute)
         && (1901..2600).contains(&c.year)
+}
+
+/// The clock's date and time, for the log.
+fn date_text(c: &Clock) -> String {
+    format!("{}-{:02}-{:02} {:02}:{:02}", c.year, c.month + 1, c.day, c.hour, c.minute)
+}
+
+/// An in-game day: the clock's year, month and day.
+type Day = (i32, i32, i32);
+
+/// The in-game day and its date and time, for the rain module's lines:
+/// `None` unless this fix is placed (the clock's address is one of its
+/// checked ones) and the clock is a date.
+fn today() -> Option<(Day, String)> {
+    if PLACED.load(std::sync::atomic::Ordering::Acquire) != PLACED_YES {
+        return None;
+    }
+    // SAFETY: placed: `checks` passed and `BASE` was set before `PLACED`.
+    let clock = unsafe { at::<Clock>(CLOCK) };
+    clock_valid(&clock).then(|| ((clock.year, clock.month, clock.day), date_text(&clock)))
+}
+
+/// Whether the log's watch of the weather's types (`rain.rs`) runs for
+/// this fix: placed and on.
+fn watching() -> bool {
+    on() && PLACED.load(std::sync::atomic::Ordering::Acquire) == PLACED_YES
+}
+
+/// Days from 1970-01-01 to a date of the common calendar (`month` 1 to 12).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The clock as seconds since 1970, the unit a hold's end is kept in. For
+/// the log only, beside the hold's end: the title's own test adds the
+/// weather's day and time offsets, which this fix does not read, so the
+/// two differ by those offsets.
+fn clock_seconds(c: &Clock) -> i64 {
+    days_from_civil(i64::from(c.year), i64::from(c.month) + 1, i64::from(c.day)) * 86_400
+        + i64::from(c.hour) * 3600
+        + i64::from(c.minute) * 60
+        + i64::from(c.second.clamp(0, 59))
+}
+
+/// When a line was last written for one reason: at most one an in-game day
+/// and never two within [`NOTE_APART`]; with no date to go by, one in
+/// [`NOTE_REAL_DAY`].
+#[derive(Clone, Copy, Debug)]
+struct Limit {
+    at: Option<Instant>,
+    day: Option<Day>,
+    /// Looks that had this reason and wrote no line, since the last line.
+    quiet: u32,
+}
+
+impl Limit {
+    const fn new() -> Self {
+        Self { at: None, day: None, quiet: 0 }
+    }
+
+    /// Whether a line may be written at `now`, on the in-game `day` where
+    /// there is one: if so the looks passed over since the last line, and
+    /// the line counts as written.
+    fn pass(&mut self, now: Instant, day: Option<Day>) -> Option<u32> {
+        let open = match (self.at, day, self.day) {
+            (None, ..) => true,
+            (Some(at), Some(day), Some(last)) => day != last && now.saturating_duration_since(at) >= NOTE_APART,
+            (Some(at), ..) => now.saturating_duration_since(at) >= NOTE_REAL_DAY,
+        };
+        if !open {
+            self.quiet = self.quiet.saturating_add(1);
+            return None;
+        }
+        self.at = Some(now);
+        self.day = day;
+        Some(std::mem::take(&mut self.quiet))
+    }
+}
+
+/// Why a look did nothing, for the log: one line a reason an in-game day
+/// ([`Limit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    Clock,
+    FlagsHeader,
+    FlagsRead,
+    SetsAbsent,
+    SetsRead,
+    ActiveSeason,
+    Hold,
+    ForcedHeld,
+    ForcedYoung,
+    FrozenOnly,
+    SeasonWaits,
+    SeasonScript,
+    NotTaken,
+}
+
+const WHYS: usize = 13;
+
+impl Why {
+    fn text(self) -> &'static str {
+        match self {
+            Why::Clock => "the in-game clock is not a date (a menu or a load), so nothing is looked at",
+            Why::FlagsHeader => {
+                "the story flag table's size is not a table's just now (a load, or not the table this was written for), so the season and a forced weather are both left"
+            }
+            Why::FlagsRead => {
+                "the story flag table could not be copied just now, so the season and a forced weather are both left"
+            }
+            Why::SetsAbsent => "the season sets are not loaded yet, so the season and a forced weather are both left",
+            Why::SetsRead => {
+                "the season sets or their cycles could not be copied just now, so the season and a forced weather are both left"
+            }
+            Why::ActiveSeason => {
+                "the title's active season and cycle are not ones of its sets just now, so the season and a forced weather are both left"
+            }
+            Why::Hold => {
+                "a timed weather hold is set and is not past by the title's own test (asked only for an end above zero): it is left, and a forced weather and the season wait for it"
+            }
+            Why::ForcedHeld => {
+                "a weather type is forced while a timed transition, a hold or a scripted transition runs: it is not let go of"
+            }
+            Why::ForcedYoung => {
+                "a weather type is forced: it is let go of 10 in-game minutes after a save made while it is forced, or once it has been forced for a whole in-game day, not before"
+            }
+            Why::FrozenOnly => {
+                "the weather is frozen by a script with no type forced: this fix does not let go of a freeze by itself"
+            }
+            Why::SeasonWaits => {
+                "the chapter's season is further on than the title's and is not asked for while a weather is forced, frozen, or in a timed transition or hold"
+            }
+            Why::SeasonScript => {
+                "the season changed and this fix did not change it (a script): the chapter's season is not asked for until a load, a time skip or a new chapter"
+            }
+            Why::NotTaken => "the title did not take the season asked for; it is asked again at the next look",
+        }
+    }
 }
 
 /// Minutes that only grow with the clock, for comparing (31-day months).
@@ -506,6 +697,16 @@ impl Seasons {
         self.sets.get(at[0] as usize).is_some_and(|s| (at[1] as usize) < s.2)
     }
 
+    /// `[set, cycle]` for the log: the season's name, the cycle's place in
+    /// the title's set and its hash.
+    fn name(&self, at: [u32; 2]) -> String {
+        let Some(set) = self.sets.get(at[0] as usize).filter(|s| (at[1] as usize) < s.2) else {
+            return format!("set {} cycle {} (not ones of the title's sets)", at[0], at[1]);
+        };
+        let season = SEASON_HASHES.iter().position(|&h| h == set.0).map_or("?", |i| SEASON_NAMES[i]);
+        format!("{season}, cycle {} ({:#010x})", at[1], set.1[at[1] as usize])
+    }
+
     /// The indices of the set and cycle with these hashes.
     fn find(&self, set: u32, cycle: u32) -> Option<[u32; 2]> {
         let s = self.sets.iter().position(|s| s.0 == set)?;
@@ -534,9 +735,42 @@ impl Seasons {
     }
 }
 
+/// The chapter reached, the season sets, and the chapter's season where it
+/// is further on than the `active` one, from the title's tables (`read`
+/// copies them); or why not, and for the log which part it was.
+#[allow(clippy::too_many_arguments)]
+fn tables(
+    capacity: u32,
+    used: u32,
+    entries: usize,
+    sets: usize,
+    set_count: u16,
+    active: [u32; 2],
+    buf: &mut Vec<u8>,
+    read: &dyn Fn(usize, &mut [u8]) -> bool,
+) -> Result<(usize, Seasons, Option<[u32; 2]>), (Skip, Why)> {
+    let header = !capacity.is_power_of_two() || capacity > MAX_FLAG_SLOTS || used > capacity;
+    let step = story_step(capacity, used, entries, buf, read)
+        .map_err(|skip| (skip, if header { Why::FlagsHeader } else { Why::FlagsRead }))?;
+    let seasons = Seasons::read(sets, set_count, read)
+        .map_err(|skip| (skip, if set_count == 0 || sets == 0 { Why::SetsAbsent } else { Why::SetsRead }))?;
+    let want = seasons.ahead(step, active).map_err(|skip| (skip, Why::ActiveSeason))?;
+    Ok((step, seasons, want))
+}
+
 /// What the hook remembers between its looks.
 #[derive(Debug)]
 struct Session {
+    /// For the log only (2026-12-22), set by each [`Session::decide`] and
+    /// read by nothing that decides: why the line with the date, season
+    /// and chapter is due (the first look, a load or a time skip, a new
+    /// chapter); that a script changed the season; the in-game minutes the
+    /// forced type has been counted for (-1 with none counted); and the
+    /// date of the look before.
+    fresh: Option<&'static str>,
+    script_season: bool,
+    forced_minutes: i64,
+    last_date: Day,
     have_last: bool,
     /// A season is to be asked for once nothing holds the weather.
     pending: bool,
@@ -564,6 +798,10 @@ struct Decision {
 impl Session {
     const fn new() -> Self {
         Self {
+            fresh: None,
+            script_season: false,
+            forced_minutes: -1,
+            last_date: (0, 0, 0),
             have_last: false,
             pending: false,
             have_active: false,
@@ -598,6 +836,26 @@ impl Session {
         let jumped = self.have_last && (minutes < self.last_minutes || minutes - self.last_minutes > JUMP_MINUTES);
         let changed = self.have_active && active != self.last_active;
         let ours = active == self.written;
+        // The log's part: nothing below reads these.
+        let months = |d: Day| i64::from(d.0) * 12 + i64::from(d.1);
+        let date = (clock.year, clock.month, clock.day);
+        // The day after a month's last one counts as a jump here (the
+        // minutes are counted with 31-day months): said as what it is.
+        let month_end = jumped && clock.day == 1 && self.last_date.2 >= 28 && months(date) == months(self.last_date) + 1;
+        self.fresh = if !self.have_last {
+            Some("the first look")
+        } else if month_end {
+            Some("the date passed a month's end, which is taken for a time skip")
+        } else if jumped {
+            Some("the in-game time jumped (a save loaded or the time skipped)")
+        } else if step != self.step {
+            Some("a new story chapter")
+        } else {
+            None
+        };
+        self.script_season = false;
+        self.forced_minutes = -1;
+        self.last_date = date;
         if !self.have_last || jumped || step != self.step {
             // First sight, a save loaded or the time skipped, or a new chapter.
             self.pending = true;
@@ -605,6 +863,7 @@ impl Session {
             // A script picked this season on purpose: left until the next
             // load or chapter.
             self.pending = false;
+            self.script_season = true;
         }
         self.have_last = true;
         self.last_minutes = minutes;
@@ -623,7 +882,9 @@ impl Session {
             self.pin = pin;
             self.pin_since = minutes;
             self.saved_at = if saved && !jumped { minutes } else { -1 };
+            self.forced_minutes = 0;
         } else {
+            self.forced_minutes = minutes - self.pin_since;
             if saved {
                 // A save while this weather is forced: no mission owns it.
                 self.saved_at = minutes;
@@ -664,11 +925,50 @@ struct State {
     /// Asks the title did not take.
     failed: u32,
     flags: Vec<u8>,
+    /// The log: when each reason for doing nothing last had its line, and
+    /// when the line with the date, season and chapter was last written.
+    limits: [Limit; WHYS],
+    said_state: Option<Instant>,
 }
 
 impl State {
     const fn new() -> Self {
-        Self { session: Session::new(), next: None, idle: false, failed: 0, flags: Vec::new() }
+        Self {
+            session: Session::new(),
+            next: None,
+            idle: false,
+            failed: 0,
+            flags: Vec::new(),
+            limits: [Limit::new(); WHYS],
+            said_state: None,
+        }
+    }
+
+    /// One line for a look that did nothing, where the reason's limit lets
+    /// it be written; `detail` is only made then.
+    fn note(&mut self, now: Instant, day: Option<Day>, date: &str, why: Why, detail: impl FnOnce() -> String) {
+        if let Some(quiet) = self.limits[why as usize].pass(now, day) {
+            tracing::info!(
+                date,
+                looks_since_last_line = quiet,
+                seen = %detail(),
+                "weather fix: nothing done: {}",
+                why.text()
+            );
+        }
+    }
+}
+
+/// What the fix means to do about the season, for the line with the date:
+/// `asked` this look, `want` the chapter's season where it is further on,
+/// `step` the chapter, `pending` a season still to be asked for.
+fn season_plan(asked: bool, want: Option<[u32; 2]>, step: usize, pending: bool) -> &'static str {
+    match (asked, want, pending) {
+        (true, ..) => "the chapter's season is asked for now",
+        (false, None, _) if step >= STORY.len() => "left: no chapter's flag is set",
+        (false, None, _) => "left: it is the chapter's season, or one further on",
+        (false, Some(_), true) => "the chapter's season waits: a weather is forced, frozen or held",
+        (false, Some(_), false) => "left: a script picked this season",
     }
 }
 
@@ -703,22 +1003,31 @@ unsafe fn before_update() {
     state.next = Some(now + POLL);
     // SAFETY: the hook is placed, on the thread that runs the title's
     // weather update.
-    unsafe { look(&mut state) };
+    unsafe { look(&mut state, now) };
 }
 
-/// One look at the title's weather, and what the fix does about it.
+/// One look at the title's weather, and what the fix does about it. Since
+/// 2026-12-22 a look that does nothing says why (`State::note`): until then
+/// every way out of here but four was silent.
 ///
 /// # Safety
 /// The hook is placed; called at the entry of the title's weather update,
 /// on its thread.
-unsafe fn look(state: &mut State) {
+unsafe fn look(state: &mut State, now: Instant) {
     let base = BASE.load(Relaxed);
     // SAFETY (the reads below): checked globals of the image.
     let clock = unsafe { at::<Clock>(CLOCK) };
     if !clock_valid(&clock) {
+        state.note(now, None, "", Why::Clock, || {
+            format!(
+                "year={} month={} day={} hour={} minute={}",
+                clock.year, clock.month, clock.day, clock.hour, clock.minute
+            )
+        });
         return;
     }
-    let date = format!("{}-{:02}-{:02} {:02}:{:02}", clock.year, clock.month + 1, clock.day, clock.hour, clock.minute);
+    let date = date_text(&clock);
+    let day = Some((clock.year, clock.month, clock.day));
     let mut hold = unsafe { at::<i32>(HOLD_UNTIL) };
     if hold > 0 {
         // SAFETY: the title's own test (its first bytes checked), which
@@ -743,16 +1052,24 @@ unsafe fn look(state: &mut State) {
         unsafe { (at::<u32>(FLAGS_CAPACITY), at::<u32>(FLAGS_USED), at::<usize>(FLAGS_ENTRIES)) };
     let (sets, set_count) = unsafe { (at::<usize>(SETS), at::<u16>(SET_COUNT)) };
 
-    let tables = story_step(capacity, used, entries, &mut state.flags, &copy).and_then(|step| {
-        let seasons = Seasons::read(sets, set_count, &copy)?;
-        Ok((step, seasons.ahead(step, active)?))
-    });
-    let (step, want) = match tables {
+    let found = tables(capacity, used, entries, sets, set_count, active, &mut state.flags, &copy);
+    let (step, seasons, want) = match found {
         Ok(found) => found,
-        Err(Skip::NotNow) => return,
-        Err(Skip::Differs(why)) => {
+        Err((Skip::NotNow, why)) => {
+            state.note(now, day, &date, why, || {
+                format!(
+                    "flag_slots={capacity} flags_used={used} flag_table={} season_sets={set_count} sets_table={} active_set={} active_cycle={} forced={forced} frozen={frozen} hold_until={hold}",
+                    if entries == 0 { "none" } else { "there" },
+                    if sets == 0 { "none" } else { "there" },
+                    active[0],
+                    active[1]
+                )
+            });
+            return;
+        }
+        Err((Skip::Differs(why), _)) => {
             state.idle = true;
-            tracing::warn!("weather fix: {why}; the title's weather is left as it is");
+            tracing::warn!(%date, "weather fix: {why}; the title's weather is left as it is for the rest of this run");
             return;
         }
     };
@@ -761,6 +1078,79 @@ unsafe fn look(state: &mut State) {
     let held = over >= 0 || hold != 0 || from != -1;
     let saves = SAVES.load(Relaxed).min(i64::MAX as u64) as i64;
     let decision = state.session.decide(&clock, active, want, step, forced, held, frozen, saves);
+
+    // The log: what this look saw, and why it does nothing where it does
+    // nothing. Values read above only; nothing below decides anything.
+    let (fresh, pending, forced_minutes, saved_while_forced, script_season) = (
+        state.session.fresh,
+        state.session.pending,
+        state.session.forced_minutes,
+        state.session.saved_at >= 0,
+        state.session.script_season,
+    );
+    let quiet_long = state.said_state.is_none_or(|at| now.saturating_duration_since(at) >= STATE_LINE_APART);
+    if let Some(why) = fresh
+        && quiet_long
+    {
+        state.said_state = Some(now);
+        tracing::info!(
+            %date,
+            season = %seasons.name(active),
+            chapter = STORY.get(step).map_or("no story flag found", |c| c.3),
+            season_plan = season_plan(decision.set_season.is_some(), want, step, pending),
+            forced,
+            frozen,
+            transition_to = over,
+            scripted_from = from,
+            hold_until = hold,
+            clock_seconds = clock_seconds(&clock),
+            flags = %format_args!("{used}/{capacity}"),
+            saves,
+            why,
+            "weather fix: looked (forced, transition_to and scripted_from are weather type numbers, -1 none; hold_until is the end of a timed hold in seconds since 1970, 0 none)"
+        );
+    }
+    if hold != 0 {
+        state.note(now, day, &date, Why::Hold, || {
+            format!(
+                "hold_until={hold} clock_seconds={} forced={forced} frozen={frozen} transition_to={over} scripted_from={from}",
+                clock_seconds(&clock)
+            )
+        });
+    }
+    if decision.release_pin.is_none() {
+        if forced >= 0 && held {
+            state.note(now, day, &date, Why::ForcedHeld, || {
+                format!("forced={forced} frozen={frozen} transition_to={over} hold_until={hold} scripted_from={from}")
+            });
+        } else if forced >= 0 {
+            state.note(now, day, &date, Why::ForcedYoung, || {
+                format!(
+                    "forced={forced} frozen={frozen} forced_for_minutes={forced_minutes} of {STALE_PIN_MINUTES} saved_while_forced={saved_while_forced} saves={saves}"
+                )
+            });
+        } else if frozen {
+            state.note(now, day, &date, Why::FrozenOnly, || {
+                format!("forced={forced} frozen={frozen} transition_to={over} hold_until={hold} scripted_from={from}")
+            });
+        }
+    }
+    if script_season {
+        state.note(now, day, &date, Why::SeasonScript, || format!("season=\"{}\"", seasons.name(active)));
+    }
+    if pending
+        && decision.set_season.is_none()
+        && let Some(w) = want
+        && w != active
+    {
+        state.note(now, day, &date, Why::SeasonWaits, || {
+            format!(
+                "season=\"{}\" chapter's=\"{}\" forced={forced} frozen={frozen} transition_to={over} hold_until={hold} scripted_from={from}",
+                seasons.name(active),
+                seasons.name(w)
+            )
+        });
+    }
 
     if let Some(why) = decision.release_pin {
         // SAFETY: the title's lock and its own release (first bytes
@@ -771,7 +1161,14 @@ unsafe fn look(state: &mut State) {
                 clear();
             });
         }
-        tracing::info!(%date, forced, frozen, why, "weather fix: let go of a weather lock a script left behind");
+        tracing::info!(
+            %date,
+            forced,
+            frozen,
+            why,
+            forced_for_minutes = forced_minutes,
+            "weather fix: let go of a weather lock a script left behind"
+        );
     }
     if let Some((want, name)) = decision.set_season {
         let (set, cycle) = (STORY[step].1, STORY[step].2);
@@ -785,8 +1182,8 @@ unsafe fn look(state: &mut State) {
             });
         }
         // SAFETY: as the reads above.
-        let now = unsafe { [at::<u32>(ACTIVE_SET), at::<u32>(ACTIVE_CYCLE)] };
-        if now == want {
+        let now_at = unsafe { [at::<u32>(ACTIVE_SET), at::<u32>(ACTIVE_CYCLE)] };
+        if now_at == want {
             state.failed = 0;
             state.session.pending = false;
             state.session.written = want;
@@ -802,7 +1199,15 @@ unsafe fn look(state: &mut State) {
             if state.failed >= MOST_ASKS {
                 state.failed = 0;
                 state.session.pending = false;
-                tracing::warn!("weather fix: the title did not take the season {name}; left as it is");
+                tracing::warn!(%date, "weather fix: the title did not take the season {name}; left as it is");
+            } else {
+                let failed = state.failed;
+                state.note(now, day, &date, Why::NotTaken, || {
+                    format!(
+                        "asked=\"{name}\" asks={failed} of {MOST_ASKS} active_set={} active_cycle={}",
+                        now_at[0], now_at[1]
+                    )
+                });
             }
         }
     }
@@ -1164,6 +1569,121 @@ mod tests {
                 assert_ne!(a.2, b.2);
             }
         }
+    }
+
+    // 2026-12-22: the log's part.
+
+    #[test]
+    fn the_on_line_is_the_same_whichever_way_the_hook_was_placed() {
+        let start = "weather fix: on for build 1.0.2.1 (";
+        let end = "; weather_fix = off or CMAC_WEATHER_FIX=0 turns it off";
+        for shared in [false, true] {
+            assert!(on_line(shared).starts_with(start) && on_line(shared).ends_with(end));
+        }
+        assert!(on_line(true).contains("the hook it shares with the rain fix"));
+        assert_ne!(on_line(true), on_line(false));
+    }
+
+    #[test]
+    fn a_reason_has_one_line_an_in_game_day_and_counts_the_looks_between() {
+        let t0 = Instant::now();
+        let day = Some((2026, 4, 10));
+        let mut limit = Limit::new();
+        assert_eq!(limit.pass(t0, day), Some(0));
+        // The same day: nothing, however long it takes.
+        for k in 1..=5 {
+            assert_eq!(limit.pass(t0 + POLL * k, day), None);
+        }
+        // Another day, but within the minute: still nothing (a load).
+        let next = Some((2026, 4, 11));
+        assert_eq!(limit.pass(t0 + NOTE_APART / 2, next), None);
+        assert_eq!(limit.pass(t0 + NOTE_REAL_DAY * 3, day), None);
+        // Another day: the line, with the seven looks that had none.
+        let t1 = t0 + NOTE_REAL_DAY * 4;
+        assert_eq!(limit.pass(t1, next), Some(7));
+        assert_eq!(limit.pass(t1 + NOTE_APART * 2, next), None);
+
+        // With no date to go by: one line in the real stretch that stands for a day.
+        let mut undated = Limit::new();
+        assert_eq!(undated.pass(t0, None), Some(0));
+        assert_eq!(undated.pass(t0 + NOTE_REAL_DAY - POLL, None), None);
+        assert_eq!(undated.pass(t0 + NOTE_REAL_DAY, None), Some(1));
+        // Each reason has its own.
+        assert_eq!(WHYS, Why::NotTaken as usize + 1);
+        assert!(NOTE_APART >= POLL * 10 && STATE_LINE_APART >= POLL && TYPE_LINE_APART >= POLL);
+    }
+
+    #[test]
+    fn the_tables_say_which_part_was_not_there() {
+        const SETS_AT: usize = 0x2000;
+        let mut buf = Vec::new();
+        let nothing = |_: usize, _: &mut [u8]| false;
+        // No flag table at all is no chapter, not a failure: the season sets come next.
+        assert_eq!(tables(0, 0, 0, 0, 0, [0, 0], &mut buf, &nothing).unwrap_err(), (Skip::NotNow, Why::SetsAbsent));
+        assert_eq!(tables(0, 0, 0, SETS_AT, 4, [0, 0], &mut buf, &nothing).unwrap_err(), (Skip::NotNow, Why::SetsRead));
+        assert_eq!(
+            tables(0, 0, 0, SETS_AT, 5, [0, 0], &mut buf, &nothing).unwrap_err().0,
+            Skip::Differs("the season sets are not four")
+        );
+        // A flag table's header that is no table's, and one that cannot be copied.
+        assert_eq!(tables(500, 4, 0x5000, SETS_AT, 4, [0, 0], &mut buf, &nothing).unwrap_err(), (Skip::NotNow, Why::FlagsHeader));
+        assert_eq!(tables(512, 513, 0x5000, SETS_AT, 4, [0, 0], &mut buf, &nothing).unwrap_err(), (Skip::NotNow, Why::FlagsHeader));
+        assert_eq!(tables(512, 4, 0x5000, SETS_AT, 4, [0, 0], &mut buf, &nothing).unwrap_err(), (Skip::NotNow, Why::FlagsRead));
+    }
+
+    #[test]
+    fn a_look_remembers_for_the_log_what_it_saw() {
+        let mut s = Session::new();
+        // The first look, with type 3 forced.
+        s.decide(&mk_clock(2026, 3, 30, 23, 50), [0, 0], Some([2, 0]), 1, 3, false, false, 0);
+        assert_eq!((s.fresh, s.forced_minutes, s.script_season), (Some("the first look"), 0, false));
+        // Five minutes on: nothing new, the forced type counted.
+        s.decide(&mk_clock(2026, 3, 30, 23, 55), [0, 0], Some([2, 0]), 1, 3, false, false, 0);
+        assert_eq!((s.fresh, s.forced_minutes, s.pending), (None, 5, true));
+        assert_eq!(season_plan(false, Some([2, 0]), 1, s.pending), "the chapter's season waits: a weather is forced, frozen or held");
+        // Midnight after a 30-day month: these minutes count it as a jump,
+        // so the forced type's count starts again; the log says which.
+        s.decide(&mk_clock(2026, 4, 1, 0, 0), [0, 0], Some([2, 0]), 1, 3, false, false, 0);
+        assert_eq!(s.fresh, Some("the date passed a month's end, which is taken for a time skip"));
+        assert_eq!(s.forced_minutes, 0);
+        // After a 31-day month there is no jump.
+        s.decide(&mk_clock(2026, 4, 31, 23, 58), [0, 0], Some([2, 0]), 1, 3, false, false, 0);
+        assert_eq!(s.fresh, Some("the in-game time jumped (a save loaded or the time skipped)"));
+        s.decide(&mk_clock(2026, 5, 1, 0, 1), [0, 0], Some([2, 0]), 1, 3, false, false, 0);
+        assert_eq!((s.fresh, s.forced_minutes), (None, 3));
+        // A script changes the season with nothing else new.
+        s.decide(&mk_clock(2026, 5, 1, 0, 4), [1, 0], Some([2, 0]), 1, -1, false, false, 0);
+        assert_eq!((s.fresh, s.script_season, s.pending, s.forced_minutes), (None, true, false, -1));
+        assert_eq!(season_plan(false, Some([2, 0]), 1, s.pending), "left: a script picked this season");
+        // A new chapter.
+        let d = s.decide(&mk_clock(2026, 5, 1, 0, 7), [1, 0], Some([3, 0]), 0, -1, false, false, 0);
+        assert_eq!((s.fresh, s.script_season), (Some("a new story chapter"), false));
+        assert_eq!(season_plan(d.set_season.is_some(), Some([3, 0]), 0, s.pending), "the chapter's season is asked for now");
+        assert_eq!(season_plan(false, None, STORY.len(), false), "left: no chapter's flag is set");
+        assert_eq!(season_plan(false, None, 2, false), "left: it is the chapter's season, or one further on");
+    }
+
+    #[test]
+    fn the_clock_is_written_as_a_date_and_as_the_holds_seconds() {
+        let c = mk_clock(2026, 11, 22, 3, 6);
+        assert_eq!(date_text(&c), "2026-12-22 03:06");
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(days_from_civil(2024, 2, 29) + 1, days_from_civil(2024, 3, 1));
+        assert_eq!(clock_seconds(&mk_clock(1970, 0, 1, 0, 0)), 0);
+        assert_eq!(clock_seconds(&mk_clock(2026, 0, 1, 1, 1)), 20_454 * 86_400 + 3660);
+    }
+
+    #[test]
+    fn a_season_is_named_for_the_log() {
+        let mut s = Seasons { sets: [(0, [0; MAX_CYCLES], 0); SEASONS] };
+        for (i, set) in s.sets.iter_mut().enumerate() {
+            *set = (SEASON_HASHES[i], [0; MAX_CYCLES], 2);
+        }
+        s.sets[1].1[1] = 0x6f9d_6d8a;
+        assert_eq!(s.name([1, 1]), "spring, cycle 1 (0x6f9d6d8a)");
+        assert_eq!(s.name([1, 2]), "set 1 cycle 2 (not ones of the title's sets)");
+        assert_eq!(s.name([9, 0]), "set 9 cycle 0 (not ones of the title's sets)");
     }
 
     #[test]

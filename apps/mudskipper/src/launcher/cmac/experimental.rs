@@ -58,7 +58,8 @@ const fn x(key: &'static str, label: &'static str, about: &'static str, sub: Sub
 /// settings block at start ("the title's own values:" in a run's log, the console's, build
 /// 1.0.2.1), then cmac's own settings' defaults (cmac_game::settings). A value the menu does
 /// not offer (custom, special: above ultra) stands at the last.
-const OWN: &str = "resolution=3840x2160, frame_rate=30, scaling_mode=1/1, taa=2, motion_blur=on, motion_blur_limit=16, motion_blur_scale=1, gamma=15, sync_interval=2, ambient_lighting_quality=medium, desired_fps=30, directional_shadow_quality=high, global_illumination_quality=medium, graphics_quality_preset=0, hair_quality=high, lighting_quality=medium, local_shadow_quality=high, mirror_quality=high, particle_quality=medium, reflection_quality=low, subsurface_scatter_quality=medium, tessellation=high, texture_quality=high, volumetrics_quality=custom, water_quality=custom, async_compute_enabled=on, alpha_transmission=high, bvh_quality=high, damage_models_enabled=on, decal_quality=high, decoration_texture_shift=0, deepsurface_quality=high, directional_screen_space_shadow_quality=0, fur_display_quality=medium, grass_lod=1, hair_gpu_memory_budget=high, hair_simulation_quality=high, object_detail_distance=1, texture_distance_all=1, texture_distance_high_mat=0.25, texture_distance_medium_mat=0.5, texture_distance_low_mat=1, texture_distance_buildings=1, texture_distance_objects=1, texture_distance_hd_models=1, texture_distance_lone_hd=1, texture_distance_distant=2, texture_distance_far_1=4, texture_distance_far_2=8, texture_distance_far_3=16, texture_distance_far_4=32, small_cull_threshold=1, texture_upgrades_a_frame=5, texture_streaming_quality=medium, lens_flares_screen_res_div_exponent=2, particle_lighting_quality=high, people_texture_limit=ultra, people_props_texture_limit=ultra, pom_quality=medium, rt_directional_shadows=low, rt_local_shadows=low, rt_lod_light_shadows=off, rt_dynamic_shadows=on, scattering_volume_quality=medium, shadow_alpha_shadow_quality=medium, shadow_alpha_tinted_shadows=on, shadow_grass_shadows=medium, shadow_long_shadows=off, shadow_particle_shadows=on, shadow_soft_shadows=high, sharpen_intensity=1, ssro_sample_count=2, terrain_quality=medium, terrain_shadow_quality=medium, transfer_queues_enabled=on, tree_quality=medium, tree_tessellation_enabled=off, imposter_quality=medium, vehicle_lod_bias=0, vehicle_texture_limit=ultra, vehicle_hd_count=2, volumetrics_lighting_quality=medium, volumetrics_raymarch_resolution_unclamped=off, water_lighting_quality=high, water_reflection_res_x=512, water_reflection_res_y=256, water_reflection_ssr=on, water_reflection_quality=medium, water_refraction_quality=medium, water_simulation_quality=high, water_surface_wave_sim_quality=high, water_tessellation_quality=low, weapon_texture_limit=medium, world_height_shadow_quality=0, map_msaa=off, vrs_enabled=off, timecycle_quality=medium, texture_level_bias=0, vignette=on, perf_alerts=auto, rain_fix=off, first_person=off, fov_first_on_foot=80, fov_first_vehicle=80, left_stick_sensitivity=100%, left_stick_curve=linear, right_stick_sensitivity=100%, right_stick_curve=linear, frame_warp=off, frame_warp_reach=1.9";
+/// (2026-12-22: `rain_fix=on`, cmac's default since that day, as vodka 6cbc42c has it.)
+const OWN: &str = "resolution=3840x2160, frame_rate=30, scaling_mode=1/1, taa=2, motion_blur=on, motion_blur_limit=16, motion_blur_scale=1, gamma=15, sync_interval=2, ambient_lighting_quality=medium, desired_fps=30, directional_shadow_quality=high, global_illumination_quality=medium, graphics_quality_preset=0, hair_quality=high, lighting_quality=medium, local_shadow_quality=high, mirror_quality=high, particle_quality=medium, reflection_quality=low, subsurface_scatter_quality=medium, tessellation=high, texture_quality=high, volumetrics_quality=custom, water_quality=custom, async_compute_enabled=on, alpha_transmission=high, bvh_quality=high, damage_models_enabled=on, decal_quality=high, decoration_texture_shift=0, deepsurface_quality=high, directional_screen_space_shadow_quality=0, fur_display_quality=medium, grass_lod=1, hair_gpu_memory_budget=high, hair_simulation_quality=high, object_detail_distance=1, texture_distance_all=1, texture_distance_high_mat=0.25, texture_distance_medium_mat=0.5, texture_distance_low_mat=1, texture_distance_buildings=1, texture_distance_objects=1, texture_distance_hd_models=1, texture_distance_lone_hd=1, texture_distance_distant=2, texture_distance_far_1=4, texture_distance_far_2=8, texture_distance_far_3=16, texture_distance_far_4=32, small_cull_threshold=1, texture_upgrades_a_frame=5, texture_streaming_quality=medium, lens_flares_screen_res_div_exponent=2, particle_lighting_quality=high, people_texture_limit=ultra, people_props_texture_limit=ultra, pom_quality=medium, rt_directional_shadows=low, rt_local_shadows=low, rt_lod_light_shadows=off, rt_dynamic_shadows=on, scattering_volume_quality=medium, shadow_alpha_shadow_quality=medium, shadow_alpha_tinted_shadows=on, shadow_grass_shadows=medium, shadow_long_shadows=off, shadow_particle_shadows=on, shadow_soft_shadows=high, sharpen_intensity=1, ssro_sample_count=2, terrain_quality=medium, terrain_shadow_quality=medium, transfer_queues_enabled=on, tree_quality=medium, tree_tessellation_enabled=off, imposter_quality=medium, vehicle_lod_bias=0, vehicle_texture_limit=ultra, vehicle_hd_count=2, volumetrics_lighting_quality=medium, volumetrics_raymarch_resolution_unclamped=off, water_lighting_quality=high, water_reflection_res_x=512, water_reflection_res_y=256, water_reflection_ssr=on, water_reflection_quality=medium, water_refraction_quality=medium, water_simulation_quality=high, water_surface_wave_sim_quality=high, water_tessellation_quality=low, weapon_texture_limit=medium, world_height_shadow_quality=0, map_msaa=off, vrs_enabled=off, timecycle_quality=medium, texture_level_bias=0, vignette=on, perf_alerts=auto, rain_fix=on, first_person=off, fov_first_on_foot=80, fov_first_vehicle=80, left_stick_sensitivity=100%, left_stick_curve=linear, right_stick_sensitivity=100%, right_stick_curve=linear, frame_warp=off, frame_warp_reach=1.9";
 
 /// Where key's row stands when F1's file does not set it ([OWN]).
 pub(crate) fn own_at(key: &str) -> usize {
@@ -91,7 +92,8 @@ pub(crate) const ALL: &[Field] = &[
     x("water_quality", "Water quality", "Quality of water.", Sub::Water, QUALITY),
     x("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", Sub::World, SWITCH),
     x("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", Sub::Lighting, QUALITY),
-    x("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", Sub::Shadows, QUALITY),
+    // ("ultra+" is LARP More Better's High-End PC preset's, 2026-12-22.)
+    x("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", Sub::Shadows, &["low", "medium", "high", "ultra", "ultra+"]),
     x("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", Sub::World, SWITCH),
     x("decal_quality", "Decal quality", "Quality of decals.", Sub::World, QUALITY),
     x("decoration_texture_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", Sub::Detail, &["0", "1", "2", "3"]),
@@ -244,11 +246,28 @@ pub(crate) const START_PREFIX: &str = "start.";
 
 /// Those start options and their values (cmac-hle `settings/extra.rs`
 /// `STARTS`): the title's streamed memory and the card memory counted on,
-/// in MB. vodka's Advanced "stream budget" and "card budget".
-pub(crate) const STARTS: [(&str, &[&str]); 2] = [
-    ("stream_budget", &["2000", "3000", "4000", "5000", "6000"]),
+/// in MB. vodka's Advanced "stream budget" and "card budget". And the
+/// achievements' three options, which its F1 menu keeps in the same file
+/// (2026-12-22, cmac-hle `settings/sheet/awards.rs` `OPTIONS`).
+pub(crate) const STARTS: [(&str, &[&str]); 5] = [
+    // (3600 is LARP More Better's Low Spec 8 GB preset's, 2026-12-22.)
+    ("stream_budget", &["2000", "3000", "3600", "4000", "5000", "6000"]),
     ("card_budget", &["4096", "6144", "8192", "10240", "12288"]),
+    ("achievement_popup", &["0", "1"]),
+    ("achievement_sound", &["0", "1"]),
+    ("achievement_notes", &["0", "1"]),
 ];
+
+/// Whether the start option `key` is on where nothing is set, for those that
+/// are on or off (2026-12-22: the achievements' options, as the engine has
+/// them); `None` for the others.
+pub(crate) fn start_usual(key: &str) -> Option<bool> {
+    match key {
+        "achievement_popup" | "achievement_sound" => Some(true),
+        "achievement_notes" => Some(false),
+        _ => None,
+    }
+}
 
 /// The start options kept in `extra` that cmac offers: what Play hands to
 /// `menu_style.ini`.
@@ -297,5 +316,16 @@ mod tests {
             chosen(extra),
             [("gamma", "15".to_owned()), ("perf_alerts", "always".to_owned()), ("right_stick_curve", "quadratic".to_owned())]
         );
+    }
+
+    /// 2026-12-22. The rain fix's row stands at On where nothing is set (cmac's default since
+    /// that day, vodka 6cbc42c), and a chosen Off is still handed to cmac's `settings.ini`.
+    #[test]
+    fn the_rain_fix_stands_at_on_unset_and_off_is_handed_over() {
+        let row = field("rain_fix").expect("the rain fix's row");
+        assert_eq!(row.values[own_at("rain_fix")], "on");
+        assert_eq!(chosen("ini.rain_fix=off"), [("rain_fix", "off".to_owned())]);
+        assert_eq!(chosen("ini.rain_fix=on"), [("rain_fix", "on".to_owned())]);
+        assert!(chosen("").is_empty(), "nothing set: nothing handed over, cmac's own default stands");
     }
 }

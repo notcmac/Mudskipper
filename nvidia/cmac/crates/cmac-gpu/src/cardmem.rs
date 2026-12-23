@@ -52,6 +52,17 @@ use crate::hostmem::Pool;
 // back to the PC's memory move to the card once it has room (`CMAC_PLACE_MOVE`, 2026-12-10).
 pub(crate) mod placeline;
 
+// The room for frame generation and the DLSS features, and a budget of zero (vodka v0.9.0, LARP More
+// Better v0.8.1; 2026-12-22).
+mod room;
+pub(crate) use room::{kept_follow, pressure_figures, sample_id};
+use room::{cached_tight_budget, zero_unknown};
+// Idle memory let go by age (LARP More Better v0.8.1, 2026-12-22), and one more try for a refused allocation.
+pub(crate) mod commit;
+pub(crate) mod trim;
+#[cfg(test)]
+mod budget_tests;
+
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,9 +132,16 @@ pub(crate) struct Figures {
 
 impl Figures {
     /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`].
+    /// of it, at least [`MARGIN_LEAST`]; less frame generation's burst room
+    /// ([`room::headroom_now`], `CMAC_FG_HEADROOM=0` without; 2026-12-22).
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        target_for(self.budget, room::headroom_now())
+    }
+
+    /// [`Figures::target`] before frame generation's burst room (vodka
+    /// v0.9.0 efeaa2a, #4993).
+    pub(crate) fn base_target(&self) -> u64 {
+        target_for(self.budget, 0)
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -139,6 +157,11 @@ impl Figures {
     pub(crate) fn over_budget(&self) -> bool {
         self.budget != 0 && self.used > self.budget
     }
+}
+
+/// The budget less its margin, less `headroom` ([`Figures::target`]).
+fn target_for(budget: u64, headroom: u64) -> u64 {
+    budget.saturating_sub((budget / 32).max(MARGIN_LEAST)).saturating_sub(headroom)
 }
 
 /// The card's memory sampled now, after a large allocation, without
@@ -204,8 +227,10 @@ fn look() -> (Option<Figures>, u64) {
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
+    room::sampled();
     add(LOOKS, 1);
-    if l.figures.is_some_and(|f| f.used > f.target()) {
+    // (A budget of zero is over nothing: `pressure_figures`, 2026-12-22.)
+    if pressure_figures(l.figures).is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
     (l.figures, l.heaps)
@@ -311,7 +336,8 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
 ///
 /// Stepped once a frame: up one level after [`RAISE_FRAMES`] frames in a row
 /// with refusals at the pool's budget or the card's use past its target;
-/// down one after a calm of [`LOWER_FRAMES`] frames (no refusals, the pool
+/// down one after a calm of [`Sample::lower_after`] frames ([`lower_frames`]:
+/// [`LOWER_FRAMES`] or [`LOWER_FRAMES_SHORT`]; no refusals, the pool
 /// under nine tenths of its budget, the card under its target), the calm
 /// asked for doubling each time a lowering is undone soon after
 /// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
@@ -337,6 +363,9 @@ pub(crate) struct Sample {
     pub(crate) pool_milli: u64,
     /// The card's use is past the layer's target.
     pub(crate) card_over: bool,
+    /// The calm frames a lowering asks for, before the bounces' doublings
+    /// ([`lower_frames`]).
+    pub(crate) lower_after: u32,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
@@ -344,9 +373,73 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
+/// The calm a lowering asks for as LarpCity's #5690 has it: here on a budget
+/// under [`SHORT_CALM_BUDGET`], and everywhere with
+/// `CMAC_STREAM_PRESSURE_CALM=450`.
 const LOWER_FRAMES: u32 = 450;
+/// The shorter calm ([`lower_frames`]).
+const LOWER_FRAMES_SHORT: u32 = 150;
+/// The budget of the card's memory from which the shorter calm is asked.
+const SHORT_CALM_BUDGET: u64 = 12 << 30;
 const BOUNCE_FRAMES: u32 = 300;
 const MOST_BOUNCES: u32 = 3;
+
+/// What `CMAC_STREAM_PRESSURE_CALM` asks for ([`lower_frames`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Calm {
+    /// `450`: [`LOWER_FRAMES`] on every card, as before 2026-12-22.
+    Long,
+    /// `150`: [`LOWER_FRAMES_SHORT`] on every card, as vodka from v0.8.0.
+    Short,
+    /// Unset or `auto`: by the card's budget.
+    ByBudget,
+}
+
+/// [`Calm`] of the switch's word.
+fn calm_of(word: Option<&str>) -> Calm {
+    match word {
+        Some("450") => Calm::Long,
+        Some("150") => Calm::Short,
+        _ => Calm::ByBudget,
+    }
+}
+
+/// The calm frames a lowering of the streaming pressure asks for (before the
+/// bounces' doublings), for what the switch `asked` and a card memory budget
+/// of `budget` bytes (none: the system reports no figures).
+///
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) shortened the calm from 450 to
+/// 150 frames in 82200c5 (v0.8.0 and v0.8.1, "8 GB streaming/recovery
+/// tuning"), and larp-more-better v0.8.1 (82a3657, GPL-3.0-or-later) has 150
+/// too: thinned textures get their detail back three times sooner once the
+/// pressure is gone. Neither has it alone. vodka's commit also thins more at
+/// each level and lets a pool nine tenths full recover only on a card sample
+/// at or under its target, beside a pool budget that grows and shrinks with
+/// the card (its `elastic_tick`); two days later (v0.9.0's release
+/// candidates) it let the doubling decay (ccc1da2) and damped returns to its
+/// top levels (ac19e71). larp-more-better holds the level
+/// while the card is within its reserve of the target on a system budget
+/// under 12 GiB, and lowers after the 150 frames with nothing else from 12
+/// GiB on. cmac has none of those parts (and a hold would keep textures
+/// thinned for longer than now, which this must not do), so the shorter calm
+/// is asked only where larp-more-better asks it bare, on a budget (the lower
+/// of the system's and the launch's) of at least [`SHORT_CALM_BUDGET`]; under
+/// it, and with no figures, the calm stays [`LOWER_FRAMES`]. The doubling
+/// after a lowering that is undone soon ([`BOUNCE_FRAMES`]) is cmac's and
+/// larp-more-better's alike, and a pool nine tenths full holds the level
+/// here as before.
+/// `CMAC_STREAM_PRESSURE_CALM=450` asks the long calm everywhere (as before),
+/// `=150` the short one everywhere (as vodka). Only with
+/// `CMAC_STREAM_PRESSURE=1`: without it nothing is thinned, and there is no
+/// calm to wait for. 2026-12-22.
+fn lower_frames(asked: Calm, budget: Option<u64>) -> u32 {
+    match asked {
+        Calm::Long => LOWER_FRAMES,
+        Calm::Short => LOWER_FRAMES_SHORT,
+        Calm::ByBudget if budget.is_some_and(|b| b >= SHORT_CALM_BUDGET) => LOWER_FRAMES_SHORT,
+        Calm::ByBudget => LOWER_FRAMES,
+    }
+}
 
 impl Default for Pressure {
     fn default() -> Self {
@@ -387,7 +480,7 @@ impl Pressure {
             return None;
         }
         self.calm += 1;
-        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
+        if self.level > 0 && self.calm >= s.lower_after << self.bounces {
             self.calm = 0;
             self.level -= 1;
             self.since_lower = 0;
@@ -418,6 +511,8 @@ static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 /// was removed then), and this pressure thins far textures on small cards.
 /// Off, the level stays 0 and `band_drop` is the player's texture detail.
 pub(crate) fn pressure_tick(frame: u64) {
+    trim::start();
+    crate::pager::raise::tick(frame);
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));
     if !*ON {
         return;
@@ -431,7 +526,23 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let card_over = figures().is_some_and(|f| f.used > f.target());
+    // (A budget of zero presses nothing: `pressure_figures`, 2026-12-22.)
+    let card = pressure_figures(figures());
+    let card_over = card.is_some_and(|f| f.used > f.target());
+    // The calm a lowering asks for: `CMAC_STREAM_PRESSURE_CALM`, or by the
+    // card's budget ([`lower_frames`]; vodka 82200c5 and larp-more-better
+    // v0.8.1, GPL-3.0-or-later, 2026-12-22).
+    static CALM: std::sync::LazyLock<Calm> = std::sync::LazyLock::new(|| {
+        let asked = calm_of(cmac_core::switch::word("CMAC_STREAM_PRESSURE_CALM", &["450", "150", "auto"]));
+        tracing::info!(
+            ?asked,
+            "streaming pressure: a lowering asks for a calm of {LOWER_FRAMES_SHORT} frames on a card budget of {} GiB \
+             or more and of {LOWER_FRAMES} under it (CMAC_STREAM_PRESSURE_CALM: 450 or 150 for every card, auto)",
+            SHORT_CALM_BUDGET >> 30
+        );
+        asked
+    });
+    let lower_after = lower_frames(*CALM, card.map(|f| f.budget));
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     // (`is_multiple_of` for this toolchain's clippy, 2026-12-10; upstream #5690.)
     if frame.is_multiple_of(600) {
@@ -441,11 +552,12 @@ pub(crate) fn pressure_tick(frame: u64) {
             budget_mb = budget >> 20,
             refused,
             card_over,
+            lower_after,
             bands = BAND_CALLS.load(Relaxed),
             "streaming pressure"
         );
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over }) {
+    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, lower_after }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -495,7 +607,8 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    // (Less frame generation's room with `CMAC_UPSCALER_ROOM=1`: vodka 9ce1d88, PR #150; 2026-12-10.)
+    // (Less Ray Reconstruction's or frame generation's room with `CMAC_UPSCALER_ROOM=1`: vodka 9ce1d88,
+    // PR #150; 2026-12-10, Ray Reconstruction counted since 2026-12-22.)
     // (Less the tight-card reserve: vodka 0.8.1 f5377c8, 2026-12-20.)
     let cap = copy_cap(f.budget);
     // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b53f699, by TibixDev (its pull
@@ -556,7 +669,14 @@ fn copy_cap(budget: u64) -> u64 {
     let reserve = copy_admit_reserve();
     let generating = || crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0;
     let upscaler = upscaler_room() || (reserve != Some(0) && generating());
-    copy_placement_cap(budget, upscaler, reserve)
+    let plain = copy_placement_cap(budget, upscaler, reserve);
+    // (Less what the running DLSS features hold, with `CMAC_FEATURE_RESERVE`; a room named in MB by
+    // `CMAC_COPY_ADMIT_RESERVE_MB` stands as named, as in vodka v0.9.0. 2026-12-22.)
+    match room::reserve_asked() {
+        room::Reserve::Off => plain,
+        _ if reserve.is_some() => plain,
+        asked => room::feature_cap(asked, budget, room::features_now(), room::headroom_now(), plain),
+    }
 }
 
 /// The copy admission limit: on a card under [`SHARE_UNDER`], four fifths of
@@ -577,12 +697,13 @@ fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 
     (budget / 10 * 8).saturating_sub(room).max(budget / 2)
 }
 
-/// What the copies leave on a card under [`SHARE_UNDER`] for frame
-/// generation, past the fifth, with `CMAC_UPSCALER_ROOM=1`: its own targets
-/// and input copies, and what NGX and Streamline make for themselves, which
-/// no pool names. Vodka's estimate, not a measurement: at a 1440p render
-/// frame generation's input copies are 30 to 45 MB a frame held, and the
-/// runtimes' own share is not reported.
+/// What the copies leave on a card under [`SHARE_UNDER`] for Ray
+/// Reconstruction or frame generation, past the fifth, with
+/// `CMAC_UPSCALER_ROOM=1`: their own targets and input copies, and what NGX
+/// and Streamline make for themselves, which no pool names. Vodka's
+/// estimate, not a measurement: at a 1440p render the guides are about
+/// 100 MB and frame generation's input copies 30 to 45 MB a frame held, and
+/// the runtimes' own share is not reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
 
 /// The use the copies placed on the card may bring the card's to: four
@@ -602,26 +723,38 @@ fn upscaler_room_switch(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// Whether [`placement_cap`] leaves frame generation its room now:
-/// `CMAC_UPSCALER_ROOM=1` and frames are being generated (the layer's own
-/// or Streamline's). Off by default, against vodka's always on: it is a
+/// Whether [`placement_cap`] leaves Ray Reconstruction or frame generation
+/// its room now: `CMAC_UPSCALER_ROOM=1` and one of them is in use
+/// ([`upscaler_on`]). Off by default, against vodka's always on: it is a
 /// budget that follows the card's size, which this project's rule leaves to
-/// the user (nothing is lowered by card size unless asked). Vodka also
-/// counts Ray Reconstruction, which this tree does not have.
+/// the user (nothing is lowered by card size unless asked). Ray
+/// Reconstruction is counted as vodka counts it since its hooks were ported
+/// (2026-12-22); the switch is read first, so with it unset nothing of Ray
+/// Reconstruction is asked here.
 fn upscaler_room() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
         let on = upscaler_room_switch(std::env::var("CMAC_UPSCALER_ROOM").ok().as_deref());
         if on {
             tracing::info!(
-                "card memory: with frame generation on, {} MB fewer copies are placed on a card under 10 GB \
-                 (CMAC_UPSCALER_ROOM=1)",
+                "card memory: with Ray Reconstruction or frame generation on, {} MB fewer copies are placed on a card \
+                 under 10 GB (CMAC_UPSCALER_ROOM=1)",
                 UPSCALER_ROOM >> 20
             );
         }
         on
     });
-    on && (crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0)
+    on && upscaler_on(crate::rr::ready, || crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0)
+}
+
+/// Whether a feature that needs the room is in use: Ray Reconstruction ready
+/// (asked, its runtime there and not given up; its guides are about 100 MB at
+/// a 1440p render), or frames being generated. From vodka 0.8.1
+/// (skuza-oss/vodka, GPL-3.0-or-later) `cardmem.rs` `upscaler_on`
+/// (`rr::ready() || dlssfg::generated_each() > 0`), with Streamline's frame
+/// generation, which is this tree's.
+fn upscaler_on(rr_ready: impl FnOnce() -> bool, generating: impl FnOnce() -> bool) -> bool {
+    rr_ready() || generating()
 }
 
 #[cfg(test)]
@@ -673,6 +806,18 @@ mod placement_tests {
             assert!(upscaler_room_switch(Some(on)), "{on:?}");
         }
     }
+
+    // vodka's `upscaler_on`: Ray Reconstruction counts as frame generation does.
+    #[test]
+    fn ray_reconstruction_takes_the_room_as_frame_generation_does() {
+        assert!(!upscaler_on(|| false, || false));
+        assert!(upscaler_on(|| true, || false), "Ray Reconstruction alone");
+        assert!(upscaler_on(|| false, || true), "frame generation alone");
+        assert!(upscaler_on(|| true, || panic!("not asked once Ray Reconstruction is ready")));
+        // The room it then takes on a card of 8 GB, and none on one with room.
+        assert_eq!(placement_cap(EIGHT_GB_BUDGET, false) - placement_cap(EIGHT_GB_BUDGET, true), 512 << 20);
+        assert_eq!(placement_cap(16 * GIB, true), placement_cap(16 * GIB, false));
+    }
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -692,7 +837,12 @@ mod placement_tests {
 /// 1816). The user saw them on a 16 GB card here and asked for the fix. A
 /// card with 10 GB or more has the room: about 0.7 to 1.3 GB more on it,
 /// as in LarpCity.
-pub(crate) fn share_pool() -> bool {
+///
+/// Beer RR (`crate::rrraw`, 2026-12-22) is not armed with the pool shared
+/// (`cmac_hle::rrtitle` asks here first, hence `pub`): what it reads and
+/// writes must lie in memory of its own. Armed before there were figures, the
+/// answer stays no for the run.
+pub fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| parse_alias_share_override(std::env::var_os("CMAC_ALIAS_SHARE").as_deref()));
     // By the first figures there are, and then for the run: the budget
@@ -700,7 +850,10 @@ pub(crate) fn share_pool() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+        None if crate::rrraw::armed() => *BY_BUDGET.get_or_init(|| false),
+        // (Kept from the first budget that is one: a budget of zero said "shared" for the run
+        // on a card with room. vodka 7b6aca2, larp-more-better v0.8.1; 2026-12-22.)
+        None => cached_tight_budget(&BY_BUDGET, figures, zero_unknown()),
     })
 }
 
@@ -731,7 +884,8 @@ pub(crate) fn pack_copies() -> bool {
     static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_CARD.get() {
         Some(&pack) => pack,
-        None => figures().is_some_and(|f| {
+        // (From the first budget that is one, as [`share_pool`]; 2026-12-22.)
+        None => pressure_figures(figures()).is_some_and(|f| {
             *BY_CARD.get_or_init(|| {
                 packs_on(crate::host::host().is_some_and(|h| h.is_amd()), crate::host::on_wine(), f.budget)
             })
@@ -772,7 +926,8 @@ const SHARE_UNDER: u64 = 10 << 30;
 /// no budget is lowered by it. From vodka (skuza-oss/vodka,
 /// GPL-3.0-or-later) ed07de8, ported 2026-12-10.
 pub(crate) fn tight_budget() -> bool {
-    figures().is_some_and(|f| f.budget < SHARE_UNDER)
+    // (A budget of zero is not a small card: `pressure_figures`, 2026-12-22.)
+    pressure_figures(figures()).is_some_and(|f| f.budget < SHARE_UNDER)
 }
 
 /// The bytes [`may_place`] allowed since the last look at the system.
@@ -839,7 +994,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB",
+         placed {} on 4 KiB, {} MB less than at 64 KiB{}{}",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -854,6 +1009,8 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED],
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
+        trim::summary(),
+        commit::summary(),
     )
 }
 
@@ -925,8 +1082,8 @@ mod tests {
         }
     }
 
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false, lower_after: LOWER_FRAMES };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, lower_after: LOWER_FRAMES };
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -953,7 +1110,7 @@ mod tests {
     fn a_card_with_room_is_never_thinned() {
         let mut p = Pressure::default();
         assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { pool_milli: 950, ..CALM }, 10_000).is_empty());
         assert_eq!(p.level, 0);
     }
 
@@ -964,12 +1121,75 @@ mod tests {
         // Held at the most.
         assert!(run(&mut p, PRESSED, 1000).is_empty());
         // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { pool_milli: 990, ..CALM }, 10_000).is_empty());
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [3]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
-        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true }, RAISE_FRAMES), [1]);
+        assert_eq!(run(&mut q, Sample { pool_milli: 500, card_over: true, ..CALM }, RAISE_FRAMES), [1]);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    // After vodka 82200c5's `a_busy_pool_recovers_every_150_calm_frames_at_or_below_target` (GPL-3.0-or-later;
+    // 2026-12-22): with the shorter calm every level comes back after 150 calm frames, the nearest textures first.
+    // Not vodka's rule for the pool: one nine tenths full holds the level here, as before.
+    #[test]
+    fn the_shorter_calm_gives_a_level_back_every_150_calm_frames() {
+        assert_eq!(LOWER_FRAMES_SHORT, 150);
+        let short = Sample { lower_after: lower_frames(Calm::ByBudget, Some(16 * GIB)), ..CALM };
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        for level in (0..MOST_PRESSURE).rev() {
+            assert!(run(&mut p, short, LOWER_FRAMES_SHORT - 1).is_empty(), "to {level}");
+            assert_eq!(run(&mut p, short, 1), [level]);
+        }
+        assert!(run(&mut p, short, 10_000).is_empty());
+        // The long calm takes three times as long for each.
+        let mut q = Pressure::default();
+        run(&mut q, PRESSED, RAISE_FRAMES * MOST_PRESSURE);
+        assert!(run(&mut q, CALM, LOWER_FRAMES_SHORT * 3 - 1).is_empty());
+        assert_eq!(run(&mut q, CALM, 1), [3]);
+        // A pool nine tenths full holds the level with either calm.
+        let mut full = Pressure::default();
+        run(&mut full, PRESSED, RAISE_FRAMES * MOST_PRESSURE);
+        assert!(run(&mut full, Sample { pool_milli: 920, ..short }, 10_000).is_empty());
+        assert_eq!(full.level, MOST_PRESSURE);
+    }
+
+    // After larp-more-better v0.8.1's `a_budget_of_at_least_12_gib_recovers_within_the_reserve`
+    // (GPL-3.0-or-later; 2026-12-22): the shorter calm is asked from a budget of 12 GiB on, and no
+    // card is asked for a longer calm than before.
+    #[test]
+    fn a_budget_of_at_least_12_gib_asks_for_the_shorter_calm() {
+        for budget in [6 * GIB, 12 * GIB - 1, 12 * GIB, 16 * GIB] {
+            let lower_after = lower_frames(Calm::ByBudget, Some(budget));
+            assert_eq!(lower_after, if budget >= 12 * GIB { LOWER_FRAMES_SHORT } else { LOWER_FRAMES }, "{budget}");
+            assert!(lower_after <= LOWER_FRAMES);
+            let mut p = Pressure::default();
+            assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES), [1]);
+            let calm = Sample { lower_after, ..CALM };
+            let after_short: Vec<u32> = run(&mut p, calm, LOWER_FRAMES_SHORT);
+            assert_eq!(after_short.first().copied(), (budget >= 12 * GIB).then_some(0), "{budget}");
+            let rest = run(&mut p, calm, LOWER_FRAMES - LOWER_FRAMES_SHORT);
+            assert_eq!(p.level, 0, "{budget}");
+            assert_eq!(rest.len(), usize::from(budget < 12 * GIB), "{budget}");
+        }
+        // No figures from the system: as before.
+        assert_eq!(lower_frames(Calm::ByBudget, None), LOWER_FRAMES);
+    }
+
+    // `CMAC_STREAM_PRESSURE_CALM`: 450 and 150 hold on every card, auto and anything else go by the budget.
+    #[test]
+    fn the_calm_switch_asks_one_calm_for_every_card() {
+        assert_eq!(calm_of(Some("450")), Calm::Long);
+        assert_eq!(calm_of(Some("150")), Calm::Short);
+        assert_eq!(calm_of(Some("auto")), Calm::ByBudget);
+        assert_eq!(calm_of(None), Calm::ByBudget);
+        for budget in [None, Some(6 * GIB), Some(16 * GIB)] {
+            assert_eq!(lower_frames(Calm::Long, budget), 450);
+            assert_eq!(lower_frames(Calm::Short, budget), 150);
+        }
     }
 
     #[test]
@@ -985,13 +1205,13 @@ mod tests {
 
     #[test]
     fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true };
+        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, lower_after: LOWER_FRAMES };
         let mut p = Pressure::default();
         // Raised to the card's most and held there, however long.
         assert_eq!(run(&mut p, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
         // Refusals raise past it; the card past its target alone then
         // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true };
+        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true, lower_after: LOWER_FRAMES };
         assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
@@ -1000,21 +1220,25 @@ mod tests {
 
     #[test]
     fn a_lowering_undone_soon_after_asks_for_a_longer_calm() {
-        let mut p = Pressure::default();
-        run(&mut p, PRESSED, RAISE_FRAMES * 2);
-        assert_eq!(p.level, 2);
-        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [1]);
-        // Pressed again at once: a bounce.
-        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES), [2]);
-        assert_eq!(p.bounces, 1);
-        assert!(run(&mut p, CALM, LOWER_FRAMES * 2 - 1).is_empty());
-        assert_eq!(run(&mut p, CALM, 1), [1]);
-        // Bounces are bounded.
-        for _ in 0..10 {
-            run(&mut p, PRESSED, RAISE_FRAMES);
-            run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
+        // (With either calm, 2026-12-22: the shorter one is damped as the long one is.)
+        for lower in [LOWER_FRAMES, LOWER_FRAMES_SHORT] {
+            let calm = Sample { lower_after: lower, ..CALM };
+            let mut p = Pressure::default();
+            run(&mut p, PRESSED, RAISE_FRAMES * 2);
+            assert_eq!(p.level, 2);
+            assert_eq!(run(&mut p, calm, lower), [1]);
+            // Pressed again at once: a bounce.
+            assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES), [2]);
+            assert_eq!(p.bounces, 1);
+            assert!(run(&mut p, calm, lower * 2 - 1).is_empty());
+            assert_eq!(run(&mut p, calm, 1), [1]);
+            // Bounces are bounded.
+            for _ in 0..10 {
+                run(&mut p, PRESSED, RAISE_FRAMES);
+                run(&mut p, calm, lower << MOST_BOUNCES);
+            }
+            assert!(p.bounces <= MOST_BOUNCES);
         }
-        assert!(p.bounces <= MOST_BOUNCES);
     }
 
     // Upstream #3169's tests (release/v1.3.1 rc.4, taken 2026-12-10).

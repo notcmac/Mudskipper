@@ -27,6 +27,17 @@
 //!
 //! The same idea as Darner's static sampler order (TrustNo1/Darner,
 //! GPL-3.0-or-later) and its Wine version in larpcity/larp #1008.
+//!
+//! Where the title's static samplers are given another anisotropy or mip bias
+//! (`crate::sampler::Sharpen`; 16x is the default since 2026-12-22), the ones
+//! it makes of [`TITLE`]'s are made right after them ([`listed`]), at places
+//! of their own: pipelines without them keep their blobs whichever way the
+//! switch is, and those with them have one blob for each. From vodka v0.9.0
+//! (skuza-oss/vodka, GPL-3.0-or-later), 951d032,
+//! `crates/larp-gpu/src/pipeline/samplers.rs`, which has the four of 16x as a
+//! table; here they follow from the switch's value, so that 8x or a bias has
+//! places of its own too. The names take the samplers as the host is given
+//! them; before, they took the title's.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -35,9 +46,11 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
 
+use crate::sampler::Sharpen;
+
 /// Filter, the three address modes, LOD bias (bits), anisotropy, comparison,
 /// border, least and greatest LOD (bits).
-type Words = [u32; 10];
+pub(crate) type Words = [u32; 10];
 
 /// Every static sampler of the title's shaders and of `shaders/replace`.
 /// Append only, NEVER reorder, change or remove an entry: its index is its
@@ -73,6 +86,37 @@ const TITLE: [Words; 27] = [
     [0x0, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
+/// The samplers made first, in their order: the first `asked` of [`TITLE`],
+/// then what `how` makes of those it changes, each once. Append only, as
+/// [`TITLE`] is, for each value of the switches.
+fn listed(asked: usize, how: Sharpen) -> Vec<Words> {
+    let mut words = TITLE[..asked.min(TITLE.len())].to_vec();
+    for w in &TITLE[..asked.min(TITLE.len())] {
+        let raised = raised(w, how);
+        if !words.contains(&raised) {
+            words.push(raised);
+        }
+    }
+    words
+}
+
+/// `w` as the host is given it (`crate::sampler::Sharpen::apply`, as
+/// `super::host` gives it): with the anisotropy and the mip bias asked for.
+fn raised(w: &Words, how: Sharpen) -> Words {
+    let mut out = *w;
+    let (filter, anisotropy, bias) =
+        how.apply(w[0], w[5], f32::from_bits(w[4]), f32::from_bits(w[9]) > f32::from_bits(w[8]));
+    (out[0], out[4], out[5]) = (filter, bias.to_bits(), anisotropy);
+    out
+}
+
+/// The samplers this run makes first ([`prime`]), for the other order
+/// (`super::static_samplers`), whose list they join.
+pub(crate) fn first() -> Vec<Words> {
+    // (`CMAC_STATIC_SAMPLERS_ALL`, 2026-12-10: all of the list, or as before.)
+    listed(if all_listed() { TITLE.len() } else { LISTED_BEFORE }, crate::sampler::sharpen())
+}
+
 /// How many of [`TITLE`] were listed before larpcity/larp's open pull request
 /// #3431 (Pavan Rikhi, branch `prikhi/title-two-samplers`, 4847d3c1 to
 /// 7c7c932f; GPL-3.0-or-later), ported 2026-12-10. A census of the title's
@@ -99,16 +143,17 @@ fn all_listed() -> bool {
 /// under names no longer asked for.
 const GENERATION: u32 = 1;
 
-/// The samplers made, by place: first the ones of [`TITLE`] that [`prime`]
+/// The samplers made, by place: first the ones of [`first`] that [`prime`]
 /// placed, in its order, then those met later, whose places are this run's
 /// own.
 struct List {
     samplers: Vec<Words>,
-    /// How many of [`TITLE`] [`prime`] placed: all, or those before the
+    /// How many of [`first`] [`prime`] placed: all, or those before the
     /// first one the driver refused.
     placed: usize,
-    /// How many of [`TITLE`] [`prime`] was to place: all of it, or the
-    /// first [`LISTED_BEFORE`] ([`all_listed`]; ours, 2026-12-10).
+    /// How many [`prime`] was to place: all of [`TITLE`], or the first
+    /// [`LISTED_BEFORE`] ([`all_listed`]; ours, 2026-12-10), and what
+    /// [`listed`] adds to them.
     asked: usize,
 }
 
@@ -126,38 +171,48 @@ impl List {
     /// [`Self::prime`] for the first `asked` samplers of [`TITLE`] only
     /// (ours, 2026-12-10: `CMAC_STATIC_SAMPLERS_ALL=0` asks for the
     /// [`LISTED_BEFORE`] the list had before the port).
+    #[cfg(test)]
     fn prime_first<E>(
         asked: usize,
-        mut make: impl FnMut(&Words) -> Result<(), E>,
+        make: impl FnMut(&Words) -> Result<(), E>,
     ) -> (Self, Option<(&'static Words, E)>) {
-        let asked = asked.min(TITLE.len());
-        for (placed, w) in TITLE[..asked].iter().enumerate() {
+        Self::prime_all(&TITLE[..asked.min(TITLE.len())], make)
+    }
+
+    /// [`Self::prime`] for `samplers` ([`first`]).
+    fn prime_all<E>(
+        samplers: &[Words],
+        mut make: impl FnMut(&Words) -> Result<(), E>,
+    ) -> (Self, Option<(&Words, E)>) {
+        for (placed, w) in samplers.iter().enumerate() {
             if let Err(e) = make(w) {
-                return (Self::primed_of(placed, asked), Some((w, e)));
+                return (Self::primed_of(placed, samplers), Some((w, e)));
             }
         }
-        (Self::primed_of(asked, asked), None)
+        (Self::primed_of(samplers.len(), samplers), None)
     }
 
     /// The list after [`prime`] placed the first `placed` samplers of
     /// [`TITLE`].
     #[cfg(test)]
     fn primed(placed: usize) -> Self {
-        Self::primed_of(placed, TITLE.len())
+        Self::primed_of(placed, &TITLE)
     }
 
-    /// The list after the first `placed` of the `asked` samplers were placed.
-    fn primed_of(placed: usize, asked: usize) -> Self {
+    /// The list after the first `placed` of `samplers` were placed.
+    fn primed_of(placed: usize, samplers: &[Words]) -> Self {
         Self {
-            samplers: TITLE[..placed].to_vec(),
+            samplers: samplers[..placed].to_vec(),
             placed,
-            asked,
+            asked: samplers.len(),
         }
     }
 
     /// See [`identity`]: the same for every run that placed as many. A run
     /// that placed all it was asked to is "title places" alone, so with the
-    /// switch off the identity is the one before the port.
+    /// switch off the identity is the one before the port. (What the sharpened
+    /// ones are follows from `CMAC_ANISO` and `CMAC_MIP_BIAS`, which the
+    /// manifest's identity has by themselves.)
     fn identity(&self) -> Vec<u8> {
         let mut identity = b"title places".to_vec();
         if self.placed < self.asked {
@@ -187,10 +242,9 @@ pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let mut roots = Vec::with_capacity(TITLE.len());
-    // (`CMAC_STATIC_SAMPLERS_ALL`, 2026-12-10: all of the list, or as before.)
-    let asked = if all_listed() { TITLE.len() } else { LISTED_BEFORE };
-    let (list, refused) = List::prime_first(asked, |w| root_with(device, w).map(|root| roots.push(root)));
+    let samplers = first();
+    let mut roots = Vec::with_capacity(samplers.len());
+    let (list, refused) = List::prime_all(&samplers, |w| root_with(device, w).map(|root| roots.push(root)));
     match refused {
         Some((w, e)) => {
             tracing::warn!(error = %e, sampler = ?w, placed = list.placed, "static samplers: one was refused, the order ends before it this run; pipelines with it or a later one are compiled at every start")
@@ -210,7 +264,8 @@ pub(crate) fn prime(device: &ID3D12Device) {
 /// its samplers. Empty without samplers and where the order does not matter.
 /// For a sampler [`prime`] did not place the place is this run's own, and so
 /// is the name: a later run never reads the blob. Call before the root
-/// signature is made.
+/// signature is made. `samplers` are the title's; the places are those of
+/// the ones the host is given for them ([`raised`]).
 pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
     let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
         return Vec::new();
@@ -223,6 +278,7 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
     places_in(
         list,
         samplers,
+        crate::sampler::sharpen(),
         || {
             RUN_OWN.set(true);
             run()
@@ -234,18 +290,20 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
     )
 }
 
-/// [`places`] without the device: looks each sampler up in `list`, appends
-/// one not there and calls `unlisted` with it to make it, and gives the bytes
-/// of [`encode`]. `run` is asked only for a sampler [`prime`] did not place.
+/// [`places`] without the device: looks each sampler up in `list` as `how`
+/// makes it, appends one not there and calls `unlisted` with it to make it,
+/// and gives the bytes of [`encode`]. `run` is asked only for a sampler
+/// [`prime`] did not place.
 fn places_in(
     list: &mut List,
     samplers: &[StaticSampler],
+    how: Sharpen,
     run: impl Fn() -> u128,
     mut unlisted: impl FnMut(&Words),
 ) -> Vec<u8> {
     let mut places = Vec::with_capacity(samplers.len());
     for s in samplers {
-        let w = words(s);
+        let w = raised(&words(s), how);
         let place = list.samplers.iter().position(|m| *m == w).unwrap_or_else(|| {
             tracing::warn!(sampler = ?w, "static samplers: one not in the list, its pipelines are compiled at every start");
             unlisted(&w);
@@ -379,6 +437,89 @@ mod tests {
             min_lod: f32::from_bits(w[8]),
             max_lod: f32::from_bits(w[9]),
         }
+    }
+
+    /// [`super::places_in`] with the title's samplers as they are: the order
+    /// itself, whatever is made of them.
+    fn places_in(
+        list: &mut List,
+        samplers: &[StaticSampler],
+        run: impl Fn() -> u128,
+        unlisted: impl FnMut(&Words),
+    ) -> Vec<u8> {
+        super::places_in(list, samplers, Sharpen::default(), run, unlisted)
+    }
+
+    /// The four of vodka's `TITLE_ANISO16` (v0.9.0, 951d032), made right after
+    /// [`TITLE`] at 16x: the same places as there.
+    const ANISO16: [Words; 4] = [
+        [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x3, 0x3, 0x3, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+        [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    ];
+
+    /// 16x as asked for by default: the title's samplers first, at the places
+    /// they always had, then the four made of its five anisotropic ones. Off,
+    /// the list is the title's alone.
+    #[test]
+    fn the_sharpened_samplers_follow_the_titles() {
+        assert_eq!(listed(TITLE.len(), Sharpen::default()), TITLE);
+        assert_eq!(listed(TITLE.len(), Sharpen::of(16, 0.0)), [&TITLE[..], &ANISO16].concat());
+        // (`CMAC_STATIC_SAMPLERS_ALL=0`: after the ones listed then.)
+        assert_eq!(
+            listed(LISTED_BEFORE, Sharpen::of(16, 0.0)),
+            [&TITLE[..LISTED_BEFORE], &ANISO16].concat()
+        );
+        // Whatever is asked for, the title's keep their places, nothing is
+        // there twice, and all that is made of them is there.
+        for how in [Sharpen::of(2, 0.0), Sharpen::of(4, 0.0), Sharpen::of(8, 0.0), Sharpen::of(16, -0.5), Sharpen::of(0, -1.5)] {
+            let list = listed(TITLE.len(), how);
+            assert_eq!(list[..TITLE.len()], TITLE, "{how:?}");
+            assert_eq!(list.iter().collect::<std::collections::HashSet<_>>().len(), list.len(), "{how:?}");
+            for w in &TITLE {
+                let anisotropic = w[0] == 0x55;
+                let raised = raised(w, how);
+                assert!(list.contains(&raised), "{how:?} {w:?}");
+                assert!(anisotropic || raised == *w, "{how:?}: only anisotropic ones change");
+            }
+        }
+    }
+
+    /// The names of the pipelines: with 16x on, one with an anisotropic
+    /// sampler of the title's has the place of what the host is given in its
+    /// name, every run the same and never the place without 16x; every other
+    /// one keeps the name it had, so its blob is found whichever way the
+    /// switch is. (Before 2026-12-22 the names took the title's samplers, and
+    /// the raised one had whatever place the driver gave it in that run.)
+    #[test]
+    fn names_take_the_samplers_the_host_is_given() {
+        let how = Sharpen::of(16, 0.0);
+        let samplers = listed(TITLE.len(), how);
+        let (mut list, refused) = List::prime_all(&samplers, |_| Ok::<(), &str>(()));
+        assert!(refused.is_none());
+        assert_eq!(list.identity(), b"title places");
+        let mut moved = Vec::new();
+        for (i, w) in TITLE.iter().enumerate() {
+            let name = super::places_in(&mut list, &[sampler(w)], how, || unreachable!("placed {i}"), |_| unreachable!());
+            if name != one(i, false) {
+                let place = samplers.iter().position(|m| *m == raised(w, how)).expect("listed");
+                assert!(place >= TITLE.len());
+                assert_eq!(name, one(place, false));
+                moved.push(i);
+            }
+        }
+        assert_eq!(moved, [10, 14, 16, 17, 18], "the title's five anisotropic ones");
+        assert_eq!(list.samplers, samplers, "none was met that is not made first");
+        // The driver refused a raised one: it is this run's own, the title's
+        // before it are every run's.
+        let (mut part, refused) = List::prime_all(&samplers, |w| if *w == ANISO16[1] { Err("refused") } else { Ok(()) });
+        assert_eq!(refused, Some((&ANISO16[1], "refused")));
+        assert_eq!(part.identity(), [b"title places".as_slice(), &28u32.to_le_bytes()].concat());
+        let name = super::places_in(&mut part, &[sampler(&TITLE[14])], how, || RUN, |_| {});
+        assert_eq!(name, one(28, true));
+        let name = super::places_in(&mut part, &[sampler(&TITLE[10])], how, || unreachable!(), |_| unreachable!());
+        assert_eq!(name, one(27, false));
     }
 
     /// TITLE's places as released: blobs on players' disks are named by
@@ -786,7 +927,11 @@ mod tests {
         }
         assert_eq!(identity(), b"title places");
         let _ = take_run_own();
-        for (i, w) in TITLE.iter().enumerate() {
+        // (Those the sharpening changes have the place of what it makes of
+        // them, 2026-12-22.)
+        let made = first();
+        for w in &TITLE {
+            let i = made.iter().position(|m| *m == raised(w, crate::sampler::sharpen())).expect("listed");
             let name = places(device, &[sampler(w)]);
             assert_eq!(
                 name,

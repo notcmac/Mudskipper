@@ -1045,7 +1045,8 @@ Not taken:
   each of them itself (`shader_replace.rs` `RETIRED`) for lacking the #2811 USER_ZERO fix. The four foliage and
   ground-cover meshes vodka dropped in 0.4.9 (adc5c689, 89a62261, a6a6702e, b7a81f5b) are not in it either. The
   includes only those use (`tiled_light_rect.hlsli`, `ped_mesh_common.hlsli`, `prop_foliage_gbuffer.hlsli`) stay
-  out.
+  out. (2026-12-20: c11eb66 and d2a7576 brought eight of the 13 back all the same, in 2.1.0 to 2.1.3. 2026-12-22:
+  retired again, see `CMAC_STALE_ROW_FIXES` below.)
 - vodka's `precise` stripping (d582f18; `#define P` emptied in 6871d6e4, 926c46ba, a10179ab, whose only change it
   was).
 
@@ -6541,12 +6542,15 @@ Two more reads at a named row in graphics stages:
   (`emit/mod.rs` `quad_mask_ps`) reads its mask at row 0. With the switch, on an NVIDIA host, it reads the zero
   at row 0 (user-data dword 1, `USER_ZERO`) and the mask at row 0 plus that (`quad_mask_ps_zeroed`).
 - The hand-written replacement of pixel program c3f65a5eb6b8cbb3 (`shaders/replace/c3f65a5eb6b8cbb3.pixel.hlsl`)
-  reads the addresses of its two tables at row 2 (`ud[2]`). With the switch the replacement is retired
-  (`cmac-gpu` `shader_replace.rs` `LITERAL_ROW`) and the title's own program runs as translated, which adds the
-  zero. The file stays.
+  reads the addresses of its two tables at row 2 (`ud[2]`). With the switch the replacement was retired
+  (`cmac-gpu` `shader_replace.rs`, `LITERAL_ROW`) and the title's own program ran as translated, which adds the
+  zero. Since 2026-12-22 the replacement stays instead, and an NVIDIA host runs its second build, which reads the
+  row at 2 plus the host's zero (`user-zero/`, `KEPT_ON_NVIDIA`, `apps/cmac/build.rs` `USER_ZERO`): its
+  translation has never run by default here, and vodka's releases still run the replacement.
 
-Upstream applies both always. Here they wait behind `CMAC_STALE_ROW_FIXES` (off unless `1`, `on`, `true`,
-`yes`), because each puts another program into pipelines: the first changes the code and the root signature of
+Upstream applies both always. Here they waited behind `CMAC_STALE_ROW_FIXES` (off unless `1`, `on`, `true`,
+`yes`) until 2026-12-22; since then the switch is on unless `0`, `off`, `false` or `no` (the note under the
+table). They waited because each puts another program into pipelines: the first changes the code and the root signature of
 depth-only pipelines with a quad mask, the second swaps a replacement that was written to be cheaper than the
 translation for the translation (the replacement's header says the translation carries a loop guard and reads
 three table words again in each copy; its cost on the card is not measured here). Keys: no shader cache key
@@ -6557,11 +6561,37 @@ mix. Pictures: none expected to change where the driver answered right; where it
 would have killed the wrong pixels of a depth-only draw, and the replaced program would have sorted items into
 the cells of the wrong tables. Neither was seen here. Tests:
 `the_quad_mask_stage_reads_its_mask_at_a_row_with_the_hosts_zero_only_where_asked_and_wanted` (`emit/mod.rs`),
-`the_literal_row_replacement_is_retired_only_when_asked_and_only_that_pixel_program` (`shader_replace.rs`).
+`the_stale_row_fixes_are_on_unless_switched_off` (`emit/mod.rs`), and in `shader_replace.rs` the two tests named
+under the table (they replace `the_literal_row_replacement_is_retired_only_when_asked_and_only_that_pixel_program`).
 
 | Switch | Default | What it does |
 | --- | --- | --- |
-| `CMAC_STALE_ROW_FIXES` | off | NVIDIA host: the quad mask stage adds the host's zero to its row; the replacement of pixel program c3f65a5eb6b8cbb3 is retired for its translation. |
+| `CMAC_STALE_ROW_FIXES` | on (since 2026-12-22) | NVIDIA host: the quad mask stage adds the host's zero to its row; the graphics replacements that read a named row are retired for their translations. |
+
+2026-12-22: on by default, and wider. The owner's objects, later clothes, turned black, blue or took another object's
+textures, more the longer the game ran (RTX 5070 Ti, driver 616.92). 2.1.0 had brought back eight hand-written graphics
+programs that read `ud[2]` and `ud[3]` at the named row (43e24028, 43fc2af1, 64ea0f34, 6539386a, 456f02b5, 2d0cace6
+pixel; f841ad74, 5bd95fde mesh), the first of them the main G-buffer program of buildings, props, roads and vehicles.
+vodka retires the same ones for black objects that get worse over a session (its #109, f12cd37). `shader_replace.rs`
+`RETIRED` names 17 that are off on any host; on an NVIDIA host every other graphics replacement is off too but two
+(`KEPT_ON_NVIDIA`): 7c649c422f6208e4, the final full-screen pass, which draws no objects and carries the guard against
+the purple outlines, and c3f65a5eb6b8cbb3, which sorts items into the depth slices of a grid. Both read `ud[2]` too, so
+an NVIDIA host runs each in a second build that reads the row at 2 plus the host's zero (`user-zero/`, compiled with
+`CMAC_USER_ZERO`), refused where the translation's zero is not at user-data dword 10. The direct tile vertex program,
+loaded past the retirement, is left out on NVIDIA as well. And in vodka 0.7.7's translator the title's own root constant
+buffer gets the zero as a promoted one does (`larp-shader` `lower.rs` `cbv_row_unknown`; this tree's, not vodka's). Tests:
+`the_graphics_replacements_are_retired_by_name_and_on_nvidia_all_but_the_kept_one`,
+`no_graphics_replacement_of_the_source_folder_but_the_kept_one_runs_on_an_nvidia_host`. The cost of the translations on
+the card is not measured. Keys: unlike the opt-in of 2026-12-18, this build moves every shader cache key where a
+promotion switch is on (the launcher's profiles), because `emit/mod.rs` is then hashed with its added lines and they
+changed: all 25,753 programs are translated again at the first start (129 to 459 s in the owner's earlier full passes),
+and the pipelines of the retired programs and of the zeroed quad mask stage are made again.
+
+With it, leftover bytes a draw could read: a constant view's scratch memory and card copy are zeroed to the next 256
+bytes (after vodka c29e142); a raw root view shorter than the code's reads is copied with zeros after it instead of
+reading on into what follows (`draw/promoted.rs` `short_srv`, after vodka's `promoted_srv_gpu_with`; its count
+`not_zero_past_view` is in the log at each doubling and at F4); a root constant view whose bytes cannot be had reads
+zeros and no longer the constants of the draw before it.
 
 ## 2026-12-18: a persistent table's records read into a snapshot, its rewrite lock let go before the work (`CMAC_STAND_SNAPSHOT`)
 
@@ -7112,3 +7142,90 @@ frame, stretches a frame, the longest stretch in ms (`cardzones.rs` `kinds_filed
 compute; the rest lay in some 850 kinds it does not name. Runtime-only for the warm manifest.
 The same for vodka 0.7.7's `cardzones.rs` is `handoff\vodka-card-times-file.patch`
 (`LARP_CARD_TIMES_FILE`, not compiled here), so the two files join by program hash.
+
+## 2026-12-22: DLSS 5's eight controls and its two fixes (vodka 10616aa, 92f2070, ac7cda8)
+
+Written by reading; not compiled and no test run when this was written. No new switch.
+
+**The controls (vodka 10616aa, after amazedturnip, vodka #2531; with e061d58).** `cmac-gpu` `dlss/nr.rs` is vodka's
+file at e061d58 with ours kept (`GIVEN_UP`'s two sorts, `crate::host::fail`, `failure_status`): passes 1x to 3x
+chained through the work textures, the style (natural, standard, cinematic), strength (the resolve's `g_mix` in
+`nr/shader.hlsl`), detail, local tone, skin detail (auto or 0 to 100%), auto mask and the model preset (auto, A, B),
+each asked through `ask_*` and read back through a getter. All eight are changed while playing, with no restart.
+e061d58 is taken with it: it keeps the single pass's start and recovery threshold as it is today (two work textures
+and the full-size resolve), and only the extra passes wait for room. A card of 8 GB or less stays at 1x
+(`allows_neural_stacking`). vodka counts a pass by its video memory advisor, which CMAC does not have: its figures
+(260 MiB a pass and 160 MiB more at 1920x1080) stand in `nr.rs` (`neural_pass_mib`).
+
+Settings: eight `Target`s and rows after `neural_rendering_scale` in `cmac-game` `settings.rs`
+(`neural_rendering_passes`, `_style`, `_strength`, `_detail`, `_local_tone`, `_skin_detail`, `_auto_mask`,
+`_preset`), `[picture]` keys of `settings.ini` with no variable, applied at once by `cmac-hle` `settings.rs` `ours`.
+F1 shows them under Upscaling after DLSS 5's two rows (`mudskipper-menu` `rows.rs`; NVIDIA cards only), dimmed
+while DLSS 5 is off. The launcher shows them under DLSS 5's row while it is on (`choices.rs` `NEURAL_ROWS`, kept in
+its own file as `nv_neural_*`, never in the Extra settings), hands them to F1's file on an RTX card whether DLSS 5
+is on or not, and follows what F1 changed (`cmac.rs` `FOLLOWED`, `adopt`).
+
+**A default that changes, vodka's way.** DLSS 5 stays off by default. With it on, the style was the fixed Standard
+before; it is Natural now unless chosen otherwise (vodka's default, which keeps the game's exposure and colours).
+The other seven defaults are what ran before: one pass, full strength and detail, no local tone, the model's own
+skin detail, auto mask on, the driver's preset.
+
+**The folders shared for writing (vodka 92f2070, from rdj415, vodka #4710).** `nr/runtime.rs` holds every folder
+from the drive's root down to the model's open, so none can be swapped under it; they were opened shared for
+reading only, so a file could not be replaced by a rename in any of them while DLSS 5 ran (vodka's settings saves,
+its #4700). They are opened shared for reading and writing now (`open_component`, `open_pinned_model`,
+`check_handle`); the model file itself stays shared for reading only. In this tree, read and not tried: the
+title's `settings.ini` is not in such a folder (`mudskipper\cmac\data\<title>`; the model is under
+`mudskipper\components`), so F1's saves were never hit; Ready Check moves each component file into place by a
+rename (`addons.rs` `keep`), so a file put beside the model while a game ran with DLSS 5 on is what it frees here.
+No other file was looked for.
+
+**The signed model run directly (vodka ac7cda8, from mfolofy, vodka #3219).** On an RTX 50 card with NVIDIA's
+signed model in place, an NGX that says nothing at all about feature 18 (no availability, no driver need, no init
+result) was refused: `DLSS neural rendering: off until it is turned on again: NGX did not offer DLSS 5. Check
+driver and runtime`. Now `select` takes `Route::SignedDirect` there, with a known driver at or above the floor,
+and the model is started as openNR's is (`runtime/direct.rs`). An NGX that answers is believed as before: available
+takes `SignedNgx`, an init error or an old driver is still a refusal. Every start logs `DLSS neural rendering: NGX
+capability probe` with what NGX said. The owner's four runs with DLSS 5 on (RTX 5070 Ti, driver 616.92) all took
+`SignedNgx`; none was refused, so the new route was not taken there.
+
+Not taken from vodka's later DLSS 5 work, each for its reason: the advisor's own accounting of stacked passes (no
+advisor here); 9bb1350 (RTX PRO 5000 named), 2d9c4a5 (card memory kept back for stacked NGX and frame generation),
+635b010 (timing readbacks pooled), 3bfdc0f (wording of diagnostics) and ce38f2d (a yellow-cast slider) were not
+asked for; 15449c1 needs a `Card::Ada` this tree does not have; 07f9db8 is Ray Reconstruction's, which is ruled out.
+
+Tests: `neural_rendering_controls_are_live_picture_settings_with_no_environment_lock` (`cmac-game`),
+`neural_rendering_round_trips_launcher_and_f1_choices` and
+`dlss5s_controls_are_placed_named_and_dimmed_while_it_is_off` (`cmac-hle`), vodka's own in `nr.rs` and
+`nr/runtime.rs` (`signed_direct_requires_a_known_driver_and_complete_ngx_silence` among them), and the launcher's
+`dlss_5s_controls_go_to_f1_and_follow_it` and `dlss_5s_controls_stand_only_while_it_is_on`.
+
+## 2026-12-22: LARP More Better v0.8.1's translator as a third translator (`CMAC_SHADER_TRANSLATOR=lmb081`)
+
+Off unless chosen (the launcher's Settings > Advanced, F1's Shader translator, or the variable), for NVIDIA cards
+alone. What it does to the frame rate has not been measured, and no picture of it has been seen in the game.
+
+**The crate.** `crates/lmb-shader` is LMB's `crates/larp-shader` at 82a3657 (GPL-3.0-or-later) whole, passes, tables
+and tests. Changed: its switches are `CMAC_LMB_*` in place of `LARP_*`; the shift a raw view's slot word carries is
+read from bits 28 to 31, where this layer packs it (LMB packs it from bit 27); the fixtures of its tests are read
+from a folder (`CMAC_LMB_FIXTURES`), as this repository keeps no compiled shaders. Taken whole and not pass by pass:
+the passes lean on each other and on what its own lowering writes down, and an edit of `larp-shader` or
+`cmac-shader` would have every player translate every shader again with the new thing off.
+
+**The layer.** `cmac-gpu/src/lmb081.rs` stands beside `vodka077.rs`: the host's facts, the key, the entries (names
+that begin `lmb081`), what the translator reads through root parameters of its own (`More`), and the ways into it
+that `pipeline.rs`, `pipeline/make.rs`, `pipeline/host.rs` and `queue.rs` take in place of `shader_cache`'s. Each
+asks first whether the switch is set. `pipeline/host.rs` plans the root signature's new parts (constant views in
+space 2, lists of view slots as constant buffers in space 3, fixed views in space 4) and `draw.rs` and
+`draw/promoted.rs` bind them; a list bound as a constant buffer starts at a multiple of 256 bytes, in such a run
+alone.
+
+**What keeps another translation in such a run.** The programs with a replacement shader and those with a screen
+effect left out keep this tree's. A program LMB's translator does not translate, or whose mesh stage is over the
+host's output limit, takes vodka 0.7.7's, counted in the log (`programs that take vodka 0.7.7's translation`). A
+first stage and a pixel stage whose interfaces do not agree in 16 and 32-bit elements are both made again in the
+plain form.
+
+**The keys.** No file the other translators' keys are made of was touched; `lmb081/tests.rs` holds the digests of
+those sources by value. The new translations and their pipelines are entries of their own beside the old ones, so
+going back finds the old ones whole.

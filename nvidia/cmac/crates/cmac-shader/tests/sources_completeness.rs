@@ -79,6 +79,10 @@ fn registered() -> Vec<&'static str> {
     all.extend_from_slice(cmac_shader::aux_sources());
     // (2026-12-17: the sources of the later switches, keyed only while one is on.)
     all.extend_from_slice(cmac_shader::later_sources());
+    // (2026-12-22: the sources of the sibling translations and of the programs changed one by one, in
+    // their own keys only: those of `emit/lower/`. The ones in `emit/by_hash/` are exempt here with that
+    // folder's data and checked by `tests/sources.rs`.)
+    all.extend([1, 5].map(|n| cmac_shader::sibling_sources()[n]));
     all.extend_from_slice(cmac_shader::amd_sources());
     all
 }

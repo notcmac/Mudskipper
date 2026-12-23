@@ -114,6 +114,13 @@ fn next_wait_ms(wait_ms: u64, given: u64) -> u64 {
 /// The commit left, in bytes, from Windows, with the room the page files
 /// can still grow into ([`grow_room`], 2026-12-13).
 fn commit_left() -> Option<u64> {
+    headroom().map(|(commit, _)| commit)
+}
+
+/// The commit left as [`commit_left`] counts it, and the free physical
+/// memory, in bytes: the streamed memory's cap of pages kept for reuse
+/// (`crate::pager`, 2026-12-22) reads both from one call.
+pub(crate) fn headroom() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: plain data the call fills in.
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
@@ -123,7 +130,7 @@ fn commit_left() -> Option<u64> {
         return None;
     }
     let room = grow_room(m.ullTotalPhys, m.ullTotalPageFile);
-    Some(m.ullAvailPageFile.saturating_add(room))
+    Some((m.ullAvailPageFile.saturating_add(room), m.ullAvailPhys))
 }
 
 const GIB: u64 = 1 << 30;
@@ -239,6 +246,9 @@ fn next_pressed(was: bool, left: u64, floor: u64) -> bool {
 
 /// Samples the commit left (the sweep, once a second).
 pub(crate) fn sample() {
+    // Streamed memory's kept pages under low memory, with or without the
+    // valve (`CMAC_STREAM_KEEP_COMMIT`, 2026-12-22).
+    crate::pager::second();
     if !on() {
         return;
     }

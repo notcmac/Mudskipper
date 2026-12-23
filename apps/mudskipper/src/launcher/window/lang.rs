@@ -32,6 +32,15 @@ fn stem(what: What) -> &'static str {
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
         What::Neural => "launcher.neural",
+        // DLSS 5's eight controls (2026-12-22, from vodka 10616aa).
+        What::NeuralPasses => "launcher.neural_passes",
+        What::NeuralStyle => "launcher.neural_style",
+        What::NeuralStrength => "launcher.neural_strength",
+        What::NeuralDetail => "launcher.neural_detail",
+        What::NeuralLocalTone => "launcher.neural_local_tone",
+        What::NeuralSkinDetail => "launcher.neural_skin_detail",
+        What::NeuralAutoMask => "launcher.neural_auto_mask",
+        What::NeuralPreset => "launcher.neural_preset",
         // The optional components' rows (2026-12-19).
         What::XessFg => "launcher.xess_fg",
         What::FgBackend => "launcher.fg_backend",
@@ -115,7 +124,8 @@ pub(super) fn is_error(status: &str) -> bool {
 }
 
 /// Whether the status line is the one shown with nothing to say ("Ready."
-/// or "Choose the game's executable to begin.").
+/// or "Choose the game's folder to begin.", the game's executable until
+/// 2026-12-22, when Browse began to take the folder).
 pub(super) fn is_idle(status: &str) -> bool {
     status.is_empty() || status == t("launcher.status.ready") || status == t("launcher.status.choose")
 }
@@ -159,9 +169,9 @@ mod tests {
 
     #[test]
     fn failed_and_idle_statuses_are_told_apart() {
-        assert!(is_error("Ended with 0xC0000005. Check logs: launcher-output.txt and the newest play log."));
+        assert!(is_error("Ended with 0xC0000005. If it happens again, make a bug report."));
         assert!(is_error("Not started."));
         assert!(!is_error("Done.") && !is_error("Ended with"));
-        assert!(is_idle("Ready.") && is_idle("Choose the game's executable to begin.") && !is_idle("Done."));
+        assert!(is_idle("Ready.") && is_idle("Choose the game's folder to begin.") && !is_idle("Done."));
     }
 }

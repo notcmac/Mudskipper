@@ -33,6 +33,21 @@
 
 use crate::dxbc::{Container, FourCC};
 use crate::ir::Reg;
+// cmac-key:sibling-begin
+/// The Beer RR sibling translations' programs and scope (LARP More Better v0.8.1).
+#[path = "by_hash/rr_raw.rs"]
+pub(super) mod raw_sites;
+pub use raw_sites::{RR_RAW, RrRaw, rr_raw};
+pub(super) use raw_sites::with_rr_raw;
+/// Three shadow masks' bodies, which each half of a console wave runs for itself (vodka v0.9.0).
+#[path = "by_hash/local_wave_body.rs"]
+pub(super) mod local_body;
+pub use local_body::{local_wave_body, set_local_wave_body, with_local_wave_body};
+/// The lighting tiles' word with nine bits for the column (vodka v0.9.0).
+#[path = "by_hash/wide_tile_rules.rs"]
+mod wide;
+pub use wide::{set_wide_tiles, wide_tiles, with_wide_tiles};
+// cmac-key:sibling-end
 
 /// A stretch of one program's code replaced by other code.
 pub(crate) struct Code {
@@ -57,7 +72,7 @@ pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
 /// of the program in [`CODE`]: see the comment of the first.
 const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
 
-// Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1), sun tiles in 2f03a2df10503cef.
+// Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1, GPL-3.0), sun tiles in 2f03a2df10503cef.
 // s20 holds the OR reduction read at 0xbe8. Keep its low nibble before the load at
 // 0x1334 replaces s20. Nothing else uses s9 before the pack. s8 comes from s21 & 15
 // or 2 via readfirstlane, so shifting and adding cannot carry between fields.
@@ -82,14 +97,16 @@ const SUN_TILE_PACK: &[Code] = &[
     },
 ];
 
-// Only the matching program's feed_code digest depends on this experiment.
+// Only the matching program's feed_code digest depends on this switch.
+// On unless `LARP_SUN_TILE_PACK=0`, as vodka (skuza-oss/vodka, GPL-3.0-or-later) 599d6c4
+// has it since 0.7.8: black squares in sunlight (it was on for `1` alone).
 fn sun_tile_pack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| sun_tile_requested(std::env::var("LARP_SUN_TILE_PACK").ok().as_deref()))
 }
 
 fn sun_tile_requested(value: Option<&str>) -> bool {
-    value == Some("1")
+    value != Some("0")
 }
 
 // Private A/B for CS_TemporalResolve2_Water, adapted from PoolBoyVI's VODKA #1285.
@@ -162,8 +179,15 @@ fn code_rules_with(
 
 /// Apply the active rules to the program's GFX10 code as stored.
 pub(crate) fn replace_code(code: &mut [u8]) {
+    // cmac-key:sibling-begin
+    // (asked by the code as stored, before the rules below change it)
+    let tiles = wide::rules_of(code);
+    // cmac-key:sibling-end
     let rules: Vec<&Code> = code_rules(code).collect();
     apply_code_rules(code, rules);
+    // cmac-key:sibling-begin
+    wide::apply(&tiles, code);
+    // cmac-key:sibling-end
 }
 
 fn apply_code_rules(code: &mut [u8], rules: impl IntoIterator<Item = &'static Code>) {
@@ -661,6 +685,23 @@ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 /// start but not its end. What the program reads past its view: with the entries.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
+/// Programs whose samples of the console's 2D array dimension read a cube array: the code works
+/// out a face (`v_cubeid`) and adds 8 times the slice, and the title binds a cube array view
+/// (`lower`, `array_kind`). As a 2D array such a read gets nothing in vodka: its host gives a
+/// program an empty view where the bound one has another shape (this tree's host binds the
+/// title's view as it is, to a handle of another shape). What each reads: with the entries.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 599d6c4, without its off switch
+/// (`LARP_CUBE_ARRAYS=0`).
+const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
+
+/// Programs whose point samples at a named level are moved half a rounding step towards the
+/// texel the console reads (`lower`, `point_rounds`). What each samples: with the entries.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 599d6c4, without its off switch
+/// (`LARP_ROUNDED_POINT_SAMPLES=0`).
+const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -682,6 +723,10 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    /// [`CUBE_ARRAYS`]: the byte offset of the sample.
+    pub cube_array_sample: Option<usize>,
+    /// [`ROUNDED_POINT_SAMPLES`].
+    pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -702,6 +747,8 @@ fn lowering_of(h: u64) -> Lowering {
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
+        cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h).map(|e| e.1),
+        rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
         uint_buffer: classifier_flags(h, classifier_uint()),
     }
 }
@@ -756,6 +803,8 @@ thread_local! {
             ordered_views: false,
             exchanged_adds: false,
             bounded_scalar_reads: false,
+            cube_array_sample: None,
+            rounded_points: false,
             uint_buffer: None,
         }) };
 }
@@ -949,7 +998,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, uint_buffer,
+            bounded_scalar_reads, cube_array_sample, rounded_points, uint_buffer,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -974,6 +1023,14 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         if bounded_scalar_reads {
             f.u64(9);
         }
+        // (Tags 13 and 15 as in vodka 599d6c4; its 14 and 16 are of rules not taken here.)
+        if let Some(offset) = cube_array_sample {
+            f.u64(13);
+            f.usize(offset);
+        }
+        if rounded_points {
+            f.u64(15);
+        }
         any = true;
     }
     if idle_lds_reads_of(h) {
@@ -994,11 +1051,19 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(prof.tag());
         any = true;
     }
+    // cmac-key:sibling-begin
+    // (nothing outside `super::translate_rr_raw` and `super::rules_for_rr_raw`)
+    any |= raw_sites::feed_rr_raw(h, &mut f);
+    any |= local_body::feed(h, &mut f);
+    // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
 fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {
     let mut any = feed_replacements(f, code_rules_for(len, fnv));
+    // cmac-key:sibling-begin
+    any |= wide::feed(len, || fnv, f);
+    // cmac-key:sibling-end
     // [`LDS_BYTES`], by the same code
     if let Some(bytes) = lds_rule(len, fnv) {
         f.u64(10);
@@ -1189,8 +1254,26 @@ mod loops_open_tests {
     }
 
     #[test]
+    fn cube_array_programs_reach_the_lowering() {
+        assert_eq!(CUBE_ARRAYS.len(), 6);
+        for &(h, offset) in CUBE_ARRAYS {
+            assert_eq!(lowering_of(h).cube_array_sample, Some(offset));
+        }
+        assert_eq!(lowering_of(0).cube_array_sample, None);
+    }
+
+    #[test]
+    fn the_atlas_rule_is_hash_specific() {
+        let atlas = 0x52a8_6f2c_41d1_882b;
+        assert!(lowering_of(atlas).rounded_points);
+        assert!(!lowering_of(atlas ^ 1).rounded_points);
+    }
+
+    #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 15] = [
+        let tables: [(&str, Vec<u64>); 17] = [
+            ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
+            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("PROFILES", PROFILES.iter().map(|e| e.0).collect()),

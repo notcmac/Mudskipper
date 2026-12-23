@@ -110,7 +110,15 @@ fn exercise(pipelines: &[&ID3D12PipelineState]) -> windows::core::Result<Vec<Dur
 /// A pipeline just made and about to be kept, not yet seen by any draw:
 /// set ahead, with the switch on.
 pub(super) fn record(p: &HostPipeline) {
-    if !enabled() || FAILED.load(Relaxed) {
+    if enabled() {
+        ahead(p);
+    }
+}
+
+/// [`record`] whatever the switch says: Beer RR's sibling pipelines (`super::raw`, 2026-12-22), of which nothing may
+/// be left for play.
+pub(super) fn ahead(p: &HostPipeline) {
+    if FAILED.load(Relaxed) {
         return;
     }
     let mut pipelines = vec![&p.pso];

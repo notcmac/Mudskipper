@@ -22,6 +22,10 @@
 //! rewritten whole (written beside, then renamed over) only when a
 //! percentage goes up, which is a few times per session.
 
+// When one is announced, and when only written down (2026-12-22, ours).
+mod rule;
+pub(crate) mod live;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -463,6 +467,15 @@ pub(crate) fn recording() -> bool {
     })
 }
 
+/// Starts the rule at once where a preview of the pop-ups is asked for (`live::preview`): it
+/// starts by itself only when the title reads a save or reports, and a scene flight does
+/// neither. After the title's data folder is known. (2026-12-23.)
+pub fn start_for_preview() {
+    if std::env::var_os("CMAC_ACHIEVEMENT_PREVIEW").is_some() {
+        let _ = live::store();
+    }
+}
+
 /// An achievements progress update's body ([`is_update`] already checked):
 /// its progress is merged and, when something went up, written.
 pub(crate) fn noted_update(body: &[u8]) {
@@ -487,6 +500,8 @@ pub(crate) fn noted_update(body: &[u8]) {
         return;
     }
     let path = title.achievements_file();
+    // (Before the file has it: what it has already is never news. 2026-12-22.)
+    live::report(&update);
     let mut problem = None;
     let (raised, frozen) = {
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());

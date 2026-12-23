@@ -83,7 +83,7 @@
 //! normal priority ([`Pace`]); in the launcher's preparation, where no title runs,
 //! it also looks four times a second, may look again after [`GAP_PREPARING`], and
 //! does not rest between pieces. In the world it is idle, as before.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const DEFAULT_EVERY: u64 = 60;
@@ -98,23 +98,46 @@ const GAP: Duration = Duration::from_secs(10);
 const GAP_LATER: Duration = Duration::from_secs(60);
 /// The least time between them in the launcher's preparation (2026-12-21).
 const GAP_PREPARING: Duration = Duration::from_secs(2);
+/// The least time between them before the world shows (2026-12-22): a view the
+/// driver maps then is found within seconds, not at the next minute's look.
+const GAP_START: Duration = Duration::from_secs(2);
+/// Scheduled looks while the start pass or the render phases' fence is under
+/// way (2026-12-22); they are not among the first [`LOOKS`].
+const START_EVERY: Duration = Duration::from_secs(5);
+/// While views are taken out before the world shows, the address space is
+/// walked again this often for a view the driver mapped meanwhile (2026-12-22).
+const RELOOK: Duration = Duration::from_secs(2);
+/// What is taken out of one view before the next view's turn ([`take_all`]).
+const CHUNK: usize = 16 * PIECE;
 
 /// How the thread works now (2026-12-21).
+///
+/// 2026-12-22, the stutter at the start of play: `Bulk` was the start pass and
+/// the render phases' fence only, with a look at most every [`GAP`], a rest
+/// between pieces, and the idle priority again from the menu on. In the owner's
+/// 13 newest runs the 32 GB view was found 3 to 4 s into the start and its
+/// take-out ended 53 to 68 s later, the 16 GB view 20 to 60 s after that (in play
+/// in 6 of them), while the memory guard stood paused for want of that memory.
+/// So `Bulk` is now everything before the world shows (the start pass, the menu,
+/// the world's load and the fence): normal priority, no rest between pieces, a
+/// sample four times a second, a look at most every [`GAP_START`], and the views
+/// taken out in turns with a new look every [`RELOOK`] ([`take_all`]). Once the
+/// world shows it is `Idle`, as before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pace {
     /// In the world: at the idle priority.
     Idle,
-    /// Pipelines are made in bulk as the title starts.
+    /// Before the world shows: the start pass, the menu, the fence.
     Bulk,
     /// The launcher's preparation: no title runs.
     Preparing,
 }
 
 impl Pace {
-    fn of(preparing: bool, bulk: bool) -> Pace {
+    fn of(preparing: bool, before_world: bool) -> Pace {
         if preparing {
             Pace::Preparing
-        } else if bulk {
+        } else if before_world {
             Pace::Bulk
         } else {
             Pace::Idle
@@ -125,7 +148,7 @@ impl Pace {
     fn now() -> Pace {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_NORMAL};
         thread_local!(static SET: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) });
-        let pace = Pace::of(crate::pipeline::preparing(), crate::pipeline::bulk_building());
+        let pace = Pace::of(crate::pipeline::preparing(), crate::pipeline::before_world());
         let idle = pace == Pace::Idle;
         if SET.replace(Some(idle)) != Some(idle) {
             // SAFETY: this thread's own pseudo handle.
@@ -136,18 +159,53 @@ impl Pace {
 
     /// Between samples of the available memory.
     fn step(self) -> Duration {
-        if self == Pace::Preparing { Duration::from_millis(250) } else { STEP }
+        if self == Pace::Idle { STEP } else { Duration::from_millis(250) }
     }
 
     /// Between pieces taken out.
     fn rest(self) -> Duration {
-        if self == Pace::Preparing { Duration::ZERO } else { Duration::from_millis(2) }
+        if self == Pace::Idle { Duration::from_millis(2) } else { Duration::ZERO }
     }
 
-    /// The least time between unscheduled looks ([`gap`] but in a preparation).
+    /// The least time between unscheduled looks ([`gap`] in the world).
     fn gap(self, scheduled_left: bool, queued: bool) -> Duration {
-        if self == Pace::Preparing { GAP_PREPARING } else { gap(scheduled_left, queued) }
+        match self {
+            Pace::Preparing => GAP_PREPARING,
+            Pace::Bulk => GAP_START,
+            Pace::Idle => gap(scheduled_left, queued),
+        }
     }
+
+    /// Whether the address space is walked again while views are taken out
+    /// ([`RELOOK`]): never in the world.
+    fn relooks(self) -> bool {
+        self != Pace::Idle
+    }
+
+    /// Whether the views done already may be taken out again, `since` their last
+    /// take-out: before the world the looks come every [`GAP_START`], and the
+    /// re-trim under pressure keeps the [`GAP`] it had (2026-12-22).
+    fn retrim_rested(self, since: Option<Duration>) -> bool {
+        self != Pace::Bulk || since.is_none_or(|s| s >= GAP)
+    }
+}
+
+/// Until the next scheduled look, and whether this one counts among the first
+/// [`LOOKS`]: every [`START_EVERY`] and uncounted while the start pass or the
+/// fence is under way (`bulk`), else every `every`, counted, as before
+/// (2026-12-22).
+fn scheduled(bulk: bool, every: Duration) -> (Duration, bool) {
+    if bulk { (every.min(START_EVERY), false) } else { (every, true) }
+}
+
+/// Whether the thread runs and looks early under memory pressure (vodka
+/// 0.8.1's `pressure_check_pending`, skuza-oss/vodka, GPL-3.0-or-later,
+/// `crates/larp-gpu/src/drivercache.rs:15-19`; ported 2026-12-22): only then
+/// are drawn pipelines held back for a trim (`crate::pipeline`'s hold).
+static PRESSURE_TRIMS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn pressure_trims() -> bool {
+    PRESSURE_TRIMS.load(Ordering::Relaxed)
 }
 
 /// Between samples of the available memory.
@@ -206,7 +264,7 @@ fn wait(deadline: Option<Instant>, early_mb: u64, last: Option<Instant>) -> Why 
         if deadline.is_some_and(|d| now >= d) {
             return Why::Scheduled;
         }
-        let queued = crate::pipeline::making() > 0;
+        let queued = crate::pipeline::making() > 0 || crate::pipeline::memory_wanted();
         let pace = Pace::now();
         let rested = last.is_none_or(|l| now.duration_since(l) >= pace.gap(deadline.is_some(), queued));
         let short = early_mb != 0
@@ -279,6 +337,8 @@ pub(crate) fn second() {
 pub(crate) fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
+        // (Both callers ask on an NVIDIA card only: the warm-map's gate, 2026-12-22.)
+        ON_NVIDIA.store(true, Ordering::Relaxed);
         let every = every();
         if every == 0 {
             tracing::info!(
@@ -286,9 +346,11 @@ pub(crate) fn start() {
             );
             return;
         }
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("cmac driver cache trim".into())
             .spawn(move || run(every));
+        PRESSURE_TRIMS.store(spawned.is_ok() && early_mb() != 0, Ordering::Relaxed);
+        TRIMMER_RUNS.store(spawned.is_ok(), Ordering::Relaxed);
     });
 }
 
@@ -303,21 +365,35 @@ fn run(every: u64) {
     let mut done = Vec::new();
     let mut looks = 0u32;
     let mut last: Option<Instant> = None;
+    // When views were last taken out ([`Pace::retrim_rested`]).
+    let mut taken: Option<Instant> = None;
+    // The views seen so far, by their base ([`first_seen`]).
+    let mut seen: Vec<usize> = Vec::new();
     let mut deadline = Some(Instant::now() + FIRST);
     loop {
         let why = wait(deadline, early_mb, last);
+        // (Counted for the warm-map's wait, [`look_now`]: 2026-12-22.)
+        let look = LOOKS_BEGUN.fetch_add(1, Ordering::Relaxed) + 1;
         if why == Why::Scheduled {
-            looks = looks.saturating_add(1);
-            deadline = (looks < LOOKS || low_mb != 0)
-                .then(|| Instant::now() + Duration::from_secs(every));
+            let (next, counted) = scheduled(crate::pipeline::bulk_building(), Duration::from_secs(every));
+            looks = looks.saturating_add(u32::from(counted));
+            deadline = (looks < LOOKS || low_mb != 0).then(|| Instant::now() + next);
         }
         let found = find();
         last = Some(Instant::now());
+        let new = first_seen(&mut seen, &found);
+        say_first_seen(&new, found.len(), "a look");
+        if !new.is_empty() {
+            keep_names(&found);
+        }
         let fresh_views = fresh(found.clone(), &done);
         let available = crate::host::available_physical_ram().unwrap_or(u64::MAX);
-        let queued = crate::pipeline::making() > 0;
+        // (Pipelines the memory guard kept back wait for this memory too: 2026-12-22.)
+        let queued = crate::pipeline::making() > 0 || crate::pipeline::memory_wanted();
         let short = short_of_memory(available, low_mb);
-        let again = retrims(why, queued, short) && found.len() > fresh_views.len();
+        let again = retrims(why, queued, short)
+            && Pace::now().retrim_rested(taken.map(|t| t.elapsed()))
+            && found.len() > fresh_views.len();
         let views = if again { found } else { fresh_views };
         if why != Why::Scheduled && !views.is_empty() {
             tracing::info!(
@@ -329,20 +405,58 @@ fn run(every: u64) {
             let before = working_set();
             // (A view whose range stopped being the cache's while it was taken out
             // is looked at again next time: vodka's check, 2026-12-10.)
-            let mut skipped = 0;
-            for &(base, len) in &views {
-                let missed = take_out(base, len, || Pace::now().rest(), |at, n| {
-                    still_view(base, at)
-                        && still_view(base, at + n - 1)
-                        && mapped_path(at).is_some_and(|p| is_driver_cache(&p))
-                });
-                skipped += missed;
-                if missed == 0 && !done.contains(&base) {
-                    done.push(base);
-                }
-            }
+            // 2026-12-22: in turns, and before the world shows with a new look every
+            // [`RELOOK`] for a view the driver maps meanwhile (its second cache file),
+            // which joins the turns ([`take_all`]).
+            let done_before = done.clone();
+            let mut relooked = Instant::now();
+            let began = relooked;
+            let (views, skipped) = take_all(
+                views,
+                &mut done,
+                |known| {
+                    if !Pace::now().relooks() || relooked.elapsed() < RELOOK {
+                        return Vec::new();
+                    }
+                    let found = find();
+                    let new = first_seen(&mut seen, &found);
+                    say_first_seen(&new, found.len(), "a take-out");
+                    if !new.is_empty() {
+                        keep_names(&found);
+                    }
+                    let more = found.into_iter().filter(|v| !known.contains(&v.0) && !done_before.contains(&v.0)).collect();
+                    relooked = Instant::now();
+                    more
+                },
+                |base, at, n| {
+                    take_out(at, n, || Pace::now().rest(), |at, n| {
+                        still_view(base, at)
+                            && still_view(base, at + n - 1)
+                            && mapped_path(at).is_some_and(|p| is_driver_cache(&p))
+                    })
+                },
+            );
+            taken = Some(Instant::now());
             let after = working_set();
+            // The memory guard reads the memory again now, not at its next sample
+            // (vodka 0.8.1 resamples its drawn preloads after a trim,
+            // `resample_drawn_preloads`; ported 2026-12-22).
+            crate::pipeline::memory_freed();
             let mb = |b: u64| b >> 20;
+            // How long a take-out lasts was never in a log: a view of 32 GB took about
+            // a minute at the start, by the times of two other lines (2026-12-22; read
+            // by `hitch-summary.ps1`). The two lines below keep their words.
+            tracing::info!(
+                views = views.len(),
+                mb = mb(views.iter().map(|v| v.1 as u64).sum()),
+                ms = began.elapsed().as_millis() as u64,
+                again,
+                skipped,
+                world_showing = !crate::pipeline::before_world(),
+                available_before_mb = mb(available),
+                available_mb = mb(crate::host::available_physical_ram().unwrap_or(u64::MAX)),
+                "driver shader cache: a take-out ended"
+            );
             if again {
                 tracing::info!(
                     "driver shader cache: the PC has {} MB available (under CMAC_DRIVER_CACHE_PRESSURE_MB {low_mb}, or under CMAC_DRIVER_CACHE_EARLY_MB {early_mb} while pipelines are queued): {} views of {} MB taken out of the working set again; the working set {} -> {} MB; pieces skipped as the range was no longer that view {skipped}",
@@ -370,12 +484,390 @@ fn run(every: u64) {
         // was asked for; after them (2026-12-19, as vodka 0.8.1) only memory
         // pressure or an uncached pipeline brings a look, a minute apart at
         // least once nothing is queued ([`gap`]).
+        LOOKS_ENDED.store(look, Ordering::Relaxed);
     }
 }
 
 /// The views of `found` whose base is not among those taken out already.
 fn fresh(found: Vec<(usize, usize)>, done: &[usize]) -> Vec<(usize, usize)> {
     found.into_iter().filter(|v| !done.contains(&v.0)).collect()
+}
+
+/// Takes `views` (base and length) out of the working set, [`CHUNK`] bytes of
+/// each in turn: `take(base, at, n)` takes `[at, at + n)` of the view at `base`
+/// and returns the pieces it skipped ([`take_out`]). After each round
+/// `more(bases)` is asked for views found meanwhile, which join the turns: taken
+/// one after the other, a second view stood whole in the working set for the
+/// minute a first of 32 GB took. A view taken whole joins `done`; one that went
+/// away is left for the next look, the rest of it counted as skipped. Returns
+/// every view taken and the pieces skipped. 2026-12-22.
+fn take_all(
+    views: Vec<(usize, usize)>,
+    done: &mut Vec<usize>,
+    mut more: impl FnMut(&[usize]) -> Vec<(usize, usize)>,
+    mut take: impl FnMut(usize, usize, usize) -> u64,
+) -> (Vec<(usize, usize)>, u64) {
+    // Each view with where its next turn starts (`None`: over).
+    let mut work: Vec<(usize, usize, Option<usize>)> = views.into_iter().map(|(base, len)| (base, len, Some(0))).collect();
+    let mut skipped = 0u64;
+    loop {
+        let mut any = false;
+        for w in &mut work {
+            let (base, len, Some(off)) = *w else { continue };
+            any = true;
+            let n = CHUNK.min(len - off);
+            let missed = take(base, base + off, n);
+            if missed != 0 {
+                skipped += missed + (len - off - n).div_ceil(PIECE) as u64;
+                w.2 = None;
+            } else if off + n >= len {
+                w.2 = None;
+                if !done.contains(&base) {
+                    done.push(base);
+                }
+            } else {
+                w.2 = Some(off + n);
+            }
+        }
+        if !any {
+            break;
+        }
+        let known: Vec<usize> = work.iter().map(|w| w.0).collect();
+        for (base, len) in more(&known) {
+            if !known.contains(&base) {
+                work.push((base, len, Some(0)));
+            }
+        }
+    }
+    (work.into_iter().map(|w| (w.0, w.1)).collect(), skipped)
+}
+
+// The warm-map at the start (2026-12-22).
+//
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.8.1 (da4549a; its commit
+// a40d8cf), `crates/larp-gpu/src/drivercache.rs:306-407` (`needs_probe`,
+// `compile_probe`, `probe`, `warm_at_startup`), called where its render phases
+// are made (`pipeline/make.rs:2182-2203`); and its commit 0a38d9b (#4984, credit
+// @fromthemoonx): "even with a large DXCache view mapped, creating the indirect
+// clamp can page in a second file", so the clamp's own pipeline is made on the
+// probe's thread under the same deadline.
+//
+// The driver walks a cache file whole when it maps it. In 5 of the owner's 33
+// runs it mapped its second file (16 GB) in play, about 20 s in: one frame of
+// 13.6 to 15.8 s, in a pipeline made on the title's thread. Here that work is
+// asked for at the render phases' fence, before the world shows: one throwaway
+// compute pipeline no cache has (its literal is the time), so the driver
+// compiles it and stores it, and then the clamp's pipeline. Never in play:
+// begun once, at the first build of the render phases
+// (`crate::pipeline`'s `wait_until_all_made`).
+//
+// Differences from vodka, on purpose:
+// - v0.8.1 compiles its probe only when no view of 1 GiB is mapped. On the
+//   owner's PC a view of 32 GB is mapped seconds into the start and it is the
+//   SECOND file that froze play, so the probe is compiled at every start
+//   (`forced` in the line says whether no large view was mapped).
+// - It waits 15 s. The four freezes measured were 13.6, 14.5, 15.7 and 15.8 s
+//   for the file of 16 GB (about 1.1 GB/s); both files, 48 GB, would take about
+//   45 s at that pace. The wait here is [`WARM_LIMIT`]. (Its later commit
+//   e55a8b2 keeps the title until the driver returns, 600 s at most.)
+// - The views it finds are taken out by the trimmer's own thread, asked to
+//   look at once and waited for [`TRIM_LIMIT`] at most ([`look_now`]), not
+//   here: that thread alone knows which are done.
+// - Two things of its later commit e55a8b2 are NOT taken. Its check of free
+//   memory against the cache folder's size: 64.7 GB of caches on a 32 GB PC
+//   would turn the warm-map off for good on the PC it is for. And its keeping
+//   the trimmer off while the probe runs: that goes with the check (a cache
+//   that fits); here the cache does not fit, and the trimmer takes pages out
+//   beside the driver's walk of its first file at every start as it is.
+
+/// A view this large is the driver's cache mapped (vodka's `needs_probe`).
+const LARGE_VIEW: usize = 1 << 30;
+/// The most the fence waits for the probe's thread.
+const WARM_LIMIT: Duration = Duration::from_secs(60);
+/// The most the fence then waits for the trimmer's look. A take-out is slow
+/// whatever the pace: in the launcher's preparation of 2026-12-22 (no rest
+/// between pieces) two views of 49,152 MB took 99 s, about 130 ms a piece of
+/// 64 MiB, so the 16 GB of a second file take about 33 s.
+const TRIM_LIMIT: Duration = Duration::from_secs(60);
+/// Between two checks of whether that look ended.
+const LOOK_STEP: Duration = Duration::from_millis(50);
+
+/// No warm-map begun, or it failed: as before this change.
+const WARM_OFF: u8 = 0;
+/// Begun and not ended: the driver may be mapping a cache file.
+const WARM_PENDING: u8 = 1;
+/// Ended, the probe compiled.
+const WARM_DONE: u8 = 2;
+static WARM: AtomicU8 = AtomicU8::new(WARM_OFF);
+/// [`start`] was called: an NVIDIA card.
+static ON_NVIDIA: AtomicBool = AtomicBool::new(false);
+/// The trimmer's thread runs.
+static TRIMMER_RUNS: AtomicBool = AtomicBool::new(false);
+/// Looks the trimmer began, and the number of the last one that ended.
+static LOOKS_BEGUN: AtomicU64 = AtomicU64::new(0);
+static LOOKS_ENDED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a warm-map was begun and its probe has not ended: the fence went
+/// on at [`WARM_LIMIT`] and the driver is still at it
+/// (`crate::pipeline`'s rule for the title's own thread).
+pub(crate) fn warm_pending() -> bool {
+    WARM.load(Ordering::Relaxed) == WARM_PENDING
+}
+
+/// The word `auto` of `CMAC_DRIVER_CACHE_WARM`: vodka v0.9.0's rule by free memory (skuza-oss/vodka,
+/// GPL-3.0-or-later, `drivercache.rs` `WarmMode::Auto`, `fits_in_ram`, `cache_inventory`,
+/// `unmapped_large_bytes`; its commit e55a8b2; 2026-12-22). Not what an unset switch does: with it
+/// a cache larger than the free memory gets no warm-map, and that is the PC this one is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoWarm {
+    /// The probe and the clamp, as with the switch on.
+    Probe,
+    /// The clamp alone: every file is mapped, or the second does not fit.
+    Clamp,
+    /// Nothing: the cache does not fit.
+    Skip,
+}
+
+const RAM_MARGIN: u64 = 512 << 20;
+
+fn fits_in_ram(available: Option<u64>, cache: Option<u64>) -> bool {
+    let required = cache.and_then(|n| n.checked_add(RAM_MARGIN));
+    matches!((available, required), (Some(available), Some(needed)) if available >= needed)
+}
+
+/// The rule for the cache's `files` (name and size; none: not known) and the leaf names of the
+/// `mapped` ones, a large one among them or not (`large`).
+fn auto_warm(files: Option<&[(String, u64)]>, mapped: &[String], large: bool, available: Option<u64>) -> AutoWarm {
+    if !large {
+        let whole = files.and_then(|files| files.iter().try_fold(0u64, |sum, f| sum.checked_add(f.1)));
+        return if fits_in_ram(available, whole) { AutoWarm::Probe } else { AutoWarm::Skip };
+    }
+    let Some(files) = files else { return AutoWarm::Probe };
+    // A junction changes the path's front: files and views are matched by their leaf names.
+    let left = files
+        .iter()
+        .filter(|(name, size)| *size >= LARGE_VIEW as u64 && !mapped.iter().any(|m| m.eq_ignore_ascii_case(name)))
+        .fold(0u64, |sum, f| sum.saturating_add(f.1));
+    if left != 0 && fits_in_ram(available, Some(left)) { AutoWarm::Probe } else { AutoWarm::Clamp }
+}
+
+/// The files of the driver's cache folder by name and size, none opened.
+fn cache_files() -> Option<Vec<(String, u64)>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("NVIDIA").join("DXCache");
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut files = Vec::new();
+    for (i, entry) in entries.enumerate() {
+        if i >= 65_536 {
+            return None;
+        }
+        let entry = entry.ok()?;
+        let metadata = entry.metadata().ok()?;
+        if metadata.is_file() {
+            files.push((entry.file_name().into_string().ok()?, metadata.len()));
+        }
+    }
+    Some(files)
+}
+
+/// `CMAC_DRIVER_CACHE_WARM`: on unless `0`, `off`, `false` or `no` (vodka's
+/// `LARP_DRIVER_CACHE_WARM`; its `auto` is on by [`auto_warm`]'s rule).
+fn warm_asked(value: Option<&str>) -> bool {
+    !value.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)))
+}
+
+/// Whether no large view is mapped (vodka v0.8.1's `needs_probe`).
+fn needs_probe(views: &[(usize, usize)]) -> bool {
+    !views.iter().any(|v| v.1 >= LARGE_VIEW)
+}
+
+/// "An internal, never dispatched PSO. Its literal changes on every launch
+/// and survives optimization because the shader writes it to the UAV." vodka
+/// v0.8.1's `compile_probe`, with this tree's host calls.
+fn compile_probe() -> windows::core::Result<()> {
+    use crate::host;
+    use std::mem::ManuallyDrop;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_ROOT_PARAMETER_TYPE_UAV, D3D12_SHADER_BYTECODE, ID3D12PipelineState,
+    };
+    use windows::core::s;
+
+    let device = &host::host().ok_or_else(windows::core::Error::empty)?.device;
+    let literal = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u32;
+    let source =
+        format!("RWByteAddressBuffer u : register(u0); [numthreads(1,1,1)] void main() {{ u.Store(0, {literal}u); }}");
+    let code = host::compile(&source, s!("main"), s!("cs_5_1"))?;
+    let params = [host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)];
+    let root = host::root_signature_from_params(device, &params)?;
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: ManuallyDrop::new(Some(root)),
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+        ..Default::default()
+    };
+    // SAFETY: the signature and shader bytes live through creation.
+    let result = unsafe { device.CreateComputePipelineState::<ID3D12PipelineState>(&desc) };
+    drop(ManuallyDrop::into_inner(desc.pRootSignature));
+    result.map(drop)
+}
+
+/// What the probe's thread did: the throwaway pipeline compiled, and the
+/// clamp's pipeline made.
+type Probed = (bool, bool);
+
+/// The probe's thread: the throwaway pipeline, then the clamp's whatever the
+/// first gave (vodka 0a38d9b keeps "both operations under one deadline"), and
+/// the state the warm-map ends in ([`ended`]).
+fn run_probe(state: &AtomicU8, compile: impl FnOnce() -> bool, clamp: impl FnOnce() -> bool) -> Probed {
+    let compiled = compile();
+    let clamped = clamp();
+    ended(state, compiled);
+    (compiled, clamped)
+}
+
+/// The probe ended, late or in time: no longer pending. One that failed
+/// leaves everything as before this change.
+fn ended(state: &AtomicU8, compiled: bool) {
+    state.store(if compiled { WARM_DONE } else { WARM_OFF }, Ordering::Relaxed);
+}
+
+/// What the wait for the probe's thread gave, in vodka's words, and whether
+/// the clamp's pipeline was made (`None`: not known yet).
+fn probe_status(result: Result<Probed, std::sync::mpsc::RecvTimeoutError>) -> (&'static str, Option<bool>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    match result {
+        Ok((true, clamp)) => ("compiled", Some(clamp)),
+        Ok((false, clamp)) => ("compile failed", Some(clamp)),
+        // "A driver call cannot be cancelled. The thread owns all its resources
+        // and can safely finish after the startup hold has ended." (vodka)
+        Err(RecvTimeoutError::Timeout) => ("timed out", None),
+        Err(RecvTimeoutError::Disconnected) => ("thread exited", None),
+    }
+}
+
+/// Runs the probe on a thread of its own and waits for it `limit` at most
+/// (vodka's `probe`): `state` is pending from here until that thread ends,
+/// which may be after the wait. What came of it, as [`probe_status`] has it.
+fn probe(
+    state: &'static AtomicU8,
+    limit: Duration,
+    compile: impl FnOnce() -> bool + Send + 'static,
+    clamp: impl FnOnce() -> bool + Send + 'static,
+) -> (&'static str, Option<bool>) {
+    state.store(WARM_PENDING, Ordering::Relaxed);
+    let (send, recv) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new().name("cmac-cache-probe".into()).spawn(move || {
+        let _ = send.send(run_probe(state, compile, clamp));
+    });
+    let (status, clamp) = match worker {
+        Ok(_) => probe_status(recv.recv_timeout(limit)),
+        Err(_) => ("spawn failed", None),
+    };
+    if matches!(status, "spawn failed" | "thread exited") {
+        state.store(WARM_OFF, Ordering::Relaxed);
+    }
+    (status, clamp)
+}
+
+/// Whether look `want` of the trimmer's ended within `limit`: `ended()` is the
+/// number of the last look that ended, `rest()` rests and returns the time
+/// waited so far.
+fn look_wait(want: u64, mut ended: impl FnMut() -> u64, limit: Duration, mut rest: impl FnMut() -> Duration) -> bool {
+    loop {
+        if ended() >= want {
+            return true;
+        }
+        if rest() >= limit {
+            return ended() >= want;
+        }
+    }
+}
+
+/// Asks the trimmer for a look at once (as after an uncached pipeline,
+/// [`uncached_pipeline_created`]) and waits until a look that began after the
+/// asking has ended, `limit` at most: vodka's `warm_at_startup` takes the
+/// fresh views out itself before it returns, and here the trimmer's thread
+/// does. The time waited and whether that look ended; `None` without a
+/// trimmer (`CMAC_DRIVER_CACHE_TRIM=0`).
+fn look_now(limit: Duration) -> Option<(Duration, bool)> {
+    if !TRIMMER_RUNS.load(Ordering::Relaxed) {
+        return None;
+    }
+    let want = LOOKS_BEGUN.load(Ordering::Relaxed) + 1;
+    PENDING.store(true, Ordering::Relaxed);
+    let began = Instant::now();
+    let ended = look_wait(want, || LOOKS_ENDED.load(Ordering::Relaxed), limit, || {
+        std::thread::sleep(LOOK_STEP);
+        began.elapsed()
+    });
+    Some((began.elapsed(), ended))
+}
+
+/// The warm-map (vodka's `warm_at_startup`): once a run, on an NVIDIA card
+/// only, from the render phases' fence and nowhere else, so before the world
+/// shows. Starts the probe's thread, waits for it [`WARM_LIMIT`] at most, has
+/// the trimmer take out what the driver mapped ([`look_now`]) and says once
+/// what came of it. Harmless whatever that is: a probe that failed, never ran
+/// or is turned off (`CMAC_DRIVER_CACHE_WARM=0`) leaves everything as before.
+pub(crate) fn warm_at_startup() {
+    static BEGUN: AtomicBool = AtomicBool::new(false);
+    if !ON_NVIDIA.load(Ordering::Relaxed) || BEGUN.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if !warm_asked(std::env::var("CMAC_DRIVER_CACHE_WARM").ok().as_deref()) {
+        tracing::info!(status = "disabled", "driver shader cache: startup warm-map disabled (CMAC_DRIVER_CACHE_WARM=0)");
+        return;
+    }
+    let began = Instant::now();
+    let before = find();
+    let forced = needs_probe(&before);
+    let auto = std::env::var("CMAC_DRIVER_CACHE_WARM").is_ok_and(|v| v.trim().eq_ignore_ascii_case("auto"));
+    let rule = if auto {
+        let leaf = |path: String| path.rsplit('\\').next().unwrap_or_default().to_owned();
+        let mapped: Vec<String> = before.iter().filter_map(|v| mapped_path(v.0)).map(leaf).collect();
+        auto_warm(cache_files().as_deref(), &mapped, !forced, crate::host::available_physical_ram())
+    } else {
+        AutoWarm::Probe
+    };
+    if rule == AutoWarm::Skip {
+        tracing::info!(status = "skipped_low_ram", "driver shader cache: no startup warm-map, the cache does not fit in the free memory (CMAC_DRIVER_CACHE_WARM=auto)");
+        return;
+    }
+    let (status, clamp) = probe(
+        &WARM,
+        WARM_LIMIT,
+        move || rule == AutoWarm::Clamp || compile_probe().is_ok(),
+        // (Not once the world shows: the fence went on at its limit and the
+        // clamp is left to its first use, as before. No pipeline of ours is
+        // begun in play.)
+        || crate::pipeline::before_world() && crate::indirect::own_pipeline().is_some(),
+    );
+    let probe_ms = began.elapsed().as_millis() as u64;
+    let looked = look_now(TRIM_LIMIT);
+    let views = find();
+    tracing::info!(
+        forced,
+        status,
+        clamp = clamp.map_or("not known", |made| if made { "made" } else { "not made" }),
+        views_before = before.len(),
+        views = views.len(),
+        mapped_mb = views.iter().map(|v| v.1 as u64).sum::<u64>() >> 20,
+        warm_mapped = !needs_probe(&views),
+        pending = warm_pending(),
+        probe_ms,
+        trim = match looked {
+            None => "no trimmer",
+            Some((_, true)) => "looked",
+            Some((_, false)) => "not over at its limit",
+        },
+        trim_ms = looked.map_or(0, |l| l.0.as_millis() as u64),
+        elapsed_ms = began.elapsed().as_millis() as u64,
+        limit_s = WARM_LIMIT.as_secs(),
+        trim_limit_s = TRIM_LIMIT.as_secs(),
+        "driver shader cache: startup warm-map"
+    );
 }
 
 /// The region at `at` (vodka's `query`, 2026-12-10).
@@ -534,10 +1026,261 @@ fn working_set() -> u64 {
     c.WorkingSetSize as u64
 }
 
+/// The process's page faults so far (the system's count is of 32 bits and
+/// wraps).
+fn page_faults() -> u32 {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: our own process and a sized structure.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    c.PageFaultCount
+}
+
+/// For the frame-rate line every 5 s (`crate::host`): the PC's free memory
+/// and the process's page faults so far, so that a session's log shows
+/// whether memory was short, and the game faulting pages in, when frames
+/// were long. Two calls every 5 s; nothing is decided by them. 2026-12-22;
+/// `hitch-summary.ps1` reads the words, so they stay as they are.
+pub(crate) fn memory_text() -> String {
+    memory_text_of(crate::host::available_physical_ram(), page_faults())
+}
+
+fn memory_text_of(free: Option<u64>, faults: u32) -> String {
+    let free = free.map_or_else(|| "unknown".to_owned(), |bytes| (bytes >> 20).to_string());
+    format!("{free} MB of RAM free, {faults} page faults so far")
+}
+
+/// The views of `found` not seen in any look before, which `seen` then
+/// holds: said once each ([`say_first_seen`]).
+fn first_seen(seen: &mut Vec<usize>, found: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let new: Vec<(usize, usize)> = found.iter().copied().filter(|v| !seen.contains(&v.0)).collect();
+    seen.extend(new.iter().map(|v| v.0));
+    new
+}
+
+/// The file the names of the driver's cache files mapped here are kept in,
+/// in the pipelines folder ([`keep_names`]).
+const NAMES: &str = "driver-cache-files.txt";
+
+/// Keeps the names of the driver's cache files behind `views` beside our own
+/// pipelines, a line each. The driver keeps a pair a program name and says
+/// nowhere which is whose, so a file mapped into this process is the one sure
+/// sign that it is ours; the launcher clears the pair once it has grown far
+/// past what the engine uses (its `cmac/drivertidy.rs`, 2026-12-23: 48 GB
+/// read whole at every start, 30 s and all of the PC's memory). Names seen by
+/// an earlier run stay in the list: the driver maps its second file late, and
+/// a run that ended before it saw one file alone.
+fn keep_names(views: &[(usize, usize)]) {
+    let Some(file) = crate::pipeline::blobs_dir().map(|dir| dir.join(NAMES)) else { return };
+    let was = std::fs::read_to_string(&file).unwrap_or_default();
+    let here = views.iter().filter_map(|v| mapped_path(v.0));
+    if let Some(text) = names_with(&was, here)
+        && let Err(e) = std::fs::write(&file, text)
+    {
+        tracing::debug!("driver shader cache: the list of its files could not be written ({e})");
+    }
+}
+
+/// The list `was` with the file names of `paths` it lacks, or `None` where it
+/// lacks none.
+fn names_with(was: &str, paths: impl Iterator<Item = String>) -> Option<String> {
+    let mut names: Vec<String> = was.lines().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+    let before = names.len();
+    for path in paths {
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    (names.len() > before).then(|| names.join("\n") + "\n")
+}
+
+/// One line for each view of the driver's cache the first time the thread
+/// sees it mapped, with its size and whether the world is showing: when the
+/// driver mapped each of its files is what a session's log could not say
+/// (2026-12-22; read by `hitch-summary.ps1`). `during`: "a look" or "a
+/// take-out".
+fn say_first_seen(new: &[(usize, usize)], views: usize, during: &'static str) {
+    for view in new {
+        tracing::info!(
+            mb = (view.1 as u64) >> 20,
+            world_showing = !crate::pipeline::before_world(),
+            during,
+            views,
+            "driver shader cache: a view seen for the first time"
+        );
+    }
+}
+
 /// Its tests, from larp-dilih (d5e78d19, fbd2a3a4, 84779706; ported 2026-12-10).
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The warm-map's tests (2026-12-22). `needs_probe` is vodka v0.8.1's test of that
+    // name (skuza-oss/vodka, GPL-3.0-or-later, `crates/larp-gpu/src/drivercache.rs:852-860`)
+    // on this tree's views (base and length); the others follow its commit 0a38d9b's
+    // `startup_warm_modes_default_to_auto`,
+    // `mapped_auto_holds_trims_on_the_probe_worker_and_rescans_after_the_clamp` and
+    // `failed_clamp_restores_trims_and_keeps_inline_compiles_disabled` as far as they fit:
+    // there is no `TrimState` here, the trimmer's thread keeps what is done.
+    #[test]
+    fn needs_probe() {
+        let small = (PAGE, 16 << 20);
+        assert!(super::needs_probe(&[]));
+        assert!(super::needs_probe(&[small]));
+        assert!(super::needs_probe(&[small, (PAGE, (1 << 30) - PAGE)]));
+        assert!(!super::needs_probe(&[small, (PAGE, 1 << 30)]));
+        assert!(!super::needs_probe(&[(PAGE, (1 << 30) + PAGE)]));
+    }
+
+    #[test]
+    fn the_list_of_the_drivers_files_grows_by_names_alone() {
+        let path = |name: &str| format!(r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DXCache\{name}");
+        let first = names_with("", [path("33cba91c6334c561.nvph")].into_iter()).unwrap();
+        assert_eq!(first, "33cba91c6334c561.nvph\n");
+        let both = names_with(&first, [path("33CBA91C6334C561.nvph"), path("0002a91c6334c561.nvph")].into_iter()).unwrap();
+        assert_eq!(both, "33cba91c6334c561.nvph\n0002a91c6334c561.nvph\n");
+        assert_eq!(names_with(&both, [path("0002a91c6334c561.nvph")].into_iter()), None);
+        assert_eq!(names_with(&both, std::iter::empty()), None);
+    }
+
+    #[test]
+    fn auto_goes_by_the_free_memory_and_the_files_not_mapped() {
+        let gb = 1u64 << 30;
+        let file = |name: &str, size| (name.to_owned(), size);
+        let files = [file("a.nvph", 2 * gb), file("b.nvph", 3 * gb), file("small.nvph", 1 << 20)];
+        let mapped = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        // No large file mapped: the whole folder and the margin must fit, and be known.
+        assert_eq!(auto_warm(Some(&files), &[], false, Some(6 * gb)), AutoWarm::Probe);
+        assert_eq!(auto_warm(Some(&files), &[], false, Some(5 * gb)), AutoWarm::Skip);
+        assert_eq!(auto_warm(None, &[], false, Some(64 * gb)), AutoWarm::Skip);
+        assert_eq!(auto_warm(Some(&files), &[], false, None), AutoWarm::Skip);
+        // One mapped: the other must fit; both mapped: the clamp alone; the folder unknown: the probe.
+        assert_eq!(auto_warm(Some(&files), &mapped(&["A.nvph"]), true, Some(4 * gb)), AutoWarm::Probe);
+        assert_eq!(auto_warm(Some(&files), &mapped(&["a.nvph"]), true, Some(3 * gb)), AutoWarm::Clamp);
+        assert_eq!(auto_warm(Some(&files), &mapped(&["a.nvph", "b.nvph"]), true, Some(64 * gb)), AutoWarm::Clamp);
+        assert_eq!(auto_warm(None, &mapped(&["a.nvph"]), true, None), AutoWarm::Probe);
+    }
+
+    #[test]
+    fn the_warm_map_is_on_unless_turned_off() {
+        for value in ["0", " off ", "FALSE", "no"] {
+            assert!(!warm_asked(Some(value)), "{value}");
+        }
+        for value in [None, Some("1"), Some("ON"), Some(" true "), Some("auto"), Some(""), Some("2"), Some("invalid")] {
+            assert!(warm_asked(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn the_probe_and_the_clamp_run_on_the_probes_thread_and_end_the_warm_map() {
+        static STATE: AtomicU8 = AtomicU8::new(WARM_OFF);
+        let caller = std::thread::current().id();
+        let on_the_probes_thread = move || {
+            std::thread::current().id() != caller && STATE.load(Ordering::Relaxed) == WARM_PENDING
+        };
+        let limit = Duration::from_secs(30);
+        assert_eq!(probe(&STATE, limit, on_the_probes_thread, on_the_probes_thread), ("compiled", Some(true)));
+        assert_eq!(STATE.load(Ordering::Relaxed), WARM_DONE);
+        // The clamp is made whatever the probe gave, and a probe that failed leaves
+        // everything as before this change.
+        assert_eq!(probe(&STATE, limit, || false, on_the_probes_thread), ("compile failed", Some(true)));
+        assert_eq!(STATE.load(Ordering::Relaxed), WARM_OFF);
+        // A clamp that was not made does not undo a probe that compiled.
+        assert_eq!(probe(&STATE, limit, || true, || false), ("compiled", Some(false)));
+        assert_eq!(STATE.load(Ordering::Relaxed), WARM_DONE);
+    }
+
+    #[test]
+    fn a_probe_past_its_limit_is_pending_until_its_thread_ends() {
+        static STATE: AtomicU8 = AtomicU8::new(WARM_OFF);
+        let (go, held) = std::sync::mpsc::channel::<()>();
+        let began = Instant::now();
+        let outcome = probe(
+            &STATE,
+            Duration::from_millis(20),
+            move || {
+                let _ = held.recv();
+                true
+            },
+            || true,
+        );
+        assert_eq!(outcome, ("timed out", None));
+        assert!(began.elapsed() < Duration::from_secs(10), "the wait is bounded");
+        assert_eq!(STATE.load(Ordering::Relaxed), WARM_PENDING);
+        // The driver returns later: the thread ends the warm-map itself.
+        go.send(()).unwrap();
+        let began = Instant::now();
+        while STATE.load(Ordering::Relaxed) == WARM_PENDING && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(STATE.load(Ordering::Relaxed), WARM_DONE);
+    }
+
+    #[test]
+    fn the_frame_lines_memory_words_are_as_their_reader_knows_them() {
+        assert_eq!(memory_text_of(Some(3 << 30), 123), "3072 MB of RAM free, 123 page faults so far");
+        assert_eq!(memory_text_of(None, 0), "unknown MB of RAM free, 0 page faults so far");
+        // The real ones: figures, in those words.
+        let text = memory_text();
+        assert!(text.contains(" MB of RAM free, ") && text.ends_with(" page faults so far"), "{text}");
+        assert!(text.as_bytes()[0].is_ascii_digit(), "{text}");
+    }
+
+    #[test]
+    fn a_view_is_said_seen_once() {
+        let mut seen = Vec::new();
+        let first = (0x1000_0000, 32 << 30);
+        let second = (0x9_0000_0000, 16 << 30);
+        assert_eq!(first_seen(&mut seen, &[first]), vec![first]);
+        assert!(first_seen(&mut seen, &[first]).is_empty());
+        assert_eq!(first_seen(&mut seen, &[first, second]), vec![second]);
+        assert!(first_seen(&mut seen, &[second, first]).is_empty());
+        assert_eq!(seen, vec![first.0, second.0]);
+    }
+
+    #[test]
+    fn the_probes_outcome_is_said_in_vodkas_words() {
+        use std::sync::mpsc::RecvTimeoutError;
+        assert_eq!(probe_status(Ok((true, true))), ("compiled", Some(true)));
+        assert_eq!(probe_status(Ok((false, false))), ("compile failed", Some(false)));
+        assert_eq!(probe_status(Err(RecvTimeoutError::Timeout)), ("timed out", None));
+        assert_eq!(probe_status(Err(RecvTimeoutError::Disconnected)), ("thread exited", None));
+    }
+
+    #[test]
+    fn the_wait_for_the_trimmers_look_ends_with_the_look_or_at_its_limit() {
+        use std::cell::Cell;
+        let limit = Duration::from_secs(30);
+        // The look asked for has ended: no rest.
+        assert!(look_wait(3, || 3, limit, || panic!("no rest")));
+        // It ends after three rests; a look that began before the asking (2) is not it.
+        let (ended, waited) = (Cell::new(2u64), Cell::new(Duration::ZERO));
+        let rest = || {
+            waited.set(waited.get() + LOOK_STEP);
+            if waited.get() >= 3 * LOOK_STEP {
+                ended.set(3);
+            }
+            waited.get()
+        };
+        assert!(look_wait(3, || ended.get(), limit, rest));
+        assert_eq!(waited.get(), 3 * LOOK_STEP);
+        // It never ends: the wait stops at its limit.
+        let waited = Cell::new(Duration::ZERO);
+        let rest = || {
+            waited.set(waited.get() + LOOK_STEP);
+            waited.get()
+        };
+        assert!(!look_wait(3, || 2, limit, rest));
+        assert_eq!(waited.get(), limit);
+    }
 
     #[test]
     fn a_view_is_taken_out_once() {
@@ -562,9 +1305,97 @@ mod tests {
         assert_eq!(Pace::of(false, true), Pace::Bulk);
         assert_eq!(Pace::of(false, false), Pace::Idle);
         assert_eq!(Pace::Preparing.gap(true, true), GAP_PREPARING);
-        assert_eq!(Pace::Bulk.gap(true, false), GAP);
+        assert_eq!(Pace::Idle.gap(true, false), GAP);
         assert_eq!(Pace::Idle.gap(false, false), GAP_LATER);
-        assert!(Pace::Preparing.rest().is_zero() && !Pace::Bulk.rest().is_zero() && !Pace::Idle.rest().is_zero());
+        assert!(Pace::Preparing.rest().is_zero() && !Pace::Idle.rest().is_zero());
+    }
+
+    /// The pace in each phase (2026-12-22): before the world shows (the start
+    /// pass, the menu, the fence) no rest between pieces, a sample four times a
+    /// second and a look at most every 2 s; in the world the quiet pace it had.
+    #[test]
+    fn the_pace_is_fast_before_the_world_and_quiet_in_it() {
+        // (`Pace::of` is given `crate::pipeline::before_world`.)
+        assert_eq!(Pace::of(false, true), Pace::Bulk);
+        assert_eq!(Pace::of(false, false), Pace::Idle);
+        assert!(Pace::Bulk.rest().is_zero());
+        assert_eq!(Pace::Bulk.step(), Duration::from_millis(250));
+        assert_eq!(Pace::Bulk.gap(true, true), GAP_START);
+        assert_eq!(Pace::Bulk.gap(false, false), GAP_START);
+        assert!(Pace::Bulk.relooks() && Pace::Preparing.relooks());
+        // In the world: as before this change.
+        assert_eq!(Pace::Idle.rest(), Duration::from_millis(2));
+        assert_eq!(Pace::Idle.step(), STEP);
+        assert_eq!(Pace::Idle.gap(true, true), GAP);
+        assert_eq!(Pace::Idle.gap(false, true), GAP);
+        assert_eq!(Pace::Idle.gap(false, false), GAP_LATER);
+        assert!(!Pace::Idle.relooks());
+        // Scheduled looks: every 5 s and uncounted in the start pass and at the
+        // fence, every minute and among the first five otherwise.
+        let minute = Duration::from_secs(60);
+        assert_eq!(scheduled(true, minute), (START_EVERY, false));
+        assert_eq!(scheduled(false, minute), (minute, true));
+        assert_eq!(scheduled(true, Duration::from_secs(2)), (Duration::from_secs(2), false), "a shorter setting stands");
+        // The views done are taken out again at most every 10 s before the world,
+        // however often the looks come; elsewhere the looks' own gap decides.
+        assert!(Pace::Bulk.retrim_rested(None));
+        assert!(!Pace::Bulk.retrim_rested(Some(Duration::from_secs(9))));
+        assert!(Pace::Bulk.retrim_rested(Some(GAP)));
+        assert!(Pace::Idle.retrim_rested(Some(Duration::ZERO)) && Pace::Preparing.retrim_rested(Some(Duration::ZERO)));
+    }
+
+    /// The views are taken out in turns, and one found while they are joins
+    /// the turns: the second cache file's view is not left whole until the
+    /// first is done (2026-12-22).
+    #[test]
+    fn a_view_found_while_another_is_taken_out_joins_the_turns() {
+        let (a, b) = ((0x1000_0000usize, 3 * CHUNK), (0x9_0000_0000usize, CHUNK + PIECE));
+        let mut done = Vec::new();
+        let mut asked = 0;
+        let mut turns = Vec::new();
+        let (views, skipped) = take_all(
+            vec![a],
+            &mut done,
+            |known| {
+                asked += 1;
+                // Mapped during the first round; offered again later, and not taken twice.
+                if known.contains(&b.0) { vec![b] } else if asked == 1 { vec![b] } else { Vec::new() }
+            },
+            |base, at, n| {
+                turns.push((base, at - base, n));
+                0
+            },
+        );
+        assert_eq!(views, vec![a, b]);
+        assert_eq!(skipped, 0);
+        assert_eq!(
+            turns,
+            vec![
+                (a.0, 0, CHUNK),
+                (a.0, CHUNK, CHUNK),
+                (b.0, 0, CHUNK),
+                (a.0, 2 * CHUNK, CHUNK),
+                (b.0, CHUNK, PIECE),
+            ]
+        );
+        assert_eq!(done, vec![a.0, b.0]);
+        assert_eq!(asked, 3, "asked after every round with something in it");
+    }
+
+    /// A view that went away mid-way is not done, and what was left of it is
+    /// counted as skipped, as one take of the whole view counted it.
+    #[test]
+    fn a_view_gone_while_taken_out_is_left_for_the_next_look() {
+        let gone = (0x1000_0000usize, 2 * CHUNK + PIECE);
+        let whole = (0x9_0000_0000usize, PIECE);
+        let mut done = Vec::new();
+        let (views, skipped) = take_all(vec![gone, whole], &mut done, |_| Vec::new(), |base, at, n| {
+            // Its second turn finds it unmapped after two pieces.
+            if base == gone.0 && at == base + CHUNK { (n.div_ceil(PIECE) - 2) as u64 } else { 0 }
+        });
+        assert_eq!(views, vec![gone, whole]);
+        assert_eq!(skipped, 14 + 1, "the rest of that turn and the piece after it");
+        assert_eq!(done, vec![whole.0]);
     }
 
     /// The views done are taken out again under pressure only while

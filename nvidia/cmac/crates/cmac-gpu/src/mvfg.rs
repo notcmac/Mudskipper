@@ -1,6 +1,6 @@
 //! The layer's own frame generation from the title's motion vectors and depth: the third of [`crate::dlssfg`]'s
 //! generators, beside NVIDIA's and AMD's. It needs neither vendor's runtime, so it runs on any card, and it generates
-//! one, two or three frames to each of the title's (2x to 4x).
+//! one to five frames to each of the title's (2x to 6x).
 //!
 //! Ported from the frame generator written for the PS5 version of the same title (`mvfg.hlsl` says where from). Its
 //! rules were tuned there against real frames: B's texels are carried to the time being generated (the nearest wins a
@@ -30,8 +30,13 @@ use crate::host::transition;
 
 const SOURCE: &str = include_str!("mvfg.hlsl");
 
-/// The most frames generated to one of the title's.
-pub(crate) const MOST: u32 = 3;
+/// The most frames generated to one of the title's: five (6x) since
+/// 2026-12-22, three before. From LARP More Better v0.8.1 (82a3657,
+/// GPL-3.0-or-later, `crates/larp-gpu/src/mvfg.rs` `MOST`), which generates at
+/// the same even steps with the same ring of tables ([`TABLES`]: 96, so 19
+/// frames' tables at five to each before one is used again).
+pub(crate) const MOST: u32 = 5;
+const _: () = assert!(MOST == crate::dlssfg::MOST_GENERATED, "the row's highest rate is one for every generator that takes a count");
 
 /// Pyramid levels below the render size (7 textures in all).
 const LEVELS: usize = 6;

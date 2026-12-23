@@ -163,14 +163,16 @@ fn by_offset(device: &ID3D12Device) -> Option<&'static ByOffset> {
 /// by byte offset where the device has it, else by element. `element` is the
 /// bytes of one of its elements (4 for a raw view, the stride of a
 /// structured one, the format's size of a typed one). A view the runtime
-/// refuses by byte offset leaves the slot as it was, said once.
+/// refuses by byte offset is made a null view of the same kind, said once:
+/// the slot reads zeros, never what it showed before ([`or_null`]). Whether the
+/// slot shows the view that was asked for (vodka v0.9.0 446fc38, 2026-12-22).
 pub(crate) fn srv(
     device: &ID3D12Device,
     buffer: &ID3D12Resource,
     desc: &D3D12_SHADER_RESOURCE_VIEW_DESC,
     element: u64,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
-) {
+) -> bool {
     let Some(by_offset) = by_offset(device).filter(|_| element > 0) else {
         // By element (a device without byte offset views, AMD RDNA 2 among them, or
         // `CMAC_BYTE_VIEWS=0`): a view that ends past the buffer's first 4 GiB is one
@@ -199,12 +201,12 @@ pub(crate) fn srv(
             // SAFETY: a null view of the same kind into a slot of a heap of ours.
             unsafe { device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&safe), at) };
             crate::shows::wrote(at, None, "as a null buffer view");
-            return;
+            return false;
         }
         // SAFETY: a live buffer and a slot of a heap of ours.
         unsafe { device.CreateShaderResourceView(buffer, Some(desc), at) };
         crate::shows::wrote(at, Some(buffer), "as a buffer view");
-        return;
+        return true;
     };
     // SAFETY: the caller's view is a buffer's.
     let view = unsafe { desc.Anonymous.Buffer };
@@ -219,7 +221,13 @@ pub(crate) fn srv(
     };
     // SAFETY: the device's own method, a live buffer, a slot of a heap of ours.
     let made = unsafe { (by_offset.create)(by_offset.device.as_raw(), buffer.as_raw(), &by_bytes, at) };
-    if made.is_ok() {
+    let taken = or_null(made, || {
+        let safe = safe_null_buffer_desc(desc);
+        // SAFETY: a null view of the same kind into a slot of a heap of ours.
+        unsafe { device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&safe), at) };
+        crate::shows::wrote(at, None, "as a null buffer view");
+    });
+    if taken {
         crate::shows::wrote(at, Some(buffer), "as a buffer view");
     }
     if made.is_err() {
@@ -232,10 +240,28 @@ pub(crate) fn srv(
                 size = format_args!("{:#x}", by_bytes.size),
                 stride = by_bytes.stride,
                 flags = by_bytes.flags.0,
-                "buffer view by byte offset: refused, its slot is left as it was"
+                "buffer view by byte offset: refused, its slot is made a null view (said once)"
             );
         });
     }
+    taken
+}
+
+/// What the runtime answered for a view by byte offset: whether it made it.
+/// A view it refused leaves its slot showing what the slot showed before,
+/// which a slot used again took from another buffer: `null` writes a null
+/// view there instead, so the slot reads zeros, as the console answers a view
+/// of no bytes. Every caller is covered here: a single slot
+/// (`HostHeap::raw_at`) and a staged one, whose old content would also go
+/// into its CPU copy and stay as long as the view is kept. 2026-12-22, the
+/// fault of vodka (skuza-oss/vodka, GPL-3.0-or-later) 529f808, 6ac9aaa,
+/// 36c8b25 and 3edc3b2, which hand the answer to the callers and keep the
+/// slot out of their caches; here the slot is made null where it is refused.
+fn or_null(made: HRESULT, null: impl FnOnce()) -> bool {
+    if made.is_err() {
+        null();
+    }
+    made.is_ok()
 }
 
 /// MiniXS 3112463's tests (2026-12-11; Androtim/MiniXS, GPL-3.0-or-later).
@@ -277,5 +303,17 @@ mod tests {
         assert_eq!(buf.NumElements, 1);
         assert_eq!(buf.StructureByteStride, 16);
         assert_eq!(buf.Flags, D3D12_BUFFER_SRV_FLAG_RAW);
+    }
+
+    /// 2026-12-22: a view the runtime refused never leaves its slot as it
+    /// was (another buffer's view); one it made is left alone.
+    #[test]
+    fn a_refused_view_is_made_null_and_a_made_one_is_left() {
+        let mut nulls = 0;
+        assert!(or_null(HRESULT(0), || nulls += 1));
+        assert_eq!(nulls, 0);
+        // E_INVALIDARG, as the runtime answers a view it does not take.
+        assert!(!or_null(HRESULT(0x8007_0057_u32 as i32), || nulls += 1));
+        assert_eq!(nulls, 1);
     }
 }

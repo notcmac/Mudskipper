@@ -17,6 +17,83 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[derive(Clone, Copy)]
 struct Guid(u32, u16, u16, [u8; 8]);
 
+// ---- whether Streamline is started ---------------------------------------
+
+/// Why Streamline is not started this run though it is the backend of frame
+/// generation (`crate::slfg::init` asks once, before the device); `None`: it
+/// is. `CMAC_SL_PRELOAD`:
+///
+/// - unset: started for every run of the game, frame generation on or off, so
+///   that F1 can turn it on in the middle of a game; not for a preparation
+///   run (`CMAC_PRELOAD`), which shows nothing and leaves;
+/// - `0`: not started either where frame generation is off when the game
+///   starts. Turning it on then needs a restart, which F1's status says;
+/// - `1`: always started, the preparation run too, as before 2026-12-22.
+///
+/// The MFG Unlocker and the DLSS INT8 runtime's own frame generation both sit
+/// on Streamline and always get it in a run of the game.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0 e64bf0c,
+/// `crates/larp-gpu/src/streamline.rs` `preload_requested` and
+/// `skip_for_fg_off`, which vodka adapted from larp-more-better v0.8.0
+/// (b72e757d06, GPL-3.0-or-later). There the skip is the default; here it is
+/// asked for, because this tree's F1 row turns frame generation on without a
+/// restart.
+pub(crate) fn start_skipped() -> Option<&'static str> {
+    let value = |name: &str| std::env::var(name).ok();
+    let skipped = skip_start(
+        value("CMAC_SL_PRELOAD").as_deref(),
+        value("CMAC_PRELOAD").as_deref(),
+        crate::dlssfg::asked_count() != 0,
+        mfg_unlocker_resident() || dlss_int8_takes_frame_generation(),
+    );
+    tracing::info!(
+        CMAC_SL_PRELOAD = value("CMAC_SL_PRELOAD").as_deref().unwrap_or("not set"),
+        started = skipped.is_none(),
+        "Streamline at the start"
+    );
+    skipped
+}
+
+/// [`start_skipped`] for the two switches' values, whether frames are asked
+/// for at the start, and whether something else here needs Streamline.
+fn skip_start(preload: Option<&str>, preparation: Option<&str>, asked: bool, needed: bool) -> Option<&'static str> {
+    let word = |value: Option<&str>, words: &[&str]| {
+        value.map(str::trim).is_some_and(|v| words.iter().any(|w| v.eq_ignore_ascii_case(w)))
+    };
+    let on = ["1", "on", "true", "yes"];
+    if word(preload, &on) {
+        return None;
+    }
+    // (The words `CMAC_PRELOAD` is read by: `crate::pipeline`'s `preload_asked`.)
+    if word(preparation, &on) {
+        return Some("not started, this run only prepares pipelines and shows no frame");
+    }
+    if word(preload, &["0", "off", "false", "no"]) && !asked && !needed {
+        return Some(
+            "not started, frame generation was off when the game started (CMAC_SL_PRELOAD=0); \
+             leave it on and start the game again",
+        );
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn streamline_starts_unless_nothing_of_the_run_can_use_it() {
+    // As before in every run of the game: the default needs no restart for F1's row.
+    for (asked, needed) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(skip_start(None, None, asked, needed), None);
+        assert_eq!(skip_start(Some("maybe"), None, asked, needed), None, "an unknown word changes nothing");
+        assert_eq!(skip_start(Some("1"), Some("1"), asked, needed), None, "always, when asked");
+        assert!(skip_start(None, Some("1"), asked, needed).is_some(), "a preparation run");
+        // `0 `, which cmd keeps in `set CMAC_PRELOAD=0 && ...`, is a run of the game.
+        assert_eq!(skip_start(None, Some("0 "), asked, needed), None);
+        // Asked to be left out: only with frame generation off and nothing else on it.
+        assert_eq!(skip_start(Some(" Off "), None, asked, needed).is_some(), !asked && !needed);
+    }
+}
+
 // ---- MFG Unlocker -------------------------------------------------------
 
 /// The MFG Unlocker's DLL is loaded ([`note_mfg_unlocker_loaded`]).
@@ -31,6 +108,16 @@ pub fn note_mfg_unlocker_loaded() {
 /// (vodka's `mfg_unlocker_resident`).
 pub(crate) fn mfg_unlocker_resident() -> bool {
     MFG_UNLOCKER_LOADED.load(Relaxed)
+}
+
+/// The DLSS INT8 DLL was loaded with its frame generation part.
+static DLSS_INT8_FG_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Whether an unlocker (the MFG Unlocker or DLSS INT8's frame generation)
+/// makes DLSS-G run here; false for the card's own (vodka v0.9.0, 2026-12-22,
+/// for Reflex's sleep: `crate::reflex`).
+pub(crate) fn dlss_fg_unlocker_active() -> bool {
+    mfg_unlocker_resident() || DLSS_INT8_FG_LOADED.load(Relaxed)
 }
 
 fn unlocker_multiplier(resident: bool, most: Option<&str>) -> bool {
@@ -196,6 +283,7 @@ pub(crate) fn load_dlss_int8() {
             let error = std::io::Error::last_os_error();
             tracing::warn!(path = %dll.display(), %error, "DLSS INT8: could not load the DLL");
         } else {
+            DLSS_INT8_FG_LOADED.store(fg, Relaxed);
             tracing::info!(path = %dll.display(), sr_mode, rr_mode, frame_generation = fg, "DLSS INT8: DLL loaded");
         }
     });

@@ -424,7 +424,10 @@ impl Sparse {
         };
         let mut made: Option<ID3D12Resource> = None;
         // SAFETY: plain creation of a buffer.
-        let r = unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) };
+        let r = {
+            let _making = crate::releases::making();
+            unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) }
+        };
         let Some(resource) = r.as_ref().ok().and(made) else {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
@@ -677,7 +680,8 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
-        crate::host::retire((ended, back));
+        // (Only let go: by the reaper, with no creation under way; 2026-12-22.)
+        crate::host::retire_gone(back.iter().map(crate::heaps::Tiles::bytes).sum(), (ended, back));
     }
 }
 

@@ -30,6 +30,8 @@
 //! here the warp and the field are recorded on the host's present list, and
 //! Streamline's tags (`crate::slfg`) carry the field. Under FSR or XeSS frame
 //! generation the warp pauses and says so (`WarpState::BlockedByFg`).
+//! LARP More Better's own warp (v0.8.1, GPL-3.0-or-later), the camera's step by depth in first
+//! person and a turn without NVIDIA's file, is in [`native`]; 2026-12-22.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -47,6 +49,7 @@ use crate::host::Host;
 
 pub(crate) mod field;
 mod margin;
+pub mod native;
 
 /// NVIDIA NGX Feature ID 15 (`NVSDK_NGX_Feature_Reserved15` = Reflex 2 Latewarp).
 const NGX_FEATURE_LATEWARP: i32 = 15;
@@ -182,6 +185,9 @@ pub(crate) enum WarpState {
     Stretched = 6,
     /// Mouse input is in use and its scale is not yet known.
     CalibratingMouse = 7,
+    /// No plane was laid over the picture, so the HUD is part of it: the warp is skipped and the
+    /// HUD stays still. From vodka (skuza-oss/vodka, GPL-3.0-or-later) d266345, 2026-12-22.
+    NoUiPlane = 8,
 }
 
 impl WarpState {
@@ -194,6 +200,7 @@ impl WarpState {
             5 => Self::FieldRefused,
             6 => Self::Stretched,
             7 => Self::CalibratingMouse,
+            8 => Self::NoUiPlane,
             _ => Self::Ready,
         }
     }
@@ -226,6 +233,29 @@ pub(crate) fn clear_field_refused() {
     );
 }
 
+/// The direct warp's inputs, already taken by the presenter, or none where no plane is laid
+/// over the picture: the HUD is then part of the picture and a warp would shift it. Says so
+/// only when a warp was really skipped, and takes the remark back when the plane returns
+/// before a new camera does (a menu). From vodka (skuza-oss/vodka, GPL-3.0-or-later) d266345
+/// (its #4887 by @R0hl1k, after lixonik's guards in its #2808); ported 2026-12-22.
+pub(crate) fn direct_inputs<T>(has_ui_plane: bool, inputs: Option<T>) -> Option<T> {
+    if !has_ui_plane {
+        if inputs.is_some() {
+            note(WarpState::NoUiPlane);
+        }
+        return None;
+    }
+    if inputs.is_none() {
+        let _ = STATE.compare_exchange(
+            WarpState::NoUiPlane as u8,
+            WarpState::Ready as u8,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+    inputs
+}
+
 fn backend_blocker(dll_present: bool, failed: bool) -> Option<WarpState> {
     if !dll_present {
         Some(WarpState::MissingDll)
@@ -236,9 +266,19 @@ fn backend_blocker(dll_present: bool, failed: bool) -> Option<WarpState> {
     }
 }
 
+/// Why NVIDIA's warp cannot run, if it cannot.
+fn ngx_blocker() -> Option<WarpState> {
+    backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed))
+}
+
+/// Why no warp can run: NVIDIA's cannot, and More Better's does not stand in for it.
+fn blocker() -> Option<WarpState> {
+    if native::stands_in() { None } else { ngx_blocker() }
+}
+
 /// The reason with the conditions that hold regardless of the last frame.
 fn current_state() -> WarpState {
-    if let Some(reason) = backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed)) {
+    if let Some(reason) = blocker() {
         return reason;
     }
     if crate::xefg::presents() {
@@ -350,7 +390,7 @@ pub fn active() -> bool {
 /// Whether `dlssfg::dispatched` should capture depth + camera inputs for Frame Warp.
 #[inline]
 pub(crate) fn wants_inputs() -> bool {
-    active() && backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed)).is_none()
+    active() && blocker().is_none()
 }
 
 /// Whether Frame Warp also warps the picture while DLSS FG / MFG is on.
@@ -371,7 +411,11 @@ pub(crate) enum WarpPath {
 }
 
 impl WarpPath {
-    pub(crate) fn for_generation(field: bool, refused: bool) -> Option<Self> {
+    pub(crate) fn for_generation(has_ui_plane: bool, field: bool, refused: bool) -> Option<Self> {
+        // Without a plane over the picture the HUD is in it: no warp (vodka d266345, 2026-12-22).
+        if !has_ui_plane {
+            return None;
+        }
         match (field, refused) {
             (false, _) => Some(Self::FrameGeneration),
             (true, false) => Some(Self::RotationField),
@@ -386,11 +430,11 @@ impl WarpPath {
 
 /// The path under DLSS frame generation, if any: none with
 /// `CMAC_FRAME_WARP_WITH_FG=0`, or once DLSS-G refused the field.
-pub(crate) fn generation_path(refused: bool) -> Option<WarpPath> {
+pub(crate) fn generation_path(has_ui_plane: bool, refused: bool) -> Option<WarpPath> {
     if !with_fg_active() {
         return None;
     }
-    WarpPath::for_generation(fg_field(), refused)
+    WarpPath::for_generation(has_ui_plane, fg_field(), refused)
 }
 
 /// DLSS-G bidirectional distortion field (`CMAC_FRAME_WARP_FG_FIELD`, on unless
@@ -463,6 +507,7 @@ impl OverlayStats {
             WarpState::BlockedByFg => "Paused: FSR/XeSS frame generation (use DLSS or turn it off)".to_owned(),
             WarpState::FieldRefused => "Paused: DLSS-G refused the distortion field (until resize)".to_owned(),
             WarpState::Stretched => "Paused: picture stretched to the window".to_owned(),
+            WarpState::NoUiPlane => "Paused: no separate UI plane (HUD is part of the scene)".to_owned(),
             WarpState::CalibratingMouse => "NVIDIA Reflex 2 (calibrating mouse...)".to_owned(),
             WarpState::Ready => "NVIDIA Reflex 2 ready (warps while the camera turns)".to_owned(),
             WarpState::Active if self.gpu_us > 0 => format!(
@@ -482,7 +527,7 @@ pub(crate) fn overlay_stats() -> Option<OverlayStats> {
 
 /// Live status string for the in-game F10 menu.
 pub fn status() -> String {
-    overlay_stats().map(|s| s.status()).unwrap_or_default()
+    overlay_stats().map(|s| native::name_in(s.status())).unwrap_or_default()
 }
 
 // ============================================================================
@@ -1151,7 +1196,7 @@ impl PoseTracker {
             // Only a mouse that has ever moved can be calibrating.
             calibrating: !trusted && !self.mouse_history.is_empty(),
             age_ms: if ts == 0 { 0.0 } else { (now.saturating_sub(ts) as f64 * 1e-6).min(100.0) },
-            observed, error, raw, newer: newer.is_some() }
+            observed, error, raw, newer: newer.is_some(), behind: Some((v, p.frame_ns)) }
     }
 }
 
@@ -1188,6 +1233,8 @@ struct Prediction {
     error: [f64; 2],
     raw: [f64; 2],
     newer: bool,
+    /// The frame before and when its camera was, where this one follows from it ([`native`]).
+    behind: Option<(View, u64)>,
 }
 
 /// The part of a predicted turn that is made, by its speed (radians/s): none
@@ -1894,6 +1941,7 @@ pub(crate) struct WarpFrameInputs {
 pub(crate) struct WarpWork {
     pub(crate) output: Option<ID3D12Resource>,
     margin: Option<margin::Hold>,
+    native: Option<native::Hold>,
     ticket: Option<Arc<Ticket>>,
 }
 
@@ -1953,6 +2001,7 @@ pub(crate) fn discard_timing() {
 
 struct FrameWarpEngine {
     margin: margin::Margin,
+    native: native::Native,
     ngx: Option<NgxLatewarpState>,
     output: Option<ID3D12Resource>,
     out_size: [u32; 2],
@@ -1977,6 +2026,7 @@ impl FrameWarpEngine {
     fn new() -> Self {
         Self {
             margin: margin::Margin::default(),
+            native: native::Native::default(),
             ngx: None,
             output: None,
             out_size: [0, 0],
@@ -2040,6 +2090,7 @@ impl FrameWarpEngine {
 
     fn before_resize(&mut self) {
         self.margin.before_resize();
+        self.native.release();
         if let Some(ref mut ngx) = self.ngx {
             ngx.release_feature();
         }
@@ -2064,6 +2115,7 @@ pub(crate) fn trim_disabled() {
             return;
         }
         let busy = engine.margin.trim_idle_targets();
+        engine.native.release();
         TRIM_DISABLED.store(busy, Ordering::Release);
         engine.out_size = [0, 0];
         engine.output.take()
@@ -2178,7 +2230,7 @@ pub(crate) fn record_warp(
     };
     // Until this frame is warped: a sticky failure, a mouse being learned, or
     // armed and waiting for a turn.
-    note(if NGX_FAILED.load(Ordering::Relaxed) {
+    note(if NGX_FAILED.load(Ordering::Relaxed) && !native::stands_in() {
         WarpState::NgxFailed
     } else if pred.calibrating {
         WarpState::CalibratingMouse
@@ -2197,7 +2249,23 @@ pub(crate) fn record_warp(
             newer = pred.newer, trusted = pred.trusted, age_ms, "frame warp: camera trace (radians)");
     }
 
-    if turn_deg < 0.02 {
+    let still = turn_deg < 0.02;
+    // More Better's own warp ([`native`], 2026-12-22): the step by depth in first person, and the
+    // turn where NVIDIA's cannot. None under frame generation: that path stays as it was.
+    let own = native::plan(
+        native::asked(),
+        path,
+        ngx_blocker().is_none(),
+        &inputs.view,
+        c,
+        pred.turn,
+        !still,
+        pred.behind.as_ref(),
+        now,
+        out_size,
+        inputs.depth_inverted,
+    );
+    if still && own.is_none() {
         return None;
     }
 
@@ -2206,7 +2274,26 @@ pub(crate) fn record_warp(
     if !active() {
         return None;
     }
-    if let Some(reason) = backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed)) {
+    if path != WarpPath::Direct {
+        eng.native.release();
+    }
+    let own = own.filter(|plan| {
+        let depth = (&inputs.depth, inputs.depth_size);
+        eng.native.ready(&host.device, &shown.texture, depth, out_size, uav_compatible_format(color_fmt), plan)
+    });
+    if let Some(plan) = own.as_ref().filter(|plan| !plan.visible) {
+        // Nothing to show: the frame is only remembered for the next one.
+        let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+        crate::barriers::record_textures(list, &read);
+        work.native = eng.native.record(&host.device, list, &shown.texture, &inputs.depth, None, plan);
+        crate::barriers::record_textures(list, &unread);
+        eng.native.keep_picture(list, shown, plan);
+        return None;
+    }
+    if still && own.is_none() {
+        return None;
+    }
+    if own.is_none() && let Some(reason) = ngx_blocker() {
         note(reason);
         return None;
     }
@@ -2244,8 +2331,13 @@ pub(crate) fn record_warp(
         }
     }
 
+    if let Some(plan) = &own {
+        work.native = eng.native.record(&host.device, list, hudless_tex, &inputs.depth, Some(&output), plan);
+    }
+    // Recorded here, or a frame of NVIDIA's.
+    let own = own.filter(|_| work.native.is_some());
     let pad = edge_pad();
-    let padded = if pad == 0 {
+    let padded = if own.is_some() || pad == 0 {
         None
     } else {
         eng.margin.record(host, list, hudless_tex, &output, inputs, &target_view, pad)
@@ -2254,6 +2346,7 @@ pub(crate) fn record_warp(
         work.margin = Some(hold);
         ok
     });
+    let padded = if own.is_some() { Some(true) } else { padded };
     let ok = evaluate_with_fallback(
         padded,
         &mut eng.ngx,
@@ -2287,6 +2380,9 @@ pub(crate) fn record_warp(
         )]);
     }
     crate::barriers::record_textures(list, &unread);
+    if let Some(plan) = &own {
+        eng.native.keep_picture(list, shown, plan);
+    }
 
     if !ok {
         SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -2297,6 +2393,7 @@ pub(crate) fn record_warp(
     }
 
     note(WarpState::Active);
+    native::note_last(own.as_ref());
     let warped = WARPED_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let should_log = eng
         .last_log
@@ -2422,9 +2519,11 @@ mod tests {
 
     #[test]
     fn experimental_paths_preserve_default_and_reject_failed_fields() {
-        assert_eq!(WarpPath::for_generation(false, false), Some(WarpPath::FrameGeneration));
-        assert_eq!(WarpPath::for_generation(true, false), Some(WarpPath::RotationField));
-        assert_eq!(WarpPath::for_generation(true, true), None);
+        assert_eq!(WarpPath::for_generation(true, false, false), Some(WarpPath::FrameGeneration));
+        assert_eq!(WarpPath::for_generation(true, true, false), Some(WarpPath::RotationField));
+        assert_eq!(WarpPath::for_generation(true, true, true), None);
+        assert_eq!(WarpPath::for_generation(false, false, false), None);
+        assert_eq!(WarpPath::for_generation(false, true, false), None);
         assert_eq!(WarpPath::Direct.radius(2.0), 2.0);
         assert_eq!(WarpPath::FrameGeneration.radius(2.0), 2.0);
         assert_eq!(WarpPath::RotationField.radius(2.0), 0.0);
@@ -2530,7 +2629,7 @@ mod tests {
         };
         for state in [
             WarpState::MissingDll, WarpState::NgxFailed, WarpState::BlockedByFg, WarpState::FieldRefused,
-            WarpState::Stretched, WarpState::Ready, WarpState::Active,
+            WarpState::Stretched, WarpState::NoUiPlane, WarpState::Ready, WarpState::Active,
         ] {
             let text = stats(state).status();
             assert!(!text.contains("calibrating"), "{state:?}: {text}");
@@ -2540,6 +2639,7 @@ mod tests {
         assert!(stats(WarpState::MissingDll).status().contains("nvngx_latewarp.dll"));
         assert!(stats(WarpState::NgxFailed).status().contains("NGX feature 15 failed"));
         assert!(stats(WarpState::BlockedByFg).status().contains("FSR/XeSS"));
+        assert_eq!(stats(WarpState::NoUiPlane).status(), "Paused: no separate UI plane (HUD is part of the scene)");
         let env_off = OverlayStats { with_fg: false, ..stats(WarpState::BlockedByFg) };
         assert!(env_off.status().contains("CMAC_FRAME_WARP_WITH_FG=0"));
         let ready_after_warp = OverlayStats { gpu_us: 120, age_ms: 9.5, warp_deg: 0.4, ..stats(WarpState::Ready) };
@@ -2548,14 +2648,47 @@ mod tests {
         assert!(warped.status().contains("120 us GPU"));
         // Vodka's F10 status row is 74 columns wide; kept as the limit for F1.
         let widest = OverlayStats { gpu_us: 50_000, age_ms: 100.0, warp_deg: 15.0, ..warped };
-        for s in (0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
+        for s in (0..9).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
             assert!(s.status().chars().count() <= 74, "{}", s.status());
         }
-        for v in 0..=8 {
+        for v in 0..=9 {
             let state = WarpState::from_u8(v);
-            assert_eq!(state as u8, if v == 8 { 0 } else { v });
+            assert_eq!(state as u8, if v == 9 { 0 } else { v });
             assert_eq!(state.working(), matches!(state, WarpState::Ready | WarpState::Active));
         }
+    }
+
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) d266345; 2026-12-22.
+    #[test]
+    fn direct_warp_reports_only_a_missing_plane_that_blocked_inputs() {
+        // Keep the process-wide mode and telemetry private to this test. (The name has no
+        // engine prefix, so the switch lists do not take it for a switch.)
+        const CHILD: &str = "WARP_UI_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "framewarp::tests::direct_warp_reports_only_a_missing_plane_that_blocked_inputs",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        set_mode(Mode::On);
+        let state = || WarpState::from_u8(STATE.load(Ordering::Relaxed));
+        note(WarpState::BlockedByFg);
+        for has_ui in [false, true] {
+            assert_eq!(direct_inputs(has_ui, None::<()>), None);
+            assert_eq!(state(), WarpState::BlockedByFg);
+        }
+        assert_eq!(direct_inputs(false, Some(())), None);
+        assert_eq!(state(), WarpState::NoUiPlane);
+        assert_eq!(direct_inputs(true, None::<()>), None);
+        assert_eq!(state(), WarpState::Ready);
+        assert_eq!(direct_inputs(true, Some(())), Some(()));
     }
 
     #[test]

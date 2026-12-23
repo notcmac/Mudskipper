@@ -66,6 +66,34 @@ static LIVE: OnceLock<Live> = OnceLock::new();
 // ordinary sessions retain CMAC's existing phase dispatch.
 mod schedule;
 
+/// A global block's setter ran on this thread (`crate::hooks`): counted for
+/// the split lighting parts (`schedule::block_set`, 2026-12-22).
+pub(crate) fn light_block_set(block: usize) {
+    schedule::block_set(block);
+}
+
+/// A bind on this thread found a global block set (`crate::hooks`): counted
+/// if a later part of the split lighting phase had set it before this
+/// earlier one (`schedule::block_bound`, ours, 2026-12-22).
+#[inline]
+pub(crate) fn light_block_bound(block: usize) {
+    schedule::block_bound(block);
+}
+
+/// Whether a bind that finds its block not set asks [`light_block_in_order`]
+/// first (unless `CMAC_LIGHT_BLOCK_ORDER` is `0` or `count`; with the lighting split placed).
+#[inline]
+pub(crate) fn light_block_order_waits() -> bool {
+    schedule::block_order_waits()
+}
+
+/// Before a bind of a global block that `written` says is not set yet, with
+/// no lock of the bind gate held: a later part of the split lighting phase
+/// lets the earlier ones set it first (`schedule::block_in_order`).
+pub(crate) fn light_block_in_order(block: usize, written: impl Fn() -> bool) {
+    schedule::block_in_order(block, written);
+}
+
 /// The element of an added thread (its number among the added ones, its
 /// index byte) in an array addressed by `by`.
 fn element(by: By, k: usize, index: u8) -> usize {
@@ -541,6 +569,7 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     });
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
+    let _inside = crate::jobsleep::phases::inside(); // (one load with CMAC_JOB_FUTEX=0; 2026-12-22)
     // 2026-12-20. The scheduler and its splits run by default, as in vodka
     // 0.8.1; `schedule::run` does no extra work for a group not installed.
     if schedule::wanted() {

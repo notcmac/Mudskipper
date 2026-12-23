@@ -40,6 +40,7 @@ cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
     float bar_u_scale;
+    float reduction;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -61,6 +62,32 @@ float3 linear_to_pq(float3 nits) {
     float3 y = saturate(nits / 10000.0);
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+}
+float3 srgb_to_linear(float3 v) {
+    v = saturate(v);
+    return lerp(v / 12.92, pow((v + 0.055) / 1.055, 2.4), step(0.04045, v));
+}
+float3 linear_to_srgb(float3 v) {
+    v = saturate(v);
+    return lerp(v * 12.92, 1.055 * pow(max(v, 1e-8), 1.0 / 2.4) - 0.055, step(0.0031308, v));
+}
+// Yellow-cast reduction (`crate::color_filter`), from vodka v0.9.0 (e71f45a).
+float4 correct_scene(Corner c) : SV_Target {
+    float4 col = plane.Sample(stretch, c.uv);
+    if (reduction > 0.0) {
+        bool hdr = (flags & 1u) != 0u;
+        bool srgb_view = (flags & 4u) != 0u;
+        float3 rgb = hdr ? pq_to_linear(col.rgb) : (srgb_view ? col.rgb : srgb_to_linear(col.rgb));
+        // Only the excess shared by red and green is made neutral. The lift
+        // of blue is held to 30% of its light, so that saturated yellows stay
+        // yellow.
+        float lift = reduction * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
+        // The light added is taken away again, in BT.2020 or BT.709.
+        rgb += lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722));
+        if (lift > 0.0 || srgb_view)
+            col.rgb = hdr ? linear_to_pq(rgb) : linear_to_srgb(rgb);
+    }
+    return col;
 }
 float4 texel(Corner c) : SV_Target {
     // bar_u_scale != 0: a 16:9 interface plane over a native output of
@@ -144,7 +171,7 @@ pub fn exposure_status() -> String {
 const VIEWS: u32 = 64;
 
 /// What the planes are drawn with: the heap of their views, the root
-/// signature, and a pipeline for each back buffer format, blending or not
+/// signature, and a pipeline for each back buffer format and pass kind
 /// (`None`: the host refused).
 struct Pass {
     views: ID3D12DescriptorHeap,
@@ -153,7 +180,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    made: Mutex<Vec<(i32, bool, Option<ID3D12PipelineState>)>>,
+    made: Mutex<Vec<(i32, PassKind, Option<ID3D12PipelineState>)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -197,7 +224,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 4,
+                        Num32BitValues: 5,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -249,28 +276,30 @@ impl Pass {
         }
     }
 
-    /// The pipeline that draws into a target of `format`, blending over it
-    /// (`blend`) or not.
-    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> Option<ID3D12PipelineState> {
+    /// The pipeline that draws a layer of `kind` into a target of `format`.
+    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, kind: PassKind) -> Option<ID3D12PipelineState> {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, blend)) {
+        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, kind)) {
             return pipeline.clone();
         }
-        let pipeline = match self.make(device, format, blend) {
+        let pipeline = match self.make(device, format, kind) {
             Ok(pipeline) => Some(pipeline),
             Err(e) => {
-                tracing::warn!(error = %e, format = format.0, blend, "present planes: no pipeline to draw one, it is not shown");
+                tracing::warn!(error = %e, format = format.0, ?kind, "present planes: no pipeline to draw one, it is not shown");
                 None
             }
         };
-        made.push((format.0, blend, pipeline.clone()));
+        made.push((format.0, kind, pipeline.clone()));
         pipeline
     }
 
-    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, kind: PassKind) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
         let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        // The scene's and the interface's shader has nothing of the correction.
+        let entry = if kind == PassKind::Corrected { s!("correct_scene") } else { s!("texel") };
+        let ps = crate::host::compile(SOURCE, entry, s!("ps_5_1"))?;
+        let blend = kind == PassKind::Overlay;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -432,6 +461,62 @@ fn maps_interface(blend: bool, hud_layout: bool, native: Option<(u32, u32)>, siz
     blend && !hud_layout && native == Some((size[0], size[1]))
 }
 
+/// What a pipeline of the pass draws (vodka v0.9.0, 2026-12-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PassKind {
+    /// In place of what the target holds.
+    Scene,
+    /// Blended over it.
+    Overlay,
+    /// The scene with its yellow cast reduced (`crate::color_filter`).
+    Corrected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layer {
+    Scene,
+    Overlay,
+    /// The reduction, 0 to 1.
+    Corrected(f32),
+}
+
+impl Layer {
+    fn kind(self) -> PassKind {
+        match self {
+            Self::Scene => PassKind::Scene,
+            Self::Overlay => PassKind::Overlay,
+            Self::Corrected(_) => PassKind::Corrected,
+        }
+    }
+}
+
+/// Makes the correction's pipeline for targets of `format`, where the swap
+/// chain is made. False where the host refused it.
+pub(crate) fn warm_corrected(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
+    pass(&host.device).is_some_and(|pass| pass.pipeline(&host.device, format, PassKind::Corrected).is_some())
+}
+
+/// [`record`] of the scene with its yellow cast reduced by `strength` (0 to 1),
+/// texel for texel into a target of the picture's own size.
+// Eight parts, each its own thing, as `record`'s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_corrected(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    target: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    scene: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    strength: f32,
+) -> bool {
+    let Some(pass) = pass(&host.device) else { return false };
+    let Some(pipeline) = pass.pipeline(&host.device, format, PassKind::Corrected) else { return false };
+    let target = host.rtv(0, Some(target), None);
+    draw(pass, &host.device, list, &pipeline, target, size, scene, viewed, Layer::Corrected(strength), crate::hdr::hdr_active());
+    true
+}
+
 // Eight parts, each its own thing (2026-12-07, for the code checker).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
@@ -445,7 +530,27 @@ pub(crate) fn record(
     blend: bool,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
+    let layer = if blend { Layer::Overlay } else { Layer::Scene };
+    let Some(pipeline) = pass.pipeline(&host.device, format, layer.kind()) else { return false };
+    draw(pass, &host.device, list, &pipeline, host.rtv(0, Some(back), None), size, plane, viewed, layer, crate::hdr::hdr_active());
+    true
+}
+
+// Ten parts: the pass's own beside `record`'s, so that a test can draw with
+// one of another device.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    pass: &Pass,
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    pipeline: &ID3D12PipelineState,
+    target: D3D12_CPU_DESCRIPTOR_HANDLE,
+    size: [u32; 2],
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    layer: Layer,
+    hdr: bool,
+) {
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
     let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: viewed,
@@ -457,27 +562,34 @@ pub(crate) fn record(
     };
     let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
     let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
-    let target = host.rtv(0, Some(back), None);
     // SAFETY: an open list; a slot of our heap; live resources and objects
     // (the pass's own live as long as the process).
     unsafe {
-        host.device.CreateShaderResourceView(plane, Some(&view), cpu);
+        device.CreateShaderResourceView(plane, Some(&view), cpu);
         crate::shows::wrote(cpu, Some(plane), "as a pass's view of a plane");
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
-        list.SetPipelineState(&pipeline);
+        list.SetPipelineState(pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let hdr = crate::hdr::hdr_active();
-        let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
+        let blend = layer == Layer::Overlay;
+        let exposure_mul = if layer == Layer::Scene { exposure_ev().exp2() } else { 1.0f32 };
         let paper_white = crate::hdr::paper_white();
-        let flags: u32 = if hdr && blend {
+        let mut flags: u32 = if hdr && blend {
             2
         } else if hdr {
             1
         } else {
             0
         };
-        let window_viewport = aspect_viewport(size);
+        let mut reduction = 0.0f32;
+        if let Layer::Corrected(strength) = layer {
+            if matches!(viewed, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+                flags |= 4;
+            }
+            reduction = strength;
+        }
+        // (The corrected scene is a picture of ours, not the window.)
+        let window_viewport = if matches!(layer, Layer::Corrected(_)) { None } else { aspect_viewport(size) };
         let vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -491,7 +603,7 @@ pub(crate) fn record(
             let source = plane.GetDesc();
             bar_u_scale = interface_u_scale(size, [source.Width, u64::from(source.Height)]);
         }
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, bar_u_scale.to_bits()];
+        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, bar_u_scale.to_bits(), reduction.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         if !blend && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
@@ -502,8 +614,11 @@ pub(crate) fn record(
         list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
         list.DrawInstanced(3, 1, 0, 0);
     }
-    true
 }
+
+#[cfg(all(test, windows))]
+#[path = "planes/pixel_tests.rs"]
+mod pixel_tests;
 
 #[cfg(test)]
 mod tests {

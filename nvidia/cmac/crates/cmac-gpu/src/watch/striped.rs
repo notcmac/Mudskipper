@@ -743,20 +743,9 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
 }
 
 fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(usize, usize)> {
-    let mut pieces: Vec<(usize, usize)> = ranges
-        .iter()
-        .filter(|r| r.0 < r.1)
-        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
-        .collect();
     // Known views would fail the asking of every run they are in: left to
-    // `writes`, which guards them.
-    {
-        let before = pieces.len();
-        pieces.retain(|p| !known_view(p.0 * PAGE));
-        for _ in pieces.len()..before {
-            crate::vmcalls::spared();
-        }
-    }
+    // `writes`, which guards them (vodka v0.9.0 144e3aa, 2026-12-22).
+    let mut pieces = super::watchable_pages(ranges, |first| known_view(first * PAGE));
     if pieces.is_empty() || (!allow_singletons && pieces.len() < 2) {
         return Vec::new();
     }
@@ -1762,8 +1751,9 @@ pub(crate) fn locks_state() -> (bool, bool, String) {
     match SPANS.try_lock() {
         Ok(s) => {
             text += &format!(
-                "reads in place {} (first {:x?}), changes of mapping {:x?}, threads waiting {}",
+                "reads in place {} (+{} in threads' slots; first {:x?}), changes of mapping {:x?}, threads waiting {}",
                 s.reads.len(),
+                super::own_reads_count(),
                 s.reads.iter().take(6).collect::<Vec<_>>(),
                 s.changes.iter().take(6).collect::<Vec<_>>(),
                 s.waiting

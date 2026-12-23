@@ -186,7 +186,7 @@ impl<H> Slabs<H> {
 /// released, outside the lock: both can wait in the driver (from LarpCity
 /// (larpcity/larp, GPL-3.0) #6276 134918fa5 by Yahia Kemari, and vodka
 /// #1644). A reservation lost to another thread's heap rolls back.
-fn allocate<H: Clone>(
+fn allocate<H: Clone + Send + 'static>(
     slabs: &Mutex<Slabs<H>>,
     size: u64,
     kind: Kind,
@@ -218,7 +218,11 @@ fn allocate<H: Clone>(
         Book { counts, capacity, published: false }
     });
     drop(locked);
-    drop(gone);
+    // (A heap no copy lives in goes on the release thread, `crate::releases`: this may be a
+    // recording thread. vodka v0.9.0, c694c8a, `ownedslab.rs`; 2026-12-22, and as such below.)
+    if let Some(gone) = gone {
+        crate::releases::release_one(gone, HEAP);
+    }
     let mut book = reservation?;
     let heap = make(capacity)?;
     let mut locked = slabs.lock().unwrap_or_else(|e| e.into_inner());
@@ -227,8 +231,7 @@ fn allocate<H: Clone>(
         let full = bin.take_if(|n| n.next == n.book.capacity);
         drop(locked);
         drop(full);
-        // The heap made goes before its reservation.
-        drop(heap);
+        crate::releases::release_one(heap, capacity);
         return Some(hit);
     }
     counts.kept.fetch_add(capacity, Relaxed);
@@ -237,7 +240,9 @@ fn allocate<H: Clone>(
     let placed = fresh.place(bytes, now);
     let replaced = bin.replace(fresh);
     drop(locked);
-    drop(replaced);
+    if let Some(Now { heap, book, .. }) = replaced {
+        crate::releases::release_one(heap, book.capacity);
+    }
     placed
 }
 
@@ -339,15 +344,14 @@ impl<H> ReuseSlabs<H> {
 
     /// Lets go of the empty heaps `idle` names by when they emptied, after
     /// the lock; none if the lock is busy.
-    fn sweep(&self, idle: impl Fn(u64) -> bool) {
-        let Ok(mut heaps) = self.heaps.try_lock() else { return };
-        let gone: Vec<_> = heaps.extract_if(.., |h| h.empty_since.is_some_and(&idle)).collect();
-        drop(heaps);
-        drop(gone);
+    #[must_use = "the caller lets them go, with no lock held"]
+    fn sweep(&self, idle: impl Fn(u64) -> bool) -> Vec<ReuseHeap<H>> {
+        let Ok(mut heaps) = self.heaps.try_lock() else { return Vec::new() };
+        heaps.extract_if(.., |h| h.empty_since.is_some_and(&idle)).collect()
     }
 }
 
-impl<H: Clone> ReuseSlabs<H> {
+impl<H: Clone + Send + 'static> ReuseSlabs<H> {
     /// A slot of `size` bytes: in the fullest heap that holds it, else in a
     /// new heap of `capacity` (made outside the lock). With `can_zero`
     /// false (no zero source) only ranges never handed out are used.
@@ -388,7 +392,7 @@ impl<H: Clone> ReuseSlabs<H> {
         let mut heaps = self.heaps.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = place(&mut heaps) {
             drop(heaps);
-            drop(heap);
+            crate::releases::release_one(heap, capacity);
             return Some(hit);
         }
         counts.kept.fetch_add(capacity, Relaxed);
@@ -410,7 +414,7 @@ impl<H: Clone> ReuseSlabs<H> {
 
 /// A reused range and its heap. Moved into the buffer's slot tag once the
 /// buffer is made; a buffer not made gives it back at once.
-struct Slot<H: 'static> {
+struct Slot<H: Send + 'static> {
     slabs: &'static ReuseSlabs<H>,
     heap: H,
     heap_id: u64,
@@ -419,7 +423,7 @@ struct Slot<H: 'static> {
     needs_zero: bool,
 }
 
-impl<H> Drop for Slot<H> {
+impl<H: Send + 'static> Drop for Slot<H> {
     fn drop(&mut self) {
         let mut heaps = self.slabs.heaps.lock().unwrap_or_else(|e| e.into_inner());
         let Some(index) = heaps.iter().position(|h| h.id == self.heap_id) else { return };
@@ -432,7 +436,11 @@ impl<H> Drop for Slot<H> {
         let other = heaps.iter().any(|h| h.id != self.heap_id && h.live_bytes == 0);
         let gone = other.then(|| heaps.swap_remove(index));
         drop(heaps);
-        drop(gone);
+        // (On the thread that lands, or wherever a buffer not made drops its slot: the heap
+        // goes on the release thread, its share of the counts here.)
+        if let Some(gone) = gone {
+            crate::releases::release_one(gone.heap, gone.size);
+        }
         if !(self.slabs.over_budget)() {
             return;
         }
@@ -441,7 +449,9 @@ impl<H> Drop for Slot<H> {
         let mut heaps = self.slabs.heaps.lock().unwrap_or_else(|e| e.into_inner());
         let spare = heaps.iter().position(|h| h.live_bytes == 0).map(|i| heaps.swap_remove(i));
         drop(heaps);
-        drop(spare);
+        if let Some(spare) = spare {
+            crate::releases::release_one(spare.heap, spare.size);
+        }
     }
 }
 
@@ -450,7 +460,7 @@ const SLOT_TAG_GUID: GUID = GUID::from_u128(0x5a91_6b22_1939_4f86_a8da_561b_e265
 /// A COM object holding a [`Slot`], kept as private data of the buffer in
 /// it: the buffer's final release releases it, and its slot is retired.
 #[repr(C)]
-struct SlotTag<H: 'static> {
+struct SlotTag<H: Send + 'static> {
     methods: &'static IUnknown_Vtbl,
     refs: AtomicU32,
     slot: Slot<H>,
@@ -547,17 +557,18 @@ pub(crate) fn stats() -> (u64, u64) {
     (COUNTS.live.load(Relaxed), COUNTS.kept.load(Relaxed))
 }
 
-/// Idle bump heaps placed in no more, unless a copy in them lives.
-fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) {
-    let Ok(mut locked) = slabs.try_lock() else { return };
+/// Idle bump heaps placed in no more, unless a copy in them lives: for the
+/// caller to let go, with no lock held.
+#[must_use = "the caller lets them go, with no lock held"]
+fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) -> Vec<Now<H>> {
     let mut gone = Vec::new();
+    let Ok(mut locked) = slabs.try_lock() else { return gone };
     for bin in &mut locked.bins {
         if let Some(now) = bin.take_if(|n| Arc::strong_count(&n.book) == 1 && idle(n.last_used)) {
             gone.push(now);
         }
     }
-    drop(locked);
-    drop(gone);
+    gone
 }
 
 /// Once a second (`crate::host` sweep): at or over the card's target, empty
@@ -575,11 +586,14 @@ pub(crate) fn sweep() {
         return;
     };
     let idle = |stamp| crate::host::long_ago(stamp, ms, frames);
-    if reuse_enabled() {
-        REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
+    // (The heaps on the release thread, and not here, where the title submits: vodka v0.9.0,
+    // c694c8a, `ownedslab.rs`; 2026-12-22. Their share of the counts is given back at once.)
+    let gone: Vec<(ID3D12Heap, u64)> = if reuse_enabled() {
+        REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp)).into_iter().map(|h| (h.heap, h.size)).collect()
     } else {
-        trim_idle(&SLABS, idle);
-    }
+        trim_idle(&SLABS, idle).into_iter().map(|n| (n.heap, n.book.capacity)).collect()
+    };
+    crate::releases::release_each(gone, |g| g.1);
 }
 
 /// `CMAC_COPY_SLAB_REUSE`: freed slots are handed out again, cleared (on;
@@ -659,7 +673,10 @@ fn make(capacity: u64) -> Option<ID3D12Heap> {
     };
     let mut heap: Option<ID3D12Heap> = None;
     // SAFETY: plain creation.
-    let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
+    let made = {
+        let _making = crate::releases::making();
+        unsafe { host.device.CreateHeap(&desc, &mut heap) }
+    };
     let Some(heap) = made.as_ref().ok().and(heap) else {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
@@ -695,7 +712,7 @@ mod tests {
         Mutex::new(Slabs::new(counts()))
     }
 
-    fn place<H: Clone>(s: &Mutex<Slabs<H>>, size: u64, make: impl FnOnce() -> Option<H>) -> Option<(H, u64, Placed)> {
+    fn place<H: Clone + Send + 'static>(s: &Mutex<Slabs<H>>, size: u64, make: impl FnOnce() -> Option<H>) -> Option<(H, u64, Placed)> {
         allocate(s, size, Kind::Legacy, 0, |_| true, |_| make())
     }
 
@@ -728,7 +745,7 @@ mod tests {
         drop((a, b));
         assert_eq!(c.live.load(Relaxed), 0);
         assert_eq!(c.kept.load(Relaxed), HEAP);
-        trim_idle(&s, |_| true);
+        drop(trim_idle(&s, |_| true));
         assert_eq!((c.kept.load(Relaxed), c.reserved.load(Relaxed)), (0, 0));
     }
 
@@ -795,12 +812,12 @@ mod tests {
         assert_eq!(slabs.counts.live.load(Relaxed), 0);
         let all = slot(slabs, 4 * ALIGN);
         assert_eq!((all.heap_id, all.offset, all.needs_zero), (id, 0, true));
-        slabs.sweep(|_| true);
+        drop(slabs.sweep(|_| true));
         assert_eq!(slabs.counts.kept.load(Relaxed), 4 * ALIGN);
         drop(all);
-        slabs.sweep(|_| false);
+        drop(slabs.sweep(|_| false));
         assert_eq!(slabs.counts.kept.load(Relaxed), 4 * ALIGN);
-        slabs.sweep(|_| true);
+        drop(slabs.sweep(|_| true));
         assert_eq!(slabs.counts.reserved.load(Relaxed), 0);
     }
 

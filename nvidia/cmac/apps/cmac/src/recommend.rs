@@ -29,7 +29,7 @@ fn settings_file(exe: Option<&Path>) -> Result<PathBuf> {
         Some(exe) => exe.parent().map(Path::to_owned),
         None => cfg.game_dir.clone(),
     };
-    if let Some(manifest) = dir.and_then(|d| std::fs::read_to_string(d.join("MicrosoftGame.config")).ok()) {
+    if let Some(manifest) = dir.and_then(|d| cmac_hle::runtime::manifest(&d)) {
         let title = cmac_hle::runtime::Title::from_manifest(&manifest);
         return Ok(cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini"));
     }

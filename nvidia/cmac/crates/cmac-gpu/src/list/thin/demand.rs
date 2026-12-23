@@ -3,8 +3,13 @@
 //! and the submission drain. The previous trial started long future work
 //! before smaller lists. Here only an actual submission can change FIFO.
 //! No thread handle, priority change from another thread or spin wait.
+//! 2026-12-22: and, with no submission waiting, a much longer recording can go
+//! before the oldest once in two turns ([`pick_early`], vodka v0.9.0's rule,
+//! efb4938, a43e795, 55f4323; the trial above had neither of its bounds). The
+//! priority changes from another thread are in [`super::boost`].
 
 use super::{Arc, Recording, early};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -31,10 +36,12 @@ pub(super) fn enabled() -> bool {
 // holding the recording lock. The old chunk counts still publish progress.
 pub(super) fn work(recording: &Recording) -> u64 {
     let words = recording.pending_words.load(Relaxed);
+    // (With those chained behind it in its list, 2026-12-22: `super::carriers`.)
+    let chained = recording.carry.chain_words();
     if words != 0 {
-        return words;
+        return words + chained;
     }
-    recording.handed.load(Acquire).saturating_sub(recording.translated.load(Acquire))
+    recording.handed.load(Acquire).saturating_sub(recording.translated.load(Acquire)) + chained
 }
 
 // All counters are owned by READY. Keep a FIFO turn among required
@@ -45,17 +52,29 @@ pub(super) struct Stats {
     pub(super) handoffs: u64,
     pub(super) wakes: u64,
     by_size: u8,
+    /// 2026-12-22: how long recordings begin early ([`pick_early`]), and how
+    /// many did.
+    early: Early,
+    pub(super) early_picks: u64,
+}
+
+/// Shared by all translators, so that also picks beside each other take turns.
+#[derive(Clone, Copy, PartialEq)]
+enum Early {
+    Off,
+    Scan,
+    Front,
 }
 
 impl Stats {
     pub(super) const fn new() -> Self {
-        Self { picks: 0, handoffs: 0, wakes: 0, by_size: 0 }
+        Self { picks: 0, handoffs: 0, wakes: 0, by_size: 0, early: Early::Off, early_picks: 0 }
     }
 }
 
 /// 2026-12-16: the worker reads atomics only while holding READY. The
 /// oldest equal-size entry wins. Never acquire a recording lock here.
-fn required(ready: &mut early::Ready, by_size: bool) -> Option<Arc<Recording>> {
+pub(super) fn required(ready: &mut early::Ready, by_size: bool) -> Option<Arc<Recording>> {
     let size = by_size && ready.demand.by_size < 8;
     let mut best = None;
     for (i, r) in ready.queue.iter().enumerate() {
@@ -84,7 +103,60 @@ pub(super) fn pick(ready: &mut early::Ready, submitting: bool, by_size: bool) ->
         return Some(r);
     }
     ready.demand.by_size = 0;
-    ready.queue.pop_front()
+    if submitting || !by_size || ready.demand.early == Early::Off {
+        return ready.queue.pop_front();
+    }
+    pick_early(ready)
+}
+
+/// `CMAC_THIN_EARLY_LARGE` (on unless `0`; vodka's `LARP_THIN_EARLY_LARGE`;
+/// with `CMAC_REV9`'s `demand` and `CMAC_THIN_LARGEST=1`, as the launcher's
+/// Play has them): [`pick_early`]. Whether it is on. Off with
+/// `CMAC_THIN_SCHEDULER=cmac` ([`super::send::rules`]): the oldest first, as
+/// test build 2 had it in this order.
+pub(super) fn start_early(by_size: bool) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = enabled()
+        && by_size
+        && super::send::vodka()
+        && crate::perf_flags::env_bool(&ON, "CMAC_THIN_EARLY_LARGE", "a much longer list is begun before the oldest");
+    if on {
+        super::held(&super::READY).demand.early = Early::Scan;
+    }
+    on
+}
+
+/// With no submission waiting: the longest of the first eight recordings that
+/// has at least 1536 words left and twice the oldest one's, so that it is not
+/// what a submission is left waiting for at its end; else the oldest. The
+/// oldest has the turn after each such pick, whoever takes it, and nothing goes
+/// before one that is waited for. From vodka v0.9.0's `ReadyQueue::pick`
+/// (skuza-oss/vodka, GPL-3.0-or-later, efb4938; Anon0ne's #3164). Reads
+/// counters only: [`super::READY`] is held.
+fn pick_early(ready: &mut early::Ready) -> Option<Arc<Recording>> {
+    if ready.demand.early == Early::Front || ready.queue.len() < 2 {
+        ready.demand.early = Early::Scan;
+        return ready.queue.pop_front();
+    }
+    let (mut best, mut front, mut largest) = (0, 0, 0);
+    for (i, r) in ready.queue.iter().take(8).enumerate() {
+        if r.required.load(Acquire) || r.waiters.load(Acquire) != 0 {
+            return ready.queue.pop_front();
+        }
+        let words = r.pending_words.load(Relaxed);
+        if i == 0 {
+            front = words;
+        } else if words >= 1536 && words / 2 >= front && words > largest && !r.abandoned.load(Acquire) {
+            best = i;
+            largest = words;
+        }
+    }
+    if best == 0 {
+        return ready.queue.pop_front();
+    }
+    ready.demand.early = Early::Front;
+    ready.demand.early_picks += 1;
+    ready.queue.remove(best)
 }
 
 /// At a committed chunk boundary, exchange a worker's unfinished background
@@ -198,6 +270,60 @@ mod tests {
         assert_eq!(work(&r), 7);
         r.pending_words.store(1024, Relaxed);
         assert_eq!(work(&r), 1024);
+    }
+
+    fn backlog(jobs: impl IntoIterator<Item = u64>) -> early::Ready {
+        let mut ready = early::Ready::new();
+        ready.demand.early = Early::Scan;
+        ready.queue.extend(jobs.into_iter().enumerate().map(|(i, words)| job(i as u32, false, words)));
+        ready
+    }
+
+    // From vodka v0.9.0's `early_large_needs_both_the_word_threshold_and_double_the_front`.
+    #[test]
+    fn a_long_recording_goes_first_only_past_the_threshold_and_twice_the_oldest() {
+        for (front, words, first) in [(1, 1535, 0), (768, 1536, 1), (900, 1799, 0), (900, 1800, 1)] {
+            let mut ready = backlog([front, words]);
+            assert_eq!(pick(&mut ready, false, true).unwrap().kind, first, "{front} and {words} words");
+            assert_eq!(ready.demand.early_picks, u64::from(first));
+        }
+    }
+
+    // From vodka v0.9.0's `early_large_scans_eight_breaks_ties_by_age_and_alternates_with_fifo`.
+    #[test]
+    fn early_picks_look_at_eight_keep_ties_in_order_and_take_turns_with_the_oldest() {
+        let mut ready = backlog([100, 100, 100, 2000, 2000, 100, 100, 2500, 8000]);
+        // The eighth wins over earlier ones. The ninth must wait for the
+        // oldest, and the two alike each wait their turn.
+        for i in [7, 0, 8, 1, 3, 2, 4, 5, 6] {
+            assert_eq!(pick(&mut ready, false, true).unwrap().kind, i);
+        }
+        assert!(ready.queue.is_empty());
+    }
+
+    // From vodka v0.9.0's `early_large_preserves_fifo_when_disabled_and_never_bypasses_demand`.
+    #[test]
+    fn early_picks_stay_away_from_submissions_waiters_and_the_switch_off() {
+        for (early, by_size, submitting) in
+            [(Early::Off, true, false), (Early::Scan, false, false), (Early::Scan, true, true)]
+        {
+            let mut ready = backlog([100, 2000, 8000]);
+            ready.demand.early = early;
+            for kind in 0..3 {
+                assert_eq!(pick(&mut ready, submitting, by_size).unwrap().kind, kind);
+            }
+        }
+        for waits in [false, true] {
+            let mut ready = backlog([100, 8000, 1]);
+            ready.queue[2].required.store(!waits, Release);
+            ready.queue[2].waiters.store(u32::from(waits), Release);
+            assert_eq!(pick(&mut ready, false, true).unwrap().kind, 0);
+        }
+        let mut ready = backlog([100, 8000, 1]);
+        ready.queue[1].abandoned.store(true, Release);
+        ready.queue[2].required.store(true, Release);
+        assert_eq!(pick(&mut ready, true, true).unwrap().kind, 2);
+        assert_eq!(pick(&mut ready, false, true).unwrap().kind, 0);
     }
 
     // 2026-12-16: stale completions and abandoned jobs do not attract

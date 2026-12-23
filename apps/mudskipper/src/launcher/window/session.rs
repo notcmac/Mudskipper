@@ -22,6 +22,9 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+/// What the card says under its figures, and the sessions' history (2026-12-22).
+pub(super) mod recap;
+
 /// What the card shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Session {
@@ -54,6 +57,57 @@ pub(super) struct Peak {
 
 static PEAK: Mutex<Option<Peak>> = Mutex::new(None);
 
+/// How a run's output says which of Home's three choices of the picture it was played with
+/// (2026-12-23, `profiles::look_word`; the launcher's own line, above the engine's).
+pub(super) const PICTURE: &str = "picture        ";
+
+/// Fewer drawn frames a second than this, with the graphics card the limit: the next faster
+/// choice is offered. This many or more, and the slowest 5% at [`ROOM_LOW`]: the next better one.
+const TOO_SLOW: f64 = 40.0;
+const ROOM: f64 = 75.0;
+const ROOM_LOW: f64 = 50.0;
+
+/// The last session with one of Home's choices ([`super::profiles::LOOKS`]): how fast it ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Played {
+    pub(super) look: usize,
+    /// Drawn frames a second, never the ones frame generation adds.
+    pub(super) average: f64,
+    pub(super) low: Option<f64>,
+    /// The graphics card was the limit most of the time.
+    pub(super) card: bool,
+}
+
+impl Played {
+    /// The choice to offer while `now` is in use: a step faster, a step better, or none. None
+    /// either where it was played with another one: how this one runs is not known then.
+    pub(super) fn offer(self, now: usize) -> Option<usize> {
+        if self.look != now {
+            return None;
+        }
+        let room = self.average >= ROOM && self.low.is_some_and(|low| low >= ROOM_LOW);
+        match now {
+            1.. if self.card && self.average < TOO_SLOW => Some(now - 1),
+            _ if room && now + 1 < super::profiles::LOOKS.len() => Some(now + 1),
+            _ => None,
+        }
+    }
+}
+
+static PLAYED: Mutex<Option<Played>> = Mutex::new(None);
+
+/// [`Played`] as last read; `None` where its output does not say what was chosen.
+pub(super) fn played() -> Option<Played> {
+    *PLAYED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`Played`] of a run's output `log` with its session `s`.
+fn played_of(log: &str, s: &Session, card: bool) -> Option<Played> {
+    // (The launcher's lines come first.)
+    let word = log.lines().take(20).find_map(|line| line.strip_prefix(PICTURE))?;
+    Some(Played { look: super::profiles::look_named(word.trim())?, average: s.average, low: s.low, card })
+}
+
 /// The last run's peak memory as last read; `None` where it said none.
 pub(super) fn peak() -> Option<Peak> {
     *PEAK.lock().unwrap_or_else(|e| e.into_inner())
@@ -84,6 +138,10 @@ pub(super) fn look(window: HWND) {
         let text = newest_play(&home.join("logs"))
             .and_then(|path| Some((String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned(), began_of(&path)?)));
         let found = text.as_ref().and_then(|(text, began)| of_log(text, began));
+        // (How it went and what held it back, 2026-12-22: `recap`.)
+        recap::note(&home, text.as_ref().map(|(text, _)| text.as_str()), found.as_ref());
+        *PLAYED.lock().unwrap_or_else(|e| e.into_inner()) =
+            text.as_ref().zip(found.as_ref()).and_then(|((text, _), s)| played_of(text, s, recap::card_was_the_limit()));
         *PEAK.lock().unwrap_or_else(|e| e.into_inner()) = text.as_ref().and_then(|(text, _)| peak_of(text));
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
         // SAFETY: a message to our window (gone: not delivered).
@@ -280,6 +338,29 @@ mod tests {
         assert_eq!(of_log(&menus, "x"), None);
         assert!(is_play(51.0, 7839.0) && !is_play(217.8, 627.0) && !is_play(350.0, 5000.0) && !is_play(0.0, 5000.0));
         assert_eq!(stamp_seconds("2026-12-19T16:12:15.25Z x").map(|s| s.fract()), Some(0.25));
+    }
+
+    /// What a play offers (2026-12-23): a faster choice only where the card held it under 40, a
+    /// better one only with room to spare, never past either end, and nothing where another
+    /// choice, or settings of one's own, were played.
+    #[test]
+    fn a_play_offers_a_step_faster_or_better() {
+        let played = |look, average, low, card| Played { look, average, low, card };
+        for look in 0..3 {
+            let slow = played(look, 27.0, Some(18.0), true);
+            assert_eq!(slow.offer(look), look.checked_sub(1), "{look}");
+            assert_eq!(played(look, 27.0, Some(18.0), false).offer(look), None, "not the card: less picture would not help");
+            assert_eq!(played(look, 50.2, Some(29.5), true).offer(look), None, "good enough");
+            assert_eq!(played(look, 90.0, Some(60.0), false).offer(look), (look < 2).then_some(look + 1), "{look}");
+            assert_eq!(played(look, 90.0, Some(35.0), false).offer(look), None, "it drops too far");
+            assert_eq!(played(look, 90.0, None, false).offer(look), None, "too short to say");
+            assert_eq!(slow.offer((look + 1) % 3), None, "played with another one");
+        }
+        let s = Session { began: "x".into(), seconds: 900, average: 27.0, shown: None, low: Some(18.0) };
+        let log = |word: &str| format!("Detected: a card\nengine         CMAC\n{PICTURE}{word}\ncmac switch    A=1\n");
+        assert_eq!(played_of(&log("balanced"), &s, true), Some(played(1, 27.0, Some(18.0), true)));
+        assert_eq!(played_of(&log("cmac"), &s, false).map(|p| p.look), Some(2));
+        assert_eq!((played_of(&log("own"), &s, true), played_of("Detected: a card\n", &s, true)), (None, None));
     }
 
     #[test]

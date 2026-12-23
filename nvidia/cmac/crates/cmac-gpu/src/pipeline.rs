@@ -340,7 +340,7 @@ pub(crate) fn warmup_shed_active() -> bool {
 /// `shader_cache.rs` is itself part of the cache's key: a function added
 /// there would translate every program again (2026-12-10).
 fn shader_cache_on_disk() -> bool {
-    let (hits, misses) = crate::shader_cache::counts();
+    let (hits, misses) = crate::lmb081::counts();
     hits + misses > 0
 }
 
@@ -427,7 +427,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 /// `full` was computed from these bytes, not from a pipeline's short recorded name.
 fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<Shader> {
     let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
-    shaders
+    let shader = shaders
         .get_or_insert_with(HashMap::new)
         .entry(*full.as_bytes())
         .or_insert_with(|| {
@@ -454,7 +454,11 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
             })
         })
-        .clone()
+        .clone();
+    drop(shaders);
+    // (Beer RR alone: one of its five programs gets its raw sibling made, 2026-12-22.)
+    raw::seen(&shader);
+    shader
 }
 
 /// A translated shader and the console resources its code reads.
@@ -479,6 +483,10 @@ pub(crate) struct Translated {
     /// (`crate::vodka077::More`, `CMAC_SHADER_TRANSLATOR=vodka077`): none for every translation of
     /// this tree's translator.
     pub(crate) vodka: Option<Arc<crate::vodka077::More>>,
+    /// 2026-12-22. What LMB v0.8.1's translator says of the stage beyond `host`
+    /// (`crate::lmb081::More`, `CMAC_SHADER_TRANSLATOR=lmb081`): none for every translation of
+    /// the other two.
+    pub(crate) lmb: Option<Arc<crate::lmb081::More>>,
     /// Its host code (DXIL), taken out of `host.dxil` when the translation
     /// is kept ([`Translated::store_dxil`]): let go after the start's
     /// pipelines are made ([`shed_dxil`]) and read back from the shader
@@ -535,9 +543,9 @@ impl Shader {
             return None;
         };
         let reloaded = if quad {
-            crate::shader_cache::host_shader_quad_masked(&container)
+            crate::lmb081::host_shader_quad_masked(&container)
         } else {
-            crate::shader_cache::host_shader(&container)
+            crate::lmb081::host_shader(&container)
         };
         match reloaded {
             Ok(host) => Some(Arc::from(host.dxil)),
@@ -574,6 +582,30 @@ impl Shader {
         KEPT[2].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         KEPT[3].fetch_sub(len, std::sync::atomic::Ordering::Relaxed);
         Some(len)
+    }
+
+    /// The stage of a raw sibling (`raw`, 2026-12-22): `stock`'s program under its name, with `variant` for its
+    /// translation, whose code is kept for good (a shader without a container lets nothing go).
+    fn raw_sibling(stock: &Shader, mut variant: Translated) -> Arc<Shader> {
+        // Never released, as the shared shaders: its translation can be published.
+        static KEPT_FOR_GOOD: Mutex<Vec<Arc<Shader>>> = Mutex::new(Vec::new());
+        variant.store_dxil();
+        let shader = Arc::new(Shader {
+            stage: stock.stage,
+            hash: stock.hash.clone(),
+            container_len: 0,
+            #[cfg(feature = "diagnostics")]
+            entry_name: stock.entry_name.clone(),
+            container: Mutex::new(None),
+            persisted: std::sync::atomic::AtomicBool::new(false),
+            translated: OnceLock::from(Some(variant)),
+            translation: Published::new(hot_flags_cache()),
+            unreplaced: OnceLock::new(),
+            quad: OnceLock::new(),
+            cull: stock.cull,
+        });
+        KEPT_FOR_GOOD.lock().unwrap_or_else(|e| e.into_inner()).push(shader.clone());
+        shader
     }
 
     #[cfg(test)]
@@ -1034,6 +1066,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         threads: None,
         replaced: false,
         vodka: None,
+        lmb: None,
         dxil: Mutex::new(Some(dxil)),
     }));
     Some(Arc::new(Shader {
@@ -1089,20 +1122,27 @@ fn catch_translation<T>(
 /// The translation of `container`, or with `quad_masked` its quad mask variant
 /// (`cmac_shader::emit::translate_quad_masked`).
 fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
+    translation_of(container, |container| {
+        if quad_masked { crate::lmb081::host_shader_quad_masked(container) } else { crate::lmb081::host_shader(container) }
+    })
+}
+
+/// The translation of `container` that `host_shader` makes of it, with what the console programs in it say
+/// (`raw`'s siblings beside [`translate`], 2026-12-22).
+fn translation_of(
+    container: &[u8],
+    host_shader: impl FnOnce(&[u8]) -> Result<cmac_shader::emit::HostShader, String>,
+) -> Result<Translated, String> {
     use cmac_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
+    crate::lmb081::say();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
         Some(part) => cmac_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = if quad_masked {
-        crate::shader_cache::host_shader_quad_masked(container)?
-    } else {
-        crate::shader_cache::host_shader(container)?
-    };
-    Ok(native_half(host, programs))
+    Ok(native_half(host_shader(container)?, programs))
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
@@ -1127,8 +1167,10 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
         .unwrap_or_default();
     // (2026-12-18: by the host code while the record still has it, `crate::vodka077::more_of`.)
     let vodka = crate::vodka077::more_of(&host.dxil);
+    // (2026-12-22: and this by the record, `crate::lmb081::more_of`.)
+    let lmb = crate::lmb081::more_of(&host);
     // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, vodka, dxil: Mutex::new(None) }
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, vodka, lmb, dxil: Mutex::new(None) }
 }
 
 /// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
@@ -1445,6 +1487,15 @@ fn hot_flags_follow_the_runtime_switch_and_preserve_terminal_results() {
     }
 }
 
+/// Whether `this` is one of the title's passes whose dispatches show Beer RR
+/// a water or glass surface. From larp-more-better v0.8.1 (82a3657,
+/// GPL-3.0-or-later), 2026-12-22.
+pub(crate) fn captures_rr_surfaces(this: This) -> bool {
+    !this.is_null() && pipeline(this).shaders.first()
+        .and_then(|shader| u64::from_str_radix(&shader.hash, 16).ok())
+        .is_some_and(crate::rrraw::guides::surfaces::captures)
+}
+
 pub(crate) fn is_skipped(this: This) -> bool {
     !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
 }
@@ -1757,6 +1808,11 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+/// The folder the pipelines are kept in (`cache\pipelines`), where the run has one.
+pub(crate) fn blobs_dir() -> Option<&'static std::path::Path> {
+    blobs::dir().map(std::path::PathBuf::as_path)
+}
+mod canon;
 mod guard;
 // A fault of the driver's compiler in a creation, caught (`CMAC_COMPILER_SEH`; from larp-amd
 // fdfe2bd, 2026-12-10).
@@ -1775,11 +1831,18 @@ mod make;
 mod play_compile;
 pub(crate) use make::frame_presented;
 pub(crate) use make::{bulk_building, draws_without_pipeline, preparing};
+// Before the world shows, and the memory guard's kept-back pipelines (`crate::drivercache`, 2026-12-22).
+pub(crate) use make::{before_world, entered_world, memory_freed, memory_wanted};
 mod manifest;
 // A kept pipeline set once on a list of ours before play (`CMAC_PSO_PREBIND`; from vodka v0.7.7,
 // 2026-12-18).
 mod firstbind;
 mod prebind;
+// Compute programs' inline table views (`CMAC_INLINE_COMPUTE_V2`, from vodka v0.9.0, 2026-12-22).
+mod inline_v1;
+pub(crate) mod inline_v2;
+// Beer RR's sibling pipelines (larp-more-better v0.8.1, 2026-12-22).
+pub(crate) mod raw;
 pub(crate) mod samplers;
 
 /// A real bind's `SetPipelineState` took `time` (`crate::draw`, timed only
@@ -1818,6 +1881,17 @@ pub use make::configure_preload_threads;
 // 2026-12-15: same verified preparation exit for both launch paths.
 pub use make::finish_preload;
 
+/// 2026-12-22. What the warm manifest's identity follows from before the host's
+/// device is made (`manifest::inputs_now`), its first sixteen bytes as two
+/// numbers: the launcher's question before a preload pass
+/// (`CMAC_PRELOAD_STAGE=inputs`). Asked before [`prepare_shader_device`], once
+/// the caches' folders and the shader replacements are known.
+pub fn preload_inputs() -> Option<(u64, u64)> {
+    let hash = manifest::inputs_now()?;
+    let half = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| hash[at + i]));
+    Some((half(0), half(8)))
+}
+
 // 2026-12-17. Use the actual Play device, descriptor limits, and translation
 // cache in the windowless preparation process. Do not warm a guessed device.
 pub fn prepare_shader_device() -> bool {
@@ -1831,15 +1905,15 @@ pub fn prepare_shader_device() -> bool {
 /// 2026-12-17. Keep the existing panic boundary for corrupt source files.
 /// A successful scan warms translations only. Real PSOs come from recipes.
 pub fn prepare_shader(bytes: &[u8]) -> bool {
-    catch_translation("offline", "shader", false, || crate::shader_cache::host_shader(bytes)).is_ok()
+    catch_translation("offline", "shader", false, || crate::lmb081::host_shader(bytes)).is_ok()
 }
 
 /// The same hit and miss counters that Play uses, for the launcher's ETA.
 pub fn preparation_translations() -> (u64, u64) {
-    crate::shader_cache::counts()
+    crate::lmb081::counts()
 }
 
-pub use make::{preparation_progress, preparation_workers};
+pub use make::{preparation_pool, preparation_progress, preparation_translating, preparation_workers};
 
 /// Keeps compiled host pipelines, and the list of the pipelines the title
 /// creates, in `dir` (a folder of the cache) across runs.
@@ -1914,6 +1988,11 @@ pub fn compile_slots(max: usize) -> usize {
 /// (`make::render_phases_hooked`).
 pub fn render_phases_hooked() {
     make::render_phases_hooked();
+}
+
+/// Whether that detour is placed: the fence before the world, which Beer RR (`crate::rrraw`) goes by.
+pub fn render_phases_are_hooked() -> bool {
+    make::render_phases_are_hooked()
 }
 
 /// Before the host device is made (`blobs::prepare_host`).
@@ -2251,6 +2330,7 @@ mod key_and_container_tests {
             threads: None,
             replaced: false,
             vodka: None,
+            lmb: None,
             dxil: Mutex::new(None),
         };
         t.store_dxil();

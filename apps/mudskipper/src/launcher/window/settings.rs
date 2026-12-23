@@ -34,6 +34,8 @@ use super::values;
 
 /// Every setting: its group, values, defaults and search words.
 pub(super) mod catalog;
+/// The output sizes by shape, and their place on this screen.
+mod output_sizes;
 /// Settings > Launcher: the window's place kept, the desktop shortcut.
 pub(super) mod window_place;
 
@@ -97,7 +99,7 @@ fn groups_of(tab: Tab) -> &'static [Group] {
     match tab {
         Tab::Graphics => &[Group::Upscaling, Group::Display, Group::Quality],
         Tab::Controller => &[Group::Controller],
-        Tab::Performance => &[Group::Advanced],
+        Tab::Performance => &[Group::Advanced, Group::NewWork],
         Tab::Tools => &[Group::Launcher],
         Tab::Console => &[],
     }
@@ -175,6 +177,10 @@ pub(super) fn page_act(a: Action) -> bool {
             l.menu = !l.menu;
             true
         }
+        Action::Shape(n) => {
+            output_sizes::show(n);
+            true
+        }
         _ => {
             l.menu = false;
             false
@@ -227,7 +233,7 @@ pub(super) fn keys(window: HWND, w: WPARAM) -> bool {
 
 /// Launcher behaviours kept outside the choices ([`set_mine`]).
 pub(super) fn outside(m: Mine) -> bool {
-    matches!(m, Mine::Minimise | Mine::Remember | Mine::Skin)
+    matches!(m, Mine::Minimise | Mine::Remember | Mine::Skin | Mine::Size | Mine::Colour)
 }
 
 /// Sets one of the launcher's own behaviours.
@@ -248,7 +254,20 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
             }
             profiles::MINIMISE.store(n > 0, Ordering::Release);
         }
-        Mine::Mode | Mine::Lazy | Mine::Shortcut => {}
+        // (The window takes the size after the change: `window::fit_size`.)
+        Mine::Size => {
+            let percent = super::super::comfort::SIZES.get(n).copied().unwrap_or(0);
+            window_place::keep_size(percent)?;
+            super::choose_size(percent);
+        }
+        // (Its button asks for the colour, `profiles::colour_asked`; here
+        // only Reset: the theme's own accent again.)
+        Mine::Colour => {
+            if n == 0 {
+                super::skin::choose_own(None);
+            }
+        }
+        Mine::Mode | Mine::Lazy | Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::PackSave | Mine::PackUse | Mine::BeerRr => {}
     }
     Ok(())
 }
@@ -258,19 +277,58 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
 /// saves choice and what else the Extra settings hold kept.
 pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()> {
     let cmac = true;
-    let d = catalog::defaults(c);
+    let mut d = catalog::defaults(c);
     let all = catalog::entries(c, cmac);
     if group.is_none() {
         *c = d.clone();
     }
+    // (LARP More Better's one click and presets first, 2026-12-22: what they bring
+    // back is then set to its default as well.)
+    let resets = |id: Id| all.iter().any(|e| e.id == id && group.is_none_or(|g| e.group == g));
+    if resets(Id::Mine(Mine::BeerRr)) {
+        super::super::more_better::beer(c, false);
+    }
+    if resets(Id::Row(What::MediumGraphics)) {
+        super::super::more_better::leave(c);
+    }
     for e in all.iter().filter(|e| group.is_none_or(|g| e.group == g)) {
         match e.id {
             Id::Mine(m) if outside(m) => set_mine(m, 0)?,
-            id if catalog::has_value(id) => catalog::set(id, catalog::default_of(id, &d), c),
+            // (Its rows go to their own defaults, which are what it sets: 2026-12-23.)
+            Id::Mine(Mine::BeerRr) => {}
+            id if catalog::has_value(id) => {
+                catalog::set(id, catalog::default_of(id, &d), c);
+                // (What a row rests at goes by the four group rows, which stand first in `entries`, 2026-12-22.)
+                d.extra.clone_from(&c.extra);
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Where the search goes besides the settings (2026-12-22; vodka v0.9.0's
+/// search over everything the launcher can do, written anew over
+/// `comfort::find`): the other pages, the console, and the profile menu's
+/// New, Import and Export. Each with its name, its picture and what a press
+/// on it is.
+fn places() -> Vec<(&'static str, Icon, Hit)> {
+    let mut all: Vec<(&'static str, Icon, Hit)> =
+        Page::TABS.into_iter().filter(|page| *page != Page::Settings).map(|page| (t(page.name()), super::shell::icon_of(page), Hit::Own(Own::Nav(page)))).collect();
+    all.push((t(Page::Info.name()), Icon::Info, Hit::Own(Own::Nav(Page::Info))));
+    all.push((t("launcher.heading.diagnostics"), Icon::Terminal, Hit::Own(Own::SubTab(Tab::Console))));
+    for (name, action) in [("launcher.hub.create", Action::Create), ("look.share.import.label", Action::Import), ("look.share.export.label", Action::Export)] {
+        all.push((t(name), Icon::Page, Hit::Own(own(action))));
+    }
+    all
+}
+
+/// Those of [`places`] that fit what is typed, the nearest first; six at
+/// the most.
+fn places_found(query: &str) -> Vec<(&'static str, Icon, Hit)> {
+    let all = places();
+    let names: Vec<&str> = all.iter().map(|(name, ..)| *name).collect();
+    super::super::comfort::find(query, &names).into_iter().take(6).map(|n| all[n]).collect()
 }
 
 /// Whether `id` differs from its default `d`.
@@ -347,6 +405,27 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + 6 + drop;
     let mut any = false;
+    // The search goes to the launcher's other pages and the profile's
+    // actions too (2026-12-22): they stand first, each a button.
+    let places = if terms.is_empty() { Vec::new() } else { places_found(&query) };
+    if !places.is_empty() {
+        any = true;
+        at += 4 + ui.section(x + 8, at + 2, w - 16, t("launcher.search.goto"));
+        let mut bx = x + 8;
+        for (name, icon, hit) in places {
+            let button = Button::secondary(name).icon(icon);
+            let bw = ui.button_w(&button);
+            if bx > x + 8 && bx + bw > x + w - 8 {
+                bx = x + 8;
+                at += BUTTON_H + 8;
+            }
+            if ui.visible(at, BUTTON_H) {
+                ui.button([bx, at, bw, BUTTON_H], &button, hit);
+            }
+            bx += bw + 8;
+        }
+        at += BUTTON_H + 16;
+    }
     for group in Group::ALL {
         let members: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(_, e)| e.group == group).collect();
         if members.is_empty() {
@@ -375,7 +454,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         }
         let body = at;
         if group == Group::Experimental && !filtering {
-            at += note(ui, [x + 8, at + 4, w - 16], "Untested settings of the game itself: some may look wrong or stop the game. Each is handed to the in-game menu (F1), where it can be changed back.");
+            at += note(ui, [x + 8, at + 4, w - 16], "First the engine's new pieces, one by one; then settings of the game itself that nobody has tested: some may look wrong or stop the game. Each can be changed back in the in-game menu (F1).");
         }
         let mut sub = None;
         for (n, e) in found {
@@ -504,16 +583,9 @@ fn header(ui: &mut Ui, group: Group, [x, y, w]: [i32; 3], open: bool, n_changed:
     H
 }
 
-/// A line of warning on an amber ground. Returns its height.
+/// A line of warning on an amber ground ([`Ui::notice`]). Returns its height.
 fn note(ui: &mut Ui, [x, y, w]: [i32; 3], text: &str) -> i32 {
-    let th = ui.c.text_height(text, w - 44, 13, 400);
-    let h = th + 20;
-    if ui.visible(y, h) {
-        ui.banner([x, y, w, h], Tone::Warn);
-        ui.icon(Icon::Warning, [x + 10, y + 10, 18, 20], 13, AMBER);
-        ui.c.text(text, [x + 36, y + 10, w - 44, th], 13, 400, SUBTEXT, DT_WORDBREAK);
-    }
-    h + 10
+    ui.notice([x, y, w], Tone::Warn, "", text) + 10
 }
 
 /// Advanced's buttons: the console, the Info page, and (cmac) a fresh
@@ -527,6 +599,17 @@ fn tools(ui: &mut Ui, [x, y, w]: [i32; 3], cmac: bool, enabled: bool) -> i32 {
         }
     }
     BUTTON_H
+}
+
+/// The open profile menu's rows that can be pressed now, from the top, each
+/// with what a press on it is and its name, for the keys (2026-12-22,
+/// `controls`); none where the menu is closed.
+pub(super) fn menu_rows(c: &Choices) -> Option<Vec<(Hit, String)>> {
+    if !LOOK.with_borrow(|l| l.menu) {
+        return None;
+    }
+    let enabled = !BUSY.load(Ordering::Acquire);
+    Some(profiles::menu_items(c).into_iter().filter(|(.., on)| *on && enabled).map(|(label, action, _)| (Hit::Own(own(action)), label.to_owned())).collect())
 }
 
 /// The profile menu, under its button over the page: New profile, Rename,
@@ -658,17 +741,32 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         Id::Row(what) => usable(what, c, s.progress.is_some()),
         // (DLSS Ray Reconstruction's needs, 2026-12-19.)
         Id::Ini("ray_reconstruction") => enabled && catalog::ray_reconstruction_usable(c),
-        Id::Mine(m) if outside(m) || m == Mine::Shortcut => true,
+        // (Beer RR's: 2026-12-22.)
+        Id::Key(super::super::more_better::BEER) => enabled && catalog::beer_rr_missing(c).is_none(),
+        Id::Mine(Mine::BeerRr) => enabled && catalog::beer_rr_once_missing(c).is_none(),
+        Id::Mine(m) if outside(m) || matches!(m, Mine::Shortcut | Mine::Steam) => true,
         _ => enabled,
     };
     let kind = catalog::kind(id);
-    let switch = matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy)) || kind == Kind::Switch;
+    let switch = matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy | Mine::BeerRr)) || kind == Kind::Switch;
     let (all, chosen) = catalog::options(id, c);
     let labels: Vec<&str> = all.iter().map(String::as_str).collect();
     let side_by_side = kind == Kind::Step && !switch && !labels.is_empty() && labels.len() <= 4 && ui.segmented_w(&labels) <= 330;
     let note = (kind == Kind::Field).then(|| target_note(c, on));
+    // (Your colour's button carries the colour that is chosen, 2026-12-22.)
+    let colour = super::skin::own_text();
     let button = match id {
         Id::Row(what) => Button::secondary(lang::button(what)),
+        Id::Mine(Mine::Colour) => Button::secondary(colour.as_deref().unwrap_or(t("launcher.colour.button"))),
+        // (Add to Steam, 2026-12-22: `launcher::steam`.)
+        Id::Mine(Mine::Steam) => Button::secondary(t("launcher.steam.button")),
+        // (The first setup again, 2026-12-22: `setup`.)
+        Id::Mine(Mine::Setup) => Button::secondary(t("launcher.setup.again.button")),
+        // (An earlier version, 2026-12-22: `super::earlier_pressed`.)
+        Id::Mine(Mine::Earlier) => Button::secondary(t("launcher.update.earlier.button")),
+        // (Cache packs, 2026-12-22: `cmac::cachepack`.)
+        Id::Mine(Mine::PackSave) => Button::secondary(t("launcher.pack.save.button")),
+        Id::Mine(Mine::PackUse) => Button::secondary(t("launcher.pack.use.button")),
         _ => Button::secondary("Make shortcut"),
     };
     let control_w = match kind {
@@ -702,7 +800,8 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
     let why = catalog::why(id, c);
     let row_h = ui.row_h(w - 8, &look);
     let why_h = if why.is_some() { 16 } else { 0 };
-    let below = if kind == Kind::Overrides { 38 + 10 } else { 0 };
+    let sizes = (what == Some(What::Output) && cmac).then(|| output_sizes::Panel::of(ui, c, w - 8));
+    let below = if kind == Kind::Overrides { 38 + 10 } else { sizes.as_ref().map_or(0, |p| p.h) };
     let key = match id {
         Id::Row(what) => what as u64,
         _ => 10_000 + kit::key(catalog::label(id), 0) % 1_000_000,
@@ -782,11 +881,22 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
             let button = if wanted { button.tone(Tone::Warn) } else { button };
             ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), Own::Do(what));
         }
-        (None, Kind::Button) => ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), own(Action::Shortcut)),
+        (None, Kind::Button) => ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), own(match id {
+            Id::Mine(Mine::Steam) => Action::Steam,
+            Id::Mine(Mine::Setup) => Action::Setup,
+            Id::Mine(Mine::Earlier) => Action::Earlier,
+            Id::Mine(Mine::Colour) => Action::Colour,
+            Id::Mine(Mine::PackSave) => Action::PackSave,
+            Id::Mine(Mine::PackUse) => Action::PackUse,
+            _ => Action::Shortcut,
+        })),
         (_, Kind::Overrides) => field(ui, s, 1, [x, y + row_h + why_h - 4, w - 8, 38], true, view),
         _ => {}
     }
 
+    if let Some(sizes) = &sizes {
+        sizes.draw(ui, c, [x, y + row_h + why_h, w - 8], on);
+    }
     // The full help opens under the row, its height easing in.
     if let Some(detail) = &detail
         && detail_h > 0
@@ -908,6 +1018,8 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
         // (DLSS 5 and the optional components' rows too, 2026-12-19: F1's
         // Upscaling start rows.)
         What::Cap | What::AntiLag | What::Reflex | What::Neural | What::XessFg | What::FgBackend | What::MfgUnlocker | What::Int8 => more.push(shared),
+        // (DLSS 5's eight controls too, 2026-12-22: F1's live rows.)
+        row if super::neural_row(row).is_some() => more.push(shared),
         What::FramegenTimes | What::FramegenTarget => {
             more.push(if c.series_s { series_x } else { (t("launcher.meta.requires"), t("launcher.meta.needs_fg").to_owned(), SUBTEXT) });
         }
@@ -1082,6 +1194,14 @@ mod tests {
         assert_eq!(LOOK.with_borrow(|l| l.open), Group::Quality.bit() | Group::Game.bit());
         assert!(page_act(Action::Open(Group::Quality)));
         assert_eq!(LOOK.with_borrow(|l| l.open), Group::Game.bit());
+        // (The search's places, 2026-12-22: every one is found by its own
+        // name, the Settings page is not among them, and nothing typed or
+        // nothing like it finds none.)
+        for (name, _, hit) in places() {
+            assert!(hit != Hit::Own(Own::Nav(Page::Settings)) && places_found(name).iter().any(|found| found.2 == hit), "{name}");
+        }
+        assert!(places_found("").is_empty() && places_found("  ").is_empty() && places_found("qqqq zzzz").is_empty());
+        assert!(places().len() >= 10 && places_found("a").len() <= 6);
         assert!(page_act(Action::Menu) && LOOK.with_borrow(|l| l.menu));
         assert!(!page_act(Action::Create) && !LOOK.with_borrow(|l| l.menu));
         typed("  vsync ");
@@ -1102,6 +1222,16 @@ mod tests {
         // here, Launcher's group is left alone.)
         reset(&mut quality, Some(Group::Experimental)).unwrap();
         assert!(!changed(Id::Ini("water_reflection_quality"), &quality, &d));
+        // Ray Reconstruction turned off by its one click comes back with its group, and
+        // the click shows no change then (2026-12-23).
+        let mut rays = Choices { exe: "x.exe".into(), ..Choices::default().for_maker(Maker::NvidiaRtx) };
+        let d = catalog::defaults(&rays);
+        let once = Id::Mine(Mine::BeerRr);
+        assert!(!changed(once, &rays, &d));
+        catalog::set(once, 0, &mut rays);
+        assert!(changed(once, &rays, &d));
+        reset(&mut rays, Some(Group::Upscaling)).unwrap();
+        assert!(!changed(once, &rays, &d) && rays.before_beer.is_empty(), "{}", rays.extra);
         assert_eq!(quality.exe, "x.exe");
         assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini.water_reflection_quality"), "{}", quality.extra);
     }

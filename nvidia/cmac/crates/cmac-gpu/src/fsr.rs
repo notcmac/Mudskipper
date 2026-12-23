@@ -26,6 +26,15 @@
 //! ([`crate::barriers::title_transition`]). Not known, the SDK having no
 //! backend source: whether the runtime records barriers of its own on what
 //! it is handed.
+//!
+//! The order of the two ([`with_dispatch_resources`]) is from vodka v0.9.0
+//! (skuza-oss/vodka, GPL-3.0-or-later), 25f7ef9,
+//! `crates/larp-gpu/src/fsr.rs`, there from VGLALALA's larpcity/larp #3606:
+//! naming a mask may record a copy into it from the texture it shares memory
+//! with, in the layouts the title left the two in. Until 2026-12-22 the
+//! resources were moved first, so such a copy named a layout its source or
+//! the mask was no longer in. NVIDIA Image Scaling in place of FSR's own
+//! sharpening is from vodka too (34dcd53; `crate::sharpen`).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -111,7 +120,9 @@ fn missing_slots<'a, T>(
     &slots[..count]
 }
 
-/// `FFX_UPSCALE_ENABLE_*` create flags the frame generation is told.
+/// `FFX_UPSCALE_ENABLE_*` create flags the sharpening (the first) and the
+/// frame generation are told.
+const HIGH_DYNAMIC_RANGE: u32 = 1 << 0;
 const DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const MV_JITTERED: u32 = 1 << 2;
 const DEPTH_INVERTED: u32 = 1 << 3;
@@ -457,6 +468,40 @@ pub(crate) fn card_name(library: ffx::Library) -> &'static str {
     }
 }
 
+/// Everything a dispatch names, resolved, moved and moved back (vodka
+/// 25f7ef9; module comment): `resolve` gives each place's host resource, and
+/// may record an alias copy from another of them, so every one is resolved in
+/// the layouts the title left them in, `original`, before any is moved. Then
+/// each with a host resource the layer drives (`tracked`) and a state without
+/// the runtime's use is moved to it, `record` is called with the host
+/// resources and the states they are now in, and exactly those moved are
+/// moved back, the last first, also after a dispatch that failed or recorded
+/// nothing.
+fn with_dispatch_resources<T, R>(
+    original: [u32; RESOURCE_COUNT],
+    resolve: impl FnMut(usize) -> Option<T>,
+    tracked: impl Fn(usize) -> bool,
+    mut transition: impl FnMut(usize, u32, u32),
+    record: impl FnOnce([Option<T>; RESOURCE_COUNT], [u32; RESOURCE_COUNT]) -> R,
+) -> R {
+    let host: [_; RESOURCE_COUNT] = std::array::from_fn(resolve);
+    let mut stated = original;
+    for i in 0..RESOURCE_COUNT {
+        let need = if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
+        if host[i].is_some() && original[i] & need == 0 && tracked(i) {
+            transition(i, legacy_state(original[i]), legacy_state(need));
+            stated[i] = need;
+        }
+    }
+    let result = record(host, stated);
+    for i in (0..RESOURCE_COUNT).rev() {
+        if stated[i] != original[i] {
+            transition(i, legacy_state(stated[i]), legacy_state(original[i]));
+        }
+    }
+    result
+}
+
 /// `ffxDispatch` on an FSR context: the title's description recorded by the
 /// runtime into the title's host list where the dispatch stands, with the
 /// host list and host resources in place of the title's (each described as
@@ -480,67 +525,64 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         let named = title.resources.map(|r| r.resource as This);
         // Each resource stated as the title states it, where that holds
         // the runtime's use; else moved for the dispatch (module comment).
-        let needs = |i: usize| if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
-        let mut transitions = [(0, 0, 0); RESOURCE_COUNT];
-        let mut count = 0;
-        for (i, &resource) in named.iter().enumerate() {
-            if !resource.is_null()
-                && crate::resource::host_side(resource).is_some()
-                && title.resources[i].state & needs(i) == 0
-            {
-                transitions[count] = (i, legacy_state(title.resources[i].state), legacy_state(needs(i)));
-                count += 1;
-            }
-        }
-        let moved = &transitions[..count];
-        for &(i, from, to) in moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
-        }
-        let host = std::array::from_fn(|i| match i {
-            OUTPUT => crate::dlss::output_resource(list, named[i]),
-            _ => crate::dlss::input_resource(list, named[i]),
-        });
-        let mut slots = [0; REQUIRED.len()];
-        let missing = missing_slots(&host, &mut slots);
-        let mut result = None;
-        if missing.is_empty() {
-            let mut d = title;
-            d.header.next = std::ptr::null_mut();
-            d.command_list = list.list.as_raw();
-            for (i, resource) in d.resources.iter_mut().enumerate() {
-                let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
-                *resource = match host[i] {
-                    Some(h) => ffx::resource(h, stated),
-                    None => ffx::Resource::NONE,
+        let result = with_dispatch_resources(
+            title.resources.map(|r| r.state),
+            |i| match i {
+                OUTPUT => crate::dlss::output_resource(list, named[i]),
+                _ => crate::dlss::input_resource(list, named[i]),
+            },
+            |i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some(),
+            |i, from, to| crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to),
+            |host, stated| {
+                let mut slots = [0; REQUIRED.len()];
+                let missing = missing_slots(&host, &mut slots);
+                let Some(output) = host[OUTPUT].filter(|_| missing.is_empty()) else {
+                    SKIPPED.fetch_add(1, Relaxed);
+                    static SAID: AtomicBool = AtomicBool::new(false);
+                    if !SAID.swap(true, Relaxed) {
+                        tracing::warn!(
+                            missing = ?missing,
+                            "upscaler (FidelityFX): a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
+                             motion vectors 2, output 6) has no host copy, and the output keeps what it had (said once; counted)"
+                        );
+                    }
+                    return None;
                 };
-            }
-            crate::cardzones::own(list, card_name(runtime.library));
-            let sharpness = crate::sharpen::strength();
-            d.sharpen = u8::from(sharpness > 0.0);
-            d.sharpness = sharpness;
-            // Two `if`s in one (clippy's own fix, the same behaviour; 2026-12-08).
-            if runtime.library == ffx::Library::Amd
-                && let Some(pre_exposure) = pre_exposure_override() {
-                    d.pre_exposure = pre_exposure;
+                let mut d = title;
+                d.header.next = std::ptr::null_mut();
+                d.command_list = list.list.as_raw();
+                for (i, resource) in d.resources.iter_mut().enumerate() {
+                    *resource = match host[i] {
+                        Some(h) => ffx::resource(h, stated[i]),
+                        None => ffx::Resource::NONE,
+                    };
                 }
-            let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
-            // SAFETY: the runtime's context, an open host list and live
-            // host resources.
-            result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
-        } else {
-            SKIPPED.fetch_add(1, Relaxed);
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Relaxed) {
-                tracing::warn!(
-                    missing = ?missing,
-                    "upscaler (FidelityFX): a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
-                     motion vectors 2, output 6) has no host copy, and the output keeps what it had (said once; counted)"
-                );
-            }
-        }
-        for &(i, from, to) in moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
-        }
+                // FSR's own sharpening, or NIS behind it (`crate::sharpen`,
+                // "Bright light and FSR"), never both.
+                let strength = crate::sharpen::strength();
+                let hdr = ctx_flags & HIGH_DYNAMIC_RANGE != 0;
+                let (sharpness, behind) = crate::sharpen::behind_fsr(output, hdr, strength);
+                d.sharpen = u8::from(sharpness > 0.0);
+                d.sharpness = sharpness;
+                // Two `if`s in one (clippy's own fix, the same behaviour; 2026-12-08).
+                if runtime.library == ffx::Library::Amd
+                    && let Some(pre_exposure) = pre_exposure_override() {
+                        d.pre_exposure = pre_exposure;
+                    }
+                crate::cardzones::own(list, card_name(runtime.library));
+                let result = {
+                    let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
+                    // SAFETY: the runtime's context, an open host list and live
+                    // host resources.
+                    unsafe { (api.dispatch)(&mut *context, &d.header) }
+                };
+                // (While the output is in the layout FSR wrote it in.)
+                if behind && result == ffx::OK {
+                    crate::sharpen::record_behind_fsr(list, state, output, hdr, strength);
+                }
+                Some(result)
+            },
+        );
         let Some(result) = result else { return };
         // The runtime left the list in a state of its own.
         state.after_foreign(list);
@@ -617,7 +659,68 @@ mod version_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{missing_slots, parse_pre_exposure, parse_without_auto_exposure, REQUIRED, RESOURCE_COUNT};
+    use super::{
+        legacy_state, missing_slots, parse_pre_exposure, parse_without_auto_exposure, with_dispatch_resources, REQUIRED,
+        RESOURCE_COUNT,
+    };
+    use crate::ffx::{self, STATE_COMPUTE_READ as READ, STATE_UNORDERED_ACCESS as UAV};
+
+    /// vodka 25f7ef9's (this and the next).
+    #[test]
+    fn both_mask_alias_copies_precede_transitions_and_failure_restores_in_reverse() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let result = with_dispatch_resources(
+            [UAV, READ, READ, READ, UAV, UAV, READ],
+            |i| {
+                // Both mask views depend on the original colour layout.
+                if matches!(i, 4 | 5) {
+                    assert!(events.borrow().is_empty());
+                }
+                Some(i)
+            },
+            |_| true,
+            |i, from, to| events.borrow_mut().push((i, from, to)),
+            |host, stated| {
+                assert_eq!(host, std::array::from_fn(Some));
+                assert_eq!(stated, [READ, READ, READ, READ, READ, READ, UAV]);
+                assert_eq!(events.borrow().len(), 4);
+                ffx::ERROR
+            },
+        );
+        assert_eq!(result, ffx::ERROR);
+        let (read, uav) = (legacy_state(READ), legacy_state(UAV));
+        assert_eq!(
+            *events.borrow(),
+            [
+                (0, uav, read),
+                (4, uav, read),
+                (5, uav, read),
+                (6, read, uav),
+                (6, uav, read),
+                (5, read, uav),
+                (4, read, uav),
+                (0, read, uav),
+            ]
+        );
+    }
+
+    #[test]
+    fn unresolved_optional_inputs_and_untracked_resources_are_never_moved() {
+        let mut moved = Vec::new();
+        let result = with_dispatch_resources(
+            [READ, READ, READ, UAV, UAV, UAV, UAV],
+            |i| (!matches!(i, 3 | 5)).then_some(i),
+            |i| i != 4,
+            |i, _, _| moved.push(i),
+            |host, stated| {
+                assert_eq!(&host[3..6], &[None, Some(4), None]);
+                assert_eq!(&stated[3..6], &[UAV; 3]);
+                ffx::OK
+            },
+        );
+        assert_eq!(result, ffx::OK);
+        assert!(moved.is_empty());
+    }
 
     #[test]
     fn missing_slots_report_only_absent_required_resources_in_dispatch_order() {

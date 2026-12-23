@@ -108,15 +108,42 @@ const WALK_GUARD: usize = 1 << 16;
 
 /// The transient pool as `transient_pool_init` made it, and per page the
 /// cursor its holder had at its last kick (0: none since its last release).
+/// A fully sent retired page can use its base as the final cursor.
+///
+/// The marks' generations ([`PageMark`]) and `CMAC_TRANSIENT_SKIP_RETIRED` are
+/// from vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
+/// `apps/larp/src/heap_events.rs` (db5ab17, a165752), 2026-12-22: a page given
+/// back and taken again is told from the page a context left behind, and a walk
+/// that was cut short forgets every mark.
 struct Pool {
     base: usize,
     page: usize,
-    marks: Box<[AtomicUsize]>,
+    marks: Box<[PageMark]>,
+}
+
+#[derive(Default)]
+struct PageMark {
+    cursor: AtomicUsize,
+    // Serialize release with the final generation check and publication.
+    // A cursor CAS alone cannot detect a release and kick at the same cursor.
+    generation: Mutex<u64>,
+}
+
+impl PageMark {
+    fn release(&self) -> usize {
+        let mut generation = self.generation.lock().unwrap_or_else(PoisonError::into_inner);
+        *generation = generation.wrapping_add(1);
+        self.cursor.swap(0, Ordering::AcqRel)
+    }
+
+    fn generation(&self) -> u64 {
+        *self.generation.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Pool {
     /// The mark of the page at `memory`, if it is a page of the pool.
-    fn mark(&self, memory: usize) -> Option<&AtomicUsize> {
+    fn mark(&self, memory: usize) -> Option<&PageMark> {
         let offset = memory.wrapping_sub(self.base);
         // (Tidied for the code checker, 2026-12-07: same behaviour.)
         if !offset.is_multiple_of(self.page) {
@@ -124,26 +151,47 @@ impl Pool {
         }
         self.marks.get(offset / self.page)
     }
+
+    fn kept_page(&self, memory: usize, cursor: usize) -> Option<KeptPage> {
+        Some(KeptPage { memory, cursor, generation: self.mark(memory)?.generation() })
+    }
+
+    fn retire_kept(&self, left: KeptPage, skip: bool, write: impl FnOnce(usize, usize, Event)) {
+        let KeptPage { memory, cursor, generation } = left;
+        let Some(mark) = self.mark(memory) else { return };
+        if cursor <= memory || mark.cursor.load(Ordering::Acquire) != cursor || mark.generation() != generation {
+            return;
+        }
+        // Do not hold a page lock across the feed. A kick can advance the
+        // cursor or a release can recycle the entire page during the write.
+        write(memory, cursor - memory, Event::TransientRetired);
+        if skip {
+            let current = mark.generation.lock().unwrap_or_else(PoisonError::into_inner);
+            if *current == generation {
+                let _ = mark.cursor.compare_exchange(cursor, memory, Ordering::AcqRel, Ordering::Acquire);
+            }
+        }
+    }
 }
 
 // Upstream LarpCity #2633's tests (68e98355, 6929f307; taken 2026-12-10), under their own name:
 // this file's `tests` module, at its end, was here first.
 #[cfg(test)]
 mod pool_mark_tests {
-    use super::{AtomicUsize, Ordering, Pool};
+    use super::{Ordering, PageMark, Pool};
 
     #[test]
     fn mark_selects_only_aligned_pages_inside_the_pool() {
         let pool = Pool {
             base: 0x1000,
             page: 0x100,
-            marks: Box::new([AtomicUsize::new(0), AtomicUsize::new(0)]),
+            marks: Box::new([PageMark::default(), PageMark::default()]),
         };
 
-        pool.mark(0x1000).unwrap().store(0x1010, Ordering::Relaxed);
-        pool.mark(0x1100).unwrap().store(0x1120, Ordering::Relaxed);
-        assert_eq!(pool.marks[0].load(Ordering::Relaxed), 0x1010);
-        assert_eq!(pool.marks[1].load(Ordering::Relaxed), 0x1120);
+        pool.mark(0x1000).unwrap().cursor.store(0x1010, Ordering::Relaxed);
+        pool.mark(0x1100).unwrap().cursor.store(0x1120, Ordering::Relaxed);
+        assert_eq!(pool.marks[0].cursor.load(Ordering::Relaxed), 0x1010);
+        assert_eq!(pool.marks[1].cursor.load(Ordering::Relaxed), 0x1120);
 
         for address in [0x0f00, 0x0fff, 0x1001, 0x11ff, 0x1200] {
             assert!(pool.mark(address).is_none(), "{address:#x}");
@@ -197,7 +245,7 @@ impl Marks {
         if base == 0 || page == 0 || count == 0 {
             return None;
         }
-        let marks = (0..count).map(|_| AtomicUsize::new(0)).collect();
+        let marks = (0..count).map(|_| PageMark::default()).collect();
         let _ = self.pool.set(Pool { base, page, marks });
         self.pool.get()
     }
@@ -401,17 +449,28 @@ fn print_seen() {
     );
 }
 
+// A truncated walk may have missed releases. Forget all cursors and
+// invalidate outstanding keep notes before any page can be reused.
+fn walk_stopped(pool: Option<&Pool>) {
+    seen(WALK_STOPPED, 1);
+    if let Some(pool) = pool {
+        for mark in &pool.marks {
+            mark.release();
+        }
+    }
+}
+
 /// Each page on the freed chains of a batch's entries, the pages the title
-/// releases with the batch: `each(pool, memory, page size)`.
+/// releases with the batch: `each(pool, memory, page size)`. False on truncation.
 ///
 /// # Safety
 /// `batch` is a submit batch the title passed to an enqueue or a discard,
 /// alive for the call, laid out as the table says; `t` is the table of the
 /// image at `image`.
-unsafe fn walk_freed(t: &HeapEvents, image: usize, batch: usize, each: impl FnMut(Option<&Pool>, usize, usize)) {
+unsafe fn walk_freed(t: &HeapEvents, image: usize, batch: usize, each: impl FnMut(Option<&Pool>, usize, usize)) -> bool {
     let tp = &t.transient;
     // SAFETY: by the contract.
-    unsafe { walk_pages(t, image, batch, tp.entry_freed_at, tp.page_next_at, each) };
+    unsafe { walk_pages(t, image, batch, tp.entry_freed_at, tp.page_next_at, each) }
 }
 
 /// Each page on one chain of a batch's entries: the chain whose head is at
@@ -427,13 +486,13 @@ unsafe fn walk_pages(
     head_at: usize,
     next_at: usize,
     mut each: impl FnMut(Option<&Pool>, usize, usize),
-) {
+) -> bool {
     let tp = &t.transient;
     let pool = MARKS.pool(t, image);
     // SAFETY: by the contract, the title's global.
     let page = pool.map_or_else(|| unsafe { global::<u32>(image + tp.page_size) } as usize, |p| p.page);
     if batch == 0 || page == 0 {
-        return;
+        return true;
     }
     // A page is on one chain at a time.
     let most = pool.map_or(WALK_GUARD, |p| p.marks.len());
@@ -445,15 +504,15 @@ unsafe fn walk_pages(
         while entry != 0 {
             entries += 1;
             if entries > WALK_GUARD {
-                seen(WALK_STOPPED, 1);
-                return;
+                walk_stopped(pool);
+                return false;
             }
             let mut record: usize = load(entry + head_at);
             while record != 0 {
                 pages += 1;
                 if pages > most {
-                    seen(WALK_STOPPED, 1);
-                    return;
+                    walk_stopped(pool);
+                    return false;
                 }
                 each(pool, load(record + tp.page_memory_at), page);
                 record = load(record + next_at);
@@ -461,6 +520,7 @@ unsafe fn walk_pages(
             entry = load(entry + tp.entry_next_at);
         }
     }
+    true
 }
 
 /// The pages on the freed chains of a batch's entries are final: each goes
@@ -480,13 +540,45 @@ unsafe fn release_freed(t: &HeapEvents, image: usize, batch: usize) {
 #[derive(Clone, Copy, Default)]
 struct Held {
     kept: usize,
-    left: Option<(usize, usize)>,
+    left: Option<KeptPage>,
+}
+
+#[derive(Clone, Copy)]
+struct KeptPage {
+    memory: usize,
+    cursor: usize,
+    generation: u64,
 }
 
 /// Per context (its page state's address): the page it kept at its last
 /// keep-enqueue of the graphics queue and its cursor there, which is that
 /// page's mark until the page is released.
-static LAST_KEPT: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::new());
+static LAST_KEPT: Mutex<BTreeMap<usize, KeptPage>> = Mutex::new(BTreeMap::new());
+
+fn skip_retired_asked(value: Option<&str>) -> bool {
+    // (Off in vodka; on here by the owner's word of 2026-12-22.)
+    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+}
+
+fn skip_retired() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| skip_retired_asked(std::env::var("CMAC_TRANSIENT_SKIP_RETIRED").ok().as_deref()))
+}
+
+/// Send the final bytes before publishing the page's lowest possible
+/// cursor. Release consumes it exactly once, even if it sends nothing.
+fn retire_page(
+    mark: Option<&PageMark>,
+    memory: usize,
+    bytes: usize,
+    skip: bool,
+    write: impl FnOnce(usize, usize, Event),
+) {
+    write(memory, bytes, Event::TransientRetired);
+    if skip && let Some(mark) = mark {
+        mark.cursor.store(memory, Ordering::Release);
+    }
+}
 
 /// The pages a batch of the graphics queue names, at its enqueue. Its freed
 /// pages are final ([`release_freed`]). So are the pages its context
@@ -508,33 +600,32 @@ static LAST_KEPT: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::
 /// knows by its mark. Each that is neither freed nor kept goes up, whole,
 /// or below its mark: nothing but the CPU writes a page of the pool, and
 /// below a retired page's last cursor lie bytes no list of this lifetime
-/// reads. Its release later sends it again.
+/// reads. The final send lowers the mark to the base, so release only
+/// clears it; with `CMAC_TRANSIENT_SKIP_RETIRED=0` release sends those
+/// bytes again. Untracked pages still go up whole.
 ///
 /// # Safety
 /// As [`walk_freed`].
 unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) {
     let tp = &t.transient;
     let mut freed = Vec::new();
+    let skip = skip_retired();
     // SAFETY: by the contract.
     unsafe {
-        walk_freed(t, image, batch, |pool, memory, page| {
+        let complete = walk_freed(t, image, batch, |pool, memory, page| {
             freed.push(memory);
             release_page(pool, memory, page);
         });
-        walk_pages(t, image, batch, tp.entry_taken_at, tp.page_next_taken_at, |_, memory, page| {
+        walk_pages(t, image, batch, tp.entry_taken_at, tp.page_next_taken_at, |pool, memory, page| {
             if memory != 0 && memory != held.kept && !freed.contains(&memory) {
-                heapfeed::written(memory, page, Event::TransientRetired);
+                // An incomplete freed list cannot prove a taken page is still held.
+                let mark = if skip && complete { pool.and_then(|p| p.mark(memory)) } else { None };
+                retire_page(mark, memory, page, skip, heapfeed::written);
             }
         });
     }
-    // The page kept at the keep-enqueue before, left since and not released
-    // with this batch (its mark is still that cursor).
-    if let Some((memory, cursor)) = held.left
-        && cursor > memory
-        && let Some(mark) = MARKS.pool(t, image).and_then(|p| p.mark(memory))
-        && mark.load(Ordering::Acquire) == cursor
-    {
-        heapfeed::written(memory, cursor - memory, Event::TransientRetired);
+    if let Some(left) = held.left && let Some(pool) = MARKS.pool(t, image) {
+        pool.retire_kept(left, skip, heapfeed::written);
     }
 }
 
@@ -544,9 +635,16 @@ fn release_page(pool: Option<&Pool>, memory: usize, page: usize) {
         seen(OUTSIDE, 1);
         return;
     }
+    let bytes = release_bytes(pool, memory, page);
+    if bytes != 0 {
+        heapfeed::written(memory, bytes, Event::TransientRelease);
+    }
+}
+
+fn release_bytes(pool: Option<&Pool>, memory: usize, page: usize) -> usize {
     let end = memory + page;
     let mark = match pool.and_then(|p| p.mark(memory)) {
-        Some(mark) => mark.swap(0, Ordering::AcqRel),
+        Some(mark) => mark.release(),
         None => {
             seen(OUTSIDE, 1);
             0
@@ -560,9 +658,7 @@ fn release_page(pool: Option<&Pool>, memory: usize, page: usize) {
             end
         }
     };
-    if top > memory {
-        heapfeed::written(memory, top - memory, Event::TransientRelease);
-    }
+    top - memory
 }
 
 /// A context's page state as it stands.
@@ -619,7 +715,7 @@ unsafe fn kept(t: &HeapEvents, image: usize, cmdbuf: usize) -> Option<PageState>
     // A page outside the pool has no mark: its kicks and its release each
     // tell it whole.
     let previous = match pool.mark(state.memory) {
-        Some(mark) => mark.swap(state.cursor, Ordering::AcqRel),
+        Some(mark) => mark.cursor.swap(state.cursor, Ordering::AcqRel),
         None => {
             seen(OUTSIDE, 1);
             0
@@ -696,7 +792,10 @@ unsafe fn kept_at_enqueue(t: &HeapEvents, image: usize, keeping: Keeping) -> Hel
         last.remove(&keeping.cmdbuf);
         return Held::default();
     };
-    let before = last.insert(keeping.cmdbuf, (now.memory, now.cursor));
+    let before = match MARKS.pool(t, image).and_then(|pool| pool.kept_page(now.memory, now.cursor)) {
+        Some(page) => last.insert(keeping.cmdbuf, page),
+        None => last.remove(&keeping.cmdbuf),
+    };
     drop(last);
     if now.record == keeping.entry.record {
         let expected = trimmed(t, keeping.entry);
@@ -704,7 +803,7 @@ unsafe fn kept_at_enqueue(t: &HeapEvents, image: usize, keeping: Keeping) -> Hel
             seen(keeping.below_trim, (expected - now.cursor) as u64);
         }
     }
-    Held { kept: now.memory, left: before.filter(|b| b.0 != now.memory) }
+    Held { kept: now.memory, left: before.filter(|b| b.memory != now.memory) }
 }
 
 /// In place of `frame_gpuqueue_enqueue_lists(batch, ...)`: a keep-enqueue
@@ -757,7 +856,7 @@ extern "system" fn discarding(queue: usize, batch: usize) -> u64 {
         unsafe {
             walk_freed(t, *image, batch, |pool, memory, _| {
                 if let Some(mark) = pool.and_then(|p| p.mark(memory)) {
-                    mark.store(0, Ordering::Release);
+                    mark.release();
                 }
             })
         };
@@ -825,7 +924,7 @@ extern "system" fn kicking_async(cmdbuf: usize, token: usize, cctx: usize) -> u6
         if now.record == entry.record && now.cursor < expected {
             heapfeed::written(now.cursor, entry.cursor - now.cursor, Event::TransientKick);
             if let Some(mark) = MARKS.pool(t, *image).and_then(|p| p.mark(entry.memory)) {
-                mark.store(now.cursor, Ordering::Release);
+                mark.cursor.store(now.cursor, Ordering::Release);
             }
             seen(ASYNC_KICK_ALLOCATED, (expected - now.cursor) as u64);
         }
@@ -1579,6 +1678,12 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
         return;
     };
     let _ = TABLE.set((events, base));
+    // (Read here, before the title's threads.)
+    let skip_retired = skip_retired();
+    tracing::info!(
+        skip_retired,
+        "heap events: a retired page's second send left out (CMAC_TRANSIENT_SKIP_RETIRED; on unless 0)"
+    );
     let e = &events;
     // The enqueues and the discard first, which take what the kicks note
     // and mark; the flip before the write-back, whose marks it takes. Until
@@ -1661,7 +1766,102 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{push_card_range, CARD_RANGES};
+    use super::{
+        CARD_RANGES, Event, PageMark, Pool, push_card_range, release_bytes, retire_page, skip_retired_asked,
+        walk_stopped,
+    };
+    use std::sync::atomic::Ordering;
+
+    fn check_retired_page(value: Option<&str>, previous: usize, expected: usize) {
+        let (memory, page) = (0x1000, 0x400);
+        let pool = Pool { base: memory, page, marks: Box::new([PageMark::default()]) };
+        let mark = pool.mark(memory).unwrap();
+        mark.cursor.store(previous, Ordering::Release);
+        let bytes = if previous == 0 { page } else { previous - memory };
+        let mut sent = None;
+        retire_page(Some(mark), memory, bytes, skip_retired_asked(value), |at, len, event| {
+            assert!(matches!(event, Event::TransientRetired));
+            assert_eq!(mark.cursor.load(Ordering::Acquire), previous);
+            sent = Some((at, len));
+        });
+        assert_eq!(sent, Some((memory, bytes)));
+        assert_eq!(release_bytes(Some(&pool), memory, page), expected);
+        assert_eq!(mark.cursor.load(Ordering::Acquire), 0);
+        // The next lifetime has no mark and must send the whole page.
+        assert_eq!(release_bytes(Some(&pool), memory, page), page);
+    }
+
+    #[test]
+    fn stale_keep_cannot_retire_a_reused_page_at_the_same_cursor() {
+        let (memory, page, cursor) = (0x1000, 0x400, 0x1100);
+        let pool = Pool { base: memory, page, marks: Box::new([PageMark::default()]) };
+        let mark = pool.mark(memory).unwrap();
+        // Context A keeps the page, then releases it without replacing its note.
+        mark.cursor.store(cursor, Ordering::Release);
+        let stale = pool.kept_page(memory, cursor).unwrap();
+        assert_eq!(release_bytes(Some(&pool), memory, page), cursor - memory);
+
+        // B kicks at the identical cursor. Reusing A's context address
+        // recovers its stale note, which must neither send nor mark B's bytes.
+        mark.cursor.store(cursor, Ordering::Release);
+        pool.retire_kept(stale, true, |_, _, _| panic!("stale keep sent another context's bytes"));
+        assert_eq!(release_bytes(Some(&pool), memory, page), cursor - memory);
+    }
+
+    #[test]
+    fn kept_publication_respects_a_kick_or_reuse_during_the_send() {
+        let (memory, page, cursor) = (0x1000, 0x400, 0x1200);
+        let pool = Pool { base: memory, page, marks: Box::new([PageMark::default()]) };
+        let mark = pool.mark(memory).unwrap();
+        for reuse in [false, true] {
+            mark.cursor.store(cursor, Ordering::Release);
+            let kept = pool.kept_page(memory, cursor).unwrap();
+            let next = if reuse { cursor } else { cursor - 64 };
+            pool.retire_kept(kept, true, |at, len, _| {
+                assert_eq!((at, len), (memory, cursor - memory));
+                if reuse {
+                    mark.release();
+                }
+                mark.cursor.store(next, Ordering::Release);
+            });
+            assert_eq!(mark.cursor.load(Ordering::Acquire), next);
+            let current = pool.kept_page(memory, next).unwrap();
+            pool.retire_kept(current, true, |_, _, _| {});
+            assert_eq!(release_bytes(Some(&pool), memory, page), 0);
+        }
+    }
+
+    #[test]
+    fn stopped_walk_forgets_all_marks_and_kept_generations() {
+        let pool = Pool { base: 0x1000, page: 0x400, marks: Box::new([PageMark::default(), PageMark::default()]) };
+        for (i, mark) in pool.marks.iter().enumerate() {
+            mark.cursor.store(pool.base + i * pool.page, Ordering::Release);
+        }
+        walk_stopped(Some(&pool));
+        for mark in &pool.marks {
+            assert_eq!(mark.cursor.load(Ordering::Acquire), 0);
+            assert_eq!(mark.generation(), 1);
+        }
+    }
+
+    #[test]
+    fn retired_pages_are_resent_with_the_switch_off() {
+        for value in [Some("0"), Some(" off "), Some("No")] {
+            check_retired_page(value, 0, 0x400);
+            check_retired_page(value, 0x1100, 0x100);
+        }
+    }
+
+    #[test]
+    fn retired_pages_skip_only_the_redundant_release_by_default() {
+        check_retired_page(None, 0, 0);
+        check_retired_page(Some("1"), 0, 0);
+        check_retired_page(Some(" 1 "), 0x1100, 0);
+        let mut sent = false;
+        retire_page(None, 0x1000, 0x400, true, |_, _, _| sent = true);
+        assert!(sent);
+        assert_eq!(release_bytes(None, 0x1000, 0x400), 0x400);
+    }
 
     const INPUTS: [(usize, usize); 5] = [
         (0x1000, 0x100),

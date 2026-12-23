@@ -81,6 +81,87 @@ fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How long the title's ending waits for a save that is still being written
+/// (vodka's grace, and its time).
+const END_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `CMAC_SAVE_DRAIN`, on unless `0` or `off`; read once.
+fn drains() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("CMAC_SAVE_DRAIN").as_deref().map(str::trim), Ok("0" | "off")))
+}
+
+/// The title is ending: a save still being written is waited for,
+/// [`END_GRACE`] at most, so that ending the process does not cut it off.
+/// Where it is cut off, the version before it stays whole (the top of this
+/// file), and what was being saved is lost. With `last`, no other save begins
+/// after it: only where the process ends right after, for whoever asks for the
+/// lock then waits for good.
+///
+/// Before this (2026-12-22) an ending that came at the suspend's deadline, one
+/// second after the close, ended the process whatever its suspend routine was
+/// writing. The behaviour is vodka's (skuza-oss/vodka, v0.9.0, 14ba971's tree,
+/// `crates/larp-hle/src/modules/xgamesave.rs` `shutdown` and `lifecycle.rs`
+/// `drain_saves`, GPL-3.0-or-later). The code is ours: vodka's saves are
+/// written behind the title's back in a queue of their own, and this engine
+/// writes each one inside the title's call, so there is one lock to wait for
+/// and no queue to empty.
+pub(super) fn drain(last: bool) {
+    if drains() && !drained(&SAVES, END_GRACE, last) {
+        tracing::warn!("game save: one was still being written {} s after the title was to end; it is cut off, the one before it stays", END_GRACE.as_secs());
+    }
+}
+
+/// [`drain`] for `lock`: whether it came free within `grace`.
+fn drained(lock: &Mutex<()>, grace: std::time::Duration, last: bool) -> bool {
+    let until = std::time::Instant::now() + grace;
+    loop {
+        let free = match lock.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        match free {
+            Some(guard) => {
+                if last {
+                    std::mem::forget(guard);
+                }
+                return true;
+            }
+            None if std::time::Instant::now() >= until => return false,
+            None => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn an_ending_waits_for_the_save_being_written_and_lets_no_other_begin() {
+    use std::time::{Duration, Instant};
+    // Nothing is being written: at once.
+    let idle = Mutex::new(());
+    assert!(drained(&idle, Duration::ZERO, false));
+    assert!(idle.try_lock().is_ok(), "a title that ends itself may still save");
+    // One is: waited for, and the next cannot begin.
+    let (writing, wait) = std::sync::mpsc::channel();
+    static BUSY: Mutex<()> = Mutex::new(());
+    let writer = std::thread::spawn(move || {
+        let _save = BUSY.lock().unwrap();
+        writing.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        Instant::now()
+    });
+    wait.recv().unwrap();
+    assert!(drained(&BUSY, Duration::from_secs(10), true));
+    let ended = Instant::now();
+    assert!(writer.join().unwrap() <= ended, "the save was written first");
+    assert!(BUSY.try_lock().is_err());
+    // One that does not end holds the title for the grace alone.
+    let began = Instant::now();
+    assert!(!drained(&BUSY, Duration::from_millis(30), true));
+    assert!(began.elapsed() >= Duration::from_millis(30) && began.elapsed() < Duration::from_secs(5));
+}
+
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
 /// byte becomes `%XX`. The result never contains a dot.
 fn file_name(name: &str) -> String {
@@ -699,6 +780,8 @@ impl Update {
         }
         // A game save committed: the weather fix counts them (`crate::weather`).
         crate::weather::saved(&self.name);
+        // (And the achievements: what this run wrote is no other save's state, 2026-12-22.)
+        crate::achievements::live::save_written(&self.dir, self.changes.iter().map(|c| c.0.as_str()));
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
@@ -933,14 +1016,19 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
     let names = names.unwrap_or_else(|| version.blobs.clone());
-    names
+    let blobs: Result<Vec<_>, HRESULT> = names
         .into_iter()
         .map(|name| {
             let i = version.blobs.iter().position(|b| *b == name).ok_or(BLOB_NOT_FOUND)?;
             let data = read_blob(&c.dir, &version.blob(i), &name)?;
             Ok((name, data))
         })
-        .collect()
+        .collect();
+    // A save loaded: no achievement is announced for a while (2026-12-22).
+    if let Ok(blobs) = &blobs {
+        crate::achievements::live::save_read(&c.dir, blobs);
+    }
+    blobs
 }
 
 /// Reads one blob file. The API's size field is a `u32`, so a blob past
@@ -1075,6 +1163,14 @@ extern "system" fn initialize_async(
     _sync_on_demand: bool,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            "game save: at the end a save still being written is {} (CMAC_SAVE_DRAIN={})",
+            if drains() { format!("waited for, {} s at most", END_GRACE.as_secs()) } else { "cut off".to_owned() },
+            u8::from(drains())
+        );
+    });
     let saves = runtime::title().saves();
     let result = if saves.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         Err(NO_ACCESS)

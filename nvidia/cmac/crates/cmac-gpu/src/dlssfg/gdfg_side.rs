@@ -831,7 +831,7 @@ fn fill(p: &mut Presenting, host: &Host) {
     let ahead = ahead_of((begun + side.making_now()).saturating_duration_since(last.at), interval);
     let mut made = false;
     let source = &last.source;
-    let ran = p.run(host, CARD_GAP, |list, _| {
+    let ran = p.run(host, CARD_GAP, None, |list, _| {
         made = crate::gdfg::gapframe::record(&crate::gdfg::gapframe::Request {
             list,
             game: source.game,

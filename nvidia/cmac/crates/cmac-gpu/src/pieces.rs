@@ -36,17 +36,20 @@
 //!   the tail.
 //! - **A large buffer's memory** is where its pieces lie. The buffer is a
 //!   reserved one (`crate::sparse`, class `Geometry`), its memory mapped in
-//!   chunks of [`CHUNK`]: a piece holds the chunks it lies on from its
+//!   chunks of [`geometry_sizing`]: a piece holds the chunks it lies on from its
 //!   making until its space is free again, and a chunk no piece holds is
 //!   unmapped after the reserved buffers' idle time. So the card holds the
-//!   pieces' bytes on [`CHUNK`], not [`LARGE`] bytes a buffer: a drive as a
+//!   pieces' bytes on its chunks, not [`LARGE`] bytes a buffer: a drive as a
 //!   Series S had 611 MB of pieces in four large buffers, 1,024 MB. Pieces
-//!   are placed first fit, which keeps them low and the chunks few. Where
+//!   are placed in the fullest chunk that fits, so that lightly used ones
+//!   empty ([`pick_place`]; `CMAC_GEOMETRY_FULLEST_FIRST=0`: first fit, which
+//!   keeps them low and the chunks few). Where
 //!   the host cannot do it (`crate::sparse` has from which tier and why)
 //!   the buffer is committed whole.
 //! - **A piece** is a range of one: on 256 bytes (a constant view's
 //!   alignment), its length the buffer's count times stride rounded up to
-//!   256. Free space per large buffer: a first-fit list in 256-byte units.
+//!   256. Free space per large buffer: free runs in 256-byte units
+//!   ([`Space`]).
 //! - **Bytes up.** At the making the system copy's bytes are read into
 //!   upload memory on the making thread (a placed buffer's are final then);
 //!   a vertex copy's go up again at each fill ([`filled`]). The copies go
@@ -112,7 +115,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
@@ -132,8 +135,16 @@ const OWN: u64 = LARGE / 2;
 /// that the pieces made and released each frame map and unmap few of them
 /// (a mapping is an operation on the graphics queue, which the copy queue
 /// then waits for: `Host::copies_behind_tiles`), small against what a
-/// buffer holds.
-const CHUNK: u64 = 4 << 20;
+/// buffer holds. Half as large where the card has little room, so that a
+/// chunk empties sooner: vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
+/// commit a9d7e41, `crates/larp-gpu/src/pieces.rs` (2026-12-22). A card of
+/// 14 GiB or more has none of these: its geometry is committed whole
+/// (`crate::sparse`, `CMAC_GEOMETRY_WHOLE`).
+pub(crate) const CHUNK_NORMAL: u64 = 4 << 20;
+pub(crate) const CHUNK_TIGHT: u64 = 2 << 20;
+/// How long an emptied chunk is taken to be mapped still ([`pick_place`]):
+/// under the reserved buffers' shortest idle time (vodka a9d7e41).
+const RECENT_EMPTY_MS: u64 = 450;
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -142,6 +153,72 @@ const OWN_UPLOAD: u64 = 8 << 20;
 const MOST: u64 = 256 << 20;
 /// The arena's bytes one entry of the index by system copy stands for.
 const REACH: usize = 1 << 16;
+
+/// `CMAC_GEOMETRY_HEAPS` (default on, as vodka 0.9.0 has it with no switch;
+/// `0`: 4 MiB chunks in the card's 128 MiB buffer heaps, as before
+/// 2026-12-22): the streamed geometry's chunks in heaps of their own
+/// (`crate::heaps::Kind::CardGeometryTiles`), and 2 MiB chunks where the card
+/// has little room (vodka v0.9.0, a9d7e41).
+pub(crate) fn geometry_heaps_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_GEOMETRY_HEAPS", "streamed geometry's chunks in heaps of their own, sized by the budget")
+}
+
+/// A `CMAC_GEOMETRY_CHUNK_MB` value: 1, 2 or 4 (vodka a9d7e41).
+fn parse_chunk_override(raw: &str) -> Option<u64> {
+    match raw.trim() {
+        "1" => Some(1 << 20),
+        "2" => Some(2 << 20),
+        "4" => Some(4 << 20),
+        _ => None,
+    }
+}
+
+fn chunk_size_for(tight: bool, asked: Option<u64>) -> u64 {
+    asked.unwrap_or(if tight { CHUNK_TIGHT } else { CHUNK_NORMAL })
+}
+
+/// The geometry's chunk, in bytes, and whether its heaps are the small ones:
+/// asked together once the host is there, and then for the run
+/// (`CMAC_GEOMETRY_CHUNK_MB` 1, 2 or 4 sets the chunk; a heap has as many
+/// chunks as before then). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+/// v0.9.0, a9d7e41.
+pub(crate) fn geometry_sizing() -> (u64, bool) {
+    static SIZING: OnceLock<(u64, bool)> = OnceLock::new();
+    if let Some(&sizing) = SIZING.get() {
+        return sizing;
+    }
+    let asked = std::env::var("CMAC_GEOMETRY_CHUNK_MB").ok().and_then(|raw| {
+        let parsed = parse_chunk_override(&raw);
+        if parsed.is_none() {
+            tracing::warn!("CMAC_GEOMETRY_CHUNK_MB is 1, 2 or 4: {raw:?} is not taken, the chunk goes by the budget");
+        }
+        parsed
+    });
+    // Not kept before there is a host: nothing is made with it then.
+    let Some(host) = crate::host::host_if_initialized() else {
+        return (chunk_size_for(false, asked), false);
+    };
+    *SIZING.get_or_init(|| {
+        let tight = geometry_heaps_on() && crate::heaps::geometry_tight(host.adapter_memory());
+        let chunk = chunk_size_for(tight, asked);
+        tracing::info!(chunk_mb = chunk >> 20, tight, asked = asked.is_some(), "streamed geometry: the chunk its memory is mapped by (CMAC_GEOMETRY_CHUNK_MB, CMAC_GEOMETRY_HEAPS)");
+        (chunk, tight)
+    })
+}
+
+/// [`pick_place`] instead of the first fit, unless
+/// `CMAC_GEOMETRY_FULLEST_FIRST=0`. On by default since 2026-12-22 (the
+/// owner: everything on). vodka 0.9.0 has it off since its 27b881a: on, its
+/// fast drive on an 8 GB card held 164 to 318 MB more geometry at the peak.
+fn fullest_first() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_GEOMETRY_FULLEST_FIRST");
+        tracing::info!(on, "perf: streamed geometry's pieces go to the fullest chunk that fits (CMAC_GEOMETRY_FULLEST_FIRST, on unless 0)");
+        on
+    })
+}
 
 /// The reserved range: start and length (0 before [`open`]).
 static RANGE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -248,11 +325,75 @@ struct Buffer {
     resource: ID3D12Resource,
     /// The slots it takes.
     slots: u32,
-    /// A large buffer's free units: first unit → units, apart.
-    free: Option<BTreeMap<u32, u32>>,
+    /// A large buffer's room; `None`: a piece's own buffer.
+    space: Option<Space>,
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
+}
+
+/// A large buffer's room: its free units (first unit to units, apart), and the
+/// units used of each chunk. Both change together, under [`STATE`]; the units
+/// of a piece that waits for submissions are used until they are given back.
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit a9d7e41.
+struct Space {
+    free: BTreeMap<u32, u32>,
+    chunk_units: u32,
+    chunk_used: Vec<u32>,
+    chunk_emptied_ms: Vec<u64>,
+}
+
+impl Space {
+    fn new(chunk: u64) -> Self {
+        let count = (LARGE / chunk) as usize;
+        Self {
+            free: BTreeMap::from([(0, UNITS)]),
+            chunk_units: (chunk / UNIT) as u32,
+            chunk_used: vec![0; count],
+            chunk_emptied_ms: vec![0; count],
+        }
+    }
+
+    fn chunk_range(&self, c: usize) -> (u32, u32) {
+        let start = c as u32 * self.chunk_units;
+        (start, (start + self.chunk_units).min(UNITS))
+    }
+
+    fn chunk_cap(&self, c: usize) -> u32 {
+        let (start, end) = self.chunk_range(c);
+        end.saturating_sub(start)
+    }
+
+    fn take(&mut self, first: u32, n: u32) {
+        take_range(&mut self.free, first, n);
+        self.adjust_chunks(first, n, true, 0);
+    }
+
+    /// A rollback passes zero so it cannot advertise a failed mapping as recent.
+    fn release(&mut self, first: u32, n: u32, now_ms: u64) {
+        give(&mut self.free, first, n);
+        self.adjust_chunks(first, n, false, now_ms);
+    }
+
+    fn adjust_chunks(&mut self, first: u32, n: u32, add: bool, now_ms: u64) {
+        let end = first + n;
+        let mut at = first;
+        while at < end {
+            let c = (at / self.chunk_units) as usize;
+            let next = ((c as u32 + 1) * self.chunk_units).min(end);
+            let delta = next - at;
+            if add {
+                self.chunk_used[c] += delta;
+                self.chunk_emptied_ms[c] = 0;
+            } else {
+                self.chunk_used[c] -= delta;
+                if self.chunk_used[c] == 0 {
+                    self.chunk_emptied_ms[c] = now_ms;
+                }
+            }
+            at = next;
+        }
+    }
 }
 
 /// What waits for the submissions started at a release to finish.
@@ -361,8 +502,8 @@ impl State {
             add(SETTLED, 1);
             match rest {
                 Rest::Units(slot, first, n, span) => {
-                    if let Some(free) = self.buffers.get_mut(&slot).and_then(|b| b.free.as_mut()) {
-                        give(free, first, n);
+                    if let Some(space) = self.buffers.get_mut(&slot).and_then(|b| b.space.as_mut()) {
+                        space.release(first, n, crate::host::now_ms().max(1));
                     }
                     if let Some(span) = span {
                         dropped.push(SettledDrop::Span(span));
@@ -415,12 +556,13 @@ impl State {
             return None;
         };
         let host = crate::host::host()?;
+        let (chunk, _) = geometry_sizing();
         // A large buffer is a reserved one where the host can (module
         // comment): in the common state, as a committed one is.
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk,
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );
@@ -458,8 +600,8 @@ impl State {
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
-        let free = large.then(|| BTreeMap::from([(0, UNITS)]));
-        self.buffers.insert(slot, Buffer { resource, slots, free, sparse });
+        let space = large.then(|| Space::new(chunk));
+        self.buffers.insert(slot, Buffer { resource, slots, space, sparse });
         if large {
             self.large_made += 1;
             add(LARGE_MADE, 1);
@@ -480,31 +622,29 @@ impl State {
             return Some((slot, 0, None));
         }
         let n = (len / UNIT) as u32;
-        let mut found = None;
-        for (&slot, b) in &mut self.buffers {
-            let Some(free) = b.free.as_mut() else { continue };
-            if let Some(first) = take_units(free, n) {
-                found = Some((slot, first));
-                break;
-            }
-        }
+        let mut spaces = self.buffers.iter().filter_map(|(&slot, b)| Some((slot, b.space.as_ref()?)));
+        let found = if fullest_first() {
+            pick_place(spaces, n, crate::host::now_ms())
+        } else {
+            // The first free run that has them, in the lowest buffer.
+            spaces.find_map(|(slot, s)| {
+                let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
+                Some((slot, first))
+            })
+        };
         let (slot, first) = match found {
             Some(found) => found,
-            None => {
-                let slot = self.new_buffer(1, LARGE, true)?;
-                let free = self.buffers.get_mut(&slot)?.free.as_mut()?;
-                (slot, take_units(free, n)?)
-            }
+            None => (self.new_buffer(1, LARGE, true)?, 0),
         };
         let offset = u64::from(first) * UNIT;
         let b = self.buffers.get_mut(&slot)?;
+        let space = b.space.as_mut()?;
+        space.take(first, n);
         let span = match &b.sparse {
             Some(sparse) => match sparse.span(offset, len) {
                 Some(span) => Some(span),
                 None => {
-                    if let Some(free) = b.free.as_mut() {
-                        give(free, first, n);
-                    }
+                    space.release(first, n, 0);
                     add(NO_BUFFER, 1);
                     return None;
                 }
@@ -533,7 +673,7 @@ impl State {
             self.by_object.remove(&p.object);
         }
         let started = crate::host::submissions().0;
-        let own = self.buffers.get(&p.slot).is_some_and(|b| b.free.is_none());
+        let own = self.buffers.get(&p.slot).is_some_and(|b| b.space.is_none());
         let rest = if own { Rest::Own(p.slot) } else { Rest::Units(p.slot, (p.offset / UNIT) as u32, (p.len / UNIT) as u32, p.span) };
         self.resting.push_back((started, rest));
         NEXT_REST.store(self.resting.front().map_or(u64::MAX, |r| r.0), Ordering::Release);
@@ -623,39 +763,167 @@ fn upload(len: u64) -> Option<Cut> {
     let mut g = state();
     let (cut, spare) = g.get_or_insert_with(State::default).cut(len, Some(made)).ok()?;
     drop(g);
-    drop(spare);
+    // (On the release thread, `crate::releases`, 2026-12-22.)
+    match spare {
+        Some(Made::Upload(spare)) => crate::releases::release_one(spare.buffer, UPLOAD),
+        Some(Made::Own(buffer, _)) => crate::releases::release_one(buffer, len),
+        None => {}
+    }
     Some(cut)
 }
 
-/// `n` units from the first free run that has them.
-fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
-    let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
-    free.remove(&first);
-    if len > n {
-        free.insert(first + n, len - n);
+// The four functions below are from vodka (skuza-oss/vodka,
+// GPL-3.0-or-later) v0.9.0, `crates/larp-gpu/src/pieces.rs`: commits a9d7e41
+// (the places) and f154032 (`take_range` and `give`: one search of the free
+// runs less). 2026-12-22.
+
+/// Remove a possibly interior range, retaining both free remainders.
+fn take_range(free: &mut BTreeMap<u32, u32>, at: u32, n: u32) {
+    // First-fit takes the head of a run. Only an interior placement
+    // needs a predecessor search and leaves a prefix behind.
+    let end = if let Some(len) = free.remove(&at) {
+        at + len
+    } else {
+        let (&start, len) = free.range_mut(..at).next_back().expect("placement in a free run");
+        let end = start + *len;
+        *len = at - start;
+        end
+    };
+    debug_assert!(at + n <= end);
+    if at + n < end {
+        free.insert(at + n, end - (at + n));
     }
-    Some(first)
+}
+
+fn first_fit_in_chunk(free: &BTreeMap<u32, u32>, (start, end): (u32, u32), n: u32) -> Option<u32> {
+    if end.saturating_sub(start) < n {
+        return None;
+    }
+    if let Some((&a, &len)) = free.range(..start).next_back()
+        && a + len >= start + n
+    {
+        return Some(start);
+    }
+    free.range(start..=end - n).find_map(|(&a, &len)| (len >= n).then_some(a))
+}
+
+/// Search across all slots before falling back to the next tier. Keep the
+/// lowest slot and address on ties. Only take the winning range in room().
+fn pick_place<'a>(
+    spaces: impl Iterator<Item = (u32, &'a Space)> + Clone,
+    n: u32,
+    now_ms: u64,
+) -> Option<(u32, u32)> {
+    // 1. Pack the fullest occupied chunk with a contiguous fit.
+    let mut best: Option<(u32, u32, u32)> = None;
+    for (slot, s) in spaces.clone() {
+        if n > s.chunk_units {
+            continue;
+        }
+        for (c, &used) in s.chunk_used.iter().enumerate() {
+            if used == 0 || best.is_some_and(|(score, ..)| used <= score) || s.chunk_cap(c) - used < n {
+                continue;
+            }
+            if let Some(first) = first_fit_in_chunk(&s.free, s.chunk_range(c), n) {
+                best = Some((used, slot, first));
+            }
+        }
+    }
+    if let Some((_, slot, first)) = best {
+        return Some((slot, first));
+    }
+
+    // 2. Straddle two occupied chunks, maximizing the less occupied side.
+    // A free run spanning more than one boundary has an empty middle
+    // chunk. With no intra-chunk fit, a qualifying run must straddle.
+    for (slot, s) in spaces.clone() {
+        if n > s.chunk_units {
+            continue;
+        }
+        for (&first, &len) in &s.free {
+            if len < n {
+                continue;
+            }
+            let c = (first / s.chunk_units) as usize;
+            if (first + len - 1) / s.chunk_units != c as u32 + 1 {
+                continue;
+            }
+            let score = s.chunk_used[c].min(s.chunk_used[c + 1]);
+            if score > 0 && best.is_none_or(|(prev, ..)| score > prev) {
+                best = Some((score, slot, first));
+            }
+        }
+    }
+    if let Some((_, slot, first)) = best {
+        return Some((slot, first));
+    }
+
+    // 3. A wholly free chunk is one contiguous fit. Prefer the most
+    // recently emptied chunk while it is likely to still be mapped.
+    let mut empty: Option<(u64, u32, u32)> = None;
+    for (slot, s) in spaces.clone() {
+        if n > s.chunk_units {
+            continue;
+        }
+        for (c, &used) in s.chunk_used.iter().enumerate() {
+            if used != 0 || s.chunk_cap(c) < n {
+                continue;
+            }
+            let at = s.chunk_emptied_ms[c];
+            let score = if now_ms.saturating_sub(at) <= RECENT_EMPTY_MS { at } else { 0 };
+            if empty.is_none_or(|(prev, ..)| score > prev) {
+                empty = Some((score, slot, s.chunk_range(c).0));
+            }
+        }
+    }
+    if let Some((_, slot, first)) = empty {
+        return Some((slot, first));
+    }
+
+    // 4. For a large or fragmented request minimize new chunks, then total
+    // chunks touched. Check the run start and the first aligned alternative.
+    let mut multi: Option<((usize, usize), u32, u32)> = None;
+    for (slot, s) in spaces {
+        for (&start, &len) in &s.free {
+            if len < n {
+                continue;
+            }
+            let aligned = start.next_multiple_of(s.chunk_units);
+            let extra = (aligned > start && aligned + n <= start + len).then_some(aligned);
+            for first in std::iter::once(start).chain(extra) {
+                let a = (first / s.chunk_units) as usize;
+                let b = ((first + n - 1) / s.chunk_units) as usize;
+                let new = s.chunk_used[a..=b].iter().filter(|&&used| used == 0).count();
+                let score = (new, b - a + 1);
+                if multi.is_none_or(|(prev, ..)| score < prev) {
+                    multi = Some((score, slot, first));
+                }
+            }
+        }
+    }
+    multi.map(|(_, slot, first)| (slot, first))
 }
 
 /// Units `[first, first + n)` free again, joined with their neighbours.
-fn give(free: &mut BTreeMap<u32, u32>, mut first: u32, mut n: u32) {
-    if let Some((&a, &len)) = free.range(..first).next_back()
-        && a + len == first
+fn give(free: &mut BTreeMap<u32, u32>, first: u32, mut n: u32) {
+    // Remove the right neighbour once, then extend the left one in place.
+    if let Some(right) = free.remove(&(first + n)) {
+        n += right;
+    }
+    if let Some((&left, width)) = free.range_mut(..first).next_back()
+        && left + *width == first
     {
-        free.remove(&a);
-        first = a;
-        n += len;
+        *width += n;
+    } else {
+        free.insert(first, n);
     }
-    if let Some(&len) = free.get(&(first + n)) {
-        free.remove(&(first + n));
-        n += len;
-    }
-    free.insert(first, n);
 }
+
 
 static SAID_SLOTS: std::sync::Once = std::sync::Once::new();
 static SAID_BUFFER: std::sync::Once = std::sync::Once::new();
 static SAID_UPLOAD: std::sync::Once = std::sync::Once::new();
+static SAID_UNREADABLE: std::sync::Once = std::sync::Once::new();
 
 fn said_once(once: &'static std::sync::Once, text: &'static str) {
     once.call_once(|| tracing::warn!("{text}"));
@@ -688,6 +956,9 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     let began = std::time::Instant::now();
     let kind = kind_of(vtable);
     let plen = (len as u64).max(1).next_multiple_of(UNIT);
+    // Asked with no lock held the first time (it asks the system for the
+    // budget); kept from then on.
+    geometry_sizing();
     let settled_drop;
     let (address, id) = {
         let mut g = state();
@@ -806,8 +1077,18 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    if !crate::host::read_title(system as *const u8, into) {
+    let (read, how) = read_system(system, into);
+    match how {
+        SystemRead::InPlace => add(IN_PLACE, 1),
+        SystemRead::Faulted => add(IN_PLACE_FAULTED, 1),
+        SystemRead::Guarded => {}
+    }
+    if !read {
         add(UNREADABLE, 1);
+        said_once(
+            &SAID_UNREADABLE,
+            "pieces: a piece's system copy could not be read; its bytes went up as zeros (said once; counted)",
+        );
     }
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
@@ -827,6 +1108,110 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     });
     reservation.commit(s);
     HAS_COPIES.store(true, Ordering::Release);
+}
+
+/// `read` fills `into` with a system copy's bytes, or says it could not: then
+/// every byte of `into` is zero, as the console answers a read that fails. A
+/// reader that stopped part of the way leaves what it had copied beside what
+/// the upload memory held before (a piece of a heap of ours used again,
+/// `Host::upload_buffer`: an older upload's bytes), and the upload is sent all
+/// the same, for a piece that may still be live. 2026-12-22, from vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) a9ddea7.
+fn read_or_zeros(into: &mut [u8], read: impl FnOnce(&mut [u8]) -> bool) -> bool {
+    let all = read(&mut *into);
+    if !all {
+        into.fill(0);
+    }
+    all
+}
+
+/// `CMAC_PIECES_READ_IN_PLACE` (on unless `0`; vodka's
+/// `LARP_PIECES_READ_IN_PLACE`): a piece's system copy in the streaming
+/// allocator's arena is read where it is ([`read_system`]). Off, through
+/// the guarded reader alone, as before. Read once, said once.
+fn read_in_place() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on_unless_off("CMAC_PIECES_READ_IN_PLACE");
+        tracing::info!(on, "pieces: system copies in the streaming arena are read where they are (CMAC_PIECES_READ_IN_PLACE)");
+        on
+    })
+}
+
+/// How a piece's system copy was read ([`read_system`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SystemRead {
+    /// Copied where it is, with no call into the system.
+    InPlace,
+    /// The copy in place faulted, and the guarded reader was asked.
+    Faulted,
+    /// By the guarded reader alone (`crate::host::read_title`).
+    Guarded,
+}
+
+/// The `into.len()` bytes of a piece's system copy at `system` into `into`
+/// (upload memory of ours: written, never read). Whether every byte was
+/// read, and how; not every byte: `into` is all zeros ([`read_or_zeros`]).
+///
+/// The system copy is memory of the streaming allocator's arena
+/// (`crate::pager`): no heap committed at its reservation and no view the
+/// runtime shows, so the guarded reader's copy in place refuses it and
+/// every piece made went through the kernel (`ReadProcessMemory`; vodka
+/// measured 0.36 CPU-ms a frame on the title's resource thread while a city
+/// streams in). The arena is the pager's own reservation: its pages are
+/// committed readable and writable or not committed at all, never a guard
+/// page. At a piece's making and at a vertex copy's fill the title's thread
+/// is inside the call that owns the chunk, so the pages are there, and the
+/// bytes are copied where they are (`crate::safecopy::copy_known`). The
+/// pager may still take a block back on another thread; the copy then
+/// faults, the vectored handler returns it as failed, and the guarded
+/// reader is asked as before: it reads through the kernel and writes every
+/// byte of `into` again, or says the copy is not readable. Outside the
+/// arena, and with [`read_in_place`] off, the guarded reader alone.
+///
+/// Neither reader is one step against a writer of the same bytes, and
+/// neither has to be: the bytes are final from the load on, a vertex copy's
+/// are read inside the call that filled them, and a piece whose memory the
+/// pager took back meanwhile is released with it, so its upload is dropped
+/// ([`go_up`] asks for the piece again under the table's lock).
+///
+/// From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 72b2921, its
+/// `pieces.rs`, 2026-12-22.
+fn read_system(system: usize, into: &mut [u8]) -> (bool, SystemRead) {
+    let in_arena = read_in_place() && crate::pager::in_arena(system, into.len());
+    read_system_with(
+        system,
+        into,
+        in_arena,
+        |src, dst, len| {
+            #[cfg(feature = "diagnostics")]
+            crate::regions::read_any(src as usize, len);
+            crate::safecopy::copy_known(src, dst, len)
+        },
+        crate::host::read_title,
+    )
+}
+
+/// [`read_system`] with whether the copy lies in the arena and in place
+/// reads are on (`in_arena`), the copy in place (`in_place`: source,
+/// destination, bytes; false if it faulted, part of the destination
+/// written) and the guarded reader (`guarded`).
+fn read_system_with(
+    system: usize,
+    into: &mut [u8],
+    in_arena: bool,
+    in_place: impl FnOnce(*const u8, *mut u8, usize) -> bool,
+    guarded: impl FnOnce(*const u8, &mut [u8]) -> bool,
+) -> (bool, SystemRead) {
+    let how = if !in_arena {
+        SystemRead::Guarded
+    } else if in_place(system as *const u8, into.as_mut_ptr(), into.len()) {
+        return (true, SystemRead::InPlace);
+    } else {
+        SystemRead::Faulted
+    };
+    // Never part of a copy beside what the upload memory held before.
+    (read_or_zeros(into, |into| guarded(system as *const u8, into)), how)
 }
 
 impl State {
@@ -1330,7 +1715,9 @@ mod at {
     pub(super) const ENDED_NO_PIECE: usize = 53;
     pub(super) const COPY_WAITS: usize = 54;
     pub(super) const RECTS_GONE: usize = 55;
-    pub(super) const COUNTS: usize = 56;
+    pub(super) const IN_PLACE: usize = 56;
+    pub(super) const IN_PLACE_FAULTED: usize = 57;
+    pub(super) const COUNTS: usize = 58;
 }
 use at::*;
 
@@ -1521,8 +1908,8 @@ pub(crate) fn report(frames: f64) {
         (
             s.pieces.len(),
             s.pieces.values().map(|p| p.len).sum::<u64>(),
-            s.buffers.values().filter(|b| b.free.is_some()).count(),
-            s.buffers.values().filter(|b| b.free.is_none()).count(),
+            s.buffers.values().filter(|b| b.space.is_some()).count(),
+            s.buffers.values().filter(|b| b.space.is_none()).count(),
             s.resting.len(),
             s.outstanding(),
         )
@@ -1536,7 +1923,8 @@ pub(crate) fn report(frames: f64) {
          buffers made {:.3}, own buffers made {:.3}; now \
          {live} pieces ({} MB), {large} large buffers, {own} own buffers, {resting} spaces waiting, {:.1} MB up \
          waiting; refused (served from title memory) {}: no slot {}, no buffer {}; upload memory refused {}, reads \
-         not all there {}, waits for upload memory {:.2} ({:.2} gave up after 1 s)",
+         not all there {}, system copies read in place {:.2} (of them faulted and read through the kernel {}), waits \
+         for upload memory {:.2} ({:.2} gave up after 1 s)",
         per(MADE),
         per(MADE + 1),
         per(MADE + 2),
@@ -1563,6 +1951,8 @@ pub(crate) fn report(frames: f64) {
         c[NO_BUFFER],
         c[NO_UPLOAD],
         c[UNREADABLE],
+        per(IN_PLACE) + per(IN_PLACE_FAULTED),
+        c[IN_PLACE_FAULTED],
         per(WAITS),
         per(WAIT_TIMEOUTS),
     );
@@ -1570,10 +1960,10 @@ pub(crate) fn report(frames: f64) {
     let mib = |b: u64| b as f64 / (1 << 20) as f64;
     // What the live pieces would hold with memory in steps of each size:
     // the steps any piece lies on (the pieces are in address order).
-    const STEPS: [u64; 4] = [64 << 10, 256 << 10, 1 << 20, 4 << 20];
-    let on_steps: [u64; 4] = state().as_ref().map_or([0; 4], |s| {
-        let mut held = [0u64; 4];
-        let mut next = [0u64; 4];
+    const STEPS: [u64; 5] = [64 << 10, 256 << 10, 1 << 20, CHUNK_TIGHT, CHUNK_NORMAL];
+    let on_steps = state().as_ref().map_or([0; STEPS.len()], |s| {
+        let mut held = [0u64; STEPS.len()];
+        let mut next = [0u64; STEPS.len()];
         for (&address, p) in &s.pieces {
             for (i, step) in STEPS.iter().enumerate() {
                 let first = (address / step).max(next[i]);
@@ -1588,15 +1978,16 @@ pub(crate) fn report(frames: f64) {
     });
     tracing::debug!(
         "  pieces, the large buffers as reserved buffers with memory where pieces lie (tiled resources tier {}; from \
-         tier 2): {} alive ({:.0} MB reserved, {:.1} MB with memory in {} chunks mapped); per frame: chunks mapped \
+         tier 2): {} alive ({:.0} MB reserved, {:.1} MB with memory in {} chunks of {} MiB mapped); per frame: chunks mapped \
          {:.2}, unmapped {:.2}, the copy queue told to wait for mappings {:.2}; since the start: pieces refused for \
          want of a chunk's memory {} (expected 0), large buffers made whole instead {}; the live pieces lie on {:.0} \
-         MB in steps of 64 KiB, {:.0} of 256 KiB, {:.0} of 1 MiB, {:.0} of 4 MiB (own buffers with them)",
+         MB in steps of 64 KiB, {:.0} of 256 KiB, {:.0} of 1 MiB, {:.0} of 2 MiB, {:.0} of 4 MiB (own buffers with them)",
         n.tier,
         n.buffers,
         mib(n.reserved),
         mib(n.held),
         n.mapped,
+        geometry_sizing().0 >> 20,
         n.maps as f64 / frames,
         n.unmaps as f64 / frames,
         per(COPY_WAITS),
@@ -1606,6 +1997,7 @@ pub(crate) fn report(frames: f64) {
         mib(on_steps[1]),
         mib(on_steps[2]),
         mib(on_steps[3]),
+        mib(on_steps[4]),
     );
     let (answered, answerers) = ANSWERED.take(frames);
     let (arena, arena_askers) = ARENA_ASKERS.take(frames);
@@ -1803,6 +2195,416 @@ mod upload_reservation_tests {
             });
             let g = state.lock().unwrap_or_else(|e| e.into_inner());
             assert_eq!(g.as_ref().unwrap().outstanding(), 0);
+        }
+    }
+
+    /// vodka a9ddea7: a copy that could not be read goes up as zeros, every
+    /// byte: nothing a reader copied before it stopped, and nothing the
+    /// upload memory held before.
+    #[test]
+    fn a_copy_that_cannot_be_read_goes_up_as_zeros() {
+        let src: Vec<u8> = (0..5000u32).map(|i| i as u8 | 1).collect();
+        // Upload memory used before.
+        let mut into = vec![0xddu8; src.len()];
+        let all = read_or_zeros(&mut into, |into| {
+            // The reader stops part of the way.
+            let part = into.len() / 2;
+            into[..part].copy_from_slice(&src[..part]);
+            false
+        });
+        assert!(!all);
+        assert_eq!(into, vec![0u8; src.len()], "part of a copy, or bytes of an earlier upload, would go up");
+        // Readable: the bytes as they are.
+        into.fill(0xdd);
+        assert!(read_or_zeros(&mut into, |into| {
+            into.copy_from_slice(&src);
+            true
+        }));
+        assert_eq!(into, src);
+    }
+}
+
+/// Reading a piece's system copy where it is ([`read_system`]). From vodka
+/// v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later) 72b2921 and a9ddea7, its
+/// `pieces.rs`, 2026-12-22.
+#[cfg(test)]
+mod system_read_tests {
+    use super::*;
+
+    fn source(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i ^ (i >> 8) ^ 0x5a) as u8).collect()
+    }
+
+    #[test]
+    fn a_system_copy_in_the_arena_is_copied_where_it_is_and_the_kernel_is_not_asked() {
+        let src = source(5000);
+        let mut into = vec![0xccu8; src.len()];
+        let how = read_system_with(
+            src.as_ptr() as usize,
+            &mut into,
+            true,
+            |from, to, len| {
+                assert_eq!((from, len), (src.as_ptr(), src.len()));
+                // SAFETY: the test's buffers, `len` bytes each.
+                unsafe { std::ptr::copy_nonoverlapping(from, to, len) };
+                true
+            },
+            |_, _| panic!("the guarded reader was asked for a copy read in place"),
+        );
+        assert_eq!(how, (true, SystemRead::InPlace));
+        assert_eq!(into, src);
+    }
+
+    #[test]
+    fn a_fault_in_place_asks_the_guarded_reader_which_writes_every_byte_again() {
+        let src = source(5000);
+        let mut into = vec![0xccu8; src.len()];
+        let how = read_system_with(
+            src.as_ptr() as usize,
+            &mut into,
+            true,
+            |_, to, len| {
+                // Part of the destination is written before the fault.
+                // SAFETY: the test's destination, `len` bytes.
+                unsafe { std::ptr::write_bytes(to, 0xee, len / 2) };
+                false
+            },
+            |from, into| {
+                // SAFETY: the test's source, as long as `into`.
+                into.copy_from_slice(unsafe { std::slice::from_raw_parts(from, into.len()) });
+                true
+            },
+        );
+        assert_eq!(how, (true, SystemRead::Faulted));
+        assert_eq!(into, src, "bytes written before the fault are left in the upload");
+    }
+
+    /// A copy that faults in place after part of it is written, with the
+    /// guarded reader failing too after part of it: nothing of either part
+    /// and nothing the upload memory held before is left.
+    #[test]
+    fn a_copy_neither_reader_can_read_goes_up_as_zeros() {
+        let src = source(5000);
+        // Upload memory used before.
+        let mut into = vec![0xddu8; src.len()];
+        let how = read_system_with(
+            src.as_ptr() as usize,
+            &mut into,
+            true,
+            |from, to, len| {
+                // SAFETY: the test's buffers, `len` bytes each.
+                unsafe { std::ptr::copy_nonoverlapping(from, to, len / 2) };
+                false
+            },
+            |_, into| {
+                let part = into.len() / 4;
+                into[..part].fill(0xee);
+                false
+            },
+        );
+        assert_eq!(how, (false, SystemRead::Faulted));
+        assert_eq!(into, vec![0u8; src.len()], "part of a copy, or bytes of an earlier upload, would go up");
+        // The guarded reader alone, failing after part of it: zeros too.
+        into.fill(0xdd);
+        let how = read_system_with(
+            src.as_ptr() as usize,
+            &mut into,
+            false,
+            |_, _, _| panic!("read in place outside the arena"),
+            |_, into| {
+                into[..100].fill(0xee);
+                false
+            },
+        );
+        assert_eq!(how, (false, SystemRead::Guarded));
+        assert_eq!(into, vec![0u8; src.len()]);
+    }
+
+    #[test]
+    fn outside_the_arena_or_switched_off_only_the_guarded_reader_reads() {
+        let src = source(300);
+        let mut into = vec![0u8; src.len()];
+        for readable in [true, false] {
+            let how = read_system_with(
+                src.as_ptr() as usize,
+                &mut into,
+                false,
+                |_, _, _| panic!("read in place outside the arena"),
+                |from, into| {
+                    assert_eq!(from, src.as_ptr());
+                    into.copy_from_slice(&src);
+                    readable
+                },
+            );
+            assert_eq!(how, (readable, SystemRead::Guarded));
+            // Readable: the bytes. Not: zeros, whatever the reader left.
+            assert_eq!(into, if readable { src.clone() } else { vec![0u8; src.len()] });
+        }
+        // (No arena is open in a test process: the real reader goes the
+        // same way.)
+        into.fill(0);
+        assert_eq!(read_system(src.as_ptr() as usize, &mut into), (true, SystemRead::Guarded));
+        assert_eq!(into, src);
+    }
+
+    /// With the real copies on real pages, as the pager leaves them: read
+    /// in place while committed; a page decommitted under the copy faults
+    /// into the kernel's read, which fails without a crash; committed
+    /// again, the next read is in place again.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn decommitted_pages_fault_into_the_kernels_read_and_the_next_copy_is_in_place_again() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const PAGE: usize = 4096;
+        let real = |system: usize, into: &mut [u8]| {
+            read_system_with(system, into, true, crate::safecopy::copy_known, crate::host::read_title)
+        };
+        // SAFETY: three pages of our own, reserved and committed.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 3 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }.cast::<u8>();
+        assert!(!base.is_null());
+        let src = source(3 * PAGE);
+        // SAFETY: the pages just committed.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), base, src.len()) };
+        let mut into = vec![0xccu8; 3 * PAGE];
+        assert_eq!(real(base as usize, &mut into), (true, SystemRead::InPlace));
+        assert_eq!(into, src);
+        // An unaligned part that ends inside the last page.
+        let mut part = vec![0u8; PAGE + 123];
+        assert_eq!(real(base as usize + 1000, &mut part), (true, SystemRead::InPlace));
+        assert_eq!(part, src[1000..1000 + PAGE + 123]);
+
+        // The pager takes the middle page back.
+        // SAFETY: a page of our allocation.
+        assert_ne!(unsafe { VirtualFree(base.add(PAGE).cast(), PAGE, MEM_DECOMMIT) }, 0);
+        assert_eq!(real(base as usize, &mut into), (false, SystemRead::Faulted));
+        assert_eq!(into, vec![0u8; 3 * PAGE], "the page read before the fault is left in the upload");
+        // What lies before the page is still read in place.
+        let mut first = vec![0u8; PAGE];
+        assert_eq!(real(base as usize, &mut first), (true, SystemRead::InPlace));
+        assert_eq!(first, src[..PAGE]);
+
+        // Committed again (zeros): readable in place.
+        // SAFETY: the page decommitted above, inside our reservation.
+        assert!(!unsafe { VirtualAlloc(base.add(PAGE).cast(), PAGE, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+        assert_eq!(real(base as usize, &mut into), (true, SystemRead::InPlace));
+        assert_eq!(into[..PAGE], src[..PAGE]);
+        assert_eq!(into[PAGE..2 * PAGE], [0u8; PAGE]);
+        assert_eq!(into[2 * PAGE..], src[2 * PAGE..]);
+        // SAFETY: our whole allocation, released once.
+        assert_ne!(unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) }, 0);
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0,
+/// `crates/larp-gpu/src/pieces.rs`: commits a9d7e41 and f154032 (2026-12-22),
+/// and what stayed as it was.
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    #[test]
+    fn chunk_size_for_selects_2mib_on_tight_and_honors_valid_overrides() {
+        for (tight, default) in [(true, 2 << 20), (false, 4 << 20)] {
+            assert_eq!(chunk_size_for(tight, None), default);
+            for (raw, mib) in [("1", 1), ("2", 2), ("4", 4), (" 2 ", 2)] {
+                let chunk = chunk_size_for(tight, parse_chunk_override(raw));
+                assert_eq!(chunk, mib << 20);
+                assert!(chunk.is_multiple_of(64 << 10) && LARGE.is_multiple_of(chunk));
+                let space = Space::new(chunk);
+                let last = space.chunk_used.len() - 1;
+                assert_eq!(space.chunk_cap(last), ((chunk - TAIL) / UNIT) as u32);
+                assert_eq!(space.chunk_range(last).1, UNITS);
+            }
+            for invalid in ["", "0", "3", "8", "16", "-1", "2MB"] {
+                assert_eq!(parse_chunk_override(invalid), None);
+                assert_eq!(chunk_size_for(tight, parse_chunk_override(invalid)), default);
+            }
+        }
+    }
+
+    fn pick(s: &Space, n: u32, now_ms: u64) -> Option<u32> {
+        pick_place(std::iter::once((0, s)), n, now_ms).map(|(_, first)| first)
+    }
+
+    #[test]
+    fn fullest_chunk_first_packs_occupied_before_unmapped_and_drains_sparse_chunks() {
+        let mut s = Space::new(CHUNK_TIGHT);
+        let u = s.chunk_units;
+        let piece = u / 10;
+        s.take(0, piece);
+        s.take(2 * u, u - 2 * piece);
+        for expected in [3 * u - 2 * piece, 3 * u - piece] {
+            let first = pick(&s, piece, 100).unwrap();
+            assert_eq!(first, expected);
+            s.take(first, piece);
+        }
+        assert_eq!(pick(&s, piece, 100), Some(piece));
+        assert_eq!(&s.chunk_used[..3], &[piece, 0, u]);
+
+        // The last old piece can settle without a new piece pinning chunk 0.
+        s.release(0, piece, 100);
+        assert_eq!(s.chunk_used[0], 0);
+        s.release(3 * u - piece, piece, 200);
+        assert_eq!(pick(&s, piece, 1000), Some(3 * u - piece));
+    }
+
+    #[test]
+    fn fullest_fit_across_slots_can_start_inside_a_run_but_never_crosses_a_boundary() {
+        let mut low = Space::new(CHUNK_TIGHT);
+        let mut high = Space::new(CHUNK_TIGHT);
+        let u = low.chunk_units;
+        low.take(0, 1);
+        high.take(u + 32, u - 32);
+        assert_eq!(pick_place([(1, &low), (5, &high)].into_iter(), 32, 100), Some((5, u)));
+        assert_eq!(pick(&high, 33, 100), Some(0));
+        // Two separate holes are not one contiguous fit.
+        high.release(u + 64, 16, 100);
+        assert_eq!(pick(&high, 40, 100), Some(0));
+    }
+
+    #[test]
+    fn straddle_only_when_no_intra_chunk_fit_and_prefer_the_fuller_pair() {
+        let mut s = Space::new(CHUNK_TIGHT);
+        let u = s.chunk_units;
+        s.take(0, u - 4);
+        s.take(u + 4, u - 4);
+        s.take(2 * u, u - 4);
+        s.take(3 * u + 4, u - 4);
+        s.release(8, 6, 10);
+        assert_eq!(pick(&s, 8, 100), Some(3 * u - 4));
+        s.release(32, 8, 10);
+        assert_eq!(pick(&s, 8, 100), Some(32));
+        assert_eq!(pick(&s, 9, 100), Some(4 * u));
+    }
+
+    #[test]
+    fn empty_chunk_prefers_recently_emptied_within_idle_window() {
+        let mut s = Space::new(CHUNK_TIGHT);
+        let u = s.chunk_units;
+        for (c, at) in [(1, 900), (2, 1000)] {
+            s.take(c * u, 1);
+            s.release(c * u, 1, at);
+        }
+        assert_eq!(pick(&s, u, 1100), Some(2 * u));
+        assert_eq!(pick(&s, u, 1450), Some(2 * u));
+        assert_eq!(pick(&s, u, 1451), Some(0));
+        s.take(2 * u, 1);
+        assert_eq!(s.chunk_emptied_ms[2], 0);
+    }
+
+    #[test]
+    fn multi_chunk_piece_aligns_to_chunk_boundary_to_avoid_extra_chunk() {
+        let mut s = Space::new(CHUNK_TIGHT);
+        let u = s.chunk_units;
+        let start = 3 * u / 4;
+        let n = 5 * u / 4;
+        s.take(0, start);
+        s.take(start + 3 * u, UNITS - (start + 3 * u));
+        // 1.5 + 2.5 MiB ends exactly at 4 MiB and needs just one new chunk.
+        assert_eq!(pick(&s, n, 100), Some(start));
+        // One unit later would touch three chunks with the same two new maps.
+        s.take(start, 1);
+        assert_eq!(pick(&s, n, 100), Some(u));
+    }
+
+    #[test]
+    fn run_edges_and_bridges_preserve_free_units() {
+        let mut free = BTreeMap::from([(2, 8), (14, 4)]);
+        take_range(&mut free, 2, 3);
+        assert_eq!(free, BTreeMap::from([(5, 5), (14, 4)]));
+        take_range(&mut free, 14, 4);
+        take_range(&mut free, 8, 2);
+        assert_eq!(free, BTreeMap::from([(5, 3)]));
+        give(&mut free, 2, 3);
+        give(&mut free, 14, 4);
+        give(&mut free, 8, 6);
+        assert_eq!(free, BTreeMap::from([(2, 16)]));
+    }
+
+    #[test]
+    fn take_range_splits_middle_of_free_run_and_rollback_restores_chunk_used() {
+        let mut s = Space::new(CHUNK_TIGHT);
+        s.take(32768, UNITS - 32768);
+        s.take(8192, 4096);
+        assert_eq!(s.free, BTreeMap::from([(0, 8192), (12288, 20480)]));
+        assert_eq!(s.chunk_used[1], 4096);
+        s.release(8192, 4096, 0);
+        assert_eq!(s.free, BTreeMap::from([(0, 32768)]));
+        assert_eq!(s.chunk_used[1], 0);
+        assert_eq!(s.chunk_emptied_ms[1], 0);
+
+        s.take(8191, 8194);
+        assert_eq!(&s.chunk_used[..3], &[1, 8192, 1]);
+        s.release(8191, 8194, 0);
+        assert_eq!(&s.chunk_used[..3], &[0; 3]);
+        assert_eq!(&s.chunk_emptied_ms[..3], &[0; 3]);
+        assert_eq!(s.free, BTreeMap::from([(0, 32768)]));
+    }
+
+    /// The first fit takes the same units as the search it was before
+    /// (`take_units`: the first free run that has them, from its start), and
+    /// what is given back leaves the same free runs.
+    #[test]
+    fn the_first_fit_and_the_free_runs_are_what_they_were() {
+        fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
+            let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
+            free.remove(&first);
+            if len > n {
+                free.insert(first + n, len - n);
+            }
+            Some(first)
+        }
+        fn give_before(free: &mut BTreeMap<u32, u32>, mut first: u32, mut n: u32) {
+            if let Some((&a, &len)) = free.range(..first).next_back()
+                && a + len == first
+            {
+                free.remove(&a);
+                first = a;
+                n += len;
+            }
+            if let Some(&len) = free.get(&(first + n)) {
+                free.remove(&(first + n));
+                n += len;
+            }
+            free.insert(first, n);
+        }
+        let mut s = Space::new(CHUNK_TIGHT);
+        let mut before = BTreeMap::from([(0, UNITS)]);
+        let mut held: Vec<(u32, u32)> = Vec::new();
+        let mut seed = 0x2545_f491u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for _ in 0..20_000 {
+            let r = next();
+            if held.is_empty() || r % 5 < 3 {
+                let n = 1 + next() % 30_000;
+                let first = s.free.iter().find(|&(_, &len)| len >= n).map(|(&first, _)| first);
+                assert_eq!(first, take_units(&mut before, n));
+                if let Some(first) = first {
+                    s.take(first, n);
+                    held.push((first, n));
+                }
+            } else {
+                let (first, n) = held.swap_remove(next() as usize % held.len());
+                s.release(first, n, 1);
+                give_before(&mut before, first, n);
+            }
+            assert_eq!(s.free, before);
+        }
+        let used: u32 = held.iter().map(|h| h.1).sum();
+        assert_eq!(s.chunk_used.iter().sum::<u32>(), used);
+        // Every place the fullest first names is free, and as long as asked.
+        for n in [1, 100, 8192, 20_000] {
+            if let Some((_, first)) = pick_place(std::iter::once((0, &s)), n, 10) {
+                let (&run, &len) = s.free.range(..=first).next_back().expect("a free run");
+                assert!(first + n <= run + len);
+            }
         }
     }
 }

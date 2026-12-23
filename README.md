@@ -13,37 +13,50 @@
 <!-- The pictures are drawn by the launcher's own render tests (MUD_LAUNCHER_SHOTS, MUD_MENU_SHOT) on sample
      PCs and kept as files of the "screenshots" release, not in the repository: the asset policy allows only text here. -->
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card, ready to play" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-settings.png" alt="Settings: search, presets, the upscaler and frame generation, with the video memory meter" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-ready-check.png" alt="Ready Check: the usual causes of crashes and low frame rates, each with a fix" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/f1-menu-picture.png" alt="The in-game F1 menu, Picture page" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-2.2-home-nvidia.png" alt="The launcher's Home page, ready to play" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-2.2-settings.png" alt="Settings: search, presets, the upscaler and frame generation, with the video memory meter" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-2.2-ready-check.png" alt="Ready Check: the usual causes of crashes and low frame rates, each with a fix" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/f1-2.2-picture.png" alt="The in-game F1 menu, Picture page" width="49%">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.1</a></b> &nbsp;·&nbsp;
+  <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.2</a></b> &nbsp;·&nbsp;
   <b><a href="https://discord.com/invite/UjhwgXUuue">Join the Discord</a></b> &nbsp;·&nbsp;
-  <a href="docs/release-notes/v2.1.0.md">What's new in 2.1</a>
+  <a href="docs/release-notes/v2.2.0.md">What's new in 2.2</a>
 </p>
 
-## What's new in 2.1
+## What's new in 2.2
 
-- **Built on the 2.0 NVIDIA engine,** the fastest in our tests, with the newer engine work on top: smarter video memory use, faster texture streaming, lighter processor work per frame, smoother frame generation and new optimised shaders.
-- **A CMAC profile,** tuned settings that look like the console and run well, now the default. Plus Max FPS, Performance, Balanced and Quality presets with Undo, and a PS5 Pro console profile.
-- **New for RTX cards:** DLSS Ray Reconstruction, Reflex 2 Frame Warp and DLSS 5; Intel XeSS as an upscaler; MFG Unlocker and DLSS INT8 support.
-- **Faster first start:** shaders and pipelines are prepared with every processor thread, and everything is ready before the game opens.
-- **Fixes:** no blocky light under UV lamps, no dark open water, and DualSense triggers always on.
-- **Launcher:** recommended settings for your card, Trim to fit under the video memory meter, delete saved profiles, a component check and first-run note on Play, no more Auto settings, a smooth progress bar and two new skins.
+- **One engine for every card.** Radeon cards now play on the CMAC Engine too, with FSR 4 or 3.1, frame generation and Anti-Lag 2.
+- **Achievements** that pop up in the game, with a browser in F1 and a page in the launcher.
+- **Raw Reflections (Beer RR)** for RTX cards: sharper ray-traced reflections, in one click.
+- **A new F1 menu and F3 panel**, with search, a live frame-rate graph and a frame-time graph.
+- **Weather that changes as you play**, and rain you can see falling.
+- **A Benchmark page** that flies a fixed route by itself and compares your settings.
+- **Smoother:** everything is prepared before the world appears, streaming keeps up better at speed, and the processor has less to do in every draw.
+- **A guided first setup, Add to Steam**, a recommended graphics preset for your card, and PS5 controller feel and speaker sounds.
 
-**2.1.3:** profiles you can edit in place (the presets too), a few more frames from Max FPS, Performance and Balanced, two switches on Home for the Ultimate Edition and the Vice City Pack, quieter card recommendations, faster shader preparation where NVIDIA's shader cache has grown big, and two crash fixes.
+Full list: [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 
-**2.1.2 hotfix:** a fix for black square blocks in sun shadows, reported mostly on RTX 40 cards (NVIDIA). Still waiting on confirmation from affected players.
-
-**2.1.1 hotfix:** the pause map is no longer cut off on ultrawide screens, and lamp shadows no longer break into blocks when Local shadows is above Low (NVIDIA).
-
-Full list: [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 ## How fast
 
-Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, recorded with MSI Afterburner over five to six minutes:
+**Mudskipper 2.2**, measured with the launcher's own Benchmark page: the VIrage reference flight, a fixed 9-minute route. RTX 5070 Ti, Ryzen 7 9800X3D, 2560x1440, ray tracing and Ray Reconstruction on. Frame generation is off, so these are real frames.
+
+| Graphics preset | Average | 1% low | 95% of frames within |
+|---|---|---|---|
+| **Balanced** (DLSS Balanced) | **48.0 fps** | **24.5** | **25.2 ms** |
+| **Best picture** (DLSS Quality) | **44.3 fps** | **24.8** | **27.6 ms** |
+
+One flight each, with a browser open on the PC. You can fly the same route yourself: open **Benchmark** and press the big button.
+
+What the speed work new in 2.2 does, over a shorter flight through downtown at Best picture:
+
+| | Average | 99% of frames within |
+|---|---|---|
+| **2.2** (four flights) | **47.2 fps** | **27.4 ms** |
+| 2.2 with its speed work turned off (two flights) | 45.8 fps | 32.7 ms |
+
+**Older versions** were measured in another way, so do not compare them with the flights above. Same PC, the same drive, recorded with MSI Afterburner over five to six minutes:
 
 | Build | Average | 1% low | 0.1% low |
 |---|---|---|---|
@@ -77,14 +90,18 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 ## The launcher
 
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-saves.png" alt="Saves: backups, import and a fresh start" width="32%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-mods.png" alt="Mods: VISE, plugins and scripts on or off" width="32%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-console.png" alt="The Console: the game's live output and the bug report button" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-2.2-benchmark.png" alt="The Benchmark page: a flight that measures by itself" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-2.2-achievements.png" alt="The Achievements page, one of them opened" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-2.2-saves.png" alt="Saves: backups, import and a fresh start" width="32%">
 </p>
 
 - **Ready Check** looks over your PC for the usual causes of crashes and low frame rates (driver, page file, shader cache, Windows settings). It explains what it found and offers a fix, changes nothing until you say so, and anything it changes can be undone.
 - **Prep and play** prepares every shader and pipeline before the game opens, with one progress bar for all of it.
+- **First setup** takes a new player through nine short steps: the game, the PC, a graphics preset for the card, Steam.
+- **Home** has one graphics preset to choose, with the one for your card marked.
 - **Settings** with search, presets and profiles you can save, rename and delete, and a meter for how much video memory the game gets. Only the settings your card uses are shown.
+- **Benchmark** flies a fixed route through the city by itself, or measures where you play, and compares your settings. The flight uses [VIrage](https://github.com/VIrage-bench/VIrage), downloaded when you ask for it.
+- **Achievements**: what you have, what is left and how far along you are.
 - **Saves** are backed up before every Play (the newest 10 are kept). Import a save or start fresh in a click.
 - **Mods**: turn VISE, its plugins and scripts on or off. `.dll` and `.asi` mods in a `mods` folder load with the game.
 - **Console and bug reports**: watch the game's live output, and make a bug report zip with your Windows user and computer names taken out.
@@ -94,15 +111,16 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 ## The F1 menu
 
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/f1-menu-effects.png" alt="The F1 menu's Effects page: field of view, screen effects and weather" width="70%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/achievement-2.2-popup.png" alt="An achievement popping up in the game" width="50%">
 </p>
 
-Press **F1** in the game. Four pages, the same on every card (only settings that belong to one card maker, such as DLSS, differ):
+Press **F1** in the game. The menu pulls out from the side, with the frame rate at the top; `/` searches it. Each row tells you what it does and when a change takes effect. The pages are the same on every card (only settings that belong to one card maker, such as DLSS, differ):
 
 - **Picture**: window mode, resolution, frame cap, upscaler, frame generation, motion blur.
 - **Effects**: field of view for third and first person, on foot and in a vehicle; vignette, film grain, lens flares and the aim and speed vignette; a rain fix and a weather fix.
 - **Graphics (Experimental)**: the game's own detail settings.
 - **Controls**: stick sensitivity and curves for each stick, controller and PlayStation options, and on-screen performance alerts.
+- **Achievements**: all of them, with filters, sorting and your progress.
 
 ## What you need
 
@@ -114,7 +132,7 @@ Press **F1** in the game. Four pages, the same on every card (only settings that
 
 ## Get playing
 
-1. Download **`Mudskipper-2.1.3-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+1. Download **`Mudskipper-2.2.0-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
 2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
 3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
 4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.
@@ -204,6 +222,8 @@ Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other peop
 - **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors (GPL-3.0-or-later): the open-source engine the CMAC Engine starts from.
 - **VIctory** by Marvisak and its contributors, and **fxceless/victory-fork**: the open-source line Mudskipper's first engine (AMD, retired in 2026) grew from. Neither repository is online any more; the credit and their licence (GPL-3.0-or-later) stay.
   <!-- 2026-12-13, the public launch: both links answered 451 (taken down), so the names stay as plain text. -->
+- **[LARP More Better](https://github.com/larp-more-better/larp-more-better)** and **Beer**: Raw Reflections, varied weather, the PS5 controller feel, the achievements' table and much of 2.2's speed work.
+- **VISE**, the mod menu packed in, and **[VIrage](https://github.com/VIrage-bench/VIrage)**, the tool that flies the benchmark's scene.
 - **[vodka](https://github.com/skuza-oss/vodka)**, **[MiniXS](https://github.com/Androtim/MiniXS)**, **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[Darner](https://github.com/tyr0nsur/Darner)** and **[Kelvaroq](https://github.com/iamdarshg/kelvaroq)**: projects whose speed, memory, picture and AMD work we carry.
 - GIMZZY, DropItLikeItsHot, OceanDrive, VI-Ultrawide, DexNom, Belobug, FQY55kai, myokex and many more.
 - The launcher's opening tune is by **m3dw1g**.

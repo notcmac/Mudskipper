@@ -90,12 +90,14 @@ struct Pooled {
     born: std::time::Instant,
 }
 
-/// With `CMAC_ALLOCATOR_TRIM=1`: how long an allocator lives before it is
+/// Unless `CMAC_ALLOCATOR_TRIM=0`: how long an allocator lives before it is
 /// let go at its next reset instead of kept (`CMAC_ALLOCATOR_TRIM_S`, 30 s by
 /// default, 5 to 3600). A reset keeps an allocator's high-water memory; one
 /// made again starts small. SmokinDoinkV1's allocator trim (plan C12,
-/// 2026-12-07), the twin of Mudskipper's `MUD_ALLOCATOR_TRIM`; off by
-/// default until an A/B on an AMD and an NVIDIA card.
+/// 2026-12-07), the twin of Mudskipper's `MUD_ALLOCATOR_TRIM`. On by
+/// default since 2026-12-22 (Mudskipper's is since 2026-12-13, and LARP More
+/// Better's allocator rules are); the times on the owner's card are not
+/// measured.
 fn trim_after() -> Option<std::time::Duration> {
     static AGE: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *AGE.get_or_init(|| {
@@ -104,7 +106,8 @@ fn trim_after() -> Option<std::time::Duration> {
 }
 
 fn trim_age(on: Option<&str>, seconds: Option<&str>) -> Option<std::time::Duration> {
-    let s = on.is_some_and(|v| v.trim() == "1").then(|| seconds.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).clamp(5, 3600))?;
+    let off = on.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|off| v.trim().eq_ignore_ascii_case(off)));
+    let s = (!off).then(|| seconds.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).clamp(5, 3600))?;
     tracing::info!(seconds = s, "command allocators let go after this long (CMAC_ALLOCATOR_TRIM)");
     Some(std::time::Duration::from_secs(s))
 }
@@ -502,7 +505,8 @@ mod trim_tests {
     #[test]
     fn the_trim_is_asked_for() {
         use std::time::Duration;
-        assert_eq!(super::trim_age(None, None), None);
+        assert_eq!(super::trim_age(None, None), Some(Duration::from_secs(30)), "unset is on");
+        assert_eq!(super::trim_age(Some("off"), None), None);
         assert_eq!(super::trim_age(Some("0"), Some("10")), None);
         assert_eq!(super::trim_age(Some("1"), None), Some(Duration::from_secs(30)));
         assert_eq!(super::trim_age(Some(" 1 "), Some("2")), Some(Duration::from_secs(5)));

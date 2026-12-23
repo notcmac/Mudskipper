@@ -236,6 +236,8 @@ impl OwnedTable {
 
 #[derive(Clone, Copy)]
 struct OwnedSnapshot {
+    /// The table's generation ([`OwnedFast::seq`]) these bounds are of.
+    seq: u64,
     pool_count: usize,
     pool_min: usize,
     pool_max: usize,
@@ -297,6 +299,7 @@ impl OwnedFast {
             return None;
         }
         let snap = OwnedSnapshot {
+            seq: s1,
             pool_count: self.pool_count.load(Relaxed),
             pool_min: self.pool_min.load(Relaxed),
             pool_max: self.pool_max.load(Relaxed),
@@ -313,6 +316,37 @@ impl OwnedFast {
         }
         Some(snap)
     }
+}
+
+/// A range of an [`OwnedTable`] found by the thread before, kept with what it
+/// proves. The ranges do not overlap, so the last one that starts before a
+/// query's end answers both whether it holds the query and whether it meets
+/// it; it stays the last one for every end in `(start, through]`, the gap
+/// above it that was searched included. Good for the generation `seq` of the
+/// table only, and it names no part of the table.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, commit f154032,
+/// `crates/larp-gpu/src/regions.rs` (2026-12-22, `CMAC_OWNED_MEMO`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Predecessor {
+    seq: u64,
+    start: usize,
+    end: usize,
+    through: usize,
+    owner: Owner,
+}
+
+thread_local! {
+    /// The last [`Predecessor`] of [`OWNED`] this thread found.
+    static LAST_OWNED: std::cell::Cell<Option<Predecessor>> = const { std::cell::Cell::new(None) };
+}
+
+/// `CMAC_OWNED_MEMO` (default on, as vodka 0.9.0 has it with no switch; `0`:
+/// every lookup among several ranges takes the table's lock, as before
+/// 2026-12-22): a thread keeps the range the GPU owns that it found last.
+fn owned_memo_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_OWNED_MEMO", "a thread keeps the range the card owns that it found last")
 }
 
 struct OwnedIndex {
@@ -346,6 +380,45 @@ impl OwnedIndex {
         Some(owned)
     }
 
+    /// The last range that starts before `end`, in the table of generation
+    /// `seq`; `None`: none does, the table changed since, or
+    /// `CMAC_OWNED_MEMO=0` (the caller asks the table then).
+    #[inline]
+    fn predecessor(&self, seq: u64, end: usize) -> Option<Predecessor> {
+        if !owned_memo_on() {
+            return None;
+        }
+        // Only the title's table has the thread's cell: another index can
+        // have the same generation.
+        if std::ptr::eq(self, &OWNED) {
+            LAST_OWNED.with(|last| self.predecessor_with(seq, end, last))
+        } else {
+            self.predecessor_with(seq, end, &std::cell::Cell::new(None))
+        }
+    }
+
+    #[inline]
+    fn predecessor_with(&self, seq: u64, end: usize, last: &std::cell::Cell<Option<Predecessor>>) -> Option<Predecessor> {
+        if let Some(p) = last.get()
+            && p.seq == seq
+            && p.start < end
+            && end <= p.through
+        {
+            return Some(p);
+        }
+        let table = self.read();
+        // Every change of the table is published before its write lock is let
+        // go, so under this lock the generation is the table's. Another one
+        // than the bounds were of: the caller's own lookup answers.
+        if self.fast.seq.load(Relaxed) != seq {
+            return None;
+        }
+        let (&start, &(range_end, owner)) = table.map.range(..end).next_back()?;
+        let p = Predecessor { seq, start, end: range_end, through: end.max(range_end), owner };
+        last.set(Some(p));
+        Some(p)
+    }
+
     #[inline]
     fn owned(&self, at: usize, len: usize) -> bool {
         let end = at.saturating_add(len.max(1));
@@ -360,6 +433,9 @@ impl OwnedIndex {
             let maybe_taken = snap.taken_count > 1 && snap.taken_min <= at && end <= snap.taken_max;
             if !maybe_pool && !maybe_taken {
                 return false;
+            }
+            if let Some(p) = self.predecessor(snap.seq, end) {
+                return p.start <= at && end <= p.end;
             }
         }
         self.read().map.range(..=at).next_back().is_some_and(|(_, v)| end <= v.0)
@@ -379,6 +455,9 @@ impl OwnedIndex {
             let maybe_taken = snap.taken_count > 1 && snap.taken_min < end && at < snap.taken_max;
             if !maybe_pool && !maybe_taken {
                 return false;
+            }
+            if let Some(p) = self.predecessor(snap.seq, end) {
+                return at < p.end;
             }
         }
         meeting(&self.read().map, at, end).next().is_some()
@@ -410,6 +489,16 @@ impl OwnedIndex {
             if snap.taken_count == 1 {
                 return true;
             }
+            if let Some(p) = self.predecessor(snap.seq, end) {
+                if p.owner == Owner::Taken {
+                    return at < p.end;
+                }
+                // A query that starts below the pool may meet a taken range
+                // there too: the table says.
+                if p.start <= at {
+                    return false;
+                }
+            }
         }
         meeting(&self.read().map, at, end).any(|r| r.2 == Owner::Taken)
     }
@@ -423,6 +512,9 @@ impl OwnedIndex {
             }
             if snap.taken_count == 1 {
                 return true;
+            }
+            if let Some(p) = self.predecessor(snap.seq, end) {
+                return p.owner == Owner::Taken && p.start <= at && end <= p.end;
             }
         }
         self.read()
@@ -2110,6 +2202,92 @@ mod tests {
         assert!(!touches_taken(base, 0x1000));
         // (Not that `ANY_TAKEN` is clear: other tests of this binary take and
         // untake buffers of their own meanwhile.)
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0, f154032
+    /// (2026-12-22): the range kept answers only the ends it was proven for,
+    /// and none once another thread changed the table inside what it covers.
+    #[test]
+    fn the_range_kept_answers_only_proven_ends_and_ends_with_a_change() {
+        let idx = OwnedIndex::new();
+        let last = std::cell::Cell::new(None);
+        let query = |end| idx.predecessor_with(idx.fast.snapshot().unwrap().seq, end, &last);
+        {
+            let mut table = idx.write();
+            assert!(table.insert_taken(10, 20));
+            assert!(table.insert_taken(40, 50));
+            idx.fast.publish(&table);
+        }
+        let first = query(35).unwrap();
+        assert_eq!((first.start, first.end, first.through), (10, 20, 35));
+        // A lookup at 11 of its own would prove no more than up to 20.
+        for end in [11, 20, 21, 35] {
+            assert_eq!(query(end), Some(first));
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut table = idx.write();
+                assert!(table.insert_taken(25, 30));
+                idx.fast.publish(&table);
+            });
+        });
+        assert_eq!(query(35).unwrap().start, 25);
+        assert_eq!(query(25).unwrap().start, 10);
+        assert_eq!(query(41).unwrap().start, 40);
+        assert_eq!(query(40).unwrap().start, 25);
+        assert_eq!(query(10), None);
+        {
+            let mut table = idx.write();
+            assert_eq!(table.remove_taken(25), Some(30));
+            idx.fast.publish(&table);
+        }
+        assert_eq!(query(30).unwrap().start, 10);
+    }
+
+    /// The same answers through one thread's kept range as from the table,
+    /// over many queries and changes (2026-12-22).
+    #[test]
+    fn the_kept_range_answers_as_the_table_does_while_it_changes() {
+        let idx = OwnedIndex::new();
+        let last = std::cell::Cell::new(None);
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % below
+        };
+        {
+            let mut t = idx.write();
+            t.map.insert(5000, (6000, Owner::Pool));
+            t.recompute_bounds();
+            idx.fast.publish(&t);
+        }
+        for round in 0..2000 {
+            {
+                let mut t = idx.write();
+                let start = next(60) * 80;
+                if t.remove_taken(start).is_none() {
+                    assert!(t.insert_taken(start, start + 1 + next(80)));
+                }
+                idx.fast.publish(&t);
+            }
+            for _ in 0..20 {
+                let (at, len) = (next(6100), next(200));
+                let end = at + len.max(1);
+                let seq = idx.fast.snapshot().expect("no writer now").seq;
+                let kept = idx.predecessor_with(seq, end, &last);
+                let table = idx.read();
+                let from_table = table.map.range(..end).next_back().map(|(&s, v)| (s, v.0, v.1));
+                assert_eq!(kept.map(|p| (p.start, p.end, p.owner)), from_table, "round {round}, {at}+{len}");
+                assert_eq!(
+                    kept.is_some_and(|p| p.start <= at && end <= p.end),
+                    table.map.range(..=at).next_back().is_some_and(|(_, v)| end <= v.0),
+                    "round {round}, {at}+{len}"
+                );
+                assert_eq!(kept.is_some_and(|p| at < p.end), meeting(&table.map, at, end).next().is_some());
+            }
+        }
     }
 
     #[test]

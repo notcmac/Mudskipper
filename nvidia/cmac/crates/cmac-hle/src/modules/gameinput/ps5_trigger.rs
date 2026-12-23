@@ -6,13 +6,19 @@
 /// PS5-style adaptive trigger effect intensity (`CMAC_DS_TRIGGER_STRENGTH` and
 /// live F10 setting): scales resistance and vibration amplitude while keeping
 /// active zones non-zero on `Weak`/`Medium` and cleanly releasing on `Off`.
+///
+/// `Percent` (1-99) is from LARP More Better v0.8.1 (82a3657, GPL-3.0-or-later;
+/// its `ps5_trigger.rs`, `Intensity::Percent`), 2026-12-22: its trigger strength
+/// is a percentage, 100 being `Strong` and 0 `Off`. The four words read and
+/// scale as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub(super) enum Intensity {
-    Strong = 0,
-    Medium = 1,
-    Weak = 2,
-    Off = 3,
+    Strong,
+    Medium,
+    Weak,
+    Off,
+    /// 1 to 99 percent of the title's strength.
+    Percent(u8),
 }
 
 impl Intensity {
@@ -33,7 +39,33 @@ impl Intensity {
         if val.eq_ignore_ascii_case("medium") || val.eq_ignore_ascii_case("mid") {
             return Self::Medium;
         }
-        Self::Strong
+        // (A percentage, as LARP More Better's; any other word is `Strong`, as before.)
+        match val.parse::<u8>() {
+            Ok(percent) => Self::percent(percent),
+            Err(_) => Self::Strong,
+        }
+    }
+
+    /// The intensity that is `percent` of the title's strength: 0 is `Off`,
+    /// 100 and above `Strong`.
+    pub(super) fn percent(percent: u8) -> Self {
+        match percent {
+            0 => Self::Off,
+            1..=99 => Self::Percent(percent),
+            _ => Self::Strong,
+        }
+    }
+
+    /// One byte for [`Intensity::from_raw`]: the four words as they were (0 to
+    /// 3), a percentage as 100 more than itself (101 to 199).
+    pub(super) fn to_raw(self) -> u8 {
+        match self {
+            Self::Strong => 0,
+            Self::Medium => 1,
+            Self::Weak => 2,
+            Self::Off => 3,
+            Self::Percent(percent) => 100 + percent.clamp(1, 99),
+        }
     }
 
     pub(super) fn from_raw(raw: u8) -> Self {
@@ -41,6 +73,7 @@ impl Intensity {
             1 => Self::Medium,
             2 => Self::Weak,
             3 => Self::Off,
+            101..=199 => Self::Percent(raw - 100),
             _ => Self::Strong,
         }
     }
@@ -52,6 +85,7 @@ impl Intensity {
             Self::Medium => ((u16::from(s) * 2 + 1) / 3).clamp(1, 8) as u8,
             Self::Weak => ((u16::from(s) + 1) / 3).clamp(1, 8) as u8,
             Self::Off => 0,
+            Self::Percent(percent) => ((u16::from(s) * u16::from(percent) + 50) / 100).clamp(1, 8) as u8,
         }
     }
 }
@@ -392,5 +426,52 @@ mod tests {
         let weak_packed = u32::from_le_bytes(weak[3..7].try_into().unwrap());
         assert_eq!((weak_packed >> 21) & 7, 0); // active zone stays >= 1
         assert_eq!((weak_packed >> 24) & 7, 2); // strength 8 -> 3 (encoded 2)
+    }
+
+    /// 2026-12-22. A strength in percent, as LARP More Better v0.8.1 takes it
+    /// (82a3657, its `Intensity::Percent`): 100 is strong, 0 off, 1 to 99 scale
+    /// each active zone and keep it at 1 or more.
+    #[test]
+    fn a_strength_in_percent_scales_each_zone_and_the_words_stay_as_they_were() {
+        assert_eq!(Intensity::parse(Some("100")), Intensity::Strong);
+        assert_eq!(Intensity::parse(Some(" 50 ")), Intensity::Percent(50));
+        assert_eq!(Intensity::parse(Some("1")), Intensity::Percent(1));
+        assert_eq!(Intensity::parse(Some("99")), Intensity::Percent(99));
+        assert_eq!(Intensity::parse(Some("0")), Intensity::Off);
+        // (Above 100, and a word that is none of ours: strong, as an unknown word was.)
+        for other in ["101", "255", "256", "-5", "5.5", "50%", "loud", ""] {
+            assert_eq!(Intensity::parse(Some(other)), Intensity::Strong, "{other}");
+        }
+        assert_eq!(Intensity::percent(0), Intensity::Off);
+        assert_eq!(Intensity::percent(100), Intensity::Strong);
+        assert_eq!(Intensity::percent(37), Intensity::Percent(37));
+
+        // The byte the live setting keeps: the words where they were, every percentage back as itself.
+        for (word, raw) in [(Intensity::Strong, 0), (Intensity::Medium, 1), (Intensity::Weak, 2), (Intensity::Off, 3)] {
+            assert_eq!(word.to_raw(), raw);
+            assert_eq!(Intensity::from_raw(raw), word);
+        }
+        for percent in 1..=99 {
+            let kept = Intensity::Percent(percent).to_raw();
+            assert_ne!(kept, 0xFF, "0xFF means no live choice");
+            assert_eq!(Intensity::from_raw(kept), Intensity::Percent(percent));
+        }
+        assert_eq!(Intensity::from_raw(0xFF), Intensity::Strong);
+
+        // Weapon strength 8 (encoded 7): 50% is strength 4 (encoded 3), 1% stays at strength 1.
+        let weapon = encode(Trigger::Weapon { start: 2, end: 6, strength: 8 });
+        assert_eq!(scale_encoded(weapon, Intensity::Percent(50))[3], 3);
+        assert_eq!(scale_encoded(weapon, Intensity::Percent(1))[3], 0);
+        assert_eq!(scale_encoded(weapon, Intensity::Percent(99))[3], 7);
+        assert_eq!(scale_encoded(weapon, Intensity::Percent(50))[..3], weapon[..3]);
+        // Zones 7 and 8 at strengths 2 and 8, 42 Hz: at 75% they are 2 and 6; the mask and the frequency stay.
+        let vib = encode(Trigger::MultiVibration { frequency: 42, amplitudes: [0, 0, 0, 0, 0, 0, 0, 2, 8, 0] });
+        let scaled = scale_encoded(vib, Intensity::Percent(75));
+        assert_eq!((scaled[0], &scaled[1..3], scaled[9]), (0x26, &vib[1..3], 42));
+        let packed = u32::from_le_bytes(scaled[3..7].try_into().unwrap());
+        assert_eq!(((packed >> 21) & 7, (packed >> 24) & 7), (1, 5));
+        // No effect stays no effect, and a release stays a release.
+        assert_eq!(scale_encoded([0; 11], Intensity::Percent(50)), [0; 11]);
+        assert_eq!(scale_encoded(encode(Trigger::Off), Intensity::Percent(50)), encode(Trigger::Off));
     }
 }

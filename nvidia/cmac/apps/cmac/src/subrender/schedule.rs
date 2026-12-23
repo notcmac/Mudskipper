@@ -33,6 +33,7 @@ fn default_on(value: Option<&str>) -> bool {
     !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
 }
 
+
 fn profile(name: &str) -> Result<&'static str, ()> {
     if rollback(name) {
         return Ok("0");
@@ -66,11 +67,15 @@ pub(super) fn wanted() -> bool {
 pub(super) fn run(original: extern "system" fn(usize, usize, usize, usize) -> u64,
     list: usize, b: usize, c: usize, d: usize) -> u64 {
     let base = LPT_BASE.load(Ordering::Acquire);
+    let run = next_render_run();
     let (split, split_3way, split_4way) = if base != 0 && lighting_split_installed() {
         inject_lighting_split(list, base)
     } else {
         (false, false, false)
     };
+    if !split_3way {
+        PRODUCER_HISTORY.set(ProducerHistory::default());
+    }
     let p11_split = if base != 0 && p11_split_installed() {
         inject_p11_split(list, base)
     } else {
@@ -84,6 +89,7 @@ pub(super) fn run(original: extern "system" fn(usize, usize, usize, usize) -> u6
     SPLIT_3WAY_ACTIVE_THIS_FRAME.store(split_3way, Ordering::Release);
     SPLIT_4WAY_ACTIVE_THIS_FRAME.store(split_4way, Ordering::Release);
     P11_SPLIT_ACTIVE_THIS_FRAME.store(p11_split, Ordering::Release);
+    let before = LATE_PRODUCER_BIASES.get();
     let result = original(list, b, c, d);
     // Wake any worker whose start was still deferred before the frame's
     // flags go. Split roles do not depend on these flags (a part is known by
@@ -91,11 +97,18 @@ pub(super) fn run(original: extern "system" fn(usize, usize, usize, usize) -> u6
     // and the next frame splits only once every part has finished
     // (`LIGHT_IN_FLIGHT` / `P11_IN_FLIGHT`); the flags only weigh the
     // scheduling of this frame's waves.
+    lpt_flush_deferred_wakes();
     lpt_flush_pending_wakes();
     SPLIT_ACTIVE_THIS_FRAME.store(false, Ordering::Release);
     SPLIT_3WAY_ACTIVE_THIS_FRAME.store(false, Ordering::Release);
     SPLIT_4WAY_ACTIVE_THIS_FRAME.store(false, Ordering::Release);
     P11_SPLIT_ACTIVE_THIS_FRAME.store(false, Ordering::Release);
+    // Report weight adjustments outside the title queue lock. A bias need
+    // not change the final order (for example, A1 may hold the only credit).
+    let biases = LATE_PRODUCER_BIASES.get();
+    if biases != before && (before == 0 || biases % 120 == 0) {
+        tracing::info!(run, late_producer_biases = biases, "subrender: applied late producer weight bias");
+    }
     result
 }
 // ============================================================================
@@ -223,6 +236,96 @@ const SITE_WAKE: CallSitePatch = CallSitePatch { name: "lpt_defer_wake", rva: 0x
 const SITE_POP_LOCK: CallSitePatch = CallSitePatch { name: "lpt_worker_lock_and_pick", rva: 0x43C_42AC, expected: [0xE8, 0x8F, 0x73, 0xAD, 0x00] };
 const SITE_EXEC: CallSitePatch = CallSitePatch { name: "lpt_exec_task", rva: 0x43C_430F, expected: [0xE8, 0x5C, 0x00, 0x00, 0x00] };
 
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0a27c42),
+// `apps/larp/src/subrender.rs`. Off unless asked for.
+// After unlocking the queue, only a NULL pop branches to the worker's
+// done event. The call returns to the run flag check before park or exit.
+const SITE_WORKER_DONE: CallSitePatch = CallSitePatch {
+    name: "lpt_worker_done", rva: 0x43C_4346, expected: [0xE8, 0xE5, 0x15, 0xC4, 0xFB],
+};
+const WORKER_DONE_CHECKS: [ByteCheck; 4] = [
+    ByteCheck {
+        name: "pop unlock and sentinel branch", rva: 0x43C_42DC,
+        expected: &[0xE8, 0x4F, 0x73, 0xAD, 0x00, 0x4D, 0x85, 0xF6, 0x74, 0x5C],
+    },
+    ByteCheck {
+        name: "task done and next pop", rva: 0x43C_4314,
+        expected: &[0x49, 0x8B, 0x4E, 0x18, 0xE8, 0x13, 0x16, 0xC4, 0xFB, 0xE9, 0xFC, 0xFE, 0xFF, 0xFF],
+    },
+    ByteCheck { name: "worker done event", rva: 0x43C_4342, expected: &[0x49, 0x8B, 0x4F, 0x10] },
+    ByteCheck {
+        name: "worker continue or exit", rva: 0x43C_434B,
+        expected: &[0x41, 0x8A, 0x47, 0x38, 0xA8, 0x01, 0x0F, 0x85, 0xBE, 0xFE, 0xFF, 0xFF],
+    },
+];
+
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0f7180a,
+// on by default since 06fb0ae), `apps/larp/src/subrender.rs`.
+// The end of a wave in `run_phases` (`CMAC_SUBRENDER_DEFER_WAKE`). For each
+// worker it woke, the render thread takes the queue mutex (`SITE_LOCK`),
+// queues one NULL sentinel, leaves the mutex and releases the queue's
+// semaphore (`0x43c3b3e..0x43c3bf1`); a full ring skips the sentinel. Then
+// it waits for each task's done event (`0x43c3d48..`) and for each worker's.
+const SITE_WAVE_WAIT: CallSitePatch = CallSitePatch { name: "lpt_wave_wait", rva: 0x43C_3D58, expected: [0xE8, 0x73, 0x47, 0xDB, 0xFB] };
+/// `mov edx, INFINITE; jmp [WaitForSingleObject]`.
+const WAVE_WAIT_RVA: usize = 0x0017_84D0;
+/// The workers the title woke for the wave in flight: its sentinel loop's bound.
+const WAVE_WORKERS_RVA: usize = 0x09C3_D7DC;
+/// The entries of the workers' task ring.
+const QUEUE_RING_LEN: usize = 128;
+const DEFER_WAKE_CHECKS: [ByteCheck; 5] = [
+    // cmp dword [workers], 0; movabs rdi, 1 << 32; je 0x43c3d3b;
+    // xor r14d, r14d; mov rcx, rbx (then `SITE_LOCK`)
+    ByteCheck {
+        name: "sentinel loop entry",
+        rva: 0x043C_3B24,
+        expected: &[
+            0x83, 0x3D, 0xB1, 0x9C, 0x87, 0x05, 0x00, 0x48, 0xBF, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x0F, 0x84, 0x00, 0x02, 0x00, 0x00, 0x45, 0x31, 0xF6, 0x48, 0x89, 0xD9,
+        ],
+    },
+    // mov eax, [count]; cmp eax, 0x80; je 0x43c3c05; mov eax, [write];
+    // inc eax; mov [write], eax; cmp eax, 0x80; je 0x43c3bf6;
+    // mov eax, [write]; lea rcx, [ring]; cdqe; mov qword [rcx + rax*8], 0;
+    // mov rcx, rbx; mov eax, [write]; inc dword [count]; call 0x4e9b630
+    ByteCheck {
+        name: "sentinel push",
+        rva: 0x043C_3B46,
+        expected: &[
+            0x8B, 0x05, 0x04, 0x83, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xAE, 0x00, 0x00, 0x00,
+            0x8B, 0x05, 0xEB, 0x82, 0x87, 0x05, 0xFF, 0xC0, 0x89, 0x05, 0xE3, 0x82, 0x87, 0x05, 0x3D, 0x80, 0x00,
+            0x00, 0x00, 0x0F, 0x84, 0x86, 0x00, 0x00, 0x00, 0x8B, 0x05, 0xD2, 0x82, 0x87, 0x05, 0x48, 0x8D, 0x0D,
+            0xB3, 0x7E, 0x87, 0x05, 0x48, 0x98, 0x48, 0xC7, 0x04, 0xC1, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xD9,
+            0x8B, 0x05, 0xB8, 0x82, 0x87, 0x05, 0xFF, 0x05, 0xBA, 0x82, 0x87, 0x05, 0xE8, 0x95, 0x7A, 0xAD, 0x00,
+        ],
+    },
+    // inc r14d; cmp r14d, [workers]; jb 0x43c3b3e; jmp 0x43c3d3b
+    ByteCheck {
+        name: "sentinel loop end",
+        rva: 0x043C_3BE1,
+        expected: &[
+            0x41, 0xFF, 0xC6, 0x44, 0x3B, 0x35, 0xF1, 0x9B, 0x87, 0x05, 0x0F, 0x82, 0x4D, 0xFF, 0xFF, 0xFF, 0xE9,
+            0x45, 0x01, 0x00, 0x00,
+        ],
+    },
+    // mov rdi, rbp; mov r12d, r12d; lea r14, [tasks + 0x28]; mov rcx, r14;
+    // lea rbp, [r14 - 0x28]; call 0x55acf10; mov rcx, [r14 - 0x10]
+    // (then `SITE_WAVE_WAIT`)
+    ByteCheck {
+        name: "wave completion wait",
+        rva: 0x043C_3D3B,
+        expected: &[
+            0x48, 0x89, 0xEF, 0x45, 0x89, 0xE4, 0x4C, 0x8D, 0x35, 0x40, 0x81, 0x87, 0x05, 0x4C, 0x89, 0xF1, 0x49,
+            0x8D, 0x6E, 0xD8, 0xE8, 0xBC, 0x91, 0x1E, 0x01, 0x49, 0x8B, 0x4E, 0xF0,
+        ],
+    },
+    ByteCheck {
+        name: "wait wrapper",
+        rva: WAVE_WAIT_RVA,
+        expected: &[0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0x48, 0xFF, 0x25, 0x44, 0xB6, 0x61, 0x06],
+    },
+];
+
 const FREE_PHASE_RVA: usize = 0x04EA_5B20;
 const FREE_PHASE_ENTRY: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
 const FREE_PHASE_CHECKS: [ByteCheck; 2] = [
@@ -242,6 +345,8 @@ const SITE_LIGHT_47: CallSitePatch = CallSitePatch { name: "light_at_47", rva: 0
 const SITE_LIGHT_48: CallSitePatch = CallSitePatch { name: "light_at_48", rva: 0x015B_5C14, expected: [0xE8, 0x37, 0x3E, 0xDB, 0xFE] };
 const SITE_LIGHT_49: CallSitePatch = CallSitePatch { name: "light_at_49", rva: 0x015B_5C66, expected: [0xE8, 0xE5, 0x3D, 0xDB, 0xFE] };
 const SITE_LIGHT_49B: CallSitePatch = CallSitePatch { name: "light_at_49b", rva: 0x015B_6207, expected: [0xE8, 0x04, 0x23, 0xCE, 0x01] };
+// 2026-12-22. vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 7de8424, #5123 by @Baboi2).
+const SITE_LIGHT_62EB: CallSitePatch = CallSitePatch { name: "light_at_62eb", rva: 0x015B_62EB, expected: [0xE8, 0x30, 0x40, 0xFE, 0x01] };
 const SITE_LIGHT_63B4: CallSitePatch = CallSitePatch { name: "light_at_63b4", rva: 0x015B_63B4, expected: [0xE8, 0x27, 0xBF, 0xD1, 0x03] };
 const SITE_LIGHT_4E: CallSitePatch = CallSitePatch { name: "light_at_4e", rva: 0x015B_644A, expected: [0xE8, 0x01, 0x36, 0xDB, 0xFE] };
 
@@ -482,6 +587,56 @@ const P11_TARGET_CHECKS: [ByteCheck; 7] = [
     },
 ];
 
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, d16acab),
+// `apps/larp/src/subrender.rs`. Off there; on here unless `0`.
+// The recording task's `Sleep(0)` (`CMAC_SUBRENDER_SKIP_YIELD`). A phase
+// function (`0x986af0`) begins with `call 0x11fa20(1)`, which stores the
+// index in the thread's TLS block, claims byte 1 of a flag table with
+// `lock cmpxchg` and, when it took the flag, tail-jumps to `0x4fb0e90`:
+// `xor ecx, ecx; jmp [Sleep]`. The worker that takes the flag so gives up
+// its time slice in the middle of a recording task, while the render thread
+// waits for that task. With the switch that one `Sleep(0)` returns at once
+// (`cmac_hle::modules::waits`): it is known by its return address and
+// honoured only inside `lpt_exec_task`. The TLS store, the claim and the
+// phase run as the title wrote them.
+
+/// Where that `Sleep(0)` returns: the instruction after
+/// `0x986afe: call 0x11fa20`, reached through two tail jumps.
+const TASK_YIELD_RETURN: usize = 0x0098_6B03;
+const TASK_YIELD_CHECKS: [ByteCheck; 3] = [
+    // push rsi; push rdi; sub rsp, 0x28; mov rsi, rcx; mov ecx, 1;
+    // call 0x11fa20; mov edx, [rsi + 8]; mov rcx, rsi; mov r8b, 1
+    ByteCheck {
+        name: "task yield caller",
+        rva: 0x0098_6AF0,
+        expected: &[
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0xB9, 0x01, 0x00, 0x00, 0x00,
+            0xE8, 0x1D, 0x8F, 0x79, 0xFF, 0x8B, 0x56, 0x08, 0x48, 0x89, 0xF1, 0x41, 0xB0, 0x01,
+        ],
+    },
+    // `0x11fa20` after its TLS array load (9 bytes, which `cmac_loader::tls`
+    // rewrites when the image's TLS index is not 0):
+    // lea rdx, [rip + 0x987a6ec]; mov r8b, 1; mov rax, [rax];
+    // mov [rax + 0xff0], ecx; mov ecx, ecx; xor eax, eax;
+    // lock cmpxchg [rcx + rdx], r8b; je 0x4fb0e90; ret
+    ByteCheck {
+        name: "task yield flag claim",
+        rva: 0x0011_FA29,
+        expected: &[
+            0x48, 0x8D, 0x15, 0xEC, 0xA6, 0x87, 0x09, 0x41, 0xB0, 0x01, 0x48, 0x8B, 0x00, 0x89, 0x88, 0xF0, 0x0F, 0x00,
+            0x00, 0x89, 0xC9, 0x31, 0xC0, 0xF0, 0x44, 0x0F, 0xB0, 0x04, 0x11, 0x0F, 0x84, 0x44, 0x14, 0xE9, 0x04, 0xC3,
+        ],
+    },
+    // xor ecx, ecx; jmp [rip + 0x17e2cff]: the import slot of `Sleep` (`0x6793b98`).
+    ByteCheck {
+        name: "task yield sleep",
+        rva: 0x04FB_0E90,
+        expected: &[0x31, 0xC9, 0x48, 0xFF, 0x25, 0xFF, 0x2C, 0x7E, 0x01],
+    },
+];
+/// The checks passed and `waits` has the place: `lpt_exec_task` marks its scope.
+static SKIP_YIELD_ARMED: AtomicBool = AtomicBool::new(false);
+
 /// Subrender worker-queue scheduling mode (`SUBRENDER_LPT`):
 /// - `Off`: passthrough FIFO (baseline).
 /// - `TopN(n)`: hoist the `n` heaviest ready phases to the front of the
@@ -558,6 +713,15 @@ fn dep_hoistable(ready: bool, has_dep_sem: bool, allow_dep: bool) -> bool {
 static LPT_BASE: AtomicUsize = AtomicUsize::new(0);
 static LPT_PENDING_LEN: AtomicUsize = AtomicUsize::new(0);
 static LPT_PENDING_EVENTS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+// 2026-12-22. vodka v0.9.0, 0f7180a (`CMAC_SUBRENDER_DEFER_WAKE`).
+/// The first events of `LPT_PENDING_EVENTS` that `lpt_wake_wave` held back
+/// for `lpt_wave_wait`. Not pending any more: the sentinel loop's later
+/// locks find no wave to order.
+static LPT_DEFERRED_LEN: AtomicUsize = AtomicUsize::new(0);
+/// `lpt_wave_wait` is placed, so a held wake is always made before a wait.
+static DEFER_WAKE_READY: AtomicBool = AtomicBool::new(false);
+static DEFERRED_WAVES: AtomicU64 = AtomicU64::new(0);
+static DEFER_WAKE_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
 /// Lock-free EMA duration table (microseconds) for dynamic full-wave LPT.
 /// Slots `0..499` = mixed `(pid, fn_rva)` (or `pid & 0x7F` when `LPT_DYNAMIC_POP=0`);
@@ -571,6 +735,61 @@ const EMA_P11_B: usize = 505;
 const LPT_HEAVY_US: u32 = 1_200;
 const LPT_EMA_CLAMP_US: u32 = 50_000;
 static LPT_EMA_US: [AtomicU32; 512] = [const { AtomicU32::new(0) }; 512];
+
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, ae805e0, 60eb7f5),
+// `apps/larp/src/subrender.rs`. Off unless asked for.
+// B can only be waiting on the exact split A (or A2 in four-way mode).
+// Measure until the producer publishes, excluding B's subsequent ready
+// time. Require two consecutive late render calls before breaking a close tie.
+const LATE_TIE_US: u32 = 200;
+
+#[derive(Clone, Copy, Default)]
+struct ProducerHistory {
+    run: u64,
+    tier: u8,
+    streak: u8,
+}
+
+impl ProducerHistory {
+    fn advance(self, run: u64, tier: u8, previous_delay_us: u64) -> Self {
+        let consecutive = self.run.checked_add(1) == Some(run) && self.tier == tier && matches!(tier, 3 | 4);
+        let streak = if consecutive && previous_delay_us >= u64::from(LATE_TIE_US) {
+            (self.streak + 1).min(2)
+        } else {
+            0
+        };
+        Self { run, tier, streak }
+    }
+
+    fn rank(self, producer: usize, tasks: &mut [(usize, u32, u8)], phase_of: impl Fn(usize) -> usize) -> bool {
+        if self.streak == 2
+            && let Some(j) = tasks.iter().position(|task| task.1 != 0 && phase_of(task.0) == producer)
+            && tasks[j].1 >= LPT_HEAVY_US
+        {
+            tasks[j].1 = tasks[j].1.saturating_add(LATE_TIE_US);
+            return true;
+        }
+        false
+    }
+}
+
+thread_local! {
+    // Render alone resets the split and orders the wave. Never update the
+    // worker EMA, readiness or the fast-pop bound with a scheduling bias.
+    static RENDER_RUNS: Cell<u64> = const { Cell::new(0) };
+    static LATE_PRODUCER_BIASES: Cell<u64> = const { Cell::new(0) };
+    static PRODUCER_HISTORY: Cell<ProducerHistory> = const {
+        Cell::new(ProducerHistory { run: 0, tier: 0, streak: 0 })
+    };
+}
+
+// GPU frame publication can repeat or skip between calls to run_phases.
+// Count every Render invocation, including ones that cannot inject a split.
+fn next_render_run() -> u64 {
+    let run = RENDER_RUNS.get().wrapping_add(1);
+    RENDER_RUNS.set(run);
+    run
+}
 
 static LPT_WAVE_POPS: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_DYN_HOISTED: AtomicU32 = AtomicU32::new(0);
@@ -614,6 +833,52 @@ fn order_lighting_producer_before(tasks: &mut [usize], producer: usize, consumer
         && cons_at < prod_at
     {
         tasks.swap(cons_at, prod_at);
+    }
+}
+
+/// 2026-12-22. A ready Part A1 (`a1_at`, the index of its task in the wave)
+/// takes the first of the wave's hoists. Part C waits for A1's exit
+/// (`light_wait_part_c_for`), so A1 is started first. It gets there inside
+/// the hoist limit: the other winners share what is left, and no task
+/// leaves FIFO order without a credit. With no hoist to give, A1 keeps its
+/// place, which injection put ahead of C's. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 186799e (`lpt_order_wave`).
+fn hoist_part_a1_first(tasks: &mut [(usize, u32, u8)], a1_at: Option<usize>) {
+    if let Some(j) = a1_at
+        && tasks[j].1 != 0
+    {
+        // Above every measured weight (the EMA is clamped to 50 ms).
+        tasks[j].1 = u32::MAX;
+    }
+}
+
+/// 2026-12-22. Puts the entries behind a wave's `hoisted` hoists back in the
+/// order they were queued in. A producer that takes its hoisted consumer's
+/// place leaves the consumer in its own, ahead of tasks queued before the
+/// consumer. FIFO order has every producer before its consumers, so the
+/// workers without a credit get strict FIFO. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) a6563a8.
+fn fifo_behind_hoists(tasks: &[(usize, u32, u8)], hoisted: usize, out: &mut [usize]) {
+    let (hoists, rest) = out.split_at_mut(hoisted);
+    // A wave's tasks are distinct records, so the two run out together.
+    // (Ours: were they not, the order chosen so far stands.)
+    if tasks.iter().filter(|task| !hoists.contains(&task.0)).count() != rest.len() {
+        return;
+    }
+    let unhoisted = tasks.iter().map(|task| task.0).filter(|task| !hoists.contains(task));
+    for (slot, task) in rest.iter_mut().zip(unhoisted) {
+        *slot = task;
+    }
+}
+
+/// 2026-12-22. The ring index a pop with a hoist credit takes: `pick` (0 is
+/// the head), unless that is Part C while Part A1 is still queued at
+/// `a1_at`. C waits for A1's exit, so A1 is started in its place. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) a3d61e3 (`LightingOrder::worker_pick`).
+fn pick_a1_before_c(pick: usize, picked_phase: usize, a1_at: Option<usize>) -> usize {
+    match a1_at {
+        Some(j) if picked_phase == PART_C_PHASE.addr() => j,
+        _ => pick,
     }
 }
 
@@ -937,30 +1202,120 @@ fn phase_seed_kind(phase: usize) -> PhaseSeedKind {
     }
 }
 
-#[inline]
-fn lpt_flush_pending_wakes() {
-    let n = LPT_PENDING_LEN.swap(0, Ordering::AcqRel);
-    if n == 0 {
-        return;
-    }
-    let base = LPT_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return;
-    }
-    // SAFETY: `base + 0x5930` is the title's `SetEvent` wrapper; only written
-    // and flushed on the Render thread inside `run_phases`.
-    unsafe {
-        let set_event: extern "system" fn(usize) -> usize = std::mem::transmute(base + 0x5930);
-        for slot in &LPT_PENDING_EVENTS[..n.min(16)] {
-            // Only Render consumes this prefix. Resetting the length
-            // already retired it, and the next push overwrites the slot
-            // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
-            let ev = slot.load(Ordering::Relaxed);
-            if ev != 0 {
-                set_event(ev);
-            }
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0f7180a,
+// on by default since 06fb0ae), `apps/larp/src/subrender.rs`.
+/// Retires the first `len` buffered wakes and makes each of them, once.
+fn take_wakes(len: &AtomicUsize, events: &[AtomicUsize], mut wake: impl FnMut(usize)) -> usize {
+    // Only Render consumes this prefix. Resetting the length already
+    // retired it, and the next push overwrites the slot (vodka 0.8.1,
+    // skuza-oss/vodka, GPL-3.0-or-later, 86feda4).
+    let n = len.swap(0, Ordering::AcqRel).min(events.len());
+    for slot in &events[..n] {
+        let ev = slot.load(Ordering::Relaxed);
+        if ev != 0 {
+            wake(ev);
         }
     }
+    n
+}
+
+/// Holds a wave's buffered wakes back: they are no longer pending, and
+/// stay buffered until `deferred` is taken.
+fn defer_wakes(pending: &AtomicUsize, deferred: &AtomicUsize) -> usize {
+    let n = pending.swap(0, Ordering::AcqRel);
+    deferred.store(n, Ordering::Release);
+    n
+}
+
+/// Whether a wave's wakes can be held until its sentinels are queued: one
+/// buffered wake for each worker the title woke, a consistent ring, and
+/// room in it for a sentinel for every one of them (the workers sleep until
+/// then, so nothing is popped meanwhile and the loop never finds it full).
+fn may_defer_wake(pending: usize, workers: usize, count: usize, read_idx: usize, write_idx: usize) -> bool {
+    pending != 0
+        && pending <= LPT_PENDING_EVENTS.len()
+        && pending == workers
+        && read_idx < QUEUE_RING_LEN
+        && write_idx < QUEUE_RING_LEN
+        && count + workers <= QUEUE_RING_LEN
+        && (read_idx + count) % QUEUE_RING_LEN == write_idx
+}
+
+fn lpt_flush_wakes(len: &AtomicUsize) -> usize {
+    let base = LPT_BASE.load(Ordering::Acquire);
+    take_wakes(len, &LPT_PENDING_EVENTS, |event| {
+        if base != 0 {
+            // SAFETY: `base + 0x5930` is the title's `SetEvent` wrapper; only
+            // written and flushed on the Render thread inside `run_phases`.
+            let set_event: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x5930) };
+            set_event(event);
+        }
+    })
+}
+
+#[inline]
+fn lpt_flush_pending_wakes() {
+    lpt_flush_wakes(&LPT_PENDING_LEN);
+}
+
+/// Makes the wakes `lpt_wake_wave` held back, if any.
+#[inline]
+fn lpt_flush_deferred_wakes() {
+    if LPT_DEFERRED_LEN.load(Ordering::Relaxed) == 0 || lpt_flush_wakes(&LPT_DEFERRED_LEN) == 0 {
+        return;
+    }
+    let n = DEFERRED_WAVES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || (n >= 4096 && n.is_power_of_two()) {
+        tracing::info!(
+            "subrender wake: workers woken after the wave's sentinels (waves={n} fallbacks={})",
+            DEFER_WAKE_FALLBACKS.load(Ordering::Relaxed),
+        );
+    }
+}
+
+/// Wakes the wave's workers. As the title's wave was hooked so far, that is
+/// here, inside the queue mutex the sentinel loop has just taken for its
+/// first sentinel: every worker wakes into that mutex, and the render
+/// thread takes it again against them for each further sentinel. With
+/// `CMAC_SUBRENDER_DEFER_WAKE` the wakes are held until the loop has queued
+/// its last sentinel and left the mutex (`lpt_wave_wait`), when the queue
+/// is seen to take them all ([`may_defer_wake`]); any other wave wakes here.
+fn lpt_wake_wave(base: usize, pending: usize) {
+    if DEFER_WAKE_READY.load(Ordering::Relaxed) {
+        // SAFETY: the title's queue words, read under its queue mutex; the
+        // workers' count is the render thread's own.
+        let (workers, count, read_idx, write_idx) = unsafe {
+            (
+                ((base + WAVE_WORKERS_RVA) as *const u32).read_volatile() as usize,
+                ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize,
+                ((base + 0x9C3_BE4C) as *const u32).read_volatile() as usize,
+                ((base + 0x9C3_BE48) as *const u32).read_volatile() as usize,
+            )
+        };
+        if may_defer_wake(pending, workers, count, read_idx, write_idx) {
+            defer_wakes(&LPT_PENDING_LEN, &LPT_DEFERRED_LEN);
+            return;
+        }
+        let n = DEFER_WAKE_FALLBACKS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || (n >= 64 && n.is_power_of_two()) {
+            tracing::warn!(
+                "subrender wake: not deferred, woken under the queue lock (pending={pending} workers={workers} count={count} read={read_idx} write={write_idx} fallbacks={n})"
+            );
+        }
+    }
+    lpt_flush_pending_wakes();
+}
+
+/// Replaces `0x43c3d58: call 0x1784d0`, the render thread's wait for the
+/// done event of a wave's task: the first thing it waits for after the
+/// sentinel loop, whose every path ends here with the queue mutex left.
+/// Makes the wakes `lpt_wake_wave` held back, then waits as the title does.
+extern "system" fn lpt_wave_wait(event: usize) -> usize {
+    lpt_flush_deferred_wakes();
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    // SAFETY: `base + 0x1784d0` is the byte-verified wait the call named.
+    let wait: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + WAVE_WAIT_RVA) };
+    wait(event)
 }
 
 /// Replaces `0x43c407a: call 0x5930` (`SetEvent(worker[i].start_event)` on the
@@ -973,6 +1328,10 @@ extern "system" fn lpt_defer_wake(event: usize) -> usize {
         let set_event: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x5930) };
         return set_event(event);
     }
+    // A held batch is made before its wave's first wait, long before the
+    // next wave's first wake. Were one left, it goes out before its slots
+    // are written again.
+    lpt_flush_deferred_wakes();
     let idx = LPT_PENDING_LEN.load(Ordering::Relaxed);
     if idx < 16 {
         LPT_PENDING_EVENTS[idx].store(event, Ordering::Relaxed);
@@ -989,7 +1348,9 @@ extern "system" fn lpt_defer_wake(event: usize) -> usize {
 /// the NULL-sentinel flush loop). While holding the queue mutex (before any
 /// worker has popped a task), reorders the queued parallel batch in-place
 /// (without changing the GPU submission array order) and wakes the deferred
-/// worker `start_event`s.
+/// worker `start_event`s, or leaves them to `lpt_wave_wait` (`lpt_wake_wave`).
+/// The loop calls this once for each sentinel; only the first call finds
+/// a pending wave.
 extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     let base = LPT_BASE.load(Ordering::Relaxed);
     // SAFETY: `base + 0x4e9b640` is the queue mutex lock function.
@@ -1032,7 +1393,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     // stays FIFO, so avoid scanning every semaphore and rewriting the same
     // ring under the queue lock.
     if room == 0 {
-        lpt_flush_pending_wakes();
+        lpt_wake_wave(base, pending);
         return res;
     }
     if mode != LptMode::Off {        // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
@@ -1059,10 +1420,17 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                 let mut dep_neg = 0u32;
                 let mut dep_zero = 0u32;
                 let mut dep_pos = 0u32;
+                // 2026-12-22. Where the exact Part A1 instance stands in this
+                // wave, while Part C waits for it (`queued_part_a1`).
+                let a1 = queued_part_a1();
+                let mut a1_at = None;
                 for j in 0..count {
                     let ptr = ring.add((read_idx + 1 + j) % 128).read();
                     let weight: u32 = if ptr != 0 {
                         let phase = (ptr as *const usize).read();
+                        if a1 != 0 && phase == a1 {
+                            a1_at = Some(j);
+                        }
                         if phase != 0 {
                             let dep_sem = (phase as *const usize).read();
                             let is_ready = if dep_sem == 0 {
@@ -1128,7 +1496,19 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                     }
                 }
 
+                // 2026-12-22. `CMAC_SUBRENDER_LATE_PRODUCER`: the streak is 0
+                // unless the switch is on.
+                if use_ema && split_3way_now {
+                    let producer = if split_4way_now { PART_A2_PHASE.addr() } else { LIGHT_SRC_PHASE.load(Ordering::Acquire) };
+                    // Weighed above 0: a live task record with a live phase.
+                    if producer != 0
+                        && PRODUCER_HISTORY.get().rank(producer, &mut tasks[..count], |task| (task as *const usize).read())
+                    {
+                        LATE_PRODUCER_BIASES.set(LATE_PRODUCER_BIASES.get().wrapping_add(1));
+                    }
+                }
                 let mut out: [usize; 128] = [0; 128];
+                hoist_part_a1_first(&mut tasks[..count], a1_at);
                 let initial = lpt_schedule_wave(&tasks[..count], mode, limit, &mut out[..count]);
 
                 if order_producer {
@@ -1175,6 +1555,8 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                     {
                         order_lighting_producer(&mut out[..count], b, c);
                     }
+                    // 2026-12-22. vodka a6563a8: strict FIFO behind the hoists.
+                    fifo_behind_hoists(&tasks[..count], initial, &mut out[..count]);
                 }
                 grant_initial_credits(&ACTIVE_DYN_HOISTED, &INITIAL_HOISTS, initial as u32, credit_tracking);
 
@@ -1188,7 +1570,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
         }
     }
 
-    lpt_flush_pending_wakes();
+    lpt_wake_wave(base, pending);
     res
 }
 
@@ -1337,6 +1719,9 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let mut segment_end = (slot0 + count) & 127;
         let mut prod_pick = None;
         let mut best_is_consumer = false;
+        // 2026-12-22. Where Part A1 is still queued, while Part C waits for it.
+        let a1 = queued_part_a1();
+        let mut a1_j = None;
         for j in 1..count {
             let ptr = ring.add((read_idx + 1 + j) & 127).read();
             if ptr == 0 {
@@ -1349,6 +1734,9 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
             if hoistable {
                 if favor_producer && producer != 0 && phase == producer {
                     prod_pick = Some((j, w));
+                }
+                if a1 != 0 && phase == a1 {
+                    a1_j = Some(j);
                 }
                 if w > best_w {
                     best_w = w;
@@ -1380,6 +1768,18 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
         let should_hoist = best_j > 0
             && (prioritize_producer || !head_ready || (best_w >= DYN_HEAVY_US && best_w > head_w));
+        // 2026-12-22. Part C is not started ahead of a Part A1 still queued,
+        // at the head or at `a1_j`: C waits for A1's exit, and a worker that
+        // took C first would only stand in that wait (vodka a3d61e3). With
+        // no A1 queued the pick is as before.
+        let pick = if should_hoist { best_j } else { 0 };
+        let best_j = if a1 == 0 {
+            pick
+        } else {
+            let picked = (ring.add((read_idx + 1 + pick) & 127).read() as *const usize).read();
+            pick_a1_before_c(pick, picked, if head_phase == a1 { Some(0) } else { a1_j })
+        };
+        let should_hoist = best_j > 0;
         if should_hoist {
             let best_ptr = ring.add((read_idx + 1 + best_j) & 127).read();
             // Rotate ring[0..=best_j] right by 1 so all remaining tasks preserve exact FIFO order.
@@ -1399,6 +1799,21 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
     }
     res
+}
+
+/// `CMAC_SUBRENDER_SKIP_YIELD` (on unless `0`): the `Sleep(0)` at
+/// [`TASK_YIELD_RETURN`] returns at once inside a recording task.
+fn subrender_skip_yield_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| default_on(std::env::var("CMAC_SUBRENDER_SKIP_YIELD").ok().as_deref()))
+}
+
+/// `CMAC_SUBRENDER_DEFER_WAKE` (on unless `0` / `off`, as vodka 0.9.0): a wave's
+/// workers are woken after its sentinels are queued, outside the queue mutex
+/// (`lpt_wake_wave`). 2026-12-22.
+fn subrender_defer_wake_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| default_on(std::env::var("CMAC_SUBRENDER_DEFER_WAKE").ok().as_deref()))
 }
 
 fn lighting_boost_enabled() -> bool {
@@ -1517,8 +1932,10 @@ fn lighting_prof_enabled() -> bool {
 //   - Part B (`0x49..0x4b`): injected right after Part A/A2 in `run_phases`'s
 //     ring so the title allocates adjacent GPU command lists in exact submission
 //     order with native `texture tracking` cross-list barrier resolution. Waits
-//     for `PAST_46` before `49b` (`0x15b6207`), signals `PART_B_DONE` at
-//     `0x15b63b4`, and jumps to Epilog (or finishes `0x4e..0x53` in 2-way mode).
+//     for `PAST_46` before `49b` (`0x15b6207`, only with a mirror on screen)
+//     and before the reflection lighting (`0x15b62eb`, always unless
+//     `CMAC_LIGHT_62EB=0`), signals `PART_B_DONE` at `0x15b63b4`, and jumps to
+//     Epilog (or finishes `0x4e..0x53` in 2-way mode).
 //   - Part C (`0x15b63ab..0x53`): runs `LockRT(1)` + `0x4e..0x53` + Epilog.
 
 #[repr(C, align(64))]
@@ -1682,9 +2099,120 @@ static PAST_46_FAST: AtomicBool = AtomicBool::new(true);
 static PAST_47_FAST: AtomicBool = AtomicBool::new(true);
 static PART_A_DONE_FAST: AtomicBool = AtomicBool::new(true);
 static PART_B_DONE_FAST: AtomicBool = AtomicBool::new(true);
-// (epoch, past_46, past_47, part_a_done, part_b_done)
-static LIGHT_SYNC: (Mutex<(u64, bool, bool, bool, bool)>, Condvar) =
-    (Mutex::new((0, true, true, true, true)), Condvar::new());
+/// 2026-12-22. Part A1 (four-way) has left the title, epilog included. Stays
+/// true in a set that has no A1. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) a3d61e3, 186799e, a6563a8, its adaptation of vodka
+/// #3666 and larp-more-better #245 (iPixzl, ZakME); no switch here.
+static PART_A1_DONE_FAST: AtomicBool = AtomicBool::new(true);
+// 2026-12-22. The state and who waits for what, from vodka v0.9.0
+// (skuza-oss/vodka, GPL-3.0-or-later, 2a8ce1a). Only with
+// `CMAC_SUBRENDER_TARGETED_WAKE` are B and C woken apart; without it every
+// waiter waits on the first event and is woken as before.
+// A split has exactly one B and at most one C. A1's exit cannot release
+// B, and the earlier marker cannot release C in Past47 or Full mode.
+// Register the precise condition under the same mutex as its publication.
+#[derive(Clone, Copy)]
+enum LightWait {
+    Past46,
+    A,
+    C(ThreeWaySync),
+    A1,
+}
+
+#[derive(Clone, Copy)]
+struct LightProgress {
+    epoch: u64,
+    past_46: bool,
+    past_47: bool,
+    a_done: bool,
+    b_done: bool,
+    a1_done: bool,
+    a1_claimed: bool,
+    targeted: bool,
+    waiting: [Option<LightWait>; 2],
+    measure_producer: bool,
+    b_since: Option<(LightWait, u64)>,
+    producer_delay_us: u64,
+}
+
+impl LightProgress {
+    const fn new(epoch: u64, wait_for_a1: bool, targeted: bool) -> Self {
+        Self {
+            epoch, past_46: false, past_47: false, a_done: false, b_done: false,
+            a1_done: !wait_for_a1, a1_claimed: false, targeted, waiting: [None; 2],
+            measure_producer: false, b_since: None, producer_delay_us: 0,
+        }
+    }
+
+    fn synced(&self, mode: ThreeWaySync) -> bool {
+        match mode {
+            ThreeWaySync::None | ThreeWaySync::Past46 => self.past_46,
+            ThreeWaySync::Past47 => self.past_47,
+            ThreeWaySync::Full => self.a_done && self.b_done,
+        }
+    }
+
+    fn register(&mut self, wait: LightWait) -> &'static Condvar {
+        if self.measure_producer && matches!(wait, LightWait::Past46 | LightWait::A) {
+            self.b_since.get_or_insert_with(|| (wait, light_prof_now_us()));
+        }
+        if !self.targeted {
+            return &LIGHT_WAKE[0];
+        }
+        let index = usize::from(matches!(wait, LightWait::C(_) | LightWait::A1));
+        self.waiting[index] = Some(wait);
+        &LIGHT_WAKE[index]
+    }
+
+    fn take_wakes(&mut self, broadcast: bool) -> [bool; 2] {
+        if let Some((wait, since)) = self.b_since
+            && match wait {
+                LightWait::Past46 => self.past_46,
+                LightWait::A => self.a_done,
+                _ => false,
+            }
+        {
+            self.producer_delay_us = self.producer_delay_us.saturating_add(light_prof_now_us().saturating_sub(since));
+            self.b_since = None;
+        }
+        if !self.targeted {
+            return [broadcast, false];
+        }
+        std::array::from_fn(|i| {
+            let ready = match self.waiting[i] {
+                Some(LightWait::Past46) => self.past_46,
+                Some(LightWait::A) => self.a_done,
+                // An unclaimed A1 needs a wake at the sync point to
+                // start the timeout. A claimed one must finish first.
+                Some(LightWait::C(mode)) => self.synced(mode) && (self.a1_done || !self.a1_claimed),
+                Some(LightWait::A1) => self.a1_done,
+                None => false,
+            };
+            if ready {
+                self.waiting[i] = None;
+            }
+            ready
+        })
+    }
+}
+
+static LIGHT_SYNC: Mutex<LightProgress> = Mutex::new(LightProgress::new(0, false, false));
+static LIGHT_WAKE: [Condvar; 2] = [const { Condvar::new() }; 2];
+
+fn publish_light(mut g: std::sync::MutexGuard<'_, LightProgress>, broadcast: bool) {
+    let wakes = g.take_wakes(broadcast);
+    drop(g);
+    for (wake, event) in wakes.into_iter().zip(&LIGHT_WAKE) {
+        if wake {
+            event.notify_all();
+        }
+    }
+}
+/// The longest Part C waits for a Part A1 that no worker has started. Once
+/// one has (`light_claim_part_a1`), C waits for its exit however long that
+/// takes: A1 signals when it leaves `lpt_exec_task` by any path.
+const A1_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(100);
+static A1_WAIT_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 
 static ORIG_FREE_PHASE: AtomicUsize = AtomicUsize::new(0);
 static TITLE_TLS_INDEX: AtomicUsize = AtomicUsize::new(0);
@@ -1757,25 +2285,54 @@ unsafe fn read_tls_base() -> usize {
     }
 }
 
-fn light_sync_reset() -> u64 {
-    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-    g.0 = g.0.wrapping_add(1);
-    g.1 = false;
-    g.2 = false;
-    g.3 = false;
-    g.4 = false;
-    let epoch = g.0;
+/// Starts a split set's sync state. `wait_for_a1` (2026-12-22, vodka
+/// a3d61e3): the set is four-way, with a Part A1 that Part C must not
+/// overtake.
+fn light_sync_reset(wait_for_a1: bool) -> u64 {
+    static TARGETED: OnceLock<bool> = OnceLock::new();
+    let targeted = *TARGETED.get_or_init(|| {
+        let on = default_on(std::env::var("CMAC_SUBRENDER_TARGETED_WAKE").ok().as_deref());
+        tracing::info!(on, "subrender: targeted split wakes (CMAC_SUBRENDER_TARGETED_WAKE)");
+        on
+    });
+    light_sync_reset_with(wait_for_a1, targeted)
+}
+
+fn light_sync_reset_with(wait_for_a1: bool, targeted: bool) -> u64 {
+    static LATE: OnceLock<bool> = OnceLock::new();
+    let measure = *LATE.get_or_init(|| {
+        let on = default_on(std::env::var("CMAC_SUBRENDER_LATE_PRODUCER").ok().as_deref());
+        tracing::info!(on, "subrender: rank repeatedly late split producers (CMAC_SUBRENDER_LATE_PRODUCER)");
+        on
+    });
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    let epoch = g.epoch.wrapping_add(1);
+    let wakes = if g.targeted { g.waiting.map(|wait| wait.is_some()) } else { [true, false] };
+    if measure {
+        let tier = LIGHT_TIER.load(Ordering::Relaxed);
+        PRODUCER_HISTORY.set(PRODUCER_HISTORY.get().advance(RENDER_RUNS.get(), tier, g.producer_delay_us));
+    }
+    *g = LightProgress::new(epoch, wait_for_a1, targeted);
+    g.measure_producer = measure;
     SPLIT_EPOCH.store(epoch, Ordering::Release);
     PAST_46_FAST.store(false, Ordering::Release);
     PAST_47_FAST.store(false, Ordering::Release);
     PART_A_DONE_FAST.store(false, Ordering::Release);
     PART_B_DONE_FAST.store(false, Ordering::Release);
+    PART_A1_DONE_FAST.store(!wait_for_a1, Ordering::Release);
     // A waiter of an older epoch (none once the set has drained) must see it.
     // 2026-12-20. Notify after unlocking, as vodka 0.8.1 (skuza-oss/vodka,
     // GPL-3.0-or-later, 86feda4) does, so a woken waiter never blocks again
     // on the lock still held here.
     drop(g);
-    LIGHT_SYNC.1.notify_all();
+    if BLOCK_ORDER_ARMED.load(Ordering::Relaxed) == 2 {
+        BLOCK_ORDER.next_set();
+    }
+    for (wake, event) in wakes.into_iter().zip(&LIGHT_WAKE) {
+        if wake {
+            event.notify_all();
+        }
+    }
     epoch
 }
 
@@ -1783,10 +2340,9 @@ fn light_signal_past_46() {
     if PAST_46_FAST.swap(true, Ordering::AcqRel) {
         return;
     }
-    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-    g.1 = true;
-    drop(g);
-    LIGHT_SYNC.1.notify_all();
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    g.past_46 = true;
+    publish_light(g, true);
 }
 
 fn light_signal_past_47() {
@@ -1794,16 +2350,13 @@ fn light_signal_past_47() {
     if PAST_47_FAST.swap(true, Ordering::AcqRel) {
         return;
     }
-    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
     // Past46 waiters only need this fallback if the earlier marker was
     // skipped. Full waits require both completions (vodka 0.8.1, 86feda4).
-    let missed_46 = !g.1;
-    g.1 = true;
-    g.2 = true;
-    drop(g);
-    if missed_46 || lighting_3way_sync() == ThreeWaySync::Past47 {
-        LIGHT_SYNC.1.notify_all();
-    }
+    let missed_46 = !g.past_46;
+    g.past_46 = true;
+    g.past_47 = true;
+    publish_light(g, missed_46 || lighting_3way_sync() == ThreeWaySync::Past47);
 }
 
 fn light_signal_part_a_done() {
@@ -1812,38 +2365,60 @@ fn light_signal_part_a_done() {
     if PART_A_DONE_FAST.swap(true, Ordering::AcqRel) {
         return;
     }
-    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-    g.1 = true;
-    g.2 = true;
-    g.3 = true;
-    drop(g);
-    LIGHT_SYNC.1.notify_all();
+    block_order_wake();
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    g.past_46 = true;
+    g.past_47 = true;
+    g.a_done = true;
+    publish_light(g, true);
 }
 
 fn light_signal_part_b_done() {
     if PART_B_DONE_FAST.swap(true, Ordering::AcqRel) {
         return;
     }
-    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-    g.4 = true;
+    block_order_wake();
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    g.b_done = true;
     // Only a Full Part C wait needs B; it also needs A (vodka 0.8.1, 86feda4).
-    let both_done = g.3;
-    drop(g);
-    if both_done && lighting_3way_sync() == ThreeWaySync::Full {
-        LIGHT_SYNC.1.notify_all();
-    }
+    let both_done = g.a_done;
+    publish_light(g, both_done && lighting_3way_sync() == ThreeWaySync::Full);
 }
 
 fn light_wait_past_46() {
+    light_wait_past_46_for(None);
+}
+
+/// [`light_wait_past_46`], given up after `cap` where there is one. False when
+/// it gave up: Part A / A2 is then not past its marker and the caller goes on
+/// as if it had not waited. Ours (2026-12-22), for the wait at `0x15b62eb`,
+/// which is new in every frame of play; the wait at `0x15b6207` has no cap,
+/// as before.
+fn light_wait_past_46_for(cap: Option<std::time::Duration>) -> bool {
     if PAST_46_FAST.load(Ordering::Acquire) {
-        return;
+        return true;
     }
     let my_epoch = TLS_LIGHT_EPOCH.with(Cell::get);
     let prof = lighting_prof_enabled();
     let start = light_prof_now_us();
-    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-    while g.0 == my_epoch && !g.1 {
-        g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
+    let deadline = cap.map(|cap| std::time::Instant::now() + cap);
+    let mut gave_up = false;
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    while g.epoch == my_epoch && !g.past_46 {
+        let Some(deadline) = deadline else {
+            g = g.register(LightWait::Past46).wait(g).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        // Looked at under the lock the marker is published under, so a
+        // marker that came in time is never taken for a give-up.
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            gave_up = true;
+            // Part B waits no longer: no targeted wake is kept for it.
+            g.waiting[0] = None;
+            break;
+        }
+        g = g.register(LightWait::Past46).wait_timeout(g, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
     }
     drop(g);
     let elapsed = light_prof_now_us().saturating_sub(start);
@@ -1851,39 +2426,120 @@ fn light_wait_past_46() {
     if prof {
         LIGHT_PROF_B_WAIT_US.fetch_add(elapsed, Ordering::Relaxed);
     }
+    !gave_up
+}
+
+/// 2026-12-22. The exact Part A1 instance (four-way) while it is still
+/// queued and Part C waits for its exit, 0 otherwise. The worker that starts
+/// it takes it (`take_split_source`).
+#[inline]
+fn queued_part_a1() -> usize {
+    if PART_A1_DONE_FAST.load(Ordering::Acquire) {
+        0
+    } else {
+        LIGHT_SRC_PHASE.load(Ordering::Acquire)
+    }
+}
+
+/// A worker is about to run Part A1 (four-way). From here Part C's wait for
+/// it has no cap: an A1 that is slow or preempted still unlocks the render
+/// targets, and C must not lock them under it (vodka 186799e, 2026-12-22).
+fn light_claim_part_a1() {
+    // A set that does not wait for A1 has nothing to tell C.
+    if PART_A1_DONE_FAST.load(Ordering::Acquire) {
+        return;
+    }
+    LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner()).a1_claimed = true;
+}
+
+/// Part A1 (four-way) left `lpt_exec_task`: its depth copy, `UnlockRT` and
+/// epilog are done, so Part C may take the render target lock (vodka
+/// a3d61e3, 2026-12-22).
+fn light_signal_part_a1_done() {
+    if PART_A1_DONE_FAST.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    block_order_wake();
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    g.a1_done = true;
+    publish_light(g, true);
 }
 
 fn light_wait_part_c() {
+    light_wait_part_c_for(lighting_3way_sync(), A1_WAIT_CAP);
+}
+
+/// 2026-12-22. Holds Part C until the configured sync point of A / A2 and,
+/// in a four-way set, until Part A1 has left the title. Part A1 unlocks the
+/// render targets (`0x15b511b`) that Part C locks again right after this
+/// wait (`0x15b63b4`), and by vodka's account both go through the title's
+/// shared lock state: a Part C that overtook Part A1 showed as flickering
+/// shadows. An A1 a worker has started is waited for without a limit. Only
+/// the wait for an A1 nobody has started ends after `a1_cap`, so a set whose
+/// A1 never reaches a worker costs one late frame and no hang. Returns false
+/// on that timeout. From vodka (skuza-oss/vodka, GPL-3.0-or-later) a3d61e3
+/// and 186799e.
+fn light_wait_part_c_for(mode: ThreeWaySync, a1_cap: std::time::Duration) -> bool {
     // 2026-12-20. A Part C never runs unsynchronized: no wait asked turns
     // the three-way split off (`allow_three_way`), and a stray None waits
     // for past 46 (vodka 0.8.1, f202b48).
-    let mode = lighting_3way_sync();
-    let ready_fast = || match mode {
-        ThreeWaySync::None | ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
-        ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
-        ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
-    };
-    if !ready_fast() {
-        let my_epoch = TLS_LIGHT_EPOCH.with(Cell::get);
-        let prof = lighting_prof_enabled();
-        let start = light_prof_now_us();
-        let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-        while g.0 == my_epoch
-            && !match mode {
-                ThreeWaySync::None | ThreeWaySync::Past46 => g.1,
-                ThreeWaySync::Past47 => g.2,
-                ThreeWaySync::Full => g.3 && g.4,
+    let ready_fast = || {
+        PART_A1_DONE_FAST.load(Ordering::Acquire)
+            && match mode {
+                ThreeWaySync::None | ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
+                ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
+                ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
             }
-        {
-            g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
-        drop(g);
-        let elapsed = light_prof_now_us().saturating_sub(start);
-        TLS_C_BLOCKED_US.with(|wait| wait.set(wait.get().saturating_add(elapsed)));
-        if prof {
-            LIGHT_PROF_C_WAIT_US.fetch_add(elapsed, Ordering::Relaxed);
+    };
+    if ready_fast() {
+        return true;
+    }
+    let start = light_prof_now_us();
+    let my_epoch = TLS_LIGHT_EPOCH.with(Cell::get);
+    let mut a1_deadline = None;
+    let mut timed_out = false;
+    let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    while g.epoch == my_epoch {
+        if !g.synced(mode) {
+            g = g.register(LightWait::C(mode)).wait(g).unwrap_or_else(|e| e.into_inner());
+        } else if g.a1_done {
+            break;
+        } else if g.a1_claimed {
+            // A1 is running and signals at its exit. Going on now would
+            // lock the targets it has yet to unlock.
+            g = g.register(LightWait::A1).wait(g).unwrap_or_else(|e| e.into_inner());
+        } else {
+            // Only an A1 nobody has started is outstanding. The cap runs
+            // from here, and is looked at again under this lock, so an A1
+            // claimed before it expires is waited for.
+            let now = std::time::Instant::now();
+            let deadline = *a1_deadline.get_or_insert(now + a1_cap);
+            if now >= deadline {
+                timed_out = true;
+                break;
+            }
+            g = g.register(LightWait::A1).wait_timeout(g, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
+    if g.epoch == my_epoch {
+        g.waiting[1] = None;
+    }
+    drop(g);
+    if timed_out {
+        let n = A1_WAIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || (n >= 64 && n.is_power_of_two()) {
+            tracing::warn!(
+                "lighting split: Part C went on after {} ms, no worker had started Part A1 (timeouts={n})",
+                a1_cap.as_millis(),
+            );
+        }
+    }
+    let elapsed = light_prof_now_us().saturating_sub(start);
+    TLS_C_BLOCKED_US.with(|wait| wait.set(wait.get().saturating_add(elapsed)));
+    if lighting_prof_enabled() {
+        LIGHT_PROF_C_WAIT_US.fetch_add(elapsed, Ordering::Relaxed);
+    }
+    !timed_out
 }
 
 fn light_wait_at_4e(role: u8) {
@@ -1891,17 +2547,16 @@ fn light_wait_at_4e(role: u8) {
         return;
     }
     if !PART_A_DONE_FAST.load(Ordering::Acquire) {
-        let my_epoch = TLS_LIGHT_EPOCH.with(Cell::get);
-        let prof = lighting_prof_enabled();
         let start = light_prof_now_us();
-        let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-        while g.0 == my_epoch && !g.3 {
-            g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
+        let my_epoch = TLS_LIGHT_EPOCH.with(Cell::get);
+        let mut g = LIGHT_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+        while g.epoch == my_epoch && !g.a_done {
+            g = g.register(LightWait::A).wait(g).unwrap_or_else(|e| e.into_inner());
         }
         drop(g);
         let elapsed = light_prof_now_us().saturating_sub(start);
         TLS_B_BLOCKED_US.with(|wait| wait.set(wait.get().saturating_add(elapsed)));
-        if prof {
+        if lighting_prof_enabled() {
             LIGHT_PROF_B_WAIT_US.fetch_add(elapsed, Ordering::Relaxed);
         }
     }
@@ -2050,7 +2705,8 @@ fn inject_lighting_split(list: usize, base: usize) -> (bool, bool, bool) {
         let src_arg = ((src_phase + 0x18) as *const u32).read();
 
         LIGHT_TIER.store(if want_4way { 4 } else if want_3way { 3 } else { 2 }, Ordering::Relaxed);
-        light_sync_reset();
+        // 2026-12-22. A four-way set's Part C waits for its Part A1.
+        light_sync_reset(want_4way);
         // Only this exact instance becomes Part A (`lpt_exec_task`).
         LIGHT_SRC_PHASE.store(src_phase, Ordering::Release);
 
@@ -2628,6 +3284,609 @@ extern "system" fn light_at_49b(a: usize, b: usize, c: usize, d: usize) -> u64 {
     f(a, b, c, d)
 }
 
+// ============================================================================
+// Part B's reflection lighting waits for Part A / A2's bind of the same block
+// ============================================================================
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), commit
+// 7de8424 (#5123, cause traced by @Baboi2), `apps/larp/src/subrender.rs`
+// `light_at_62eb` and `reflection_lighting_in_order`. Ours are the switch, the
+// counts (vodka has two, only with its profiler) and the line a minute.
+//
+// Read in the title's code (build b99f876b, 2026-12-22):
+//   - `0x52d22b0(ctx)` binds global block 0x2F, 0x30 or 0x31 by the thread's
+//     reflection mode (`tls + 0x9a0`), 0x2F for the mode of these passes.
+//   - Part A2 makes that bind first, at `0x358f643` (from `0x15b5723`), before
+//     marker 0x47. Part B makes it at `0x359519c`, inside the pass that
+//     `0x15b62eb` calls: after the pass bound the reflection rays' own views
+//     and before the dispatch that lights the rays with them.
+//   - The first bind of a frame (`0x4d5880`) runs the block's setter
+//     (`0x41ca10`), which rebinds the shadow, light, depth and G-buffer views
+//     on the binding thread's context (`ctx + 0x40`, `+ 0x39c0`, `+ 0x5540`),
+//     then fills the block's shared table from that context (`0x4fd29e0`).
+//   - `0x15b61f4` jumps past Part B's older wait (`0x15b6207`) unless a mirror
+//     is on screen.
+//
+// A Part B that came first would run the setter inside its own open pass, and
+// Part A2, finding the block written, would never have its views bound on its
+// own context.
+
+/// The global block the lighting phase's reflection passes bind.
+const REFLECTION_BLOCK: usize = 0x2F;
+const REFLECTION_LIGHTING_RVA: usize = 0x0359_A320;
+
+/// `CMAC_LIGHT_62EB`: what the hook at `0x15b62eb` does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReflectionOrder {
+    /// `0`, `off`, `false`, `no`: the hook is not placed.
+    Off,
+    /// `count`: placed, counts, does not wait (what happens without the fix).
+    Count,
+    /// Anything else, and the default: Part B waits.
+    Wait,
+}
+
+fn parse_reflection_order(value: Option<&str>) -> ReflectionOrder {
+    if !default_on(value) {
+        ReflectionOrder::Off
+    } else if value.is_some_and(|v| v.trim().eq_ignore_ascii_case("count")) {
+        ReflectionOrder::Count
+    } else {
+        ReflectionOrder::Wait
+    }
+}
+
+fn reflection_order() -> ReflectionOrder {
+    static MODE: OnceLock<ReflectionOrder> = OnceLock::new();
+    *MODE.get_or_init(|| parse_reflection_order(std::env::var("CMAC_LIGHT_62EB").ok().as_deref()))
+}
+
+/// What became of Part B's reflection lighting, by the order it came in.
+#[derive(Default)]
+struct ReflectionCounts {
+    /// Passes of Part B, and those that came before Part A / A2 was past its bind.
+    passes: AtomicU64,
+    early: AtomicU64,
+    /// Early ones that found the block not set yet, though it was set when the
+    /// pass ended: without the wait, the setter can run inside the open pass
+    /// (it does if Part A2 is not there before the pass binds the block).
+    at_risk: AtomicU64,
+    /// Times the setter did run in Part B's pass. The wait is there for 0.
+    set_in_pass: AtomicU64,
+    waited_us: AtomicU64,
+    longest_us: AtomicU64,
+    /// Waits given up at [`REFLECTION_WAIT_CAP`] since the last line, and
+    /// since the start (for the warning).
+    gave_up: AtomicU64,
+    gave_up_ever: AtomicU64,
+}
+
+/// The longest Part B waits at `0x15b62eb` (ours, 2026-12-22; vodka's wait has
+/// no limit). Part A / A2 ends the wait at its marker or when it leaves
+/// `lpt_exec_task` by any path, and reading found no way for it to be held up
+/// by the waiting Part B. The limit is for what reading did not find: a frame
+/// in which Part A2 takes a quarter of a second is a hitch already, and going
+/// on then is what the engine did before this wait existed (the pass may have
+/// its views replaced in that one frame), where waiting on would freeze the
+/// picture.
+const REFLECTION_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl ReflectionCounts {
+    const fn new() -> Self {
+        Self {
+            passes: AtomicU64::new(0),
+            early: AtomicU64::new(0),
+            at_risk: AtomicU64::new(0),
+            set_in_pass: AtomicU64::new(0),
+            waited_us: AtomicU64::new(0),
+            longest_us: AtomicU64::new(0),
+            gave_up: AtomicU64::new(0),
+            gave_up_ever: AtomicU64::new(0),
+        }
+    }
+
+    /// Runs `run`, in Part B only once Part A / A2 is past its bind of
+    /// [`REFLECTION_BLOCK`] when `wait` names how long to wait for that at
+    /// most. `block_set` reads whether the block is written this frame.
+    #[inline]
+    fn in_order(&self, wait: Option<std::time::Duration>, block_set: impl Fn() -> bool, run: impl FnOnce() -> u64) -> u64 {
+        if TLS_LIGHT_ROLE.with(Cell::get) != 2 {
+            return run();
+        }
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        let early = !PAST_46_FAST.load(Ordering::Acquire);
+        let unset = early && !block_set();
+        if early {
+            self.early.fetch_add(1, Ordering::Relaxed);
+            if let Some(cap) = wait {
+                let blocked = TLS_B_BLOCKED_US.with(Cell::get);
+                if !light_wait_past_46_for(Some(cap)) {
+                    self.gave_up.fetch_add(1, Ordering::Relaxed);
+                    let n = self.gave_up_ever.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || (n >= 64 && n.is_power_of_two()) {
+                        tracing::warn!(
+                            "lighting split: Part B went on to its reflection lighting after {} ms without Part A2 past its \
+                             bind of the shared reflection views (times so far: {n}); the frame is a long one, and its \
+                             reflections may flicker once",
+                            cap.as_millis(),
+                        );
+                    }
+                }
+                let waited = TLS_B_BLOCKED_US.with(Cell::get).saturating_sub(blocked);
+                self.waited_us.fetch_add(waited, Ordering::Relaxed);
+                self.longest_us.fetch_max(waited, Ordering::Relaxed);
+            }
+        }
+        let (result, sets) = crate::hooks::global_table_sets(REFLECTION_BLOCK, run);
+        if sets != 0 {
+            self.set_in_pass.fetch_add(u64::from(sets), Ordering::Relaxed);
+        }
+        // With ray-traced reflections off nobody sets the block, and the
+        // pass returns at once: nothing was at risk.
+        if unset && block_set() {
+            self.at_risk.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+static REFLECTIONS: ReflectionCounts = ReflectionCounts::new();
+
+/// Replaces `0x15b62eb: call 0x359a320`, which lights the reflection rays. It
+/// takes no arguments and the title ignores what it returns.
+extern "system" fn light_at_62eb() -> u64 {
+    // SAFETY: `base + REFLECTION_LIGHTING_RVA` is the byte-verified target of this call.
+    let f: extern "system" fn() -> u64 =
+        unsafe { std::mem::transmute(LPT_BASE.load(Ordering::Relaxed) + REFLECTION_LIGHTING_RVA) };
+    REFLECTIONS.in_order(
+        (reflection_order() == ReflectionOrder::Wait).then_some(REFLECTION_WAIT_CAP),
+        || crate::hooks::global_table_written(REFLECTION_BLOCK),
+        || f(),
+    )
+}
+
+/// How often each split lighting part ran each global block's setter since the
+/// last line: `[part][block]`, the parts by `TLS_LIGHT_ROLE` (1 A / A1, 2 B,
+/// 3 C, 4 A2). Off the split no thread has a role and nothing is counted.
+///
+/// The title sets every block of the lighting phase on one thread, so the
+/// parts after the first find it set. The line a minute names each block that is
+/// set now by one part and now by a later one. That is a place to look and no
+/// fault by itself: here it did harm because the setter ran in an open pass.
+static LIGHT_BLOCK_SETS: [[AtomicU32; 64]; 4] = [const { [const { AtomicU32::new(0) }; 64] }; 4];
+
+/// Global block `block`'s setter ran on this thread (`crate::hooks`).
+pub(super) fn block_set(block: usize) {
+    let role = TLS_LIGHT_ROLE.with(Cell::get);
+    if let Some(blocks) = usize::from(role).checked_sub(1).and_then(|part| LIGHT_BLOCK_SETS.get(part))
+        && let Some(count) = blocks.get(block)
+    {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+    let armed = BLOCK_ORDER_ARMED.load(Ordering::Relaxed);
+    if armed != 0 && role != 0 {
+        BLOCK_ORDER.set(block, role, TLS_LIGHT_EPOCH.with(Cell::get), armed == 2);
+    }
+    if armed == 2 {
+        // Whoever set it, a later part may be waiting for just this. The
+        // title's byte is a plain store: the fence puts it before the look
+        // at the waiters, as their count's increment is before their look
+        // at the byte.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        BLOCK_ORDER.wake();
+    }
+}
+
+/// The lighting parts by their place in `LIGHT_BLOCK_SETS` (`TLS_LIGHT_ROLE`
+/// less one), in the title's own order of the phase.
+const LIGHT_PARTS: [(usize, &str); 4] = [(0, "A1"), (3, "A2"), (1, "B"), (2, "C")];
+
+// ============================================================================
+// 2026-12-22. Ours (CMAC): the order in which the parts of the split lighting
+// phase set the title's shared blocks, counted, and kept on request.
+//
+// The title runs the lighting phase on one thread, so of two binds of a block
+// the one earlier in its code is the frame's first and runs the setter; the
+// later one binds the address alone. The split runs the parts side by side,
+// and the first bind is then whichever part comes first. A setter rebinds
+// views on the binding thread's context (`0x4d5880`: the block's function from
+// the table at `0x146202af0`, then `0x4fd29e0` copies them into the shared
+// table), so a later part that comes first runs it at a place where the title
+// never does. Two such cases were found by eye and fixed one by one in vodka:
+// block 0x01 (Part C before Part A1, "flickering shadows", a3d61e3) and block
+// 0x2F (Part B before Part A2, the flickering glass at night, 7de8424, above).
+//
+// Read in the title's code (build b99f876b, 2026-12-22) for block 0x2B, whose
+// setter is `0xc6f5f0`: Part A2 binds it at `0x3589eca`, at the START of the
+// pass called from `0x15b5550`, before that pass binds its own views. Part B
+// binds it at `0x357d309`, in its first call (`0x15b5c6b`), AFTER that pass
+// has bound some twenty views of its own (`0x4dbce00`). Both passes run only
+// with the title's byte `0x14876d283` set; the reflection passes go by another
+// (`0x14876e10c`). Neither vodka v0.9.0 nor LARP More Better v0.8.1 has a
+// guard for it.
+//
+// What is here does not say that any of this shows on screen. It counts the
+// one event that is out of the title's order: a part set a block and a part
+// EARLIER in the title's code bound it afterwards in the same frame. And
+// unless `CMAC_LIGHT_BLOCK_ORDER` says otherwise, a later part does not set
+// such a block before the earlier parts have set it or are done (on by
+// default since 2026-12-22, the owner's word: everything on).
+
+/// `CMAC_LIGHT_BLOCK_ORDER`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BlockOrder {
+    /// `0`, `off`, `false`, `no`: nothing is looked at.
+    Off,
+    /// `count`: what is out of order is counted, and no part waits.
+    Count,
+    /// Unset, `1`, `on`, `wait` and anything else: Part B and Part C wait as well.
+    Wait,
+}
+
+fn parse_block_order(value: Option<&str>) -> BlockOrder {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => BlockOrder::Off,
+        Some("count") => BlockOrder::Count,
+        _ => BlockOrder::Wait,
+    }
+}
+
+fn block_order() -> BlockOrder {
+    static MODE: OnceLock<BlockOrder> = OnceLock::new();
+    *MODE.get_or_init(|| parse_block_order(std::env::var("CMAC_LIGHT_BLOCK_ORDER").ok().as_deref()))
+}
+
+/// What [`block_order`] asks for once the lighting split is placed: 0 nothing
+/// (also before that, and without the split), 1 counts, 2 waits as well.
+static BLOCK_ORDER_ARMED: AtomicU8 = AtomicU8::new(0);
+
+/// The longest a part waits for an earlier part to set a block. An earlier
+/// part reaches its bind within its own run, a fraction of a millisecond in a
+/// frame that is not a hitch; a part that waits this long goes on and sets the
+/// block itself, as it does without the switch.
+const BLOCK_ORDER_CAP: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// A part's place in the title's own order of the lighting phase.
+fn part_rank(role: u8) -> Option<u8> {
+    match role {
+        1 => Some(0),
+        4 => Some(1),
+        2 => Some(2),
+        3 => Some(3),
+        _ => None,
+    }
+}
+
+/// The order of the parts' block setters in a split set: who set what, what
+/// was out of the title's order, and the wait that keeps the order.
+struct BlockOrderState {
+    /// Which part ran each block's setter in its split set, until an earlier
+    /// part's bind has been counted against it: `(epoch << 3) | role`, 0 none.
+    setter: [AtomicU64; 64],
+    /// `[setter's part][block]`: split sets in which an earlier part bound
+    /// the block after this part had set it, since the last line.
+    late: [[AtomicU32; 64]; 4],
+    late_ever: AtomicU64,
+    /// Setters the parts ran since the last line: a minute with none has no line.
+    sets: AtomicU64,
+    /// The blocks Part A / A1 / A2 (0) and Part B (1) have bound in this
+    /// split set and bound in the last one. Only kept while parts wait.
+    bound_now: [AtomicU64; 2],
+    bound_last: [AtomicU64; 2],
+    /// Waits by block since the last line, those given up at the cap, and
+    /// their time.
+    waits: [AtomicU32; 64],
+    gave_up: AtomicU64,
+    waited_us: AtomicU64,
+    longest_us: AtomicU64,
+    lock: Mutex<()>,
+    wake: Condvar,
+    waiters: AtomicU32,
+}
+
+impl BlockOrderState {
+    const fn new() -> Self {
+        Self {
+            setter: [const { AtomicU64::new(0) }; 64],
+            late: [const { [const { AtomicU32::new(0) }; 64] }; 4],
+            late_ever: AtomicU64::new(0),
+            sets: AtomicU64::new(0),
+            bound_now: [const { AtomicU64::new(0) }; 2],
+            bound_last: [const { AtomicU64::new(0) }; 2],
+            waits: [const { AtomicU32::new(0) }; 64],
+            gave_up: AtomicU64::new(0),
+            waited_us: AtomicU64::new(0),
+            longest_us: AtomicU64::new(0),
+            lock: Mutex::new(()),
+            wake: Condvar::new(),
+            waiters: AtomicU32::new(0),
+        }
+    }
+
+    /// Part `role` bound `block` in this split set (for the next set's waits).
+    #[inline]
+    fn learn(&self, block: usize, role: u8) {
+        let now = match role {
+            1 | 4 => &self.bound_now[0],
+            2 => &self.bound_now[1],
+            _ => return,
+        };
+        let bit = 1u64 << block;
+        if now.load(Ordering::Relaxed) & bit == 0 {
+            now.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    /// Part `role` of split set `epoch` ran `block`'s setter.
+    fn set(&self, block: usize, role: u8, epoch: u64, learn: bool) {
+        let Some(setter) = self.setter.get(block) else {
+            return;
+        };
+        setter.store((epoch << 3) | u64::from(role), Ordering::Relaxed);
+        self.sets.fetch_add(1, Ordering::Relaxed);
+        if learn {
+            self.learn(block, role);
+        }
+    }
+
+    /// Part `role` of split set `epoch` bound `block` and found it set.
+    /// Counted once a set and block if a part later in the title's order had
+    /// set it. The setter's record is written before its bind lets go of the
+    /// block's lock, which this bind has passed.
+    #[inline]
+    fn bound(&self, block: usize, role: u8, epoch: u64, learn: bool) {
+        let Some(setter) = self.setter.get(block) else {
+            return;
+        };
+        let by = setter.load(Ordering::Relaxed);
+        let by_role = (by & 7) as u8;
+        if by != 0
+            && by >> 3 == (epoch << 3) >> 3
+            && let (Some(set_at), Some(bound_at)) = (part_rank(by_role), part_rank(role))
+            && set_at > bound_at
+            && setter.compare_exchange(by, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            self.late[usize::from(by_role) - 1][block].fetch_add(1, Ordering::Relaxed);
+        }
+        if learn {
+            self.learn(block, role);
+        }
+    }
+
+    /// A new split set begins: what the parts bound in the last one is what
+    /// the next one's waits go by.
+    fn next_set(&self) {
+        for (last, now) in self.bound_last.iter().zip(&self.bound_now) {
+            last.store(now.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Lets every waiting part look again. For the caller to have made what
+    /// it waits for visible first (a locked instruction or a fence).
+    fn wake(&self) {
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            drop(self.lock.lock().unwrap_or_else(|e| e.into_inner()));
+            self.wake.notify_all();
+        }
+    }
+
+    /// Before Part B's or Part C's bind of `block`, which is not set yet:
+    /// waits until `ready` (the block is set, the earlier parts are done, or
+    /// the split set is over), at most `cap`, if an earlier part bound the
+    /// block in the last split set. Returns the microseconds waited.
+    ///
+    /// The caller holds no lock of the bind gate, so the earlier part is free
+    /// to set the block; nothing an earlier part waits for comes from a later
+    /// one.
+    fn in_order(&self, block: usize, role: u8, cap: std::time::Duration, ready: impl Fn() -> bool) -> u64 {
+        let earlier = match role {
+            2 => self.bound_last[0].load(Ordering::Relaxed),
+            3 => self.bound_last[0].load(Ordering::Relaxed) | self.bound_last[1].load(Ordering::Relaxed),
+            _ => 0,
+        };
+        if block >= 64 || earlier & (1u64 << block) == 0 || ready() {
+            return 0;
+        }
+        let start = std::time::Instant::now();
+        let deadline = start + cap;
+        let mut g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        let in_time = loop {
+            if ready() {
+                break true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break false;
+            }
+            g = self.wake.wait_timeout(g, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        };
+        self.waiters.fetch_sub(1, Ordering::SeqCst);
+        drop(g);
+        let waited = start.elapsed().as_micros() as u64;
+        self.waits[block].fetch_add(1, Ordering::Relaxed);
+        self.waited_us.fetch_add(waited, Ordering::Relaxed);
+        self.longest_us.fetch_max(waited, Ordering::Relaxed);
+        if !in_time {
+            self.gave_up.fetch_add(1, Ordering::Relaxed);
+        }
+        waited
+    }
+
+    /// The line written with each minute's of the session watch. None in a
+    /// minute in which no part set a block (no split lighting).
+    fn minute(&self, mode: BlockOrder) -> Option<String> {
+        let mut late = String::new();
+        let mut events = 0u64;
+        for block in 0..64 {
+            let by: Vec<String> = LIGHT_PARTS
+                .iter()
+                .filter_map(|&(part, name)| {
+                    let n = self.late[part][block].swap(0, Ordering::Relaxed);
+                    events += u64::from(n);
+                    (n != 0).then(|| format!("{name} {n}"))
+                })
+                .collect();
+            if !by.is_empty() {
+                if !late.is_empty() {
+                    late.push_str(", ");
+                }
+                late.push_str(&format!("{block:#04x} ({})", by.join(", ")));
+            }
+        }
+        let mut waits = String::new();
+        let mut waited = 0u64;
+        for (block, count) in self.waits.iter().enumerate() {
+            let n = count.swap(0, Ordering::Relaxed);
+            if n != 0 {
+                waited += u64::from(n);
+                if !waits.is_empty() {
+                    waits.push_str(", ");
+                }
+                waits.push_str(&format!("{block:#04x} {n}"));
+            }
+        }
+        let take = |c: &AtomicU64| c.swap(0, Ordering::Relaxed);
+        let (gave_up, waited_us, longest_us) = (take(&self.gave_up), take(&self.waited_us), take(&self.longest_us));
+        let sets = take(&self.sets);
+        if sets == 0 && events == 0 && waited == 0 {
+            return None;
+        }
+        let ever = self.late_ever.fetch_add(events, Ordering::Relaxed) + events;
+        let mut line = format!(
+            "light split (CMAC_LIGHT_BLOCK_ORDER, {mode:?}): the parts set shared blocks {sets} times this minute; set before \
+             an earlier part of the same frame bound them, by the part that set them: {} ({ever} since the start)",
+            if late.is_empty() { "none" } else { &late },
+        );
+        if waited != 0 {
+            line.push_str(&format!(
+                "; a later part waited {waited} times for an earlier one to set a block ({waits}), {:.1} ms in all, {:.2} ms \
+                 at most, and went on without it after {} ms {gave_up} times",
+                waited_us as f64 / 1000.0,
+                longest_us as f64 / 1000.0,
+                BLOCK_ORDER_CAP.as_millis(),
+            ));
+        }
+        Some(line)
+    }
+}
+
+static BLOCK_ORDER: BlockOrderState = BlockOrderState::new();
+
+/// After a part's done flag is set (by a locked exchange): a part that waits
+/// for a block may go on.
+#[inline]
+fn block_order_wake() {
+    if BLOCK_ORDER_ARMED.load(Ordering::Relaxed) == 2 {
+        BLOCK_ORDER.wake();
+    }
+}
+
+/// This thread bound global block `block` and found it set (`crate::hooks`).
+#[inline]
+pub(super) fn block_bound(block: usize) {
+    let armed = BLOCK_ORDER_ARMED.load(Ordering::Relaxed);
+    if armed == 0 {
+        return;
+    }
+    let role = TLS_LIGHT_ROLE.with(Cell::get);
+    if role != 0 {
+        BLOCK_ORDER.bound(block, role, TLS_LIGHT_EPOCH.with(Cell::get), armed == 2);
+    }
+}
+
+/// Whether a bind that finds its block not set has to ask [`block_in_order`].
+#[inline]
+pub(super) fn block_order_waits() -> bool {
+    BLOCK_ORDER_ARMED.load(Ordering::Relaxed) == 2
+}
+
+/// The parts earlier in the title's order than `role` (Part B or Part C) have
+/// left the title.
+fn earlier_parts_done(role: u8) -> bool {
+    PART_A_DONE_FAST.load(Ordering::SeqCst)
+        && PART_A1_DONE_FAST.load(Ordering::SeqCst)
+        && (role != 3 || PART_B_DONE_FAST.load(Ordering::SeqCst))
+}
+
+/// Before this thread's bind of global block `block`, which `written` says is
+/// not set yet (`crate::hooks`, with no lock of the bind gate held, unless
+/// `CMAC_LIGHT_BLOCK_ORDER` is `0` or `count`): Part B and Part C let the earlier parts set
+/// it first ([`BlockOrderState::in_order`]).
+pub(super) fn block_in_order(block: usize, written: impl Fn() -> bool) {
+    block_in_order_for(block, written, BLOCK_ORDER_CAP);
+}
+
+fn block_in_order_for(block: usize, written: impl Fn() -> bool, cap: std::time::Duration) {
+    let role = TLS_LIGHT_ROLE.with(Cell::get);
+    if role != 2 && role != 3 {
+        return;
+    }
+    let epoch = TLS_LIGHT_EPOCH.with(Cell::get);
+    let waited = BLOCK_ORDER.in_order(block, role, cap, || {
+        SPLIT_EPOCH.load(Ordering::SeqCst) != epoch || earlier_parts_done(role) || written()
+    });
+    if waited != 0 {
+        // Not the part's own work: kept out of its weight, as its other waits.
+        let blocked = if role == 2 { &TLS_B_BLOCKED_US } else { &TLS_C_BLOCKED_US };
+        blocked.with(|wait| wait.set(wait.get().saturating_add(waited)));
+    }
+}
+
+fn block_order_minute() -> Option<String> {
+    BLOCK_ORDER.minute(block_order())
+}
+
+/// The blocks more than one part set, with each part's count: `0x34 (A2 3500, B 2)`.
+fn blocks_set_by_several(sets: &[[u32; 64]; 4]) -> String {
+    const PARTS: [(usize, &str); 4] = LIGHT_PARTS;
+    let mut out = String::new();
+    for block in 0..64 {
+        let by: Vec<String> = PARTS
+            .iter()
+            .filter(|&&(part, _)| sets[part][block] != 0)
+            .map(|&(part, name)| format!("{name} {}", sets[part][block]))
+            .collect();
+        if by.len() > 1 {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{block:#04x} ({})", by.join(", ")));
+        }
+    }
+    out
+}
+
+/// The line written with each minute's of the session watch. None in a minute
+/// with no split lighting.
+fn reflection_minute(counts: &ReflectionCounts, sets: &[[AtomicU32; 64]; 4], totals: &AtomicU64, mode: ReflectionOrder) -> Option<String> {
+    let take = |c: &AtomicU64| c.swap(0, Ordering::Relaxed);
+    let sets: [[u32; 64]; 4] = std::array::from_fn(|part| std::array::from_fn(|b| sets[part][b].swap(0, Ordering::Relaxed)));
+    let (passes, early, at_risk, set_in_pass) = (take(&counts.passes), take(&counts.early), take(&counts.at_risk), take(&counts.set_in_pass));
+    let (waited, longest, gave_up) = (take(&counts.waited_us), take(&counts.longest_us), take(&counts.gave_up));
+    if passes == 0 {
+        return None;
+    }
+    let total = totals.fetch_add(at_risk, Ordering::Relaxed) + at_risk;
+    let several = blocks_set_by_several(&sets);
+    Some(format!(
+        "light split (CMAC_LIGHT_62EB, {mode:?}): {passes} reflection passes of Part B this minute, {early} came before Part A2 \
+         had set the shared views, {at_risk} of them so early that without the wait their views could be replaced in the open \
+         pass ({total} since the start); replaced: {set_in_pass}; Part B waited {:.1} ms in all, {:.2} ms at most, and went on \
+         without Part A2 after {} ms {gave_up} times; shared blocks set by more than one part: {}",
+        waited as f64 / 1000.0,
+        longest as f64 / 1000.0,
+        REFLECTION_WAIT_CAP.as_millis(),
+        if several.is_empty() { "none" } else { &several },
+    ))
+}
+
+fn light_minute() -> Option<String> {
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+    reflection_minute(&REFLECTIONS, &LIGHT_BLOCK_SETS, &TOTAL, reflection_order())
+}
+
 /// Replaces `0x15b644a: call 0x369a50` (`Marker 0x4e`). In 2-way mode, Part B
 /// waits for `PART_A_DONE`; in 3/4-way mode, Part C syncs at `0x15b63b4` via
 /// `LIGHTING_3WAY_SYNC` (default `past46`).
@@ -2963,6 +4222,41 @@ fn restore_current_thread_priority(old: Option<i32>) {
     let _ = old;
 }
 
+// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, 0a27c42),
+// `apps/larp/src/subrender.rs`. Off unless asked for.
+// The exec hook returns *before* the title signals the task's done event.
+// Dropping priority there can deschedule the producer with Render still
+// waiting. A verified sentinel hook lets the worker keep +1 through its
+// remaining pops and restore after signaling completion, outside all locks.
+// Higher explicit priorities stay confined to their original task.
+static WAVE_BOOST_ARMED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static WAVE_PRIORITY: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+fn begin_wave_boost(saved: &Cell<Option<i32>>, boost: impl FnOnce() -> Option<i32>) {
+    if saved.get().is_none() {
+        saved.set(boost());
+    }
+}
+
+fn finish_wave_boost<R>(saved: &Cell<Option<i32>>, signal: impl FnOnce() -> R, restore: impl FnOnce(i32)) -> R {
+    let result = signal();
+    if let Some(old) = saved.take() {
+        restore(old);
+    }
+    result
+}
+
+extern "system" fn lpt_worker_done(event: usize) -> usize {
+    let base = LPT_BASE.load(Ordering::Acquire);
+    // SAFETY: SITE_WORKER_DONE calls this same verified SetEvent wrapper.
+    let signal: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x5930) };
+    WAVE_PRIORITY.with(|saved| {
+        finish_wave_boost(saved, || signal(event), |old| restore_current_thread_priority(Some(old)))
+    })
+}
+
 /// What a worker is about to run.
 /// `light`: 0 = other, 1 = Part A / A1, 2 = Part B, 3 = Part C, 4 = lighting unsplit, 5 = Part A2 (4-way).
 /// `p11`:   0 = other, 1 = P11 Part A, 2 = P11 Part B, 3 = P11 unsplit.
@@ -3052,7 +4346,12 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     let tier = if light_part != 0 { LIGHT_TIER.load(Ordering::Acquire) } else { 0 };
     let is_4way = tier == 4;
     let prev_prio = if rt_boost || (is_lighting && lighting_boost_enabled() && light_kind != 3) {
-        boost_current_thread_priority()
+        if WAVE_BOOST_ARMED.load(Ordering::Acquire) {
+            WAVE_PRIORITY.with(|saved| begin_wave_boost(saved, boost_current_thread_priority));
+            None
+        } else {
+            boost_current_thread_priority()
+        }
     } else {
         None
     };
@@ -3068,6 +4367,11 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         TLS_LIGHT_ROLE.with(|c| c.set(tls_role));
         TLS_LIGHT_TIER.with(|c| c.set(tier));
         TLS_LIGHT_EPOCH.with(|c| c.set(SPLIT_EPOCH.load(Ordering::Acquire)));
+        if light_kind == 1 && is_4way {
+            // 2026-12-22. Before A1 enters the title: Part C now waits for
+            // its exit (vodka 186799e).
+            light_claim_part_a1();
+        }
     } else if p11_kind != 0 {
         if p11_kind == 1 {
             // `subrender_exec_task` runs right after `0x43c42f1` cleared `dep_sem`.
@@ -3094,7 +4398,15 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
 
     // SAFETY: `base + 0x43c4370` is `subrender_exec_task`.
     let exec: extern "system" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(base + 0x43C_4370) };
-    let res = exec(task, gctx, async_ctx);
+    let res = {
+        // The scope in which `waits` skips the task's `Sleep(0)` (vodka v0.9.0,
+        // d16acab, 2026-12-22; only with `CMAC_SUBRENDER_SKIP_YIELD`).
+        let _task = SKIP_YIELD_ARMED.load(Ordering::Relaxed).then(cmac_hle::modules::waits::RecordingTask::enter);
+        // 2026-12-22 (`CMAC_THIN_BACKGROUND_PHASE`; vodka v0.9.0): the
+        // title's threads record now.
+        let _recording = cmac_gpu::list::enter_recording_task();
+        exec(task, gctx, async_ctx)
+    };
 
     let dt = if t0 != 0 { light_prof_now_us().saturating_sub(t0) } else { 0 };
     if track_ema
@@ -3115,6 +4427,10 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             light_signal_part_a_done();
         } else if light_kind == 2 {
             light_signal_part_b_done();
+        } else if light_kind == 1 && is_4way {
+            // 2026-12-22. Part A1's depth copy, `UnlockRT` and epilog are
+            // done on every path: Part C may lock the targets (vodka a3d61e3).
+            light_signal_part_a1_done();
         }
         TLS_LIGHT_ROLE.with(|c| c.set(0));
         TLS_LIGHT_TIER.with(|c| c.set(0));
@@ -3169,10 +4485,13 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             }
         }
     }
-    restore_current_thread_priority(prev_prio);
+    // 2026-12-22. The credit first, as vodka v0.9.0 (0a27c42): lowered to its
+    // old priority this thread can lose its core, and no other worker could
+    // hoist until it was back.
     if TLS_DYN_HOISTED.with(|c| c.replace(false)) {
         release_credit(&ACTIVE_DYN_HOISTED);
     }
+    restore_current_thread_priority(prev_prio);
     res
 }
 
@@ -3191,7 +4510,16 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
     let want_p11_split = p11_split_enabled();
     let want_light_boost = lighting_boost_enabled();
     let want_rt_boost = rt_phase_boost_enabled();
-    let want_exec = want_lpt || want_light_split || want_p11_split || want_light_boost || want_rt_boost || lighting_prof_enabled();
+    let want_skip_yield = subrender_skip_yield_enabled();
+    let want_exec = want_lpt
+        || want_light_split
+        || want_p11_split
+        || want_light_boost
+        || want_rt_boost
+        || want_skip_yield
+        || lighting_prof_enabled()
+        // (`CMAC_THIN_BACKGROUND_PHASE`; 2026-12-22.)
+        || cmac_gpu::list::background_phase_requested();
     if !want_exec {
         tracing::info!("subrender LPT/splits: all features disabled by environment");
         return;
@@ -3225,6 +4553,24 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
                 false
             }
         };
+        if exec_ok && cmac_gpu::list::background_phase_requested() {
+            cmac_gpu::list::enable_background_phase();
+        }
+
+        if exec_ok && (want_light_boost || want_rt_boost)
+            && default_on(std::env::var("CMAC_SUBRENDER_WAVE_BOOST").ok().as_deref())
+            && boost_priority() == Some(THREAD_PRIORITY_ABOVE_NORMAL)
+        {
+            let placed = verify_byte_checks(base, &WORKER_DONE_CHECKS)
+                .and_then(|()| install_sites(base, &[(SITE_WORKER_DONE, call(lpt_worker_done as *const () as usize))]));
+            match placed {
+                Ok(()) => {
+                    WAVE_BOOST_ARMED.store(true, Ordering::Release);
+                    tracing::info!("subrender: restore +1 boosts after worker completion (CMAC_SUBRENDER_WAVE_BOOST)");
+                }
+                Err(e) => tracing::warn!("subrender: worker completion hook unavailable, retaining task boosts: {e}"),
+            }
+        }
 
         // 2. Wave-level LPT reordering + dynamic ready-aware worker pop. The
         //    credits hoisted tasks take are released by the exec wrapper, so
@@ -3250,6 +4596,23 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
                 Ok(()) => CREDIT_HOOKS_READY.store(true, Ordering::Release),
                 Err(e) => tracing::warn!("subrender LPT: worker pop-lock hook not placed: {e}"),
             }
+        }
+
+        //    Waking a wave's workers after its sentinels: the wait hook
+        //    makes the wakes the wave lock holds back, so without it none is
+        //    held (`DEFER_WAKE_READY`).
+        if lpt_wave_ok && subrender_defer_wake_enabled() {
+            let placed = verify_byte_checks(base, &DEFER_WAKE_CHECKS)
+                .and_then(|()| install_sites(base, &[(SITE_WAVE_WAIT, call(lpt_wave_wait as *const () as usize))]));
+            match placed {
+                Ok(()) => {
+                    DEFER_WAKE_READY.store(true, Ordering::Release);
+                    tracing::info!("subrender wake: a wave's workers wake after its sentinels (CMAC_SUBRENDER_DEFER_WAKE)");
+                }
+                Err(e) => tracing::warn!("subrender wake: not deferred, workers wake under the queue lock as before: {e}"),
+            }
+        } else if subrender_defer_wake_enabled() {
+            tracing::warn!("subrender wake: wave hooks missing, workers wake as the title wakes them");
         }
 
         // 3. Phase splitting prerequisites: `run_phases` detour, `lpt_exec_task`
@@ -3300,24 +4663,60 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
         //    earlier, complete tiers in use. The split stubs are entered by
         //    `jmp` (CET shadow-stack balanced, see the stubs' comment).
         if free_ok && want_light_split {
-            let two_way = verify_byte_checks(base, &LIGHT_2WAY_TARGET_CHECKS)
-                .and_then(|()| {
-                    install_sites(
-                        base,
-                        &[
-                            (SITE_LIGHT_VP, call(cmac_light_vp as *const () as usize)),
-                            (SITE_LIGHT_3F, jump(cmac_light_at_3f as *const () as usize)),
-                            (SITE_MIRROR_WEIGHTS, call(light_mirror_weights as *const () as usize)),
-                            (SITE_LIGHT_47, call(light_at_47 as *const () as usize)),
-                            (SITE_LIGHT_49, jump(cmac_light_at_49 as *const () as usize)),
-                            (SITE_LIGHT_49B, call(light_at_49b as *const () as usize)),
-                            (SITE_LIGHT_4E, call(light_at_4e as *const () as usize)),
-                        ],
-                    )
-                });
+            let order = reflection_order();
+            let mut sites = vec![
+                (SITE_LIGHT_VP, call(cmac_light_vp as *const () as usize)),
+                (SITE_LIGHT_3F, jump(cmac_light_at_3f as *const () as usize)),
+                (SITE_MIRROR_WEIGHTS, call(light_mirror_weights as *const () as usize)),
+                (SITE_LIGHT_47, call(light_at_47 as *const () as usize)),
+                (SITE_LIGHT_49, jump(cmac_light_at_49 as *const () as usize)),
+                (SITE_LIGHT_49B, call(light_at_49b as *const () as usize)),
+                (SITE_LIGHT_4E, call(light_at_4e as *const () as usize)),
+            ];
+            // 2026-12-22. With the others, as in vodka: where the title's
+            // bytes at this call differ, none is placed and the phase runs
+            // unsplit, which has no such race.
+            if order != ReflectionOrder::Off {
+                sites.push((SITE_LIGHT_62EB, call(light_at_62eb as *const () as usize)));
+            }
+            let two_way = verify_byte_checks(base, &LIGHT_2WAY_TARGET_CHECKS).and_then(|()| install_sites(base, &sites));
             match two_way {
                 Ok(()) => {
                     SPLIT_INSTALLED.store(true, Ordering::Release);
+                    tracing::info!(
+                        "lighting split: Part B's reflection lighting {} (CMAC_LIGHT_62EB={order:?})",
+                        match order {
+                            ReflectionOrder::Wait => "waits until Part A2 has set the shared reflection views",
+                            ReflectionOrder::Count => "does not wait for Part A2; what comes too early is counted",
+                            ReflectionOrder::Off => "is not hooked and does not wait for Part A2",
+                        },
+                    );
+                    if order != ReflectionOrder::Off {
+                        cmac_gpu::also_each_minute(light_minute);
+                    }
+                    // 2026-12-22 (ours). Only with the split placed: without
+                    // it no thread is a part and nothing is out of order.
+                    let blocks = block_order();
+                    let armed = match blocks {
+                        BlockOrder::Off => 0,
+                        BlockOrder::Count => 1,
+                        BlockOrder::Wait => 2,
+                    };
+                    BLOCK_ORDER_ARMED.store(armed, Ordering::Release);
+                    tracing::info!(
+                        "lighting split: a shared block that a later part sets before an earlier part of the frame binds it {} \
+                         (CMAC_LIGHT_BLOCK_ORDER={blocks:?})",
+                        match blocks {
+                            BlockOrder::Off => "is not looked for",
+                            BlockOrder::Count => "is counted; no part waits for another to set a block",
+                            BlockOrder::Wait =>
+                                "is counted, and Part B and Part C wait up to 2 ms for the earlier parts to set a block they \
+                                 bound in the frame before",
+                        },
+                    );
+                    if blocks != BlockOrder::Off {
+                        cmac_gpu::also_each_minute(block_order_minute);
+                    }
                     let mut three_way_ok = false;
                     let mut four_way_ok = false;
                     if lighting_split_3way_enabled() {
@@ -3378,9 +4777,28 @@ pub(super) fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize
             }
         }
 
+        // 6. The recording task's `Sleep(0)`. The exec wrapper marks the
+        //    task's scope, so without it nothing is armed.
+        if want_skip_yield && exec_ok {
+            match verify_byte_checks(base, &TASK_YIELD_CHECKS) {
+                Ok(()) => {
+                    cmac_hle::modules::waits::skip_task_yield_at(TASK_YIELD_RETURN);
+                    SKIP_YIELD_ARMED.store(true, Ordering::Release);
+                    tracing::info!(
+                        "subrender yield skip: Sleep(0) at title+{TASK_YIELD_RETURN:#x} returns at once inside recording tasks (CMAC_SUBRENDER_SKIP_YIELD)"
+                    );
+                }
+                Err(e) => tracing::warn!("subrender yield skip: not armed, the title's Sleep(0) stays: {e}"),
+            }
+        } else if want_skip_yield {
+            tracing::warn!("subrender yield skip: exec hook missing, the title's Sleep(0) stays");
+        }
+
         tracing::info!(
-            "subrender LPT: mode={mode:?} wave_lpt={lpt_wave_ok} dyn_pop={} workers={threads} lighting_boost={want_light_boost} rt_p78_boost={want_rt_boost}",
+            "subrender LPT: mode={mode:?} wave_lpt={lpt_wave_ok} dyn_pop={} workers={threads} lighting_boost={want_light_boost} rt_p78_boost={want_rt_boost} skip_yield={} defer_wake={}",
             CREDIT_HOOKS_READY.load(Ordering::Relaxed) && lpt_dynamic_pop_enabled(),
+            SKIP_YIELD_ARMED.load(Ordering::Relaxed),
+            DEFER_WAKE_READY.load(Ordering::Relaxed),
         );
     }
 }
@@ -3541,6 +4959,43 @@ mod tests {
         assert!(MirrorWeights::capture(1, 23, 9, &data[..47]).is_none());
     }
 
+    // 2026-12-22. vodka's (v0.9.0, 7fc1ea0): the weights of a set whose Part B
+    // is still to come, over a frame that could not be split.
+    #[test]
+    fn mirror_weights_survive_an_unsplit_frame_while_b_is_pending() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let in_flight = AtomicU32::new(0);
+        let two = LIGHT_PART_A | LIGHT_PART_B;
+        let three = two | LIGHT_PART_C;
+        for (role, mask) in [(1, two), (1, three), (4, three | LIGHT_PART_A2)] {
+            assert!(claim_split_set(&in_flight, mask));
+            let epoch = light_sync_reset(false);
+            TLS_LIGHT_EPOCH.set(epoch);
+            TLS_LIGHT_ROLE.set(role);
+            record_mirror_weights(role, 9, &[role; MIRROR_BYTES]);
+            light_signal_past_46();
+            assert!(take_mirror_weights().is_none(), "only B may consume the weights");
+            release_split_part(&in_flight, mask & !LIGHT_PART_B);
+
+            // Delay B until the next frame has tried to split and uploaded
+            // different weights on the unsplit path (role 0).
+            assert!(!claim_split_set(&in_flight, mask));
+            TLS_LIGHT_ROLE.set(0);
+            record_mirror_weights(0, 10, &[0xFF; MIRROR_BYTES]);
+            let b = std::thread::spawn(move || {
+                TLS_LIGHT_ROLE.set(2);
+                TLS_LIGHT_EPOCH.set(epoch);
+                let first = take_mirror_weights().unwrap();
+                assert!(take_mirror_weights().is_none());
+                first
+            });
+            let weights = b.join().unwrap();
+            assert_eq!(weights.id, 9);
+            assert_eq!(weights.bytes, [role; MIRROR_BYTES]);
+            release_split_part(&in_flight, LIGHT_PART_B);
+        }
+    }
+
     #[test]
     fn mirror_checks_cover_the_upload_block_and_resolve_their_targets() {
         let before = LIGHT_2WAY_TARGET_CHECKS.iter().find(|c| c.rva == 0x025E_851B).unwrap();
@@ -3552,6 +5007,27 @@ mod tests {
         assert_eq!((after.rva + 13).wrapping_add_signed(rel as isize), MIRROR_NOTIFY.rva);
         let rel = i32::from_le_bytes(SITE_MIRROR_WEIGHTS.expected[1..5].try_into().unwrap());
         assert_eq!((SITE_MIRROR_WEIGHTS.rva + 5).wrapping_add_signed(rel as isize), MIRROR_UPLOAD.rva);
+        // Together with the call itself, the checks cover the whole block.
+        assert_eq!(after.rva + after.expected.len(), 0x025E_854A);
+
+        // 2026-12-22. From vodka's test (v0.9.0, 7fc1ea0): one changed byte in any
+        // of the four is enough to refuse the hook.
+        for helper in [&MIRROR_UPLOAD, &MIRROR_NOTIFY, before, after] {
+            let check = LIGHT_2WAY_TARGET_CHECKS.iter().find(|c| c.rva == helper.rva).unwrap();
+            let local = ByteCheck { rva: 0, ..*check };
+            let mut image = helper.expected.to_vec();
+            let verify = |bytes: &[u8]| {
+                assert_eq!(bytes.len(), local.expected.len());
+                // SAFETY: the fixture maps the entire range at offset zero.
+                unsafe { verify_byte_checks(bytes.as_ptr() as usize, &[local]) }
+            };
+            verify(&image).unwrap();
+            for i in 0..image.len() {
+                image[i] ^= 1;
+                assert!(verify(&image).unwrap_err().contains(helper.name));
+                image[i] ^= 1;
+            }
+        }
     }
 
     #[test]
@@ -3779,6 +5255,7 @@ mod tests {
         assert_eq!(target_of(SITE_LIGHT_48), 0x0036_9A50);
         assert_eq!(target_of(SITE_LIGHT_49), 0x0036_9A50);
         assert_eq!(target_of(SITE_LIGHT_49B), 0x0329_8510);
+        assert_eq!(target_of(SITE_LIGHT_62EB), REFLECTION_LIGHTING_RVA);
         assert_eq!(target_of(SITE_LIGHT_63B4), 0x052D_22E0);
         assert_eq!(target_of(SITE_LIGHT_4E), 0x0036_9A50);
         assert_eq!(target_of(SITE_P11_58), 0x0036_9A50);
@@ -4155,8 +5632,14 @@ mod tests {
         Box::new(RenderPhase { dep_sem, fn_ptr, this_ptr: 0x7700, arg_u32: 3, phase_id, _pad: [0; 4] })
     }
 
+    /// 2026-12-22. One at a time for the tests that start or signal a
+    /// lighting split set: they share `LIGHT_SYNC` and its epoch (vodka
+    /// a3d61e3).
+    static LIGHT_SPLIT_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn lighting_split_tracks_exact_source_instance_and_waits_for_drain() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let base = 0x10_0000_0000usize;
         let light_fn = base + 0x015B_4AA0;
         let others: Vec<_> = (0..3).map(|n| fake_phase(0, base + 0x100 * n, 40 + n as u32)).collect();
@@ -4172,6 +5655,9 @@ mod tests {
         assert_eq!(LIGHT_IN_FLIGHT.load(Ordering::Acquire), LIGHT_PART_A | LIGHT_PART_B);
         assert_eq!(phase_seed_kind(at(&first)), PhaseSeedKind::LightA);
         assert_eq!(phase_seed_kind(at(&dup)), PhaseSeedKind::Normal);
+        // 2026-12-22. Below four-way there is no Part A1 to wait for.
+        assert!(PART_A1_DONE_FAST.load(Ordering::Acquire));
+        assert_eq!(queued_part_a1(), 0);
 
         // The duplicate instance is not Part A: it runs unsplit.
         let kind = classify_exec_phase(at(&dup), 0x015B_4AA0, 1);
@@ -4198,6 +5684,1200 @@ mod tests {
         assert_eq!(LIGHT_SRC_PHASE.load(Ordering::Acquire), at(&first));
         assert!(take_split_source(&LIGHT_SRC_PHASE, at(&first)));
         LIGHT_IN_FLIGHT.store(0, Ordering::Release);
+    }
+
+    // 2026-12-22. The tests below to `a1_wait_ends_at_its_cap_...` are
+    // vodka's (skuza-oss/vodka, GPL-3.0-or-later, a3d61e3, 186799e and
+    // a6563a8), adapted to this tree's wave order.
+
+    /// One wave as `lpt_lock_and_wake` orders it: a ready Part A1 first
+    /// among the hoists, the heaviest within `limit`, the producer before
+    /// its consumers, FIFO behind the hoists. `fifo` is `(task, weight)`.
+    fn ordered_wave<const N: usize>(
+        fifo: [(usize, u32); N],
+        a1_at: Option<usize>,
+        producer: usize,
+        consumers: &[usize],
+        limit: usize,
+    ) -> (usize, [usize; N]) {
+        let mut tasks: [(usize, u32, u8); N] = std::array::from_fn(|j| (fifo[j].0, fifo[j].1, j as u8));
+        let mut out: [usize; N] = [0; N];
+        hoist_part_a1_first(&mut tasks, a1_at);
+        let hoisted = lpt_schedule_wave(&tasks, LptMode::Dynamic, limit, &mut out);
+        order_lighting_producer_before(&mut out, producer, consumers);
+        fifo_behind_hoists(&tasks, hoisted, &mut out);
+        (hoisted, out)
+    }
+
+    #[test]
+    fn lighting_wave_starts_a1_first_inside_the_hoist_budget() {
+        // Six workers leave four hoists (two always drain FIFO).
+        let mut credits = Credits::new();
+        let limit = credits.start_wave(LptMode::Dynamic, 6, 6, true);
+        assert_eq!(limit, 4);
+        // (task, weight) in FIFO order. A1 is task 3, A2 4, B 5 and C 6:
+        // four tasks outweigh A1.
+        let fifo: [(usize, u32); 9] =
+            [(1, 400), (2, 300), (3, 5_000), (4, 6_000), (5, 7_500), (6, 5_500), (7, 9_500), (8, 9_200), (9, 7_900)];
+        let wave = |a1_at: Option<usize>, limit: usize| ordered_wave(fifo, a1_at, 4, &[5, 6], limit);
+        // A1 is one of the four, not a fifth ahead of them: B, the lightest
+        // of the four winners, stays in FIFO order behind A2.
+        let (hoisted, out) = wave(Some(2), limit);
+        assert_eq!(hoisted, 4);
+        assert_eq!(out, [3, 7, 8, 9, 1, 2, 4, 5, 6]);
+        // The four credited pops take the hoists, and the two FIFO workers
+        // the head of the untouched FIFO order.
+        for _ in 0..hoisted {
+            assert_eq!(credits.pop(9), PopCredit::InheritInitial);
+        }
+        assert_eq!([credits.pop(5), credits.pop(4)], [PopCredit::Fifo; 2]);
+        assert_eq!(out[hoisted..hoisted + 2], [1, 2]);
+        // Without an A1 to wait for, the four heaviest are the hoists, and
+        // A2 takes the place of B, the consumer among them.
+        assert_eq!(wave(None, limit), (4, [7, 8, 9, 4, 1, 2, 3, 5, 6]));
+
+        // Whatever the budget: never more hoists than it, A1 first whenever
+        // there is one to give, and every task behind the hoists in FIFO order.
+        for limit in 0..=7usize {
+            let (hoisted, out) = wave(Some(2), limit);
+            assert_eq!(hoisted, limit.min(7), "limit={limit}");
+            if limit > 0 {
+                assert_eq!(out[0], 3, "limit={limit}");
+            }
+            assert!(out[hoisted..].is_sorted(), "limit={limit} out={out:?}");
+            let mut all = out;
+            all.sort_unstable();
+            assert_eq!(all, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        }
+        // No hoist to give: FIFO, where injection has A1 ahead of C.
+        assert_eq!(wave(Some(2), 0), (0, [1, 2, 3, 4, 5, 6, 7, 8, 9]));
+
+        // An A1 that is not ready in this wave takes no hoist.
+        let mut unready = fifo;
+        unready[2].1 = 0;
+        assert_eq!(ordered_wave(unready, Some(2), 4, &[5, 6], 4), (4, [7, 8, 9, 4, 1, 2, 3, 5, 6]));
+    }
+
+    #[test]
+    fn producer_taking_a_consumers_hoist_leaves_the_rest_in_fifo_order() {
+        // FIFO: A1 (task 1), A2, B, C, X, Y. B and C are the consumers.
+        let wave = |weights: [u32; 6], a1_at: Option<usize>, producer: usize, limit: usize| {
+            let fifo: [(usize, u32); 6] = std::array::from_fn(|j| (j + 1, weights[j]));
+            ordered_wave(fifo, a1_at, producer, &[3, 4], limit)
+        };
+        // Six workers, four credits: A1, X, Y and C win. A2 takes C's hoist,
+        // and C goes back behind B instead of into A2's place ahead of it.
+        assert_eq!(wave([5_000, 6_000, 7_500, 8_000, 9_500, 9_200], Some(0), 2, 4), (4, [1, 5, 6, 2, 3, 4]));
+        // Three-way: the source is the producer and takes C's hoist the same way.
+        assert_eq!(wave([5_000, 6_000, 7_500, 8_000, 400, 300], None, 1, 1), (1, [1, 2, 3, 4, 5, 6]));
+
+        // Every order of these weights, every budget: no more hoists than
+        // the budget, A1 first, the producer ahead of its consumers, strict
+        // FIFO behind the hoists.
+        let weights: [u32; 6] = [5_000, 6_000, 7_500, 8_000, 9_500, 9_200];
+        for n in 0..720usize {
+            // The `n`th permutation, by its factorial digits.
+            let mut left = weights.to_vec();
+            let mut code = n;
+            let permuted: [u32; 6] = std::array::from_fn(|j| {
+                let radix = 6 - j;
+                let pick = code % radix;
+                code /= radix;
+                left.remove(pick)
+            });
+            for limit in 0..=6usize {
+                let (hoisted, out) = wave(permuted, Some(0), 2, limit);
+                let at = |task: usize| out.iter().position(|&t| t == task).unwrap();
+                let case = format!("weights={permuted:?} limit={limit} out={out:?}");
+                assert_eq!(hoisted, limit, "{case}");
+                assert_eq!(at(1), 0, "{case}");
+                assert!(at(2) < at(3) && at(2) < at(4), "{case}");
+                assert!(out[hoisted..].is_sorted(), "{case}");
+                let mut all = out;
+                all.sort_unstable();
+                assert_eq!(all, [1, 2, 3, 4, 5, 6], "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn lighting_worker_never_starts_c_ahead_of_a_queued_a1() {
+        let c = PART_C_PHASE.addr();
+        // C is the weight pick or the head, A1 is queued at 3.
+        assert_eq!(pick_a1_before_c(1, c, Some(3)), 3);
+        assert_eq!(pick_a1_before_c(0, c, Some(3)), 3);
+        // A1 at the head stays the pop even when C outweighs it.
+        assert_eq!(pick_a1_before_c(2, c, Some(0)), 0);
+        // Other picks are left alone, and so is C once no A1 is queued.
+        assert_eq!(pick_a1_before_c(1, 77, Some(3)), 1);
+        assert_eq!(pick_a1_before_c(0, 99, Some(3)), 0);
+        assert_eq!(pick_a1_before_c(2, c, None), 2);
+    }
+
+    #[test]
+    fn queued_a1_is_the_split_source_only_while_part_c_waits_for_it() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let phase = fake_phase(0, 0, 1);
+        let at = std::ptr::from_ref(&*phase) as usize;
+        // Below four-way the source is Part A, which C does not wait for.
+        light_sync_reset(false);
+        LIGHT_SRC_PHASE.store(at, Ordering::Release);
+        assert_eq!(queued_part_a1(), 0);
+        light_sync_reset(true);
+        assert_eq!(queued_part_a1(), at);
+        // A worker took it: it is no longer in the queue.
+        assert!(take_split_source(&LIGHT_SRC_PHASE, at));
+        assert_eq!(queued_part_a1(), 0);
+        // Nor is it looked for once A1 has left.
+        LIGHT_SRC_PHASE.store(at, Ordering::Release);
+        light_signal_part_a1_done();
+        assert_eq!(queued_part_a1(), 0);
+        LIGHT_SRC_PHASE.store(0, Ordering::Release);
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn part_c_is_held_until_a1_and_the_sync_point_in_either_order() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let pause = std::time::Duration::from_millis(20);
+        let orders: [[fn(); 2]; 2] = [
+            [light_signal_part_a1_done, light_signal_past_46],
+            [light_signal_past_46, light_signal_part_a1_done],
+        ];
+        for [first, second] in orders {
+            let epoch = light_sync_reset(true);
+            let released = std::sync::Arc::new(AtomicBool::new(false));
+            let seen = released.clone();
+            let c = std::thread::spawn(move || {
+                TLS_LIGHT_EPOCH.with(|e| e.set(epoch));
+                let in_time = light_wait_part_c_for(ThreeWaySync::Past46, std::time::Duration::from_secs(60));
+                seen.store(true, Ordering::Release);
+                in_time
+            });
+            std::thread::sleep(pause);
+            assert!(!released.load(Ordering::Acquire));
+            first();
+            std::thread::sleep(pause);
+            assert!(!released.load(Ordering::Acquire), "one signal alone released Part C");
+            second();
+            assert!(c.join().unwrap());
+            assert!(released.load(Ordering::Acquire));
+        }
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn two_and_three_way_sets_never_wait_for_a1() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // With no time at all for A1, any wait for it would time out.
+        let cases: [(ThreeWaySync, &[fn()]); 3] = [
+            (ThreeWaySync::Past46, &[light_signal_past_46]),
+            (ThreeWaySync::Past47, &[light_signal_past_47]),
+            (ThreeWaySync::Full, &[light_signal_part_a_done, light_signal_part_b_done]),
+        ];
+        for (mode, signals) in cases {
+            let epoch = light_sync_reset(false);
+            TLS_LIGHT_EPOCH.with(|e| e.set(epoch));
+            assert!(PART_A1_DONE_FAST.load(Ordering::Acquire));
+            for signal in signals {
+                signal();
+            }
+            assert!(light_wait_part_c_for(mode, std::time::Duration::ZERO), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a1_exit_signal_is_idempotent_and_reset_rearms_it() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let a1_done = || (PART_A1_DONE_FAST.load(Ordering::Acquire), LIGHT_SYNC.lock().unwrap().a1_done);
+        let a1_claimed = || LIGHT_SYNC.lock().unwrap().a1_claimed;
+        // A set that does not wait for A1 records no claim.
+        light_sync_reset(false);
+        light_claim_part_a1();
+        assert!(!a1_claimed());
+        let epoch = light_sync_reset(true);
+        assert_eq!(a1_done(), (false, false));
+        light_claim_part_a1();
+        assert!(a1_claimed());
+        light_signal_part_a1_done();
+        light_signal_part_a1_done();
+        assert_eq!(a1_done(), (true, true));
+        // It is A1's alone: no other waiter's condition changed.
+        let g = *LIGHT_SYNC.lock().unwrap();
+        assert_eq!((g.epoch, g.past_46, g.past_47, g.a_done, g.b_done), (epoch, false, false, false, false));
+        assert_eq!(light_sync_reset(true), epoch.wrapping_add(1));
+        assert_eq!(a1_done(), (false, false));
+        assert!(!a1_claimed(), "the next set's A1 has not started");
+        light_sync_reset(false);
+        assert_eq!(a1_done(), (true, true));
+    }
+
+    #[test]
+    fn a1_wait_has_no_cap_once_a_worker_runs_a1() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = std::time::Duration::from_millis(20);
+        let timeouts = A1_WAIT_TIMEOUTS.load(Ordering::Relaxed);
+        // A1 claimed before C waits, and claimed while C's cap is running.
+        for claim_first in [true, false] {
+            let epoch = light_sync_reset(true);
+            light_signal_past_46();
+            if claim_first {
+                light_claim_part_a1();
+            }
+            let released = std::sync::Arc::new(AtomicBool::new(false));
+            let seen = released.clone();
+            let c = std::thread::spawn(move || {
+                TLS_LIGHT_EPOCH.with(|e| e.set(epoch));
+                let in_time = light_wait_part_c_for(ThreeWaySync::Past46, if claim_first { cap } else { cap * 10 });
+                seen.store(true, Ordering::Release);
+                in_time
+            });
+            if !claim_first {
+                std::thread::sleep(cap);
+                light_claim_part_a1();
+            }
+            // Far past the cap, A1 still runs: C stays out of the lock.
+            std::thread::sleep(cap * 15);
+            assert!(!released.load(Ordering::Acquire), "Part C went on under a running Part A1");
+            light_signal_part_a1_done();
+            assert!(c.join().unwrap(), "a wait that A1's exit ended is no timeout");
+        }
+        assert_eq!(A1_WAIT_TIMEOUTS.load(Ordering::Relaxed), timeouts);
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn a1_wait_ends_at_its_cap_when_no_worker_starts_a1() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = light_sync_reset(true);
+        TLS_LIGHT_EPOCH.with(|e| e.set(epoch));
+        light_signal_past_46();
+        let timeouts = A1_WAIT_TIMEOUTS.load(Ordering::Relaxed);
+        let cap = std::time::Duration::from_millis(30);
+        let began = std::time::Instant::now();
+        assert!(!light_wait_part_c_for(ThreeWaySync::Past46, cap));
+        assert!(began.elapsed() >= cap);
+        assert_eq!(A1_WAIT_TIMEOUTS.load(Ordering::Relaxed), timeouts + 1);
+        // A late A1 exit still settles the set.
+        light_signal_part_a1_done();
+        assert!(light_wait_part_c_for(ThreeWaySync::Past46, std::time::Duration::ZERO));
+        assert_eq!(A1_WAIT_TIMEOUTS.load(Ordering::Relaxed), timeouts + 1);
+        light_sync_reset(false);
+    }
+
+    // 2026-12-22. The four tests below are vodka's (skuza-oss/vodka v0.9.0,
+    // GPL-3.0-or-later, 0f7180a).
+    #[test]
+    fn deferred_wakes_are_made_once_after_the_sentinels() {
+        let (pending, deferred) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let events: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+        for (slot, event) in events.iter().zip([0x10, 0x20, 0, 0x40, 0x50, 0x60]) {
+            slot.store(event, Ordering::Relaxed);
+        }
+        pending.store(6, Ordering::Relaxed);
+        let mut woken = Vec::new();
+
+        // The first sentinel's lock holds the wave's wakes back.
+        assert_eq!(defer_wakes(&pending, &deferred), 6);
+        // The later sentinels' locks find no pending wave and wake nobody.
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        assert_eq!(take_wakes(&pending, &events, |event| woken.push(event)), 0);
+        assert!(woken.is_empty());
+        // The completion wait makes them all, in order, null events left out.
+        assert_eq!(take_wakes(&deferred, &events, |event| woken.push(event)), 6);
+        assert_eq!(woken, [0x10, 0x20, 0x40, 0x50, 0x60]);
+        // Once: the waits for the wave's other tasks make none again.
+        assert_eq!(take_wakes(&deferred, &events, |event| woken.push(event)), 0);
+        assert_eq!(woken.len(), 5);
+        // A length past the buffer cannot read past it.
+        deferred.store(99, Ordering::Relaxed);
+        assert_eq!(take_wakes(&deferred, &events, |_| {}), events.len());
+    }
+
+    #[test]
+    fn wake_deferral_falls_back_on_tight_malformed_or_uncertain_queues() {
+        // Eight workers, forty tasks queued.
+        assert!(may_defer_wake(8, 8, 40, 10, 50));
+        assert!(may_defer_wake(8, 8, 30, 120, 22), "a wrapped ring");
+        // The sentinels must all fit: the title drops one it has no room for.
+        assert!(may_defer_wake(8, 8, 120, 0, 120));
+        assert!(!may_defer_wake(8, 8, 121, 0, 121));
+        assert!(may_defer_wake(6, 6, 122, 100, 94));
+        assert!(!may_defer_wake(6, 6, 123, 100, 95));
+        assert!(!may_defer_wake(1, 1, 128, 5, 5), "a full ring");
+        // Indices that do not describe the ring.
+        assert!(!may_defer_wake(8, 8, 40, 10, 51));
+        assert!(!may_defer_wake(8, 8, 40, 128, 40));
+        assert!(!may_defer_wake(8, 8, 40, 10, 178));
+        assert!(!may_defer_wake(8, 8, u32::MAX as usize, 10, 9));
+        // Buffered wakes that are not one for each of the wave's workers.
+        assert!(!may_defer_wake(5, 8, 40, 10, 50));
+        assert!(!may_defer_wake(8, 5, 40, 10, 50));
+        assert!(!may_defer_wake(17, 17, 40, 10, 50), "wakes past the buffer were made at once");
+    }
+
+    #[test]
+    fn waves_without_workers_or_wakes_have_nothing_to_defer() {
+        assert!(!may_defer_wake(0, 0, 40, 10, 50));
+        assert!(!may_defer_wake(0, 8, 40, 10, 50));
+        assert!(!may_defer_wake(8, 0, 40, 10, 50));
+        let (pending, deferred) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let events: [AtomicUsize; 16] = [const { AtomicUsize::new(0x77) }; 16];
+        assert_eq!(defer_wakes(&pending, &deferred), 0);
+        assert_eq!(deferred.load(Ordering::Relaxed), 0);
+        assert_eq!(take_wakes(&deferred, &events, |_| panic!("no worker to wake")), 0);
+        // Nothing is ever held without the wait hook, and a wait with
+        // nothing held is the title's wait alone.
+        assert!(!DEFER_WAKE_READY.load(Ordering::Relaxed));
+        assert_eq!(LPT_DEFERRED_LEN.load(Ordering::Relaxed), 0);
+        lpt_flush_deferred_wakes();
+        assert_eq!(DEFERRED_WAVES.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn defer_wake_checks_pin_the_sentinel_loop_and_its_queue_words() {
+        let [entry, push, end, wait, wrapper] = &DEFER_WAKE_CHECKS;
+        // The address a rip-relative operand or branch at `at` names, its
+        // instruction ending `tail` bytes after the displacement.
+        let rel32 = |check: &ByteCheck, at: usize, tail: usize| {
+            let rel = i32::from_le_bytes(check.expected[at..at + 4].try_into().unwrap());
+            (check.rva + at + 4 + tail).wrapping_add_signed(rel as isize)
+        };
+        // No workers: straight to the waits. Else the loop, which begins
+        // with the hooked lock and is checked from right behind it.
+        assert_eq!(rel32(entry, 2, 1), WAVE_WORKERS_RVA);
+        assert_eq!(rel32(entry, 19, 0), wait.rva);
+        assert_eq!(entry.rva + entry.expected.len(), SITE_LOCK.rva);
+        assert_eq!(push.rva, SITE_LOCK.rva + 5);
+        // The queue words `lpt_wake_wave` reads, and the ring's length.
+        assert_eq!(rel32(push, 2, 0), 0x09C3_BE50);
+        assert_eq!(push.expected[6..11], [0x3D, 0x80, 0x00, 0x00, 0x00]);
+        assert_eq!(u32::from_le_bytes(push.expected[7..11].try_into().unwrap()) as usize, QUEUE_RING_LEN);
+        assert_eq!(rel32(push, 19, 0), 0x09C3_BE48);
+        assert_eq!(rel32(push, 51, 0), 0x09C3_BA30);
+        assert_eq!(rel32(push, 76, 0), 0x09C3_BE50);
+        // It leaves the mutex after every sentinel.
+        assert_eq!(push.expected[80], 0xE8);
+        assert_eq!(rel32(push, 81, 0), 0x04E9_B630);
+        // One sentinel for each worker, then the waits.
+        assert_eq!(rel32(end, 6, 0), WAVE_WORKERS_RVA);
+        assert_eq!(rel32(end, 12, 0), SITE_LOCK.rva - 3);
+        assert_eq!(rel32(end, 17, 0), wait.rva);
+        assert_eq!(wait.rva + wait.expected.len(), SITE_WAVE_WAIT.rva);
+        // The wait the hook goes on to: forever, on the event alone.
+        assert_eq!(wrapper.expected[..5], [0xBA, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(rel32(wrapper, 8, 0), 0x0679_3B20);
+    }
+
+    // 2026-12-22. The tests below to `worker_done_is_...` are vodka's (skuza-oss/vodka
+    // v0.9.0, GPL-3.0-or-later, d16acab, 2a8ce1a, ae805e0, 60eb7f5, 0a27c42), the
+    // one of the late producer's ties adapted to this tree's wave order.
+    #[test]
+    fn the_schedule_s_switches_are_on_until_an_off_word() {
+        // (Off in vodka; on here by the owner's word of 2026-12-22.)
+        assert!(default_on(None));
+        for v in ["0", " off ", "NO", "\tFalse\n"] {
+            assert!(!default_on(Some(v)), "{v:?}");
+        }
+        for v in ["", "1", " on ", "TRUE", "\tYes\n"] {
+            assert!(default_on(Some(v)), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn task_yield_checks_cover_the_call_the_claim_and_the_sleep_tail() {
+        let [caller, claim, tail] = &TASK_YIELD_CHECKS;
+        let rel32 = |check: &ByteCheck, at: usize| {
+            let rel = i32::from_le_bytes(check.expected[at..at + 4].try_into().unwrap());
+            (check.rva + at + 4).wrapping_add_signed(rel as isize)
+        };
+        // The call whose return address the `Sleep` hook sees.
+        let call = TASK_YIELD_RETURN - 5 - caller.rva;
+        assert_eq!(caller.expected[call], 0xE8);
+        let callee = rel32(caller, call + 1);
+        assert_eq!(callee, 0x0011_FA20);
+        assert!(caller.rva + caller.expected.len() > TASK_YIELD_RETURN);
+        // The claim is checked from the end of the callee's TLS load to its
+        // `ret`: the flag taken (`je`) goes on to the tail without a call.
+        assert_eq!(claim.rva, callee + TLS_LOAD_LEN);
+        let n = claim.expected.len();
+        assert_eq!(claim.expected[n - 13..n - 7], [0xF0, 0x44, 0x0F, 0xB0, 0x04, 0x11]);
+        assert_eq!(claim.expected[n - 7..n - 5], [0x0F, 0x84]);
+        assert_eq!(rel32(claim, n - 5), tail.rva);
+        assert_eq!(claim.expected[n - 1], 0xC3);
+        // The tail: `Sleep(0)` by a jump through the import slot.
+        assert_eq!(tail.expected[..5], [0x31, 0xC9, 0x48, 0xFF, 0x25]);
+        assert_eq!(rel32(tail, 5), 0x0679_3B98);
+
+        // Any changed byte leaves the title's yield alone.
+        for check in &TASK_YIELD_CHECKS {
+            let local = ByteCheck { rva: 0, ..*check };
+            let mut image = check.expected.to_vec();
+            // SAFETY: the fixture maps the entire range at offset zero.
+            let verify = |bytes: &[u8]| unsafe { verify_byte_checks(bytes.as_ptr() as usize, &[local]) };
+            verify(&image).unwrap();
+            for i in 0..image.len() {
+                image[i] ^= 1;
+                assert!(verify(&image).unwrap_err().contains(check.name));
+                image[i] ^= 1;
+            }
+        }
+    }
+
+    #[test]
+    fn late_producer_tracks_render_calls_without_gpu_frame_progress() {
+        let first = ProducerHistory::default().advance(next_render_run(), 4, 500);
+        let once = first.advance(next_render_run(), 4, 200);
+        let twice = once.advance(next_render_run(), 4, 201);
+        assert_eq!([first.streak, once.streak, twice.streak], [0, 1, 2]);
+        let next = next_render_run();
+        assert_eq!(twice.advance(next, 4, 199).streak, 0);
+        assert_eq!(twice.advance(next, 3, 900).streak, 0);
+        assert_eq!(twice.advance(next, 4, 900).streak, 2);
+        assert_eq!(twice.advance(twice.run, 4, 900).streak, 0);
+        assert_eq!(twice.advance(next_render_run(), 4, 900).streak, 0, "one unsplit render call");
+        for targeted in [false, true] {
+            let mut g = LightProgress::new(1, true, targeted);
+            g.measure_producer = true;
+            g.register(LightWait::C(ThreeWaySync::Full));
+            assert!(g.b_since.is_none(), "C can also be blocked on B or A1");
+            g.register(LightWait::A);
+            g.past_46 = true;
+            g.take_wakes(true);
+            assert!(g.b_since.is_some(), "B is waiting for completion");
+            g.a_done = true;
+            g.take_wakes(true);
+            assert!(g.b_since.is_none(), "exposure ends at publication");
+        }
+    }
+
+    #[test]
+    fn targeted_wakes_only_release_satisfied_split_dependencies() {
+        for mode in [ThreeWaySync::Past46, ThreeWaySync::Past47, ThreeWaySync::Full] {
+            let mut g = LightProgress::new(1, true, true);
+            g.a1_claimed = true;
+            g.register(LightWait::Past46);
+            g.register(LightWait::C(mode));
+            g.past_46 = true;
+            assert_eq!(g.take_wakes(true), [true, false]);
+            g.register(LightWait::A);
+            g.past_47 = true;
+            assert_eq!(g.take_wakes(true), [false, false]);
+            g.a1_done = true;
+            assert_eq!(g.take_wakes(true), [false, mode != ThreeWaySync::Full]);
+            g.a_done = true;
+            assert_eq!(g.take_wakes(true), [true, false]);
+            g.b_done = true;
+            assert_eq!(g.take_wakes(false), [false, mode == ThreeWaySync::Full]);
+            assert_eq!(g.take_wakes(true), [false, false]);
+        }
+        let mut g = LightProgress::new(1, true, true);
+        g.register(LightWait::C(ThreeWaySync::Past47));
+        g.past_47 = true;
+        assert_eq!(g.take_wakes(false), [false, true], "start the unclaimed A1 cap");
+        g.register(LightWait::A1);
+        g.a1_claimed = true;
+        assert_eq!(g.take_wakes(true), [false, false]);
+        g.a1_done = true;
+        assert_eq!(g.take_wakes(true), [false, true]);
+    }
+
+    #[test]
+    fn targeted_wakes_handle_skipped_markers_and_epoch_changes_with_b_and_c_parked() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        for reset in [false, true] {
+            let epoch = light_sync_reset_with(true, true);
+            light_claim_part_a1();
+            let b = std::thread::spawn(move || {
+                TLS_LIGHT_EPOCH.set(epoch);
+                light_wait_past_46();
+                light_wait_at_4e(2);
+            });
+            let c = std::thread::spawn(move || {
+                TLS_LIGHT_EPOCH.set(epoch);
+                light_wait_part_c_for(ThreeWaySync::Full, std::time::Duration::ZERO)
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !LIGHT_SYNC.lock().unwrap().waiting.iter().all(Option::is_some) {
+                assert!(std::time::Instant::now() < deadline, "split consumers did not park");
+                std::thread::yield_now();
+            }
+            if reset {
+                light_sync_reset_with(false, false);
+            } else {
+                light_signal_part_b_done();
+                light_signal_part_a1_done();
+                light_signal_part_a_done(); // exceptional exit without either marker
+            }
+            b.join().unwrap();
+            assert!(c.join().unwrap());
+        }
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn wave_boost_signals_before_one_restore_and_retries_failed_boosts() {
+        let saved = Cell::new(None);
+        let signals = Cell::new(0);
+        begin_wave_boost(&saved, || None);
+        assert_eq!(saved.get(), None);
+        begin_wave_boost(&saved, || Some(-1));
+        for _ in 0..8 {
+            begin_wave_boost(&saved, || panic!("already boosted"));
+        }
+        let result = finish_wave_boost(&saved, || {
+            signals.set(signals.get() + 1);
+            0 // even a failed SetEvent must restore the original priority
+        }, |old| {
+            assert_eq!(signals.get(), 1);
+            assert_eq!(old, -1);
+        });
+        assert_eq!(result, 0);
+        assert_eq!(saved.get(), None);
+        assert_eq!(finish_wave_boost(&saved, || 7, |_| panic!("empty wave")), 7);
+        begin_wave_boost(&saved, || Some(0));
+        finish_wave_boost(&saved, || (), |old| assert_eq!(old, 0));
+    }
+
+    #[test]
+    fn worker_done_is_the_unlocked_sentinel_exit_before_park_or_shutdown() {
+        let [branch, task, event, exit] = WORKER_DONE_CHECKS;
+        assert_eq!(branch.rva + branch.expected.len() + usize::from(branch.expected[9]), event.rva);
+        assert_eq!(branch.expected[8], 0x74);
+        assert_eq!(task.rva, SITE_EXEC.rva + 5);
+        assert_eq!(event.rva + event.expected.len(), SITE_WORKER_DONE.rva);
+        assert_eq!(SITE_WORKER_DONE.rva + 5, exit.rva);
+        let rel = i32::from_le_bytes(exit.expected[8..12].try_into().unwrap());
+        assert_eq!((exit.rva + 12).wrapping_add_signed(rel as isize), 0x043C_4215);
+    }
+
+    #[test]
+    fn late_producer_only_breaks_heavy_ready_ties_inside_the_a1_budget() {
+        // Tasks 1 to 6 in FIFO order, each its own phase: 2 is A1, 4 the
+        // producer A2, 5 and 6 are B and C.
+        let wave = |streak, weight, limit| {
+            let fifo: [(usize, u32); 6] = [(1, 3000), (2, 500), (3, 3140), (4, weight), (5, 2000), (6, 1700)];
+            let mut tasks: [(usize, u32, u8); 6] = std::array::from_fn(|j| (fifo[j].0, fifo[j].1, j as u8));
+            let biased = ProducerHistory { run: 42, tier: 4, streak }.rank(4, &mut tasks, |task| task);
+            assert_eq!(biased, streak == 2);
+            let (count, out) = ordered_wave(tasks.map(|(task, weight, _)| (task, weight)), Some(1), 4, &[5, 6], limit);
+            assert!(count <= limit);
+            assert!(out[count..].is_sorted());
+            out
+        };
+        assert_eq!(wave(1, 3000, 2), [2, 3, 1, 4, 5, 6]);
+        assert_eq!(wave(2, 3000, 2), [2, 4, 1, 3, 5, 6]);
+        assert_eq!(wave(2, 2900, 2), [2, 3, 1, 4, 5, 6]);
+        assert_eq!(wave(2, 3000, 1), [2, 1, 3, 4, 5, 6]);
+        assert_eq!(wave(2, 3000, 0), [1, 2, 3, 4, 5, 6]);
+        for weight in [0, LPT_HEAVY_US - 1] {
+            let mut tasks = [(1, weight, 0)];
+            assert!(!ProducerHistory { run: 42, tier: 4, streak: 2 }.rank(1, &mut tasks, |task| task));
+            assert_eq!(tasks[0].1, weight);
+        }
+        // A task that is not ready has no weight, and its record is not read.
+        assert!(!ProducerHistory { run: 42, tier: 4, streak: 2 }.rank(1, &mut [(0, 0, 0)], |_| panic!("read")));
+    }
+    // 2026-12-22. The reflection lighting's order. The four tests from
+    // `reflection_block_is_set_once_...` to `only_part_b_waits_...` and what
+    // they use are vodka's (skuza-oss/vodka v0.9.0, GPL-3.0-or-later,
+    // 7de8424), on counts of their own in place of its profiler's.
+
+    /// Runs `f` as a split part of `epoch` on this thread.
+    fn as_light_part<R>(role: u8, epoch: u64, f: impl FnOnce() -> R) -> R {
+        TLS_LIGHT_ROLE.set(role);
+        TLS_LIGHT_EPOCH.set(epoch);
+        let result = f();
+        TLS_LIGHT_ROLE.set(0);
+        result
+    }
+
+    /// Lets every part of the test go when dropped, waiting now or later, so
+    /// that a failed assertion does not leave a scope joining a parked thread.
+    struct EndsLightWaits;
+
+    impl Drop for EndsLightWaits {
+        fn drop(&mut self) {
+            light_sync_reset(false);
+            light_signal_part_a_done();
+        }
+    }
+
+    fn wait_until_b_parks() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while LIGHT_SYNC.lock().unwrap().waiting[0].is_none() {
+            assert!(std::time::Instant::now() < deadline, "Part B did not wait for Part A / A2");
+            std::thread::yield_now();
+        }
+    }
+
+    /// What `part` returned. Fails if it is still waiting after five seconds.
+    fn finished<T>(part: std::thread::ScopedJoinHandle<'_, T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !part.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "the lighting part did not return");
+            std::thread::yield_now();
+        }
+        part.join().unwrap()
+    }
+
+    /// The reflection block of one frame behind the title's bind: only the
+    /// first bind runs the setter.
+    struct ReflectionBlock {
+        gate: crate::hooks::GlobalTableGate,
+        written: AtomicBool,
+        setters: Mutex<Vec<u8>>,
+    }
+
+    impl ReflectionBlock {
+        fn new() -> Self {
+            Self {
+                gate: crate::hooks::GlobalTableGate::new(),
+                written: AtomicBool::new(false),
+                setters: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn is_set(&self) -> bool {
+            self.written.load(Ordering::Acquire)
+        }
+
+        fn bind(&self, role: u8) -> u64 {
+            self.gate.bind(REFLECTION_BLOCK, || self.is_set(), || (), || {
+                if !self.written.swap(true, Ordering::AcqRel) {
+                    self.setters.lock().unwrap().push(role);
+                }
+                7
+            })
+        }
+
+        /// Part B's pass, whose bind of the block is all it does here.
+        fn pass(&self, counts: &ReflectionCounts, wait: bool) -> u64 {
+            counts.in_order(wait.then_some(NO_CAP_IN_A_TEST), || self.is_set(), || self.bind(2))
+        }
+    }
+
+    /// A cap no test reaches: `finished` fails a part that is still waiting
+    /// after five seconds.
+    const NO_CAP_IN_A_TEST: std::time::Duration = std::time::Duration::from_secs(600);
+
+    /// Passes, early ones, those at risk, and setters run in the pass.
+    fn seen(counts: &ReflectionCounts) -> [u64; 4] {
+        [&counts.passes, &counts.early, &counts.at_risk, &counts.set_in_pass].map(|c| c.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn reflection_block_is_set_once_by_part_a_when_b_skips_the_mirror_and_arrives_first() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // Part A sets the block in two-way and three-way, A2 in four-way.
+        for producer in [1, 4] {
+            let epoch = light_sync_reset_with(false, true);
+            let (block, counts) = (ReflectionBlock::new(), ReflectionCounts::new());
+            std::thread::scope(|scope| {
+                let _ends = EndsLightWaits;
+                // No mirror on screen: B gets here without the wait at 0x15b6207.
+                let b = scope.spawn(|| as_light_part(2, epoch, || block.pass(&counts, true)));
+                wait_until_b_parks();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                block.bind(producer);
+                light_signal_past_46();
+                assert_eq!(finished(b), 7);
+            });
+            assert_eq!(*block.setters.lock().unwrap(), [producer]);
+            assert_eq!(seen(&counts), [1, 1, 1, 0]);
+            assert!(counts.waited_us.load(Ordering::Relaxed) > 0);
+            assert_eq!(counts.waited_us.load(Ordering::Relaxed), counts.longest_us.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn reflection_wait_ends_when_part_a_exits_without_its_marker_and_counts_only_b_as_the_setter() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = light_sync_reset_with(false, true);
+        let counts = ReflectionCounts::new();
+        let by_b = || counts.set_in_pass.load(Ordering::Relaxed);
+        let (block, contested) = (ReflectionBlock::new(), ReflectionBlock::new());
+        std::thread::scope(|scope| {
+            let _ends = EndsLightWaits;
+            let pass = || as_light_part(2, epoch, || block.pass(&counts, true));
+            let b = scope.spawn(pass);
+            wait_until_b_parks();
+            // `lpt_exec_task` signals this at any exit, bound or not.
+            light_signal_part_a_done();
+            assert_eq!(finished(b), 7);
+            assert_eq!(by_b(), 1);
+            // The block is written now, so a second pass is not another setter.
+            assert_eq!(finished(scope.spawn(pass)), 7);
+            assert_eq!(by_b(), 1);
+            // Nor is a pass that finds the block unset and loses it to another thread.
+            let lost = scope.spawn(|| {
+                as_light_part(2, epoch, || {
+                    counts.in_order(
+                        Some(NO_CAP_IN_A_TEST),
+                        || contested.is_set(),
+                        || {
+                            std::thread::scope(|other| other.spawn(|| contested.bind(0)).join().unwrap());
+                            contested.bind(2)
+                        },
+                    )
+                })
+            });
+            assert_eq!(finished(lost), 7);
+        });
+        assert_eq!(*block.setters.lock().unwrap(), [2]);
+        assert_eq!(*contested.setters.lock().unwrap(), [0]);
+        assert_eq!(by_b(), 1);
+    }
+
+    #[test]
+    fn reflection_wait_returns_for_a_stale_epoch() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let counts = ReflectionCounts::new();
+        let pass = |epoch| as_light_part(2, epoch, || counts.in_order(Some(NO_CAP_IN_A_TEST), || false, || 7));
+        let old = light_sync_reset_with(false, true);
+        let epoch = light_sync_reset_with(false, true);
+        std::thread::scope(|scope| {
+            let _ends = EndsLightWaits;
+            // Already stale on arrival, with the new set's marker still to come.
+            assert_eq!(finished(scope.spawn(|| pass(old))), 7);
+            assert!(!PAST_46_FAST.load(Ordering::Acquire));
+            // Made stale while it waits.
+            let b = scope.spawn(|| pass(epoch));
+            wait_until_b_parks();
+            light_sync_reset_with(false, true);
+            assert_eq!(finished(b), 7);
+            assert!(!PAST_46_FAST.load(Ordering::Acquire));
+        });
+        // The block was never set (ray-traced reflections off): no risk.
+        assert_eq!(seen(&counts), [2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn only_part_b_waits_before_the_reflection_lighting() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = light_sync_reset_with(false, true);
+        let counts = ReflectionCounts::new();
+        std::thread::scope(|scope| {
+            let _ends = EndsLightWaits;
+            // 0 is an unsplit phase. None of these has a signal to wait for here.
+            for role in [0, 1, 3, 4] {
+                let part = scope.spawn({
+                    let counts = &counts;
+                    move || {
+                        let block = ReflectionBlock::new();
+                        as_light_part(role, epoch, || {
+                            counts.in_order(Some(NO_CAP_IN_A_TEST), || block.is_set(), || block.bind(role))
+                        })
+                    }
+                });
+                assert_eq!(finished(part), 7, "role {role}");
+            }
+            assert!(!PAST_46_FAST.load(Ordering::Acquire));
+        });
+        assert_eq!(seen(&counts), [0; 4]);
+    }
+
+    /// `CMAC_LIGHT_62EB=count`: the race as it was, and seen.
+    #[test]
+    fn reflection_count_mode_does_not_wait_and_counts_the_setter_in_the_pass() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = light_sync_reset(false);
+        let (block, counts) = (ReflectionBlock::new(), ReflectionCounts::new());
+        assert_eq!(as_light_part(2, epoch, || block.pass(&counts, false)), 7);
+        // Part A2 comes later and finds the block set: its setter never runs.
+        block.bind(4);
+        assert_eq!(*block.setters.lock().unwrap(), [2]);
+        assert_eq!(seen(&counts), [1, 1, 1, 1]);
+        // In order, nothing is at risk and nothing is waited for.
+        let epoch = light_sync_reset(false);
+        let block = ReflectionBlock::new();
+        block.bind(4);
+        light_signal_past_46();
+        assert_eq!(as_light_part(2, epoch, || block.pass(&counts, false)), 7);
+        assert_eq!(seen(&counts), [2, 1, 1, 1]);
+        assert_eq!(counts.waited_us.load(Ordering::Relaxed), 0);
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn reflection_switch_is_on_unless_told_otherwise() {
+        for off in ["0", "off", "false", "no"] {
+            assert_eq!(parse_reflection_order(Some(off)), ReflectionOrder::Off, "{off}");
+        }
+        for wait in [None, Some(""), Some("1"), Some("on")] {
+            assert_eq!(parse_reflection_order(wait), ReflectionOrder::Wait, "{wait:?}");
+        }
+        for count in ["count", " Count "] {
+            assert_eq!(parse_reflection_order(Some(count)), ReflectionOrder::Count);
+        }
+    }
+
+    #[test]
+    fn reflection_minute_says_what_happened_once_and_starts_again() {
+        let counts = ReflectionCounts::new();
+        let sets: [[AtomicU32; 64]; 4] = [const { [const { AtomicU32::new(0) }; 64] }; 4];
+        let total = AtomicU64::new(0);
+        let line = || reflection_minute(&counts, &sets, &total, ReflectionOrder::Wait);
+        // No split lighting (a menu, a loading screen): no line.
+        assert_eq!(line(), None);
+        let fill = |values: [u64; 6]| {
+            let all = [&counts.passes, &counts.early, &counts.at_risk, &counts.set_in_pass, &counts.waited_us, &counts.longest_us];
+            for (count, value) in all.into_iter().zip(values) {
+                count.store(value, Ordering::Relaxed);
+            }
+        };
+        fill([3600, 40, 12, 0, 2500, 310]);
+        // One part alone is the title's order; two are worth a word.
+        sets[3][0x2F].store(3600, Ordering::Relaxed);
+        sets[3][0x34].store(3598, Ordering::Relaxed);
+        sets[1][0x34].store(2, Ordering::Relaxed);
+        assert_eq!(
+            line().unwrap(),
+            "light split (CMAC_LIGHT_62EB, Wait): 3600 reflection passes of Part B this minute, 40 came before Part A2 had set the \
+             shared views, 12 of them so early that without the wait their views could be replaced in the open pass (12 since the \
+             start); replaced: 0; Part B waited 2.5 ms in all, 0.31 ms at most, and went on without Part A2 after 250 ms 0 \
+             times; shared blocks set by more than one part: 0x34 (A2 3598, B 2)"
+        );
+        assert_eq!(line(), None);
+        fill([3600, 1, 1, 0, 20, 20]);
+        counts.gave_up.store(2, Ordering::Relaxed);
+        let second = line().unwrap();
+        assert!(second.contains(", 1 of them so early"), "{second}");
+        assert!(second.contains("(13 since the start)"), "{second}");
+        assert!(second.contains("after 250 ms 2 times;"), "{second}");
+        assert!(second.ends_with("set by more than one part: none"), "{second}");
+        // The give-ups are a minute's, like the rest.
+        fill([1, 0, 0, 0, 0, 0]);
+        assert!(line().unwrap().contains("after 250 ms 0 times;"));
+    }
+
+    // 2026-12-22. Ours: the cap on the wait at 0x15b62eb, the parts' order of
+    // the shared blocks, and the sites' all-or-none placing with that site.
+
+    #[test]
+    fn reflection_wait_gives_up_at_its_cap_and_part_b_goes_on() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = std::time::Duration::from_millis(30);
+        // With the wakes aimed at the waiter and with every waiter woken.
+        for targeted in [true, false] {
+            let epoch = light_sync_reset_with(false, targeted);
+            let counts = ReflectionCounts::new();
+            std::thread::scope(|scope| {
+                let _ends = EndsLightWaits;
+                // Part A2 never signals: nothing ends this wait but its cap.
+                let began = std::time::Instant::now();
+                let b = scope.spawn(|| as_light_part(2, epoch, || counts.in_order(Some(cap), || false, || 7)));
+                assert_eq!(finished(b), 7);
+                assert!(began.elapsed() >= cap, "went on before the cap");
+                assert_eq!(counts.gave_up.load(Ordering::Relaxed), 1);
+                assert_eq!(counts.gave_up_ever.load(Ordering::Relaxed), 1);
+                assert!(counts.waited_us.load(Ordering::Relaxed) >= cap.as_micros() as u64);
+                // Still this set, Part A2 still not past its bind, and no wake kept for a Part B that left.
+                assert!(!PAST_46_FAST.load(Ordering::Acquire));
+                let g = LIGHT_SYNC.lock().unwrap();
+                assert_eq!(g.epoch, epoch);
+                assert!(g.waiting[0].is_none());
+                drop(g);
+                // A marker that comes in time is no give-up, however short the cap's rest.
+                let b = scope.spawn(|| as_light_part(2, epoch, || counts.in_order(Some(NO_CAP_IN_A_TEST), || false, || 7)));
+                if targeted {
+                    wait_until_b_parks();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                light_signal_past_46();
+                assert_eq!(finished(b), 7);
+                assert_eq!(counts.gave_up.load(Ordering::Relaxed), 1);
+            });
+        }
+        // The older wait, at 0x15b6207, has no cap and says so.
+        let epoch = light_sync_reset_with(false, true);
+        std::thread::scope(|scope| {
+            let _ends = EndsLightWaits;
+            let b = scope.spawn(|| as_light_part(2, epoch, || light_wait_past_46_for(None)));
+            wait_until_b_parks();
+            std::thread::sleep(cap);
+            assert!(!b.is_finished());
+            light_signal_past_46();
+            assert!(finished(b));
+        });
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn block_order_switch_waits_unless_told_to_count_or_to_look_away() {
+        for off in ["0", "off", " OFF ", "false", "no"] {
+            assert_eq!(parse_block_order(Some(off)), BlockOrder::Off, "{off}");
+        }
+        for wait in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("yes"), Some(" Wait "), Some("anything")] {
+            assert_eq!(parse_block_order(wait), BlockOrder::Wait, "{wait:?}");
+        }
+        for count in ["count", " COUNT "] {
+            assert_eq!(parse_block_order(Some(count)), BlockOrder::Count, "{count:?}");
+        }
+        // Nothing is looked at until the split is placed, whatever the switch says.
+        assert_eq!(BlockOrderState::new().minute(BlockOrder::Count), None);
+    }
+
+    /// Out-of-order sets counted so far, by `[setter's role][block]`.
+    fn late(state: &BlockOrderState, role: u8, block: usize) -> u32 {
+        state.late[usize::from(role) - 1][block].load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_block_set_by_a_later_part_and_then_bound_by_an_earlier_one_is_counted_once_a_set() {
+        let state = BlockOrderState::new();
+        // Part B sets 0x2B, Part A2 binds it afterwards: out of the title's order.
+        state.set(0x2B, 2, 7, false);
+        state.bound(0x2B, 4, 7, false);
+        assert_eq!(late(&state, 2, 0x2B), 1);
+        // The same set's further binds are the same event.
+        state.bound(0x2B, 4, 7, false);
+        state.bound(0x2B, 1, 7, false);
+        assert_eq!(late(&state, 2, 0x2B), 1);
+        // The next set's is another.
+        state.set(0x2B, 2, 8, false);
+        state.bound(0x2B, 1, 8, false);
+        assert_eq!(late(&state, 2, 0x2B), 2);
+        // In the title's order: the earlier part set it, later ones bind it.
+        for (setter, binder) in [(1, 4), (1, 2), (1, 3), (4, 2), (4, 3), (2, 3)] {
+            state.set(0x10, setter, 9, false);
+            state.bound(0x10, binder, 9, false);
+            state.bound(0x10, setter, 9, false);
+        }
+        assert_eq!((1..=4).map(|role| late(&state, role, 0x10)).sum::<u32>(), 0);
+        // Every pair out of it is counted under the part that set the block.
+        for (n, (setter, binder)) in [(4, 1), (2, 1), (2, 4), (3, 1), (3, 4), (3, 2)].into_iter().enumerate() {
+            state.set(0x11, setter, 20 + n as u64, false);
+            state.bound(0x11, binder, 20 + n as u64, false);
+        }
+        assert_eq!([4, 2, 3].map(|role| late(&state, role, 0x11)), [1, 2, 3]);
+        // A record of an older set says nothing about this one (the frame's
+        // bytes were cleared in between), nor does a block past the table.
+        state.set(0x12, 3, 30, false);
+        state.bound(0x12, 1, 31, false);
+        state.set(64, 2, 31, false);
+        state.bound(64, 1, 31, false);
+        state.bound(usize::MAX, 1, 31, false);
+        assert_eq!((1..=4).map(|role| late(&state, role, 0x12)).sum::<u32>(), 0);
+        // Nothing was learned for a wait that nobody asked for.
+        assert_eq!(state.bound_now.each_ref().map(|m| m.load(Ordering::Relaxed)), [0, 0]);
+    }
+
+    #[test]
+    fn block_order_minute_names_the_blocks_once_and_starts_again() {
+        let state = BlockOrderState::new();
+        assert_eq!(state.minute(BlockOrder::Count), None);
+        for epoch in 0..3 {
+            state.set(0x2B, 2, epoch, false);
+            state.bound(0x2B, 4, epoch, false);
+            state.set(0x2F, 4, epoch, false);
+            state.bound(0x2F, 2, epoch, false);
+        }
+        state.set(0x01, 3, 3, false);
+        state.bound(0x01, 1, 3, false);
+        assert_eq!(
+            state.minute(BlockOrder::Count).unwrap(),
+            "light split (CMAC_LIGHT_BLOCK_ORDER, Count): the parts set shared blocks 7 times this minute; set before an \
+             earlier part of the same frame bound them, by the part that set them: 0x01 (C 1), 0x2b (B 3) (4 since the start)"
+        );
+        // A minute without split lighting has no line; one in order says so.
+        assert_eq!(state.minute(BlockOrder::Count), None);
+        state.set(0x2F, 4, 4, false);
+        assert_eq!(
+            state.minute(BlockOrder::Wait).unwrap(),
+            "light split (CMAC_LIGHT_BLOCK_ORDER, Wait): the parts set shared blocks 1 times this minute; set before an \
+             earlier part of the same frame bound them, by the part that set them: none (4 since the start)"
+        );
+        // The waits, when parts wait.
+        state.waits[0x2B].store(3600, Ordering::Relaxed);
+        state.waits[0x04].store(2, Ordering::Relaxed);
+        state.gave_up.store(1, Ordering::Relaxed);
+        state.waited_us.store(41_000, Ordering::Relaxed);
+        state.longest_us.store(2_000, Ordering::Relaxed);
+        let line = state.minute(BlockOrder::Wait).unwrap();
+        assert!(
+            line.ends_with(
+                "none (4 since the start); a later part waited 3602 times for an earlier one to set a block (0x04 2, 0x2b \
+                 3600), 41.0 ms in all, 2.00 ms at most, and went on without it after 2 ms 1 times"
+            ),
+            "{line}"
+        );
+        assert_eq!(state.minute(BlockOrder::Wait), None);
+    }
+
+    /// Until `state` has a part waiting. Fails after five seconds.
+    fn wait_until_a_part_waits_for_a_block(state: &BlockOrderState) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.waiters.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "no part waited for its block");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_later_part_waits_for_an_earlier_one_to_set_a_block_it_bound_in_the_last_set() {
+        let state = BlockOrderState::new();
+        let never = || -> bool { panic!("looked at a block that needs no wait") };
+        // Nothing learned yet: nobody waits, the first set runs as it always has.
+        assert_eq!(state.in_order(0x2B, 2, NO_CAP_IN_A_TEST, never), 0);
+        // Part A2 bound 0x2B and Part B bound 0x04 in this set; the next set goes by that.
+        state.bound(0x2B, 4, 1, true);
+        state.set(0x04, 2, 1, true);
+        assert_eq!(state.in_order(0x2B, 2, NO_CAP_IN_A_TEST, never), 0);
+        state.next_set();
+        // Part A / A2 wait for nobody, no part waits for a block only it binds
+        // or one that only a later part bound, and none for a block past the table.
+        for (block, role) in [(0x2B, 1), (0x2B, 4), (0x2B, 0), (0x04, 2), (0x05, 2), (0x05, 3), (64, 2), (usize::MAX, 3)] {
+            assert_eq!(state.in_order(block, role, NO_CAP_IN_A_TEST, never), 0, "block {block:#x} role {role}");
+        }
+        // A block already set, or earlier parts already done, costs no wait.
+        assert_eq!(state.in_order(0x2B, 2, NO_CAP_IN_A_TEST, || true), 0);
+        assert_eq!(state.waits[0x2B].load(Ordering::Relaxed), 0);
+        // Part B before 0x2B and Part C before 0x04 (Part B's) and 0x2B wait
+        // until the block is set, and are told so by the setter.
+        for (block, role) in [(0x2B, 2), (0x04, 3), (0x2B, 3)] {
+            let written = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let part = scope.spawn(|| state.in_order(block, role, NO_CAP_IN_A_TEST, || written.load(Ordering::SeqCst)));
+                wait_until_a_part_waits_for_a_block(&state);
+                // A wake with nothing new leaves it waiting.
+                state.wake();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(!part.is_finished());
+                written.store(true, Ordering::SeqCst);
+                state.wake();
+                assert!(finished(part) > 0, "block {block:#x} role {role}");
+            });
+        }
+        assert_eq!(state.waits[0x2B].load(Ordering::Relaxed), 2);
+        assert_eq!(state.waits[0x04].load(Ordering::Relaxed), 1);
+        assert_eq!(state.gave_up.load(Ordering::Relaxed), 0);
+        assert_eq!(state.waiters.load(Ordering::SeqCst), 0);
+        assert!(state.longest_us.load(Ordering::Relaxed) >= 5_000);
+        // A set in which the earlier parts bound nothing is forgotten by the one after.
+        state.next_set();
+        assert_eq!(state.in_order(0x2B, 2, NO_CAP_IN_A_TEST, never), 0);
+    }
+
+    #[test]
+    fn the_wait_for_a_block_ends_at_its_cap_and_without_a_wake() {
+        let state = BlockOrderState::new();
+        state.bound(0x2B, 1, 1, true);
+        state.next_set();
+        let cap = std::time::Duration::from_millis(20);
+        // The earlier part never sets it and nobody wakes: the cap alone ends the wait.
+        let began = std::time::Instant::now();
+        let waited = state.in_order(0x2B, 2, cap, || false);
+        assert!(began.elapsed() >= cap);
+        assert!(waited >= cap.as_micros() as u64);
+        assert_eq!(state.gave_up.load(Ordering::Relaxed), 1);
+        assert_eq!(state.waits[0x2B].load(Ordering::Relaxed), 1);
+        assert_eq!(state.waiters.load(Ordering::SeqCst), 0);
+        assert_eq!(state.longest_us.load(Ordering::Relaxed), waited);
+    }
+
+    /// `BLOCK_ORDER_ARMED` back to nothing when a test that armed it ends.
+    struct DisarmsBlockOrder;
+
+    impl Drop for DisarmsBlockOrder {
+        fn drop(&mut self) {
+            BLOCK_ORDER_ARMED.store(0, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn the_parts_done_signals_and_a_new_set_end_the_wait_for_a_block() {
+        let _guard = LIGHT_SPLIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _disarm = DisarmsBlockOrder;
+        BLOCK_ORDER_ARMED.store(2, Ordering::Release);
+        const BLOCK: usize = 0x3D;
+        let learned = || {
+            BLOCK_ORDER.bound_last[0].fetch_or(1 << BLOCK, Ordering::Relaxed);
+            BLOCK_ORDER.bound_last[1].fetch_or(1 << BLOCK, Ordering::Relaxed);
+        };
+        let waits =
+            |role: u8, epoch: u64| as_light_part(role, epoch, || block_in_order_for(BLOCK, || false, NO_CAP_IN_A_TEST));
+        // A four-way set: Part B waits for Part A1 and Part A2, Part C for Part B as well.
+        for role in [2u8, 3] {
+            let epoch = light_sync_reset_with(true, false);
+            learned();
+            assert!(!earlier_parts_done(role));
+            std::thread::scope(|scope| {
+                let _ends = EndsLightWaits;
+                let part = scope.spawn(move || {
+                    waits(role, epoch);
+                    if role == 2 { TLS_B_BLOCKED_US.get() } else { TLS_C_BLOCKED_US.get() }
+                });
+                wait_until_a_part_waits_for_a_block(&BLOCK_ORDER);
+                light_signal_part_a_done();
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                assert!(!part.is_finished(), "role {role} went on with Part A1 still in the title");
+                if role == 3 {
+                    light_signal_part_a1_done();
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    assert!(!part.is_finished(), "Part C went on with Part B still in the title");
+                    light_signal_part_b_done();
+                } else {
+                    light_signal_part_a1_done();
+                }
+                // Its wait is kept out of the part's own time.
+                assert!(finished(part) >= 3_000, "role {role}");
+                assert!(earlier_parts_done(role));
+            });
+        }
+        // A wait left over from a set that is gone ends with the new set.
+        let epoch = light_sync_reset_with(false, false);
+        learned();
+        std::thread::scope(|scope| {
+            let _ends = EndsLightWaits;
+            let part = scope.spawn(move || waits(2, epoch));
+            wait_until_a_part_waits_for_a_block(&BLOCK_ORDER);
+            light_sync_reset_with(false, false);
+            finished(part);
+        });
+        // Part A / A2 and a thread that is no part do not wait, nor does a part of a set long gone.
+        let epoch = light_sync_reset_with(false, false);
+        learned();
+        for role in [1u8, 4, 0] {
+            as_light_part(role, epoch, || block_in_order(BLOCK, || panic!("role {role} looked at the block")));
+        }
+        let waited = BLOCK_ORDER.waits[BLOCK].load(Ordering::Relaxed);
+        as_light_part(2, epoch.wrapping_sub(1), || block_in_order_for(BLOCK, || false, NO_CAP_IN_A_TEST));
+        assert_eq!(BLOCK_ORDER.waits[BLOCK].load(Ordering::Relaxed), waited);
+        assert_eq!(BLOCK_ORDER.gave_up.swap(0, Ordering::Relaxed), 0);
+        BLOCK_ORDER.waits[BLOCK].store(0, Ordering::Relaxed);
+        BLOCK_ORDER.waited_us.store(0, Ordering::Relaxed);
+        BLOCK_ORDER.longest_us.store(0, Ordering::Relaxed);
+        BLOCK_ORDER.bound_last[0].store(0, Ordering::Relaxed);
+        BLOCK_ORDER.bound_last[1].store(0, Ordering::Relaxed);
+        light_sync_reset(false);
+    }
+
+    #[test]
+    fn a_mismatch_at_the_reflection_site_leaves_every_site_of_its_group_as_it_was() {
+        // The group's sites as the title has them, moved to the start of a
+        // buffer that stands for the image.
+        let at = |site: CallSitePatch, rva: usize| CallSitePatch { rva, ..site };
+        let (before, reflection) = (at(SITE_LIGHT_49B, 0x20), at(SITE_LIGHT_62EB, 0x40));
+        let after = at(SITE_LIGHT_4E, 0x60);
+        let mut image = vec![0xCCu8; 0x100];
+        for site in [before, reflection, after] {
+            image[site.rva..site.rva + 5].copy_from_slice(&site.expected);
+        }
+        // Another build's bytes at 0x15b62eb: one byte of the call's target differs.
+        image[reflection.rva + 2] ^= 0x01;
+        let untouched = image.clone();
+        let hooks = [
+            (before, SiteHook::Call(light_at_49b as *const () as usize)),
+            (reflection, SiteHook::Call(light_at_62eb as *const () as usize)),
+            (after, SiteHook::Call(light_at_4e as *const () as usize)),
+        ];
+        // SAFETY: `image` covers every site, and the check fails before any write.
+        let err = unsafe { install_sites(image.as_ptr() as usize, &hooks) }.unwrap_err();
+        assert!(err.contains("light_at_62eb"), "{err}");
+        assert!(err.contains("0x40"), "{err}");
+        // Not the site before it either: the group is placed whole or not at all.
+        assert_eq!(image, untouched);
     }
 
     #[test]

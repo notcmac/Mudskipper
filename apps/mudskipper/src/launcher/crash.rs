@@ -10,6 +10,18 @@
 //! generically, without the game's file names; vodka's watchdog offsets are
 //! `doctor`'s already ([`doctor::explain`](super::doctor::explain)), whose
 //! findings that name a place stay first.
+//!
+//! 2026-12-22, after vodka v0.9.0's `launcher/src-tauri/src/process/crash.rs`
+//! (e0a1e09, #4897, and the rules before it, GPL-3.0-or-later): the cause is
+//! told by the fault the run itself reported ([`evidence`]), not by any
+//! mention of a file in its output, and more causes are told apart (RivaTuner
+//! in frame generation, an archive that cannot be read, web start, Direct3D's
+//! own files, the memory limit, a C++ error, a wrong instruction). Two were
+//! told wrongly before: every access violation on an NVIDIA card was the
+//! driver's, because the log always names Streamline's files, and one that
+//! ended the run with 0xC0000409 was "out of memory".
+
+mod evidence;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -37,6 +49,36 @@ const DEVICE_LOST_NVIDIA: Cause = cause("launcher.crash.device_lost.cause", "lau
 const OUT_OF_MEMORY: Cause = cause("launcher.crash.out_of_memory.cause", "launcher.crash.out_of_memory.fix");
 const PANIC: Cause = cause("launcher.crash.panic.cause", "launcher.crash.panic.fix");
 const STOPPED: Cause = cause("launcher.crash.stopped.cause", "launcher.crash.stopped.fix");
+// 2026-12-22, after vodka v0.9.0's rules. For RivaTuner vodka's second advice
+// is to turn frame generation off; it is not given here (the owner: frame
+// generation stays on), its first one, closing RivaTuner, is. (Their words
+// are in the catalogs since the same day; they stood here in English.)
+const RIVATUNER: Cause = cause("launcher.crash.rivatuner.cause", "launcher.crash.rivatuner.fix");
+const ARCHIVE: Cause = cause("launcher.crash.archive.cause", "launcher.crash.archive.fix");
+const WEB_START: Cause = cause("launcher.crash.web_start.cause", "launcher.crash.web_start.fix");
+const MISSING_FUNCTION: Cause = cause("launcher.crash.missing_function.cause", "launcher.crash.missing_function.fix");
+const AGILITY: Cause = cause("launcher.crash.direct3d_files.cause", "launcher.crash.direct3d_files.fix");
+const DEVICE_SETUP: Cause = cause("launcher.crash.device_setup.cause", "launcher.crash.device_setup.fix");
+const NO_MEMORY: Cause = cause("launcher.crash.no_memory.cause", "launcher.crash.page_file.fix");
+const CPP_ERROR: Cause = cause("launcher.crash.cpp_error.cause", "launcher.crash.access_violation.fix");
+const INSTRUCTION: Cause = cause("launcher.crash.instruction.cause", "launcher.crash.instruction.fix");
+
+/// Files of NVIDIA's driver and of its frame generation: a fault in one of
+/// them is theirs. (The unlocker's too: it works inside frame generation.)
+const NVIDIA_FILES: [&str; 10] = [
+    "nvwgf2umx.dll",
+    "nvgpucomp64.dll",
+    "nvppex.dll",
+    "nvpresent64.dll",
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss_g.dll",
+    "nvngx_dlssg.dll",
+    "nvngx_dlss.dll",
+    "mfgunlocker.dll",
+];
+/// AMD's shader compiler.
+const AMD_FILES: [&str; 1] = ["amdxc64.dll"];
 
 /// Cmac's exit code where the card has no hardware ray tracing
 /// (`EXIT_UNSUPPORTED_GPU`, cmac-gpu's host; vodka's table has it too).
@@ -56,32 +98,80 @@ pub(super) fn general(key: &str) -> bool {
 
 /// The likely cause of a run that ended with `code`, from the code and
 /// `text` (the end of the run's output and the engine's crash log), on a PC
-/// whose card is `maker`'s; `None` where neither says.
+/// whose card is `maker`'s; `None` where neither says. What is known for
+/// certain goes first, a code alone last.
 pub(super) fn cause_of(code: u32, text: &str, maker: Maker) -> Option<Cause> {
     let lower = text.to_ascii_lowercase();
     let has = |needle: &str| lower.contains(needle);
     // Out of commit, whatever the code (vodka 570d8d6: the shader compiler's
-    // "LLVM ERROR: out of memory" and Windows' error 1455).
-    if has("os error 1455") || has("paging file is too small") || has("llvm error: out of memory") {
+    // "LLVM ERROR: out of memory" and Windows' error 1455; the engine's own
+    // words for it, 2026-12-22).
+    if has("os error 1455") || has("paging file is too small") || has("llvm error: out of memory") || has("windows commit limit reached while committing") {
         return Some(PAGE_FILE);
     }
+    // The engine stops itself at a function it does not have (an abort).
+    if matches!(code, 0xC000_0409 | 3)
+        && let Some(name) = evidence::missing_function(text)
+    {
+        return Some(if name.to_ascii_lowercase().ends_with("!hcinitialize") { WEB_START } else { MISSING_FUNCTION });
+    }
     let device_lost = || if maker == Maker::NvidiaRtx { DEVICE_LOST_NVIDIA } else { DEVICE_LOST };
-    match code {
+    // What the run died of: the fault it reported, where the exit code only
+    // says how it ended.
+    let fault = evidence::fault_of(code, text);
+    let of = fault.as_ref().map_or(code, |fault| fault.code);
+    let within = |files: &[&str]| match &fault {
+        Some(fault) => fault.within(files),
+        // (No report of it in the text: a place in one of the files.)
+        None => files.iter().any(|file| lower.contains(&format!("{file}+0x"))),
+    };
+    if matches!(code, 1 | UNSUPPORTED_CARD_EXIT | 0xE06D_7363) && (has("0x887e0003") || has("d3d12 sdk version configuration")) {
+        return Some(AGILITY);
+    }
+    match of {
+        // (The engine ends with this code too where the card is well and only
+        // its setting up failed.)
+        UNSUPPORTED_CARD_EXIT if has("the d3d12 device was made, but") => Some(DEVICE_SETUP),
         UNSUPPORTED_CARD_EXIT => Some(UNSUPPORTED_CARD),
-        // By the module the crash log names: NVIDIA's driver or its
-        // Streamline (frame generation), AMD's shader compiler.
-        0xC000_0005 if has("nvwgf2um") || has("sl.interposer") || has("nvngx") => Some(NVIDIA_DRIVER),
-        0xC000_0005 if has("amdxc64") => Some(AMD_COMPILER),
-        0xC000_0005 => Some(ACCESS_VIOLATION),
-        0x887A_0005 | 0x887A_0006 => Some(device_lost()),
-        // A Rust panic ends with this code too (vodka: "internal error").
-        0xC000_0409 if has("panicked at") || has("internal error") => Some(PANIC),
+        0x887A_0005..=0x887A_0007 => Some(device_lost()),
+        // A Rust panic ends with either code (vodka: "internal error").
+        101 | 0xC000_0409 if has("panicked at") || has("internal error") => Some(PANIC),
         0xC000_0409 => Some(OUT_OF_MEMORY),
+        0x8000_0003 if fault.as_ref().is_some_and(|fault| evidence::archive_unreadable(fault, text)) => Some(ARCHIVE),
         0x8000_0003 => Some(STOPPED),
+        0xC000_0005 if fault.as_ref().is_some_and(evidence::Fault::rivatuner_in_frame_generation) => Some(RIVATUNER),
+        0xC000_0005 if within(&AMD_FILES) => Some(AMD_COMPILER),
+        0xC000_0005 if within(&NVIDIA_FILES) => Some(NVIDIA_DRIVER),
+        0xC000_0005 => Some(ACCESS_VIOLATION),
+        0xC000_001D => Some(INSTRUCTION),
+        // A C++ error: by what it says of itself.
+        0xE06D_7363 => {
+            let words = fault.as_ref().map(evidence::Fault::words).unwrap_or_default();
+            let says = |any: &[&str]| any.iter().any(|w| words.contains(w));
+            Some(if says(&["887a0005", "887a0006", "887a0007"]) {
+                device_lost()
+            } else if says(&["bad_alloc", "8007000e", "out of memory"]) {
+                NO_MEMORY
+            } else {
+                CPP_ERROR
+            })
+        }
         // Another code (a wrapper's): what the text names.
         _ if has("0x887a0005") || has("0x887a0006") || has("dxgi_error_device_removed") || has("dxgi_error_device_hung") => Some(device_lost()),
         _ => None,
     }
+}
+/// Whether `text` has the record of a fault nobody handled.
+pub(super) fn reported(text: &str) -> bool {
+    evidence::first_fault(text).is_some()
+}
+
+/// Whether the game's own watchdog ended it: the first fault, or one of the
+/// calls right before it, is in one of its two places. Under 0xC0000005 too
+/// (vodka's `watchdog` rule, and a record of 2026-12-20, in which the game's
+/// reporter then failed a check of its own that reads as "memory pool full").
+pub(super) fn by_the_watchdog(text: &str) -> bool {
+    evidence::first_fault(text).is_some_and(|fault| matches!(fault.code, 0xC000_0005 | 0x8000_0003) && fault.in_the_game_at(&[0x221_5c35, 0x23c_f683]))
 }
 
 /// The last lines of the newest `crashes.log` in the engines' data folders
@@ -122,7 +212,7 @@ mod tests {
         assert_eq!(cause_of(0xC000_0409, "LLVM ERROR: out of memory", Maker::Amd), Some(PAGE_FILE));
         assert_eq!(cause_of(78, "", nv), Some(UNSUPPORTED_CARD));
         assert_eq!(cause_of(0xC000_0005, "exception at nvwgf2umx.dll+0x1234", nv), Some(NVIDIA_DRIVER));
-        assert_eq!(cause_of(0xC000_0005, "in sl.interposer.dll", nv), Some(NVIDIA_DRIVER));
+        assert_eq!(cause_of(0xC000_0005, "in sl.interposer.dll+0x29158", nv), Some(NVIDIA_DRIVER));
         assert_eq!(cause_of(0xC000_0005, "amdxc64.dll+0x99", Maker::Amd), Some(AMD_COMPILER));
         assert_eq!(cause_of(0xC000_0005, "", nv), Some(ACCESS_VIOLATION));
         assert_eq!(cause_of(0x887A_0005, "", nv), Some(DEVICE_LOST_NVIDIA));
@@ -134,6 +224,108 @@ mod tests {
         assert_eq!(cause_of(1, "nothing known", nv), None);
         // The doctor's general findings give way; its others stay first.
         assert!(general("driver") && general("crash") && !general("files") && !general("watchdog"));
+    }
+
+    /// The record of a fault, as the engine writes it.
+    fn fault(code: u32, at: &str, detail: &str) -> String {
+        format!("cmac: unhandled exception {code:#x} at {at} ({detail})\n  rax 0x0 rbx 0x1\n  #0  {at}\n  #1  cmac.exe+0xd38bef\n  title said: loading\n")
+    }
+
+    /// 2026-12-22. A fault is told by where it was: a normal log names
+    /// Streamline's files too ("Streamline loaded ..."), and until then every
+    /// access violation on an NVIDIA card was told as the driver's.
+    #[test]
+    fn a_fault_is_told_by_where_it_was() {
+        const LOG: &str = "INFO cmac_gpu::dlss: Streamline loaded from C:\\x\\sl.interposer.dll, nvngx_dlss.dll\n";
+        let nv = Maker::NvidiaRtx;
+        let of = |at: &str| cause_of(0xC000_0005, &format!("{LOG}{}", fault(0xC000_0005, at, "read 0x0: nothing mapped there")), nv);
+        assert_eq!(of("cmac-image-0123456789abcdef.dll+0x1234"), Some(ACCESS_VIOLATION));
+        assert_eq!(of("nvwgf2umx.dll+0x460be7"), Some(NVIDIA_DRIVER));
+        assert_eq!(of("sl.dlss_g.dll+0x6756c"), Some(NVIDIA_DRIVER));
+        assert_eq!(of("AMDxc64.dll+0xd5aab3"), Some(AMD_COMPILER));
+        // Without its record the code says only so much.
+        assert_eq!(cause_of(0xC000_0005, LOG, nv), Some(ACCESS_VIOLATION));
+        // It ended the run with another code: the fault is the cause still
+        // (told as "out of memory" until then).
+        let text = fault(0xC000_0005, "nvwgf2umx.dll+0x460be7", "read 0x444: nothing mapped there");
+        assert_eq!(cause_of(0xC000_0409, &text, nv), Some(NVIDIA_DRIVER));
+        assert_eq!(cause_of(1, &text, nv), None);
+    }
+
+    /// vodka e0a1e09 (#4897): RivaTuner, only in its own order and only where
+    /// it is what ended the run.
+    #[test]
+    fn rivatuner_in_frame_generation_is_told() {
+        let hooked = evidence::RIVATUNER;
+        assert_eq!(cause_of(0xC000_0005, hooked, Maker::NvidiaRtx), Some(RIVATUNER));
+        assert_eq!(cause_of(0xC000_0409, hooked, Maker::NvidiaRtx), Some(RIVATUNER));
+        assert_eq!(cause_of(0xC000_0005, &hooked.replace("RTSSHooks64.dll", "other.dll"), Maker::NvidiaRtx), Some(NVIDIA_DRIVER));
+        assert_eq!(cause_of(0x8000_0003, hooked, Maker::NvidiaRtx), Some(STOPPED), "another end");
+        // It is not told to turn frame generation off (the owner's word).
+        let fix = mudskipper_core::i18n::english(RIVATUNER.fix).expect("its words");
+        assert!(fix.contains("RivaTuner") && !fix.to_ascii_lowercase().contains("frame generation"), "{fix}");
+    }
+
+    /// 2026-12-22, the owner: frame generation stays on. No cause's fix says
+    /// to turn it off or to try without it, in any of the nine languages (the
+    /// driver's two said so until that day); each of the two says instead
+    /// where the run's log is to be had.
+    #[test]
+    fn no_fix_says_to_turn_frame_generation_off() {
+        use mudskipper_core::i18n;
+        // "Frame generation" as each catalog's own rows name it.
+        let named = |tag: &str| {
+            let messages = i18n::messages(tag).expect("a catalog");
+            messages.iter().find(|(k, _)| *k == "launcher.framegen.label").map(|(_, text)| text.to_lowercase()).expect("its name")
+        };
+        for (tag, _) in i18n::languages() {
+            let name = named(tag);
+            assert!(name.chars().count() >= 2, "{tag}: {name}");
+            for (key, text) in i18n::messages(tag).unwrap().iter().filter(|(k, _)| k.starts_with("launcher.crash.") && k.ends_with(".fix")) {
+                assert!(!text.to_lowercase().contains(&name), "{tag}: {key} names frame generation: {text}");
+            }
+        }
+        for key in ["launcher.crash.device_lost.fix", "launcher.crash.nvidia_driver.fix"] {
+            let text = i18n::english(key).expect("its words");
+            assert!(!text.to_ascii_lowercase().contains("frame generation") && text.contains("Bug report"), "{key}: {text}");
+        }
+    }
+
+    /// The other causes of vodka v0.9.0's rules, in this engine's words.
+    #[test]
+    fn the_newer_causes_are_told() {
+        let nv = Maker::NvidiaRtx;
+        let missing = |name: &str| format!("INFO playing\ncmac: unimplemented import {name} called\n");
+        assert_eq!(cause_of(0xC000_0409, &missing("libHttpClient.GDK.dll!HCInitialize"), nv), Some(WEB_START));
+        assert_eq!(cause_of(3, &missing("some.dll!Other"), nv), Some(MISSING_FUNCTION));
+        assert_eq!(cause_of(1, &missing("some.dll!Other"), nv), None, "it did not end of it");
+        let commit = "cmac: Windows commit limit reached while committing 65536 bytes of physical pages: 1455.\n";
+        assert_eq!(cause_of(0xC000_0409, commit, nv), Some(PAGE_FILE));
+        for code in [1, 78, 0xE06D_7363] {
+            assert_eq!(cause_of(code, "host device: no usable D3D12 device (0x887E0003)", nv), Some(AGILITY), "{code}");
+        }
+        let setup = "host device: the D3D12 device was made, but creating the copy fence failed (x, HRESULT 0x8007000e)";
+        assert_eq!(cause_of(78, setup, nv), Some(DEVICE_SETUP));
+        assert_eq!(cause_of(0x887A_0007, "", nv), Some(DEVICE_LOST_NVIDIA));
+        assert_eq!(cause_of(101, "thread 'main' panicked at src/x.rs:1:1", nv), Some(PANIC));
+        assert_eq!(cause_of(0xC000_001D, "", nv), Some(INSTRUCTION));
+        for (says, cause) in [
+            ("C++ exception: hr 0x887a0005", DEVICE_LOST_NVIDIA),
+            ("C++ exception: std::bad_alloc", NO_MEMORY),
+            ("C++ exception: something else", CPP_ERROR),
+        ] {
+            assert_eq!(cause_of(0xE06D_7363, &fault(0xE06D_7363, "KERNELBASE.dll+0x1234", says), nv), Some(cause), "{says}");
+        }
+        let failed = "WARN dstorage: dstorage: request failed: zlib (archive record was all zeros on both reads) offset=1\n";
+        let stop = fault(0x8000_0003, "cmac-image-0123456789abcdef.dll+0x4da6315", "breakpoint");
+        assert_eq!(cause_of(0x8000_0003, &format!("{failed}{failed}{stop}"), nv), Some(ARCHIVE));
+        assert_eq!(cause_of(0x8000_0003, &format!("{failed}{stop}"), nv), Some(STOPPED));
+        // Every cause has words, and none sends the player to Extra settings.
+        for cause in [RIVATUNER, ARCHIVE, WEB_START, MISSING_FUNCTION, AGILITY, DEVICE_SETUP, NO_MEMORY, CPP_ERROR, INSTRUCTION] {
+            // (In the catalogs since the same day: each key has its English words.)
+            let (issue, fix) = (mudskipper_core::i18n::english(cause.issue).expect(cause.issue), mudskipper_core::i18n::english(cause.fix).expect(cause.fix));
+            assert!(issue.contains(' ') && fix.contains(' ') && !fix.contains("Extra"), "{issue} {fix}");
+        }
     }
 
     /// The newest crash log of the last two minutes, from either engine's

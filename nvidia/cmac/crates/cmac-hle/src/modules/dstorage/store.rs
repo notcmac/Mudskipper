@@ -1,8 +1,10 @@
 //! The decoded-result store: the bytes a BCPack request with a file source
 //! decoded to, kept across runs so that the same request again is a read
 //! of the store and a copy, with no inflate and no BCPack decode. Plain zlib
-//! requests of 16 KiB or more are kept as well, under their own 8 GiB cap
-//! (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487).
+//! requests of 16 KiB or more were kept as well, under their own 8 GiB cap
+//! (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487). Since
+//! 2026-12-22 those a former run stored are still served and no more are
+//! written ([`ZlibStore`]; vodka v0.9.0, fd610c0 and 8bb6d89, its #4993).
 //!
 //! An entry is keyed by what decides its bytes: the file as the title
 //! opened it (its path, size and modification time), the source offset and
@@ -38,7 +40,9 @@ use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
+use super::scratch::{RETAIN_CAP as SCRATCH_RETAIN_CAP, Scratch};
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
 /// `CMAC_DSTORAGE_CACHE_CHECK=1`, diagnostics builds: a hit is decoded
@@ -65,9 +69,9 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
-/// Plain zlib requests (no BCPack) are kept too, from this destination size
+/// Plain zlib requests (no BCPack) can be kept too, from this destination size
 /// up, under their own cap of [`DEFAULT_ZLIB_CAP_MB`] (`CMAC_DSTORAGE_ZLIB_CAP_MB`;
-/// `CMAC_DSTORAGE_STORE_ZLIB=0` keeps BCPack only). Smaller reads cost more
+/// which of them are served and written: [`ZlibStore`]). Smaller reads cost more
 /// to look up and read back than to inflate. From vodka 0.8.1
 /// (skuza-oss/vodka, GPL-3.0-or-later), 2475487 "persist plain-ZLIB
 /// dstorage store with 8 GiB cap".
@@ -79,8 +83,6 @@ const DEFAULT_ZLIB_CAP_MB: u64 = 8192;
 const KEEP_FREE: u64 = 10 << 30;
 /// Bytes stored between two looks at the drive's free space.
 const LOOK_EVERY: u64 = 256 << 20;
-/// Largest thread-local read/write scratch buffer retained between requests.
-const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
 const WRITE_MERGE_MAX: usize = 16 << 10;
 /// Records read per chunk when loading `index.bin` at startup (~64 KiB).
@@ -210,10 +212,54 @@ fn parse_zlib_cap_bytes(raw: Option<&str>) -> u64 {
         .saturating_mul(1 << 20)
 }
 
-/// Whether plain zlib requests are stored (`CMAC_DSTORAGE_STORE_ZLIB=0`: no).
-fn store_zlib_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("CMAC_DSTORAGE_STORE_ZLIB").map_or(true, |v| v.trim() != "0"))
+/// What the store does with plain zlib requests (`CMAC_DSTORAGE_STORE_ZLIB`).
+///
+/// They were written to the disk while the player drove, up to 8 GiB of them,
+/// to save the inflate of a block at its next use: vodka took that
+/// writing out of play in v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later, fd610c0
+/// and 8bb6d89, its #4993), for every PC. There the entries of earlier runs
+/// are no longer read either. Here they still are, unless told not to: they
+/// are on the player's disk already, a hit saves the inflate and costs no
+/// write (ours, 2026-12-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZlibStore {
+    /// `0`: neither served nor written.
+    Off,
+    /// The default: what a former run stored is served, nothing is written.
+    Read,
+    /// `1`: served and written, as before 2026-12-22.
+    Write,
+}
+
+impl ZlibStore {
+    fn by(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("0" | "off" | "false" | "no") => Self::Off,
+            Some("1" | "on" | "true" | "yes") => Self::Write,
+            _ => Self::Read,
+        }
+    }
+
+    /// Whether a plain zlib request is looked up, the store holding `held`
+    /// bytes of them: one that holds none is not asked.
+    fn serves(self, held: u64) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Read => held != 0,
+            Self::Write => true,
+        }
+    }
+
+    /// Whether an entry of this kind (`plain_zlib`, else BCPack) is written.
+    fn writes(self, plain_zlib: bool) -> bool {
+        !plain_zlib || self == Self::Write
+    }
+}
+
+/// `CMAC_DSTORAGE_STORE_ZLIB`, read once.
+fn zlib_store() -> ZlibStore {
+    static MODE: OnceLock<ZlibStore> = OnceLock::new();
+    *MODE.get_or_init(|| ZlibStore::by(std::env::var("CMAC_DSTORAGE_STORE_ZLIB").ok().as_deref()))
 }
 
 /// Disables further writes and drops any queued entries under `store.queue`'s
@@ -255,6 +301,12 @@ pub(crate) fn open(dir: PathBuf) {
     if STORE.set(store).is_err() {
         return;
     }
+    tracing::info!(
+        plain_zlib = ?zlib_store(),
+        yields_to_reads = super::policy().store_yield,
+        "dstorage store: plain zlib results (CMAC_DSTORAGE_STORE_ZLIB: 0 off, unset read only, 1 written too); \
+         writing waits while reads are under way (CMAC_DSTORAGE_STORE_YIELD)"
+    );
     STATE.store(LOADING, Release);
     let started = std::thread::Builder::new()
         .name("dstorage store".into())
@@ -664,6 +716,25 @@ fn take_batch(queue: &mut VecDeque<Entry>, batch: &mut Vec<Entry>) {
     }
 }
 
+/// Decoded bytes the writer lets wait for a quiet moment.
+const YIELD_BYTES: u64 = 32 << 20;
+/// The longest it lets them wait, and how often it looks.
+const YIELD_MOST: Duration = Duration::from_secs(1);
+const YIELD_LOOK: Duration = Duration::from_millis(5);
+
+/// Whether the writer waits on, `held` after it had something to write
+/// (`CMAC_DSTORAGE_STORE_YIELD`, on unless `0`; ours, 2026-12-22): while the
+/// title's reads are under way (`busy`), so that new streets stream in with
+/// the disk, the memory and the processor to themselves and what they
+/// decoded is written after them. Bounded both ways, so that nothing is
+/// refused that was stored before: a load, which decodes far more than
+/// [`YIELD_BYTES`], is written at full speed. Entries that still wait when
+/// the game is ended are not in the store, as before: they are decoded
+/// again the next time, and stored then.
+fn yields(busy: bool, waiting: u64, held: Duration) -> bool {
+    busy && waiting < YIELD_BYTES && held < YIELD_MOST
+}
+
 /// The writer: appends the queued entries not already stored in batches,
 /// data records first, then their index records, then makes them visible.
 /// Stops cleanly after any write error so late-enqueued entries do not
@@ -678,6 +749,7 @@ fn write(store: &Store, mut files: Files) {
     loop {
         {
             let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut held = !super::policy().store_yield;
             loop {
                 if !WRITING.load(Acquire) {
                     queue.clear();
@@ -685,6 +757,16 @@ fn write(store: &Store, mut files: Files) {
                 }
                 if queue.is_empty() {
                     queue = store.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                if !held {
+                    held = true;
+                    drop(queue);
+                    let began = Instant::now();
+                    while yields(super::reads_under_way(), PENDING.load(Relaxed), began.elapsed()) {
+                        std::thread::sleep(YIELD_LOOK);
+                    }
+                    queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
                 take_batch(&mut queue, &mut batch);
@@ -843,7 +925,7 @@ pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<
     let plain_zlib = !bcpack
         && request.options & ZLIB != 0
         && request.destination_size >= ZLIB_STORE_MIN_BYTES
-        && store_zlib_enabled();
+        && zlib_store().serves(ZLIB_BYTES.load(Relaxed));
     if !bcpack && !plain_zlib {
         return None;
     }
@@ -865,18 +947,15 @@ pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<
     })
 }
 
-/// Per-thread reader handle and reusable scratch buffer for cache hits.
+/// Per-thread reader handle for cache hits. (The buffer a hit is read into is
+/// the worker's one for archive reads too, [`Scratch`]; 2026-12-22.)
 struct Reader {
     open: Option<(PathBuf, std::fs::File)>,
-    scratch: Vec<u8>,
 }
 
 impl Reader {
     const fn new() -> Self {
-        Self {
-            open: None,
-            scratch: Vec::new(),
-        }
+        Self { open: None }
     }
 
     fn file_for(&mut self, path: &Path) -> Option<&std::fs::File> {
@@ -891,12 +970,6 @@ impl Reader {
         }
         self.open.as_ref().map(|(_, file)| file)
     }
-
-    fn return_scratch(&mut self, buf: Vec<u8>) {
-        if buf.capacity() <= SCRATCH_RETAIN_CAP && buf.capacity() > self.scratch.capacity() {
-            self.scratch = buf;
-        }
-    }
 }
 
 thread_local! {
@@ -906,32 +979,19 @@ thread_local! {
 /// A stored result read back: the thread-local scratch buffer returned on
 /// drop, and the slice of decoded bytes inside it.
 pub(crate) struct Stored {
-    record: Vec<u8>,
+    record: Scratch,
     start: usize,
-    end: usize,
 }
 
 impl Stored {
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.record[self.start..self.end]
-    }
-}
-
-impl Drop for Stored {
-    fn drop(&mut self) {
-        let buf = std::mem::take(&mut self.record);
-        if buf.capacity() <= SCRATCH_RETAIN_CAP && !buf.is_empty() {
-            let _ = READER.try_with(|cell| {
-                if let Ok(mut reader) = cell.try_borrow_mut() {
-                    reader.return_scratch(buf);
-                }
-            });
-        }
+        &self.record[self.start..]
     }
 }
 
 /// Why a stored result was not served: this thread has no handle on the
-/// data file, or the record did not check (dropped from the index).
+/// data file or no memory to read into, or the record did not check (dropped
+/// from the index).
 enum Unread {
     NoReader,
     Bad,
@@ -988,41 +1048,30 @@ impl Wanted<'_> {
     /// handle on the data file and reusable scratch buffer.
     fn read(&self, store: &Store, loc: Loc) -> Result<Stored, Unread> {
         let need = loc.record_len() as usize;
-        let (mut record, read) = READER.with(|cell| {
+        let record = READER.with(|cell| {
             let mut reader = cell.borrow_mut();
-            let mut record = std::mem::take(&mut reader.scratch);
-            let Some(file) = reader.file_for(&store.data) else {
-                reader.return_scratch(record);
-                return (Vec::new(), None);
-            };
-            if record.len() < need {
-                record.resize(need, 0);
-            }
-            let ok = read_all_at(file, &mut record[..need], loc.offset).is_ok();
-            (record, Some(ok))
-        });
-        let Some(read) = read else {
-            return Err(Unread::NoReader);
-        };
+            let file = reader.file_for(&store.data).ok_or(Unread::NoReader)?;
+            let mut record = Scratch::stored(need).map_err(|_| Unread::NoReader)?;
+            read_all_at(file, &mut record, loc.offset).map_err(|_| Unread::Bad)?;
+            Ok(record)
+        })?;
         let start = RECORD_HEAD + loc.path_len as usize;
-        let slice = &record[..need];
-        let ok = read
-            && slice[..4] == RECORD_MAGIC.to_le_bytes()
+        let slice = &record[..];
+        let ok = slice[..4] == RECORD_MAGIC.to_le_bytes()
             && slice[4..8] == loc.path_len.to_le_bytes()
             && slice[8..RECORD_HEAD] == self.key.0
             && slice[RECORD_HEAD..start] == *self.file.path.as_bytes()
             && zlib_rs::crc32::crc32(0, &slice[start..]) == loc.crc;
         if ok {
-            Ok(Stored { record, start, end: need })
+            Ok(Stored { record, start })
         } else {
-            READER.with(|cell| cell.borrow_mut().return_scratch(std::mem::take(&mut record)));
             Err(Unread::Bad)
         }
     }
 
     /// A copy of `bytes` for the writer, if its queue has room for them.
     pub(crate) fn keep(&self, bytes: &[u8]) -> Option<Kept> {
-        if !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED {
+        if !zlib_store().writes(self.key.plain_zlib()) || !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED {
             return None;
         }
         if if self.key.plain_zlib() { FULL_ZLIB.load(Relaxed) } else { FULL.load(Relaxed) } {
@@ -1272,6 +1321,40 @@ mod tests {
         assert_eq!(parse_zlib_cap_bytes(Some(" 16 ")), 16 << 20);
     }
 
+    /// vodka v0.9.0 (fd610c0, #4993): plain zlib results are not written to
+    /// the disk by default. Those a former run stored are still served.
+    #[test]
+    fn plain_zlib_is_read_but_not_written_unless_asked_for() {
+        for value in [None, Some(""), Some("read"), Some("2")] {
+            assert_eq!(ZlibStore::by(value), ZlibStore::Read, "{value:?}");
+        }
+        for value in ["0", " off ", "FALSE", "no"] {
+            assert_eq!(ZlibStore::by(Some(value)), ZlibStore::Off, "{value}");
+        }
+        for value in ["1", " ON", "true", "yes "] {
+            assert_eq!(ZlibStore::by(Some(value)), ZlibStore::Write, "{value}");
+        }
+        assert!(ZlibStore::Read.serves(1) && !ZlibStore::Read.serves(0));
+        assert!(ZlibStore::Write.serves(0) && !ZlibStore::Off.serves(1));
+        // BCPack results are written whatever the plain zlib ones are.
+        for mode in [ZlibStore::Off, ZlibStore::Read, ZlibStore::Write] {
+            assert!(mode.writes(false));
+            assert_eq!(mode.writes(true), mode == ZlibStore::Write);
+        }
+    }
+
+    /// The writer waits for the title's reads, but never so long that a load
+    /// fills its queue, nor for ever.
+    #[test]
+    fn the_writer_yields_to_reads_within_its_two_bounds() {
+        assert!(yields(true, 0, Duration::ZERO));
+        assert!(yields(true, YIELD_BYTES - 1, YIELD_MOST - YIELD_LOOK));
+        assert!(!yields(false, 0, Duration::ZERO));
+        assert!(!yields(true, YIELD_BYTES, Duration::ZERO));
+        assert!(!yields(true, 0, YIELD_MOST));
+        assert!(YIELD_BYTES < QUEUE_BYTES / 4);
+    }
+
     #[test]
     fn cap_parsing_saturates_without_overflow() {
         assert_eq!(parse_cap_bytes(None), DEFAULT_CAP_GB << 30);
@@ -1397,8 +1480,6 @@ mod tests {
         append_entry(&store, &mut files, &e_normal, &mut write_buf).expect("write normal");
         append_entry(&store, &mut files, &e_outlier, &mut write_buf).expect("write outlier");
 
-        READER.with(|c| c.borrow_mut().scratch.clear());
-        READER.with(|c| c.borrow_mut().scratch.shrink_to_fit());
 
         let w_normal = Wanted { key: e_normal.key, file: &file };
         let first_ptr = {
@@ -1417,13 +1498,11 @@ mod tests {
         {
             let s = w_outlier.get_from(&store).expect("outlier read");
             assert_eq!(s.bytes(), outlier.as_slice());
-            assert!(s.record.capacity() > SCRATCH_RETAIN_CAP);
+            assert!(s.record.len() > SCRATCH_RETAIN_CAP);
         }
-        let retained_cap = READER.with(|c| c.borrow().scratch.capacity());
-        assert!(
-            retained_cap <= SCRATCH_RETAIN_CAP,
-            "oversized buffer ({retained_cap}) must not be retained in TLS"
-        );
+        // An oversized record does not displace the normal buffer, which the
+        // next archive read of this worker takes as well.
+        assert_eq!(Scratch::stored(4096).unwrap().as_ptr() as usize, first_ptr);
     }
 
     #[test]

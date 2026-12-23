@@ -45,7 +45,10 @@ pub fn on() -> bool {
 /// `auto_res` does. `None`: off, or no usable size (said in the log).
 pub fn size(requested: Option<(u32, u32)>) -> Option<(u32, u32)> {
     if !on() {
-        return None;
+        // A size only these edits can make turns them on by itself (2026-12-22).
+        let any = crate::output_budget::needs_edits(requested)?;
+        println!("resolution     {}x{} is outside the game's own list: its picture, interface and pools are fitted to it", any.0, any.1);
+        return Some(any);
     }
     let chosen = choose(requested, monitor_size());
     match chosen {
@@ -108,6 +111,7 @@ fn options(res: (u32, u32), hud: Option<&str>, loading: Option<&str>, render_sca
         hud_scale,
         loading_fill: loading.is_some_and(|v| v.trim().eq_ignore_ascii_case("fill")),
         native_render: render_scale > 0.70,
+        hosted: false,
     }
 }
 
@@ -134,7 +138,7 @@ fn alloc_near(base: usize, size: usize, bytes: usize) -> Option<usize> {
 /// # Safety
 /// `base` is the mapped title image of `size` bytes, after every hook of
 /// the layer's; no title thread runs yet.
-pub unsafe fn apply(base: usize, size: usize, res: (u32, u32)) -> anyhow::Result<bool> {
+pub unsafe fn apply(base: usize, size: usize, res: (u32, u32), hash: &str, series_s: bool) -> anyhow::Result<bool> {
     // What `near` handed out, as (offset from the base, length): read too.
     let blocks: RefCell<Vec<(usize, usize)>> = RefCell::new(Vec::new());
     let read = |rva: usize, n: usize| -> Option<Vec<u8>> {
@@ -154,6 +158,10 @@ pub unsafe fn apply(base: usize, size: usize, res: (u32, u32)) -> anyhow::Result
         std::env::var("CMAC_ULTRAWIDE_LOADING").ok().as_deref(),
         cmac_gpu::dlss::scale_asked(),
     );
+    // A size that turned the edits on by itself: the heap, the page pool and the
+    // back buffer pool stay the layer's own where those hold it (vodka v0.9.0's
+    // `hosted`, 2026-12-22). The player's own ultrawide switch: as it was.
+    let o = Options { hosted: !on() && cmac_ultrawide::host_covers(&o), ..o };
     let plan = match cmac_ultrawide::plan(&o, &read, &mut near) {
         Ok(plan) => plan,
         Err(why @ (Refused::NothingAsked | Refused::NotThisBuild(_) | Refused::Differs(_))) => {
@@ -167,6 +175,10 @@ pub unsafe fn apply(base: usize, size: usize, res: (u32, u32)) -> anyhow::Result
         // these bytes, and `patch` compares them again before it writes.
         unsafe { cmac_loader::patch(base + at, old, new) }
             .map_err(|e| anyhow::anyhow!("ultrawide: the edit at title+{at:#x} was not written ({e}); the title is part edited and is not started"))?;
+    }
+    if o.hosted {
+        let ui = if plan.left_out.is_empty() { cmac_ultrawide::ui_size(&o).unwrap_or(res) } else { (3840, 2160) };
+        crate::output_budget::sized(hash, base, series_s, res, ui);
     }
     if plan.left_out.is_empty() {
         if let Some(ui) = cmac_ultrawide::ui_size(&o) {
@@ -253,7 +265,7 @@ mod tests {
         // Zeroes are no image of the title: refused, nothing written, no error.
         let image = vec![0u8; 0x1000];
         // SAFETY: `image` is live and readable for its length; nothing is written to it.
-        let done = unsafe { apply(image.as_ptr() as usize, image.len(), (3440, 1440)) };
+        let done = unsafe { apply(image.as_ptr() as usize, image.len(), (3440, 1440), "", false) };
         assert!(matches!(done, Ok(false)));
         assert!(image.iter().all(|&b| b == 0));
     }

@@ -54,6 +54,15 @@ impl SizeCache {
         self.entries.retain(|bound| Some(bound.frame) == keep_frame);
     }
 
+    // From vodka 5f2120c (skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22):
+    // Present can advance between binding and dispatch. Keep all sizes
+    // stamped with the newest fresh frame, never an older scene's sizes.
+    fn camera_cut(&mut self, now: u64, limit: u64) -> Option<u64> {
+        let newest = self.entries.iter().map(|b| b.frame).max().filter(|&frame| frame >= now.saturating_sub(limit));
+        self.reset(newest);
+        newest
+    }
+
     fn latest_for(&self, render: [u32; 2]) -> Option<Bound> {
         self.entries.iter().find(|b| b.size == render).cloned()
     }
@@ -67,6 +76,24 @@ static LATEST: Mutex<SizeCache> = Mutex::new(SizeCache { entries: Vec::new() });
 
 pub(super) fn reset(keep_frame: Option<u64>) {
     LATEST.lock().unwrap_or_else(|e| e.into_inner()).reset(keep_frame);
+}
+
+/// The dispatch's reset (a camera cut), `now` being the frame it is recorded
+/// in. From vodka 5f2120c (skuza-oss/vodka, GPL-3.0-or-later; 2026-12-22):
+/// unlike a target rebuild, a dispatch reset follows the current scene's
+/// bindings. Keep hit distance and camera data recorded with them or later.
+///
+/// Before it the cut kept only what was stamped with the dispatch's own frame.
+/// A present that fell between the G-buffer's binding and the dispatch then
+/// left nothing ("G-buffer ... not yet seen"), and DLSS SR drew that frame.
+pub(crate) fn camera_cut(now: u64) {
+    let kept = LATEST.lock().unwrap_or_else(|e| e.into_inner()).camera_cut(now, super::fresh_frames());
+    let stale = |frame: u64| kept.is_none_or(|first| frame < first);
+    let _ = super::HIT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| stale(*frame));
+    let _ = super::VIEW.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| stale(*frame));
+    super::water::forget(stale);
+    super::hit::forget(stale);
+    super::wet::forget(stale);
 }
 
 pub(crate) fn latest() -> Option<Bound> {
@@ -414,6 +441,24 @@ mod tests {
         assert!(cache.latest_for(main).is_none());
         assert_eq!(cache.latest_for(aux).unwrap().frame, 13);
         cache.reset(None);
+        assert!(cache.latest().is_none());
+    }
+
+    // vodka 5f2120c's test (GPL-3.0-or-later).
+    #[test]
+    fn cut_keeps_all_newest_sizes_across_present_but_never_extends_freshness() {
+        let mut cache = SizeCache::default();
+        assert_eq!(cache.camera_cut(10, 4), None);
+        for (frame, width) in [(11, 900), (12, 1920), (12, 1280)] {
+            cache.record(Bound { frame, slots: vec![frame as usize], size: [width, 720] });
+        }
+        // The dispatch is recorded a present after the bindings were.
+        assert_eq!(cache.camera_cut(13, 4), Some(12));
+        assert!(cache.latest_for([900, 720]).is_none());
+        assert_eq!(cache.latest_for([1920, 720]).unwrap().frame, 12);
+        assert_eq!(cache.latest_for([1280, 720]).unwrap().frame, 12);
+        assert_eq!(cache.camera_cut(16, 4), Some(12));
+        assert_eq!(cache.camera_cut(17, 4), None);
         assert!(cache.latest().is_none());
     }
 

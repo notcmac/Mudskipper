@@ -185,6 +185,106 @@ struct File {
     /// 2026-12-18. Its promoted form (`promoted/`, [`PromotedForm`]): read only with
     /// `CMAC_PROMOTE_REPLACED`. The same for both heap sizes (it reads no view by its slot).
     promoted: Option<std::sync::Arc<PromotedForm>>,
+    /// 2026-12-22. One of [`KEPT_ON_NVIDIA`]: its build that reads its user-data row at the row
+    /// plus the host's zero (`user-zero/`, [`ZERO_DIR`]), with that build's own `wide`.
+    zero: Option<Box<File>>,
+    /// 2026-12-22. One of [`WIDE_TILES`]: its build with the wider tile word (`wide-tiles/`), with
+    /// that build's own `wide`, `od` and `tiles`.
+    wide_tiles: Option<Box<File>>,
+    /// 2026-12-22. One of [`TRIANGLES`]: its build that asks the driver for a hit's triangle
+    /// (`native-triangles/`), for this exact heap size.
+    native: Option<Box<File>>,
+}
+
+/// 2026-12-22. The replacements that read the positions of a hit's triangle, each with a build that
+/// asks the NVIDIA driver for them in place of our copy (`crate::rt::native`; `apps/cmac/build.rs`
+/// makes it from the same source). All six run it or none.
+const TRIANGLES: [&str; 6] = [
+    "08e50a381bf0a55d",
+    "0fa0a1fcb90a8d21",
+    "381ef16494cc782d",
+    "41d9434155880e8a",
+    "6d7fe7745ab9c6d8",
+    "8e5d070d8d4793ea",
+];
+
+/// The folder of those builds, and in it the program of their self test.
+const TRIANGLES_DIR: &str = "native-triangles";
+const TRIANGLES_PROBE: &str = "0000000000000098.compute.dxil";
+static PROBE: OnceLock<Vec<u8>> = OnceLock::new();
+
+/// Whether compute program `hash` is one of [`TRIANGLES`].
+pub(crate) fn reads_triangles(hash: &str) -> bool {
+    TRIANGLES.contains(&hash)
+}
+
+/// The native build of `base`, if it takes the place of it as it is: the same resources, with the
+/// extension's slot in place of the pool and the instance arrays.
+fn native_of(base: &File) -> Option<&[u8]> {
+    let native = base.native.as_deref()?;
+    let copies = |b: &Binding| {
+        b.kind == 7 && b.space == ROOT_CBV_SPACE && u8::try_from(b.lower).is_ok_and(crate::rt::is_positions_slot)
+    };
+    let slot = |b: &Binding| {
+        matches!(b.kind, 8 | 9)
+            && (b.space, b.lower, b.upper) == (crate::rt::native::SPACE, crate::rt::native::REGISTER, crate::rt::native::REGISTER)
+    };
+    let rest = |file: &File, own: &dyn Fn(&Binding) -> bool| {
+        let mut rest: Vec<_> = file
+            .bindings
+            .iter()
+            .filter(|b| !own(b))
+            .map(|b| (b.kind, b.space, b.lower, b.upper, b.structure))
+            .collect();
+        rest.sort_unstable();
+        rest
+    };
+    (reads_positions(base)
+        && native.bindings.iter().filter(|b| slot(b)).count() == 1
+        && rest(base, &copies) == rest(native, &slot)
+        && !base.digest_set
+        && !native.digest_set
+        && native.native_16bit == base.native_16bit)
+        .then_some(native.bytes.as_slice())
+}
+
+/// The native build of [`TRIANGLES`] program `hash`, where the code it takes the place of is
+/// `current`.
+pub(crate) fn native_triangles_form(hash: &str, current: &[u8]) -> Option<&'static [u8]> {
+    let base = file(hash, "compute")?;
+    (base.bytes == current).then(|| native_of(base)).flatten()
+}
+
+/// The self test's program, where every one of the six has its native build for this run's heap; why
+/// not otherwise.
+pub(crate) fn native_triangles_probe() -> Result<&'static [u8], String> {
+    if !FOLDER.get().is_some_and(Result::is_ok) {
+        return Err("the shader replacements are not read".into());
+    }
+    for hash in TRIANGLES {
+        if file(hash, "compute").and_then(native_of).is_none() {
+            return Err(format!("the replacement {hash} is not used, or has no matching build in {TRIANGLES_DIR}"));
+        }
+    }
+    PROBE.get().map(Vec::as_slice).ok_or_else(|| format!("no self test program in {TRIANGLES_DIR}"))
+}
+
+/// Reads the native builds beside `file` and its own `wide`.
+fn attach_native(dir: &Path, hash: &str, stage: &str, file: &mut File, refused: &mut u64) {
+    if !crate::rt::native::asked() || stage != "compute" || !reads_triangles(hash) {
+        return;
+    }
+    let dir = dir.join(TRIANGLES_DIR);
+    let name = file.path.file_name().expect("loaded from the folder").to_owned();
+    file.native = load_variant(&dir.join(&name), file, "native triangles", refused).map(Box::new);
+    if let Some(wide) = file.wide.as_deref_mut() {
+        wide.native = load_variant(&dir.join("heap-2097152").join(&name), wide, "native triangles wide", refused).map(Box::new);
+    }
+    if PROBE.get().is_none()
+        && let Ok((_, probe)) = load(&dir.join(TRIANGLES_PROBE))
+    {
+        let _ = PROBE.set(probe.bytes);
+    }
 }
 
 // 2026-12-15: the two GI replacements have spare b0 lanes. The v0.7.5
@@ -481,6 +581,113 @@ fn settle_atlas(files: &HashMap<(ReplacementHash, &'static str), File>) {
     }
 }
 
+/// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), d43fc84, "Ported from
+/// @challi1337's #3916, adapted from fablinoo/kelvaroq (GPL-3.0-or-later)": the replacements that
+/// write (`b8f3f7979d6bbc50`) or read the lighting tiles' packed word. The title gives a tile's column
+/// eight bits, so from pixel 4,096 on the sun goes missing. The build compiles each of them a second time
+/// with nine (`apps/cmac/build.rs` `WIDE_TILES`); the layer takes those of all sixteen, with the rules
+/// of the 34 translated programs that share the buffer (`by_hash/wide_tile_rules.rs` of both
+/// translators), or none of either ([`settle_wide_tiles`]): never some of each.
+const WIDE_TILES: [&str; 16] = [
+    "1250dc0656b3c091",
+    "17829ac71aab4e8d",
+    "191ecaed66eea3b1",
+    "221925bf9ed4e06e",
+    "22f3f0f74693bff9",
+    "534b3645dd344ab2",
+    "693d1d787d4a22eb",
+    "7ec122fc9eedf367",
+    "813783478ebb80e6",
+    "a1b20bc47e3c9597",
+    "a41f0b553a07e79d",
+    "afeea48bbb9913ad",
+    "b8f3f7979d6bbc50",
+    "e8c962358d862e3f",
+    "fb515ca95d694c18",
+    "ffd9788ba9fec033",
+];
+
+/// The folder that holds the [`WIDE_TILES`] shaders' builds with the wider word.
+const WIDE_TILES_DIR: &str = "wide-tiles";
+
+/// What `CMAC_SHADER_TRANSLATOR` says for LARP More Better v0.8.1's translator.
+const LMB_TRANSLATOR: &str = "lmb081";
+
+/// Whether the wider tile word is asked for (`CMAC_WIDE_TILES`, on unless `0`/`off`/`none`) and can
+/// be had: not in a run whose programs LMB's translator makes ([`wide_tiles_wanted`]).
+fn wide_tiles_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = |name| std::env::var(name).ok();
+        // (2026-12-23, one engine for both makers: never beside the AMD builds, `take_amd_inlined`,
+        // which hold the title's own tile word. Three of the sixteen are among them, and a run has
+        // the wider word in all or in none.)
+        !amd_inlined() && wide_tiles_wanted(value("CMAC_WIDE_TILES").as_deref(), value("CMAC_SHADER_TRANSLATOR").as_deref())
+    })
+}
+
+/// [`wide_tiles_asked`] for the values of the two switches. LMB's translator always gives the column a
+/// ninth bit of its own, bit 30, and leaves the row where the title has it: with the sixteen shaders
+/// in this layout beside its 18 programs, every tile would be read wrong in every picture.
+fn wide_tiles_wanted(switch: Option<&str>, translator: Option<&str>) -> bool {
+    !switch.is_some_and(off_value) && !translator.is_some_and(|name| name.trim() == LMB_TRANSLATOR)
+}
+
+/// Whether `tiles`, a [`WIDE_TILES`] build, has every form that `own`, the program's own build, has:
+/// the other heap's, the `-Od` one and the one with the unsigned tile list, each with its own.
+fn as_many_forms(own: &File, tiles: &File) -> bool {
+    let one = |own: &Option<Box<File>>, tiles: &Option<Box<File>>| match (own, tiles) {
+        (None, _) => true,
+        (Some(own), Some(tiles)) => as_many_forms(own, tiles),
+        (Some(_), None) => false,
+    };
+    one(&own.wide, &tiles.wide) && one(&own.od, &tiles.od) && one(&own.tiles, &tiles.tiles)
+}
+
+/// Whether the folder read has the wider build of every [`WIDE_TILES`] shader, in every form.
+fn wide_tiles_complete(files: &HashMap<(ReplacementHash, &'static str), File>) -> bool {
+    WIDE_TILES.iter().all(|hash| {
+        let key = (ReplacementHash::parse(hash).expect("16 hex digits"), "compute");
+        files.get(&key).is_some_and(|file| file.wide_tiles.as_deref().is_some_and(|tiles| as_many_forms(file, tiles)))
+    })
+}
+
+/// Settles the lighting tiles' word for the run, once the folder is read and before any program is
+/// translated ([`WIDE_TILES`]). Without the folder the sixteen run as translated, in the title's
+/// word, and so do all others.
+fn settle_wide_tiles(files: Option<&HashMap<(ReplacementHash, &'static str), File>>) {
+    let (asked, complete) = (wide_tiles_asked(), files.is_some_and(wide_tiles_complete));
+    let on = asked && complete;
+    cmac_shader::emit::set_wide_tiles(on);
+    larp_shader::emit::set_wide_tiles(on);
+    if asked && !complete && files.is_some() {
+        tracing::warn!(
+            "shader replacements: no {WIDE_TILES_DIR} build of all sixteen lighting-tile shaders in the folder; a \
+             picture wider than 4096 pixels loses the sun past that column"
+        );
+    }
+    tracing::info!(on, "shader replacements: lighting tiles past pixel 4096 (CMAC_WIDE_TILES=0 for the title's word)");
+}
+
+/// `file`, or its build with the wider tile word where the run uses that ([`settle_wide_tiles`]).
+fn wide_tiles_variant(file: &File) -> &File {
+    match file.wide_tiles.as_deref() {
+        Some(tiles) if cmac_shader::emit::wide_tiles() => tiles,
+        _ => file,
+    }
+}
+
+/// 2026-12-22. From vodka v0.9.0 (skuza-oss/vodka, GPL-3.0-or-later), 599d6c4: whether each half of
+/// a console wave runs the body of three shadow mask programs for itself (`cmac-shader` and
+/// `larp-shader`, `by_hash/local_wave_body.rs`), on unless `CMAC_LOCAL_WAVE_BODY` is `0`. Said to
+/// both translators before any program is translated; the three have a key of their own for it.
+fn settle_local_wave_body() {
+    let on = !std::env::var("CMAC_LOCAL_WAVE_BODY").is_ok_and(|v| off_value(&v));
+    cmac_shader::emit::set_local_wave_body(on);
+    larp_shader::emit::set_local_wave_body(on);
+    tracing::info!(on, "translation: the shadow masks' body in half waves (CMAC_LOCAL_WAVE_BODY=0 for whole ones)");
+}
+
 /// `file`, or its build in the layer's layout of the shadow atlas where the run uses that
 /// ([`settle_atlas`]) and the file has one (2026-12-10).
 fn atlas_variant(file: &File) -> &File {
@@ -518,6 +725,15 @@ pub(crate) fn identity() -> [u8; 32] {
     if FOLDER.get().is_some() {
         hash.update(&[u8::from(cmac_shader::emit::shadow_atlas_packed())]);
     }
+    // 2026-12-22: three programs' translations are other ones with it (`settle_local_wave_body`),
+    // on a host of 32-lane waves; elsewhere, and without it, the identity is the one it was.
+    if FOLDER.get().is_some() && cmac_shader::emit::local_wave_body() && cmac_shader::emit::host_uses_wave32() {
+        hash.update(b"local-wave-body-v1");
+    }
+    // (and with the wider tile word, [`WIDE_TILES`]: the identity without it is the one it was)
+    if FOLDER.get().is_some() && cmac_shader::emit::wide_tiles() {
+        hash.update(b"wide-lighting-tiles-v1");
+    }
     // (and the cascade shadow program's tile list handle, 2026-12-10, [`TILES`])
     hash.update(&[u8::from(tiles_uint())]);
     // (the local-light march retired, vodka a3afc7a, 2026-12-12: only when asked, so the identity of a
@@ -525,10 +741,10 @@ pub(crate) fn identity() -> [u8; 32] {
     if local_light_march_retired() {
         hash.update(b"local-light-march-retired");
     }
-    // (2026-12-18: and the replacement retired with `CMAC_STALE_ROW_FIXES`, likewise only when
-    // asked.)
-    if literal_row_retired() {
-        hash.update(b"literal-row-replacement-retired");
+    // (2026-12-22: and the graphics replacements retired with `CMAC_STALE_ROW_FIXES`; without
+    // the retirement the identity is the one it was.)
+    if graphics_retired() {
+        hash.update(b"graphics-replacements-retired-v1");
     }
     // (2026-12-22: and larp-amd 4.7.4's seven left out, an AMD card's default: only then, so an
     // NVIDIA run's identity stays what it was.)
@@ -614,6 +830,26 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     .chain(["rev9-shadows", "rev9-shadows/heap-2097152"].into_iter().filter(|_| crate::rev9::shadows()))
     // 2026-12-18. The promoted forms and their declarations, only with `CMAC_PROMOTE_REPLACED`.
     .chain([PROMOTED_DIR].into_iter().filter(|_| promote_replaced()))
+    // 2026-12-22. The kept graphics replacements' builds with the host's zero ([`ZERO_DIR`]),
+    // which only a run that retires the others reads (`CMAC_STALE_ROW_FIXES`).
+    .chain([ZERO_DIR, "user-zero/heap-2097152"].into_iter().filter(|_| graphics_retired()))
+    // 2026-12-22. The lighting tiles' builds with the wider word, unless it is switched off.
+    .chain(
+        [
+            WIDE_TILES_DIR,
+            "wide-tiles/heap-2097152",
+            "wide-tiles/nvidia-od",
+            "wide-tiles/nvidia-od/heap-2097152",
+            "wide-tiles/tile-list-uint",
+            "wide-tiles/tile-list-uint/heap-2097152",
+            "wide-tiles/tile-list-uint/nvidia-od",
+            "wide-tiles/tile-list-uint/nvidia-od/heap-2097152",
+        ]
+        .into_iter()
+        .filter(|_| wide_tiles_asked()),
+    )
+    // 2026-12-22. The native triangles' builds, unless they are switched off.
+    .chain([TRIANGLES_DIR, "native-triangles/heap-2097152"].into_iter().filter(|_| crate::rt::native::asked()))
     // 2026-12-22. The AMD builds without out-of-line calls, only where they are read (an AMD
     // card, `CMAC_AMD_INLINED` not off): an NVIDIA run's identity stays what it was.
     .chain([AMD_INLINED_DIR, AMD_INLINED_WIDE_DIR].into_iter().filter(|_| amd_inlined()))
@@ -675,15 +911,21 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     if retired_for(hash, stage, local_light_march_retired()) {
         return None;
     }
-    // 2026-12-18. From vodka pull request #3920: the pixel replacement that reads user data
-    // at a row it names, retired only when `CMAC_STALE_ROW_FIXES` asks (see `LITERAL_ROW`).
-    if literal_row_retired_for(hash, stage, literal_row_retired()) {
+    // 2026-12-22. From vodka's `retired_shaders.rs`: the replacements
+    // of graphics programs that read user data at rows they name, which NVIDIA drivers can
+    // answer with an older draw's values (see `RETIRED`).
+    if graphics_retired_for(hash, stage, graphics_retired(), cmac_shader::emit::host_nvidia()) {
         return None;
     }
+    // 2026-12-22. The kept ones run on an NVIDIA host in their build with the host's zero
+    // ([`ZERO_DIR`]); a folder without that build has none for such a host.
+    let zero = zero_form_for(hash, stage, graphics_retired(), cmac_shader::emit::host_nvidia());
     let hash = ReplacementHash::parse(hash)?;
     // (the shadow atlas' seven: the build of the layout the run uses; the cascade shadow
     // program: its build with the unsigned tile list; 2026-12-10)
-    files().get(&(hash, stage)).map(atlas_variant).map(tiles_variant)
+    // (2026-12-22: and before them, the lighting tiles' sixteen: the build of the word the run uses)
+    let file = files().get(&(hash, stage)).map(wide_tiles_variant).map(atlas_variant).map(tiles_variant)?;
+    if zero { file.zero.as_deref() } else { Some(file) }
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 491d131, ff9ebc0, 7cc0980, 5ffa8f6 and efcd2ae: the
@@ -1016,51 +1258,247 @@ fn retired_for(hash: &str, stage: &str, retire: bool) -> bool {
     retire && stage == "compute" && hash.eq_ignore_ascii_case(LOCAL_LIGHT_MARCH)
 }
 
-/// 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) pull request #3920 (Franco Soto
-/// Alva; open when this was taken, head 48c7a1b): the hand-written replacement of this pixel
-/// program (`shaders/replace/c3f65a5eb6b8cbb3.pixel.hlsl`, the one that sorts items into the
-/// depth slices of a grid) reads the addresses of its two tables from user data at a row it
-/// names (`ud[2]`), which NVIDIA drivers can answer with stale values
-/// (`cmac_shader::emit::USER_ZERO`); the translation adds the host's zero to that row. vodka
-/// retires the replacement so the translation runs. Here that waits behind
-/// `CMAC_STALE_ROW_FIXES` (`cmac_shader::emit::stale_row_fixes_enabled`), off by default: it
-/// puts another program in a pipeline. The shader file stays.
-const LITERAL_ROW: &str = "c3f65a5eb6b8cbb3";
+/// 2026-12-22. From vodka (skuza-oss/vodka, GPL-3.0-or-later) `crates/larp-gpu/src/retired_shaders.rs`
+/// (2c10381): hand-written
+/// replacements of graphics programs that are not used any more. Each reads the addresses of its
+/// tables, and its material's place, from user data at rows it names (`ud[2]`, `ud[3]`). NVIDIA
+/// drivers can answer such a read with an older draw's values
+/// (`cmac_shader::emit::USER_ZERO`; LarpCity #2811), by vodka's notes more often the longer a
+/// session runs: the object's textures are then another object's or none, so whole props, faces
+/// and clothes are black, one flat colour or flashing, while the decals on them stay right. The
+/// translations add the host's zero to those rows.
+///
+/// vodka retired its thirteen for that (its issues #31, #63, #80, #109, #123). Eight of them came
+/// into this tree on 2026-12-20 with tequila's shaders (c11eb66) and shipped in 2.1.0 to 2.1.3.
+/// The four meshes at the end are vodka's retirement of 0.4.9 (vertex explosions on foliage).
+/// All stand here by name, as in vodka, so that a file left in a folder is not used either. The
+/// sources stay for `CMAC_STALE_ROW_FIXES=0`, which brings them back to compare.
+///
+/// (2026-12-22, later that day. c3f65a5eb6b8cbb3, which vodka's pull request #3920 by Franco
+/// Soto Alva retires (not merged on this day), is not in this list: vodka 0.8.1 and 0.9.0-rc.4
+/// still have its replacement and do not retire it, and this tree has run it since it has the
+/// engine (1.4.1), so that program's translation has not run by default here. Its replacement
+/// stays, and reads its row with the host's zero on an NVIDIA host: [`KEPT_ON_NVIDIA`].)
+const RETIRED: [(&str, &str); 17] = [
+    ("43e24028d4a1faef", "pixel"),
+    ("43fc2af1f70920f1", "pixel"),
+    ("456f02b52910aabc", "pixel"),
+    ("64ea0f3428db6a24", "pixel"),
+    ("6539386abadf88c7", "pixel"),
+    ("2d0cace65bc05bb2", "pixel"),
+    ("f841ad74ec6e7367", "mesh"),
+    ("5bd95fdec765c0d6", "mesh"),
+    ("e732a8b4bea4c0dd", "vertex"),
+    ("1d7b30217b395cd8", "vertex"),
+    ("23f70fe3863757dc", "vertex"),
+    ("25ebc92075b62822", "vertex"),
+    ("72c739b61097456d", "vertex"),
+    ("adc5c689b0552cc2", "mesh"),
+    ("89a622617919c92a", "mesh"),
+    ("a6a6702e5c2a8ba9", "mesh"),
+    ("b7a81f5b96f4ca93", "mesh"),
+];
 
-/// Whether `CMAC_STALE_ROW_FIXES` retires [`LITERAL_ROW`] (said once).
-fn literal_row_retired() -> bool {
+/// 2026-12-22. The graphics replacements an NVIDIA host does run: 7c649c422f6208e4, the final
+/// picture's one full-screen triangle, as vodka does (2c10381). It draws no object, its stage is
+/// drawn with a vertex program (the stale reads were seen in the pixel programs of mesh-shader
+/// pipelines), and it carries the colour table's guard against the purple outlines (larpcity/larp
+/// #1418), which the translation has not.
+///
+/// (2026-12-22, later that day.) And c3f65a5eb6b8cbb3, which sorts items into the depth slices of
+/// a grid: its replacement is what has run here since 1.4.1 (vodka 0.8.1 and 0.9.0-rc.4 have it
+/// too), its translation never by default. Both read their tables' row from user data at a row
+/// they name (`ud[2]`), so an NVIDIA host runs neither as it is. It takes the build of each that
+/// reads the row at 2 plus the host's zero ([`ZERO_DIR`], [`zero_form_for`]); where the folder
+/// has no such build, or the zero is not where that build reads it ([`ZERO_DWORD`]), the
+/// translation runs.
+const KEPT_ON_NVIDIA: [(&str, &str); 2] = [("7c649c422f6208e4", "pixel"), ("c3f65a5eb6b8cbb3", "pixel")];
+
+/// 2026-12-22. The folder that holds the [`KEPT_ON_NVIDIA`] shaders' builds with the host's zero
+/// in their row (`apps/cmac/build.rs` `USER_ZERO`, compiled with `CMAC_USER_ZERO`).
+const ZERO_DIR: &str = "user-zero";
+
+/// 2026-12-22. The user-data dword those builds add to their row as the host's zero: 10,
+/// `ud[2].z`, for both programs.
+///
+/// Why 10. A replacement's interface is its program's translation by this tree's translator,
+/// without promoted bindings (`pipeline`, `shader_cache::keeps_unpromoted`). There every read of
+/// user data goes through `user_at`, which on an NVIDIA host asks for the zero before a graphics
+/// stage's first read (`cmac_shader` `lower.rs`, `user_zero_wanted`), and `host_word` gives a new
+/// word the first free dword at or after the end of the console layout. Both layouts end with
+/// table A at dword 8 and table B at dword 9, and neither program asks for another word of that
+/// kind (a view's address or bias, the memory base, a structure view), so the zero is dword 10:
+/// what a play log of 2026-12-22 (RTX 5070 Ti) shows for both (`10:0/Other(266)/0`). The table
+/// words (`USER_TABLE_WORD`) take dwords below the layout's end and cannot move it.
+///
+/// A change to the translator could move it, and the build cannot know the dword: [`apply`]
+/// refuses the build where the translation's zero is anywhere else ([`zero_at`]).
+const ZERO_DWORD: u32 = 10;
+
+/// Whether program `hash` of `stage` runs in its build with the host's zero: one of
+/// [`KEPT_ON_NVIDIA`] on an NVIDIA host (`nvidia`) with `retire` (`CMAC_STALE_ROW_FIXES`).
+/// Without it, and on every other host, each runs in the build it ran before.
+fn zero_form_for(hash: &str, stage: &str, retire: bool, nvidia: bool) -> bool {
+    retire && nvidia && KEPT_ON_NVIDIA.iter().any(|(h, s)| *s == stage && h.eq_ignore_ascii_case(hash))
+}
+
+/// Whether the interface `data` has the host's zero (`cmac_shader::emit::USER_ZERO`) at
+/// user-data dword `dword`.
+fn zero_at(data: &[UserData], dword: u32) -> bool {
+    data.iter().any(|u| u.index == dword && u.root == RootType::Other(cmac_shader::emit::USER_ZERO))
+}
+
+/// Whether `CMAC_STALE_ROW_FIXES` (on by default) retires the graphics replacements (said once).
+fn graphics_retired() -> bool {
     static SAID: OnceLock<bool> = OnceLock::new();
     *SAID.get_or_init(|| {
         let on = cmac_shader::emit::stale_row_fixes_enabled();
         if on {
             tracing::info!(
-                hash = LITERAL_ROW,
-                "shader replacements: the pixel replacement that reads user data at a named row is retired, the \
-                 title's own program runs; the quad mask stage adds the host's zero on NVIDIA \
-                 (CMAC_STALE_ROW_FIXES, vodka pull request 3920)"
+                "shader replacements: those of the title's object programs are retired, its own programs run (they \
+                 read user data at named rows, which NVIDIA drivers can answer with an older draw's values; \
+                 CMAC_STALE_ROW_FIXES=0 brings them back)"
+            );
+        } else {
+            tracing::warn!(
+                "shader replacements: those of the title's object programs are in use (CMAC_STALE_ROW_FIXES=0): on \
+                 NVIDIA whole objects can be drawn black or flashing after long play"
             );
         }
         on
     })
 }
 
-/// Whether program `hash` of `stage` is the retired [`LITERAL_ROW`] with `retire` asked: its
-/// pixel program only, by the whole hash.
-fn literal_row_retired_for(hash: &str, stage: &str, retire: bool) -> bool {
-    retire && stage == "pixel" && hash.eq_ignore_ascii_case(LITERAL_ROW)
+/// Whether the replacement of program `hash` of `stage` is not used: with `retire`, the
+/// [`RETIRED`] ones on every host, and on an NVIDIA host (`nvidia`) every one of a graphics stage
+/// but [`KEPT_ON_NVIDIA`]. One written later reads user data at named rows as these do unless it
+/// adds the host's zero by hand, so none runs there by being in the folder alone.
+fn graphics_retired_for(hash: &str, stage: &str, retire: bool, nvidia: bool) -> bool {
+    let named = |list: &[(&str, &str)]| list.iter().any(|(h, s)| *s == stage && h.eq_ignore_ascii_case(hash));
+    retire && stage != "compute" && (named(&RETIRED) || (nvidia && !named(&KEPT_ON_NVIDIA)))
 }
 
-// 2026-12-18. `CMAC_STALE_ROW_FIXES` retires one replacement: that pixel program's, and only
-// when asked.
+// 2026-12-22. `CMAC_STALE_ROW_FIXES`, on by default, retires the graphics replacements: the named
+// ones on every host, on NVIDIA all but the kept ones, and no compute program's. The kept ones run
+// there in their build with the host's zero, and only there.
 #[cfg(test)]
 #[test]
-fn the_literal_row_replacement_is_retired_only_when_asked_and_only_that_pixel_program() {
-    assert!(literal_row_retired_for("c3f65a5eb6b8cbb3", "pixel", true));
-    assert!(literal_row_retired_for("C3F65A5EB6B8CBB3", "pixel", true));
-    assert!(!literal_row_retired_for("c3f65a5eb6b8cbb3", "pixel", false));
-    assert!(!literal_row_retired_for("c3f65a5eb6b8cbb3", "compute", true));
-    assert!(!literal_row_retired_for("c3f65a5eb6b8cbb", "pixel", true));
-    assert!(!literal_row_retired_for(LOCAL_LIGHT_MARCH, "pixel", true));
+fn the_graphics_replacements_are_retired_by_name_and_on_nvidia_all_but_the_kept_one() {
+    for (hash, stage) in RETIRED {
+        for nvidia in [false, true] {
+            assert!(graphics_retired_for(hash, stage, true, nvidia), "{hash}.{stage}");
+            assert!(graphics_retired_for(&hash.to_uppercase(), stage, true, nvidia), "{hash}.{stage}");
+            assert!(!graphics_retired_for(hash, stage, false, nvidia), "{hash}.{stage}: switched off");
+            assert!(!graphics_retired_for(hash, "compute", true, nvidia), "{hash}: a compute program's");
+        }
+    }
+    for (hash, stage) in KEPT_ON_NVIDIA {
+        assert!(!graphics_retired_for(hash, stage, true, true), "{hash}.{stage}");
+        assert!(!RETIRED.contains(&(hash, stage)), "{hash}.{stage}");
+        // Not as it is on an NVIDIA host: in its build with the host's zero, there alone.
+        assert!(zero_form_for(hash, stage, true, true), "{hash}.{stage}");
+        assert!(zero_form_for(&hash.to_uppercase(), stage, true, true), "{hash}.{stage}");
+        assert!(!zero_form_for(hash, stage, true, false), "{hash}.{stage}: another vendor's host");
+        assert!(!zero_form_for(hash, stage, false, true), "{hash}.{stage}: switched off");
+        assert!(!zero_form_for(hash, "compute", true, true), "{hash}: a compute program's");
+    }
+    // The one vodka's pull request #3920 retires stays, on every host.
+    for nvidia in [false, true] {
+        assert!(!graphics_retired_for("c3f65a5eb6b8cbb3", "pixel", true, nvidia));
+    }
+    // One nobody has named yet: not on NVIDIA, and it has no build with the host's zero.
+    assert!(graphics_retired_for("0123456789abcdef", "pixel", true, true));
+    assert!(!graphics_retired_for("0123456789abcdef", "pixel", true, false));
+    assert!(!zero_form_for("0123456789abcdef", "pixel", true, true));
+    assert!(!zero_form_for("43e24028d4a1faef", "pixel", true, true), "a retired one has none either");
+    assert!(!graphics_retired_for("43e24028d4a1fae", "pixel", true, false), "a part of a hash is not it");
+    assert!(!zero_form_for("7c649c422f6208e", "pixel", true, true), "a part of a hash is not it");
+}
+
+// 2026-12-22. A build with the host's zero in its row is used only where the translation has its
+// zero at the dword that build adds ([`ZERO_DWORD`]): `apply` refuses it anywhere else.
+#[cfg(test)]
+#[test]
+fn a_build_with_the_hosts_zero_needs_the_translations_zero_at_its_dword() {
+    let word = |index, root| UserData { index, slot: 0, root, dword: 0 };
+    let zero = RootType::Other(cmac_shader::emit::USER_ZERO);
+    // What both kept programs' translations ask for on an NVIDIA host (a play log of 2026-12-22).
+    let logged = [
+        UserData { index: 8, slot: 0, root: RootType::Table, dword: 0 },
+        UserData { index: 9, slot: 1, root: RootType::Table, dword: 0 },
+        word(10, zero),
+    ];
+    assert!(zero_at(&logged, ZERO_DWORD));
+    // No zero (another vendor's translation), the zero one dword on, another word at its dword.
+    assert!(!zero_at(&logged[..2], ZERO_DWORD));
+    assert!(!zero_at(&[logged[0], logged[1], word(11, zero)], ZERO_DWORD));
+    assert!(!zero_at(&[logged[0], logged[1], word(10, RootType::Other(USER_GROUP_BASE))], ZERO_DWORD));
+}
+
+// 2026-12-22. The direct tile vertex program is loaded past `entry`, so past the retirement: it is
+// left out on an NVIDIA host while the graphics replacements are retired, and nowhere else.
+#[cfg(test)]
+#[test]
+fn the_tile_vertex_program_is_left_out_on_nvidia_while_the_graphics_replacements_are_retired() {
+    assert!(tile_vertex_retired_for(true, true));
+    assert!(!tile_vertex_retired_for(true, false), "another vendor's host keeps it");
+    assert!(!tile_vertex_retired_for(false, true), "CMAC_STALE_ROW_FIXES=0 brings it back");
+    assert!(!tile_vertex_retired_for(false, false));
+    // Why: its source reads user data at rows it names.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/rev7-tiles.vertex.hlsl");
+    let source = std::fs::read_to_string(source).expect("the tile vertex program's source");
+    assert!(source.contains("= ud[2];"), "it names no row any more: an NVIDIA host can have it back");
+}
+
+// 2026-12-22. No graphics replacement of the source folder but the kept ones runs on an NVIDIA
+// host: a shader added there later cannot bring the fault back unseen. And each kept one has the
+// build such a host takes, with the host's zero in the row of its one read of user data.
+#[cfg(test)]
+#[test]
+fn no_graphics_replacement_of_the_source_folder_but_the_kept_one_runs_on_an_nvidia_host() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let mut used = Vec::new();
+    let mut seen = 0;
+    for file in std::fs::read_dir(&dir).expect("the replacements' sources").flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let Some((hash, stage)) = name.strip_suffix(".hlsl").and_then(|n| n.split_once('.')) else { continue };
+        if stage == "compute" || !STAGES.iter().any(|(s, _)| *s == stage) {
+            continue;
+        }
+        seen += 1;
+        if !graphics_retired_for(hash, stage, true, true) {
+            used.push(name);
+        }
+    }
+    assert!(seen >= 10, "the folder was read ({seen} found)");
+    used.sort();
+    assert_eq!(used, ["7c649c422f6208e4.pixel.hlsl", "c3f65a5eb6b8cbb3.pixel.hlsl"]);
+    // The build with `CMAC_USER_ZERO` (`apps/cmac/build.rs`): the row at 2 plus `ud[2].z`, the
+    // dword `apply` wants the translation's zero at. No read of user data outside that choice.
+    let zero = format!("ud[{}].{}", ZERO_DWORD / 4, ["x", "y", "z", "w"][ZERO_DWORD as usize % 4]);
+    for name in &used {
+        let source = std::fs::read_to_string(dir.join(name)).expect("a kept replacement's source");
+        let code: Vec<&str> =
+            source.lines().map(|l| l.split("//").next().unwrap_or("").trim()).filter(|l| !l.is_empty()).collect();
+        let at = code
+            .iter()
+            .position(|l| *l == "#ifdef CMAC_USER_ZERO")
+            .unwrap_or_else(|| panic!("{name}: no build with the host's zero"));
+        assert!(code[at + 1].ends_with(&format!(" = ud[2u + {zero}];")), "{name}: {}", code[at + 1]);
+        assert_eq!(code[at + 2], "#else", "{name}");
+        assert!(code[at + 3].ends_with(" = ud[2];"), "{name}: {}", code[at + 3]);
+        assert_eq!(code[at + 4], "#endif", "{name}");
+        // The declaration and the two forms of the one read.
+        assert_eq!(code.iter().filter(|l| l.contains("ud[")).count(), 3, "{name}");
+    }
+    // And the build compiles that build of each kept one, and of no other (`USER_ZERO` there).
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cmac/build.rs");
+    let script = std::fs::read_to_string(script).expect("the build script");
+    let list = script.split("const USER_ZERO:").nth(1).and_then(|rest| rest.split("];").next()).expect("its list");
+    for (hash, stage) in KEPT_ON_NVIDIA {
+        assert!(list.contains(&format!("\"{hash}.{stage}\"")), "{hash}.{stage}: no build with the host's zero");
+    }
+    assert_eq!(list.matches('"').count(), 2 * KEPT_ON_NVIDIA.len(), "a build for one that is not kept");
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -1081,6 +1519,7 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 pub fn open() -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
+            settle_local_wave_body();
             if switched_off() {
                 tracing::info!(
                     "shader replacements: off (CMAC_SHADER_REPLACE=0), every shader is the translation's"
@@ -1088,6 +1527,7 @@ pub fn open() -> Result<(), String> {
                 // (the seven shadow-atlas programs then run as translated, in the console's
                 // layout: the translated writers keep it too, 2026-12-10)
                 cmac_shader::emit::set_shadow_atlas_packed(false);
+                settle_wide_tiles(None);
                 return Ok(HashMap::new());
             }
             let read = folder().and_then(|dir| {
@@ -1100,6 +1540,7 @@ pub fn open() -> Result<(), String> {
                 Ok(files) => settle_atlas(files),
                 Err(_) => cmac_shader::emit::set_shadow_atlas_packed(false),
             }
+            settle_wide_tiles(read.as_ref().ok());
             read
         })
         .as_ref()
@@ -1144,8 +1585,25 @@ pub(crate) fn tile_vertex() -> Option<&'static [u8]> {
     static TILE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     TILE.get_or_init(|| {
         if switched_off() { return None; }
+        // 2026-12-22. It reads its row from user data at a row it names (`ud[2]`, `ud[0]`), and
+        // is loaded here, past `entry` and its retirement: not on an NVIDIA host while the
+        // graphics replacements are retired (`RETIRED` says why). The draws keep the original
+        // geometry stage, as where the file is missing.
+        if tile_vertex_retired_for(graphics_retired(), cmac_shader::emit::host_nvidia()) {
+            tracing::info!(
+                "shader replacements: the direct tile vertex program is not used on NVIDIA (it reads user data at \
+                 named rows; CMAC_STALE_ROW_FIXES=0 brings it back)"
+            );
+            return None;
+        }
         read_tiles(&folder().ok()?, cmac_shader::emit::view_heap_limit(), crate::rev8::tiles())
     }).as_deref()
+}
+
+/// 2026-12-22. Whether the direct tile vertex program is left out: on an NVIDIA host (`nvidia`)
+/// while the graphics replacements are retired (`retire`, `CMAC_STALE_ROW_FIXES`).
+fn tile_vertex_retired_for(retire: bool, nvidia: bool) -> bool {
+    retire && nvidia
 }
 
 /// 2026-12-15: use the same validated file selection in the device checks.
@@ -1345,6 +1803,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         }
     }
     attach_variants(dir, &mut files, &mut refused);
+    attach_wide_tiles(dir, &mut files, &mut refused);
     // 2026-12-22. On an AMD card, the builds without out-of-line calls ([`AMD_INLINED_DIR`]).
     take_amd_inlined(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
@@ -1396,9 +1855,37 @@ fn compact(
         .collect()
 }
 
+/// 2026-12-22. The [`WIDE_TILES`] shaders' builds with the wider word: `wide-tiles/` is laid out as
+/// the folder itself, so each gets its forms for the other heap and drivers as an own build does.
+fn attach_wide_tiles(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !wide_tiles_asked() {
+        return;
+    }
+    let dir = dir.join(WIDE_TILES_DIR);
+    let mut builds = HashMap::new();
+    for ((hash, stage), file) in files.iter().filter(|((hash, _), _)| WIDE_TILES.contains(&hash.as_str())) {
+        let name = file.path.file_name().expect("loaded from the folder");
+        if let Some(build) = load_variant(&dir.join(name), file, "wide-tiles", refused) {
+            builds.insert((hash.clone(), *stage), build);
+        }
+    }
+    attach_forms(&dir, &mut builds, refused);
+    for (key, build) in builds {
+        files.get_mut(&key).expect("its own build").wide_tiles = Some(Box::new(build));
+    }
+}
+
 /// A variant inherits the portable file's interface and structure views.
 /// Only installed replacements qualify, so removing one also removes its variant.
 fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    let promoted_loaded = attach_forms(dir, files, refused);
+    if promote_replaced() {
+        say_promoted(dir, promoted_loaded);
+    }
+}
+
+/// The work of [`attach_variants`]; how many promoted forms there were.
+fn attach_forms(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) -> usize {
     let mut promoted_loaded = 0;
     for ((hash, stage), file) in files {
         let fname = file
@@ -1407,6 +1894,8 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             .expect("loaded from the folder")
             .to_owned();
         file.wide = load_variant(&dir.join("heap-2097152").join(&fname), file, "wide", refused).map(Box::new);
+        // (2026-12-22: the native triangles' builds, for both heap sizes.)
+        attach_native(dir, hash, stage, file, refused);
         // 2026-12-15: load only known compute variants, paired with the
         // ordinary file for the same heap. Never cross the two heap sizes.
         if crate::rev7::gi() && Gi::enabled(hash, stage).is_some() {
@@ -1478,6 +1967,25 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
                 );
             }
         }
+        // 2026-12-22. The kept graphics replacements' builds that read their row with the host's
+        // zero ([`KEPT_ON_NVIDIA`], [`ZERO_DIR`]): the build has them for no other program.
+        if let Some(mut zero) = load_variant(&dir.join(ZERO_DIR).join(&fname), file, "user-zero", refused) {
+            zero.wide =
+                load_variant(&dir.join(ZERO_DIR).join("heap-2097152").join(&fname), file, "user-zero wide", refused)
+                    .map(Box::new);
+            file.zero = Some(Box::new(zero));
+        }
+        // Said here, once: an NVIDIA host would run the program's translation and nothing else
+        // would show why (the final picture's then has no guard against the purple outlines).
+        if zero_form_for(hash, stage, graphics_retired(), true)
+            && file.zero.as_deref().is_none_or(|zero| file.wide.is_some() && zero.wide.is_none())
+        {
+            tracing::warn!(
+                file = %file.path.display(),
+                "shader replacement has no {ZERO_DIR} build beside it for every heap size: on an NVIDIA host the \
+                 program's translation is used where that build is missing"
+            );
+        }
         // 2026-12-18. The promoted form of a compute replacement, with its declaration, only
         // with `CMAC_PROMOTE_REPLACED` (one form for both heap sizes).
         if promote_replaced() && *stage == "compute" {
@@ -1500,9 +2008,7 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             file.counted = Some(Box::new(counted));
         }
     }
-    if promote_replaced() {
-        say_promoted(dir, promoted_loaded);
-    }
+    promoted_loaded
 }
 
 /// 2026-12-18. What `promoted/` in `dir` declares: the names (`<hash>.<stage>`) of its
@@ -1770,6 +2276,9 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         tiles: None,
         counted: None,
         promoted: None,
+        zero: None,
+        wide_tiles: None,
+        native: None,
     };
     Ok(((hash, stage), file))
 }
@@ -2639,6 +3148,23 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     } else {
         o3_variant?
     };
+    // 2026-12-22. A build with the host's zero in its row ([`ZERO_DIR`]) adds user-data dword
+    // [`ZERO_DWORD`]: the translation must have its zero there, or the build would add another
+    // word, or none, to the row it reads.
+    if zero_form_for(hash, stage, graphics_retired(), cmac_shader::emit::host_nvidia())
+        && !zero_at(&host.user_data, ZERO_DWORD)
+    {
+        REFUSED.fetch_add(1, Relaxed);
+        tracing::warn!(
+            hash,
+            stage,
+            file = %file.path.display(),
+            "shader replacement refused: it adds user-data dword {ZERO_DWORD} to its row as the host's zero, and the \
+             translation has its zero elsewhere or none (it declares: {}); the translation is used",
+            interface(host)
+        );
+        return None;
+    }
     if let Some(why) = device_refusal(file.native_16bit, crate::host::native_16bit_ops()) {
         REFUSED.fetch_add(1, Relaxed);
         tracing::warn!(
@@ -3078,6 +3604,9 @@ mod tests {
             }),
             tiles: None,
             counted: None,
+            zero: None,
+            wide_tiles: None,
+            native: None,
         };
         fn bare() -> File {
             File {
@@ -3096,6 +3625,9 @@ mod tests {
                 atlas: None,
                 tiles: None,
                 counted: None,
+                zero: None,
+                wide_tiles: None,
+                native: None,
             }
         }
         let set = |each: &dyn Fn(usize) -> Option<File>| {
@@ -3118,6 +3650,106 @@ mod tests {
         assert!(!atlas_complete(&set(&|n| (n != 3).then(|| file(true, Some(true))))));
         assert!(!atlas_complete(&set(&|n| Some(file(true, (n != 5).then_some(true))))));
         assert!(!atlas_complete(&set(&|n| Some(file(true, Some(n != 0))))));
+    }
+
+    /// The wider tile word (2026-12-22): on as vodka 0.9.0 has it, off by its switch, and never beside
+    /// LARP More Better's translator, whose word has the ninth bit elsewhere.
+    #[test]
+    fn the_wider_tile_word_is_never_beside_lmbs_translator() {
+        use super::wide_tiles_wanted;
+        for translator in [None, Some("vodka077"), Some("cmac"), Some("")] {
+            assert!(wide_tiles_wanted(None, translator), "{translator:?}");
+            assert!(wide_tiles_wanted(Some("1"), translator), "{translator:?}");
+            for off in ["0", "off", "NONE", " 0 "] {
+                assert!(!wide_tiles_wanted(Some(off), translator), "{off:?} {translator:?}");
+            }
+        }
+        for lmb in ["lmb081", " lmb081 "] {
+            for switch in [None, Some("1"), Some("0")] {
+                assert!(!wide_tiles_wanted(switch, Some(lmb)), "{switch:?} {lmb:?}");
+            }
+        }
+    }
+
+    /// The lighting tiles' sixteen (2026-12-22): the wider word is taken only when the folder has that
+    /// build of every one of them, in every form the shader's own build has.
+    #[test]
+    fn the_wider_tile_word_needs_its_build_of_all_sixteen_in_every_form() {
+        use super::{File, ReplacementHash, WIDE_TILES, wide_tiles_complete};
+        // Which forms a build has: the other heap's, the `-Od` one (with the other heap's), and the
+        // unsigned tile list's (with all of those).
+        fn build(wide: bool, od: bool, tiles: bool) -> File {
+            File {
+                path: std::path::PathBuf::new(),
+                bytes: Vec::new(),
+                digest_set: false,
+                bindings: Vec::new(),
+                native_16bit: false,
+                views: Vec::new(),
+                heap: false,
+                interface: None,
+                wide: wide.then(|| Box::new(build(false, false, false))),
+                gi: None,
+                promoted: None,
+                od: od.then(|| Box::new(build(wide, false, false))),
+                atlas: None,
+                tiles: tiles.then(|| Box::new(build(wide, od, false))),
+                counted: None,
+                zero: None,
+                wide_tiles: None,
+                native: None,
+            }
+        }
+        let set = |each: &dyn Fn(usize) -> Option<File>| {
+            let mut files = std::collections::HashMap::new();
+            for (n, hash) in WIDE_TILES.iter().enumerate() {
+                if let Some(f) = each(n) {
+                    files.insert((ReplacementHash::parse(hash).unwrap(), "compute"), f);
+                }
+            }
+            files
+        };
+        let with = |own: File, tiles: Option<File>| Some(File { wide_tiles: tiles.map(Box::new), ..own });
+        let full = || build(true, true, true);
+        let bare = || build(false, false, false);
+        assert!(wide_tiles_complete(&set(&|_| with(full(), Some(full())))));
+        assert!(wide_tiles_complete(&set(&|_| with(bare(), Some(bare())))));
+        // An older set, an empty folder, one shader or one build missing.
+        assert!(!wide_tiles_complete(&set(&|_| with(full(), None))));
+        assert!(!wide_tiles_complete(&set(&|_| None)));
+        for one in 0..WIDE_TILES.len() {
+            assert!(!wide_tiles_complete(&set(&|n| if n == one { None } else { with(full(), Some(full())) })));
+            assert!(!wide_tiles_complete(&set(&|n| with(full(), (n != one).then(full)))));
+        }
+        // One form missing.
+        for (wide, od, tiles) in [(false, true, true), (true, false, true), (true, true, false)] {
+            assert!(!wide_tiles_complete(&set(&|_| with(full(), Some(build(wide, od, tiles))))), "{wide} {od} {tiles}");
+        }
+        // And the build compiles exactly these sixteen a second time (`WIDE_TILES` there).
+        let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("the engine's folder");
+        let script = std::fs::read_to_string(engine.join("apps/cmac/build.rs")).expect("the build script");
+        let list = script.split("const WIDE_TILES:").nth(1).and_then(|rest| rest.split("];").next()).expect("its list");
+        for hash in WIDE_TILES {
+            assert!(list.contains(&format!("{hash}.compute")), "{hash}");
+        }
+        assert_eq!(list.matches(".compute").count(), WIDE_TILES.len());
+    }
+
+    /// The folder the build wrote (2026-12-22): it has the sixteen a second time in every form, and
+    /// none of those builds is the same code as the shader's own.
+    #[test]
+    #[ignore = "requires the app build's compiled replacements"]
+    fn the_built_folder_has_the_wider_tile_word_of_all_sixteen() {
+        use super::{ReplacementHash, WIDE_TILES, compact, read, wide_tiles_complete};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+        let files = compact(read(&dir).expect("the built folder"));
+        assert!(wide_tiles_complete(&files));
+        for hash in WIDE_TILES {
+            let own = &files[&(ReplacementHash::parse(hash).unwrap(), "compute")];
+            let tiles = own.wide_tiles.as_deref().expect("its build with the wider word");
+            assert_ne!(own.bytes, tiles.bytes, "{hash}");
+            assert_eq!(own.bindings, tiles.bindings, "{hash}");
+        }
     }
 
     /// vodka's own compute replacements (2026-12-10): on an NVIDIA host unless `CMAC_NATIVE_REPLACE`

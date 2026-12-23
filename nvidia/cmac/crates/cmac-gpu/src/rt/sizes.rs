@@ -126,10 +126,15 @@ pub(super) fn report() {
     let misses = MISSES.swap(0, Ordering::Relaxed);
     let bypassed = BYPASSES.swap(0, Ordering::Relaxed);
     if hits + misses + bypassed > 0 {
+        // (2026-12-22: with the run's totals of `super::opt`'s memo behind it.)
+        let [memo_answered, memo_asked, memo_evicted] = super::opt::memo_counts();
         tracing::info!(
             hits,
             misses,
             bypassed,
+            memo_answered,
+            memo_asked,
+            memo_evicted,
             "Rev 6 RT size queries for short descriptions"
         );
     }
@@ -167,6 +172,10 @@ fn lookup(shape: Shape, miss: impl FnOnce() -> Info) -> Info {
 }
 
 fn uncached(device: &ID3D12Device5, inputs: &Inputs) -> Info {
+    // (2026-12-22: a bottom level that is built through NVAPI is sized through it, `super::native`.)
+    if let Some(info) = super::native::prebuild(device, inputs) {
+        return info;
+    }
     let mut info = Info::default();
     // SAFETY: the array lives for this call and no GPU address is read.
     unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
@@ -174,7 +183,10 @@ fn uncached(device: &ID3D12Device5, inputs: &Inputs) -> Info {
 }
 
 pub(super) fn query(device: &ID3D12Device5, inputs: &Inputs, descs: &[Geometry]) -> Info {
-    let miss = || uncached(device, inputs);
+    // 2026-12-22 (`CMAC_OPT_RT_PREBUILD_MEMO`, LARP More Better v0.8.1 `host_prebuild`): the
+    // driver is asked through `super::opt`'s memo of sizes by shape. Without the trial below
+    // that is the whole of it; with the switch off the driver is asked every time, as before.
+    let miss = || super::opt::sizes(inputs, descs, || uncached(device, inputs));
     if !crate::rev5::sizes() {
         return miss();
     }

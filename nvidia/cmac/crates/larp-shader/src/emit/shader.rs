@@ -28,6 +28,65 @@ pub const PROMOTED_TABLE_SRV_SPACE: u32 = 2;
 /// for static table-bound constant buffers promoted to native root CBVs
 /// (`LARP_PROMOTE_CBVS`).
 pub const PROMOTED_CBV_BASE: u8 = 128;
+// 2026-12-22. The window of a root CBV and the test for a promoted one read past any bound,
+// for the layer's guard (`cmac-gpu`'s `shader_cache`, `CMAC_PROMOTED_CBV_BOUNDS`). The one
+// change to this crate since v0.7.7: no translation changes by it, the digest of its sources
+// does. From tequila (recompdev/tequila, GPL-3.0) a777eb6d4.
+/// The bytes a root CBV's handle is declared with ([`Shader::root_cbv_handle`]):
+/// the most one D3D12 constant buffer view spans. A root CBV has no size of
+/// its own; only this window bounds what the card reads through it.
+pub const ROOT_CBV_BYTES: u32 = 0x1_0000;
+
+/// A promoted root CBV ([`super::HostShader::promoted_cbvs`]) that the program
+/// reads where no binding of it is bounded
+/// ([`super::HostShader::unbounded_promoted_cbv`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnboundedRootCbv {
+    /// Its register, `b<b_reg>` in [`ROOT_CBV_SPACE`].
+    pub b_reg: u8,
+    /// The table's root parameter and the view's entry in it.
+    pub slot: u8,
+    pub entry: u32,
+    /// The end of its bytes read at offsets fixed in the code.
+    pub end: u32,
+    /// Its reads at offsets the code computes.
+    pub computed: u32,
+}
+
+impl super::HostShader {
+    /// The first promoted root CBV whose reads its root view cannot bound:
+    /// one read at an offset the code computes (a constant array indexed by
+    /// a uniform `s_buffer_load` offset or per lane by `buffer_load`), or at
+    /// a fixed offset past [`ROOT_CBV_BYTES`].
+    ///
+    /// The console range-checks every read against the view's size and reads
+    /// zero past it; unpromoted, the table path reads the view through a raw
+    /// view of its room, which D3D12 bounds to zero past it too. A root
+    /// descriptor carries no size and D3D12 never checks it: the host binds
+    /// the title's bytes where they lie, or a copy of the view's bytes in the
+    /// list's upload memory, so such a read returns whatever lies next to
+    /// them, typically the constants of the frame's other draws, which move
+    /// from frame to frame.
+    pub fn unbounded_promoted_cbv(&self) -> Option<UnboundedRootCbv> {
+        Self::unbounded_cbv_of(&self.promoted_cbvs, &self.constant_reads)
+    }
+
+    /// [`Self::unbounded_promoted_cbv`] of a record's promoted CBVs and
+    /// constant reads alone: the layer keeps both in a record of its own.
+    pub fn unbounded_cbv_of(
+        promoted_cbvs: &[(u8, u8, u32)],
+        constant_reads: &[(u8, u32, u32, u32)],
+    ) -> Option<UnboundedRootCbv> {
+        promoted_cbvs.iter().find_map(|&(b_reg, slot, entry)| {
+            // `constant_reads` names a view by its dword in the table: eight
+            // a 32-byte entry (`lower::Lower::promoted_cbv_reg`).
+            let dword = entry.checked_mul(8)?;
+            let &(_, _, end, computed) = constant_reads.iter().find(|r| (r.0, r.1) == (slot, dword))?;
+            (computed > 0 || end > ROOT_CBV_BYTES).then_some(UnboundedRootCbv { b_reg, slot, entry, end, computed })
+        })
+    }
+}
+
 /// First shader register (`t<PROMOTED_SRV_BASE>` in [`ROOT_CBV_SPACE`]) used
 /// for static read-only raw/structured table buffer SRVs promoted to native
 /// root SRVs (`LARP_PROMOTE_SRVS`).
@@ -671,7 +730,7 @@ impl Shader {
             217,
             &[bind, r, f],
         );
-        let h = self.annotate(block, h, 13, 65536);
+        let h = self.annotate(block, h, 13, ROOT_CBV_BYTES);
         self.root_cbvs.push((slot, h));
         h
     }
@@ -1205,6 +1264,8 @@ impl Shader {
                             (6, _) => "class.Texture1DArray<vector<float, 4> >",
                             (7, 5) => "class.Texture2DArray<vector<uint, 4> >",
                             (7, _) => "class.Texture2DArray<vector<float, 4> >",
+                            (9, 5) => "class.TextureCubeArray<vector<uint, 4> >",
+                            (9, _) => "class.TextureCubeArray<vector<float, 4> >",
                             (10, 5) => "class.Buffer<vector<uint, 4> >",
                             _ => "class.Buffer<vector<float, 4> >",
                         };
@@ -1890,5 +1951,183 @@ mod tests {
         for kind in [14u8, 17, 18, 19, 20] {
             assert!(!check(true, false, |_, _| {}, Some(kind)), "kind {kind} must reject EARLY_DEPTH");
         }
+    }
+}
+
+// 2026-12-22. From tequila (recompdev/tequila, GPL-3.0) a777eb6d4, its tests of the same name.
+#[cfg(test)]
+mod unbounded_cbv_tests {
+    use super::{ROOT_CBV_BYTES, UnboundedRootCbv};
+    use crate::emit::HostShader;
+    use crate::native::{
+        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
+    };
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+    /// `s_buffer_load` with no offset register.
+    const NULL: u8 = 125;
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_lshl_b32(sdst: u8, src0: u8, shift_inline: u8) -> u32 {
+        0x8000_0000 | 0x1E << 23 | (sdst as u32) << 16 | ((128 + shift_inline) as u32) << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1), 125 << 25]
+    }
+
+    const fn s_buffer_load_dword(dst: u8, srsrc: u8, soffset: u8, offset: u32) -> [u32; 2] {
+        [0x3D << 26 | 0x08 << 18 | (dst as u32) << 6 | (srsrc as u32 >> 1), (soffset as u32) << 25 | (offset & 0x1F_FFFF)]
+    }
+
+    const fn v_mov_b32(vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | 0x001 << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn buffer_store_dword(vdata: u8, srsrc: u8) -> [u32; 2] {
+        [0x38 << 26 | 0x1C << 18, 0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8]
+    }
+
+    /// A compute program that reads one dword of the constant view at entry 0
+    /// of the table in root parameter 2 (user data `s6`) and stores it through
+    /// the UAV table in root parameter 1 (`s4`): at byte `offset`, or with
+    /// `computed` at byte `16 * s0 + offset` (`s0` a root constant), the
+    /// uniform index into a constant array a material's layer loop makes.
+    fn constant_read(computed: bool, offset: u32) -> HostShader {
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&s_load_dwordx4(16, 6));
+        let soffset = if computed {
+            words.push(s_lshl_b32(12, 0, 4));
+            12
+        } else {
+            NULL
+        };
+        words.extend_from_slice(&s_buffer_load_dword(32, 16, soffset, offset));
+        words.push(v_mov_b32(0, 32));
+        words.extend_from_slice(&buffer_store_dword(0, 8));
+        words.push(S_ENDPGM);
+        let table = |kind, user_data, slot| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data,
+            slot,
+        };
+        let param = |root, sgprs, user_data, slot| RootParam {
+            root,
+            table_offset_dwords: 0,
+            sgprs,
+            base_register: 0,
+            user_data,
+            slot,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 4,
+            layout: vec![
+                param(RootType::Constants, 4, 0, 0),
+                param(RootType::Table, 1, 4, 1),
+                param(RootType::Table, 1, 6, 2),
+            ],
+            used: vec![table(ResourceType::Uav, 4, 1), table(ResourceType::Cbv, 6, 2)],
+            io: StageIo::Cs(ComputeIo { rsrc2: 7 << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = crate::ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let c = crate::dxbc::Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
+        super::super::translate_structured(&c, &native, &p).expect("translate")
+    }
+
+    /// The program reads its constant view at a computed offset, which a root
+    /// CBV cannot bound: promoted, it reads the bytes behind the view, and the
+    /// host must not run it so.
+    #[test]
+    fn a_promoted_cbv_read_at_a_computed_offset_is_unbounded() {
+        let host = constant_read(true, 0);
+        if host.promoted_cbvs.is_empty() {
+            // Promotion switched off where the test runs: nothing to bound.
+            let switched = ["LARP_PROMOTE_CBVS", "LARP_PROMOTE_BINDINGS", "LARP_ROOT_BUDGET_GUARD"]
+                .iter()
+                .any(|k| std::env::var_os(k).is_some());
+            assert!(switched, "a computed read of a table constant view is promoted by default");
+            assert_eq!(host.unbounded_promoted_cbv(), None);
+            return;
+        }
+        assert_eq!(host.promoted_cbvs, [(super::PROMOTED_CBV_BASE, 2, 0)]);
+        let read = host.constant_reads.iter().find(|r| (r.0, r.1) == (2, 0)).expect("the view's reads");
+        assert!(read.3 > 0, "{read:?}");
+        let unbounded = host.unbounded_promoted_cbv().expect("an unbounded root CBV");
+        assert_eq!((unbounded.b_reg, unbounded.slot, unbounded.entry), (super::PROMOTED_CBV_BASE, 2, 0));
+        assert!(unbounded.computed > 0);
+    }
+
+    /// Reads at offsets fixed in the code stay promoted: the root CBV keeps
+    /// its constant-cache fast path.
+    #[test]
+    fn a_promoted_cbv_read_at_fixed_offsets_stays() {
+        let host = constant_read(false, 16);
+        assert_eq!(host.unbounded_promoted_cbv(), None);
+        if !host.promoted_cbvs.is_empty() {
+            assert!(host.constant_reads.iter().any(|&(slot, dword, end, computed)| (slot, dword, computed) == (2, 0, 0) && end >= 20));
+        }
+        // Unpromoted, the same computed read goes through the table's bounded raw view.
+        let lean = crate::emit::with_promote_cbvs_disabled(|| constant_read(true, 0));
+        assert!(lean.promoted_cbvs.is_empty());
+        assert_eq!(lean.unbounded_promoted_cbv(), None);
+    }
+
+    fn host(promoted: &[(u8, u8, u32)], reads: &[(u8, u32, u32, u32)]) -> HostShader {
+        HostShader {
+            stage: HwStage::Ps,
+            dxil: Vec::new(),
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: promoted.iter().map(|p| p.0).collect(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: reads.to_vec(),
+            slot_views: Vec::new(),
+            promoted_cbvs: promoted.to_vec(),
+            promoted_srvs: Vec::new(),
+            promoted_table_srvs: Vec::new(),
+            promoted_bundle: 0,
+            promoted_samplers: Vec::new(),
+            promoted_table_uavs: Vec::new(),
+            raw_uav_shift_base: 0,
+            packed_shifts: false,
+        }
+    }
+
+    #[test]
+    fn only_promoted_views_read_past_any_bound_are_named() {
+        // Entry 3 of table 2 is the view at dword 24.
+        let unbounded = UnboundedRootCbv { b_reg: 129, slot: 2, entry: 3, end: 64, computed: 2 };
+        assert_eq!(host(&[(128, 2, 0), (129, 2, 3)], &[(2, 0, 256, 0), (2, 24, 64, 2)]).unbounded_promoted_cbv(), Some(unbounded));
+        // Fixed reads inside the root view's window: bounded by the binding.
+        assert_eq!(host(&[(128, 2, 3)], &[(2, 24, ROOT_CBV_BYTES, 0)]).unbounded_promoted_cbv(), None);
+        // Past the window no CBV reaches.
+        assert!(host(&[(128, 2, 3)], &[(2, 24, ROOT_CBV_BYTES + 16, 0)]).unbounded_promoted_cbv().is_some());
+        // A computed read of a view left in its table (bounded by its raw view), or
+        // of the same entry of another table, names nothing.
+        assert_eq!(host(&[(128, 2, 3)], &[(2, 32, 16, 5), (1, 24, 16, 5)]).unbounded_promoted_cbv(), None);
+        // The entry, not the dword: entry 24 is dword 192.
+        assert_eq!(host(&[(128, 2, 24)], &[(2, 24, 16, 5)]).unbounded_promoted_cbv(), None);
+        assert_eq!(host(&[], &[(2, 24, 16, 5)]).unbounded_promoted_cbv(), None);
+        // (Ours: the lists alone answer as the record does.)
+        assert_eq!(HostShader::unbounded_cbv_of(&[(128, 2, 0), (129, 2, 3)], &[(2, 0, 256, 0), (2, 24, 64, 2)]), Some(unbounded));
+        assert_eq!(HostShader::unbounded_cbv_of(&[(128, 2, 3)], &[(2, 24, ROOT_CBV_BYTES, 0)]), None);
     }
 }

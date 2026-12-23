@@ -93,18 +93,39 @@
 //! unless `CMAC_AMD_HYBRID_CORES=1` (off unless set) and the AMD processor
 //! has two kinds of cores (the Zen 4c/5c cores of Ryzen 7040/8040 and Ryzen
 //! AI 300 laptop parts): then as on Intel's ([`slow_cores_allowed`]).
+//!
+//! `CMAC_AUDIO_CORES` (from vodka's `LARP_AUDIO_CORES`, 2026-12-22) says
+//! where the layer's audio thread (the XMA decoder) runs, where the mode binds
+//! the title's threads: `fast`, the default as in vodka, with the title's
+//! threads; `primary` there too, but on one hardware thread of each core, and
+//! the title's own time-critical threads (its mixer) with it; `all`, as above,
+//! on all of the process's processors, which is what this engine did before.
+//! Where the mode binds nothing (a host whose cores are all alike to the
+//! process, or one that does not tell them apart: it would not describe them,
+//! or has several processor groups) `fast` and `primary` bind nothing either
+//! and ask the host nothing, the same as `all`, call for call
+//! ([`audio_mask`]).
+//!
+//! `CMAC_PRIORITY_BOOST=title` (from vodka v0.9.0, 2026-12-22): a title that
+//! turns Windows' wake boosts off for the process turns them off for its own
+//! threads only ([`SetProcessPriorityBoost`]).
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Mutex, OnceLock};
 
 use crate::modules::files::host;
 use crate::{HleModule, hle_export};
+
+// The title's threads by their part of a frame (LARP More Better v0.8.1; 2026-12-22).
+mod roles;
 
 /// `GROUP_AFFINITY`.
 #[repr(C)]
@@ -198,12 +219,19 @@ fn word(bytes: &[u8], at: usize, n: usize) -> u64 {
 
 /// The host's cores: of each, its efficiency class and its processors.
 fn classed_cores() -> Result<Vec<(u8, u64)>, NoCores> {
+    classed_of(described(CORE))
+}
+
+/// [`classed_cores`] of the host's entries of its cores ([`described`];
+/// `None`: it would not describe them). Split out for the test of what is
+/// not told apart, 2026-12-22.
+fn classed_of(entries: Option<Vec<Vec<u8>>>) -> Result<Vec<(u8, u64)>, NoCores> {
     /// A `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` of a core with one group:
     /// relationship and size, flags, efficiency class, 20 reserved bytes,
     /// the group count at 30, the group's mask at 32 and its number at 40.
     const ENTRY: usize = 48;
     let mut found = Vec::new();
-    for entry in described(CORE).ok_or(NoCores::NotTold)? {
+    for entry in entries.ok_or(NoCores::NotTold)? {
         if entry.len() < ENTRY {
             return Err(NoCores::NotTold);
         }
@@ -405,9 +433,14 @@ pub fn start() {
     // 2026-12-19: the frame threads' processors and physical cores, for the
     // pools sized by them (`cmac_gpu::set_frame_topology`; vodka 0.7.7's
     // `set_frame_threads` and `set_stream_topology`, GPL-3.0-or-later).
-    if let Some((logical, physical)) = frame_topology(plan.title) {
+    if let Some((logical, physical, slower)) = frame_topology(plan.title) {
         cmac_gpu::set_frame_topology(logical, physical);
-        tracing::info!(logical, physical, "thread placement: frame threads' processors for the translator and recording pools");
+        // 2026-12-22 (vodka v0.9.0, 6c64949): pools bound to neither count both.
+        cmac_gpu::set_background_logical(slower);
+        tracing::info!(
+            logical, physical, slower,
+            "thread placement: frame threads' processors for the translator and recording pools, and the slower cores' beside them"
+        );
     }
     if plan.title.is_some() {
         cmac_gpu::on_frame_thread(frame_thread);
@@ -420,10 +453,11 @@ pub fn start() {
 }
 
 /// The logical processors the frame threads may use (`title`, the bound
-/// mask, else the process's own) and the physical cores among them (0 where
-/// the host does not describe its cores); `None` where the process's
-/// processors are not told (2026-12-19).
-fn frame_topology(title: Option<u64>) -> Option<(usize, usize)> {
+/// mask, else the process's own), the physical cores among them (0 where
+/// the host does not describe its cores) and the logical processors of the
+/// slower cores beside them ([`slower_beside`]); `None` where the process's
+/// processors are not told (2026-12-19; the last 2026-12-22).
+fn frame_topology(title: Option<u64>) -> Option<(usize, usize, usize)> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
@@ -432,8 +466,20 @@ fn frame_topology(title: Option<u64>) -> Option<(usize, usize)> {
     }
     let frame = title.unwrap_or(allowed as u64) & allowed as u64;
     let frame = if frame == 0 { allowed as u64 } else { frame };
-    let physical = classed_cores().map_or(0, |cores| physical_in(&cores, frame));
-    Some((frame.count_ones() as usize, physical))
+    let cores = classed_cores().unwrap_or_default();
+    let slower = if title.is_some() { slower_beside(&cores, allowed as u64) } else { 0 };
+    Some((frame.count_ones() as usize, physical_in(&cores, frame), slower))
+}
+
+/// The logical processors of `allowed` on slower cores than its fastest, where
+/// there are at least four of either: 0 on a processor of one kind of core,
+/// also where the title is bound to a part of it (a complex with more cache).
+/// From vodka v0.9.0's `spare_cores` and `background_ecores_count`
+/// (skuza-oss/vodka, GPL-3.0-or-later, efb4938), 2026-12-22.
+fn slower_beside(cores: &[(u8, u64)], allowed: u64) -> usize {
+    let fast = better_of(cores, &[], false).unwrap_or(allowed);
+    let slow = allowed & !fast;
+    if slow.count_ones() >= 4 && (allowed & fast).count_ones() >= 4 { slow.count_ones() as usize } else { 0 }
 }
 
 /// The cores of `cores` (class, processors) with a processor in `mask`.
@@ -494,6 +540,17 @@ fn background_of(allowed: u64, title: u64, on: bool) -> Option<u64> {
     (on && title != 0 && spare.count_ones() >= MIN_BACKGROUND_THREADS).then_some(spare)
 }
 
+/// The processors the title's threads are bound to: the host's `better`
+/// cores ([`better`]; `None`: it does not tell its cores apart) inside
+/// `allowed`, what the process was started with, where they are fewer than
+/// those. `None`, and nothing is bound: not told apart, none of them the
+/// process's, or all of the process's (its cores all alike to it). Split out
+/// of [`chosen`] for the audio thread's test, 2026-12-22.
+fn title_of(better: Option<u64>, allowed: u64) -> Option<u64> {
+    let wanted = better? & allowed;
+    (wanted != 0 && wanted != allowed).then_some(wanted)
+}
+
 fn chosen() -> Plan {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
@@ -506,15 +563,13 @@ fn chosen() -> Plan {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return Plan::default();
     };
-    // (Inside what the process was started with.)
-    let wanted = better & allowed as u64;
-    if wanted == 0 || wanted == allowed as u64 {
+    let Some(wanted) = title_of(Some(better), allowed as u64) else {
         tracing::info!(
             processors = listed(allowed as u64),
             "thread placement: the host's cores are all alike to the process; nothing is bound"
         );
         return Plan::default();
-    }
+    };
     // `CMAC_CORES_BG=1` (MiniXS c057e8c, 2026-12-11): the heavy background workers on what
     // is left over.
     let background = background_of(allowed as u64, wanted, cores_bg());
@@ -567,8 +622,15 @@ fn bind(thread: *mut c_void, side: Side) {
 /// Binds `thread` to `mask`'s processors, if any (split out of [`bind`] for
 /// the background workers' mask, MiniXS c057e8c, 2026-12-11).
 fn bind_mask(thread: *mut c_void, mask: Option<usize>, side: Side) {
+    bind_mask_by(thread, mask, side, |thread, mask| {
+        host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask)
+    });
+}
+
+/// [`bind_mask`] over the host's call (`set`: `SetThreadAffinityMask`), which
+/// is not made without a mask (split out for the test of that, 2026-12-22).
+fn bind_mask_by(thread: *mut c_void, mask: Option<usize>, side: Side, set: impl FnOnce(*mut c_void, usize) -> usize) {
     let Some(mask) = mask else { return };
-    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     if set(thread, mask) == 0 {
         if BOUND_THREADS[3].fetch_add(1, Relaxed) == 0 {
             tracing::warn!(
@@ -606,6 +668,128 @@ pub fn title_thread() {
     // denormals flushed on the threads that run title code (2026-12-10).
     console_float_mode();
     bind(current_thread(), Side::Title);
+}
+
+/// [`title_thread`] for the title's main thread, called before its DLLs attach
+/// and its TLS callbacks run. The layer's own threads that run title callbacks
+/// go through [`title_thread`] alone and keep their wake boosts (vodka v0.9.0
+/// 3ae4688, 2026-12-22).
+pub fn title_main_thread() {
+    title_thread();
+    if priority_boost() == PriorityBoost::Title {
+        track_title_thread(current_thread());
+    }
+}
+
+/// Where the layer's audio thread runs (`CMAC_AUDIO_CORES`, the module's
+/// text). From vodka (skuza-oss/vodka, GPL-3.0-or-later) v0.9.0
+/// `crates/larp-hle/src/modules/placement.rs`, 2026-12-22. `fast` unless set,
+/// as vodka ships it (`all` until the review of 2026-12-22); `all` is what
+/// this engine did before, and asks the host nothing. Narrower than vodka's,
+/// which binds its Opus and convolution workers too: here the XMA decoder
+/// alone (the `cmac-apu` and `cmac-dsp` threads stay on every processor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AudioCores {
+    Fast,
+    Primary,
+    All,
+}
+
+impl AudioCores {
+    /// Unset, empty or any other word (with a warning): `fast`, as vodka's.
+    fn parse(value: Option<&std::ffi::OsStr>) -> Self {
+        match cmac_core::switch::word_in("CMAC_AUDIO_CORES", value, &["fast", "primary", "all"]) {
+            Some("primary") => Self::Primary,
+            Some("all") => Self::All,
+            _ => Self::Fast,
+        }
+    }
+
+    fn get() -> Self {
+        static POLICY: OnceLock<AudioCores> = OnceLock::new();
+        *POLICY.get_or_init(|| {
+            let cores = Self::parse(std::env::var_os("CMAC_AUDIO_CORES").as_deref());
+            tracing::info!(
+                ?cores,
+                "thread placement: the audio decoder's processors (CMAC_AUDIO_CORES=fast|primary|all; fast unless set, \
+                 all: never bound)"
+            );
+            cores
+        })
+    }
+
+    /// The processors, of `bound` (the title's) over `cores`; `None`: not bound.
+    fn mask(self, cores: &[(u8, u64)], bound: Option<usize>) -> Option<usize> {
+        let bound = bound?;
+        match self {
+            Self::All => None,
+            Self::Fast => Some(bound),
+            Self::Primary => Some(first_threads(cores, bound as u64) as usize).filter(|&m| m != 0).or(Some(bound)),
+        }
+    }
+}
+
+/// Of each of `cores` (class, processors) with a processor in `mask`, the
+/// first such processor.
+fn first_threads(cores: &[(u8, u64)], mask: u64) -> u64 {
+    cores.iter().fold(0, |all, &(_, siblings)| {
+        let here = siblings & mask;
+        all | (here & here.wrapping_neg())
+    })
+}
+
+/// The processors an audio thread is bound to by `policy`
+/// ([`AudioCores::mask`]) of `bound`, the title's ([`bound_to`]), over
+/// `cores`, the host's ([`classed_cores`]); `None`: it is not bound, and the
+/// host is asked nothing for it. Each of the two is asked only where it is
+/// needed: with `all` neither, and where the title's threads are not bound
+/// (the host's cores all alike to the process, or not told apart) the host's
+/// cores are not asked for. So `fast`, the default, is `all` there, call for
+/// call (2026-12-22).
+fn audio_mask(
+    policy: AudioCores,
+    bound: impl FnOnce() -> Option<usize>,
+    cores: impl FnOnce() -> Vec<(u8, u64)>,
+) -> Option<usize> {
+    if policy == AudioCores::All {
+        return None;
+    }
+    let bound = bound()?;
+    let cores = if policy == AudioCores::Primary { cores() } else { Vec::new() };
+    policy.mask(&cores, Some(bound))
+}
+
+/// [`audio_mask`] of this run, read once, with its line for the log.
+fn audio_bound() -> Option<usize> {
+    static MASK: OnceLock<Option<usize>> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        let policy = AudioCores::get();
+        let mask = audio_mask(policy, bound_to, || classed_cores().unwrap_or_default());
+        match mask {
+            Some(mask) => tracing::info!(
+                bound = listed(mask as u64),
+                "thread placement: the audio decoder is bound with the title's threads (CMAC_AUDIO_CORES=all leaves it \
+                 on all of the process's processors)"
+            ),
+            None if policy != AudioCores::All => tracing::info!(
+                "thread placement: the audio decoder is not bound, as the title's threads are not (CMAC_AUDIO_CORES)"
+            ),
+            None => {}
+        }
+        mask
+    })
+}
+
+fn bind_audio(thread: *mut c_void) {
+    bind_mask(thread, audio_bound(), Side::Layer);
+}
+
+/// Called by the layer's audio thread as it starts.
+pub(crate) fn audio_worker() {
+    // (Not bound: nothing is asked of the host, not the thread's handle either.)
+    if audio_bound().is_some() {
+        bind_audio(current_thread());
+    }
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
@@ -664,7 +848,13 @@ extern "system" fn title_start(start: *mut c_void) -> u32 {
     // thread alone.
     let Start { start, parameter } = *unsafe { Box::from_raw(start.cast::<Start>()) };
     console_float_mode();
-    start(parameter)
+    let result = start(parameter);
+    if priority_boost() == PriorityBoost::Title {
+        // SAFETY: this ID cannot be reused while this thread is running.
+        let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        TITLE_BOOST.lock().unwrap_or_else(|e| e.into_inner()).threads.remove(&id);
+    }
+    result
 }
 
 /// [`title_thread`] for a thread of the layer's that does a frame's work
@@ -731,7 +921,12 @@ pub extern "system" fn CreateThread(
     // (2026-12-10): the thread starts at `title_start`, which flushes
     // denormals (the title's mixer runs on such a thread) and then calls the
     // title's routine; whether or not it is bound.
-    let (start, parameter, wrapped) = if !start.is_null() && flush_denormals() {
+    // (And, with `CMAC_PRIORITY_BOOST=title`, says when the thread ends.)
+    let track = priority_boost() == PriorityBoost::Title;
+    // (Merged 2026-12-22: the thread roles read the title's own start and parameter, before the wrapper
+    // takes their place.)
+    let routine = roles::routine(start, parameter);
+    let (start, parameter, wrapped) = if !start.is_null() && (flush_denormals() || track) {
         // SAFETY: the title passes a thread start routine with this signature.
         let routine = unsafe { std::mem::transmute::<*const c_void, extern "system" fn(*mut c_void) -> u32>(start) };
         let wrapped = Box::into_raw(Box::new(Start { start: routine, parameter }));
@@ -739,7 +934,8 @@ pub extern "system" fn CreateThread(
     } else {
         (start, parameter, None)
     };
-    let bind_first = bound_to().is_some();
+    // (Tracked before it runs too: it can turn the boosts off at once.)
+    let bind_first = bound_to().is_some() || track;
     let thread = create(attributes, stack, start, parameter, if bind_first { flags | CREATE_SUSPENDED } else { flags }, id);
     if thread.is_null() {
         if let Some(wrapped) = wrapped {
@@ -748,6 +944,7 @@ pub extern "system" fn CreateThread(
         }
         return thread;
     }
+    roles::made(thread, routine);
     // Merged 2026-12-10: the vodka audio port creates the thread suspended
     // and binds it only when placement is on (`bind_first`), and upstream
     // cmac (rc.4 line) closes a suspended title thread it could not resume
@@ -755,6 +952,9 @@ pub extern "system" fn CreateThread(
     // title's own flags and needs neither.
     if bind_first {
         bind(thread, Side::Title);
+        if track {
+            track_title_thread(thread);
+        }
         if !resume_created_thread(
             thread,
             flags,
@@ -818,29 +1018,152 @@ fn title_priority(asked: i32, max: Option<i32>) -> i32 {
     }
 }
 
-/// A title image's thread priority, as [`title_priority`] gives it (vodka
+/// A title image's thread priority: the one its part of a frame needs
+/// ([`roles`], 2026-12-22), then as [`title_priority`] gives it (vodka
 /// a89d025, MiniXS #501, and f57e5a4, 2026-12-10).
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
-    let given = title_priority(priority, title_priority_max());
-    host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, given)
+    // (Merged 2026-12-22: the level by the thread's role first, unless `CMAC_THREAD_ROLES=0`; the mixer
+    // below is told by what the title itself asked for.)
+    let given = title_priority(roles::priority(thread, priority), title_priority_max());
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, given);
+    // The title's own time-critical thread is its mixer (vodka v0.9.0).
+    if set != 0 && priority == TIME_CRITICAL && AudioCores::get() == AudioCores::Primary && mode() != Mode::Title {
+        bind_audio(thread);
+    }
+    set
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
-/// (2026-12-10): a title that turns Windows' priority boosts off for the
-/// process keeps them (`CMAC_PRIORITY_BOOST`, kept unless `0` or `allow`):
-/// a thread woken from a wait (the mixer, by its device's event) runs at
-/// once instead of after the threads already running at its level.
-pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    let keep = *KEEP.get_or_init(|| {
-        let keep = !std::env::var("CMAC_PRIORITY_BOOST").is_ok_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("allow"));
-        tracing::info!(keep, "process: Windows' priority boosts kept when the title turns them off (CMAC_PRIORITY_BOOST)");
-        keep
-    });
-    if keep && disable != 0 {
-        return 1;
+/// What `CMAC_PRIORITY_BOOST` asks for when the title turns Windows' priority
+/// boosts off for the process. `Keep`, the default (vodka b766927, GIMZZY
+/// v3.0.0, 2026-12-10): they stay, so a thread woken from a wait (the mixer,
+/// by its device's event) runs at once instead of after the threads already
+/// running at its level. `Allow` (`0` or `allow`): the title's call as it is.
+/// `Title`: off for the title's own threads, and the layer's keep theirs.
+///
+/// `Title` and all of [`TitleBoost`] are from vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) v0.9.0 `crates/larp-hle/src/modules/placement.rs`
+/// (3ae4688, 243ce9b), 2026-12-22.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PriorityBoost {
+    Keep,
+    Allow,
+    Title,
+}
+
+fn parse_priority_boost(value: Option<&str>) -> PriorityBoost {
+    let value = value.unwrap_or_default().trim();
+    if value.eq_ignore_ascii_case("title") {
+        PriorityBoost::Title
+    } else if value == "0" || value.eq_ignore_ascii_case("allow") {
+        PriorityBoost::Allow
+    } else {
+        PriorityBoost::Keep
     }
-    host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
+}
+
+fn priority_boost() -> PriorityBoost {
+    static MODE: OnceLock<PriorityBoost> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let boosts = parse_priority_boost(std::env::var("CMAC_PRIORITY_BOOST").ok().as_deref());
+        tracing::info!(
+            ?boosts,
+            "process: Windows' priority boosts when the title turns them off (CMAC_PRIORITY_BOOST: kept, 0 or allow, title)"
+        );
+        boosts
+    })
+}
+
+/// Serializes registration and Windows' updates, so a thread made while the
+/// title changes its mind neither misses the change nor undoes a newer one.
+/// `None` leaves a thread's first boosts alone.
+struct TitleBoost {
+    disable: Option<bool>,
+    threads: BTreeMap<u32, OwnedHandle>,
+}
+
+static TITLE_BOOST: Mutex<TitleBoost> = Mutex::new(TitleBoost { disable: None, threads: BTreeMap::new() });
+
+impl TitleBoost {
+    fn prune(&mut self) {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+        // ExitThread and termination can bypass title_start's normal return.
+        // SAFETY: the registry owns each handle throughout the zero-time wait.
+        self.threads.retain(|_, thread| unsafe { WaitForSingleObject(thread.as_raw_handle(), 0) == WAIT_TIMEOUT });
+    }
+}
+
+fn apply_title_boost(thread: *mut c_void, disable: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Threading::SetThreadPriorityBoost;
+    // SAFETY: a live borrowed handle during registration or an owned duplicate
+    // protected by TITLE_BOOST. Windows never takes ownership.
+    if unsafe { SetThreadPriorityBoost(thread, i32::from(disable)) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn track_title_thread(thread: *mut c_void) {
+    use windows_sys::Win32::System::Threading::GetThreadId;
+    // SAFETY: either our own pseudo-handle or a newly created suspended
+    // thread, before the caller can close its handle. Only keep a duplicate.
+    let borrowed = unsafe { BorrowedHandle::borrow_raw(thread) };
+    let owned = borrowed.try_clone_to_owned();
+    let mut state = TITLE_BOOST.lock().unwrap_or_else(|e| e.into_inner());
+    state.prune();
+    let update = state.disable.map(|disable| apply_title_boost(thread, disable));
+    let tracked = owned.map(|owned| {
+        // SAFETY: the duplicate is valid and refers to this same thread.
+        let id = unsafe { GetThreadId(owned.as_raw_handle()) };
+        state.threads.insert(id, owned);
+    });
+    drop(state);
+    if let Some(Err(error)) = update {
+        tracing::warn!(%error, "priority boost: title thread update failed");
+    }
+    if let Err(error) = tracked {
+        tracing::warn!(%error, "priority boost: could not track title thread");
+    }
+}
+
+/// The title's wish for the whole process, as [`PriorityBoost`] says. In
+/// `Title` the process's own setting is never touched, on again included.
+pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
+    match priority_boost() {
+        PriorityBoost::Title => {
+            let mut state = TITLE_BOOST.lock().unwrap_or_else(|e| e.into_inner());
+            state.disable = Some(disable != 0);
+            state.prune();
+            let count = state.threads.len();
+            let mut errors = Vec::new();
+            for thread in state.threads.values() {
+                if let Err(error) = apply_title_boost(thread.as_raw_handle(), disable != 0) {
+                    errors.push(error);
+                }
+            }
+            drop(state);
+            if disable != 0 && count > errors.len() {
+                static LOGGED: OnceLock<()> = OnceLock::new();
+                LOGGED.get_or_init(|| {
+                    tracing::info!(
+                        threads = count,
+                        failed = errors.len(),
+                        "priority boost: disabled wake boosts on title threads only (CMAC_PRIORITY_BOOST=title)"
+                    )
+                });
+            }
+            for error in errors {
+                tracing::warn!(%error, "priority boost: title thread update failed");
+            }
+            1
+        }
+        PriorityBoost::Keep if disable != 0 => 1,
+        _ => {
+            host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
+        }
+    }
 }
 
 /// A title image's mask for a thread: in [`Mode::Fast`] (and [`Mode::Ccd0`],
@@ -1154,6 +1477,289 @@ mod our_tests {
         .unwrap();
     }
 
+    /// `CMAC_AUDIO_CORES`: with the title's threads unless set (`fast`, as
+    /// vodka ships it), nothing bound with `all`, and with `primary` one
+    /// hardware thread of each of the title's cores.
+    #[test]
+    fn the_audio_thread_follows_the_titles_cores_unless_told_not_to() {
+        let parse = |v: &str| AudioCores::parse(Some(std::ffi::OsStr::new(v)));
+        assert_eq!([AudioCores::parse(None), parse("what"), parse("")], [AudioCores::Fast; 3]);
+        assert_eq!([parse("all"), parse(" ALL\r")], [AudioCores::All; 2]);
+        assert_eq!([parse(" fast "), parse("PRIMARY")], [AudioCores::Fast, AudioCores::Primary]);
+        // Six fast cores of two threads, eight slow ones of one.
+        let mut cores: Vec<(u8, u64)> = (0..6).map(|i| (1, 3u64 << (2 * i))).collect();
+        cores.extend((12..20).map(|i| (0, 1u64 << i)));
+        for (policy, want) in [(AudioCores::All, None), (AudioCores::Fast, Some(0x0fff)), (AudioCores::Primary, Some(0x0555))] {
+            assert_eq!(policy.mask(&cores, Some(0x0fff)), want);
+            // The mode binds nothing: nor is the audio thread bound.
+            assert_eq!(policy.mask(&cores, None), None);
+        }
+        // Only a core's second thread may be used: that one.
+        assert_eq!(AudioCores::Primary.mask(&cores, Some(0x0002)), Some(0x0002));
+        // The host does not describe its cores.
+        assert_eq!(AudioCores::Primary.mask(&[], Some(0x0fff)), Some(0x0fff));
+    }
+
+    /// `CMAC_AUDIO_CORES` unset is `fast` (2026-12-22). Where the mode binds
+    /// nothing, the audio thread is not bound either and the host is asked
+    /// nothing for it, the same as with `all`, call for call: a host whose
+    /// cores are all alike to the process (a Ryzen 7 9800X3D: eight cores of
+    /// one class, sixteen processors, one cache), and one whose cores are not
+    /// told apart (it would not describe them or the process's processors,
+    /// or it has several processor groups, as every host with more than 64
+    /// processors has).
+    #[test]
+    fn fast_audio_cores_ask_the_host_nothing_where_its_cores_are_alike_or_not_told_apart() {
+        use std::cell::Cell;
+        const MB: u64 = 1 << 20;
+        /// What one audio thread asks of the host as it starts.
+        #[derive(Debug, PartialEq)]
+        struct Asked {
+            mask: Option<usize>,
+            /// The title's processors read ([`bound_to`]: the plan, read once before any title code).
+            plan: u32,
+            /// The host's cores described again (`GetLogicalProcessorInformationEx`).
+            described: u32,
+            /// `SetThreadAffinityMask` called.
+            set: u32,
+        }
+        const NOTHING: Asked = Asked { mask: None, plan: 0, described: 0, set: 0 };
+        // (`title`: what the mode binds the title's threads to; `cores`: the host's.)
+        let start = |policy: AudioCores, title: Option<u64>, cores: &[(u8, u64)]| {
+            let (plan, described, set) = (Cell::new(0), Cell::new(0), Cell::new(0));
+            let count = |cell: &Cell<u32>| cell.set(cell.get() + 1);
+            let mask = audio_mask(
+                policy,
+                || {
+                    count(&plan);
+                    title.map(|mask| mask as usize)
+                },
+                || {
+                    count(&described);
+                    cores.to_vec()
+                },
+            );
+            bind_mask_by(std::ptr::null_mut(), mask, Side::Layer, |_, _| {
+                count(&set);
+                1
+            });
+            Asked { mask, plan: plan.get(), described: described.get(), set: set.get() }
+        };
+        // A core's entry as the host gives it (`classed_of`'s text).
+        let entry = |class: u8, mask: u64, groups: u16, group: u16| {
+            let mut entry = vec![0u8; 48];
+            entry[4..8].copy_from_slice(&48u32.to_le_bytes());
+            entry[9] = class;
+            entry[30..32].copy_from_slice(&groups.to_le_bytes());
+            entry[32..40].copy_from_slice(&mask.to_le_bytes());
+            entry[40..42].copy_from_slice(&group.to_le_bytes());
+            entry
+        };
+        // The title's processors as `better` and `chosen` make them, by the cache or not.
+        let title = |cores: Result<Vec<(u8, u64)>, NoCores>, caches: &[(u64, u64)], allowed: u64| {
+            let cores = cores.ok();
+            [true, false].map(|by_cache| title_of(cores.as_ref().and_then(|cores| better_of(cores, caches, by_cache)), allowed))
+        };
+
+        assert_eq!(AudioCores::parse(None), AudioCores::Fast);
+
+        // The 9800X3D: eight cores of class 0, two processors each, under one 96 MB cache.
+        let eight: Vec<(u8, u64)> = (0..8).map(|c| (0, 0b11 << (2 * c))).collect();
+        let told = classed_of(Some(eight.iter().map(|&(class, mask)| entry(class, mask, 1, 0)).collect()));
+        assert_eq!(told.ok(), Some(eight.clone()));
+        let one_cache = [(96 * MB, 0xffff)];
+        assert_eq!(title(Ok(eight.clone()), &one_cache, 0xffff), [None; 2]);
+        // (No cache told, `CMAC_CORES=ccd0`, the process kept to four of the cores: the same.)
+        assert_eq!(title(Ok(eight.clone()), &[], 0xffff), [None; 2]);
+        assert_eq!(title_of(ccd0_of(&eight, &one_cache, 0xffff), 0xffff), None);
+        assert_eq!(title(Ok(eight.clone()), &one_cache, 0x00ff), [None; 2]);
+        // Nothing bound for the title: nothing asked for the audio thread, whatever the word.
+        for policy in [AudioCores::Fast, AudioCores::Primary] {
+            assert_eq!(start(policy, None, &eight), Asked { plan: 1, ..NOTHING }, "{policy:?}");
+        }
+        // `all` does not read the plan either.
+        assert_eq!(start(AudioCores::All, None, &eight), NOTHING);
+
+        // Not told apart: the host would not describe its cores, an entry is cut short, a core
+        // in two groups, a core of a second group (more than 64 processors).
+        let two_groups = vec![entry(0, 0b11, 1, 0), entry(0, 0b11, 1, 1)];
+        assert!(matches!(classed_of(None), Err(NoCores::NotTold)));
+        assert!(matches!(classed_of(Some(vec![vec![0u8; 40]])), Err(NoCores::NotTold)));
+        assert!(matches!(classed_of(Some(vec![entry(0, 0b11, 2, 0)])), Err(NoCores::Groups)));
+        assert!(matches!(classed_of(Some(two_groups)), Err(NoCores::Groups)));
+        for why in [NoCores::NotTold, NoCores::Groups] {
+            assert_eq!(title(Err(why), &one_cache, 0xffff), [None; 2]);
+        }
+        // (Its cores described but none of them the process's: nothing bound.)
+        assert_eq!(title_of(Some(0xffff), 0xffff_0000), None);
+        // (The process's processors not told: `chosen` binds nothing before it asks for cores.)
+
+        // Against that, a host that tells two kinds apart: eight fast cores of two processors
+        // (class 1) and sixteen slow ones of one (an i9-14900K). The title's threads are bound
+        // to the fast cores and the audio thread with them: one call, as in vodka.
+        let hybrid: Vec<(u8, u64)> = (0..8).map(|c| (1, 0b11 << (2 * c))).chain((16..32).map(|p| (0, 1u64 << p))).collect();
+        let bound = title(Ok(hybrid.clone()), &[(36 * MB, 0xffff_ffff)], 0xffff_ffff);
+        assert_eq!(bound, [Some(0xffff); 2]);
+        assert_eq!(start(AudioCores::Fast, bound[0], &hybrid), Asked { mask: Some(0xffff), plan: 1, described: 0, set: 1 });
+        assert_eq!(start(AudioCores::Primary, bound[0], &hybrid), Asked { mask: Some(0x5555), plan: 1, described: 1, set: 1 });
+        assert_eq!(start(AudioCores::All, bound[0], &hybrid), NOTHING);
+        // And a host of one class with a larger cache over half of it (a 9950X3D): the title's
+        // threads are bound to that half by the cache, and the audio thread follows them there.
+        let sixteen: Vec<(u8, u64)> = (0..16).map(|c| (0, 0b11 << (2 * c))).collect();
+        let x3d = title(Ok(sixteen.clone()), &[(96 * MB, 0xffff), (32 * MB, 0xffff_0000)], 0xffff_ffff);
+        assert_eq!(x3d, [Some(0xffff), None]);
+        assert_eq!(start(AudioCores::Fast, x3d[0], &sixteen).set, 1);
+        assert_eq!(start(AudioCores::Fast, x3d[1], &sixteen), Asked { plan: 1, ..NOTHING });
+    }
+
+    // The next two are from vodka v0.9.0 3ae4688 and 243ce9b (2026-12-22).
+    #[test]
+    fn priority_boost_modes_preserve_keep_and_allow() {
+        use super::{PriorityBoost, parse_priority_boost};
+        for value in [None, Some("1"), Some(" keep "), Some(" OFF "), Some(""), Some("unknown")] {
+            assert_eq!(parse_priority_boost(value), PriorityBoost::Keep);
+        }
+        for value in ["0", "allow"] {
+            assert_eq!(parse_priority_boost(Some(value)), PriorityBoost::Allow);
+        }
+        assert_eq!(parse_priority_boost(Some(" Title ")), PriorityBoost::Title);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wake_boost_requests_reach_only_the_selected_threads() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetExitCodeThread, GetProcessPriorityBoost, GetThreadPriorityBoost,
+            ResumeThread, SetProcessPriorityBoost, WaitForSingleObject,
+        };
+
+        // Isolate the cached mode and real process-wide policy from other tests.
+        let Ok(mode) = std::env::var("CMAC_TEST_PRIORITY_BOOST") else {
+            for value in ["default", "off", "0", "title"] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child.args(["--exact", std::thread::current().name().unwrap()])
+                    .env("CMAC_TEST_PRIORITY_BOOST", value)
+                    .env("CMAC_CORES", "free")
+                    .env_remove("CMAC_PRIORITY_BOOST");
+                if value != "default" {
+                    child.env("CMAC_PRIORITY_BOOST", value);
+                }
+                let output = child.output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed;"),
+                    "{value}: {stdout}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+
+        fn disabled(thread: *mut std::ffi::c_void) -> bool {
+            let mut value = 0;
+            // SAFETY: the test keeps the queried thread handle valid.
+            assert_ne!(unsafe { GetThreadPriorityBoost(thread, &mut value) }, 0);
+            value != 0
+        }
+
+        extern "system" fn entry(_: *mut std::ffi::c_void) -> u32 {
+            let mut value = 0;
+            // SAFETY: our own thread and a writable result.
+            if unsafe { GetThreadPriorityBoost(super::current_thread(), &mut value) } == 0 {
+                return 2;
+            }
+            u32::from(value != 0)
+        }
+
+        fn worker(flags: u32) -> OwnedHandle {
+            let thread = super::CreateThread(null(), 0, entry as *const _, null_mut(), flags, null_mut());
+            assert!(!thread.is_null());
+            // SAFETY: the successful creation transfers a fresh handle to us.
+            unsafe { OwnedHandle::from_raw_handle(thread) }
+        }
+
+        fn join(thread: OwnedHandle, expected: bool) {
+            let mut result = 0;
+            // SAFETY: we own the handle until the query completes.
+            unsafe {
+                assert_eq!(WaitForSingleObject(thread.as_raw_handle(), 5000), WAIT_OBJECT_0);
+                assert_ne!(GetExitCodeThread(thread.as_raw_handle(), &mut result), 0);
+            }
+            assert_eq!(result, u32::from(expected));
+        }
+
+        // SAFETY: establish a known baseline in this disposable child only.
+        let process = unsafe { GetCurrentProcess() };
+        assert_ne!(unsafe { SetProcessPriorityBoost(process, 0) }, 0);
+        let process_disabled = || {
+            let mut value = 0;
+            // SAFETY: this process and a writable result.
+            assert_ne!(unsafe { GetProcessPriorityBoost(process, &mut value) }, 0);
+            value != 0
+        };
+        super::title_main_thread();
+        let early = worker(super::CREATE_SUSPENDED);
+        assert!(!disabled(early.as_raw_handle()));
+        // Close the title's original handle before the hook runs.
+        let retained = early.try_clone().unwrap();
+        drop(early);
+        assert_ne!(super::SetProcessPriorityBoost(process, 1), 0);
+        assert_eq!(process_disabled(), mode == "0");
+        if mode != "0" {
+            let title = mode == "title";
+            assert_eq!(disabled(super::current_thread()), title);
+            assert_eq!(disabled(retained.as_raw_handle()), title);
+            join(worker(0), title);
+            std::thread::spawn(|| {
+                super::title_thread();
+                assert!(!disabled(super::current_thread()));
+            }).join().unwrap();
+        }
+        let late = worker(super::CREATE_SUSPENDED);
+        if mode == "title" {
+            assert!(disabled(late.as_raw_handle()));
+        }
+        assert_ne!(super::SetProcessPriorityBoost(process, 0), 0);
+        assert!(!process_disabled());
+        assert!(!disabled(super::current_thread()));
+        for thread in [retained, late] {
+            assert!(!disabled(thread.as_raw_handle()));
+            // SAFETY: the test owns this suspended thread's handle.
+            assert_eq!(unsafe { ResumeThread(thread.as_raw_handle()) }, 1);
+            join(thread, false);
+        }
+        join(worker(0), false);
+        if mode == "title" {
+            // ExitThread bypasses title_start's normal deregistration. The
+            // next creation must prune its signalled handle, even without
+            // another process policy request.
+            extern "system" fn exit_early(_: *mut std::ffi::c_void) -> u32 {
+                // SAFETY: exit only this disposable worker, with no live guards.
+                unsafe { windows_sys::Win32::System::Threading::ExitThread(0) }
+            }
+            let thread = super::CreateThread(null(), 0, exit_early as *const _, null_mut(), 0, null_mut());
+            assert!(!thread.is_null());
+            // SAFETY: the successful creation transfers a fresh handle to us.
+            join(unsafe { OwnedHandle::from_raw_handle(thread) }, false);
+            assert_eq!(super::TITLE_BOOST.lock().unwrap().threads.len(), 2);
+            join(worker(0), false);
+            assert_eq!(super::TITLE_BOOST.lock().unwrap().threads.len(), 1);
+
+            // A host policy change must survive the title's re-enable request.
+            // SAFETY: this test runs alone in a disposable child process.
+            assert_ne!(unsafe { SetProcessPriorityBoost(process, 1) }, 0);
+            assert_ne!(super::SetProcessPriorityBoost(process, 0), 0);
+            assert!(process_disabled());
+            assert!(!disabled(super::current_thread()));
+        }
+        let state = super::TITLE_BOOST.lock().unwrap();
+        assert_eq!(state.disable, (mode == "title").then_some(false));
+        assert_eq!(state.threads.len(), usize::from(mode == "title"));
+    }
+
     #[test]
     fn named_threads_go_to_the_slow_cores_of_a_hybrid_processor() {
         // An i9-14900K: eight fast cores of two threads (processors 0 to
@@ -1211,6 +1817,22 @@ mod our_tests {
         assert_eq!(better_of(&hybrid, &[(36 * MB, 0xffff_ffff)], true), Some(0xffff));
         assert_eq!(better_of(&hybrid, &[], false), Some(0xffff));
         assert_eq!(better_of(&[], &caches, true), None);
+    }
+
+    /// From vodka v0.9.0's test of `spare_cores`, on cores instead of masks.
+    #[test]
+    fn slower_cores_count_from_four_on_either_side_and_never_on_an_even_processor() {
+        // 6 fast cores of two threads and four slower ones of one.
+        let cores: Vec<(u8, u64)> = (0..6).map(|c| (1, 0b11 << (2 * c))).chain((12..16).map(|p| (0, 1u64 << p))).collect();
+        assert_eq!(slower_beside(&cores, 0xffff), 4);
+        // Three of them left to the process; one processor of the fast ones.
+        assert_eq!(slower_beside(&cores, 0x7fff), 0);
+        assert_eq!(slower_beside(&cores, 0xf001), 0);
+        assert_eq!(slower_beside(&cores, 0x0fff), 0);
+        // One kind of core, and a host that does not say.
+        let even: Vec<(u8, u64)> = (0..16).map(|c| (0, 0b11 << (2 * c))).collect();
+        assert_eq!(slower_beside(&even, 0xffff_ffff), 0);
+        assert_eq!(slower_beside(&[], 0xffff), 0);
     }
 
     /// `CMAC_CORES=ccd0` and `CMAC_CORES_BG=1`: MiniXS c057e8c's

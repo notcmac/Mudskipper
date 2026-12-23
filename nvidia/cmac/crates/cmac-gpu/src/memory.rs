@@ -836,6 +836,11 @@ pub(crate) fn ready(
                 if each == 2 {
                     count(W_IDLE, len);
                 }
+                // (`CMAC_REBAR_FED_HEAP`, 2026-12-22: a pointer may still
+                // lead a shader of the list there.)
+                if c.shadow.fed() {
+                    crate::heapfeed::reads(list.fed_names(), start, len, false);
+                }
                 continue;
             }
             if each == 2 {

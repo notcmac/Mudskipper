@@ -354,6 +354,80 @@ pub fn changes(p: &Proposal, current: &dyn Fn(Place, &str) -> String) -> Vec<Cha
         .collect()
 }
 
+/// What the menu's Reset gives an option of `settings.ini` on this PC, as the
+/// file would have it (2026-12-22, the F1 plan's step 5: Reset went to the
+/// raw default, which is frame generation off and the upscaler's performance
+/// mode): the table's value where it has one for the option at its default
+/// (`Always`, `Is("default")`), `default` where it has none. `now` is what is
+/// set.
+///
+/// A line guarded by `Not` leaves what it names alone, as [`changes`] does (a
+/// 16 GB card's explicit 4K stays). A line for one value other than the
+/// default (4K on a small card, ultra on an RX 9000) says nothing about the
+/// default, which is what Reset gives then.
+pub(super) fn reset_value<'a>(p: &Proposal, key: &str, now: &'a str) -> &'a str {
+    let Some(line) = p.lines.iter().find(|l| l.place == Place::Settings && l.key == key) else { return "default" };
+    match line.guard {
+        Guard::Always | Guard::Is("default") => line.value,
+        Guard::Not(v) if now.eq_ignore_ascii_case(v) => now,
+        Guard::Not(_) => line.value,
+        Guard::Is(_) | Guard::AboveMb(_) => "default",
+    }
+}
+
+/// What the menu's Reset does to an option (2026-12-22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResetTo {
+    /// Set to the value the table has for this PC: the choice's place.
+    Recommended(usize),
+    /// Set to its default: the table has no value for it.
+    Default,
+    /// Left as it is: its default would turn frame generation off, or lower
+    /// the frame-rate cap or the upscaler's mode.
+    Kept,
+}
+
+/// What Reset does to `opt` on the PC of proposal `p` ([`reset_value`]). Three
+/// options the table has no line for on some PCs are never made worse by it
+/// (2026-12-22, the F1 plan's step 5): frame generation that is on is not
+/// turned off; a frame-rate cap above the game's own, or none at all, is not
+/// lowered to the game's own (60 where it was not read; with frame generation
+/// the generated frames count in it, so it would halve the frames drawn); and
+/// an upscaler mode finer than the layer's own (performance) is not made
+/// coarser.
+pub(super) fn reset_in(p: &Proposal, opt: &super::Opt) -> ResetTo {
+    let def = opt.def;
+    let now = opt.wanted.map_or("default", |i| def.choices[i].text);
+    let to = super::parse(def, reset_value(p, def.key, now)).flatten();
+    let value = |pick: super::Pick| pick.map(|i| def.choices[i].value);
+    let kept = match def.key {
+        // Off is 0, and what the layer takes at the default.
+        "frame_generation" => value(to).unwrap_or(0.0) == 0.0 && value(opt.wanted).is_some_and(|on| on != 0.0),
+        "frame_rate" => {
+            // 0, or 1000 and more, is no cap at all.
+            let none = |cap: f64| cap == 0.0 || cap >= 1000.0;
+            let own = opt.title.unwrap_or(60.0);
+            to.is_none() && !none(own) && value(opt.wanted).is_some_and(|cap| none(cap) || cap > own)
+        }
+        "upscaler_mode" => {
+            // The render size the layer takes at the default, as a part of the output's.
+            let own = def.target.layer_default().and_then(|text| def.choices.iter().find(|c| c.text == text)).map(|c| c.value);
+            to.is_none() && own.is_some_and(|own| value(opt.wanted).is_some_and(|scale| scale > own))
+        }
+        _ => false,
+    };
+    match to {
+        _ if kept => ResetTo::Kept,
+        Some(i) => ResetTo::Recommended(i),
+        None => ResetTo::Default,
+    }
+}
+
+/// [`reset_in`] for option `o` on this PC ([`hardware`], read once).
+pub(super) fn reset(s: &State, o: usize) -> ResetTo {
+    reset_in(&propose(hardware(), extra::heap()), &s.opts[o])
+}
+
 /// This PC in one line: "GeForce RTX 3070, 8 GB · 32 GB RAM · 16 threads · Windows 11 · 2560x1440 144 Hz".
 pub fn hardware_line(hw: &Hardware) -> String {
     let mut parts = Vec::new();
@@ -1123,5 +1197,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(text.contains("upscaler_mode = quality"), "{text}");
         assert!(after.changes.iter().all(|c| c.line.key == "console"), "{:?}", after.changes);
+    }
+
+    /// An option of the menu set to `text` (`default`: nothing set), for the
+    /// tests of the menu's Reset (2026-12-22).
+    fn opt_at(key: &str, text: &str) -> crate::settings::Opt {
+        let def = SETTINGS.iter().find(|d| d.key == key).unwrap_or_else(|| panic!("{key}: not an option"));
+        let wanted = crate::settings::parse(def, text).unwrap_or_else(|| panic!("{key} = {text}: not a value"));
+        crate::settings::Opt { def, wanted, running: None, queued: None, title: None, env: None, typed: None }
+    }
+
+    /// What Reset gives `key` set to `text`, as the file would have it
+    /// (`kept`: left as it is).
+    fn reset_of(p: &Proposal, key: &str, text: &str) -> &'static str {
+        let opt = opt_at(key, text);
+        match reset_in(p, &opt) {
+            ResetTo::Recommended(i) => opt.def.choices[i].text,
+            ResetTo::Default => "default",
+            ResetTo::Kept => "kept",
+        }
+    }
+
+    /// A card of every kind and size the table tells apart, and one not read.
+    fn every_card() -> Vec<Hardware> {
+        [
+            ("NVIDIA GeForce RTX 3050", Vendor::Nvidia, 4096),
+            ("NVIDIA GeForce RTX 2060", Vendor::Nvidia, 6144),
+            ("NVIDIA GeForce RTX 3070", Vendor::Nvidia, 8192),
+            ("NVIDIA GeForce RTX 3080", Vendor::Nvidia, 10053),
+            ("NVIDIA GeForce RTX 4060", Vendor::Nvidia, 8192),
+            ("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12282),
+            ("NVIDIA GeForce RTX 4090", Vendor::Nvidia, 24576),
+            ("NVIDIA GeForce RTX 5080", Vendor::Nvidia, 16200),
+            ("NVIDIA GeForce GTX 1660 SUPER", Vendor::Nvidia, 6144),
+            ("AMD Radeon RX 6600", Vendor::Amd, 8176),
+            ("AMD Radeon RX 6700 XT", Vendor::Amd, 12272),
+            ("AMD Radeon RX 9070 XT", Vendor::Amd, 16300),
+            ("Intel(R) Arc(TM) B580 Graphics", Vendor::Intel, 12216),
+            ("", Vendor::Other, 0),
+        ]
+        .into_iter()
+        .map(|(name, vendor, vram)| pc(name, vendor, vram))
+        .collect()
+    }
+
+    /// The menu's Reset goes to the table's value for this PC from whatever
+    /// is set, and not to the raw default (2026-12-22, the F1 plan's step 5:
+    /// that was frame generation off and the upscaler's performance mode).
+    #[test]
+    fn reset_goes_to_the_tables_value() {
+        for (name, vendor) in [("NVIDIA GeForce RTX 4070 Ti SUPER", Vendor::Nvidia), ("NVIDIA GeForce RTX 5080", Vendor::Nvidia), ("AMD Radeon RX 9070 XT", Vendor::Amd)] {
+            let p = propose(&pc(name, vendor, 16200), None);
+            for now in ["default", "off", "2x", "3x", "4x", "5x", "6x"] {
+                assert_eq!(reset_of(&p, "frame_generation", now), "2x", "{name} from {now}");
+            }
+            for now in ["default", "native", "ultra quality", "quality", "balanced", "performance", "ultra performance"] {
+                assert_eq!(reset_of(&p, "upscaler_mode", now), "quality", "{name} from {now}");
+            }
+        }
+        let p = propose(&pc("NVIDIA GeForce RTX 4060", Vendor::Nvidia, 8192), None);
+        for now in ["default", "native", "quality", "performance"] {
+            assert_eq!(reset_of(&p, "upscaler_mode", now), "balanced", "from {now}");
+        }
+        // An option the table has no line for goes to its default, as before.
+        assert_eq!(reset_of(&p, "motion_blur", "off"), "default");
+    }
+
+    /// On no card does Reset turn frame generation off, lower the frame-rate
+    /// cap, make the upscaler's mode coarser than the table's (than it is,
+    /// where the table has none) or lower the textures (2026-12-22).
+    #[test]
+    fn reset_makes_nothing_worse_on_any_card() {
+        let choices = |key: &str| SETTINGS.iter().find(|d| d.key == key).unwrap_or_else(|| panic!("{key}: not an option")).choices;
+        for hw in every_card() {
+            let p = propose(&hw, None);
+            let name = hw.gpu.as_str();
+            for on in ["2x", "3x", "4x", "5x", "6x"] {
+                assert!(matches!(reset_of(&p, "frame_generation", on), "kept" | "2x" | "3x" | "4x" | "5x" | "6x"), "{name}: frame generation {on} turned off");
+            }
+            for cap in ["90", "120", "144", "uncapped"] {
+                assert_eq!(reset_of(&p, "frame_rate", cap), "kept", "{name}: cap {cap}");
+            }
+            for cap in ["default", "20", "30", "40", "60"] {
+                assert_eq!(reset_of(&p, "frame_rate", cap), "default", "{name}: cap {cap}");
+            }
+            let table = value(&p, "upscaler_mode");
+            for c in choices("upscaler_mode") {
+                match (reset_of(&p, "upscaler_mode", c.text), table) {
+                    // The table's mode, from whatever was set.
+                    (to, Some(table)) => assert_eq!(to, table, "{name} from {}", c.text),
+                    // No line: one finer than the layer's own (performance, 0.5) stays.
+                    ("kept", None) => assert!(c.value > 0.5, "{name}: {} kept", c.text),
+                    (to, None) => {
+                        assert_eq!(to, "default", "{name} from {}", c.text);
+                        assert!(c.value <= 0.5, "{name}: {} made coarser", c.text);
+                    }
+                }
+            }
+            // The default is the full textures: no card's are lowered.
+            for c in choices("texture_detail") {
+                assert_eq!(reset_of(&p, "texture_detail", c.text), "default", "{name} from {}", c.text);
+            }
+        }
+    }
+
+    /// The frame-rate cap is kept against the game's own where that was read.
+    #[test]
+    fn reset_keeps_a_cap_above_the_games_own() {
+        let p = propose(&pc("NVIDIA GeForce RTX 3070", Vendor::Nvidia, 8192), None);
+        let with_own = |own: f64, cap: &str| {
+            let mut opt = opt_at("frame_rate", cap);
+            opt.title = Some(own);
+            reset_in(&p, &opt)
+        };
+        assert_eq!(with_own(30.0, "60"), ResetTo::Kept);
+        assert_eq!(with_own(30.0, "30"), ResetTo::Default);
+        assert_eq!(with_own(30.0, "20"), ResetTo::Default);
+        // The game's own is no cap at all: its default lowers nothing.
+        assert_eq!(with_own(0.0, "144"), ResetTo::Default);
+        assert_eq!(with_own(1000.0, "uncapped"), ResetTo::Default);
+    }
+
+    /// A guarded line is followed as the review follows it: explicit 4K stays
+    /// on a 16 GB card with a 4K display, and a line for one value other than
+    /// the default gives the default.
+    #[test]
+    fn reset_follows_the_tables_guards() {
+        let mut hw = pc("NVIDIA GeForce RTX 5080", Vendor::Nvidia, 15977);
+        hw.display = Some(Display { width: 3840, height: 2160, refresh_hz: 160, hdr: false });
+        let p = propose(&hw, None);
+        assert_eq!(reset_value(&p, "resolution", "3840x2160"), "3840x2160");
+        assert_eq!(reset_of(&p, "resolution", "3840x2160"), "3840x2160");
+        assert_eq!(reset_of(&p, "resolution", "1920x1080"), "2560x1440");
+        assert_eq!(reset_of(&p, "resolution", "default"), "2560x1440");
+        // A 12 GB card on the same display goes to 1440p.
+        let mut hw12 = pc("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12282);
+        hw12.display = hw.display;
+        assert_eq!(reset_of(&propose(&hw12, None), "resolution", "3840x2160"), "2560x1440");
+        // 4K down on a small card, ultra down on an RX 9000: lines for one
+        // value, which say nothing of the default.
+        let p = propose(&pc("NVIDIA GeForce RTX 3070", Vendor::Nvidia, 8192), None);
+        assert_eq!(reset_of(&p, "resolution", "3840x2160"), "default");
+        let p = propose(&pc("AMD Radeon RX 9070 XT", Vendor::Amd, 16300), None);
+        assert_eq!(reset_of(&p, "global_illumination_quality", "ultra"), "default");
+        // A line of the menu's own file (the console, the budgets) is no option's.
+        assert_eq!(reset_value(&p, "stream_budget", "4000"), "default");
     }
 }

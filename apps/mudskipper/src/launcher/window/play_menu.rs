@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use mudskipper_core::i18n::text as t;
 
-use super::kit::{self, DIM, INK, Icon, LINE, ROSE, Rect, Ui, mix, with_alpha};
+use super::kit::{self, DIM, Hit, INK, Icon, LINE, ROSE, Rect, Ui, mix, with_alpha};
 use super::{Own, bottom_y, shell};
 
 /// The choices, by their place in the menu.
@@ -94,6 +94,12 @@ pub(super) fn for_this_start(mut c: super::Choices) -> super::Choices {
         c.extra = if c.extra.trim().is_empty() { switch.to_owned() } else { format!("{};{switch}", c.extra.trim()) };
     }
     c
+}
+
+/// The menu's rows from the top, each with what a press on it is and its
+/// name, for the keys (2026-12-22, `controls`).
+pub(super) fn rows() -> Vec<(Hit, String)> {
+    CHOICES.iter().enumerate().map(|(n, (_, title, _))| (Hit::Own(Own::PlayChoice(n as u8)), t(title).to_owned())).collect()
 }
 
 /// Where the menu stands: over the bottom bar, its right edge at PLAY's.

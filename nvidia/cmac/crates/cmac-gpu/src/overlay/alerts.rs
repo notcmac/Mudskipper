@@ -31,6 +31,28 @@ pub fn set(value: Option<f64>) {
     }
 }
 
+/// A line for the player at the alerts' place (the F1 menu's word on its keys, once the game
+/// runs; 2026-12-22), or away with it. An alert goes before it. Whether the line is shown now.
+pub fn hint(text: Option<&str>) -> bool {
+    let state = MONITOR.lock().unwrap_or_else(|e| e.into_inner());
+    if state.as_ref().is_some_and(|s| s.shown.is_some()) {
+        return false;
+    }
+    match text {
+        Some(text) => {
+            let spans = vec![Span { column: 0, text: text.to_owned(), tone: Tone::Heading }];
+            super::put(Place::Alert, Panel { columns: 36, rows: vec![Row { band: Band::Plain, spans }] }.fit(36));
+        }
+        None => super::take_away(Place::Alert),
+    }
+    text.is_some()
+}
+
+/// Whether the game's own picture is in sight without the start's progress over it.
+pub fn start_is_over() -> bool {
+    !crate::pipeline::startup_active() && !super::SLOTS[Place::Top as usize].shown.load(Ordering::Acquire)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cause {
     Vram,

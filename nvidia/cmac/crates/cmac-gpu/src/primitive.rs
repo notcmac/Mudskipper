@@ -110,7 +110,8 @@ impl Kind {
     }
 }
 
-fn half_to_f32(h: u16) -> f32 {
+// (Also read by `crate::capture::photo`, as in vodka 0baee1c; 2026-12-22.)
+pub(crate) fn half_to_f32(h: u16) -> f32 {
     let sign = u32::from(h >> 15) << 31;
     let exp = u32::from((h >> 10) & 0x1f);
     let man = u32::from(h & 0x3ff);

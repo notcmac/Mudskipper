@@ -158,6 +158,9 @@ pub fn scoped_sources() -> &'static [&'static str] {
 /// change what the translator makes; code does, and a line of code with a comment after it is kept whole,
 /// so its comment still counts. Changing this function changes every key once.
 pub fn code_of(source: &str) -> String {
+    // cmac-key:sibling-begin
+    let source = &stock_of(source);
+    // cmac-key:sibling-end
     // cmac-key:added-begin
     // 2026-12-17. With every later switch off the keys hash the code as it was before the first of
     // them ([`baseline_code_of`]): the code added for them does not run, and what the translator
@@ -202,6 +205,9 @@ pub const KEY_ADDED: [&str; 2] = ["// cmac-key:added-begin", "// cmac-key:added-
 /// [`code_of`] of `source` as it was before the first later switch: without the lines between
 /// the [`KEY_ADDED`] lines.
 pub fn baseline_code_of(source: &str) -> String {
+    // cmac-key:sibling-begin
+    let source = &stock_of(source);
+    // cmac-key:sibling-end
     let mut code = String::with_capacity(source.len());
     let mut added = false;
     for line in source.lines() {
@@ -286,6 +292,7 @@ pub fn later_sources() -> &'static [&'static str] {
     &[include_str!("emit/lower/promote.rs"), include_str!("emit/bitcode/opt/mesh_fold.rs")]
 }
 
+// cmac-key:sibling-begin
 /// 2026-12-22. The source files of the AMD card's second try with 32-lane forms
 /// (`CMAC_WAVE32_RETRY`): not in [`sources`], so an NVIDIA card's keys do not move for them;
 /// keyed by `emit::wave32_retry_key` while the retry is armed (an AMD card of 64-lane waves).
@@ -293,6 +300,7 @@ pub fn amd_sources() -> &'static [&'static str] {
     &[include_str!("emit/wave32_retry.rs")]
 }
 
+// cmac-key:sibling-end
 /// What the keys take in beside the sources and [`SWITCHES`] while a later switch is on: every
 /// later switch as set, and the later sources' code. `None` with all of them off: the keys are
 /// then the ones they were.
@@ -399,6 +407,72 @@ fn a_comment_does_not_change_the_code_a_key_hashes() {
     assert_eq!(code_of(before), "fn f() -> u32 {\n    1 // one\n}\n");
 }
 
+// cmac-key:sibling-begin
+// 2026-12-22. The sibling translations: second translations of a few programs, made beside the
+// stock ones when a feature of the layer asks for them (Beer RR, `emit::RR_RAW`). No switch of
+// the translator makes one, and a stock translation never runs their code. So that code is in no
+// stock translation's key, whatever is switched on, and in every sibling's ([`sibling_code`]):
+//
+// - in a keyed source it lies between a `// cmac-key:sibling-begin` line and a
+//   `// cmac-key:sibling-end` line, as this does, and [`code_of`] leaves those lines out;
+// - its own source files are in [`sibling_sources`] alone.
+//
+// 2026-12-23. What only an AMD host runs lies between the same lines: an NVIDIA card's kept
+// translations do not move for it, and an AMD card's keys take it in ([`emit::amd_code_key`]).
+
+/// The first and last line (trimmed) around code of the sibling translations in a keyed source.
+pub const SIBLING: [&str; 2] = ["// cmac-key:sibling-begin", "// cmac-key:sibling-end"];
+
+/// The lines of `source`, line ends included, each with whether it belongs to a sibling.
+fn sibling_lines(source: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut inside = false;
+    source.split_inclusive('\n').map(move |line| {
+        let marker = line.trim();
+        inside |= marker == SIBLING[0];
+        let sibling = inside;
+        inside &= marker != SIBLING[1];
+        (line, sibling)
+    })
+}
+
+/// `source` as it was without the siblings.
+pub fn stock_of(source: &str) -> String {
+    sibling_lines(source).filter(|l| !l.1).map(|l| l.0).collect()
+}
+
+/// The source files that belong to the sibling translations alone.
+pub fn sibling_sources() -> &'static [&'static str] {
+    &[
+        include_str!("emit/by_hash/rr_raw.rs"),
+        include_str!("emit/lower/rr_raw.rs"),
+        include_str!("emit/by_hash/full_res.rs"),
+        include_str!("emit/by_hash/full_res_code.rs"),
+        include_str!("emit/by_hash/local_wave_body.rs"),
+        include_str!("emit/lower/local_wave_body.rs"),
+        include_str!("emit/by_hash/wide_tiles.rs"),
+        include_str!("emit/by_hash/wide_tile_rules.rs"),
+    ]
+}
+
+/// The digest of the siblings' code, without whole-line comments and blank lines: part of each
+/// sibling's own key ([`emit::rules_for_rr_raw`]).
+pub(crate) fn sibling_code() -> &'static [u8; 32] {
+    static CODE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let mut hash = blake3::Hasher::new();
+        for source in sources().iter().chain(sibling_sources()) {
+            let code: String = sibling_lines(source)
+                .filter(|(line, sibling)| *sibling && !line.trim().is_empty() && !line.trim_start().starts_with("//"))
+                .flat_map(|(line, _)| [line.trim_end(), "\n"])
+                .collect();
+            hash.update(&(code.len() as u64).to_le_bytes());
+            hash.update(code.as_bytes());
+        }
+        *hash.finalize().as_bytes()
+    })
+}
+
+// cmac-key:sibling-end
 /// Crate source files outside shader translation (`emit::translate` /
 /// `emit::translate_quad_masked`): offline tests, host D3D12 test runner,
 /// DXIL validator wrapper, the synthetic geometry shader `rect_list_gs`, and

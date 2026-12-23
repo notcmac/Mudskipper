@@ -246,15 +246,15 @@ jobs:
           $asset = "mudskipper-$version.exe"
           Copy-Item "mudskipper-$env:GITHUB_SHA.exe" $asset
           # The whole thing or nothing (2026-12-13): mudskipper.exe carries
-          # the NVIDIA engine (cmac) and its shaders packed inside it only when
+          # the engine (cmac) and its shaders packed inside it only when
           # cmac was built beside it (apps/mudskipper/build.rs `cmac_pack`);
           # this runner builds Mudskipper alone, so its exe lacks cmac and
-          # NVIDIA cards get "missing cmac engine" (v1.5.1 shipped so, 47.8 MB,
+          # the player gets "missing cmac engine" (v1.5.1 shipped so, 47.8 MB,
           # against v1.5.0's 90.8 MB). An exe under 80 MB is refused here:
           # publish releases built where cmac is built too.
           $size = (Get-Item $asset).Length
           if ($size -lt 80MB) {
-            throw ("{0} is {1:N1} MB: built without the NVIDIA engine (cmac) packed in. Build cmac (nvidia/cmac) and then Mudskipper on one machine and publish that exe." -f $asset, ($size / 1MB))
+            throw ("{0} is {1:N1} MB: built without the engine (cmac) packed in. Build cmac (nvidia/cmac) and then Mudskipper on one machine and publish that exe." -f $asset, ($size / 1MB))
           }
           # And the packs every card needs (2026-12-22, one engine for AMD
           # and NVIDIA): cmac, which plays on both, and FidelityFX, which

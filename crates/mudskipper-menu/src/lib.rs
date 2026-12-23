@@ -13,6 +13,10 @@
 // call, as in cmac, whose lints let that through; kept as moved (2026-12-07).
 #![allow(clippy::too_many_arguments)]
 
+// 2026-12-22: the game's achievements, their store and their lists, for the NVIDIA
+// engine's F1 menu and the launcher.
+pub mod achievements;
+pub mod badge;
 // 2026-12-19: add-on data packs, listed and planned for the launcher and
 // both engines' file layers.
 pub mod addon_data;
@@ -22,6 +26,8 @@ pub mod font;
 pub mod i18n;
 pub mod input;
 pub mod keys;
+// 2026-12-22: LARP More Better's graphics presets, for the launcher and cmac's F1.
+pub mod lmb_presets;
 pub mod paint;
 pub mod raster;
 pub mod rows;

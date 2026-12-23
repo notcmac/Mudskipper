@@ -139,6 +139,7 @@ impl Block {
         let mut buffer: Option<ID3D12Resource> = None;
         // SAFETY: plain creation of a read-back buffer.
         let made = unsafe {
+            let _making = crate::releases::making();
             host.device.CreateCommittedResource(
                 &heap,
                 D3D12_HEAP_FLAG_NONE,
@@ -721,6 +722,30 @@ pub fn item_free(block: usize) -> bool {
     true
 }
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0baee1c, after Aintor's
+// VGLALALA/vodka-rdna #118; ported 2026-12-22. A phone photo at a size that is not 16:9
+// has rows the host pads to 256 bytes ([`item_block`]'s note of a pitch the host's copy
+// cannot write), which the title's `LinearLayout` readers did not step by.
+
+/// Computes adjusted `(row_pitch, slice_pitch)` for a title `LinearLayout`
+/// reading directly from a layer-owned `ItemBlock` whose D3D12 `RowPitch`
+/// exceeds the unpadded row width.
+pub fn linear_layout_pitches(orig_pitch: u32, orig_rows: u32, block_pitch: u32, block_rows: u32) -> Option<(u32, u32)> {
+    if block_pitch > orig_pitch && block_rows == orig_rows && block_rows > 0 {
+        Some((block_pitch, block_pitch.checked_mul(block_rows)?))
+    } else {
+        None
+    }
+}
+
+/// Returns `(RowPitch, rows)` if `block` is a live layer-owned `ItemBlock`.
+pub fn item_pitch_and_rows(block: usize) -> Option<(u32, u32)> {
+    if block == 0 {
+        return None;
+    }
+    kept().items.get(&block).map(|b| (b.footprint.Footprint.RowPitch, b.rows))
+}
+
 // ----- The check (diagnostics) -----
 
 /// The title reads the buffer at `address` (a reader's pointer: a
@@ -891,6 +916,35 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    // vodka 0baee1c's two tests of the phone photo pitch (2026-12-22).
+    #[test]
+    fn linear_layout_only_expands_matching_padded_rows_without_overflow() {
+        assert_eq!(linear_layout_pitches(3456, 536, 3584, 536), Some((3584, 1_921_024)));
+        assert_eq!(linear_layout_pitches(3840, 536, 3840, 536), None);
+        assert_eq!(linear_layout_pitches(3840, 536, 3584, 536), None);
+        assert_eq!(linear_layout_pitches(3456, 536, 3584, 134), None);
+        assert_eq!(linear_layout_pitches(3456, 0, 3584, 0), None);
+        assert_eq!(linear_layout_pitches(1, 2, 1 << 31, 2), None);
+        assert_eq!(linear_layout_pitches(1, 1, u32::MAX, 1), Some((u32::MAX, u32::MAX)));
+        assert_eq!(item_pitch_and_rows(0), None);
+        assert_eq!(item_pitch_and_rows(usize::MAX), None);
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 adapter with enhanced barriers"]
+    fn only_live_item_blocks_supply_pitch_and_rows() {
+        let block = Block::make(3584 * 536).unwrap();
+        let address = block.data;
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        footprint.Footprint.RowPitch = 3584;
+        let item = ItemBlock { block, resource: 0, subresource: 0, footprint, rows: 536 };
+        assert!(kept_mut().items.insert(address, item).is_none());
+        assert_eq!(item_pitch_and_rows(address), Some((3584, 536)));
+        assert_eq!(item_pitch_and_rows(address + 1), None);
+        assert!(item_free(address));
+        assert_eq!(item_pitch_and_rows(address), None);
     }
 
     #[test]

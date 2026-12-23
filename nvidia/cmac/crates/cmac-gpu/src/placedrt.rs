@@ -185,7 +185,10 @@ fn place(
     };
     let mut heap: Option<ID3D12Heap> = None;
     // SAFETY: plain creation.
-    unsafe { device.CreateHeap(&heap_desc, &mut heap) }.map_err(refused("CreateHeap"))?;
+    {
+        let _making = crate::releases::making();
+        unsafe { device.CreateHeap(&heap_desc, &mut heap) }.map_err(refused("CreateHeap"))?;
+    }
     let heap = heap.ok_or(("CreateHeap", E_FAIL.into()))?;
     let formats: Vec<DXGI_FORMAT> = casts.iter().map(|&f| DXGI_FORMAT(f as i32)).collect();
     let mut texture: Option<ID3D12Resource> = None;
@@ -193,6 +196,7 @@ fn place(
     // its castable list) at offset 0; the description, clear value and
     // formats as the committed creation is given them.
     unsafe {
+        let _making = crate::releases::making();
         device.CreatePlacedResource2(
             &heap,
             0,

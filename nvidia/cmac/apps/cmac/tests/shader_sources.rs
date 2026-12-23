@@ -247,6 +247,26 @@ if ((rq_tmin < rq_tmax) && !isnan({min}) && !any(isnan(rq_origin)) && !any(isnan
     }
 }
 
+// 2026-12-22. The light volume seen from under water (926c46bab3b86bd6): a group stores to every
+// cell it covers, the range rounded the same way from both sides of a boundary, not to its
+// chosen lane's one cell (vodka (skuza-oss/vodka, GPL-3.0-or-later) 599d6c4, there adapted from
+// larp-more-better #90).
+#[test]
+fn the_submerged_volume_stores_to_every_cell_of_a_group() {
+    let source = normalized(include_str!("../../../shaders/replace/926c46bab3b86bd6.compute.hlsl"));
+    for part in [
+        "precise float2 begin = saturate(float2(gid.xy) * groupUV) * c1d0 + 0.5f; \
+         precise float2 end = saturate(float2(gid.xy + 1u) * groupUV) * c1d0 + 0.5f; \
+         k.cellBegin = uint2(floor(begin)); k.cellEnd = uint2(floor(end));",
+        "for (uint y = K.cellBegin.y; y < K.cellEnd.y; ++y) { \
+         for (uint x = K.cellBegin.x; x < K.cellEnd.x; ++x) { \
+         for (int z = lo; z <= top; ++z) { \
+         v120[uint3(x, y, uint(z))] = float4(aS, 0.0f); v140[uint3(x, y, uint(z))] = float4(aT, 0.0f); } } }",
+    ] {
+        assert!(source.contains(part), "{part}");
+    }
+}
+
 // (LarpCity #6234 e180dc90c's third test, `shadow_replacements_keep_wave32_on_both_host_profiles`, is left out:
 // it reads a list of replacements and heap-limit folders LarpCity's build script makes and this tree's does not.
 // The build compiles the three replacements with dxc and fails on an error, which covers what it checked first;

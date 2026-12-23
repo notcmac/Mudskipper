@@ -418,6 +418,23 @@ impl Countdown {
         shaders + pipelines
     }
 
+    /// Seconds left at `now` as the bar goes by them (`window::kit`), `None`
+    /// with nothing left. A stage that is over its time is taken to need a
+    /// quarter more of what it has run since it last said anything: its own
+    /// time left stays at a second then, and the bar would run to its end.
+    pub(super) fn left_for_bar(&self, now: f64) -> Option<f64> {
+        if self.shaders.done && self.pipelines.done {
+            return None;
+        }
+        let more = |s: &Stage| match s.left.map(|(at, _)| at).or(s.began) {
+            Some(since) if !s.done => (now - since).max(0.0) / 4.0,
+            _ => 0.0,
+        };
+        let shaders = self.shaders.left_at(now, self.shaders_expected()).max(more(&self.shaders));
+        let pipelines = self.pipelines.left_at(now, self.pipelines_expected()).max(more(&self.pipelines));
+        Some((shaders + pipelines).max(1.0))
+    }
+
     /// The seconds to show at `now` ([`smooth`]), `None` with nothing left.
     pub(super) fn shown(&mut self, now: f64) -> Option<u64> {
         if self.shaders.done && self.pipelines.done {
@@ -480,6 +497,12 @@ pub(super) fn with<R>(f: impl FnOnce(&mut Countdown, f64) -> R) -> Option<R> {
 /// without one.
 pub(super) fn text() -> Option<String> {
     with(|c, now| c.shown(now)).flatten().map(|secs| super::compile::time_left(Some(secs)))
+}
+
+/// The time left of the countdown under way for the bar's own pace
+/// ([`Countdown::left_for_bar`]), `None` without one.
+pub(super) fn left() -> Option<f32> {
+    with(|c, now| c.left_for_bar(now)).flatten().map(|secs| secs as f32)
 }
 
 /// Ends the countdown under way, keeping the costs it learnt.

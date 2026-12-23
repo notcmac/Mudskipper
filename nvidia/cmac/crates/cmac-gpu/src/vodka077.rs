@@ -9,6 +9,13 @@
 //! that record has no place for ([`More`]) is kept here, by the translation's code, and in
 //! the translation's cache entry.
 //!
+//! (2026-12-22: unedited but for one addition in its `emit/shader.rs`, which changes none of
+//! its translations: the test for a promoted root constant view read past any bound, from
+//! tequila, recompdev/tequila, GPL-3.0, a777eb6d4. The layer's guard that uses it is in
+//! `crate::shader_cache`, `CMAC_PROMOTED_CBV_BOUNDS`. And the Beer RR siblings, from LARP More
+//! Better v0.8.1, 82a3657, GPL-3.0-or-later: second translations of five programs, whose code is
+//! marked off there and changes neither a stock translation nor its key, [`translate_rr_raw`].)
+//!
 //! With the switch unset nothing here runs: every translation is this tree's own, under the
 //! keys it had. With it set every key is another (`crate::shader_cache`), so the two
 //! translators' entries never mix.
@@ -63,10 +70,12 @@ fn asked() -> bool {
     *ASKED.get_or_init(|| match std::env::var("CMAC_SHADER_TRANSLATOR").as_deref().map(str::trim) {
         Ok("vodka077") => true,
         Ok("" | "cmac") | Err(_) => false,
+        // (2026-12-22: the third one's, `crate::lmb081`.)
+        Ok(crate::lmb081::NAME) => false,
         Ok(other) => {
             tracing::warn!(
                 value = other,
-                "CMAC_SHADER_TRANSLATOR: not a translator's name (vodka077, cmac), this tree's own is used"
+                "CMAC_SHADER_TRANSLATOR: not a translator's name (vodka077, lmb081, cmac), this tree's own is used"
             );
             false
         }
@@ -201,6 +210,30 @@ pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: 
     Ok(ours(made, reduced))
 }
 
+/// 2026-12-22. [`translate`] of the Beer RR sibling of the program of `container`
+/// (`cmac_shader::emit::RR_RAW`; LARP More Better v0.8.1, 82a3657, GPL-3.0-or-later; Beer RR by
+/// Beer, as credited by larp-more-better): the same title program with the same instructions
+/// changed as this tree's own translator changes for it. An error where one is missing.
+pub(crate) fn translate_rr_raw(
+    container: &[u8],
+    raw: cmac_shader::emit::RrRaw,
+    unpromoted: bool,
+    strips: Strips,
+) -> Result<HostShader, String> {
+    ready();
+    let translate = || theirs::translate_rr_raw(container, theirs::RrRaw { keep: raw.keep });
+    theirs::with_postfx_strips(their_strips(strips), || {
+        if unpromoted { theirs::with_promote_cbvs_disabled(translate) } else { translate() }
+    })
+    .map(|shader| ours(shader, false))
+    .map_err(|e| e.to_string())
+}
+
+/// [`rules_for`] of the translation [`translate_rr_raw`] makes.
+pub(crate) fn rules_for_rr_raw(container: &[u8], raw: cmac_shader::emit::RrRaw) -> [u8; 32] {
+    theirs::rules_for_rr_raw(container, theirs::RrRaw { keep: raw.keep })
+}
+
 /// The elements of a container's output signature (none where it has no such part).
 fn outputs(container: &[u8]) -> u32 {
     larp_shader::Container::parse(container)
@@ -226,6 +259,25 @@ pub(crate) fn link_pixel(original: &[u8], quad: bool, lean: bool, strips: Strips
     theirs::with_postfx_strips(their_strips(strips), || theirs::link_pixel(original, quad, lean))
         .map(|shader| ours(shader, false))
         .map_err(|e| e.to_string())
+}
+
+/// 2026-12-22. The record `make` derives from vodka's own record of the translation of `container` (its inline form,
+/// `crate::pipeline::inline_v1`), as this tree's, and what that has no place for. None where `make` makes none, and
+/// where the program's own translation is not `stock`, the code its stock pipeline runs (its unpromoted form, or one
+/// with screen effects left out): the form would not be that program's.
+pub(crate) fn derived(
+    container: &[u8],
+    stock: &[u8],
+    make: impl FnOnce(&theirs::HostShader) -> Option<theirs::HostShader>,
+) -> Option<(HostShader, More)> {
+    ready();
+    let base = theirs::translate(container).ok()?;
+    if base.dxil != stock {
+        return None;
+    }
+    let host = ours(make(&base)?, false);
+    let more = more_of(&host.dxil)?;
+    Some((host, more.as_ref().clone()))
 }
 
 fn stage(s: larp_shader::HwStage) -> cmac_shader::HwStage {
@@ -335,9 +387,10 @@ fn remember(dxil: &[u8], more: More) {
 }
 
 /// [`More`] of the translation whose host code is `dxil`: none unless vodka's translator
-/// made it. Asked when the layer takes a translation in, never at a draw.
+/// made it. Asked when the layer takes a translation in, never at a draw. (2026-12-22: also in
+/// a run by LMB's translator, whose fallback this one is.)
 pub(crate) fn more_of(dxil: &[u8]) -> Option<Arc<More>> {
-    if !asked() {
+    if !asked() && !crate::lmb081::asked() {
         return None;
     }
     let key = *blake3::hash(dxil).as_bytes();

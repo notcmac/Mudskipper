@@ -5,7 +5,7 @@ xtask = "run --quiet --package xtask --"
 # build-release` and `cargo build-diag`. The CPU level is given here, on the
 # command an alias makes, and not as `build.rustflags`: cargo reads this file
 # also when it builds in a folder below this one, so flags set here would
-# reach the NVIDIA engine's workspace (`nvidia/cmac`) too. A program built so
+# reach the engine's workspace (`nvidia/cmac`) too. A program built so
 # does not start on a CPU without AVX2. A plain `cargo build --release` stays
 # x86-64 (and builds everything again after one of these: other flags).
 build-release = ["build", "--locked", "--release", "-p", "mudskipper", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3']"]

@@ -146,9 +146,12 @@ fn sources_digest_covers_every_file() {
         entries.push((p.into(), text));
     }
     entries.sort();
+    // (CMAC, 2026-12-22: but what belongs to the Beer RR siblings, `tests/rr_raw_stock.rs`.)
+    entries.retain(|(p, _)| !SIBLING_FILES.contains(&p.as_str()));
     let mut h = blake3::Hasher::new();
     h.update(b"vodka translator sources\0");
     for (p, s) in entries {
+        let s = stock_text(&s);
         for item in [p, s.replace("\r\n", "\n")] {
             h.update(&(item.len() as u64).to_le_bytes());
             h.update(item.as_bytes());
@@ -422,6 +425,8 @@ enum Class {
     Memo,
     Diagnostics,
     ThreadScope,
+    /// CMAC, 2026-12-22: in the key of the few programs it changes (`by_hash::rules_for`).
+    OwnKey,
 }
 use Class::*;
 
@@ -582,6 +587,11 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_CLASSIFIER_UINT"),
     ),
     ("emit/by_hash.rs", "tls", "LOWERING", ThreadScope),
+    ("emit/by_hash/local_wave_body.rs", "module", "ON", OwnKey),
+    ("emit/by_hash/local_wave_body.rs", "tls", "FORCED", ThreadScope),
+    ("emit/by_hash/rr_raw.rs", "tls", "RR_RAW_SCOPE", ThreadScope),
+    ("emit/by_hash/wide_tile_rules.rs", "module", "ON", OwnKey),
+    ("emit/by_hash/wide_tile_rules.rs", "tls", "FORCED", ThreadScope),
     (
         "emit/f16native.rs",
         "f16_native_setting",
@@ -733,6 +743,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("ir.rs", "tls", "LOOPS_OPEN", ThreadScope),
     ("ir.rs", "tls", "GONE", ThreadScope),
     ("lib.rs", "paired_shadows", "ENABLED", EnvCache("LARP_PAIRED_SHADOWS")),
+    ("lib.rs", "sibling_code", "CODE", Memo),
     ("structure.rs", "tls", "LIVE_QUADS", ThreadScope),
 ];
 
@@ -842,6 +853,8 @@ fn globals_are_registered() {
         "set_view_heap_limit",
         "set_view_title_limit",
         "set_translator_facts",
+        "set_local_wave_body",
+        "set_wide_tiles",
     ];
     for (path, text) in all_sources() {
         let path = path.strip_prefix("src/").unwrap();
@@ -889,6 +902,7 @@ fn globals_are_registered() {
                     "{path} {name} {switch}"
                 ),
                 ThreadScope => assert_eq!(item, "tls"),
+                OwnKey => assert!(text.contains("fn feed("), "{path}"),
                 Memo | Diagnostics => {}
             }
         }
