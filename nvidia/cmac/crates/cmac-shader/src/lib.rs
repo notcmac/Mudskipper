@@ -698,6 +698,7 @@ const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::Tune, include_str!("emit/new_work/rules/lab.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/rules/sel.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/search_cost.rs")),
+    (NewWorkPart::ConstLearn, include_str!("emit/new_work/const_spec.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in

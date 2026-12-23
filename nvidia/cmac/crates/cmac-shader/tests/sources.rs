@@ -90,6 +90,7 @@ const AMD: &[&str] = &["emit/wave32_retry.rs"];
 // `emit/new_work/tune.rs`, `emit/new_work/const_spec.rs` and `emit/bitcode/opt/lds_trim.rs`.
 const NEW_WORK: &[&str] = &[
     "emit/bitcode/opt/lds_trim.rs",
+    "emit/new_work/const_spec.rs",
     "emit/new_work/tune.rs",
     // (2026-12-23, plan §6c: the rewrite rules and the search's cost estimate.)
     "emit/new_work/rules/mod.rs",
