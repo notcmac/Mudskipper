@@ -2044,7 +2044,8 @@ mod tests {
             assert!(!all.iter().any(|e| e.id == Id::Key("CMAC_DSTORAGE_CACHE_GB")) && key_row("CMAC_DSTORAGE_CACHE_GB").is_none());
             assert!(!sub.name().is_empty() && !Sub::ALL.contains(&sub));
             // Off until tested: every card here (AMD until its gates, the others until a tester).
-            for key in test_build::LEARNING {
+            // (AMD: a row whose gate passed rests on, its line gone from NOT_YET_ON_AMD.)
+            for key in test_build::LEARNING.into_iter().filter(|k| maker != Maker::Amd || test_build::NOT_YET_ON_AMD.contains(k)) {
                 let id = Id::Start(key);
                 let off = options(id, &c).0.len() - 1;
                 assert_eq!((options(id, &c).1, default_of(id, &defaults(&c))), (off, off), "{maker:?}: {key}");

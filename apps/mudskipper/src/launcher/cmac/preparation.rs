@@ -558,7 +558,9 @@ mod tests {
     fn the_learning_rows_that_move_shader_keys_are_words() {
         use super::super::test_build;
         for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
-            assert!(learning_words("", maker, None).is_empty(), "{maker:?}");
+            // AMD: the trim passed its gate (2026-12-23) and rests on, so it is a word untouched.
+            let rest: &[&str] = if test_build::NOT_YET_ON_AMD.contains(&"lds_auto_trim") || maker != Maker::Amd { &[] } else { &["lds_auto_trim1"] };
+            assert_eq!(learning_words("", maker, None), rest, "{maker:?}");
             let r = test_build::row("lds_auto_trim").unwrap();
             let on = test_build::set_for("", r, 0, maker);
             assert_eq!(learning_words(&on, maker, None), ["lds_auto_trim1"], "{maker:?}: {on}");
@@ -566,7 +568,7 @@ mod tests {
             let off = if off == on { format!("{on};CMAC_ADAPTIVE=0") } else { off };
             assert!(learning_words(&off, maker, None).is_empty(), "{maker:?}: {off}");
         }
-        assert_eq!(learning_words("", Maker::Amd, Some("9f3a01c2aa".into())), ["tune9f3a01c2"]);
+        assert_eq!(learning_words("", Maker::NvidiaRtx, Some("9f3a01c2aa".into())), ["tune9f3a01c2"]);
         let saved = test_build::set_for("", test_build::row("shader_tuning").unwrap(), 1, Maker::NvidiaRtx);
         assert_eq!(learning_words(&saved, Maker::NvidiaRtx, None), ["shader_tuningsaved"]);
     }

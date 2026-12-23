@@ -314,7 +314,6 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_LIGHT_62EB",
     // The learning library and the self-tuning shaders (2026-12-23): each until its gate
     // passes (the learning plan's Gates 0, A, B and C); a gate passed is one line deleted here.
-    "CMAC_LDS_AUTO_TRIM",
     "CMAC_LIBRARY",
     "CMAC_CONST_LEARN",
     "CMAC_TUNE",
@@ -628,7 +627,10 @@ mod tests {
         for part in cmac_gpu::new_work::Part::ALL {
             let switch = part.switch();
             assert!(NOT_YET_ON_NVIDIA.contains(&switch), "{switch} is not held on NVIDIA");
-            assert!(NOT_YET_ON_AMD.contains(&switch), "{switch} is not held on AMD until its gate");
+            // A part whose gate passed on AMD (its line deleted from NOT_YET_ON_AMD) goes here:
+            // the trim passed its standing check 2026-12-23 (same picture, card time 19.9 -> 19.7 ms).
+            const GATE_PASSED_ON_AMD: &[&str] = &["CMAC_LDS_AUTO_TRIM"];
+            assert_eq!(NOT_YET_ON_AMD.contains(&switch), !GATE_PASSED_ON_AMD.contains(&switch), "{switch}: held on AMD until its gate, and only then");
             assert!(TABLE.iter().any(|&(_, s, v)| s == switch && v == "0"), "{switch} has a row with 0");
         }
         assert_eq!(holds_back(|| false, |_| None), Some(Holds::NotAmd));
