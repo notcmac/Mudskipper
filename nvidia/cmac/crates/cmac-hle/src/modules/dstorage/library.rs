@@ -66,7 +66,7 @@ const USE_PAGE: usize = 256;
 const USE_ZLIB: u8 = 1;
 const USE_DEAD: u8 = 2;
 /// A4's: the entry was read ahead (bit 2); kept here so the flags stay one table.
-#[allow(dead_code)]
+#[allow(dead_code)] // (Not set in v1: A4 counts its hits through `store::note_used`, events 900/902.)
 const USE_PREFETCHED: u8 = 4;
 
 /// The use cells come in chunks that never move, so a hit reads them without a lock.

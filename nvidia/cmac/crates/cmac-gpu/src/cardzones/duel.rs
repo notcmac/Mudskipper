@@ -50,9 +50,6 @@
 //! [`active`]), and [`frame`] beside `cardzones::frame`. The list's reset is already wired:
 //! `cardzones::OnList::reset` calls [`OnList::reset`] (never harvests; see there).
 
-// (The call sites come with the integration lane; the allowance goes with them.)
-#![allow(dead_code)]
-
 use super::Stamps;
 use crate::host::HostList;
 use crate::tune::{self, Arm, LiveUse, Ticket, VariantId};
@@ -341,6 +338,7 @@ pub(crate) enum Abort {
     /// The exactness check found a difference mid-duel.
     Different,
     /// The card or the compiler crashed (the crash watch).
+    #[allow(dead_code)] // (No crash watch feeds a running duel in v1: a lost compile is refused in `pipeline::make`.)
     Crash,
     /// Too few valid quads after [`DROP_LIMIT`] times the frames needed.
     TooManyDrops,
@@ -874,6 +872,7 @@ pub(crate) fn poll() -> Option<Verdict> {
 }
 
 /// The A/A check's state saved from an earlier run (B5's file): `true` passed, `false` failed.
+#[allow(dead_code)] // (`tuning.bin` keeps no A/A result yet: each run checks once; wave 4.)
 pub(crate) fn aa_known(passed: bool) {
     AA.store(if passed { AA_PASSED } else { AA_FAILED }, Relaxed);
 }
@@ -952,6 +951,7 @@ pub(crate) fn confirm_poll() -> Option<ConfirmVerdict> {
 }
 
 /// Ends a confirmation with nothing kept (inconclusive).
+#[allow(dead_code)] // (No early stop is wired in v1: a confirmation runs to its verdict.)
 pub(crate) fn confirm_stop() {
     let mut g = lock(&CONFIRM);
     if MODE.load(Relaxed) == CONFIRMING {
@@ -1208,6 +1208,7 @@ pub(crate) fn after(list: &HostList) {
 
 /// [`after`] for the listing.
 #[inline]
+#[allow(dead_code)] // (`draw.rs` calls [`after`] for both.)
 pub(crate) fn list_after(list: &HostList) {
     after(list);
 }

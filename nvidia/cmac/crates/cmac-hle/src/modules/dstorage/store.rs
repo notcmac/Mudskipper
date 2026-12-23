@@ -1147,7 +1147,7 @@ impl Key {
         Key(bytes)
     }
 
-    #[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+    #[allow(dead_code)] // A2's (wave 4)
     pub(crate) const fn bytes(&self) -> &[u8; KEY] {
         &self.0
     }
@@ -1280,14 +1280,13 @@ fn record_checks(record: &[u8], loc: &Loc, key: &Key, path: Option<&[u8]>) -> bo
 }
 
 /// A record read by key into memory of its own, checked ([`read_owned`]).
-#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
 pub(crate) struct Owned {
     record: Vec<u8>,
     start: usize,
 }
 
-#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
 impl Owned {
+    #[allow(dead_code)] // A2's (wave 4; A4 takes the parts, `into_parts`)
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.record[self.start..]
     }
@@ -1351,7 +1350,7 @@ fn drop_bad(store: &Store, key: &Key, loc: &Loc) {
 }
 
 /// Whether the store holds `key` (ready and in the index).
-#[allow(dead_code)] // A2's and A4's (waves 3 and 4)
+#[allow(dead_code)] // A2's (wave 4)
 pub(crate) fn contains(key: &Key) -> bool {
     STATE.load(Acquire) == READY
         && STORE.get().is_some_and(|store| store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(key))
