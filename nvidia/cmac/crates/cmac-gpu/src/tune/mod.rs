@@ -195,7 +195,10 @@ pub(crate) fn may_run_live(program: u64, variant: VariantId, why: LiveUse) -> bo
     let Some(state) = run.as_ref().and_then(|r| r.verdict(program, variant)) else {
         return false;
     };
-    live_rule(mode, state, why, ACTIVE.load(Relaxed) == program)
+    // A `Won` confirmation arm runs only with its name in the end marker ([`confirmable`]; lock
+    // order RUN before LIVE). An `Adopted` one already runs as the choice: no entry needed.
+    let unlisted = why == LiveUse::ConfirmArm && state == Verdict::Won && !listed_unconfirmed(program, variant);
+    live_rule(mode, state, why, ACTIVE.load(Relaxed) == program) && !unlisted
 }
 
 /// [`may_run_live`]'s rule, pure.
@@ -331,11 +334,20 @@ pub(crate) const PROOF_RUNS: u8 = 2;
 const TUNING: &str = "tuning.bin";
 const BAD: &str = "tuning.bad.bin";
 const PROGRESS: &str = "progress.txt";
+/// Runs (that reached the world with the tuning at work) a program stays on the hot list after
+/// the listing last named it; `carry::age` drops its record after `carry::DORMANT_RUNS`.
+const HOT_STALE_RUNS: u32 = 3;
 /// The file is written at most this often while playing.
 const SAVE_EVERY_S: u32 = 60;
 /// The progress file of a "Tune my PC" run, this often.
 const PROGRESS_EVERY_S: u32 = 5;
 const NVIDIA: u32 = 0x10de;
+const AMD: u32 = 0x1002;
+
+/// The tuning runs on AMD's and NVIDIA's cards only (design-b5b6b8 §4.1).
+const fn known_vendor(vendor: u32) -> bool {
+    matches!(vendor, AMD | NVIDIA)
+}
 
 static DIR: OnceLock<(PathBuf, bool)> = OnceLock::new();
 static GAME: OnceLock<[u8; 32]> = OnceLock::new();
@@ -347,6 +359,26 @@ static LIVE: Mutex<Option<(PathBuf, live::Marker)>> = Mutex::new(None);
 static DEFAULTS: OnceLock<fn(u64) -> Vec<VariantId>> = OnceLock::new();
 /// B2's dispatch count of a program this run (monotonic), for parking.
 static DISPATCHES: OnceLock<fn(u64) -> Option<u64>> = OnceLock::new();
+
+/// The snapshots of `tuning.bin` taken for a save, numbered in the order they were taken.
+static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
+/// The snapshot last written. Its lock orders every save (one writer of the part file at a
+/// time).
+static SAVED: Mutex<u64> = Mutex::new(0);
+
+/// Writes snapshot `at` of `tuning.bin` (flushed to the disk) unless a later one was written
+/// already: the minute's save on its own thread and the end's save never interleave on the
+/// part file, and an older snapshot never lands over a newer one (review waves 0-2,
+/// mod.rs:1342). Ok(false): skipped as older.
+fn save_in_order(dir: &Path, at: u64, bytes: &[u8]) -> std::io::Result<bool> {
+    let mut last = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if at <= *last {
+        return Ok(false);
+    }
+    file::write_whole_synced(dir, TUNING, bytes)?;
+    *last = at;
+    Ok(true)
+}
 
 /// The folder of the saved choices, `cache\tuning\` (`apps/cmac` `run.rs`). Nothing is made in
 /// it until the tuning is on and writes.
@@ -375,23 +407,39 @@ pub(crate) fn use_dispatches(f: fn(u64) -> Option<u64>) {
     let _ = DISPATCHES.set(f);
 }
 
-/// The translator's identity, from outside it (`cmac_shader::sources()` and the AMD code key):
-/// no `Cache:` file is touched for it. The DXIL rule is what really judges a translator change.
+/// The translator's identity, from outside it (`cmac_shader::sources()`'s code as the keys
+/// read it, B's and C1's own code, and the AMD code key): no `Cache:` file is touched for it.
+/// The DXIL rule is what really judges a translator change.
+///
+/// Review waves 0-2, tune/mod.rs:384: the sources' code (`cmac_shader::code_of`, no whole-line
+/// comments) instead of their raw text, so a comment edit keeps the saved tuning; and
+/// `new_work_code(Tune)` / `new_work_code(ConstLearn)`, so a change to the knobs' own code
+/// (`emit/new_work/tune.rs`, not in `sources()`) moves it. (Version 2: the identity changes
+/// once, nothing was saved under version 1 outside tests.)
 pub(crate) fn translator_identity() -> [u8; 32] {
+    use cmac_shader::NewWorkPart;
+    identity_of(
+        cmac_shader::sources(),
+        cmac_shader::new_work_code(NewWorkPart::Tune),
+        cmac_shader::new_work_code(NewWorkPart::ConstLearn),
+        cmac_shader::emit::amd_code_key().unwrap_or(&[0; 32]),
+        cmac_shader::sibling_code(),
+    )
+}
+
+/// [`translator_identity`] over given inputs.
+fn identity_of(sources: &[&str], tune: &[u8; 32], constants: &[u8; 32], amd: &[u8; 32], siblings: &[u8; 32]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(b"cmac tuning translator 1");
-    // (review waves 0-2 [keys]: the code without comments, and B's and C1's own code, which
-    // neither the sources nor the AMD code key hold)
-    for s in cmac_shader::sources() {
+    h.update(b"cmac tuning translator 2");
+    for s in sources {
         let code = cmac_shader::code_of(s);
         h.update(&(code.len() as u64).to_le_bytes());
         h.update(code.as_bytes());
     }
-    h.update(cmac_shader::emit::amd_code_key().unwrap_or(&[0; 32]));
-    h.update(cmac_shader::sibling_code()); // (code_of drops sibling lines; a host not AMD's runs them too)
-    for part in [cmac_shader::NewWorkPart::Tune, cmac_shader::NewWorkPart::ConstLearn] {
-        h.update(cmac_shader::new_work_code(part));
-    }
+    h.update(tune);
+    h.update(constants);
+    h.update(amd);
+    h.update(siblings); // (code_of drops sibling lines; a host not AMD's runs them too)
     *h.finalize().as_bytes()
 }
 
@@ -537,9 +585,11 @@ impl Run {
         Some(if v.state == Verdict::CheckedThisRun && v.flags & file::VARIANT_DUEL_WON != 0 { Verdict::Won } else { v.state })
     }
 
-    /// The hot list, the heaviest first, without the programs never tuned.
+    /// The hot list, the heaviest first, without the programs never tuned and those the
+    /// listing has not named for [`HOT_STALE_RUNS`] runs (review waves 0-2, mod.rs:536).
     fn hot_list(&self) -> Vec<u64> {
-        let mut p: Vec<&file::ProgramRec> = self.t.programs.iter().filter(|p| p.flags & file::PROGRAM_NEVER == 0).collect();
+        let fresh = |p: &file::ProgramRec| self.run.saturating_sub(p.last_seen_run) < HOT_STALE_RUNS;
+        let mut p: Vec<&file::ProgramRec> = self.t.programs.iter().filter(|p| p.flags & file::PROGRAM_NEVER == 0 && fresh(p)).collect();
         p.sort_by(|a, b| b.ms_x1000.cmp(&a.ms_x1000).then(a.program.cmp(&b.program)));
         p.into_iter().take(sched::HOT).map(|p| p.program).collect()
     }
@@ -662,6 +712,7 @@ impl Run {
                 self.adopted += 1;
                 self.dirty = true;
                 choice_event(&r, self.nvidia(), true, false);
+                live_remove(p, v);
                 tracing::info!(
                     program = %format!("{p:016x}"),
                     variant = %format!("{:016x}", v.pack()),
@@ -839,18 +890,26 @@ impl Run {
             return None;
         }
         let asked = std::mem::take(&mut self.asked);
+        // Only a run that reached the world had the time to make what it asked for.
+        let asked = if self.reached_world { asked } else { Vec::new() };
         for (p, v) in asked {
             if self.made.contains(&(p, v)) {
                 continue;
             }
-            if let Some(i) = self.index(p, v) {
-                let r = &mut self.t.variants[i];
-                r.not_made = r.not_made.saturating_add(1);
-                if r.not_made >= 2 && !r.state.is_bad() {
-                    self.reject(i, Verdict::BadRefused, carry::REFUSED_NOT_MADE, ev::reject::TRANSLATION, ev::NO_OFFSET);
-                }
-                self.dirty = true;
+            // A variant never made has no record yet: a placeholder (no code) counts its runs, so
+            // a candidate that is never made gives way to the next (review waves 0-2, mod.rs:834).
+            let i = self.index(p, v).unwrap_or_else(|| {
+                let mut r = VariantRec::new(p, v, [0; 16], [0; 16]);
+                r.last_run = self.run;
+                self.t.variants.push(r);
+                self.t.variants.len() - 1
+            });
+            let r = &mut self.t.variants[i];
+            r.not_made = r.not_made.saturating_add(1);
+            if r.not_made >= 2 && !r.state.is_bad() {
+                self.reject(i, Verdict::BadRefused, carry::REFUSED_NOT_MADE, ev::reject::TRANSLATION, ev::NO_OFFSET);
             }
+            self.dirty = true;
         }
         if self.mode.works() && self.reached_world {
             self.t.sessions.push(file::SessionRec {
@@ -860,7 +919,7 @@ impl Run {
                 checks: self.checks,
                 adopted: self.adopted.min(255) as u8,
                 rejected: self.rejected.min(255) as u8,
-                end: End::Clean as u8,
+                end: End::header_code(Some(End::Clean)),
             });
             let keep = self.t.sessions.len().saturating_sub(file::SESSIONS_KEPT);
             self.t.sessions.drain(..keep);
@@ -900,6 +959,12 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
                 o.dropped = d.dropped;
                 d.tuning
             }
+            Err(file::Damage::Newer) => {
+                // A newer build's file: left as it is (no marker judged or written, nothing
+                // saved), and the tuning off for this run (review waves 0-2, mod.rs:895).
+                o.damage = Some(file::Damage::Newer);
+                return (Run::new(dir.to_owned(), true, Tuning::default(), id, Mode::Off), o);
+            }
             Err(damage) => {
                 o.damage = Some(damage);
                 if !read_only {
@@ -916,7 +981,15 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     let id = if id.game == [0; 32] { carry::Identity { game: t.header.game, ..id } } else { id };
     o.carried = carry::carry(&mut t, &id);
     let marker = if read_only { None } else { live::read(dir) };
-    o.judged = live::judge(&mut t, marker.as_ref());
+    // A marker whose judgement was saved and whose removal then failed is not judged twice
+    // (review waves 0-2, mod.rs:928).
+    match &marker {
+        Some(m) if m.stamp() != 0 && m.stamp() == t.header.judged => {}
+        _ => o.judged = live::judge(&mut t, marker.as_ref()),
+    }
+    if let Some(m) = &marker {
+        t.header.judged = m.stamp();
+    }
     let run = t.header.runs.saturating_add(1);
     o.aged = carry::age(&mut t, run);
     o.pack = !pack::pack_of_card(id.card.vendor, id.card.device, id.knobs_version).is_empty();
@@ -928,14 +1001,22 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     let changed = o.damage.is_some() || o.dropped > 0 || o.carried.changed() || marker.is_some() || o.aged > 0 || o.pack;
     let mut r = Run::new(dir.to_owned(), read_only, t, id, mode);
     if !read_only {
-        if changed && file::write_whole(dir, TUNING, &file::encode(&r.t)).is_err() {
+        if changed && file::write_whole_synced(dir, TUNING, &file::encode(&r.t)).is_err() {
             o.write_failed = true;
         }
-        if mode.works() && !o.write_failed {
-            let m = live::Marker { state: End::Live, run, pid: std::process::id(), started: unix_now(), entries: Vec::new() };
+        // With the judgement not saved the old marker stays, to be judged at the next start
+        // against the file it was not applied to (review waves 0-2, mod.rs:928).
+        if o.write_failed {
+            tracing::debug!("tuning: the judgement was not saved; the end marker stays");
+        } else if mode.works() {
+            let m = live::Marker { state: End::Live, run, pid: std::process::id(), started: unix_now(), entries: unconfirmed_entries(&r) };
             match live::write(dir, &m) {
                 Ok(()) => o.marker = Some(m),
-                Err(_) => o.write_failed = true,
+                Err(_) => {
+                    o.write_failed = true;
+                    // Judged and saved (its stamp is in the file): never judged again.
+                    let _ = std::fs::remove_file(dir.join(live::NAME));
+                }
             }
         } else if marker.is_some() {
             // Judged once: never judged again.
@@ -947,6 +1028,24 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
         }
     }
     (r, o)
+}
+
+/// Confirmation arms a "Tune my PC" run's marker names at most (two places stay for the
+/// scheduler's arm and a variant being made).
+pub(crate) const CONFIRM_LISTED: usize = live::MOST - 2;
+
+/// The end marker's entries at a run's start (design-b5b6b8 §4.2): in a "Tune my PC" run the
+/// `Won` variants its whole-frame confirmation may run, the heaviest programs' first. Quiet play
+/// never runs a `Won` variant (the owner's Q4), so it lists none: a crash there is not theirs.
+fn unconfirmed_entries(r: &Run) -> Vec<(Kind, u64, VariantId)> {
+    if r.mode != Mode::Session {
+        return Vec::new();
+    }
+    let hot = r.hot_list();
+    let rank = |p: u64| hot.iter().position(|&h| h == p).unwrap_or(usize::MAX);
+    let mut won: Vec<&VariantRec> = r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).collect();
+    won.sort_by_key(|v| (rank(v.program), v.program, v.variant.pack()));
+    won.into_iter().take(CONFIRM_LISTED).map(|v| (Kind::Unconfirmed, v.program, v.variant)).collect()
 }
 
 fn unix_now() -> u64 {
@@ -963,8 +1062,11 @@ pub(crate) fn open(card: Card) {
     let word = (crate::new_work::shader_opt_bits() >> 54 & 3) as u8;
     let game = GAME.get().copied().unwrap_or([0; 32]);
     let id = carry::Identity { card, game, translator: if tune_on || const_on { translator_identity() } else { [0; 32] }, knobs_version: KNOBS_VERSION };
-    let why = crate::new_work::why(Part::Tune).words();
-    let Some(r) = open_with(DIR.get().cloned(), id, tune_on, const_on, word) else {
+    let why = if known_vendor(card.vendor) { crate::new_work::why(Part::Tune).words() } else { "not an AMD or NVIDIA card" };
+    let opened = open_with(DIR.get().cloned(), id, tune_on, const_on, word);
+    // Event 860's mode bits say the mode the tuning runs in (review waves 0-2, mod.rs:934).
+    crate::new_work::lower_tune_mode(opened.as_ref().map_or(Mode::Off, |r| r.mode) as u8);
+    let Some(r) = opened else {
         tracing::info!(card = %format!("{:04x}", card.vendor), "self-tuning shaders (CMAC_TUNE): off ({why}); nothing read or written");
         if bb::running() {
             bb::set_meta("shader.tune", &format!("off ({why})"));
@@ -974,7 +1076,7 @@ pub(crate) fn open(card: Card) {
         }
         return;
     };
-    if r.mode == Mode::Off && tune_on {
+    if r.mode == Mode::Off && tune_on && r.t.header.flags & file::FLAG_OFF_AFTER_BAD_ENDS != 0 {
         crate::new_work::turn_off(Part::Tune, Why::OffAfterCrashes);
     }
     let v = &r.t.variants;
@@ -1068,7 +1170,9 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
     MODE.store(Mode::Off as u8, Relaxed);
     ARMED.store(0, Relaxed);
     ACTIVE.store(0, Relaxed);
-    if !(tune_on || const_on) {
+    // Another card maker than AMD or NVIDIA: off, nothing read (design-b5b6b8 §4.1
+    // `Off(OtherVendor)`; review waves 0-2, mod.rs:955).
+    if !(tune_on || const_on) || !known_vendor(id.card.vendor) {
         return None;
     }
     let Some((dir, read_only)) = dir else {
@@ -1076,8 +1180,10 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
         return None;
     };
     let (r, o) = open_in(&dir, read_only, id, tune_on, const_on, word);
-    if let Some(d) = o.damage {
-        tracing::warn!("self-tuning shaders: tuning.bin {}; kept aside as {BAD}, started empty", d.words());
+    match o.damage {
+        Some(file::Damage::Newer) => tracing::warn!("self-tuning shaders: tuning.bin is a newer build's; left as it is, off for this run"),
+        Some(d) => tracing::warn!("self-tuning shaders: tuning.bin {}; kept aside as {BAD}, started empty", d.words()),
+        None => {}
     }
     if o.write_failed {
         tracing::warn!("self-tuning shaders: {} could not be written; only saved choices are used this run", dir.display());
@@ -1111,7 +1217,15 @@ fn safety_events(r: &Run, o: &Opened) {
     };
     let mut any = false;
     if let Some(d) = o.damage {
-        send(ev::TuningSafety { what: 4, ..base }, Some(d.words()));
+        send(ev::TuningSafety { what: if d == file::Damage::Newer { 10 } else { 4 }, ..base }, Some(d.words()));
+        any = true;
+    }
+    if o.write_failed {
+        send(ev::TuningSafety { what: 9, ..base }, None);
+        any = true;
+    }
+    if o.dropped > 0 {
+        send(ev::TuningSafety { what: 8, choices_dropped: u64::from(o.dropped), ..base }, None);
         any = true;
     }
     if o.carried.changed() {
@@ -1241,23 +1355,43 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
 
 /// Adds an entry to the end marker and writes it before returning (the variant is used only
 /// after). False when there is no marker (no tuning at work) or the write failed.
+///
+/// No entry is ever dropped to make room (a variant still being made may crash): a full marker
+/// says no. Variants being made leave one place free, so the scheduler's arm always fits
+/// (review waves 0-2, mod.rs:1175).
 fn live_add(kind: Kind, program: u64, variant: VariantId) -> bool {
     let mut g = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((dir, m)) = g.as_mut() else {
         return false;
     };
-    if !m.entries.contains(&(kind, program, variant)) {
-        if m.entries.len() >= live::MOST {
-            // The oldest variant being made goes first; a check or duel entry is never dropped.
-            if let Some(i) = m.entries.iter().position(|e| e.0 == Kind::Making) {
-                m.entries.remove(i);
-            } else {
-                return false;
-            }
-        }
-        m.entries.push((kind, program, variant));
+    live_push(m, kind, program, variant) && live::write(dir, m).is_ok()
+}
+
+/// [`live_add`]'s room rule, pure: false (nothing changed) when the marker has no place for it.
+fn live_push(m: &mut live::Marker, kind: Kind, program: u64, variant: VariantId) -> bool {
+    if m.entries.contains(&(kind, program, variant)) {
+        return true;
     }
-    live::write(dir, m).is_ok()
+    let room = if kind == Kind::Making { live::MOST - 1 } else { live::MOST };
+    if m.entries.len() >= room {
+        return false;
+    }
+    m.entries.push((kind, program, variant));
+    true
+}
+
+/// The `Won` variants a "Tune my PC" run's whole-frame confirmation may run (B4's
+/// `confirm_start` set): those the end marker named at [`open`], at most [`CONFIRM_LISTED`].
+/// The rest wait for the next session.
+pub(crate) fn confirmable() -> Vec<(u64, VariantId)> {
+    let g = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    g.as_ref().map_or_else(Vec::new, |(_, m)| m.entries.iter().filter(|e| e.0 == Kind::Unconfirmed).map(|e| (e.1, e.2)).collect())
+}
+
+/// Whether the end marker names `(program, variant)` as a confirmation arm.
+fn listed_unconfirmed(program: u64, variant: VariantId) -> bool {
+    let g = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    g.as_ref().is_some_and(|(_, m)| m.entries.contains(&(Kind::Unconfirmed, program, variant)))
 }
 
 /// Removes every entry of `(program, variant)` from the end marker.
@@ -1290,11 +1424,12 @@ pub(crate) fn candidates(program: u64) -> Vec<VariantId> {
 }
 
 /// B2, before a variant's compile: the end marker names it (kind 5), so a crash in the making
-/// is pinned on it.
-pub(crate) fn making(program: u64, variant: VariantId) {
-    if mode().works() {
-        live_add(Kind::Making, program, variant);
-    }
+/// is pinned on it. False: the marker could not name it (full of variants still being made, or
+/// not written): B2 must not make it now, and may ask again once a [`made`] or [`refused`]
+/// freed a place (review waves 0-2, mod.rs:1175). True with the tuning not at work (a saved
+/// choice is made without a marker: it is proved).
+pub(crate) fn making(program: u64, variant: VariantId) -> bool {
+    !mode().works() || live_add(Kind::Making, program, variant)
 }
 
 /// B2, once a sibling is made, with both DXIL hashes (16 bytes of BLAKE3): the DXIL rule, and
@@ -1430,17 +1565,26 @@ pub(crate) fn second(fps: f64, gpu_ms: f64, draws: f64) {
             tracing::warn!("self-tuning shaders: the end marker could not be written; no more tuning this run");
             r.mode = Mode::Saved;
             MODE.store(Mode::Saved as u8, Relaxed);
+            crate::new_work::lower_tune_mode(Mode::Saved as u8);
+            if bb::running() {
+                let e = ev::TuningSafety { what: 9, unclean_in_row: r.t.header.bad_ends.min(15), nvidia: r.nvidia(), identity: r.id.hash64(), program: p, ..Default::default() };
+                let (aux, words) = e.event();
+                bb::event_raw(ev::TuningSafety::KIND as u16, aux, bb::StrId::NONE, words, Some("the end marker could not be written mid-run"));
+            }
         }
     }
     ACTIVE.store(if e.work && Mode::of(MODE.load(Relaxed)).works() { ARMED.load(Relaxed) } else { 0 }, Relaxed);
     let dir = r.dir.clone();
+    // The snapshot's place in the order, taken under the run's lock (review waves 0-2,
+    // mod.rs:1342).
+    let save = e.save.map(|bytes| (SNAPSHOTS.fetch_add(1, Relaxed) + 1, bytes));
     drop(g);
     if let Some(text) = e.progress {
         let _ = file::write_whole(&dir, PROGRESS, text.as_bytes());
     }
-    if let Some(bytes) = e.save {
+    if let Some((at, bytes)) = save {
         let spawned = std::thread::Builder::new().name("cmac-tune".into()).spawn(move || {
-            if let Err(err) = file::write_whole(&dir, TUNING, &bytes) {
+            if let Err(err) = save_in_order(&dir, at, &bytes) {
                 tracing::warn!("self-tuning shaders: tuning.bin not saved: {err}");
             }
         });
@@ -1465,7 +1609,7 @@ pub fn end_clean() {
             text
         });
         if let Some(bytes) = r.finish()
-            && let Err(err) = file::write_whole(&r.dir, TUNING, &bytes)
+            && let Err(err) = save_in_order(&r.dir, SNAPSHOTS.fetch_add(1, Relaxed) + 1, &bytes)
         {
             tracing::warn!("self-tuning shaders: tuning.bin not saved at the end: {err}");
         }
@@ -1783,6 +1927,200 @@ mod tests {
         let (r, _) = open_in(&dir, false, newer, true, false, 2);
         assert_eq!(r.mode, Mode::Play);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:834: a candidate asked for and never made is refused after two
+    /// runs that reached the world, record or not, and the next candidate is asked for; a run
+    /// that never reached the world does not count.
+    #[test]
+    fn a_candidate_never_made_gives_way_after_two_world_runs() {
+        let dir = temp("notmade");
+        let p = 0x99;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 900)]);
+        assert_eq!(r.chosen(), [(p, v(1))]);
+        // A run quit at the menu: nothing counted.
+        assert!(r.finish().is_some());
+        assert_eq!(r.index(p, v(1)), None);
+        for n in 1..=2u8 {
+            assert_eq!(r.chosen(), [(p, v(1))]);
+            r.reached_world = true;
+            r.finish();
+            let i = r.index(p, v(1)).expect("a placeholder record");
+            assert_eq!(r.t.variants[i].not_made, n);
+        }
+        assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
+        assert_eq!(r.chosen(), [(p, v(2))], "the next candidate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:1175: no entry is dropped for room, and variants being made
+    /// leave the arm's place.
+    #[test]
+    fn the_marker_never_drops_an_entry_for_room() {
+        let mut m = live::Marker { state: End::Live, run: 1, pid: 1, started: 0, entries: Vec::new() };
+        for k in 0..live::MOST as u32 - 1 {
+            assert!(live_push(&mut m, Kind::Making, 1, v(k)));
+        }
+        assert!(!live_push(&mut m, Kind::Making, 1, v(99)), "the last place is the arm's");
+        assert!(live_push(&mut m, Kind::Making, 1, v(0)), "already named");
+        assert!(live_push(&mut m, Kind::Check, 2, v(1)));
+        assert!(!live_push(&mut m, Kind::Duel, 3, v(1)), "full: no");
+        assert_eq!(m.entries.len(), live::MOST);
+        assert!(m.entries.iter().filter(|e| e.0 == Kind::Making).count() == live::MOST - 1, "nothing dropped");
+    }
+
+    /// Review waves 0-2, mod.rs:922: a "Tune my PC" run's marker names the `Won` variants its
+    /// confirmation may run, and the gate lets only those run; quiet play names none.
+    #[test]
+    fn a_session_marker_names_its_confirmation_arms() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("confirm");
+        let p = 0xc0f1;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        for k in 1..=CONFIRM_LISTED as u32 + 2 {
+            let mut w = VariantRec::new(p, v(k), [1; 16], [2; 16]);
+            w.state = Verdict::Won;
+            r.t.variants.push(w);
+        }
+        let mut adopted = VariantRec::new(p, v(100), [1; 16], [3; 16]);
+        adopted.state = Verdict::Adopted;
+        r.t.variants.push(adopted);
+        file::write_whole(&dir, TUNING, &file::encode(&r.t)).unwrap();
+        let (_, o) = open_in(&dir, false, amd(), true, false, 2);
+        assert!(o.marker.unwrap().entries.is_empty(), "quiet play never runs a Won variant");
+        let _ = std::fs::remove_file(dir.join(live::NAME));
+        let r = open_with(Some((dir.clone(), false)), amd(), true, false, 3).unwrap();
+        assert_eq!(r.mode, Mode::Session);
+        *RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+        let listed = live::read(&dir).unwrap().entries;
+        assert_eq!(listed.len(), CONFIRM_LISTED);
+        assert!(listed.iter().all(|e| e.0 == Kind::Unconfirmed));
+        assert_eq!(confirmable().len(), CONFIRM_LISTED);
+        assert!(may_run_live(p, v(1), LiveUse::ConfirmArm));
+        assert!(!may_run_live(p, v(CONFIRM_LISTED as u32 + 1), LiveUse::ConfirmArm), "not named: waits");
+        assert!(may_run_live(p, v(100), LiveUse::ConfirmArm), "an adopted arm already runs as the choice");
+        end_clean();
+        assert_eq!(live::read(&dir).unwrap().state, End::Clean);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:928: an end marker is judged exactly once: kept when its
+    /// judgement could not be saved, and not judged again when its removal failed after.
+    #[test]
+    fn an_end_marker_is_judged_exactly_once() {
+        let dir = temp("judgedonce");
+        let p = 0x5151;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 1);
+        carry::made(&mut r.t, p, v(1), [1; 16], [2; 16], r.run);
+        file::write_whole(&dir, TUNING, &file::encode(&r.t)).unwrap();
+        let old = live::Marker { state: End::Live, run: 1, pid: 77, started: 1_700_000_000, entries: vec![(Kind::Check, p, v(1))] };
+        live::write(&dir, &old).unwrap();
+        // Judged (saved choices only: the marker is removed) ...
+        let (r, o) = open_in(&dir, false, amd(), true, false, 1);
+        assert_eq!((o.judged.suspects.len(), r.t.header.bad_ends), (1, 1));
+        assert!(!dir.join(live::NAME).exists());
+        // ... and its removal "failed": the same marker is not judged again.
+        live::write(&dir, &old).unwrap();
+        let (r, o) = open_in(&dir, false, amd(), true, false, 1);
+        assert_eq!((o.judged, r.t.header.bad_ends), (live::Judged::default(), 1));
+        assert_eq!(r.t.variants[r.index(p, v(1)).unwrap()].suspect, 1);
+        // The file cannot be written (a folder in its place): the marker stays for the next start.
+        let dir2 = temp("judgedkept");
+        std::fs::create_dir_all(dir2.join(TUNING)).unwrap();
+        live::write(&dir2, &old).unwrap();
+        let (r, o) = open_in(&dir2, false, amd(), true, false, 2);
+        assert!(o.write_failed && r.mode == Mode::Saved);
+        assert_eq!(live::read(&dir2), Some(old), "the crash evidence is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Review waves 0-2, mod.rs:1342: an older snapshot never lands over a newer one, whatever
+    /// order the minute's thread and the end's save reach the disk in.
+    #[test]
+    fn saves_land_in_snapshot_order() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("saveorder");
+        let older = SNAPSHOTS.fetch_add(2, Relaxed) + 1;
+        let newer = older + 1;
+        assert!(save_in_order(&dir, newer, b"newer").unwrap());
+        assert!(!save_in_order(&dir, older, b"older").unwrap(), "the older snapshot is skipped");
+        assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), b"newer");
+        // Writers on two threads at once: one part file at a time, the last snapshot stays.
+        let (a, b) = (SNAPSHOTS.fetch_add(1, Relaxed) + 1, SNAPSHOTS.fetch_add(1, Relaxed) + 1);
+        let big_a = vec![b'a'; 1 << 20];
+        let big_b = vec![b'b'; 1 << 16];
+        std::thread::scope(|s| {
+            s.spawn(|| save_in_order(&dir, a, &big_a).unwrap());
+            s.spawn(|| save_in_order(&dir, b, &big_b).unwrap());
+        });
+        assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), big_b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:536: a program the listing stopped naming leaves the hot list,
+    /// so a newly hot one takes its place.
+    #[test]
+    fn a_program_no_longer_listed_leaves_the_hot_list() {
+        let dir = temp("stale");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.hot(&[(1, 9000)]);
+        assert_eq!(r.hot_list(), [1]);
+        r.run += HOT_STALE_RUNS - 1;
+        r.hot(&[(2, 100)]);
+        assert_eq!(r.hot_list(), [1, 2]);
+        r.run += 1;
+        assert_eq!(r.hot_list(), [2], "stale after {HOT_STALE_RUNS} runs unnamed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:955: on another card maker the tuning is off and touches
+    /// nothing, whatever the switches say.
+    #[test]
+    fn another_card_maker_reads_and_writes_nothing() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("othervendor");
+        let other = carry::Identity { card: Card { vendor: 0x8086, device: 0x56a0, ..Card::default() }, ..amd() };
+        assert!(open_with(Some((dir.clone(), false)), other, true, true, 2).is_none());
+        assert_eq!(mode(), Mode::Off);
+        assert!(!dir.exists());
+    }
+
+    /// Review waves 0-2, mod.rs:895: a newer build's file is left as it is and the tuning is
+    /// off for the run; an older version is still damage.
+    #[test]
+    fn a_newer_builds_file_is_left_as_it_is() {
+        let dir = temp("newer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = file::encode(&Tuning::default());
+        bytes[8] = 2;
+        std::fs::write(dir.join(TUNING), &bytes).unwrap();
+        let marker = live::Marker { state: End::Live, run: 3, pid: 9, started: 5, entries: Vec::new() };
+        live::write(&dir, &marker).unwrap();
+        let (mut r, o) = open_in(&dir, false, amd(), true, false, 2);
+        assert_eq!((o.damage, r.mode), (Some(file::Damage::Newer), Mode::Off));
+        assert!(r.finish().is_none());
+        assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), bytes, "left as it is");
+        assert!(!dir.join(BAD).exists());
+        assert_eq!(live::read(&dir), Some(marker), "its marker too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, tune/mod.rs:384: a comment edit keeps the tuning's translator identity;
+    /// B's or C1's own code, the sources' code and the AMD key move it.
+    #[test]
+    fn the_translator_identity_follows_code_not_comments() {
+        let (z, one) = ([0u8; 32], [1u8; 32]);
+        let base = identity_of(&["fn a() {}\n// a note\n"], &z, &z, &z, &z);
+        assert_eq!(identity_of(&["// another note\nfn a() {}\n\n"], &z, &z, &z, &z), base, "comments and blank lines");
+        assert_ne!(identity_of(&["fn b() {}\n"], &z, &z, &z, &z), base);
+        assert_ne!(identity_of(&["fn a() {}\n"], &one, &z, &z, &z), base, "B's knob code");
+        assert_ne!(identity_of(&["fn a() {}\n"], &z, &one, &z, &z), base, "C1's code");
+        assert_ne!(identity_of(&["fn a() {}\n"], &z, &z, &one, &z), base, "the AMD code key");
+        assert_ne!(identity_of(&["fn a() {}\n"], &z, &z, &z, &one), base, "the sibling code");
+        assert_eq!(translator_identity(), translator_identity());
     }
 
     #[test]

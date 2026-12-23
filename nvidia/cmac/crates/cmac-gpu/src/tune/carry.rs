@@ -5,15 +5,15 @@
 //! | Changed | What happens |
 //! |---|---|
 //! | the card (vendor, device, subsystem, revision) | the file starts empty |
-//! | the driver | every proof back to `Checking` with no compares; a crash becomes a suspect; an ABI refusal stays; the "off after bad ends" mark is cleared |
-//! | the game's build | proofs back to `Checking`, keeping 150 compares; bad marks stay |
+//! | the driver | every proof back to `Checking` with no compares (a duel won and its timing dropped too); a crash becomes a suspect; an ABI refusal stays; the "off after bad ends" mark is cleared |
+//! | the game's build | proofs back to `Checking`, keeping 150 compares (a duel won and its timing dropped); bad marks stay |
 //! | the translator or the knob version | nothing at open (the DXIL rule, at [`made`]); the "off after bad ends" mark is cleared (a new engine build) |
 //!
 //! Cache: NONE.
 
 use super::Verdict;
 use super::VariantId;
-use super::file::{Card, FLAG_OFF_AFTER_BAD_ENDS, Header, Tuning, VARIANT_DORMANT, VariantRec};
+use super::file::{Card, FLAG_OFF_AFTER_BAD_ENDS, Header, Tuning, VARIANT_DORMANT, VARIANT_DUEL_WON, VariantRec};
 
 /// Compares a proof keeps over a new game build (it needs 50 fresh ones from the new inputs).
 pub(crate) const KEPT_OVER_GAME: u32 = 150;
@@ -114,6 +114,12 @@ pub(crate) fn carry(t: &mut Tuning, now: &Identity) -> Carried {
             v.state = Verdict::Checking;
             v.compares = v.compares.min(KEPT_OVER_GAME);
         }
+        if (c.new_driver || c.new_game) && !v.state.is_bad() {
+            // The duel is part of the proof: a win and its timing under the old driver or build
+            // are not carried (review waves 0-2, carry.rs:104).
+            v.flags &= !VARIANT_DUEL_WON;
+            (v.orig_ns, v.var_ns, v.mad_ns, v.duel_frames) = (0, 0, 0, 0);
+        }
         if is_proof(before) {
             if v.state == before { c.choices_kept += 1 } else { c.choices_dropped += 1 }
         } else if before.is_bad() {
@@ -150,6 +156,15 @@ pub(crate) fn made(t: &mut Tuning, program: u64, variant: VariantId, orig: [u8; 
     let same = |v: &VariantRec| v.program == program && v.variant == variant;
     let live = t.variants.iter().position(|v| same(v) && !v.dormant());
     if let Some(i) = live
+        && t.variants[i].orig_dxil == [0; 16]
+        && t.variants[i].dxil == [0; 16]
+    {
+        // A placeholder made before its code was known (a crash in its first making judged, a
+        // run that asked for it and did not make it): its marks stand for this code.
+        t.variants[i].orig_dxil = orig;
+        t.variants[i].dxil = var;
+    }
+    if let Some(i) = live
         && t.variants[i].orig_dxil == orig
         && t.variants[i].dxil == var
     {
@@ -177,11 +192,14 @@ pub(crate) fn made(t: &mut Tuning, program: u64, variant: VariantId, orig: [u8; 
     t.variants.len() - 1
 }
 
-/// Drops dormant records unused for [`DORMANT_RUNS`] runs.
+/// Drops dormant records unused for [`DORMANT_RUNS`] runs, and programs the hot listing has
+/// not named for as many (a game update or a scene never visited again: review waves 0-2,
+/// mod.rs:536). Their variants stay (an adopted one is still used where it runs).
 pub(crate) fn age(t: &mut Tuning, run: u32) -> usize {
-    let before = t.variants.len();
+    let before = t.variants.len() + t.programs.len();
     t.variants.retain(|v| !(v.dormant() && run.saturating_sub(v.last_run) >= DORMANT_RUNS));
-    before - t.variants.len()
+    t.programs.retain(|p| run.saturating_sub(p.last_seen_run) < DORMANT_RUNS);
+    before - t.variants.len() - t.programs.len()
 }
 
 #[cfg(test)]
@@ -288,6 +306,21 @@ mod tests {
         assert!(t.variants[2].dormant());
     }
 
+    /// Review waves 0-2, live.rs:181 / mod.rs:834: a placeholder (no code yet) keeps its marks
+    /// when the variant is made: it takes the code's hashes instead of going dormant.
+    #[test]
+    fn a_placeholder_takes_the_code_of_its_first_making() {
+        let v = VariantId { knobs: 3, ..VariantId::default() };
+        let mut t = Tuning::default();
+        let mut p = VariantRec::new(7, v, [0; 16], [0; 16]);
+        p.suspect = 1;
+        p.not_made = 1;
+        t.variants.push(p);
+        assert_eq!(made(&mut t, 7, v, [1; 16], [2; 16], 3), 0);
+        let r = t.variants[0];
+        assert_eq!((t.variants.len(), r.suspect, r.not_made, r.orig_dxil, r.dxil, r.dormant()), (1, 1, 0, [1; 16], [2; 16], false));
+    }
+
     #[test]
     fn dormant_records_age_out_after_8_runs() {
         let mut t = file(&[(Verdict::Adopted, 0), (Verdict::Lost, 0)]);
@@ -298,5 +331,39 @@ mod tests {
         assert_eq!(age(&mut t, 10), 1);
         assert_eq!(t.variants.len(), 1);
         assert_eq!(t.variants[0].state, Verdict::Lost, "a live record never ages out");
+    }
+
+    /// Review waves 0-2, mod.rs:536: a program the listing stopped naming ages out; its
+    /// variants stay.
+    #[test]
+    fn programs_not_listed_for_8_runs_age_out() {
+        use super::super::file::ProgramRec;
+        let mut t = file(&[(Verdict::Adopted, 0)]);
+        t.programs = vec![ProgramRec { program: 7, last_seen_run: 2, ..ProgramRec::default() }, ProgramRec { program: 8, last_seen_run: 9, ..ProgramRec::default() }];
+        assert_eq!(age(&mut t, 9), 0);
+        assert_eq!(age(&mut t, 10), 1);
+        assert_eq!((t.programs.len(), t.programs[0].program, t.variants.len()), (1, 8, 1));
+    }
+
+    /// Review waves 0-2, carry.rs:104: a duel won under the old driver or game build is not
+    /// carried: the variant duels again.
+    #[test]
+    fn a_duel_win_is_not_carried_over_a_new_driver_or_game() {
+        for now in [Identity { card: Card { driver: 101, ..id().card }, ..id() }, Identity { game: [9; 32], ..id() }] {
+            let mut t = file(&[(Verdict::Checking, 0), (Verdict::BadRefused, REFUSED_ABI)]);
+            for v in &mut t.variants {
+                v.flags |= VARIANT_DUEL_WON;
+                (v.orig_ns, v.var_ns, v.mad_ns, v.duel_frames) = (1000, 900, 10, 600);
+            }
+            carry(&mut t, &now);
+            let v = t.variants[0];
+            assert_eq!((v.flags & VARIANT_DUEL_WON, v.orig_ns, v.var_ns, v.mad_ns, v.duel_frames), (0, 0, 0, 0, 0));
+            assert_ne!(t.variants[1].flags & VARIANT_DUEL_WON, 0, "a bad record is left as it was");
+        }
+        // Nothing changed: kept.
+        let mut t = file(&[(Verdict::Checking, 0)]);
+        t.variants[0].flags |= VARIANT_DUEL_WON;
+        carry(&mut t, &id());
+        assert_ne!(t.variants[0].flags & VARIANT_DUEL_WON, 0);
     }
 }

@@ -402,6 +402,17 @@ pub fn turn_off(part: Part, why: Why) {
     }
 }
 
+/// The tuning lowered its own mode for the rest of the run (`crate::tune`: its files could not
+/// be written, a newer build's file, another card maker, off after bad ends): event 860's bits
+/// 54-55 say the mode it runs in, never more than `CMAC_TUNE` asked for (review waves 0-2,
+/// tune/mod.rs:934). `mode`: 0 off, 1 saved, 2 quiet tuning, 3 "Tune my PC".
+pub fn lower_tune_mode(mode: u8) {
+    let _ = WHY.fetch_update(Relaxed, Relaxed, |w| {
+        let now = (w >> MODE_AT & 3) as u8;
+        Some(w & !(3 << MODE_AT) | u32::from(now.min(mode & 3)) << MODE_AT)
+    });
+}
+
 // ---- The black box (event 860 `shader_opt`, the learning plan's §7). The positions are the
 // black box's (`mudskipper-blackbox` `detect::submit_shape`); a test below pins them.
 
@@ -596,6 +607,24 @@ mod tests {
         assert_eq!((on(Part::Library), on(Part::LibraryPrefetch)), (false, false));
         assert_eq!(why(Part::Library), Why::OffAfterCrashes);
         assert_eq!(why(Part::LibraryPrefetch), Why::OffAfterCrashes);
+        ON.store(0, Relaxed);
+        WHY.store(0, Relaxed);
+    }
+
+    /// Review waves 0-2, tune/mod.rs:934: the tuning lowering its mode shows in event 860's bits
+    /// 54-55, and never raises them.
+    #[test]
+    fn the_tuning_lowers_its_mode_bits() {
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store(decide(true, lists(), &env_of(&[("CMAC_TUNE", "1")])), true);
+        assert_eq!(shader_opt_bits() >> 54 & 3, 2);
+        lower_tune_mode(3);
+        assert_eq!(shader_opt_bits() >> 54 & 3, 2, "never raised");
+        lower_tune_mode(1);
+        assert_eq!(shader_opt_bits() >> 54 & 3, 1, "saved choices only");
+        assert!(on(Part::Tune), "the part itself stays on");
+        lower_tune_mode(0);
+        assert_eq!(shader_opt_bits() >> 54 & 3, 0);
         ON.store(0, Relaxed);
         WHY.store(0, Relaxed);
     }

@@ -838,7 +838,7 @@ pub mod learning {
     }
 
     /// 869's actions (aux bits 0-3).
-    pub const SAFETY_WHAT: [&str; 8] = [
+    pub const SAFETY_WHAT: [&str; 11] = [
         "none",
         "an unclean end: the variant under test marked bad",
         "two unclean ends: tuning off",
@@ -847,6 +847,10 @@ pub mod learning {
         "reset by the player",
         "a starting pack loaded",
         "loaded cleanly",
+        // 2026-12-23 (review waves 0-2): the count is in `choices_dropped`.
+        "records lost or damaged (a torn or cut file): dropped",
+        "the tuning's files could not be written: saved choices only from here",
+        "a newer build's file: left as it is, tuning off this run",
     ];
 
     /// 869 `tuning_safety` (B8), at start and on each crash-watch action.

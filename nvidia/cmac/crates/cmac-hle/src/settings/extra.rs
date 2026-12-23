@@ -1171,6 +1171,8 @@ pub(super) fn restart(s: &mut State) -> bool {
     match cmd.spawn() {
         Ok(_) => {
             println!("settings       menu: restarting");
+            // A normal end: the tuning's end marker says so (review waves 0-2, extra.rs:1192).
+            cmac_gpu::tune::end_clean();
             crate::playtime::checkpoint();
             crate::modules::gameinput::shutdown();
             std::process::exit(0);
@@ -1187,6 +1189,7 @@ pub(super) fn restart(s: &mut State) -> bool {
 pub(super) fn exit(s: &mut State) {
     menu::flush(s);
     println!("settings       menu: the game is ended");
+    cmac_gpu::tune::end_clean();
     crate::playtime::checkpoint();
     crate::modules::gameinput::shutdown();
     std::process::exit(0);

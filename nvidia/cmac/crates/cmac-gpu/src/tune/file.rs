@@ -71,8 +71,13 @@ pub(crate) struct Header {
     pub runs: u32,
     /// Bad ends in a row (B8).
     pub bad_ends: u8,
-    /// The last end as `live.bin` said it at this start (`live::End` code).
+    /// The last end as `live.bin` said it at this start (`live::End::header_code`: 0 clean, 1 card
+    /// lost, 2 unclean, 3 ended by the tool, 4 no marker).
     pub last_end: u8,
+    /// The stamp ([`super::live::Marker::stamp`]) of the end marker this file's judgement came
+    /// from (bytes 120-127, reserved before: an older build reads and writes 0). A marker with
+    /// this stamp is never judged again (its removal failed after the judgement was saved).
+    pub judged: u64,
 }
 
 /// Kind 1: a program on the hot list.
@@ -172,7 +177,7 @@ pub(crate) struct SessionRec {
     pub checks: u32,
     pub adopted: u8,
     pub rejected: u8,
-    /// How it ended (`live::End` code).
+    /// How it ended (`live::End::header_code`).
     pub end: u8,
 }
 
@@ -252,8 +257,12 @@ pub(crate) enum Damage {
     Short,
     /// Not this file's magic.
     Magic,
-    /// Another format version.
+    /// Another (older) format version.
     Version,
+    /// A newer build's format version: not damage. The file is left as it is and the tuning is
+    /// off for this run, so going back to an older build loses nothing (review waves 0-2,
+    /// mod.rs:895).
+    Newer,
     /// The header's CRC failed.
     HeaderCrc,
 }
@@ -264,6 +273,7 @@ impl Damage {
             Damage::Short => "shorter than its header",
             Damage::Magic => "not a tuning file",
             Damage::Version => "another format version",
+            Damage::Newer => "a newer build's format",
             Damage::HeaderCrc => "its header's check failed",
         }
     }
@@ -357,7 +367,8 @@ fn header_bytes(h: &Header, records: u32) -> [u8; HEADER] {
         .u8(h.last_end)
         .bytes(&[0; 2])
         .u32(records)
-        .bytes(&[0; 36]);
+        .u64(h.judged)
+        .bytes(&[0; 28]);
     debug_assert_eq!(w.0.len(), HEADER - 4);
     let crc = crc32(&w.0);
     w.u32(crc);
@@ -466,8 +477,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
         return Err(Damage::Magic);
     }
     let mut r = R { b: head, at: 8 };
-    if r.u32() != VERSION {
-        return Err(Damage::Version);
+    match r.u32() {
+        VERSION => {}
+        v if v > VERSION => return Err(Damage::Newer),
+        _ => return Err(Damage::Version),
     }
     let crc = u32::from_le_bytes([head[156], head[157], head[158], head[159]]);
     if crc32(&head[..156]) != crc {
@@ -481,11 +494,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
     let runs = r.u32();
     let bad_ends = r.u8();
     let last_end = r.u8();
-    let header = Header { flags, card, game, translator, knobs_version, runs, bad_ends, last_end };
+    let _reserved = r.take::<2>();
+    let records = r.u32();
+    let judged = r.u64();
+    let header = Header { flags, card, game, translator, knobs_version, runs, bad_ends, last_end, judged };
     let mut t = Tuning { header, ..Tuning::default() };
     let mut dropped = 0u32;
+    let mut seen = 0u32;
     let mut at = HEADER;
     while at < bytes.len() {
+        seen += 1;
         let Some(head) = bytes.get(at..at + 4) else {
             dropped += 1;
             break;
@@ -505,6 +523,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, Damage> {
         }
         at = end + 4;
     }
+    // A file cut at a record boundary (a power cut before its data reached the disk) reads
+    // cleanly: the header's count says what is missing (review waves 0-2, file.rs:504).
+    dropped += records.saturating_sub(seen);
     Ok(Decoded { tuning: t, dropped })
 }
 
@@ -605,10 +626,25 @@ fn read_record(t: &mut Tuning, kind: u16, payload: &[u8]) -> bool {
 /// Writes `bytes` to `dir\name`: beside it under a name of this process first, then renamed
 /// over it. The folder is made when missing.
 pub(crate) fn write_whole(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_part(dir, name, bytes, false)
+}
+
+/// [`write_whole`] with the part file flushed to the disk before the rename, so a power cut
+/// right after cannot leave the new name over bytes never written (review waves 0-2,
+/// file.rs:504): for `tuning.bin`, written at most once a minute and off the frame's thread.
+pub(crate) fn write_whole_synced(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_part(dir, name, bytes, true)
+}
+
+fn write_part(dir: &std::path::Path, name: &str, bytes: &[u8], sync: bool) -> std::io::Result<()> {
+    use std::io::Write as _;
     std::fs::create_dir_all(dir)?;
     let part = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, dir.join(name)).inspect_err(|_| {
+    let written = std::fs::File::create(&part).and_then(|mut f| {
+        f.write_all(bytes)?;
+        if sync { f.sync_all() } else { Ok(()) }
+    });
+    written.and_then(|()| std::fs::rename(&part, dir.join(name))).inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })
 }
@@ -638,6 +674,7 @@ mod tests {
                 runs: 5,
                 bad_ends: 1,
                 last_end: 1,
+                judged: 0x1234_5678_9abc_def1,
             },
             programs: vec![ProgramRec { program: 0x1234, stage: 5, flags: 0, chosen: 0, orig_dxil: [1; 16], last_seen_run: 5, dispatches_last_run: 900, ms_x1000: 1500 }],
             variants: vec![v, bad],
@@ -696,6 +733,8 @@ mod tests {
         assert_eq!(decode(&wrong), Err(Damage::Magic));
         let mut version = bytes.clone();
         version[8] = 9;
+        assert_eq!(decode(&version), Err(Damage::Newer));
+        version[8] = 0;
         assert_eq!(decode(&version), Err(Damage::Version));
         let mut header = bytes.clone();
         header[20] ^= 1;
@@ -716,6 +755,30 @@ mod tests {
         for n in 0..bytes.len() {
             let _ = decode(&bytes[..n]);
         }
+    }
+
+    /// Review waves 0-2, file.rs:504: a file cut at a record boundary counts what is missing.
+    #[test]
+    fn a_file_cut_at_a_record_boundary_counts_the_missing_records() {
+        let bytes = encode(&sample());
+        let d = decode(&bytes[..HEADER + 4 + PROGRAM_LEN + 4]).unwrap();
+        assert_eq!((d.tuning.programs.len(), d.dropped), (1, 4));
+        assert_eq!(decode(&bytes[..HEADER]).unwrap().dropped, 5);
+    }
+
+    #[test]
+    fn synced_whole_writes_leave_no_part_file() {
+        let dir = std::env::temp_dir().join(format!("cmac-tune-synced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_whole_synced(&dir, "tuning.bin", &encode(&sample())).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["tuning.bin"]);
+        // A folder in the file's place: the write fails and leaves no part file.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("tuning.bin")).unwrap();
+        assert!(write_whole_synced(&blocked, "tuning.bin", b"x").is_err());
+        assert_eq!(std::fs::read_dir(&blocked).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
