@@ -712,7 +712,7 @@ const EVERY_QUEUE: usize = usize::MAX;
 /// the unmet waits of the presenting queue alone. From LarpCity
 /// (larpcity/larp, GPL-3.0) #6286 c9d026b06, on there as here; off forces
 /// every queue at a present as before (2026-12-12, round 8).
-fn present_release_scoped() -> bool {
+pub(crate) fn present_release_scoped() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "CMAC_PRESENT_RELEASE_SCOPED", "a present forces only its own queue's waits")
 }

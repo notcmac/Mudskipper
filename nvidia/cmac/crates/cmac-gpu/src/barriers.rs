@@ -667,7 +667,7 @@ fn barrier_merge_setting(value: Option<&str>) -> bool {
 /// Whether [`merge_globals`] runs for a `Barrier` call's global barriers
 /// (`CMAC_BARRIER_MERGE`, default on; `0` keeps this tree's subsumption
 /// alone, as before). Read once. From vodka 505b2e6 (2026-12-11).
-fn barrier_merge_enabled() -> bool {
+pub(crate) fn barrier_merge_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = barrier_merge_setting(std::env::var("CMAC_BARRIER_MERGE").ok().as_deref());

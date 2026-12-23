@@ -22,7 +22,7 @@
 pub mod beer_rr;
 mod extra;
 mod file;
-// The four rows of "Test build 3", each a group of new switches (2026-12-22).
+// The four rows of "New engine features", each a group of new switches (2026-12-22).
 pub mod groups;
 mod lmb_presets;
 mod look;
@@ -728,6 +728,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "dlss" => return "DLSS".to_owned(),
         "fsr" => return "FSR".to_owned(),
         "dittosr" | "ditto" => return "DittoSR".to_owned(),
+        "gdfg" => return "GDFG".to_owned(),
         "xess" => return "XeSS".to_owned(),
         "mvfg" => Some("menu.choice.own_motion"),
         // 2026-12-11 (round 3 upstream sync): upstream #5844 (RedactedMule,

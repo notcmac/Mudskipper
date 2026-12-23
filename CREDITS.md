@@ -4,7 +4,7 @@ Mudskipper is made by **Mud** and **Cmac**. It stands on a great deal of other p
 
 Where code was taken, the commit that brought it in names the source commit and its author, and a comment beside the code names the project. The full record for the CMAC Engine, change by change, is in [nvidia/cmac-port-notes.md](nvidia/cmac-port-notes.md).
 
-**The CMAC Engine**, the engine NVIDIA cards (and every card but AMD's) play, is built on **larp** (GPL-3.0-or-later), with work carried from the forks below. The name is ours; the source, its authors and its licence are larp's, and every file taken from it keeps its notices. Since 2026-12-12 its folder (`nvidia/cmac`), its crates (`cmac-*`), its program (`cmac.exe`) and its switches (`CMAC_*`) carry the CMAC name too; each upstream sync first runs `cargo xtask engine-names` on the upstream checkout, so its changes still meet ours file for file, and the credits stay as they are.
+**The CMAC Engine**, the engine every card plays, is built on **larp** (GPL-3.0-or-later), with work carried from the forks below. The name is ours; the source, its authors and its licence are larp's, and every file taken from it keeps its notices. Since 2026-12-12 its folder (`nvidia/cmac`), its crates (`cmac-*`), its program (`cmac.exe`) and its switches (`CMAC_*`) carry the CMAC name too; each upstream sync first runs `cargo xtask engine-names` on the upstream checkout, so its changes still meet ours file for file, and the credits stay as they are.
 
 If something of yours is here and is credited wrongly, or not at all, please open an issue: we will fix it.
 
@@ -43,7 +43,7 @@ If something of yours is here and is credited wrongly, or not at all, please ope
 | Project | Licence | What it is here |
 |---|---|---|
 | **larp** by larpcity and its contributors (its own forge: [git.larpcity.xyz/larpcity/larp](https://git.larpcity.xyz/larpcity/larp); mirror: [github.com/larpcity/larp](https://github.com/larpcity/larp); earlier at gamingwithhomie/larp) | GPL-3.0-or-later | The engine NVIDIA cards (and every card but AMD's) play. `nvidia/cmac` is our copy of it, kept in step with its main branch, its release lines for NVIDIA and AMD, and selected pull requests from its forge. We call our build the **CMAC Engine**. In 1.3.1 AMD cards could also play its AMD release line (`release/amd-v1.3.1`) as it ships, copied into this tree with our menus added and packed with the files of its official Windows AMD package; that went before 1.4, and AMD cards play Mudskipper's own engine. |
-| **VIctory** by Marvisak and its contributors | GPL-3.0-or-later | Where Mudskipper's own engine for AMD cards comes from: the loader, the runtime services, the Direct3D 12 back end and the shader recompiler. |
+| **VIctory** by Marvisak and its contributors | GPL-3.0-or-later | Where Mudskipper's own engine for AMD cards came from (retired on 2026-12-22): the loader, the runtime services, the Direct3D 12 back end and the shader recompiler. |
 | **fxceless/victory-fork** and the people whose pull requests it carries | GPL-3.0-or-later | The fork this line of work started from. Neither it nor VIctory is online any more; their credit and licence stay here. |
 
 ## Forks and projects we carry work from
@@ -83,8 +83,8 @@ Many single fixes come from pull requests on larp's forge. Their authors are nam
 | **AMD FidelityFX SDK** 2.4.0 (FSR upscaling and frame generation) | MIT | `bin/fidelityfx-2.4.0/`, AMD's signed files, unchanged |
 | **D3D12 Memory Allocator** by AMD GPUOpen | MIT | `nvidia/cmac/crates/cmac-gpu/d3d12ma/`; its free-list search carries a fix from AMD's **VulkanMemoryAllocator** (MIT, 59734bb, by way of LarpCity #3700; 2026-12-12) |
 | **libopus** 1.5.2 by Xiph.Org and contributors | BSD 3-Clause | `nvidia/cmac/third-party/opus-1.5.2/` |
-| **libdeflate** 1.27 by Eric Biggers | MIT | `nvidia/cmac/third-party/libdeflate-1.27/`, which Mudskipper's engine builds too (`crates/mudskipper-deflate`, `MUD_LIBDEFLATE`, 2026-12-13) |
-| **mimalloc** 3 by Microsoft | MIT | built from the `libmimalloc-sys` crate's copy (`Cargo.lock`): both engines' allocator for Rust's blocks (Mudskipper's engine since 2026-12-13, `MUD_MIMALLOC`) |
+| **libdeflate** 1.27 by Eric Biggers | MIT | `nvidia/cmac/third-party/libdeflate-1.27/` (Mudskipper's retired AMD engine built it too, 2026-12-13 to 2026-12-22) |
+| **mimalloc** 3 by Microsoft | MIT | built from the `libmimalloc-sys` crate's copy (`Cargo.lock`): the CMAC Engine's allocator for Rust's blocks (and Mudskipper's retired AMD engine's, 2026-12-13 to 2026-12-22) |
 | **SDL** 3 | zlib | packed with the CMAC Engine for PlayStation controllers |
 | **DirectX Agility SDK** by Microsoft | Microsoft's licence for it | packed with the CMAC Engine |
 | The Rust crates named in `Cargo.lock` | each crate's own (mostly MIT or Apache-2.0) | built in |

@@ -318,6 +318,38 @@ struct Placer {
     window: Window,
     /// The clock's ticks a second.
     hz: u64,
+    /// The lists that landed since the last line, and where the last of the
+    /// line before ended ([`gaps`]).
+    spans: Vec<Span>,
+    ended: u64,
+}
+
+/// A list's run on its queue: where it began and ended, and the group of its
+/// first work.
+struct Span {
+    start: u64,
+    end: u64,
+    group: u32,
+}
+
+/// 2026-12-23. The time a queue stood between one list's last timestamp and the
+/// next one's first, by the group of the work that came next: its ticks, the
+/// longest, and how many; the most time first. (Lists land out of order, so they
+/// are put in order here. A tenth of a second and more is a load, not a frame's.)
+fn gaps(spans: &mut Vec<Span>, ended: &mut u64, hz: u64) -> Vec<(u32, u64, u64, u64)> {
+    spans.sort_unstable_by_key(|s| s.start);
+    let mut found: HashMap<u32, (u64, u64, u64)> = HashMap::new();
+    for s in spans.drain(..) {
+        let stood = s.start.saturating_sub(*ended);
+        if *ended != 0 && stood != 0 && stood < hz / 10 {
+            let g = found.entry(s.group).or_default();
+            *g = (g.0 + stood, g.1.max(stood), g.2 + 1);
+        }
+        *ended = (*ended).max(s.end);
+    }
+    let mut all: Vec<_> = found.into_iter().map(|(g, (ticks, longest, n))| (g, ticks, longest, n)).collect();
+    all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    all
 }
 
 impl Placer {
@@ -425,6 +457,12 @@ pub(super) fn landed(queue: usize, marks: &[Mark], t: &[u64], read_back: Option<
         let group = s.kinds.group_of[kind as usize];
         s.queues[queue].stretch(kind, group, t[k], t[k + 1].saturating_sub(t[k]));
     }
+    let first = marks.iter().find(|m| m.name != START).or(marks.first());
+    if let (crate::queues::GRAPHICS, Some(m), Some(&start), Some(&end)) = (queue, first, t.first(), t.get(marks.len())) {
+        let kind = s.kinds.kind(m.scope, &m.name);
+        let group = s.kinds.group_of[kind as usize];
+        s.queues[queue].spans.push(Span { start, end, group });
+    }
     s.cost.lists += 1;
     s.cost.stamps += marks.len() as u64 + 1 + u64::from(read_back.is_some());
     if let Some(ticks) = read_back {
@@ -468,6 +506,9 @@ pub(super) fn frame() {
             let text: String = rows(&s.kinds, &windows).iter().map(|row| row_line(s.lines, secs, row)).collect();
             (file, text)
         });
+        let queue = &mut s.queues[crate::queues::GRAPHICS];
+        let gaps = gaps(&mut queue.spans, &mut queue.ended, queue.hz);
+        tracing::info!("{}", detail(&s.kinds, &windows[crate::queues::GRAPHICS], &gaps));
         (said(secs, groups(&s.kinds, &windows), &windows, &cost, full), to_file)
     };
     if let Some((file, text)) = to_file {
@@ -578,6 +619,34 @@ fn said(secs: f64, mut all: Vec<(String, f64, f64)>, windows: &[(Window, u64); 2
     )
 }
 
+/// The second line of one window (2026-12-23), of the graphics queue: its kinds
+/// apart (a program by its number, where the groups say "other programs"), and
+/// the time between its lists by the work that came next ([`gaps`]).
+fn detail(kinds: &Kinds, (w, hz): &(Window, u64), gaps: &[(u32, u64, u64, u64)]) -> String {
+    let frames = w.frames.max(1) as f64;
+    let mut all: Vec<(usize, &Stat)> = w.kinds.iter().enumerate().filter(|(_, stat)| stat.ticks != 0).collect();
+    all.sort_by(|a, b| b.1.ticks.cmp(&a.1.ticks));
+    let longest: Vec<String> = all
+        .iter()
+        .take(SHOWN)
+        .filter_map(|(k, stat)| Some(format!("{} {:.3}/{:.3}", kinds.names.get(*k)?, ms(stat.ticks, *hz) / frames, ms(stat.worst, *hz))))
+        .collect();
+    let stood: Vec<String> = gaps
+        .iter()
+        .take(SHOWN / 2)
+        .filter_map(|&(g, ticks, worst, n)| {
+            let name = kinds.groups.get(g as usize)?;
+            Some(format!("{name} {:.3} ({:.1} a frame, the longest {:.3})", ms(ticks, *hz) / frames, n as f64 / frames, ms(worst, *hz)))
+        })
+        .collect();
+    format!(
+        "card pass times, one by one, average/worst ms a frame: {}; between lists {:.3} ms a frame, by the work that came next: {}",
+        longest.join("; "),
+        ms(gaps.iter().map(|g| g.1).sum(), *hz) / frames,
+        stood.join("; "),
+    )
+}
+
 /// `CMAC_CARD_PASS_TIMES_FILE=<path>`: every kind of each line as a line of
 /// that file ([`row_line`]), where the log's line has the heaviest groups.
 /// Added to, never emptied: a run names its own. A measurement's output
@@ -624,6 +693,22 @@ fn row_line(line: u64, secs: f64, row: &Row) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The time between lists goes to the work that came next, whatever order the lists
+    /// landed in; one that began while another ran stood for nothing; a load is left out.
+    #[test]
+    fn the_time_between_lists_is_the_next_ones() {
+        let span = |start, end, group| Span { start, end, group };
+        let mut ended = 0;
+        let mut spans = vec![span(150, 200, 7), span(100, 120, 3), span(190, 260, 5), span(270, 300, 7)];
+        assert_eq!(gaps(&mut spans, &mut ended, 10_000), [(7, 40, 30, 2)]);
+        assert!(spans.is_empty());
+        assert_eq!(ended, 300);
+        // The next line goes on from there.
+        spans.push(span(305, 310, 3));
+        spans.push(span(9_000, 9_010, 3));
+        assert_eq!(gaps(&mut spans, &mut ended, 10_000), [(3, 5, 5, 1)]);
+    }
 
     #[test]
     fn every_known_compute_program_is_in_one_family() {

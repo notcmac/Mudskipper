@@ -34,27 +34,21 @@ fn main() {
         // (cmac_amd_pack went with CMAC for AMD, 2026-12-11.)
         s.spawn(dlss_pack);
         s.spawn(fsr_pack);
-        // Host ray tracing's replacement shaders join them (2026-12-14): a
-        // release shipped only the exe, so on every downloader's AMD card
-        // ray tracing stayed off ("no replacement shaders were found").
-        s.spawn(rt_pack);
+        // (The AMD engine's ray tracing shader pack, `rt_pack` of
+        // 2026-12-14, went with that engine on 2026-12-22: cmac carries its own.)
         // VISE's stock kit joins them (2026-12-18): the mod menu ready to use.
         s.spawn(vise_pack);
     });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // The Agility SDK's two exports (`src/agility.rs`, `MUD_AGILITY`), which
-    // Direct3D 12 reads when `d3d12.dll` is loaded; and `d3d12.dll` loaded at
-    // its first use instead of before `main`, so that `main` sets them first.
-    // The version is 0 unless `MUD_AGILITY=1`: Windows' own runtime as before.
+    // (The Agility SDK's exports for the AMD engine's in-process run went with
+    // that engine on 2026-12-22.)
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        for arg in ["/EXPORT:D3D12SDKVersion,DATA", "/EXPORT:D3D12SDKPath,DATA", "/DELAYLOAD:d3d12.dll", "delayimp.lib"] {
-            println!("cargo:rustc-link-arg-bins={arg}");
-        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
         // An 8 MB stack for the main thread (2026-12-13), not Windows' 1 MB
         // default: the debug build with every feature (CI's diagnostics tests)
-        // overflowed it in `main` before a command ran (`tests/census.rs`).
+        // overflowed it in `main` before a command ran.
         // Only reserved address space: the stack's pages are committed as it
         // grows, so the RAM in use stays the same.
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
@@ -366,106 +360,6 @@ fn fsr_pack() {
         assert!(path.is_file(), "{} is missing (AMD's FidelityFX files)", path.display());
     }
     write_pack(&out, &files);
-}
-
-/// The replacement shaders of Mudskipper's own host ray tracing
-/// (`mudskipper-gpu` `rt::replace`, `MUD_RT_HOST=1` on an AMD card) packed
-/// into `OUT_DIR/rt-pack.bin` (2026-12-14): every file of the folder
-/// `mudskipper-gpu`'s build script compiles them into
-/// (`target/<profile>/shader-replace`, its subfolders' too: the `wide`,
-/// `cap` and other builds), by its path under that folder. Release 1.5.4
-/// shipped the exe alone, so the folder was beside no downloader's copy and
-/// ray tracing stayed off on every AMD card. The run unpacks them once under
-/// `%LOCALAPPDATA%\mudskipper\shader-replace\<hash>`
-/// (`src/launcher/cmac/pack.rs` `rt_unpacked`).
-///
-/// The folder is the one that script names (`DEP_MUDSKIPPER_GPU_RT_REPLACE_DIR`,
-/// through `links`, which also makes cargo run it before this script), else
-/// `shader-replace` in this build's profile folder. With no compiled shader
-/// there (no dxc, or the sources missing), or `MUD_RT_PACK=0`, the pack is
-/// empty: a warning says so unless the switch asked for it, and
-/// `mudskipper.exe packs --require rt` (the release checks) refuses that exe.
-fn rt_pack() {
-    println!("cargo:rerun-if-env-changed=MUD_RT_PACK");
-    println!("cargo:rerun-if-env-changed=DEP_MUDSKIPPER_GPU_RT_REPLACE_DIR");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let named = std::env::var_os("DEP_MUDSKIPPER_GPU_RT_REPLACE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    if named.is_none() {
-        println!(
-            "cargo:warning=mudskipper-gpu's build script named no replacement shader folder (its `links` metadata); \
-             looking in this profile's shader-replace"
-        );
-    }
-    // (OUT_DIR is `target/<profile>/build/mudskipper-<hash>/out`.)
-    let dir = named.or_else(|| out.ancestors().nth(3).map(|p| p.join("shader-replace")));
-    let off = std::env::var("MUD_RT_PACK").is_ok_and(|v| v.trim() == "0");
-    // The other builds' folders that script makes (`wide`, `cap`, ...): only
-    // those of its subfolders, not one an older build left behind (the
-    // user's tree had a 4 MB `shadow-atlas-packed` nothing reads). Unnamed:
-    // all of them.
-    println!("cargo:rerun-if-env-changed=DEP_MUDSKIPPER_GPU_RT_REPLACE_VARIANTS");
-    let variants: Option<Vec<String>> =
-        std::env::var("DEP_MUDSKIPPER_GPU_RT_REPLACE_VARIANTS").ok().map(|v| v.split(',').map(str::to_owned).collect());
-    let mut listed: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = &dir {
-        let mut folders = vec![dir.clone()];
-        while let Some(folder) = folders.pop() {
-            // (Named only where it is there: cargo runs a script again on
-            // every build while a path it names is missing.)
-            if folder.is_dir() {
-                println!("cargo:rerun-if-changed={}", folder.display());
-            }
-            for path in std::fs::read_dir(&folder).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()) {
-                if path.is_dir() {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let made = folder != *dir || variants.as_ref().is_none_or(|v| v.contains(&name));
-                    if made {
-                        folders.push(path);
-                    }
-                } else if path.is_file() && path.extension().is_none_or(|x| x != "part") {
-                    // (A `.dxil.part` is a compile that has not finished.)
-                    listed.push(path);
-                }
-            }
-        }
-    }
-    listed.sort();
-    let files: Vec<(String, PathBuf)> = match &dir {
-        Some(dir) => rt_names(dir, &listed),
-        None => Vec::new(),
-    };
-    let complete = files.iter().any(|(name, _)| !name.contains('/') && name.ends_with(".dxil"));
-    if off || !complete {
-        if !off {
-            println!(
-                "cargo:warning=built without the AMD ray tracing shaders: no compiled replacement shader in {} \
-                 (the mudskipper-gpu build compiles them with dxc): host ray tracing stays off for whoever gets \
-                 this mudskipper.exe without a shader-replace folder beside it",
-                dir.as_deref().map_or_else(|| "(no folder)".to_owned(), |d| d.display().to_string())
-            );
-        }
-        write_pack(&out.join("rt-pack.bin"), &[]);
-        return;
-    }
-    write_pack(&out.join("rt-pack.bin"), &files);
-}
-
-/// The pack's names of the files `listed` under `dir`: each one's path
-/// under it, with `/`.
-fn rt_names(dir: &std::path::Path, listed: &[PathBuf]) -> Vec<(String, PathBuf)> {
-    listed
-        .iter()
-        .filter_map(|path| {
-            let name = path
-                .strip_prefix(dir)
-                .ok()?
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            Some((name, path.clone()))
-        })
-        .collect()
 }
 
 /// A compressed pack begins with this (2026-12-11; `MUDPACKZ` from

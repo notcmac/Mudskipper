@@ -181,7 +181,6 @@ fn cheat_of(s: &State, i: usize) -> Cheat {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Opt(usize),
-    Style,
     Console,
     See,
     /// The size of the new look's text.
@@ -529,7 +528,7 @@ fn other_parts(s: &State) -> Vec<Part> {
                         .filter(|&&k| shown_key(k))
                         .filter_map(|&k| {
                             match k {
-                                "*style" => return Some(Item::Style),
+
                                 "*see" => return Some(Item::See),
                                 "*text" => return Some(Item::Text),
                                 "*heap" => return Some(Item::Heap),
@@ -772,7 +771,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             let set = menu::index(s.opts[o].wanted);
             Some((offered.len(), offered.iter().position(|&i| i == set).unwrap_or(0)))
         }
-        Item::Style => Some((2, usize::from(menu::classic(s)))),
+
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
             let now = super::extra::asked().or(super::extra::heap().flatten());
@@ -804,11 +803,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::change(s, o, menu::pick(to));
             }
         }
-        Item::Style => {
-            if (to == 1) != menu::classic(s) {
-                menu::switch_style(s);
-            }
-        }
+
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
         Item::Heap => {
             let mb = super::extra::HEAPS[to];
@@ -1158,11 +1153,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.note = Some(t("look.exit.again").to_owned());
                 }
             }
-            Item::Style => {
-                if act & RESET == 0 || menu::classic(s) {
-                    menu::switch_style(s);
-                }
-            }
+
             Item::Text => {
                 let now = TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0);
                 let n = TEXTS.len();
@@ -1542,18 +1533,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
         default: false,
     };
     match item {
-        Item::Style => {
-            let words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
-            SideLine::Row {
-                label: t("look.menu_style.label").to_owned(),
-                value: words[usize::from(menu::classic(s))].clone(),
-                values: words.to_vec(),
-                control: Control::Choice,
-                dim: false,
-                pending: false,
-                default: false,
-            }
-        }
+
         Item::Export => plain(t("look.share.export.label").to_owned(), t("look.share.export.value").to_owned()),
         Item::Import => plain(t("look.share.import.label").to_owned(), t("look.share.import.value").to_owned()),
         Item::Recommend => plain(t("recommend.row.label").to_owned(), t("recommend.row.value").to_owned()),
@@ -1735,15 +1715,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
 /// The help card's title, text, options and notes for the row picked.
 fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(String, bool)>, Vec<String>) {
     match item {
-        Item::Style => {
-            let words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
-            (
-                t("look.menu_style.label").to_owned(),
-                t("look.menu_style.about").to_owned(),
-                vec![(words[0].clone(), !menu::classic(s)), (words[1].clone(), menu::classic(s))],
-                Vec::new(),
-            )
-        }
+
         Item::Export => (
             t("look.share.export.label").to_owned(),
             cmac_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
@@ -2078,7 +2050,7 @@ fn marked_view(s: &mut State) -> (SideView, Vec<super::sheet::Mark>) {
     // (The animated painter's list is higher than the shared look's: its own measure of the
     // same rule there, 2026-12-22.)
     let stood = s.menu.look.scroll[def];
-    v.scroll = if motion(s) { super::sheet::scroll(&v.lines, v.picked, stood) } else { side_scroll(&v.lines, v.picked, stood) };
+    v.scroll = if motion() { super::sheet::scroll(&v.lines, v.picked, stood) } else { side_scroll(&v.lines, v.picked, stood) };
     s.menu.look.scroll[def] = v.scroll;
     more::searched(s, &mut v, &mut marks);
     (v, marks)
@@ -2184,11 +2156,12 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     }
 }
 
-/// Whether the menu moves (the "Menu animations" row, `+menu_motion` of the menu's own file):
-/// on unless it was set off. Off, the menu is painted and behaves as it did before the
-/// animated painter (2026-12-22).
-pub(super) fn motion(s: &State) -> bool {
-    menu::value(s, "menu_motion").as_deref() != Some("0")
+/// Whether the menu is the animated painter's: wherever that can paint and the card can place
+/// its parts. No choice since 2026-12-23 (the owner: "make it the new one and remove the old
+/// one"): the "Menu animations" row, whose Off brought back the menu from before, is gone, and
+/// a `menu_motion` kept in the menu's own file has no say.
+pub(super) fn motion() -> bool {
+    super::sheet::able()
 }
 
 /// Which side of the screen the menu pulls out from (the "Menu position" row, `+menu_side`;
@@ -2231,7 +2204,7 @@ fn mark_of(s: &State, item: Item) -> super::sheet::Mark {
     match item {
         Item::Opt(o) => of_opt(&s.opts[o]),
         Item::TypedCap => s.opts.iter().find(|o| o.def.key == "frame_rate").map_or(Mark::None, of_opt),
-        Item::Style | Item::See | Item::Text => Mark::Live,
+        Item::See | Item::Text => Mark::Live,
         Item::Heap => Mark::Restart,
         Item::Console if menu::console_fixed() => Mark::None,
         Item::Console => Mark::Restart,
@@ -2290,9 +2263,9 @@ pub(super) fn show(s: &mut State) -> bool {
     }
     more::note(s);
     let (v, marks) = marked_view(s);
-    // This engine's own animated painter (2026-12-22, `super::sheet`), unless its row is off
-    // or it cannot paint text here: then the shared look's picture, as before.
-    if motion(s) {
+    // This engine's own animated painter (2026-12-22, `super::sheet`). Where it cannot paint, or
+    // its painting failed in this run, the shared look's picture stands in for it.
+    if motion() {
         let scene = scene_of(s, v.clone(), marks);
         if super::sheet::show(scene, std::time::Instant::now(), fps) {
             return true;
@@ -2510,9 +2483,10 @@ pub(super) mod tests {
         assert!(rows > 40, "{rows} rows were checked");
     }
 
-    // The "Menu animations" row: on unless it was set off; a change of it applies at once.
+    // One menu since 2026-12-23: neither an old "Menu animations" off nor the classic style kept
+    // in the menu's file brings another one back, and neither is a row.
     #[test]
-    fn the_menus_motion_is_on_unless_set_off() {
+    fn an_old_choice_of_another_menu_has_no_say() {
         let file = super::super::file::File::parse("");
         // (A folder of its own: the menu's file is written beside the settings file.)
         let dir = std::env::temp_dir().join(format!("f1-motion-{}", std::process::id()));
@@ -2522,17 +2496,12 @@ pub(super) mod tests {
             opts: super::super::startup_options(&path, &file),
             path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
         };
-        assert!(motion(&s), "absent: on");
-        let i = super::super::extra::start("menu_motion").expect("the row is a start row");
-        assert!(super::super::extra::live_now(&super::super::extra::STARTS[i]));
-        assert_eq!(mark_of(&s, Item::Start(i)), super::super::sheet::Mark::Live);
+        assert!(!menu::classic(&s));
         menu::set_value(&mut s, "menu_motion", Some("0"));
-        assert!(!motion(&s), "off");
-        menu::set_value(&mut s, "menu_motion", Some("1"));
-        assert!(motion(&s));
-        menu::set_value(&mut s, "menu_motion", None);
-        assert!(motion(&s), "taken out again: on");
-        for key in ["look.start.menu_motion.label", "look.start.menu_motion.about", "look.sheet.live", "look.sheet.restart", "look.sheet.restart_needed", "look.sheet.applied", "look.sheet.saved"] {
+        menu::set_value(&mut s, "style", Some("classic"));
+        assert!(!menu::classic(&s), "one menu");
+        assert!(super::super::extra::start("menu_motion").is_none());
+        for key in ["look.sheet.live", "look.sheet.restart", "look.sheet.restart_needed", "look.sheet.applied", "look.sheet.saved"] {
             assert!(cmac_core::i18n::lookup(key).is_some(), "{key} is in the catalog");
         }
         let _ = std::fs::remove_dir_all(dir);

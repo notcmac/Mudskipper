@@ -852,7 +852,7 @@ impl BeerWork {
             let raw = self.raw();
             let (layers_ok, layers_attempted) = self.layer_counts();
             let verdict = (matched, raw, layers_ok, layers_attempted);
-            if self.stamp_logged.replace(verdict) == Some(verdict) {
+            if self.stamp_logged.replace(verdict) == Some(verdict) || !verdict_is_news(matched, raw) {
                 return;
             }
             tracing::info!(
@@ -864,6 +864,17 @@ impl BeerWork {
             );
         }
     }
+}
+
+/// Whether a frame's stamp answer (`matched`, `raw`) is another than the last
+/// frame's said in the log. (Each frame is a new `BeerWork`, so the check
+/// against its own last answer let one line through a frame: 62,691 lines, 27
+/// of the log's 32 MB, in the owner's play of 2026-12-23.)
+fn verdict_is_news(matched: bool, raw: bool) -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static LAST: AtomicU8 = AtomicU8::new(u8::MAX);
+    let now = u8::from(matched) | u8::from(raw) << 1;
+    LAST.swap(now, Relaxed) != now
 }
 
 struct Beer {

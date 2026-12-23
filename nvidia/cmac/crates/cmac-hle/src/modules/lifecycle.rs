@@ -588,6 +588,8 @@ fn end() {
     // A setting changed in the F1 menu's last moment is written first
     // (2026-12-22: the menu writes after a short pause, `settings::menu`).
     crate::settings::save_at_exit();
+    // The black box written out with its report before the process ends (2026-12-22).
+    cmac_gpu::blackbox::stop();
     crate::playtime::checkpoint();
     // Release any stiff DualSense triggers and stop pad rumble before terminating.
     super::gameinput::shutdown();

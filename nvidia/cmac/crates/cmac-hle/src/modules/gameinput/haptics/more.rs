@@ -201,6 +201,12 @@ fn on_unless_off(raw: Option<&str>) -> bool {
     parse_haptics_setting(raw) != HapticsSetting::Off
 }
 
+/// A switch that is off unless it says on (`1`, `on`, `true`, `yes`): the pad's speaker
+/// (2026-12-23, the owner: phone calls came out of the controller unasked).
+fn off_unless_on(raw: Option<&str>) -> bool {
+    parse_haptics_setting(raw) == HapticsSetting::ForceOn
+}
+
 /// What the switches ask for.
 #[derive(Clone, Debug, PartialEq)]
 struct Asked {
@@ -220,7 +226,7 @@ impl Asked {
     fn read(var: impl Fn(&str) -> Option<String>) -> Asked {
         Asked {
             feel: var("CMAC_DS_PS5_FEEL"),
-            speaker: on_unless_off(var("CMAC_DS_SPEAKER").as_deref()),
+            speaker: off_unless_on(var("CMAC_DS_SPEAKER").as_deref()),
             speaker_gain: speaker::speaker_gain_from_text(var("CMAC_DS_SPEAKER_GAIN_DB").as_deref()),
             radio: on_unless_off(var("CMAC_DS_POLICE_RADIO").as_deref()),
             hum: on_unless_off(var("CMAC_DS_RUMBLE_HUM").as_deref()),
@@ -326,7 +332,7 @@ pub(super) unsafe fn install(base: usize, size: usize) {
         ),
         Some(Err(why)) => tracing::warn!(?why, "haptics: the pad speaker is not hooked; its sounds stay on the main output"),
         None if !asked.speaker => tracing::info!(
-            "haptics: pad speaker disabled (CMAC_DS_SPEAKER=0); controller-speaker and police-radio audio stay on main output"
+            "haptics: pad speaker off (CMAC_DS_SPEAKER=1 turns it on); controller-speaker and police-radio audio stay on main output"
         ),
         None => tracing::debug!("haptics: no mixer hook (CMAC_DS_HAPTICS=0 or another build), so no pad speaker either"),
     }
@@ -949,9 +955,9 @@ mod tests {
     }
 
     #[test]
-    fn the_switches_are_on_unless_they_say_off() {
+    fn the_switches_are_on_unless_they_say_off_and_the_speaker_off_unless_on() {
         let none = Asked::read(|_| None);
-        assert_eq!(none, Asked { feel: None, speaker: true, speaker_gain: 1.0, radio: true, hum: true, bluetooth: true, gain_set: false });
+        assert_eq!(none, Asked { feel: None, speaker: false, speaker_gain: 1.0, radio: true, hum: true, bluetooth: true, gain_set: false });
         for off in ["0", " 0 ", "off", "FALSE", "no"] {
             let asked = Asked::read(|_| Some(off.to_owned()));
             assert!(!asked.speaker && !asked.radio && !asked.hum && !asked.bluetooth, "{off:?}");
@@ -959,7 +965,8 @@ mod tests {
         }
         for on in ["1", "on", "true", "", "auto", "junk"] {
             let asked = Asked::read(|_| Some(on.to_owned()));
-            assert!(asked.speaker && asked.radio && asked.hum && asked.bluetooth, "{on:?}");
+            assert!(asked.radio && asked.hum && asked.bluetooth, "{on:?}");
+            assert_eq!(asked.speaker, matches!(on, "1" | "on" | "true"), "{on:?}");
         }
         let one = Asked::read(|name| (name == "CMAC_DS_POLICE_RADIO").then(|| "0".to_owned()));
         assert_eq!(one, Asked { radio: false, ..none.clone() });
@@ -1278,11 +1285,12 @@ mod tests {
     }
 
     /// In a process of its own (what is placed keeps its addresses for the process): as More
-    /// Better ships it, with a PlayStation pad there at the start, the ten sites are written and
-    /// no other byte; without a pad the speaker's six alone.
+    /// Better ships it (with the speaker on), with a PlayStation pad there at the start, the ten
+    /// sites are written and no other byte; without a pad the speaker's six alone. As CMAC ships
+    /// it (the speaker off, 2026-12-23) the speaker's are left alone.
     #[cfg(windows)]
     #[test]
-    fn the_defaults_write_their_ten_sites_and_nothing_else() {
+    fn the_speaker_and_the_feel_write_their_ten_sites_and_nothing_else() {
         const CHILD: &str = "CMAC_TEST_DS_MORE_DEFAULTS";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1294,7 +1302,15 @@ mod tests {
             assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
             return;
         }
-        let defaults = Asked::read(|_| None);
+        let image = whole_stand_in();
+        let before = image.bytes();
+        // SAFETY: the stand-in image, which no code runs in.
+        let done = unsafe { place(image.base, image.size, &Asked::read(|_| None), ALL_THERE, || false) };
+        assert_eq!(done, Done { deferred: false, feel_wanted: false, feel: feel::Placed::default(), speaker: None });
+        assert!(image.changed(&before).is_empty(), "nothing asked for, nothing written");
+        drop(image);
+
+        let defaults = Asked::read(|name| (name == "CMAC_DS_SPEAKER").then(|| "1".to_owned()));
         let speaker_sites: Vec<usize> = speaker::WRITTEN.iter().flat_map(|&(_, at, len, _)| at..at + len).collect();
         let feel_sites: Vec<usize> = feel::WRITTEN.iter().flat_map(|&(_, at, len)| at..at + len).collect();
 

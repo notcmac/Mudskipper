@@ -116,16 +116,6 @@ fn neural_need(c: &Choices, lines: u32) -> u64 {
     passes * (260 + 160 * work / FULL_HD) + between
 }
 
-/// Mudskipper's whole need at `lines` (an AMD card; `doctor::needs_mb`'s
-/// figures, with ray tracing's structures on top).
-fn mudskipper_need(lines: u32, rt: bool) -> u64 {
-    let base = match lines {
-        2160.. => 12_000,
-        1440.. => 10_000,
-        _ => 8_500,
-    };
-    base + if rt { 800 } else { 0 }
-}
 
 /// The plan for choices `c` on a card of `card_mb` with `others_mb` held by
 /// other programs.
@@ -134,11 +124,6 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
     let aim_mb = usable_mb * AIM_PERCENT / 100;
     let lines = lines(c.output_in_effect());
     let framegen = c.framegen && c.fsr != 0;
-    if c.plays_mudskipper() {
-        let need_mb = mudskipper_need(lines, c.ray_tracing);
-        let rt_fits = usize::from(mudskipper_need(lines, true) <= aim_mb) * (RT_LEVELS.len() - 1);
-        return Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb: None, rt_fits, fits: need_mb <= aim_mb };
-    }
     let rt = if c.ray_tracing { c.rt_level.max(1) } else { 0 };
     // (DLSS 5 since 2026-12-22: the plan did not count it.)
     let neural = neural_need(c, lines);
@@ -153,7 +138,7 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
 /// The plan for `c` on this PC's card, with what other programs hold now
 /// (`users`: `mudskipper_gpu::card_users`). `None` without a card.
 pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
-    let card_mb = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)?;
+    let card_mb = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)?;
     Some(plan(c, card_mb, others(users)))
 }
 
@@ -164,8 +149,8 @@ pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
 /// close a program holding 126 GB of a 16 GB card. A reading past the card
 /// is the system's counter gone wrong, not memory anyone holds.
 pub(super) fn card_users() -> Option<Vec<(String, u64)>> {
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes);
-    mudskipper_hle::card_users().map(|users| believable(users, card))
+    let card = crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes);
+    crate::launcher::pc::card_users().map(|users| believable(users, card))
 }
 
 /// Of `users`, those whose reading fits a card of `card` bytes (all where
@@ -351,13 +336,14 @@ mod tests {
         assert_eq!(neural_need(&Choices { maker: Maker::Amd, ..c }, 1080), 0);
     }
 
+    /// 2026-12-22. An AMD card gets cmac's plan, as any card cmac plays
+    /// (one engine for both makers); Mudskipper's, told and not set, went.
     #[test]
-    fn an_amd_card_is_told_not_set() {
+    fn an_amd_card_gets_cmacs_plan() {
         let c = Choices { maker: Maker::Amd, output: 1, ray_tracing: false, ..Choices::default() };
         let p = plan(&c, 8_176, 0);
-        assert_eq!(p.textures_mb, None);
-        assert!(!p.fits);
-        assert!(advice(&c, &p).contains("lower output"));
+        assert_eq!(p, plan(&Choices { maker: Maker::Other, ..c.clone() }, 8_176, 0));
+        assert!(p.textures_mb.is_some() && p.fits, "{p:?}");
         let big = plan(&Choices { output: 3, ..c }, 24_560, 0);
         assert!(big.fits && big.rt_fits == 3, "{big:?}");
     }

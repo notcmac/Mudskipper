@@ -376,7 +376,7 @@ static LOOKED_FOR: Mutex<Option<(Maker, bool)>> = Mutex::new(None);
 /// `super::window::REFRESH` to `window` when the look is done. Cheap to
 /// call again with `again` false: nothing is done where nothing changed.
 pub(super) fn look(window: HWND, c: &Choices, again: bool) {
-    let engine = (c.maker, super::cmac::chosen(c));
+    let engine = (c.maker, true);
     let first = {
         let mut r = cache();
         r.off = !on(c);
@@ -1023,7 +1023,7 @@ fn page_file(setting: Option<&str>, ram: u64, now: Option<u64>, system: char, fr
 /// The shader heap to ask for: cmac's rule (1024 MB under 10 GB of card
 /// memory, else 2048).
 fn heap_wanted() -> u32 {
-    super::cmac::heap_for(mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
+    super::cmac::heap_for(crate::launcher::pc::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
 }
 
 /// NVIDIA's shader heap for cmac's program (vodka's "shader cache
@@ -1204,15 +1204,15 @@ fn cmac_program() -> Option<PathBuf> {
 
 /// The programs the engine runs in: cmac's where it plays, else this one
 /// (Mudskipper's engine plays in it).
-fn engine_programs(cmac: bool) -> Vec<PathBuf> {
-    if cmac { cmac_program().into_iter().collect() } else { std::env::current_exe().ok().into_iter().collect() }
+fn engine_programs() -> Vec<PathBuf> {
+    cmac_program().into_iter().collect()
 }
 
 /// What the checks look at, on this PC now. The first look (`wait`) gives
 /// the launcher's start up to 15 seconds to unpack cmac where it plays.
 fn facts(c: &Choices, wait: bool) -> Facts {
-    let pc = mudskipper_hle::maker::pc();
-    let cmac = super::cmac::chosen(c);
+    let pc = crate::launcher::pc::pc();
+    let cmac = true;
     let nvidia = c.maker == Maker::NvidiaRtx;
     let adapters = adapters();
     let card = pc.card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
@@ -1245,13 +1245,13 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         })
         .flatten();
     let nvidia_setting = nvidia.then(nvidia_cache_setting).flatten();
-    let mut programs = engine_programs(cmac);
+    let mut programs = engine_programs();
     for _ in 0..50 {
         if !(wait && cmac && programs.is_empty()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
-        programs = engine_programs(cmac);
+        programs = engine_programs();
     }
     Facts {
         maker: c.maker,
@@ -1283,19 +1283,19 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         ),
         power: power_now(),
         ram_speed: crate::advisor::ram_below_rated(),
-        shaders: shader_audit(cmac),
+        shaders: shader_audit(),
         adapters,
     }
 }
 
 /// [`Facts::shaders`] read now (2026-12-18).
-fn shader_audit(cmac: bool) -> Option<Option<(usize, usize, usize, usize)>> {
+fn shader_audit() -> Option<Option<(usize, usize, usize, usize)>> {
     let home = super::home().ok()?;
-    let carried = super::cmac::pack::carried(&home)[if cmac { 0 } else { 3 }].0;
+    let carried = super::cmac::pack::carried(&home)[0].0;
     if !carried {
         return None;
     }
-    match super::cmac::pack::audit_shaders(&home, cmac) {
+    match super::cmac::pack::audit_shaders(&home) {
         Ok(Some(a)) => Some(Some((a.files, a.changed.len(), a.missing.len(), a.foreign.len()))),
         Ok(None) => Some(None),
         Err(e) => {
@@ -1940,17 +1940,17 @@ fn page_outcome(before: &[String], wanted: &[String], read_back: Option<&str>, i
 /// waits): why one was not made, where Windows said (`None`: all asked for
 /// were tried; the look afterwards says what holds), and, where the page
 /// file was asked for, its setting read back ([`PageOutcome`], 2026-12-17).
-fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<PageOutcome>, Option<String>) {
+fn make(fixes: &[Fix], _c: &Choices, window: HWND) -> (Option<String>, Option<PageOutcome>, Option<String>) {
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("System32");
     // (`cmac::elevated`'s words for Windows' prompt answered No.)
     let declined = |why: String| if why.contains("No was said") { t("launcher.checks.why.declined").to_owned() } else { why };
     let mut why = None;
     // 2026-12-18: each Windows setting as it is before it is changed, kept
     // for Undo (the first value kept wins: Undo puts back the PC's own).
-    remember(fixes, c);
+    remember(fixes);
     if fixes.contains(&Fix::Shaders) {
         let restored = super::home().map_err(|e| format!("{e:#}")).and_then(|home| {
-            let name = if super::cmac::chosen(c) { "cmac" } else { "rt" };
+            let name = "cmac";
             super::cmac::pack::restore(&home, name).map_err(|e| format!("{e:#}"))
         });
         if let Err(e) = restored {
@@ -1959,7 +1959,7 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<Pag
         }
     }
     if fixes.contains(&Fix::GpuChoice) {
-        for exe in engine_programs(super::cmac::chosen(c)) {
+        for exe in engine_programs() {
             let name = exe.to_string_lossy();
             let value = with_high_performance(&reg_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &name).unwrap_or_default());
             if let Err(e) = set_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &name, &value) {
@@ -2060,14 +2060,14 @@ fn keep_first(kept: &mut Vec<(String, String)>, key: String, value: String) {
 }
 
 /// The values `fixes` will change, as they are now, added to the Undo file.
-fn remember(fixes: &[Fix], c: &Choices) {
+fn remember(fixes: &[Fix]) {
     let Some(file) = undo_file() else { return };
     let mut kept = kept_in(&std::fs::read_to_string(&file).unwrap_or_default());
     let dword = |v: Option<u32>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
     for fix in fixes {
         match fix {
             Fix::GpuChoice => {
-                for exe in engine_programs(super::cmac::chosen(c)) {
+                for exe in engine_programs() {
                     let name = exe.to_string_lossy().into_owned();
                     let now = reg_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &name).unwrap_or_else(|| "-".to_owned());
                     keep_first(&mut kept, format!("gpu:{name}"), now);

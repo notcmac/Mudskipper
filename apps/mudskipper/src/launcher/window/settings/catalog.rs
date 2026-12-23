@@ -35,14 +35,14 @@ pub(in super::super) enum Group {
     Launcher,
     Advanced,
     Experimental,
-    /// What is new in this build of CMAC, four rows (2026-12-22, `cmac::test_build`):
-    /// first on the page.
-    TestBuild,
+    /// CMAC's newest work, four rows that each turn a whole group of it off (2026-12-22,
+    /// `cmac::test_build`): between Advanced and Experimental since 2026-12-23 (first on the
+    /// page before, under the test build's name; the owner: "whats this doing here").
+    NewWork,
 }
 
 impl Group {
     pub(in super::super) const ALL: [Group; 9] = [
-        Group::TestBuild,
         Group::Upscaling,
         Group::Display,
         Group::Quality,
@@ -50,6 +50,7 @@ impl Group {
         Group::Controller,
         Group::Launcher,
         Group::Advanced,
+        Group::NewWork,
         Group::Experimental,
     ];
 
@@ -64,7 +65,7 @@ impl Group {
             Group::Launcher => t("launcher.hub.launcher"),
             Group::Advanced => t("launcher.hub.advanced"),
             Group::Experimental => t("look.section.untested"),
-            Group::TestBuild => t("look.section.test_build"),
+            Group::NewWork => t("look.section.new_work"),
         }
     }
 
@@ -419,7 +420,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // What is new in CMAC (2026-12-22): four rows, each a whole group of new switches; the
     // single pieces stand where they belong below (`cmac::test_build`).
     if cmac {
-        add(Group::TestBuild, &[Id::Start("new_speed_work"), Id::Start("new_picture_work"), Id::Start("new_streaming_work"), Id::Start("newest_speed_work")]);
+        add(Group::NewWork, &[Id::Start("new_speed_work"), Id::Start("new_picture_work"), Id::Start("new_streaming_work"), Id::Start("newest_speed_work")]);
     }
     // Upscaling and frame generation.
     if cmac {
@@ -907,7 +908,7 @@ pub(in super::super) fn summary(group: Group, c: &Choices, cmac: bool) -> String
     let cut = |text: String| text.split(" (").next().unwrap_or("").to_owned();
     let parts: Vec<String> = match group {
         // (Which of the four are off, 2026-12-22.)
-        Group::TestBuild => {
+        Group::NewWork => {
             let off: Vec<String> = test_build::ROWS
                 .iter()
                 .take(4)
@@ -1019,8 +1020,6 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Row(What::RayTracing) => {
             if !c.ray_tracing {
                 "No ray tracing: the most frames.".to_owned()
-            } else if c.plays_mudskipper() {
-                "Ray-traced light, about 0.8 GB more video memory.".to_owned()
             } else {
                 format!("{} ray-traced shadows, about 0.8 GB more video memory.", RT_LEVELS[c.rt_level.min(RT_LEVELS.len() - 1)].1)
             }
@@ -1045,7 +1044,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
         // Intel XeSS as the upscaler (vodka 0.8.1's, 2026-12-19): offered
         // with Ready Check's XeSS, else where to get it.
-        Id::Row(What::FsrVersion) if launcher::cmac::chosen(c) => {
+        Id::Row(What::FsrVersion) => {
             if launcher::addons::installed("xess").is_none() {
                 "Intel XeSS upscaling too: install Intel XeSS in Ready Check > Components."
             } else if c.xess_sr {
@@ -1206,13 +1205,35 @@ pub(in super::super) fn defaults(c: &Choices) -> Choices {
     Choices { exe: c.exe.clone(), maker: c.maker, cpu: c.cpu, fresh_game: c.fresh_game, import_save: c.import_save, import_from: c.import_from.clone(), extra: c.extra.clone(), owned: c.owned, ..base }
 }
 
+/// Where an F1 row the launcher has no value for stands: what cmac's settings file
+/// holds for `key` now, else the first value (2026-12-20: no Auto row).
+fn ini_shown(key: &str) -> usize {
+    let Some(f) = experimental::field(key) else { return 0 };
+    if cfg!(test) {
+        return 0;
+    }
+    // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
+    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
+}
+
+/// The same for a start option that is on or off (2026-12-22): what the menu's own file holds,
+/// else the engine's usual.
+fn start_shown(key: &str) -> usize {
+    let held = if cfg!(test) { None } else { super::super::super::cmac::menu_start(key) };
+    match held.as_deref() {
+        Some("0") => 0,
+        Some("1") => 1,
+        _ => experimental::start_usual(key).map_or(0, usize::from),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn with(maker: Maker) -> (Choices, bool) {
         let c = Choices { maker, ..Choices::default() };
-        let cmac = super::super::super::super::cmac::chosen(&c);
+        let cmac = true;
         (c, cmac)
     }
 
@@ -1241,10 +1262,10 @@ mod tests {
                 }
             }
             // Every group has something on every card, but Experimental and
-            // Test build 3, which are cmac's alone.
+            // the newest work, which are cmac's alone.
             for g in Group::ALL {
                 let some = all.iter().any(|e| e.group == g);
-                assert_eq!(some, !matches!(g, Group::Experimental | Group::TestBuild) || cmac, "{maker:?}: {g:?}");
+                assert_eq!(some, !matches!(g, Group::Experimental | Group::NewWork) || cmac, "{maker:?}: {g:?}");
             }
         }
     }
@@ -1422,7 +1443,7 @@ mod tests {
     }
 
     /// The rows for what is new in CMAC (2026-12-22, `cmac::test_build`): where cmac plays and
-    /// nowhere else, each once, "Test build 3" with its four first on the page; the rows of
+    /// nowhere else, each once, the four group rows first in the list; the rows of
     /// RTX features on RTX cards alone; nothing typed by a default, a choice and its reset.
     #[test]
     fn the_test_builds_rows_stand_where_cmac_plays() {
@@ -1435,7 +1456,7 @@ mod tests {
                 continue;
             }
             let all = entries(&c, true);
-            assert_eq!(all[..4].iter().map(|e| (e.id, e.group)).collect::<Vec<_>>(), ROWS[..4].iter().map(|r| (Id::Start(r.key), Group::TestBuild)).collect::<Vec<_>>());
+            assert_eq!(all[..4].iter().map(|e| (e.id, e.group)).collect::<Vec<_>>(), ROWS[..4].iter().map(|r| (Id::Start(r.key), Group::NewWork)).collect::<Vec<_>>());
             for r in ROWS {
                 let wanted = usize::from(maker == Maker::NvidiaRtx || !matches!(r.key, "sl_hudless" | "rt_nvapi_native"));
                 assert_eq!(all.iter().filter(|e| e.id == Id::Start(r.key)).count(), wanted, "{maker:?}: {}", r.key);
@@ -1450,7 +1471,7 @@ mod tests {
             assert_eq!(options(id, &changed).1, options(id, &changed).0.len() - 1, "{id:?}");
             assert_eq!(options(id, &changed).1, default_of(id, &defaults(&changed)), "{id:?}");
         }
-        super::super::reset(&mut changed, Some(Group::TestBuild)).unwrap();
+        super::super::reset(&mut changed, Some(Group::NewWork)).unwrap();
         assert_eq!(changed.extra, c.extra);
     }
     /// A DualSense's pull curve and trigger rumble (2026-12-22): rows of cmac's Controller
@@ -1820,27 +1841,5 @@ mod tests {
         for key in ["button", "looking", "none", "failed", "listed", "waits"] {
             assert!(english(&format!("launcher.update.earlier.{key}")).is_some(), "{key}");
         }
-    }
-}
-
-/// Where an F1 row the launcher has no value for stands: what cmac's settings file
-/// holds for `key` now, else the first value (2026-12-20: no Auto row).
-fn ini_shown(key: &str) -> usize {
-    let Some(f) = experimental::field(key) else { return 0 };
-    if cfg!(test) {
-        return 0;
-    }
-    // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
-    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
-}
-
-/// The same for a start option that is on or off (2026-12-22): what the menu's own file holds,
-/// else the engine's usual.
-fn start_shown(key: &str) -> usize {
-    let held = if cfg!(test) { None } else { super::super::super::cmac::menu_start(key) };
-    match held.as_deref() {
-        Some("0") => 0,
-        Some("1") => 1,
-        _ => experimental::start_usual(key).map_or(0, usize::from),
     }
 }

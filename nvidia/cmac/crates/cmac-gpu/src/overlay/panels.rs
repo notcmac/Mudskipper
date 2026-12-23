@@ -52,8 +52,10 @@ pub fn background() -> [[f32; 3]; 4] {
 }
 
 
+/// The value of `key`: a row's key, or the switch's whole name where no row has it.
 fn var(key: &str) -> Option<String> {
-    std::env::var(format!("CMAC_{}", key.to_ascii_uppercase())).ok().filter(|v| !v.trim().is_empty())
+    let name = if key.starts_with("CMAC_") { key.to_owned() } else { format!("CMAC_{}", key.to_ascii_uppercase()) };
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 fn corner_of(value: &str) -> u8 {
@@ -113,8 +115,8 @@ fn corner() -> u8 {
     c
 }
 
-/// Whether the panels slide in and out and grow from size to size (`super::glide`; the menu's
-/// "Menu animations" row), and whether F3's stays beside the F1 menu where there is room for it.
+/// Whether the panels slide in and out and grow from size to size (`super::glide`;
+/// `CMAC_PANEL_MOTION`), and whether F3's stays beside the F1 menu where there is room for it.
 /// (`u8::MAX` unread.)
 static MOTION: AtomicU8 = AtomicU8::new(u8::MAX);
 static BESIDE: AtomicU8 = AtomicU8::new(u8::MAX);
@@ -129,7 +131,7 @@ fn yes(at: &AtomicU8, key: &str, usual: bool) -> bool {
 }
 
 pub fn motion() -> bool {
-    yes(&MOTION, "panel_motion", true)
+    yes(&MOTION, "CMAC_PANEL_MOTION", true)
 }
 
 pub fn beside_menu() -> bool {
@@ -168,7 +170,7 @@ pub fn scale() -> f32 {
 pub fn set(key: &str, value: &str) -> bool {
     match key {
         "panel_corner" => CORNER.store(corner_of(value), Ordering::Relaxed),
-        "panel_motion" => MOTION.store(u8::from(!off(value)), Ordering::Relaxed),
+
         "panel_beside" => BESIDE.store(u8::from(!off(value)), Ordering::Relaxed),
         "panel_opacity" => OPACITY.store(opacity_of(value), Ordering::Relaxed),
         "panel_scale" => SCALE.store(value.trim().parse::<u32>().map_or(100, |v| v.clamp(50, 200)) as u8, Ordering::Relaxed),

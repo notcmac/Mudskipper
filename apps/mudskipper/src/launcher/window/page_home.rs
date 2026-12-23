@@ -184,7 +184,7 @@ impl Look {
     fn of(c: &Choices) -> Look {
         use super::super::recommend;
         let (chosen, name, changed) = super::profiles::look_in_use(c);
-        let reflections = super::super::cmac::chosen(c) && recommend::ray_reconstruction_suits();
+        let reflections = recommend::ray_reconstruction_suits();
         let suits = recommend::profile_now().and_then(super::profiles::look_named);
         Look::told(chosen, &name, changed, reflections, suits, super::session::played())
     }
@@ -253,12 +253,12 @@ impl View {
     /// nothing here takes the window.
     fn of(c: &Choices) -> View {
         View {
-            engine_tag: super::engine_tag(c),
+            engine_tag: super::engine_tag(),
             // 2026-12-17. Keep the requested comparison visible even if
             // the stored frame cap and generation settings differ.
             // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
             // or frame cap in it; Mudskipper's own engine keeps its version.)
-            version: if super::super::cmac::chosen(c) { NV_VERSION } else { super::version() },
+            version: NV_VERSION,
             game: super::game_chosen(c).then(|| c.exe.clone()),
             theme: c.theme_tune,
             update: Updater::now(),
@@ -266,7 +266,7 @@ impl View {
             recap: super::session::recap::lines(),
             owned: c.owned,
             owned_enabled: !super::BUSY.load(std::sync::atomic::Ordering::Acquire),
-            achievements: super::achievements::shown(c),
+            achievements: super::achievements::shown(),
             look: Look::of(c),
         }
         .sampled()
@@ -1084,12 +1084,12 @@ mod tests {
             all.push((format!("look-{name}"), View { look, ..view(Maker::NvidiaRtx, true) }));
         }
         // The achievements' card in each of its states (2026-12-22): nothing
-        // recorded, not looked yet, the AMD engine's, one, and the widest
-        // count the engine's store can hold. (The cards above show a usual
-        // count where the NVIDIA engine plays, `View::sampled`.)
+        // recorded, not looked yet, one, and the widest count the engine's
+        // store can hold. (The cards above show a usual count,
+        // `View::sampled`.)
         let sums = |complete, score| mudskipper_menu::achievements::Totals { complete, total: 54, started: 0, score, score_total: 1000 };
         let (wide, one) = (sums(54, 1000), sums(1, 10));
-        for (name, achievements) in [("none", Shown::Nothing), ("not-yet", Shown::NotYet), ("amd", Shown::NotRecorded), ("one", Shown::Counts(one)), ("widest", Shown::Counts(wide))] {
+        for (name, achievements) in [("none", Shown::Nothing), ("not-yet", Shown::NotYet), ("one", Shown::Counts(one)), ("widest", Shown::Counts(wide))] {
             all.push((format!("achievements-{name}"), View { achievements, ..view(Maker::NvidiaRtx, true) }));
         }
         // The updater in each of its states (2026-12-18).
@@ -1161,8 +1161,7 @@ mod tests {
 
     /// The achievements' card stands at the extras' right end, as high as
     /// they are, where they keep the width they need; else they stand alone
-    /// (2026-12-22). And the card says what the engine that plays records:
-    /// a count on the NVIDIA engine, that there is none on the AMD engine.
+    /// (2026-12-22). And the card has a count on every card.
     #[test]
     fn the_achievements_stand_beside_the_extras_where_there_is_room() {
         let band = layout(AREA, DONE_H).extras;
@@ -1179,8 +1178,9 @@ mod tests {
         assert_eq!(beside_extras([0, 0, ACHIEVEMENTS_W, 56], 1), ([0, 0, ACHIEVEMENTS_W, 56], None));
 
         let tally = |v: &View| matches!(v.achievements, Shown::Counts(_));
-        assert!(tally(&view(Maker::NvidiaRtx, true)) && tally(&view(Maker::Other, false)), "the NVIDIA engine's count");
-        assert_eq!(view(Maker::Amd, true).achievements, Shown::NotRecorded, "the AMD engine records none");
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            assert!(tally(&view(maker, true)), "one engine, one count: {maker:?}");
+        }
     }
 
     /// Every state on every card, drawn: the pictures `home-...` (with

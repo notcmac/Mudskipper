@@ -54,6 +54,21 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    // The black box (Mudskipper's recorder, one session file a run in
+    // `%LOCALAPPDATA%\mudskipper\blackbox`; `MUD_BB=0` turns it off;
+    // 2026-12-22): from here on, on runs that play the title only.
+    if execute {
+        let profile = if cfg!(feature = "diagnostics") { "diag" } else if cfg!(debug_assertions) { "debug" } else { "release" };
+        let ours = format!("cmac {} ({}) {profile}", crate::header::build_name(), crate::header::commit());
+        cmac_gpu::blackbox::start(&cmac_gpu::blackbox::RunInfo {
+            build: &ours,
+            game_hash: &hash,
+            game_build: build.map_or("unknown", |b| b.label),
+        });
+        // 2026-12-22. The speed pack's set, a memory path of its own (`CMAC_TIGHT_ALIGNMENT`,
+        // `CMAC_PLACE_MOVE` among them), for a lost card's report.
+        cmac_gpu::blackbox::note_memory_path("speed_pack", &crate::speed_pack::summary());
+    }
 
     let title_dir = title_dir(exe);
     // A missing manifest leaves id 0 and no storage quota.
@@ -579,6 +594,8 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     drop(_title_watchdog);
     println!("title exited with {code}");
+    // The black box's last second and the run's report (2026-12-22).
+    cmac_gpu::blackbox::stop();
     Ok(())
 }
 
@@ -1388,7 +1405,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 75] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 74] = [
         // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
         // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
         ("dlss_int8", "CMAC_DLSS_INT8", |v| {
@@ -1416,7 +1433,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         // (`cmac_gpu::frame`), 16x filtering (`cmac_gpu::sampler`), the hair's sun shadows
         // (`cmac_hle::hairshadow`) and the camera frame generation is given (`cmac_gpu::dlssfg`).
         // Each row's first value sets nothing (but for 16x filtering and the hair, which a group
-        // row can turn off: see "Test build 3" below).
+        // row can turn off: see "New engine features" below).
         ("background_fps", "CMAC_UNFOCUSED_FPS", |v| ["15", "30", "60", "120"].into_iter().find(|k| *k == v)),
         ("aniso16", "CMAC_ANISO", |v| ["16", "0"].into_iter().find(|k| *k == v)),
         ("hair_tile_shadows", "CMAC_HAIR_TILE_SHADOWS", |v| ["1", "0"].into_iter().find(|k| *k == v)),
@@ -1509,7 +1526,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "large" => Some("large"),
             _ => None,
         }),
-        // "Test build 3" (2026-12-22): the four group rows, which `settings::groups::apply` below
+        // "New engine features" (2026-12-22): the four group rows, which `settings::groups::apply` below
         // reads, and rows of single switches. A row kept in the file was set by hand, its
         // default too: it is a variable then, so that a group that is off leaves it alone.
         ("new_speed_work", "CMAC_NEW_SPEED_WORK", |v| (v == "0").then_some("0")),
@@ -1537,7 +1554,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("rt_nvapi_native", "CMAC_RT_NVAPI_NATIVE", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("inline_compute_v2", "CMAC_INLINE_COMPUTE_V2", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("ds_ps5_feel", "CMAC_DS_PS5_FEEL", |v| ["on", "off"].into_iter().find(|k| *k == v)),
-        ("ds_speaker", "CMAC_DS_SPEAKER", |v| (v == "0").then_some("0")),
+        ("ds_speaker", "CMAC_DS_SPEAKER", |v| (v == "1").then_some("1")),
         ("ds_speaker_gain", "CMAC_DS_SPEAKER_GAIN_DB", |v| {
             ["-12", "-9", "-6", "-3", "3", "6", "9", "12"].into_iter().find(|k| *k == v)
         }),
@@ -1585,8 +1602,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             _ => None,
         }),
         ("panel_beside", "CMAC_PANEL_BESIDE", |v| (v == "1").then_some("1")),
-        // F3's and F5's panels move as the menu does: by its "Menu animations" row (2026-12-22).
-        ("menu_motion", "CMAC_PANEL_MOTION", |v| (v == "0").then_some("0")),
+
         ("panel_opacity", "CMAC_PANEL_OPACITY", |v| match v {
             "0" => Some("0"),
             "25" => Some("25"),
@@ -1647,7 +1663,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             println!("settings       menu: {var}={to}");
         }
     }
-    // "Test build 3" (2026-12-22): the switches of each group row that is off, after the rows set by
+    // "New engine features" (2026-12-22): the switches of each group row that is off, after the rows set by
     // hand, which win, and before everything that reads one.
     cmac_hle::settings::groups::apply(&settings);
     // Beer RR (Raw Reflections): both its variables or neither, once the rows above are in

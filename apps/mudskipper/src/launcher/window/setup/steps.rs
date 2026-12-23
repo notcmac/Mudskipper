@@ -2,7 +2,7 @@
 //! screen, in the kit's own widgets. Only drawing: what a click does is
 //! `setup::click`'s, or the Settings page's and Ready Check's own.
 
-use super::super::super::{CacheHealth, compile, pcchecks};
+use super::super::super::{CacheHealth, pcchecks};
 use super::super::kit::{self, BUTTON_H, Button, CHOICE_H, Icon, LINE, Row, SWITCH_H, SWITCH_W, Tone, centred, with_alpha};
 use super::super::profiles::{self, Action};
 use super::super::settings::{self, Id, Mine};
@@ -67,7 +67,7 @@ pub(super) fn parts() -> addons::View {
 /// processor, the memory, the screen, and the engine the card plays.
 #[cfg(not(test))]
 fn found_pc() -> [Option<String>; 4] {
-    use mudskipper_hle::maker::{gigabytes, pc};
+    use crate::launcher::pc::{gigabytes, pc};
     let pc = pc();
     [
         pc.card.as_ref().map(|(_, name, memory)| format!("{name}  \u{b7}  {} GB", gigabytes(*memory))),
@@ -310,7 +310,7 @@ fn pc(ui: &mut Ui, s: &State, [x, y, w, h]: Rect) {
     let cells = [
         ("launcher.row.graphics_card", card.map_or_else(none, |c| (c, kit::INK))),
         ("launcher.setup.pc.driver", version.map_or_else(|| ("\u{2013}".to_owned(), kit::DIM), |v| (v, driver_ink))),
-        ("launcher.ready.engine", (t(if cmac::chosen(&s.choices) { "launcher.engine.nvidia" } else { "launcher.engine.amd" }).to_owned(), kit::ROSE)),
+        ("launcher.ready.engine", (t("launcher.engine.cmac").to_owned(), kit::ROSE)),
         ("launcher.row.processor", or_dash(processor)),
         ("launcher.row.memory", or_dash(memory)),
         ("launcher.row.screen", or_dash(screen)),
@@ -578,7 +578,6 @@ impl Setting {
 
 fn pad(ui: &mut Ui, s: &State, f: &Flow, [x, y, w, h]: Rect) {
     let c = &s.choices;
-    let nvidia = cmac::chosen(c);
     let (title, text, tone) = match f.pad {
         None => (t("launcher.setup.pad.none").to_owned(), t("launcher.setup.pad.none_text"), Tone::Idle),
         Some(p) if p.has_triggers() => (tf("launcher.setup.pad.seen", &[&pad_name(p)]), t("launcher.setup.pad.seen_dualsense"), Tone::Good),
@@ -592,19 +591,14 @@ fn pad(ui: &mut Ui, s: &State, f: &Flow, [x, y, w, h]: Rect) {
     line(ui, &title, [x + 76, y + 16, text_w, 24], 16, 600, kit::INK, LINE);
     ui.c.text(text, [x + 76, y + 42, text_w, text_h], 13, 400, kit::SUBTEXT, DT_WORDBREAK);
 
-    let key = |nv: &'static str, amd: &'static str| Id::Key(if nvidia { nv } else { amd });
-    let prompts = Setting::new(key("CMAC_PROMPTS", "MUD_PROMPTS"), "launcher.hub.prompts", "launcher.setup.pad.prompts_text");
+    let prompts = Setting::new(Id::Key("CMAC_PROMPTS"), "launcher.hub.prompts", "launcher.setup.pad.prompts_text");
     let mut rows = vec![Setting { first: Some("launcher.setup.pad.auto"), ..prompts }];
     if f.pad.is_some_and(pads::Pad::has_triggers) {
-        if nvidia {
-            rows.push(Setting::new(Id::Key("CMAC_DS_TRIGGER_STRENGTH"), "look.start.ds_trigger_strength.label", "launcher.setup.pad.triggers_text"));
-            rows.push(Setting::new(Id::Key("CMAC_DS_TRIGGER_RUMBLE"), "look.start.ds_trigger_rumble.label", "launcher.setup.pad.rumble_text"));
-        } else {
-            rows.push(Setting::new(Id::Key("MUD_DS_TRIGGERS"), "look.start.ds_triggers.label", "launcher.setup.pad.triggers_text"));
-        }
+        rows.push(Setting::new(Id::Key("CMAC_DS_TRIGGER_STRENGTH"), "look.start.ds_trigger_strength.label", "launcher.setup.pad.triggers_text"));
+        rows.push(Setting::new(Id::Key("CMAC_DS_TRIGGER_RUMBLE"), "look.start.ds_trigger_rumble.label", "launcher.setup.pad.rumble_text"));
     }
     if f.pad.is_some_and(pads::Pad::has_light) {
-        rows.push(Setting::new(key("CMAC_DS_LIGHTBAR", "MUD_DS_LIGHTBAR"), "launcher.setup.pad.light", "launcher.setup.pad.light_text"));
+        rows.push(Setting::new(Id::Key("CMAC_DS_LIGHTBAR"), "launcher.setup.pad.light", "launcher.setup.pad.light_text"));
     }
     let view = [x, y + head_h + GAP, w + 14, h - head_h - GAP];
     let top = ui.scroll_begin("setup.pad", view);
@@ -706,21 +700,8 @@ fn length(seconds: f64) -> String {
 }
 
 /// How long the preparing takes on this PC, in a sentence.
-fn how_long(s: &State) -> String {
-    let time = if cmac::chosen(&s.choices) {
-        looked().time
-    } else {
-        // (Mudskipper's engine keeps what it used and what is missing: the
-        // rate this PC made them at, or another PC's scaled to its threads.)
-        match s.cache {
-            CacheHealth::NeedsWork(c) | CacheHealth::Warm(c) if c.known_missing > 0 => {
-                let (rate, _) = home().map_or((1.0, false), |h| compile::rate(&h, compile::Engine::Mudskipper));
-                Some(Time { seconds: compile::minutes(c.known_missing as u64, rate) * 60.0, counted: true })
-            }
-            _ => None,
-        }
-    };
-    match time.filter(|t| t.seconds >= 1.0) {
+fn how_long() -> String {
+    match looked().time.filter(|t| t.seconds >= 1.0) {
         Some(Time { seconds, counted: true }) => tf("launcher.setup.shaders.time", &[&length(seconds)]),
         Some(Time { seconds, counted: false }) => tf("launcher.setup.shaders.time_first", &[&length(seconds)]),
         None => t("launcher.setup.shaders.time_unknown").to_owned(),
@@ -738,7 +719,7 @@ fn job(ui: &mut Ui, s: &State) -> (Option<f32>, String, bool, String) {
         return (None, t("launcher.ready.working").to_owned(), false, String::new());
     };
     let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
-    let bar = ui.glide(key, kit::Fed { step: p.step, steps: p.steps, count });
+    let bar = ui.glide(key, kit::Fed { step: p.step, steps: p.steps, count, left: super::super::super::countdown::left() });
     let done = bar.done();
     let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
     let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));
@@ -811,7 +792,7 @@ fn shaders(ui: &mut Ui, s: &State, f: &Flow, [x, y, w, _]: Rect) {
         ui.c.text(text, [x + 56, at + 14, inner - 40, th], 13, 400, kit::INK, DT_WORDBREAK);
         at += th + 28 + GAP;
     }
-    let time = how_long(s);
+    let time = how_long();
     let play = t("launcher.setup.shaders.play");
     let b = Button::primary(t("launcher.setup.shaders.start")).icon(Icon::Bolt).enabled(!busy());
     let bw = ui.button_w(&b).max(170);

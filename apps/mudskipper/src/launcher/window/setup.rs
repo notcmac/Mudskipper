@@ -467,7 +467,7 @@ fn enter(window: HWND) {
         }
         Step::Pad => tick(window),
         Step::Extras => look_once(window),
-        Step::Shaders if cmac::chosen(&c) => {
+        Step::Shaders => {
             let target = window as usize;
             std::thread::spawn(move || {
                 let time = home().ok().and_then(|root| {
@@ -484,7 +484,7 @@ fn enter(window: HWND) {
 /// The card's name and memory.
 #[cfg(not(test))]
 fn card() -> (String, Option<u64>) {
-    mudskipper_hle::maker::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
+    crate::launcher::pc::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
 }
 
 #[cfg(test)]
@@ -713,29 +713,20 @@ fn pick_program(window: HWND) {
 }
 
 /// "Start now": the shaders prepared for the choices as they stand, by the
-/// job Settings' Warm runs (on an AMD card with the translating before it, as
-/// Play does).
+/// job Settings' Warm runs.
 fn prepare(window: HWND) {
     if busy() {
         return;
     }
-    let c = chosen(window);
-    if cmac::chosen(&c) {
-        if cmac_all_made().is_some() {
-            FLOW.with_borrow_mut(|f| {
-                if let Some(f) = f {
-                    f.shaders = Shaders::Done;
-                }
-            });
-            return;
-        }
-        act(window, What::Warm);
-    } else if Path::new(&c.exe).is_file() && !super::super::update::installing() {
-        if let Err(e) = keep(&c) {
-            return ask::tell(window, not_saved_box(&e));
-        }
-        start(window, vec![Job::Shaders, Job::Warm], c);
+    if cmac_all_made().is_some() {
+        FLOW.with_borrow_mut(|f| {
+            if let Some(f) = f {
+                f.shaders = Shaders::Done;
+            }
+        });
+        return;
     }
+    act(window, What::Warm);
     if busy() {
         FLOW.with_borrow_mut(|f| {
             if let Some(f) = f {

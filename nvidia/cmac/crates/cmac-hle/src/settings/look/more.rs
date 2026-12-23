@@ -188,7 +188,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Text => t("look.text.label").to_owned(),
         Item::See => t("look.see.label").to_owned(),
         Item::Console => t("look.console.label").to_owned(),
-        Item::Style => t("look.menu_style.label").to_owned(),
+
         Item::TypedCap => t("look.frame_cap_typed.label").to_owned(),
         _ => String::new(),
     }
@@ -213,7 +213,7 @@ fn between(s: &State, a: &Stand, b: &Stand) -> Vec<Item> {
             "text" => Some(Item::Text),
             "see" => Some(Item::See),
             "console" => Some(Item::Console),
-            "style" => Some(Item::Style),
+
             key => super::super::extra::start(key).map(Item::Start),
         };
         // (Keys that are no row, the typed cap's among them, are the change of another.)
@@ -298,7 +298,7 @@ fn put_back(s: &mut State, was: &Stand, item: Item) {
         Item::Text => menu::set_value(s, "text", own("text").as_deref()),
         Item::See => menu::set_value(s, "see", own("see").as_deref()),
         Item::Console => menu::set_value(s, "console", own("console").as_deref()),
-        Item::Style => menu::set_value(s, "style", own("style").as_deref()),
+
         _ => {}
     }
 }
@@ -561,7 +561,7 @@ fn letter(vk: u8) -> Option<char> {
 /// gone down since the last poll, `raw` all that are down; `act` loses what was letters. True if
 /// the menu has to be shown again.
 pub(in crate::settings) fn keys(s: &mut State, fresh: &[u8], raw: &[u8], act: &mut u32) -> bool {
-    if !motion(s) || menu::classic(s) || s.opts.is_empty() || s.menu.review.is_some() {
+    if !motion() || menu::classic(s) || s.opts.is_empty() || s.menu.review.is_some() {
         return false;
     }
     let ctrl = raw.iter().any(|k| matches!(k, 0x11 | 0xA2 | 0xA3));

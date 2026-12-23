@@ -4,8 +4,8 @@
 //!
 //! It is not part of this program. Nothing of it is downloaded until the
 //! player presses its button, which says what it is, how large, and from
-//! where; the archive is kept only where its SHA-256 is the one vodka v0.9.0
-//! pins. How it is started is vodka's (skuza-oss/vodka, GPL-3.0-or-later,
+//! where (its makers' own release since 2026-12-23: vodka's copy of it is gone
+//! from GitHub); the archive is kept only where its SHA-256 is the pinned one. How it is started is vodka's (skuza-oss/vodka, GPL-3.0-or-later,
 //! `launcher/src-tauri/src/benchmark.rs`), with our engine's switches in place
 //! of its own. 2026-12-22.
 
@@ -29,11 +29,11 @@ use super::super::update::json;
 use super::super::{BUSY, CREATE_NO_WINDOW, addons, cmac};
 use super::{Entry, Figures, Plan, Status, Step, stopping};
 
-pub(in crate::launcher) const VERSION: &str = "0.7.3.post1";
-const PACKAGE: &str = "virage-v0.7.3.post1-win-x64";
-pub(in crate::launcher) const URL: &str = "https://github.com/skuza-oss/vodka/releases/download/v0.9.0/virage-v0.7.3.post1-win-x64.zip";
-/// The archive's SHA-256, as vodka v0.9.0 pins it.
-const PIN: &str = "6cf62eefc08fa4f4b754e2d645f490c2cffeb32c93f35244c0749e9d197d1423";
+pub(in crate::launcher) const VERSION: &str = "0.7.3";
+const PACKAGE: &str = "virage-v0.7.3-win-x64";
+pub(in crate::launcher) const URL: &str = "https://github.com/VIrage-bench/VIrage/releases/download/v0.7.3/virage-v0.7.3-win-x64.zip";
+/// The archive's SHA-256, taken from its makers' own release on 2026-12-23.
+const PIN: &str = "157326c0b9a89ea5d6f0e2a7c1322a75779559e3c521ba218e2f1e714ef6be3d";
 /// What the button says the download is.
 pub(in crate::launcher) const SIZE_MB: &str = "6.4";
 const LIMIT: u64 = 64 << 20;
@@ -147,10 +147,10 @@ fn fetch(window: usize) -> Result<()> {
 
 /// A job object that ends its processes with it: the tool, and the game the
 /// tool started.
-struct Tree(HANDLE);
+pub(in crate::launcher) struct Tree(HANDLE);
 
 impl Tree {
-    fn of(child: &std::process::Child) -> Option<Tree> {
+    pub(in crate::launcher) fn of(child: &std::process::Child) -> Option<Tree> {
         // SAFETY: a job of ours with the size it is given; the child's own handle.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());

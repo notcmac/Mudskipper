@@ -4005,6 +4005,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     let thresh = hitch_threshold_us();
     let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
+    // (The frame's waits for the black box's wait columns, 2026-12-22.)
+    crate::blackbox::note_waits(&h_us);
     // 2026-12-20. The frame's waits for Reflex's CPU-bound sleep policy
     // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later; `CMAC_REFLEX_CPU_SLEEP`).
     if before.is_some() {
@@ -4272,20 +4274,26 @@ fn take_early_skips() -> [u64; 2] {
 /// adapted to this tree's sharded feed (`heapfeed::written_sharded`), which LarpCity does not have (2026-12-12,
 /// round 8).
 pub(crate) fn heap_early() {
+    if !heap_early_on() {
+        return;
+    }
+    if let Some(host) = host_if_initialized() {
+        host.try_feed_early(crate::heapfeed::take_for_send);
+    }
+}
+
+/// [`heap_early`]'s switch (`CMAC_HEAP_FEED_EARLY`), read once; also the black box's submission
+/// shape (`crate::blackbox::shape`, 2026-12-22).
+pub(crate) fn heap_early_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| {
+    *ON.get_or_init(|| {
         // (On unless turned off since 2026-12-12 evening.)
         let on = cmac_core::switch::on_unless_off("CMAC_HEAP_FEED_EARLY");
         if on {
             tracing::info!("the fed graphics heap: copies sent early from 512 KiB queued (CMAC_HEAP_FEED_EARLY)");
         }
         on
-    }) {
-        return;
-    }
-    if let Some(host) = host_if_initialized() {
-        host.try_feed_early(crate::heapfeed::take_for_send);
-    }
+    })
 }
 
 /// `CMAC_FEED_EARLY_LIVE=1` (off unless set, read once; ours, 2026-12-18):
@@ -5484,7 +5492,20 @@ fn create() -> windows::core::Result<Host> {
         // Mudskipper launcher's Engine choice); nothing changes for another vendor's card.
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
+        // 2026-12-22 (one engine for both makers): an AMD host's translator passes default to
+        // upstream's AMD set (`cmac_shader::emit::AMD_SHADER_OPT`), which needs the vendor said
+        // before the passes are first read: logged here, with a warning where they were not.
+        let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
+        // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
+        crate::blackbox::wave32_retry_start(is_amd);
+        let passes = cmac_shader::emit::shader_opt();
+        if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
+            tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
+        } else {
+            tracing::info!(passes = format!("{passes:#x}"), amd = is_amd, "translator passes (CMAC_SHADER_OPT; an AMD host's default 0x7f)");
+        }
         // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f and 39da78c, by
         // larp-amd-fix (2026-12-10). The RX 6000 workaround (`CMAC_HEAP_NONUNIFORM`): by the
         // card's generation, its PCI device id (`crate::amdgen`), where the table knows it; else
@@ -5852,7 +5873,7 @@ impl UsedSet {
 /// [`Host::mips_send`] puts the barriers of ops in a row into one call
 /// (`CMAC_MIPS_WAVES`, on unless `0`/`off`/`false`/`no`, as vodka)
 /// (2026-12-10).
-fn mips_waves() -> bool {
+pub(crate) fn mips_waves() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("CMAC_MIPS_WAVES")
@@ -6352,6 +6373,82 @@ pub(crate) const STAMPS: u32 = 4096;
 
 /// A marker's text and the host range its command reads.
 type Note = (String, Option<(u64, u64)>);
+
+/// With `CMAC_D3D12_DRED`: the marker texts of every host list submitted, by the list's
+/// address, kept until the list is reset for reuse (it has retired). A removal found by a
+/// thread whose own lists are not the one that stopped (an earlier submission still on the
+/// card) names that list's commands from here (2026-12-22: an RX 7900 XTX hang printed "no
+/// marker" for every command, its list not among the removal's runs).
+static SUBMITTED_NOTES: Mutex<Vec<(usize, std::sync::Arc<Vec<Note>>)>> = Mutex::new(Vec::new());
+
+/// The most lists [`SUBMITTED_NOTES`] keeps (oldest dropped first): far more than are ever in
+/// flight.
+const SUBMITTED_NOTES_MOST: usize = 512;
+
+/// Keeps `notes` as list `raw`'s ([`SUBMITTED_NOTES`]), replacing what an earlier submission of
+/// it left.
+fn keep_submitted_notes(raw: usize, notes: Vec<Note>) {
+    let mut kept = SUBMITTED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    keep_notes_in(&mut kept, raw, notes);
+}
+
+fn keep_notes_in(kept: &mut Vec<(usize, std::sync::Arc<Vec<Note>>)>, raw: usize, notes: Vec<Note>) {
+    kept.retain(|e| e.0 != raw);
+    if kept.len() >= SUBMITTED_NOTES_MOST {
+        kept.remove(0);
+    }
+    kept.push((raw, std::sync::Arc::new(notes)));
+}
+
+/// List `raw` has retired (reset for reuse): its kept marker texts go.
+fn forget_submitted_notes(raw: usize) {
+    let mut kept = SUBMITTED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|e| e.0 != raw);
+}
+
+/// The marker texts kept for list `raw` at its submission.
+fn submitted_notes(raw: usize) -> Option<std::sync::Arc<Vec<Note>>> {
+    let kept = SUBMITTED_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.iter().rev().find(|e| e.0 == raw).map(|e| e.1.clone())
+}
+
+#[cfg(test)]
+mod submitted_notes_tests {
+    use super::{Note, keep_notes_in, marker_texts};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_AUTO_BREADCRUMB_OP_DISPATCH, D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT, D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
+    };
+
+    /// A resubmitted list keeps only its newest texts; the oldest list goes past the bound.
+    #[test]
+    fn kept_notes_replace_by_list_and_stay_bounded() {
+        let mut kept = Vec::new();
+        keep_notes_in(&mut kept, 1, vec![("a".into(), None)]);
+        keep_notes_in(&mut kept, 2, vec![("b".into(), None)]);
+        keep_notes_in(&mut kept, 1, vec![("c".into(), None)]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept.iter().find(|e| e.0 == 1).map(|e| e.1[0].0.as_str()), Some("c"));
+        for raw in 10..10 + super::SUBMITTED_NOTES_MOST {
+            keep_notes_in(&mut kept, raw, Vec::new());
+        }
+        assert_eq!(kept.len(), super::SUBMITTED_NOTES_MOST);
+        assert!(!kept.iter().any(|e| e.0 == 2));
+    }
+
+    /// The k-th marker command takes the k-th text (the hung list's shape: marker, EI, marker, dispatch).
+    #[test]
+    fn marker_texts_line_up_with_marker_commands() {
+        let history = [
+            D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
+            D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT,
+            D3D12_AUTO_BREADCRUMB_OP_SETMARKER,
+            D3D12_AUTO_BREADCRUMB_OP_DISPATCH,
+        ];
+        let notes: Vec<Note> = vec![("program 1250dc0656b3c091".into(), None), ("program fb515ca95d694c18".into(), None)];
+        let m = marker_texts(&history, &notes, None);
+        assert_eq!(m, vec![(0, "program 1250dc0656b3c091".to_owned()), (2, "program fb515ca95d694c18".to_owned())]);
+    }
+}
 
 /// What a title list submitted holds beside its host list
 /// (`crate::list`'s `taking`).
@@ -11143,6 +11240,16 @@ fn relay_boost() -> RelayBoost {
     })
 }
 
+/// [`relay_boost`] for the black box's submission shape (`crate::blackbox::shape`, 2026-12-22):
+/// 0 MMCSS "Games" (not under Wine, where it is above normal), 1 above normal, 2 unchanged.
+pub(crate) fn relay_boost_code() -> u8 {
+    match relay_boost() {
+        RelayBoost::Mmcss if !on_wine() => 0,
+        RelayBoost::Mmcss | RelayBoost::AboveNormal => 1,
+        RelayBoost::Unchanged => 2,
+    }
+}
+
 /// Raises the calling thread (the relay, the lander) as [`relay_boost`]
 /// says, for as long as the guard lives (vodka 7bb2154/f57e5a4, 2026-12-10).
 fn boost_relay_thread() -> MmcssGuard {
@@ -12578,6 +12685,7 @@ impl Host {
                             emit_run(&list, r_idx, &mut local);
                         }
                         list.Close()?;
+                        crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                         self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                         Ok(())
                     })
@@ -12609,6 +12717,7 @@ impl Host {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     emit_run(&list, r_idx, &mut local);
                     list.Close()?;
+                    crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                     self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })
@@ -12672,6 +12781,7 @@ impl Host {
         let sent = unsafe {
             crate::submitzones::host(|| -> windows::core::Result<()> {
                 list.Close()?;
+                crate::blackbox::shape::called(crate::blackbox::shape::COPY);
                 self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                 Ok(())
             })
@@ -12697,6 +12807,7 @@ impl Host {
         if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
             let value = self.copy_sent.load(Ordering::Acquire) + 1;
             // SAFETY: our queue and its fence.
+            crate::blackbox::shape::signalled(crate::blackbox::shape::COPY, value);
             if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
                 fail(format_args!("the copy queue's fence could not be signalled ({e})"));
             }
@@ -13444,6 +13555,7 @@ impl Host {
         if let Some(list) = crate::foldsends::hold(list) {
             // SAFETY: a closed list and our queue. Under the graphics queue's
             // lock (upstream LarpCity #5673, 278c8452, taken 2026-12-10).
+            crate::blackbox::shape::called(crate::queues::GRAPHICS);
             self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&[Some(list)]) });
         }
     }
@@ -13483,6 +13595,7 @@ impl Host {
         crate::submitzones::host(|| {
             // SAFETY: closed lists and our queue. Under the graphics queue's
             // lock (upstream LarpCity #5673, 278c8452, taken 2026-12-10).
+            crate::blackbox::shape::called(crate::queues::GRAPHICS);
             self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&lists) });
         });
         crate::foldsends::held_sent();
@@ -14231,6 +14344,7 @@ impl Host {
                 // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
                 // taken 2026-12-10; `send_held` takes it itself, before).
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
+                    crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     graphics.ExecuteCommandLists(&[Some(cmd)]);
                     graphics.Signal(fence, sent)
                 })?;
@@ -14395,6 +14509,7 @@ impl Host {
                 // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
                 // taken 2026-12-10; `send_held_under` takes it itself, before).
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
+                    crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     graphics.ExecuteCommandLists(&lists);
                     graphics.Signal(&fence, sent)
                 })?;
@@ -14848,6 +14963,7 @@ impl Host {
                     // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
                     // taken 2026-12-10).
                     let cmd: ID3D12CommandList = list.cast()?;
+                    crate::blackbox::shape::called(crate::queues::GRAPHICS);
                     self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.card_sent_at(crate::queues::GRAPHICS, value);
@@ -15036,6 +15152,7 @@ impl Host {
         // SAFETY: our queue and its fence.
         self.with_queue(queue, |q| unsafe { q.Signal(&self.fences[queue], value) })?;
         self.signalled[queue].store(value, Ordering::Release);
+        crate::blackbox::shape::signalled(queue, value);
         Ok(value)
     }
 
@@ -15046,11 +15163,13 @@ impl Host {
         // `CMAC_SUBMIT_SCOPES=0`: one call, as before LarpCity #3330 (ours, 2026-12-11).
         if !crate::perf_flags::submit_scopes() {
             // SAFETY: closed lists and our queue.
+            crate::blackbox::shape::called(queue);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
             return;
         }
         scopes.execute(lists, base, |call| {
             // SAFETY: closed lists and our queue.
+            crate::blackbox::shape::called(queue);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
         });
     }
@@ -15692,6 +15811,27 @@ impl Host {
         // Under the graphics queue's lock (upstream LarpCity #5673, 278c8452,
         // taken 2026-12-10; `send_held` takes it itself, before).
         self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
+            queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+            queue.Signal(fence, value)
+        })?;
+        self.card_mark(crate::queues::GRAPHICS, ClockMark::Private(fence.clone(), value));
+        Ok(())
+    }
+
+    /// [`Host::run_own`], the graphics queue first told to wait on the card for `after` (a fence of
+    /// another queue of ours and its value): GDFG's compute lane (`crate::dlssfg`'s `gdfg_side`, lane
+    /// gdfg2), whose pictures the list reads. (2026-12-22.)
+    pub(crate) fn run_own_after(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+        after: (&ID3D12Fence, u64),
+    ) -> windows::core::Result<()> {
+        self.send_held(crate::foldsends::n::FLUSH_OWN);
+        // SAFETY: a closed list, our queue and the callers' fences.
+        self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
+            queue.Wait(after.0, after.1)?;
             queue.ExecuteCommandLists(&[Some(list.cast()?)]);
             queue.Signal(fence, value)
         })?;
@@ -16582,6 +16722,14 @@ impl Host {
         #[cfg(not(feature = "diagnostics"))]
         let groups = call_groups(&lists, check_at);
         crate::submitzones::to(crate::submitzones::Place::Sync);
+        // With `CMAC_D3D12_DRED`: each list's marker texts, kept until it retires, so a
+        // removal found later by another submission still names its commands.
+        if dred_on() {
+            for r in runs.iter() {
+                let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                keep_submitted_notes(r.list.as_raw() as usize, notes);
+            }
+        }
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
         // Behind every copy the copy queue was sent so far, as above.
@@ -16933,19 +17081,20 @@ impl Host {
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
                     // The k-th marker command is the k-th note.
-                    let markers: Vec<(u32, String)> = run.map_or_else(Vec::new, |r| {
-                        let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-                        history
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
-                            .zip(notes.iter())
-                            .map(|((at, _), (note, range))| {
-                                let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
-                                (at as u32, format!("{note}{}", place.unwrap_or_default()))
-                            })
-                            .collect()
-                    });
+                    // A list not among `runs` (an earlier submission still on the card): the
+                    // texts kept at its submission ([`SUBMITTED_NOTES`], 2026-12-22).
+                    let kept = if run.is_none() { list.and_then(|l| submitted_notes(l as usize)) } else { None };
+                    let markers: Vec<(u32, String)> = match (run, &kept) {
+                        (Some(r), _) => {
+                            let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
+                            marker_texts(history, &notes, fault_va)
+                        }
+                        (None, Some(notes)) => {
+                            text.push_str(" (its marker texts as kept at its submission)");
+                            marker_texts(history, notes, fault_va)
+                        }
+                        (None, None) => Vec::new(),
+                    };
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
                     } else if let Some(r) = run {
@@ -17352,6 +17501,9 @@ impl HostList {
         self.carries_nothing();
         if let Some(mut notes) = self.notes.if_touched() {
             notes.clear();
+        }
+        if dred_on() {
+            forget_submitted_notes(self.list.as_raw() as usize);
         }
         self.pix_depth.store(0, Ordering::Relaxed);
     }
@@ -21294,6 +21446,8 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::overlay::record::frame();
+        // (The black box's frame record, from the same clocks; 2026-12-22.)
+        crate::blackbox::frame();
         crate::cardzones::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
@@ -21626,7 +21780,10 @@ impl Meter {
             // counts the title's own frames alone.
             let each = crate::overlay::perf::shown_each();
             if each > 1 {
-                tracing::info!("shown with frame generation: {:.1} a second ({each} for each of the title's)", fps * f64::from(each));
+                tracing::info!(
+                    "shown with frame generation: {:.1} a second ({each} for each of the title's)",
+                    crate::overlay::perf::shown_rate_for_line(fps, each)
+                );
             }
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
                 let line = card_memory_line(groups);
@@ -21635,6 +21792,7 @@ impl Meter {
                 tracing::info!("{line}");
                 // (Also a look for the run's peak, `crate::peakmem`.)
                 crate::peakmem::note_card(groups[0][1]);
+                crate::blackbox::note_video_memory(groups[0][0], groups[0][1], groups[1][1]);
             }
             crate::peakmem::line();
             crate::reflex::line();
@@ -25579,6 +25737,7 @@ fn lost_window_ends(title_has_one: bool) -> bool {
             "present: the game window was destroyed and no window of the title's came in its place; exiting \
              (CMAC_EXIT_ON_LOST_WINDOW=0 keeps running)"
         );
+        crate::blackbox::stop();
         std::process::exit(0);
     }
     true
@@ -25622,6 +25781,7 @@ fn window_gone() {
     match ON_WINDOW_GONE.get() {
         Some(end) => end(),
         None => {
+            crate::blackbox::stop();
             crate::pipeline::save_pipeline_cache();
             use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
             // SAFETY: ends our own process, with no DLL teardown (exit code 0, as the exit it replaces).
@@ -26138,6 +26298,7 @@ impl Host {
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
         // (The run's peak for the launcher's badge, `crate::peakmem`.)
         crate::peakmem::note_card(own.CurrentUsage);
+        crate::blackbox::note_video_memory(own.Budget, own.CurrentUsage, shared.CurrentUsage);
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::debug!(
@@ -26195,6 +26356,16 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
+    }
+
+    /// Whether the active adapter is an AMD card of its own memory (4 GiB or more dedicated, so not
+    /// a Ryzen's integrated Radeon, which reports a small carve-out). 2026-12-22, one engine for
+    /// both makers: the pipelines' keep-all default takes it as it takes a discrete NVIDIA card.
+    pub(crate) fn is_discrete_amd(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| d.VendorId == 0x1002 && d.DedicatedVideoMemory >= 4 << 30)
     }
 
     /// Whether the active adapter is a native Windows NVIDIA Blackwell GPU
@@ -26445,6 +26616,7 @@ impl Host {
             };
             if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
                 tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
+                crate::blackbox::note_memory_path("mapped_memory", "GPU_UPLOAD");
                 crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
                 Some(MappedKind::GpuUpload)
             } else if self.is_discrete_nvidia()
@@ -26459,6 +26631,7 @@ impl Host {
                         "card memory the CPU maps"
                     );
                     crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB BAR1)"));
+                    crate::blackbox::note_memory_path("mapped_memory", "NVAPI CVV");
                     Some(MappedKind::Cvv)
                 } else {
                     let mib = total >> 20;
@@ -26472,6 +26645,7 @@ impl Host {
                 }
             } else {
                 tracing::info!(supported = false, "card memory the CPU maps");
+                crate::blackbox::note_memory_path("mapped_memory", "none (plain upload heaps)");
                 crate::nvapi::note_status("off or unavailable");
                 None
             }
@@ -26912,6 +27086,22 @@ fn breadcrumb_progress(progress: &[String], fault_va: Option<u64>) -> String {
         ""
     };
     format!("; breadcrumbs (done/count, list) {progress:?}{note}")
+}
+
+/// The marker commands of a breadcrumb `history` with their texts: the k-th
+/// `SETMARKER` is the k-th of `notes`, with where `fault_va` lies against the
+/// range it reads.
+fn marker_texts(history: &[D3D12_AUTO_BREADCRUMB_OP], notes: &[Note], fault_va: Option<u64>) -> Vec<(u32, String)> {
+    history
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
+        .zip(notes.iter())
+        .map(|((at, _), (note, range))| {
+            let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
+            (at as u32, format!("{note}{}", place.unwrap_or_default()))
+        })
+        .collect()
 }
 
 /// Where the faulting address `va` lies against a range `(start, bytes)` a

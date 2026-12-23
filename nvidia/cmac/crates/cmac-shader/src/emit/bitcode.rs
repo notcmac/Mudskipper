@@ -344,6 +344,11 @@ pub(crate) struct Module {
     /// of the bits is integer code, which the strict set's seeds do not see.
     pub(crate) class_inputs: Vec<V>,
     // cmac-key:added-end
+    // cmac-key:sibling-begin
+    /// 2026-12-22. The first-lane reads of heap indices an AMD host keeps, by instruction
+    /// (`opt`'s `heap_first_lane_reads`); empty on any other host.
+    pub(crate) keep_rlf: Vec<bool>,
+    // cmac-key:sibling-end
 }
 
 impl Module {

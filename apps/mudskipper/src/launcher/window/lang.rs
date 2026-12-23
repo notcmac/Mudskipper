@@ -148,7 +148,7 @@ mod tests {
             // tracing's row, shown only while it is on.)
             for ray_tracing in [false, true] {
                 let c = Choices { maker, ray_tracing, ..Choices::default() };
-                let cmac = super::super::super::cmac::chosen(&c);
+                let cmac = true;
                 for tab in Tab::ALL {
                     for item in settings::items(tab, &c, cmac) {
                         let Item::Row(what) = item else { continue };

@@ -105,7 +105,7 @@ fn states() -> Vec<(String, View)> {
         full.seen.insert(e.id, shared::Seen { percent: 100, how: How::Unlocked(1_797_000_000) });
     }
     for open in [None, Some(CROWN)] {
-        all.push((format!("all complete {open:?}"), View { store: Arc::new(full.clone()), stand: Stand { open, ..plain() }, sub: t("launcher.achievements.amd") }));
+        all.push((format!("all complete {open:?}"), View { store: Arc::new(full.clone()), stand: Stand { open, ..plain() }, sub: t("launcher.achievements.recorded") }));
     }
     all
 }

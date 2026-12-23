@@ -381,7 +381,11 @@ fn run(every: u64) {
         }
         let found = find();
         last = Some(Instant::now());
-        say_first_seen(&first_seen(&mut seen, &found), found.len(), "a look");
+        let new = first_seen(&mut seen, &found);
+        say_first_seen(&new, found.len(), "a look");
+        if !new.is_empty() {
+            keep_names(&found);
+        }
         let fresh_views = fresh(found.clone(), &done);
         let available = crate::host::available_physical_ram().unwrap_or(u64::MAX);
         // (Pipelines the memory guard kept back wait for this memory too: 2026-12-22.)
@@ -415,7 +419,11 @@ fn run(every: u64) {
                         return Vec::new();
                     }
                     let found = find();
-                    say_first_seen(&first_seen(&mut seen, &found), found.len(), "a take-out");
+                    let new = first_seen(&mut seen, &found);
+                    say_first_seen(&new, found.len(), "a take-out");
+                    if !new.is_empty() {
+                        keep_names(&found);
+                    }
                     let more = found.into_iter().filter(|v| !known.contains(&v.0) && !done_before.contains(&v.0)).collect();
                     relooked = Instant::now();
                     more
@@ -1056,6 +1064,43 @@ fn first_seen(seen: &mut Vec<usize>, found: &[(usize, usize)]) -> Vec<(usize, us
     new
 }
 
+/// The file the names of the driver's cache files mapped here are kept in,
+/// in the pipelines folder ([`keep_names`]).
+const NAMES: &str = "driver-cache-files.txt";
+
+/// Keeps the names of the driver's cache files behind `views` beside our own
+/// pipelines, a line each. The driver keeps a pair a program name and says
+/// nowhere which is whose, so a file mapped into this process is the one sure
+/// sign that it is ours; the launcher clears the pair once it has grown far
+/// past what the engine uses (its `cmac/drivertidy.rs`, 2026-12-23: 48 GB
+/// read whole at every start, 30 s and all of the PC's memory). Names seen by
+/// an earlier run stay in the list: the driver maps its second file late, and
+/// a run that ended before it saw one file alone.
+fn keep_names(views: &[(usize, usize)]) {
+    let Some(file) = crate::pipeline::blobs_dir().map(|dir| dir.join(NAMES)) else { return };
+    let was = std::fs::read_to_string(&file).unwrap_or_default();
+    let here = views.iter().filter_map(|v| mapped_path(v.0));
+    if let Some(text) = names_with(&was, here)
+        && let Err(e) = std::fs::write(&file, text)
+    {
+        tracing::debug!("driver shader cache: the list of its files could not be written ({e})");
+    }
+}
+
+/// The list `was` with the file names of `paths` it lacks, or `None` where it
+/// lacks none.
+fn names_with(was: &str, paths: impl Iterator<Item = String>) -> Option<String> {
+    let mut names: Vec<String> = was.lines().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+    let before = names.len();
+    for path in paths {
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    (names.len() > before).then(|| names.join("\n") + "\n")
+}
+
 /// One line for each view of the driver's cache the first time the thread
 /// sees it mapped, with its size and whether the world is showing: when the
 /// driver mapped each of its files is what a session's log could not say
@@ -1093,6 +1138,17 @@ mod tests {
         assert!(super::needs_probe(&[small, (PAGE, (1 << 30) - PAGE)]));
         assert!(!super::needs_probe(&[small, (PAGE, 1 << 30)]));
         assert!(!super::needs_probe(&[(PAGE, (1 << 30) + PAGE)]));
+    }
+
+    #[test]
+    fn the_list_of_the_drivers_files_grows_by_names_alone() {
+        let path = |name: &str| format!(r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DXCache\{name}");
+        let first = names_with("", [path("33cba91c6334c561.nvph")].into_iter()).unwrap();
+        assert_eq!(first, "33cba91c6334c561.nvph\n");
+        let both = names_with(&first, [path("33CBA91C6334C561.nvph"), path("0002a91c6334c561.nvph")].into_iter()).unwrap();
+        assert_eq!(both, "33cba91c6334c561.nvph\n0002a91c6334c561.nvph\n");
+        assert_eq!(names_with(&both, [path("0002a91c6334c561.nvph")].into_iter()), None);
+        assert_eq!(names_with(&both, std::iter::empty()), None);
     }
 
     #[test]

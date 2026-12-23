@@ -1,8 +1,7 @@
 //! The launcher: what `mudskipper.exe` shows when it is started without
 //! arguments (from Explorer, next to the game). It chooses what a run gets
-//! ([`choices`]), translates shaders and warms pipelines, and starts the game;
-//! each of these is this same executable with the arguments
-//! `scripts/play.ps1` gives it.
+//! ([`choices`]), has the CMAC Engine prepare its shaders and pipelines, and
+//! starts the game with it (`cmac.exe`, on every card since 2026-12-22).
 
 /// The saves, backed up before every Play (2026-12-10).
 mod backup;
@@ -37,6 +36,9 @@ mod legacy;
 mod memory;
 /// LARP More Better's graphics presets and its one-click Beer RR (2026-12-22).
 mod more_better;
+/// This PC as the launcher sees it: card, processor, RAM, card users, DLSS folder
+/// (ported from Mudskipper's AMD engine, 2026-12-22).
+pub(crate) mod pc;
 /// The PC Checks page's checks of this PC (2026-12-10, the launcher rework).
 mod pcchecks;
 // 2026-12-17. Optional local Discord presence only while Play is active.
@@ -76,30 +78,15 @@ mod stop;
 mod update;
 mod window;
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write as _};
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
+#[cfg(test)]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::ptr::null;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
-use mudskipper_core::names;
 use choices::Choices;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    TerminateJobObject,
-};
-#[cfg(test)]
-use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
-    PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
-};
+use windows_sys::Win32::Foundation::HWND;
 
 /// The game's executable as the launcher's texts say it. Its file name is
 /// read from the package's manifest ([`manifest_executable`]), never
@@ -109,70 +96,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CANCELLED_CODE: u32 = 0xC000_013A;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
-/// The last start's click (milliseconds since 1970) and the jobs it has run
-/// so far with their seconds, given to each job as `MUD_LAUNCH_AT_MS` and
-/// `MUD_LAUNCH_STEPS`: the game says its launch times from the click in one
-/// line (`mudskipper_gpu::launch`; the loading review, 2026-12-12).
-static LAUNCH: Mutex<(u64, String)> = Mutex::new((0, String::new()));
 
-/// [`LAUNCH`]'s two variables put in a job's `env`.
-fn launch_env(env: &mut BTreeMap<String, (String, String)>) {
-    let (at, steps) = LAUNCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if at == 0 {
-        return;
-    }
-    for (name, value) in [("MUD_LAUNCH_AT_MS", at.to_string()), ("MUD_LAUNCH_STEPS", steps)] {
-        env.insert(name.to_owned(), (name.to_owned(), value));
-    }
-}
-
-/// A job's part of `MUD_LAUNCH_STEPS`: its short name and seconds.
-fn launch_step(steps: &mut String, job: Job, folded: bool, secs: f64) {
-    let name = match job {
-        Job::Shaders if folded => "shaders and warm",
-        Job::Shaders => "shaders",
-        Job::Warm => "warm",
-        Job::WarmAll => "warm-all",
-        Job::Play | Job::PackSave | Job::PackUse => return,
-    };
-    if !steps.is_empty() {
-        steps.push_str(", ");
-    }
-    steps.push_str(&format!("{name} {secs:.1} s"));
-}
-
-/// `MUD_WARM_FOLD` (on unset, `0`: off; the loading review, 2026-12-12):
-/// where a start's Translate is followed by Warm (used), the warm runs in the
-/// Translate process after it (`shaders --then-warm-used`): one process
-/// start and one host device instead of two (some 0.65 s: 0.19 s to start
-/// the program, 0.45 s for the device, in run-2026-12-12_00-37-08), the same
-/// steps in the same order with the same settings (`job_env` is the same for
-/// both). Not on the CMAC Engine, whose Warm is its own. (Mud's change;
-/// `larp::chosen` became `cmac::chosen` with the engine's rename, merged
-/// 2026-12-12.)
-fn warm_fold(c: &Choices) -> bool {
-    let asked = c.settings(false).get("MUD_WARM_FOLD").cloned().or_else(|| std::env::var("MUD_WARM_FOLD").ok());
-    asked.is_none_or(|v| v.trim() != "0") && !cmac::chosen(c)
-}
-
-/// Whether `jobs` has Translate with Warm (used) right after it, the pair
-/// [`warm_fold`] runs as one.
-fn foldable(jobs: &[Job]) -> bool {
-    jobs.windows(2).any(|w| w == [Job::Shaders, Job::Warm])
-}
-
-/// The job and step a `line` of job `job` (step `step`) is shown as: a warm's
-/// progress in a Translate process that warms after it (`then_warm`,
-/// [`warm_fold`]) is the Warm (used) step's, the next.
-fn shown_as(job: Job, step: usize, then_warm: bool, line: &str) -> (Job, usize) {
-    if then_warm && job == Job::Shaders && line.starts_with("PROGRESS warm ") {
-        (Job::Warm, step + 1)
-    } else {
-        (job, step)
-    }
-}
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_JOB: Mutex<Option<usize>> = Mutex::new(None);
 /// Play now (the compile-before-play question, `compile`; 2026-12-06): the
 /// pipelines are not compiled before this start. Set by the question's Play
 /// now (cmac: its preload passes are left out) and by PLAY NOW while they
@@ -265,90 +190,12 @@ fn fmt_elapsed(secs: u64) -> String {
     }
 }
 
-fn parse_cache_status(line: &str) -> Option<CacheHealth> {
-    let rest = line.strip_prefix("CACHE_STATUS ")?;
-    let mut c = CacheCounts::default();
-    for pair in rest.split_whitespace() {
-        let Some((k, v)) = pair.split_once('=') else { continue };
-        match k {
-            "shaders_fresh" => c.shaders_fresh = v == "1",
-            "shaders_any" => c.shaders_any = v == "1",
-            "shaders_count" => c.shaders_count = v.parse().unwrap_or(0),
-            "used_total" => c.used_total = v.parse().unwrap_or(0),
-            "used_missing" => c.used_missing = v.parse().unwrap_or(0),
-            "known_total" => c.known_total = v.parse().unwrap_or(0),
-            "known_missing" => c.known_missing = v.parse().unwrap_or(0),
-            "driver_cache_lost" => c.driver_cache_lost = v == "1",
-            _ => {}
-        }
-    }
-    Some(CacheHealth::from_counts(c))
-}
-
-fn parse_progress(line: &str, job: Job, step: usize, steps: usize) -> Option<Progress> {
-    let parts: Vec<&str> = line.strip_prefix("PROGRESS ")?.split_whitespace().collect();
-    match parts.as_slice() {
-        ["shaders", files_done, files_total, shaders_done, elapsed] => {
-            let files_done: usize = files_done.parse().ok()?;
-            let files_total: usize = files_total.parse().ok()?;
-            let shaders_done: usize = shaders_done.parse().ok()?;
-            let elapsed: u64 = elapsed.parse().ok()?;
-            let detail = if files_total == 0 {
-                mudskipper_core::i18n::text("launcher.progress.scanning").to_owned()
-            } else {
-                mudskipper_core::i18n::format(
-                    "launcher.progress.shaders",
-                    &[&fmt_num(shaders_done), &fmt_num(files_done), &fmt_num(files_total), &fmt_elapsed(elapsed)],
-                )
-            };
-            Some(Progress {
-                step,
-                steps,
-                title: job.title().to_owned(),
-                done: files_done,
-                total: files_total,
-                detail,
-            })
-        }
-        ["warm", done, total, cached, compiled, elapsed] => {
-            let done: usize = done.parse().ok()?;
-            let total: usize = total.parse().ok()?;
-            let cached: usize = cached.parse().ok()?;
-            let compiled: usize = compiled.parse().ok()?;
-            let elapsed: u64 = elapsed.parse().ok()?;
-            let detail = if total == 0 {
-                mudskipper_core::i18n::text("launcher.progress.up_to_date").to_owned()
-            } else {
-                mudskipper_core::i18n::format(
-                    "launcher.progress.warm",
-                    &[&fmt_num(done), &fmt_num(total), &fmt_num(cached), &fmt_num(compiled), &fmt_elapsed(elapsed)],
-                )
-            };
-            Some(Progress {
-                step,
-                steps,
-                title: job.title().to_owned(),
-                done,
-                total,
-                detail,
-            })
-        }
-        _ => None,
-    }
-}
-
 /// Terminates the active headless build/warm job tree (if any). A game that
 /// runs already is asked to close instead, never ended at once ([`stop`],
 /// 2026-12-22): a Cancel in the moment it was being started reaches it so.
 fn cancel() {
     CANCELLED.store(true, Ordering::Release);
     stop::request();
-    if let Ok(guard) = ACTIVE_JOB.lock()
-        && let Some(raw) = *guard
-    {
-        // SAFETY: valid Job Object handle owned while the child runs.
-        unsafe { TerminateJobObject(raw as HANDLE, CANCELLED_CODE) };
-    }
 }
 
 /// PLAY NOW while the pipelines are compiled before play (2026-12-06, the
@@ -361,47 +208,21 @@ fn play_now() -> bool {
         return false;
     }
     PLAY_NOW.store(true, Ordering::Release);
-    if let Ok(guard) = ACTIVE_JOB.lock()
-        && let Some(raw) = *guard
-    {
-        // SAFETY: valid Job Object handle owned while the child runs.
-        unsafe { TerminateJobObject(raw as HANDLE, CANCELLED_CODE) };
-    }
     true
 }
 
 /// The compile-before-play question for a start with `c` (`compile`), or
-/// `None` where there are too few pipelines to ask about. Cmac's count is
-/// its list against its blobs on disk (`cmac::to_compile`); Mudskipper's the
-/// known pipelines no warm has made (`cache`, checked now if it is still
-/// being checked; none known on a first start).
-fn compile_question(c: &Choices, cache: CacheHealth) -> Option<compile::Question> {
+/// `None` where there are too few pipelines to ask about: cmac's list
+/// against its blobs on disk (`cmac::to_compile`).
+fn compile_question(c: &Choices) -> Option<compile::Question> {
     let home = home().ok()?;
-    // (`cmac::find` since 2026-12-11: CMAC for AMD's `find_for` went with it.)
-    if cmac::chosen(c)
-        && let Ok(engine) = cmac::find(&here())
-    {
-        let missing = cmac::to_compile(&engine, c, &home);
-        let no_play_now = cmac::no_play_now(&engine, missing);
-        return compile::Question::new(compile::Engine::Cmac, missing, &home, no_play_now);
-    }
-    let cache = if cache == CacheHealth::Checking { probe_cache_sync(c).unwrap_or(CacheHealth::Cold) } else { cache };
-    let missing = match cache {
-        CacheHealth::NeedsWork(counts) | CacheHealth::Warm(counts) => counts.known_missing as u64,
-        CacheHealth::Checking | CacheHealth::Cold => 0,
-    };
-    compile::Question::new(compile::Engine::Mudskipper, missing, &home, None)
+    let engine = cmac::find(&here()).ok()?;
+    let missing = cmac::to_compile(&engine, c, &home);
+    let no_play_now = cmac::no_play_now(&engine, missing);
+    compile::Question::new(compile::Engine::Cmac, missing, &home, no_play_now)
 }
 
-/// The `PROGRESS warm` line's pipelines done and seconds, for the compile
-/// rate ([`compile::note`]).
-fn warm_done(line: &str) -> Option<(u64, f64)> {
-    let parts: Vec<&str> = line.strip_prefix("PROGRESS warm ")?.split_whitespace().collect();
-    let [done, _total, _cached, _compiled, elapsed] = parts.as_slice() else { return None };
-    Some((done.parse().ok()?, elapsed.parse().ok()?))
-}
-
-/// Checks shader & pipeline cache freshness asynchronously for `c`'s settings.
+/// Checks the engine's pipeline cache asynchronously for `c`'s settings.
 fn probe_cache(window: HWND, c: Choices) {
     let seq = PROBE_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     let target = window as usize;
@@ -413,43 +234,16 @@ fn probe_cache(window: HWND, c: Choices) {
     });
 }
 
+/// The CMAC Engine's own cache (`cmac::cache_health`).
 fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
-    let here = here();
-    // NVIDIA's engine (cmac): its own cache, not Mudskipper's, which it never
-    // reads (2026-12-08, the user's "cache is cold" with cmac's full;
-    // `cmac::cache_health`).
-    if cmac::chosen(c)
-        && let Ok(engine) = cmac::find(&here)
-    {
-        return Ok(cmac::cache_health(&engine, c, &home()?));
-    }
-    let dir = Path::new(&c.exe).parent().filter(|p| p.is_dir()).unwrap_or(&here);
-    let home = home()?;
-    let env = job_env(Job::Warm, c, dir, &home, &here, 0)?;
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(&exe);
-    cmd.args(["warm", "--check"]);
-    cmd.env_clear();
-    for (k, v) in env.values() {
-        cmd.env(k, v);
-    }
-    if !here.as_os_str().is_empty() {
-        cmd.current_dir(&here);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-    let output = cmd.output()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .find_map(parse_cache_status)
-        .context("no CACHE_STATUS line")
+    let engine = cmac::find(&here()).map_err(|why| anyhow::anyhow!(why))?;
+    Ok(cmac::cache_health(&engine, c, &home()?))
 }
 
+/// What a start does. (The AMD engine's shader translation job went with
+/// that engine, 2026-12-22.)
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Job {
-    Shaders,
     Warm,
     WarmAll,
     /// The cache saved into one file, or such a file read into it (2026-12-22,
@@ -464,7 +258,6 @@ impl Job {
     fn title(self) -> &'static str {
         use mudskipper_core::i18n::text as t;
         match self {
-            Job::Shaders => t("launcher.job.shaders"),
             Job::Warm => t("launcher.job.warm"),
             Job::WarmAll => t("launcher.job.warm_all"),
             Job::PackSave => t("launcher.job.pack_save"),
@@ -476,7 +269,6 @@ impl Job {
     /// The job's name in English (the log and `launcher-output.txt`).
     fn name(self) -> &'static str {
         match self {
-            Job::Shaders => "Translating shaders",
             Job::Warm => "Warming the pipelines you have used",
             Job::WarmAll => "Warming every known pipeline",
             Job::PackSave => "Saving the cache pack",
@@ -489,23 +281,11 @@ impl Job {
     /// (2026-12-12, `start_output`).
     fn file_word(self) -> &'static str {
         match self {
-            Job::Shaders => "translate",
             Job::Warm => "warm",
             Job::WarmAll => "warm-all",
             Job::PackSave => "pack-save",
             Job::PackUse => "pack-use",
             Job::Play => "play",
-        }
-    }
-
-    fn arguments(self) -> &'static [&'static str] {
-        match self {
-            Job::Shaders => &["shaders"],
-            Job::Warm => &["warm", "--used"],
-            Job::WarmAll => &["warm"],
-            // (cmac's alone, never a job of this program: `one`.)
-            Job::PackSave | Job::PackUse => &[],
-            Job::Play => &["run"],
         }
     }
 }
@@ -604,13 +384,13 @@ fn fidelityfx(home: &Path) -> Result<PathBuf> {
 
 /// Copies NVIDIA's Streamline files from the folder of `interposer`
 /// (`sl.interposer.dll`, picked in the launcher) into `to`, the `dlss` folder
-/// beside this program (`mudskipper_hle::modules::dlss::folder`): the four
+/// beside this program (`crate::launcher::pc::dlss::folder`): the four
 /// DLSS Super Resolution needs, the frame generation and pacing ones where
 /// they are there too, and NVIDIA's licence texts. Nothing is downloaded.
 /// How many files were copied, and where to (none where `to` is the folder
 /// picked).
 pub(super) fn copy_dlss_files(interposer: &Path, to: &Path) -> Result<(usize, PathBuf)> {
-    use mudskipper_hle::modules::dlss;
+    use crate::launcher::pc::dlss;
     const MORE: [&str; 4] = ["sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.pcl.dll", "sl.reflex.dll"];
     let from = interposer.parent().filter(|p| p.is_dir()).context("the file picked has no folder")?;
     for name in dlss::FILES {
@@ -634,367 +414,6 @@ pub(super) fn copy_dlss_files(interposer: &Path, to: &Path) -> Result<(usize, Pa
     Ok((copied, to.to_path_buf()))
 }
 
-/// Whether a `mudskipper.toml` in `dir` (or an old `victory.toml`) names the
-/// FidelityFX folder (it is left to it then).
-fn toml_names_fidelityfx(dir: &Path) -> bool {
-    std::fs::read_to_string(mudskipper_core::config::config_file_in(dir))
-        .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("fidelityfx_dir")))
-}
-
-/// The game's list of the settings the launcher chose itself, by name, with
-/// commas (`mudskipper_gpu`'s F1 menu reads it).
-const LAUNCHER_SET: &str = "MUD_LAUNCHER_SET";
-
-/// Environment for a child job: inherits non-`MUD_*` variables plus path
-/// variables (old `VICTORY_*` names are left out too: their `MUD_*` copies
-/// are what counts), then applies the chosen launch settings.
-fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u64) -> Result<BTreeMap<String, (String, String)>> {
-    const PATHS: [&str; 5] = ["MUD_CONFIG", "MUD_CACHE_DIR", "MUD_DATA_DIR", "MUD_FIDELITYFX_DIR", "MUD_DLSS_DIR"];
-    let mut env = BTreeMap::new();
-    for (k, v) in std::env::vars_os() {
-        let name = k.to_string_lossy().into_owned();
-        let upper = name.to_uppercase();
-        if (upper.starts_with(names::PREFIX) && !PATHS.contains(&upper.as_str())) || names::is_old(&upper) {
-            continue;
-        }
-        env.insert(upper, (name, v.to_string_lossy().into_owned()));
-    }
-    let mut put = |k: &str, v: String| {
-        env.insert(k.to_uppercase(), (k.to_owned(), v));
-    };
-    put("MUD_GAME_DIR", dir.to_string_lossy().into_owned());
-    let chosen = c.settings(cfg!(feature = "diagnostics"));
-    // The settings the launcher chose itself (not typed in Extra), so the
-    // F1 menu can still change them in the game: it holds only those given
-    // by hand (2026-12-07; the shared menu held all of them).
-    let by_hand = choices::extra(&c.extra);
-    let launcher_set: Vec<&str> = chosen.keys().map(String::as_str).filter(|k| !by_hand.contains_key(*k)).collect();
-    put(LAUNCHER_SET, launcher_set.join(","));
-    for (k, v) in chosen {
-        put(&k, v);
-    }
-    if !toml_names_fidelityfx(here) {
-        put("MUD_FIDELITYFX_DIR", fidelityfx(home)?.to_string_lossy().into_owned());
-    }
-    // The Agility SDK's runtime, which `prepare_agility` put next to us.
-    if crate::agility::asked() {
-        put(crate::agility::SWITCH, "1".to_owned());
-    }
-    if c.log && job == Job::Play {
-        put("MUD_LOG_FILE", home.join("logs").join(format!("play-{stamp}.log")).to_string_lossy().into_owned());
-    }
-    // "Always compile pipelines before playing" off: the pipelines left are
-    // made beside the game (`MUD_PLAY_COMPILE`, S2.3), as cmac's are
-    // (`launcher::cmac::play`), the controls answering from the start
-    // (2026-12-07, the user's word: Play plays, and AMD and NVIDIA the same).
-    // One in Extra still wins.
-    // On, since 2026-12-13, the title's input waits until the pipelines of
-    // earlier runs are made instead ([`compile_switch`]).
-    if job == Job::Play {
-        let (name, value) = compile_switch(c.compile_first);
-        if !env.contains_key(name) {
-            env.insert(name.to_owned(), (name.to_owned(), value.to_owned()));
-        }
-    }
-    Ok(env)
-}
-
-/// The switch a play start gets for "Always compile pipelines before
-/// playing": off, the pipelines left are made beside the game
-/// (`MUD_PLAY_COMPILE=1`, 2026-12-07); on, the title's input waits until the
-/// pipelines of earlier runs are made (`MUD_PRELOAD_ALL=1`) and a press of X
-/// or A there shows the engine's "compile all" notice (2026-12-13, the user:
-/// "the complie all should not allow you to click x for player on ps5 or a on
-/// xbox until they are all complied"). The CMAC Engine's are
-/// [`cmac::compile_switch`]'s, the same on both engines.
-fn compile_switch(compile_first: bool) -> (&'static str, &'static str) {
-    if compile_first { ("MUD_PRELOAD_ALL", "1") } else { ("MUD_PLAY_COMPILE", "1") }
-}
-
-/// Quotes one Windows command-line argument per `CommandLineToArgvW` rules.
-#[cfg(test)]
-fn quote_arg(arg: &str) -> String {
-    if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"')) {
-        return arg.to_owned();
-    }
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('"');
-    let mut slashes = 0usize;
-    for ch in arg.chars() {
-        match ch {
-            '\\' => slashes += 1,
-            '"' => {
-                for _ in 0..(slashes * 2 + 1) {
-                    out.push('\\');
-                }
-                out.push('"');
-                slashes = 0;
-            }
-            _ => {
-                for _ in 0..slashes {
-                    out.push('\\');
-                }
-                slashes = 0;
-                out.push(ch);
-            }
-        }
-    }
-    for _ in 0..(slashes * 2) {
-        out.push('\\');
-    }
-    out.push('"');
-    out
-}
-
-/// Builds a sorted UTF-16 `KEY=VALUE\0...\0\0` block for `CreateProcessW`
-/// with `CREATE_UNICODE_ENVIRONMENT`.
-#[cfg(test)]
-fn env_block(env: &BTreeMap<String, (String, String)>) -> Vec<u16> {
-    let mut out = Vec::new();
-    for (k, v) in env.values() {
-        out.extend(k.encode_utf16());
-        out.push(b'=' as u16);
-        out.extend(v.encode_utf16());
-        out.push(0);
-    }
-    if out.is_empty() {
-        out.push(0);
-    }
-    out.push(0);
-    out
-}
-
-/// Spawns `exe` with `args` in a brand-new visible console window without
-/// inheriting the parent's (possibly detached or ConPTY) standard handles,
-/// which avoids `ERROR_NOT_SUPPORTED (os error 50)` from `CreateProcessW`.
-#[cfg(test)]
-fn run_in_new_console(
-    exe: &Path,
-    args: &[&str],
-    env: &BTreeMap<String, (String, String)>,
-    cwd: &Path,
-) -> std::io::Result<u32> {
-    let exe_str = exe.to_string_lossy();
-    let app = wide(&exe_str);
-    let mut cmdline_str = quote_arg(&exe_str);
-    for arg in args {
-        cmdline_str.push(' ');
-        cmdline_str.push_str(&quote_arg(arg));
-    }
-    let mut cmdline = wide(&cmdline_str);
-    let mut env_buf = env_block(env);
-    let cwd_buf = (!cwd.as_os_str().is_empty()).then(|| wide(&cwd.to_string_lossy()));
-    let cwd_ptr = cwd_buf.as_ref().map_or(null(), |v| v.as_ptr());
-
-    let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-    let mut info = PROCESS_INFORMATION::default();
-    // SAFETY: valid NUL-terminated UTF-16 buffers, `bInheritHandles = 0`, and
-    // `dwFlags = 0` so Windows gives the child fresh console stdio handles.
-    let ok = unsafe {
-        CreateProcessW(
-            app.as_ptr(),
-            cmdline.as_mut_ptr(),
-            null(),
-            null(),
-            0,
-            CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
-            env_buf.as_mut_ptr().cast(),
-            cwd_ptr,
-            &startup,
-            &mut info,
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: valid process and thread handles returned by `CreateProcessW`.
-    unsafe {
-        WaitForSingleObject(info.hProcess, INFINITE);
-        let mut code = u32::MAX;
-        GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hThread);
-        CloseHandle(info.hProcess);
-        Ok(code)
-    }
-}
-
-/// This executable, to do `Job::Play` with what is chosen.
-fn play_command(c: &Choices, game: &Path, env: &BTreeMap<String, (String, String)>, here: &Path) -> Result<Command> {
-    let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.args(Job::Play.arguments()).arg(game).arg("--execute");
-    if c.series_s {
-        cmd.args(["--console", "series-s"]);
-    }
-    // Straight to loading by default since 2026-12-10 (the user: "make this
-    // default MUD_SKIP_INTRO=1"); `MUD_SKIP_INTRO=0` keeps the start screen
-    // and intro video (`choices::skip_intro_mudskipper`). cmac unchanged.
-    if choices::skip_intro_mudskipper(c) {
-        cmd.args(["--", "-skipToIIS"]);
-    }
-    cmd.env_clear();
-    for (k, v) in env.values() {
-        cmd.env(k, v);
-    }
-    if !here.as_os_str().is_empty() {
-        cmd.current_dir(here);
-    }
-    Ok(cmd)
-}
-
-/// Guard that binds a spawned child to a kill-on-close Job Object and exposes
-/// it in [`ACTIVE_JOB`] so [`cancel`] kills the entire process tree.
-struct JobGuard(HANDLE);
-
-impl JobGuard {
-    fn attach(process: HANDLE) -> Option<Self> {
-        // SAFETY: standard Win32 Job Object creation and assignment.
-        unsafe {
-            let h = CreateJobObjectW(null(), null());
-            if h.is_null() {
-                return None;
-            }
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let _ = SetInformationJobObject(
-                h,
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            let _ = AssignProcessToJobObject(h, process);
-            if let Ok(mut slot) = ACTIVE_JOB.lock() {
-                *slot = Some(h as usize);
-            }
-            Some(Self(h))
-        }
-    }
-}
-
-impl Drop for JobGuard {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = ACTIVE_JOB.lock()
-            && *slot == Some(self.0 as usize)
-        {
-            *slot = None;
-        }
-        // SAFETY: owned handle returned by `CreateJobObjectW`.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-/// Runs a headless shader-translation or pipeline-warming child process with
-/// piped output, streaming live `PROGRESS` lines into the launcher UI while
-/// mirroring normal output into the run's own output file `log_path`
-/// (`start_output`, 2026-12-12; also named `launcher-output.txt`).
-#[allow(clippy::too_many_arguments)]
-fn run_with_progress(
-    job: Job,
-    step: usize,
-    steps: usize,
-    exe: &Path,
-    env: &BTreeMap<String, (String, String)>,
-    here: &Path,
-    log_path: &Path,
-    append_log: bool,
-    window: HWND,
-    then_warm: bool,
-) -> Result<u32> {
-    let mut cmd = Command::new(exe);
-    cmd.args(job.arguments()).arg("--progress");
-    if then_warm {
-        cmd.arg("--then-warm-used");
-    }
-    cmd.env_clear();
-    for (k, v) in env.values() {
-        cmd.env(k, v);
-    }
-    if !here.as_os_str().is_empty() {
-        cmd.current_dir(here);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
-    let _job_guard = JobGuard::attach(child.as_raw_handle() as HANDLE);
-    if CANCELLED.load(Ordering::Acquire) {
-        cancel();
-    }
-
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(append_log)
-        .truncate(!append_log)
-        .open(log_path)?;
-    let log = std::sync::Arc::new(Mutex::new(log_file));
-    if let Ok(mut f) = log.lock() {
-        let _ = writeln!(f, "=== {} ===", job.name());
-    }
-
-    // Drain stderr on a helper thread so the pipe can never deadlock.
-    let stderr_handle = child.stderr.take().map(|err| {
-        let log = std::sync::Arc::clone(&log);
-        std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                // The Console page shows each line as it arrives
-                // (2026-12-10, the launcher rework; modelled on vodka's
-                // launcher, skuza-oss/vodka, GPL-3.0-or-later, f779d93). The
-                // log gets what it always got.
-                console::line(&line);
-                if let Ok(mut f) = log.lock() {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
-        })
-    });
-
-    window::progress(
-        window,
-        Some(Progress {
-            step,
-            steps,
-            title: job.title().to_owned(),
-            done: 0,
-            total: 0,
-            detail: mudskipper_core::i18n::text("launcher.progress.starting").to_owned(),
-        }),
-    );
-
-    // A warm's last count, kept as this PC's compile rate for the
-    // compile-before-play question (2026-12-06, `compile::note`).
-    let mut warmed = None;
-    if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            // The Console page shows each line as it arrives (2026-12-10).
-            // The `PROGRESS` lines too, which the log never gets: the
-            // console keeps a run of them as one row that counts up
-            // (`console::Buffer::push`).
-            console::line(&line);
-            // (`MUD_WARM_FOLD`: the warm's lines in the Translate process are
-            // shown as the Warm (used) step's, the next one.)
-            let (shown, shown_step) = shown_as(job, step, then_warm, &line);
-            if matches!(shown, Job::Warm | Job::WarmAll) {
-                warmed = warm_done(&line).or(warmed);
-            }
-            if let Some(p) = parse_progress(&line, shown, shown_step, steps) {
-                window::progress(window, Some(p));
-            } else if let Ok(mut f) = log.lock() {
-                let _ = writeln!(f, "{line}");
-            }
-        }
-    }
-    if let Some(h) = stderr_handle {
-        let _ = h.join();
-    }
-    let code = child.wait()?.code().unwrap_or(-1) as u32;
-    if let (Some((done, secs)), Ok(home)) = (warmed, home()) {
-        compile::note(&home, compile::Engine::Mudskipper, done, secs);
-    }
-    Ok(if CANCELLED.load(Ordering::Acquire) { CANCELLED_CODE } else { code })
-}
-
 /// Does `jobs` one after the other, up to the first that fails.
 fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     if BUSY.swap(true, Ordering::AcqRel) {
@@ -1012,30 +431,17 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     console::attach(window);
     CANCELLED.store(false, Ordering::Release);
     PLAY_NOW_FITS.store(true, Ordering::Release);
-    // (The launch's click, `LAUNCH`.)
-    let clicked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    *LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = (clicked, String::new());
     let target = window as usize;
-    let prep_steps = jobs.iter().filter(|j| **j != Job::Play).count();
-    // (`MUD_WARM_FOLD`: Translate and Warm (used) in one process.)
-    let fold = foldable(&jobs) && warm_fold(&c);
     std::thread::spawn(move || {
         // VISE's kit in place before either engine starts it (2026-12-18).
         if jobs.contains(&Job::Play) {
             window::library::vise_ready();
         }
         let (mut code, mut last) = (0u32, Job::Play);
-        let mut prep_idx = 0usize;
-        // Warm (used) ran in the Translate process just before.
-        let mut warmed_in_translate = false;
         for job in jobs {
             if CANCELLED.load(Ordering::Acquire) {
                 code = CANCELLED_CODE;
                 break;
-            }
-            if job == Job::Warm && std::mem::take(&mut warmed_in_translate) {
-                prep_idx += 1;
-                continue;
             }
             // Play now (2026-12-06, `compile`): what was still to come
             // before the game is left out. (Cmac's passes are in its Play
@@ -1044,19 +450,14 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
                 continue;
             }
             last = job;
-            if job != Job::Play {
-                prep_idx += 1;
-            } else {
+            if job == Job::Play {
                 window::progress(target as HWND, None);
             }
             let mut said = mudskipper_core::i18n::format("launcher.status.running", &[&job.title()]);
             // The game waits at its start screen for a press (2026-12-07: no
             // longer skipped, `choices::skip_intro`); said, so that it is not
             // taken for a hang as on a friend's PC on 6 Dec.
-            // Mudskipper's engine skips it by default since 2026-12-10
-            // (`choices::skip_intro_mudskipper`); cmac as before.
-            let skips = if cmac::chosen(&c) { choices::skip_intro(&c) } else { choices::skip_intro_mudskipper(&c) };
-            if job == Job::Play && !skips {
+            if job == Job::Play && !choices::skip_intro(&c) {
                 said = format!("{said} {}", mudskipper_core::i18n::format("launcher.status.press_start", &[]));
             }
             window::status(target as HWND, &said);
@@ -1065,10 +466,7 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             // only, the log files are as they were).
             console::note(console::Level::Plain, &format!("=== {} ===", job.name()));
             let began = std::time::Instant::now();
-            let folded = fold && job == Job::Shaders;
-            let how = one(job, prep_idx, prep_steps, &c, target as HWND, folded);
-            warmed_in_translate = folded && matches!(how, Ok(0));
-            launch_step(&mut LAUNCH.lock().unwrap_or_else(|e| e.into_inner()).1, job, folded, began.elapsed().as_secs_f64());
+            let how = one(job, &c, target as HWND);
             let by_play_now = job != Job::Play && PLAY_NOW.load(Ordering::Acquire) && !CANCELLED.load(Ordering::Acquire);
             let (level, said) = ended(job, &how, by_play_now);
             console::note(level, &said);
@@ -1124,7 +522,7 @@ fn ended(job: Job, how: &Result<u32>, by_play_now: bool) -> (console::Level, Str
     }
 }
 
-fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm: bool) -> Result<u32> {
+fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
     // (What the game before it ended with is no longer told, 2026-12-22.)
     stop::forget();
     let game = Path::new(&c.exe);
@@ -1160,88 +558,47 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm
     }
     let home = home()?;
     std::fs::create_dir_all(home.join("logs"))?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     let here = here();
-    prepare_agility(&here);
-    let mut env = job_env(job, c, dir, &home, &here, stamp)?;
-    launch_env(&mut env);
     // Each job's output in a file of its own from its start (2026-12-12,
     // `start_output`); `launcher-output.txt` is a second name of it.
     let log_path = start_output(&home.join("logs"), job);
-    // Every card but an AMD one (or any card with MUD_ENGINE=cmac, from
-    // Mudskipper(1), merged 2026-12-06): cmac's engine plays (`cmac`), and
-    // Mudskipper's shader and pipeline jobs, which cmac does not read, are
-    // passed over. Mudskipper where cmac's files are not found.
     // 2026-12-17. End presence on every Play exit, including a failed start.
     let _presence = if job == Job::Play {
         presence::set_enabled(presence::wanted(c));
         presence::playing()
-    } else { None };
-    if cmac::chosen(c) {
-        match cmac::find(&here) {
-            Ok(engine) if job == Job::Play => {
-                back_up_saves(c, &home, true);
-                // The saves choice after the backup (2026-12-12, `saves`).
-                choose_saves(c, &home, true)?;
-                return cmac::play(&engine, c, game, &home, &log_path, window);
-            }
-            // Warm Used and Warm All make cmac's own pipelines ahead (its
-            // preload passes, without the game) since 2026-12-08: they were
-            // passed over, and the user's buttons "did nothing". Translate
-            // stays passed over: cmac translates as the game asks (the
-            // window says so, `window::cmac_translates`).
-            Ok(engine) if matches!(job, Job::Warm | Job::WarmAll) => return cmac::warm(&engine, c, game, &home, &log_path, window),
-            Ok(engine) if matches!(job, Job::PackSave | Job::PackUse) => {
-                return cmac::cachepack::run(&engine, c, game, &home, &log_path, window, job == Job::PackSave);
-            }
-            Ok(_) => return Ok(0),
-            Err(why) => cmac::not_found(&why),
-        }
-    }
-    anyhow::ensure!(!matches!(job, Job::PackSave | Job::PackUse), "The CMAC engine was not found, and only it has cache packs.");
-    if job == Job::Play {
-        let backed_up = back_up_saves(c, &home, false);
-        // The saves choice after the backup (2026-12-12, `saves`).
-        let chosen_saves = choose_saves(c, &home, false)?;
-        let mut cmd = play_command(c, game, &env, &here)?;
-        let mut out = std::fs::File::create(&log_path)?;
-        // The game writes straight into this file, through no pipe: the
-        // Console page follows it as it grows, from here (the file is new)
-        // until the game has ended, when this is let go of (2026-12-10, the
-        // launcher rework; `console::follow`). The file itself is as before.
-        let _console = console::follow(&log_path);
-        // What the launcher detected, first in the run's output.
-        writeln!(out, "{}", window::found().line)?;
-        if let Some(line) = backed_up {
-            writeln!(out, "saves backup   {line}")?;
-        }
-        if let Some(line) = chosen_saves {
-            writeln!(out, "saves          {line}")?;
-        }
-        cmd.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).creation_flags(CREATE_NO_WINDOW);
-        let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
-        // The launcher stays open while the game runs, and closes when the
-        // game does (`window::playing`; 2026-12-07, the user's word: "keep
-        // launcher open when game opens", "when you alt f4 the game do not
-        // bring up the launcher again"). It was hidden here, then shown again.
-        // (With the game's process, for the fish's glow, 2026-12-12.)
-        window::playing(window, child.id());
-        Ok(child.wait()?.code().unwrap_or(-1) as u32)
     } else {
-        let exe = std::env::current_exe()?;
-        run_with_progress(job, step, steps, &exe, &env, &here, &log_path, step > 1, window, then_warm)
+        None
+    };
+    // One engine for both makers (2026-12-22): the CMAC Engine plays on every
+    // card. An AMD card it cannot run on, or a launcher without its files,
+    // stops here with why.
+    if let Some(why) = cmac::amd_cannot_play(c) {
+        anyhow::bail!(why);
+    }
+    let engine = cmac::find(&here).map_err(|why| anyhow::anyhow!("The CMAC engine's files were not found: {why}"))?;
+    match job {
+        Job::Play => {
+            back_up_saves(c, &home);
+            // The saves choice after the backup (2026-12-12, `saves`).
+            choose_saves(c, &home)?;
+            cmac::play(&engine, c, game, &home, &log_path, window)
+        }
+        // Warm Used and Warm All make cmac's own pipelines ahead (its
+        // preload passes, without the game) since 2026-12-08.
+        Job::Warm | Job::WarmAll => cmac::warm(&engine, c, game, &home, &log_path, window),
+        Job::PackSave | Job::PackUse => cmac::cachepack::run(&engine, c, game, &home, &log_path, window, job == Job::PackSave),
     }
 }
 
 /// Backs up the saves of the engine about to play ([`backup`]; `cmac_plays`:
 /// cmac's own, else Mudskipper's, where `MUD_DATA_DIR` puts them). What was
 /// done, for the run's output; `None` when switched off or there were none.
-fn back_up_saves(c: &Choices, home: &Path, cmac_plays: bool) -> Option<String> {
+fn back_up_saves(c: &Choices, home: &Path) -> Option<String> {
     let settings = c.settings(false);
     if !backup::enabled(&settings) {
         return None;
     }
-    let (engine, data) = saves_place(c, home, cmac_plays);
+    let (engine, data) = saves_place(home);
     let done = backup::before_play(engine, &data, home, &local_stamp(std::time::SystemTime::now()));
     if let Some(line) = &done {
         tracing::info!("saves backup: {line}");
@@ -1249,17 +606,19 @@ fn back_up_saves(c: &Choices, home: &Path, cmac_plays: bool) -> Option<String> {
     done
 }
 
-/// The engine about to play's name for its saves and its data folder, where
-/// its titles' `saves` are (`cmac_plays`: the NVIDIA engine's own, else
-/// Mudskipper's, where `MUD_DATA_DIR` puts them). (Out of `back_up_saves` on
+/// The engine's name for its saves and its data folder, where its titles'
+/// `saves` are: the CMAC Engine's own. (Out of `back_up_saves` on
 /// 2026-12-12, for the saves choice too.)
-fn saves_place(c: &Choices, home: &Path, cmac_plays: bool) -> (&'static str, PathBuf) {
-    if cmac_plays {
-        ("cmac", home.join("cmac").join("data"))
-    } else {
-        let named = c.settings(false).get("MUD_DATA_DIR").cloned().or_else(|| std::env::var("MUD_DATA_DIR").ok());
-        ("mudskipper", named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from))
-    }
+fn saves_place(home: &Path) -> (&'static str, PathBuf) {
+    ("cmac", home.join("cmac").join("data"))
+}
+
+/// Where Mudskipper's AMD engine kept its saves (`MUD_DATA_DIR`, else
+/// `home\data`): kept after that engine went (2026-12-22) as a place to
+/// import saves from (`window::library`) and for `cmac::seed_saves`.
+fn amd_engine_saves(c: &Choices, home: &Path) -> PathBuf {
+    let named = c.settings(false).get("MUD_DATA_DIR").cloned().or_else(|| std::env::var("MUD_DATA_DIR").ok());
+    named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from)
 }
 
 /// The saves choice for this Play (2026-12-12, the to-do list: "have an
@@ -1268,11 +627,11 @@ fn saves_place(c: &Choices, home: &Path, cmac_plays: bool) -> (&'static str, Pat
 /// output and the Console page; `None` with neither chosen. Where the saves
 /// could not be changed the game is not started: a fresh game asked for and
 /// played over the old saves could write over them.
-fn choose_saves(c: &Choices, home: &Path, cmac_plays: bool) -> Result<Option<String>> {
+fn choose_saves(c: &Choices, home: &Path) -> Result<Option<String>> {
     if !c.fresh_game && !c.import_save {
         return Ok(None);
     }
-    let (engine, data) = saves_place(c, home, cmac_plays);
+    let (engine, data) = saves_place(home);
     let stamp = local_stamp(std::time::SystemTime::now());
     let done = if c.fresh_game {
         saves::set_aside(engine, &data, home, &stamp)
@@ -1475,15 +834,15 @@ mod output_tests {
     fn every_run_has_a_file_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let latest = dir.path().join("launcher-output.txt");
-        let first = start_output(dir.path(), Job::Shaders);
-        std::fs::write(&first, "translate's output").unwrap();
-        assert_eq!(std::fs::read_to_string(&latest).unwrap(), "translate's output");
+        let first = start_output(dir.path(), Job::Warm);
+        std::fs::write(&first, "warm's output").unwrap();
+        assert_eq!(std::fs::read_to_string(&latest).unwrap(), "warm's output");
         let second = start_output(dir.path(), Job::Play);
         assert_ne!(first, second);
         assert!(second.file_name().unwrap().to_string_lossy().ends_with("-play.txt"), "{second:?}");
         // The game writes through the run's file as `cmac::play` does.
         std::fs::File::create(&second).unwrap().write_all(b"the game's output").unwrap();
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "translate's output", "the earlier run's file is as it was");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "warm's output", "the earlier run's file is as it was");
         assert_eq!(std::fs::read_to_string(&latest).unwrap(), "the game's output");
         assert_eq!(names_of(&first), 1);
         assert_eq!(latest_output(dir.path()), latest);
@@ -1513,21 +872,6 @@ fn has_dlls(dir: &Path) -> bool {
     std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).any(|e| {
         e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) && e.file_type().is_ok_and(|t| t.is_file())
     })
-}
-
-/// `MUD_AGILITY=1`: the Agility SDK's `D3D12Core.dll` from `agility\` next to
-/// us into `D3D12\`; unset, what the launcher put there taken away
-/// (`crate::agility`). A failure is said in the log and the run goes on.
-fn prepare_agility(here: &Path) {
-    use crate::agility::{Prepared, SWITCH, SDK_VERSION, asked, prepare};
-    match prepare(here, asked()) {
-        Ok(Prepared::Nothing) => {}
-        Ok(Prepared::Copied) => tracing::info!("{SWITCH} on: the Agility SDK 1.{SDK_VERSION} runtime is in the D3D12 folder"),
-        Ok(Prepared::UsersOwn) => tracing::info!("{SWITCH} on: the D3D12 folder's D3D12Core.dll was not put there by the launcher and is used as it is"),
-        Ok(Prepared::NoSource) => tracing::warn!("{SWITCH} on, but the agility folder next to mudskipper.exe has no D3D12Core.dll: Windows' own Direct3D 12"),
-        Ok(Prepared::Removed) => tracing::info!("{SWITCH} is off: the Agility SDK runtime the launcher put in the D3D12 folder is taken away"),
-        Err(e) => tracing::warn!("the Agility SDK runtime in the D3D12 folder ({SWITCH}): {e}"),
-    }
 }
 
 /// Keeps what the window shows. (What the game's menu saved meanwhile is read
@@ -1840,31 +1184,23 @@ fn whole(exe: &Path) -> bool {
 /// same as the launcher acts on), from this program's folder or `from`.
 pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let here = from.unwrap_or_else(here);
-    let pc = mudskipper_hle::maker::pc();
+    let pc = crate::launcher::pc::pc();
     println!("{}", window::found().line);
     let carried = provide_dlss();
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let c = Choices { maker: choices::Maker::of_this_pc(), ..saved.clone() };
     let card = pc.card.as_ref().map_or_else(|| "none found".to_owned(), |(_, name, _)| name.clone());
-    // (An AMD card's Engine choice, 2026-12-10, went with CMAC for AMD on
-    // 2026-12-11: an AMD card plays Mudskipper's engine alone.)
-    let engine = if cmac::chosen(&c) {
-        "cmac (every card but AMD's)"
-    } else if c.plays_mudskipper() {
-        "Mudskipper (an AMD card)"
-    } else {
-        "Mudskipper (MUD_NV_ENGINE=mudskipper)"
-    };
-    println!("graphics card  {card}: {engine}");
-    if cmac::chosen(&c) {
-        match cmac::find(&here) {
-            Ok(engine) => println!("cmac           {}", engine.describe()),
-            Err(why) => println!("cmac           NOT FOUND, Mudskipper plays instead: {why}"),
-        }
+    println!("graphics card  {card}: cmac (one engine for every card since 2026-12-22)");
+    if let Some(why) = cmac::amd_cannot_play(&c) {
+        println!("cmac           CANNOT PLAY: {why}");
+    }
+    match cmac::find(&here) {
+        Ok(engine) => println!("cmac           {}", engine.describe()),
+        Err(why) => println!("cmac           NOT FOUND: {why}"),
     }
     // Where DLSS's files come from (2026-12-06: carried in this program).
     if c.maker == choices::Maker::NvidiaRtx {
-        match (carried, mudskipper_hle::modules::dlss::folder().filter(|d| d.join("nvngx_dlss.dll").is_file())) {
+        match (carried, crate::launcher::pc::dlss::folder().filter(|d| d.join("nvngx_dlss.dll").is_file())) {
             (Some(dir), _) => println!("dlss           {} (carried in mudskipper.exe, unpacked)", dir.display()),
             (None, Some(dir)) => println!("dlss           {}", dir.display()),
             (None, None) => println!("dlss           NOT FOUND: FSR upscales and generates frames instead"),
@@ -1946,42 +1282,21 @@ pub(crate) fn run() -> Result<()> {
     }
     choose_language();
     tracing::info!(found = %window::found().line, "the launcher's PC");
-    // Which packs ride in this exe (2026-12-14: release 1.5.4 lacked the ray
-    // tracing shaders and nothing said so): cmac, dlss, fsr, rt.
+    // Which packs ride in this exe (2026-12-14): cmac, dlss, fsr, vise.
     let inside = cmac::pack::inside();
-    if inside.contains(&"rt") {
+    if inside.contains(&"cmac") {
         tracing::info!(packs = %inside.join(", "), "files packed in mudskipper.exe");
     } else {
-        tracing::warn!(
-            packs = %inside.join(", "),
-            "files packed in mudskipper.exe: not the AMD ray tracing shaders (host ray tracing stays off without a \
-             shader-replace folder beside the exe)"
-        );
+        tracing::warn!(packs = %inside.join(", "), "files packed in mudskipper.exe: not the CMAC Engine (a cmac folder beside the exe is needed)");
     }
     provide_dlss();
     window::run()
 }
 
-/// The folder of host ray tracing's replacement shaders carried in this
-/// program, unpacked under `%LOCALAPPDATA%\mudskipper\shader-replace\<hash>`
-/// the first time (2026-12-14); `None` where it carries none or they could
-/// not be unpacked (said in the log). `mudskipper_gpu::rt::replace` asks
-/// for it only when it reads the shaders, after the folder beside the exe
-/// (`main` hands it this).
-pub(crate) fn rt_replacements() -> Option<PathBuf> {
-    match home().and_then(|h| cmac::pack::rt_unpacked(&h)) {
-        Ok(dir) => dir,
-        Err(e) => {
-            tracing::warn!(error = %format!("{e:#}"), "host ray tracing: the shaders packed in mudskipper.exe could not be unpacked");
-            None
-        }
-    }
-}
-
 /// `mudskipper.exe packs` (2026-12-14): each pack this program carries, its
 /// files and their size, one line each; an error where a pack named in
-/// `require` (`cmac`, `dlss`, `fsr`, `rt`) holds nothing, so a release
-/// check can refuse an exe built without, say, the ray tracing shaders.
+/// `require` (`cmac`, `dlss`, `fsr`) holds nothing, so a release
+/// check can refuse an exe built without, say, the CMAC Engine.
 pub(crate) fn packs(require: &[String]) -> Result<()> {
     let listed = cmac::pack::listing()?;
     let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
@@ -1997,7 +1312,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
         match listed.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
             Some(l) if l.files > 0 => {}
             Some(_) => missing.push(name.to_owned()),
-            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, rt)"),
+            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr)"),
         }
     }
     anyhow::ensure!(missing.is_empty(), "mudskipper.exe was built without these packs: {}", missing.join(", "));
@@ -2014,7 +1329,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
 /// `MUD_DLSS_DIR` names) is used as before; AMD and other cards are left
 /// alone (no DLSS there). The folder used, where the pack's was.
 fn provide_dlss() -> Option<PathBuf> {
-    use mudskipper_hle::modules::dlss;
+    use crate::launcher::pc::dlss;
     if choices::Maker::of_this_pc() != choices::Maker::NvidiaRtx {
         return None;
     }
@@ -2043,7 +1358,7 @@ mod tests {
 
     #[test]
     fn the_dlss_files_are_copied_beside_the_program() {
-        use mudskipper_hle::modules::dlss;
+        use crate::launcher::pc::dlss;
         let from = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let to = home.path().join("dlss");
@@ -2205,124 +1520,13 @@ mod tests {
         assert!(whole(&other) && !whole(&exe));
     }
 
-    #[test]
-    fn quotes_windows_arguments_and_builds_env_block() {
-        assert_eq!(quote_arg("warm"), "warm");
-        assert_eq!(quote_arg("--used"), "--used");
-        assert_eq!(quote_arg(r"C:\My Games\mudskipper.exe"), r#""C:\My Games\mudskipper.exe""#);
-        assert_eq!(quote_arg(r#"a "b" c\"#), r#""a \"b\" c\\""#);
-
-        let mut env = BTreeMap::new();
-        env.insert("B".into(), ("B".into(), "2".into()));
-        env.insert("A".into(), ("a".into(), "1".into()));
-        let block = env_block(&env);
-        let decoded = String::from_utf16(&block).unwrap();
-        assert_eq!(decoded, "a=1\0B=2\0\0");
-    }
-
-    #[test]
-    fn spawns_child_in_new_console_without_os_error_50() {
-        let mut env = BTreeMap::new();
-        for (k, v) in std::env::vars_os() {
-            let name = k.to_string_lossy().into_owned();
-            env.insert(name.to_uppercase(), (name, v.to_string_lossy().into_owned()));
-        }
-        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
-        let code = run_in_new_console(Path::new(&comspec), &["/c", "exit", "0"], &env, Path::new(""))
-            .expect("CreateProcessW with CREATE_NEW_CONSOLE should not fail with os error 50");
-        assert_eq!(code, 0);
-    }
-
-    /// The loading review (2026-12-12): the jobs before the game, as the
-    /// game's line of launch times names them.
-    #[test]
-    fn the_jobs_before_the_game_are_named_with_their_seconds() {
-        let mut folded = String::new();
-        launch_step(&mut folded, Job::Shaders, true, 2.04);
-        assert_eq!(folded, "shaders and warm 2.0 s");
-        let mut steps = String::new();
-        launch_step(&mut steps, Job::Shaders, false, 1.24);
-        launch_step(&mut steps, Job::Warm, false, 0.96);
-        launch_step(&mut steps, Job::Play, false, 40.0);
-        assert_eq!(steps, "shaders 1.2 s, warm 1.0 s");
-        let mut env = BTreeMap::new();
-        *LAUNCH.lock().unwrap() = (1_797_035_781_000, steps);
-        launch_env(&mut env);
-        assert_eq!(env["MUD_LAUNCH_AT_MS"].1, "1797035781000");
-        assert_eq!(env["MUD_LAUNCH_STEPS"].1, "shaders 1.2 s, warm 1.0 s");
-    }
-
-    /// "Always compile pipelines before playing" (2026-12-13): off, both
-    /// engines make what is left beside the game, the controls answering; on,
-    /// both hold the start screen's input until the pipelines are made (the
-    /// "compile all" notice answers a press). The same on AMD and NVIDIA.
-    #[test]
-    fn always_compile_holds_the_start_screen_on_both_engines() {
-        assert_eq!(compile_switch(false), ("MUD_PLAY_COMPILE", "1"));
-        assert_eq!(cmac::compile_switch(false), ("CMAC_PLAY_COMPILE", "1"));
-        assert_eq!(compile_switch(true), ("MUD_PRELOAD_ALL", "1"));
-        assert_eq!(cmac::compile_switch(true), ("CMAC_STARTUP_INPUT", "0"));
-    }
-
-    /// `MUD_WARM_FOLD`: Translate followed by Warm (used) is one process,
-    /// the warm's progress shown as the next step's.
-    #[test]
-    fn translate_and_warm_used_fold_into_one_process() {
-        assert!(foldable(&[Job::Shaders, Job::Warm, Job::Play]));
-        assert!(!foldable(&[Job::Shaders, Job::WarmAll, Job::Play]), "warm all stays its own job");
-        assert!(!foldable(&[Job::Shaders]) && !foldable(&[Job::Warm, Job::Shaders]));
-        let warm = "PROGRESS warm 3 10 2 1 0";
-        assert!(shown_as(Job::Shaders, 1, true, warm) == (Job::Warm, 2));
-        assert!(shown_as(Job::Shaders, 1, true, "PROGRESS shaders 1 2 3 0") == (Job::Shaders, 1));
-        assert!(shown_as(Job::Shaders, 1, false, warm) == (Job::Shaders, 1));
-        let p = parse_progress(warm, Job::Warm, 2, 2).unwrap();
-        assert_eq!((p.step, p.done, p.total), (2, 3, 10));
-    }
-
-    #[test]
-    fn parses_cache_status_and_progress_lines() {
-        assert_eq!(
-            parse_cache_status("CACHE_STATUS shaders_fresh=0 shaders_any=0 shaders_count=0 used_total=0 used_missing=0 known_total=0 known_missing=0 fp=abc"),
-            Some(CacheHealth::Cold)
-        );
-        let stale = parse_cache_status(
-            "CACHE_STATUS shaders_fresh=0 shaders_any=1 shaders_count=0 used_total=2100 used_missing=1842 known_total=84000 known_missing=84000 fp=abc",
-        )
-        .unwrap();
-        assert!(matches!(stale, CacheHealth::NeedsWork(_)));
-        assert!(stale.needs_shaders() && stale.needs_warm());
-
-        let warm = parse_cache_status(
-            "CACHE_STATUS shaders_fresh=1 shaders_any=1 shaders_count=15000 used_total=2100 used_missing=0 known_total=84000 known_missing=81900 fp=abc",
-        )
-        .unwrap();
-        assert!(matches!(warm, CacheHealth::Warm(_)));
-        assert!(!warm.needs_shaders() && !warm.needs_warm());
-
-        // S1.3b (2026-12-06): the driver's cache lost, every pipeline to make.
-        let lost = parse_cache_status(
-            "CACHE_STATUS shaders_fresh=1 shaders_any=1 shaders_count=15000 used_total=2100 used_missing=2100 known_total=84000 known_missing=84000 fp=abc driver_cache_lost=1",
-        )
-        .unwrap();
-        assert!(matches!(lost, CacheHealth::NeedsWork(c) if c.driver_cache_lost && c.known_missing == 84_000));
-        assert!(lost.needs_warm());
-
-        let p = parse_progress("PROGRESS shaders 18 42 14200 12", Job::Shaders, 1, 2).unwrap();
-        assert_eq!((p.step, p.steps, p.done, p.total), (1, 2, 18, 42));
-        assert!(p.detail.contains("14,200") && p.detail.contains("18 / 42") && p.detail.contains("12s"));
-
-        let w = parse_progress("PROGRESS warm 1280 2000 420 860 75", Job::Warm, 2, 2).unwrap();
-        assert_eq!((w.done, w.total), (1280, 2000));
-        assert!(w.detail.contains("1,280 / 2,000") && w.detail.contains("420 cached") && w.detail.contains("1m 15s"));
-    }
-
     /// (2026-12-10) The Console page's line for how a job ended.
     #[test]
     fn the_consoles_line_says_how_a_job_ended() {
         use console::Level::{Error, Plain};
         assert_eq!(ended(Job::Play, &Ok(0), false), (Plain, "=== The game: finished ===".to_owned()));
         assert_eq!(ended(Job::Warm, &Ok(CANCELLED_CODE), true), (Plain, "=== Warming the pipelines you have used: ended by PLAY NOW ===".to_owned()));
-        assert_eq!(ended(Job::Shaders, &Ok(CANCELLED_CODE), false), (Plain, "=== Translating shaders: stopped ===".to_owned()));
+        assert_eq!(ended(Job::WarmAll, &Ok(CANCELLED_CODE), false), (Plain, "=== Warming every known pipeline: stopped ===".to_owned()));
         assert_eq!(ended(Job::Play, &Ok(0xC000_0005), false), (Error, "=== The game: ended with exit code 0xC0000005 ===".to_owned()));
         let (level, said) = ended(Job::Play, &Err(anyhow::anyhow!("no such file").context("CMAC could not be started")), false);
         assert_eq!((level, said.as_str()), (Error, "=== The game: not started: CMAC could not be started: no such file ==="));

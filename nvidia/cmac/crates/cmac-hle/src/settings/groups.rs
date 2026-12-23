@@ -1,4 +1,4 @@
-//! "Test build 3" (2026-12-22): four rows that each turn a whole group of new
+//! "New engine features" (2026-12-22): four rows that each turn a whole group of new
 //! switches off at once, so that a player gets past one bad piece without a
 //! new build and without typing a switch. All four are on unless turned off.
 //!
@@ -266,6 +266,64 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
 ];
 
+/// The switches of [`TABLE`] that stay at their off value on an AMD card
+/// until they were tried on one (2026-12-23). One engine plays on every card
+/// since that day, and the AMD side was tested in game without any of the four
+/// groups. What only saves the processor work, reads from the disk or changes
+/// the game's own code is the same on both makers and stays on. These change
+/// what the card is told: how many barriers it waits at and for what, which
+/// lists go to it together, where its memory lies, and shader code written for
+/// waves of 32 lanes. A fault in one is a flicker or a lost device, and one
+/// maker's driver forgives what another's does not.
+/// `CMAC_AMD_NEW_WORK=1` puts all of them on, as on NVIDIA; a switch given by
+/// itself wins over this list, so each can be tried alone.
+/// (`CMAC_CANON_ROOT` has the same rule of its own, `cmac_gpu::pipeline`.)
+pub const NOT_YET_ON_AMD: &[&str] = &[
+    // Fewer or narrower barriers.
+    "CMAC_CLAMP_SCOPED",
+    "CMAC_CLAMP_HOIST",
+    "CMAC_INDIRECT_ADAPTIVE_SPLIT",
+    "CMAC_DEEP_BARRIERS",
+    "CMAC_COPY_BATCH_BARRIERS",
+    "CMAC_COPYBACK_GROUPS",
+    "CMAC_DEPTH_READ_STICKY",
+    "CMAC_RT_SCOPED_BARRIERS",
+    // What goes to the card together, and on which queue.
+    "CMAC_CARRIERS",
+    "CMAC_QUEUE_COALESCE",
+    "CMAC_PRELUDE_UPLOADS",
+    "CMAC_TEXTURE_ASYNC_UPLOAD",
+    "CMAC_CARD_PRELUDE",
+    "CMAC_PRESENT_QUEUE",
+    // Where things lie in the card's memory.
+    "CMAC_REBAR_FED_HEAP",
+    "CMAC_OBJECT_DIRECT",
+    "CMAC_POOL_PACK",
+    "CMAC_ALIAS_FEWEST_APART",
+    "CMAC_CARD_POOL",
+    // Shader code and what it binds.
+    "CMAC_INLINE_COMPUTE_V2",
+    "CMAC_LOCAL_WAVE_BODY",
+    "CMAC_LIGHT_62EB",
+];
+
+/// The switch that puts [`NOT_YET_ON_AMD`] on.
+pub const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
+
+/// Whether [`NOT_YET_ON_AMD`] holds in this run: an AMD card, and the player
+/// did not ask for all of it.
+fn holds_back(amd: impl FnOnce() -> bool) -> bool {
+    std::env::var(AMD_ALL).map_or(true, |v| v.trim().is_empty() || off_word(&v)) && amd()
+}
+
+/// The value the switch `first` of a start row has on this card where nothing
+/// else says ([`NOT_YET_ON_AMD`]); `None`: the row's own first value.
+pub(super) fn held_back(first: Option<&str>) -> Option<&'static str> {
+    let switch = first.filter(|s| NOT_YET_ON_AMD.contains(s))?;
+    let off = TABLE.iter().find(|(_, s, _)| *s == switch).map(|t| t.2)?;
+    holds_back(cmac_gpu::hwinfo::amd_card).then_some(off)
+}
+
 /// The rows of a single switch that a group turns off too: the row's key, the
 /// group, and the row's value then. While the group is off and the row was not
 /// set by hand, the row shows this value: what the game does.
@@ -303,9 +361,11 @@ fn off_by(var: Option<String>, row: Option<String>) -> bool {
     var.filter(|v| !v.trim().is_empty()).or(row).is_some_and(|v| off_word(&v))
 }
 
-/// What the groups that are off set: every switch of theirs that is not given.
-fn sets(off: impl Fn(Group) -> bool, given: impl Fn(&str) -> bool) -> Vec<(Group, &'static str, &'static str)> {
-    TABLE.iter().copied().filter(|&(group, switch, _)| off(group) && !given(switch)).collect()
+/// What the groups that are off set: every switch of theirs that is not given;
+/// and with `amd` those of [`NOT_YET_ON_AMD`] in the groups that are on.
+fn sets(off: impl Fn(Group) -> bool, amd: bool, given: impl Fn(&str) -> bool) -> Vec<(Group, &'static str, &'static str)> {
+    let goes = |group, switch| off(group) || amd && NOT_YET_ON_AMD.contains(&switch);
+    TABLE.iter().copied().filter(|&(group, switch, _)| goes(group, switch) && !given(switch)).collect()
 }
 
 /// Puts the groups that are off into the environment (see the head of this
@@ -328,7 +388,8 @@ pub fn apply(menu: &Path) {
             super::set_by_menu(group.switch());
         }
     }
-    let set = sets(|g| off[g as usize], given);
+    let amd = holds_back(cmac_gpu::hwinfo::amd_card);
+    let set = sets(|g| off[g as usize], amd, given);
     for &(_, switch, value) in &set {
         // SAFETY: as above.
         unsafe { std::env::set_var(switch, value) };
@@ -336,7 +397,11 @@ pub fn apply(menu: &Path) {
     }
     for group in Group::ALL.into_iter().filter(|g| off[*g as usize]) {
         let names: Vec<String> = set.iter().filter(|(g, ..)| *g == group).map(|(_, s, v)| format!("{s}={v}")).collect();
-        println!("settings       test build 3: {} is off: {}", group.row(), names.join(" "));
+        println!("settings       new engine features: {} is off: {}", group.row(), names.join(" "));
+    }
+    let later: Vec<&str> = set.iter().filter(|(g, ..)| !off[*g as usize]).map(|(_, s, _)| *s).collect();
+    if !later.is_empty() {
+        println!("settings       new engine features: not yet on for AMD cards ({AMD_ALL}=1 for all, or one by its own name): {}", later.join(" "));
     }
 }
 
@@ -404,10 +469,29 @@ mod tests {
         assert!(!off_by(None, some("1")));
         assert!(off_by(some("off"), some("1")), "the variable first");
         assert!(!off_by(some(" "), None), "blank is unset");
-        assert!(sets(|_| false, |_| false).is_empty());
-        let speed = sets(|g| g == Speed, |s| s == "CMAC_MAIN_PRIO");
+        assert!(sets(|_| false, false, |_| false).is_empty());
+        let speed = sets(|g| g == Speed, false, |s| s == "CMAC_MAIN_PRIO");
         assert!(speed.iter().all(|(g, ..)| *g == Speed));
         assert!(!speed.iter().any(|(_, s, _)| *s == "CMAC_MAIN_PRIO"), "a switch that is given keeps its value");
         assert_eq!(speed.len() + 1, TABLE.iter().filter(|(g, ..)| *g == Speed).count());
+    }
+
+    /// An AMD card (2026-12-23): what was not tried on one keeps its off value,
+    /// unless it is given by itself; every other card has none of it.
+    #[test]
+    fn what_was_not_tried_on_amd_is_off_there_and_only_there() {
+        for (n, switch) in NOT_YET_ON_AMD.iter().enumerate() {
+            assert!(TABLE.iter().any(|(_, s, _)| s == switch), "{switch} is in no group");
+            assert!(!NOT_YET_ON_AMD[..n].contains(switch), "{switch} twice");
+        }
+        let amd = sets(|_| false, true, |s| s == "CMAC_CARRIERS");
+        assert_eq!(amd.len() + 1, NOT_YET_ON_AMD.len());
+        assert!(amd.iter().all(|(_, s, _)| NOT_YET_ON_AMD.contains(s) && *s != "CMAC_CARRIERS"));
+        assert!(amd.contains(&(Newest, "CMAC_DEEP_BARRIERS", "0")));
+        // A group that is off takes its own as before, each once.
+        let both = sets(|g| g == Newest, true, |_| false);
+        assert!((0..both.len()).all(|n| !both[..n].iter().any(|b| b.1 == both[n].1)));
+        assert!(both.iter().any(|(_, s, _)| *s == "CMAC_CARD_PRELUDE") && both.iter().any(|(_, s, _)| *s == "CMAC_JOB_FUTEX"));
+        assert!(!holds_back(|| false), "no other card is asked");
     }
 }

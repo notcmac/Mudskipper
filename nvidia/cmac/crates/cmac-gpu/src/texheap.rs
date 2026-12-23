@@ -361,6 +361,14 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                 )
                 .ok()?;
                 // Asked for: whether the device has it is said either way (MiniXS f3e870a, 2026-12-10).
+                crate::blackbox::note_memory_path(
+                    "tight_alignment",
+                    match (tight_alignment, tight_alignment && cmac_d3d12ma_tight(allocator) != 0) {
+                        (false, _) => "off",
+                        (true, true) => "in use",
+                        (true, false) => "asked, not on this driver",
+                    },
+                );
                 if tight_alignment {
                     if cmac_d3d12ma_tight(allocator) != 0 {
                         tracing::info!(

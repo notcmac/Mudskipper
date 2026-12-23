@@ -11,7 +11,6 @@ use crate::launcher::{self, Progress, window};
 use anyhow::Context as _;
 use mudskipper_core::i18n::{format as tf, text as t};
 use std::io::Write as _;
-use std::os::windows::io::AsRawHandle as _;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -89,7 +88,7 @@ pub(in crate::launcher) fn run(cmac: &Cmac, c: &Choices, game: &Path, home: &Pat
         .stderr(out.try_clone()?);
     let mut child = cmd.spawn().context("CMAC's engine could not be started")?;
     // (Stop ends it, and so does the end of this launcher.)
-    let guard = launcher::JobGuard::attach(child.as_raw_handle() as launcher::HANDLE);
+    let guard = launcher::benchmark::tool::Tree::of(&child);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;

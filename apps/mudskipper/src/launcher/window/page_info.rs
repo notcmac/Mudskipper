@@ -112,7 +112,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
     // Whether cmac's engine (CMAC) plays the next run: the keys only it
     // has are lit then, and the card says so.
-    let cmac = super::super::cmac::chosen(c);
+    let cmac = true;
     let amd = c.maker == Maker::Amd;
     let half = (w - GAP) / 2;
     let right = x + w - half;
@@ -380,8 +380,8 @@ fn about(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
 }
 
 /// CMAC and standard cmac: a line on what CMAC is, then what it adds, one
-/// short line each. The line on AMD's upscaler and the one on AMD's default
-/// engine show on an AMD card alone (`amd`). Returns the card's height.
+/// short line each. The line on AMD's upscaler shows on an AMD card alone
+/// (`amd`). Returns the card's height.
 fn plus(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], amd: bool) -> i32 {
     let mut at = title(ui, paint, [x, y, w], Icon::Bolt, t("launcher.info.heading.differs"), None);
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
@@ -399,10 +399,7 @@ fn plus(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], amd: bool) -> i32 {
     for (_, key) in adds.into_iter().filter(|(shown, _)| *shown) {
         at += step(ui, paint, Icon::Check, TEAL, t(key), place(at), MAIN) + 8;
     }
-    if amd {
-        at += 6;
-        at += para(ui, paint, t("launcher.info.plus.amd_default"), place(at), NOTE) + 8;
-    }
+
     at - 8 + 18 - y
 }
 

@@ -45,7 +45,8 @@ struct Giving;
 
 impl Giving {
     fn enter() -> Option<Giving> {
-        GIVING.with(|g| (!g.replace(true)).then_some(Giving))
+        // (Not `then_some(Giving)`: that makes one and drops it at once, which ends the first.)
+        GIVING.with(|g| if g.replace(true) { None } else { Some(Giving) })
     }
 }
 

@@ -761,8 +761,8 @@ fn plain_hots() -> std::sync::MutexGuard<'static, Option<Pressed>> {
     PLAIN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Shows the page as one picture in the middle, where the menu does not move ("Menu animations"
-/// off) or the card cannot place its parts; false if it is not open.
+/// Shows the page as one picture in the middle, where the animated painter failed or
+/// the card cannot place its parts; false if it is not open.
 pub(in crate::settings) fn plain() -> bool {
     let Some(view) = sheet().book.as_ref().filter(|b| b.open).and_then(|b| b.view.clone()) else { return false };
     cmac_gpu::overlay::show_painted(Arc::new(move |w, h| {

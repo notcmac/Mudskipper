@@ -139,7 +139,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for QueuedOr {
 }
 
 /// Waits up to `most` for the log file's queued lines to be written (before
-/// `last_words` writes the process's end after them). Never allocates.
+/// anything else writes after them). Never allocates.
 pub fn drain(most: std::time::Duration) {
     let began = std::time::Instant::now();
     while PENDING.load(Relaxed) > 0 && began.elapsed() < most {

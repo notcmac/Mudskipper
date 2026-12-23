@@ -322,6 +322,10 @@ pub(super) struct Fed {
     pub(super) steps: usize,
     /// How far the step's own count is, 0.0 to 1.0; `None` while it has none.
     pub(super) count: Option<f32>,
+    /// The seconds the whole job still takes, where it knows them
+    /// (`launcher::countdown`): the bar then goes by them, and not by the
+    /// steps and their counts.
+    pub(super) left: Option<f32>,
 }
 
 /// A job's bar between paints ([`Ui::glide`]).
@@ -405,6 +409,18 @@ fn glide_step(was: Option<Glide>, fed: Fed, now: u64) -> Glide {
     let over = step == steps && g.under && count.is_some_and(|c| c >= 1.0);
     let real = ((step - 1) as f32 + count.unwrap_or(0.0)) / steps as f32;
     let goal = real.min(if over { 1.0 } else { GLIDE_ALMOST });
+    // 2026-12-23, the owner: "loading bar still laggy". The steps' counts come
+    // in bursts with silences of half a minute between them (the engine opens
+    // the card, reads its lists), and a bar that follows them runs and stands.
+    // Where the job knows its time left, the bar covers the rest of its way in
+    // that time: always moving, slower or faster as the time left changes,
+    // never back.
+    if let Some(left) = fed.left.filter(|_| !over) {
+        let gone = now.saturating_sub(g.at).min(100) as f32 / 1_000.0;
+        g.shown = (g.shown + (1.0 - g.shown) * (gone / left.max(1.0)).min(1.0)).min(GLIDE_ALMOST);
+        (g.goal, g.at, g.said, g.behind) = (g.goal.max(g.shown), now, now, false);
+        return g;
+    }
     if was.is_none() {
         return Glide { shown: goal, goal, ..g };
     }
@@ -1103,7 +1119,7 @@ impl<'a> Ui<'a> {
             g.shown = g.goal;
         }
         self.t.glides.insert(key, g);
-        if g.shown < g.goal {
+        if g.shown < g.goal || fed.left.is_some() {
             self.steady();
         }
         g
@@ -1871,7 +1887,7 @@ mod tests {
         let bar = key("glide-test", 1);
         let paint = |t: &mut Tables, count: f32, now: u64| {
             let mut ui = Ui::new(&c, t, now);
-            let value = ui.glide(bar, Fed { step: 1, steps: 1, count: Some(count) }).shown;
+            let value = ui.glide(bar, Fed { step: 1, steps: 1, count: Some(count), left: None }).shown;
             ui.finish();
             (value, t.motion())
         };
@@ -1922,8 +1938,8 @@ mod tests {
     /// counts to its end: full then, and not before.
     #[test]
     fn a_jobs_bar_never_goes_back_and_is_full_only_when_done() {
-        let fed = |step: usize, steps: usize, count: Option<f32>| Fed { step, steps, count };
-        let tenths = |step: usize, steps: usize, to: u32| (0..=to).map(move |n| Fed { step, steps, count: Some(n as f32 / 10.0) });
+        let fed = |step: usize, steps: usize, count: Option<f32>| Fed { step, steps, count, left: None };
+        let tenths = |step: usize, steps: usize, to: u32| (0..=to).map(move |n| Fed { step, steps, count: Some(n as f32 / 10.0), left: None });
         let mut says = vec![fed(1, 3, None)];
         says.extend(tenths(1, 3, 10));
         let shaders = says.len();
@@ -1975,6 +1991,33 @@ mod tests {
         // A last step first seen at its end never says done by itself.
         let (shown, last) = job(None, &[fed(1, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0)), fed(2, 2, Some(1.0))], 90_000);
         assert!(!last.unwrap().done() && shown.last().unwrap().1 == GLIDE_ALMOST, "{shown:?}");
+    }
+
+    /// A job that knows its time left (2026-12-23): the bar moves at every
+    /// paint, through the silences too, never back and never by a jump, and is
+    /// near its end when the time is over; a time that turns out longer only
+    /// slows it.
+    #[test]
+    fn a_jobs_bar_goes_by_the_time_left_where_it_is_known() {
+        // A minute's job that says nothing of its steps for its first half, then
+        // finds at 40 s that it has 40 s more, not 20.
+        let left = |s: f32| if s < 40.0 { 60.0 - s } else { 80.0 - s };
+        let (mut g, mut shown) = (None, vec![]);
+        for paint in 0..5_000u64 {
+            let s = paint as f32 * 0.016;
+            let count = (s > 30.0).then_some(0.5);
+            let next = glide_step(g, Fed { step: 1, steps: 3, count, left: Some(left(s).max(1.0)) }, 5_000 + paint * 16);
+            assert_eq!(next.still(5_000 + paint * 16), 0, "never standing");
+            shown.push(next.shown);
+            g = Some(next);
+        }
+        assert_eq!(shown[0], 0.0);
+        let most = shown.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+        assert!(shown.windows(2).all(|w| w[1] > w[0] || w[1] == GLIDE_ALMOST) && most < 0.002, "moving, no jump: {most}");
+        let at = |s: usize| shown[s * 1_000 / 16];
+        assert!((at(30) - 0.5).abs() < 0.02, "half the time, half the bar: {}", at(30));
+        assert!(at(60) > at(40) && at(60) < 0.9 && at(79) > 0.95, "{} {} {}", at(40), at(60), at(79));
+        assert!(!g.unwrap().done(), "full is for work that is done");
     }
 
     /// The motion timing through a paint (2026-12-10, the launcher rework's

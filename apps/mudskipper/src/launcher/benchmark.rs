@@ -492,7 +492,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
     let root = folder()?;
     std::fs::create_dir_all(&root).with_context(|| format!("making {}", root.display()))?;
     let stamp = super::local_stamp(std::time::SystemTime::now());
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
     let all: Vec<Variant> = std::iter::once(Variant::default()).chain(plan.variants.iter().copied()).collect();
     let of = all.len();
     for (n, variant) in all.iter().enumerate() {

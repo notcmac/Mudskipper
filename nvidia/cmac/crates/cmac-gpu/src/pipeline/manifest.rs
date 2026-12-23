@@ -962,6 +962,9 @@ const RUNTIME_ONLY_CARRIERS: [&str; 5] = [
     "CMAC_CARRIER_MAX_SEGMENTS",
     "CMAC_CARRIER_RUN_WORDS",
 ];
+/// Nor do the input port's switches (lane inputa, 2026-12-22, from larp-more-better v0.8.1): the mouse
+/// camera's feel and mixed input, read in `cmac_hle`'s input module, never a pipeline.
+const RUNTIME_ONLY_INPUT_PORT: [&str; 3] = ["CMAC_MOUSE_PORT", "CMAC_MOUSE_CAMERA_SMOOTH", "CMAC_MIXED_INPUT"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -1740,6 +1743,17 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
         hash.update(b"translator lmb081");
         hash.update(crate::lmb081::key());
     }
+    // 2026-12-22. And an AMD card's second try with 32-lane forms while it is armed
+    // (`CMAC_WAVE32_RETRY`), as `build` takes it in. Nothing where it is not (every NVIDIA card).
+    if let Some(retry) = cmac_shader::emit::wave32_retry_key() {
+        hash.update(b"wave32_retry:");
+        hash.update(&retry);
+    }
+    // 2026-12-23. And the translator's code that only an AMD host runs, likewise.
+    if let Some(amd) = cmac_shader::emit::amd_code_key() {
+        hash.update(b"amd host code:");
+        hash.update(amd);
+    }
     *hash.finalize().as_bytes()
 }
 
@@ -1950,6 +1964,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_BENCH.contains(&key.as_str())
         // (2026-12-22: which host list a title recording goes into.)
         && !RUNTIME_ONLY_CARRIERS.contains(&key.as_str())
+        // (The input port's, lane inputa, 2026-12-22.)
+        && !RUNTIME_ONLY_INPUT_PORT.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }

@@ -292,6 +292,15 @@ pub fn later_sources() -> &'static [&'static str] {
     &[include_str!("emit/lower/promote.rs"), include_str!("emit/bitcode/opt/mesh_fold.rs")]
 }
 
+// cmac-key:sibling-begin
+/// 2026-12-22. The source files of the AMD card's second try with 32-lane forms
+/// (`CMAC_WAVE32_RETRY`): not in [`sources`], so an NVIDIA card's keys do not move for them;
+/// keyed by `emit::wave32_retry_key` while the retry is armed (an AMD card of 64-lane waves).
+pub fn amd_sources() -> &'static [&'static str] {
+    &[include_str!("emit/wave32_retry.rs")]
+}
+
+// cmac-key:sibling-end
 /// What the keys take in beside the sources and [`SWITCHES`] while a later switch is on: every
 /// later switch as set, and the later sources' code. `None` with all of them off: the keys are
 /// then the ones they were.
@@ -407,6 +416,9 @@ fn a_comment_does_not_change_the_code_a_key_hashes() {
 // - in a keyed source it lies between a `// cmac-key:sibling-begin` line and a
 //   `// cmac-key:sibling-end` line, as this does, and [`code_of`] leaves those lines out;
 // - its own source files are in [`sibling_sources`] alone.
+//
+// 2026-12-23. What only an AMD host runs lies between the same lines: an NVIDIA card's kept
+// translations do not move for it, and an AMD card's keys take it in ([`emit::amd_code_key`]).
 
 /// The first and last line (trimmed) around code of the sibling translations in a keyed source.
 pub const SIBLING: [&str; 2] = ["// cmac-key:sibling-begin", "// cmac-key:sibling-end"];

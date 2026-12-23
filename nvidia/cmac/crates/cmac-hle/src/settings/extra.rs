@@ -42,7 +42,7 @@ const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.of
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
-    // "Test build 3" (2026-12-22): four rows, each a group of new switches (`super::groups`
+    // "New engine features" (2026-12-22): four rows, each a group of new switches (`super::groups`
     // has what is in which, and who wins). On first: off is what the build before did.
     Start { key: "new_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_SPEED_WORK") },
     Start { key: "new_picture_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_PICTURE_WORK") },
@@ -132,7 +132,8 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("auto", "menu.choice.auto"), ("on", "menu.choice.on"), ("off", "menu.choice.off")],
         first: Some("CMAC_DS_PS5_FEEL"),
     },
-    Start { key: "ds_speaker", store: Store::Menu, values: ON_OFF, first: Some("CMAC_DS_SPEAKER") },
+    // (Off first since 2026-12-23: phone calls came out of the owner's controller unasked.)
+    Start { key: "ds_speaker", store: Store::Menu, values: OFF_ON, first: Some("CMAC_DS_SPEAKER") },
     Start {
         key: "ds_speaker_gain",
         store: Store::Menu,
@@ -512,13 +513,10 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: None,
     },
-    // The F1 menu's motion (2026-12-22, `super::sheet`): on unless set off. Off, the menu is
-    // painted and behaves as before the animated painter. Read at each showing, so it
-    // changes at once ([`live_now`]).
-    Start { key: "menu_motion", store: Store::Menu, values: ON_OFF, first: None },
+
     // Which side of the screen the animated F1 menu pulls out from (2026-12-22, `super::sheet`;
     // the right one is LARP More Better v0.8.1's place, the middle where the menu was before).
-    // Read at each showing. Without the animations it has no say.
+    // Read at each showing. (The "Menu animations" row, whose Off was the menu from before, went on 2026-12-23.)
     Start {
         key: "menu_side",
         store: Store::Menu,
@@ -571,7 +569,7 @@ pub(super) fn live_now(o: &Start) -> bool {
                 | "haptics_gain"
                 | "vsync"
                 | "fps_counter"
-                | "menu_motion"
+
                 | "menu_side"
         ) || o.key.starts_with("panel_")
             || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live()),
@@ -610,6 +608,8 @@ fn resting(o: &Start, kept: impl Fn(&str) -> Option<String>) -> usize {
         let word = if fixed(i) { first_raw(group.switch()) } else { kept(group.row()) };
         word.is_some_and(|w| super::groups::off_word(&w)).then_some(value)
     });
+    // (Or what an AMD card has not on yet, 2026-12-23.)
+    let off = off.or_else(|| super::groups::held_back(o.first));
     off.and_then(|value| o.values.iter().position(|v| v.0 == value)).unwrap_or_else(|| unkept(o))
 }
 
@@ -970,12 +970,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
         return;
     }
-    if o.key == "menu_motion" {
-        // At once: the menu reads it at each showing, and F3's and F5's panels move by it too.
-        cmac_gpu::overlay::panels::set("panel_motion", value);
-        println!("settings       menu: menu_motion -> {}", name(o.values[to].1));
-        return;
-    }
+
     if o.key == "display_mode" {
         // Also at once, as Alt+Enter does.
         let now = cmac_gpu::set_borderless(value == "borderless");

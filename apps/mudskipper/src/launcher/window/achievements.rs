@@ -45,9 +45,8 @@ use mudskipper_menu::achievements::{self as shared, Store, Totals};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use super::super::choices::Choices;
 
-/// What the NVIDIA engine's data folder `data` has recorded: the store of
+/// What the engine's data folder `data` has recorded: the store of
 /// the title written last (two titles' are never added together), or `None`
 /// where there is none to read or it holds nothing above 0 %.
 pub(super) fn recorded(data: &Path) -> Option<Store> {
@@ -60,25 +59,20 @@ pub(super) fn recorded(data: &Path) -> Option<Store> {
 pub(super) enum Shown {
     /// Not looked yet (the window is opening): the title alone.
     NotYet,
-    /// The AMD engine plays the next run: it records none.
-    NotRecorded,
-    /// The NVIDIA engine plays and nothing is recorded.
+    /// Nothing is recorded.
     Nothing,
-    /// The NVIDIA engine plays: what its store adds up to.
+    /// What the store adds up to.
     Counts(Totals),
 }
 
 impl Shown {
-    /// The card for the engine that plays (`nvidia`: the NVIDIA engine) and
-    /// what the last look found (`None` before the first; then the store, if
-    /// any). The AMD engine's card never shows the NVIDIA engine's count:
-    /// each engine has its own saves.
-    pub(super) fn of(nvidia: bool, looked: Option<Option<Totals>>) -> Shown {
-        match (nvidia, looked) {
-            (false, _) => Shown::NotRecorded,
-            (true, None) => Shown::NotYet,
-            (true, Some(None)) => Shown::Nothing,
-            (true, Some(Some(sums))) => Shown::Counts(sums),
+    /// The card for what the last look found (`None` before the first; then
+    /// the store, if any).
+    pub(super) fn of(looked: Option<Option<Totals>>) -> Shown {
+        match looked {
+            None => Shown::NotYet,
+            Some(None) => Shown::Nothing,
+            Some(Some(sums)) => Shown::Counts(sums),
         }
     }
 
@@ -88,7 +82,6 @@ impl Shown {
     pub(super) fn words(self) -> (Option<&'static str>, String) {
         match self {
             Shown::NotYet => (None, String::new()),
-            Shown::NotRecorded => (None, t("launcher.home.achievements.amd").to_owned()),
             Shown::Nothing => (None, t("launcher.home.achievements.none").to_owned()),
             Shown::Counts(sums) => {
                 let said = tf("achievements.summary", &[&sums.complete, &sums.total, &sums.score]);
@@ -102,11 +95,10 @@ impl Shown {
 /// any.
 static LOOKED: Mutex<Option<Option<Arc<Store>>>> = Mutex::new(None);
 
-/// The card for the choices `c`, as last read. Safe in `draw`: no file is
-/// touched here.
-pub(super) fn shown(c: &Choices) -> Shown {
+/// The card, as last read. Safe in `draw`: no file is touched here.
+pub(super) fn shown() -> Shown {
     let looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
-    Shown::of(super::super::cmac::chosen(c), looked.as_ref().map(|found| found.as_deref().map(shared::totals)))
+    Shown::of(looked.as_ref().map(|found| found.as_deref().map(shared::totals)))
 }
 
 /// The store as last read, an empty one where there is none. Safe in `draw`.
@@ -291,18 +283,13 @@ mod tests {
     }
 
     #[test]
-    fn the_card_says_which_engine_and_what_was_found() {
+    fn the_card_says_what_was_found() {
         let sums = Totals { complete: 12, total: 54, started: 5, score: 140, score_total: 1000 };
-        // The AMD engine: that it records none, whatever the NVIDIA engine's store holds.
-        for looked in [None, Some(None), Some(Some(sums))] {
-            assert_eq!(Shown::of(false, looked), Shown::NotRecorded);
-        }
-        assert_eq!(Shown::of(true, None), Shown::NotYet);
-        assert_eq!(Shown::of(true, Some(None)), Shown::Nothing);
-        assert_eq!(Shown::of(true, Some(Some(sums))), Shown::Counts(sums));
+        assert_eq!(Shown::of(None), Shown::NotYet);
+        assert_eq!(Shown::of(Some(None)), Shown::Nothing);
+        assert_eq!(Shown::of(Some(Some(sums))), Shown::Counts(sums));
 
         assert_eq!(Shown::NotYet.words(), (None, String::new()));
-        assert_eq!(Shown::NotRecorded.words(), (None, "Not recorded on the AMD engine".to_owned()));
         assert_eq!(Shown::Nothing.words(), (None, "Nothing recorded yet".to_owned()));
         let said = "12 of 54  \u{b7}  140 G  \u{b7}  22%";
         assert_eq!(Shown::Counts(sums).words(), (Some("recorded on this PC"), said.to_owned()), "whose record it is, always");

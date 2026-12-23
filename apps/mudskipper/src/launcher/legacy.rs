@@ -39,11 +39,6 @@ pub(super) fn switch(upper: &str) -> Option<String> {
     whole(rest).then(|| format!("{NEW_SWITCH}{rest}"))
 }
 
-/// Whether `word` names the engine by its old name (`MUD_ENGINE=…`, `MUD_NV_ENGINE=…` typed before).
-pub(super) fn is_old_engine(word: &str) -> bool {
-    word.trim().eq_ignore_ascii_case(&old())
-}
-
 /// Whether `c` can be part of a name.
 fn in_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -178,7 +173,6 @@ mod tests {
         assert_eq!(switch(&format!("{}_A-B", old_upper())), None);
         assert_eq!(switch("CMAC_CARD_TIMES"), None, "a new name is no old one");
         assert_eq!(switch("MUD_CARD_TIMES"), None);
-        assert!(is_old_engine(&format!(" {} ", old_upper())) && !is_old_engine("cmac"));
     }
 
     #[test]

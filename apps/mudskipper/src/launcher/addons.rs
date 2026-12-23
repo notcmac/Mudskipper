@@ -527,7 +527,7 @@ fn pack_index(pack: &str) -> usize {
 /// A component's row: built in where this program carries every one of its
 /// program files with the pinned hash (its unpacked copies compared too),
 /// else as its folder has it.
-fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(bool, Option<PathBuf>); 4], here: &Path, root: &Path) -> Row {
+fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(bool, Option<PathBuf>); 3], here: &Path, root: &Path) -> Row {
     let programs: Vec<&Member> = p.members.iter().filter(|m| m.name.to_ascii_lowercase().ends_with(".dll")).collect();
     let inside = recommended
         && !programs.is_empty()
@@ -563,7 +563,7 @@ pub(super) fn ray_reconstruction() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    mudskipper_hle::modules::dlss::folder().filter(|d| d.join("nvngx_dlssd.dll").is_file()).or_else(|| installed("dlss-rr"))
+    crate::launcher::pc::dlss::folder().filter(|d| d.join("nvngx_dlssd.dll").is_file()).or_else(|| installed("dlss-rr"))
 }
 
 /// The folder of the optional component `id` where every one of its program
@@ -1135,6 +1135,9 @@ fn http_get(url: &str, limit: u64, each: &mut dyn FnMut(&[u8], Option<u64>) -> R
     let mut size = 4u32;
     // SAFETY: our request; the value and its size are ours.
     unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&raw mut status).cast(), &mut size, std::ptr::null_mut()) };
+    // (451 is what GitHub answers for a project it was made to block, 404 and 410 for one
+    // that is gone: trying again does not help, and nothing on this PC is at fault.)
+    ensure!(!matches!(status, 404 | 410 | 451), "{host} no longer has this file (HTTP {status}); everything else works without it");
     ensure!(status == 200, "{host} answered HTTP {status}");
     let mut length = 0u64;
     let mut size = 8u32;
@@ -1418,7 +1421,7 @@ mod tests {
         static ONE: [Member; 1] = [Member { name: "a.dll", in_archive: "", sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }];
         static P: Package = Package { id: "t", title: "T", detail: "", folder: "x", source: Source::Files { base: "https://github.com/x" }, members: &ONE, nvidia: false, uses: Uses::Neither };
         let root = tempfile::tempdir().unwrap();
-        let none: [(bool, Option<PathBuf>); 4] = Default::default();
+        let none: [(bool, Option<PathBuf>); 3] = Default::default();
         let at = |dir: &Path| row(&P, false, &Carried::new(), &none, dir, dir);
         assert_eq!(at(root.path()).status, Status::Missing);
         std::fs::create_dir_all(root.path().join("x")).unwrap();
@@ -1439,7 +1442,7 @@ mod tests {
         let mut carried = Carried::new();
         carried.insert("nvngx_dlss.dll".into(), ("dlss", String::new(), p.members[0].sha256.to_owned()));
         let home = tempfile::tempdir().unwrap();
-        let mut unpacked: [(bool, Option<PathBuf>); 4] = Default::default();
+        let mut unpacked: [(bool, Option<PathBuf>); 3] = Default::default();
         let r = row(p, true, &carried, &unpacked, home.path(), home.path());
         assert_eq!((r.status, r.place), (Status::Verified, Place::BuiltIn("dlss", None)));
         unpacked[1] = (true, Some(home.path().to_path_buf()));

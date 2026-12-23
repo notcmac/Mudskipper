@@ -40,6 +40,9 @@
 //! - A long report continues on lines indented two spaces; no line much
 //!   past 200 characters.
 
+/// The black box's catch-all layer (`MUD_BB_LOG_TARGETS`; 2026-12-22, from Mudskipper's).
+pub mod bb;
+
 use std::io::Write;
 
 use tracing_subscriber::EnvFilter;
@@ -70,12 +73,25 @@ pub fn init() {
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
+        // (Every WARN/ERROR to the black box too, while it runs: `bb`.)
+        .with(bb::layer())
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
+                // `CMAC_LOG_PLAIN=1`: no colour codes, the lines as
+                // Mudskipper's AMD engine writes them, so the test scripts'
+                // patterns and time stamps read either engine's log
+                // (2026-12-22; the launcher sets it on an AMD card).
+                .with_ansi(!plain(std::env::var("CMAC_LOG_PLAIN").ok().as_deref()))
                 .with_writer(std::io::stderr),
         )
         .try_init();
+}
+
+/// Whether `CMAC_LOG_PLAIN`'s value asks for lines without colour codes:
+/// `1`, `on`, `true` or `yes`. Unset, the colours as before.
+fn plain(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 /// The filter `CMAC_LOG`'s value asks for, else `RUST_LOG`'s, else
@@ -177,9 +193,18 @@ fn truncated_filter_value(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT, filter, filter_to};
+    use super::{DEFAULT, filter, filter_to, plain};
     use std::io::Write;
     use tracing_subscriber::filter::LevelFilter;
+
+    #[test]
+    fn plain_lines_only_when_asked() {
+        assert!(!plain(None));
+        assert!(!plain(Some("0")));
+        assert!(!plain(Some("")));
+        assert!(plain(Some("1")));
+        assert!(plain(Some(" On ")));
+    }
 
     fn read(cmac: Option<&str>, rust: Option<&str>) -> String {
         filter(cmac.map(str::to_owned), rust.map(str::to_owned)).to_string()

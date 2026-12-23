@@ -1328,7 +1328,8 @@ fn present_armed(list: &HostList) {
     poll_stamps();
     poll_words();
     let present = crate::queue::presented();
-    if present.is_multiple_of(120) {
+    // (Every 120 presents until 2026-12-23: two lines eight times a second in the menus.)
+    if present.is_multiple_of(1_200) {
         let counts = surfaces::counts();
         tracing::info!(
             present, water_captured = counts.water_captured, glass_captured = counts.glass_captured,

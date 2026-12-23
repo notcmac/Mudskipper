@@ -833,7 +833,7 @@ fn running(ui: &mut Ui, job: Option<&Progress>, [x, y, w]: [i32; 3], paint: bool
     let Some(p) = job.filter(|_| paint) else { return H };
     let title = if p.steps > 1 { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() };
     let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
-    let bar = ui.glide(kit::key("job-progress", 0), Fed { step: p.step, steps: p.steps, count });
+    let bar = ui.glide(kit::key("job-progress", 0), Fed { step: p.step, steps: p.steps, count, left: super::super::countdown::left() });
     let done = bar.done();
     let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
     let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));

@@ -11,7 +11,7 @@ fn at(frames: u64, seconds: u64) -> u64 {
     (frames << 32) | (seconds * 10)
 }
 
-const NOW: u64 = (100_000 << 32) | 100_000;
+const NOW: u64 = (1_000_000 << 32) | 100_000;
 
 fn old(kind: Kind, n: u64, seconds: u64) -> Candidate {
     Candidate { kind, key: [n, 0], used: NOW - at(seconds * 60, seconds), bytes: 64 * MB, held: false, back: false }

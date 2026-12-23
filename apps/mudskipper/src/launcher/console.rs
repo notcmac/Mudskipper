@@ -405,7 +405,8 @@ fn feed<'a>(lines: impl IntoIterator<Item = &'a str>, note: Option<Level>) {
     }
 }
 
-/// A line of output, from any thread.
+/// A line of output, from any thread (the tests'; the AMD engine's piped jobs fed it).
+#[cfg(test)]
 pub(super) fn line(text: &str) {
     feed([text], None);
 }

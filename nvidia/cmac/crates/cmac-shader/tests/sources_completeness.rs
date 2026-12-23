@@ -83,6 +83,7 @@ fn registered() -> Vec<&'static str> {
     // their own keys only: those of `emit/lower/`. The ones in `emit/by_hash/` are exempt here with that
     // folder's data and checked by `tests/sources.rs`.)
     all.extend([1, 5].map(|n| cmac_shader::sibling_sources()[n]));
+    all.extend_from_slice(cmac_shader::amd_sources());
     all
 }
 

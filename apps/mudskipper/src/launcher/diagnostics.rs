@@ -173,11 +173,7 @@ struct Parts {
 pub(super) fn report(c: &Choices) -> String {
     let home = super::home().ok();
     let checks = super::pcchecks::report();
-    let engine = if super::cmac::chosen(c) {
-        super::cmac::find(&super::here()).map_or_else(|why| format!("CMAC, not found: {why}"), |engine| engine.describe())
-    } else {
-        "Mudskipper".to_owned()
-    };
+    let engine = super::cmac::find(&super::here()).map_or_else(|why| format!("CMAC, not found: {why}"), |engine| engine.describe());
     let parts = Parts {
         engine,
         windows: windows(),

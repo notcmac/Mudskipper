@@ -106,9 +106,7 @@ impl Page {
 
 /// Why no series can start now (`flight`: with the scene tool).
 fn blocked(c: &Choices, flight: bool) -> Option<&'static str> {
-    if !super::super::cmac::chosen(c) {
-        Some(t("launcher.bench.no_engine"))
-    } else if c.exe.trim().is_empty() {
+    if c.exe.trim().is_empty() {
         Some(t("launcher.bench.no_game"))
     } else if super::BUSY.load(Ordering::Acquire) || super::super::update::installing() {
         Some(t("launcher.bench.busy"))
@@ -331,7 +329,7 @@ fn options(p: &Page, on: bool) -> Vec<Line> {
 fn tool_line() -> Line {
     let view = tool::view();
     let name = format!("VIrage {}", tool::VERSION);
-    let about = tf("launcher.bench.tool_text", &[&tool::SIZE_MB, &"github.com/skuza-oss/vodka"]);
+    let about = tf("launcher.bench.tool_text", &[&tool::SIZE_MB, &"github.com/VIrage-bench/VIrage"]);
     if view.installed {
         let mut line = Line::new(name, about, Control::Button(t("launcher.runtimes.open_folder").to_owned(), Icon::Folder, false, TOOL_FOLDER), true);
         line.tag = Some((t("launcher.bench.tool_there").to_owned(), Tone::Good));

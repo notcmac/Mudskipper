@@ -51,9 +51,9 @@ const REST: [&str; 10] = [
 /// What the one click sets.
 const CLICK: [&str; 7] = ["fsr", "dlss", "xess_sr", "ray_tracing", RR, RT_QUALITY, BEER];
 
-/// The preset chosen, where cmac plays: one of the five, or none.
+/// The preset chosen: one of the five, or none.
 pub(super) fn of(c: &Choices) -> Option<&'static Preset> {
-    named(c.graphics).filter(|_| !c.plays_mudskipper())
+    named(c.graphics)
 }
 
 /// The one of the five at `at` of the launcher's presets, if it is one.
@@ -61,10 +61,10 @@ pub(super) fn named(at: usize) -> Option<&'static Preset> {
     mudskipper_menu::lmb_presets::by_value(at)
 }
 
-/// How many graphics presets the launcher offers for `c`: these five only
-/// where cmac plays.
-pub(super) fn offered(c: &Choices) -> usize {
-    if cmac::chosen(c) { FIRST + ALL.len() } else { FIRST }
+/// How many graphics presets the launcher offers, these five with them (on
+/// every card since 2026-12-23: one engine for both makers).
+pub(super) fn offered(_: &Choices) -> usize {
+    FIRST + ALL.len()
 }
 
 /// `key`'s value in the Extra settings, or an empty text (the last one named
@@ -246,7 +246,7 @@ fn put<'a>(c: &mut Choices, preset: &Preset, rows: impl IntoIterator<Item = &'a 
 /// what they held; any choice after one of them first brings that back.
 pub(super) fn choose(c: &mut Choices, at: usize) {
     leave(c);
-    if let Some(preset) = named(at).filter(|_| !c.plays_mudskipper()) {
+    if let Some(preset) = named(at) {
         c.before_preset = before(c);
         put(c, preset, rows().iter().map(String::as_str));
     }
@@ -438,9 +438,9 @@ mod tests {
             assert!(GRAPHICS[FIRST + n].2.is_empty(), "nothing for Mudskipper's engine");
         }
         assert!(named(CONSOLE_GRAPHICS).is_none());
-        if std::env::var_os("MUD_ENGINE").is_none() && std::env::var_os("MUD_NV_ENGINE").is_none() {
-            assert_eq!(offered(&rtx()), FIRST + ALL.len());
-            assert_eq!(offered(&Choices::default().for_maker(Maker::Amd)), FIRST);
+        // (On every card since one engine plays on all, 2026-12-22.)
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            assert_eq!(offered(&Choices::default().for_maker(maker)), FIRST + ALL.len());
         }
     }
 
@@ -574,11 +574,11 @@ mod tests {
         beer(&mut c, true);
         assert!(!c.before_preset.is_empty() && !c.before_beer.is_empty());
         assert!(c.own().lines().any(|l| l == "graphics=high_end_pc"), "{}", c.own());
-        // (The tests read a file as an AMD card's, whatever PC runs them: there
-        // the preset's name is not taken, for Mudskipper's engine has none of them.)
+        // (The tests read a file as an AMD card's, whatever PC runs them: the preset
+        // is one there too since one engine plays on all, 2026-12-22.)
         let back = Choices::read(&c.own(), "");
         assert_eq!((&back.before_preset, &back.before_beer), (&c.before_preset, &c.before_beer));
-        assert_eq!((back.maker, back.graphics), (Maker::Amd, CONSOLE_GRAPHICS));
+        assert_eq!((back.maker, back.graphics), (Maker::Amd, at("high_end_pc")));
         assert_eq!(c.for_maker(Maker::Amd).graphics, CONSOLE_GRAPHICS);
     }
 }

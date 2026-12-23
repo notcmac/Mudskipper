@@ -632,7 +632,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 /// `n` bytes of our own process at `at`, if they can be read.
-fn read(at: usize, n: usize) -> Option<Vec<u8>> {
+pub(crate) fn read(at: usize, n: usize) -> Option<Vec<u8>> {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut out = vec![0u8; n];
@@ -644,7 +644,7 @@ fn read(at: usize, n: usize) -> Option<Vec<u8>> {
 }
 
 /// `n` (1 to 8) bytes at `at`, little-endian, if they can be read.
-fn peek(at: usize, n: usize) -> Option<u64> {
+pub(crate) fn peek(at: usize, n: usize) -> Option<u64> {
     let b = read(at, n.min(8))?;
     let mut v = [0u8; 8];
     v[..b.len()].copy_from_slice(&b);
@@ -661,7 +661,7 @@ fn tls_load_at(expected: &[u8], i: usize) -> bool {
 /// Whether the live code `live` is `expected` as cmac's loader leaves it:
 /// the TLS-array loads in `expected` (which the loader rewrites in place)
 /// are passed over. `Err`: the first offset that differs.
-fn same(live: &[u8], expected: &[u8]) -> Result<(), usize> {
+pub(crate) fn same(live: &[u8], expected: &[u8]) -> Result<(), usize> {
     let mut i = 0;
     while i < expected.len() {
         if tls_load_at(expected, i) {
@@ -809,6 +809,9 @@ pub fn update_point() {
     // the slots stay put when it moves (2026-12-09, [`track_origin`]).
     if let Some(base) = base() {
         let _ = std::panic::catch_unwind(|| track_origin(base));
+        // The clock held at `CMAC_TIME_OF_DAY` (the test scripts' noon lock,
+        // 2026-12-22; one load a frame unset).
+        crate::time_lock::update_point(base);
     }
     // The vehicle the player sits in looked at once for its name's key, where
     // the names' search found none (2026-12-12 late evening, the user: "cars

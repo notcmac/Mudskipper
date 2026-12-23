@@ -75,8 +75,6 @@ pub(super) struct Line {
     pub(super) wanted: String,
     /// Already as recommended.
     pub(super) matches: bool,
-    /// The engine that plays has no such setting: told, never set.
-    pub(super) unmapped: bool,
     pub(super) set: Set,
 }
 
@@ -93,7 +91,7 @@ pub(super) struct Advice {
 impl Advice {
     /// The lines Apply would change.
     pub(super) fn to_apply(&self) -> usize {
-        self.lines.iter().filter(|l| !l.matches && !l.unmapped).count()
+        self.lines.iter().filter(|l| !l.matches).count()
     }
 
     /// One sentence for the card's state.
@@ -249,7 +247,7 @@ pub(super) fn profile_now() -> Option<&'static str> {
         return None;
     }
     *NOW.get_or_init(|| {
-        let (_, name, bytes) = mudskipper_hle::maker::pc().card.as_ref()?;
+        let (_, name, bytes) = crate::launcher::pc::pc().card.as_ref()?;
         (*bytes > 0).then(|| profile_for(card(name, *bytes), super::choices::screen().map(|(_, h, _)| h)))
     })
 }
@@ -258,7 +256,7 @@ pub(super) fn profile_now() -> Option<&'static str> {
 /// not known, and in the tests. (Asked at every paint of the page: worked out once.)
 pub(super) fn ray_reconstruction_suits() -> bool {
     static SUITS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    cfg!(test) || *SUITS.get_or_init(|| mudskipper_hle::maker::pc().card.as_ref().is_none_or(|(_, name, bytes)| card(name, *bytes).runs_ray_reconstruction()))
+    cfg!(test) || *SUITS.get_or_init(|| crate::launcher::pc::pc().card.as_ref().is_none_or(|(_, name, bytes)| card(name, *bytes).runs_ray_reconstruction()))
 }
 
 /// The value of `key` in Extra settings' text, where typed (the last one, as
@@ -274,7 +272,6 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
     let Some(bytes) = vram.filter(|&v| v > 0) else {
         return Advice { vram_gb, card: name.to_owned(), lines: Vec::new() };
     };
-    let cmac = super::cmac::chosen(c);
     let rtx = c.maker == Maker::NvidiaRtx;
     let on_off = |on: bool| t(if on { "launcher.lowend.on" } else { "launcher.lowend.off" }).to_owned();
     let upscaler = |fsr: usize| -> String {
@@ -293,29 +290,22 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
     let screen_h = screen_h.or_else(|| super::choices::screen().map(|(_, h, _)| h));
     let lines = table(card(name, bytes), screen_h)
         .into_iter()
-        .filter_map(|set| {
-            let (name, now, wanted, matches, unmapped) = match set {
-                Set::Graphics(g) => (t("launcher.graphics.label"), GRAPHICS.get(c.graphics).map_or("", |x| x.1).to_owned(), GRAPHICS[g].1.to_owned(), c.graphics == g, false),
-                Set::Console(s) => (t("launcher.lowend.series_s"), on_off(c.series_s), on_off(s), c.series_s == s, false),
-                Set::Output(o) => (t("launcher.output.label"), OUTPUTS.get(c.output).map_or("", |x| x.1).to_owned(), OUTPUTS[o].1.to_owned(), c.output == o, false),
-                Set::Upscaler(p) => (t("launcher.fsr.label"), upscaler(c.fsr), upscaler(p), c.fsr == p && (!rtx || c.dlss), false),
-                Set::RayTracing(r) => (t("launcher.ray_tracing.label"), RT_LEVELS[rt_now].1.to_owned(), RT_LEVELS[r].1.to_owned(), rt_now == r, false),
-                Set::RayReconstruction(on) if cmac => {
+        .map(|set| {
+            let (name, now, wanted, matches) = match set {
+                Set::Graphics(g) => (t("launcher.graphics.label"), GRAPHICS.get(c.graphics).map_or("", |x| x.1).to_owned(), GRAPHICS[g].1.to_owned(), c.graphics == g),
+                Set::Console(s) => (t("launcher.lowend.series_s"), on_off(c.series_s), on_off(s), c.series_s == s),
+                Set::Output(o) => (t("launcher.output.label"), OUTPUTS.get(c.output).map_or("", |x| x.1).to_owned(), OUTPUTS[o].1.to_owned(), c.output == o),
+                Set::Upscaler(p) => (t("launcher.fsr.label"), upscaler(c.fsr), upscaler(p), c.fsr == p && (!rtx || c.dlss)),
+                Set::RayTracing(r) => (t("launcher.ray_tracing.label"), RT_LEVELS[rt_now].1.to_owned(), RT_LEVELS[r].1.to_owned(), rt_now == r),
+                Set::RayReconstruction(on) => {
                     let now = super::more_better::ray_reconstruction_on(c);
-                    ("Ray Reconstruction", on_off(now), on_off(on), now == on, false)
+                    ("Ray Reconstruction", on_off(now), on_off(on), now == on)
                 }
-                Set::Draw(d) if cmac => (t("launcher.draw.label"), DRAW[c.draw.min(DRAW.len() - 1)].1.to_owned(), DRAW[d].1.to_owned(), c.draw == d, false),
-                Set::Stream(mb) if cmac => (t("launcher.lowend.stream"), stream(stream_now), stream(mb), stream_now == mb, false),
-                Set::Textures(n) => {
-                    if !cmac && n == 0 {
-                        return None;
-                    }
-                    let now = if cmac { textures(tex_now) } else { t("launcher.lowend.no_setting").to_owned() };
-                    (t("launcher.lowend.textures"), now, textures(n), cmac && tex_now == n, !cmac)
-                }
-                Set::Draw(_) | Set::Stream(_) | Set::RayReconstruction(_) => return None,
+                Set::Draw(d) => (t("launcher.draw.label"), DRAW[c.draw.min(DRAW.len() - 1)].1.to_owned(), DRAW[d].1.to_owned(), c.draw == d),
+                Set::Stream(mb) => (t("launcher.lowend.stream"), stream(stream_now), stream(mb), stream_now == mb),
+                Set::Textures(n) => (t("launcher.lowend.textures"), textures(tex_now), textures(n), tex_now == n),
             };
-            Some(Line { name, now, wanted, matches, unmapped, set })
+            Line { name, now, wanted, matches, set }
         })
         .collect();
     Advice { vram_gb, card: name.to_owned(), lines }
@@ -324,7 +314,7 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
 /// Puts the recommendation into `c`; how many settings changed.
 pub(super) fn apply(c: &mut Choices, advice: &Advice) -> usize {
     let mut changed = 0;
-    for line in advice.lines.iter().filter(|l| !l.matches && !l.unmapped) {
+    for line in advice.lines.iter().filter(|l| !l.matches) {
         match line.set {
             // (One of LARP More Better's presets left takes its rows back first.)
             Set::Graphics(g) => super::more_better::choose(c, g),
@@ -458,7 +448,7 @@ mod tests {
         let a = advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440));
         assert!(a.to_apply() > 0);
         assert!(!a.summary().contains("launcher."));
-        if super::super::cmac::chosen(&c) {
+        {
             apply(&mut c, &a);
             assert!(!c.series_s && super::super::more_better::ray_reconstruction_on(&c) && c.extra.contains("CMAC_RT_QUALITY=crisp"));
             assert!(c.extra.contains("MUD_X=1") && !c.extra.contains("start.stream_budget") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
@@ -466,15 +456,17 @@ mod tests {
         }
     }
 
-    /// Where Mudskipper's engine plays (AMD), textures are told, not set.
+    /// 2026-12-22. An AMD card plays cmac (one engine for both makers):
+    /// textures and the rest are set, as on any card cmac plays. (Where
+    /// Mudskipper's engine played, textures were told, not set.)
     #[test]
-    fn mudskippers_engine_has_no_texture_detail() {
+    fn an_amd_card_gets_cmacs_texture_detail() {
         // (Nothing typed in Extra: the CMAC profile's default types textures, 2026-12-20.)
         let mut c = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
         let a = advice(&c, "AMD Radeon RX 6600", Some(6 * GB), Some(1080));
-        assert!(a.lines.iter().any(|l| l.unmapped));
         apply(&mut c, &a);
-        assert!(c.series_s && c.extra.is_empty());
+        assert!(c.series_s);
+        assert_eq!(advice(&c, "AMD Radeon RX 6600", Some(6 * GB), Some(1080)).to_apply(), 0);
         assert!(!advice(&c, "AMD Radeon RX 7900 XTX", Some(24 * GB), Some(1080)).lines.iter().any(|l| l.set == Set::Console(true)));
     }
 }

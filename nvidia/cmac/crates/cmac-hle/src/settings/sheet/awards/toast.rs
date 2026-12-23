@@ -149,7 +149,7 @@ fn run() {
         };
         let (options, motion) = {
             let held = super::super::super::state();
-            held.as_ref().map_or((super::OPTIONS.map(|o| o.1), true), |s| (super::options(s), super::look::motion(s)))
+            held.as_ref().map_or((super::OPTIONS.map(|o| o.1), true), |s| (super::options(s), super::look::motion()))
         };
         let wanted = match news {
             News::Unlocked(_) => options[0],

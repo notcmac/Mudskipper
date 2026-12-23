@@ -929,11 +929,17 @@ fn pointer(output: (u32, u32)) -> Option<Option<(f32, f32)>> {
 
 // ---------------------------------------------------------------- for the menu
 
+/// Whether the menu can be painted this way here: the painting has not failed in this run, the
+/// card can place its parts and text can be painted.
+pub(super) fn able() -> bool {
+    !BROKEN.load(Atomic::Relaxed) && cmac_gpu::overlay::stage::possible() && canvas::ready()
+}
+
 /// Shows `scene` from the next present on. False if text cannot be painted here, or the card
 /// cannot place it; the caller then shows the menu another way. `fps` reads the frame rate, asked
 /// for only when a change that applies at once is shown.
 pub(super) fn show(scene: Scene, now: Instant, fps: impl FnOnce() -> Option<f32>) -> bool {
-    if BROKEN.load(Atomic::Relaxed) || !cmac_gpu::overlay::stage::possible() || !canvas::ready() || !started() {
+    if !able() || !started() {
         return false;
     }
     let mut sh = sheet();

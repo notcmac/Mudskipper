@@ -198,6 +198,8 @@ struct Rebind {
 #[derive(Default)]
 pub(super) struct Menu {
     pub(super) open: bool,
+    /// The menu could not be painted here: the text panel stands in for it ([`classic`]).
+    text_only: bool,
     playtime: Option<crate::playtime::Minutes>,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
@@ -347,11 +349,12 @@ pub(crate) fn save_at_exit() {
     println!("settings       menu: the settings were busy as the game ended, a change of the last moment may not be written");
 }
 
-/// Whether the classic panel is shown: only when the menu file asks for it
-/// (the new look, the F1 menu with Mudskipper's Cheats tab, is the default
-/// in this project's cmac, the NVIDIA engine).
+/// Whether the plain text panel stands in for the menu: only where the menu
+/// could not be painted here at all ([`show`]). It is no choice any more
+/// (2026-12-23, the owner: "remove the old one"): a `style` kept in the menu's
+/// file from before has no say.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() == Some("classic")
+    s.menu.text_only
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -390,11 +393,6 @@ pub(super) fn switch_console(s: &mut State) {
     println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
 }
 
-/// The other style, kept in its file.
-pub(super) fn switch_style(s: &mut State) {
-    let to = !classic(s);
-    set_value(s, "style", Some(if to { "classic" } else { "new" }));
-}
 
 /// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
@@ -406,17 +404,14 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<usize> = (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == target)
         .collect();
-    // The first page ends with the menu's style (the way to the new look) and
-    // the export and import of the settings.
+    // The first page ends with the export and import of the settings.
     if page == TAB_PICTURE {
-        list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
+        list.extend([EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
     }
     list
 }
 
-/// The menu's style as a row of the classic panel (not one of the options).
-const STYLE_ROW: usize = usize::MAX;
-/// The settings export and import, rows of the classic panel after the style.
+/// The settings export and import, rows of the classic panel (none of the options).
 const EXPORT_ROW: usize = usize::MAX - 1;
 const IMPORT_ROW: usize = usize::MAX - 2;
 /// The recommended settings for this PC, reviewed before anything changes.
@@ -458,7 +453,9 @@ pub(super) fn hidden_choice(def: &cmac_game::settings::Setting, index: usize, se
     let other_makers = matches!(def.target, Target::Upscaler | Target::FrameGenerator)
         && pick(index).and_then(|i| def.choices.get(i)).is_some_and(|c| match c.text {
             "dlss" => !card.nvidia,
-            "fsr" => card.nvidia && if matches!(def.target, Target::Upscaler) { card.dlss_upscales } else { card.dlss_generates },
+            // (FSR's frame generation is offered on no card since 2026-12-22, the user: "we only want our
+            // frame gen and dlss frame gen"; reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
+            "fsr" => !matches!(def.target, Target::Upscaler) || (card.nvidia && card.dlss_upscales),
             _ => false,
         });
     index != set && (native_on_s || other_makers)
@@ -541,8 +538,8 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     assert_eq!(at, 0, "once round");
     assert_eq!(step_offered(&on_s, 0, false), *on_s.last().unwrap());
     assert_eq!(step_offered(&[], 3, true), 3);
-    // No other row loses a choice.
-    for other in cmac_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode") {
+    // No other row loses a choice (the frame generator loses FSR's on every card since 2026-12-22).
+    for other in cmac_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode" && s.key != "frame_generator") {
         assert_eq!(offered_of(other, 0, true, card).len(), other.choices.len() + 1, "{}", other.key);
     }
 }
@@ -565,14 +562,23 @@ fn each_makers_choices_are_offered_on_that_makers_card() {
     for key in ["upscaler", "frame_generator"] {
         // DLSS on an NVIDIA card only.
         assert!(has(key, rtx_50, "dlss") && has(key, gtx, "dlss"), "{key}");
-        assert!(!has(key, other, "dlss") && has(key, other, "fsr"), "{key}");
+        assert!(!has(key, other, "dlss"), "{key}");
         // FSR on an RTX 40 or 50 card: neither.
         assert!(!has(key, rtx_50, "fsr"), "{key}");
-        // A GTX card keeps FSR for both.
-        assert!(has(key, gtx, "fsr"), "{key}");
     }
-    // An RTX 20 or 30 card: DLSS upscales, FSR generates.
-    assert!(!has("upscaler", rtx_30, "fsr") && has("frame_generator", rtx_30, "fsr"));
+    // FSR upscales on an AMD and a GTX card; its frame generation is offered on none (2026-12-22),
+    // GDFG on every card.
+    assert!(has("upscaler", other, "fsr") && has("upscaler", gtx, "fsr"));
+    for card in [rtx_50, rtx_30, gtx, other] {
+        assert!(!has("frame_generator", card, "fsr"), "{card:?}");
+        assert!(has("frame_generator", card, "gdfg"), "{card:?}");
+    }
+    // An RTX 20 or 30 card: DLSS upscales.
+    assert!(!has("upscaler", rtx_30, "fsr"));
+    // A frame generator of FSR set in the file stays shown until another is chosen.
+    let fg = def("frame_generator");
+    let fsr_fg = index(fg.choices.iter().position(|c| c.text == "fsr"));
+    assert!(offered_of(fg, fsr_fg, false, other).contains(&fsr_fg));
     // The choice set in the file stays shown.
     let up = def("upscaler");
     let fsr = index(up.choices.iter().position(|c| c.text == "fsr"));
@@ -991,10 +997,7 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
-    if o == STYLE_ROW && act & CONFIRM != 0 {
-        switch_style(s);
-        return;
-    }
+
     if o == EXPORT_ROW && act & CONFIRM != 0 {
         // (The two files are as the export is: 2026-12-22, `SAVE_AFTER`.)
         flush(s);
@@ -1757,7 +1760,7 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
 }
 
 /// The menu as it stands, shown from the next present: the new look, or
-/// the classic panel if it is chosen or the new look cannot be painted.
+/// the text panel where the new look cannot be painted (said once in the log).
 /// (`&mut`: the new look keeps where each page's list stands scrolled,
 /// upstream LarpCity #4408, taken 2026-12-10.)
 pub(super) fn show(s: &mut State) {
@@ -1773,8 +1776,12 @@ pub(super) fn show(s: &mut State) {
         super::recommend::show(s);
         return;
     }
-    if !classic(s) && super::look::show(s) {
-        return;
+    if !classic(s) {
+        if super::look::show(s) {
+            return;
+        }
+        s.menu.text_only = true;
+        println!("settings       menu: it cannot be painted here; shown as plain text");
     }
     super::sheet::forget();
     show_classic(s);
@@ -1824,7 +1831,7 @@ fn show_classic(s: &State) {
         if special(o) {
             let tone = if selected { Tone::Heading } else { Tone::Text };
             let (label, value, when) = match o {
-                STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic", "menu.when.now"),
+
                 EXPORT_ROW => ("look.share.export.label", "look.share.export.value", "menu.when.now"),
                 RECOMMEND_ROW => ("recommend.row.label", "recommend.row.value", "menu.when.now"),
                 _ => ("look.share.import.label", "look.share.import.value", "menu.when.now"),
@@ -1884,7 +1891,7 @@ fn show_classic(s: &State) {
     let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
     let mut about = match (selected, special_row) {
         (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
-        (None, Some(STYLE_ROW)) => wrap(cmac_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
+
         (None, Some(EXPORT_ROW)) => wrap(&cmac_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
         (None, Some(RECOMMEND_ROW)) => wrap(cmac_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
         (None, Some(_)) => wrap(cmac_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),

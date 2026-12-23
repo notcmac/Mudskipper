@@ -1,5 +1,6 @@
 //! The DualSense's speaker and the police radio on it (`CMAC_DS_SPEAKER`, `CMAC_DS_POLICE_RADIO`,
-//! both on unless `0`; `CMAC_DS_SPEAKER_GAIN_DB`, 0 dB unless set), build 1.0.2.1 only.
+//! the speaker off unless `1` since 2026-12-23, the radio with it unless `0`; `CMAC_DS_SPEAKER_GAIN_DB`,
+//! 0 dB unless set), build 1.0.2.1 only.
 //!
 //! The PS5 build plays some sounds on the pad's own speaker: they carry effect route 6. The Xbox
 //! build turns route 6 into route 2 (the main output) and has no mix group for the pad. Here the

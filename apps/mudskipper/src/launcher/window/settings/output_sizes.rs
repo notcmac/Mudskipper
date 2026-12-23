@@ -88,7 +88,7 @@ impl Panel {
                 say(t("launcher.output.larger"));
             }
         }
-        if c.output >= outputs::EVERY_ENGINE {
+        if c.output >= outputs::GAMES_OWN {
             say(t("launcher.output.fitted"));
         }
         let words_h = if words.is_empty() { 0 } else { ui.c.text_height(&words, SIDE - 8, 12, 400) };

@@ -92,7 +92,7 @@ fn shown(c: &Choices) -> Report {
 /// recommendation goes by the card, not its memory alone).
 #[cfg(not(test))]
 fn card() -> (String, Option<u64>) {
-    mudskipper_hle::maker::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
+    crate::launcher::pc::pc().card.as_ref().map_or((String::new(), None), |(_, name, bytes)| (name.clone(), Some(*bytes)))
 }
 
 #[cfg(test)]
@@ -361,11 +361,11 @@ fn low_card(ui: &mut Ui, x: i32, y: i32, w: i32, a: &Advice) -> i32 {
     at += about_h + 8;
     for line in &a.lines {
         ui.hairline(x + PAD, at, text_w);
-        let tone = if line.unmapped || !line.matches { Tone::Idle } else { Tone::Good };
+        let tone = if !line.matches { Tone::Idle } else { Tone::Good };
         ui.dot(x + PAD + 7, at + LINE_H / 2, tone, false);
         ui.c.text(line.name, [x + PAD + 22, at + 5, 240, 20], 13, 600, kit::INK, LINE);
-        let value = if line.unmapped { line.now.clone() } else { format!("{}  \u{2192}  {}", line.now, line.wanted) };
-        ui.c.text(&value, [x + PAD + 270, at + 5, text_w - 270, 20], 12, 400, if line.unmapped { kit::DIM } else { kit::SUBTEXT }, LINE);
+        let value = format!("{}  \u{2192}  {}", line.now, line.wanted);
+        ui.c.text(&value, [x + PAD + 270, at + 5, text_w - 270, 20], 12, 400, kit::SUBTEXT, LINE);
         at += LINE_H;
     }
     total
@@ -701,10 +701,7 @@ mod tests {
             extra: "MUD_X=1; start.stream_budget=3000".into(),
             ..Choices::default()
         };
-        // (The NVIDIA engine has those two settings; where a switch gives this PC the other, the advice names neither.)
-        if !super::super::super::cmac::chosen(&before) {
-            return;
-        }
+
         let boxes = Boxes::new();
         super::super::show(boxes.0, before.clone());
         assert_eq!(text(boxes.0, EXTRA), before.extra, "the box as the launcher opens");

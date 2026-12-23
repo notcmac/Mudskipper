@@ -17,7 +17,7 @@
 //! installs' saves to import, and the backups to restore. Ours are imported
 //! and restored when Play is next pressed (`launcher::start`), after a backup,
 //! so a running game never has its saves changed under it.
-use super::super::{backup, cmac, local_stamp, saves, saves_place};
+use super::super::{amd_engine_saves, backup, cmac, local_stamp, saves, saves_place};
 use super::*;
 use kit::{Button, Icon, LINE, Row, SWITCH_H, SWITCH_W, Tone};
 use std::cell::RefCell;
@@ -174,20 +174,15 @@ fn config() -> Option<PathBuf> {
 
 /// The native mods folders of the engine that plays, in its load order
 /// (`nvidia/cmac/apps/cmac/src/mods.rs`, `src/mods.rs`).
-fn folders(c: &Choices, config: &Path) -> Vec<PathBuf> {
+fn folders(config: &Path) -> Vec<PathBuf> {
     let mut list = vec![];
-    if cmac::chosen(c) {
-        if let Ok(engine) = cmac::find(&here())
-            && let Some(bin) = engine.exe.parent()
-        {
-            if let Some(root) = bin.parent() {
-                list.push(root.join("mods"))
-            }
-            list.push(bin.join("mods"));
+    if let Ok(engine) = cmac::find(&here())
+        && let Some(bin) = engine.exe.parent()
+    {
+        if let Some(root) = bin.parent() {
+            list.push(root.join("mods"))
         }
-    } else {
-        list.push(config.join("mods"));
-        list.push(here().join("mods"));
+        list.push(bin.join("mods"));
     }
     if let Some(local) = config.parent() {
         list.push(local.join("cmac").join("mods"));
@@ -380,8 +375,8 @@ fn place_of(data: &Path) -> (usize, Option<SystemTime>) {
 /// Other installs' saves (vodka's `save_candidates`): the other engine's data
 /// folder, then every `data` folder one or two levels under a local folder
 /// named for larp, vodka, cmac or mudskipper. Read only.
-fn sources(root: &Path, data: &Path, cmac_plays: bool, c: &Choices) -> Vec<Place> {
-    let mut candidates = vec![(saves_place(c, root, !cmac_plays).1, if cmac_plays { "Mudskipper".to_owned() } else { "CMAC".to_owned() })];
+fn sources(root: &Path, data: &Path, c: &Choices) -> Vec<Place> {
+    let mut candidates = vec![(amd_engine_saves(c, root), "Mudskipper".to_owned())];
     if let Some(local) = root.parent() {
         for e in fs::read_dir(local).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -446,14 +441,13 @@ pub(super) fn refresh(c: &Choices) {
     let (Ok(root), Some(config)) = (home(), config()) else {
         return;
     };
-    let cmac_plays = cmac::chosen(c);
-    let (engine, data) = saves_place(c, &root, cmac_plays);
+    let (engine, data) = saves_place(&root);
     let (slots, newest) = place_of(&data);
-    let switch = if cmac_plays { "CMAC_NO_MODS" } else { "MUD_NO_MODS" };
+    let switch = "CMAC_NO_MODS";
     let forced = c.settings(false).get(switch).cloned().or_else(|| std::env::var(switch).ok()).is_some_and(|v| v.trim() == "1").then_some(switch);
     let native = forced.is_none() && !config.join("native-mods.disabled").is_file();
     let extra = fs::read_to_string(config.join("native-mods.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|d| d.is_absolute());
-    let mut dirs: Vec<(PathBuf, bool)> = folders(c, &config).into_iter().map(|d| (d, false)).collect();
+    let mut dirs: Vec<(PathBuf, bool)> = folders(&config).into_iter().map(|d| (d, false)).collect();
     dirs.extend(extra.iter().map(|d| (d.clone(), true)));
     let folders = scan(&dirs, native);
     let vise = vise_state(crate::mods::vise_dir(), super::super::cmac::pack::carries_vise());
@@ -467,9 +461,9 @@ pub(super) fn refresh(c: &Choices) {
         warnings.push(t("launcher.mods.warn.vise").to_owned());
     }
     LIB.set(Library {
-        sources: sources(&root, &data, cmac_plays, c),
+        sources: sources(&root, &data, c),
         backups: backups(&root, engine),
-        photos: cmac_plays.then(|| photos_of(&data)),
+        photos: Some(photos_of(&data)),
         data,
         slots,
         newest,
@@ -847,8 +841,7 @@ fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State,
         group(ui, x, at, w, rows);
     }
     // The game's Photo Mode pictures (2026-12-22, vodka 0baee1c): where CMAC
-    // saves them and the way in, so the player finds them. Not on the AMD
-    // engine, which saves none.
+    // saves them and the way in, so the player finds them.
     if let Some((dir, pictures)) = &l.photos {
         heading(ui, x, at, w, t("launcher.saves.photos"), t("launcher.saves.photos_note"));
         let dir = dir.display().to_string();
@@ -944,7 +937,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         return Ok(());
     };
     let mut c = chosen(window);
-    let (engine, data) = saves_place(&c, &root, cmac::chosen(&c));
+    let (engine, data) = saves_place(&root);
     let open = |folder: PathBuf| -> Result<()> {
         fs::create_dir_all(&folder)?;
         if !open_folder(window, &folder) {

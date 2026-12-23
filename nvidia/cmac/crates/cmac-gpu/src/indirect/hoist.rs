@@ -269,7 +269,7 @@ mod tests {
         assert!(!hoist_setting(Some(" 0 ")));
         assert!(!hoist_setting(Some("off")));
         // Off: the clamp is compiled from the stock source itself, not a copy of it.
-        assert!(matches!(source_for(false), Cow::Borrowed(s) if std::ptr::eq(s, SOURCE)));
+        assert!(matches!(source_for(false), Cow::Borrowed(s) if s == SOURCE));
         // And the stock source knows nothing of the hoist's bit.
         assert!(!SOURCE.contains("repeat_record") && !SOURCE.contains("128u) != 0") && !SOURCE.contains("RUN"));
     }

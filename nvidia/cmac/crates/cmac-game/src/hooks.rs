@@ -2515,6 +2515,9 @@ mod tests {
             .skip(1)
             .map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap())
             .collect();
+        // (Came in after it, the same day: the maker of the mip jobs, `mip_job_alloc`.)
+        assert!(places.contains(&0x20C_F700));
+        places.retain(|&at| at != 0x20C_F700);
         places.sort_unstable();
         let folded = places.iter().fold(0xCBF2_9CE4_8422_2325_u64, |h, at| (h ^ at).wrapping_mul(0x100_0000_01B3));
         assert_eq!((places.len(), folded), (223, 0xE260_822E_35DB_AD03));

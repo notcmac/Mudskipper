@@ -7,7 +7,7 @@
 //! works before a start: with no menu file yet (a first start) its switch goes to
 //! the engine instead.
 //!
-//! The four rows of "Test build 3" turn a whole group of new switches off. What
+//! The first four rows turn a whole group of new switches off. What
 //! is in a group is the engine's to say (`cmac-hle` `settings/groups.rs`
 //! `TABLE`); here is only which other rows show the old behaviour while a group
 //! is off ([`Row::group`], the twin of `ROWS` there). A row the player set by hand
@@ -97,7 +97,8 @@ pub(crate) const ROWS: &[Row] = &[
         &[("auto", "menu.choice.auto"), ("on", "launcher.value.on"), ("off", "launcher.value.off")],
         None
     ),
-    row!("ds_speaker", "CMAC_DS_SPEAKER", ON_OFF, None),
+    // (Off first since 2026-12-23: phone calls came out of the owner's controller unasked.)
+    row!("ds_speaker", "CMAC_DS_SPEAKER", OFF_ON, None),
     row!(
         "ds_speaker_gain",
         "CMAC_DS_SPEAKER_GAIN_DB",
@@ -182,11 +183,29 @@ pub(crate) fn off(extra: &str, group: &str) -> bool {
     row(group).is_some_and(|r| kept(extra, r.switch).or_else(|| kept(extra, &format!("{START_PREFIX}{group}"))).is_some_and(off_word))
 }
 
+/// The rows the engine leaves at their group's off value on an AMD card until
+/// they were tried on one (2026-12-23; the engine's whole list is `cmac-hle`
+/// `settings/groups.rs` `NOT_YET_ON_AMD`, most of which has no row), and the
+/// switch that puts all of it on.
+const NOT_YET_ON_AMD: &[&str] = &["inline_compute_v2"];
+const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
+
+/// Whether this PC plays on an AMD card (never in a test: they are the same on every PC).
+fn amd() -> bool {
+    use crate::launcher::choices::Maker;
+    !cfg!(test) && Maker::of_this_pc() == Maker::Amd
+}
+
 /// The place among its values a row has with nothing chosen: the first, or its
-/// group's off value while the group is off.
+/// group's off value while the group is off or the card's maker has it off.
 pub(crate) fn rest(extra: &str, row: &Row) -> usize {
+    rest_on(extra, row, amd())
+}
+
+fn rest_on(extra: &str, row: &Row, amd: bool) -> usize {
+    let held = amd && NOT_YET_ON_AMD.contains(&row.key) && kept(extra, AMD_ALL).is_none_or(off_word);
     row.group
-        .filter(|(group, _)| off(extra, group))
+        .filter(|(group, _)| held || off(extra, group))
         .and_then(|(_, value)| row.values.iter().position(|v| v.0 == value))
         .unwrap_or(0)
 }
@@ -274,6 +293,19 @@ mod tests {
             }
             assert_eq!(adopt("", r, "nothing of the kind"), None, "{}", r.key);
         }
+    }
+
+    /// An AMD card (2026-12-23): what was not tried on one rests at off there, can be
+    /// turned on by itself or with all of it, and no other card has any of this.
+    #[test]
+    fn a_row_not_tried_on_amd_rests_at_off_there() {
+        for key in NOT_YET_ON_AMD {
+            let r = row(key).unwrap_or_else(|| panic!("{key} is no row"));
+            assert_eq!(rest_on("", r, false), 0, "{key}");
+            assert_eq!(Some(r.values[rest_on("", r, true)].0), r.group.map(|g| g.1), "{key}");
+            assert_eq!(rest_on("CMAC_AMD_NEW_WORK=1", r, true), 0, "{key}");
+        }
+        assert!(ROWS.iter().filter(|r| !NOT_YET_ON_AMD.contains(&r.key)).all(|r| rest_on("", r, true) == 0));
     }
 
     /// A group that is off: its rows rest at the old behaviour with nothing handed

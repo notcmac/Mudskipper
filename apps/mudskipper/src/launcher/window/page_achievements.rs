@@ -23,7 +23,6 @@ use mudskipper_menu::badge::{self, Kind, Metal};
 use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT, DT_WORDBREAK};
 use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateBitmapFromScan0, GdipDisposeImage, GdipDrawImageRectI, GpBitmap, GpImage, Ok as GDIPLUS_OK};
 
-use super::super::choices::Choices;
 use super::canvas::PARGB;
 use super::kit::{self, Button, CARD_ARGB, CHOICE_H, DIM, FAINT, Hit, INK, INK_DARK, Icon, LINE, NIGHT, ORANGE, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, TEAL, Ui, mix, with_alpha};
 
@@ -84,10 +83,9 @@ struct View {
 }
 
 impl View {
-    fn of(c: &Choices) -> View {
+    fn now() -> View {
         let store = super::achievements::store();
-        let sub = match super::achievements::shown(c) {
-            super::achievements::Shown::NotRecorded => t("launcher.achievements.amd"),
+        let sub = match super::achievements::shown() {
             super::achievements::Shown::Nothing => t("launcher.achievements.nothing"),
             _ => t("launcher.achievements.recorded"),
         };
@@ -209,9 +207,9 @@ pub(super) fn badge(ui: &Ui, kind: Kind, at: Rect) {
     }
 }
 
-/// Draws the page in `area` for the choices `c`.
-pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
-    let v = View::of(c);
+/// Draws the page in `area`.
+pub(super) fn draw(ui: &mut Ui, area: Rect) {
+    let v = View::now();
     let seen_h = paint(ui, area, &v);
     stand().seen_h = seen_h;
 }

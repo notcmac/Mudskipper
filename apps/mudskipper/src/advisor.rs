@@ -1,5 +1,5 @@
-//! The start-up advisor (`MUD_NO_ADVISOR=1` silences it): memory that runs
-//! below its rated speed, said once when Mudskipper starts the game.
+//! The advisor: memory that runs
+//! below its rated speed, said by the launcher's doctor and checks.
 //!
 //! The master plan's G3, added 2026-12-06 as the twin of larp's advisor
 //! (`nvidia\larp\apps\larp\src\advisor.rs`, `LARP_NO_ADVISOR`, GPL-3.0 as
@@ -74,28 +74,6 @@ fn below_rated(data: &[u8]) -> Option<(u16, u16)> {
     worst
 }
 
-/// What the advisor says of `speed` ([`ram_below_rated`]), if anything.
-pub(crate) fn ram_text(speed: Option<(u16, u16)>) -> Option<String> {
-    let (configured, rated) = speed?;
-    Some(format!(
-        "The PC's memory runs at {configured} MT/s, below the {rated} MT/s it is rated for: XMP or EXPO is off in the \
-         firmware (BIOS) settings. Turning it on there makes the game, its shader translation and its pipeline \
-         compiles faster."
-    ))
-}
-
-/// Says what was found, once, at the start of a run (`MUD_NO_ADVISOR=1`:
-/// nothing).
-#[cfg(windows)]
-pub(crate) fn check() {
-    if std::env::var("MUD_NO_ADVISOR").is_ok_and(|v| v.trim() == "1") {
-        return;
-    }
-    if let Some(text) = ram_text(ram_below_rated()) {
-        tracing::warn!("advisor (MUD_NO_ADVISOR=1: silent): {text}");
-        eprintln!("{text}");
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -132,9 +110,6 @@ mod tests {
         assert_eq!(below_rated(&module(16384, 0, 0)), None);
         assert_eq!(below_rated(&[]), None);
         assert_eq!(below_rated(&[17, 2, 0]), None);
-        // The text names both speeds.
-        let text = ram_text(Some((4800, 6000))).unwrap();
-        assert!(text.contains("4800 MT/s") && text.contains("6000 MT/s"), "{text}");
-        assert_eq!(ram_text(None), None);
+
     }
 }

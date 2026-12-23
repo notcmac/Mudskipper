@@ -37,6 +37,15 @@ mod pad_cursor;
 // 2026-12-18: independent F1 mouse speeds and opt-in sprint timing.
 // Based on vodka 0.7.7 (6a4f304, GPL-3.0-or-later) with our live store.
 mod tuning;
+
+// 2026-12-22, ported from larp-more-better v0.8.1 (GPL-3.0): bindings.ini under
+// controls.ini (`CMAC_BINDINGS_INI`), the live re-read (`CMAC_CONTROLS_WATCH`)
+// the Shift sprint toggle (`shift_sprint_toggle`) and the half-trigger key
+// (`partial_trigger`), all off by default.
+mod bindings_ini;
+mod partial_trigger;
+mod sprint_toggle;
+mod watch;
 pub(crate) use tuning::direct_aim_base;
 
 #[cfg(windows)]
@@ -106,6 +115,19 @@ pub(crate) fn raw_thread_wanted() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// The raw input thread's outcome for the black box (event 661: state, priority code, µs to its
+/// answer, the failure's words); `None` before the mouse was registered (lane inputa, 2026-12-22).
+pub(crate) fn raw_thread_report() -> Option<(u64, u64, u64, Option<String>)> {
+    #[cfg(windows)]
+    {
+        raw_thread::report()
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -765,6 +787,9 @@ struct Bindings {
     /// Held: walk (the left stick shortened to `walk_scale`). None unless
     /// `walk` in controls.ini or `CMAC_WALK_KEY` names keys.
     walk_vks: Vec<u8>,
+    /// Held: the triggers go down only to `partial_trigger_level` (`partial_trigger`,
+    /// ported from larp-more-better v0.8.1). None by default.
+    partial_trigger_vks: Vec<u8>,
     /// Held while driving (`keyboard_driving`): sounds the horn (presses LS). None by default.
     horn_vks: Vec<u8>,
     /// Held while driving: radio / vehicle menu (presses D-pad Left). None by default.
@@ -1196,6 +1221,8 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         right_stick_left: key_for("right_stick_left", b'J'),
         right_stick_right: key_for("right_stick_right", b'L'),
         walk_vks: walk_keys(custom),
+        partial_trigger_vks: configured_keys(custom, ["partial_trigger", "half_trigger", "halftrigger"])
+            .unwrap_or_default(),
         horn_vks: optional_keys("horn"),
         radio_vks: optional_keys("radio_wheel"),
         headlights_vks: optional_keys("headlights"),
@@ -1309,6 +1336,8 @@ fn sync_atomics(s: &LiveStore) {
     // F1 applies these fields after a load, a rebind or a reset. Use the
     // same defaults on every path including existing overrides (2026-12-18).
     tuning::sync(&s.entries);
+    sprint_toggle::sync(&s.entries);
+    partial_trigger::sync(&s.entries);
     SENS_BITS.store(s.sens.to_bits(), Ordering::Relaxed);
     INVERT_Y.store(s.invert_y, Ordering::Relaxed);
     WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
@@ -1325,6 +1354,52 @@ fn sync_atomics(s: &LiveStore) {
 fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(explicit) = cmac_core::config::env_path("CMAC_CONTROLS_INI") {
+            candidates.push(explicit);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(root) = exe.parent().and_then(|p| p.parent()) {
+                candidates.push(root.join("controls.ini"));
+                candidates.push(root.join("data").join("7952987A").join("controls.ini"));
+            }
+            if let Some(bin) = exe.parent() {
+                candidates.push(bin.join("controls.ini"));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("controls.ini"));
+        }
+        let settings = crate::runtime::title().settings_file();
+        let candidates = controls_candidates(candidates, &settings);
+        let (found, tried) = first_controls(&candidates);
+        if found.is_none() {
+            tracing::warn!(
+                searched = %tried.join("; "),
+                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Cmac folder (next to options.ini), or set CMAC_CONTROLS_INI to its full path"
+            );
+        }
+        // `CMAC_BINDINGS_INI` (off by default): the other format's file under it.
+        let bindings = bindings_ini::find(&settings);
+        let live = live_from(found, bindings.as_ref(), READ_START);
+        sync_atomics(&live);
+        // `CMAC_CONTROLS_WATCH` (off by default): read again on a change.
+        watch::start(&live.path, bindings.as_ref().map(|(p, _)| p.as_path()));
+        Mutex::new(live)
+    })
+}
+
+/// Event 668's `source`: the start.
+const READ_START: u64 = 0;
+/// Event 668's `source`: the file watch.
+const READ_WATCH: u64 = 1;
+/// Event 668's `source`: a profile choice (F1).
+const READ_PROFILE: u64 = 2;
+
+/// The live store from `controls.ini`'s text (`found`, none: the defaults)
+/// with `bindings.ini`'s under it; event 668 (and 669 for `bindings.ini`).
+fn live_from(found: Option<(PathBuf, String)>, bindings: Option<&(PathBuf, String)>, source: u64) -> LiveStore {
+    {
         let mut sens = std::env::var("CMAC_MOUSE_SENS")
             .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
             .ok()
@@ -1343,38 +1418,34 @@ fn store() -> &'static Mutex<LiveStore> {
         let mut custom: HashMap<String, String> = HashMap::new();
         let mut raw_text = String::new();
         let mut loaded_path: Option<PathBuf> = None;
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(explicit) = cmac_core::config::env_path("CMAC_CONTROLS_INI") {
-            candidates.push(explicit);
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(root) = exe.parent().and_then(|p| p.parent()) {
-                candidates.push(root.join("controls.ini"));
-                candidates.push(root.join("data").join("7952987A").join("controls.ini"));
-            }
-            if let Some(bin) = exe.parent() {
-                candidates.push(bin.join("controls.ini"));
-            }
-        }
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("controls.ini"));
-        }
-        let candidates = controls_candidates(candidates, &crate::runtime::title().settings_file());
-        let (found, tried) = first_controls(&candidates);
         if let Some((path, text)) = found {
             custom = parse_ini_text(&text);
             raw_text = text;
             tracing::info!(
                 path = %path.display(),
                 entries = custom.len(),
+                source,
                 "loaded custom controls.ini"
             );
             loaded_path = Some(path);
         }
-        if loaded_path.is_none() {
-            tracing::warn!(
-                searched = %tried.join("; "),
-                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Cmac folder (next to options.ini), or set CMAC_CONTROLS_INI to its full path"
+        if let Some((bpath, btext)) = bindings {
+            // Ported from larp-more-better v0.8.1 (GPL-3.0): bindings.ini under controls.ini.
+            let (base, stats) = bindings_ini::parse(btext);
+            custom = bindings_ini::merge(&base, &custom);
+            tracing::info!(
+                path = %bpath.display(),
+                lines = stats.lines,
+                binds = stats.binds,
+                skipped = stats.skipped,
+                format = stats.format,
+                "bindings.ini merged under controls.ini (CMAC_BINDINGS_INI)"
+            );
+            mudskipper_blackbox::event_note(
+                mudskipper_blackbox::EventKind::ControlsImported,
+                mudskipper_blackbox::StrId::NONE,
+                [stats.lines.into(), stats.binds.into(), stats.skipped.into(), stats.format.into()],
+                &format!("{} -> merged in memory", bpath.display()),
             );
         }
 
@@ -1508,9 +1579,48 @@ fn store() -> &'static Mutex<LiveStore> {
             enabled,
             profile,
         };
-        sync_atomics(&live);
-        Mutex::new(live)
-    })
+        note_read(&live, source);
+        live
+    }
+}
+
+/// Black box event 668 `controls_reloaded` for a read of the files.
+fn note_read(live: &LiveStore, source: u64) {
+    let b = &live.bindings;
+    let moves = [&b.move_up, &b.move_down, &b.move_left, &b.move_right]
+        .iter()
+        .map(|v| v.len())
+        .sum::<usize>();
+    // Every key bound, and the on-foot ones (buttons and move keys).
+    let foot = (b.buttons.len() + moves) as u64;
+    let all = foot + (b.walk_vks.len() + b.horn_vks.len() + b.radio_vks.len() + b.headlights_vks.len()) as u64;
+    let profile = match live.profile {
+        Profile::Modern => 0,
+        Profile::Classic => 1,
+        Profile::Custom => 3,
+    };
+    mudskipper_blackbox::event_note(
+        mudskipper_blackbox::EventKind::ControlsReloaded,
+        mudskipper_blackbox::StrId::NONE,
+        [mudskipper_blackbox::payload::pack_u32x2(all, foot), 0, profile, source],
+        &live.path.display().to_string(),
+    );
+}
+
+/// The watcher's read (`watch`): the store made again from the files'
+/// texts, its path kept (F1 keeps saving where it did).
+fn reload(path: PathBuf, text: String, bindings: Option<&(PathBuf, String)>) {
+    let mut next = live_from(Some((path, text)), bindings, READ_WATCH);
+    let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    next.loaded_from_disk = true;
+    next.path = guard.path.clone();
+    *guard = next;
+    sync_atomics(&guard);
+    tracing::info!(
+        binds = guard.bindings.buttons.len(),
+        profile = guard.profile.as_str(),
+        "reloaded keyboard bindings from disk (CMAC_CONTROLS_WATCH)"
+    );
 }
 
 /// Returns the active bindings snapshot (cached per thread via `CONFIG_REV` so
@@ -1550,6 +1660,7 @@ fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
         (guard.path.clone(), guard.raw_text.clone(), guard.loaded_from_disk)
     };
     save_atomic(&path, &text, loaded || *saved).map_err(|e| e.to_string())?;
+    watch::note_own_write(&path);
     *saved = true;
     Ok(path)
 }
@@ -2197,10 +2308,12 @@ pub(crate) fn profile() -> Profile {
 
 /// Switches to profile `p` and saves `controls.ini`.
 pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
+    let saved = mutate_and_save(|s| {
         apply_profile_to(&mut s.raw_text, &mut s.entries, p);
         s.profile = p;
-    })
+    });
+    note_read(&store().lock().unwrap_or_else(|e| e.into_inner()), READ_PROFILE);
+    saved
 }
 
 fn default_vehicle_auto_center() -> AutoCenterMode {
@@ -3710,6 +3823,26 @@ fn is_move_vk(cfg: &Bindings, vk: u8) -> bool {
     [&cfg.move_up, &cfg.move_down, &cfg.move_left, &cfg.move_right].iter().any(|v| v.contains(&vk))
 }
 
+/// With mixed input (`CMAC_MIXED_INPUT`), whether held key `vk` makes the keyboard the device used
+/// last: a move key while held, another bound key only at its fresh press, so a held key that is
+/// not a move key (push to talk) never flips the prompts back while the pad is used. Ported from
+/// larp-more-better v0.8.1 (GPL-3.0) `triggers_kbm_switch` (its #66); lane inputa, 2026-12-22.
+pub(super) fn triggers_kbm_switch(vk: u8, newly_pressed: bool) -> bool {
+    let cfg = load_config();
+    triggers_kbm_switch_in(&cfg, vk, newly_pressed)
+}
+
+fn triggers_kbm_switch_in(cfg: &Bindings, vk: u8, newly_pressed: bool) -> bool {
+    if is_move_vk(cfg, vk) {
+        return true;
+    }
+    newly_pressed
+        && (cfg.buttons.iter().any(|&(bound, _)| bound == vk)
+            || cfg.focus_vks.contains(&vk)
+            || [cfg.left_trigger_vk, cfg.right_trigger_vk, cfg.handbrake_vk].contains(&vk)
+            || [&cfg.walk_vks, &cfg.horn_vks, &cfg.radio_vks, &cfg.headlights_vks].iter().any(|vks| vks.contains(&vk)))
+}
+
 /// Whether `vk` names a mouse button (Mouse1..Mouse5), not a keyboard key.
 fn is_mouse_vk(vk: u8) -> bool {
     matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
@@ -4266,6 +4399,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     MAP_OPEN_HINT.store(map_open, Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
+    // The title's menus and pause for the direct camera's give-way, and the black box's mouse
+    // events (lane inputa, 2026-12-22).
+    crate::mousehook::poll_yield();
 
     let mb = polled_mouse_buttons(captured);
 
@@ -4276,7 +4412,13 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     } else {
         crate::vehicle::Seat::None
     };
-    let driving = crate::vehicle::keyboard_driving() && seat == crate::vehicle::Seat::Driver;
+    // With `CMAC_MOUSE_PORT=1` the driving keys give way to the title's pause, menus and shop (the
+    // handbrake, lean and pedals keep their on-foot binds there), as larp-more-better v0.8.1 does
+    // (its `SeatContext::ui_or_wheel`, #114: refuelling and in-car menus). The weapon wheel keeps
+    // this engine's own handling below.
+    let driving = crate::vehicle::keyboard_driving()
+        && seat == crate::vehicle::Seat::Driver
+        && !(crate::mousehook::port_on() && crate::mousehook::title_ui_open());
     let flying = cfg.flight.any() && seat == crate::vehicle::Seat::AircraftPilot;
     let flight_mouse = flying && captured && !map_open && FLIGHT_MOUSE.load(Ordering::Relaxed);
 
@@ -4383,6 +4525,24 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Optional on-foot sprint only. Never route a shortcut into a vehicle,
     // aircraft, map, radial menu or a paused title (2026-12-18).
     cfg.sprint.apply(&cfg, keys, mb, left_x != 0.0 || left_y != 0.0, &mut buttons);
+    // The Shift sprint toggle (`shift_sprint_toggle`, off by default; ported
+    // from larp-more-better v0.8.1, GPL-3.0): a Shift tap latches L3 on foot.
+    let toggle_on_foot = sprint_toggle::enabled()
+        && !driving
+        && !flying
+        && !map_open
+        && !wheel_open
+        && crate::mousehook::pad_gameplay()
+        && crate::vehicle::seat() == crate::vehicle::Seat::None;
+    if sprint_toggle::poll(key_held(keys, 0x10), left_x != 0.0 || left_y != 0.0, toggle_on_foot) {
+        buttons |= LEFT_STICK;
+    }
+    // The half-trigger key (`partial_trigger`, unbound by default; ported from
+    // larp-more-better v0.8.1, GPL-3.0): held, the triggers stop at the level.
+    if !cfg.partial_trigger_vks.is_empty() {
+        let held = any_bound_vk_held(keys, mb, &cfg.partial_trigger_vks);
+        partial_trigger::apply(held, &mut buttons, &mut left_trigger, &mut right_trigger);
+    }
 
     // The world map's clicks (`crate::mapmouse`): short presses of A, B, X,
     // LB, RB and the triggers.
@@ -4609,6 +4769,22 @@ mod tests {
             virtual_key: vk,
             ..Default::default()
         }
+    }
+
+    /// Mixed input (lane inputa, 2026-12-22, from larp-more-better v0.8.1's #66 test): a move key
+    /// switches while held, a bound key only at its press, an unbound key never.
+    #[test]
+    fn mixed_input_switches_to_the_keyboard_on_move_keys_and_fresh_bound_presses_only() {
+        let cfg = build_bindings(&HashMap::new());
+        let w = cfg.move_up[0];
+        assert!(triggers_kbm_switch_in(&cfg, w, true));
+        assert!(triggers_kbm_switch_in(&cfg, w, false), "a held move key switches back");
+        let bound = cfg.buttons[0].0;
+        assert!(!is_move_vk(&cfg, bound));
+        assert!(triggers_kbm_switch_in(&cfg, bound, true));
+        assert!(!triggers_kbm_switch_in(&cfg, bound, false), "a held bound key does not flap the source");
+        let unbound = (0x70..=0x87u8).find(|vk| !cfg.buttons.iter().any(|&(b, _)| b == *vk)).expect("an unbound F key");
+        assert!(!triggers_kbm_switch_in(&cfg, unbound, true));
     }
 
     #[test]
@@ -5513,6 +5689,7 @@ mod tests {
             right_stick_left: vec![b'J'],
             right_stick_right: vec![b'L'],
             walk_vks: Vec::new(),
+            partial_trigger_vks: Vec::new(),
             horn_vks: Vec::new(),
             radio_vks: Vec::new(),
             headlights_vks: Vec::new(),

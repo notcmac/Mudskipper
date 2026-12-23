@@ -300,7 +300,9 @@ pub(crate) fn draws_by_pipeline() -> bool {
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if times() { 4095 } else if sparse() { 1023 } else { 255 }
+    // (By pass 1023 since 2026-12-23: with 255 a drive left 200 marks a frame out, whose work
+    // went to their list's last group.)
+    if times() { 4095 } else if sparse() || pass::on() { 1023 } else { 255 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -1068,6 +1070,8 @@ struct Sum {
 struct QueueSums {
     marks: std::collections::HashMap<String, Sum>,
     phases: std::collections::HashMap<&'static str, Sum>,
+    /// By the black box's passes and parts (`crate::blackbox::cardpass`).
+    bb: crate::blackbox::cardpass::Ticks,
 }
 
 /// [`QueueSums`] per host queue.
@@ -1100,6 +1104,7 @@ fn accumulate_phase_spans(
 fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut guard = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let entry = guard.get_or_insert_with(Default::default);
+    let bb_on = mudskipper_blackbox::running();
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
         let s = match entry.marks.get_mut(mark.name.as_ref()) {
@@ -1109,6 +1114,10 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.stretches += 1;
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
+        // (The black box's passes and parts, while it records; 2026-12-22.)
+        if bb_on {
+            entry.bb.add(mark.scope, mark.name.as_ref(), ticks);
+        }
     }
     accumulate_phase_spans(&mut entry.phases, marks, t);
 }
@@ -1276,13 +1285,14 @@ pub(crate) fn report() {
     let mut stood: Vec<String> = Vec::new();
     let mut phases_all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut classes = [ClassSum::default(); CLASSES.len()];
+    let mut bb_window = crate::blackbox::cardpass::Window::default();
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
             .map(|(_, hz)| hz)
             .filter(|&hz| hz != 0);
         let gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000));
-        let Some(QueueSums { marks: sums, phases: phase_sums }) = take_sums(queue) else {
+        let Some(QueueSums { marks: sums, phases: phase_sums, bb: bb_ticks }) = take_sums(queue) else {
             continue;
         };
         let Some(hz) = hz else {
@@ -1290,6 +1300,13 @@ pub(crate) fn report() {
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
+        // (The black box's window: this queue's passes, parts, timed and
+        // between-lists time; 2026-12-22.)
+        if mudskipper_blackbox::running() {
+            let timed: u64 = sums.values().map(|s| s.ticks).sum();
+            let kinds = sums.iter().filter(|(_, s)| s.ticks > 0).map(|(n, _)| n.as_str());
+            bb_window.add(&bb_ticks, hz, frames, timed, gaps.all.ticks, kinds);
+        }
         let tag = ["", " (compute queue)"][queue];
         phases_all.extend(
             phase_sums
@@ -1360,6 +1377,9 @@ pub(crate) fn report() {
                 gap(s, format!("{BETWEEN}: a list the queue had and not begun, after {name}"));
             }
         }
+    }
+    if bb_window.frames > 0 {
+        crate::blackbox::note_card(bb_window);
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line

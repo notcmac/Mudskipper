@@ -1,14 +1,13 @@
 //! The output sizes the launcher offers ([`OUTPUTS`]): their shapes, what a
 //! size asks of the card, and where black bars stand on this screen
 //! (vodka v0.9.0's grouped sizes, skuza-oss/vodka, GPL-3.0-or-later;
-//! 2026-12-22). The first four places are as they were before; the rest
-//! play on cmac only (`nvidia/cmac` `output_budget.rs`), and Mudskipper's
-//! engine is given the game's own size inside them.
+//! 2026-12-22). The first four places are as they were before; the rest are
+//! the engine's (`nvidia/cmac` `output_budget.rs`).
 
 use super::choices::OUTPUTS;
 
-/// The places every engine takes: the game's own, 1080p, 1440p and 4K.
-pub(super) const EVERY_ENGINE: usize = 4;
+/// The places the game itself has: its own, 1080p, 1440p and 4K.
+pub(super) const GAMES_OWN: usize = 4;
 
 /// The shapes the sizes are grouped by, each with its sides.
 pub(super) const SHAPES: [(&str, u32, u32); 6] =
@@ -24,7 +23,7 @@ pub(super) fn size(output: usize) -> Option<(u32, u32)> {
 pub(super) fn name(output: usize) -> String {
     match size(output) {
         None | Some((3840, 2160)) => "4K".to_owned(),
-        Some((_, h)) if output < EVERY_ENGINE => format!("{h}p"),
+        Some((_, h)) if output < GAMES_OWN => format!("{h}p"),
         Some((w, h)) => format!("{w} \u{d7} {h}"),
     }
 }
@@ -46,30 +45,21 @@ pub(super) fn a_step_down(output: usize) -> usize {
     match output {
         // (The game's own output is 4K: one down from it is 1440p.)
         0 => 2,
-        1..EVERY_ENGINE => (output - 1).max(1),
+        1..GAMES_OWN => (output - 1).max(1),
         _ => {
             let now = lines(output);
             let shape = size(output).and_then(|(w, h)| shape_of(w, h));
             let smaller = |at: &usize| lines(*at) < now && lines(*at) >= 1080;
-            (EVERY_ENGINE..OUTPUTS.len())
+            (GAMES_OWN..OUTPUTS.len())
                 .filter(smaller)
                 .filter(|&at| size(at).and_then(|(w, h)| shape_of(w, h)) == shape)
                 .max_by_key(|&at| lines(at))
-                .or_else(|| (1..EVERY_ENGINE).filter(smaller).max_by_key(|&at| lines(at)))
+                .or_else(|| (1..GAMES_OWN).filter(smaller).max_by_key(|&at| lines(at)))
                 .unwrap_or(output)
         }
     }
 }
 
-/// `output` where Mudskipper's engine plays: a size it does not take is the
-/// largest of the game's own inside it.
-pub(super) fn for_every_engine(output: usize) -> usize {
-    if output < EVERY_ENGINE {
-        return output;
-    }
-    let Some((w, h)) = size(output) else { return 0 };
-    (1..EVERY_ENGINE).rev().find(|&at| size(at).is_some_and(|(x, y)| x <= w && y <= h)).unwrap_or(1)
-}
 
 /// The shape of a size, a place in [`SHAPES`]: within 3 % (rounded and wide
 /// screens count); the widest for anything wider than 21:9 that is none.
@@ -134,7 +124,7 @@ mod tests {
 
     #[test]
     fn the_first_four_places_are_as_they_were() {
-        assert_eq!(OUTPUTS[..EVERY_ENGINE].iter().map(|o| o.0).collect::<Vec<_>>(), ["", "1920x1080", "2560x1440", "3840x2160"]);
+        assert_eq!(OUTPUTS[..GAMES_OWN].iter().map(|o| o.0).collect::<Vec<_>>(), ["", "1920x1080", "2560x1440", "3840x2160"]);
         assert_eq!(OUTPUTS.len(), 26);
         for (n, (key, name)) in OUTPUTS.iter().enumerate().skip(1) {
             assert_eq!(name.replace(" \u{d7} ", "x"), *key);
@@ -145,11 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_size_only_cmac_plays_has_the_games_own_inside_it() {
-        assert_eq!(for_every_engine(at("2560x1600")), 2);
-        assert_eq!(for_every_engine(at("5120x2160")), 3);
-        assert_eq!(for_every_engine(at("1280x720")), 1);
-        assert_eq!((0..EVERY_ENGINE).map(for_every_engine).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    fn a_step_down_keeps_the_shape() {
         assert_eq!(a_step_down(at("3840x2400")), at("2880x1800"));
         assert_eq!(a_step_down(at("5120x1440")), at("3840x1200"));
     }

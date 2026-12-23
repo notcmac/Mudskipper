@@ -80,8 +80,6 @@ const VC: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
 pub(super) enum Id {
     /// Cmac's engine: `cmac.exe` and its replacement shaders.
     Cmac,
-    /// Mudskipper's own engine: this program.
-    Mudskipper,
     /// Microsoft's Direct3D 12 Agility SDK runtime (`D3D12Core.dll`).
     Agility,
     /// NVIDIA's DLSS model.
@@ -98,8 +96,6 @@ pub(super) enum Id {
     AntiLag,
     /// Microsoft's Visual C++ runtime, in Windows.
     VcRuntime,
-    /// Host ray tracing's replacement shaders on an AMD card (2026-12-14).
-    RtShaders,
 }
 
 impl Id {
@@ -109,7 +105,6 @@ impl Id {
     pub(super) fn name(self) -> &'static str {
         match self {
             Id::Cmac => t("launcher.runtimes.name.cmac"),
-            Id::Mudskipper => t("launcher.runtimes.name.mudskipper"),
             Id::Agility => "Direct3D 12 Agility SDK",
             Id::Dlss => "NVIDIA DLSS",
             Id::DlssFrameGen => "NVIDIA DLSS Frame Generation",
@@ -118,7 +113,6 @@ impl Id {
             Id::Reflex => "NVIDIA Reflex",
             Id::AntiLag => "AMD Anti-Lag 2",
             Id::VcRuntime => t("launcher.runtimes.name.vc"),
-            Id::RtShaders => t("launcher.runtimes.name.rt"),
         }
     }
 }
@@ -253,21 +247,14 @@ struct Found {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Facts {
     maker: Maker,
-    /// Cmac's engine is chosen for the next run (`cmac::chosen`).
-    cmac: bool,
     /// DLSS is chosen on an RTX card (`Choices::uses_dlss`).
     dlss_chosen: bool,
     /// The card runs DLSS frame generation (`cmac::runs_dlss_g`).
     card_runs_dlss_g: bool,
-    /// Cmac's engine, where chosen.
+    /// Cmac's engine.
     engine: Found,
-    /// The Agility SDK's runtime: cmac's beside it, or the one Mudskipper's
-    /// engine takes.
+    /// The Agility SDK's runtime beside cmac.
     agility: Found,
-    /// Mudskipper's engine asks for the Agility SDK's runtime
-    /// (`MUD_AGILITY`): `Some(true)` by itself, as on Windows 10, where the
-    /// game needs it; `Some(false)` by the switch set by hand.
-    agility_asked: Option<bool>,
     dlss: Found,
     dlss_g: Found,
     fsr: Found,
@@ -275,18 +262,14 @@ struct Facts {
     /// The card driver's library Reflex or Anti-Lag 2 is asked from.
     driver: Found,
     vc: Found,
-    /// Host ray tracing's replacement shaders (2026-12-14): packed in this
-    /// program, or a `shader-replace` folder beside it.
-    rt: Found,
 }
 
 /// The rows for what a look found: only what this card and engine use, the
 /// engine first.
 fn build(f: &Facts) -> Vec<Item> {
     let (rtx, amd) = (f.maker == Maker::NvidiaRtx, f.maker == Maker::Amd);
-    // Cmac plays where it is chosen and found; Mudskipper's engine plays
-    // otherwise, also in cmac's place (`launcher::one`).
-    let cmac_plays = f.cmac && f.engine.there;
+    // Cmac plays where it is found (one engine for every card since 2026-12-22).
+    let cmac_plays = f.engine.there;
     let row = |id: Id, found: &Found, need: Need, tag: &'static str, why: &'static str| {
         let state = match (found.inside, found.there, need) {
             (true, ..) => State::BuiltIn,
@@ -314,27 +297,9 @@ fn build(f: &Facts) -> Vec<Item> {
         }
     };
     let mut items = Vec::new();
-    if f.cmac {
-        items.push(row(Id::Cmac, &f.engine, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
-    } else {
-        let own = Found { inside: true, there: true, version: Some(env!("CARGO_PKG_VERSION").to_owned()), ..Found::default() };
-        items.push(row(Id::Mudskipper, &own, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
-    }
+    items.push(row(Id::Cmac, &f.engine, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
     if cmac_plays {
         items.push(row(Id::Agility, &f.agility, Need::Required, "launcher.runtimes.use.direct3d", "launcher.runtimes.why.agility"));
-    } else if let Some(by_itself) = f.agility_asked {
-        let need = if by_itself { Need::Required } else { Need::Recommended };
-        // A file of another release is there: said so in place of "missing".
-        // Else why it is wanted: Windows 10 needs it, or the switch asks.
-        let why = match (f.agility.missing.is_empty(), by_itself) {
-            (true, _) => "launcher.runtimes.why.agility_version",
-            (false, true) => "launcher.runtimes.why.agility",
-            (false, false) => "launcher.runtimes.why.agility_asked",
-        };
-        let mut item = row(Id::Agility, &f.agility, need, "launcher.runtimes.use.direct3d", why);
-        item.why.1 = format!("1.{}", crate::agility::SDK_VERSION);
-        item.add = item.state == State::Missing;
-        items.push(item);
     }
     if rtx {
         // FSR upscales and makes the frames where the files are not there
@@ -352,12 +317,6 @@ fn build(f: &Facts) -> Vec<Item> {
     // On an RTX card FSR stands behind DLSS; on every other it is the upscaler.
     let fsr_tag = if rtx { "launcher.runtimes.use.fsr_backup" } else { "launcher.runtimes.use.fsr" };
     items.push(row(Id::FidelityFx, &f.fsr, Need::Required, fsr_tag, "launcher.runtimes.why.fsr"));
-    // Host ray tracing's replacement shaders on an AMD card (2026-12-14): a
-    // row only where this exe carries none and no folder beside it has them
-    // (release 1.5.4 shipped so), as ray tracing then stays off on the card.
-    if amd && !cmac_plays && !f.rt.there {
-        items.push(row(Id::RtShaders, &f.rt, Need::Recommended, "launcher.runtimes.use.ray_tracing", "launcher.runtimes.why.rt"));
-    }
     if cmac_plays {
         items.push(row(Id::Sdl, &f.sdl, Need::Optional, "launcher.runtimes.use.controllers", "launcher.runtimes.why.sdl"));
     }
@@ -484,17 +443,6 @@ fn beside_cmac(engine: &Found, file: &'static str, under: &str) -> Found {
     found
 }
 
-/// The Agility SDK's runtime Mudskipper's engine takes next to the program
-/// (`crate::agility::source`): there where it is release `wanted`, as the
-/// engine checks it.
-fn agility_found(here: &Path, wanted: u32) -> Found {
-    let dll = crate::agility::source(here);
-    let dir = dll.parent().unwrap_or(here);
-    let mut found = in_folder(dir, &[CORE], 3);
-    found.there = crate::agility::version_of(&dll) == Some(wanted);
-    found
-}
-
 /// AMD's FidelityFX files as `launcher::fidelityfx` takes them: the folder
 /// `MUD_FIDELITYFX_DIR` names, a `fidelityfx` folder beside the program
 /// with the upscaler in it, else the ones packed in this program.
@@ -509,34 +457,13 @@ fn fsr_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>)
     Found { version: None, ..in_folder(&beside, &FSR, 3) }
 }
 
-/// Host ray tracing's replacement shaders as a run looks for them
-/// (`mudskipper_gpu::rt::replace::found_in`, 2026-12-14): a `shader-replace`
-/// folder beside the program holding a compiled one, else the ones packed
-/// in it (`carried`). (The build's own folder, the run's last place, is
-/// beside the program wherever it was built.)
-fn rt_found(here: &Path, carried: (bool, Option<PathBuf>)) -> Found {
-    let beside = here.join("shader-replace");
-    let compiled = std::fs::read_dir(&beside)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| e.file_name().to_string_lossy().ends_with(".dxil"));
-    if compiled {
-        return Found { there: true, folder: Some(beside), ..Found::default() };
-    }
-    if carried.0 {
-        return Found { inside: true, there: true, folder: carried.1, ..Found::default() };
-    }
-    Found { folder: Some(beside), ..Found::default() }
-}
-
 /// The DLSS folder a run reads (`cmac::dlss_folder`): `MUD_DLSS_DIR` typed
 /// in the launcher's own settings, else the environment's (the launcher
 /// points it at the files it carries: `launcher::provide_dlss`), else `dlss`
 /// beside the program.
 fn dlss_dir(c: &Choices) -> Option<PathBuf> {
     let typed = super::choices::extra(&c.extra).remove("MUD_DLSS_DIR").filter(|v| !v.trim().is_empty());
-    typed.map(PathBuf::from).or_else(mudskipper_hle::modules::dlss::folder)
+    typed.map(PathBuf::from).or_else(crate::launcher::pc::dlss::folder)
 }
 
 /// Windows' System32.
@@ -549,23 +476,11 @@ fn system32() -> PathBuf {
 fn gather(c: &Choices) -> Facts {
     let here = super::here();
     let home = super::home().unwrap_or_default();
-    // (An AMD card's own cmac, LarpCity's official AMD release, went with CMAC
-    // for AMD on 2026-12-11: an AMD card plays Mudskipper's engine alone.)
-    let [cmac_pack, dlss_pack, fsr_pack, rt_pack] = super::cmac::pack::carried(&home);
-    let cmac = super::cmac::chosen(c);
+    let [cmac_pack, dlss_pack, fsr_pack] = super::cmac::pack::carried(&home);
     let named = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let engine = if cmac { cmac_found(&here, named("MUD_CMAC_EXE").as_deref(), cmac_pack) } else { Found::default() };
-    let cmac_plays = cmac && engine.there;
-    let asked = crate::agility::asked();
-    let (agility, agility_asked) = if cmac_plays {
-        (beside_cmac(&engine, CORE, "D3D12"), None)
-    } else if asked {
-        // By the switch set to 1 by hand, or by itself (Windows 10).
-        let by_hand = std::env::var(crate::agility::SWITCH).is_ok_and(|v| v.trim() == "1");
-        (agility_found(&here, crate::agility::SDK_VERSION), Some(!by_hand))
-    } else {
-        (Found::default(), None)
-    };
+    let engine = cmac_found(&here, named("MUD_CMAC_EXE").as_deref(), cmac_pack);
+    let cmac_plays = engine.there;
+    let agility = if cmac_plays { beside_cmac(&engine, CORE, "D3D12") } else { Found::default() };
     let rtx = c.maker == Maker::NvidiaRtx;
     let dlss_in = |file: &'static str| {
         let Some(dir) = dlss_dir(c).filter(|_| rtx) else { return Found::default() };
@@ -574,7 +489,7 @@ fn gather(c: &Choices) -> Facts {
         found.inside = found.there && dlss_pack.0 && dlss_pack.1.as_deref() == Some(dir.as_path());
         found
     };
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.as_str());
+    let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.as_str());
     let sdl = if cmac_plays { beside_cmac(&engine, SDL, "") } else { Found::default() };
     let driver = match c.maker {
         Maker::NvidiaRtx => in_folder(&system32(), &["nvapi64.dll"], 3),
@@ -583,11 +498,9 @@ fn gather(c: &Choices) -> Facts {
     };
     Facts {
         maker: c.maker,
-        cmac,
         dlss_chosen: c.uses_dlss(),
         card_runs_dlss_g: rtx && card.is_none_or(super::cmac::runs_dlss_g),
         agility,
-        agility_asked,
         dlss: dlss_in(DLSS),
         dlss_g: dlss_in(DLSS_G),
         fsr: fsr_found(&here, named("MUD_FIDELITYFX_DIR").as_deref(), fsr_pack),
@@ -595,7 +508,6 @@ fn gather(c: &Choices) -> Facts {
         // (A driver's version says nothing of Reflex or Anti-Lag 2.)
         driver: Found { version: None, ..driver },
         vc: in_folder(&system32(), &VC, 2),
-        rt: rt_found(&here, rt_pack),
         engine,
     }
 }
@@ -621,7 +533,7 @@ impl List {
 }
 
 /// What a look depends on: another one is due when it changes.
-type Key = (Maker, bool, bool, String);
+type Key = (Maker, bool, String);
 
 struct Cache {
     list: List,
@@ -695,7 +607,7 @@ pub(super) fn look(window: HWND, c: &Choices, again: bool) {
     if !window.is_null() {
         WINDOW.store(window as usize, Ordering::Relaxed);
     }
-    let key: Key = (c.maker, super::cmac::chosen(c), c.uses_dlss(), c.extra.clone());
+    let key: Key = (c.maker, c.uses_dlss(), c.extra.clone());
     {
         let mut cache = cache();
         if !again && cache.key.as_ref() == Some(&key) {
@@ -751,36 +663,23 @@ pub(super) mod samples {
     pub(super) fn nvidia() -> Facts {
         Facts {
             maker: Maker::NvidiaRtx,
-            cmac: true,
             dlss_chosen: true,
             card_runs_dlss_g: true,
             engine: inside("1.3.0"),
             agility: inside("1.620.2"),
-            agility_asked: None,
             dlss: inside("310.9.16"),
             dlss_g: inside("310.9.16"),
             fsr: inside(FSR_RELEASE),
             sdl: inside("3.4.20"),
             driver: there("s"),
             vc: Found { version: Some("14.51".into()), ..there("s") },
-            rt: Found { inside: true, there: true, ..Found::default() },
         }
     }
 
-    /// An AMD card with Mudskipper's own engine.
+    /// An AMD card with cmac and everything in the exe (one engine for every
+    /// card since 2026-12-22).
     pub(super) fn amd() -> Facts {
-        Facts {
-            maker: Maker::Amd,
-            cmac: false,
-            dlss_chosen: false,
-            card_runs_dlss_g: false,
-            engine: Found::default(),
-            agility: Found::default(),
-            dlss: Found::default(),
-            dlss_g: Found::default(),
-            sdl: Found::default(),
-            ..nvidia()
-        }
+        Facts { maker: Maker::Amd, dlss_chosen: false, card_runs_dlss_g: false, dlss: Found::default(), dlss_g: Found::default(), ..nvidia() }
     }
 
     /// Cmac on any other card than NVIDIA's or AMD's, everything in the exe.
@@ -827,13 +726,10 @@ mod tests {
         assert_eq!(ids(&build(&nvidia())), [Cmac, Agility, Dlss, DlssFrameGen, FidelityFx, Sdl, Reflex, VcRuntime]);
         // An RTX 20 or 30 card has no DLSS frame generation.
         assert_eq!(ids(&build(&Facts { card_runs_dlss_g: false, ..nvidia() })), [Cmac, Agility, Dlss, FidelityFx, Sdl, Reflex, VcRuntime]);
-        assert_eq!(ids(&build(&amd())), [Mudskipper, FidelityFx, AntiLag, VcRuntime]);
-        // (CMAC on an AMD card's row went with CMAC for AMD, 2026-12-11.)
+        // An AMD card plays cmac too (one engine for both makers, 2026-12-22).
+        assert_eq!(ids(&build(&amd())), [Cmac, Agility, FidelityFx, Sdl, AntiLag, VcRuntime]);
         // Any other card plays cmac with FSR, and has no driver row.
         assert_eq!(ids(&build(&other_card())), [Cmac, Agility, FidelityFx, Sdl, VcRuntime]);
-        // Windows 10 with Mudskipper's engine: the Agility SDK's runtime too.
-        let ten = Facts { agility_asked: Some(true), agility: lacking("agility", &[CORE]), ..amd() };
-        assert_eq!(ids(&build(&ten)), [Mudskipper, Agility, FidelityFx, AntiLag, VcRuntime]);
     }
 
     #[test]
@@ -866,9 +762,8 @@ mod tests {
         // The C++ runtime and the engine are needed: red.
         let items = build(&Facts { vc: lacking("s", &["msvcp140.dll"]), ..amd() });
         assert_eq!(count(&items), Summary { known: true, problems: 1, recommended: 0 });
-        assert_eq!((items[3].level(), items[3].add, &items[3].place), (Level::Problem, false, &Place::Windows));
-        // Cmac chosen and not found: Mudskipper's engine plays in its place,
-        // so cmac's own files have no rows.
+        assert_eq!((items[5].level(), items[5].add, &items[5].place), (Level::Problem, false, &Place::Windows));
+        // Cmac not found: the game cannot start, and cmac's own files have no rows.
         let items = build(&Facts { engine: lacking("cmac", &["cmac.exe"]), ..nvidia() });
         assert_eq!(ids(&items), [Id::Cmac, Id::Dlss, Id::DlssFrameGen, Id::FidelityFx, Id::Reflex, Id::VcRuntime]);
         assert_eq!(count(&items).problems, 1);
@@ -880,49 +775,9 @@ mod tests {
         assert_eq!(List { known: true, items, ..List::default() }.ready(), (6, 6));
     }
 
-    /// An AMD card whose exe carries no ray tracing shaders, with none
-    /// beside it (release 1.5.4): a row says so, amber, where they go
-    /// (2026-12-14). Carried or beside, there is no row.
     #[test]
-    fn an_amd_exe_without_ray_tracing_shaders_says_so() {
-        let here = tempfile::tempdir().unwrap();
-        let beside = here.path().join("shader-replace");
-        let f = Facts { rt: rt_found(here.path(), (false, None)), ..amd() };
-        let items = build(&f);
-        assert_eq!(ids(&items), [Id::Mudskipper, Id::FidelityFx, Id::RtShaders, Id::AntiLag, Id::VcRuntime]);
-        let rt = &items[2];
-        assert_eq!((rt.state, rt.level(), rt.add), (State::Missing, Level::Recommended, false));
-        assert_eq!(rt.place, Place::GoesIn(beside.clone()));
-        assert_eq!(rt.why.0, "launcher.runtimes.why.rt");
-        assert!(rt.detail().is_some());
-        assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 1 });
-        // Packed in the exe.
-        assert_eq!(rt_found(here.path(), (true, None)), Found { inside: true, there: true, ..Found::default() });
-        assert_eq!(ids(&build(&Facts { rt: rt_found(here.path(), (true, None)), ..amd() })), ids(&build(&amd())));
-        // A folder beside the exe with a compiled shader (the build's own).
-        touch(&beside.join("0123456789abcdef.compute.dxil"));
-        let found = rt_found(here.path(), (false, None));
-        assert_eq!((found.there, found.inside, found.folder.as_deref()), (true, false, Some(beside.as_path())));
-        assert!(!ids(&build(&Facts { rt: found, ..amd() })).contains(&Id::RtShaders));
-        // An NVIDIA card plays cmac, which traces with its own.
-        assert!(!ids(&build(&Facts { rt: Found::default(), ..nvidia() })).contains(&Id::RtShaders));
-    }
-
-    #[test]
-    fn windows_10_needs_the_agility_runtime_of_the_engines_release() {
-        let ten = Facts { agility_asked: Some(true), agility: lacking("agility", &[CORE]), ..amd() };
-        let item = build(&ten).remove(1);
-        assert_eq!((item.state, item.level(), item.add), (State::Missing, Level::Problem, true));
-        assert_eq!(item.why, ("launcher.runtimes.why.agility", "1.621".to_owned()));
-        // Another release's file is there: not "missing", the wrong one.
-        let other = Facts { agility: Found { there: false, version: Some("1.618.1".into()), ..there("agility") }, ..ten.clone() };
-        let item = build(&other).remove(1);
-        assert_eq!((item.state, item.why.0), (State::Missing, "launcher.runtimes.why.agility_version"));
-        // Asked by hand on Windows 11: the game plays without it.
-        let item = build(&Facts { agility_asked: Some(false), ..ten }).remove(1);
-        assert_eq!((item.level(), item.why.0), (Level::Recommended, "launcher.runtimes.why.agility_asked"));
-        // A driver's row names no file.
-        let item = build(&Facts { driver: lacking("s", &["amdxc64.dll"]), ..amd() }).remove(2);
+    fn a_drivers_row_names_no_file() {
+        let item = build(&Facts { driver: lacking("s", &["amdxc64.dll"]), ..amd() }).remove(4);
         assert_eq!((item.id, item.state, item.missing.is_empty()), (Id::AntiLag, State::Optional, true));
     }
 
@@ -1001,33 +856,18 @@ mod tests {
         assert_eq!((found.there, found.folder), (true, Some(named)));
     }
 
-    #[test]
-    fn the_agility_runtime_is_there_only_in_the_engines_release() {
-        let dir = tempfile::tempdir().unwrap();
-        let none = agility_found(dir.path(), 621);
-        assert_eq!((none.there, none.folder, none.missing), (false, Some(dir.path().join("agility")), vec![CORE]));
-        // A file that is no runtime of that release: there, and not taken.
-        touch(&dir.path().join("agility").join(CORE));
-        let other = agility_found(dir.path(), 621);
-        assert_eq!((other.there, other.missing.is_empty()), (false, true));
-        // The player's own in `D3D12\` goes before the `agility` folder's.
-        touch(&dir.path().join("D3D12").join(CORE));
-        assert_eq!(agility_found(dir.path(), 621).folder, Some(dir.path().join("D3D12")));
-    }
-
     /// Every text the list can show is in the English catalog (and so, by
     /// `mudskipper-core`'s test, in all nine).
     #[test]
     fn every_text_of_the_list_is_in_the_catalogs() {
         use mudskipper_core::i18n::english;
-        let lists = [build(&nvidia()), build(&amd()), build(&Facts { agility_asked: Some(true), agility: lacking("a", &[CORE]), ..amd() })];
+        let lists = [build(&nvidia()), build(&amd())];
         for item in lists.iter().flatten() {
             assert!(english(item.tag).is_some(), "{}", item.tag);
             assert!(english(item.why.0).is_some(), "{}", item.why.0);
         }
         for key in [
             "launcher.runtimes.name.cmac",
-            "launcher.runtimes.name.mudskipper",
             "launcher.runtimes.name.vc",
             "launcher.runtimes.state.ready",
             "launcher.runtimes.state.missing",
@@ -1040,7 +880,6 @@ mod tests {
             "launcher.runtimes.place.windows",
             "launcher.runtimes.detail.missing",
             "launcher.runtimes.why.agility_version",
-            "launcher.runtimes.why.agility_asked",
             "launcher.runtimes.why.dlss_fg",
             "launcher.runtimes.why.sdl",
             "launcher.runtimes.why.driver",
@@ -1071,7 +910,7 @@ mod tests {
     #[test]
     fn a_look_at_this_pc_lists_an_engine_and_the_runtime() {
         let items = build(&gather(&Choices::for_this_pc()));
-        assert!(matches!(items[0].id, Id::Cmac | Id::Mudskipper));
+        assert_eq!(items[0].id, Id::Cmac);
         assert_eq!(items.last().map(|i| i.id), Some(Id::VcRuntime));
         assert!(items.iter().any(|i| i.id == Id::FidelityFx && i.state != State::Missing));
     }

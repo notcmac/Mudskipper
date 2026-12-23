@@ -90,10 +90,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // 2026-12-18: F1 follows the available picture controls in
             // vodka v0.7.7 (commit 6a4f304, GPL-3.0-or-later).
             // Keep presentation separate from HUD, effects and maintenance.
-            // cmac's four rows of the third test build, first of all: each turns a whole group of
-            // new switches off (`cmac_hle::settings::groups`; 2026-12-22). Mudskipper has none of
-            // them: passed over there.
-            ("look.section.test_build", &["+new_speed_work", "+new_picture_work", "+new_streaming_work", "+newest_speed_work"]),
+
             (
                 "look.section.display",
                 &[
@@ -125,9 +122,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     // no such row: passed over there, and the rows after keep their order.
                     "+no_letterbox",
                     "*text",
-                    // cmac's menu animations row (the animated F1 painter, 2026-12-22).
-                    // Mudskipper has no such row: passed over there.
-                    "+menu_motion",
+
                     // Which edge cmac's menu pulls out from (2026-12-22). Mudskipper has no such row.
                     "+menu_side",
                     "language",
@@ -222,6 +217,10 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     // 2026-12-22). Mudskipper has no such rows: passed over there.
     (Tab::Engine, &[
         ("look.section.perf_pipelines", &["+pipeline_wait", "+shader_translator"]),
+        // Four rows that each turn a whole group of new switches off
+        // (`cmac_hle::settings::groups`; 2026-12-22). First on the Display page under the test
+        // build's name until 2026-12-23.
+        ("look.section.new_work", &["+new_speed_work", "+new_picture_work", "+new_streaming_work", "+newest_speed_work"]),
         ("look.section.experimental_work", &[
             "+thin_scheduler",
             "+thin_threads",
@@ -301,9 +300,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
 /// includes all writable fields in vodka v0.7.7, including the four whose
 /// effect cannot be verified. Their descriptions flag the missing readers.
 // (`+fg_backend` shown again on 2026-12-19, where Streamline is installed.)
-pub const HIDDEN: &[&str] = &[
-    "*style",
-];
+pub const HIDDEN: &[&str] = &[];
 // ------------------------------------------------ the Graphics page's simple view (2026-12-13)
 //
 // 2026-12-13, the user's request: the F1 menu's Graphics page shows by
