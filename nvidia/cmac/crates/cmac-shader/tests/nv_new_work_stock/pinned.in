@@ -1,0 +1,6 @@
+# nv_new_work_stock.rs: taken at the commit that brought the new-work marker in (plan §2.1).
+feature LocalWaveBody 89f237380a0621ed
+feature WideTiles 052bb403060c3349
+feature FullRes d788c00f2a3d8fda
+# Program lines (`program <hash> rules <..> translation <..>`) are taken with CMAC_CORPUS_DXBC_DIR
+# set and CMAC_KEY_BASELINE_PRINT=1 at this same commit: none were here when it was made.
