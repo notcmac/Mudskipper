@@ -70,6 +70,23 @@ pub fn library_learning(view: &View<'_>) -> Vec<Verdict> {
             w.key = "learning:library:full".into();
             out.push(w);
         }
+        // The drive's reserve, not the cap, stopped the store: a larger library would not help
+        // (review of waves 0-2: this read as "full" and advised raising the size).
+        if let Some(full) = minutes.iter().find(|e| LibraryMinute::of(e).drive_full) {
+            let mut w = Verdict::new(Severity::Warning, "the learning library's drive is nearly full".to_string());
+            w.what = "The store kept the drive's free-space reserve and stopped storing new results; the \
+                      library is under its cap."
+                .into();
+            w.cause = "little free space on the drive that holds the cache (or a drive without sparse files, \
+                       where dropped entries give no space back until a compaction)"
+                .into();
+            w.confidence = 0.8;
+            w.events.push(full.id);
+            w.frames = (u64::from(full.frame), u64::from(full.frame));
+            w.next.push("free space on that drive, or move the cache to a roomier NTFS drive".into());
+            w.key = "learning:library:drive_full".into();
+            out.push(w);
+        }
     }
     let upkeep: Vec<_> = view.events_of(EventKind::LibraryUpkeep).collect();
     if let Some(last) = upkeep.last() {
@@ -124,8 +141,20 @@ pub fn library_learning(view: &View<'_>) -> Vec<Verdict> {
             .filter(|(b, _)| r.what & b != 0)
             .map(|(_, n)| *n)
             .collect();
-        let mut v = Verdict::new(Severity::Info, format!("learning reset before this run: {}", what.join(" and ")));
-        v.what = format!("{} MiB removed by the player; this run learns from nothing.", r.mib);
+        // Its age says when: the engine reads the marker at the first start with the library on,
+        // which can be some runs after the reset (review of waves 0-2).
+        let when = match r.age_days {
+            0 => "less than a day".to_string(),
+            1 => "1 day".to_string(),
+            n => format!("{n} days"),
+        };
+        let mut v =
+            Verdict::new(Severity::Info, format!("learning reset {when} before this run: {}", what.join(" and ")));
+        v.what = format!(
+            "{} MiB removed by the player; the library learns again from nothing since then (read at the first start \
+             with the library on after the reset).",
+            r.mib
+        );
         v.cause = "the launcher's reset".into();
         v.confidence = 1.0;
         v.events.push(e.id);
@@ -201,5 +230,21 @@ mod tests {
         let v = run(&[rec(1, EventKind::LearningReset, r.event())]);
         assert_eq!(v.len(), 1);
         assert!(v[0].title.contains("the library and the tuning"), "{}", v[0].title);
+        assert!(v[0].title.contains("less than a day before this run"), "{}", v[0].title);
+        let old = LearningReset { what: RESET_LIBRARY, age_days: 12, by: 1, ..Default::default() };
+        let v = run(&[rec(1, EventKind::LearningReset, old.event())]);
+        assert!(v[0].title.starts_with("learning reset 12 days before this run"), "{}", v[0].title);
+    }
+
+    /// A full drive is not a full library: its own warning, and no advice to raise the size.
+    #[test]
+    fn a_full_drive_is_not_blamed_on_the_cap() {
+        let mut drive = LibraryMinute { library: true, drive_full: true, hits: 5, ..Default::default() };
+        let v = run(&[rec(1, EventKind::LibraryMinute, drive.event())]);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[1].key.ends_with(":drive_full") && v[1].severity == Severity::Warning);
+        assert!(v.iter().all(|v| !v.key.ends_with(":full") && v.next.iter().all(|n| !n.contains("raise"))));
+        drive.drive_full = false;
+        assert_eq!(run(&[rec(1, EventKind::LibraryMinute, drive.event())]).len(), 1, "neither: the line only");
     }
 }
