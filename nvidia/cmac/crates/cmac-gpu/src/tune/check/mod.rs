@@ -435,7 +435,10 @@ pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, 
 pub(crate) fn close() {
     disarm();
     CLOSING.store(true, Relaxed);
-    release_if_done();
+    if !release_if_done() {
+        // (Event 878 now too, as before the wait: the release may come after the run's last poll.)
+        cost_event();
+    }
 }
 
 /// A [`close`]d session is ending: [`open`] refuses until its objects went.
@@ -445,15 +448,15 @@ static OPEN_HALVES: AtomicU32 = AtomicU32::new(0);
 /// The submissions of checks given up as lost that the card has not finished yet.
 static LINGER: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
-/// Releases a closing session's card objects if nothing can use them any more.
-fn release_if_done() {
+/// Releases a closing session's card objects if nothing can use them any more (true: now).
+fn release_if_done() -> bool {
     // (Under the session's lock, so no first half starts between the checks and the release.)
     let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if !CLOSING.load(Relaxed) || OPEN_HALVES.load(Relaxed) != 0 {
-        return;
+        return false;
     }
     if !PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        return;
+        return false;
     }
     let mut linger = LINGER.lock().unwrap_or_else(|e| e.into_inner());
     // (A removed device runs nothing more: its `u64::MAX` lets the objects go.)
@@ -462,13 +465,14 @@ fn release_if_done() {
         done != u64::MAX && done < value
     });
     if !linger.is_empty() {
-        return;
+        return false;
     }
     drop(linger);
     *s = None;
     CLOSING.store(false, Relaxed);
     drop(s);
     cost_event();
+    true
 }
 
 /// The session's objects for a check's first half, with the check's seq and ring index: `f`
@@ -950,12 +954,12 @@ mod tests {
     fn a_close_waits_for_a_half_recorded_check() {
         OPEN_HALVES.fetch_add(1, Relaxed);
         CLOSING.store(true, Relaxed);
-        release_if_done();
+        assert!(!release_if_done());
         assert!(CLOSING.load(Relaxed), "released with a check half-recorded");
         assert!(with_session(|_, _| ()).is_none());
         // The second half comes (with no session in the tests: nothing to record on).
         assert!(finish_session(|_| ()).is_none());
-        release_if_done();
+        assert!(release_if_done());
         assert!(!CLOSING.load(Relaxed));
     }
 }
