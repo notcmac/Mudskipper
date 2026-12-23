@@ -5298,6 +5298,12 @@ impl State {
             let complete = rtvs.len() == self.target_handles.len();
             crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt, complete);
         }
+        // (`CMAC_RT_STATE_LOG`, a measurement: targets of the post and water phases.)
+        if crate::rtstate::on() {
+            for &t in self.targets.iter().chain((self.depth != 0).then_some(&self.depth)) {
+                crate::rtstate::target(t as This);
+            }
+        }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made. (State alone:
         // `crate::rec`.)
@@ -6123,6 +6129,10 @@ impl State {
             crate::cardzones::mark(list, selected.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
+        }
+        // (`CMAC_RT_STATE_LOG`, a measurement: the program behind the textures just noted.)
+        if crate::rtstate::on() {
+            crate::rtstate::bound(|| crate::cardzones::pipeline(p));
         }
         let l = &list.list;
         CAST_USE.with_borrow_mut(CastUse::clear);
@@ -7408,6 +7418,10 @@ impl State {
         }
         drop(dispatching);
         drop(timed);
+        // (`CMAC_CARD_TIMES`: the dispatch and its groups under its mark, 2026-12-23.)
+        crate::cardzones::work(list, || {
+            crate::cardzones::Work::Dispatch([x, y, z], p.stages.first().and_then(|s| s.translated().threads))
+        });
         let _timed = crate::thinhitch::part(crate::thinhitch::Part::After);
         slow::mark(slow::CALL);
         // 2026-12-17. Count one logical dispatch even if the group range was split.
@@ -8317,6 +8331,7 @@ impl State {
             // not a cast each draw (2026-12-12, round 8).
             // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList6) with everything set.
             unsafe { list.list.list7().DispatchMesh(x, 1, 1) };
+            crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
@@ -10135,6 +10150,7 @@ impl State {
                     .DrawInstanced(count, instances, from, first_instance)
             };
             drop(timed);
+            crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
             if hud.is_some() { scissors(list, &self.scissors); }
             if frontend.is_some() {
@@ -10453,6 +10469,7 @@ impl State {
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
             drop(timed);
+            crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
             if hud.is_some() {
                 scissors(list, &self.scissors);
@@ -10814,6 +10831,7 @@ impl State {
         };
         drop(dispatching);
         drop(timed);
+        crate::cardzones::work(list, || crate::cardzones::Work::Indirect(kind == DISPATCH));
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {

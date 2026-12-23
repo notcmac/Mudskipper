@@ -5497,6 +5497,10 @@ fn create() -> windows::core::Result<Host> {
         // before the passes are first read: logged here, with a warning where they were not.
         let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        // 2026-12-23. An AMD card of a known family before RDNA 4 (its device id,
+        // `crate::amdgen`): split joins default off (`CMAC_AMD_SPLIT_JOINS`; the compiler crash
+        // they avoid is RDNA 4's). Said with the vendor, before any translation is keyed.
+        cmac_shader::emit::set_host_amd_pre_rdna4(crate::amdgen::host_pre_rdna4(ids));
         // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
         // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
         crate::blackbox::wave32_retry_start(is_amd);
@@ -5538,6 +5542,7 @@ fn create() -> windows::core::Result<Host> {
                 coherent_views = cmac_shader::emit::coherent_views_enabled(),
                 heap_first_lane = cmac_shader::emit::heap_first_lane_enabled(),
                 split_joins = cmac_shader::emit::amd_split_joins_enabled(),
+                split_joins_why = cmac_shader::emit::amd_split_joins_resolved().1.name(),
                 heap_nonuniform = ?cmac_shader::emit::heap_nonuniform_programs()
                     .iter()
                     .map(|h| format!("{h:016x}"))
@@ -21449,6 +21454,7 @@ impl Meter {
         // (The black box's frame record, from the same clocks; 2026-12-22.)
         crate::blackbox::frame();
         crate::cardzones::frame();
+        crate::rtstate::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -21799,6 +21805,7 @@ impl Meter {
             // `CMAC_OPT_RECORD_PRIORITY=ab`'s line (larpcity/larp #3751, 2026-12-12).
             crate::list::record_priority_line();
             crate::cardzones::report();
+            crate::rtstate::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();

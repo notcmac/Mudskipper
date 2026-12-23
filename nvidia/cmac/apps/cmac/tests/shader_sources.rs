@@ -301,3 +301,185 @@ fn amd_builds_compile_the_shadow_queries_without_out_of_line_calls() {
     // A source without the attribute is its own copy (no AMD build).
     assert_eq!(shader_sources::inlined("void main() {}\n"), ("void main() {}\n".to_owned(), 0));
 }
+
+// 2026-12-23. The LDS-trimmed AMD builds (`build.rs`, `shader_sources::AMD_LDS_TRIM`): each source
+// reads and writes its groupshared array only through its `LDS<array>(i)` macro, and every index
+// it can take lies in the dwords the trimmed array keeps. The proof is read from the source: each
+// index is evaluated, through the `uint _n = ...;` lines that define it, for every lane value of
+// `_113` (the lane's index in the group), the one value the indices depend on.
+#[test]
+fn lds_trimmed_builds_keep_every_index_the_sources_touch() {
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    for (name, array, full, keep, first) in shader_sources::AMD_LDS_TRIM {
+        let text = std::fs::read_to_string(sources.join(format!("{name}.hlsl"))).unwrap();
+        let mac = format!("LDS{array}(");
+        // The two declarations and the two macros, and no other use of the array.
+        assert!(text.contains(&format!("#ifdef {}", shader_sources::LDS_TRIM_DEFINE)), "{name}");
+        assert!(text.contains(&format!("groupshared uint {array}s[{keep}];")), "{name}");
+        assert!(text.contains(&format!("#define LDS{array}(i) {array}s[(i) - {first}u]")), "{name}");
+        assert!(text.contains(&format!("groupshared uint {array}[{full}];")), "{name}");
+        assert!(text.contains(&format!("#define LDS{array}(i) {array}[i]")), "{name}");
+        let bare = text.match_indices(array).filter(|(at, _)| {
+            let before = text[..*at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let after = text[at + array.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            !before && !after
+        });
+        assert_eq!(bare.count(), 2, "{name}: {array} outside its declaration and macro");
+        // Every index, for every lane.
+        let defs = definitions(&text);
+        let mut args = 0;
+        for (at, _) in text.match_indices(&mac).filter(|(at, _)| !text[..*at].ends_with("#define ")) {
+            let arg = balanced(&text[at + mac.len()..]);
+            args += 1;
+            for lane in 0..1024u32 {
+                let i = eval(arg, &defs, lane, 0);
+                assert!((first..first + keep).contains(&i), "{name}: {mac}{arg}) = {i} for _113 = {lane}");
+            }
+        }
+        assert!(args > 0, "{name}");
+    }
+}
+
+/// The text up to the `)` that closes the one already opened.
+fn balanced(text: &str) -> &str {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return &text[..i],
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    panic!("unclosed: {}", &text[..text.len().min(80)]);
+}
+
+/// Each `uint _n = <expression>;` of the source, by name; a name defined twice is left out (it
+/// cannot be followed, so an index through it fails the test).
+fn definitions(text: &str) -> std::collections::HashMap<&str, Option<&str>> {
+    let mut defs = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("uint _") else { continue };
+        let Some((name, expr)) = rest.split_once(" = ") else { continue };
+        let Some(expr) = expr.strip_suffix(';') else { continue };
+        let name = &line.trim_start()[5..6 + name.len()];
+        defs.entry(name).and_modify(|d| *d = None).or_insert(Some(expr));
+    }
+    defs
+}
+
+/// `expr` (unsigned literals, `_n` names, `+ - * / % << >> & |`, parentheses) with `_113` as
+/// `lane`, the names through their [`definitions`]; anything else fails the test.
+fn eval(expr: &str, defs: &std::collections::HashMap<&str, Option<&str>>, lane: u32, depth: u32) -> u32 {
+    assert!(depth < 64, "too deep: {expr}");
+    let tokens = tokens(expr);
+    let mut at = 0;
+    let v = binary(&tokens, &mut at, 0, defs, lane, depth);
+    assert_eq!(at, tokens.len(), "not all read: {expr}");
+    v
+}
+
+fn tokens(expr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = expr.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i] as char;
+        if c.is_whitespace() {
+            i += 1;
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            let s = i;
+            while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push(expr[s..i].to_owned());
+        } else if expr[i..].starts_with("<<") || expr[i..].starts_with(">>") {
+            out.push(expr[i..i + 2].to_owned());
+            i += 2;
+        } else {
+            assert!("+-*/%&|()".contains(c), "unsupported {c:?} in {expr}");
+            out.push(c.to_string());
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Precedence climbing over C's levels: `* / %`, `+ -`, `<< >>`, `&`, `|`.
+fn binary(
+    t: &[String],
+    at: &mut usize,
+    min: u8,
+    defs: &std::collections::HashMap<&str, Option<&str>>,
+    lane: u32,
+    depth: u32,
+) -> u32 {
+    let level = |op: &str| match op {
+        "|" => Some(1),
+        "&" => Some(2),
+        "<<" | ">>" => Some(3),
+        "+" | "-" => Some(4),
+        "*" | "/" | "%" => Some(5),
+        _ => None,
+    };
+    let mut lhs = primary(t, at, defs, lane, depth);
+    while let Some(op) = t.get(*at).map(String::as_str) {
+        let Some(p) = level(op).filter(|p| *p >= min) else { break };
+        *at += 1;
+        let rhs = binary(t, at, p + 1, defs, lane, depth);
+        lhs = match op {
+            "|" => lhs | rhs,
+            "&" => lhs & rhs,
+            "<<" => lhs.wrapping_shl(rhs),
+            ">>" => lhs.wrapping_shr(rhs),
+            "+" => lhs.wrapping_add(rhs),
+            "-" => lhs.wrapping_sub(rhs),
+            "*" => lhs.wrapping_mul(rhs),
+            "/" => lhs / rhs,
+            _ => lhs % rhs,
+        };
+    }
+    lhs
+}
+
+fn primary(
+    t: &[String],
+    at: &mut usize,
+    defs: &std::collections::HashMap<&str, Option<&str>>,
+    lane: u32,
+    depth: u32,
+) -> u32 {
+    let tok = t.get(*at).unwrap_or_else(|| panic!("ends early: {t:?}")).clone();
+    *at += 1;
+    if tok == "(" {
+        let v = binary(t, at, 0, defs, lane, depth);
+        assert_eq!(t.get(*at).map(String::as_str), Some(")"), "{t:?}");
+        *at += 1;
+        return v;
+    }
+    if let Some(digits) = tok.strip_suffix('u').filter(|d| d.bytes().all(|b| b.is_ascii_digit())) {
+        return digits.parse().unwrap();
+    }
+    if tok == "_113" {
+        return lane;
+    }
+    match defs.get(tok.as_str()) {
+        Some(Some(expr)) => eval(expr, defs, lane, depth + 1),
+        Some(None) => panic!("{tok} is defined more than once"),
+        None => panic!("{tok} has no `uint {tok} = ...;` (or is not an index this test follows)"),
+    }
+}
+
+// 2026-12-23. The build wrote the trimmed builds, both heaps, other bytes than the packed ones.
+#[test]
+fn the_build_writes_the_lds_trimmed_builds_beside_the_packed_ones() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    for (name, ..) in shader_sources::AMD_LDS_TRIM {
+        for heap in ["", "heap-2097152"] {
+            let packed = std::fs::read(out.join("shadow-atlas-packed").join(heap).join(format!("{name}.dxil"))).unwrap();
+            let trim = std::fs::read(out.join(shader_sources::AMD_LDS_DIR).join(heap).join(format!("{name}.dxil"))).unwrap();
+            assert!(trim.starts_with(b"DXBC"), "{name} {heap}");
+            assert_ne!(trim, packed, "{name} {heap}");
+        }
+    }
+}

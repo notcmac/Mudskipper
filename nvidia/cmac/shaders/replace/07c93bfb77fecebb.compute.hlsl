@@ -29,6 +29,10 @@
 // shadowed pixel, 0xC0, is lit at 75%). The other replacements of the same atlas and its two translated
 // writers (e6ac855a4cddb16d and eb9a057a81d18c42, crates/cmac-shader/src/emit/by_hash/code.rs) take the
 // same layout: all of them together or none (crates/cmac-gpu/src/shader_replace.rs, `atlas`).
+// (2026-12-23: the LDS-trimmed AMD build, CMAC_LDS_TRIM, is a build of the layer's atlas layout only.)
+#if defined(CMAC_LDS_TRIM) && !defined(CMAC_SHADOW_ATLAS_PACKED)
+#define CMAC_SHADOW_ATLAS_PACKED 1
+#endif
 #include "view_heap_layout.hlsli"
 
 static uint _15973;
@@ -50,7 +54,17 @@ struct SPIRV_Cross_Input
     uint3 gl_WorkGroupID : SV_GroupID;
 };
 
+#ifdef CMAC_LDS_TRIM
+// 2026-12-23. The AMD build (amd-lds/, CMAC_AMD_LDS_TRIM, crates/cmac-gpu/src/shader_replace.rs): the program
+// touches dwords 1024 and 1154 only: every index is the literal 1024u or 1154u. The
+// array keeps just those dwords, each at its index - 1024: the same values in other LDS addresses, so
+// the results are bit for bit the same, and the group's LDS is 4092 bytes less (more groups per SIMD).
+groupshared uint _79s[132];
+#define LDS_79(i) _79s[(i) - 1024u]
+#else
 groupshared uint _79[1155];
+#define LDS_79(i) _79[i]
+#endif
 
 #include "trace_shadow_rays.hlsli"
 
@@ -68,10 +82,10 @@ float2 spvUnpackHalf2x16(uint value)
 void comp_main()
 {
     uint4 _92 = asuint(_71_m0[1u]);
-    _79[1154u] = 0u;
+    LDS_79(1154u) = 0u;
     GroupMemoryBarrierWithGroupSync();
     uint _107;
-    InterlockedAdd(_79[1154u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _107);
+    InterlockedAdd(LDS_79(1154u), (WaveGetLaneIndex() == 0u) ? 32u : 0u, _107);
     uint _108 = WaveReadLaneFirst(_107);
     uint _110 = (_108 + WaveGetLaneIndex()) % 8u;
     uint _113 = _108 + WaveGetLaneIndex();
@@ -4081,7 +4095,7 @@ void comp_main()
             bool _15143 = 4294967295u != _15104;
             uint _15144 = 256u + _15104;
             uint _15146 = _15143 ? _15144 : _14790;
-            _79[1024u] = _15146;
+            LDS_79(1024u) = _15146;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_274, _275)] = asfloat(_15146).xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_274, _275)] = asfloat(_15143 ? _15144 : _14767).xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_274, _275)] = asfloat(_235).xxxx;
@@ -4093,8 +4107,8 @@ void comp_main()
         precise float _15161 = 0.0039215688593685626983642578125f * _15157;
         precise float _15164 = 0.5f + _15158;
         uint _15166 = uint(_15164);
-        uint _15168 = 4294967040u + _79[1024u];
-        if (!((256u > _79[1024u]) || (_823 <= _15168)))
+        uint _15168 = 4294967040u + LDS_79(1024u);
+        if (!((256u > LDS_79(1024u)) || (_823 <= _15168)))
         {
             uint4 _15198 = asuint(table_cbv(asuint(asfloat(_54.Load<uint>((_126 >> 2u) * 4 + 0))), 5u));
             uint _15199 = _15198.x;

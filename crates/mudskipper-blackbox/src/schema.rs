@@ -4189,7 +4189,12 @@ event_kinds! {
     /// ray-walking replacements in use; `known` the same bits for the states
     /// read (a later port's reader not yet reached, or not in the build,
     /// leaves its bit 0); `shader_opt` the translator's effective
-    /// `CMAC_SHADER_OPT` passes (low 32 bits; bit 32: the switch was set);
+    /// `CMAC_SHADER_OPT` passes (low 32 bits; bit 32: the switch was set;
+    /// bit 33: split joins on, `CMAC_AMD_SPLIT_JOINS` as resolved; bits 34-36
+    /// why, [`crate::detect::submit_shape::split_joins_why`], 0 not read; bit
+    /// 37 the local shadow traces' LDS-trimmed builds taken,
+    /// `CMAC_AMD_LDS_TRIM` as resolved, bits 38-40 why,
+    /// [`crate::detect::submit_shape::amd_lds_trim_why`], 0 not read);
     /// `detail` `pack_u32x2(send as prepared's mode: 0 off, 1 report, 2
     /// live; the relay's priority: 0 MMCSS, 1 above normal, 2 unchanged)`.
     /// `aux` bit 0 an AMD card, bit 1 the card was lost (the last, from the
@@ -4242,6 +4247,33 @@ event_kinds! {
     /// for and no in-between picture shown, frame generation shows nothing
     /// of its own (the first run's bug: about 30 shown a second of 30).
     GdfgShown = 874, "gdfg_shown", ["generated", "kept", "let_go", "frames"];
+    /// Lane lightzones (the GPU crate's `cardzones::report`, 2026-12-23),
+    /// each card-times window (about 5 s) while `CMAC_CARD_TIMES` measures,
+    /// for each render phase of 1 ms a frame or more and any lighting phase:
+    /// its heaviest kinds of work (8 at most), `text` "<phase> | <kind>"
+    /// ([`crate::PHASE_PROGRAM_SEP`]; the kind a pipeline's programs by
+    /// hash, the layer's own work, or the time between lists inside the
+    /// phase), `aux` its rank in the phase (0 the heaviest), `us` µs a frame,
+    /// `stretches_x10` its stretches ×10 a frame, `calls_x10` its draws and
+    /// dispatches ×10 a frame, `frames` the window's frames.
+    PhaseProgram = 890, "phase_program", ["us", "stretches_x10", "calls_x10", "frames"];
+    /// Lane rtstate (the GPU crate's `rtstate::report`, 2026-12-23), with
+    /// `CMAC_RT_STATE_LOG` only, once a texture: a texture the post effects
+    /// or water render phases read (a title barrier entry to a shader-read
+    /// layout) or draw to. `text` its log line, `aux` bits (1 typeless, 2
+    /// its read entry widened on the host, 4 drawn to in the phase, 8 the
+    /// layer copies from it, 16 into it, 32 castable list not empty, 64 the
+    /// layer's shaders read it, 128 a read entry seen), `format` the host
+    /// DXGI format, `flags` the host resource flags, `layouts` the title's
+    /// read layout << 32 | the host's, `access` the same of the access
+    /// (both `u64::MAX` with no read entry).
+    RtStateTexture = 895, "rt_state_texture", ["format", "flags", "layouts", "access"];
+    /// Lane rtstate, each window (about 5 s) with `CMAC_RT_STATE_LOG`: title
+    /// texture entries to a shader-read layout the host was given another
+    /// layout or access for (the widening to GENERIC_READ with COPY_SOURCE),
+    /// ×10 a frame; of them on render-target or depth textures; of them in
+    /// the post effects and water phases; the window's frames.
+    RtStateWidened = 896, "rt_state_widened", ["widened_x10", "on_targets_x10", "in_post_water_x10", "frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

@@ -64,6 +64,19 @@ pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: b
     }
 }
 
+/// Whether the card is of a known AMD family before RDNA 4 (RX 5000, 6000, 7000 by device id),
+/// whose split joins default off (`cmac_shader::emit::amd_split_joins_for`): AMD's compiler crash
+/// on the widened form (larp-amd issue 348) is only known on RDNA 4. An RDNA 4 card and a card
+/// the table does not know (an integrated GPU, a newer family) keep them. 2026-12-23.
+pub(crate) fn pre_rdna4(generation: Option<AmdGen>) -> bool {
+    matches!(generation, Some(AmdGen::Rdna1 | AmdGen::Rdna2 | AmdGen::Rdna3))
+}
+
+/// [`pre_rdna4`] for an adapter's (vendor, device) ids: false for every card not AMD's (0x1002).
+pub(crate) fn host_pre_rdna4(ids: Option<(u32, u32)>) -> bool {
+    ids.is_some_and(|(vendor, device)| vendor == 0x1002 && pre_rdna4(generation(device)))
+}
+
 /// Whether the driver is older than those the RX 7000 and RX 9000 reports came with: such a
 /// card whose driver offers no byte offset views (every driver of 2026-11 offers them on these
 /// cards; the 26.3.1 of larp-amd issue 80 does not).
@@ -117,6 +130,35 @@ mod tests {
         assert!(rdna2_workarounds(None, false));
         assert!(!rdna2_workarounds(None, true));
         assert!(rdna2_workarounds(Some(AmdGen::Rdna1), false));
+    }
+
+    /// Split joins by card (2026-12-23): off on a known family before RDNA 4, on on RDNA 4 and on
+    /// an AMD card the table does not know; an NVIDIA host stays off, as before; the switch wins.
+    #[test]
+    fn split_joins_default_by_card() {
+        use cmac_shader::emit::{SplitJoinsWhy as W, amd_split_joins_for as decide};
+        let by = |vendor: u32, device: u32, asked: Option<bool>| decide(asked, vendor == 0x1002, host_pre_rdna4(Some((vendor, device))));
+        // RX 7900 XTX (RDNA 3), RX 6800 XT (RDNA 2), RX 5700 XT (RDNA 1): off.
+        for device in [0x744c, 0x73bf, 0x731f] {
+            assert_eq!(by(0x1002, device, None), (false, W::OlderFamily), "{device:#x}");
+        }
+        // RX 9070 XT, 9070 GRE / AI PRO R9700 (Navi 48), RX 9060 XT (Navi 44): on.
+        for device in [0x7550, 0x7551, 0x7590] {
+            assert_eq!(by(0x1002, device, None), (true, W::Rdna4OrUnknown), "{device:#x}");
+        }
+        // An AMD id the table does not know (an integrated GPU, a newer family): on.
+        for device in [0x15bf, 0x7600, 0x0000] {
+            assert_eq!(by(0x1002, device, None), (true, W::Rdna4OrUnknown), "{device:#x}");
+        }
+        // NVIDIA (an id that would read as RDNA 3 on AMD changes nothing): off, as before.
+        assert!(!host_pre_rdna4(Some((0x10de, 0x744c))));
+        assert!(!host_pre_rdna4(None));
+        assert_eq!(by(0x10de, 0x2684, None), (false, W::NotAmd));
+        assert_eq!(by(0x10de, 0x744c, None), (false, W::NotAmd));
+        // The switch both ways, on either card.
+        assert_eq!(by(0x1002, 0x744c, Some(true)), (true, W::Switch));
+        assert_eq!(by(0x1002, 0x7550, Some(false)), (false, W::Switch));
+        assert_eq!(by(0x10de, 0x2684, Some(true)), (true, W::Switch));
     }
 
     #[test]

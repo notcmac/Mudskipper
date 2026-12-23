@@ -5322,9 +5322,93 @@ pub fn amd_split_joins_enabled() -> bool {
     }
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| amd_split_joins_asked(std::env::var("CMAC_AMD_SPLIT_JOINS").ok().as_deref()));
+    // cmac-key:sibling-begin
+    // 2026-12-23 (ours): on an AMD host the default also follows the card's family, off on a
+    // known family before RDNA 4 ([`amd_split_joins_for`]). Only an AMD host runs this, so it
+    // lies between the `cmac-key:sibling` lines: an NVIDIA card's keys stay v2.2.0's.
+    if host_is_amd() {
+        return amd_split_joins_for(asked, true, HOST_AMD_PRE_RDNA4.load(std::sync::atomic::Ordering::Relaxed)).0;
+    }
+    // cmac-key:sibling-end
     asked.unwrap_or_else(host_is_amd)
 }
 
+// cmac-key:sibling-begin
+/// [`amd_split_joins_enabled`] and why, as the host now stands (for the log and the black box;
+/// a test's [`TEST_AMD_SPLIT_JOINS`] aside). 2026-12-23: on an AMD host of RDNA 4 or of a family
+/// the host's device-id table does not know, off on an AMD card of a known older family
+/// ([`amd_split_joins_for`]), and off on another host; the switch wins on every host.
+pub fn amd_split_joins_resolved() -> (bool, SplitJoinsWhy) {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| amd_split_joins_asked(std::env::var("CMAC_AMD_SPLIT_JOINS").ok().as_deref()));
+    amd_split_joins_for(asked, host_is_amd(), HOST_AMD_PRE_RDNA4.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Why [`amd_split_joins_enabled`] came out as it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitJoinsWhy {
+    /// Not an AMD host and no switch: off, as before (NVIDIA unchanged).
+    NotAmd,
+    /// `CMAC_AMD_SPLIT_JOINS` said `0` or `1`.
+    Switch,
+    /// An AMD card the host's table names RDNA 4 (RX 9000), or one it does not know: on.
+    Rdna4OrUnknown,
+    /// An AMD card of a known family before RDNA 4 (RX 5000, 6000, 7000 by device id): off.
+    OlderFamily,
+}
+
+impl SplitJoinsWhy {
+    /// The words for the log and the black box.
+    pub fn name(self) -> &'static str {
+        match self {
+            SplitJoinsWhy::NotAmd => "not AMD",
+            SplitJoinsWhy::Switch => "switch",
+            SplitJoinsWhy::Rdna4OrUnknown => "RDNA 4 or unknown AMD",
+            SplitJoinsWhy::OlderFamily => "known AMD family before RDNA 4",
+        }
+    }
+
+    /// Its code in the black box's submission shape (3 bits; 0 is "not read").
+    pub fn code(self) -> u8 {
+        match self {
+            SplitJoinsWhy::NotAmd => 1,
+            SplitJoinsWhy::Switch => 2,
+            SplitJoinsWhy::Rdna4OrUnknown => 3,
+            SplitJoinsWhy::OlderFamily => 4,
+        }
+    }
+}
+
+/// The split-joins decision (pure): the switch (`asked`) wins; else off on a host that is not
+/// AMD's (as before), off on an AMD card of a known family before RDNA 4 (`pre_rdna4`), and on
+/// on every other AMD card (RDNA 4, and any card the table does not know, so a newer one keeps
+/// the workaround).
+///
+/// 2026-12-23 (ours): the widened form is only known to crash AMD's compiler on RDNA 4
+/// (larp-amd issue 348: RX 9060 XT, 9070, 9070 XT). On an RX 7900 XTX (RDNA 3) a standing run
+/// with the workaround off gave 41.0 fps against 37.4 (lighting 8.4 ms against 11.1): the same
+/// translation an NVIDIA host gets.
+pub fn amd_split_joins_for(asked: Option<bool>, amd: bool, pre_rdna4: bool) -> (bool, SplitJoinsWhy) {
+    match asked {
+        Some(on) => (on, SplitJoinsWhy::Switch),
+        None if !amd => (false, SplitJoinsWhy::NotAmd),
+        None if pre_rdna4 => (false, SplitJoinsWhy::OlderFamily),
+        None => (true, SplitJoinsWhy::Rdna4OrUnknown),
+    }
+}
+
+/// Whether the host GPU is an AMD card of a known family before RDNA 4; see
+/// [`set_host_amd_pre_rdna4`].
+static HOST_AMD_PRE_RDNA4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator the host GPU is an AMD card the host's device-id table names RDNA 1, 2
+/// or 3 (`cmac-gpu`'s `amdgen`): [`amd_split_joins_enabled`] then defaults off. Said when the
+/// device is made, with [`set_host_amd`]; false (the default) leaves every other host as it was.
+pub fn set_host_amd_pre_rdna4(on: bool) {
+    HOST_AMD_PRE_RDNA4.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+// cmac-key:sibling-end
 /// What `CMAC_AMD_SPLIT_JOINS` asks for: `1` on, `0` off, anything else the host's default.
 pub(super) fn amd_split_joins_asked(value: Option<&str>) -> Option<bool> {
     match value.map(str::trim) {

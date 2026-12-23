@@ -175,6 +175,43 @@ pub(crate) fn note_card(w: cardpass::Window) {
     }
 }
 
+/// `crate::cardzones::report`'s window (about 5 s, with `CMAC_CARD_TIMES` only), for each
+/// heavy render phase (lighting always): its heaviest kinds of work as `phase_program`
+/// events (890), at most `cardzones::PHASE_ROWS_KEPT` a phase: `text` "<phase> | <kind>",
+/// `aux` its rank in the phase (0 the heaviest), µs a frame, stretches ×10 a frame, draws
+/// and dispatches ×10 a frame, the window's frames (2026-12-23).
+pub(crate) fn note_phase_programs(d: &crate::cardzones::PhaseDetail, frames: f64) {
+    for (rank, r) in d.rows.iter().take(crate::cardzones::PHASE_ROWS_KEPT).enumerate() {
+        let text = bb::intern(&format!("{}{}{}", d.phase, bb::PHASE_PROGRAM_SEP, r.name));
+        let p = [
+            (r.ms * 1000.0).round() as u64,
+            (r.stretches * 10.0).round() as u64,
+            (r.calls_a_frame(frames) * 10.0).round() as u64,
+            frames as u64,
+        ];
+        bb::event_with(bb::EventKind::PhaseProgram, rank as u16, text, p);
+    }
+}
+
+/// `crate::rtstate::report`'s window (about 5 s, `CMAC_RT_STATE_LOG` only): read barrier
+/// entries widened ×10 a frame, of them on render-target or depth textures ×10, in the post
+/// effects and water phases ×10, the window's frames (`rt_state_widened`, 896; 2026-12-23).
+pub(crate) fn note_rt_state_widened(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::RtStateWidened, 0, bb::StrId::NONE, p);
+}
+
+/// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
+/// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
+/// resource flags, the title's read layout << 32 | the host's, the title's read access << 32
+/// | the host's (`u64::MAX` for both with no read entry) (2026-12-23).
+pub(crate) fn note_rt_state_texture(n: &crate::rtstate::Noted) {
+    let text = bb::intern(&n.line());
+    let (layouts, access) = n
+        .read
+        .map_or((u64::MAX, u64::MAX), |r| ((u64::from(r[0]) << 32) | u64::from(r[2]), (u64::from(r[1]) << 32) | u64::from(r[3])));
+    bb::event_with(bb::EventKind::RtStateTexture, n.aux(), text, [u64::from(n.desc.format), u64::from(n.desc.flags), layouts, access]);
+}
+
 // ---- the translator's second try with 32-lane forms (AMD) ----
 
 /// The host is made (`host.rs`, the card's vendor known): on an AMD card of 64-lane waves the

@@ -1577,6 +1577,11 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     const COPY_SOURCE: u32 = 0x800;
     crate::list::uses(list, d.depth, COPY_SOURCE);
     crate::list::uses(list, d.vectors, COPY_SOURCE);
+    if crate::rtstate::on() {
+        use windows::core::Interface;
+        crate::rtstate::layer_use(depth.as_raw() as usize, COPY_SOURCE);
+        crate::rtstate::layer_use(vectors.as_raw() as usize, COPY_SOURCE);
+    }
     crate::cardzones::own(list, CARD_INPUTS);
     // SAFETY: an open host list; the title's two textures in the layouts
     // it hands them to its upscaler in, which shaders read and so a copy
