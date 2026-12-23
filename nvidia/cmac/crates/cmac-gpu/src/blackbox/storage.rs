@@ -15,7 +15,7 @@
 //! subtraction); "longest" values use `fetch_max`. No lock.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Acquire, Ordering::AcqRel, Ordering::Relaxed, Ordering::Release};
 use std::time::{Duration, Instant};
 
 use mudskipper_blackbox::payload::learning::StreamAtHitch;
@@ -84,6 +84,15 @@ pub fn set_active(on: bool, amd: bool) {
     epoch();
     AMD.store(amd, Relaxed);
     ACTIVE.store(on, Relaxed);
+}
+
+/// The title's polls are followed (`CMAC_DSTORAGE_BARRIER_PRIO` on, its default); off, no
+/// polled wait is ever measured and 897 says so (review of waves 0-2: a 0 read as measured).
+static POLLS_FOLLOWED: AtomicBool = AtomicBool::new(true);
+
+/// cmac-hle's DirectStorage: whether it follows the title's polls in this run.
+pub fn set_polls_followed(on: bool) {
+    POLLS_FOLLOWED.store(on, Relaxed);
 }
 
 /// Whether streaming is measured in this run: one relaxed load. False on a card that is not
@@ -206,18 +215,24 @@ pub fn pressure(
     WAITING.store(waiting as u64, Relaxed);
     RUNNING.store(running as u64, Relaxed);
     OLDEST_WAITING.store(oldest_waiting.map_or(0, stamp), Relaxed);
-    OLDEST_POLLED.store(oldest_polled.map_or(0, stamp), Relaxed);
+    // (Release: a first poll that reads this sees the status written before it.)
+    OLDEST_POLLED.store(oldest_polled.map_or(0, stamp), Release);
 }
 
 /// The title polled a pending batch for the first time at `at` (its thread, no lock): the
 /// polled-pending gauge takes it now, not only at the queue's next change (review of waves
-/// 0-2). The next [`pressure`] sets the gauge again from the queue.
-pub fn first_polled(at: Instant) {
+/// 0-2). The next [`pressure`] sets the gauge again from the queue. `still_pending` is asked
+/// after the gauge took the stamp: a batch that finished as it was polled may have had its
+/// last [`pressure`] already, so its stamp is taken back (else it would age in every frame
+/// until the queue next changes).
+pub fn first_polled(at: Instant, still_pending: impl FnOnce() -> bool) {
     if !active() {
         return;
     }
     let at = stamp(at);
-    let _ = OLDEST_POLLED.fetch_update(Relaxed, Relaxed, |old| (old == 0 || at < old).then_some(at));
+    if OLDEST_POLLED.fetch_update(AcqRel, Acquire, |old| (old == 0 || at < old).then_some(at)).is_ok() && !still_pending() {
+        let _ = OLDEST_POLLED.compare_exchange(at, 0, Relaxed, Relaxed);
+    }
 }
 
 /// The title's thread stood `waited` at a Submit or for room in a full queue.
@@ -413,7 +428,7 @@ impl Picker {
 }
 
 /// Event 897's `aux` and words for the frame's take. `library`/`prefetch`: the learning
-/// library and its loading ahead on. Pure.
+/// library and its loading ahead on. Pure but for [`set_polls_followed`]'s flag.
 pub(crate) fn event_897(
     t: &FrameTake,
     kind: Kind897,
@@ -428,6 +443,7 @@ pub(crate) fn event_897(
         title_waited: t.title_waited,
         control: kind == Kind897::Control,
         slow: kind == Kind897::Slow,
+        polls_untracked: !POLLS_FOLLOWED.load(Relaxed),
         polled_wait_4ms: (t.polled_us() / 4_000).min(63) as u8,
         late_finished: t.late_done,
         late_started: t.late_started,
@@ -613,11 +629,19 @@ mod tests {
         // A first poll after the queue's last change shows at once (review of waves 0-2).
         pressure(3, 2, Some(start), None);
         assert_eq!(take_frame(start + Duration::from_millis(90)).polled_pending_us, 0);
-        first_polled(start + Duration::from_millis(20));
-        first_polled(start + Duration::from_millis(40));
+        first_polled(start + Duration::from_millis(20), || true);
+        first_polled(start + Duration::from_millis(40), || true);
         assert_eq!(take_frame(start + Duration::from_millis(90)).polled_pending_us, 70_000, "the oldest poll");
+        // A batch that finished as it was first polled (its last pressure already ran) leaves
+        // no stamp to age frame after frame.
+        pressure(3, 2, Some(start), None);
+        first_polled(start + Duration::from_millis(30), || false);
+        assert_eq!(take_frame(start + Duration::from_millis(90)).polled_pending_us, 0, "taken back");
+        first_polled(start + Duration::from_millis(20), || true);
+        first_polled(start + Duration::from_millis(30), || false);
+        assert_eq!(take_frame(start + Duration::from_millis(90)).polled_pending_us, 70_000, "an older poll stays");
         set_active(false, false);
-        first_polled(start);
+        first_polled(start, || true);
         assert_eq!(OLDEST_POLLED.load(Relaxed), stamp(start + Duration::from_millis(20)), "nothing while off");
         assert_eq!(take_frame(Instant::now()), FrameTake::default());
     }
@@ -689,6 +713,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(StreamAtHitch::of(&e).polled_wait_4ms, 4);
+    }
+
+    /// Review of waves 0-2: with the title's polls not followed, 897 says so (its polled wait
+    /// is then no measurement).
+    #[test]
+    fn event_897_says_when_the_polls_are_not_followed() {
+        let back = |t: &FrameTake| StreamAtHitch::of(&EventRec { aux: event_897(t, Kind897::Hitch, true, false, false).0, ..Default::default() });
+        let t = FrameTake::default();
+        assert!(!back(&t).polls_untracked, "followed by default");
+        set_polls_followed(false);
+        let untracked = back(&t);
+        set_polls_followed(true);
+        assert!(untracked.polls_untracked && untracked.polled_wait_4ms == 0);
+        assert!(!back(&t).polls_untracked);
     }
 
     #[test]

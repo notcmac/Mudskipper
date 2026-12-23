@@ -287,6 +287,13 @@ pub fn stream_at_hitch(view: &View<'_>) -> Vec<Verdict> {
         v.frames = (first.frame(), last.frame());
         v.us = (first.time_us(), last.time_us());
     }
+    // Review of waves 0-2: with the polls not followed the strong link is no measurement.
+    if view.events_of(EventKind::StreamAtHitch).any(|e| StreamAtHitch::of(e).polls_untracked) {
+        v.missing.push(
+            "the title's polls were not followed (CMAC_DSTORAGE_BARRIER_PRIO=0): the polled waits and strong links read 0 unmeasured"
+                .into(),
+        );
+    }
     v.key = "stream_at_hitch".into();
     vec![v]
 }
@@ -453,6 +460,21 @@ mod tests {
         assert!(g.lift() < 2.0, "{}", g.lift());
         assert!(!g.go);
         assert_eq!(stream_at_hitch(&view(&f, &e))[0].severity, Severity::Info);
+    }
+
+    /// Review of waves 0-2: a run whose polls were not followed says its strong links are
+    /// unmeasured, not 0.
+    #[test]
+    fn polls_not_followed_are_named_missing() {
+        let h = hitches(20);
+        let (f, mut e) = run(3_700, &h, &h[..8], &[], 3);
+        let said = |e: &[EventRec]| stream_at_hitch(&view(&f, e))[0].missing.iter().any(|m| m.contains("not followed"));
+        assert!(!said(&e));
+        for ev in &mut e {
+            ev.aux |= 1 << 6;
+        }
+        assert!(StreamAtHitch::of(&e[0]).polls_untracked);
+        assert!(said(&e));
     }
 
     #[test]

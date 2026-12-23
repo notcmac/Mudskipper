@@ -1213,13 +1213,15 @@ pub mod learning {
     pub struct StreamAtHitch {
         /// aux: an AMD card (bit 0), library on (1), loading ahead on (2), the title's thread
         /// waited at a Submit or for queue room (3), a control sample (4), a slow frame, not a
-        /// hitch (5), the title-polled wait in 4 ms steps, at most 63 (bits 8-13).
+        /// hitch (5), the title's polls not followed in this run (6: `CMAC_DSTORAGE_BARRIER_PRIO=0`,
+        /// so the polled wait reads 0), the title-polled wait in 4 ms steps, at most 63 (bits 8-13).
         pub amd: bool,
         pub library: bool,
         pub prefetch: bool,
         pub title_waited: bool,
         pub control: bool,
         pub slow: bool,
+        pub polls_untracked: bool,
         pub polled_wait_4ms: u8,
         /// Reads finished in the frame that took 50 ms or more from submit; reads started in
         /// the frame that waited 50 ms or more for a worker; waiting and running at the present.
@@ -1249,6 +1251,7 @@ pub mod learning {
                 | flag(self.title_waited, 3)
                 | flag(self.control, 4)
                 | flag(self.slow, 5)
+                | flag(self.polls_untracked, 6)
                 | put(self.polled_wait_4ms as u64, 8, 6);
             (
                 aux,
@@ -1272,6 +1275,7 @@ pub mod learning {
                 title_waited: has(e.aux, 3),
                 control: has(e.aux, 4),
                 slow: has(e.aux, 5),
+                polls_untracked: has(e.aux, 6),
                 polled_wait_4ms: get(e.aux, 8, 6),
                 late_finished,
                 late_started,
@@ -1805,7 +1809,7 @@ pub mod learning {
                 TuningConfirm { result: 3, without_us_x10: 166_000, with_us_x10: 160_000, ratio_x1e4: 9_639, quads: 32,
                     kept: 8, dropped: 1 }
                 StreamAtHitch { amd: true, library: true, prefetch: true, title_waited: true, control: true, slow: true,
-                    polled_wait_4ms: 63, late_finished: 3, late_started: 1, waiting: 40, running: 8, oldest_waiting_us: 92_000,
+                    polls_untracked: true, polled_wait_4ms: 63, late_finished: 3, late_started: 1, waiting: 40, running: 8, oldest_waiting_us: 92_000,
                     longest_finished_us: 140_000, unpack_us: 30_000, detile_us: 8_000, warm: 1, store: 20, decoded: 5, memory: 2 }
                 LibraryMinute { amd: true, library: true, at_cap: true, not_writing: true, identity_changed: true, pc_layout: true,
                     drive_full: true, state: 3, hits: 5000, misses: 300, entries: 120_000, mib: 9000, pc_hits: 40, pc_saved_ms_x10: 55,
@@ -1855,7 +1859,7 @@ pub mod learning {
             all_on(TuningReject { knob: 255, value: 255, reason: 255, in_use: true, nvidia: true, ..Default::default() }.event().0);
             all_on(TuningSafety { what: 255, last_end: 255, unclean_in_row: 255, nvidia: true, ..Default::default() }.event().0);
             all_on(TuningSession { kind: 255, end: true, ended_why: 255, mode: 255, nvidia: true, ..Default::default() }.event().0);
-            all_on(StreamAtHitch { polled_wait_4ms: 255, amd: true, slow: true, ..Default::default() }.event().0);
+            all_on(StreamAtHitch { polled_wait_4ms: 255, amd: true, slow: true, polls_untracked: true, ..Default::default() }.event().0);
             all_on(LibraryMinute { state: 255, amd: true, pc_layout: true, drive_full: true, ..Default::default() }.event().0);
         }
 

@@ -535,7 +535,9 @@ impl StatusArray {
             let at = now();
             if first.compare_exchange(token, at << 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
                 // The black box's polled-pending gauge, at the poll (review of waves 0-2).
-                cmac_gpu::blackbox::storage::first_polled(poll_instant(at));
+                // The gauge takes the stamp back if the batch finished meanwhile (its last
+                // pressure may have run already).
+                cmac_gpu::blackbox::storage::first_polled(poll_instant(at), || entry.load(Ordering::SeqCst) == E_PENDING);
             }
         }
         result
@@ -943,6 +945,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         let amd = cmac_gpu::hwinfo::amd_card();
         let measured = measure_on(policy().minute, amd, || cmac_gpu::new_work::on_before_host(cmac_gpu::new_work::Part::Library));
         cmac_gpu::blackbox::storage::set_active(measured, amd);
+        cmac_gpu::blackbox::storage::set_polls_followed(policy().barrier_prio);
         if measured {
             minute::set_workers(started);
             cmac_gpu::blackbox::storage::on_ticks(minute::bb_minute, minute::bb_ten_seconds);
