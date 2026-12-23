@@ -34,6 +34,11 @@
 //! Cache: NONE. Nothing here touches the translator or a key; the rule set's version goes into
 //! the translator's key feed on the rules lane's side.
 
+// (Not wired into `tune::Run` yet: the plug-in is several hooks (a `Rules` over cmac-shader,
+// `Run::candidates`, the carry, the scheduler's step), not one call; wave 3 dropped the module-wide
+// allowance it leaned on. This one goes when the search is wired.)
+#![allow(dead_code)]
+
 use super::file::{CHAIN_BANNED, CHAIN_SETTLED, CHAIN_WON, ChainRec, SEARCH_DONE, SearchRec, Tuning};
 use super::{Mode, Verdict, VariantId, carry::Carried};
 use std::sync::OnceLock;
