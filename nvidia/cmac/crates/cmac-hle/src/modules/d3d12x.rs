@@ -33,6 +33,9 @@ fn host_gpu_failed(what: &str) -> ! {
     cmac_loader::log_crash(&format!("cmac: host GPU failure: {what}"));
     // The loss into the black box, its session ended and reported (2026-12-22).
     cmac_gpu::blackbox::failed(what);
+    // The self-tuning shaders' end marker says the card was lost, with what was live: those
+    // variants are never used again (2026-12-23; nothing with the tuning off).
+    cmac_gpu::tune::lost(what);
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };

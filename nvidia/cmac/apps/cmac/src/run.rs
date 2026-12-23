@@ -48,6 +48,9 @@ pub fn run(
     // (2026-12-22: the game's build for a cache pack written when the game ends,
     // `cmac_gpu::cachepack`; kept only, nothing is read or written for it here.)
     cmac_gpu::cachepack::set_game(*original_hash.as_bytes());
+    // (2026-12-23: and for the self-tuning shaders' saved choices, `cmac_gpu::tune`: a new game
+    // build sends their proofs back to checking.)
+    cmac_gpu::tune::set_game(*original_hash.as_bytes());
     let hash = prepared.original_hash.to_hex();
     let build = cmac_game::identify(&hash);
     match build {
@@ -95,6 +98,9 @@ pub fn run(
     cmac_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     cmac_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    // The self-tuning shaders' saved choices (2026-12-23, `cmac_gpu::tune`): only the folder's
+    // name here; nothing is made in it unless the tuning is on (never while it is held).
+    cmac_gpu::tune::use_dir(cfg.cache_dir.join("tuning"));
     // Keep an owner in this scope until the watchdog guard has joined its worker.
     let image = Arc::new(cmac_loader::load(&prepared, &images)?);
     // The title's watchdog is fed while a draw or dispatch waits for its
@@ -596,6 +602,9 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     drop(_title_watchdog);
     println!("title exited with {code}");
+    // A clean end for the self-tuning shaders (their end marker, the saved choices, event 866),
+    // before the black box closes (2026-12-23).
+    cmac_gpu::tune::end_clean();
     // The black box's last second and the run's report (2026-12-22).
     cmac_gpu::blackbox::stop();
     Ok(())

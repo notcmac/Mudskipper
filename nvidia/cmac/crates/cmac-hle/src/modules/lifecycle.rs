@@ -588,6 +588,9 @@ fn end() {
     // A setting changed in the F1 menu's last moment is written first
     // (2026-12-22: the menu writes after a short pause, `settings::menu`).
     crate::settings::save_at_exit();
+    // A clean end for the self-tuning shaders (their end marker, saved choices, event 866),
+    // before the black box closes; nothing with the tuning off (2026-12-23).
+    cmac_gpu::tune::end_clean();
     // The black box written out with its report before the process ends (2026-12-22).
     cmac_gpu::blackbox::stop();
     crate::playtime::checkpoint();
