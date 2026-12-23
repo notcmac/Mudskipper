@@ -392,6 +392,7 @@ pub(crate) fn translator_identity() -> [u8; 32] {
         h.update(code.as_bytes());
     }
     h.update(cmac_shader::emit::amd_code_key().unwrap_or(&[0; 32]));
+    h.update(cmac_shader::sibling_code()); // (code_of drops sibling lines; a host not AMD's runs them too)
     for part in [cmac_shader::NewWorkPart::Tune, cmac_shader::NewWorkPart::ConstLearn] {
         h.update(cmac_shader::new_work_code(part));
     }
