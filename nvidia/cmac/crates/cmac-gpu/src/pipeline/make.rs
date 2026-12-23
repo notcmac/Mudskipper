@@ -6764,6 +6764,7 @@ fn preload_done(made: u64) {
     println!("PROGRESS flush");
     finish_preload();
     tracing::info!(made, "pipelines: preload done, leaving");
+    crate::tune::end_clean();
     std::process::exit(0);
 }
 
