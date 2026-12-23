@@ -1147,11 +1147,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // run of this tree (an RX 9070 XT, 2026-12-11) lost the card with nothing
     // naming why. With it a lost card's log line carries the breadcrumbs (the
     // command each list stopped at, the program in flight) and the page fault
-    // (`cmac-gpu` `host.rs` `removal_data`). `CMAC_D3D12_DRED=0` in Extra turns
-    // it off, `=hw` keeps the runtime's data without cmac's per-draw notes.
-    if amd {
-        set("CMAC_D3D12_DRED", "1".to_owned(), "device-removed data on an AMD card: a lost card names its cause");
-    }
+    // (`cmac-gpu` `host.rs` `removal_data`).
+    // 2026-12-23: no longer set for players. A standing check priced it at ~0.8 ms of card
+    // time a frame (19.9 -> 19.1 ms, 46.5 -> 48.0 fps), and the user chose speed: it is off
+    // on every card unless typed (`CMAC_D3D12_DRED=1`, or `=hw` for the runtime's data only)
+    // in the Extra box, for a tester chasing a lost card.
     // The window, which cmac takes at its start from its menu's own file
     // (each with its switch's own words). (Mudskipper(1).)
     let window = if c.borderless { "borderless" } else { "windowed" };
@@ -5289,7 +5289,7 @@ mod tests {
     /// row as chosen and device-removed data; an NVIDIA card or another maker's
     /// gets none of them (one engine for both makers).
     #[test]
-    fn only_an_amd_card_gets_its_fsr_version_anti_lag_and_dred() {
+    fn only_an_amd_card_gets_its_fsr_version_and_anti_lag() {
         let dir = std::env::temp_dir();
         let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
         for maker in [Maker::NvidiaRtx, Maker::Other] {
@@ -5310,7 +5310,7 @@ mod tests {
             assert_eq!(value("frame_generation").map(|v| v.0), Some("4x"), "GDFG goes to 4x");
             assert_eq!(value("frame_generator").map(|v| v.0), Some("gdfg"));
             assert_eq!(value("reflex").map(|v| v.0), Some("off"));
-            assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some("1"));
+            assert!(!env.contains_key("CMAC_D3D12_DRED"), "crash recording is off for players (2026-12-23)");
             assert!(!env.contains_key("CMAC_DLSS_PATH"));
         }
         // Not upscaling: no FSR version.
