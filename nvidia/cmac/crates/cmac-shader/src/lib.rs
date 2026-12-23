@@ -691,6 +691,7 @@ impl NewWorkPart {
 const NEW_WORK_FILES: &[(NewWorkPart, &str)] = &[
     (NewWorkPart::LdsTrim, include_str!("emit/bitcode/opt/lds_trim.rs")),
     (NewWorkPart::Tune, include_str!("emit/new_work/tune.rs")),
+    (NewWorkPart::ConstLearn, include_str!("emit/new_work/const_spec.rs")),
 ];
 
 /// The source files of the learning-and-tuning work alone ([`NEW_WORK_FILES`]): not in

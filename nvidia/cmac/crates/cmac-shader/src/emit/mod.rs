@@ -178,6 +178,18 @@ pub use tune::{
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin const-learn
+// 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
+// program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,
+// a child of `bitcode`).
+pub use bitcode::const_spec::{
+    ConstCounts, ConstNote, ConstRefused, Known as ConstKnown, KnownField as ConstKnownField, MAX_FIELDS as CONST_MAX_FIELDS,
+    Refusal as ConstRefusal, Specialized as ConstSpecialized, counts as const_counts, guard_word as const_guard_word,
+    rules_for_const, set_note as set_const_note, translate_const, view_dword as const_view_dword,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};

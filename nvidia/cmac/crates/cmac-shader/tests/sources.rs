@@ -88,7 +88,7 @@ const AMD: &[&str] = &["emit/wave32_retry.rs"];
 // 2026-12-23 (plan §2.1). The learning-and-tuning work's own files (`cmac_shader::new_work_sources`): in
 // the parts' digests only (`cmac_shader::new_work_code`). Empty until the parts' lanes add
 // `emit/new_work/tune.rs`, `emit/new_work/const_spec.rs` and `emit/bitcode/opt/lds_trim.rs`.
-const NEW_WORK: &[&str] = &["emit/bitcode/opt/lds_trim.rs", "emit/new_work/tune.rs"];
+const NEW_WORK: &[&str] = &["emit/bitcode/opt/lds_trim.rs", "emit/new_work/const_spec.rs", "emit/new_work/tune.rs"];
 
 #[test]
 fn sources_holds_every_source_but_the_data_entries_once() {
