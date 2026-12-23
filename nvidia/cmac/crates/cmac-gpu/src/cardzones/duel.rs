@@ -23,7 +23,8 @@
 //! ([`Refused::AaFailed`]): the thresholds or the timestamps' placement are then wrong on this PC.
 //!
 //! The whole-frame confirmation ([`confirm_start`], [`CONFIRM_RULE`]): every winner on against
-//! none, the same blocks, no timestamps at all, the time between presents measured; kept only
+//! none, the same blocks (frames 3..7 of each: [`CONFIRM_LEAD`]), no timestamps at all, the
+//! time between presents measured; kept only
 //! if the frame is 0.5% faster and significant, else every winner of the set is dropped.
 //!
 //! The listing mode ([`listing_start`], review B §1.8): with no duel, on one list in 16 of
@@ -58,7 +59,7 @@ use mudskipper_blackbox::{
     payload::learning::{TuningConfirm, TuningDuel, TuningDuelDrops},
 };
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::D3D12_QUERY_TYPE_TIMESTAMP;
@@ -83,6 +84,11 @@ const INTERVALS_KEPT: usize = 32;
 const AA_MAX_GAP: f64 = 0.01;
 /// Programs a confirmation holds at most.
 pub(crate) const CONFIRM_MAX: usize = 24;
+/// The confirmation's frames left out at the start of each block: a present interval measured
+/// with the card the bottleneck carries the card work of frames still queued (up to three
+/// flights), so its first frames would time the other arm. Frames 3..7 count (5, at least
+/// [`MIN_FRAMES_A_BLOCK`]); the duel's card timestamps need no lead.
+const CONFIRM_LEAD: u32 = 3;
 /// The duel's frames are abandoned past this many times what the quads need.
 const DROP_LIMIT: u32 = 3;
 
@@ -415,14 +421,17 @@ pub(crate) struct Verdict {
 
 impl Verdict {
     /// What an A/A check says of this PC: passed (`Some(true)`), failed, or nothing.
+    /// Inconclusive (a gap of 3% or more, never significant) and a difference found mid-check
+    /// are failures by the module's rule; a crash, too many drops or a stop say nothing.
     fn aa_result(&self) -> Option<bool> {
         if !self.aa {
             return None;
         }
         match self.outcome {
-            Outcome::Faster | Outcome::Nominated | Outcome::Slower => Some(false),
+            Outcome::Faster | Outcome::Nominated | Outcome::Slower | Outcome::Inconclusive => Some(false),
+            Outcome::Aborted(Abort::Different) => Some(false),
             Outcome::NotFaster => Some(self.stats.m.abs() < AA_MAX_GAP),
-            _ => None,
+            Outcome::Aborted(Abort::Crash | Abort::TooManyDrops | Abort::Stopped) => None,
         }
     }
 }
@@ -445,11 +454,18 @@ pub(crate) struct Duel {
     drops: Drops,
     extended: bool,
     hitches: Hitches,
+    /// This duel's own number (never 0): its pairs carry it, so pairs of an earlier duel still in
+    /// flight never land in this one ([`harvest`]).
+    id: u32,
 }
+
+/// The next duel's [`Duel::id`].
+static NEXT_DUEL: AtomicU32 = AtomicU32::new(1);
 
 impl Duel {
     fn new(program: u64, sibling: u8, variant: VariantId, aa: bool, rule: Rule) -> Self {
         Duel {
+            id: NEXT_DUEL.fetch_add(1, Relaxed).max(1),
             program,
             sibling,
             variant,
@@ -636,12 +652,13 @@ impl Confirm {
         Confirm { set, at: 0, spoil_now: false, q: Quads::default(), hitches: Hitches::default(), dropped: 0 }
     }
 
-    /// At a present: the interval of the frame that ends, µs.
+    /// At a present: the interval of the frame that ends, µs. Only frames from
+    /// [`CONFIRM_LEAD`] on in their block count.
     fn present(&mut self, interval_us: f64) -> Option<ConfirmVerdict> {
         let pos = self.at % BLOCK;
         let hitch = self.hitches.is_hitch(interval_us);
         let spoiled = std::mem::take(&mut self.spoil_now) || hitch;
-        if pos != 0 {
+        if pos >= CONFIRM_LEAD {
             if spoiled {
                 self.dropped += 1;
             } else {
@@ -842,6 +859,8 @@ pub(crate) fn start(program: u64, sibling: u8, variant: VariantId, aa: bool) -> 
         meta("tune.duel", &format!("refused {program:016x}: {}", r.words()));
         return Err(r);
     }
+    // (A listing ends here, with its "off" written: its sums stay for `listing_take`.)
+    end_listing("off (a duel started)");
     fill_pool();
     read_clocks();
     *g = Some(Duel::new(program, sibling, variant, aa, DUEL_RULE));
@@ -872,9 +891,33 @@ pub(crate) fn poll() -> Option<Verdict> {
 }
 
 /// The A/A check's state saved from an earlier run (B5's file): `true` passed, `false` failed.
+/// A failure refuses real duels for its own run only: a saved one is not a failure of this run
+/// but one strike of it ([`aa_loaded`]), so the check runs again, a pass clears it, and one more
+/// failure marks this run failed.
 #[allow(dead_code)] // (`tuning.bin` keeps no A/A result yet: each run checks once; wave 4.)
 pub(crate) fn aa_known(passed: bool) {
-    AA.store(if passed { AA_PASSED } else { AA_FAILED }, Relaxed);
+    let (state, fails) = aa_loaded(passed);
+    AA.store(state, Relaxed);
+    AA_FAILS.store(fails, Relaxed);
+}
+
+/// The A/A state and this run's failures from a saved result ([`aa_known`]).
+const fn aa_loaded(passed: bool) -> (u8, u8) {
+    if passed { (AA_PASSED, 0) } else { (0, AA_TRIES - 1) }
+}
+
+/// The A/A state and this run's failures after one A/A verdict (`passed`), from `state` and
+/// `fails`. (One failure may be chance (about 1 in 200 under heavy noise): it is run once more.
+/// A second stays for the run, and a later pass does not undo it.)
+const fn aa_after(state: u8, fails: u8, passed: bool) -> (u8, u8) {
+    if !passed {
+        let fails = fails.saturating_add(1);
+        (if fails >= AA_TRIES { AA_FAILED } else { state }, fails)
+    } else if state != AA_FAILED {
+        (AA_PASSED, fails)
+    } else {
+        (state, fails)
+    }
 }
 
 /// Whether the A/A check passed on this PC (in this run or a saved one).
@@ -884,15 +927,10 @@ pub(crate) fn aa_passed() -> bool {
 
 fn finished(v: Verdict) {
     if let Some(passed) = v.aa_result() {
-        // (One failure may be chance (about 1 in 200 under heavy noise): it is run once more.
-        // A second stays for the run, and a later pass does not undo it.)
-        if !passed {
-            if AA_FAILS.fetch_add(1, Relaxed) + 1 >= AA_TRIES {
-                AA.store(AA_FAILED, Relaxed);
-            }
-        } else if AA.load(Relaxed) != AA_FAILED {
-            AA.store(AA_PASSED, Relaxed);
-        }
+        // (One duel runs at a time, so its verdict is the only writer here.)
+        let (state, fails) = aa_after(AA.load(Relaxed), AA_FAILS.load(Relaxed), passed);
+        AA.store(state, Relaxed);
+        AA_FAILS.store(fails, Relaxed);
     }
     if MODE.load(Relaxed) == IDLE {
         close_pool();
@@ -934,6 +972,10 @@ pub(crate) fn confirm_start(set: &[(u64, u8, VariantId)], card_bound: bool) -> R
         }
         meta("tune.duel", &format!("confirmation refused: {}", r.words()));
         return Err(r);
+    }
+    // (A confirmation takes no timestamps: the listing's pool goes with it.)
+    if end_listing("off (a confirmation started)") {
+        close_pool();
     }
     for (i, slot) in CONFIRM_SET.iter().enumerate() {
         slot.store(set.get(i).map_or(0, |s| s.0), Relaxed);
@@ -1086,7 +1128,8 @@ fn read_clocks() {
 /// What one pair of a list is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tag {
-    Duel(Ticket),
+    /// A duel's pair: its ticket and the duel's [`Duel::id`] (0: none ran at the recording).
+    Duel(Ticket, u32),
     /// The listing: the program's hash.
     Listing(u64),
 }
@@ -1178,12 +1221,14 @@ pub(crate) fn before(list: &HostList, t: &Ticket) {
         m.open = false;
     }
     let room = m.room();
+    let mut id = 0;
     if let Some(d) = lock(&DUEL).as_mut() {
         d.recorded(*t, room);
+        id = d.id;
     }
     if room && let Some(s) = &m.stamps {
         stamp(list, s, 2 * m.tags.len() as u32);
-        m.tags.push(Tag::Duel(*t));
+        m.tags.push(Tag::Duel(*t, id));
         m.open = true;
     }
 }
@@ -1266,20 +1311,30 @@ fn pair_ns(t: &[u64], i: usize, hz: u64) -> Option<f64> {
     if b >= a { ticks_to_ns(b - a, hz) } else { None }
 }
 
+/// The duel pairs of `tags` into duel `d`: only those recorded for `d` itself (a stopped or
+/// finished duel's pairs still in flight are let go, never counted in the next one).
+fn harvest_duel(d: &mut Duel, tags: &[Tag], pair: &dyn Fn(usize) -> Option<f64>, queue: usize, repeated: bool) {
+    for (i, tag) in tags.iter().enumerate() {
+        if let Tag::Duel(tk, id) = tag
+            && *id == d.id
+        {
+            d.landed(tk.frame(), pair(i), Some(queue), repeated);
+        }
+    }
+}
+
 /// Pairs `tags` read as `t` (two timestamps each) on `queue` at `hz`.
 fn harvest(tags: &[Tag], t: &[u64], queue: usize, hz: u64, repeated: bool) {
     let pair = |i: usize| pair_ns(t, i, hz);
-    if tags.iter().any(|t| matches!(t, Tag::Duel(_))) {
+    if tags.iter().any(|t| matches!(t, Tag::Duel(..))) {
         let mut g = lock(&DUEL);
         if let Some(d) = g.as_mut() {
-            for (i, tag) in tags.iter().enumerate() {
-                if let Tag::Duel(tk) = tag {
-                    d.landed(tk.frame(), pair(i), Some(queue), repeated);
-                }
-            }
+            harvest_duel(d, tags, &pair, queue, repeated);
         }
     }
-    if !repeated && tags.iter().any(|t| matches!(t, Tag::Listing(_))) {
+    // (Only while the listing runs: its frames are counted only then, so pairs landing after
+    // its end, a duel's start included, would skew `listing_take` upward.)
+    if !repeated && listing() && tags.iter().any(|t| matches!(t, Tag::Listing(_))) {
         let mut g = lock(&LISTED);
         let map = g.get_or_insert_with(HashMap::new);
         for (i, tag) in tags.iter().enumerate() {
@@ -1335,10 +1390,18 @@ pub(crate) fn listing_start() -> Result<(), Refused> {
 
 /// B6: ends the listing (its sums stay for [`listing_take`]).
 pub(crate) fn listing_stop() {
-    if MODE.compare_exchange(LISTING, IDLE, Relaxed, Relaxed).is_ok() {
+    if end_listing("off") {
         close_pool();
-        meta("tune.listing", "off");
     }
+}
+
+/// Ends the listing if it runs (the meta says so with `words`); its pool stays. True if it ran.
+fn end_listing(words: &str) -> bool {
+    let ended = MODE.compare_exchange(LISTING, IDLE, Relaxed, Relaxed).is_ok();
+    if ended {
+        meta("tune.listing", words);
+    }
+    ended
 }
 
 /// Before the host `Dispatch` of a compute dispatch of `program` while [`listing`]: the
@@ -1437,6 +1500,7 @@ fn duel_event(v: &Verdict) -> TuningDuel {
     TuningDuel {
         result: v.outcome.code(),
         variant: v.sibling & 3,
+        aa: v.aa,
         program: v.program,
         a_ns: v.a_ns.max(0.0).round() as u64,
         b_ns: v.b_ns.max(0.0).round() as u64,
@@ -1779,6 +1843,25 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmation_leaves_out_the_frames_that_time_the_other_arm() {
+        // Card-bound with frames queued: frames 1-2 of a block carry the other arm's card work
+        // (A blocks 16,600 µs, B blocks 16,500 µs). Frames 3..7 are the block's own, spread.
+        let own = |arm: Arm, pos: u32| match arm {
+            Arm::Original => 16_600.0 + f64::from(pos),
+            Arm::Variant => 16_500.0 + f64::from(pos),
+        };
+        let other = |arm: Arm| if arm == Arm::Variant { 16_600.0 } else { 16_500.0 };
+        let mut c = Confirm::new(vec![(1, 1)]);
+        for _ in 0..4 * BLOCK {
+            let (block, pos) = (c.at / BLOCK, c.at % BLOCK);
+            let arm = arm_of(block);
+            assert!(c.present(if (1..3).contains(&pos) { other(arm) } else { own(arm, pos) }).is_none());
+        }
+        // Each block's value is the median of its frames 3..7 alone: 16,605 and 16,505.
+        assert_eq!(c.q.arm_medians(), (16_605.0, 16_505.0));
+    }
+
+    #[test]
     fn start_refuses_unproved_variants_card_times_and_the_tuning_off() {
         let ok = Ask {
             tune_on: true,
@@ -1857,8 +1940,35 @@ mod tests {
         assert_eq!(v.aa_result(), Some(true));
         v.outcome = Outcome::Faster;
         assert_eq!(v.aa_result(), Some(false));
+        // (A 3% gap never significant, and a difference found, fail the check too.)
+        v.outcome = Outcome::Inconclusive;
+        assert_eq!(v.aa_result(), Some(false));
+        v.outcome = Outcome::Aborted(Abort::Different);
+        assert_eq!(v.aa_result(), Some(false));
+        for why in [Abort::Crash, Abort::TooManyDrops, Abort::Stopped] {
+            v.outcome = Outcome::Aborted(why);
+            assert_eq!(v.aa_result(), None);
+        }
         v.aa = false;
         assert_eq!(v.aa_result(), None);
+    }
+
+    #[test]
+    fn a_saved_aa_failure_is_one_strike_of_this_run_not_a_failure_for_ever() {
+        // In a run: two failures fail it, and a later pass does not undo that.
+        let (s, f) = aa_after(0, 0, false);
+        assert_eq!((s, f), (0, 1));
+        let (s, f) = aa_after(s, f, false);
+        assert_eq!(s, AA_FAILED);
+        assert_eq!(aa_after(s, f, true).0, AA_FAILED);
+        // A failure saved from an earlier run: real duels wait, the check runs again, and a
+        // pass now clears it.
+        let (s, f) = aa_loaded(false);
+        assert_ne!(s, AA_FAILED);
+        assert_eq!(aa_after(s, f, true).0, AA_PASSED);
+        // One more failure in this run marks it failed.
+        assert_eq!(aa_after(s, f, false).0, AA_FAILED);
+        assert_eq!(aa_loaded(true), (AA_PASSED, 0));
     }
 
     #[test]
@@ -1887,6 +1997,35 @@ mod tests {
         let d = drops_event(&v);
         assert_eq!((d.variant, d.program, d.queues_seen), (1, 0xabc, 1));
         assert_eq!(Outcome::Aborted(Abort::Stopped).code(), 8);
+        assert!(!e.aa && duel_event(&Verdict { aa: true, ..v }).aa);
+        // (Every code the duel writes has its name in the black box's list.)
+        for (o, name) in [
+            (Outcome::Aborted(Abort::Different), "aborted: a difference"),
+            (Outcome::Aborted(Abort::Crash), "aborted: a crash"),
+            (Outcome::Aborted(Abort::TooManyDrops), "aborted: too many frames dropped"),
+            (Outcome::Aborted(Abort::Stopped), "stopped"),
+        ] {
+            assert_eq!(mudskipper_blackbox::payload::learning::DUEL_RESULTS.get(usize::from(o.code())), Some(&name));
+            assert_eq!(o.words(), name);
+        }
+    }
+
+    #[test]
+    fn an_earlier_duels_pairs_never_land_in_the_next() {
+        let old = duel();
+        let mut d = duel();
+        assert_ne!(old.id, d.id);
+        assert!(old.id != 0 && d.id != 0);
+        d.present(None);
+        d.present(None);
+        let t = ticket_of(state_word(2));
+        d.recorded(t, true);
+        // The old duel's pair for frame 2 lands first, then the new one's.
+        let tags = [Tag::Duel(t, old.id), Tag::Duel(t, d.id), Tag::Duel(t, 0)];
+        let ns = |i: usize| Some([7_000.0, 10.0, 3.0][i]);
+        harvest_duel(&mut d, &tags, &ns, 0, false);
+        let s = d.slot(2).unwrap();
+        assert_eq!((s.landed, s.expected, s.ns), (1, 1, 10));
     }
 
     #[test]

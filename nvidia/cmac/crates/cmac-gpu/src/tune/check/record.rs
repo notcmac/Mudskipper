@@ -361,7 +361,9 @@ impl Ring {
     }
 
     /// Slot `slot` as the last read-back copy left it: `[differing, !first, xor, seq]`. Its seq is
-    /// read before and after the rest; a slot read while a copy lands reads as `None`.
+    /// read before and after the rest. Only read once the list that copied it is done (its
+    /// fence reached, `super::poll`): D3D12 promises no order within a copy before its fence, and
+    /// the seq check alone cannot tell a seq that landed before the other words.
     pub(crate) fn read(&self, slot: u32) -> Option<[u32; 4]> {
         if u64::from(slot) * SLOT_BYTES >= RING_BYTES || self.mapped == 0 {
             return None;
@@ -502,9 +504,10 @@ impl std::ops::AddAssign for Moved {
     }
 }
 
-/// The layer's faults buffer (`SLOT_FAULTS`, review B §4.1): allowed, counted and not compared.
-/// The variant's run may get a scratch one: `param` is set to `scratch` around it, then back to
-/// `real` for the original.
+/// The layer's faults buffer (`SLOT_FAULTS`, review B §4.1): allowed and not compared. The
+/// original's marks go to the engine's buffer as in any frame; the variant's never do: its run
+/// gets the session's scratch one, `param` set to `scratch` around it, then back to `real` for
+/// the original.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Faults {
     pub(crate) param: u32,

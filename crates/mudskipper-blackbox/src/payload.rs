@@ -1069,15 +1069,27 @@ pub mod learning {
         }
     }
 
-    /// 879's results (aux bits 0-3; 5 and above: aborted).
-    pub const DUEL_RESULTS: [&str; 5] = ["faster", "nominated", "not faster", "slower", "inconclusive"];
+    /// 879's results (aux bits 0-3; 5 and above: aborted), every code the duel writes.
+    pub const DUEL_RESULTS: [&str; 9] = [
+        "faster",
+        "nominated",
+        "not faster",
+        "slower",
+        "inconclusive",
+        "aborted: a difference",
+        "aborted: a crash",
+        "aborted: too many frames dropped",
+        "stopped",
+    ];
 
     /// 879 `tuning_duel` (B4), each finished duel.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct TuningDuel {
-        /// [`DUEL_RESULTS`] (bits 0-3); the variant's slot (bits 4-5).
+        /// [`DUEL_RESULTS`] (bits 0-3); the variant's slot (bits 4-5); an A/A check (bit 6).
         pub result: u8,
         pub variant: u8,
+        /// The duel was an A/A check (the sibling a copy of the original).
+        pub aa: bool,
         pub program: u64,
         /// The arms' median block ns: the original's, the variant's.
         pub a_ns: u64,
@@ -1094,7 +1106,7 @@ pub mod learning {
         pub const KIND: EventKind = EventKind::TuningDuel;
         pub fn event(&self) -> (u16, [u64; 4]) {
             (
-                put(self.result as u64, 0, 4) | put(self.variant as u64, 4, 2),
+                put(self.result as u64, 0, 4) | put(self.variant as u64, 4, 2) | flag(self.aa, 6),
                 [
                     self.program,
                     pack_u32x2(self.a_ns, self.b_ns),
@@ -1110,6 +1122,7 @@ pub mod learning {
             Self {
                 result: get(e.aux, 0, 4),
                 variant: get(e.aux, 4, 2),
+                aa: has(e.aux, 6),
                 program: e.p[0],
                 a_ns,
                 b_ns,
@@ -1806,7 +1819,7 @@ pub mod learning {
                 TuneSlot { program: 3, from: 0, to: 2, frame: 12_345, reason: 4 }
                 TuningCheckCost { checks: 600, copies: 1800, refused_layout: 1, too_big_root: 2, too_big_table: 3,
                     refused_arena: 4, mib_copied: 300, lost: 5 }
-                TuningDuel { result: 15, variant: 3, program: 4, a_ns: 120_000, b_ns: 110_000, ratio_x1e4: 9_166, se_x1e5: 120,
+                TuningDuel { result: 15, variant: 3, aa: true, program: 4, a_ns: 120_000, b_ns: 110_000, ratio_x1e4: 9_166, se_x1e5: 120,
                     quads: 64, frames: 900 }
                 TuningDuelDrops { variant: 3, program: 4, incomplete: 1, spoiled: 2, repeated: 3, overflowed: 4, mixed: 5,
                     queues_seen: 2, mad_x1e5: 77 }

@@ -44,6 +44,17 @@ pub(crate) fn uav_subresources(desc: Option<&[u32; 10]>, shape: [u32; 3]) -> Opt
     (first..first.checked_add(count)?).map(|s| sub(mip, s, plane)).collect()
 }
 
+/// Whether packed variant `variant` ([`crate::tune::VariantId::pack`]) is a replacement folder.
+fn is_replacement(variant: u64) -> bool {
+    crate::tune::VariantId::unpack(variant).replacement != 0
+}
+
+/// The table entries a stage names, of any kind (`TablePlan::named`): [`State::check_outputs`]
+/// looks at the view bound at each.
+fn named_entries(named: &[Option<ResourceType>]) -> impl Iterator<Item = u32> + '_ {
+    named.iter().enumerate().filter(|(_, n)| n.is_some()).map(|(k, _)| k as u32)
+}
+
 /// The host texture a use of title texture `resource` reaches: the colour twin for unordered
 /// access to a depth texture (`passrec::host_texture`, diagnostics-only there).
 fn host_texture(resource: usize, uav: bool) -> Option<std::sync::Arc<crate::resource::HostTexture>> {
@@ -121,17 +132,14 @@ impl State {
             if t.stores && t.host.root_srvs.contains(&cmac_shader::emit::SLOT_STRIDES) {
                 return Err(Unchecked::HeapPicked);
             }
-            // Table entries: those the stage names as unordered access, and those a root constant
-            // picks (their kind is the view's).
+            // Table entries: every one the stage names, of any kind, and those a root constant
+            // picks; the view bound there decides (an unordered one is an output). Not only those
+            // named unordered: `named` keeps an entry's first used kind only, and the classifier
+            // passes a store through any entry at a fixed place (`sites::leaf_refusal`), so an
+            // entry first named as read could be stored through.
             for table_plan in &stage.plan.tables {
                 let Some(&Root::Table(table)) = roots.get(usize::from(table_plan.slot)) else { continue };
-                let mut entries: Vec<(u32, bool)> = table_plan
-                    .named
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| **n == Some(ResourceType::Uav))
-                    .map(|(k, _)| (k as u32, true))
-                    .collect();
+                let mut entries: Vec<(u32, bool)> = named_entries(&table_plan.named).map(|k| (k, true)).collect();
                 for index in &table_plan.indexed {
                     let constant = self.user_value(compute, index.constant_slot, RootType::Constants, index.constant_dword);
                     entries.push((index.byte_offset.wrapping_add(constant << index.shift) / 32, false));
@@ -139,6 +147,8 @@ impl State {
                 entries.sort_unstable();
                 entries.dedup_by_key(|e| e.0);
                 for (k, _) in entries.into_iter().filter(|&(k, _)| k < LIST_MOST) {
+                    // (No view, or below no host texture: the bind leaves a null view there, which
+                    // writes nothing, so there is nothing to compare.)
                     let Some(view) = crate::descriptor::view(table + u64::from(k) * 32) else { continue };
                     match &view {
                         View::Unordered(_, counter, _) if *counter != 0 => return Err(Unchecked::Counter),
@@ -181,7 +191,8 @@ impl State {
                     return Err(Unchecked::LayerSlots);
                 }
                 if slot == cmac_shader::emit::SLOT_FAULTS {
-                    // Idempotent "page seen empty" marks: counted, not compared (review B §4.1).
+                    // Idempotent "page seen empty" marks: not compared (review B §4.1); the variant's
+                    // go to a scratch buffer (`check_begin`).
                     continue;
                 }
                 let Some(&Root::View(address, _)) = roots.get(usize::from(slot)) else { continue };
@@ -221,6 +232,11 @@ impl State {
         if variant_root.as_raw() != p.root.as_raw() {
             return refuse(Unchecked::Root);
         }
+        // (v1: a variant that is a replacement folder writes the replacement's code, not the
+        // console code the outputs are listed from: refused, as a replaced original is.)
+        if is_replacement(ask.variant) {
+            return refuse(Unchecked::Other);
+        }
         let outs = match self.check_outputs(list, p) {
             Ok(outs) => outs,
             Err(why) => return refuse(why),
@@ -234,12 +250,22 @@ impl State {
             Ok(plan) => plan,
             Err(why) => return refuse(why),
         };
+        // The variant's "page seen empty" marks go to the session's scratch faults buffer, never
+        // to the engine's (which acts on them in later frames).
+        let faults_param = p.stages.iter().flat_map(|s| &s.root_uavs).find(|u| u.0 == cmac_shader::emit::SLOT_FAULTS).map(|u| u.1);
+        let real_faults = crate::memory::faults_address();
+        if faults_param.is_some() && real_faults.is_none() {
+            return refuse(Unchecked::Other);
+        }
         let quiet = list.list.quiet().clone();
         let recorded = tc::with_session(|s, seq| {
             let shadow = record::Shadow { list: &quiet, outs: &outs, plan: &plan, arena: &s.arena, ring: &s.ring, check: seq, seq };
+            // SAFETY: a live buffer of the session's.
+            let scratch = unsafe { s.faults.GetGPUVirtualAddress() };
+            let faults = faults_param.zip(real_faults).map(|(param, real)| record::Faults { param, scratch, real });
             // SAFETY: an open list with `p`'s root signature and arguments bound; the variant has the
             // same root signature object; the outputs are the bound ones, in their layouts.
-            let moved = unsafe { shadow.before(&ListWaits(list), variant, &p.pso, None, &mut || run(self)) };
+            let moved = unsafe { shadow.before(&ListWaits(list), variant, &p.pso, faults, &mut || run(self)) };
             (seq, moved)
         });
         let Some((seq, moved)) = recorded else { return refuse(Unchecked::Arena) };
@@ -255,7 +281,8 @@ impl State {
     pub(super) fn check_finish(&mut self, list: &HostList, begun: Begun) {
         let quiet = list.list.quiet().clone();
         let Begun { ask, outs, plan, seq } = begun;
-        let moved = tc::with_session(|s, _| {
+        // (The first half's seq and ring place: one each a check.)
+        let moved = tc::finish_session(|s| {
             let shadow = record::Shadow { list: &quiet, outs: &outs, plan: &plan, arena: &s.arena, ring: &s.ring, check: seq, seq };
             // SAFETY: `check_begin` recorded the first half on this list, then the original ran.
             unsafe { shadow.after(&ListWaits(list), &s.compare) }
@@ -275,9 +302,12 @@ impl State {
                 lds_atomics: ask.lds_atomics,
                 plan,
                 buffers,
+                fence: None,
             },
             moved,
         );
+        // Its results are read once the card reached the signal behind the list.
+        list.after_signal(move |fence| tc::signalled(seq, fence));
     }
 }
 
@@ -292,6 +322,23 @@ mod tests {
 
     fn subs(desc: Option<&[u32; 10]>, shape: [u32; 3]) -> Option<Vec<u32>> {
         uav_subresources(desc, shape).map(|s| s.to_vec())
+    }
+
+    /// Review [b3] check.rs:131: an entry the stage names first as read is still looked at (its
+    /// bound view decides), so a store through it is compared and restored.
+    #[test]
+    fn every_named_entry_is_looked_at_whatever_its_first_kind() {
+        let named = [Some(ResourceType::Uav), None, None, Some(ResourceType::Srv), Some(ResourceType::Cbv)];
+        assert_eq!(named_entries(&named).collect::<Vec<_>>(), [0, 3, 4]);
+    }
+
+    /// Review [b3] check.rs:224: a variant that is a replacement folder is refused (v1).
+    #[test]
+    fn a_replacement_variant_is_refused() {
+        use crate::tune::VariantId;
+        assert!(is_replacement(VariantId { replacement: 1, ..VariantId::ORIGINAL }.pack()));
+        assert!(!is_replacement(VariantId { knobs: 0xffff_ffff, constants: 7, ..VariantId::ORIGINAL }.pack()));
+        assert!(!is_replacement(VariantId::ORIGINAL.pack()));
     }
 
     #[test]

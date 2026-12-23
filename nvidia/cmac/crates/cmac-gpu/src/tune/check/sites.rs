@@ -192,10 +192,13 @@ fn leaf_refusal(native: &NativeProgram, res: &Resources, leaf: &Source) -> Optio
                 Some(RootType::ResourceHeap) => return Some(Unchecked::HeapPicked),
                 _ => return Some(Unchecked::ComputedEntry),
             }
-            // (A fixed place: nothing to refuse.)
-            a.dynamic?;
             let slot = native.layout[a.param].slot;
             let byte = a.offset.wrapping_add(u32::from(*first) * 4);
+            // A fixed place: the bind looks at every entry the program names (`draw/check.rs`), so
+            // one it does not name (a later view of a range, review [b3] check.rs:131) is refused.
+            if a.dynamic.is_none() {
+                return (!named_entry(native, slot, byte / 32)).then_some(Unchecked::ComputedEntry);
+            }
             let named = res.root_indexed_views.iter().any(|v| v.table_slot == slot && v.byte_offset == byte);
             (!named).then_some(Unchecked::ComputedEntry)
         }
@@ -207,6 +210,12 @@ fn leaf_refusal(native: &NativeProgram, res: &Resources, leaf: &Source) -> Optio
         // Per lane, from memory, or fixed in the code: not a place the bind names.
         _ => Some(Unchecked::ComputedEntry),
     }
+}
+
+/// Whether the program names table entry `entry` of root slot `slot` (a used resource there, of
+/// any kind): the entries `TablePlan::named` lists, which the bind's output list looks at.
+fn named_entry(native: &NativeProgram, slot: u8, entry: u32) -> bool {
+    native.used.iter().any(|u| u.root == RootType::Table && u.slot == slot && u.table_offset_dwords / 8 == entry)
 }
 
 #[cfg(test)]
@@ -313,6 +322,19 @@ mod tests {
     #[test]
     fn a_store_through_a_fixed_table_entry_is_checkable() {
         assert_eq!(classify(&program(&fixed(), &[], false)), Sites::Yes { lds_atomics: false, stores: 1 });
+    }
+
+    /// Review [b3] check.rs:131: a store through a fixed entry the program does not name (a later
+    /// view of a range) is refused, since the bind's output list would not look at it; once the
+    /// entry is named, of any kind, it is checkable.
+    #[test]
+    fn a_store_through_an_entry_the_program_does_not_name_is_not() {
+        let mut load = s_load_dwordx4(8, 4);
+        load[1] |= 32;
+        let mut p = program(&load, &[], false);
+        assert_eq!(classify(&p), Sites::No(Unchecked::ComputedEntry));
+        p.used.push(UsedResource { kind: ResourceType::Srv, table_offset_dwords: 8, ..p.used[0] });
+        assert_eq!(classify(&p), Sites::Yes { lds_atomics: false, stores: 1 });
     }
 
     /// A table entry a root constant picks (`root_indexed_views`: `s_lshl_b32 s12, s0, 5`, the
