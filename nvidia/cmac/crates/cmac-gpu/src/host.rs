@@ -20035,6 +20035,7 @@ impl Meter {
         // (The black box's frame record, from the same clocks; 2026-12-22.)
         crate::blackbox::frame();
         crate::cardzones::frame();
+        crate::rtstate::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -20379,6 +20380,7 @@ impl Meter {
             // `CMAC_OPT_RECORD_PRIORITY=ab`'s line (larpcity/larp #3751, 2026-12-12).
             crate::list::record_priority_line();
             crate::cardzones::report();
+            crate::rtstate::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();

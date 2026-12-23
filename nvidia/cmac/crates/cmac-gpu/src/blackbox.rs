@@ -193,6 +193,25 @@ pub(crate) fn note_phase_programs(d: &crate::cardzones::PhaseDetail, frames: f64
     }
 }
 
+/// `crate::rtstate::report`'s window (about 5 s, `CMAC_RT_STATE_LOG` only): read barrier
+/// entries widened ×10 a frame, of them on render-target or depth textures ×10, in the post
+/// effects and water phases ×10, the window's frames (`rt_state_widened`, 896; 2026-12-23).
+pub(crate) fn note_rt_state_widened(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::RtStateWidened, 0, bb::StrId::NONE, p);
+}
+
+/// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
+/// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
+/// resource flags, the title's read layout << 32 | the host's, the title's read access << 32
+/// | the host's (`u64::MAX` for both with no read entry) (2026-12-23).
+pub(crate) fn note_rt_state_texture(n: &crate::rtstate::Noted) {
+    let text = bb::intern(&n.line());
+    let (layouts, access) = n
+        .read
+        .map_or((u64::MAX, u64::MAX), |r| ((u64::from(r[0]) << 32) | u64::from(r[2]), (u64::from(r[1]) << 32) | u64::from(r[3])));
+    bb::event_with(bb::EventKind::RtStateTexture, n.aux(), text, [u64::from(n.desc.format), u64::from(n.desc.flags), layouts, access]);
+}
+
 // ---- the translator's second try with 32-lane forms (AMD) ----
 
 /// The host is made (`host.rs`, the card's vendor known): on an AMD card of 64-lane waves the

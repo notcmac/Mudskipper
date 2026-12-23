@@ -263,6 +263,8 @@ pub mod submit_shape;
 pub mod gdfg_side;
 // Lane lightzones (2026-12-23): a render phase's card time by program (event 890, CMAC_CARD_TIMES).
 pub mod phase_programs;
+// Lane rtstate (2026-12-23): render-target state of post and water reads (events 895, 896, CMAC_RT_STATE_LOG).
+pub mod rt_state;
 
 use history::{History, Second};
 
@@ -772,6 +774,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 870, name: "gdfg_side", run: gdfg_side::gdfg_side },
     // Lane lightzones (2026-12-23): each heavy render phase (lighting always) by program (event 890).
     Detector { id: 890, name: "phase_programs", run: phase_programs::phase_programs },
+    // Lane rtstate (2026-12-23): post and water reads in the widened read layout, castable lists (895, 896).
+    Detector { id: 895, name: "post_water_rt_state", run: rt_state::rt_state },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

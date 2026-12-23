@@ -1747,7 +1747,8 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
 /// the card's time are grouped by the phase whose work they are. Call
 /// before the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
-    if !cmac_hle::cardzones::on() {
+    // (`CMAC_RT_STATE_LOG` names them too, 2026-12-23.)
+    if !cmac_hle::cardzones::phases_named() {
         return;
     }
     const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";

@@ -4257,6 +4257,23 @@ event_kinds! {
     /// `stretches_x10` its stretches ×10 a frame, `calls_x10` its draws and
     /// dispatches ×10 a frame, `frames` the window's frames.
     PhaseProgram = 890, "phase_program", ["us", "stretches_x10", "calls_x10", "frames"];
+    /// Lane rtstate (the GPU crate's `rtstate::report`, 2026-12-23), with
+    /// `CMAC_RT_STATE_LOG` only, once a texture: a texture the post effects
+    /// or water render phases read (a title barrier entry to a shader-read
+    /// layout) or draw to. `text` its log line, `aux` bits (1 typeless, 2
+    /// its read entry widened on the host, 4 drawn to in the phase, 8 the
+    /// layer copies from it, 16 into it, 32 castable list not empty, 64 the
+    /// layer's shaders read it, 128 a read entry seen), `format` the host
+    /// DXGI format, `flags` the host resource flags, `layouts` the title's
+    /// read layout << 32 | the host's, `access` the same of the access
+    /// (both `u64::MAX` with no read entry).
+    RtStateTexture = 895, "rt_state_texture", ["format", "flags", "layouts", "access"];
+    /// Lane rtstate, each window (about 5 s) with `CMAC_RT_STATE_LOG`: title
+    /// texture entries to a shader-read layout the host was given another
+    /// layout or access for (the widening to GENERIC_READ with COPY_SOURCE),
+    /// ×10 a frame; of them on render-target or depth textures; of them in
+    /// the post effects and water phases; the window's frames.
+    RtStateWidened = 896, "rt_state_widened", ["widened_x10", "on_targets_x10", "in_post_water_x10", "frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
