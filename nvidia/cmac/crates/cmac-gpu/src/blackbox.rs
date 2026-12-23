@@ -200,6 +200,15 @@ pub(crate) fn note_rt_state_widened(p: [u64; 4]) {
     bb::event_with(bb::EventKind::RtStateWidened, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::barriers::tally`'s window (about 5 s, every build; lane idle-barriers 2026-12-23):
+/// the layer's copy waits (`copy_waits_ours`, 930), the title's read entries given COPY
+/// (`read_widened_ours`, 931), the ray-tracing build calls' barriers (`rt_build_barriers`, 932).
+pub(crate) fn note_our_barriers(p: [[u64; 4]; 3]) {
+    bb::event_with(bb::EventKind::CopyWaitsOurs, 0, bb::StrId::NONE, p[0]);
+    bb::event_with(bb::EventKind::ReadWidenedOurs, 0, bb::StrId::NONE, p[1]);
+    bb::event_with(bb::EventKind::RtBuildBarriers, 0, bb::StrId::NONE, p[2]);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

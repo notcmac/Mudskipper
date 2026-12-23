@@ -265,6 +265,8 @@ pub mod gdfg_side;
 pub mod phase_programs;
 // Lane rtstate (2026-12-23): render-target state of post and water reads (events 895, 896, CMAC_RT_STATE_LOG).
 pub mod rt_state;
+// Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932).
+pub mod our_barriers;
 
 use history::{History, Second};
 
@@ -776,6 +778,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 890, name: "phase_programs", run: phase_programs::phase_programs },
     // Lane rtstate (2026-12-23): post and water reads in the widened read layout, castable lists (895, 896).
     Detector { id: 895, name: "post_water_rt_state", run: rt_state::rt_state },
+    // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
+    Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

@@ -363,11 +363,14 @@ impl Holder {
             self.state.store(0, Relaxed);
             drop(held);
             count(COPY_PAIRS, 1);
+            super::tally::paired();
+            super::tally::recorded(&COPY_ON_COPY);
             return record(list7, &[COPY_ON_COPY], &[]);
         }
         held.carried = None;
         drop(held);
         self.before_all(list7);
+        super::tally::recorded(&wait.global());
         record(list7, &[wait.global()], &[]);
     }
 
@@ -383,6 +386,7 @@ impl Holder {
         };
         if !std::mem::take(&mut held.begun) {
             drop(held);
+            super::tally::recorded(&wait.global());
             return record(list7, &[wait.global()], &[]);
         }
         held.copy_after = Some(wait);
@@ -399,6 +403,8 @@ impl Held {
     /// The wait after a copy goes to the global barriers.
     fn settle(&mut self) {
         if let Some(wait) = self.copy_after.take() {
+            // (Counted as recorded here: it goes into the next call of what is held.)
+            super::tally::recorded(&wait.global());
             self.globals.push(wait.global());
         }
     }
