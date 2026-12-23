@@ -121,13 +121,26 @@ pub fn copy_wait_bad_state(view: &View<'_>) -> Vec<Verdict> {
     vec![v]
 }
 
-/// The mouse's state at `us`: the last `mouse_yield` event before it
-/// (`Some(true)` the direct camera had given way), `None` without one.
-fn mouse_gave_way_at(view: &View<'_>, us: u64) -> Option<bool> {
-    view.events_of(EventKind::MouseYield).filter(|e| e.us <= us).last().map(|e| e.p[0] == 1)
+/// The run's `mouse_yield` changes as (µs, gave way), in time order: read
+/// once, so each block's look is a binary search and not a walk over every
+/// event (a card-bound run can block every Present: review of lane
+/// idle-host, 2026-12-23).
+fn mouse_changes(view: &View<'_>) -> Vec<(u64, bool)> {
+    let mut changes: Vec<(u64, bool)> = view.events_of(EventKind::MouseYield).map(|e| (e.us, e.p[0] == 1)).collect();
+    changes.sort_by_key(|&(us, _)| us);
+    changes
 }
 
-/// One warning over the run's `present_block` events.
+/// The mouse's state at `us`: the last `mouse_yield` change at or before it
+/// (`Some(true)` the direct camera had given way), `None` without one.
+fn mouse_gave_way_at(changes: &[(u64, bool)], us: u64) -> Option<bool> {
+    let n = changes.partition_point(|&(at, _)| at <= us);
+    n.checked_sub(1).map(|i| changes[i].1)
+}
+
+/// One verdict over the run's `present_block` events: a warning, or info
+/// when every block was a VSync present (sync interval 1 or more: the call
+/// waits for the screen's refresh by design).
 pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
     let blocks: Vec<&EventRec> = view.events_of(EventKind::PresentBlock).collect();
     if blocks.is_empty() {
@@ -136,13 +149,17 @@ pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
     let longest = blocks.iter().map(|e| e.p[0]).max().unwrap_or(0);
     let total: u64 = blocks.iter().map(|e| e.p[0]).sum();
     let lock: u64 = blocks.iter().map(|e| e.p[1].min(e.p[0])).sum();
-    let gave_way = blocks.iter().filter(|e| mouse_gave_way_at(view, e.us) == Some(true)).count();
+    let mouse = mouse_changes(view);
+    let gave_way = blocks.iter().filter(|e| mouse_gave_way_at(&mouse, e.us) == Some(true)).count();
     let mut buffers: Vec<u64> = blocks.iter().map(|e| e.p[2]).collect();
     buffers.sort_unstable();
     buffers.dedup();
     let lock_share = lock as f64 / total.max(1) as f64;
+    // (Review of lane idle-host, 2026-12-23: with VSync a Present waits for the refresh, which is no gap.)
+    let synced = blocks.iter().filter(|e| unpack_u32x2(e.p[3])[0] >= 1).count();
+    let all_synced = synced == blocks.len();
     let mut v = Verdict::new(
-        Severity::Warning,
+        if all_synced { Severity::Info } else { Severity::Warning },
         format!(
             "present blocks: {} Present calls of 8 ms or more, longest {:.1} ms, {:.0}% of it waiting for the graphics \
              queue's lock",
@@ -155,7 +172,7 @@ pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
         .iter()
         .take(CITED)
         .map(|e| {
-            let mouse = match mouse_gave_way_at(view, e.us) {
+            let state = match mouse_gave_way_at(&mouse, e.us) {
                 Some(true) => "mouse gave way",
                 Some(false) => "mouse on the camera",
                 None => "mouse not noted",
@@ -166,14 +183,14 @@ pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
                 e.p[0] as f64 / 1000.0,
                 e.p[1] as f64 / 1000.0,
                 e.p[2],
-                mouse,
+                state,
                 if e.aux & PRESENT_FRAME_GEN != 0 { ", frame generation's" } else { "" }
             )
         })
         .collect();
     v.what = format!(
         "{} blocks, {:.1} ms in all; buffers {:?}; {} under the graphics queue's lock, {} on a present queue of its own; \
-         {gave_way} while the mouse camera had given way. First: {}",
+         {synced} with VSync; {gave_way} while the mouse camera had given way. First: {}",
         blocks.len(),
         total as f64 / 1000.0,
         buffers,
@@ -181,7 +198,9 @@ pub fn present_blocks(view: &View<'_>) -> Vec<Verdict> {
         blocks.iter().filter(|e| e.aux & PRESENT_OWN_QUEUE != 0).count(),
         cited.join("; ")
     );
-    v.cause = if lock_share > 0.5 {
+    v.cause = if all_synced {
+        "every block was a VSync present (sync interval 1 or more): the call waits for the screen's refresh".into()
+    } else if lock_share > 0.5 {
         "the present waited for the graphics queue's lock: a submission held it".into()
     } else {
         "the Present call itself blocked: no free back buffer (the flip queue full while the card is the limit)".into()
@@ -258,5 +277,11 @@ mod tests {
         assert!(v[0].what.contains("mouse gave way") && v[0].what.contains("mouse on the camera"), "{}", v[0].what);
         assert!(v[0].cause.contains("no free back buffer"), "{}", v[0].cause);
         assert!(present_blocks(&view(&e[..1])).is_empty());
+        assert_eq!(v[0].severity, Severity::Warning);
+        // VSync presents (sync interval 1) only: info, the refresh named.
+        let synced = [rec(9, EventKind::PresentBlock, PRESENT_LOCKED, [16_600, 0, 3, pack_u32x2(1, 0)])];
+        let v = present_blocks(&view(&synced));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].cause.contains("VSync") && v[0].what.contains("1 with VSync"), "{} / {}", v[0].cause, v[0].what);
     }
 }
