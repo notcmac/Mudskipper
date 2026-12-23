@@ -16,15 +16,18 @@
 //!   engine reads as bad and skips.
 //! - **Giving the space back:** `data.bin` is a sparse file and the dead records' whole 64 KiB
 //!   blocks are freed in place (`FSCTL_SET_ZERO_DATA`); no byte moves. Rarely (a drive without
-//!   sparse files, much dead space, or an index mostly of dead records), a background copy
+//!   sparse files, much dead space, or an index mostly of dead records), a copy on a thread in
+//!   background mode (low CPU and drive priority, [`lower_this_thread`])
 //!   writes the live records, each checked, to `*.next.bin` and a journal; the next start puts
-//!   them in place by a roll-forward that is safe to kill at any step ([`recover`]).
+//!   them in place by a roll-forward that is safe to kill at any step ([`recover`]); its
+//!   renames go through `MoveFileExW` with write-through ([`rename_durable`]).
 //! - **For the launcher:** `<cache>\learning.txt`, counts only, written once a minute and at
 //!   the end of a run (other parts add their lines through [`add_status_hook`]); and the
 //!   launcher's reset marker `<cache>\learning-reset.txt`, read and removed at the start
-//!   (event 905).
+//!   (event 905, with the reset's age in days from the marker's time).
 //! - **Black box:** 898 through `dstorage::bb::minute`, 901 `library_upkeep` for each upkeep
-//!   action and 905 `learning_reset` (`super::super::bb`). Counts only: no key, path, position
+//!   action (its note: `sparse=` with an eviction, `priority=` and `journal_write_through=`
+//!   with a compaction) and 905 `learning_reset` (`super::super::bb`). Counts only: no key, path, position
 //!   or file name.
 //!
 //! With the library off nothing here runs: no `use.bin`, no tombstone, no sparse flag, no
@@ -816,7 +819,8 @@ fn report_eviction(store: &Store, lib: &Library, what: u8, e: Evicted, began: In
             coldest_uses: e.coldest_uses,
             ms: began.elapsed().as_millis() as u64,
         },
-        None,
+        // Which way the space went back: punched in place (sparse) or left for a compaction.
+        Some(format!("sparse={}; punched_now_mib={}", u8::from(lib.sparse.load(Relaxed)), e.punched >> 20)),
     );
 }
 
@@ -895,6 +899,66 @@ pub(super) fn punch(file: &File, dead: &mut [(u64, u64)]) -> std::io::Result<u64
         freed += end - start;
     }
     Ok(freed)
+}
+
+/// `from` put in place of `to` (`MoveFileExW`, replacing it, write-through): whether the
+/// write-through rename ran. Where it fails (a drive or filter that refuses the flag) the plain
+/// rename is tried once. Windows documents `MOVEFILE_WRITE_THROUGH` as flushing a move done
+/// as a copy (another drive); a rename on the same NTFS drive is a logged metadata change,
+/// so the flag adds no wait there.
+pub(super) fn rename_durable(from: &Path, to: &Path) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (a, b) = (wide(from), wide(to));
+    // SAFETY: two NUL-terminated paths that live through the call.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } != 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    if !from.exists() {
+        return Err(error);
+    }
+    std::fs::rename(from, to).map(|()| false)
+}
+
+/// How a background thread's priority was lowered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lowered {
+    /// Background mode: low CPU, I/O and memory priority (`THREAD_MODE_BACKGROUND_BEGIN`).
+    Background,
+    /// Only the CPU priority (`THREAD_PRIORITY_LOWEST`).
+    Lowest,
+    /// Neither call was taken.
+    Normal,
+}
+
+impl Lowered {
+    fn name(self) -> &'static str {
+        match self {
+            Lowered::Background => "background",
+            Lowered::Lowest => "lowest",
+            Lowered::Normal => "normal",
+        }
+    }
+}
+
+/// Lowers the calling thread (the compaction's): background mode, so its reads and writes
+/// also go behind the game's on the drive; else the lowest CPU priority.
+pub(super) fn lower_this_thread() -> Lowered {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY_LOWEST,
+    };
+    // SAFETY: the pseudo handle of the calling thread.
+    unsafe {
+        if SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0 {
+            Lowered::Background
+        } else if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) != 0 {
+            Lowered::Lowest
+        } else {
+            Lowered::Normal
+        }
+    }
 }
 
 /// The bytes a file takes on its drive (a sparse file's allocated bytes).
@@ -987,6 +1051,7 @@ fn maybe_compact(store: &Store, lib: &Library, files: &Files, dir: &Path) {
     let dir = dir.to_path_buf();
     let started = std::thread::Builder::new().name("dstorage library".into()).spawn(move || {
         let Some(lib) = store.library() else { return };
+        let lowered = lower_this_thread();
         let began = Instant::now();
         let mut pacer = Pacer::new();
         let result = compact_with(store, lib, &dir, |bytes| pacer.pace(bytes));
@@ -1001,6 +1066,8 @@ fn maybe_compact(store: &Store, lib: &Library, files: &Files, dir: &Path) {
                     gb = done.bytes as f64 / (1u64 << 30) as f64,
                     skipped_bad = done.skipped_bad,
                     s = began.elapsed().as_secs(),
+                    priority = lowered.name(),
+                    journal_write_through = done.write_through,
                     "dstorage library: compacted; the new files are put in place at the next start"
                 );
                 lib.upkeep(
@@ -1013,14 +1080,19 @@ fn maybe_compact(store: &Store, lib: &Library, files: &Files, dir: &Path) {
                         ms: began.elapsed().as_millis() as u64,
                         ..LibraryUpkeep::default()
                     },
-                    Some(format!("skipped_bad={}", done.skipped_bad)),
+                    Some(format!(
+                        "skipped_bad={}; priority={}; journal_write_through={}",
+                        done.skipped_bad,
+                        lowered.name(),
+                        u8::from(done.write_through)
+                    )),
                 );
             }
             Err(error) => {
                 for name in [DATA_NEXT, INDEX_NEXT, USE_NEXT, JOURNAL_TMP] {
                     let _ = std::fs::remove_file(dir.join(name));
                 }
-                tracing::warn!(%error, "dstorage library: a compaction failed; the store is as it was");
+                tracing::warn!(%error, priority = lowered.name(), "dstorage library: a compaction failed; the store is as it was");
             }
         }
     });
@@ -1060,6 +1132,8 @@ pub(super) struct Compacted {
     pub(super) records: u64,
     pub(super) bytes: u64,
     pub(super) skipped_bad: u64,
+    /// The journal went in place through the write-through rename ([`rename_durable`]).
+    pub(super) write_through: bool,
 }
 
 /// `compact.journal`: the three new files' lengths, where the snapshot ended in the old ones,
@@ -1191,8 +1265,8 @@ pub(super) fn compact_with(store: &Store, lib: &Library, dir: &Path, mut pace: i
         write_all_at(&file, &journal.encode(), 0)?;
         file.sync_all()?;
     }
-    std::fs::rename(&tmp, dir.join(JOURNAL))?;
-    Ok(Compacted { records: moved.len() as u64, bytes: out_end - HEADER, skipped_bad })
+    let write_through = rename_durable(&tmp, &dir.join(JOURNAL))?;
+    Ok(Compacted { records: moved.len() as u64, bytes: out_end - HEADER, skipped_bad, write_through })
 }
 
 /// What [`recover`] did at the start.
@@ -1245,16 +1319,21 @@ pub(super) fn recover(dir: &Path, identity: &[u8; 32]) -> Recovered {
             }
         }
     }
+    let mut plain_renames = 0u32;
     for (next, name) in nexts.iter().zip(["data.bin", "index.bin", USE_FILE]) {
-        if next.exists()
-            && let Err(error) = std::fs::rename(next, dir.join(name))
-        {
-            tracing::warn!(%error, "dstorage library: a compaction cannot be put in place now; it is tried at the next start");
-            return Recovered::Blocked;
+        if !next.exists() {
+            continue;
+        }
+        match rename_durable(next, &dir.join(name)) {
+            Ok(write_through) => plain_renames += u32::from(!write_through),
+            Err(error) => {
+                tracing::warn!(%error, "dstorage library: a compaction cannot be put in place now; it is tried at the next start");
+                return Recovered::Blocked;
+            }
         }
     }
     let _ = std::fs::remove_file(dir.join(JOURNAL));
-    tracing::info!(carried, dropped_tail, "dstorage library: a compaction was put in place");
+    tracing::info!(carried, dropped_tail, plain_renames, "dstorage library: a compaction was put in place");
     Recovered::Swapped { carried, dropped_tail }
 }
 
@@ -1387,7 +1466,7 @@ fn write_status(cache: &Path, store: &Store, lib: &Library) {
     }
     let text = status_text(maker(), entries, lib.live_bytes(), store.cap, &extra, &utc_stamp(std::time::SystemTime::now()));
     let tmp = cache.join(format!("{STATUS_FILE}.tmp"));
-    if std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, cache.join(STATUS_FILE))).is_err() {
+    if std::fs::write(&tmp, text).and_then(|()| rename_durable(&tmp, &cache.join(STATUS_FILE))).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -1409,9 +1488,36 @@ pub(super) fn utc_stamp(at: std::time::SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
 }
 
+/// A marker's time in seconds since 1970: the launcher writes plain seconds; a stamp like
+/// [`utc_stamp`]'s (`2026-12-23T12:00:00Z`, A5's design) is read too. Pure.
+pub(super) fn parse_mark_time(word: &str) -> Option<u64> {
+    if let Ok(secs) = word.parse::<u64>() {
+        return Some(secs);
+    }
+    let b = word.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| word.get(r)?.parse::<i64>().ok();
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // A civil date to days (H. Hinnant's algorithm, the inverse of `utc_stamp`'s).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+}
+
 /// The launcher's reset marker's lines as 905 events (`library <time> <bytes>`,
-/// `tuning <time>`; anything else ignored). Pure.
-pub(super) fn parse_reset_marks(text: &str) -> Vec<LearningReset> {
+/// `tuning <time>`; anything else ignored), `now` in seconds since 1970: `age_days` is how
+/// long before this start the reset was (0 for a time that cannot be read or lies ahead). Pure.
+pub(super) fn parse_reset_marks(text: &str, now: u64) -> Vec<LearningReset> {
     text.lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -1420,10 +1526,10 @@ pub(super) fn parse_reset_marks(text: &str) -> Vec<LearningReset> {
                 "tuning" => RESET_TUNING,
                 _ => return None,
             };
-            let _when = words.next();
+            let age_days = words.next().and_then(parse_mark_time).map_or(0, |when| now.saturating_sub(when) / 86_400);
             let bytes = words.next().and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
             // `by` 1: the launcher's button (the only writer of the marker).
-            Some(LearningReset { what, mib: bytes >> 20, age_days: 0, by: 1 })
+            Some(LearningReset { what, mib: bytes >> 20, age_days, by: 1 })
         })
         .collect()
 }
@@ -1434,7 +1540,8 @@ fn take_reset_marks(cache: &Path) -> Vec<LearningReset> {
     let path = cache.join(RESET_MARK);
     let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
     let _ = std::fs::remove_file(&path);
-    let marks = parse_reset_marks(&text);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let marks = parse_reset_marks(&text, now);
     if !marks.is_empty() {
         tracing::info!(resets = marks.len(), "dstorage library: the launcher reset the learning since the last run");
     }
@@ -1468,6 +1575,14 @@ pub(super) mod test_access {
 
     pub(in super::super) fn use_bin(dir: &Path) -> PathBuf {
         dir.join(USE_FILE)
+    }
+
+    pub(in super::super) fn set_sparse(file: &File) -> bool {
+        super::set_sparse(file)
+    }
+
+    pub(in super::super) fn allocated(path: &Path) -> Option<u64> {
+        super::allocated(path)
     }
 
     pub(in super::super) fn rename_one(dir: &Path) {
