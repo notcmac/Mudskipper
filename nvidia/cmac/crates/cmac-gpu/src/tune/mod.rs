@@ -50,6 +50,8 @@ pub(crate) mod file;
 pub(crate) mod live;
 pub(crate) mod pack;
 pub(crate) mod sched;
+// §6c: the rewrite search (lane W6-search).
+pub(crate) mod search;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

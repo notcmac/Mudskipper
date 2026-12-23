@@ -37,7 +37,9 @@
 //!   2.4 if unused. `CMAC_LIBRARY_PREFETCH` (`1` / `0`): held with the library; removed at 2.4
 //!   if unused.
 //! - `CMAC_TUNE` (`0` / `saved` / `1` / `session`): `1` the AMD default after Gate B; stays (the
-//!   player's three words; `session` is the launcher's handshake).
+//!   player's three words; `session` is the launcher's handshake). `nosearch` (testers: `1`
+//!   without the rewrite search, the plan's §6c, [`tune_search_off`]) is removed two releases
+//!   after the search is on by default with no `BAD` reports.
 //! - `CMAC_CONST_LEARN` (`1` / `0`): AMD default after Gate C; folded into `CMAC_TUNE` once both
 //!   makers have it on.
 //! - `CMAC_LDS_AUTO_TRIM` (`1` / `0`): AMD default after the standing check; removed (the pass
@@ -103,7 +105,7 @@ impl Part {
     const fn words(self) -> &'static [&'static str] {
         match self {
             Part::Library => &["1", "on", "true", "yes", "0", "off", "false", "no", "nodetiled"],
-            Part::Tune => &["1", "on", "true", "yes", "0", "off", "false", "no", "saved", "session"],
+            Part::Tune => &["1", "on", "true", "yes", "0", "off", "false", "no", "saved", "session", "nosearch"],
             _ => SWITCH_WORDS,
         }
     }
@@ -223,6 +225,8 @@ struct Decided {
     nvidia_all: bool,
     /// `CMAC_ADAPTIVE=0`: every part off, whatever else was given.
     adaptive_off: bool,
+    /// `CMAC_TUNE=nosearch`: the tuning as `1`, without the rewrite search (§6c).
+    search_off: bool,
 }
 
 impl Decided {
@@ -244,7 +248,7 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
     // that card's "all" switch.
     let adaptive = cmac_core::switch::word_in(ADAPTIVE, env(ADAPTIVE).as_deref(), SWITCH_WORDS).map(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)));
     let all = on_word(if amd { AMD_ALL } else { NVIDIA_ALL }) || (!amd && adaptive == Some(true));
-    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false) };
+    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false), search_off: false };
     let set = |d: &mut Decided, part: Part, (on, why): (bool, Why)| {
         d.on |= if on { part.bit() } else { 0 };
         d.why |= (why as u32) << (WHY_WIDTH * part as u32);
@@ -273,6 +277,7 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
             Some(w) if w.eq_ignore_ascii_case("session") => 3,
             _ => 2,
         };
+        d.search_off = said(Part::Tune).is_some_and(|w| w.eq_ignore_ascii_case("nosearch"));
     }
     d
 }
@@ -285,7 +290,8 @@ fn env_var(name: &str) -> Option<OsString> {
 static ON: AtomicU8 = AtomicU8::new(0);
 const RESOLVED: u8 = 1 << 7;
 /// The reasons (4 bits a part, bits 0-19), the tuning's mode (bits 20-21), `CMAC_NVIDIA_NEW_WORK`
-/// (bit 22), the host's card AMD's (bit 23), `CMAC_ADAPTIVE=0` (bit 24).
+/// (bit 22), the host's card AMD's (bit 23), `CMAC_ADAPTIVE=0` (bit 24), `CMAC_TUNE=nosearch`
+/// (bit 25).
 static WHY: AtomicU32 = AtomicU32::new(0);
 /// What [`on_before_host`] saw of the card: 0 not asked, 1 not AMD's, 2 AMD's.
 static PRE_HOST: AtomicU8 = AtomicU8::new(0);
@@ -294,9 +300,11 @@ const MODE_AT: u32 = 5 * WHY_WIDTH;
 const NVIDIA_ALL_AT: u32 = MODE_AT + 2;
 const AMD_AT: u32 = NVIDIA_ALL_AT + 1;
 const ADAPTIVE_OFF_AT: u32 = AMD_AT + 1;
+const SEARCH_OFF_AT: u32 = ADAPTIVE_OFF_AT + 1;
 
 fn store(d: Decided, amd: bool) {
-    let word = d.why | u32::from(d.tune_mode & 3) << MODE_AT | u32::from(d.nvidia_all) << NVIDIA_ALL_AT | u32::from(amd) << AMD_AT | u32::from(d.adaptive_off) << ADAPTIVE_OFF_AT;
+    let word = d.why | u32::from(d.tune_mode & 3) << MODE_AT | u32::from(d.nvidia_all) << NVIDIA_ALL_AT | u32::from(amd) << AMD_AT | u32::from(d.adaptive_off) << ADAPTIVE_OFF_AT
+        | u32::from(d.search_off) << SEARCH_OFF_AT;
     WHY.store(word, Relaxed);
     ON.store(d.on | RESOLVED, Relaxed);
 }
@@ -367,6 +375,12 @@ pub fn why(part: Part) -> Why {
 /// resolved).
 pub fn adaptive_off() -> bool {
     ON.load(Relaxed) & RESOLVED != 0 && WHY.load(Relaxed) >> ADAPTIVE_OFF_AT & 1 != 0
+}
+
+/// `CMAC_TUNE=nosearch` in this run: the tuning works as with `1`, the rewrite search (§6c,
+/// `crate::tune::search`) does not (false until resolved).
+pub fn tune_search_off() -> bool {
+    ON.load(Relaxed) & RESOLVED != 0 && WHY.load(Relaxed) >> SEARCH_OFF_AT & 1 != 0
 }
 
 /// The tuning's machinery (B's siblings, checks, duels, saved choices) runs: with the tuning
@@ -503,6 +517,10 @@ mod tests {
         assert_eq!(decide(true, 0, &none).why(Part::Tune), Why::AwaitingGate);
         assert_eq!(decide(true, 0, &env_of(&[("CMAC_TUNE", "saved")])).tune_mode, 1);
         assert_eq!(decide(true, 0, &env_of(&[("CMAC_TUNE", "session")])).tune_mode, 3);
+        // `nosearch`: the tuning as `1`, the rewrite search off.
+        let ns = decide(true, 0, &env_of(&[("CMAC_TUNE", "nosearch")]));
+        assert_eq!((ns.on & Part::Tune.bit() != 0, ns.tune_mode, ns.search_off), (true, 2, true));
+        assert!(!decide(true, 0, &env_of(&[("CMAC_TUNE", "1")])).search_off);
         assert_eq!(decide(true, 0, &env_of(&[("CMAC_TUNE", "bogus")])).on, 0, "an unknown word keeps the default");
     }
 
