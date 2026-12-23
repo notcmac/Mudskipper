@@ -1146,15 +1146,9 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // naming why. With it a lost card's log line carries the breadcrumbs (the
     // command each list stopped at, the program in flight) and the page fault
     // (`cmac-gpu` `host.rs` `removal_data`). `CMAC_D3D12_DRED=0` in Extra turns
-    // it off, `=1` brings back cmac's per-draw notes (the program in flight).
-    // Since 2026-12-23 (idle-2 L2, the owner's OK to test list joins on AMD):
-    // `hw`, the runtime's breadcrumbs, page faults and object names without
-    // cmac's per-draw notes. Those notes refuse carriers (`CMAC_CARRIERS`, the
-    // title recordings of one submission sharing host lists), which therefore
-    // had never run on an AMD card. Plan: kept only if the standing pair shows
-    // carriers saving 0.1 ms or more of the card's span a frame; else back to `1`.
+    // it off, `=hw` keeps the runtime's data without cmac's per-draw notes.
     if amd {
-        set("CMAC_D3D12_DRED", "hw".to_owned(), "device-removed data on an AMD card (the runtime's): a lost card names its cause");
+        set("CMAC_D3D12_DRED", "1".to_owned(), "device-removed data on an AMD card: a lost card names its cause");
     }
     // The window, which cmac takes at its start from its menu's own file
     // (each with its switch's own words). (Mudskipper(1).)
@@ -5303,8 +5297,7 @@ mod tests {
             assert_eq!(value("frame_generation").map(|v| v.0), Some("4x"), "GDFG goes to 4x");
             assert_eq!(value("frame_generator").map(|v| v.0), Some("gdfg"));
             assert_eq!(value("reflex").map(|v| v.0), Some("off"));
-            // Idle-2 L2 (2026-12-23): the runtime's data alone, which lets carriers run.
-            assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some("hw"));
+            assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some("1"));
             assert!(!env.contains_key("CMAC_DLSS_PATH"));
         }
         // Not upscaling: no FSR version.
@@ -5312,12 +5305,6 @@ mod tests {
         c.extra.clear();
         let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert!(!env.contains_key("CMAC_FSR_VERSION"));
-        // The per-draw notes stay a choice: typed in Extra, they win over the launcher's `hw`.
-        for typed in ["1", "0"] {
-            let c = Choices { maker: Maker::Amd, extra: format!("CMAC_D3D12_DRED={typed}"), ..Choices::default() };
-            let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
-            assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some(typed));
-        }
     }
 
     /// 2026-12-22 (the user): DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's
