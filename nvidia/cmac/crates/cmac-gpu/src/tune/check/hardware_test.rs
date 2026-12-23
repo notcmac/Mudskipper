@@ -130,14 +130,16 @@ const ONE_BIT_VARIANT: &str = "
     O.Store(4 * i, (i * 2654435761u ^ 0x9e3779b9u) ^ (i == 777 ? 1u : 0u));
     if (i < 256) { T[p] = asfloat(uint4((0x40000000u + i * 3u + 1u) ^ (i == 9 * 16 + 5 ? 1u : 0u), 0x40000000u | (i ^ 0x55u), 0x80000000u, 0x3f800000u + i)); }";
 
-/// `+0` where the original writes `-0` (the texture's third channel, texel 0), and another NaN
-/// payload in buffer word 3.
+/// Another NaN payload in buffer word 3, `+0` where the original writes `-0` in word 5, and in the
+/// texture's third channel of texel 0. (The texture's first channel is a normal float: with
+/// denormals there, as `asfloat(i)`, FXC's program stored the `-0` as `+0`, first run here
+/// 2026-12-23. Both runs then store the same, so the check rightly sees no difference.)
 const ZERO_NAN_ORIGINAL: &str = "
-    O.Store(4 * i, i == 3 ? 0x7fc00001u : i);
-    if (i < 256) { T[p] = asfloat(uint4(i, 0u, i == 0 ? 0x80000000u : 0u, 0u)); }";
+    O.Store(4 * i, i == 3 ? 0x7fc00001u : i == 5 ? 0x80000000u : i);
+    if (i < 256) { T[p] = asfloat(uint4(0x40000000u + i, 0u, i == 0 ? 0x80000000u : 0u, 0u)); }";
 const ZERO_NAN_VARIANT: &str = "
-    O.Store(4 * i, i == 3 ? 0x7fc00002u : i);
-    if (i < 256) { T[p] = asfloat(uint4(i, 0u, 0u, 0u)); }";
+    O.Store(4 * i, i == 3 ? 0x7fc00002u : i == 5 ? 0u : i);
+    if (i < 256) { T[p] = asfloat(uint4(0x40000000u + i, 0u, 0u, 0u)); }";
 
 /// Read, modify, write: a broken restore would add twice.
 const ADD_ONCE: &str = "
@@ -347,7 +349,9 @@ fn a_negative_zero_and_nan_payload_differ() {
     let Some(rig) = rig() else { return };
     let (got, plan, _, _) = rig.check(ZERO_NAN_ORIGINAL, ZERO_NAN_VARIANT, 4, 5);
     let got = got.expect("the check's result came back");
-    assert_eq!((got[0].differing, got[0].first, got[0].xor), (1, Some(3), 3));
+    assert_eq!((got[0].differing, got[0].first, got[0].xor), (2, Some(3), 3 ^ 0x8000_0000));
+    let spot = record::locate(&plan, 0, got[0].first.unwrap()).unwrap();
+    assert_eq!(spot.byte, 12);
     assert_eq!((got[1].differing, got[1].xor), (1, 0x8000_0000));
     let spot = record::locate(&plan, 1, got[1].first.unwrap()).unwrap();
     assert_eq!((spot.x, spot.y, spot.byte), (0, 0, 8));

@@ -174,9 +174,8 @@ fn leaf_refusal(native: &NativeProgram, res: &Resources, leaf: &Source) -> Optio
                 Some(RootType::ResourceHeap) => return Some(Unchecked::HeapPicked),
                 _ => return Some(Unchecked::ComputedEntry),
             }
-            if a.dynamic.is_none() {
-                return None;
-            }
+            // (A fixed place: nothing to refuse.)
+            a.dynamic?;
             let slot = native.layout[a.param].slot;
             let byte = a.offset.wrapping_add(u32::from(*first) * 4);
             let named = res.root_indexed_views.iter().any(|v| v.table_slot == slot && v.byte_offset == byte);
@@ -206,6 +205,11 @@ mod tests {
     /// SOP1 `s_mov_b32 sdst, src0`.
     const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
         0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    /// SOP2 `op sdst, ssrc0, ssrc1`.
+    const fn sop2(op: u8, sdst: u8, ssrc0: u8, ssrc1: u8) -> u32 {
+        0x8000_0000 | (op as u32 & 0x7F) << 23 | (sdst as u32 & 0x7F) << 16 | (ssrc1 as u32) << 8 | ssrc0 as u32
     }
 
     /// SMEM `s_load_dwordx4 s[dst:dst+3], s[base:base+1], 0`.
@@ -293,10 +297,13 @@ mod tests {
         assert_eq!(classify(&program(&fixed(), &[], false)), Sites::Yes { lds_atomics: false, stores: 1 });
     }
 
-    /// A table entry a root constant picks (`root_indexed_views`) is named at the bind too.
+    /// A table entry a root constant picks (`root_indexed_views`: `s_lshl_b32 s12, s0, 5`, the
+    /// entry at byte s12) is named at the bind too.
     #[test]
     fn a_store_at_a_root_constant_entry_is_checkable() {
-        assert!(matches!(classify(&program(&s_load_dwordx4_at(8, 4, 0), &[], false)), Sites::Yes { .. }));
+        let mut desc = vec![sop2(0x1E, 12, 0, 128 + 5)];
+        desc.extend(s_load_dwordx4_at(8, 4, 12));
+        assert_eq!(classify(&program(&desc, &[], false)), Sites::Yes { lds_atomics: false, stores: 1 });
     }
 
     /// Test 7: an entry at an offset loaded from memory.

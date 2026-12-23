@@ -20,9 +20,6 @@ use crate::tune::check::record::{self, MOST_OUTS, Out, Range};
 use crate::tune::check::{self as tc, Unchecked};
 use smallvec::SmallVec;
 
-/// The legacy state `HostList::last_use` names unordered access by.
-const STATE_UNORDERED_ACCESS: u32 = 0x8;
-
 /// The subresources a texture unordered-access view writes, from its description's words
 /// (`D3D12_UNORDERED_ACCESS_VIEW_DESC` in the host's layout: format, dimension, then the
 /// dimension's fields), on a texture of `shape = [mips, slices, planes]`. No description: mip 0
@@ -149,13 +146,17 @@ impl State {
                     match &view {
                         View::Unordered(_, counter, _) if *counter != 0 => return Err(Unchecked::Counter),
                         View::Unordered(r, _, desc) if crate::resource::buffer_bytes(*r as This).is_none() => {
-                            // A texture: its subresources, in the unordered-access layout.
+                            // A texture: its subresources, each in one layout that holds unordered
+                            // access at this point of the list (per subresource, so a mip chain
+                            // that reads mip n-1 and writes mip n is told apart).
                             let Some(tex) = host_texture(*r, true) else { continue };
-                            if list.last_use(&tex) != Some(STATE_UNORDERED_ACCESS) {
+                            let subs = uav_subresources(desc.as_ref(), tex.shape()).ok_or(Unchecked::Other)?;
+                            let mut layouts = subs.iter().map(|&s| list.layout_of_now(&tex, s));
+                            let Some(Some(layout)) = layouts.next() else { return Err(Unchecked::Layout) };
+                            if !crate::barriers::holds(layout, crate::barriers::ACCESS_UNORDERED_ACCESS) || layouts.any(|l| l != Some(layout)) {
                                 return Err(Unchecked::Layout);
                             }
-                            let subs = uav_subresources(desc.as_ref(), tex.shape()).ok_or(Unchecked::Other)?;
-                            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout: crate::barriers::LAYOUT_UNORDERED_ACCESS });
+                            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout });
                         }
                         View::Unordered(..) | View::Placed(true, ..) => {
                             if let View::Placed(true, resource, _) = &view
