@@ -341,6 +341,10 @@ pub const NOT_YET_ON_NVIDIA: &[&str] = &[
 /// The switch that puts [`NOT_YET_ON_NVIDIA`] on (ignored on an AMD card).
 pub const NVIDIA_ALL: &str = cmac_gpu::new_work::NVIDIA_ALL;
 
+/// The launcher's master toggle "Adaptive Engine" (2026-12-23): `0` holds every learning part
+/// off on every card, `1` on a card that is not AMD's is [`NVIDIA_ALL`] (`cmac_gpu::new_work`).
+pub const ADAPTIVE: &str = cmac_gpu::new_work::ADAPTIVE;
+
 /// Which held-back list applies on this card.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Holds {
@@ -368,9 +372,13 @@ impl Holds {
 
 /// The list that holds in this run: the card's maker's, unless its "all"
 /// switch is on. `all`: reads that switch's value.
-fn holds_back(amd: impl FnOnce() -> bool, all: impl FnOnce(&str) -> Option<String>) -> Option<Holds> {
+/// (On a card that is not AMD's, the launcher's "Adaptive Engine" on, [`ADAPTIVE`]`=1`, is that
+/// card's "all" switch too.)
+fn holds_back(amd: impl FnOnce() -> bool, all: impl Fn(&str) -> Option<String>) -> Option<Holds> {
     let holds = if amd() { Holds::Amd } else { Holds::NotAmd };
-    all(holds.all_switch()).is_none_or(|v| v.trim().is_empty() || off_word(&v)).then_some(holds)
+    let on = |name: &str| all(name).is_some_and(|v| !v.trim().is_empty() && !off_word(&v));
+    let all_on = on(holds.all_switch()) || (holds == Holds::NotAmd && on(ADAPTIVE));
+    (!all_on).then_some(holds)
 }
 
 fn env_value(name: &str) -> Option<String> {
@@ -383,6 +391,10 @@ fn env_value(name: &str) -> Option<String> {
 pub(super) fn held_back(first: Option<&str>) -> Option<&'static str> {
     let switch = first.filter(|s| NOT_YET_ON_AMD.contains(s) || NOT_YET_ON_NVIDIA.contains(s))?;
     let off = TABLE.iter().find(|(_, s, _)| *s == switch).map(|t| t.2)?;
+    // (A learning part with the launcher's "Adaptive Engine" off: off, whatever the card.)
+    if cmac_gpu::new_work::Part::of_switch(switch).is_some() && env_value(ADAPTIVE).is_some_and(|v| off_word(&v)) {
+        return Some(off);
+    }
     holds_back(cmac_gpu::hwinfo::amd_card, env_value).filter(|h| h.list().contains(&switch)).map(|_| off)
 }
 
@@ -609,6 +621,10 @@ mod tests {
         assert_eq!(holds_back(|| false, |_| None), Some(Holds::NotAmd));
         assert_eq!(holds_back(|| false, |s| (s == NVIDIA_ALL).then(|| "1".to_owned())), None);
         assert_eq!(holds_back(|| false, |s| (s == AMD_ALL).then(|| "1".to_owned())), Some(Holds::NotAmd), "the other maker's switch");
+        // The launcher's "Adaptive Engine" on (2026-12-23): another card's "all"; not AMD's.
+        assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| "1".to_owned())), None);
+        assert_eq!(holds_back(|| true, |s| (s == ADAPTIVE).then(|| "1".to_owned())), Some(Holds::Amd));
+        assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| "0".to_owned())), Some(Holds::NotAmd));
         // Nothing written, held or by a group that is off, on either card.
         for held in [None, Some(Holds::Amd), Some(Holds::NotAmd)] {
             assert!(sets(|_| true, held, |_| false).iter().all(|(_, s, _)| !NOT_YET_ON_NVIDIA.contains(s)), "{held:?}");

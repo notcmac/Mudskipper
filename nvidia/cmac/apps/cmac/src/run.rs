@@ -1555,6 +1555,13 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("lock_shard", "CMAC_LOCK_SHARD", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("rt_nvapi_native", "CMAC_RT_NVAPI_NATIVE", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("inline_compute_v2", "CMAC_INLINE_COMPUTE_V2", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        // The learning parts (2026-12-23, `cmac_gpu::new_work`): a row kept in the file is its
+        // switch. (`CMAC_TUNE=session` is the launcher's "Tune my PC" alone, never a row.)
+        ("library", "CMAC_LIBRARY", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        ("library_prefetch", "CMAC_LIBRARY_PREFETCH", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        ("shader_tuning", "CMAC_TUNE", |v| ["1", "saved", "0"].into_iter().find(|k| *k == v)),
+        ("const_learn", "CMAC_CONST_LEARN", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        ("lds_auto_trim", "CMAC_LDS_AUTO_TRIM", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("ds_ps5_feel", "CMAC_DS_PS5_FEEL", |v| ["on", "off"].into_iter().find(|k| *k == v)),
         ("ds_speaker", "CMAC_DS_SPEAKER", |v| (v == "1").then_some("1")),
         ("ds_speaker_gain", "CMAC_DS_SPEAKER_GAIN_DB", |v| {

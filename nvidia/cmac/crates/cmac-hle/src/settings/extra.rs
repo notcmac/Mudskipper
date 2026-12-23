@@ -125,6 +125,21 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "lock_shard", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LOCK_SHARD") },
     Start { key: "rt_nvapi_native", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RT_NVAPI_NATIVE") },
     Start { key: "inline_compute_v2", store: Store::Menu, values: ON_OFF, first: Some("CMAC_INLINE_COMPUTE_V2") },
+    // The learning library and the self-tuning shaders (2026-12-23, the learning plan's §0b and A5;
+    // `cmac_gpu::new_work` decides each part). On first: what shows while a part is held off on
+    // this card (`groups::NOT_YET_ON_AMD`, `NOT_YET_ON_NVIDIA`) or the launcher's "Adaptive
+    // Engine" is off is its off value, by `groups::held_back`. The launcher's twins:
+    // `launcher::cmac::test_build` `ROWS`.
+    Start { key: "library", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LIBRARY") },
+    Start { key: "library_prefetch", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LIBRARY_PREFETCH") },
+    Start {
+        key: "shader_tuning",
+        store: Store::Menu,
+        values: &[("1", "menu.choice.on"), ("saved", "look.start.shader_tuning.saved"), ("0", "menu.choice.off")],
+        first: Some("CMAC_TUNE"),
+    },
+    Start { key: "const_learn", store: Store::Menu, values: ON_OFF, first: Some("CMAC_CONST_LEARN") },
+    Start { key: "lds_auto_trim", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LDS_AUTO_TRIM") },
     // The PS5 controller's part of LARP More Better v0.8.1 (its section "controls").
     Start {
         key: "ds_ps5_feel",
@@ -1418,6 +1433,32 @@ mod tests {
                 seen.push(v);
             }
         }
+    }
+
+    /// The learning parts' rows (2026-12-23): each part's switch is a row's first, with its words,
+    /// and the tuning's `saved` (`session` is the launcher's alone, never a row).
+    #[test]
+    fn the_learning_rows_are_the_parts_switches() {
+        use cmac_gpu::new_work::Part;
+        for (key, part) in [
+            ("library", Part::Library),
+            ("library_prefetch", Part::LibraryPrefetch),
+            ("shader_tuning", Part::Tune),
+            ("const_learn", Part::ConstLearn),
+            ("lds_auto_trim", Part::LdsTrim),
+        ] {
+            let o = &STARTS[start(key).unwrap_or_else(|| panic!("{key} start"))];
+            assert_eq!((o.store, o.first), (Store::Menu, Some(part.switch())), "{key}");
+            assert_eq!(o.values[0].0, "1", "{key}: on first, held by `groups::held_back`");
+            for part in ["label", "about"] {
+                let key = format!("look.start.{key}.{part}");
+                assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+            }
+        }
+        let tune = &STARTS[start("shader_tuning").expect("shader_tuning")];
+        assert_eq!(match_first_value(tune, " SAVED "), Some(1));
+        assert_eq!(match_first_value(tune, "session"), None);
+        assert_ne!(cmac_core::i18n::text("look.start.shader_tuning.saved"), "look.start.shader_tuning.saved");
     }
 
     #[test]
