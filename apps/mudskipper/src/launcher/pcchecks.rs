@@ -1673,7 +1673,7 @@ unsafe extern "system" {
 }
 
 /// The running programs' names, lower-case (vodka read `tasklist`'s).
-fn running() -> Vec<String> {
+pub(super) fn running() -> Vec<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     // SAFETY: a snapshot of the processes (TH32CS_SNAPPROCESS), closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(2, 0) };

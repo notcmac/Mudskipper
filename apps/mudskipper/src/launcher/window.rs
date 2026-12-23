@@ -2658,6 +2658,14 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         // STOP stands there while the game runs (2026-12-22): none of PLAY's
         // own questions come before its own.
         Own::Play if PLAYING.load(Ordering::Acquire) => stop_pressed(window),
+        // (A scene flight, whose game is the tool's: STOP stands there too,
+        // and on the Benchmark page the button starts what is set up there,
+        // 2026-12-23.)
+        Own::Play if super::benchmark::running().is_some() => super::benchmark::stop(),
+        Own::Play if with(|s| shell::measures(s)).unwrap_or(false) => {
+            let c = chosen(window);
+            page_benchmark::begin(window, &c);
+        }
         Own::Play => {
             if with(|s| usable(What::Play, &s.choices, s.progress.is_some())).unwrap_or(false) {
                 play_menu::forget();

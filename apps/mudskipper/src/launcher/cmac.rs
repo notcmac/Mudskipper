@@ -2421,7 +2421,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
         writeln!(out, "engine         CMAC (NVIDIA RTX card: DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {
         // (2026-12-22, one engine for both makers.)
-        writeln!(out, "engine         CMAC (AMD card: FSR, FSR frame generation, Anti-Lag 2): {}", cmac.exe.display())?;
+        writeln!(out, "engine         CMAC (AMD card: FSR, our own frame generation, Anti-Lag 2): {}", cmac.exe.display())?;
     } else {
         let (line, then) = off_nvidia_line();
         tracing::warn!(maker = ?c.maker, "{line}");

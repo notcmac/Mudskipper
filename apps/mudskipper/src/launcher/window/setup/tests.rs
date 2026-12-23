@@ -539,5 +539,7 @@ fn one_starting_point_is_the_cards() {
     }
     let base = |name: &str, n: u64| recommend::profile_for(recommend::card(name, n << 30), Some(1440));
     assert_eq!((base("NVIDIA GeForce RTX 2060", 6), base("NVIDIA GeForce RTX 4060", 8), base("NVIDIA GeForce RTX 4070", 12)), ("max_fps", "performance", "balanced"));
-    assert_eq!((base("AMD Radeon RX 9070 XT", 16), base("AMD Radeon RX 7600", 8)), ("cmac", "performance"));
+    // (Balanced for every strong card since 2026-12-23, whoever made it.)
+    assert_eq!((base("AMD Radeon RX 9070 XT", 16), base("AMD Radeon RX 7600", 8)), ("balanced", "performance"));
+    assert_eq!((base("NVIDIA GeForce RTX 5070 Ti", 16), base("NVIDIA GeForce RTX 5090", 32)), ("balanced", "cmac"));
 }

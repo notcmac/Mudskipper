@@ -63,11 +63,16 @@ const COLOURS: [u32; COMPARED] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05];
 
 /// What the page is set to; for as long as the launcher runs.
 struct Page {
+    /// The scene flight, which needs nobody at the PC: chosen until the player
+    /// says otherwise since 2026-12-23 (the owner took it "so it would just
+    /// do it for me").
     flight: bool,
     track: usize,
-    repeats: usize,
+    /// The place in [`REPEATS`] and the warm-up, of the timed test and of the
+    /// flight: a flight takes minutes, so it is one run and no warm-up.
+    repeats: [usize; 2],
     seconds: usize,
-    warm: bool,
+    warm: [bool; 2],
     uncapped: bool,
     variants: Vec<Variant>,
     open: Option<usize>,
@@ -80,7 +85,7 @@ struct Page {
 thread_local! {
     static PAGE: RefCell<Page> = const {
         RefCell::new(Page {
-            flight: false, track: 0, repeats: 1, seconds: 1, warm: true, uncapped: true, variants: Vec::new(), open: None,
+            flight: true, track: 0, repeats: [1, 0], seconds: 1, warm: [true, false], uncapped: true, variants: Vec::new(), open: None,
             picked: Vec::new(), detail: None, comparing: false,
         })
     };
@@ -90,9 +95,9 @@ impl Page {
     fn plan(&self) -> Plan {
         Plan {
             how: if self.flight { How::Track(self.track) } else { How::Here },
-            repeats: REPEATS[self.repeats],
+            repeats: REPEATS[self.repeats[usize::from(self.flight)]],
             seconds: SECONDS[self.seconds],
-            warm: self.warm,
+            warm: self.warm[usize::from(self.flight)],
             uncapped: self.uncapped,
             variants: self.variants.clone(),
         }
@@ -256,12 +261,19 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
 fn page(ui: &mut Ui, area: Rect, c: &Choices, p: &Page, all: &[Entry]) {
     let now = benchmark::running();
     let why = if now.is_some() { None } else { blocked(c, p.flight) };
-    let button = if now.is_some() {
-        Button::secondary(t("launcher.pop.stop.go")).icon(Icon::Cancel).enabled(!benchmark::stopping())
+    // (Without its tool, the flight's button is the tool's: what stands
+    // between the player and the flight is one press, and it says what.)
+    let tool = tool::view();
+    let fetch = now.is_none() && p.flight && !tool.installed && !c.exe.trim().is_empty();
+    let get = tf("launcher.bench.tool_get", &[&tool::SIZE_MB]);
+    let (button, id) = if now.is_some() {
+        (Button::secondary(t("launcher.pop.stop.go")).icon(Icon::Cancel).enabled(!benchmark::stopping()), STOP)
+    } else if fetch {
+        (Button::primary(&get).icon(Icon::Down).enabled(tool.downloading.is_none()), TOOL)
     } else {
-        Button::primary(t("launcher.bench.start")).icon(Icon::Play).enabled(why.is_none())
+        (Button::primary(t("launcher.bench.start")).icon(Icon::Play).enabled(why.is_none()), START)
     };
-    let left = ui.button_right(area[0] + area[2] - kit::PAGE_PAD, area[1] + 22, &button, if now.is_some() { STOP } else { START });
+    let left = ui.button_right(area[0] + area[2] - kit::PAGE_PAD, area[1] + 22, &button, id);
     let side = area[0] + area[2] - left;
     let [x, y, _, h] = ui.page_header([area[0], area[1], area[2] - side, area[3]], t("launcher.nav.benchmark"), t("launcher.bench.sub"));
     let w = area[2] - 2 * kit::PAGE_PAD;
@@ -311,15 +323,16 @@ fn options(p: &Page, on: bool) -> Vec<Line> {
     let mut all = vec![Line::new(t("launcher.bench.how"), t(if p.flight { "launcher.bench.flight_text" } else { "launcher.bench.here_text" }), how, on)];
     if p.flight {
         all.push(tool_line());
-        all.push(Line::new(t("launcher.bench.track"), "", Control::Step(tool::track_name(tool::TRACKS[p.track]), TRACK), on));
+        let long = tf("launcher.bench.flight_time", &[&tool::minutes(p.track)]);
+        all.push(Line::new(t("launcher.bench.track"), long, Control::Step(tool::track_name(tool::TRACKS[p.track]), TRACK), on));
     }
     let repeats = REPEATS.iter().map(u32::to_string).collect();
-    all.push(Line::new(t("launcher.bench.repeats"), t("launcher.bench.repeats_text"), Control::Pick(repeats, p.repeats, REPEAT), on));
+    all.push(Line::new(t("launcher.bench.repeats"), t("launcher.bench.repeats_text"), Control::Pick(repeats, p.repeats[usize::from(p.flight)], REPEAT), on));
     if !p.flight {
         let seconds = SECONDS.iter().map(|s| format!("{s} s")).collect();
         all.push(Line::new(t("launcher.bench.length"), "", Control::Pick(seconds, p.seconds, LENGTH), on));
     }
-    all.push(Line::new(t("launcher.bench.warm"), t("launcher.bench.warm_text"), Control::Switch(p.warm, WARM), on));
+    all.push(Line::new(t("launcher.bench.warm"), t("launcher.bench.warm_text"), Control::Switch(p.warm[usize::from(p.flight)], WARM), on));
     all.push(Line::new(t("launcher.bench.uncapped"), t("launcher.bench.uncapped_text"), Control::Switch(p.uncapped, UNCAPPED), on));
     all
 }
@@ -685,9 +698,9 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
         _ if id == HOW || id == HOW + 1 => p.flight = id != HOW,
         TRACK => p.track = (p.track + tool::TRACKS.len() - 1) % tool::TRACKS.len(),
         _ if id == TRACK + 1 => p.track = (p.track + 1) % tool::TRACKS.len(),
-        REPEAT..LENGTH => p.repeats = ((id - REPEAT) as usize).min(REPEATS.len() - 1),
+        REPEAT..LENGTH => p.repeats[usize::from(p.flight)] = ((id - REPEAT) as usize).min(REPEATS.len() - 1),
         LENGTH..WARM => p.seconds = ((id - LENGTH) as usize).min(SECONDS.len() - 1),
-        WARM => p.warm = !p.warm,
+        WARM => p.warm[usize::from(p.flight)] ^= true,
         UNCAPPED => p.uncapped = !p.uncapped,
         ADD if p.variants.len() < VARIANTS => {
             p.variants.push(Variant::default());
@@ -722,7 +735,10 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     });
 }
 
-fn begin(window: HWND, c: &Choices) {
+/// A press on the page's Start benchmark, and on the large button at the
+/// window's foot while this page is open (2026-12-23: that one said PLAY and
+/// started a plain game, where a player who had set a flight up pressed it).
+pub(super) fn begin(window: HWND, c: &Choices) {
     let plan = PAGE.with_borrow(Page::plan);
     if let Some(why) = blocked(c, matches!(plan.how, How::Track(_))) {
         return ask::toast(window, Tone::Warn, why);

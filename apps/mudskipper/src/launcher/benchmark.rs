@@ -168,6 +168,20 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
         .collect()
 }
 
+/// Frame generation off for a scene flight, whatever is set (2026-12-23, as
+/// vodka has it): the scene tool counts every frame that is shown, and would
+/// give the generated ones as the game's own.
+const NO_GENERATION: &str = "CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off";
+
+/// [`settings`] as they are measured by `how`.
+pub(super) fn settings_of(c: &Choices, variant: &Variant, how: How) -> Vec<(&'static str, String)> {
+    let mut all = settings(c, variant);
+    if let How::Track(_) = how {
+        all[FRAME_GENERATION].1 = t("launcher.value.off").to_owned();
+    }
+    all
+}
+
 // ---- results -------------------------------------------------------------
 
 /// The figures of one run; `run` 0 is the warm-up, which counts for nothing.
@@ -385,6 +399,9 @@ pub(super) fn look(window: HWND) {
 }
 
 fn refresh(window: usize) {
+    if window == 0 {
+        return;
+    }
     // SAFETY: a message to our window (gone: not delivered).
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(window as HWND, super::window::REFRESH, 0, 0) };
 }
@@ -488,6 +505,21 @@ pub(super) fn start(window: HWND, c: Choices, plan: Plan) -> bool {
     true
 }
 
+/// The series `plan` from the command line (`mudskipper benchmark`,
+/// 2026-12-23): the page's own, on this thread and without a window; what it
+/// made is kept and shown there like any other.
+pub(super) fn run_here(c: &Choices, plan: &Plan) -> Result<Vec<Entry>> {
+    let root = folder()?;
+    let before: Vec<String> = read_all(&root).into_iter().map(|e| e.id).collect();
+    let went = series(0, c, plan);
+    let mut made: Vec<Entry> = read_all(&root).into_iter().filter(|e| !before.contains(&e.id)).collect();
+    made.sort_by_key(|e| e.variant);
+    if let Err(e) = went {
+        println!("not finished: {e:#}");
+    }
+    Ok(made)
+}
+
 fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
     let root = folder()?;
     std::fs::create_dir_all(&root).with_context(|| format!("making {}", root.display()))?;
@@ -514,11 +546,14 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
             },
             version: env!("CARGO_PKG_VERSION").to_owned(),
             card: card.clone(),
-            settings: settings(c, variant).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+            settings: settings_of(c, variant, plan.how).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
             ..Entry::default()
         };
         write(&dir, &entry)?;
-        let choices = applied(c, variant, plan.uncapped);
+        let mut choices = applied(c, variant, plan.uncapped);
+        if let How::Track(_) = plan.how {
+            choices.extra = with_switches(&choices.extra, NO_GENERATION);
+        }
         let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
         let went = match plan.how {
             How::Here => here(window, choices, plan, &dir, &mut entry, &say),
@@ -714,6 +749,15 @@ mod tests {
             assert_eq!(changed.extra.matches(part).count(), 1, "{part} in {}", changed.extra);
         }
         assert!(!changed.extra.contains("1280x720") && changed.series_s);
+    }
+
+    #[test]
+    fn a_flight_counts_no_generated_frames() {
+        let c = Choices { framegen: true, ..Choices::default() };
+        let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0], how)[FRAME_GENERATION].1.clone();
+        assert_eq!((how(How::Here).as_str(), how(How::Track(0)).as_str()), ("3x", t("launcher.value.off")));
+        let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0], true).extra, NO_GENERATION);
+        assert!(extra.contains("CMAC_FRAME_GENERATION=off") && !extra.contains("3x"), "{extra}");
     }
 
     #[test]

@@ -203,7 +203,7 @@ impl Look {
             }
             (None, _) => tf("launcher.home.look.own", &[&name]),
             (Some(now), _) if changed => tf("launcher.setup.picture.kept_changed", &[&names[now]]),
-            (Some(0), _) => t("launcher.setup.preset.performance").to_owned(),
+            (Some(0), _) => t("launcher.home.look.performance_text").to_owned(),
             (Some(1), _) => t(if reflections { "launcher.home.look.balanced_text" } else { "launcher.setup.preset.balanced" }).to_owned(),
             (Some(_), _) => t(if reflections { "launcher.home.look.best_text" } else { "launcher.setup.preset.cmac" }).to_owned(),
         };
@@ -424,9 +424,11 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) {
     }
 }
 
-/// The picture's card in `at` (2026-12-23, [`Look`]): what it is for, the choice that suits the
-/// card beside it, and under them what the one in use is or what the last play says of it; the
-/// three choices on the right. A click takes the preset, as the profile bar's in Settings does.
+/// The graphics preset's card in `at` (2026-12-23, [`Look`]): its name, the preset recommended
+/// for the card beside it, and under them what the one in use sets or what the last play says of
+/// it; the three on the right. A click takes the preset, as the profile bar's in Settings does.
+/// (It was "Picture and speed" for a day; the owner: "people might think that's the settings for
+/// everything, make it clearer".)
 fn look(ui: &mut Ui, at: Rect, v: &View) {
     let [x, y, w, h] = at;
     let offered = v.look.offered;

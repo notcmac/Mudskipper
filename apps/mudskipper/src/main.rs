@@ -72,6 +72,26 @@ enum Command {
         #[arg(long)]
         require: Vec<String>,
     },
+    /// Measure the game by itself with a scene flight, as the Benchmark page
+    /// does, with the settings as they are, and print the figures; the result
+    /// is kept on that page too (2026-12-23). The scene tool is installed there.
+    #[cfg(windows)]
+    Benchmark {
+        /// The track: virage-reference, atlantic, atlantic-day-night,
+        /// abismo-key-road, vice-city-downtown-1, atlantic-coast,
+        /// port-gellhorn-road, jason-house, fast-drive or emerald-spring.
+        #[arg(long, default_value = "virage-reference")]
+        track: String,
+        /// How many runs count.
+        #[arg(long, default_value_t = 1)]
+        repeats: u32,
+        /// One more run first, which does not count.
+        #[arg(long)]
+        warm: bool,
+        /// Keep the frame cap and VSync as they are set.
+        #[arg(long)]
+        capped: bool,
+    },
     /// Put the newest logs, recordings and settings in one zip for a bug
     /// report, with the Windows user and computer names taken out.
     ZipLogs,
@@ -252,6 +272,8 @@ fn main() -> Result<()> {
         Command::Doctor { from } => launcher::doctor(from),
         #[cfg(windows)]
         Command::Packs { require } => launcher::packs(&require),
+        #[cfg(windows)]
+        Command::Benchmark { track, repeats, warm, capped } => launcher::benchmark_here(&track, repeats, warm, !capped),
         Command::ZipLogs => ziplogs::run(),
         Command::Observe { what } => support::observe(&what),
         Command::Report(args) => report::run(args),

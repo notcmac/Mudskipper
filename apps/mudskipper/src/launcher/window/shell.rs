@@ -718,6 +718,12 @@ fn playing_button(ui: &mut Ui, at: Rect, shown: super::super::stop::Shown) {
     }
 }
 
+/// Whether PLAY's place starts a benchmark: on that page, with nothing under
+/// way (2026-12-23).
+pub(super) fn measures(s: &State) -> bool {
+    s.page == Page::Benchmark && s.progress.is_none() && !BUSY.load(Ordering::Acquire)
+}
+
 /// PLAY, large, in the rose-to-orange gradient; CANCEL while a job runs,
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
@@ -729,6 +735,15 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
     // 2026-12-17. On a first launch, send a blocking check to the relevant page.
     if !has_progress && !BUSY.load(Ordering::Acquire) && let Some(page) = super::hub::required(s) {
         ui.button(at, &Button::primary(t("launcher.hub.finish")), Own::Hub(super::hub::Action::Go(page)));
+        return;
+    }
+    // (A scene flight plays in the tool's hands, not in Play's: 2026-12-23.)
+    if super::super::benchmark::running().is_some() && !has_progress {
+        if super::super::benchmark::stopping() {
+            resting_button(ui, at, t("launcher.hub.closing"));
+        } else {
+            ending_button(ui, at, t("launcher.hub.stop"));
+        }
         return;
     }
     let on = usable(What::Play, &s.choices, has_progress);
@@ -760,12 +775,14 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
         ui.c.round_argb([at[0] - 3, at[1] - 3, at[2] + 6, at[3] + 6], 13, with_alpha(ROSE_BRIGHT, 0.10 + 0.16 * hover));
         ui.c.gradient_h_argb(at, 10, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
         ui.c.stroke_round_argb(at, 10, 1.0, mix(0x40ffffff, 0xa0ffffff, hover));
-        let label = t("launcher.play.label");
-        let text_w = ui.c.width_in(kit::Face::Heading, label, 23, 600);
+        // (On the Benchmark page it starts the benchmark, and says so.)
+        let label = t(if measures(s) { "launcher.bench.go" } else { "launcher.play.label" });
+        let size = [23, 20, 17, 15, 13].into_iter().find(|&size| ui.c.width_in(kit::Face::Heading, label, size, 600) <= at[2] - 56).unwrap_or(12);
+        let text_w = ui.c.width_in(kit::Face::Heading, label, size, 600);
         let from = at[0] + (at[2] - text_w - 26) / 2;
         let (tx, ty) = (from as f32, at[1] as f32 + at[3] as f32 * 0.5);
         ui.c.triangle_argb([(tx, ty - 8.0), (tx, ty + 8.0), (tx + 13.5, ty)], with_alpha(INK_DARK, 1.0));
-        ui.c.heading(label, [from + 26, at[1] + 1, text_w + 6, at[3]], 23, INK_DARK, LINE);
+        ui.c.heading(label, [from + 26, at[1] + 1, text_w + 6, at[3]], size, INK_DARK, LINE);
     } else {
         resting_button(ui, at, t("launcher.bar.busy"));
     }

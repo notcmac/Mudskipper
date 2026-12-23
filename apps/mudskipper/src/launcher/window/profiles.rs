@@ -246,10 +246,12 @@ fn preset(c: &mut Choices, index: usize) {
 fn vodka_preset(c: &mut Choices, index: usize) {
     let index = index.min(3);
     // 2026-12-23, the owner: "the same reflections ... while keeping the same amount of FPS".
-    // Balanced on an RTX card is the CMAC profile's picture with DLSS Balanced to pay for its
-    // reflections, as LARP More Better's own two presets with Ray Reconstruction pair them, and
-    // frame generation as the player has it. (An AMD card has no Ray Reconstruction to pay for.)
-    let balanced = c.maker == Maker::NvidiaRtx && index == 2;
+    // Balanced is the CMAC profile's picture with DLSS Balanced to pay for its reflections, as
+    // LARP More Better's own two presets with Ray Reconstruction pair them, and frame generation
+    // as the player has it. On an AMD card the same with FSR Balanced (an RTX card's alone for a
+    // few hours; one engine plays on both, and Home recommends this one): there is no Ray
+    // Reconstruction there, so all of it is frame rate.
+    let balanced = index == 2;
     c.fsr = if balanced { 2 } else { [3, 2, 1, 1][index] };
     if !balanced {
         c.framegen = true;
@@ -278,7 +280,7 @@ fn vodka_preset(c: &mut Choices, index: usize) {
     }
     // (2026-12-23: Ray Reconstruction is the CMAC profile's, and costs the frame rate the
     // first two are chosen for. NVIDIA RTX's alone.)
-    let reflections = index >= 2 && super::super::recommend::ray_reconstruction_suits();
+    let reflections = index >= 2 && c.maker == Maker::NvidiaRtx && super::super::recommend::ray_reconstruction_suits();
     more_better::set_ray_reconstruction_whole(c, reflections);
     // (Without ray tracing there is none.)
     if balanced && reflections && !c.ray_tracing {
@@ -1578,10 +1580,19 @@ mod tests {
             assert_eq!((look_word(&c), more_better::ray_reconstruction_on(&c)), ("performance", false));
         }
         assert_eq!(["max_fps", "performance", "balanced", "cmac", "quality", "own"].map(look_named), [Some(0), Some(0), Some(1), Some(2), None, None]);
-        // On Mudskipper's engine Balanced is as it was.
-        let mut amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        preset(&mut amd, LOOKS[1]);
-        assert_eq!((amd.fsr, amd.framegen), (1, true));
+        // On an AMD card the same: FSR Balanced, the CMAC profile's levels, frame generation as
+        // it was; no Ray Reconstruction; and each of the three told apart.
+        for framegen in [false, true] {
+            let mut amd = Choices { maker: Maker::Amd, framegen, ..Choices::default() };
+            preset(&mut amd, LOOKS[1]);
+            assert_eq!((amd.fsr, amd.framegen, amd.dlss), (2, framegen, false));
+            assert!(levels().all(|(k, v)| extra(&amd, k) == Some(v)) && !more_better::ray_reconstruction_on(&amd));
+            assert_eq!(look_word(&amd), "balanced");
+            for (at, word) in [(0, "performance"), (2, "cmac")] {
+                preset(&mut amd, LOOKS[at]);
+                assert_eq!(look_word(&amd), word);
+            }
+        }
     }
 
     /// Delete removes a saved profile's own file, and nothing that is not

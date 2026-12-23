@@ -75,7 +75,11 @@ const KEY_COLS: usize = 3;
 /// Credits (2026-12-10): the projects whose work Mudskipper carries, and
 /// the people the Info tab has thanked by name since its first day. Names,
 /// the same in every language; the words around them are the catalogs'.
-const WORK_FROM: [&str; 7] = ["larp-amd", "vodka", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive"];
+/// (2.2, 2026-12-23: LARP More Better and Beer, whose raw reflections, weather
+/// and many savings are in the engine now; VISE, the mod menu; VIrage, the
+/// scene tool of the Benchmark page.)
+const WORK_FROM: [&str; 11] =
+    ["vodka", "LARP More Better", "Beer", "larp-amd", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive", "VISE", "VIrage"];
 // (Darner is named once, under the work we carry; 2026-12-10.)
 const THANKS: [&str; 5] = ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"];
 /// Who made the launcher's opening tune (`super::super::music`), credited on
@@ -292,22 +296,24 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
     at + 8 - y
 }
 
-/// What is new in this release (2.1.3 since 2026-12-21; 2026-12-18, 1.6, then 2.0 the same day, the user: "update the
+/// What is new in this release (2.2 since 2026-12-23; 2026-12-18, 1.6, then 2.0 the same day, the user: "update the
 /// info tab in laucnher too were going for full release"): the version as
 /// the card's tag, then a line for each headline, two columns wide where
 /// the card has the room. Returns the card's height.
 fn news(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     let version = super::version();
     let at = title(ui, paint, [x, y, w], Icon::Bolt, t("launcher.info.heading.new"), Some(version));
-    const LINES: [(Icon, &str); 6] = [
-        // 2026-12-21, the owner: as the Discord post, no flicker claim, no
-        // settings turned down, no F4 line.
-        (Icon::Checklist, "launcher.info.new.profiles"),
-        (Icon::Settings, "launcher.info.new.presets"),
-        (Icon::Home, "launcher.info.new.owned"),
-        (Icon::Check, "launcher.info.new.session"),
-        (Icon::Bolt, "launcher.info.new.prep"),
-        (Icon::Layers, "launcher.info.new.crashes"),
+    const LINES: [(Icon, &str); 8] = [
+        // 2026-12-23, 2.2: what a player sees, the additions alone (no line
+        // on a fault met on the way), as the Discord post has them.
+        (Icon::Heart, "launcher.info.new.one_engine"),
+        (Icon::Star, "launcher.info.new.achievements"),
+        (Icon::Bulb, "launcher.info.new.reflections"),
+        (Icon::Settings, "launcher.info.new.menus"),
+        (Icon::Globe, "launcher.info.new.weather"),
+        (Icon::Stopwatch, "launcher.info.new.benchmark"),
+        (Icon::Bolt, "launcher.info.new.smooth"),
+        (Icon::Home, "launcher.info.new.launcher"),
     ];
     let col_w = (w - 2 * PAD - GAP) / 2;
     let mut bottom = at;
@@ -361,6 +367,8 @@ fn pages(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
         (Icon::Checklist, "launcher.info.page.checks"),
         (Icon::Folder, "launcher.info.page.saves"),
         (Icon::Layers, "launcher.info.page.mods"),
+        (Icon::Star, "launcher.info.page.achievements"),
+        (Icon::Stopwatch, "launcher.info.page.benchmark"),
         (Icon::Settings, "launcher.info.page.settings"),
         (Icon::Play, "launcher.info.page.play"),
     ] {

@@ -24,6 +24,8 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 
+use mudskipper_core::i18n::text as t;
+
 use super::super::choices::Choices;
 use super::super::update::json;
 use super::super::{BUSY, CREATE_NO_WINDOW, addons, cmac};
@@ -51,6 +53,19 @@ pub(in crate::launcher) const TRACKS: [&str; 10] = [
     "fast-drive",
     "emerald-spring",
 ];
+
+/// About how long one run of each track takes (min): the game's start, the
+/// way to each part of the track, and the flight.
+const MINUTES: [u32; TRACKS.len()] = [11, 6, 12, 3, 3, 3, 3, 2, 2, 3];
+
+pub(in crate::launcher) fn minutes(track: usize) -> u32 {
+    MINUTES[track.min(MINUTES.len() - 1)]
+}
+
+/// The place in [`TRACKS`] of the track `name`.
+pub(in crate::launcher) fn track_at(name: &str) -> Option<usize> {
+    TRACKS.iter().position(|t| t.eq_ignore_ascii_case(name.trim()))
+}
 
 /// A track's name as it is shown.
 pub(in crate::launcher) fn track_name(track: &str) -> String {
@@ -198,16 +213,24 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
     let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
     ensure!(track.is_file(), "the track is not there: {}", track.display());
     let _taken = Taken::take()?;
+    // (Another launcher's game, or one started by hand: both would be measured.)
+    ensure!(!super::super::pcchecks::running().iter().any(|p| p == "cmac.exe"), "{}", t("launcher.bench.busy"));
     let home = super::super::home()?;
     let engine = cmac::find(&super::super::here()).map_err(|why| anyhow::anyhow!("{why}"))?;
     let game = PathBuf::from(&c.exe);
     let play = cmac::play_command(&engine, c, &game, &home)?;
     let own = home.join("cmac");
     // The run's own copy of the engine's settings: the player's are only read.
-    let title = dir.join("settings");
+    // (In a folder named as the game's own is: the tool copies it under that
+    // name into the run's data, and the engine reads no other. It was named
+    // `settings` until 2026-12-23, so a flight played with none of the
+    // player's settings. The newest, where there are more: the data folder has
+    // one for the screenshots' settings too.)
+    let own_settings = game_settings(cmac::title_settings(&own));
+    let title = dir.join("settings").join(own_settings.as_deref().and_then(title_name).unwrap_or_else(|| "title".to_owned()));
     std::fs::create_dir_all(&title)?;
-    if let Some(ini) = cmac::title_settings(&own).into_iter().find(|p| p.is_file()) {
-        std::fs::copy(&ini, title.join("settings.ini")).with_context(|| format!("copying {}", ini.display()))?;
+    if let Some(ini) = &own_settings {
+        std::fs::copy(ini, title.join("settings.ini")).with_context(|| format!("copying {}", ini.display()))?;
     }
     // (One folder for all: the tool puts its own mod there for a run.)
     let mods = home.join("benchmark-mods");
@@ -228,7 +251,11 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
         }
         tool.env("CMAC_MODS_DIR", &mods).env("CMAC_MODS_DIR_ONLY", "1");
         tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
-        tool.arg("--title-settings").arg(&title).arg("--runs").arg(&runs).arg("--cache").arg(own.join("cache")).arg("--mods-dir").arg(&mods);
+        // (A folder with no settings in it is refused by the tool.)
+        if own_settings.is_some() {
+            tool.arg("--title-settings").arg(&title);
+        }
+        tool.arg("--runs").arg(&runs).arg("--cache").arg(own.join("cache")).arg("--mods-dir").arg(&mods);
         tool.args(["--env-prefix", "CMAC_", "--startup-timeout", "900"]);
         tool.args(engine_args(play.get_args().map(|a| a.to_string_lossy().into_owned())));
         tool.current_dir(&package).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
@@ -255,6 +282,19 @@ pub(super) fn fly(c: &Choices, at: usize, plan: &Plan, dir: &Path, entry: &mut E
         }
     }
     Ok(())
+}
+
+/// The game's own settings file among those of the data folder: in a folder
+/// named by a title's number (eight hex digits), the one written last.
+fn game_settings(all: Vec<PathBuf>) -> Option<PathBuf> {
+    all.into_iter()
+        .filter(|p| p.is_file() && title_name(p).is_some_and(|n| n.len() == 8 && n.chars().all(|c| c.is_ascii_hexdigit())))
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+/// The name of the folder `settings.ini` is in.
+fn title_name(ini: &Path) -> Option<String> {
+    Some(ini.parent()?.file_name()?.to_string_lossy().into_owned())
 }
 
 /// Play's arguments for the engine between `--execute` and the game's own,
@@ -351,7 +391,25 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_takes_the_games_settings_under_the_games_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            std::fs::create_dir_all(dir.path().join(name)).unwrap();
+            let ini = dir.path().join(name).join("settings.ini");
+            std::fs::write(&ini, "a=1").unwrap();
+            ini
+        };
+        let (game, shots) = (file("7952987A"), file("screenshots"));
+        let none = dir.path().join("00000000").join("settings.ini");
+        assert_eq!(game_settings(vec![shots.clone(), none.clone(), game.clone()]), Some(game.clone()));
+        assert_eq!(title_name(&game).as_deref(), Some("7952987A"));
+        assert_eq!(game_settings(vec![shots, none]), None);
+    }
+
+    #[test]
     fn a_tracks_name_reads_as_words() {
+        assert_eq!(track_at("Jason-House"), Some(7));
+        assert!(track_at("nowhere").is_none() && minutes(0) > minutes(7));
         assert_eq!(track_name("port-gellhorn-road"), "Port Gellhorn Road");
         assert_eq!(PIN.len(), 64);
     }
