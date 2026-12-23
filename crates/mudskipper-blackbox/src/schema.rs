@@ -793,9 +793,25 @@ pub mod reserved_events {
     pub const CPU: Range<u16> = 180..200;
     pub const BLACK_BOX: Range<u16> = 200..220;
     pub const SPEED: Range<u16> = 220..240;
+    /// The learning plan's shader tuning (Systems B and C), 2026-12-23:
+    /// 862-869 named in [`super::EventKind`].
+    pub const TUNING: Range<u16> = 862..870;
+    /// The shader tuning's own kinds (B1-B4), 875-881, all named. 883 is
+    /// held, outside it, for `tuning_switch_arm` (put off with the switch
+    /// duel): no kind may take it.
+    pub const TUNING_MORE: Range<u16> = 875..882;
+    /// The code held for the switch duel's arm (not a kind yet).
+    pub const TUNING_SWITCH_ARM: u16 = 883;
+    /// The learning plan's streaming library (Phase 0 and System A),
+    /// 2026-12-23: 897-906 named; 907-909 kept for A4's optional
+    /// texture-ahead step.
+    pub const LIBRARY: Range<u16> = 897..910;
 
     /// The lane a code belongs to, if reserved.
     pub fn lane_of(code: u16) -> Option<&'static str> {
+        if code == TUNING_SWITCH_ARM {
+            return Some("learning: shaders");
+        }
         [
             (CARS, "cars / stale data"),
             (COMPACTION, "compaction"),
@@ -804,10 +820,38 @@ pub mod reserved_events {
             (CPU, "CPU / submission"),
             (BLACK_BOX, "black box"),
             (SPEED, "speed"),
+            (TUNING, "learning: shaders"),
+            (TUNING_MORE, "learning: shaders"),
+            (LIBRARY, "learning: library"),
         ]
         .into_iter()
         .find(|(r, _)| r.contains(&code))
         .map(|(_, n)| n)
+    }
+}
+
+/// Detector ids claimed by the learning plan (2026-12-23) before their
+/// detectors exist, so the lanes that write them never collide: a lane adds
+/// its [`crate::detect::Detector`] with exactly this id and name. Verdict
+/// events keep the id, so an id is never reused.
+pub mod reserved_detectors {
+    /// `(id, name, what it covers)`.
+    pub const LEARNING: &[(u16, &str, &str)] = &[
+        (862, "tuning_state", "choices, rejects, the whole-frame result, the C2 line (events 862-869)"),
+        (865, "lds_auto_trim", "the automatic group-memory trim, C2 (event 865)"),
+        (866, "new_work_maker", "which learning parts are on per card maker and why (event 860)"),
+        (867, "tuning_exact", "a choice without a proof (events 862, 863, 867)"),
+        (868, "const_guard_cost", "learned constants' guard cost, C1 (event 868)"),
+        (879, "tuning_duels", "the timing duels, B4 (events 879-881)"),
+        (897, "stream_at_hitch", "streaming at hitches, Phase 0 (events 897, 903)"),
+        (898, "library_learning", "the library's verdicts and hit rate run by run, A1/A2/A4 (898, 900-906)"),
+        (899, "area_map", "the area map, A3 (event 899)"),
+        (907, "learning_settings", "the launcher's learning settings and resets, A5"),
+    ];
+
+    /// The name claimed for detector `id`, if the learning plan claimed it.
+    pub fn name_of(id: u16) -> Option<&'static str> {
+        LEARNING.iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| *n)
     }
 }
 
@@ -2437,6 +2481,8 @@ event_kinds! {
     /// served, MB held now)`, `ms` `pack_u32x2(worker ms saved, ms a larger
     /// cache would have saved)` (at the misses' measured cost a byte).
     /// `aux` bit 0 `MUD_INFLATE_CACHE_BIG` on, bit 1 nothing new kept now.
+    /// The CMAC engine fills it too (the learning plan's Phase 0, 2026-12-23;
+    /// [`crate::payload::learning::InflateCache`]).
     InflateCache = 480, "inflate_cache", ["reads", "ghosts", "mb", "ms"];
     /// Lane s3-stream (the GPU crate's `cardcache::take`, 2026-12-21), about
     /// once a second while the card cache looked: `looks` `pack_u32x2(new
@@ -4274,6 +4320,129 @@ event_kinds! {
     /// ×10 a frame; of them on render-target or depth textures; of them in
     /// the post effects and water phases; the window's frames.
     RtStateWidened = 896, "rt_state_widened", ["widened_x10", "on_targets_x10", "in_post_water_x10", "frames"];
+    // -- The learning plan (2026-12-23): the shader tuning (Systems B and C,
+    // codes 862-869 and 875-881) and the streaming library (Phase 0 and
+    // System A, 897-906). Every layout is a pure struct of
+    // `crate::payload::learning` (`event()` packs, `of()` unpacks); the engine
+    // and the detectors use those, never their own shifts. --
+    /// Self-tuning (B5): a program's variant chosen, and at start one per
+    /// choice loaded from the saved choices or a starting pack. `text` the
+    /// program's hash (then ` | ` and the variant's knobs as words);
+    /// `program` its [`crate::payload::hex_key`]; `us_x10` the original's
+    /// and the chosen one's median µs ×10 a frame; `proof` compares passed,
+    /// scenes, runs and duel frames a side; `spread` the variant's MAD µs ×10
+    /// and the margin over the spread ×10. `aux` the knob kind and value, a
+    /// starting pack, loaded, whole-frame checked, an NVIDIA card
+    /// ([`crate::payload::learning::TuningChoice`]).
+    TuningChoice = 862, "tuning_choice", ["program", "us_x10", "proof", "spread"];
+    /// Self-tuning (B5): a variant dropped. `offset` the first differing
+    /// byte (`u64::MAX` none), `where` the output that differed and the
+    /// compares passed before it, `us_x10` the original's and the variant's
+    /// µs ×10. `aux` the knob, the reason, in use when dropped
+    /// ([`crate::payload::learning::TuningReject`]).
+    TuningReject = 863, "tuning_reject", ["program", "offset", "where", "us_x10"];
+    /// Learned constants (C1): a specialized version adopted or dropped.
+    /// Counts only, never a learned value: fields and bytes written in, the
+    /// instruction count before and after, the original's and the
+    /// specialized µs ×10 ([`crate::payload::learning::ConstSpecialize`]).
+    ConstSpecialize = 864, "const_specialize", ["program", "fields", "instructions", "us_x10"];
+    /// The automatic group-memory trim (C2), at the end of the preparation
+    /// before the world and at exit, fresh translations only: programs
+    /// trimmed and looked at, KiB saved and programs kept whole, the top two
+    /// programs' groups a unit before and after, the top program's key
+    /// ([`crate::payload::learning::LdsAutoTrim`]).
+    LdsAutoTrim = 865, "lds_auto_trim", ["programs", "kib", "groups", "top"];
+    /// A tuning session's start and end (B5/B6): hot list, chosen, rejected,
+    /// waiting; the program under test; shadow checks and their card ms; the
+    /// session's frames. `aux` the kind, the end and why, the tune mode
+    /// ([`crate::payload::learning::TuningSession`]).
+    TuningSession = 866, "tuning_session", ["programs", "now", "checks", "frames"];
+    /// The exactness check's progress on the card (B3), every 10 s for the
+    /// program under test and at each verdict: compares matched and
+    /// differed, a check's and a restore's µs, scenes, runs and the
+    /// program's places covered and seen
+    /// ([`crate::payload::learning::TuningCheck`]).
+    TuningCheck = 867, "tuning_check", ["program", "compares", "cost_us", "cover"];
+    /// Learned constants' guard (C1), each minute while a specialized
+    /// version is in use: checks and misses (counted at submission), the
+    /// doubles (guarded dispatches recorded both ways, on the recording
+    /// threads), frames and guard µs. Counts only
+    /// ([`crate::payload::learning::ConstGuard`]).
+    ConstGuard = 868, "const_guard", ["checks", "misses", "doubles", "frames"];
+    /// Tuning's crash watch and saved-choice file (B8), at start and on each
+    /// action: the marked program, choices kept and dropped, bad marks kept
+    /// and dropped, the identity's hash. `aux` what, the last end, unclean
+    /// ends in a row ([`crate::payload::learning::TuningSafety`]).
+    TuningSafety = 869, "tuning_safety", ["program", "choices", "bad_marks", "identity"];
+    /// One tuned translation made (B1, not a cache hit): the knob vector as
+    /// B1 packs it, what the translator did with each knob and a refusal,
+    /// group memory before and after
+    /// ([`crate::payload::learning::TuneTranslate`]).
+    TuneTranslate = 875, "tune_translate", ["program", "knobs", "outcome", "lds"];
+    /// The variants made at the end of the preparation (B2): programs in
+    /// the table, pipelines made, made late, refusals by reason (8 × 8 bits)
+    /// ([`crate::payload::learning::TuneSiblings`]).
+    TuneSiblings = 876, "tune_siblings", ["programs", "made", "late", "refused"];
+    /// A program's slot changed (B2): from and to, the frame, the reason
+    /// ([`crate::payload::learning::TuneSlot`]).
+    TuneSlot = 877, "tune_slot", ["program", "slots", "frame", "reason"];
+    /// The exactness check's cost (B3), each minute while checking: checks
+    /// and copies, refusals (layout, too big for the root or the table, the
+    /// arena), MiB copied, checks lost
+    /// ([`crate::payload::learning::TuningCheckCost`]).
+    TuningCheckCost = 878, "tuning_check_cost", ["checks", "refused", "mib_copied", "lost"];
+    /// A timing duel's verdict (B4): the arms' median ns, the ratio and its
+    /// spread, the quads and frames an arm. `aux` the result and the variant
+    /// ([`crate::payload::learning::TuningDuel`]).
+    TuningDuel = 879, "tuning_duel", ["program", "ns", "spread", "quads"];
+    /// A timing duel's dropped samples (B4): incomplete, spoiled, repeated,
+    /// overflowed; mixed and queues seen; the MAD ×1e5
+    /// ([`crate::payload::learning::TuningDuelDrops`]).
+    TuningDuelDrops = 880, "tuning_duel_drops", ["program", "drops", "mixed", "mad_x1e5"];
+    /// The whole-frame confirmation (B4): the frame's median µs ×10 without
+    /// and with the winners, the ratio and quads, programs kept and dropped
+    /// ([`crate::payload::learning::TuningConfirm`]).
+    TuningConfirm = 881, "tuning_confirm", ["without_us_x10", "with_us_x10", "ratio", "programs"];
+    /// Phase 0: streaming at a hitch, a slow frame or a control frame,
+    /// recorded just after its frame's record (match it by `frame`, not by
+    /// time): late reads, the oldest waiting read and the longest finished,
+    /// unpacking and rearranging µs, how reads were served
+    /// ([`crate::payload::learning::StreamAtHitch`]).
+    StreamAtHitch = 897, "stream_at_hitch", ["reads", "longest_us", "work_us", "served"];
+    /// The library each minute and at the stop (AMD, or NVIDIA with its part
+    /// on): store hits and misses, entries and MiB, PC-layout hits, the hit
+    /// rate this run and the last runs
+    /// ([`crate::payload::learning::LibraryMinute`]).
+    LibraryMinute = 898, "library_minute", ["lookups", "size", "pc_layout", "runs"];
+    /// The area map (A3) at each fold and at the end: counts only, never a
+    /// position, a cell id or a key
+    /// ([`crate::payload::learning::AreaLearned`]).
+    AreaLearned = 899, "area_learned", ["cells", "keys", "file_kib", "run"];
+    /// Loading ahead (A4) each minute: warm hits, store hits not warm, MiB
+    /// read ahead, MiB never used ([`crate::payload::learning::PrefetchMinute`]).
+    PrefetchMinute = 900, "prefetch_minute", ["warm_hits", "store_not_warm", "mib_read", "mib_waste"];
+    /// The library's upkeep (A1): each eviction batch, compaction, torn tail,
+    /// reset or cap change ([`crate::payload::learning::LibraryUpkeep`]).
+    LibraryUpkeep = 901, "library_upkeep", ["entries", "mib", "coldest", "ms"];
+    /// Loading ahead (A4), with each 900: raced and bad records, pauses by
+    /// reason, the warm set and its budget, ticks
+    /// ([`crate::payload::learning::PrefetchMore`]).
+    PrefetchMore = 902, "prefetch_more", ["raced", "pauses", "set", "ticks"];
+    /// Phase 0's streaming cost each minute: reads and late reads, where the
+    /// late reads' time went (‰), submit-to-done p50 and p99, rearranging on
+    /// the CPU ([`crate::payload::learning::StreamCostMinute`]).
+    StreamCostMinute = 903, "stream_cost_minute", ["reads", "late_split", "latency_us", "detile"];
+    /// The PC-layout copy (A2) turned itself off, once: the reason, the
+    /// first differing offset, the subresource, the format
+    /// ([`crate::payload::learning::LibraryDetiledOff`]).
+    LibraryDetiledOff = 904, "library_detiled_off", ["reason", "offset", "subresource", "format"];
+    /// A reset of the learning at start (A1 reads A5's marker): what, MiB,
+    /// its age in days, by whom ([`crate::payload::learning::LearningReset`]).
+    LearningReset = 905, "learning_reset", ["what", "mib", "age_days", "by"];
+    /// Loading ahead (A4) at start and on a change: on or why off, the
+    /// budget, the last runs' hit rates, this run's number
+    /// ([`crate::payload::learning::PrefetchState`]).
+    PrefetchState = 906, "prefetch_state", ["why", "budget_mib", "runs", "run"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -4409,6 +4578,82 @@ mod tests {
         for k in EventKind::ALL {
             assert_eq!(EventKind::from_code(*k as u16), Some(*k));
             assert!(!k.help().is_empty());
+        }
+    }
+
+    /// The learning plan's registry (2026-12-23, plan §7): its 25 kinds sit in its ranges, its
+    /// ranges hold nothing else, 883 stays free, and its detector ids are free or taken by the
+    /// detector named for them.
+    #[test]
+    fn learning_kinds_are_in_their_ranges() {
+        use reserved_events::{LIBRARY, TUNING, TUNING_MORE, TUNING_SWITCH_ARM, lane_of};
+        let learning = [
+            EventKind::TuningChoice,
+            EventKind::TuningReject,
+            EventKind::ConstSpecialize,
+            EventKind::LdsAutoTrim,
+            EventKind::TuningSession,
+            EventKind::TuningCheck,
+            EventKind::ConstGuard,
+            EventKind::TuningSafety,
+            EventKind::TuneTranslate,
+            EventKind::TuneSiblings,
+            EventKind::TuneSlot,
+            EventKind::TuningCheckCost,
+            EventKind::TuningDuel,
+            EventKind::TuningDuelDrops,
+            EventKind::TuningConfirm,
+            EventKind::StreamAtHitch,
+            EventKind::LibraryMinute,
+            EventKind::AreaLearned,
+            EventKind::PrefetchMinute,
+            EventKind::LibraryUpkeep,
+            EventKind::PrefetchMore,
+            EventKind::StreamCostMinute,
+            EventKind::LibraryDetiledOff,
+            EventKind::LearningReset,
+            EventKind::PrefetchState,
+        ];
+        let in_ranges = |c: u16| TUNING.contains(&c) || TUNING_MORE.contains(&c) || LIBRARY.contains(&c);
+        for k in learning {
+            let c = k as u16;
+            assert!(in_ranges(c), "{k:?} ({c}) outside the learning ranges");
+            assert!(lane_of(c).is_some_and(|l| l.starts_with("learning")), "{k:?}");
+            assert!(k.fields().iter().all(|f| !f.is_empty()), "{k:?} names its four words");
+            assert!(!k.help().is_empty());
+        }
+        for k in EventKind::ALL {
+            let c = *k as u16;
+            assert!(!in_ranges(c) || learning.contains(k), "{k:?} ({c}) inside a learning range");
+            assert_ne!(c, TUNING_SWITCH_ARM, "883 is held for the switch duel's arm");
+        }
+        assert_eq!(lane_of(TUNING_SWITCH_ARM), Some("learning: shaders"));
+        assert_eq!(lane_of(881), Some("learning: shaders"));
+        assert_eq!(lane_of(882), None, "the range ends at 881");
+        assert_eq!(lane_of(909), Some("learning: library"));
+        assert_eq!(lane_of(910), None);
+        assert_eq!(lane_of(870), None, "GDFG's codes are not the learning plan's");
+        // Names are unique across the whole table.
+        let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "event names are unique");
+        // The detector ids.
+        let mut ids: Vec<u16> = reserved_detectors::LEARNING.iter().map(|(i, _, _)| *i).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), reserved_detectors::LEARNING.len(), "one claim an id");
+        for d in crate::detect::DETECTORS {
+            if let Some(name) = reserved_detectors::name_of(d.id) {
+                assert_eq!(d.name, name, "detector id {} is claimed for {name}", d.id);
+            }
+        }
+        for (_, name, _) in reserved_detectors::LEARNING {
+            assert!(
+                crate::detect::DETECTORS.iter().all(|d| d.name != *name || reserved_detectors::name_of(d.id) == Some(name)),
+                "{name} under another id"
+            );
         }
     }
 
