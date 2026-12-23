@@ -63,7 +63,8 @@ fn lds_auto_trim_note(n: &cmac_shader::emit::LdsTrimNote) {
         Err(kept) => format!("program {program}: {} dwords kept ({})", n.declared, kept.words()),
     };
     if let Ok(t) = &n.outcome {
-        tracing::debug!(program, "group-memory trim: {message}");
+        // info, not debug (2026-12-23): a lost card is matched against the programs trimmed.
+        tracing::info!(program, "group-memory trim: {message}");
         let mut top = LDS_TOP.lock().unwrap_or_else(|e| e.into_inner());
         top.push((t.before - t.after, n.program, t.groups_before, t.groups_after));
         top.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
