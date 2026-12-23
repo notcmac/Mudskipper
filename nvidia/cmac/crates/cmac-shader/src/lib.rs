@@ -624,7 +624,7 @@ fn sibling_regions(source: &str) -> Vec<Vec<Marked<'_>>> {
     regions
 }
 
-// cmac-key:new-work-begin
+// cmac-key:new-work-begin keys
 // 2026-12-23 (plan §0b, §2.1). The learning-and-tuning work's translator code: the automatic
 // group-memory trim (C2), the learned constants (C1) and the per-program tuning (B). Both makers
 // run it when its part is on; an NVIDIA card holds every part off until a tester turns it on.
@@ -640,13 +640,20 @@ fn sibling_regions(source: &str) -> Vec<Vec<Marked<'_>>> {
 //   they change in their own per-program feeds, on both makers.
 //
 // A begin line may name one part after a space ([`NewWorkPart::tag`], e.g. `lds-trim`): its
-// lines are then that part's alone; untagged lines are every part's. The work's own files are in
+// lines are then that part's alone; untagged lines are every part's. The tag [`NEW_WORK_KEYS`]
+// marks the keys' own mechanism (this region, and `emit/mod.rs`'s switch words): no part's, so
+// adding a part's file to [`NEW_WORK_FILES`] or editing these tests moves no part's digest (review
+// waves 0-2 [keys]; untagged, it moved every part's, C2's global key too). The work's own files are in
 // [`new_work_sources`], never in [`sources`] (a file more there moves every key: `build()`
 // hashes each source's length). `tests/nv_new_work_stock.rs` pins that NVIDIA's keys stay.
 
 /// The first and last line (trimmed) around the learning-and-tuning work's code in a source.
 /// The first may carry one part's [`NewWorkPart::tag`] after a space.
 pub const NEW_WORK: [&str; 2] = ["// cmac-key:new-work-begin", "// cmac-key:new-work-end"];
+
+/// The tag of the new-work regions that hold the keys' own mechanism, not translation code: in
+/// no part's [`new_work_code`].
+pub const NEW_WORK_KEYS: &str = "keys";
 
 /// The parts of the learning-and-tuning work that change what the translator makes. Their bits
 /// are `cmac-gpu`'s `new_work::Part` bits (`emit::NEW_WORK_LDS_TRIM` and the rest; bit 1 is the
@@ -821,6 +828,26 @@ mod new_work_tests {
         assert_eq!(new_work_begin("// cmac-key:new-work-beginx"), None);
         assert_eq!(new_work_begin("// cmac-key:sibling-begin"), None);
         assert_eq!(new_work_sources().len(), NEW_WORK_FILES.len());
+    }
+
+    /// Review waves 0-2 [keys]: the keys' own lines (tag [`NEW_WORK_KEYS`]) are no part's, and
+    /// no keyed source has an untagged new-work region today, so the file list, the switch words
+    /// and these tests move no part's digest (an untagged region would move all of them, C2's
+    /// global key too). A region shared by parts later may be untagged on purpose.
+    #[test]
+    fn the_keys_own_lines_move_no_part() {
+        let base = format!("fn f() {{}}\n{BEGIN}fn g() {{}}\n{END}");
+        let keys = with_new_work(&base, NEW_WORK_KEYS, "const FILES: &[&str] = &[\"const_spec.rs\"];");
+        for part in NewWorkPart::ALL {
+            assert_ne!(part.tag(), NEW_WORK_KEYS);
+            let digest = |s: &str| new_work_digest(part, [s].into_iter(), std::iter::empty());
+            assert_eq!(digest(&base), digest(&keys), "{part:?}");
+        }
+        for source in new_work_keyed() {
+            let untagged = source.lines().filter(|l| new_work_begin(l.trim()) == Some(None)).count();
+            assert_eq!(untagged, 0, "an untagged new-work region in a keyed source");
+        }
+        assert!(include_str!("lib.rs").lines().any(|l| new_work_begin(l.trim()) == Some(Some(NEW_WORK_KEYS))));
     }
 }
 // cmac-key:new-work-end
