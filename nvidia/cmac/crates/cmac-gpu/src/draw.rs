@@ -5011,6 +5011,12 @@ impl State {
             let complete = rtvs.len() == self.target_handles.len();
             crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt, complete);
         }
+        // (`CMAC_RT_STATE_LOG`, a measurement: targets of the post and water phases.)
+        if crate::rtstate::on() {
+            for &t in self.targets.iter().chain((self.depth != 0).then_some(&self.depth)) {
+                crate::rtstate::target(t as This);
+            }
+        }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made. (State alone:
         // `crate::rec`.)
@@ -5676,6 +5682,10 @@ impl State {
             crate::cardzones::mark(list, selected.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
+        }
+        // (`CMAC_RT_STATE_LOG`, a measurement: the program behind the textures just noted.)
+        if crate::rtstate::on() {
+            crate::rtstate::bound(|| crate::cardzones::pipeline(p));
         }
         let l = &list.list;
         CAST_USE.with_borrow_mut(CastUse::clear);

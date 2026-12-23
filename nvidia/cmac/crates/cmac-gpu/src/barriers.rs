@@ -417,6 +417,10 @@ pub(crate) fn resolve_subresource_layout(
 /// no layout (the title's last barrier left it UNDEFINED) is taken from
 /// and back to UNDEFINED with no access, as the specification asks.
 pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (Vec<Texture>, Vec<Texture>) {
+    if crate::rtstate::on() {
+        use windows::core::Interface;
+        crate::rtstate::layer_use(texture.texture.as_raw() as usize, access);
+    }
     let mut there = Vec::new();
     let mut back = Vec::new();
     for (sub, layout) in texture.layouts() {
@@ -443,6 +447,9 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let resource = texture.as_raw();
+    if crate::rtstate::on() {
+        crate::rtstate::layer_use(resource as usize, access);
+    }
     // (UNDEFINED holds no access, and is left and entered with no sync.)
     let (sync, held) = if layout == LAYOUT_UNDEFINED { (SYNC_NONE, ACCESS_NO_ACCESS) } else { (SYNC_ALL, ACCESS_COMMON) };
     [
@@ -1120,6 +1127,10 @@ impl Read {
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         let (after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        // (`CMAC_RT_STATE_LOG`, a measurement: what the title asked against what the host is given.)
+        if crate::rtstate::on() {
+            crate::rtstate::entry(&copy, (r.layout[1], r.access[1]), (after.0, after.1));
+        }
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
             None => {
@@ -1696,7 +1707,7 @@ fn note_taken(taken: Taken) {
 
 /// A typeless format (`DXGI_FORMAT_*_TYPELESS`), which a render target view
 /// cannot be made in.
-fn typeless(format: u32) -> bool {
+pub(crate) fn typeless(format: u32) -> bool {
     matches!(format, 1 | 5 | 9 | 15 | 19 | 23 | 27 | 33 | 39 | 44 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 90 | 92 | 94 | 97)
 }
 

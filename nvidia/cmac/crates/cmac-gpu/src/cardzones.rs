@@ -267,6 +267,17 @@ pub fn title_records(what: Option<&'static str>) -> Option<&'static str> {
     SCOPE.replace(what)
 }
 
+/// The render phase the title records on this thread ([`title_records`]).
+pub(crate) fn scope() -> Option<&'static str> {
+    SCOPE.get()
+}
+
+/// Whether the title's render phases are to be named: the card's times, or
+/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23).
+pub fn phases_named() -> bool {
+    on() || crate::rtstate::on()
+}
+
 /// The timestamps of a list and where they are read.
 struct Stamps {
     heap: ID3D12QueryHeap,
