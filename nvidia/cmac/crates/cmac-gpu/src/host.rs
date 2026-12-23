@@ -12277,6 +12277,42 @@ impl Host {
         out
     }
 
+    /// An empty list of ours, closed, for `CMAC_DEBUG_EXTRA_LISTS`
+    /// (`crate::rec::extra_lists`): one of the small lists, kept until
+    /// submission `number` has finished. `None` where none could be had.
+    fn empty_list(&self, number: u64) -> Option<ID3D12CommandList> {
+        let (lease, list) = self.small_list()?;
+        // SAFETY: an open list of ours, with nothing recorded.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out = if closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        out
+    }
+
+    /// With `CMAC_CARD_TIMES`, behind submission `number`'s title lists on
+    /// their queue: the read-backs of the timestamps of `stamped`, the title
+    /// lists it sends, that their closes left to it
+    /// (`crate::cardzones::resolve_all`; 2026-12-23, idle-gap plan M2). One
+    /// of the small lists, kept until the submission has finished, timed as
+    /// the layer's own work. `None` where no list could be had or nothing
+    /// was to be read; those lists' times are then not read.
+    fn read_backs_list(&self, number: u64, stamped: &[&HostList]) -> Option<ID3D12CommandList> {
+        let (lease, list) = self.small_list()?;
+        crate::cardzones::layer(&list, false, crate::cardzones::READ_BACKS_NAME);
+        let read = crate::cardzones::resolve_all(&list, stamped.iter().copied());
+        // (A list not sent is not closed for the card's times: they are
+        // not read.)
+        if read > 0 {
+            crate::cardzones::layer_close(&list);
+        }
+        // SAFETY: an open list of ours; closed also where nothing was
+        // recorded, as a list kept is.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out = if read > 0 && closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        out
+    }
+
     /// Ahead of submission `number`'s lists, and of the card's other copies
     /// ([`Host::card_before`]): the bytes of taken buffers of the
     /// write-combined heap and of buffer objects waiting to go up to their
@@ -16267,6 +16303,12 @@ impl Host {
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         // 2026-12-15: live costs use only the first and final timestamps.
         let every_run = sendprep::time_every_run(overlap);
+        // (2026-12-23, idle-gap plan M2: title lists sent with barriers alone, next to each other,
+        // `crate::rec::Thin`; with `CMAC_CARD_TIMES` the title lists whose timestamps this
+        // submission reads back, `crate::cardzones::resolve_once`.)
+        let mut thin = crate::rec::Thin::default();
+        let resolving = late && crate::cardzones::resolve_once();
+        let mut stamped: Vec<&HostList> = Vec::new();
         for (i, list) in runs.iter().enumerate() {
             #[cfg(feature = "diagnostics")]
             if timed {
@@ -16355,9 +16397,12 @@ impl Host {
                 list.layouts_submitted();
                 // Unless nothing but state was recorded into it
                 // (`CMAC_SKIP_EMPTY_LISTS`, `crate::rec`).
-                if crate::rec::goes(&list.list) {
+                if crate::rec::goes(&list.list, &mut thin) {
                     lists.push(list.list.raw().cast().ok());
                     list.take_after_signal(&mut signalled_work);
+                    if resolving {
+                        stamped.push(list);
+                    }
                 }
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
@@ -16381,6 +16426,28 @@ impl Host {
         if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
             scopes.copyback(&mut lists, Some(behind.list), &behind.sources);
         }
+        thin.end();
+        // `CMAC_DEBUG_EXTRA_LISTS=N` (a measurement, `crate::rec::extra_lists`): N empty lists
+        // behind the title lists of the first title submission of a frame on the graphics queue.
+        if late && !own && queue == crate::queues::GRAPHICS {
+            let mut sent = 0;
+            for _ in 0..crate::rec::extra_lists() {
+                if let Some(empty) = self.empty_list(this_submission) {
+                    lists.push(Some(empty));
+                    sent += 1;
+                }
+            }
+            crate::rec::extra_sent(sent);
+        }
+        // With `CMAC_CARD_TIMES`: the read-backs of the title lists' timestamps, once for the
+        // submission and behind its lists (`crate::cardzones::resolve_all`; 2026-12-23).
+        if resolving
+            && crate::cardzones::unresolved(stamped.iter().copied())
+            && let Some(read_backs) = self.read_backs_list(this_submission, &stamped)
+        {
+            lists.push(Some(read_backs));
+        }
+        drop(stamped);
         timing16.enter(4);
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
