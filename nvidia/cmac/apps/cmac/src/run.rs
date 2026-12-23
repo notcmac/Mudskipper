@@ -605,6 +605,9 @@ pub fn run(
     // A clean end for the self-tuning shaders (their end marker, the saved choices, event 866),
     // before the black box closes (2026-12-23).
     cmac_gpu::tune::end_clean();
+    // The learning library's last learning flushed and its status file written, before the
+    // black box closes; nothing with the library off (2026-12-23).
+    cmac_hle::modules::dstorage::library_at_exit();
     // The black box's last second and the run's report (2026-12-22).
     cmac_gpu::blackbox::stop();
     Ok(())
