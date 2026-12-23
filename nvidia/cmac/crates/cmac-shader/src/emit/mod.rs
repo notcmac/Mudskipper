@@ -169,12 +169,14 @@ pub use bitcode::opt::lds_trim::{
 // cmac-key:new-work-begin tune
 // 2026-12-23 (the learning plan's B1, `CMAC_TUNE`): per-program AMD knobs, applied only inside
 // a tuned scope bound to one program; a new-work source of its own (`new_work_sources`).
+// (Wave 3: `pub(crate)` for `resource::track`'s sampler-waterfall knob point.)
 #[path = "new_work/tune.rs"]
-mod tune;
+pub(crate) mod tune;
 pub use tune::{
-    AmdKnobs, Applied as TuneApplied, DeclaredWave, Knob as TuneKnob, MAX_LDS_FLOOR_DWORDS, RESERVED_BITS as TUNE_RESERVED_BITS,
-    Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote, TuneOutcome, TuneRefused, Tuned, counts as tune_counts,
-    rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
+    AmdKnobs, Applied as TuneApplied, DeclaredWave, Hoist as TuneHoist, Knob as TuneKnob, MAX_LDS_FLOOR_DWORDS, PassKnobs,
+    Place as TunePlace, RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins,
+    TuneCounts, TuneNote, TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note,
+    translate_amd_tuned,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
@@ -426,6 +428,15 @@ fn loop_report_enabled(value: Option<&std::ffi::OsStr>) -> bool {
 /// Part of the translation: the shader cache keys on it (`cmac-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // (2026-12-23, the learning plan's B1: a tuned program's own pass word, in its scope alone;
+    // one thread-local read giving `None` everywhere else, `emit::tune::passes_in_scope`.)
+    if let Some(passes) = tune::passes_in_scope() {
+        return passes;
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     #[cfg(test)]
     if let Some(passes) = TEST_SHADER_OPT.get() {
         return passes;

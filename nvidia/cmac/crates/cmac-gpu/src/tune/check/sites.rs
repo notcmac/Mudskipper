@@ -28,14 +28,32 @@ pub(crate) enum Sites {
     No(Unchecked),
 }
 
-/// The verdict of the first compute, vertex, pixel or mesh program of a container's `DXIL` part.
-pub(crate) fn classify_container(container: &[u8]) -> Sites {
+/// The verdict of the first compute, vertex, pixel or mesh program of a container's `DXIL` part,
+/// whose translation has the root SRVs `root_srvs` (`Translated::host.root_srvs`; the
+/// [`heap_picked_by_strides`] rule).
+pub(crate) fn classify_container(container: &[u8], root_srvs: &[u8]) -> Sites {
     use cmac_shader::{Container, FourCC};
     let programs = Container::parse(container).ok().and_then(|c| cmac_shader::native_programs(c.part(FourCC::DXIL)?.data).ok());
     let Some(programs) = programs else { return Sites::No(Unchecked::NotDecoded) };
     match programs.iter().find(|p| matches!(p.stage, HwStage::Cs | HwStage::Ps | HwStage::Vs | HwStage::Ms)) {
-        Some(p) => classify(p),
+        Some(p) => heap_picked_by_strides(classify(p), root_srvs),
         None => Sites::No(Unchecked::NotDecoded),
+    }
+}
+
+/// Design-b3 §3.2's rule "the stage reads `SLOT_STRIDES` and stores to buffers → heap-picked"
+/// (Gate 0 found it missing here; the bind applies it too, `draw/check.rs`): a translation with
+/// the root SRV `SLOT_STRIDES` picks buffers from the view heap by an index it computes, so what
+/// a program of it stores may be any view of the heap, which no copy of the named views covers.
+/// `sites` is [`classify`]'s verdict of the console program; `root_srvs` its translation's.
+pub(crate) fn heap_picked_by_strides(sites: Sites, root_srvs: &[u8]) -> Sites {
+    if !root_srvs.contains(&cmac_shader::emit::SLOT_STRIDES) {
+        return sites;
+    }
+    match sites {
+        Sites::Yes { stores: 0, .. } => sites,
+        Sites::Yes { .. } => Sites::No(Unchecked::HeapPicked),
+        Sites::No(r) => Sites::No(worse(Some(r), Unchecked::HeapPicked).unwrap_or(r)),
     }
 }
 
@@ -317,6 +335,32 @@ mod tests {
     #[test]
     fn a_store_through_a_view_picked_from_the_heap_is_not() {
         assert_eq!(classify(&program(&s_load_dwordx4_at(8, 6, 3), &[], true)), Sites::No(Unchecked::HeapPicked));
+    }
+
+    /// Design-b3 §3.2 (Gate 0): a store through a fixed table entry, in a program whose
+    /// translation reads `SLOT_STRIDES`, is heap-picked; without a store, or without the root
+    /// SRV, the verdict stands; a worse refusal stays the worse one.
+    #[test]
+    fn a_program_reading_slot_strides_that_stores_is_heap_picked() {
+        let strides = [0, cmac_shader::emit::SLOT_STRIDES];
+        let fixed_store = classify(&program(&fixed(), &[], false));
+        assert_eq!(fixed_store, Sites::Yes { lds_atomics: false, stores: 1 });
+        assert_eq!(heap_picked_by_strides(fixed_store, &strides), Sites::No(Unchecked::HeapPicked));
+        assert_eq!(heap_picked_by_strides(fixed_store, &[0, 3]), fixed_store, "no SLOT_STRIDES");
+        assert_eq!(heap_picked_by_strides(fixed_store, &[]), fixed_store);
+        let no_store = Sites::Yes { lds_atomics: false, stores: 0 };
+        assert_eq!(heap_picked_by_strides(no_store, &strides), no_store, "nothing written");
+        // The order of §3.2's table: what ranks before heap-picked stays.
+        for (before, after) in [
+            (Unchecked::NotDecoded, Unchecked::NotDecoded),
+            (Unchecked::ByAddress, Unchecked::ByAddress),
+            (Unchecked::Atomics, Unchecked::Atomics),
+            (Unchecked::ComputedEntry, Unchecked::HeapPicked),
+        ] {
+            assert_eq!(heap_picked_by_strides(Sites::No(before), &strides), Sites::No(after), "{before:?}");
+        }
+        // Through the container entry: a container that does not parse is not decoded either way.
+        assert_eq!(classify_container(&[], &strides), Sites::No(Unchecked::NotDecoded));
     }
 
     /// Test 8.
