@@ -734,9 +734,11 @@ fn news(fed: &mut (u32, u32), t: &check::Tally) -> (u32, u32) {
     new
 }
 
-/// Starts the whole-frame confirmation of the winners made in this run (not asked before).
+/// Starts the whole-frame confirmation of the winners made in this run (not asked before), of
+/// those the end marker named at open (`tune::confirmable`); the rest wait for the next session.
 fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
-    let won: Vec<(u64, VariantId)> = super::won().into_iter().filter(|w| !d.confirmed.contains(w)).collect();
+    let listed = super::confirmable();
+    let won: Vec<(u64, VariantId)> = super::won().into_iter().filter(|w| !d.confirmed.contains(w) && listed.contains(w)).collect();
     let set: Vec<(u64, u8, VariantId)> = won
         .iter()
         .filter_map(|&(p, v)| {
