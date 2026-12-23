@@ -1,8 +1,9 @@
 //! A host list's D3D12 list, which knows whether anything but state was
 //! recorded into it since it was opened; and lists in which nothing but
 //! state was recorded, left out of their submission
-//! (`CMAC_SKIP_EMPTY_LISTS=1`; off by default since the 2026-12-06 evening
-//! merge, plan rule 1: Mudskipper(1) had it on, with no A/B on NVIDIA).
+//! (`CMAC_SKIP_EMPTY_LISTS`: on unless `0`, the default again since
+//! 2026-12-07 at the user's word, as Mudskipper(1) had it; off only from the
+//! 2026-12-06 evening merge until then).
 //!
 //! Ported from Mudskipper (`mudskipper-gpu` `host/rec.rs` and `host/lean.rs`,
 //! `MUD_SKIP_EMPTY_LISTS`, GPL-3.0-or-later), engine exchange §4.5. There a
@@ -28,11 +29,28 @@
 //! work), its copy-backs. A submission all of whose lists were left out
 //! sends only its fence signal, as before.
 //!
-//! With `CMAC_CARD_TIMES` (or the profiler) every list takes timestamps,
-//! which are work: none is left out then. (Not so with the times by pass
-//! alone, `CMAC_CARD_PASS_TIMES`, 2026-12-22: its timestamps go through
-//! [`Rec::quiet`], and a list with no other work drops them at its close,
-//! `crate::cardzones::close`.)
+//! With the profiler every list takes timestamps, which are work: none is
+//! left out then. Not so with the sums, `CMAC_CARD_TIMES` (since 2026-12-23,
+//! idle-gap plan M2) or `CMAC_CARD_PASS_TIMES` (since 2026-12-22): their
+//! timestamps go through [`Rec::stamps`] or [`Rec::quiet`], which are no
+//! work, and a list with no other work drops them at its close
+//! (`crate::cardzones::close`). A measured run then leaves out the lists an
+//! unmeasured one leaves out, and its time between lists is normal play's.
+//!
+//! **What is counted** (every run, 2026-12-23, idle-gap plan M2): the
+//! title's host lists submissions had, those left out, and of those sent the
+//! ones in which nothing but barriers was recorded ([`Rec::closing`]), with
+//! the runs of two or more of them next to each other in the order a
+//! submission sends its lists, with no list of the layer's own, call end or
+//! fence group end between them ([`Thin`]). Said at info every [`LINE_SECONDS`] seconds
+//! ([`line`]) and given to the black box (`host_lists`, event 905).
+//!
+//! **Extra lists** (`CMAC_DEBUG_EXTRA_LISTS=N`, [`extra_lists`], a
+//! measurement only, off unless set, any card): N empty lists go behind the
+//! title lists of the first title submission of every frame on the graphics
+//! queue. The fps lost over N is what one more list boundary costs the card,
+//! which decides whether joining lists further can pay. Plan: removed once
+//! that number is measured on both card makers; it never becomes a default.
 //!
 //! **Barriers held back** (2026-12-22, `CMAC_DEEP_BARRIERS`,
 //! `CMAC_COPY_BATCH_BARRIERS`; `crate::barriers::held`). The list keeps the
@@ -50,8 +68,7 @@ use windows::core::Interface;
 use crate::barriers::held::Holder;
 
 /// Whether lists that recorded nothing but state are left out of their
-/// submission (`CMAC_SKIP_EMPTY_LISTS=1`; off unless set, plan rule 1,
-/// 2026-12-06 evening).
+/// submission (`CMAC_SKIP_EMPTY_LISTS`; on unless `0`, since 2026-12-07).
 pub(crate) fn skip_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -63,16 +80,29 @@ pub(crate) fn skip_on() -> bool {
     })
 }
 
-/// The switch's value: on for `1` alone (Mudskipper(1)'s "unless `0`" until
-/// the 2026-12-06 evening merge, plan rule 1).
+/// The switch's value: on unless `0` (Mudskipper(1)'s, again since
+/// 2026-12-07; for `1` alone only from the 2026-12-06 evening merge to then).
 fn switch_on(value: Option<&str>) -> bool {
     // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
     value.is_none_or(|v| v.trim() != "0")
 }
 
-/// Since the last line: the title's host lists submitted while the switch
-/// is on, and those of them left out.
-static COUNTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Since the last line ([`line`]), counted in every run: the title's host
+/// lists submissions had ([`SUBMITTED`]), those left out ([`LEFT`]), of those
+/// sent the ones with barriers alone ([`BARRIERS_ONLY`]), the runs of two or
+/// more of those next to each other ([`RUNS`]), the longest run
+/// ([`LONGEST`]), the extra lists sent ([`EXTRA`]), the frames.
+static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+const SUBMITTED: usize = 0;
+const LEFT: usize = 1;
+const BARRIERS_ONLY: usize = 2;
+const RUNS: usize = 3;
+const LONGEST: usize = 4;
+const EXTRA: usize = 5;
+const FRAMES: usize = 6;
+
+/// The seconds between two lines of [`line`] (and black box events).
+pub(crate) const LINE_SECONDS: u64 = 5;
 
 /// A host list's D3D12 list ([`crate::host::HostList::list`]).
 pub(crate) struct Rec {
@@ -82,9 +112,17 @@ pub(crate) struct Rec {
     list7: ID3D12GraphicsCommandList7,
     /// Something but state was recorded since the list was opened.
     work: AtomicBool,
+    /// A command but a barrier or a timestamp of the card's times was
+    /// recorded since the list was opened (through `Deref` or [`Rec::mark`]).
+    command: AtomicBool,
+    /// A barrier was recorded since the list was opened (through
+    /// [`Rec::list7`] or [`Rec::holding`]).
+    barrier: AtomicBool,
     /// Closed with nothing but state recorded while the switch is on: left
     /// out of its submission.
     left: AtomicBool,
+    /// Closed with barriers and nothing else recorded ([`Rec::closing`]).
+    barriers_only: AtomicBool,
     /// Barriers to record ahead of the next command (the module's notes).
     holder: Holder,
 }
@@ -93,14 +131,22 @@ impl Rec {
     /// `list`, open or closed, with nothing recorded.
     pub(crate) fn new(list: ID3D12GraphicsCommandList) -> windows::core::Result<Self> {
         let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
-        Ok(Self { list, list7, work: AtomicBool::new(false), left: AtomicBool::new(false), holder: Holder::default() })
+        Ok(Self::from_parts(list, list7))
     }
 
-    /// A list from both its interfaces, for upstream's test list with no
-    /// device (`crate::host` tests, the R5-3 merge, 2026-12-07).
-    #[cfg(test)]
+    /// A list from both its interfaces (also for upstream's test list with no
+    /// device, `crate::host` tests, the R5-3 merge, 2026-12-07).
     pub(crate) fn from_parts(list: ID3D12GraphicsCommandList, list7: ID3D12GraphicsCommandList7) -> Self {
-        Self { list, list7, work: AtomicBool::new(false), left: AtomicBool::new(false), holder: Holder::default() }
+        Self {
+            list,
+            list7,
+            work: AtomicBool::new(false),
+            command: AtomicBool::new(false),
+            barrier: AtomicBool::new(false),
+            left: AtomicBool::new(false),
+            barriers_only: AtomicBool::new(false),
+            holder: Holder::default(),
+        }
     }
 
     /// The list for state no work goes with ([`Rec`]'s module): not counted
@@ -109,10 +155,22 @@ impl Rec {
         &self.list
     }
 
+    /// The list for a timestamp of the card's times (`crate::cardzones`):
+    /// what is held back is recorded first, so the timestamp is behind it,
+    /// and the list counts as worked (as before), but not as having a
+    /// command: a list of barriers and timestamps alone is still one of
+    /// barriers alone ([`Rec::closing`]). 2026-12-23.
+    pub(crate) fn stamps(&self) -> &ID3D12GraphicsCommandList {
+        self.work.store(true, Relaxed);
+        self.holder.before_command(&self.list7);
+        &self.list
+    }
+
     /// The list as `ID3D12GraphicsCommandList7`, for barriers: work. What is
     /// held back is recorded first, what the graphics shaders are owed too.
     pub(crate) fn list7(&self) -> &ID3D12GraphicsCommandList7 {
         self.work.store(true, Relaxed);
+        self.barrier.store(true, Relaxed);
         self.holder.before_all(&self.list7);
         &self.list7
     }
@@ -122,6 +180,7 @@ impl Rec {
     /// will be.
     pub(crate) fn holding(&self) -> (&Holder, &ID3D12GraphicsCommandList7) {
         self.work.store(true, Relaxed);
+        self.barrier.store(true, Relaxed);
         (&self.holder, &self.list7)
     }
 
@@ -141,20 +200,30 @@ impl Rec {
     /// ([`crate::host::HostList::mark_work`]; Beer RR, 2026-12-22).
     pub(crate) fn mark(&self) {
         self.work.store(true, Relaxed);
+        self.command.store(true, Relaxed);
     }
 
     /// The list was opened (reset): nothing recorded in it.
     pub(crate) fn opened(&self) {
         self.work.store(false, Relaxed);
+        self.command.store(false, Relaxed);
+        self.barrier.store(false, Relaxed);
         self.left.store(false, Relaxed);
+        self.barriers_only.store(false, Relaxed);
         self.holder.opened();
     }
 
     /// The list is about to close, everything recorded but what is held back,
-    /// which is now: whether it is left out of its submission is decided.
+    /// which is now: whether it is left out of its submission is decided, and
+    /// whether it holds barriers alone.
     pub(crate) fn closing(&self) {
         self.holder.before_all(&self.list7);
-        self.left.store(skip_on() && !self.work.load(Relaxed), Relaxed);
+        let work = self.work.load(Relaxed);
+        self.left.store(skip_on() && !work, Relaxed);
+        self.barriers_only.store(
+            barriers_alone(work, self.barrier.load(Relaxed), self.command.load(Relaxed)),
+            Relaxed,
+        );
     }
 
     /// A title recording in the list is at its end, and another may follow in
@@ -170,72 +239,241 @@ impl Rec {
         self.left.load(Relaxed)
     }
 
+    /// Whether the list, closed, holds barriers and nothing else (timestamps
+    /// of the card's times aside).
+    pub(crate) fn barriers_only(&self) -> bool {
+        self.barriers_only.load(Relaxed)
+    }
+
     /// Whether anything but state was recorded since the list was opened
-    /// (2026-12-22, for `crate::cardzones`: its timestamps by pass are taken
-    /// through [`Rec::quiet`] and are dropped for a list with no work).
+    /// (for `crate::cardzones`: its timestamps are taken through
+    /// [`Rec::quiet`] or [`Rec::stamps`] and are dropped for a list with no
+    /// other work; by pass since 2026-12-22, with `CMAC_CARD_TIMES` too
+    /// since 2026-12-23).
     pub(crate) fn worked(&self) -> bool {
         self.work.load(Relaxed)
     }
 }
 
+/// Whether a closed list with `work`, a `barrier` and a `command` recorded
+/// holds barriers alone.
+fn barriers_alone(work: bool, barrier: bool, command: bool) -> bool {
+    work && barrier && !command
+}
+
 impl std::ops::Deref for Rec {
     type Target = ID3D12GraphicsCommandList;
 
-    /// Any use of the list but [`Rec::quiet`]'s and [`Rec::raw`]'s is work,
-    /// and finds what was held back recorded.
+    /// Any use of the list but [`Rec::quiet`]'s, [`Rec::stamps`]' and
+    /// [`Rec::raw`]'s is a command, and finds what was held back recorded.
     fn deref(&self) -> &ID3D12GraphicsCommandList {
         self.work.store(true, Relaxed);
+        self.command.store(true, Relaxed);
         self.holder.before_command(&self.list7);
         &self.list
     }
 }
 
-/// A title's host list goes to its submission's call unless it is left
-/// out ([`Rec::left`]): whether it goes, counted.
-pub(crate) fn goes(rec: &Rec) -> bool {
-    if !skip_on() {
-        return true;
-    }
-    COUNTS[0].fetch_add(1, Relaxed);
-    let left = rec.left();
-    if left {
-        COUNTS[1].fetch_add(1, Relaxed);
-    }
-    !left
+/// Runs of the title's host lists with barriers alone, next to each other
+/// in the very order one submission sends its lists: a prelude, a sync list
+/// or any list of the layer's own between two of them ends the run, as do a
+/// call's end ([`Thin::end`] where an execution scope is cut) and a fence
+/// group's end, because no join may move a list's barriers across any of
+/// those (review of 2026-12-23: the first count looked at the title's lists
+/// alone and so counted runs no join could fold). One a submission,
+/// [`Thin::end`] at its end.
+#[derive(Default)]
+pub(crate) struct Thin {
+    run: u64,
+    /// Where in the submission's lists the next list must stand to extend
+    /// the run.
+    next: usize,
+    /// The submission's runs of two or more so far, and the longest.
+    runs: u64,
+    longest: u64,
 }
 
-/// Once a second, with the switch on: host lists submitted and left out
-/// per frame.
+impl Thin {
+    /// A title list of the submission that went to its call, in order, at
+    /// place `at` among the submission's lists.
+    fn sent(&mut self, barriers_only: bool, at: usize) {
+        if at != self.next {
+            self.end();
+        }
+        self.next = at + 1;
+        if barriers_only {
+            self.run += 1;
+        } else {
+            self.end();
+        }
+    }
+
+    /// A run ends here: one that holds more came, or a call or fence group
+    /// ends.
+    pub(crate) fn end(&mut self) {
+        if self.run >= 2 {
+            self.runs += 1;
+            self.longest = self.longest.max(self.run);
+        }
+        self.run = 0;
+    }
+
+    /// The submission's title lists are over: its runs, counted.
+    pub(crate) fn finish(mut self) {
+        self.end();
+        if self.runs > 0 {
+            COUNTS[RUNS].fetch_add(self.runs, Relaxed);
+            COUNTS[LONGEST].fetch_max(self.longest, Relaxed);
+        }
+    }
+}
+
+/// A title's host list goes to its submission's call unless it is left
+/// out ([`Rec::left`]): whether it goes, counted (and, sent, whether it
+/// holds barriers alone, into `thin`, at place `at` among the submission's
+/// lists).
+pub(crate) fn goes(rec: &Rec, thin: &mut Thin, at: usize) -> bool {
+    COUNTS[SUBMITTED].fetch_add(1, Relaxed);
+    let left = skip_on() && rec.left();
+    if left {
+        COUNTS[LEFT].fetch_add(1, Relaxed);
+        return false;
+    }
+    let barriers_only = rec.barriers_only();
+    if barriers_only {
+        COUNTS[BARRIERS_ONLY].fetch_add(1, Relaxed);
+    }
+    thin.sent(barriers_only, at);
+    true
+}
+
+/// `CMAC_DEBUG_EXTRA_LISTS`'s N, at most [`EXTRA_MOST`] (0: off).
+fn extra_asked() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    *N.get_or_init(|| {
+        let n = extra_value(std::env::var("CMAC_DEBUG_EXTRA_LISTS").ok().as_deref());
+        if n > 0 {
+            tracing::warn!(
+                n,
+                "host lists: {n} empty lists added to every frame's first title submission on the graphics queue, \
+                 a measurement of one list boundary's cost (CMAC_DEBUG_EXTRA_LISTS; leave unset to play)"
+            );
+        }
+        n
+    })
+}
+
+/// The most extra lists a frame.
+const EXTRA_MOST: u32 = 512;
+
+/// `CMAC_DEBUG_EXTRA_LISTS`'s value: a count, at most [`EXTRA_MOST`]; 0 for
+/// none, nothing or what is no count.
+fn extra_value(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0).min(EXTRA_MOST)
+}
+
+/// The frame ([`crate::rev5::frame`]) the extra lists last went with.
+static EXTRA_FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// For a title submission on the graphics queue: how many empty lists go
+/// behind its title lists (`CMAC_DEBUG_EXTRA_LISTS`), N for the first of a
+/// frame, 0 otherwise and with the switch unset.
+pub(crate) fn extra_lists() -> u32 {
+    let n = extra_asked();
+    if n == 0 {
+        return 0;
+    }
+    let frame = crate::rev5::frame();
+    if EXTRA_FRAME.swap(frame, Relaxed) == frame {
+        return 0;
+    }
+    n
+}
+
+/// `n` extra lists went to the card ([`extra_lists`]).
+pub(crate) fn extra_sent(n: u32) {
+    COUNTS[EXTRA].fetch_add(u64::from(n), Relaxed);
+}
+
+/// What a window of [`line`] says, a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Window {
+    frames: f64,
+    submitted: f64,
+    left: f64,
+    barriers_only: f64,
+    runs: f64,
+    longest: u64,
+    extra: f64,
+}
+
+impl Window {
+    /// The counts over `frames`.
+    fn of(counts: [u64; 7]) -> Self {
+        let frames = counts[FRAMES].max(1) as f64;
+        let per = |i: usize| counts[i] as f64 / frames;
+        Self {
+            frames,
+            submitted: per(SUBMITTED),
+            left: per(LEFT),
+            barriers_only: per(BARRIERS_ONLY),
+            runs: per(RUNS),
+            longest: counts[LONGEST],
+            extra: per(EXTRA),
+        }
+    }
+
+    /// The black box event's fields (`host_lists`, 905): submitted ×10,
+    /// left out ×10 | extra lists ×10 << 32, barriers alone ×10, runs ×10 |
+    /// the longest run << 32.
+    fn fields(&self) -> [u64; 4] {
+        let x10 = |v: f64| (v * 10.0).round() as u64 & 0xFFFF_FFFF;
+        [
+            x10(self.submitted),
+            x10(self.left) | x10(self.extra) << 32,
+            x10(self.barriers_only),
+            x10(self.runs) | self.longest.min(0xFFFF_FFFF) << 32,
+        ]
+    }
+}
+
+/// Once a second, with the frames since: every [`LINE_SECONDS`] lines, the
+/// host lists a frame at info and to the black box.
 pub(crate) fn line(frames: f64) {
-    if !skip_on() {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    COUNTS[FRAMES].fetch_add(frames.max(0.0) as u64, Relaxed);
+    if !(CALLS.fetch_add(1, Relaxed) + 1).is_multiple_of(LINE_SECONDS) {
         return;
     }
-    let [sent, left] = [0, 1].map(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames.max(1.0));
-    // With the frame trace or the thin hitch report (measurements, untimed runs): said where the
-    // other lines are, so that the lists a frame really sends can be read without `CMAC_CARD_TIMES`,
-    // under which none is left out (2026-12-18).
-    if crate::frametrace::landings_on() {
-        tracing::info!(
-            "host lists per frame: {sent:.1} of the title's submitted, {left:.1} of them left out with nothing but \
-             state recorded (CMAC_SKIP_EMPTY_LISTS), {:.1} sent",
-            sent - left
-        );
+    let counts: [u64; 7] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
+    if counts[FRAMES] == 0 {
         return;
     }
-    tracing::debug!(
-        "host lists per frame: {sent:.1} of the title's submitted, {left:.1} of them left out with nothing but state \
-         recorded (CMAC_SKIP_EMPTY_LISTS)"
+    let w = Window::of(counts);
+    tracing::info!(
+        "host lists per frame: {:.1} of the title's submitted, {:.1} of them left out with nothing but state recorded \
+         (CMAC_SKIP_EMPTY_LISTS{}), {:.1} sent; {:.1} sent with barriers alone, {:.2} runs of 2 or more of those next to \
+         each other (the longest {}); {:.1} extra lists (CMAC_DEBUG_EXTRA_LISTS); over {:.0} frames",
+        w.submitted,
+        w.left,
+        if skip_on() { "" } else { " off" },
+        w.submitted - w.left,
+        w.barriers_only,
+        w.runs,
+        w.longest,
+        w.extra,
+        w.frames,
     );
+    crate::blackbox::note_host_lists(w.fields(), w.frames as u64, extra_asked() > 0);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::switch_on;
+    use super::*;
 
-    // As its name says again since the 2026-12-06 evening merge (plan rule 1;
-    // Mudskipper(1) had it on unless `0`).
+    // On unless `0` again since 2026-12-07 (Mudskipper(1)'s).
     #[test]
-    fn the_switch_is_on_for_1_alone() {
+    fn the_switch_is_on_unless_0() {
         assert!(switch_on(None));
         assert!(switch_on(Some("")));
         assert!(!switch_on(Some("0")));
@@ -243,5 +481,55 @@ mod tests {
         assert!(switch_on(Some("yes")));
         assert!(switch_on(Some("1")));
         assert!(switch_on(Some(" 1 ")));
+    }
+
+    #[test]
+    fn barriers_alone_needs_a_barrier_and_no_command() {
+        assert!(barriers_alone(true, true, false));
+        assert!(!barriers_alone(true, true, true));
+        assert!(!barriers_alone(true, false, false));
+        assert!(!barriers_alone(false, false, false));
+    }
+
+    // Review of 2026-12-23: a run is of lists next to each other in the submission's own order, and
+    // ends at a list of the layer's own between them (a prelude), a call's or a fence group's end.
+    #[test]
+    fn a_run_needs_its_lists_side_by_side() {
+        let mut thin = Thin::default();
+        // Three barrier-only lists at 0, 1, 2: one run of 3.
+        thin.sent(true, 0);
+        thin.sent(true, 1);
+        thin.sent(true, 2);
+        // A prelude at 3, then two at 4 and 5: the prelude ends the run, a new one of 2.
+        thin.sent(true, 4);
+        thin.sent(true, 5);
+        // A list with work at 6 ends it; 7 alone is no run.
+        thin.sent(false, 6);
+        thin.sent(true, 7);
+        thin.end();
+        // A call's end between 8 and 9: no run.
+        thin.sent(true, 8);
+        thin.end();
+        thin.sent(true, 9);
+        thin.end();
+        assert_eq!((thin.runs, thin.longest), (2, 3));
+    }
+
+    #[test]
+    fn the_extra_lists_switch_reads_a_bounded_count() {
+        assert_eq!(extra_value(None), 0);
+        assert_eq!(extra_value(Some("")), 0);
+        assert_eq!(extra_value(Some("off")), 0);
+        assert_eq!(extra_value(Some(" 16 ")), 16);
+        assert_eq!(extra_value(Some("100000")), EXTRA_MOST);
+    }
+
+    #[test]
+    fn a_window_packs_its_fields() {
+        let w = Window::of([2000, 300, 150, 40, 0, 1600, 100]);
+        assert_eq!(w.submitted, 20.0);
+        assert_eq!(w.extra, 16.0);
+        let w = Window { longest: 5, ..w };
+        assert_eq!(w.fields(), [200, 30 | 160 << 32, 15, 4 | 5 << 32]);
     }
 }

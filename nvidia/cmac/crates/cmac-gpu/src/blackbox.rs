@@ -193,6 +193,15 @@ pub(crate) fn note_phase_programs(d: &crate::cardzones::PhaseDetail, frames: f64
     }
 }
 
+/// `crate::rec::line`'s window (`rec::LINE_SECONDS`, every run; 2026-12-23, idle-gap plan M2):
+/// the title's host lists a frame as `host_lists` (905): submitted ×10, left out ×10 | extra
+/// lists ×10 << 32, sent with barriers alone ×10, runs of 2 or more of those ×10 | the longest
+/// run << 32; `aux` the window's frames, with `AUX_SWITCH` where `CMAC_DEBUG_EXTRA_LISTS` is set.
+pub(crate) fn note_host_lists(p: [u64; 4], frames: u64, extra: bool) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16 | if extra { bb::AUX_SWITCH } else { 0 };
+    bb::event_with(bb::EventKind::HostLists, aux, bb::StrId::NONE, p);
+}
+
 /// `crate::rtstate::report`'s window (about 5 s, `CMAC_RT_STATE_LOG` only): read barrier
 /// entries widened ×10 a frame, of them on render-target or depth textures ×10, in the post
 /// effects and water phases ×10, the window's frames (`rt_state_widened`, 896; 2026-12-23).

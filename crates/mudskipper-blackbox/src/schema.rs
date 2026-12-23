@@ -4296,6 +4296,16 @@ event_kinds! {
     /// present (`crate::dlssfg`), bit 3 an AMD card. The mouse's state is the
     /// last `mouse_yield` (665) before it.
     PresentBlock = 921, "present_block", ["present_us", "lock_us", "buffers", "sync"];
+    /// Lane idle-timing (the GPU crate's `rec::line`, 2026-12-23, idle-gap
+    /// plan M2), every run, each window of about 5 s: the title's host lists
+    /// a frame. `submitted_x10` those submissions had ×10; `left_x10` those
+    /// left out with nothing but state recorded ×10 (low half) and the empty
+    /// lists `CMAC_DEBUG_EXTRA_LISTS` added ×10 (high half); `barriers_x10`
+    /// those sent with barriers alone ×10; `runs` the runs of 2 or more of
+    /// those next to each other among a submission's title lists ×10 (low
+    /// half) and the longest run (high half). `aux` the window's frames
+    /// ([`AUX_FRAMES`]), with [`AUX_SWITCH`] where the extra lists were on.
+    HostLists = 905, "host_lists", ["submitted_x10", "left_x10", "barriers_x10", "runs"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

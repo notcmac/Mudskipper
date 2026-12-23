@@ -267,6 +267,8 @@ pub mod phase_programs;
 pub mod rt_state;
 // Lane idle-host (2026-12-23): copy-queue waits' bad state and Present blocks (events 920, 921).
 pub mod copy_waits;
+// Lane idle-timing (2026-12-23): the title's host lists a frame, barrier-only runs, extra lists (event 905).
+pub mod host_lists;
 
 use history::{History, Second};
 
@@ -782,6 +784,8 @@ pub const DETECTORS: &[Detector] = &[
     // more (921) with the mouse's state.
     Detector { id: 920, name: "copy_wait_bad_state", run: copy_waits::copy_wait_bad_state },
     Detector { id: 921, name: "present_blocks", run: copy_waits::present_blocks },
+    // Lane idle-timing (2026-12-23): host lists a frame in normal play, barrier-only runs, one boundary's cost (905).
+    Detector { id: 905, name: "host_lists", run: host_lists::host_lists },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
