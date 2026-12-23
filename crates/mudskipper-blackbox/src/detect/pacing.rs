@@ -44,7 +44,9 @@ pub const PLACES: [&str; 26] = [
     "the title's queue Wait",
     "frame event wait",
 ];
-/// [`PLACES`]' preparing stages (the hitch line's `prep_ms`): `plan_card_order` to `card_before`.
+/// [`PLACES`]' preparing stages: `plan_card_order` to `card_before` in [`PLACES`]' order, the sweep
+/// and the settles inside them included (wider than the hitch line's `prep_ms`, which starts during
+/// `make_waiting` and leaves the settles out: the two totals are not compared one to one).
 pub const PREP: std::ops::RangeInclusive<usize> = 1..=13;
 
 /// A place's name ("place n" past [`PLACES`]).

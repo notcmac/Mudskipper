@@ -220,7 +220,9 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
 /// the frame's totals. A frame of the hitch threshold (`CMAC_HITCH_MS`, 65 ms) or more, outside
 /// the startup compile, gets a "prep places:" line (at most one a second) and the black box's
 /// `prep_places` (956) with its two heaviest preparing stages (`plan_card_order` to
-/// `card_before`: the hitch line's `prep_ms`) and the heaviest other place.
+/// `card_before` in `Place`'s order, the sweep and the settles inside them included: wider than the
+/// hitch line's `prep_ms`, which starts during `make_waiting` and leaves the settles out) and the
+/// heaviest other place.
 pub(crate) mod places {
     use super::Place;
     use std::cell::Cell;
@@ -302,10 +304,12 @@ pub(crate) mod places {
             return None;
         }
         let now = Instant::now();
+        // (Charged before the frame's totals are taken: the presenting thread's own time up to its
+        // present belongs to this frame, not the next. Review of lane idle2-pacing, 2026-12-23.)
+        charge(now);
         if place == Place::Present {
             frame(now);
         }
-        charge(now);
         Some(NOW.replace(Some((place, now))).map(|(p, _)| p))
     }
 
