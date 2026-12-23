@@ -140,6 +140,8 @@ pub mod pack;
 pub mod churn;
 // Lane s3-stream: the game's streaming bursts and the lows; the decoded-reads cache; the card cache's looks (2026-12-21).
 pub mod stream;
+// The learning plan's Phase 0 (2026-12-23): streaming at hitches, slow and control frames (events 897, 903).
+pub mod stream_hitch;
 // The RT slabs' press and the card cache under the hard ceiling (lane rw-slab, 2026-12-20).
 pub mod slab_ceil;
 // Our CPU cost per draw: the targets left in their states (lane rw-drawcpu, 2026-12-20).
@@ -776,6 +778,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 890, name: "phase_programs", run: phase_programs::phase_programs },
     // Lane rtstate (2026-12-23): post and water reads in the widened read layout, castable lists (895, 896).
     Detector { id: 895, name: "post_water_rt_state", run: rt_state::rt_state },
+    // The learning plan's Phase 0 (2026-12-23): streaming at hitches, Gate 0's A and A2 (events 897, 903).
+    Detector { id: 897, name: "stream_at_hitch", run: stream_hitch::stream_at_hitch },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

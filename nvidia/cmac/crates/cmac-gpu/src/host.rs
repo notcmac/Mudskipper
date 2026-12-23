@@ -4007,6 +4007,10 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
     // (The frame's waits for the black box's wait columns, 2026-12-22.)
     crate::blackbox::note_waits(&h_us);
+    // (The frame's streaming, the learning plan's Phase 0, AMD only: taken here, before the
+    // black box's record, which reads the noted copy; nothing on another card. 2026-12-23.)
+    let stream = crate::blackbox::storage::take_frame(now);
+    crate::blackbox::storage::note(&stream);
     // 2026-12-20. The frame's waits for Reflex's CPU-bound sleep policy
     // (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later; `CMAC_REFLEX_CPU_SLEEP`).
     if before.is_some() {
@@ -4039,6 +4043,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     let ms = |us: u64| format!("{:.1}", us as f64 / 1e3);
     // (Since the last hitch line; vodka v0.9.0, 2026-12-22.)
     let (batch_recovers, batch_wait_us) = FRAME_BATCH_STATS.get().map_or((0, 0), |take| take());
+    // (The streaming at the hitch, only where it is measured: AMD. 2026-12-23.)
+    let ds = crate::blackbox::storage::active().then_some(stream);
     tracing::warn!(
         dt_ms = %ms(dt_us),
         present_ms = %ms(h_us[HITCH_PRESENT]),
@@ -4056,6 +4062,14 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
         making = crate::pipeline::making(),
         batch_recovers = (batch_recovers != 0).then_some(batch_recovers),
         batch_wait_ms = (batch_wait_us != 0).then_some(batch_wait_us as f64 / 1e3),
+        ds_waiting = ds.map(|s| s.waiting),
+        ds_running = ds.map(|s| s.running),
+        ds_oldest_wait_ms = ds.map(|s| ms(s.oldest_waiting_us)),
+        ds_late_done = ds.map(|s| s.late_done),
+        ds_longest_ms = ds.map(|s| ms(s.longest_done_us)),
+        ds_polled_ms = ds.map(|s| ms(s.polled_us())),
+        ds_work_ms = ds.map(|s| ms(s.work_us)),
+        ds_detile_ms = ds.map(|s| ms(s.detile_us)),
         "hitch: frame interval exceeded threshold (CMAC_HITCH_MS; the times overlap across threads)"
     );
 }
