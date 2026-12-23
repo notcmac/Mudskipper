@@ -14,17 +14,21 @@ impl Scopes {
         self.named.clear();
     }
 
+    /// Whether a call ends before `first` (this tree's return, 2026-12-23: `crate::rec::Thin` ends
+    /// a run of barrier-only lists there, as no join may cross it).
     pub(super) fn title(
         &mut self,
         first: usize,
         named: impl IntoIterator<Item = (usize, [bool; 2]), IntoIter: Clone>,
-    ) {
+    ) -> bool {
         let uses = named
             .into_iter()
             .map(|(copy, [before, after])| (copy, before, after));
-        if crate::barriers::scope_cut(&mut self.named, uses) {
+        let cut = crate::barriers::scope_cut(&mut self.named, uses);
+        if cut {
             self.cuts.push(first);
         }
+        cut
     }
 
     pub(super) fn copyback<T>(

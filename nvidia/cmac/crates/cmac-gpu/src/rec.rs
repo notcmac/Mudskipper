@@ -40,8 +40,9 @@
 //! **What is counted** (every run, 2026-12-23, idle-gap plan M2): the
 //! title's host lists submissions had, those left out, and of those sent the
 //! ones in which nothing but barriers was recorded ([`Rec::closing`]), with
-//! the runs of two or more of them next to each other among a submission's
-//! title lists ([`Thin`]). Said at info every [`LINE_SECONDS`] seconds
+//! the runs of two or more of them next to each other in the order a
+//! submission sends its lists, with no list of the layer's own, call end or
+//! fence group end between them ([`Thin`]). Said at info every [`LINE_SECONDS`] seconds
 //! ([`line`]) and given to the black box (`host_lists`, event 905).
 //!
 //! **Extra lists** (`CMAC_DEBUG_EXTRA_LISTS=N`, [`extra_lists`], a
@@ -274,17 +275,32 @@ impl std::ops::Deref for Rec {
 }
 
 /// Runs of the title's host lists with barriers alone, next to each other
-/// among the lists one submission sends (preludes and the layer's lists
-/// between them are not looked at: the title's lists side by side are what a
-/// join could fold). One a submission, [`Thin::end`] at its end.
+/// in the very order one submission sends its lists: a prelude, a sync list
+/// or any list of the layer's own between two of them ends the run, as do a
+/// call's end ([`Thin::end`] where an execution scope is cut) and a fence
+/// group's end, because no join may move a list's barriers across any of
+/// those (review of 2026-12-23: the first count looked at the title's lists
+/// alone and so counted runs no join could fold). One a submission,
+/// [`Thin::end`] at its end.
 #[derive(Default)]
 pub(crate) struct Thin {
     run: u64,
+    /// Where in the submission's lists the next list must stand to extend
+    /// the run.
+    next: usize,
+    /// The submission's runs of two or more so far, and the longest.
+    runs: u64,
+    longest: u64,
 }
 
 impl Thin {
-    /// A title list of the submission that went to its call, in order.
-    fn sent(&mut self, barriers_only: bool) {
+    /// A title list of the submission that went to its call, in order, at
+    /// place `at` among the submission's lists.
+    fn sent(&mut self, barriers_only: bool, at: usize) {
+        if at != self.next {
+            self.end();
+        }
+        self.next = at + 1;
         if barriers_only {
             self.run += 1;
         } else {
@@ -292,20 +308,31 @@ impl Thin {
         }
     }
 
-    /// The submission's title lists are over (or one that holds more came).
+    /// A run ends here: one that holds more came, or a call or fence group
+    /// ends.
     pub(crate) fn end(&mut self) {
         if self.run >= 2 {
-            COUNTS[RUNS].fetch_add(1, Relaxed);
-            COUNTS[LONGEST].fetch_max(self.run, Relaxed);
+            self.runs += 1;
+            self.longest = self.longest.max(self.run);
         }
         self.run = 0;
+    }
+
+    /// The submission's title lists are over: its runs, counted.
+    pub(crate) fn finish(mut self) {
+        self.end();
+        if self.runs > 0 {
+            COUNTS[RUNS].fetch_add(self.runs, Relaxed);
+            COUNTS[LONGEST].fetch_max(self.longest, Relaxed);
+        }
     }
 }
 
 /// A title's host list goes to its submission's call unless it is left
 /// out ([`Rec::left`]): whether it goes, counted (and, sent, whether it
-/// holds barriers alone, into `thin`).
-pub(crate) fn goes(rec: &Rec, thin: &mut Thin) -> bool {
+/// holds barriers alone, into `thin`, at place `at` among the submission's
+/// lists).
+pub(crate) fn goes(rec: &Rec, thin: &mut Thin, at: usize) -> bool {
     COUNTS[SUBMITTED].fetch_add(1, Relaxed);
     let left = skip_on() && rec.left();
     if left {
@@ -316,7 +343,7 @@ pub(crate) fn goes(rec: &Rec, thin: &mut Thin) -> bool {
     if barriers_only {
         COUNTS[BARRIERS_ONLY].fetch_add(1, Relaxed);
     }
-    thin.sent(barriers_only);
+    thin.sent(barriers_only, at);
     true
 }
 
@@ -462,6 +489,30 @@ mod tests {
         assert!(!barriers_alone(true, true, true));
         assert!(!barriers_alone(true, false, false));
         assert!(!barriers_alone(false, false, false));
+    }
+
+    // Review of 2026-12-23: a run is of lists next to each other in the submission's own order, and
+    // ends at a list of the layer's own between them (a prelude), a call's or a fence group's end.
+    #[test]
+    fn a_run_needs_its_lists_side_by_side() {
+        let mut thin = Thin::default();
+        // Three barrier-only lists at 0, 1, 2: one run of 3.
+        thin.sent(true, 0);
+        thin.sent(true, 1);
+        thin.sent(true, 2);
+        // A prelude at 3, then two at 4 and 5: the prelude ends the run, a new one of 2.
+        thin.sent(true, 4);
+        thin.sent(true, 5);
+        // A list with work at 6 ends it; 7 alone is no run.
+        thin.sent(false, 6);
+        thin.sent(true, 7);
+        thin.end();
+        // A call's end between 8 and 9: no run.
+        thin.sent(true, 8);
+        thin.end();
+        thin.sent(true, 9);
+        thin.end();
+        assert_eq!((thin.runs, thin.longest), (2, 3));
     }
 
     #[test]

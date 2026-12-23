@@ -16392,12 +16392,15 @@ impl Host {
                 // runs, so its names cannot end an execution scope.
                 {
                     let named = list.record.named();
-                    scopes.title(first, named.iter().map(|(&key, n)| (key, n.none)));
+                    // (A call ends before the list: no run of barrier-only lists crosses it.)
+                    if scopes.title(first, named.iter().map(|(&key, n)| (key, n.none))) {
+                        thin.end();
+                    }
                 }
                 list.layouts_submitted();
                 // Unless nothing but state was recorded into it
                 // (`CMAC_SKIP_EMPTY_LISTS`, `crate::rec`).
-                if crate::rec::goes(&list.list, &mut thin) {
+                if crate::rec::goes(&list.list, &mut thin, lists.len()) {
                     lists.push(list.list.raw().cast().ok());
                     list.take_after_signal(&mut signalled_work);
                     if resolving {
@@ -16415,6 +16418,8 @@ impl Host {
             if late && list.ends_at_write() {
                 ends.push(lists.len());
                 scopes.end();
+                // (Nor across a fence group's end: `crate::rec::Thin`.)
+                thin.end();
             }
         }
         // Copies of the textures the title reads by raw address
@@ -16426,7 +16431,7 @@ impl Host {
         if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
             scopes.copyback(&mut lists, Some(behind.list), &behind.sources);
         }
-        thin.end();
+        thin.finish();
         // `CMAC_DEBUG_EXTRA_LISTS=N` (a measurement, `crate::rec::extra_lists`): N empty lists
         // behind the title lists of the first title submission of a frame on the graphics queue.
         if late && !own && queue == crate::queues::GRAPHICS {
