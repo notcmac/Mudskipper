@@ -13,7 +13,22 @@
 //!
 //! The counts are relaxed atomics added once a barrier call or a wait; a line every 5 s
 //! (`barriers ours:`, info) and the black box's `copy_waits_ours` (930), `read_widened_ours` (931)
-//! and `rt_build_barriers` (932) events carry them. What the plan weighs them against: at least 30
+//! and `rt_build_barriers` (932) events carry them.
+//!
+//! Lane idle2-rtbar (2026-12-23, M-RT1 and the barrier counter patch of the idle-2 plan), AMD cards
+//! alone where they need the list's marks (`super::held::track`):
+//! - the ray-tracing build calls by what is behind them on their list: the builds of another call
+//!   with nothing between (adjacent), of those the ones that could be joined (bottom levels alone, no
+//!   decode, no compacted size, no layer scratch, the barriers global, and no range met), and what
+//!   kept the others apart (the first command after the call before, by kind, `held::By`); the calls
+//!   that build bottom and top levels together; the title's build, rehydrate and copy calls; a line
+//!   `ray tracing calls over` (info) and the black box's `rt_join` (950) and `rt_join_why` (951);
+//! - the layer's and the title's `Barrier` calls, and of them those with no command since the one
+//!   before (back to back; a legacy `ResourceBarrier` through the list counts as a command); the
+//!   title's legacy barrier calls, their transitions, those of 2 or more, the split halves dropped;
+//!   the copies on the card with nothing but waits between them (pairs, of them those that touch
+//!   none of one another's bytes, the runs of 2 or more and the longest); a line `barrier calls ours
+//!   over` (info) and the black box's `barrier_runs` (952). What the plan weighs them against: at least 30
 //! full waits a frame, or 3 barriers a ray-tracing call, before narrowing any is worth a build.
 //!
 //! [`Holder::copy_before`]: super::held
@@ -51,7 +66,53 @@ const RT_BUILDS: usize = SITES + 8;
 const RT_BARRIER_CALLS: usize = SITES + 9;
 const RT_GLOBALS: usize = SITES + 10;
 const RT_FOLDED: usize = SITES + 11;
-const SLOTS: usize = SITES + 12;
+// Lane idle2-rtbar.
+const RT_ADJACENT: usize = SITES + 12;
+const RT_JOINABLE: usize = SITES + 13;
+const RT_JOINED: usize = SITES + 14;
+const RT_MIXED: usize = SITES + 15;
+const RT_FRESH: usize = SITES + 16;
+/// What ended the tail of the call before, by `held::By` (1..=6).
+const RT_BY: usize = SITES + 17;
+/// Why an adjacent call was not joinable, by [`RtWhy`].
+const RT_WHY: usize = RT_BY + super::held::BY_KINDS;
+const RT_TAIL_RECORDED: usize = RT_WHY + RT_WHYS;
+const RT_TITLE_BUILDS: usize = RT_TAIL_RECORDED + 1;
+const RT_TITLE_REHYDRATES: usize = RT_TAIL_RECORDED + 2;
+const RT_TITLE_COPIES: usize = RT_TAIL_RECORDED + 3;
+const BARRIER_CALLS: usize = RT_TAIL_RECORDED + 4;
+const BACK_TO_BACK: usize = RT_TAIL_RECORDED + 5;
+const LEGACY_CALLS: usize = RT_TAIL_RECORDED + 6;
+const LEGACY_TRANSITIONS: usize = RT_TAIL_RECORDED + 7;
+const LEGACY_MULTI: usize = RT_TAIL_RECORDED + 8;
+const LEGACY_BEGIN_ONLY: usize = RT_TAIL_RECORDED + 9;
+const COPIES_ALONE: usize = RT_TAIL_RECORDED + 10;
+const COPY_PAIRS: usize = RT_TAIL_RECORDED + 11;
+const COPY_PAIRS_FREE: usize = RT_TAIL_RECORDED + 12;
+const COPY_RUNS: usize = RT_TAIL_RECORDED + 13;
+/// The longest run of the window (a maximum, not a sum).
+const COPY_LONGEST: usize = RT_TAIL_RECORDED + 14;
+const COPY_DROPPED: usize = RT_TAIL_RECORDED + 15;
+const SLOTS: usize = RT_TAIL_RECORDED + 16;
+
+/// Why an adjacent ray-tracing call could not be joined to the one before (the first that holds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RtWhy {
+    /// It builds a top level (its instance pass, and the bottom levels it reads).
+    Top = 0,
+    /// It decodes packed indices or quantised positions first (a pass with its own barrier).
+    Decode = 1,
+    /// A structure asks for its compacted size (the post-build buffer's transitions).
+    Post = 2,
+    /// A rehydrate, or builds with the layer's scratch.
+    Scratch = 3,
+    /// A structure, scratch or pool range meets one the calls before it wrote, or a range one of them
+    /// reads or writes meets what the other writes (vertices and indices too).
+    Overlap = 4,
+    /// Its barriers are not the one global barrier (`CMAC_RT_SCOPED_BARRIERS`), or too many ranges.
+    Shape = 5,
+}
+const RT_WHYS: usize = 6;
 
 static COUNT: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
@@ -112,8 +173,83 @@ pub(crate) fn rt_call(builds: u64, barrier_calls: u64, globals: u64, folded: u64
     add(RT_FOLDED, folded);
 }
 
+/// A ray-tracing build call (AMD cards alone): what it found behind it (`entry`), whether it builds
+/// bottom and top levels together (`mixed`), for an adjacent one why it could not be joined (`why`,
+/// `None`: joinable), and whether it was joined (`CMAC_AMD_RT_JOIN_CALLS`).
+pub(crate) fn rt_entry(entry: super::held::RtEntry, mixed: bool, why: Option<RtWhy>, joined: bool) {
+    use super::held::RtEntry;
+    match entry {
+        RtEntry::Fresh => add(RT_FRESH, 1),
+        RtEntry::Broken(by) => add(RT_BY + by as usize - 1, 1),
+        RtEntry::Adjacent => {
+            add(RT_ADJACENT, 1);
+            match why {
+                None => add(RT_JOINABLE, 1),
+                Some(why) => add(RT_WHY + why as usize, 1),
+            }
+        }
+    }
+    add(RT_MIXED, u64::from(mixed));
+    add(RT_JOINED, u64::from(joined));
+}
+
+/// A held ray-tracing barrier was recorded ahead of the command that came next.
+pub(crate) fn rt_tail_recorded() {
+    add(RT_TAIL_RECORDED, 1);
+}
+
+/// The title's ray-tracing calls by kind (`crate::rt`: build, rehydrate, copy).
+pub(crate) fn rt_title_call(build: bool, rehydrate: bool) {
+    add(
+        match (build, rehydrate) {
+            (_, true) => RT_TITLE_REHYDRATES,
+            (true, false) => RT_TITLE_BUILDS,
+            (false, false) => RT_TITLE_COPIES,
+        },
+        1,
+    );
+}
+
+/// A counted barrier call is recorded, `back` right after another with no command between.
+pub(crate) fn barrier_call(back: bool) {
+    add(BARRIER_CALLS, 1);
+    add(BACK_TO_BACK, u64::from(back));
+}
+
+/// A legacy barrier call of the title's: its texture transitions, and its split first halves
+/// (dropped).
+pub(crate) fn legacy(transitions: u64, begin_only: u64) {
+    add(LEGACY_CALLS, 1);
+    add(LEGACY_TRANSITIONS, transitions);
+    add(LEGACY_MULTI, u64::from(transitions >= 2));
+    add(LEGACY_BEGIN_ONLY, begin_only);
+}
+
+/// A copy on the card that follows none (the first of a possible run).
+pub(crate) fn copy_alone() {
+    add(COPIES_ALONE, 1);
+}
+
+/// A copy on the card that follows another with nothing but waits between; `free`: it touches no
+/// byte of the run's since its last wait (no wait needed between).
+pub(crate) fn copy_pair(free: bool) {
+    add(COPY_PAIRS, 1);
+    add(COPY_PAIRS_FREE, u64::from(free));
+}
+
+/// A run of `len` (2 or more) copies ended.
+pub(crate) fn copy_run(len: u64) {
+    add(COPY_RUNS, 1);
+    COUNT[COPY_LONGEST].fetch_max(len, Relaxed);
+}
+
+/// `CMAC_AMD_COPY_RUNS` left both waits between two copies out.
+pub(crate) fn copy_pair_dropped() {
+    add(COPY_DROPPED, 1);
+}
+
 /// One window's counts, a frame ×10 (rounded); `frames` the window's frames.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     pub(crate) x10: [u64; SLOTS],
     pub(crate) frames: u64,
@@ -122,10 +258,10 @@ pub(crate) struct Window {
 impl Window {
     fn of(counts: [u64; SLOTS], frames: u64) -> Window {
         let f = frames.max(1);
-        Window {
-            x10: counts.map(|n| (n * 10 + f / 2) / f),
-            frames,
-        }
+        let mut x10 = counts.map(|n| (n * 10 + f / 2) / f);
+        // (The longest run is the window's, not a frame's.)
+        x10[COPY_LONGEST] = counts[COPY_LONGEST] * 10;
+        Window { x10, frames }
     }
 
     fn a_frame(&self, slot: usize) -> f64 {
@@ -161,6 +297,100 @@ impl Window {
             per_call(RT_GLOBALS),
             per_call(RT_FOLDED),
         )
+    }
+
+    /// Lane idle2-rtbar: the ray-tracing calls' line (M-RT1).
+    pub(crate) fn rt_line(&self) -> String {
+        let by: Vec<String> = ["command", "barrier", "title barrier", "title dispatch", "copy wait", "own uploads"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("{:.1} {n}", self.a_frame(RT_BY + i)))
+            .collect();
+        let why: Vec<String> = ["top level", "decode", "compacted size", "layer scratch", "ranges met", "barrier shape"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("{:.1} {n}", self.a_frame(RT_WHY + i)))
+            .collect();
+        format!(
+            "ray tracing calls over {} frames, a frame: the title's {:.1} build, {:.1} rehydrate, {:.1} copy calls; \
+             build calls {:.1}: {:.1} first on their list, {:.1} right behind another's builds (of them {:.1} \
+             joinable, {:.1} joined, CMAC_AMD_RT_JOIN_CALLS; not joinable: {}), parted from the one before by {}; \
+             {:.1} build bottom and top levels together; {:.1} held barriers recorded at the next command",
+            self.frames,
+            self.a_frame(RT_TITLE_BUILDS),
+            self.a_frame(RT_TITLE_REHYDRATES),
+            self.a_frame(RT_TITLE_COPIES),
+            self.a_frame(RT_CALLS),
+            self.a_frame(RT_FRESH),
+            self.a_frame(RT_ADJACENT),
+            self.a_frame(RT_JOINABLE),
+            self.a_frame(RT_JOINED),
+            why.join(", "),
+            by.join(", "),
+            self.a_frame(RT_MIXED),
+            self.a_frame(RT_TAIL_RECORDED),
+        )
+    }
+
+    /// Lane idle2-rtbar: the barrier calls' line (the counter patch).
+    pub(crate) fn calls_line(&self) -> String {
+        format!(
+            "barrier calls ours over {} frames, a frame: {:.1} Barrier calls (ours and the title's), {:.1} of them \
+             right after another with no command between; the title's legacy barrier calls {:.1} with {:.1} \
+             transitions, {:.1} of them with 2 or more, {:.1} split first halves dropped; copies on the card {:.1} \
+             alone, {:.1} right after another (waits between only), {:.1} of those touching no byte of the run's \
+             (no wait needed), {:.1} runs of 2 or more, the longest {:.0}; {:.1} pairs of waits left out \
+             (CMAC_AMD_COPY_RUNS)",
+            self.frames,
+            self.a_frame(BARRIER_CALLS),
+            self.a_frame(BACK_TO_BACK),
+            self.a_frame(LEGACY_CALLS),
+            self.a_frame(LEGACY_TRANSITIONS),
+            self.a_frame(LEGACY_MULTI),
+            self.a_frame(LEGACY_BEGIN_ONLY),
+            self.a_frame(COPIES_ALONE),
+            self.a_frame(COPY_PAIRS),
+            self.a_frame(COPY_PAIRS_FREE),
+            self.a_frame(COPY_RUNS),
+            self.a_frame(COPY_LONGEST),
+            self.a_frame(COPY_DROPPED),
+        )
+    }
+
+    /// Lane idle2-rtbar: the black box's `rt_join` (950), `rt_join_why` (951) and `barrier_runs`
+    /// (952) payloads: a frame ×10, four to a word (16 bits each, highest first) or two (32 bits);
+    /// `switches` (bit 0 `CMAC_AMD_RT_JOIN_CALLS`, bit 1 `CMAC_RT_SCOPED` in force, bit 2
+    /// `CMAC_AMD_COPY_RUNS`) in the high 32 bits of the frames' word.
+    pub(crate) fn lane_events(&self, switches: u64) -> [[u64; 4]; 3] {
+        let x = &self.x10;
+        let w16 = |v: u64| v.min(0xFFFF);
+        let four = |a: usize, b: usize, c: usize, d: usize| {
+            (w16(x[a]) << 48) | (w16(x[b]) << 32) | (w16(x[c]) << 16) | w16(x[d])
+        };
+        let two = |hi: usize, lo: usize| {
+            (x[hi].min(u64::from(u32::MAX)) << 32) | x[lo].min(u64::from(u32::MAX))
+        };
+        let frames = (switches << 32) | self.frames.min(u64::from(u32::MAX));
+        [
+            [
+                four(RT_ADJACENT, RT_JOINABLE, RT_JOINED, RT_MIXED),
+                four(RT_BY, RT_BY + 1, RT_BY + 2, RT_BY + 3),
+                four(RT_BY + 4, RT_BY + 5, RT_FRESH, RT_TAIL_RECORDED),
+                frames,
+            ],
+            [
+                four(RT_WHY, RT_WHY + 1, RT_WHY + 2, RT_WHY + 3),
+                four(RT_WHY + 4, RT_WHY + 5, RT_CALLS, RT_TITLE_BUILDS),
+                four(RT_TITLE_REHYDRATES, RT_TITLE_COPIES, RT_FOLDED, RT_BUILDS),
+                frames,
+            ],
+            [
+                two(BARRIER_CALLS, BACK_TO_BACK),
+                four(LEGACY_CALLS, LEGACY_TRANSITIONS, LEGACY_MULTI, LEGACY_BEGIN_ONLY),
+                four(COPIES_ALONE, COPY_PAIRS, COPY_PAIRS_FREE, COPY_RUNS),
+                (w16(x[COPY_LONGEST]) << 48) | (w16(x[COPY_DROPPED]) << 32) | self.frames.min(u64::from(u32::MAX)),
+            ],
+        ]
     }
 
     /// The black box's three events' payloads (`copy_waits_ours`, `read_widened_ours`,
@@ -215,8 +445,19 @@ pub(crate) fn line(frames: f64) {
     }
     let window = Window::of(counts, frames);
     tracing::info!("{}", window.line());
+    // (Lane idle2-rtbar: counted on AMD cards; on another the marks are not kept.)
+    if super::held::track() {
+        tracing::info!("{}", window.rt_line());
+        tracing::info!("{}", window.calls_line());
+    }
     if mudskipper_blackbox::running() {
         crate::blackbox::note_our_barriers(window.events());
+        if super::held::track() {
+            let switches = u64::from(crate::rt::join_calls())
+                | u64::from(crate::rev4::scoped_rt()) << 1
+                | u64::from(super::held::runs()) << 2;
+            crate::blackbox::note_rt_join(window.lane_events(switches));
+        }
     }
 }
 

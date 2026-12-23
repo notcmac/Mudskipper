@@ -1488,6 +1488,16 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        // (Lane idle2-rtbar, 2026-12-23: the legacy calls counted, with their transitions and the
+        // split first halves dropped.)
+        // (Counted on AMD cards alone, where the line is said: no work added on another, review
+        // of 2026-12-23.)
+        if !barriers.is_empty() && crate::barriers::held::track() {
+            const BEGIN_ONLY: u32 = 1;
+            let begin = barriers.iter().filter(|b| b.kind == 0 && b.flags & BEGIN_ONLY != 0).count() as u64;
+            let transitions = barriers.iter().filter(|b| b.kind == 0).count() as u64 - begin;
+            crate::barriers::tally::legacy(transitions, begin);
+        }
         // (`CMAC_ASYNC_COMPUTE=report`: a texture's transition is recorded as
         // an entry of the kind counted there, `crate::computecheck`;
         // 2026-12-10.)
@@ -1506,6 +1516,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
         }
         if !host.is_empty() {
+            // (Lane idle2-rtbar: what parts a ray-tracing call's builds from the next; only where
+            // something is recorded, as `holder` counts the list as worked.)
+            if crate::barriers::held::track() {
+                crate::barriers::holder(list).title_barrier_coming();
+            }
             list.noted_barrier();
             #[cfg(feature = "diagnostics")]
             crate::barriers::other_barrier(list);
@@ -1617,6 +1632,12 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     } else {
         list.note_op(|| format!("title copy {src:#x} -> {dst:#x} ({len:#x} bytes) on the card, from a buffer object's copy"));
     }
+    // (Lane idle2-rtbar, 2026-12-23, AMD cards: one of a run of copies with nothing but waits between,
+    // counted; with `CMAC_AMD_COPY_RUNS` and no byte met, neither wait between, `held::Holder::copy_run_at`.)
+    let runs = crate::barriers::held::track();
+    if runs {
+        crate::barriers::holder(list).copy_run_at((dst, dst.saturating_add(len)), (src, src.saturating_add(len)));
+    }
     crate::barriers::scoped::wait_for_copy(list, crate::barriers::Wait::CopyBefore, &from.buffer, Some(&to.buffer));
     // SAFETY: an open list; the ranges lie in the live buffers (checked
     // above), which the list keeps.
@@ -1648,6 +1669,9 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     }
     list.copied_on_card();
     crate::barriers::scoped::wait_for_copy(list, crate::barriers::Wait::CopyAfter, &from.buffer, Some(&to.buffer));
+    if runs {
+        crate::barriers::holder(list).copy_run_end();
+    }
     true
 }
 

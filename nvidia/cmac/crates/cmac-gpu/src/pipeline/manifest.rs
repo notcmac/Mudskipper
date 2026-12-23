@@ -974,6 +974,10 @@ const RUNTIME_ONLY_IDLE_BARRIERS: [&str; 1] = ["CMAC_RT_BARRIER_FOLD"];
 /// copy back, and a measurement. Their off/on runs keep the warm manifest.
 const RUNTIME_ONLY_IDLE_COPY: [&str; 4] =
     ["CMAC_AMD_COPY_POLL", "CMAC_AMD_COPYBACK_ORDER", "CMAC_AMD_BUDGET_QUIET", "CMAC_COPY_LATENCY"];
+/// Nor do lane idle2-rtbar's (2026-12-23; `crate::rt`'s `join`, `crate::rev4`, `crate::barriers::held`):
+/// which barriers a list records around the layer's ray tracing builds and the game's copies on the card,
+/// never a pipeline's description. Their off/on pairs keep the warm manifest.
+const RUNTIME_ONLY_IDLE2_RTBAR: [&str; 3] = ["CMAC_AMD_RT_JOIN_CALLS", "CMAC_AMD_RT_SCOPED", "CMAC_AMD_COPY_RUNS"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -1985,6 +1989,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_IDLE_BARRIERS.contains(&key.as_str())
         // (The copy boundary's, lane idle2-copy, 2026-12-23.)
         && !RUNTIME_ONLY_IDLE_COPY.contains(&key.as_str())
+        // (Lane idle2-rtbar's barriers, 2026-12-23.)
+        && !RUNTIME_ONLY_IDLE2_RTBAR.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2641,6 +2647,7 @@ mod tests {
             // (2026-12-23.)
             .chain(RUNTIME_ONLY_IDLE_BARRIERS)
             .chain(RUNTIME_ONLY_IDLE_COPY)
+            .chain(RUNTIME_ONLY_IDLE2_RTBAR)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

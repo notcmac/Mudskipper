@@ -1551,7 +1551,8 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
         _ => wait,
     };
     said(list, wait);
-    if held::copies() {
+    // (Lane idle2-rtbar: `CMAC_AMD_COPY_RUNS` holds the wait after a copy too, `held::runs`.)
+    if held::copies() || held::runs() {
         let (holder, list7) = list.list.holding();
         match wait {
             Wait::CopyBefore | Wait::BufferCopyBefore => return holder.copy_before(list7, wait),
@@ -1562,7 +1563,7 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     if wait.around_copy() {
         tally::recorded(&wait.global());
     }
-    record(list.list.list7(), &[wait.global()], &[]);
+    record(counted(list), &[wait.global()], &[]);
 }
 
 /// [`wait`] for a wait with no other that belongs to it: nothing is held for
@@ -1572,7 +1573,7 @@ pub(crate) fn wait_alone(list: &HostList, wait: Wait) {
     if wait.around_copy() {
         tally::recorded(&wait.global());
     }
-    record(list.list.list7(), &[wait.global()], &[]);
+    record(counted(list), &[wait.global()], &[]);
 }
 
 /// The list is told that `wait` is recorded, and a diagnostics build notes it.
@@ -1774,6 +1775,9 @@ fn is_compute(list: &HostList) -> bool {
 pub(crate) fn card_copy_before(list: &HostList, source: &ID3D12Resource, writers: CopyWriters, into: &ID3D12Resource, read: bool) {
     let scopes = card_copy_scopes(is_compute(list), writers);
     let (barriers, count) = before_card_copy(scopes, source.as_raw() as usize, into.as_raw() as usize, read);
+    if count > 0 {
+        counted(list);
+    }
     record_copy_barriers(list.list.list7(), &barriers[..count]);
 }
 
@@ -1781,6 +1785,9 @@ pub(crate) fn card_copy_before(list: &HostList, source: &ID3D12Resource, writers
 pub(crate) fn card_copy_after(list: &HostList, source: &ID3D12Resource, writers: CopyWriters, into: &ID3D12Resource) {
     let scopes = card_copy_scopes(is_compute(list), writers);
     let (barriers, count) = after_card_copy(scopes, source.as_raw() as usize, into.as_raw() as usize);
+    if count > 0 {
+        counted(list);
+    }
     record_copy_barriers(list.list.list7(), &barriers[..count]);
 }
 
@@ -2044,6 +2051,23 @@ fn adjacent_ranges_preserve_exact_coverage_and_never_erase_a_hazard() {
     assert_eq!(v.len(), 2);
 }
 
+/// `list`'s list for one `Barrier` call of the title's or ours, counted on an AMD card (lane
+/// idle2-rtbar 2026-12-23: back to back or not, `held::Holder::barrier_call`).
+fn counted(list: &HostList) -> &ID3D12GraphicsCommandList7 {
+    let list7 = list.list.list7();
+    if held::track() {
+        holder(list).barrier_call();
+    }
+    list7
+}
+
+/// `list`'s holder, for the marks of what it recorded last (lane idle2-rtbar 2026-12-23: `crate::rt`
+/// and `crate::list` on an AMD card). Through `Rec::holding`: the list counts as worked and as
+/// holding a barrier, as it does at the barriers each caller records.
+pub(crate) fn holder(list: &HostList) -> &held::Holder {
+    list.list.holding().0
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
@@ -2138,6 +2162,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
             list.twin_out(&read.copies[*at], twin, *sub);
         }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
+            // (Lane idle2-rtbar: what parts a ray-tracing call's builds from the next call.)
+            if held::track() {
+                holder(list).title_barrier_coming();
+            }
             if !read.kept.is_empty() {
                 list.noted_barrier();
             }
@@ -2156,7 +2184,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
                     let (holder, list7) = list.list.holding();
                     holder.title(list7, read.direct, &read.kept, &mut read.textures);
                 } else {
-                    record(list.list.list7(), &read.kept, &read.textures);
+                    record(counted(list), &read.kept, &read.textures);
                 }
             } else {
                 zero_textures(list, read);
@@ -2530,7 +2558,7 @@ fn zero_textures(list: &HostList, read: &mut Read) {
         // cleared, nothing restored): `read.textures` is recorded as it is,
         // no clone. A planned one records the scratch's rewritten entries.
         let first: &[Texture] = if planned.is_some() { &scratch.first } else { &read.textures };
-        record(list.list.list7(), &read.kept, first);
+        record(counted(list), &read.kept, first);
         for &i in &scratch.cleared {
             let t = &read.textures[i];
             // SAFETY: the texture is borrowed from `read.copies`, live for the call.
@@ -2543,7 +2571,7 @@ fn zero_textures(list: &HostList, read: &mut Read) {
         {
             let (there, back) = copied_batch(&read.textures, &read.copied);
             if !there.is_empty() {
-                record(list.list.list7(), &[], &there);
+                record(counted(list), &[], &there);
                 for t in &there {
                     // SAFETY: as above.
                     let Some(texture) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else { continue };
@@ -2553,7 +2581,7 @@ fn zero_textures(list: &HostList, read: &mut Read) {
             }
         }
         if !scratch.then.is_empty() {
-            record(list.list.list7(), &[], &scratch.then);
+            record(counted(list), &[], &scratch.then);
         }
         // Said once, and only when a clear was really recorded: a plan
         // with nothing picked (every candidate rejected) clears nothing.
@@ -2868,7 +2896,7 @@ pub(crate) fn sync_wait(list: &HostList) {
     list.noted_barrier();
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
-    record(list.list.list7(), &[FULL], &[]);
+    record(counted(list), &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
 }

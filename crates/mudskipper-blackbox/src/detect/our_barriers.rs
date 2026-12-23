@@ -5,6 +5,14 @@
 //! The plan's bar for narrowing any of them: at least [`FULL_WAITS_WORTH`] full waits a frame (each
 //! drains the whole card), or [`RT_BARRIERS_WORTH`] barrier calls a ray-tracing build call. Under
 //! it the verdicts are information; over it they name the switch to try next.
+//!
+//! Lane idle2-rtbar (2026-12-23), AMD cards alone: `rt_join` (950) and `rt_join_why` (951) say how
+//! many ray-tracing build calls follow another's builds with nothing between and could share its
+//! barriers (`CMAC_AMD_RT_JOIN_CALLS`), and how many build bottom and top levels in one call (a
+//! level change with no barrier unless `CMAC_RT_SCOPED`); `barrier_runs` (952) the barrier calls
+//! back to back and the copies on the card in runs (`CMAC_AMD_COPY_RUNS`). Bars from the idle-2
+//! plan: [`RT_JOINABLE_WORTH`] joinable calls a frame, [`RT_JOIN_LOST_ADJACENT`] adjacent calls with
+//! none joined while the switch is on, [`COPY_PAIRS_WORTH`] free copy pairs a frame.
 
 use super::{Severity, Verdict, View};
 use crate::schema::{EventKind, EventRec};
@@ -30,6 +38,19 @@ fn mean(values: impl Iterator<Item = (u64, u64)>) -> f64 {
         frames += f;
     }
     sum as f64 / frames.max(1) as f64 / 10.0
+}
+
+/// Joinable ray-tracing calls a frame from which `CMAC_AMD_RT_JOIN_CALLS` is worth a run (the plan's
+/// M-RT1 bar, at the evening clock).
+pub const RT_JOINABLE_WORTH: f64 = 15.0;
+/// Adjacent calls a frame with none joined while the switch is on: the join is lost.
+pub const RT_JOIN_LOST_ADJACENT: f64 = 8.0;
+/// Copy pairs a frame that need no wait, from which `CMAC_AMD_COPY_RUNS` is worth a run (B-M2's bar).
+pub const COPY_PAIRS_WORTH: f64 = 15.0;
+
+/// A 16-bit field of a word (`at` 0 the highest).
+fn f16(v: u64, at: u32) -> u64 {
+    (v >> (48 - 16 * at)) & 0xFFFF
 }
 
 fn spans(v: &mut Verdict, events: &[&EventRec]) {
@@ -139,6 +160,160 @@ pub fn our_barriers(view: &View<'_>) -> Vec<Verdict> {
     out
 }
 
+/// Lane idle2-rtbar: the ray-tracing calls by what stands behind them (950, 951): one info verdict
+/// with the counts and the bar; a warning where the join is on and lost (at least
+/// [`RT_JOIN_LOST_ADJACENT`] adjacent calls a frame, none joined); a warning where calls build bottom
+/// and top levels together without `CMAC_RT_SCOPED` in force.
+pub fn rt_join(view: &View<'_>) -> Vec<Verdict> {
+    let mut out = Vec::new();
+    let join: Vec<&EventRec> = view.events_of(EventKind::RtJoin).collect();
+    let why: Vec<&EventRec> = view.events_of(EventKind::RtJoinWhy).collect();
+    let frames = |e: &EventRec| lo(e.p[3]);
+    let total: u64 = join.iter().map(|e| frames(e)).sum();
+    if total == 0 {
+        return out;
+    }
+    let at = |events: &[&EventRec], word: usize, field: u32| {
+        mean(events.iter().map(|e| (f16(e.p[word], field), frames(e))))
+    };
+    let adjacent = at(&join, 0, 0);
+    let joinable = at(&join, 0, 1);
+    let joined = at(&join, 0, 2);
+    let mixed = at(&join, 0, 3);
+    let by = [at(&join, 1, 0), at(&join, 1, 1), at(&join, 1, 2), at(&join, 1, 3), at(&join, 2, 0), at(&join, 2, 1)];
+    let fresh = at(&join, 2, 2);
+    let calls = at(&why, 1, 2);
+    let reasons = [at(&why, 0, 0), at(&why, 0, 1), at(&why, 0, 2), at(&why, 0, 3), at(&why, 1, 0), at(&why, 1, 1)];
+    let switches = join.last().map_or(0, |e| hi(e.p[3]));
+    let (join_on, scoped) = (switches & 1 != 0, switches & 2 != 0);
+    let mut v = Verdict::new(
+        Severity::Info,
+        format!(
+            "ray-tracing build calls: {calls:.1} a frame, {adjacent:.1} right behind another's builds, {joinable:.1} \
+             joinable (worth a run from {RT_JOINABLE_WORTH:.0}), {joined:.1} joined"
+        ),
+    );
+    v.what = format!(
+        "Over {total} frames, a frame: {calls:.1} build calls; {fresh:.1} first on their list; {adjacent:.1} with \
+         nothing recorded since the call before's builds, {joinable:.1} of them joinable, {joined:.1} joined \
+         (CMAC_AMD_RT_JOIN_CALLS {}). Not joinable: {:.1} top level, {:.1} decode, {:.1} compacted size, {:.1} layer \
+         scratch, {:.1} ranges met, {:.1} barrier shape. Parted from the call before by: {:.1} a command, {:.1} a \
+         barrier, {:.1} a title barrier, {:.1} a title dispatch, {:.1} a copy wait, {:.1} its own uploads.",
+        if join_on { "on" } else { "off" },
+        reasons[0],
+        reasons[1],
+        reasons[2],
+        reasons[3],
+        reasons[4],
+        reasons[5],
+        by[0],
+        by[1],
+        by[2],
+        by[3],
+        by[4],
+        by[5],
+    );
+    v.cause = "every build on an AMD card marks the list behind each call's builds (barriers::held, rt.rs record)".into();
+    v.confidence = 0.9;
+    if joinable >= RT_JOINABLE_WORTH && !join_on {
+        v.next.push(
+            "enough calls could share their barriers: one standing pair at 18:30, CMAC_CARD_TIMES=1 with and without \
+             CMAC_AMD_RT_JOIN_CALLS=1, compare 'layer: ray-tracing structure builds' and the pictures"
+                .into(),
+        );
+    }
+    spans(&mut v, &join);
+    v.key = "speed:our_barriers:rt_join".into();
+    out.push(v);
+    if join_on && adjacent >= RT_JOIN_LOST_ADJACENT && joined == 0.0 {
+        let mut v = Verdict::new(
+            Severity::Warning,
+            format!("CMAC_AMD_RT_JOIN_CALLS is on and joined nothing: {adjacent:.1} adjacent calls a frame"),
+        );
+        v.what = format!(
+            "Over {total} frames {adjacent:.1} build calls a frame came right behind another's builds, and none was \
+             joined: the switch costs a run and buys nothing here (not joinable: {:.1} ranges met, {:.1} barrier shape).",
+            reasons[4], reasons[5]
+        );
+        v.cause = "the calls' reasons above; the join needs bottom levels alone, global barriers and disjoint ranges".into();
+        v.confidence = 0.8;
+        v.next.push("leave CMAC_AMD_RT_JOIN_CALLS off".into());
+        spans(&mut v, &join);
+        v.key = "speed:our_barriers:rt_join_lost".into();
+        out.push(v);
+    }
+    if mixed > 0.0 && !scoped {
+        let mut v = Verdict::new(
+            Severity::Warning,
+            format!("{mixed:.1} ray-tracing build calls a frame build bottom and top levels together"),
+        );
+        v.what = format!(
+            "Over {total} frames {mixed:.1} calls a frame held bottom and top levels in one call. Without \
+             CMAC_RT_SCOPED in force a top level built after a bottom level of the same call finds no barrier \
+             between them unless their bytes meet; it may read the bottom level half built."
+        );
+        v.cause = "rt.rs record_jobs: the level-change barrier comes only with CMAC_RT_SCOPED".into();
+        v.confidence = 0.6;
+        v.next.push("one standing run with CMAC_AMD_RT_SCOPED=1 on AMD, pictures compared".into());
+        spans(&mut v, &join);
+        v.key = "correct:our_barriers:rt_mixed_levels".into();
+        out.push(v);
+    }
+    out
+}
+
+/// Lane idle2-rtbar: the barrier calls back to back and the copies' runs (952), one info verdict.
+pub fn barrier_runs(view: &View<'_>) -> Vec<Verdict> {
+    let mut out = Vec::new();
+    let runs: Vec<&EventRec> = view.events_of(EventKind::BarrierRuns).collect();
+    let frames = |e: &EventRec| lo(e.p[3]);
+    let total: u64 = runs.iter().map(|e| frames(e)).sum();
+    if total == 0 {
+        return out;
+    }
+    let at = |f: &dyn Fn(&EventRec) -> u64| mean(runs.iter().map(|e| (f(e), frames(e))));
+    let calls = at(&|e| hi(e.p[0]));
+    let back = at(&|e| lo(e.p[0]));
+    let legacy = at(&|e| f16(e.p[1], 0));
+    let transitions = at(&|e| f16(e.p[1], 1));
+    let multi = at(&|e| f16(e.p[1], 2));
+    let begin = at(&|e| f16(e.p[1], 3));
+    let alone = at(&|e| f16(e.p[2], 0));
+    let pairs = at(&|e| f16(e.p[2], 1));
+    let free = at(&|e| f16(e.p[2], 2));
+    let run_count = at(&|e| f16(e.p[2], 3));
+    let dropped = at(&|e| f16(e.p[3], 1));
+    let longest = runs.iter().map(|e| f16(e.p[3], 0)).max().unwrap_or(0) as f64 / 10.0;
+    let mut v = Verdict::new(
+        Severity::Info,
+        format!(
+            "our barrier calls: {calls:.1} a frame, {back:.1} back to back; copies on the card {pairs:.1} pairs a frame, \
+             {free:.1} needing no wait (worth a run from {COPY_PAIRS_WORTH:.0})"
+        ),
+    );
+    v.what = format!(
+        "Over {total} frames, a frame: {calls:.1} Barrier calls (the layer's and the title's), {back:.1} of them right \
+         after another with no command between; the title's legacy barrier calls {legacy:.1} with {transitions:.1} \
+         transitions, {multi:.1} with 2 or more, {begin:.1} split first halves dropped; copies on the card {alone:.1} \
+         alone, {pairs:.1} right after another with only waits between, {free:.1} of those touching no byte of the \
+         run's, {run_count:.1} runs of 2 or more, the longest {longest:.0}; {dropped:.1} pairs of waits left out \
+         (CMAC_AMD_COPY_RUNS)."
+    );
+    v.cause = "every build on an AMD card marks what the list recorded last (barriers::held)".into();
+    v.confidence = 0.9;
+    if free >= COPY_PAIRS_WORTH && dropped == 0.0 {
+        v.next.push(
+            "enough copy pairs need no wait: one standing pair with and without CMAC_AMD_COPY_RUNS=1, pictures \
+             compared (rain must still fall)"
+                .into(),
+        );
+    }
+    spans(&mut v, &runs);
+    v.key = "speed:our_barriers:barrier_runs".into();
+    out.push(v);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Source;
@@ -222,5 +397,61 @@ mod tests {
             })
             .is_empty()
         );
+    }
+
+    fn four(a: u64, b: u64, c: u64, d: u64) -> u64 {
+        (a << 48) | (b << 32) | (c << 16) | d
+    }
+
+    fn view(e: &[EventRec]) -> View<'_> {
+        View {
+            frames: &[],
+            events: e,
+            history: &[],
+            source: Source::None,
+            online: false,
+        }
+    }
+
+    #[test]
+    fn rt_calls_by_what_stands_behind_them_and_the_lost_join() {
+        // 20 adjacent, 16 joinable, 0 joined, 3 mixed a frame; join on (bit 0), scoped off.
+        let e = [
+            rec(1, EventKind::RtJoin, [four(200, 160, 0, 30), four(10, 20, 30, 0), four(0, 5, 40, 0), (1 << 32) | 100]),
+            rec(1, EventKind::RtJoinWhy, [four(10, 0, 0, 0), four(20, 10, 300, 280), 0, (1 << 32) | 100]),
+        ];
+        let v = rt_join(&view(&e));
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(v[0].title.contains("30.0 a frame, 20.0 right behind another's builds, 16.0 joinable"), "{}", v[0].title);
+        assert!(v[0].what.contains("2.0 ranges met, 1.0 barrier shape"), "{}", v[0].what);
+        // (on already: no next step)
+        assert!(v[0].next.is_empty());
+        assert_eq!(v[1].severity, Severity::Warning);
+        assert!(v[1].key.ends_with("rt_join_lost"));
+        assert!(v[2].key.ends_with("rt_mixed_levels"));
+        // Off, joinable past the bar, no mixed calls: one verdict naming the run.
+        let e = [
+            rec(1, EventKind::RtJoin, [four(200, 160, 0, 0), 0, 0, 100]),
+            rec(1, EventKind::RtJoinWhy, [0, four(0, 0, 300, 280), 0, 100]),
+        ];
+        let v = rt_join(&view(&e));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].next.len(), 1);
+        assert!(rt_join(&view(&[])).is_empty());
+    }
+
+    #[test]
+    fn barrier_runs_say_the_free_copy_pairs() {
+        let e = [rec(
+            1,
+            EventKind::BarrierRuns,
+            [(9000 << 32) | 1200, four(5, 8, 2, 1), four(300, 200, 160, 40), (60 << 48) | 100],
+        )];
+        let v = barrier_runs(&view(&e));
+        assert_eq!(v.len(), 1);
+        assert!(v[0].title.contains("900.0 a frame, 120.0 back to back"), "{}", v[0].title);
+        assert!(v[0].title.contains("20.0 pairs a frame, 16.0 needing no wait"), "{}", v[0].title);
+        assert!(v[0].what.contains("the longest 6"), "{}", v[0].what);
+        assert_eq!(v[0].next.len(), 1);
     }
 }

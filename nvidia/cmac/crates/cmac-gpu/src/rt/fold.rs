@@ -16,9 +16,20 @@
 //!   command between them: D3D12 orders by the first every unordered access before it against
 //!   every one after it, so the second orders nothing (DirectX-Specs, "UAV barriers": a NULL
 //!   resource "indicates that any UAV access could require the barrier"). Same results on every
-//!   card by the rules. With `CMAC_RT_SCOPED_BARRIERS` on (the default) the barrier before is
-//!   global only past 32 buffers or with none known; the counts (`barriers ours:` line,
-//!   `rt_build_barriers` events) say how often.
+//!   card by the rules. On AMD cards `CMAC_RT_SCOPED_BARRIERS` is off (the launcher holds it back
+//!   there, `NOT_YET_ON_AMD`), so the barrier before is the global one on every call and this case
+//!   fires on every call without a post-build buffer (the counts should show `globals` equal to the
+//!   barrier calls). Where that switch is on the barrier before is global only past 32 buffers or
+//!   with none known; the counts (`barriers ours:` line, `rt_build_barriers` events) say how often.
+//!
+//! **Part (b)** (R1 of the idle-2 plan, lane idle2-rtbar; value `post`, and with `named`): with a post-build
+//! buffer, `give_sizes` began with a call of the buffer's transition to a copy's source and a
+//! global barrier, right behind the call after the builds with nothing between. Where that call
+//! held the global barrier, the transition goes into it and `give_sizes`' own call is left out
+//! ([`folds_post`]): the same barriers in the same place, one call fewer. Counted with the trailing
+//! ones left out. Not counted as a gain (most likely ~0: the second wait finds the card idle).
+//! Off by default; becomes part of exact (the default) if one standing run with `post` on AMD
+//! shows the same pictures and no lost card, else the value is removed.
 //! - `named`: also left out where the barrier before named the call's buffers one by one. Every
 //!   unordered access of the call (the structures, the layer's and the title's scratch, the
 //!   inputs that shaders can write, the positions pool, the counters) is named there, so the
@@ -43,6 +54,8 @@ pub(super) enum Fold {
     Off,
     /// Behind a barrier call that held the global barrier.
     Exact,
+    /// As `Exact`, and part (b).
+    Post,
     /// Also behind one that named the call's buffers.
     Named,
 }
@@ -57,6 +70,7 @@ pub(super) fn parse(value: Option<&str>, amd: bool) -> Fold {
         Some(v) => match v.as_str() {
             "0" | "off" | "false" | "no" => Fold::Off,
             "named" => Fold::Named,
+            "post" => Fold::Post,
             _ => Fold::Exact,
         },
     }
@@ -78,14 +92,35 @@ pub(super) fn skips(fold: Fold, post: bool, before_global: bool) -> bool {
     !post
         && match fold {
             Fold::Off => false,
-            Fold::Exact => before_global,
+            Fold::Exact | Fold::Post => before_global,
             Fold::Named => true,
         }
+}
+
+/// Part (b): whether the post-build buffer's transition goes into the barrier call after the
+/// builds, which held the global barrier (`after_global`), and `give_sizes` records no call of its
+/// own for it. With `post` or `named`; off on another card than AMD's.
+pub(super) fn folds_post(fold: Fold, after_global: bool) -> bool {
+    matches!(fold, Fold::Post | Fold::Named) && after_global
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_b_moves_the_transition_only_behind_a_global_barrier() {
+        assert_eq!(parse(Some("post"), true), Fold::Post);
+        assert_eq!(parse(Some("post"), false), Fold::Off);
+        assert!(folds_post(Fold::Post, true));
+        assert!(folds_post(Fold::Named, true));
+        assert!(!folds_post(Fold::Post, false));
+        // (Not by default.)
+        assert!(!folds_post(Fold::Exact, true));
+        assert!(!folds_post(Fold::Off, true));
+        assert!(skips(Fold::Post, false, true));
+        assert!(!skips(Fold::Post, false, false));
+    }
 
     #[test]
     fn the_switch_is_off_on_other_cards_and_exact_by_default_on_amd() {
