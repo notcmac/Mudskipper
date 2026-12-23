@@ -5414,6 +5414,13 @@ pub fn set_host_amd_pre_rdna4(on: bool) {
 pub(super) fn host_amd_pre_rdna4() -> bool {
     HOST_AMD_PRE_RDNA4.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// Whether `inst` reads or writes group memory, for the tuning's group-memory floor: as
+/// [`lds_use`] tells it, so `ds_swizzle` and the `*permute` ops (cross-lane, no group memory)
+/// do not count (review waves 0-2 [b1]).
+pub(super) fn uses_group_memory(inst: &Inst) -> bool {
+    matches!(lds_use(inst), LdsUse::Read | LdsUse::Write)
+}
 // cmac-key:new-work-end
 
 // cmac-key:sibling-end
@@ -6340,7 +6347,7 @@ impl<'a> Lower<'a> {
             // wave decision so a program without group memory keeps its declaration, and after
             // every slot the lowering hands out, so no address moves; `emit::tune`.)
             if let Some(floor) = super::tune::current().and_then(|k| k.lds_floor_dwords) {
-                let uses = insts().any(|i| i.name().starts_with("ds_"));
+                let uses = insts().any(uses_group_memory);
                 let own = super::by_hash::current_lowering().own_barriers.is_some();
                 let shrunk = super::by_hash::full_res::lds_bytes(&x.native.code, cs.lds_bytes()) != cs.lds_bytes();
                 s.lds_dwords = super::tune::lds_floor(s.lds_dwords, floor, uses, own, shrunk);
@@ -14247,7 +14254,10 @@ impl<'a> Lower<'a> {
                     && !LANE_PAIRS.get()
                     && !LOCAL_WAVES.get()
                     && whole.is_some();
-                super::tune::split_joins(choice, shape, widenable)
+                // (a form made with every join per lane, `with_split_joins`, is per lane for
+                // stock and knob alike: the knob changes nothing there; review waves 0-2 [b1])
+                let forced = SPLIT_JOINS.get();
+                super::tune::split_joins(choice, shape && !forced, widenable && !forced)
             }
             None => widenable,
         };

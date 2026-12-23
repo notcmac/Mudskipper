@@ -113,10 +113,14 @@ pub enum Kept {
     Escapes,
     /// The model says no more groups fit.
     NoGain,
+    /// A tuned program's group-memory floor (B1, `emit::tune`): the floor is the declaration
+    /// that program asked for, so the trim leaves it (review waves 0-2 [b1]). Not examined.
+    TunedFloor,
 }
 
 impl Kept {
-    pub const ALL: [Kept; 6] = [Kept::NotCompute, Kept::NoArray, Kept::Unbounded, Kept::PastDeclared, Kept::Escapes, Kept::NoGain];
+    pub const ALL: [Kept; KEPT_REASONS] =
+        [Kept::NotCompute, Kept::NoArray, Kept::Unbounded, Kept::PastDeclared, Kept::Escapes, Kept::NoGain, Kept::TunedFloor];
 
     /// Its words in the log.
     pub const fn words(self) -> &'static str {
@@ -127,9 +131,13 @@ impl Kept {
             Kept::PastDeclared => "an index past the declared size",
             Kept::Escapes => "a pointer use not known",
             Kept::NoGain => "no more groups would fit",
+            Kept::TunedFloor => "a tuned group-memory floor",
         }
     }
 }
+
+/// How many reasons there are ([`Kept::ALL`]).
+pub const KEPT_REASONS: usize = 7;
 
 /// A host's occupancy model. The figures are UNVERIFIED hardware facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -569,13 +577,13 @@ pub struct LdsTrimCounts {
     /// Dwords of group memory taken off, over the trimmed programs.
     pub dwords_saved: u64,
     /// Kept whole, by [`Kept::ALL`]'s order.
-    pub kept: [u64; 6],
+    pub kept: [u64; KEPT_REASONS],
 }
 
 static EXAMINED: AtomicU64 = AtomicU64::new(0);
 static TRIMMED: AtomicU64 = AtomicU64::new(0);
 static SAVED: AtomicU64 = AtomicU64::new(0);
-static KEPT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static KEPT: [AtomicU64; KEPT_REASONS] = [const { AtomicU64::new(0) }; KEPT_REASONS];
 static NOTE: OnceLock<fn(&LdsTrimNote)> = OnceLock::new();
 
 /// The host's note for each program the pass looked at (once; later calls are ignored).
@@ -617,7 +625,7 @@ fn tell(note: LdsTrimNote) {
             SAVED.fetch_add(u64::from(t.before - t.after), Relaxed);
         }
         Err(kept) => {
-            if !matches!(kept, Kept::NotCompute | Kept::NoArray) {
+            if !matches!(kept, Kept::NotCompute | Kept::NoArray | Kept::TunedFloor) {
                 EXAMINED.fetch_add(1, Relaxed);
             }
             let at = Kept::ALL.iter().position(|k| k == kept).expect("every reason is listed");
@@ -651,6 +659,9 @@ impl crate::emit::shader::Shader {
         let threads = self.host_threads().filter(|_| !self.pixel && self.mesh.is_none());
         let declared = self.lds_dwords;
         let made = match threads {
+            // (a tuned group-memory floor is the declaration its program asked for: trimmed, the
+            // floor would never run while B1 records it; review waves 0-2 [b1])
+            Some(_) if crate::emit::tune::floor_in_scope() => Err(Kept::TunedFloor),
             Some(threads) => {
                 let g = Group { threads, wave: self.wave_size, model_wave, ray_query };
                 let made = self.m.trim_lds(&g, if amd { &RDNA } else { &NV });

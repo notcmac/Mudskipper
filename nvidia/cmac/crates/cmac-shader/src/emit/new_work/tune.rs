@@ -57,14 +57,20 @@
 //! it never compiled, so every vector needs its own check (attack-2 §0.2).
 //!
 //! Safety: the widened split-joins form is refused on RDNA 4 and on AMD cards of no known family
-//! (AMD's compiler crashes making it there, `lower.rs` `amd_split_joins_for`); a tuned
+//! (AMD's compiler crashes making it there, `lower.rs` `amd_split_joins_for`), and wherever the
+//! host keeps joins per lane by `CMAC_AMD_SPLIT_JOINS=1` (the user's crash switch wins; review
+//! waves 0-2 [b1]). On a known older family with no switch the stock form is widened already, so
+//! `Widened` changes nothing there today and ends as [`Refusal::NothingApplied`]. A tuned
 //! translation is refused before the shader cache's key has read the parts (`build()` first,
 //! review B §2.5); a knob that was refused or changed nothing gives an error, never a "sibling"
 //! that is the stock program under another name.
 //!
 //! Black box: each tuned translation made is counted ([`counts`]) and told to the host's note
-//! ([`set_note`]): `cmac-gpu` records it as event 875 `tune_translate`
-//! (`payload::learning::TuneTranslate`; [`TuneNote`] gives its fields).
+//! ([`set_note`]): `cmac-gpu` is to record it as event 875 `tune_translate`
+//! (`payload::learning::TuneTranslate`; [`TuneNote`] gives its fields) once B's dispatch wiring
+//! registers the note (wave 3: at learn/main 71c35599 nothing registers it, and nothing calls
+//! [`translate_amd_tuned`] either). Every refusal met is kept ([`TuneOutcome::refusals`]), not
+//! only the first.
 //!
 //! Switch: none of its own. `CMAC_TUNE` (held in `NOT_YET_ON_AMD` and `NOT_YET_ON_NVIDIA` until
 //! Gate B) turns the part on; it becomes the AMD default after Gate B (plan §2.2).
@@ -603,10 +609,13 @@ pub enum Refusal {
     /// The raw load width on a program whose scalar reads keep their bounds
     /// (`by_hash::BOUNDED_SCALAR_READS`).
     BoundedScalarReads,
+    /// The widened split joins where `CMAC_AMD_SPLIT_JOINS=1` keeps joins per lane on this host
+    /// (the user's crash switch wins; review waves 0-2 [b1]).
+    SplitJoinsSwitch,
 }
 
 /// How many refusals there are.
-pub const REFUSALS: usize = 18;
+pub const REFUSALS: usize = 19;
 
 impl Refusal {
     pub const ALL: [Refusal; REFUSALS] = [
@@ -628,6 +637,7 @@ impl Refusal {
         Refusal::TranslationFailed,
         Refusal::FastFloat,
         Refusal::BoundedScalarReads,
+        Refusal::SplitJoinsSwitch,
     ];
 
     /// Its code in event 875's `refusal` lane: 1.. by [`Refusal::ALL`]'s order (0 none).
@@ -655,6 +665,7 @@ impl Refusal {
             Refusal::TranslationFailed => "the translation failed",
             Refusal::FastFloat => "an inexact float pass in the process word",
             Refusal::BoundedScalarReads => "a program whose scalar reads keep their bounds",
+            Refusal::SplitJoinsSwitch => "widened split joins against CMAC_AMD_SPLIT_JOINS=1",
         }
     }
 }
@@ -670,6 +681,9 @@ pub struct TuneOutcome {
     pub lds_after: u32,
     /// The first refusal.
     pub refusal: Option<Refusal>,
+    /// Every refusal met, bit `code - 1` ([`Refusal::code`]): a second knob's reason is not lost
+    /// behind the first (review waves 0-2 [b1]).
+    pub refusals: u32,
     /// What became of each pass knob, by [`Knob::PASSES`]' order.
     pub passes: [Applied; PASS_KNOBS],
     /// The process pass word and the program's own ([`PassKnobs::apply`]); both 0 when no pass
@@ -700,6 +714,7 @@ impl TuneOutcome {
 
     fn refuse(&mut self, why: Refusal) {
         self.refusal.get_or_insert(why);
+        self.refusals |= 1 << (why.code() - 1);
     }
 }
 
@@ -807,6 +822,7 @@ thread_local! {
             lds_before: 0,
             lds_after: 0,
             refusal: None,
+            refusals: 0,
             passes: [Applied::NotAsked; PASS_KNOBS],
             pass_base: 0,
             pass_word: 0,
@@ -1080,8 +1096,9 @@ fn pass_outcome(knobs: &PassKnobs, base: u32, compute: bool, bounded: bool) -> T
 
 /// Why a vector cannot be translated at all here, before any translation: `amd` the host,
 /// `key_read` whether the shader cache's key has read the parts, `pre_rdna4` whether the host
-/// is an AMD card of a known family before RDNA 4.
-fn refused_before(knobs: &AmdKnobs, on: bool, amd: bool, key_read: bool, pre_rdna4: bool) -> Option<Refusal> {
+/// is an AMD card of a known family before RDNA 4, `per_lane_host` whether the host keeps joins
+/// per lane (`lower::amd_split_joins_enabled`; on such a family only by `CMAC_AMD_SPLIT_JOINS=1`).
+fn refused_before(knobs: &AmdKnobs, on: bool, amd: bool, key_read: bool, pre_rdna4: bool, per_lane_host: bool) -> Option<Refusal> {
     if knobs.is_empty() {
         Some(Refusal::Empty)
     } else if !on {
@@ -1092,6 +1109,8 @@ fn refused_before(knobs: &AmdKnobs, on: bool, amd: bool, key_read: bool, pre_rdn
         Some(Refusal::KeyNotRead)
     } else if knobs.split_joins == Some(SplitJoins::Widened) && !pre_rdna4 {
         Some(Refusal::WidenedOnRdna4)
+    } else if knobs.split_joins == Some(SplitJoins::Widened) && per_lane_host {
+        Some(Refusal::SplitJoinsSwitch)
     } else {
         None
     }
@@ -1111,11 +1130,12 @@ fn tuned_with(container: &[u8], knobs: AmdKnobs, key_read: bool) -> Result<Tuned
     let program = program_of(container).unwrap_or(0);
     let pre_rdna4 = lower::host_amd_pre_rdna4();
     let refuse = |refusal: Refusal, outcome: TuneOutcome, error: Option<ShaderError>| -> Result<Tuned, TuneRefused> {
-        let outcome = TuneOutcome { refusal: Some(refusal), ..outcome };
+        let outcome = TuneOutcome { refusal: Some(refusal), refusals: outcome.refusals | 1 << (refusal.code() - 1), ..outcome };
         tell(TuneNote { program, knobs: knobs.word(), amd, failed: true, outcome });
         Err(TuneRefused { refusal, outcome, error })
     };
-    if let Some(why) = refused_before(&knobs, super::new_work_on(super::NEW_WORK_TUNE), amd, key_read, pre_rdna4) {
+    let per_lane_host = lower::amd_split_joins_enabled();
+    if let Some(why) = refused_before(&knobs, super::new_work_on(super::NEW_WORK_TUNE), amd, key_read, pre_rdna4, per_lane_host) {
         return refuse(why, TuneOutcome::default(), None);
     }
     let c = match crate::dxbc::Container::parse(container) {
@@ -1144,31 +1164,47 @@ fn tuned_with(container: &[u8], knobs: AmdKnobs, key_read: bool) -> Result<Tuned
         Ok(shader) => shader,
         Err(e) => return refuse(Refusal::TranslationFailed, outcome, Some(e)),
     };
-    if let Some(why) = outcome.refusal {
+    // Whether the program changed, the translations say: a pass that found nothing to do, or a
+    // split-joins choice marked done in a form the translator then left for the one stock ends
+    // in too, gives the stock program (review waves 0-2 [b1]).
+    let same = super::translate(container).is_ok_and(|stock| stock.dxil == shader.dxil);
+    if let Some(why) = after_translation(&knobs, &outcome, same) {
         return refuse(why, outcome, None);
-    }
-    // A knob asked for that no form of the program reached, or reached without a change.
-    if knobs.knobs().any(|k| outcome.applied(k) != Applied::Done) {
-        return refuse(Refusal::NothingApplied, outcome, None);
-    }
-    // A pass knob is "done" where it changes the word; whether it changed the program the
-    // translations say (a pass that found nothing to do gives the stock program).
-    if !knobs.passes.is_empty() && super::translate(container).is_ok_and(|stock| stock.dxil == shader.dxil) {
-        return refuse(Refusal::NothingApplied, outcome, None);
     }
     tell(TuneNote { program, knobs: knobs.word(), amd, failed: false, outcome });
     Ok(Tuned { shader, outcome })
 }
 
-/// [`super::rules_for`] of the translation [`translate_amd_tuned`] makes: the program's stock
-/// digest with its knob word and this part's code fed in. Where the vector cannot take effect
-/// (the part off, not an AMD host, no knob) it is the stock digest: key a tuned entry only by a
-/// translation [`translate_amd_tuned`] made.
-pub fn rules_for_amd_tuned(container: &[u8], knobs: AmdKnobs) -> [u8; 32] {
-    match program_of(container) {
-        Ok(program) => with_scope(program, knobs, || super::rules_for(container)),
-        Err(_) => super::rules_for(container),
+/// Why a tuned translation made is still no sibling: the first refusal met in any form, a knob
+/// asked for that no form reached or reached without a change, or (`same`) a translation
+/// byte-identical to the stock one.
+fn after_translation(knobs: &AmdKnobs, outcome: &TuneOutcome, same: bool) -> Option<Refusal> {
+    if let Some(why) = outcome.refusal {
+        return Some(why);
     }
+    (knobs.knobs().any(|k| outcome.applied(k) != Applied::Done) || same).then_some(Refusal::NothingApplied)
+}
+
+/// [`super::rules_for`] of the translation [`translate_amd_tuned`] makes: the program's stock
+/// digest with its knob word and this part's code fed in. An error where the vector cannot take
+/// effect here (no knob, the part off, not an AMD host, a widened split joins the host refuses,
+/// a container that does not parse), never the stock digest under a tuned name (review waves
+/// 0-2 [keys]); still, key a tuned entry only by a translation [`translate_amd_tuned`] made.
+pub fn rules_for_amd_tuned(container: &[u8], knobs: AmdKnobs) -> Result<[u8; 32], Refusal> {
+    let (on, amd) = (super::new_work_on(super::NEW_WORK_TUNE), host_amd());
+    let per_lane_host = lower::amd_split_joins_enabled();
+    if let Some(why) = refused_before(&knobs, on, amd, true, lower::host_amd_pre_rdna4(), per_lane_host) {
+        return Err(why);
+    }
+    let program = program_of(container).map_err(|_| Refusal::TranslationFailed)?;
+    Ok(with_scope(program, knobs, || super::rules_for(container)))
+}
+
+/// Whether the program being emitted on this thread has a group-memory floor in force: C2's
+/// trim then keeps its declaration whole (`lds_trim.rs`), else it would undo the floor (review
+/// waves 0-2 [b1]).
+pub(in crate::emit) fn floor_in_scope() -> bool {
+    current().is_some_and(|k| k.lds_floor_dwords.is_some())
 }
 
 #[cfg(test)]
@@ -1513,15 +1549,19 @@ mod tests {
     fn a_vector_that_cannot_take_effect_is_refused_before_any_translation() {
         let widened = AmdKnobs { split_joins: Some(SplitJoins::Widened), ..AmdKnobs::default() };
         let per_lane = AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() };
-        assert_eq!(refused_before(&AmdKnobs::default(), true, true, true, true), Some(Refusal::Empty));
-        assert_eq!(refused_before(&W32, false, true, true, true), Some(Refusal::PartOff));
-        assert_eq!(refused_before(&W32, true, false, true, true), Some(Refusal::NotAmd));
-        assert_eq!(refused_before(&W32, true, true, false, true), Some(Refusal::KeyNotRead));
-        assert_eq!(refused_before(&W32, true, true, true, false), None);
+        assert_eq!(refused_before(&AmdKnobs::default(), true, true, true, true, false), Some(Refusal::Empty));
+        assert_eq!(refused_before(&W32, false, true, true, true, false), Some(Refusal::PartOff));
+        assert_eq!(refused_before(&W32, true, false, true, true, false), Some(Refusal::NotAmd));
+        assert_eq!(refused_before(&W32, true, true, false, true, false), Some(Refusal::KeyNotRead));
+        assert_eq!(refused_before(&W32, true, true, true, false, false), None);
         // The compiler crash: never widened on RDNA 4 or an AMD card of no known family.
-        assert_eq!(refused_before(&widened, true, true, true, false), Some(Refusal::WidenedOnRdna4));
-        assert_eq!(refused_before(&widened, true, true, true, true), None);
-        assert_eq!(refused_before(&per_lane, true, true, true, false), None);
+        assert_eq!(refused_before(&widened, true, true, true, false, false), Some(Refusal::WidenedOnRdna4));
+        assert_eq!(refused_before(&widened, true, true, true, true, false), None);
+        assert_eq!(refused_before(&per_lane, true, true, true, false, false), None);
+        // The user's switch (`CMAC_AMD_SPLIT_JOINS=1`) keeps joins per lane on an older family:
+        // the widened form is refused there too; per-lane stays allowed (review waves 0-2 [b1]).
+        assert_eq!(refused_before(&widened, true, true, true, true, true), Some(Refusal::SplitJoinsSwitch));
+        assert_eq!(refused_before(&per_lane, true, true, true, true, true), None);
         // Through the API: told and counted, and nothing translated.
         TEST_NOTES.with(|n| *n.borrow_mut() = Some(Vec::new()));
         let before = counts();
@@ -1556,6 +1596,7 @@ mod tests {
         assert_eq!(at(DeclaredWave::W32, true, Some([64, 1, 1]), Some(64), false), (Some(64), TuneOutcome {
             declared_wave: Applied::Refused,
             refusal: Some(Refusal::AlreadyDeclared),
+            refusals: 1 << (Refusal::AlreadyDeclared.code() - 1),
             ..TuneOutcome::default()
         }));
         assert_eq!(at(DeclaredWave::W32, true, Some([64, 1, 1]), None, true).1.refusal, Some(Refusal::CoherentViews));
@@ -1746,6 +1787,91 @@ mod tests {
         assert!(!crate::sources().contains(&me) && !crate::sibling_sources().contains(&me));
         let parts = crate::NewWorkPart::ALL.map(|p| *crate::new_work_code(p));
         assert!(parts[2] != parts[0] && parts[2] != parts[1]);
+    }
+
+    // ---- review waves 0-2 [b1] and [keys] ----
+
+    /// A knob marked done in a form the translator left, ending in the stock program's bytes,
+    /// is no sibling: every vector is checked against the stock translation, not only the pass
+    /// knobs (split joins per lane on a pre-RDNA 4 card, the per-lane fallback).
+    #[test]
+    fn a_translation_with_the_stock_bytes_is_no_sibling() {
+        let per_lane = AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() };
+        let done = TuneOutcome { split_joins: Applied::Done, ..TuneOutcome::default() };
+        assert_eq!(after_translation(&per_lane, &done, true), Some(Refusal::NothingApplied));
+        assert_eq!(after_translation(&per_lane, &done, false), None);
+        assert_eq!(after_translation(&W32, &done, false), Some(Refusal::NothingApplied), "the wave never reached");
+        let refused = TuneOutcome { refusal: Some(Refusal::OwnBarriers), ..done };
+        assert_eq!(after_translation(&per_lane, &refused, false), Some(Refusal::OwnBarriers));
+    }
+
+    /// Every refusal met is kept for the black box, not only the first.
+    #[test]
+    fn every_refusal_is_kept_beside_the_first() {
+        OUTCOME.set(TuneOutcome::default());
+        refused(Knob::DeclaredWave, Refusal::AlreadyDeclared);
+        lds_floor(128, 1024, true, true, false);
+        let o = OUTCOME.get();
+        assert_eq!(o.refusal, Some(Refusal::AlreadyDeclared));
+        let bit = |r: Refusal| 1u32 << (r.code() - 1);
+        assert_eq!(o.refusals, bit(Refusal::AlreadyDeclared) | bit(Refusal::OwnBarriers));
+        assert_eq!(Refusal::SplitJoinsSwitch.code(), REFUSALS as u16, "a new refusal goes last");
+        OUTCOME.set(TuneOutcome::default());
+    }
+
+    /// The key of a vector that cannot take effect is an error, never the stock digest.
+    #[test]
+    fn a_tuned_key_that_cannot_take_effect_is_refused() {
+        assert_eq!(host(false, true, || rules_for_amd_tuned(&[], W32)), Err(Refusal::NotAmd));
+        assert_eq!(host(true, false, || rules_for_amd_tuned(&[], W32)), Err(Refusal::PartOff));
+        assert_eq!(host(true, true, || rules_for_amd_tuned(&[], AmdKnobs::default())), Err(Refusal::Empty));
+        assert_eq!(host(true, true, || rules_for_amd_tuned(&[], W32)), Err(Refusal::TranslationFailed));
+        let widened = AmdKnobs { split_joins: Some(SplitJoins::Widened), ..AmdKnobs::default() };
+        let r = crate::scope::with_cell(&lower::TEST_AMD_SPLIT_JOINS, Some(true), || host(true, true, || rules_for_amd_tuned(&[], widened)));
+        assert!(matches!(r, Err(Refusal::WidenedOnRdna4 | Refusal::SplitJoinsSwitch)), "{r:?}");
+    }
+
+    /// `ds_swizzle` and the permutes are cross-lane, not group memory: the floor's guard does not
+    /// count them.
+    #[test]
+    fn cross_lane_ds_ops_are_no_group_memory() {
+        const S_ENDPGM: u32 = 0xBF81_0000;
+        // ds_swizzle_b32 v1, v0; ds_write_b32 v0, v0
+        let swizzle = [0x36 << 26 | 0x35 << 18, 1 << 24];
+        let write = [0x36 << 26 | 0x0d << 18, 0];
+        let names = |words: &[u32]| {
+            let code: Vec<u8> = words.iter().chain([&S_ENDPGM]).flat_map(|w| w.to_le_bytes()).collect();
+            let p = ir::build(&code, true, 8).expect("ir::build");
+            p.blocks.iter().flat_map(|b| b.insts.iter()).map(|i| (i.name().to_owned(), lower::uses_group_memory(i))).collect::<Vec<_>>()
+        };
+        let s = names(&swizzle);
+        assert!(s.iter().any(|(n, _)| n == "ds_swizzle_b32"), "{s:?}");
+        assert!(s.iter().all(|(_, uses)| !uses), "{s:?}");
+        let w = names(&write);
+        assert!(w.iter().any(|(n, uses)| n == "ds_write_b32" && *uses), "{w:?}");
+    }
+
+    /// With C2 on too, the floor stays: the trim keeps a floored program's declaration whole
+    /// (`lds_trim.rs` `Kept::TunedFloor`), so the translation is the one made with C2 off.
+    #[test]
+    fn the_trim_keeps_a_tuned_floor() {
+        let s = sample(true);
+        let floor = AmdKnobs { lds_floor_dwords: Some(MAX_LDS_FLOOR_DWORDS), ..AmdKnobs::default() };
+        let (alone, _, o) = lowered(&s, Some(floor));
+        assert_eq!((o.lds_floor, o.lds_after), (Applied::Done, u32::from(MAX_LDS_FLOOR_DWORDS)));
+        let (with_trim, _, o) = with_new_work(crate::emit::NEW_WORK_TUNE | NEW_WORK_LDS_TRIM, || {
+            crate::scope::with_cell(&lower::TEST_HOST_WAVE32, Some(false), || {
+                let was = TEST_AMD.replace(Some(true));
+                let _h = by_hash::enter_hash(HASH);
+                let before = OUTCOME.replace(TuneOutcome::default());
+                let emit = || super::super::emit_program(&empty_container(), &s.native, &s.p, &s.st, &s.io, &s.res);
+                let (shader, wave) = with_scope(HASH, floor, emit).expect("translates");
+                TEST_AMD.set(was);
+                (shader, wave, OUTCOME.replace(before))
+            })
+        });
+        assert_eq!(o.lds_floor, Applied::Done);
+        assert_eq!(with_trim.dxil, alone.dxil, "the trim undid the floor");
     }
 }
 // cmac-key:new-work-end
