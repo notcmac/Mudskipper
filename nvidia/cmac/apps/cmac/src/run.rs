@@ -589,6 +589,7 @@ pub fn run(
     let main =
         unsafe { image.clone().spawn_main(dlls, cmac_hle::modules::placement::title_main_thread)? };
     cmac_hle::playtime::track(&main, settings.with_file_name("playtime.txt"));
+    cmac_hle::achievements::start_for_preview();
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;

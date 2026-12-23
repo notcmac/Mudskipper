@@ -138,8 +138,30 @@ fn with<T>(f: impl FnOnce(&mut Live) -> T) -> Option<T> {
     held.as_mut().map(f)
 }
 
+/// The pop-ups `CMAC_ACHIEVEMENT_PREVIEW` asks for (2026-12-23): the numbers of achievements,
+/// shown once each as if unlocked, [`PREVIEW_AFTER`] the world came. To see how they look and
+/// sound: nothing is recorded, and what the player has stays as it is.
+fn preview(asked: Option<&str>) -> Vec<News> {
+    let known = |id: &u32| shared::entry(*id).is_some();
+    asked.unwrap_or("").split(',').filter_map(|id| id.trim().parse().ok()).filter(known).take(PREVIEWS).map(News::Unlocked).collect()
+}
+
+/// The most of them, and how long the world shows first.
+const PREVIEWS: usize = 5;
+const PREVIEW_AFTER: Duration = Duration::from_secs(10);
+
 fn run() {
+    let mut samples = preview(std::env::var("CMAC_ACHIEVEMENT_PREVIEW").ok().as_deref());
+    let mut world_since: Option<Instant> = None;
     loop {
+        if !samples.is_empty() {
+            if !cmac_gpu::overlay::toast_achievement::world_shown() {
+                world_since = None;
+            } else if world_since.get_or_insert_with(Instant::now).elapsed() >= PREVIEW_AFTER {
+                tracing::info!(samples = samples.len(), "achievements: samples of the pop-up shown (CMAC_ACHIEVEMENT_PREVIEW); nothing is recorded");
+                samples.drain(..).for_each(crate::settings::achievement_news);
+            }
+        }
         let (dir, news, store) = {
             let held = live();
             let wait = if held.as_ref().is_some_and(|l| l.judge.waits()) { LOOK_SOON } else { LOOK };
@@ -288,6 +310,12 @@ mod tests {
         assert!(l.look(false, t0 + S, 1).1.is_none());
         assert!(l.look(false, t0 + TRY_AGAIN, 1).1.is_some());
         assert!(l.look(false, t0 + TRY_AGAIN + S, 1).1.is_none());
+    }
+
+    #[test]
+    fn a_preview_names_achievements_there_are() {
+        assert_eq!(preview(Some("1, 38,x,9999")), [News::Unlocked(1), News::Unlocked(38)]);
+        assert!(preview(None).is_empty() && preview(Some("")).is_empty());
     }
 
     /// The tests of the saves and of the title's requests run without a title: nothing starts.

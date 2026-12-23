@@ -52,7 +52,7 @@ macro_rules! eprintln {
 }
 
 // From LarpCity (larpcity/larp, GPL-3.0-or-later) #3313 (2566fff2, zorde23, with vanya890): achievement progress the title reports offline, kept on this PC (2026-12-11, round 6 upstream sync; `CMAC_ACHIEVEMENTS`).
-mod achievements;
+pub mod achievements;
 pub mod firstperson;
 pub mod fov;
 mod host;
