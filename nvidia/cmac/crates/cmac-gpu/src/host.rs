@@ -5514,6 +5514,10 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-23. The learning parts (`crate::new_work`): resolved with the vendor, before any
         // translation is keyed. On another card than AMD's with nothing given, all off as before.
         crate::new_work::resolve_at_host(is_amd);
+        // The parts the translator keys (C2 now), said before any translation is keyed; and the
+        // black box hears the group-memory trim (event 865) where it is on.
+        cmac_shader::emit::set_new_work(crate::new_work::bits());
+        crate::blackbox::tune::lds_auto_trim_start(is_amd);
         // 2026-12-23. An AMD card of a known family before RDNA 4 (its device id,
         // `crate::amdgen`): split joins default off (`CMAC_AMD_SPLIT_JOINS`; the compiler crash
         // they avoid is RDNA 4's). Said with the vendor, before any translation is keyed.

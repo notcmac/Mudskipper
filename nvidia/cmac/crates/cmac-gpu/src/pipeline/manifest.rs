@@ -1760,6 +1760,16 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
         hash.update(b"amd host code:");
         hash.update(amd);
     }
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin lds-trim
+    // 2026-12-23. And the learning work's all-program part on another card while it is on, as
+    // `build` takes it in. Nothing while it is off (every NVIDIA card until a tester turns it on).
+    if let Some(nv) = cmac_shader::emit::nv_new_work_key() {
+        hash.update(b"nv new work:");
+        hash.update(&nv);
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     *hash.finalize().as_bytes()
 }
 

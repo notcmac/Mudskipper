@@ -9,3 +9,136 @@
 //! here without touching `blackbox.rs`. Event 860's new `shader_opt` bits (41-55) and the `why`
 //! words are the constants of `mudskipper_blackbox::detect::submit_shape`; engine code uses
 //! them, never literals. No event here fires on a card whose part is off.
+
+use mudskipper_blackbox::{self as bb, payload::learning::LdsAutoTrim};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+// ---- C2, the automatic group-memory trim (`CMAC_LDS_AUTO_TRIM`; event 865) ----
+
+/// The trimmed programs with the most group memory taken off, the largest first:
+/// (dwords saved, program, groups a unit before, after).
+static LDS_TOP: Mutex<Vec<(u32, u64, u32, u32)>> = Mutex::new(Vec::new());
+/// How many trimmed programs the meta and the event name.
+const LDS_TOP_KEPT: usize = 8;
+/// When event 865 was last recorded (`bb::now_us`, 0: never). It counts fresh translations
+/// only and grows with them, so it is recorded again at most every [`LDS_EVENT_GAP_US`] while
+/// they come; the last one of a run is the run's count up to then (the meta
+/// `shader.lds_auto_trim.counts` has the count to the end).
+static LDS_EVENT_AT: AtomicU64 = AtomicU64::new(0);
+const LDS_EVENT_GAP_US: u64 = 10_000_000;
+/// The host device is AMD's (said at [`lds_auto_trim_start`]): event 865's maker bits.
+static LDS_AMD: AtomicBool = AtomicBool::new(false);
+
+/// At the host device, once the learning parts are resolved: the translator's trim tells each
+/// program it looks at here, and the meta `shader.lds_auto_trim` says whether it is on and why
+/// (`crate::new_work`), on every card (off on NVIDIA's until a tester turns it on).
+pub(crate) fn lds_auto_trim_start(is_amd: bool) {
+    LDS_AMD.store(is_amd, Relaxed);
+    cmac_shader::emit::set_lds_trim_note(lds_auto_trim_note);
+    let part = crate::new_work::Part::LdsTrim;
+    let on = crate::new_work::on(part);
+    let why = crate::new_work::why(part).words();
+    tracing::info!(on, amd = is_amd, "group-memory trim (CMAC_LDS_AUTO_TRIM): {} ({why})", if on { "on" } else { "off" });
+    if bb::running() {
+        bb::set_meta("shader.lds_auto_trim", &format!("{} ({why})", if on { "on" } else { "off" }));
+    }
+}
+
+/// One program the trim looked at: a log line (level 3, target `cmac_shader::lds_trim`), the
+/// meta's counts and top programs, and event 865 now and then.
+fn lds_auto_trim_note(n: &cmac_shader::emit::LdsTrimNote) {
+    let program = format!("{:016x}", n.program);
+    let message = match &n.outcome {
+        Ok(t) => format!(
+            "program {program}: {} -> {} dwords, {} -> {} waves a SIMD (model, wave {}), {} segment(s){}",
+            t.before,
+            t.after,
+            t.waves_before,
+            t.waves_after,
+            n.wave,
+            t.segments.len(),
+            if t.rebased { ", rebased" } else { "" }
+        ),
+        Err(kept) => format!("program {program}: {} dwords kept ({})", n.declared, kept.words()),
+    };
+    if let Ok(t) = &n.outcome {
+        tracing::debug!(program, "group-memory trim: {message}");
+        let mut top = LDS_TOP.lock().unwrap_or_else(|e| e.into_inner());
+        top.push((t.before - t.after, n.program, t.groups_before, t.groups_after));
+        top.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        top.truncate(LDS_TOP_KEPT);
+    }
+    if !bb::running() {
+        return;
+    }
+    // Kept for want of a gain or for not being compute is the usual case: not a log line each.
+    if n.outcome.is_ok() || matches!(n.outcome, Err(cmac_shader::emit::LdsTrimKept::Unbounded | cmac_shader::emit::LdsTrimKept::PastDeclared | cmac_shader::emit::LdsTrimKept::Escapes)) {
+        let shape = bb::payload::fnv64(&[b"lds_auto_trim", &[u8::from(n.outcome.is_ok())]]);
+        bb::log_event(3, "cmac_shader::lds_trim", shape, &message);
+    }
+    let c = cmac_shader::emit::lds_trim_counts();
+    bb::set_meta("shader.lds_auto_trim.counts", &counts_text(&c));
+    if n.outcome.is_ok() {
+        let top = LDS_TOP.lock().unwrap_or_else(|e| e.into_inner());
+        let names: Vec<String> = top.iter().map(|t| format!("{:016x} -{} dwords", t.1, t.0)).collect();
+        bb::set_meta("shader.lds_auto_trim.top", &names.join(", "));
+    }
+    let now = bb::now_us();
+    let last = LDS_EVENT_AT.load(Relaxed);
+    if (last == 0 || now.saturating_sub(last) >= LDS_EVENT_GAP_US) && LDS_EVENT_AT.compare_exchange(last, now.max(1), Relaxed, Relaxed).is_ok() {
+        lds_auto_trim_event();
+    }
+}
+
+fn counts_text(c: &cmac_shader::emit::LdsTrimCounts) -> String {
+    let kept: Vec<String> =
+        cmac_shader::emit::LdsTrimKept::ALL.iter().zip(c.kept).filter(|(_, n)| *n > 0).map(|(k, n)| format!("{} {n}", k.words())).collect();
+    format!("examined {}, trimmed {}, KiB saved {}; kept: {}", c.examined, c.trimmed, c.dwords_saved * 4 / 1024, kept.join(", "))
+}
+
+/// Event 865 `lds_auto_trim` with this run's counts so far (fresh translations only: a warm
+/// run shows about 0), the `NoGain` count in its note. Also for the end of the preparation
+/// and the run's end, where a later lane hooks it.
+pub(crate) fn lds_auto_trim_event() {
+    if !bb::running() {
+        return;
+    }
+    let c = cmac_shader::emit::lds_trim_counts();
+    let kept_at = |k: cmac_shader::emit::LdsTrimKept| {
+        cmac_shader::emit::LdsTrimKept::ALL.iter().position(|x| *x == k).map_or(0, |i| c.kept[i])
+    };
+    use cmac_shader::emit::LdsTrimKept as K;
+    let top = LDS_TOP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let first = top.first().copied().unwrap_or_default();
+    let second = top.get(1).copied().unwrap_or_default();
+    let amd = LDS_AMD.load(Relaxed);
+    let e = LdsAutoTrim {
+        amd,
+        nvidia: !amd,
+        all_hot: false,
+        trimmed: c.trimmed,
+        examined: c.examined,
+        kib_saved: c.dwords_saved * 4 / 1024,
+        kept: kept_at(K::Unbounded) + kept_at(K::PastDeclared) + kept_at(K::Escapes),
+        top_before: u64::from(first.2),
+        top_after: u64::from(first.3),
+        second_before: u64::from(second.2),
+        second_after: u64::from(second.3),
+        top: first.1,
+    };
+    let (aux, p) = e.event();
+    let note = format!("no_gain={}; {}", kept_at(K::NoGain), counts_text(&c));
+    bb::event_raw(LdsAutoTrim::KIND as u16, aux, bb::StrId::NONE, p, Some(&note));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_counts_read_as_words() {
+        let c = cmac_shader::emit::LdsTrimCounts { examined: 5, trimmed: 2, dwords_saved: 1024, kept: [0, 0, 1, 0, 0, 2] };
+        assert_eq!(counts_text(&c), "examined 5, trimmed 2, KiB saved 4; kept: an index not bounded 1, no more groups would fit 2");
+    }
+}
