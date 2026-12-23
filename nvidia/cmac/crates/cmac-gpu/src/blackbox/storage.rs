@@ -420,6 +420,8 @@ impl Picker {
                 self.slow_in_second += 1;
                 return Some(Kind897::Slow);
             }
+            // Over the cap but still slow: never a control (those are the base rate).
+            return None;
         }
         self.game_frames
             .is_multiple_of(CONTROL_EVERY)
@@ -795,6 +797,18 @@ mod tests {
         // Frame i ends at 30 ms * i: seconds 0, 1 and 2 hold 33 frames each (10 picked
         // each), and the 100th ends at 3.0 s, the first of second 3.
         assert_eq!(picked, 10 + 10 + 10 + 1);
+    }
+
+    #[test]
+    fn a_slow_frame_over_the_cap_is_never_a_control() {
+        // 30 ms frames, 33 a second: the 60th game frame is a slow one over the cap of
+        // ten; it is slow, so it is not a control frame (review waves 0-2, storage.rs:393).
+        let mut p = Picker::default();
+        let kinds: Vec<_> = (0..120)
+            .map(|_| p.pick(&rec(30_000, 0, 0), 16_000))
+            .collect();
+        assert_eq!(kinds[59], None);
+        assert!(kinds.iter().all(|k| *k != Some(Kind897::Control)));
     }
 
     #[test]

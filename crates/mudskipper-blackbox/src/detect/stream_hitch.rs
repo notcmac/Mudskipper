@@ -191,8 +191,13 @@ pub fn stream_at_hitch(view: &View<'_>) -> Vec<Verdict> {
     let recorded = view.events_of(EventKind::StreamAtHitch).count();
     let g = gate0_a(view);
     let cmac = view.meta("engine") == Some("cmac");
+    // Event 897 is AMD only: speak of it missing only when event 860 says the card is AMD's,
+    // so other cards' reports stay as they were while the learning parts are off.
+    let amd = view
+        .events_of(EventKind::SubmitShape)
+        .any(|e| e.aux & super::submit_shape::AUX_AMD != 0);
     if recorded == 0 {
-        if cmac && g.hitches > 0 {
+        if cmac && amd && g.hitches > 0 {
             let mut v = Verdict::new(
                 Severity::Info,
                 "Streaming at hitches: not measured in this run",
@@ -208,8 +213,10 @@ pub fn stream_at_hitch(view: &View<'_>) -> Vec<Verdict> {
         return Vec::new();
     }
     let control_rate = pct(g.control_weak, g.control_n);
+    // A short run only measures: no warning and no advice until it is long enough to judge.
+    let go = g.go && g.valid;
     let mut v = Verdict::new(
-        if g.go {
+        if go {
             Severity::Warning
         } else {
             Severity::Info
@@ -270,7 +277,9 @@ pub fn stream_at_hitch(view: &View<'_>) -> Vec<Verdict> {
         g.recorded as f32 / g.hitches as f32
     };
     v.next.push(
-        if g.go {
+        if !g.valid {
+            "run 10 minutes or more in the world with 8 hitches or more to judge Gate 0"
+        } else if go {
             "build the learning library (A1, A3, A4)"
         } else {
             "the library shrinks: streaming is not what the hitches wait for"
@@ -439,12 +448,13 @@ mod tests {
     #[test]
     fn twenty_hitches_eight_late_against_three_of_sixty_controls_is_a_go() {
         let h = hitches(20);
-        let (f, e) = run(3_700, &h, &h[..8], &[], 3);
+        // 38,000 frames of 16 ms: over 10 minutes, so the run is long enough to judge.
+        let (f, e) = run(38_000, &h, &h[..8], &[], 3);
         let g = gate0_a(&view(&f, &e));
         assert_eq!((g.hitches, g.recorded, g.weak, g.strong), (20, 20, 8, 0));
         assert!(g.control_n >= 60, "{}", g.control_n);
         assert!(g.lift() >= 2.0);
-        assert!(g.go);
+        assert!(g.go && g.valid);
         let v = stream_at_hitch(&view(&f, &e));
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].severity, Severity::Warning);
@@ -537,5 +547,56 @@ mod tests {
             ..view(&f, &[])
         };
         assert!(stream_at_hitch(&online).is_empty());
+    }
+
+    fn shape(aux: u16) -> EventRec {
+        EventRec {
+            id: 1,
+            kind: EventKind::SubmitShape as u16,
+            aux,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_cmac_run_says_897_is_missing_only_on_an_amd_card() {
+        // Review waves 0-2 (stream_hitch.rs:195): other cards' reports stay as they were.
+        let h = hitches(3);
+        let (f, _) = run(1_000, &h, &[], &[], 0);
+        let mut s = crate::read::Session::default();
+        s.meta.push(crate::read::MetaEntry {
+            us: 0,
+            key: "engine".into(),
+            value: "cmac".into(),
+        });
+        let with = |e: &[EventRec]| {
+            stream_at_hitch(&View {
+                source: Source::Session(&s),
+                ..view(&f, e)
+            })
+        };
+        assert!(with(&[]).is_empty(), "no 860: the card is not known");
+        assert!(with(&[shape(0)]).is_empty(), "another vendor's card");
+        let v = with(&[shape(crate::detect::submit_shape::AUX_AMD)]);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].title.contains("not measured"), "{}", v[0].title);
+    }
+
+    #[test]
+    fn a_short_run_that_would_go_is_no_warning() {
+        // Review waves 0-2 (stream_hitch.rs:174): under 10 minutes it only measures.
+        let h = hitches(20);
+        let (f, e) = run(3_700, &h, &h[..8], &[], 3);
+        let g = gate0_a(&view(&f, &e));
+        assert!(g.go && !g.valid);
+        let v = stream_at_hitch(&view(&f, &e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].next[0].contains("10 minutes"), "{:?}", v[0].next);
+        // Under 1,000 frames the 0.1% low is one frame: one linked hitch alone, no warning.
+        let one = vec![500];
+        let (f, e) = run(900, &one, &[], &one, 0);
+        let g = gate0_a(&view(&f, &e));
+        assert!(g.go && !g.valid);
+        assert_eq!(stream_at_hitch(&view(&f, &e))[0].severity, Severity::Info);
     }
 }

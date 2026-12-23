@@ -618,6 +618,20 @@ pub(super) fn waiting(s: &State, i: usize) -> bool {
 /// that file has (`kept`): [`unkept`], or a group row's off value while that
 /// group is off ([`super::groups`], 2026-12-22).
 fn resting(o: &Start, kept: impl Fn(&str) -> Option<String>) -> usize {
+    resting_by(o, &kept)
+}
+
+fn resting_by(o: &Start, kept: &dyn Fn(&str) -> Option<String>) -> usize {
+    // (The loading ahead follows the library, as `cmac_gpu::new_work` decides it: with no line
+    // of its own it shows the library's value, kept or resting. Review waves 0-2.)
+    if o.key == "library_prefetch"
+        && let Some(i) = start("library")
+    {
+        let lib = &STARTS[i];
+        let given = if fixed(i) { lib.first.and_then(first_raw).and_then(|w| match_first_value(lib, &w)) } else { kept(lib.key).and_then(|k| lib.values.iter().position(|v| v.0 == k)) };
+        let n = given.unwrap_or_else(|| resting_by(lib, kept));
+        return o.values.iter().position(|v| v.0 == lib.values[n].0).unwrap_or_else(|| unkept(o));
+    }
     let off = super::groups::of_row(o.key).and_then(|(group, value)| {
         let i = start(group.row())?;
         let word = if fixed(i) { first_raw(group.switch()) } else { kept(group.row()) };
@@ -1438,6 +1452,25 @@ mod tests {
         }
     }
 
+    /// Review waves 0-2 (test_build.rs:268): the loading ahead with no line of its own shows the
+    /// library's value, as the engine runs it; each learning part rests at its group's off value
+    /// while its group is off (`groups::ROWS`).
+    #[test]
+    fn the_loading_ahead_rests_at_the_librarys_value() {
+        let o = &STARTS[start("library_prefetch").expect("library_prefetch")];
+        let lib = start("library").expect("library");
+        if fixed(lib) {
+            return; // set where the tests run
+        }
+        for word in ["1", "0"] {
+            assert_eq!(o.values[resting(o, |k| (k == "library").then(|| word.to_owned()))].0, word);
+        }
+        assert_eq!(o.values[resting(o, |_| None)].0, STARTS[lib].values[resting(&STARTS[lib], |_| None)].0);
+        for key in ["library", "shader_tuning", "const_learn", "lds_auto_trim"] {
+            assert!(super::super::groups::of_row(key).is_some_and(|(_, v)| v == "0"), "{key} follows its group");
+        }
+    }
+
     /// The learning parts' rows (2026-12-23): each part's switch is a row's first, with its words,
     /// and the tuning's `saved` (`session` is the launcher's alone, never a row).
     #[test]
@@ -1650,8 +1683,10 @@ mod tests {
             if start(group.row()).is_some_and(fixed) {
                 continue; // set where the tests run
             }
-            assert_eq!(resting(o, |_| None), default_of(o), "{key}");
-            assert_eq!(resting(o, |k| (k == group.row()).then(|| "1".to_owned())), default_of(o), "{key}");
+            // (A part held on this card rests at the same off value with its group on.)
+            let on = if super::super::groups::held_back(o.first).is_some() { o.values.iter().position(|v| v.0 == value).expect("its off value") } else { default_of(o) };
+            assert_eq!(resting(o, |_| None), on, "{key}");
+            assert_eq!(resting(o, |k| (k == group.row()).then(|| "1".to_owned())), on, "{key}");
             assert_eq!(o.values[resting(o, |k| (k == group.row()).then(|| "0".to_owned()))].0, value, "{key}");
         }
         let gain = &STARTS[start("haptics_gain").expect("haptics_gain")];

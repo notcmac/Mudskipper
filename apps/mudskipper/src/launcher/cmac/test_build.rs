@@ -184,8 +184,9 @@ pub(crate) const LEARNING_SWITCHES: [&str; 4] = ["CMAC_LIBRARY", "CMAC_TUNE", "C
 /// Whether "Adaptive Engine" is on in `extra` on `card`: as kept, else on on a Radeon card (and
 /// in a test, `None`), off on every other.
 pub(crate) fn adaptive_on(extra: &str, card: Option<Maker>) -> bool {
-    match kept(extra, ADAPTIVE) {
-        Some(v) => !off_word(v),
+    // (A word that is neither on nor off is unset, as the engine reads it.)
+    match kept(extra, ADAPTIVE).filter(|v| on_word(v) || off_word(v)) {
+        Some(v) => on_word(v),
         None => card.is_none_or(|m| m == Maker::Amd),
     }
 }
@@ -228,6 +229,12 @@ fn off_word(v: &str) -> bool {
     ["0", "off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w))
 }
 
+/// The engine's on words (`cmac_gpu::new_work`): its all switches and the toggle are on by these
+/// only; any other word is unset there.
+fn on_word(v: &str) -> bool {
+    ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w))
+}
+
 /// Whether the group row `group` is off in `extra`: its switch typed by hand
 /// first, then the row.
 pub(crate) fn off(extra: &str, group: &str) -> bool {
@@ -266,7 +273,15 @@ pub(crate) fn rest_for(extra: &str, row: &Row, maker: Maker) -> usize {
 }
 
 fn rest_on(extra: &str, row: &Row, card: Option<Maker>) -> usize {
-    let all_on = |name| kept(extra, name).is_some_and(|v| !off_word(v));
+    // (The loading ahead follows the library in the engine, `cmac_gpu::new_work::decide`: with
+    // nothing chosen it shows the library's value. Review waves 0-2.)
+    if row.key == "library_prefetch"
+        && let Some(lib) = self::row("library")
+    {
+        let word = lib.values[at_on(extra, lib, card)].0;
+        return row.values.iter().position(|v| v.0 == word).unwrap_or(0);
+    }
+    let all_on = |name| kept(extra, name).is_some_and(on_word);
     let held = match card {
         Some(Maker::Amd) => NOT_YET_ON_AMD.contains(&row.key) && !all_on(AMD_ALL),
         Some(_) => NOT_YET_ON_NVIDIA.contains(&row.key) && !all_on(NVIDIA_ALL) && !all_on(ADAPTIVE),
@@ -436,6 +451,47 @@ mod tests {
             }
         }
         assert!(LEARNING.iter().all(|k| NOT_YET_ON_NVIDIA.contains(k)));
+    }
+
+    /// Review waves 0-2 (test_build.rs:268): a word that is neither on nor off is unset, as the
+    /// engine reads `CMAC_ADAPTIVE` and the all switches.
+    #[test]
+    fn a_word_the_engine_does_not_take_is_unset() {
+        for junk in ["maybe", "2", "yes2", "enabled"] {
+            for card in [Some(Maker::Amd), Some(Maker::NvidiaRtx), None] {
+                assert_eq!(adaptive_on(&format!("CMAC_ADAPTIVE={junk}"), card), adaptive_on("", card), "{junk} {card:?}");
+            }
+            for key in LEARNING {
+                let r = row(key).unwrap_or_else(|| panic!("{key}"));
+                let nv = Some(Maker::NvidiaRtx);
+                for name in [ADAPTIVE, NVIDIA_ALL] {
+                    assert_eq!(rest_on(&format!("{name}={junk}"), r, nv), rest_on("", r, nv), "{name}={junk} {key}");
+                }
+                let amd = Some(Maker::Amd);
+                assert_eq!(rest_on(&format!("{AMD_ALL}={junk}"), r, amd), rest_on("", r, amd), "{junk} {key}");
+            }
+        }
+        assert!(adaptive_on("CMAC_ADAPTIVE=Yes", Some(Maker::NvidiaRtx)));
+        assert!(!adaptive_on("CMAC_ADAPTIVE=off", Some(Maker::Amd)));
+    }
+
+    /// Review waves 0-2 (test_build.rs:268): the loading ahead shows the library's value with
+    /// nothing chosen (the engine's prefetch follows the library), and Off chosen is handed over.
+    #[test]
+    fn the_loading_ahead_follows_the_library() {
+        let (lib, pre) = (row("library").unwrap(), row("library_prefetch").unwrap());
+        for card in [Some(Maker::Amd), Some(Maker::NvidiaRtx), None] {
+            assert_eq!(rest_on("", pre, card), at_on("", lib, card), "{card:?}");
+            // The library turned on: the loading ahead shows On and hands nothing over.
+            let on = set_on("", lib, 0, card);
+            assert_eq!(pre.values[rest_on(&on, pre, card)].0, "1", "{card:?}: {on}");
+            // Off chosen: kept and handed over as 0.
+            let off = set_on(&on, pre, 1, card);
+            assert_eq!((pre.values[at_on(&off, pre, card)].0, kept(&off, "start.library_prefetch")), ("0", Some("0")), "{card:?}: {off}");
+            // The library turned off: the loading ahead rests off too.
+            let lib_off = set_on("", lib, 1, card);
+            assert_eq!(pre.values[rest_on(&lib_off, pre, card)].0, "0", "{card:?}");
+        }
     }
 
     /// The twins can not drift (2026-12-23, the learning plan's A5 7.1 d): the engine's sources,

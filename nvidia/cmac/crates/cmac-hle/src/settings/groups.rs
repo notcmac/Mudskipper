@@ -376,7 +376,8 @@ impl Holds {
 /// card's "all" switch too.)
 fn holds_back(amd: impl FnOnce() -> bool, all: impl Fn(&str) -> Option<String>) -> Option<Holds> {
     let holds = if amd() { Holds::Amd } else { Holds::NotAmd };
-    let on = |name: &str| all(name).is_some_and(|v| !v.trim().is_empty() && !off_word(&v));
+    // (An on word only, as `cmac_gpu::new_work` reads these: any other word counts as unset there.)
+    let on = |name: &str| all(name).is_some_and(|v| on_word(&v));
     let all_on = on(holds.all_switch()) || (holds == Holds::NotAmd && on(ADAPTIVE));
     (!all_on).then_some(holds)
 }
@@ -436,6 +437,12 @@ pub const ROWS: &[(&str, Group, &str)] = &[
     ("lock_shard", Newest, "0"),
     ("rt_nvapi_native", Newest, "0"),
     ("inline_compute_v2", Newest, "0"),
+    // (The learning parts, as `cmac_gpu::new_work` turns them off with their group; the loading
+    // ahead has no group of its own: it rests at the library's value, `extra::resting`.)
+    ("library", Streaming, "0"),
+    ("shader_tuning", Speed, "0"),
+    ("const_learn", Speed, "0"),
+    ("lds_auto_trim", Speed, "0"),
 ];
 
 /// The group that turns the row `key` off too, and the row's value then.
@@ -446,6 +453,12 @@ pub(super) fn of_row(key: &str) -> Option<(Group, &'static str)> {
 /// Whether `value` turns a group off (every other value leaves it on).
 pub(super) fn off_word(value: &str) -> bool {
     ["0", "off", "false", "no"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
+}
+
+/// Whether `value` is an on word (`1`, `on`, `true`, `yes`): the all switches and the
+/// launcher's "Adaptive Engine" are on by these only (`cmac_gpu::new_work`).
+fn on_word(value: &str) -> bool {
+    ["1", "on", "true", "yes"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
 }
 
 /// Whether a group is off: its variable says so, else its row.
@@ -625,6 +638,15 @@ mod tests {
         assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| "1".to_owned())), None);
         assert_eq!(holds_back(|| true, |s| (s == ADAPTIVE).then(|| "1".to_owned())), Some(Holds::Amd));
         assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| "0".to_owned())), Some(Holds::NotAmd));
+        // Review waves 0-2 (test_build.rs:268): a word that is neither on nor off is unset, as
+        // the engine reads it; an on word with spaces and any case is on.
+        for junk in ["maybe", "2", "enabled", "yes2"] {
+            for name in [ADAPTIVE, NVIDIA_ALL] {
+                assert_eq!(holds_back(|| false, |s| (s == name).then(|| junk.to_owned())), Some(Holds::NotAmd), "{name}={junk}");
+            }
+            assert_eq!(holds_back(|| true, |s| (s == AMD_ALL).then(|| junk.to_owned())), Some(Holds::Amd), "{junk}");
+        }
+        assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| " On ".to_owned())), None);
         // Nothing written, held or by a group that is off, on either card.
         for held in [None, Some(Holds::Amd), Some(Holds::NotAmd)] {
             assert!(sets(|_| true, held, |_| false).iter().all(|(_, s, _)| !NOT_YET_ON_NVIDIA.contains(s)), "{held:?}");

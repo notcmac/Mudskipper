@@ -227,6 +227,9 @@ struct Decided {
     adaptive_off: bool,
     /// `CMAC_TUNE=nosearch`: the tuning as `1`, without the rewrite search (§6c).
     search_off: bool,
+    /// `CMAC_ADAPTIVE=1` given (on another card than AMD's it acts as [`NVIDIA_ALL`]: the
+    /// black box tells the toggle from `CMAC_NVIDIA_NEW_WORK` by it).
+    adaptive_on: bool,
 }
 
 impl Decided {
@@ -248,7 +251,7 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
     // that card's "all" switch.
     let adaptive = cmac_core::switch::word_in(ADAPTIVE, env(ADAPTIVE).as_deref(), SWITCH_WORDS).map(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)));
     let all = on_word(if amd { AMD_ALL } else { NVIDIA_ALL }) || (!amd && adaptive == Some(true));
-    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false), search_off: false };
+    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false), search_off: false, adaptive_on: adaptive == Some(true) };
     let set = |d: &mut Decided, part: Part, (on, why): (bool, Why)| {
         d.on |= if on { part.bit() } else { 0 };
         d.why |= (why as u32) << (WHY_WIDTH * part as u32);
@@ -291,7 +294,7 @@ static ON: AtomicU8 = AtomicU8::new(0);
 const RESOLVED: u8 = 1 << 7;
 /// The reasons (4 bits a part, bits 0-19), the tuning's mode (bits 20-21), `CMAC_NVIDIA_NEW_WORK`
 /// (bit 22), the host's card AMD's (bit 23), `CMAC_ADAPTIVE=0` (bit 24), `CMAC_TUNE=nosearch`
-/// (bit 25).
+/// (bit 25), `CMAC_ADAPTIVE=1` (bit 26).
 static WHY: AtomicU32 = AtomicU32::new(0);
 /// What [`on_before_host`] saw of the card: 0 not asked, 1 not AMD's, 2 AMD's.
 static PRE_HOST: AtomicU8 = AtomicU8::new(0);
@@ -301,10 +304,11 @@ const NVIDIA_ALL_AT: u32 = MODE_AT + 2;
 const AMD_AT: u32 = NVIDIA_ALL_AT + 1;
 const ADAPTIVE_OFF_AT: u32 = AMD_AT + 1;
 const SEARCH_OFF_AT: u32 = ADAPTIVE_OFF_AT + 1;
+const ADAPTIVE_ON_AT: u32 = SEARCH_OFF_AT + 1;
 
 fn store(d: Decided, amd: bool) {
     let word = d.why | u32::from(d.tune_mode & 3) << MODE_AT | u32::from(d.nvidia_all) << NVIDIA_ALL_AT | u32::from(amd) << AMD_AT | u32::from(d.adaptive_off) << ADAPTIVE_OFF_AT
-        | u32::from(d.search_off) << SEARCH_OFF_AT;
+        | u32::from(d.search_off) << SEARCH_OFF_AT | u32::from(d.adaptive_on) << ADAPTIVE_ON_AT;
     WHY.store(word, Relaxed);
     ON.store(d.on | RESOLVED, Relaxed);
 }
@@ -323,8 +327,18 @@ pub fn resolve_at_host(amd: bool) {
         .iter()
         .map(|&p| format!("{}={}({})", p.switch(), if d.on & p.bit() != 0 { "on" } else { "off" }, d.why(p).words()))
         .collect();
-    let adaptive = if d.adaptive_off { "off" } else { "on" };
+    let adaptive = adaptive_words(d);
     tracing::info!(card = if amd { "amd" } else { "other" }, adaptive, "learning parts: {}", parts.join(" "));
+}
+
+/// `CMAC_ADAPTIVE` as given, for the log: `off`, `on`, or `unset` (no value, or a word it does
+/// not take).
+fn adaptive_words(d: Decided) -> &'static str {
+    match (d.adaptive_off, d.adaptive_on) {
+        (true, _) => "off",
+        (_, true) => "on",
+        _ => "unset",
+    }
 }
 
 /// [`resolve_at_host`] once, where nothing resolved yet: for a path that keys translations and
@@ -434,7 +448,12 @@ pub fn shader_opt_bits() -> u64 {
         | u64::from(word >> NVIDIA_ALL_AT & 1) << 53
         | u64::from(word >> MODE_AT & 3) << 54
         | u64::from(adaptive_off()) << SHADER_OPT_ADAPTIVE_OFF
+        | u64::from(word >> ADAPTIVE_ON_AT & 1) << SHADER_OPT_ADAPTIVE_ON
 }
+
+/// Event 860 `shader_opt`'s bit for the launcher's "Adaptive Engine" given on (`CMAC_ADAPTIVE=1`):
+/// with it, a part's why 4 on another card than AMD's is the toggle, not `CMAC_NVIDIA_NEW_WORK`.
+pub const SHADER_OPT_ADAPTIVE_ON: u32 = 61;
 
 /// Event 860 `shader_opt`'s bit for the launcher's "Adaptive Engine" off (`CMAC_ADAPTIVE=0`).
 pub const SHADER_OPT_ADAPTIVE_OFF: u32 = 60;
@@ -444,6 +463,14 @@ pub const SHADER_OPT_ADAPTIVE_OFF: u32 = 60;
 /// (15, from [`on_before_host`]).
 pub fn live_bits() -> u32 {
     u32::from(on(Part::Library)) << 12 | u32::from(on(Part::LibraryPrefetch)) << 13 | u32::from(PRE_HOST.load(Relaxed) == 2) << 15
+}
+
+/// Which of [`live_bits`] were read, for event 860's `known` word: the library and its loading
+/// ahead once resolved (12, 13), the card the settings start saw once asked (15). The PC-layout
+/// copy (14) is its own lane's.
+pub fn known_bits() -> u32 {
+    let resolved = if ON.load(Relaxed) & RESOLVED != 0 { 1 << 12 | 1 << 13 } else { 0 };
+    resolved | u32::from(PRE_HOST.load(Relaxed) != 0) << 15
 }
 
 #[cfg(test)]
@@ -646,7 +673,8 @@ mod tests {
                 // `1` on AMD and unset: exactly as without it.
                 for given in [&[(ADAPTIVE, "1")][..], &[(ADAPTIVE, " ")][..]] {
                     if amd {
-                        assert_eq!(decide(amd, list, &env_of(given)), decide(amd, list, &env_of(&[])), "{given:?}");
+                        // (Only the toggle's own record differs: `adaptive_on`, black box bit 61.)
+                        assert_eq!(Decided { adaptive_on: false, ..decide(amd, list, &env_of(given)) }, decide(amd, list, &env_of(&[])), "{given:?}");
                     }
                 }
             }
@@ -672,8 +700,39 @@ mod tests {
         store(decide(true, lists(), &env_of(&[])), true);
         assert!(!adaptive_off());
         assert_eq!(shader_opt_bits() >> SHADER_OPT_ADAPTIVE_OFF, 0);
+        // Review waves 0-2 (new_work.rs:246): the toggle given on is recorded apart from
+        // `CMAC_NVIDIA_NEW_WORK` (bit 53 clear, bit 61 set), and the log tells it from unset.
+        let toggle = decide(false, lists(), &env_of(&[(ADAPTIVE, "1")]));
+        assert!(toggle.adaptive_on && !toggle.nvidia_all);
+        assert_eq!(adaptive_words(toggle), "on");
+        assert_eq!(adaptive_words(decide(false, lists(), &env_of(&[]))), "unset");
+        assert_eq!(adaptive_words(decide(false, lists(), &env_of(&[(ADAPTIVE, "0")]))), "off");
+        store(toggle, false);
+        let opt = shader_opt_bits();
+        assert_eq!((opt >> 53 & 1, opt >> SHADER_OPT_ADAPTIVE_ON & 1), (0, 1));
+        assert_eq!(opt >> 42 & 7, Why::NvidiaAll as u64);
+        store(decide(false, lists(), &env_of(&[(NVIDIA_ALL, "1")])), false);
+        assert_eq!(shader_opt_bits() >> SHADER_OPT_ADAPTIVE_ON & 1, 0, "the maker's switch alone");
         ON.store(0, Relaxed);
         WHY.store(0, Relaxed);
+    }
+
+    /// Review waves 0-2 (shape.rs:137): event 860's `known` says which library bits were read.
+    #[test]
+    fn the_library_bits_are_known_once_resolved() {
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ON.store(0, Relaxed);
+        PRE_HOST.store(0, Relaxed);
+        assert_eq!(known_bits(), 0);
+        store(decide(true, lists(), &env_of(&[])), true);
+        assert_eq!(known_bits(), 1 << 12 | 1 << 13);
+        assert_eq!(live_bits(), 0, "read and off");
+        PRE_HOST.store(2, Relaxed);
+        assert_eq!(known_bits(), 1 << 12 | 1 << 13 | 1 << 15);
+        assert_eq!(live_bits(), 1 << 15);
+        ON.store(0, Relaxed);
+        WHY.store(0, Relaxed);
+        PRE_HOST.store(0, Relaxed);
     }
 
     /// The codes are the black box's; a part's bit is its number.
