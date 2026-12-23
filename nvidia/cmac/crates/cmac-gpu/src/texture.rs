@@ -447,6 +447,11 @@ fn alias_copy(
         return true;
     }
     crate::list::uses(list, placed, COPY_DEST);
+    if crate::rtstate::on() {
+        use windows::core::Interface;
+        crate::rtstate::layer_use(from.as_raw() as usize, COPY_SOURCE);
+        crate::rtstate::layer_use(to.as_raw() as usize, COPY_DEST);
+    }
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: one copy of
     // the whole texture, in the same states the copies through the buffer
     // need (the source readable by a copy, the view's texture in the

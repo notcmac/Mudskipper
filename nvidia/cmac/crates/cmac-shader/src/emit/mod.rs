@@ -175,6 +175,11 @@ pub use lower::{
     host_nvidia, host_uses_wave32, ps_keep_waterfall_enabled, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2,
     set_ps_keep_waterfall_default,
 };
+// cmac-key:sibling-begin
+// (2026-12-23: split joins off by default on AMD cards of a known family before RDNA 4; only an
+// AMD host runs it, so an NVIDIA card's keys stay v2.2.0's.)
+pub use lower::{SplitJoinsWhy, amd_split_joins_for, amd_split_joins_resolved, set_host_amd_pre_rdna4};
+// cmac-key:sibling-end
 // (From vodka b766927: the host's wave size, for its optimiser's lane folds; 2026-12-10.)
 pub use lower::host_max_wave;
 // cmac-key:added-begin

@@ -74,6 +74,29 @@ pub(crate) const NOINLINE: &str = "[noinline]";
 /// `shader_replace`, `CMAC_AMD_INLINED`).
 pub(crate) const AMD_INLINED_DIR: &str = "amd-inlined";
 
+/// The folder (under `target/shader-replace`) of the AMD builds of the five
+/// local shadow traces with their dead groupshared dwords left out (2026-12-23,
+/// `CMAC_LDS_TRIM`), with its own `heap-2097152/`: read only on an AMD card, in
+/// place of their `shadow-atlas-packed/` builds (`cmac-gpu` `shader_replace`,
+/// `CMAC_AMD_LDS_TRIM`). The define implies `CMAC_SHADOW_ATLAS_PACKED`.
+pub(crate) const AMD_LDS_DIR: &str = "amd-lds";
+
+/// The define of the LDS-trimmed builds ([`AMD_LDS_DIR`]).
+pub(crate) const LDS_TRIM_DEFINE: &str = "CMAC_LDS_TRIM";
+
+/// The replacements built into [`AMD_LDS_DIR`], with the groupshared array each
+/// trims: (name, array, the console's dwords, the dwords kept, the first index
+/// kept). Each source reads and writes the array only through `LDS<array>(i)`,
+/// which is `<array>s[(i) - first]` with [`LDS_TRIM_DEFINE`] and `<array>[i]`
+/// without; a test proves every index from the source (2026-12-23).
+pub(crate) const AMD_LDS_TRIM: [(&str, &str, u32, u32, u32); 5] = [
+    ("002e93a6cc2aa355.compute", "_79", 640, 32, 512),
+    ("07c93bfb77fecebb.compute", "_79", 1155, 132, 1024),
+    ("0e64f14fae060d04.compute", "_91", 640, 32, 512),
+    ("96ccb14ef981fd85.compute", "_92", 640, 32, 512),
+    ("dbdbf36298727135.compute", "_77", 640, 32, 512),
+];
+
 /// `text` with every [`NOINLINE`] left out (a comment in its place, so the
 /// lines stay where they were), and how many there were. Ported from
 /// Mudskipper's AMD engine (`crates/mudskipper-gpu/build.rs`, `inlined`),

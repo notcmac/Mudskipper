@@ -22,7 +22,7 @@
 <p align="center">
   <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.2</a></b> &nbsp;·&nbsp;
   <b><a href="https://discord.com/invite/UjhwgXUuue">Join the Discord</a></b> &nbsp;·&nbsp;
-  <a href="docs/release-notes/v2.2.0.md">What's new in 2.2</a>
+  <a href="docs/release-notes/v2.2.1.md">What's new in 2.2.1</a>
 </p>
 
 ## What's new in 2.2
@@ -36,7 +36,7 @@
 - **Smoother:** everything is prepared before the world appears, streaming keeps up better at speed, and the processor has less to do in every draw.
 - **A guided first setup, Add to Steam**, a recommended graphics preset for your card, and PS5 controller feel and speaker sounds.
 
-Full list: [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
+Full list: [2.2.1](docs/release-notes/v2.2.1.md) · [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 
 ## How fast
 
@@ -132,7 +132,7 @@ Press **F1** in the game. The menu pulls out from the side, with the frame rate 
 
 ## Get playing
 
-1. Download **`Mudskipper-2.2.0-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+1. Download **`Mudskipper-2.2.1-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
 2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
 3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
 4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.

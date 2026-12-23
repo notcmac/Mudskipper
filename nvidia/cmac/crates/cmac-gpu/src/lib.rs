@@ -181,6 +181,8 @@ pub mod fence;
 pub mod frame;
 mod finals;
 pub mod cardzones;
+// Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
+mod rtstate;
 mod fillclose;
 mod flickerwatch;
 mod formatviews;

@@ -31,6 +31,10 @@
 // shadowed pixel, 0xC0, is lit at 75%). The other replacements of the same atlas and its two translated
 // writers (e6ac855a4cddb16d and eb9a057a81d18c42, crates/cmac-shader/src/emit/by_hash/code.rs) take the
 // same layout: all of them together or none (crates/cmac-gpu/src/shader_replace.rs, `atlas`).
+// (2026-12-23: the LDS-trimmed AMD build, CMAC_LDS_TRIM, is a build of the layer's atlas layout only.)
+#if defined(CMAC_LDS_TRIM) && !defined(CMAC_SHADOW_ATLAS_PACKED)
+#define CMAC_SHADOW_ATLAS_PACKED 1
+#endif
 #include "view_heap_layout.hlsli"
 
 static uint _4225;
@@ -57,7 +61,17 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
+#ifdef CMAC_LDS_TRIM
+// 2026-12-23. The AMD build (amd-lds/, CMAC_AMD_LDS_TRIM, crates/cmac-gpu/src/shader_replace.rs): the program
+// touches dwords 512..521 only: every index is (2048..2080 + _19174) >> 2 with _19174 = _261 << 2 and _261 = _259 >> 2 = _117 & 1 (0..1). The
+// array keeps just those dwords, each at its index - 512: the same values in other LDS addresses, so
+// the results are bit for bit the same, and the group's LDS is 2432 bytes less (more groups per SIMD).
+groupshared uint _91s[32];
+#define LDS_91(i) _91s[(i) - 512u]
+#else
 groupshared uint _91[640];
+#define LDS_91(i) _91[i]
+#endif
 
 #include "trace_shadow_rays.hlsli"
 
@@ -5617,38 +5631,38 @@ void comp_main()
         uint _19205 = (_19165 > _19170) ? _19165 : _19170;
         uint _19207 = (_19205 > _19173) ? _19205 : _19173;
         uint _19208 = _19185 >> 2u;
-        _91[_19208] = 4294967295u;
+        LDS_91(_19208) = 4294967295u;
         uint _19211 = (_19185 + 8u) >> 2u;
-        _91[_19211] = 0u;
+        LDS_91(_19211) = 0u;
         uint _19213 = _19183 >> 2u;
-        _91[_19213] = 0u;
+        LDS_91(_19213) = 0u;
         uint _19216 = (_19183 + 8u) >> 2u;
-        _91[_19216] = 0u;
+        LDS_91(_19216) = 0u;
         uint _19218;
-        InterlockedMin(_91[_19208], (_19178 < _19167) ? _19178 : _19167, _19218);
+        InterlockedMin(LDS_91(_19208), (_19178 < _19167) ? _19178 : _19167, _19218);
         uint _19222 = (_19174 + 2072u) >> 2u;
         uint _19224;
-        InterlockedMax(_91[_19222], (_19182 > _19167) ? _19182 : _19167, _19224);
-        uint _19228 = _91[_19208];
-        uint _19229 = _91[_19211];
-        _91[_19208] = 4294967295u;
-        _91[_19211] = 0u;
+        InterlockedMax(LDS_91(_19222), (_19182 > _19167) ? _19182 : _19167, _19224);
+        uint _19228 = LDS_91(_19208);
+        uint _19229 = LDS_91(_19211);
+        LDS_91(_19208) = 4294967295u;
+        LDS_91(_19211) = 0u;
         uint _19232;
-        InterlockedAdd(_91[_19213], uint((_19187 == 0.0f) ? 0.0f : _19188), _19232);
+        InterlockedAdd(LDS_91(_19213), uint((_19187 == 0.0f) ? 0.0f : _19188), _19232);
         uint _19237;
-        InterlockedAdd(_91[(_19174 + 2056u) >> 2u], uint((_19194 == 0.0f) ? 0.0f : _19195), _19237);
+        InterlockedAdd(LDS_91((_19174 + 2056u) >> 2u), uint((_19194 == 0.0f) ? 0.0f : _19195), _19237);
         uint _19238;
-        InterlockedMin(_91[_19208], (_19203 < _19164) ? _19203 : _19164, _19238);
+        InterlockedMin(LDS_91(_19208), (_19203 < _19164) ? _19203 : _19164, _19238);
         uint _19239;
-        InterlockedMax(_91[_19222], (_19207 > _19164) ? _19207 : _19164, _19239);
-        uint _19240 = _91[_19213];
-        uint _19242 = _91[_19208];
-        uint _19243 = _91[_19211];
+        InterlockedMax(LDS_91(_19222), (_19207 > _19164) ? _19207 : _19164, _19239);
+        uint _19240 = LDS_91(_19213);
+        uint _19242 = LDS_91(_19208);
+        uint _19243 = LDS_91(_19211);
         precise float _19244 = 1.0f / _15487;
         precise float _19254 = _15491 * _19244;
         bool _19262 = _19228 == _19229;
         bool _19264 = _19242 == _19243;
-        float _19265 = float(_91[_19216]);
+        float _19265 = float(LDS_91(_19216));
         float _19267 = WaveActiveMin(asfloat((((-1000.0f) < _15482) || ((-1000.0f) > _15482)) ? asuint(((_15491 == 0.0f) || (_19244 == 0.0f)) ? 0.0f : _19254) : 1176256512u));
         uint4 _19273 = WaveActiveBallot(_19228 != _19229);
         bool _19278 = uint(countbits(_19273.x) != 0u) != 0u;
@@ -5804,7 +5818,7 @@ void comp_main()
             uint _19544 = _19541 ? _19542 : _19166;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_302, _303)] = asfloat(_19544).xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_302, _303)] = asfloat(_19541 ? _19542 : _19165).xxxx;
-            _91[(_19174 + 2080u) >> 2u] = _19544;
+            LDS_91((_19174 + 2080u) >> 2u) = _19544;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_302, _303)] = asfloat(_263).xxxx;
         }
         float _19571 = float(_19166);
@@ -5814,8 +5828,8 @@ void comp_main()
         uint _19588 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
         precise float _19589 = 0.5f + float(_19165);
         uint _19591 = uint(_19589);
-        bool _19595 = 255u < _91[_19578];
-        uint _19596 = 4294967040u + _91[_19578];
+        bool _19595 = 255u < LDS_91(_19578);
+        uint _19596 = 4294967040u + LDS_91(_19578);
         bool _19598 = _984 > _19596;
         bool _19602 = _19595 ? (!_19598) : true;
         if (!_19602)

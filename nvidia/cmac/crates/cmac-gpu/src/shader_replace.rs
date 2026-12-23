@@ -756,6 +756,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if amd_inlined() {
         hash.update(b"amd-inlined-replacements-v1");
     }
+    // (2026-12-23: and the local shadow traces' LDS-trimmed builds taken, an AMD card's default;
+    // likewise only then.)
+    if amd_lds_trim() {
+        hash.update(b"amd-lds-trim-v1");
+    }
     // 2026-12-15: opt-in manifest entries must never skip the ordinary
     // PSO or vice versa. The off path keeps its original identity.
     if crate::rev7::gi() {
@@ -853,6 +858,8 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
     // 2026-12-22. The AMD builds without out-of-line calls, only where they are read (an AMD
     // card, `CMAC_AMD_INLINED` not off): an NVIDIA run's identity stays what it was.
     .chain([AMD_INLINED_DIR, AMD_INLINED_WIDE_DIR].into_iter().filter(|_| amd_inlined()))
+    // 2026-12-23. The LDS-trimmed shadow traces, likewise only where they are read.
+    .chain([AMD_LDS_DIR, AMD_LDS_WIDE_DIR].into_iter().filter(|_| amd_lds_trim()))
     {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -1214,6 +1221,182 @@ fn amd_inlined_installed_builds_load_beside_the_others() {
             assert!(!amd.digest_set && !base.digest_set);
             assert_ne!(amd.bytes, base.bytes, "{h}");
             assert_eq!(amd.bindings, base.bindings, "{h}");
+        }
+    }
+}
+
+/// 2026-12-23. The folder of the AMD builds of the five local shadow traces ([`LOCAL_TRACES`]) with
+/// their dead groupshared dwords left out (`apps/cmac/build.rs`, `CMAC_LDS_TRIM`), and its wide
+/// heap's. Each source declares the console's stack array (640 dwords; 07c93bfb77fecebb 1155) and
+/// touches at most twenty of its dwords, all at known indices (512..531, 1024 and 1154; a test in
+/// `apps/cmac/tests/shader_sources.rs` proves each from the source). AMD's compiler sizes the
+/// group's LDS by the declaration: 4,608 bytes a one-wave group (9,216 for 07c9), so an RX 7900
+/// XTX holds 7 waves a SIMD where the registers allow 12. The trimmed builds keep those dwords
+/// only (2,560 and 5,120 bytes, RGA gfx1100), each at its index less the first: the same values
+/// in other LDS addresses, so the results are bit for bit the same. They are builds of the
+/// layer's atlas layout and take the place of the `shadow-atlas-packed/` builds only.
+const AMD_LDS_DIR: &str = "amd-lds";
+const AMD_LDS_WIDE_DIR: &str = "amd-lds/heap-2097152";
+
+/// Why the LDS-trimmed builds are taken or not ([`amd_lds_trim_resolved`]); the code rides in
+/// event 860's `shader_opt` bits 43-45 (`mudskipper_blackbox::detect::submit_shape`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LdsTrimWhy {
+    /// Not an AMD card: never read, never taken.
+    NotAmd,
+    /// `CMAC_AMD_LDS_TRIM=0` (or `off`).
+    Switch,
+    /// `CMAC_REV9=shadows` takes its own builds of the five, which are not trimmed.
+    Rev9,
+    /// An AMD card's default.
+    Default,
+}
+
+impl LdsTrimWhy {
+    /// The black box's code (0 is "not read").
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            LdsTrimWhy::NotAmd => 1,
+            LdsTrimWhy::Switch => 2,
+            LdsTrimWhy::Rev9 => 3,
+            LdsTrimWhy::Default => 4,
+        }
+    }
+}
+
+static LDS_TRIM: OnceLock<(bool, LdsTrimWhy)> = OnceLock::new();
+
+/// Whether the LDS-trimmed builds ([`AMD_LDS_DIR`]) are taken: on an AMD card unless
+/// `CMAC_AMD_LDS_TRIM=0` (or `off`) or `CMAC_REV9=shadows`; never on another card, where the
+/// switch is not read. Read once (2026-12-23).
+fn amd_lds_trim() -> bool {
+    LDS_TRIM
+        .get_or_init(|| {
+            amd_lds_trim_for(crate::hwinfo::amd_card(), crate::rev9::shadows(), || {
+                cmac_core::switch::on_unless_off("CMAC_AMD_LDS_TRIM")
+            })
+        })
+        .0
+}
+
+/// [`amd_lds_trim`] as resolved and why, for the black box: `None` not read yet.
+pub(crate) fn amd_lds_trim_resolved() -> Option<(bool, LdsTrimWhy)> {
+    LDS_TRIM.get().copied()
+}
+
+/// [`amd_lds_trim`] with the card, `CMAC_REV9=shadows` and the switch given; the switch is read
+/// only on an AMD card.
+fn amd_lds_trim_for(amd: bool, rev9_shadows: bool, switch: impl FnOnce() -> bool) -> (bool, LdsTrimWhy) {
+    if !amd {
+        (false, LdsTrimWhy::NotAmd)
+    } else if !switch() {
+        (false, LdsTrimWhy::Switch)
+    } else if rev9_shadows {
+        (false, LdsTrimWhy::Rev9)
+    } else {
+        (true, LdsTrimWhy::Default)
+    }
+}
+
+/// Whether `trim` may stand for `atlas`: the same bindings and 16-bit types, both validated.
+fn lds_trim_matches(atlas: &File, trim: &File) -> bool {
+    !atlas.digest_set && !trim.digest_set && trim.bindings == atlas.bindings && trim.native_16bit == atlas.native_16bit
+}
+
+/// On an AMD card ([`amd_lds_trim`]): each of [`LOCAL_TRACES`] whose `shadow-atlas-packed/` build
+/// has its LDS-trimmed build in [`AMD_LDS_DIR`] (and, where it has a wide heap's, one in
+/// [`AMD_LDS_WIDE_DIR`]), with the same bindings, takes that in its place. The console's layout
+/// (`CMAC_SHADOW_ATLAS=console`) keeps the program's own file, untouched. Said once in the log and
+/// as the black box's meta `shader.amd_lds_trim` (2026-12-23).
+fn take_amd_lds_trim(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    if !amd_lds_trim() {
+        if let Some((_, why)) = amd_lds_trim_resolved().filter(|(_, why)| *why != LdsTrimWhy::NotAmd) {
+            tracing::info!(?why, "shader replacements: the LDS-trimmed shadow traces (amd-lds) are not used on this AMD card");
+            mudskipper_blackbox::set_meta("shader.amd_lds_trim", &format!("off ({why:?})"));
+        }
+        return;
+    }
+    let mut taken = Vec::new();
+    for ((hash, stage), file) in files.iter_mut() {
+        if *stage != "compute" || !LOCAL_TRACES.contains(&hash.as_str()) {
+            continue;
+        }
+        let Some(atlas) = file.atlas.as_deref_mut() else {
+            continue;
+        };
+        let Some(fname) = file.path.file_name().map(ToOwned::to_owned) else {
+            continue;
+        };
+        let Some(mut trim) = load_variant(&dir.join(AMD_LDS_DIR).join(&fname), atlas, "AMD LDS-trimmed", refused)
+            .filter(|trim| lds_trim_matches(atlas, trim))
+        else {
+            continue;
+        };
+        if let Some(wide) = atlas.wide.as_deref() {
+            let Some(trim_wide) =
+                load_variant(&dir.join(AMD_LDS_WIDE_DIR).join(&fname), wide, "AMD LDS-trimmed wide", refused)
+                    .filter(|trim| lds_trim_matches(wide, trim))
+            else {
+                continue;
+            };
+            trim.wide = Some(Box::new(trim_wide));
+        }
+        *atlas = trim;
+        taken.push(hash.clone());
+    }
+    taken.sort();
+    tracing::info!(
+        used = taken.len(),
+        programs = ?taken,
+        "shader replacements: the local shadow traces' LDS-trimmed builds (amd-lds, bit-exact) are used on this AMD card \
+         (CMAC_AMD_LDS_TRIM=0 for the shadow-atlas-packed builds)"
+    );
+    mudskipper_blackbox::set_meta("shader.amd_lds_trim", &format!("used={} ({})", taken.len(), taken.join(",")));
+}
+
+// 2026-12-23. The trimmed builds: on an AMD card by default, the switch read there only; never on
+// another card; the five are the local traces, each source with its trimmed form.
+#[cfg(test)]
+#[test]
+fn amd_lds_trim_is_taken_on_amd_only_and_names_the_five_local_traces() {
+    assert_eq!(amd_lds_trim_for(false, false, || panic!("not read off AMD")), (false, LdsTrimWhy::NotAmd));
+    assert_eq!(amd_lds_trim_for(false, true, || panic!("not read off AMD")), (false, LdsTrimWhy::NotAmd));
+    // (So off AMD [`identity`] and [`folder_identity`], which add the trim only behind
+    // `amd_lds_trim()`, are what they were: an NVIDIA run's warm manifest does not move.)
+    assert_eq!(amd_lds_trim_for(true, false, || true), (true, LdsTrimWhy::Default));
+    assert_eq!(amd_lds_trim_for(true, false, || false), (false, LdsTrimWhy::Switch));
+    assert_eq!(amd_lds_trim_for(true, true, || true), (false, LdsTrimWhy::Rev9));
+    let codes: Vec<u8> =
+        [LdsTrimWhy::NotAmd, LdsTrimWhy::Switch, LdsTrimWhy::Rev9, LdsTrimWhy::Default].map(LdsTrimWhy::code).into();
+    assert_eq!(codes, [1, 2, 3, 4]);
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    for h in LOCAL_TRACES {
+        assert!(ATLAS.contains(&h));
+        let text = std::fs::read_to_string(sources.join(format!("{h}.compute.hlsl"))).unwrap();
+        assert!(text.contains("#ifdef CMAC_LDS_TRIM"), "{h}");
+        assert!(text.contains("#if defined(CMAC_LDS_TRIM) && !defined(CMAC_SHADOW_ATLAS_PACKED)"), "{h}");
+    }
+}
+
+// 2026-12-23. The build's trimmed builds, both heaps, load beside the packed ones: the same
+// bindings, other bytes.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the app build's compiled replacements"]
+fn amd_lds_trimmed_builds_load_beside_the_packed_ones() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    for h in LOCAL_TRACES {
+        let name = format!("{h}.compute.dxil");
+        for (packed, trim) in [
+            (root.join(ATLAS_DIR), root.join(AMD_LDS_DIR)),
+            (root.join(ATLAS_DIR).join("heap-2097152"), root.join(AMD_LDS_WIDE_DIR)),
+        ] {
+            let (_, base) = load(&packed.join(&name)).unwrap();
+            let mut refused = 0;
+            let t = load_variant(&trim.join(&name), &base, "AMD LDS-trimmed", &mut refused).expect("trimmed build");
+            assert_eq!(refused, 0);
+            assert!(lds_trim_matches(&base, &t), "{h}");
+            assert_ne!(t.bytes, base.bytes, "{h}");
         }
     }
 }
@@ -1806,6 +1989,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     attach_wide_tiles(dir, &mut files, &mut refused);
     // 2026-12-22. On an AMD card, the builds without out-of-line calls ([`AMD_INLINED_DIR`]).
     take_amd_inlined(dir, &mut files, &mut refused);
+    // 2026-12-23. On an AMD card, the local shadow traces' LDS-trimmed builds ([`AMD_LDS_DIR`]).
+    take_amd_lds_trim(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),

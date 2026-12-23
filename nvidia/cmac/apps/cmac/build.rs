@@ -709,6 +709,7 @@ fn replacements() {
         // the ordinary packed set nor the console layout changes.
         let shadow_trial = atlas.is_some() && uses_layout && source.contains("#include \"trace_shadow_rays.hlsli\"");
         let shadow_dir = out.join("rev9-shadows");
+        let lds_trim = shader_sources::AMD_LDS_TRIM.iter().any(|(n, ..)| *n == name);
         let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
@@ -729,6 +730,16 @@ fn replacements() {
         .chain(zero.map(|define| (zero_dir.clone(), uses_layout.then_some(1_000_000), "-O3", Some(define))))
         .chain(zero.filter(|_| uses_layout).map(|define| {
             (zero_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some(define))
+        }))
+        // 2026-12-23. The five local shadow traces once more with their dead groupshared dwords
+        // left out (`CMAC_LDS_TRIM`, which implies the layer's atlas layout), into `amd-lds/` and
+        // its `heap-2097152/`: only an AMD card reads them (`cmac-gpu` `shader_replace`,
+        // `CMAC_AMD_LDS_TRIM`), so every other output stays byte for byte what it was.
+        .chain(lds_trim.then(|| {
+            (out.join(shader_sources::AMD_LDS_DIR), uses_layout.then_some(1_000_000), "-O3", Some(shader_sources::LDS_TRIM_DEFINE))
+        }))
+        .chain((lds_trim && uses_layout).then(|| {
+            (out.join(shader_sources::AMD_LDS_DIR).join("heap-2097152"), Some(2_097_152), "-O3", Some(shader_sources::LDS_TRIM_DEFINE))
         }))
         .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
         .chain(shadow_trial.then(|| {
