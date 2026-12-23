@@ -5408,6 +5408,14 @@ pub fn set_host_amd_pre_rdna4(on: bool) {
     HOST_AMD_PRE_RDNA4.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+// cmac-key:new-work-begin tune
+/// 2026-12-23 (the learning plan's B1). Whether [`set_host_amd_pre_rdna4`] said so: the tuning
+/// refuses the widened split joins without it (`emit::tune`).
+pub(super) fn host_amd_pre_rdna4() -> bool {
+    HOST_AMD_PRE_RDNA4.load(std::sync::atomic::Ordering::Relaxed)
+}
+// cmac-key:new-work-end
+
 // cmac-key:sibling-end
 /// What `CMAC_AMD_SPLIT_JOINS` asks for: `1` on, `0` off, anything else the host's default.
 pub(super) fn amd_split_joins_asked(value: Option<&str>) -> Option<bool> {
@@ -6326,6 +6334,19 @@ impl<'a> Lower<'a> {
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
             }
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin tune
+            // (2026-12-23, the learning plan's B1: a tuned program's group-memory floor, after the
+            // wave decision so a program without group memory keeps its declaration, and after
+            // every slot the lowering hands out, so no address moves; `emit::tune`.)
+            if let Some(floor) = super::tune::current().and_then(|k| k.lds_floor_dwords) {
+                let uses = insts().any(|i| i.name().starts_with("ds_"));
+                let own = super::by_hash::current_lowering().own_barriers.is_some();
+                let shrunk = super::by_hash::full_res::lds_bytes(&x.native.code, cs.lds_bytes()) != cs.lds_bytes();
+                s.lds_dwords = super::tune::lds_floor(s.lds_dwords, floor, uses, own, shrunk);
+            }
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
         }
         let mut no_barrier = HashSet::new();
         let mut mesh_alloc = None;
@@ -7424,6 +7445,17 @@ impl<'a> Lower<'a> {
         let user_rows = self.user_data.map_or_else(Vec::new, |h| self.s.m.cbuffer_rows(h));
         #[cfg(all(test, windows))]
         let blocks_and_phis = self.s.m.blocks_and_phis();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-23, the learning plan's B1: a tuned program's declared wave, set after every
+        // lowering decision and after `wave_size` above was taken, so the forms are tried as for
+        // the stock program and only the DXIL's `WaveSize` differs; `emit::tune`.)
+        if let Some(w) = super::tune::current().and_then(|k| k.declared_wave) {
+            let compute = matches!(self.x.native.io, StageIo::Cs(_)) && self.s.mesh.is_none() && !self.s.pixel;
+            self.s.wave_size = super::tune::declared_wave(w, compute, self.s.threads, self.s.wave_size, self.s.coherent_views);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let dxil = {
             let _zone = cmac_tracy::zone!("shader: write DXIL");
             // 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 (GPL-3.0-or-later).
@@ -14204,6 +14236,23 @@ impl<'a> Lower<'a> {
             // other paths that do not widen (`CMAC_AMD_SPLIT_JOINS`).
             && !amd_split_joins_enabled()
             && whole.is_some();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-23, the learning plan's B1: a tuned program's own split-joins choice in place
+        // of the host's: the test above without its host term; `emit::tune::split_joins`.)
+        let widenable = match super::tune::current().and_then(|k| k.split_joins) {
+            Some(choice) => {
+                let shape = matches!(self.x.native.io, StageIo::Cs(cs) if cs.threads.iter().product::<u32>() <= wave)
+                    && !(self.x.native.wave64 && host_uses_wave32())
+                    && !LANE_PAIRS.get()
+                    && !LOCAL_WAVES.get()
+                    && whole.is_some();
+                super::tune::split_joins(choice, shape, widenable)
+            }
+            None => widenable,
+        };
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if !widenable || SPLIT_JOINS.get() {
             return Ok(true);
         }
