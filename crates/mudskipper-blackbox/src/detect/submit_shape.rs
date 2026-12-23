@@ -65,8 +65,14 @@ pub const OPT_SHIFT_CONST_LEARN_WHY: u32 = 50;
 pub const OPT_BIT_NVIDIA_NEW_WORK: u32 = 53;
 /// Bits 54-55: the tune mode ([`tune_mode`]).
 pub const OPT_SHIFT_TUNE_MODE: u32 = 54;
-/// Bits 56-60: reserved for the learning plan (61-63 left free).
-pub const OPT_RESERVED_LEARNING: u64 = 0b1_1111 << 56;
+/// Bits 56-59: reserved for the learning plan (the pixel tuning, plan §5b).
+pub const OPT_RESERVED_LEARNING: u64 = 0b1111 << 56;
+/// Bit 60: the launcher's "Adaptive Engine" off (`CMAC_ADAPTIVE=0`): every part off; their why
+/// fields then read 2 ("switch"), which this bit makes code 8 ([`learn_why`]).
+pub const OPT_BIT_ADAPTIVE_OFF: u32 = 60;
+/// Bit 61: `CMAC_ADAPTIVE=1` given: a why 4 on another card than AMD's is the toggle, not
+/// `CMAC_NVIDIA_NEW_WORK` (62-63 left free).
+pub const OPT_BIT_ADAPTIVE_ON: u32 = 61;
 /// A `why` field's width (3 bits) as a mask.
 pub const WHY_MASK: u64 = 0b111;
 
@@ -89,6 +95,7 @@ pub fn learn_why(code: u64) -> &'static str {
         5 => "off after crashes",
         6 => "needs what is missing (an unknown game build, or learned constants without tuning's machinery)",
         7 => "awaiting its gate",
+        8 => "Adaptive Engine off",
         _ => "not read",
     }
 }
@@ -114,7 +121,13 @@ fn learning_states(opt: u64) -> Vec<String> {
         let why = opt >> shift & WHY_MASK;
         if why != 0 {
             let on = if opt >> bit & 1 != 0 { "on" } else { "off" };
-            let mut line = format!("{name} {on} ({})", learn_why(why));
+            // (The 3-bit field's 2 with bit 60 is code 8; a 4 with bit 61 is the toggle.)
+            let words = match why {
+                2 if opt >> OPT_BIT_ADAPTIVE_OFF & 1 != 0 => learn_why(8),
+                4 if opt >> OPT_BIT_ADAPTIVE_ON & 1 != 0 => "Adaptive Engine on, as CMAC_NVIDIA_NEW_WORK",
+                w => learn_why(w),
+            };
+            let mut line = format!("{name} {on} ({words})");
             if bit == OPT_BIT_TUNE {
                 let mode = opt >> OPT_SHIFT_TUNE_MODE & 0b11;
                 if mode != 0 {
@@ -126,6 +139,11 @@ fn learning_states(opt: u64) -> Vec<String> {
     }
     if opt >> OPT_BIT_NVIDIA_NEW_WORK & 1 != 0 {
         out.push("CMAC_NVIDIA_NEW_WORK on".to_owned());
+    }
+    if opt >> OPT_BIT_ADAPTIVE_OFF & 1 != 0 {
+        out.push("CMAC_ADAPTIVE off (Adaptive Engine off)".to_owned());
+    } else if opt >> OPT_BIT_ADAPTIVE_ON & 1 != 0 {
+        out.push("CMAC_ADAPTIVE on (Adaptive Engine on)".to_owned());
     }
     out
 }
@@ -498,8 +516,10 @@ mod tests {
             ("NVIDIA new work", field(OPT_BIT_NVIDIA_NEW_WORK, 1)),
             ("tune mode", field(OPT_SHIFT_TUNE_MODE, 2)),
             ("reserved for the learning plan", OPT_RESERVED_LEARNING),
+            ("Adaptive Engine off", field(OPT_BIT_ADAPTIVE_OFF, 1)),
+            ("Adaptive Engine on", field(OPT_BIT_ADAPTIVE_ON, 1)),
         ]);
-        assert_eq!(opt, (1 << 61) - 1, "bits 0-60 named, 61-63 free");
+        assert_eq!(opt, (1 << 62) - 1, "bits 0-61 named, 62-63 free");
         let live = disjoint(&[
             ("ports", field(0, PORTS.len() as u32)),
             ("host RT", field(BIT_RT_HOST, 1)),
@@ -548,6 +568,24 @@ mod tests {
         // `CMAC_NVIDIA_NEW_WORK=1`: said.
         let e = [ev(1, EventKind::SubmitShape, 0, [0, ALL, nv | 1 << OPT_BIT_NVIDIA_NEW_WORK, 0])];
         assert!(submit_suspects(&view(&e))[0].what.contains("CMAC_NVIDIA_NEW_WORK on"));
+    }
+
+    /// Review waves 0-2 (shape.rs:137, new_work.rs:246): the toggle's bits 60 and 61 are read.
+    #[test]
+    fn the_adaptive_engine_bits_are_read() {
+        let nv = 1 << OPT_SHIFT_TUNE_WHY | 1 << OPT_SHIFT_LDS_AUTO_TRIM_WHY | 1 << OPT_SHIFT_CONST_LEARN_WHY;
+        let off = 2 << OPT_SHIFT_TUNE_WHY | 2 << OPT_SHIFT_LDS_AUTO_TRIM_WHY | 2 << OPT_SHIFT_CONST_LEARN_WHY | 1 << OPT_BIT_ADAPTIVE_OFF;
+        let what = &submit_suspects(&view(&[ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, off, 0])]))[0].what;
+        assert!(what.contains("CMAC_TUNE off (Adaptive Engine off)"), "{what}");
+        assert!(what.contains("CMAC_ADAPTIVE off"), "{what}");
+        assert_eq!(learn_why(8), "Adaptive Engine off");
+        let on = 1 << OPT_BIT_TUNE | 4 << OPT_SHIFT_TUNE_WHY | 1 << OPT_BIT_ADAPTIVE_ON;
+        let what = &submit_suspects(&view(&[ev(1, EventKind::SubmitShape, 0, [0, ALL, on, 0])]))[0].what;
+        assert!(what.contains("CMAC_TUNE on (Adaptive Engine on, as CMAC_NVIDIA_NEW_WORK)"), "{what}");
+        assert!(!what.contains("CMAC_NVIDIA_NEW_WORK on"), "{what}");
+        // Neither bit: as before.
+        let what = &submit_suspects(&view(&[ev(1, EventKind::SubmitShape, 0, [0, ALL, nv, 0])]))[0].what;
+        assert!(!what.contains("CMAC_ADAPTIVE"), "{what}");
     }
 
     #[test]

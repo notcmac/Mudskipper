@@ -64,6 +64,8 @@ pub(crate) struct Shape {
     /// (`crate::shader_replace::LdsTrimWhy::code`; 0 not read). 2026-12-23.
     pub(crate) lds_trim: bool,
     pub(crate) lds_trim_why: u8,
+    /// The learning parts' `shader_opt` bits (41-55, 60-61: `crate::new_work::shader_opt_bits`).
+    pub(crate) learning_opt: u64,
 }
 
 impl Shape {
@@ -97,7 +99,11 @@ impl Shape {
         );
         let (lds_trim, lds_trim_why) =
             crate::shader_replace::amd_lds_trim_resolved().map_or((false, 0), |(on, why)| (on, why.code()));
-        shape.with_split_joins(split_joins, why.code()).with_lds_trim(lds_trim, lds_trim_why)
+        shape.with_split_joins(split_joins, why.code()).with_lds_trim(lds_trim, lds_trim_why).with_learning(
+            crate::new_work::shader_opt_bits(),
+            u64::from(crate::new_work::live_bits()),
+            u64::from(crate::new_work::known_bits()),
+        )
     }
 
     /// This shape with split joins and their reason code. Pure.
@@ -108,6 +114,14 @@ impl Shape {
     /// This shape with the LDS-trimmed builds' state and their reason code. Pure.
     pub(crate) fn with_lds_trim(self, on: bool, why: u8) -> Shape {
         Shape { lds_trim: on, lds_trim_why: why, ..self }
+    }
+
+    /// This shape with the learning parts' bits (`crate::new_work`): `opt` into `shader_opt`'s
+    /// bits 41-55 and 60-61, `live`/`known` into bits 12-15. Others' bits are masked out. Pure.
+    pub(crate) fn with_learning(self, opt: u64, live: u64, known: u64) -> Shape {
+        const OPT: u64 = ((1 << 56) - (1 << 41)) | (0b11 << 60);
+        const LIB: u64 = 0b1111 << 12;
+        Shape { learning_opt: opt & OPT, live: self.live & !LIB | live & LIB, known: self.known & !LIB | known & LIB, ..self }
     }
 
     /// The shape of these states (`replace`: `None` not read). Pure.
@@ -130,7 +144,7 @@ impl Shape {
             live |= u64::from(on) << ss::BIT_AMD_RT_REPLACE;
             known |= 1 << ss::BIT_AMD_RT_REPLACE;
         }
-        Shape { live, known, shader_opt, shader_opt_set, send_mode, relay, amd, split_joins: false, split_joins_why: 0, lds_trim: false, lds_trim_why: 0 }
+        Shape { live, known, shader_opt, shader_opt_set, send_mode, relay, amd, split_joins: false, split_joins_why: 0, lds_trim: false, lds_trim_why: 0, learning_opt: 0 }
     }
 
     /// Event 860's `aux` and fields. Pure.
@@ -141,7 +155,8 @@ impl Shape {
             | (u64::from(self.split_joins) << ss::OPT_BIT_SPLIT_JOINS)
             | (u64::from(self.split_joins_why & 0b111) << ss::OPT_SHIFT_SPLIT_JOINS_WHY)
             | (u64::from(self.lds_trim) << ss::OPT_BIT_AMD_LDS_TRIM)
-            | (u64::from(self.lds_trim_why & 0b111) << ss::OPT_SHIFT_AMD_LDS_TRIM_WHY);
+            | (u64::from(self.lds_trim_why & 0b111) << ss::OPT_SHIFT_AMD_LDS_TRIM_WHY)
+            | self.learning_opt;
         (aux, [self.live, self.known, opt, pack_u32x2(u64::from(self.send_mode), u64::from(self.relay))])
     }
 
@@ -337,6 +352,25 @@ mod tests {
         assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "off (CMAC_REV9=shadows)".to_owned())));
         let s = s.with_lds_trim(false, W::NotAmd.code());
         assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "off (not AMD)".to_owned())));
+    }
+
+    /// Review waves 0-2 (shape.rs:137): the learning parts' bits reach event 860, beside the
+    /// others' and without touching them.
+    #[test]
+    fn the_shape_carries_the_learning_parts() {
+        let s = Shape::from_states([true; 10], true, Some(true), 0x7f, true, 2, 0, true).with_split_joins(true, 3).with_lds_trim(true, 4);
+        let (_, before) = s.event(false);
+        let opt = 1 << ss::OPT_BIT_TUNE | 2 << ss::OPT_SHIFT_TUNE_WHY | 1 << 60 | 1 << 61;
+        let s = s.with_learning(opt | 0xf << 56 | 0xffff_ffff, 1 << ss::BIT_LIBRARY | 1 << 3, 0b1011 << ss::BIT_LIBRARY | 1 << 3);
+        let (_, p) = s.event(false);
+        assert_eq!(p[2], before[2] | opt, "41-55 and 60-61 only: the pixel tuning's 56-59 and the passes untouched");
+        assert_eq!(p[0], before[0] | 1 << ss::BIT_LIBRARY);
+        assert_eq!(p[1], before[1] | 0b1011 << ss::BIT_LIBRARY);
+        // Nothing resolved (all 0): the event as before.
+        assert_eq!(s.with_learning(0, 0, 0).event(false).1, before);
+        // The toggle's bits are the reader's.
+        assert_eq!(crate::new_work::SHADER_OPT_ADAPTIVE_OFF, ss::OPT_BIT_ADAPTIVE_OFF);
+        assert_eq!(crate::new_work::SHADER_OPT_ADAPTIVE_ON, ss::OPT_BIT_ADAPTIVE_ON);
     }
 
     #[test]
