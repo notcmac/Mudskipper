@@ -31,6 +31,31 @@
 //! finds a candidate). `replacement` is not the translator's: `cmac-gpu`'s `tune::VariantId`
 //! carries it beside this word. Their bits are reserved ([`AmdKnobs::from_word`] refuses them).
 //!
+//! **The per-program pass word** (wave 3, options-list P1 `opt-mask-scope`; [`PassKnobs`]): inside
+//! a tuned scope `emit::shader_opt()` gives that program's own pass word
+//! ([`passes_in_scope`]), so every reader of it follows: the module passes (`shader.rs`), the
+//! lowering's readers (`lower.rs` `native_ops`, UNIFORM_FIRST, IDIOMS' whole-quad mark,
+//! INLINE_TABLE_WORDS, FIRST), and `resource::track`'s SAMPLER_WATERFALL, which runs before the
+//! program's hash is entered (so the scope also answers where no hash is entered yet). The word
+//! is the process word with the vector's passes turned on, DEAD forced on (GUARDS, DIAMONDS,
+//! IDIOMS and NARROW do nothing without it) and the inexact FAST_FP / FAST_MUL_LEGACY /
+//! COLOR_MAD taken out (a process word that names one refuses every pass knob). The pass knobs
+//! only add passes: AMD's default word (`0x7f`) runs none of them.
+//!
+//! | Knob | Values | Passes | Exact? |
+//! |---|---|---|---|
+//! | `wave_uniform` | on | WAVE_UNIFORM (compute only) | B3 required |
+//! | `hoist` | all / budget 4 / budget 16 | HOIST, the budget in `opt.rs` | B3 required |
+//! | `place` | one dword / four lanes | PLACE (+ FOUR_LANE) | B3 required |
+//! | `dom_loads` | on | DOM_LOADS | B3 required |
+//! | `raw_width` | join / join + narrow / narrow | WIDE + RAW_READS, NARROW | B3 required |
+//! | `sampler_waterfall_drop` | on | SAMPLER_WATERFALL (compute only) | B3 required |
+//! | `interval_scan` | on | SCAN (compute only) | B3 required |
+//!
+//! None is exact by construction: each pass has its own argument, but a set of "exact" passes
+//! (0x500E08FF) still changed results on an AMD card, and every mask gives the driver a DXIL shape
+//! it never compiled, so every vector needs its own check (attack-2 §0.2).
+//!
 //! Safety: the widened split-joins form is refused on RDNA 4 and on AMD cards of no known family
 //! (AMD's compiler crashes making it there, `lower.rs` `amd_split_joins_for`); a tuned
 //! translation is refused before the shader cache's key has read the parts (`build()` first,
@@ -57,8 +82,203 @@ const TUNE_TAG: u64 = 0x414d_4454_554e_0001;
 pub const MAX_LDS_FLOOR_DWORDS: u16 = 8192;
 
 /// The bits of [`AmdKnobs::word`] that carry no knob of B1 (yet): 2 `wave32_forms` (put off),
-/// 5 `lds_meet_all` (dropped), 20-31 for later knobs (the pixel ones of §5b).
-pub const RESERVED_BITS: u32 = 1 << 2 | 1 << 5 | 0xfff0_0000;
+/// 29-31 for the pixel knobs of design-px §2 (`opt_set`'s index, `inline_form`). Bit 5 (was
+/// `lds_meet_all`, dropped) and 20-28 carry the pass knobs since wave 3 ([`PassKnobs`]).
+pub const RESERVED_BITS: u32 = 1 << 2 | 0xe000_0000;
+
+/// The process pass bits a tuned word never has: not exact (`emit::FAST_FP`,
+/// `emit::FAST_MUL_LEGACY`, `emit::COLOR_MAD`).
+const NOT_EXACT: u32 = super::FAST_FP | super::FAST_MUL_LEGACY | super::COLOR_MAD;
+
+/// The hoist knob: HOIST, with or without a budget of moved instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hoist {
+    /// Every loop-invariant instruction the pass may move.
+    All,
+    /// At most 4 loop-invariant instructions moved in the program (R6's register budget).
+    Budget4,
+    /// At most 16.
+    Budget16,
+}
+
+impl Hoist {
+    /// The most instructions `hoist_loop_invariant` moves in one program (`None`: no limit).
+    pub const fn budget(self) -> Option<u32> {
+        match self {
+            Hoist::All => None,
+            Hoist::Budget4 => Some(4),
+            Hoist::Budget16 => Some(16),
+        }
+    }
+}
+
+/// The place-descriptors knob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// PLACE without FOUR_LANE: one-dword table reads move.
+    OneDword,
+    /// PLACE and FOUR_LANE: table reads of up to four dwords move too.
+    FourLane,
+}
+
+/// The raw-load-width knob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RawWidth {
+    /// WIDE and RAW_READS, without NARROW.
+    Join,
+    /// WIDE, RAW_READS and NARROW.
+    JoinNarrow,
+    /// NARROW without WIDE and RAW_READS.
+    Narrow,
+}
+
+/// The pass knobs of one program: translator passes turned on for it alone
+/// ([`passes_in_scope`]). Every field off = the process word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PassKnobs {
+    pub wave_uniform: bool,
+    pub hoist: Option<Hoist>,
+    pub place: Option<Place>,
+    pub dom_loads: bool,
+    pub raw_width: Option<RawWidth>,
+    pub sampler_waterfall_drop: bool,
+    pub interval_scan: bool,
+}
+
+impl PassKnobs {
+    /// No pass knob (the default, for constants).
+    pub const NONE: PassKnobs = PassKnobs {
+        wave_uniform: false,
+        hoist: None,
+        place: None,
+        dom_loads: false,
+        raw_width: None,
+        sampler_waterfall_drop: false,
+        interval_scan: false,
+    };
+
+    pub fn is_empty(&self) -> bool {
+        *self == PassKnobs::default()
+    }
+
+    /// Their bits of [`AmdKnobs::word`]: 5 interval scan, 20-21 hoist (1 all, 2 budget 4, 3
+    /// budget 16), 22-23 place (1 one dword, 2 four lanes; 3 reserved), 24 dom loads, 25-26 raw
+    /// width (1 join, 2 join + narrow, 3 narrow), 27 wave uniform, 28 sampler waterfall drop.
+    pub fn word(&self) -> u32 {
+        let hoist = match self.hoist {
+            None => 0,
+            Some(Hoist::All) => 1,
+            Some(Hoist::Budget4) => 2,
+            Some(Hoist::Budget16) => 3,
+        };
+        let place = match self.place {
+            None => 0,
+            Some(Place::OneDword) => 1,
+            Some(Place::FourLane) => 2,
+        };
+        let raw = match self.raw_width {
+            None => 0,
+            Some(RawWidth::Join) => 1,
+            Some(RawWidth::JoinNarrow) => 2,
+            Some(RawWidth::Narrow) => 3,
+        };
+        u32::from(self.interval_scan) << 5
+            | hoist << 20
+            | place << 22
+            | u32::from(self.dom_loads) << 24
+            | raw << 25
+            | u32::from(self.wave_uniform) << 27
+            | u32::from(self.sampler_waterfall_drop) << 28
+    }
+
+    fn from_word(word: u32) -> Result<PassKnobs, Refusal> {
+        let hoist = match word >> 20 & 3 {
+            0 => None,
+            1 => Some(Hoist::All),
+            2 => Some(Hoist::Budget4),
+            _ => Some(Hoist::Budget16),
+        };
+        let place = match word >> 22 & 3 {
+            0 => None,
+            1 => Some(Place::OneDword),
+            2 => Some(Place::FourLane),
+            _ => return Err(Refusal::Reserved),
+        };
+        let raw_width = match word >> 25 & 3 {
+            0 => None,
+            1 => Some(RawWidth::Join),
+            2 => Some(RawWidth::JoinNarrow),
+            _ => Some(RawWidth::Narrow),
+        };
+        Ok(PassKnobs {
+            wave_uniform: word >> 27 & 1 != 0,
+            hoist,
+            place,
+            dom_loads: word >> 24 & 1 != 0,
+            raw_width,
+            sampler_waterfall_drop: word >> 28 & 1 != 0,
+            interval_scan: word >> 5 & 1 != 0,
+        })
+    }
+
+    /// The pass word of a program tuned with these knobs where the process word is `base`: the
+    /// knobs' passes on, DEAD on, the inexact bits off.
+    pub fn apply(&self, base: u32) -> u32 {
+        use super::bitcode::opt::{DEAD, DOM_LOADS, FOUR_LANE, HOIST, NARROW, PLACE, RAW_READS, SCAN, WAVE_UNIFORM, WIDE};
+        let mut w = base;
+        if self.wave_uniform {
+            w |= WAVE_UNIFORM;
+        }
+        if self.hoist.is_some() {
+            w |= HOIST;
+        }
+        match self.place {
+            Some(Place::OneDword) => w = (w | PLACE) & !FOUR_LANE,
+            Some(Place::FourLane) => w |= PLACE | FOUR_LANE,
+            None => {}
+        }
+        if self.dom_loads {
+            w |= DOM_LOADS;
+        }
+        match self.raw_width {
+            Some(RawWidth::Join) => w = (w | WIDE | RAW_READS) & !NARROW,
+            Some(RawWidth::JoinNarrow) => w |= WIDE | RAW_READS | NARROW,
+            Some(RawWidth::Narrow) => w = (w | NARROW) & !(WIDE | RAW_READS),
+            None => {}
+        }
+        if self.sampler_waterfall_drop {
+            w |= super::SAMPLER_WATERFALL;
+        }
+        if self.interval_scan {
+            w |= SCAN;
+        }
+        (w | DEAD) & !NOT_EXACT
+    }
+
+    /// The vector of `knob` alone (an empty one for a knob that is not a pass knob or not set).
+    fn only(&self, knob: Knob) -> PassKnobs {
+        let mut p = PassKnobs::default();
+        match knob {
+            Knob::WaveUniform => p.wave_uniform = self.wave_uniform,
+            Knob::HoistInvariant => p.hoist = self.hoist,
+            Knob::PlaceDescriptors => p.place = self.place,
+            Knob::DomLoads => p.dom_loads = self.dom_loads,
+            Knob::RawLoadWidth => p.raw_width = self.raw_width,
+            Knob::SamplerWaterfallDrop => p.sampler_waterfall_drop = self.sampler_waterfall_drop,
+            Knob::IntervalScan => p.interval_scan = self.interval_scan,
+            Knob::DeclaredWave | Knob::SplitJoins | Knob::LdsFloor => {}
+        }
+        p
+    }
+
+    /// Whether `knob` (set here) changes the pass word `base`, or (the hoist budget) what a pass
+    /// does.
+    fn changes(&self, knob: Knob, base: u32) -> bool {
+        let only = self.only(knob);
+        let budget = knob == Knob::HoistInvariant && self.hoist.is_some_and(|h| h.budget().is_some());
+        budget || (only.apply(base) ^ base) & knob.pass_bits() != 0
+    }
+}
 
 /// The wave size a compute program that declares none is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +313,8 @@ pub struct AmdKnobs {
     pub split_joins: Option<SplitJoins>,
     /// The group memory a compute program declares at least, in dwords (1..=8192).
     pub lds_floor_dwords: Option<u16>,
+    /// The program's own translator passes (wave 3).
+    pub passes: PassKnobs,
 }
 
 impl AmdKnobs {
@@ -103,8 +325,8 @@ impl AmdKnobs {
 
     /// The 32-bit knob word (`cmac-gpu`'s `VariantId::knobs`, the black box's 875 `knobs`):
     /// bits 0-1 the declared wave (0 none, 1 = 32, 2 = 64), 3-4 split joins (0 inherit, 1
-    /// per-lane, 2 widened), 6-19 the group-memory floor in dwords (0 none); [`RESERVED_BITS`]
-    /// zero.
+    /// per-lane, 2 widened), 6-19 the group-memory floor in dwords (0 none), 5 and 20-28 the
+    /// pass knobs ([`PassKnobs::word`]); [`RESERVED_BITS`] zero.
     pub fn word(&self) -> u32 {
         let wave = match self.declared_wave {
             None => 0,
@@ -117,7 +339,7 @@ impl AmdKnobs {
             Some(SplitJoins::Widened) => 2,
         };
         let floor = u32::from(self.lds_floor_dwords.unwrap_or(0).min(MAX_LDS_FLOOR_DWORDS));
-        wave | split << 3 | floor << 6
+        wave | split << 3 | floor << 6 | self.passes.word()
     }
 
     /// The vector of a knob word; [`Refusal::Reserved`] for a reserved bit, a value no knob has,
@@ -143,15 +365,24 @@ impl AmdKnobs {
             return Err(Refusal::Reserved);
         }
         let lds_floor_dwords = (floor != 0).then_some(floor as u16);
-        Ok(AmdKnobs { declared_wave, split_joins, lds_floor_dwords })
+        let passes = PassKnobs::from_word(word)?;
+        Ok(AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes })
     }
 
     /// The knobs it sets.
     pub fn knobs(&self) -> impl Iterator<Item = Knob> + '_ {
-        Knob::ALL.into_iter().filter(|k| match k {
+        let p = &self.passes;
+        Knob::ALL.into_iter().filter(move |k| match k {
             Knob::DeclaredWave => self.declared_wave.is_some(),
             Knob::SplitJoins => self.split_joins.is_some(),
             Knob::LdsFloor => self.lds_floor_dwords.is_some(),
+            Knob::WaveUniform => p.wave_uniform,
+            Knob::HoistInvariant => p.hoist.is_some(),
+            Knob::PlaceDescriptors => p.place.is_some(),
+            Knob::DomLoads => p.dom_loads,
+            Knob::RawLoadWidth => p.raw_width.is_some(),
+            Knob::SamplerWaterfallDrop => p.sampler_waterfall_drop,
+            Knob::IntervalScan => p.interval_scan,
         })
     }
 }
@@ -162,17 +393,80 @@ pub enum Knob {
     DeclaredWave,
     SplitJoins,
     LdsFloor,
+    WaveUniform,
+    HoistInvariant,
+    PlaceDescriptors,
+    DomLoads,
+    RawLoadWidth,
+    SamplerWaterfallDrop,
+    IntervalScan,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 3] = [Knob::DeclaredWave, Knob::SplitJoins, Knob::LdsFloor];
+    pub const ALL: [Knob; 10] = [
+        Knob::DeclaredWave,
+        Knob::SplitJoins,
+        Knob::LdsFloor,
+        Knob::WaveUniform,
+        Knob::HoistInvariant,
+        Knob::PlaceDescriptors,
+        Knob::DomLoads,
+        Knob::RawLoadWidth,
+        Knob::SamplerWaterfallDrop,
+        Knob::IntervalScan,
+    ];
+
+    /// The pass knobs ([`PassKnobs`]), in [`TuneOutcome::passes`]' order.
+    pub const PASSES: [Knob; PASS_KNOBS] = [
+        Knob::WaveUniform,
+        Knob::HoistInvariant,
+        Knob::PlaceDescriptors,
+        Knob::DomLoads,
+        Knob::RawLoadWidth,
+        Knob::SamplerWaterfallDrop,
+        Knob::IntervalScan,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
             Knob::DeclaredWave => "declared wave",
             Knob::SplitJoins => "split joins",
             Knob::LdsFloor => "group memory floor",
+            Knob::WaveUniform => "wave-uniform reads",
+            Knob::HoistInvariant => "hoist invariant",
+            Knob::PlaceDescriptors => "place descriptors",
+            Knob::DomLoads => "dominating loads",
+            Knob::RawLoadWidth => "raw load width",
+            Knob::SamplerWaterfallDrop => "sampler waterfall drop",
+            Knob::IntervalScan => "interval scan",
         }
+    }
+
+    /// Its place in [`Knob::PASSES`], for a pass knob.
+    pub fn pass_index(self) -> Option<usize> {
+        Knob::PASSES.iter().position(|k| *k == self)
+    }
+
+    /// The process pass bits it sets or clears (0 for the knobs that are not passes).
+    pub const fn pass_bits(self) -> u32 {
+        use super::bitcode::opt::{DOM_LOADS, FOUR_LANE, HOIST, NARROW, PLACE, RAW_READS, SCAN, WAVE_UNIFORM, WIDE};
+        match self {
+            Knob::DeclaredWave | Knob::SplitJoins | Knob::LdsFloor => 0,
+            Knob::WaveUniform => WAVE_UNIFORM,
+            Knob::HoistInvariant => HOIST,
+            Knob::PlaceDescriptors => PLACE | FOUR_LANE,
+            Knob::DomLoads => DOM_LOADS,
+            Knob::RawLoadWidth => WIDE | RAW_READS | NARROW,
+            Knob::SamplerWaterfallDrop => super::SAMPLER_WATERFALL,
+            Knob::IntervalScan => SCAN,
+        }
+    }
+
+    /// Whether it is offered to compute programs only: the passes that fold or collapse wave
+    /// reads and waterfalls (implicit derivatives in pixel stages; the RDNA 1 pixel hang) and the
+    /// interval scan (a compute loop shape).
+    pub const fn compute_only(self) -> bool {
+        matches!(self, Knob::WaveUniform | Knob::SamplerWaterfallDrop | Knob::IntervalScan)
     }
 
     /// Whether the knob's translation gives the same bits by construction. None of B1's does:
@@ -202,19 +496,56 @@ impl Knob {
                 "exact only if every group-memory access is in bounds: an access past the declaration is undefined in \
                  DXIL, and padding changes what it reads"
             }
+            Knob::WaveUniform => {
+                "drops first-lane reads of values the pass proves alike and collapses waterfalls over them; the proof is \
+                 the pass's own, AMD's compiler never ran it, and every pass set is a DXIL shape it never compiled"
+            }
+            Knob::HoistInvariant => {
+                "moves only pure work whose operands are made outside the loop (exact by its argument), but the moved \
+                 values live across the loop and the set is a DXIL shape AMD's compiler never compiled"
+            }
+            Knob::PlaceDescriptors => {
+                "reads a draw-invariant table word or heap handle once in a common dominator; exact by its argument, \
+                 but AMD's compiler has crashed on moved heap indices (B2) and the shape is new to it"
+            }
+            Knob::DomLoads => {
+                "reuses a raw view read in the blocks it dominates while memory is unchanged; it rests on the region \
+                 analysis and may lengthen live ranges"
+            }
+            Knob::RawLoadWidth => {
+                "joining or cutting raw loads changes what a read near a view's end gives where the view ends inside a \
+                 vector (the check needs such a view); refused for the bounded scalar read programs"
+            }
+            Knob::SamplerWaterfallDrop => {
+                "leaves out a kept sampler's waterfall where its words stay inside the loop; the proof is \
+                 `resource::track`'s, and in a pixel stage it would move implicit derivatives (compute only)"
+            }
+            Knob::IntervalScan => {
+                "a wave's joint scan in place of each lane's loop: exact only while no joint load passes a lane's own \
+                 bound"
+            }
         }
     }
 
-    /// Its kind in the black box's 862/863 (`payload::learning::knob`).
+    /// Its kind in the black box's 862/863 (`payload::learning::knob`). The pass knobs share one
+    /// new kind, 11 "translator pass" (its value index is [`Knob::pass_index`]); the payload's
+    /// `knob::NAMES` gains it with the recorder (wave 4).
     pub const fn kind(self) -> u8 {
         match self {
             Knob::SplitJoins => 1,
             Knob::DeclaredWave => 2,
             // (WAVES_PER_UNIT: "group memory floor / waves a unit")
             Knob::LdsFloor => 5,
+            _ => KIND_PASS,
         }
     }
 }
+
+/// How many pass knobs there are.
+pub const PASS_KNOBS: usize = 7;
+
+/// The black box's knob kind of every pass knob ([`Knob::kind`]).
+pub const KIND_PASS: u8 = 11;
 
 /// What became of one knob (the black box's `payload::learning::APPLIED` order).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -266,10 +597,19 @@ pub enum Refusal {
     NothingApplied,
     /// The translation failed.
     TranslationFailed,
+    /// A pass knob while the process word names an inexact float pass (FAST_FP,
+    /// FAST_MUL_LEGACY, COLOR_MAD).
+    FastFloat,
+    /// The raw load width on a program whose scalar reads keep their bounds
+    /// (`by_hash::BOUNDED_SCALAR_READS`).
+    BoundedScalarReads,
 }
 
+/// How many refusals there are.
+pub const REFUSALS: usize = 18;
+
 impl Refusal {
-    pub const ALL: [Refusal; 16] = [
+    pub const ALL: [Refusal; REFUSALS] = [
         Refusal::PartOff,
         Refusal::NotAmd,
         Refusal::Empty,
@@ -286,6 +626,8 @@ impl Refusal {
         Refusal::NotAbove,
         Refusal::NothingApplied,
         Refusal::TranslationFailed,
+        Refusal::FastFloat,
+        Refusal::BoundedScalarReads,
     ];
 
     /// Its code in event 875's `refusal` lane: 1.. by [`Refusal::ALL`]'s order (0 none).
@@ -311,6 +653,8 @@ impl Refusal {
             Refusal::NotAbove => "the floor is not above the declaration",
             Refusal::NothingApplied => "it changed nothing",
             Refusal::TranslationFailed => "the translation failed",
+            Refusal::FastFloat => "an inexact float pass in the process word",
+            Refusal::BoundedScalarReads => "a program whose scalar reads keep their bounds",
         }
     }
 }
@@ -326,6 +670,12 @@ pub struct TuneOutcome {
     pub lds_after: u32,
     /// The first refusal.
     pub refusal: Option<Refusal>,
+    /// What became of each pass knob, by [`Knob::PASSES`]' order.
+    pub passes: [Applied; PASS_KNOBS],
+    /// The process pass word and the program's own ([`PassKnobs::apply`]); both 0 when no pass
+    /// knob was asked.
+    pub pass_base: u32,
+    pub pass_word: u32,
 }
 
 impl TuneOutcome {
@@ -334,6 +684,7 @@ impl TuneOutcome {
             Knob::DeclaredWave => &mut self.declared_wave,
             Knob::SplitJoins => &mut self.split_joins,
             Knob::LdsFloor => &mut self.lds_floor,
+            _ => &mut self.passes[knob.pass_index().expect("a pass knob")],
         }
     }
 
@@ -343,6 +694,7 @@ impl TuneOutcome {
             Knob::DeclaredWave => self.declared_wave,
             Knob::SplitJoins => self.split_joins,
             Knob::LdsFloor => self.lds_floor,
+            _ => self.passes[knob.pass_index().expect("a pass knob")],
         }
     }
 
@@ -388,6 +740,16 @@ impl TuneNote {
         let refusal = o.refusal.map_or(0, Refusal::code);
         [u16::from(o.declared_wave.code()), 0, u16::from(o.split_joins.code()), refusal]
     }
+
+    /// The pass knobs for the black box (wave 3; event 875 takes them with its recorder, wave 4):
+    /// bit `i` = pass knob `i` ([`Knob::PASSES`]) done, bit `8 + i` refused.
+    pub fn pass_lanes(&self) -> u16 {
+        self.outcome.passes.iter().enumerate().fold(0, |m, (i, a)| match a {
+            Applied::Done => m | 1 << i,
+            Applied::Refused => m | 1 << (8 + i),
+            Applied::NotAsked => m,
+        })
+    }
 }
 
 /// The counts since the process started.
@@ -396,11 +758,11 @@ pub struct TuneCounts {
     /// Tuned translations made.
     pub made: u64,
     /// Not made, by [`Refusal::ALL`]'s order.
-    pub refused: [u64; 16],
+    pub refused: [u64; REFUSALS],
 }
 
 static MADE: AtomicU64 = AtomicU64::new(0);
-static REFUSED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static REFUSED: [AtomicU64; REFUSALS] = [const { AtomicU64::new(0) }; REFUSALS];
 static NOTE: OnceLock<fn(&TuneNote)> = OnceLock::new();
 
 /// The host's note for each tuned translation asked for (once; later calls are ignored).
@@ -445,8 +807,15 @@ thread_local! {
             lds_before: 0,
             lds_after: 0,
             refusal: None,
+            passes: [Applied::NotAsked; PASS_KNOBS],
+            pass_base: 0,
+            pass_word: 0,
         })
     };
+    /// While the process word is read for a scope's own ([`passes_in_scope`]).
+    static IN_BASE: Cell<bool> = const { Cell::new(false) };
+    /// What the hoist budget leaves in the module being optimised (`None`: no budget).
+    static HOIST_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -615,6 +984,98 @@ pub(in crate::emit) fn lds_floor(dwords: u32, floor: u16, uses: bool, own: bool,
     }
 }
 
+// ---- the pass word (`emit::shader_opt`, `resource::track`, `bitcode::opt`) ----
+
+/// The pass knobs in force here: a scope's, with the part on, on an AMD host, while its program
+/// is the one emitted on this thread or none is entered yet (`resource::track` runs before
+/// `emit_forms` enters the hash; a scope translates its one program only).
+fn pass_knobs_here() -> Option<PassKnobs> {
+    let (program, knobs) = SCOPE.get()?;
+    if knobs.passes.is_empty() || IN_BASE.get() {
+        return None;
+    }
+    let h = by_hash::current_hash();
+    (h == 0 || h == program).then_some(knobs.passes).filter(|_| live())
+}
+
+/// The process pass word, as `emit::shader_opt` gives it outside any scope.
+fn base_passes() -> u32 {
+    crate::scope::with_cell(&IN_BASE, true, super::shader_opt)
+}
+
+/// `emit::shader_opt`'s answer inside a tuned scope with pass knobs: the program's own word
+/// ([`PassKnobs::apply`] of the process word). `None` everywhere else, after one thread-local
+/// read, so no other program, host or key sees it.
+pub(in crate::emit) fn passes_in_scope() -> Option<u32> {
+    pass_knobs_here().map(|p| p.apply(base_passes()))
+}
+
+/// `resource::track`'s SAMPLER_WATERFALL (`collapse`, read from the pass word): a scope's
+/// sampler-waterfall drop takes effect in a compute program only; elsewhere the process word's
+/// bit stands.
+pub(crate) fn sampler_waterfall(collapse: bool, compute: bool) -> bool {
+    if compute {
+        return collapse;
+    }
+    match pass_knobs_here() {
+        Some(p) if p.sampler_waterfall_drop => base_passes() & super::SAMPLER_WATERFALL != 0,
+        _ => collapse,
+    }
+}
+
+/// At the start of `Module::optimise`: the hoist budget of the program it cleans (none outside
+/// a scope with one).
+pub(in crate::emit) fn hoist_begin() {
+    HOIST_LEFT.set(pass_knobs_here().and_then(|p| p.hoist).and_then(Hoist::budget));
+}
+
+/// In `hoist_loop_invariant`, before an instruction moves out of its loop: whether the budget
+/// has room for it (always, without a budget). An instruction that stays keeps every one made
+/// from it in the loop too: the pass moves only what has all its operands outside the loop.
+pub(in crate::emit) fn hoist_take() -> bool {
+    match HOIST_LEFT.get() {
+        None => true,
+        Some(0) => false,
+        Some(n) => {
+            HOIST_LEFT.set(Some(n - 1));
+            true
+        }
+    }
+}
+
+/// What becomes of the pass knobs of `knobs` before any translation, where the process word is
+/// `base`, the program's stage is compute (`compute`) and its scalar reads keep their bounds
+/// (`bounded`): the outcome with the words and each pass knob's [`Applied`], and the first
+/// refusal.
+fn pass_outcome(knobs: &PassKnobs, base: u32, compute: bool, bounded: bool) -> TuneOutcome {
+    let mut o = TuneOutcome { pass_base: base, pass_word: knobs.apply(base), ..TuneOutcome::default() };
+    let fast = base & NOT_EXACT != 0;
+    for knob in Knob::PASSES {
+        if knobs.only(knob).is_empty() {
+            continue;
+        }
+        let why = if fast {
+            Some(Refusal::FastFloat)
+        } else if knob.compute_only() && !compute {
+            Some(Refusal::NotCompute)
+        } else if knob == Knob::RawLoadWidth && bounded {
+            Some(Refusal::BoundedScalarReads)
+        } else if !knobs.changes(knob, base) {
+            Some(Refusal::NothingApplied)
+        } else {
+            None
+        };
+        match why {
+            Some(why) => {
+                *o.of(knob) = Applied::Refused;
+                o.refuse(why);
+            }
+            None => *o.of(knob) = Applied::Done,
+        }
+    }
+    o
+}
+
 // ---- the API (`emit::translate_amd_tuned`, `emit::rules_for_amd_tuned`) ----
 
 /// Why a vector cannot be translated at all here, before any translation: `amd` the host,
@@ -657,10 +1118,26 @@ fn tuned_with(container: &[u8], knobs: AmdKnobs, key_read: bool) -> Result<Tuned
     if let Some(why) = refused_before(&knobs, super::new_work_on(super::NEW_WORK_TUNE), amd, key_read, pre_rdna4) {
         return refuse(why, TuneOutcome::default(), None);
     }
-    if let Err(e) = program_of(container) {
-        return refuse(Refusal::TranslationFailed, TuneOutcome::default(), Some(e));
-    }
-    let was = OUTCOME.replace(TuneOutcome::default());
+    let c = match crate::dxbc::Container::parse(container) {
+        Ok(c) => c,
+        Err(e) => return refuse(Refusal::TranslationFailed, TuneOutcome::default(), Some(e)),
+    };
+    // The pass knobs, decided before any translation: the process word, the stage, the program's
+    // own rules (wave 3).
+    let passes = if knobs.passes.is_empty() {
+        TuneOutcome::default()
+    } else {
+        let compute = match super::translated_program(&c) {
+            Ok(native) => native.stage == crate::native::HwStage::Cs,
+            Err(e) => return refuse(Refusal::TranslationFailed, TuneOutcome::default(), Some(e)),
+        };
+        let o = pass_outcome(&knobs.passes, super::shader_opt(), compute, by_hash::lowering(&c).bounded_scalar_reads);
+        if let Some(why) = o.refusal {
+            return refuse(why, o, None);
+        }
+        o
+    };
+    let was = OUTCOME.replace(passes);
     let made = with_scope(program, knobs, || super::translate(container));
     let outcome = OUTCOME.replace(was);
     let shader = match made {
@@ -672,6 +1149,11 @@ fn tuned_with(container: &[u8], knobs: AmdKnobs, key_read: bool) -> Result<Tuned
     }
     // A knob asked for that no form of the program reached, or reached without a change.
     if knobs.knobs().any(|k| outcome.applied(k) != Applied::Done) {
+        return refuse(Refusal::NothingApplied, outcome, None);
+    }
+    // A pass knob is "done" where it changes the word; whether it changed the program the
+    // translations say (a pass that found nothing to do gives the stock program).
+    if !knobs.passes.is_empty() && super::translate(container).is_ok_and(|stock| stock.dxil == shader.dxil) {
         return refuse(Refusal::NothingApplied, outcome, None);
     }
     tell(TuneNote { program, knobs: knobs.word(), amd, failed: false, outcome });
@@ -696,8 +1178,10 @@ mod tests {
     use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
     use crate::{io, ir, resource, structure};
 
-    const W32: AmdKnobs = AmdKnobs { declared_wave: Some(DeclaredWave::W32), split_joins: None, lds_floor_dwords: None };
-    const W64: AmdKnobs = AmdKnobs { declared_wave: Some(DeclaredWave::W64), split_joins: None, lds_floor_dwords: None };
+    const W32: AmdKnobs =
+        AmdKnobs { declared_wave: Some(DeclaredWave::W32), split_joins: None, lds_floor_dwords: None, passes: PassKnobs::NONE };
+    const W64: AmdKnobs =
+        AmdKnobs { declared_wave: Some(DeclaredWave::W64), split_joins: None, lds_floor_dwords: None, passes: PassKnobs::NONE };
     /// The program hash the tests' scopes are bound to.
     const HASH: u64 = 0x7e57_0000_0000_b001;
 
@@ -710,15 +1194,24 @@ mod tests {
         for declared_wave in all {
             for split_joins in splits {
                 for lds_floor_dwords in [None, Some(1), Some(640), Some(MAX_LDS_FLOOR_DWORDS)] {
-                    let k = AmdKnobs { declared_wave, split_joins, lds_floor_dwords };
-                    assert_eq!(k.word() & RESERVED_BITS, 0);
-                    assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
+                    for passes in some_passes() {
+                        let k = AmdKnobs { declared_wave, split_joins, lds_floor_dwords, passes };
+                        assert_eq!(k.word() & RESERVED_BITS, 0);
+                        assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
+                    }
                 }
             }
         }
+        // Every pass knob vector, alone.
+        for passes in all_passes() {
+            let k = AmdKnobs { passes, ..AmdKnobs::default() };
+            assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
+            assert_eq!(k.word() & !(1 << 5 | 0x1ff0_0000), 0, "{k:?}: the pass bits only");
+        }
         assert_eq!(AmdKnobs::default().word(), 0);
         assert!(AmdKnobs::from_word(0).unwrap().is_empty());
-        for bad in [1 << 2, 1 << 5, 1 << 20, 1 << 31, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
+        // Bit 2 and 29-31 stay reserved (the pixel knobs of design-px §2), as does place's 3.
+        for bad in [1 << 2, 1 << 29, 1 << 30, 1 << 31, 3 << 22, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
             assert_eq!(AmdKnobs::from_word(bad), Err(Refusal::Reserved), "{bad:#x}");
         }
         // The word stays B1's 32 bits: `cmac-gpu`'s `VariantId` puts the replacement beside it.
@@ -734,9 +1227,265 @@ mod tests {
             assert!(k.needs_check(), "{k:?}: B1 has no knob exact by construction");
             assert!(!k.why().is_empty());
         }
-        assert_eq!(Knob::ALL.map(Knob::kind), [2, 1, 5]);
+        assert_eq!(Knob::ALL.map(Knob::kind), [2, 1, 5, 11, 11, 11, 11, 11, 11, 11]);
         let codes: Vec<u16> = Refusal::ALL.iter().map(|r| r.code()).collect();
-        assert_eq!(codes, (1..=16).collect::<Vec<u16>>());
+        assert_eq!(codes, (1..=REFUSALS as u16).collect::<Vec<u16>>());
+        // The wave 2 codes keep their numbers.
+        assert_eq!((Refusal::TranslationFailed.code(), Refusal::FastFloat.code()), (16, 17));
+        for (i, k) in Knob::PASSES.into_iter().enumerate() {
+            assert_eq!(k.pass_index(), Some(i));
+            assert_ne!(k.pass_bits(), 0, "{k:?}");
+        }
+        for k in [Knob::DeclaredWave, Knob::SplitJoins, Knob::LdsFloor] {
+            assert_eq!((k.pass_index(), k.pass_bits()), (None, 0));
+        }
+    }
+
+    // ---- the pass knobs (wave 3) ----
+
+    fn hoists() -> [Option<Hoist>; 4] {
+        [None, Some(Hoist::All), Some(Hoist::Budget4), Some(Hoist::Budget16)]
+    }
+
+    fn raws() -> [Option<RawWidth>; 4] {
+        [None, Some(RawWidth::Join), Some(RawWidth::JoinNarrow), Some(RawWidth::Narrow)]
+    }
+
+    /// Every pass knob vector.
+    fn all_passes() -> Vec<PassKnobs> {
+        let mut all = Vec::new();
+        for wave_uniform in [false, true] {
+            for hoist in hoists() {
+                for place in [None, Some(Place::OneDword), Some(Place::FourLane)] {
+                    for dom_loads in [false, true] {
+                        for raw_width in raws() {
+                            for sampler_waterfall_drop in [false, true] {
+                                for interval_scan in [false, true] {
+                                    all.push(PassKnobs {
+                                        wave_uniform,
+                                        hoist,
+                                        place,
+                                        dom_loads,
+                                        raw_width,
+                                        sampler_waterfall_drop,
+                                        interval_scan,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// A few, for the product with the other knobs.
+    fn some_passes() -> [PassKnobs; 3] {
+        [
+            PassKnobs::NONE,
+            PassKnobs { dom_loads: true, hoist: Some(Hoist::Budget16), ..PassKnobs::NONE },
+            PassKnobs { interval_scan: true, place: Some(Place::FourLane), raw_width: Some(RawWidth::Narrow), ..PassKnobs::NONE },
+        ]
+    }
+
+    fn pass(knob: Knob) -> PassKnobs {
+        let mut p = PassKnobs::NONE;
+        match knob {
+            Knob::WaveUniform => p.wave_uniform = true,
+            Knob::HoistInvariant => p.hoist = Some(Hoist::All),
+            Knob::PlaceDescriptors => p.place = Some(Place::OneDword),
+            Knob::DomLoads => p.dom_loads = true,
+            Knob::RawLoadWidth => p.raw_width = Some(RawWidth::Join),
+            Knob::SamplerWaterfallDrop => p.sampler_waterfall_drop = true,
+            Knob::IntervalScan => p.interval_scan = true,
+            _ => unreachable!(),
+        }
+        p
+    }
+
+    /// The program's word: the knobs' passes on, DEAD forced on, the inexact bits never.
+    #[test]
+    fn the_pass_word_adds_the_knobs_passes_with_dead_and_never_an_inexact_bit() {
+        use crate::emit::bitcode::opt::{DEAD, DOM_LOADS, FOUR_LANE, HOIST, NARROW, PLACE, RAW_READS, SCAN, WAVE_UNIFORM, WIDE};
+        let amd = super::super::AMD_SHADER_OPT;
+        assert_eq!(PassKnobs::NONE.apply(amd), amd, "no knob: the process word (DEAD is in AMD's)");
+        assert_eq!(PassKnobs::NONE.apply(0), DEAD, "DEAD forced on");
+        let want = [WAVE_UNIFORM, HOIST, PLACE, DOM_LOADS, WIDE | RAW_READS, super::super::SAMPLER_WATERFALL, SCAN];
+        for (k, bits) in Knob::PASSES.into_iter().zip(want) {
+            assert_eq!(pass(k).apply(amd), amd | bits, "{k:?}");
+            assert!(pass(k).changes(k, amd), "{k:?} changes AMD's default word");
+            assert!(!pass(k).changes(k, amd | k.pass_bits() & !(FOUR_LANE | NARROW)), "{k:?} on already");
+        }
+        // The forms that take a pass off.
+        let all = amd | PLACE | FOUR_LANE | WIDE | RAW_READS | NARROW;
+        let one = PassKnobs { place: Some(Place::OneDword), ..PassKnobs::NONE };
+        assert_eq!(one.apply(all) & (PLACE | FOUR_LANE), PLACE);
+        let narrow = PassKnobs { raw_width: Some(RawWidth::Narrow), ..PassKnobs::NONE };
+        assert_eq!(narrow.apply(all) & (WIDE | RAW_READS | NARROW), NARROW);
+        let both = PassKnobs { raw_width: Some(RawWidth::JoinNarrow), ..PassKnobs::NONE };
+        assert_eq!(both.apply(amd) & (WIDE | RAW_READS | NARROW), WIDE | RAW_READS | NARROW);
+        // A budget changes what HOIST does even where HOIST is on.
+        let budget = PassKnobs { hoist: Some(Hoist::Budget4), ..PassKnobs::NONE };
+        assert!(budget.changes(Knob::HoistInvariant, amd | HOIST));
+        assert!(!pass(Knob::HoistInvariant).changes(Knob::HoistInvariant, amd | HOIST));
+        // Never an inexact bit, whatever the process word.
+        for p in all_passes() {
+            assert_eq!(p.apply(u32::MAX) & NOT_EXACT, 0, "{p:?}");
+            assert_eq!(p.apply(amd) & DEAD, DEAD);
+        }
+    }
+
+    /// `emit::shader_opt` gives the program's own word inside its scope, and the process word
+    /// for any other program, host, or part state, and for a vector with no pass knob.
+    #[test]
+    fn shader_opt_gives_the_programs_own_word_inside_its_scope_alone() {
+        let amd = super::super::AMD_SHADER_OPT;
+        let knobs = AmdKnobs { passes: pass(Knob::DomLoads), ..AmdKnobs::default() };
+        let word = knobs.passes.apply(amd);
+        super::super::with_shader_opt(amd, || {
+            for (on_amd, on) in [(true, true), (true, false), (false, true), (false, false)] {
+                host(on_amd, on, || {
+                    let want = if on_amd && on { word } else { amd };
+                    with_scope(HASH, knobs, || {
+                        // Before the hash is entered (`resource::track`), and with it.
+                        assert_eq!(super::super::shader_opt(), want, "no hash yet: amd {on_amd} on {on}");
+                        let _h = by_hash::enter_hash(HASH);
+                        assert_eq!(super::super::shader_opt(), want, "amd {on_amd} on {on}");
+                        let _other = by_hash::enter_hash(HASH + 1);
+                        assert_eq!(super::super::shader_opt(), amd, "another program");
+                    });
+                    assert_eq!(super::super::shader_opt(), amd, "out of the scope");
+                    with_scope(HASH, W32, || assert_eq!(super::super::shader_opt(), amd, "no pass knob"));
+                });
+            }
+        });
+        // Every reader the options list names reads `shader_opt`, so each follows the scope; the
+        // bits the knobs do not name keep the process word's value.
+        let lower = include_str!("../lower.rs");
+        for reader in [
+            "super::shader_opt() & super::NATIVE_OPS",
+            "super::shader_opt() & super::UNIFORM_FIRST",
+            "super::shader_opt() & super::bitcode::opt::IDIOMS",
+            "super::shader_opt() & super::INLINE_TABLE_WORDS",
+            "super::shader_opt() & super::bitcode::opt::FIRST",
+        ] {
+            assert!(lower.contains(reader), "{reader}");
+        }
+        let resource = include_str!("../../resource.rs");
+        assert!(resource.contains("crate::emit::shader_opt() & crate::emit::SAMPLER_WATERFALL"));
+        let kept = super::super::NATIVE_OPS
+            | super::super::UNIFORM_FIRST
+            | super::super::INLINE_TABLE_WORDS
+            | super::super::bitcode::opt::IDIOMS
+            | super::super::bitcode::opt::FIRST;
+        for p in all_passes() {
+            for base in [amd, super::super::bitcode::opt::ALL & !NOT_EXACT, 0] {
+                assert_eq!(p.apply(base) & kept, base & kept, "{p:?} {base:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sampler_waterfall_drop_takes_effect_in_compute_alone() {
+        let amd = super::super::AMD_SHADER_OPT;
+        let knobs = AmdKnobs { passes: pass(Knob::SamplerWaterfallDrop), ..AmdKnobs::default() };
+        super::super::with_shader_opt(amd, || {
+            host(true, true, || {
+                with_scope(HASH, knobs, || {
+                    let collapse = super::super::shader_opt() & super::super::SAMPLER_WATERFALL != 0;
+                    assert!(collapse, "the scope's word has it");
+                    assert!(sampler_waterfall(collapse, true), "compute");
+                    assert!(!sampler_waterfall(collapse, false), "a pixel stage keeps the process word's bit");
+                });
+                // Outside a scope, as read.
+                assert!(sampler_waterfall(true, false) && !sampler_waterfall(false, false));
+            });
+        });
+    }
+
+    #[test]
+    fn the_hoist_budget_counts_moved_instructions_per_optimise() {
+        let take = |n: usize| (0..n).filter(|_| hoist_take()).count();
+        host(true, true, || {
+            for (hoist, room) in [(Hoist::All, 40), (Hoist::Budget4, 4), (Hoist::Budget16, 16)] {
+                let knobs = AmdKnobs { passes: PassKnobs { hoist: Some(hoist), ..PassKnobs::NONE }, ..AmdKnobs::default() };
+                with_scope(HASH, knobs, || {
+                    let _h = by_hash::enter_hash(HASH);
+                    hoist_begin();
+                    assert_eq!(take(40), room, "{hoist:?}");
+                    // A new module (the next form) starts again.
+                    hoist_begin();
+                    assert_eq!(take(2), 2);
+                });
+            }
+            // Outside a scope: no budget.
+            hoist_begin();
+            assert_eq!(take(100), 100);
+        });
+        // The part off: no budget either.
+        let knobs = AmdKnobs { passes: PassKnobs { hoist: Some(Hoist::Budget4), ..PassKnobs::NONE }, ..AmdKnobs::default() };
+        host(true, false, || {
+            with_scope(HASH, knobs, || {
+                hoist_begin();
+                assert_eq!(take(10), 10);
+            })
+        });
+        HOIST_LEFT.set(None);
+    }
+
+    #[test]
+    fn pass_knobs_are_refused_where_they_cannot_be_exact_or_change_nothing() {
+        use crate::emit::bitcode::opt::DOM_LOADS;
+        let amd = super::super::AMD_SHADER_OPT;
+        let at = |p: PassKnobs, base, compute, bounded| pass_outcome(&p, base, compute, bounded);
+        // Each knob on AMD's default word, in compute: done.
+        for k in Knob::PASSES {
+            let o = at(pass(k), amd, true, false);
+            assert_eq!((o.applied(k), o.refusal), (Applied::Done, None), "{k:?}");
+            assert_eq!((o.pass_base, o.pass_word), (amd, pass(k).apply(amd)));
+        }
+        // An inexact float pass in the process word refuses them all.
+        for fast in [super::super::FAST_FP, super::super::FAST_MUL_LEGACY, super::super::COLOR_MAD] {
+            assert_eq!(at(pass(Knob::DomLoads), amd | fast, true, false).refusal, Some(Refusal::FastFloat));
+        }
+        // Compute only.
+        for k in Knob::PASSES {
+            let o = at(pass(k), amd, false, false);
+            if k.compute_only() {
+                assert_eq!((o.applied(k), o.refusal), (Applied::Refused, Some(Refusal::NotCompute)), "{k:?}");
+            } else {
+                assert_eq!(o.refusal, None, "{k:?}");
+            }
+        }
+        assert_eq!(at(pass(Knob::RawLoadWidth), amd, true, true).refusal, Some(Refusal::BoundedScalarReads));
+        assert_eq!(at(pass(Knob::DomLoads), amd, true, true).refusal, None, "only the raw width");
+        assert_eq!(at(pass(Knob::DomLoads), amd | DOM_LOADS, true, false).refusal, Some(Refusal::NothingApplied));
+        // The black box's lanes: done and refused by the knob's place.
+        let mut o = at(PassKnobs { dom_loads: true, wave_uniform: true, ..PassKnobs::NONE }, amd, false, false);
+        o.passes[Knob::DomLoads.pass_index().unwrap()] = Applied::Done;
+        let note = TuneNote { program: HASH, knobs: 0, amd: true, failed: true, outcome: o };
+        assert_eq!(note.pass_lanes(), 1 << 3 | 1 << 8);
+    }
+
+    /// Each pass knob, through the lowering of the synthetic programs: the translation is made
+    /// and passes the validator, and with no knob it is the stock one.
+    #[test]
+    fn every_pass_knob_translates_and_validates() {
+        super::super::with_shader_opt(super::super::AMD_SHADER_OPT, every_pass_knob_on_amds_word);
+    }
+
+    fn every_pass_knob_on_amds_word() {
+        for lds in [false, true] {
+            let s = sample(lds);
+            let (stock, _, _) = lowered(&s, None);
+            let (none, _, _) = lowered(&s, Some(AmdKnobs::default()));
+            assert_eq!(none.dxil, stock.dxil, "an empty vector");
+            for p in all_passes().into_iter().step_by(37).chain(Knob::PASSES.map(pass)) {
+                let (tuned, _, _) = lowered(&s, Some(AmdKnobs { passes: p, ..AmdKnobs::default() }));
+                validate(&tuned.dxil);
+            }
+        }
     }
 
     /// The scope is the program's alone, and only with the part on and an AMD host.

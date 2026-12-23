@@ -75,10 +75,18 @@ fn src(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()
 }
 
-/// B1's hooks are `tune` regions in its three keyed files, and nowhere a stock key sees them.
+/// B1's hooks are `tune` regions in its keyed files, and nowhere a stock key sees them. Wave 3's
+/// pass knobs: the pass word in `shader_opt` (`emit/mod.rs`), the sampler-waterfall point
+/// (`resource.rs`) and the hoist budget (`emit/bitcode/opt.rs`).
 #[test]
 fn the_tunings_lines_are_in_no_stock_code_or_text() {
-    for (name, regions) in [("emit/by_hash.rs", 2), ("emit/lower.rs", 4), ("emit/mod.rs", 1)] {
+    for (name, regions) in [
+        ("emit/by_hash.rs", 2),
+        ("emit/lower.rs", 4),
+        ("emit/mod.rs", 2),
+        ("resource.rs", 1),
+        ("emit/bitcode/opt.rs", 2),
+    ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();
         assert_eq!(found, regions, "{name}: its tune regions");
@@ -140,13 +148,31 @@ fn run_as(run: &str) {
         emit::set_host_max_wave(32);
     }
     let knobs = emit::AmdKnobs { declared_wave: Some(emit::DeclaredWave::W32), ..emit::AmdKnobs::default() };
+    // Wave 3: a vector of pass knobs alone, every one set.
+    let passes = emit::AmdKnobs {
+        passes: emit::PassKnobs {
+            wave_uniform: true,
+            hoist: Some(emit::TuneHoist::Budget16),
+            place: Some(emit::TunePlace::FourLane),
+            dom_loads: true,
+            raw_width: Some(emit::TuneRawWidth::JoinNarrow),
+            sampler_waterfall_drop: true,
+            interval_scan: true,
+        },
+        ..emit::AmdKnobs::default()
+    };
     let off = (emit::amd_code_key().copied(), emit::nv_new_work_key());
+    let word = emit::shader_opt();
     emit::set_new_work(emit::NEW_WORK_TUNE);
     assert_eq!((emit::amd_code_key().copied(), emit::nv_new_work_key()), off, "{run}: the global keys");
+    assert_eq!(emit::shader_opt(), word, "{run}: the pass word with the part on, outside any scope");
     if !amd {
         assert_eq!(off, (None, None), "an NVIDIA card's keys have no new work");
-        let refused = emit::translate_amd_tuned(&[], knobs).unwrap_err();
-        assert_eq!(refused.refusal, emit::TuneRefusal::NotAmd);
+        for k in [knobs, passes] {
+            let refused = emit::translate_amd_tuned(&[], k).unwrap_err();
+            assert_eq!(refused.refusal, emit::TuneRefusal::NotAmd);
+        }
+        assert_eq!(emit::shader_opt(), word, "{run}: a refused vector leaves the pass word");
     }
     let Some(dir) = std::env::var_os("CMAC_CORPUS_DXBC_DIR") else { return };
     for hash in PROGRAMS {
@@ -156,6 +182,10 @@ fn run_as(run: &str) {
         assert_eq!(on, off, "{run} {hash:016x}: no scope, the part on or off");
         if !amd {
             assert_eq!(emit::rules_for_amd_tuned(&bytes, knobs), on.0, "{hash:016x}: NVIDIA keys no tuned program");
+            assert_eq!(emit::rules_for_amd_tuned(&bytes, passes), on.0, "{hash:016x}: nor one with pass knobs");
+        } else {
+            assert_ne!(emit::rules_for_amd_tuned(&bytes, passes), on.0, "{hash:016x}: a pass vector keys its own");
+            assert_eq!(emit::rules_for(&bytes), on.0, "{hash:016x}: and the stock key stays");
         }
     }
 }

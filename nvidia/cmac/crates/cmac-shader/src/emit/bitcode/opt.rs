@@ -754,6 +754,12 @@ impl Module {
             self.relax_class_products();
         }
         // cmac-key:added-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-23, the learning plan's B1: a tuned program's hoist budget, `emit::tune`.)
+        crate::emit::tune::hoist_begin();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (2026-12-10: made for every set of passes, and again wherever a pass has added a
         // function: the passes ported from vodka make calls of their own.)
         let mut effects = self.effects();
@@ -1108,6 +1114,15 @@ impl Module {
                                 &self.insts[id as usize].op,
                             )
                         {
+                            // cmac-key:sibling-begin
+                            // cmac-key:new-work-begin tune
+                            // (2026-12-23, B1: past a tuned program's budget it stays.)
+                            if !crate::emit::tune::hoist_take() {
+                                keep.push(id);
+                                continue;
+                            }
+                            // cmac-key:new-work-end
+                            // cmac-key:sibling-end
                             def_block[id as usize] = preheader;
                             hoisted.push(id);
                             round_changed = true;
