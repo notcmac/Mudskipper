@@ -1,5 +1,11 @@
 # Sources for "Best settings for your graphics card"
 
+> **Since 2.2 (2026-12-23)** the list follows the launcher's own table,
+> `apps/mudskipper/src/launcher/recommend.rs`, whose comments give each choice's reason: one engine
+> plays on every card, frame generation is not recommended to anyone, and Balanced is the preset of most
+> cards. What follows is the record behind the list of 2026-12-10, with its two engines and two goals; the
+> memory rules in it still hold.
+
 Every recommendation in `best-settings-by-card.md` / `BEST-SETTINGS.txt`, with where it comes from.
 Paths are in this repository unless marked **upstream** (larpcity/larp
 `release/v1.3.1`, identical in these files to `release/amd-v1.3.1`). (The **WIP** marks, CMAC on AMD
