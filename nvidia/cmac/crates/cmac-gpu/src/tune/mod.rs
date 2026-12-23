@@ -337,6 +337,9 @@ pub(crate) const PROOF_RUNS: u8 = 2;
 const TUNING: &str = "tuning.bin";
 const BAD: &str = "tuning.bad.bin";
 const PROGRESS: &str = "progress.txt";
+/// Runs (that reached the world with the tuning at work) a program stays on the hot list after
+/// the listing last named it; `carry::age` drops its record after `carry::DORMANT_RUNS`.
+const HOT_STALE_RUNS: u32 = 3;
 /// The file is written at most this often while playing.
 const SAVE_EVERY_S: u32 = 60;
 /// The progress file of a "Tune my PC" run, this often.
@@ -552,9 +555,11 @@ impl Run {
         Some(if v.state == Verdict::CheckedThisRun && v.flags & file::VARIANT_DUEL_WON != 0 { Verdict::Won } else { v.state })
     }
 
-    /// The hot list, the heaviest first, without the programs never tuned.
+    /// The hot list, the heaviest first, without the programs never tuned and those the
+    /// listing has not named for [`HOT_STALE_RUNS`] runs (review waves 0-2, mod.rs:536).
     fn hot_list(&self) -> Vec<u64> {
-        let mut p: Vec<&file::ProgramRec> = self.t.programs.iter().filter(|p| p.flags & file::PROGRAM_NEVER == 0).collect();
+        let fresh = |p: &file::ProgramRec| self.run.saturating_sub(p.last_seen_run) < HOT_STALE_RUNS;
+        let mut p: Vec<&file::ProgramRec> = self.t.programs.iter().filter(|p| p.flags & file::PROGRAM_NEVER == 0 && fresh(p)).collect();
         p.sort_by(|a, b| b.ms_x1000.cmp(&a.ms_x1000).then(a.program.cmp(&b.program)));
         p.into_iter().take(sched::HOT).map(|p| p.program).collect()
     }
@@ -1900,6 +1905,22 @@ mod tests {
             s.spawn(|| save_in_order(&dir, b, &big_b).unwrap());
         });
         assert_eq!(std::fs::read(dir.join(TUNING)).unwrap(), big_b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review waves 0-2, mod.rs:536: a program the listing stopped naming leaves the hot list,
+    /// so a newly hot one takes its place.
+    #[test]
+    fn a_program_no_longer_listed_leaves_the_hot_list() {
+        let dir = temp("stale");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.hot(&[(1, 9000)]);
+        assert_eq!(r.hot_list(), [1]);
+        r.run += HOT_STALE_RUNS - 1;
+        r.hot(&[(2, 100)]);
+        assert_eq!(r.hot_list(), [1, 2]);
+        r.run += 1;
+        assert_eq!(r.hot_list(), [2], "stale after {HOT_STALE_RUNS} runs unnamed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
