@@ -1,8 +1,8 @@
 # Best settings for your graphics card
 
-For Mudskipper 2.2. The launcher knows this list: on **Home**, the **Graphics preset** marked
-*Recommended* is your card's, and **Ready Check > Recommended settings** has every setting for it.
-Nothing changes until you press Apply.
+For Mudskipper 2.2. The launcher knows this list: the first setup picks your card's preset, and
+**Ready Check > Recommended settings** has every setting for it. There nothing changes until you
+press Apply. All the presets are in the bar at the top of **Settings**.
 
 > **These are starting points, not measurements.** They come from the size of your card's memory, its
 > generation, about 170 player reports read on 2026-12-09, and play on an RTX 5070 Ti. Nobody has

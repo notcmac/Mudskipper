@@ -3140,8 +3140,7 @@ fn preload(
         }
         let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
         super::countdown::with(|cd, at| cd.pass_began(at));
-        let mut changed = began;
-        let mut last_bytes = from;
+        let (mut still, mut last_bytes) = (0u32, from);
         super::window::progress(window, Some(super::Progress {
             step: 2, steps: 3, done: 0, total: 0, title: mudskipper_core::i18n::text("launcher.pop.job.title_card").to_owned(),
             detail: mudskipper_core::i18n::text(if discovery { "launcher.pop.job.finding" } else { "launcher.pop.job.saved" }).to_owned(),
@@ -3153,17 +3152,18 @@ fn preload(
             }
             // 2026-12-17. A hidden startup that cannot advance (focus,
             // missing runtime, modal dialog) must not trap Play indefinitely.
-            if discovery {
-                let bytes = log.metadata().map_or(last_bytes, |m| m.len());
-                if bytes != last_bytes {
-                    changed = std::time::Instant::now();
-                    last_bytes = bytes;
-                } else if changed.elapsed().as_secs() >= 180 {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    writeln!(out, "preload        no progress from hidden discovery, continuing at the loading screen")?;
-                    return Ok(true);
-                }
+            // (2026-12-23: nor a pass that makes the listed pipelines, which was waited for
+            // without end; it may be silent longer, over one large pipeline. Counted by the
+            // looks, one a second, so that a PC put to sleep meanwhile ends none.)
+            let bytes = log.metadata().map_or(last_bytes, |m| m.len());
+            still = if bytes == last_bytes { still + 1 } else { 0 };
+            last_bytes = bytes;
+            if still >= if discovery { 180 } else { 600 } {
+                let _ = child.kill();
+                let _ = child.wait();
+                let what = if discovery { "from hidden discovery" } else { "in this pass for ten minutes" };
+                writeln!(out, "preload        no progress {what}, continuing at the loading screen")?;
+                return Ok(true);
             }
             // The count cmac prints (`PROGRESS preload <made> <of>`) in the
             // launcher's bar: how many of the PC's listed pipelines are

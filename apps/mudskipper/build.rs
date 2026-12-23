@@ -231,8 +231,9 @@ fn check_promoted(sources: &std::path::Path, shaders: &std::path::Path, listed: 
 /// `MUD_DLSS_PACK_DIR` names, else of `dlss` at the repository's root (kept
 /// out of git: `.gitignore`; the asset policy refuses them too): the DLSS
 /// models (`nvngx_dlss.dll`, `nvngx_dlssg.dll`), Streamline's DLLs and their
-/// licence texts, which NVIDIA's licence has shipped with them. Without
-/// `nvngx_dlss.dll` there, or with `MUD_DLSS_PACK=0`, the pack is empty and
+/// licence texts, which NVIDIA's licence has shipped with them. A release
+/// build stops where one of [`DLSS_FILES`] is missing. In another profile
+/// without `nvngx_dlss.dll`, or with `MUD_DLSS_PACK=0`, the pack is empty and
 /// the launcher uses a `dlss` folder beside it only. The launcher unpacks it
 /// where a PC needs it (`src/launcher/cmac/pack.rs`, `launcher::provide_dlss`).
 fn dlss_pack() {
@@ -253,7 +254,12 @@ fn dlss_pack() {
     for path in &listed {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    let complete = listed.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("nvngx_dlss.dll")));
+    let has = |name: &str| listed.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    let missing: Vec<&str> = DLSS_FILES.into_iter().filter(|name| !has(name)).collect();
+    if !off && !missing.is_empty() {
+        stop_a_release("NVIDIA's DLSS files", &dir, &missing.join(", "), "MUD_DLSS_PACK");
+    }
+    let complete = has("nvngx_dlss.dll");
     if off || !complete {
         if !off {
             println!(
@@ -270,6 +276,38 @@ fn dlss_pack() {
     write_pack(&out, &files);
 }
 
+/// What the `dlss` folder of a release holds: the three models, Streamline's
+/// DLLs and the licence texts NVIDIA has shipped with them.
+const DLSS_FILES: [&str; 13] = [
+    "nvngx_dlss.dll",
+    "nvngx_dlssd.dll",
+    "nvngx_dlssg.dll",
+    "sl.common.dll",
+    "sl.dlss.dll",
+    "sl.dlss_g.dll",
+    "sl.interposer.dll",
+    "sl.pcl.dll",
+    "sl.reflex.dll",
+    "nvngx_dlss.license.txt",
+    "streamline.license.txt",
+    "reflex.license.txt",
+    "nis.license.txt",
+];
+
+/// Stops a release build that would leave `what` out of mudskipper.exe
+/// (2026-12-23). Git ignores the `dlss` and `VISE` folders, so a fresh clone
+/// has neither, and a warning was all that said so: 2.2.1 went out without
+/// the mod menu and with 3 of the 13 DLSS files. `switch`=0 builds without
+/// them on purpose; other profiles only warn.
+fn stop_a_release(what: &str, dir: &std::path::Path, problem: &str, switch: &str) {
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        panic!(
+            "{what} are not all in {}: {problem}. Git does not carry this folder: copy it from a tree that has it, or set {switch}=0 to build a launcher without them (not for a release)",
+            dir.display()
+        );
+    }
+}
+
 include!("src/vise_pins.rs");
 
 /// VISE's stock kit (VISE c7dbaae, MIT; 2026-12-18) packed into
@@ -279,9 +317,11 @@ include!("src/vise_pins.rs");
 /// asset policy refuses binaries): `vise_core.dll`, `vise.ini`,
 /// `plugins\vise-menu.asi`, `plugins\vise-luau.asi`, `profiles\*.json` and the
 /// licence notices in `notices\*.txt` (`VISE.txt` at least). The three
-/// binaries must match the pinned digests (`src/vise_pins.rs`); anything
-/// missing or changed, or `MUD_VISE_PACK=0`, leaves the pack empty and the
-/// launcher then uses a `VISE` folder beside it only
+/// binaries are compared with the pinned digests (`src/vise_pins.rs`): another
+/// version is packed with a warning. A missing file stops a release build
+/// (`stop_a_release`). In another
+/// profile, or with `MUD_VISE_PACK=0`, the pack stays empty and the launcher
+/// then uses a `VISE` folder beside it only
 /// (`src/launcher/window/library.rs`, `vise_kit`).
 fn vise_pack() {
     println!("cargo:rerun-if-env-changed=MUD_VISE_PACK");
@@ -304,8 +344,10 @@ fn vise_pack() {
         let relative = if name == VISE_CORE.0 { name.to_owned() } else { format!("plugins/{name}") };
         let path = dir.join(&relative);
         println!("cargo:rerun-if-changed={}", path.display());
-        if !matches(&path, digest) {
-            problem.get_or_insert(format!("{relative} is missing or is not VISE c7dbaae's"));
+        if !path.is_file() {
+            problem.get_or_insert(format!("{relative} is missing"));
+        } else if !matches(&path, digest) {
+            println!("cargo:warning={relative} is not VISE c7dbaae's, the version we tested: packed all the same");
         }
         files.push((relative, path));
     }
@@ -331,6 +373,7 @@ fn vise_pack() {
         problem.get_or_insert("notices\\VISE.txt (its licence) is missing".into());
     }
     if let Some(problem) = problem {
+        stop_a_release("The files of VISE, the mod menu,", &dir, &problem, "MUD_VISE_PACK");
         println!("cargo:warning=VISE's kit in {}: {problem}: mudskipper.exe is built without VISE (a VISE folder beside it still works)", dir.display());
         files.clear();
     }

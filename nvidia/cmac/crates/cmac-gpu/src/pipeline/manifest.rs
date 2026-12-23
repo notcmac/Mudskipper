@@ -953,6 +953,34 @@ const RUNTIME_ONLY_OUTPUT_SIZES: [&str; 1] = ["CMAC_OUTPUT_SIZES"];
 /// Nor do these (2026-12-22): the Benchmark page's measuring (`crate::overlay` `bench.rs`) and the
 /// mods folder of a benchmark run (apps/cmac `mods.rs`; vodka v0.9.0, GPL-3.0-or-later).
 const RUNTIME_ONLY_BENCH: [&str; 4] = ["CMAC_BENCH", "CMAC_BENCH_OUT", "CMAC_MODS_DIR", "CMAC_MODS_DIR_ONLY"];
+/// Nor do these (2026-12-23): choices of the launcher and F1 that set a number of the title's own
+/// (how many people and cars, how far detail is kept, the textures' first mip), a library or its
+/// model (DLSS's preset and INT8 file, which frame generation, its unlocker), the window, the pad,
+/// the intro or a log's pictures. Each counted here until today, so a change of preset, which moves
+/// the first three, had all 88,000 listed pipelines described again and none made: 28 to 86 s, five
+/// of six starts on 2026-12-23. (The three screen effects left out of their programs, `CMAC_RT`,
+/// the native ray tracing and `CMAC_HDR` stay in: a program or a format follows from them.)
+const RUNTIME_ONLY_CHOICES: [&str; 19] = [
+    "CMAC_CROWD_DENSITY",
+    "CMAC_TRAFFIC_DENSITY",
+    "CMAC_DRAW_SCALE",
+    "CMAC_TEXTURE_DETAIL",
+    "CMAC_AIM_VIGNETTE",
+    "CMAC_DLSS_PRESET",
+    "CMAC_DLSS_INT8",
+    "CMAC_FG_BACKEND",
+    "CMAC_MFG_UNLOCKER",
+    "CMAC_DISPLAY_MODE",
+    "CMAC_NO_TEARING",
+    "CMAC_STRETCH",
+    "CMAC_ULTRAWIDE",
+    "CMAC_ULTRAWIDE_HUD",
+    "CMAC_DUALSENSE",
+    "CMAC_SKIP_INTRO",
+    "CMAC_DSTORAGE_CACHE_GB",
+    "CMAC_NO_ADVISOR",
+    "CMAC_REC_PICTURES",
+];
 /// Nor do the shared host lists (`CMAC_CARRIERS`, `crate::host`'s `carrying`; vodka v0.9.0's `LARP_CARRIERS`;
 /// 2026-12-22): which host list a title recording goes into, never a pipeline's description.
 const RUNTIME_ONLY_CARRIERS: [&str; 5] = [
@@ -1968,6 +1996,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_SAVES090.contains(&key.as_str())
         && !RUNTIME_ONLY_OUTPUT_SIZES.contains(&key.as_str())
         && !RUNTIME_ONLY_BENCH.contains(&key.as_str())
+        // (What the launcher's presets and F1 change without a pipeline to it, 2026-12-23.)
+        && !RUNTIME_ONLY_CHOICES.contains(&key.as_str())
         // (2026-12-22: which host list a title recording goes into.)
         && !RUNTIME_ONLY_CARRIERS.contains(&key.as_str())
         // (The input port's, lane inputa, 2026-12-22.)
@@ -2179,6 +2209,13 @@ mod tests {
             ("CMAC_PIPELINE_BLOB_QUEUE_MB", "0"),
             ("CMAC_VISE_DIR", "C:/v"),
             ("TEMP", "C:/t"),
+            // (What a change of preset moves, 2026-12-23.)
+            ("CMAC_CROWD_DENSITY", "0.75"),
+            ("CMAC_TRAFFIC_DENSITY", "0.75"),
+            ("CMAC_DRAW_SCALE", "0.8"),
+            ("CMAC_TEXTURE_DETAIL", "1"),
+            ("CMAC_DLSS_PRESET", "auto"),
+            ("CMAC_DISPLAY_MODE", "borderless"),
         ] {
             assert_eq!(base, ask(dir, 1, 3, &[vars[0], vars[1], vars[2], same]), "{} changed the answer", same.0);
         }
@@ -2196,6 +2233,11 @@ mod tests {
             // (The static samplers', 2026-12-22.)
             ("16x filtering off", ask(dir, 1, 3, &[vars[0], vars[1], vars[2], ("CMAC_ANISO", "0")])),
             ("a mip bias", ask(dir, 1, 3, &[vars[0], vars[1], vars[2], ("CMAC_MIP_BIAS", "-0.5")])),
+            // (The screen effects a program is made without, and ray tracing, 2026-12-23.)
+            ("depth of field off", ask(dir, 1, 3, &[vars[0], vars[1], vars[2], ("CMAC_DEPTH_OF_FIELD", "0")])),
+            ("dark edges off", ask(dir, 1, 3, &[vars[0], vars[1], vars[2], ("CMAC_DARK_EDGES", "0")])),
+            ("heat haze off", ask(dir, 1, 3, &[vars[0], vars[1], vars[2], ("CMAC_HEAT_HAZE", "0")])),
+            ("ray tracing off", ask(dir, 1, 3, &[vars[0], vars[1], vars[2], ("CMAC_RT", "off")])),
         ];
         for (name, answer) in changed {
             assert!(seen.insert(answer), "{name} did not change the answer");

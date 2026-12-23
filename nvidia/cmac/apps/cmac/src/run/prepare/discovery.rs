@@ -87,28 +87,51 @@ fn visit_slice(data: &[u8], packed: bool, emit: &mut impl FnMut(Cow<'_, [u8]>) -
     true
 }
 
-/// Stop reading candidates as soon as the downstream queue declines a record.
-pub(super) fn visit(path: &Path, mut emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
+/// A part of a file that holds shader containers: its place, and whether they are packed records
+/// or raw ones (2026-12-23: kept across runs, `super::sources`, so the game's files are searched once).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Span {
+    pub start: u64,
+    pub end: u64,
+    pub packed: bool,
+}
+
+/// Where `path`'s shader containers are, packed ones first. `read` is told the bytes gone through
+/// as they are, so that a file of 2 GB on a slow disk is seen to move.
+pub(super) fn find(path: &Path, mut read: impl FnMut(u64)) -> io::Result<Vec<Span>> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     if len > MAX_FILE {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let len = len as usize;
-    if len <= BLOCK {
-        let mut data = Vec::new();
-        reserve(&mut data, len)?;
-        file.take(len as u64).read_to_end(&mut data)?;
-        if sgd5::is_sgd5(&data) && !visit_slice(&data, true, &mut emit) {
-            return Ok(());
+    if len > BLOCK as u64 {
+        return Ok(locate(&mut file, len as usize, read)?.0);
+    }
+    let mut data = Vec::new();
+    reserve(&mut data, len as usize)?;
+    file.take(len).read_to_end(&mut data)?;
+    let end = data.len() as u64;
+    let mut spans = Vec::new();
+    for packed in [true, false] {
+        // (`visit_slice` says false once a container was taken: there is one.)
+        if (!packed || sgd5::is_sgd5(&data)) && !visit_slice(&data, packed, &mut |_| false) {
+            spans.push(Span { start: 0, end, packed });
         }
-        visit_slice(&data, false, &mut emit);
-        return Ok(());
     }
-    scan(&mut file, len, emit)
+    read(end);
+    Ok(spans)
 }
 
-fn scan(input: &mut (impl Read + Seek), mut len: usize, mut emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
+/// The containers in `spans` of the file at `path`, in their order. Stops reading as soon as the
+/// downstream queue declines a record.
+pub(super) fn visit(path: &Path, spans: &[Span], emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len().min(MAX_FILE) as usize;
+    read_spans(&mut file, len, spans, emit)
+}
+
+/// The places of the shader containers in `input` (`len` bytes), and its length as it was read.
+fn locate(input: &mut (impl Read + Seek), mut len: usize, mut read: impl FnMut(u64)) -> io::Result<(Vec<Span>, usize)> {
     let mut raw = Vec::new();
     let mut packed = Vec::new();
     let mut archive = false;
@@ -151,32 +174,44 @@ fn scan(input: &mut (impl Read + Seek), mut len: usize, mut emit: impl FnMut(Cow
                 cover(&mut packed, at - BEFORE..at + size);
             }
         }
-        start = until;
+        read((until.saturating_sub(start)) as u64);
+        start = until.max(start + 1);
     }
+    if !archive {
+        packed.clear();
+    }
+    let span = |packed| move |r: Range<usize>| Span { start: r.start as u64, end: r.end as u64, packed };
+    let spans = packed.into_iter().map(span(true)).chain(raw.into_iter().map(span(false))).collect();
+    Ok((spans, len))
+}
 
-    for (spans, is_packed) in [(&packed, true), (&raw, false)] {
-        if is_packed && !archive {
+/// The containers in `spans` of `input` (`len` bytes).
+fn read_spans(
+    input: &mut (impl Read + Seek),
+    mut len: usize,
+    spans: &[Span],
+    mut emit: impl FnMut(Cow<'_, [u8]>) -> bool,
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    for span in spans {
+        let start = usize::try_from(span.start).unwrap_or(usize::MAX);
+        let end = usize::try_from(span.end).unwrap_or(usize::MAX).min(len);
+        if start >= end {
             continue;
         }
-        for range in spans {
-            if range.start >= len {
-                break;
-            }
-            input.seek(SeekFrom::Start(range.start as u64))?;
-            let size = range.end.min(len) - range.start;
-            buf.clear();
-            reserve(&mut buf, size)?;
-            if input.by_ref().take(size as u64).read_to_end(&mut buf)? < size {
-                len = range.start + buf.len();
-            }
-            if !visit_slice(&buf, is_packed, &mut emit) {
-                return Ok(());
-            }
+        input.seek(SeekFrom::Start(span.start))?;
+        let size = end - start;
+        buf.clear();
+        reserve(&mut buf, size)?;
+        if input.by_ref().take(size as u64).read_to_end(&mut buf)? < size {
+            len = start + buf.len();
+        }
+        if !visit_slice(&buf, span.packed, &mut emit) {
+            return Ok(());
         }
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,10 +219,19 @@ mod tests {
     use std::io::Cursor;
 
     fn scan(input: &mut (impl Read + Seek), len: usize, mut emit: impl FnMut(Cow<'_, [u8]>)) -> io::Result<()> {
-        super::scan(input, len, |bytes| {
+        let (spans, len) = locate(input, len, |_| {})?;
+        read_spans(input, len, &spans, |bytes| {
             emit(bytes);
             true
         })
+    }
+
+    /// Both steps on a file, as a first preparation takes them.
+    fn visit(path: &Path, emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
+        let mut read = 0;
+        let spans = find(path, |bytes| read += bytes)?;
+        assert_eq!(read, std::fs::metadata(path)?.len(), "every byte is told as read");
+        super::visit(path, &spans, emit)
     }
 
     // Raw deflate containing the same empty DXBC as the small-file scan fixture.

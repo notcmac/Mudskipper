@@ -245,19 +245,6 @@ pub(super) fn profile_for(card: Card, screen_h: Option<u32>) -> &'static str {
     }
 }
 
-/// [`profile_for`] this PC's card and screen; `None` where the card is not known, and in the
-/// tests. (Asked at every paint of Home: worked out once.)
-pub(super) fn profile_now() -> Option<&'static str> {
-    static NOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    if cfg!(test) {
-        return None;
-    }
-    *NOW.get_or_init(|| {
-        let (_, name, bytes) = crate::launcher::pc::pc().card.as_ref()?;
-        (*bytes > 0).then(|| profile_for(card(name, *bytes), super::choices::screen().map(|(_, h, _)| h)))
-    })
-}
-
 /// Whether the CMAC profile has Ray Reconstruction on this PC's card. Yes where the card is
 /// not known, and in the tests. (Asked at every paint of the page: worked out once.)
 pub(super) fn ray_reconstruction_suits() -> bool {

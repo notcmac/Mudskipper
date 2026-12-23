@@ -186,11 +186,10 @@ pub(super) fn effects(c: &Choices, own: &Path) -> String {
             }
         }
     }
-    // 2026-12-22. 16x filtering (the static samplers) is a compiler input too, and so are two
-    // switches of the group "New picture work" and two of "Newest speed work" (native ray tracing
-    // triangles, the shared root signatures): the rows are kept in the menu's own file, or in the
-    // launcher's Extra settings until Play, so without this their pipelines would be made in the
-    // game instead of before it. (On is the default and says nothing.)
+    // 2026-12-22. 16x filtering (the static samplers) is a compiler input too: the row is kept
+    // in the menu's own file, or in the launcher's Extra settings until Play, so without this its
+    // pipelines would be made in the game instead of before it. (On is the default and says
+    // nothing. The groups of new switches had rows with shaders behind them too until 2026-12-23.)
     let menus = match super::store_for(c).and_then(|s| s.read(mudskipper_menu::store::CMAC_MENU)) {
         Some(text) => vec![text],
         None => std::fs::read_dir(own.join("data"))
@@ -199,16 +198,9 @@ pub(super) fn effects(c: &Choices, own: &Path) -> String {
             })
             .unwrap_or_default(),
     };
-    let rows = [
-        ("aniso16", "aniso0"),
-        (super::test_build::PICTURE, "picture0"),
-        (super::test_build::NEWEST, "newest0"),
-    ];
-    for (key, mark) in rows {
-        let here = super::test_build::row(key).is_some_and(|row| super::test_build::handed(&c.extra, row) == "0");
-        if here || menus.iter().any(|text| super::ini_value(text, key).as_deref() == Some("0")) {
-            values.push(mark.to_owned());
-        }
+    let here = super::test_build::row("aniso16").is_some_and(|row| super::test_build::handed(&c.extra, row) == "0");
+    if here || menus.iter().any(|text| super::ini_value(text, "aniso16").as_deref() == Some("0")) {
+        values.push("aniso0".to_owned());
     }
     values.sort_unstable();
     values.join("-")
@@ -235,6 +227,24 @@ pub(super) fn shaders(
         launcher::countdown::with(|cd, _| cd.shaders_skipped());
         return Ok(true);
     };
+    // 2026-12-23. The mark above is of every setting there is, and most change no shader: the
+    // engine is asked, a second or two with no device made and nothing of the game read. A pass
+    // finished for the same answer is this profile's too. (Until now each change of a setting,
+    // the crowd's density even, ran the whole pass: 24 to 74 s here, minutes on a slow disk, and
+    // nothing new to make in almost all of them.)
+    let answer = super::engine_inputs(cmac, c, Path::new(&c.exe), own, env).map(|asked| cache.join(answer_name(asked, &effects(c, own))));
+    let done = done_text(&now, c);
+    if !force && answer.as_ref().is_some_and(|path| said_by(path, &done)) {
+        std::fs::write(&mark_path, &now)?;
+        launcher::countdown::with(|cd, _| cd.shaders_skipped());
+        return Ok(true);
+    }
+    let stuck_path = cache.join(STUCK_MARK);
+    if !force && stuck_lately(&stuck_path, &now) {
+        tracing::warn!("The shader pass stood still here within the last day: left out, the pipelines' pass makes what is missing");
+        launcher::countdown::with(|cd, _| cd.shaders_skipped());
+        return Ok(true);
+    }
     // 2026-12-19. The whole preparation's countdown, the work known up
     // front (`launcher::countdown`): this stage, and the pipelines after it.
     // (Play's passes began it already, `super::preload`.)
@@ -268,6 +278,10 @@ pub(super) fn shaders(
     let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).0.max(0.01)).round() as u64;
     let mut eta = compile::StageEta::new(own, true, following);
     let mut detail = t("launcher.pop.job.checking").to_owned();
+    // How much it had said at the last look, and how many looks it has said nothing for (looks,
+    // not the clock: a PC put to sleep meanwhile is not a pass that stands still).
+    let (mut said, mut still) = (0, 0u32);
+    let mut searched = false;
     let status = loop {
         {
             let mut slot = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,11 +305,29 @@ pub(super) fn shaders(
                 }
                 Ok(None) => {}
             }
+            let size = log.metadata().map_or(said, |m| m.len());
+            still = if size == said { still + 1 } else { 0 };
+            said = size;
+            // 2026-12-23. It says something twice a second while it works, so one that is silent
+            // this long stands still: ended, and Play goes on without it (it waited for ever).
+            if still >= STUCK_LOOKS {
+                let _ = child.kill();
+                let _ = child.wait();
+                *slot = None;
+                let _ = std::fs::write(&stuck_path, &now);
+                anyhow::bail!("the shader pass said nothing for {} s and was ended", STUCK_LOOKS / 2);
+            }
         }
         let elapsed = started.elapsed().as_secs_f64();
         let tail = super::said_since(&path, log.metadata().map_or(0, |m| m.len().saturating_sub(8192)));
         let (mut done, mut total) = (0, 0);
-        if let Some([at, of, hits, fresh, workers, limit]) = shader_counts(&tail) {
+        if let Some((read, of)) = search_counts(&tail) {
+            // The game's files searched for its shaders, once: the bytes, which move all the time.
+            searched = true;
+            (done, total) = (bar_share(Some(read as f64 / of.max(1) as f64), 0.0, searched), 10_000);
+            let gb = |bytes: u64| format!("{:.1}", bytes as f64 / 1e9);
+            detail = tf("launcher.pop.job.searching", &[&gb(read), &gb(of)]);
+        } else if let Some([at, of, hits, fresh, workers, limit]) = shader_counts(&tail) {
             let sample = compile::Sample {
                 done: at,
                 total: of,
@@ -310,7 +342,7 @@ pub(super) fn shaders(
             // The bar by the shaders done, not the bytes read (2026-12-18:
             // the bytes stood at 98% for minutes; `StageEta::fraction`).
             let fraction = eta.fraction(sample);
-            (done, total) = ((fraction * 10_000.0).round() as usize, 10_000);
+            (done, total) = (bar_share(None, fraction, searched), 10_000);
             // The whole preparation's time left (2026-12-19), else this stage's.
             let read = if of > 0 { at.min(of) as f64 / of as f64 } else { 0.0 };
             let items = eta.items();
@@ -361,7 +393,65 @@ pub(super) fn shaders(
         eta.finish();
     }
     std::fs::write(mark_path, now)?;
+    if let Some(answer) = answer {
+        std::fs::write(answer, done)?;
+    }
+    let _ = std::fs::remove_file(stuck_path);
     Ok(true)
+}
+
+/// The looks, two a second, a shader pass may say nothing for before it is taken to stand still
+/// (2026-12-23). The device it makes first took up to 33 s here with 48 GB of driver cache.
+const STUCK_LOOKS: u32 = 360;
+/// The file, among the shader stage's marks, of a pass that stood still.
+const STUCK_MARK: &str = "stood-still.txt";
+
+/// Whether a pass of this same CMAC and driver (`now`) stood still within the last day: not tried
+/// at every start again.
+fn stuck_lately(path: &Path, now: &str) -> bool {
+    let young = std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < Duration::from_secs(24 * 3600)));
+    young && said_by(path, now)
+}
+
+/// The name of the mark of a shader pass finished for the engine's answer `asked`
+/// (`super::engine_inputs`: what shaders follow from) with the screen effects `effects` left out,
+/// which the answer does not hold.
+fn answer_name((a, b): (u64, u64), effects: &str) -> String {
+    format!("translated-for-{a:016x}{b:016x}-{effects}")
+}
+
+/// What stands in it: this CMAC and driver, and the game as it is on disk.
+fn done_text(now: &str, c: &Choices) -> String {
+    let game = std::fs::metadata(&c.exe).ok().map(|m| (m.len(), m.modified().ok()));
+    format!("{now}game {:?} {game:?}\n", c.exe)
+}
+
+fn said_by(path: &Path, text: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|said| said == text)
+}
+
+/// How far the stage is, in ten thousandths, for its bar: the search of the game's files
+/// (`reading`, how far it is) takes the first tenth where there is one (`searched`), 15 s of 120
+/// here, and the shaders (`made`) the rest, else all of it.
+fn bar_share(reading: Option<f64>, made: f64, searched: bool) -> usize {
+    let share = match reading {
+        Some(read) => 0.1 * read.clamp(0.0, 1.0),
+        None if searched => 0.1 + 0.9 * made.clamp(0.0, 1.0),
+        None => made.clamp(0.0, 1.0),
+    };
+    (share * 10_000.0).round() as usize
+}
+
+/// How far the search of the game's files is, where that is the last thing `tail` tells:
+/// `PROGRESS find <bytes> <of>` (2026-12-23).
+fn search_counts(tail: &str) -> Option<(u64, u64)> {
+    // (Its last line may still be in the writing: only whole ones.)
+    let whole = &tail[..tail.rfind('\n')?];
+    let line = whole.lines().rev().find(|line| line.starts_with("PROGRESS "))?;
+    let mut words = line.strip_prefix("PROGRESS find ")?.split_whitespace();
+    let (read, of): (u64, u64) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+    // (All of it read: the shaders are next, whose count is not there yet.)
+    (read <= of).then_some((read, of))
 }
 
 /// Whether the shader stage runs for `c`'s profile (`None`: its mark covers
@@ -517,10 +607,51 @@ mod tests {
         std::fs::create_dir_all(&title).unwrap();
         std::fs::write(title.join("settings.ini"), "[picture]\nheat_haze = off\n").unwrap();
         assert_eq!(effects(&c, tmp.path()), "heat_haze");
-        for (text, wanted) in [("aniso16 = 16\n", "heat_haze"), ("vsync = 1\naniso16 = 0\n", "aniso0-heat_haze"), ("new_picture_work = 0\n", "heat_haze-picture0"), ("newest_speed_work = 0\n", "heat_haze-newest0")] {
+        for (text, wanted) in [("aniso16 = 16\n", "heat_haze"), ("vsync = 1\naniso16 = 0\n", "aniso0-heat_haze"), ("new_picture_work = 0\n", "heat_haze")] {
             std::fs::write(title.join("menu_style.ini"), text).unwrap();
             assert_eq!(effects(&c, tmp.path()), wanted, "{text:?}");
         }
+    }
+
+    /// 2026-12-23. A setting that changes no shader asks for no pass; a new engine, driver or
+    /// game does, and one that stood still is not tried at every start.
+    #[test]
+    fn a_pass_done_for_the_same_answer_is_not_done_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("game.exe");
+        std::fs::write(&game, b"1").unwrap();
+        let c = Choices { exe: game.display().to_string(), ..Choices::default() };
+        let mark = tmp.path().join(answer_name((1, 2), ""));
+        assert!(!said_by(&mark, &done_text("engine 1\n", &c)), "none finished yet");
+        std::fs::write(&mark, done_text("engine 1\n", &c)).unwrap();
+        let fewer = Choices { extra: "CMAC_CROWD_DENSITY=0.5".into(), ..c.clone() };
+        assert_ne!(stamp(&c, false), stamp(&fewer, false), "another profile to the launcher");
+        assert!(said_by(&mark, &done_text("engine 1\n", &fewer)), "the same shaders");
+        assert!(!said_by(&mark, &done_text("engine 2\n", &c)), "another engine or driver");
+        std::fs::write(&game, b"12").unwrap();
+        assert!(!said_by(&mark, &done_text("engine 1\n", &c)), "the game was updated");
+        let names = [answer_name((1, 2), ""), answer_name((2, 1), ""), answer_name((1, 2), "heat_haze")];
+        assert!(names[0] != names[1] && names[0] != names[2] && names.iter().all(|n| !n.starts_with(super::super::PRELOAD_MARK)));
+
+        let stuck = tmp.path().join(STUCK_MARK);
+        assert!(!stuck_lately(&stuck, "engine 1\n"));
+        std::fs::write(&stuck, "engine 1\n").unwrap();
+        assert!(stuck_lately(&stuck, "engine 1\n") && !stuck_lately(&stuck, "engine 2\n"));
+        let old = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
+        File::options().write(true).open(&stuck).unwrap().set_modified(old).unwrap();
+        assert!(!stuck_lately(&stuck, "engine 1\n"), "tried again the next day");
+    }
+
+    #[test]
+    fn the_search_of_the_game_is_told_until_the_shaders_are() {
+        assert_eq!(search_counts("PROGRESS find 5 90\nPROGRESS find 12 90\nPROGRESS fi"), Some((12, 90)));
+        assert_eq!(search_counts("PROGRESS find 90 90\nPROGRESS shaders 0 7 0 0 16 16\n"), None);
+        assert_eq!(search_counts("PROGRESS find 12 9"), None, "a line cut short");
+        assert_eq!(search_counts("nothing\n"), None);
+        // One bar for both, never back, and whole only with the last shader.
+        let bar = [bar_share(Some(0.0), 0.0, true), bar_share(Some(0.5), 0.0, true), bar_share(Some(1.0), 0.0, true), bar_share(None, 0.0, true), bar_share(None, 0.5, true), bar_share(None, 1.0, true)];
+        assert_eq!(bar, [0, 500, 1_000, 1_000, 5_500, 10_000]);
+        assert_eq!([bar_share(None, 0.0, false), bar_share(None, 0.5, false), bar_share(None, 1.0, false)], [0, 5_000, 10_000], "nothing to search: from the start");
     }
 
     #[test]

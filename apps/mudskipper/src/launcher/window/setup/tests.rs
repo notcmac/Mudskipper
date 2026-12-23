@@ -96,10 +96,9 @@ fn state(maker: Maker) -> State {
     State {
         choices: c,
         page: Page::Home,
-        before: Page::Home,
+        trail: Trail::default(),
         sample: Some(Sample { checks: good, runtimes: good, rows: [Some(runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 4070", vram: "12" }),
-        tab: Tab::Graphics,
-        expanded: None,
+        tab: Tab::Upscaling,
         edits: Cell::new([None; 4]),
         status: String::new(),
         cache: CacheHealth::Cold,

@@ -118,7 +118,7 @@ pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] 
 /// 2026-12-14).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::launcher) struct Listed {
-    /// `cmac`, `dlss` or `fsr`.
+    /// `cmac`, `dlss`, `fsr` or `vise`.
     pub(in crate::launcher) name: &'static str,
     pub(in crate::launcher) files: usize,
     /// Its files' bytes together.
@@ -130,7 +130,8 @@ pub(in crate::launcher) struct Listed {
 /// What each of this program's packs holds, read through (a compressed one
 /// unpacked in memory, so a few seconds); names only, never what a file holds.
 pub(in crate::launcher) fn listing() -> Result<Vec<Listed>> {
-    PACKS.iter().map(|&(name, pack, _)| listed(name, pack)).collect()
+    // VISE's kit last (2026-12-23): not one of `PACKS`, but a release needs it.
+    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("vise", VISE_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
 }
 
 fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
@@ -142,7 +143,7 @@ fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
 /// The names of the packs this program carries files in, without unpacking
 /// any (the launcher's first log line, 2026-12-14).
 pub(in crate::launcher) fn inside() -> Vec<&'static str> {
-    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).collect()
+    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_vise().then_some("vise")).collect()
 }
 
 /// Ready Check (2026-12-18, the launcher revamp): the pack `name` (`cmac`,
@@ -517,7 +518,7 @@ mod tests {
     include!("../../vise_pins.rs");
 
     /// VISE's kit (2026-12-18): where carried, the runtime, both stock
-    /// plugins as pinned, its settings and its licence.
+    /// plugins, its settings and its licence.
     #[test]
     fn this_launchers_vise_pack_reads() {
         let files = vise_files().unwrap();
@@ -525,12 +526,12 @@ mod tests {
         if files.is_empty() {
             return;
         }
-        let digest = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, b)| blake3::hash(b).to_hex().to_string());
-        assert_eq!(digest(VISE_CORE.0).as_deref(), Some(VISE_CORE.1));
-        for (name, pin) in VISE_PLUGINS {
-            assert_eq!(digest(&format!("plugins/{name}")).as_deref(), Some(pin), "{name}");
+        let has = |name: &str| files.iter().any(|(n, b)| n == name && !b.is_empty());
+        assert!(has(VISE_CORE.0));
+        for (name, _) in VISE_PLUGINS {
+            assert!(has(&format!("plugins/{name}")), "{name}");
         }
-        assert!(digest("vise.ini").is_some() && digest("notices/VISE.txt").is_some());
+        assert!(has("vise.ini") && has("notices/VISE.txt"));
     }
 
     #[test]
@@ -576,13 +577,13 @@ mod tests {
         assert!(!home.path().join("x").join(DONE).exists() && !home.path().join("y").join(DONE).exists());
     }
 
-    /// `mudskipper.exe packs` lists the three packs in their order, by name;
+    /// `mudskipper.exe packs` lists the four packs in their order, by name;
     /// AMD's FidelityFX files are always among them (2026-12-14).
     #[test]
     fn every_pack_is_listed_by_name() {
         let listed = listing().unwrap();
         let names: Vec<&str> = listed.iter().map(|l| l.name).collect();
-        assert_eq!(names, ["cmac", "dlss", "fsr"]);
+        assert_eq!(names, ["cmac", "dlss", "fsr", "vise"]);
         let fsr = &listed[2];
         assert_eq!(fsr.files, 4);
         assert!(fsr.bytes > fsr.packed, "compressed");

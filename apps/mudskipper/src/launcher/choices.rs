@@ -1175,6 +1175,7 @@ impl Choices {
         // 2 and the frames per game frame it keeps under these names go
         // before this file's own. [`Choices::menu`] writes them back on every
         // save, so the two files agree unless F1 changed one since.
+        c.extra = super::cmac::test_build::without_groups(&c.extra);
         // Once, where cmac plays: the lighter levels of 2026-12-21 ([`CUTS`]).
         if own.contains_key("extra") && !own.contains_key(CUTS_OF.0) {
             c.extra = cuts_once(&c.extra);

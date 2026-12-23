@@ -622,7 +622,7 @@ fn next(window: HWND) {
     }
 }
 
-fn back(window: HWND) {
+pub(super) fn back(window: HWND) {
     let Some((step, again_run)) = FLOW.with_borrow(|f| f.as_ref().map(|f| (f.step, f.again))) else { return };
     match step.before() {
         Some(before) => go(window, before),

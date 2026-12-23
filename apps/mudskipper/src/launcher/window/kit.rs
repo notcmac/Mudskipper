@@ -1008,6 +1008,11 @@ impl<'a> Ui<'a> {
         self.anim(key ^ 0x5bd1_e995, if over { 1.0 } else { 0.0 }, HOVER_MS)
     }
 
+    /// Whether the mouse is over the place [`Ui::hover`] was given `key` for.
+    pub(super) fn over(&self, key: u64) -> bool {
+        self.t.hovered == Some(key)
+    }
+
     /// Everything drawn so far stops answering the mouse: what is drawn
     /// next lies over it all (a question over the window).
     pub(super) fn cover(&mut self) {

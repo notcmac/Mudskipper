@@ -42,12 +42,6 @@ const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.of
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
-    // "New engine features" (2026-12-22): four rows, each a group of new switches (`super::groups`
-    // has what is in which, and who wins). On first: off is what the build before did.
-    Start { key: "new_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_SPEED_WORK") },
-    Start { key: "new_picture_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_PICTURE_WORK") },
-    Start { key: "new_streaming_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_STREAMING_WORK") },
-    Start { key: "newest_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEWEST_SPEED_WORK") },
     // How sharp textures are sampled under an upscaler (`cmac_gpu::sampler`): the title's own
     // bias whole, softened by one level, or left out as in test build 2. Read once.
     Start {
@@ -595,27 +589,26 @@ pub(super) fn waiting(s: &State, i: usize) -> bool {
         None => Ok(unset),
         Some(k) => o.values.iter().position(|v| v.0 == k).ok_or(k),
     };
-    at(menu::value(s, o.key), resting(o, |k| menu::value(s, k)))
-        != at(started.get(o.key).cloned(), resting(o, |k| started.get(k).cloned()))
+    at(menu::value(s, o.key), resting(o)) != at(started.get(o.key).cloned(), resting(o))
 }
 
-/// The value a row has while its own line is not in the menu's file, by what
-/// that file has (`kept`): [`unkept`], or a group row's off value while that
-/// group is off ([`super::groups`], 2026-12-22).
-fn resting(o: &Start, kept: impl Fn(&str) -> Option<String>) -> usize {
-    let off = super::groups::of_row(o.key).and_then(|(group, value)| {
-        let i = start(group.row())?;
-        let word = if fixed(i) { first_raw(group.switch()) } else { kept(group.row()) };
-        word.is_some_and(|w| super::groups::off_word(&w)).then_some(value)
-    });
+/// The value a row has while its own line is not in the menu's file: [`unkept`],
+/// or its group's off value while that group's switch says off
+/// ([`super::groups`], 2026-12-22).
+fn resting(o: &Start) -> usize {
+    resting_while(o, super::groups::Group::is_off)
+}
+
+fn resting_while(o: &Start, is_off: impl Fn(super::groups::Group) -> bool) -> usize {
+    let off = super::groups::of_row(o.key).and_then(|(group, value)| is_off(group).then_some(value));
     // (Or what an AMD card has not on yet, 2026-12-23.)
     let off = off.or_else(|| super::groups::held_back(o.first));
     off.and_then(|value| o.values.iter().position(|v| v.0 == value)).unwrap_or_else(|| unkept(o))
 }
 
-/// What a row goes back to: [`resting`] by the menu's file as it is now.
-pub(super) fn rest_of(s: &State, i: usize) -> usize {
-    resting(&STARTS[i], |k| menu::value(s, k))
+/// What a row goes back to: [`resting`].
+pub(super) fn rest_of(i: usize) -> usize {
+    resting(&STARTS[i])
 }
 
 /// The value a start row had when this run started, by its name as the row
@@ -624,7 +617,7 @@ pub(super) fn started_name(s: &State, i: usize) -> String {
     let o = &STARTS[i];
     let started = menu::started(s);
     match started.and_then(|v| v.get(o.key)) {
-        None => name(o.values[resting(o, |k| started.and_then(|v| v.get(k).cloned()))].1).to_owned(),
+        None => name(o.values[resting(o)].1).to_owned(),
         Some(k) => o.values.iter().find(|v| v.0 == *k).map_or_else(|| k.clone(), |v| name(v.1).to_owned()),
     }
 }
@@ -669,7 +662,7 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
         Store::Menu if o.key == "panel_shown" => cmac_gpu::overlay::perf::size() as usize,
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
-            .unwrap_or_else(|| rest_of(s, i)),
+            .unwrap_or_else(|| rest_of(i)),
     };
     Selection { index, custom: None }
 }
@@ -962,7 +955,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     // (2026-12-22: the translator's usual one by its name, not by no entry: the launcher follows
     // a choice it finds, and would hand its own back for one that is gone.)
     // (And a value the row would have anyway is no line, so that a group row still speaks for it.)
-    let said = to != rest_of(s, i) || o.key == "shader_translator";
+    let said = to != rest_of(i) || o.key == "shader_translator";
     menu::set_value(s, o.key, (said && !value.is_empty()).then_some(value));
     if o.key.starts_with("panel_") {
         // At once: the panels read it at their next painting.
@@ -1578,7 +1571,7 @@ mod tests {
     #[test]
     fn the_third_test_builds_rows_have_a_place_and_words() {
         for key in [
-            "new_speed_work", "new_picture_work", "new_streaming_work", "newest_speed_work", "texture_sharpness", "full_reflections",
+            "texture_sharpness", "full_reflections",
             "driver_background", "cache_cleanup", "sl_hudless", "frame_pacing", "yellow_cast", "thin_scheduler", "occlusion_avx512",
             "next_heap_ahead", "tls_direct", "job_futex", "sysdep_queue_wake", "lock_shard", "rt_nvapi_native", "inline_compute_v2",
             "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio", "ds_rumble_hum", "ds_bt_haptics",
@@ -1603,15 +1596,12 @@ mod tests {
     fn a_row_rests_at_its_groups_off_value_while_the_group_is_off() {
         for &(key, group, value) in super::super::groups::ROWS {
             let o = &STARTS[start(key).expect("a row")];
-            if start(group.row()).is_some_and(fixed) {
-                continue; // set where the tests run
-            }
-            assert_eq!(resting(o, |_| None), default_of(o), "{key}");
-            assert_eq!(resting(o, |k| (k == group.row()).then(|| "1".to_owned())), default_of(o), "{key}");
-            assert_eq!(o.values[resting(o, |k| (k == group.row()).then(|| "0".to_owned()))].0, value, "{key}");
+            assert_eq!(resting_while(o, |_| false), default_of(o), "{key}");
+            assert_eq!(resting_while(o, |g| g != group), default_of(o), "{key}");
+            assert_eq!(o.values[resting_while(o, |g| g == group)].0, value, "{key}");
         }
         let gain = &STARTS[start("haptics_gain").expect("haptics_gain")];
-        assert_eq!(resting(gain, |_| Some("0".to_owned())), unkept(gain), "in no group: the engine's start value");
+        assert_eq!(resting_while(gain, |_| true), unkept(gain), "in no group: the engine's start value");
     }
 
     /// The black bars' row (2026-12-22, vodka a5c12d3): off first, the picture as it
