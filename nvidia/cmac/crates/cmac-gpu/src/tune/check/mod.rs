@@ -27,7 +27,7 @@ mod hardware_test;
 use mudskipper_blackbox::{self as bb, payload::learning::{TuningCheck, TuningCheckCost}};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// Why a program, a sample or a variant is not checked: its code in event 867 (`aux` bits 2-5;
 /// 0 none). Some refuse one sample only ([`Unchecked::refuses_a_sample`]); the rest are a
@@ -381,6 +381,9 @@ pub(crate) struct Session {
     pub(crate) arena: record::Arena,
     pub(crate) ring: record::Ring,
     pub(crate) compare: record::ComparePass,
+    /// The variant's own faults buffer (`SLOT_FAULTS`): its "page seen empty" marks go here, never
+    /// to the engine's, which acts on them in later frames. Never read.
+    pub(crate) faults: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     /// The next check's seq (never 0, so a zeroed slot is never taken for a result).
     seq: u32,
     /// The card is not AMD's (event 867's bit).
@@ -393,6 +396,10 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 /// B2's memory check said the card's budget is tight, so nothing is made.
 pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, nvidia: bool, memory_tight: bool) -> Result<(), Unchecked> {
     let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    // (A session [`close`] ended waits for its checks in flight: nothing new starts on it.)
+    if CLOSING.load(Relaxed) {
+        return Err(Unchecked::Arena);
+    }
     if s.is_some() {
         return Ok(());
     }
@@ -404,6 +411,7 @@ pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, 
             arena: record::Arena::new(device, BUDGET)?,
             ring: record::Ring::new(device)?,
             compare: record::ComparePass::new(device)?,
+            faults: record::buffer(device, u64::from(cmac_shader::emit::MEMORY_FAULTS) * 4, windows::Win32::Graphics::Direct3D12::D3D12_HEAP_TYPE_DEFAULT, true)?,
             seq: 1,
             nvidia,
         })
@@ -420,22 +428,76 @@ pub(crate) fn open(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, 
     }
 }
 
-/// Ends the session: the card objects go (after the lists that used them are done: B6 closes
-/// at a session's end, when no check is in flight), and nothing is armed.
+/// Ends the session: nothing is armed or started any more, and the card objects go once no
+/// list that used them can still run: no check half-recorded, none in flight ([`poll`] reads
+/// them; B6 keeps polling after a close), and every lost one that was sent done on the card.
+/// D3D12 lists hold no references, so freeing earlier would let the card copy into freed memory.
 pub(crate) fn close() {
     disarm();
-    cost_event();
-    *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    CLOSING.store(true, Relaxed);
+    release_if_done();
 }
 
-/// The session's objects for one recording, with the next seq and ring index: `f` gets them.
+/// A [`close`]d session is ending: [`open`] refuses until its objects went.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Checks whose first half is recorded and second not yet ([`with_session`] to [`finish_session`]).
+static OPEN_HALVES: AtomicU32 = AtomicU32::new(0);
+/// The submissions of checks given up as lost that the card has not finished yet.
+static LINGER: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+/// Releases a closing session's card objects if nothing can use them any more.
+fn release_if_done() {
+    // (Under the session's lock, so no first half starts between the checks and the release.)
+    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if !CLOSING.load(Relaxed) || OPEN_HALVES.load(Relaxed) != 0 {
+        return;
+    }
+    if !PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
+    }
+    let mut linger = LINGER.lock().unwrap_or_else(|e| e.into_inner());
+    // (A removed device runs nothing more: its `u64::MAX` lets the objects go.)
+    linger.retain(|&(queue, value)| {
+        let done = crate::host::capture_completed(queue);
+        done != u64::MAX && done < value
+    });
+    if !linger.is_empty() {
+        return;
+    }
+    drop(linger);
+    *s = None;
+    CLOSING.store(false, Relaxed);
+    drop(s);
+    cost_event();
+}
+
+/// The session's objects for a check's first half, with the check's seq and ring index: `f`
+/// gets them. The check is then open until [`finish_session`] (a close waits for it). `None`
+/// with no session, or one closing.
 pub(crate) fn with_session<R>(f: impl FnOnce(&Session, u32) -> R) -> Option<R> {
     let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if CLOSING.load(Relaxed) {
+        return None;
+    }
     let session = s.as_mut()?;
-    let seq = session.seq;
-    session.seq = session.seq.wrapping_add(1).max(1);
+    let seq = next_seq(&mut session.seq);
+    OPEN_HALVES.fetch_add(1, Relaxed);
     Some(f(session, seq))
+}
+
+/// The session's objects for the second half of the check [`with_session`] began (its seq
+/// stays: one seq, one ring place a check). Always called once after a first half.
+pub(crate) fn finish_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
+    let got = SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f);
+    OPEN_HALVES.fetch_sub(1, Relaxed);
+    got
+}
+
+/// Takes the next seq from `seq` (never 0, so a zeroed slot is never taken for a result).
+fn next_seq(seq: &mut u32) -> u32 {
+    let now = *seq;
+    *seq = seq.wrapping_add(1).max(1);
+    now
 }
 
 /// A check recorded and not yet read back.
@@ -454,9 +516,25 @@ pub(crate) struct Pending {
     /// Where its outputs lie, for the first difference's place; which are buffers.
     pub(crate) plan: record::Plan,
     pub(crate) buffers: u8,
+    /// The signal its list's queue was told to make behind it ([`signalled`]); `None` until the
+    /// list is sent. Its ring slots are read only once the card reached it: D3D12 promises
+    /// neither the order nor the wholeness of a copy's writes before its fence.
+    pub(crate) fence: Option<(usize, u64)>,
 }
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+
+/// The list holding check `seq` was sent, with `fence` behind it (the list's `after_signal`).
+pub(crate) fn signalled(seq: u32, fence: crate::host::QueueFence) {
+    if let Some(p) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|p| p.seq == seq) {
+        p.fence = Some((fence.queue, fence.value));
+    }
+}
+
+/// Whether a check's results may be read: its list's signal was reached (`reached`).
+fn readable(fence: Option<(usize, u64)>, reached: impl FnOnce(crate::host::QueueFence) -> bool) -> bool {
+    fence.is_some_and(|(queue, value)| reached(crate::host::QueueFence { queue, value }))
+}
 /// The tallies of this run, by (program, variant).
 static TALLIES: Mutex<Option<HashMap<(u64, u64), Tally>>> = Mutex::new(None);
 
@@ -485,7 +563,16 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let mut done = Vec::new();
         pending.retain(|p| {
-            let got = s.as_ref().and_then(|s| record::results(&s.ring, p.check, p.seq, p.plan.outs));
+            let landed = readable(p.fence, crate::host::QueueFence::is_complete);
+            let got = s.as_ref().filter(|_| landed).and_then(|s| record::results(&s.ring, p.check, p.seq, p.plan.outs));
+            if got.is_none()
+                && !landed
+                && let Some(f) = p.fence
+                && (frame.saturating_sub(p.frame) > LOST_AFTER || s.is_none())
+            {
+                // (Given up as lost while the card may still run it: a close waits for it.)
+                LINGER.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+            }
             let outcome = match got {
                 Some(results) => match results.iter().enumerate().find(|(_, r)| r.differing != 0) {
                     None => Outcome::Equal,
@@ -502,6 +589,7 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
         });
         done
     };
+    release_if_done();
     if done.is_empty() {
         minute(frame);
         return changed;
@@ -517,6 +605,8 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
         }
         let key = (p.program, if p.twin { 0 } else { p.variant });
         let t = tallies.entry(key).or_insert_with(|| if p.twin { Tally::twin(p.lds_atomics) } else { Tally::variant(0) });
+        // (A twin tally [`carry`] made does not know the atomics yet.)
+        t.lds_atomics |= p.twin && p.lds_atomics;
         let before = t.standing();
         t.record(outcome, scene);
         let now = t.standing();
@@ -542,11 +632,18 @@ pub(crate) fn tally(program: u64, variant: u64) -> Option<Tally> {
     TALLIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&(program, variant)).cloned()
 }
 
-/// B5 at the session's start: the runs a variant already reached `CheckedThisRun` in, and the
-/// program's twin result kept in the file (a twin already passed starts as passed).
+/// B5 at the session's start: the runs a variant already reached `CheckedThisRun` in. No twin
+/// result is carried (no design keeps one in the file): the twin check runs again each run, and
+/// `variant` 0 (the twin's key, as [`poll`] files it) gets a twin tally, never a variant's, so
+/// the original's differences stay "differs from itself".
 pub(crate) fn carry(program: u64, variant: u64, runs_before: u32) {
     let mut tallies = TALLIES.lock().unwrap_or_else(|e| e.into_inner());
-    tallies.get_or_insert_with(HashMap::new).entry((program, variant)).or_insert_with(|| Tally::variant(runs_before));
+    tallies.get_or_insert_with(HashMap::new).entry((program, variant)).or_insert_with(|| carried(variant, runs_before));
+}
+
+/// [`carry`]'s new tally for `variant`.
+fn carried(variant: u64, runs_before: u32) -> Tally {
+    if variant == 0 { Tally::twin(false) } else { Tally::variant(runs_before) }
 }
 
 // ---- The black box: 867 `tuning_check`, 878 `tuning_check_cost` ----
@@ -810,5 +907,55 @@ mod tests {
         let (aux, p) = e.event();
         let rec = bb::EventRec { kind: TuningCheck::KIND as u16, aux, p, ..bb::EventRec::default() };
         assert_eq!(TuningCheck::of(&rec).unchecked, 15);
+    }
+
+    /// Review [b3] mod.rs:545: `carry` for the twin's key makes a twin tally, so a difference
+    /// of the original from itself stays "differs from itself", never "different".
+    #[test]
+    fn a_carried_twin_key_is_a_twin_tally() {
+        let mut t = carried(0, 1);
+        assert!(t.twin);
+        t.record(Outcome::Different { first: 1 }, 0);
+        assert_eq!(t.standing(), Standing::Unchecked(Unchecked::Nondeterministic));
+        assert_eq!(t.verdict(), None);
+        let v = carried(5, 1);
+        assert!(!v.twin && v.runs_before == 1);
+    }
+
+    /// Review [b3] check.rs:261: one seq a check, so consecutive checks use every ring place.
+    #[test]
+    fn consecutive_checks_use_every_ring_place() {
+        let mut seq = 1;
+        let places: std::collections::BTreeSet<u32> = (0..record::RING_CHECKS).map(|_| next_seq(&mut seq) % record::RING_CHECKS).collect();
+        assert_eq!(places.len(), record::RING_CHECKS as usize);
+        let mut seq = u32::MAX;
+        assert_eq!((next_seq(&mut seq), next_seq(&mut seq)), (u32::MAX, 1));
+    }
+
+    /// Review [b3] record.rs:365: a check's slots are read only after its list's signal was
+    /// reached; never before the list was sent.
+    #[test]
+    fn results_wait_for_the_lists_fence() {
+        let f = (0, 9);
+        assert!(!readable(None, |_| true));
+        assert!(!readable(Some(f), |f| f.reached(|_| 8)));
+        assert!(readable(Some(f), |f| f.reached(|_| 9)));
+        // (A removed device's u64::MAX is no flight's end.)
+        assert!(!readable(Some(f), |f| f.reached(|_| u64::MAX)));
+    }
+
+    /// Review [b3] mod.rs:425: a close waits for a check half-recorded before the session's
+    /// objects go, and no new check starts on a closing session.
+    #[test]
+    fn a_close_waits_for_a_half_recorded_check() {
+        OPEN_HALVES.fetch_add(1, Relaxed);
+        CLOSING.store(true, Relaxed);
+        release_if_done();
+        assert!(CLOSING.load(Relaxed), "released with a check half-recorded");
+        assert!(with_session(|_, _| ()).is_none());
+        // The second half comes (with no session in the tests: nothing to record on).
+        assert!(finish_session(|_| ()).is_none());
+        release_if_done();
+        assert!(!CLOSING.load(Relaxed));
     }
 }
