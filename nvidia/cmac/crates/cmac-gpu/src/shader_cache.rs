@@ -94,7 +94,9 @@ fn build() -> &'static [u8; 32] {
             u8::from(cmac_shader::emit::heap_first_lane_enabled()),
             // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9c7e942: joined descriptors
             // left per lane on an AMD host (`CMAC_AMD_SPLIT_JOINS`), as this host takes it
-            // (2026-12-10).
+            // (2026-12-10). The effective value: since 2026-12-23 its default also follows the
+            // AMD card's family (off before RDNA 4), so an RX 7000 card never reuses a split
+            // translation nor an RX 9000 card a widened one.
             u8::from(cmac_shader::emit::amd_split_joins_enabled()),
         ]);
         // And the programs whose heap indices are marked non-uniform: their default list

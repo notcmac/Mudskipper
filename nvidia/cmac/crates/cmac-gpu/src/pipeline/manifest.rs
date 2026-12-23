@@ -917,6 +917,12 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
         hash.update(b"ps_keep_waterfall");
     }
     hash.update(&cmac_shader::emit::shader_opt().to_le_bytes());
+    // 2026-12-23. The split joins as this host takes them: their default follows the AMD card's
+    // family, not only `CMAC_AMD_SPLIT_JOINS` (hashed below). Nothing where they are off, so an
+    // NVIDIA host's identity does not move for it.
+    if cmac_shader::emit::amd_split_joins_enabled() {
+        hash.update(b"amd_split_joins");
+    }
     hash.update(&(cmac_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in cmac_shader::SWITCHES {
         hash.update(&(name.len() as u64).to_le_bytes());
