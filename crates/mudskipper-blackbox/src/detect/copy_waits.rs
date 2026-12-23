@@ -326,22 +326,32 @@ mod tests {
     #[test]
     fn present_blocks_count_in_play_only() {
         use crate::schema::{Col, FrameRec};
-        let frames: Vec<FrameRec> = (0..10u64)
+        let frames: Vec<FrameRec> = (0..80u64)
             .map(|i| {
                 let mut r = FrameRec::ZERO;
+                r.set(Col::Frame, i);
                 r.set(Col::TimeUs, i * 1000);
                 r.set(Col::Draws, if i < 5 { 36 } else { 5000 });
                 r
             })
             .collect();
         let load = rec(2, EventKind::PresentBlock, 0, [204_600, 0, 3, 0]);
-        let play = rec(7, EventKind::PresentBlock, 0, [15_000, 0, 3, 0]);
+        let play = rec(70, EventKind::PresentBlock, 0, [15_000, 0, 3, 0]);
         let v = |e: &[EventRec]| {
             present_blocks(&View { frames: &frames, events: e, history: &[], source: Source::None, online: false })
         };
-        let only_load = v(&[load]);
-        assert_eq!(only_load[0].severity, Severity::Info);
-        assert!(only_load[0].title.contains("1 before play, none in play"), "{}", only_load[0].title);
+        // (Merge of lanes idle2-copy and idle2-pacing: a block before the world is out of pacing's
+        // `Play`, so it goes to `present_blocks_outside_play` (957) and not to this verdict.)
+        assert!(v(&[load]).is_empty());
+        let outside = super::super::pacing::present_blocks_outside_play(&View {
+            frames: &frames,
+            events: &[load],
+            history: &[],
+            source: Source::None,
+            online: false,
+        });
+        assert_eq!(outside.len(), 1);
+        assert_eq!(outside[0].severity, Severity::Info);
         let both = v(&[load, play]);
         assert_eq!(both[0].severity, Severity::Warning);
         assert!(both[0].title.contains("1 Present calls of 8 ms or more, longest 15.0 ms"), "{}", both[0].title);
