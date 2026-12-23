@@ -36,6 +36,9 @@ use mudskipper_blackbox::{self as bb, Col, FrameRec, flags};
 mod bench;
 pub(crate) mod cardpass;
 pub(crate) mod shape;
+// The learning plan (2026-12-23): Phase 0's streaming figures; System B's and C's events.
+pub(crate) mod storage;
+pub(crate) mod tune;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;

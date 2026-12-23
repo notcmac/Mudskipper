@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 use cmac_formats::bcpack::{self, Tables};
 use cmac_gpu::mips::Destination;
 
+// The learning library's black-box events (898-906; the learning plan, 2026-12-23).
+mod bb;
 mod destinations;
 // Plain zlib requests served from recently decoded bytes (vodka bc10254, v0.6.2, 2026-12-12).
 mod inflate_cache;
