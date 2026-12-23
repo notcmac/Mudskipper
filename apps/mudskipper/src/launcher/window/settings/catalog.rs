@@ -851,10 +851,11 @@ pub(in super::super) fn library_on(c: &Choices) -> bool {
     test_build::row("library").is_some_and(|row| row.values[test_build::at_for(&c.extra, row, c.maker)].0 == "1")
 }
 
-/// Whether a learning row can be changed: not while "Adaptive Engine" is off (greyed).
+/// Whether a learning row can be changed: not while "Adaptive Engine" is turned off (greyed).
+/// (Its default off on another card than AMD's greys nothing: a tester turns single rows on.)
 pub(in super::super) fn learning_usable(id: Id, c: &Choices) -> bool {
     let learning = LEARNING_ROWS.contains(&id) || id == Id::Mine(Mine::TuneNow);
-    !learning || test_build::adaptive_on(&c.extra, Some(c.maker))
+    !learning || !test_build::adaptive_off_by_hand(&c.extra)
 }
 
 /// The typed default of `key`: the CMAC profile's ([`launcher::choices::CMAC_EXTRA`]),
@@ -1260,7 +1261,7 @@ fn learning_why(id: Id, c: &Choices, at: usize) -> Option<String> {
             (false, _) => "launcher.adaptive.off_why",
         }).to_owned());
     }
-    if !adaptive {
+    if test_build::adaptive_off_by_hand(&c.extra) {
         return Some(t("launcher.learning.adaptive_off").to_owned());
     }
     let s = learning::status(c).unwrap_or_default();
