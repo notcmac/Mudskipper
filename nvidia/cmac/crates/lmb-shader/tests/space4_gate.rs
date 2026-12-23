@@ -1,6 +1,6 @@
 // From LARP More Better v0.8.1 (82a3657), crates/larp-shader/tests/space4_gate.rs, GPL-3.0-or-later.
 //! Locks the Wave C `space4` promotion gate (PS 64-SRV + `PS_S2` + CS floor `700` +
-//! zero R2 regressor regressions + `191ecaed` `Rule::LanePairs`) against real GTA VI
+//! zero R2 regressor regressions + `191ecaed` `Rule::LanePairs`) against real title
 //! corpus DXBC containers.
 
 use std::path::PathBuf;
