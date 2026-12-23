@@ -8,6 +8,9 @@
 //! shaders (`CMAC_TUNE`).
 //!
 //! Who decides, in order:
+//! 0. the launcher's master toggle "Adaptive Engine" (`CMAC_ADAPTIVE`, 2026-12-23): `0` turns
+//!    every part off and wins over everything ([`Why::AdaptiveOff`]); `1` on a card that is not
+//!    AMD's acts as `CMAC_NVIDIA_NEW_WORK`; `1` on an AMD card and unset change nothing;
 //! 1. the part's own switch, given in the environment (its row in F1 or the launcher puts it
 //!    there);
 //! 2. its group's row (`cmac-hle` `settings::groups`), when the player turned the group off;
@@ -41,6 +44,8 @@
 //!   always runs) after two releases with no trim report.
 //! - `CMAC_NVIDIA_NEW_WORK` (`1` / unset): ignored on an AMD card; removed when
 //!   `NOT_YET_ON_NVIDIA` is empty.
+//! - `CMAC_ADAPTIVE` (`1` / `0` / unset): the launcher's "Adaptive Engine" master toggle (on by
+//!   default on Radeon, off on other cards). It stays: it is the player's switch for the whole.
 
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -50,6 +55,9 @@ pub const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
 /// The switch that puts the held-back list of every other card on
 /// (`settings::groups::NVIDIA_ALL`). Ignored on an AMD card.
 pub const NVIDIA_ALL: &str = "CMAC_NVIDIA_NEW_WORK";
+/// The launcher's master toggle "Adaptive Engine" (`settings::groups::ADAPTIVE`): `0` every part
+/// off ([`Why::AdaptiveOff`]); `1` on a card that is not AMD's as [`NVIDIA_ALL`]; else nothing.
+pub const ADAPTIVE: &str = "CMAC_ADAPTIVE";
 
 /// A part of the learning-and-tuning work. Its number is its bit in [`bits`] (the translator's
 /// order: C2, A, C1, B).
@@ -107,6 +115,9 @@ impl Part {
 }
 
 const SWITCH_WORDS: &[&str] = &["1", "on", "true", "yes", "0", "off", "false", "no"];
+/// A part's reason in [`Decided::why`] and [`WHY`]: 4 bits (codes 0-8).
+const WHY_BITS: u32 = 0b1111;
+const WHY_WIDTH: u32 = 4;
 const OFF_WORDS: [&str; 4] = ["0", "off", "false", "no"];
 
 /// Why a part came out on or off. The code is the black box's (`learn_why`, event 860).
@@ -129,6 +140,10 @@ pub enum Why {
     Missing = 6,
     /// Held: an AMD card, and the part is in `NOT_YET_ON_AMD` until its gate passed.
     AwaitingGate = 7,
+    /// Off: the launcher's "Adaptive Engine" is off (`CMAC_ADAPTIVE=0`), which wins over
+    /// everything. (Event 860's why fields are 3 bits: there it is 2 "switch" with `shader_opt`
+    /// bit 60 set, [`shader_opt_bits`].)
+    AdaptiveOff = 8,
 }
 
 impl Why {
@@ -142,7 +157,11 @@ impl Why {
             Why::OffAfterCrashes,
             Why::Missing,
             Why::AwaitingGate,
-        ][usize::from(code & 7)]
+            Why::AdaptiveOff,
+        ]
+        .get(usize::from(code & WHY_BITS as u8))
+        .copied()
+        .unwrap_or(Why::NotRead)
     }
 
     /// Its words in the log.
@@ -156,6 +175,7 @@ impl Why {
             Why::OffAfterCrashes => "off after crashes",
             Why::Missing => "missing what it needs",
             Why::AwaitingGate => "awaiting its gate",
+            Why::AdaptiveOff => "Adaptive Engine off",
         }
     }
 }
@@ -195,17 +215,19 @@ fn lists_word(amd: &[&str], other: &[&str], group_off: impl Fn(&str) -> bool) ->
 struct Decided {
     /// By [`Part::bit`].
     on: u8,
-    /// 3 bits a part, by its number.
-    why: u16,
+    /// 4 bits a part ([`WHY_WIDTH`]), by its number.
+    why: u32,
     /// `CMAC_TUNE`'s word: 0 not read or off, 1 `saved`, 2 `1` (or on by default), 3 `session`.
     tune_mode: u8,
     /// `CMAC_NVIDIA_NEW_WORK` was on (recorded on every card; it acts only on another than AMD's).
     nvidia_all: bool,
+    /// `CMAC_ADAPTIVE=0`: every part off, whatever else was given.
+    adaptive_off: bool,
 }
 
 impl Decided {
     fn why(self, part: Part) -> Why {
-        Why::of_code((self.why >> (3 * part as u16)) as u8)
+        Why::of_code((self.why >> (WHY_WIDTH * part as u32) & WHY_BITS) as u8)
     }
 }
 
@@ -218,12 +240,21 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
     let on_word = |name: &str| {
         cmac_core::switch::word_in(name, env(name).as_deref(), SWITCH_WORDS).is_some_and(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)))
     };
-    let all = on_word(if amd { AMD_ALL } else { NVIDIA_ALL });
-    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL) };
+    // The launcher's master toggle: `0` wins over everything; `1` on another card than AMD's is
+    // that card's "all" switch.
+    let adaptive = cmac_core::switch::word_in(ADAPTIVE, env(ADAPTIVE).as_deref(), SWITCH_WORDS).map(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)));
+    let all = on_word(if amd { AMD_ALL } else { NVIDIA_ALL }) || (!amd && adaptive == Some(true));
+    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL), adaptive_off: adaptive == Some(false) };
     let set = |d: &mut Decided, part: Part, (on, why): (bool, Why)| {
         d.on |= if on { part.bit() } else { 0 };
-        d.why |= (why as u16) << (3 * part as u16);
+        d.why |= (why as u32) << (WHY_WIDTH * part as u32);
     };
+    if d.adaptive_off {
+        for part in Part::EVERY {
+            set(&mut d, part, (false, Why::AdaptiveOff));
+        }
+        return d;
+    }
     for part in Part::ALL {
         let value = said(part).map(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)));
         let value = value.or((group_off & part.bit() != 0).then_some(false));
@@ -253,14 +284,19 @@ fn env_var(name: &str) -> Option<OsString> {
 /// The parts that are on, by [`Part::bit`]; bit 7: resolved.
 static ON: AtomicU8 = AtomicU8::new(0);
 const RESOLVED: u8 = 1 << 7;
-/// The reasons (3 bits a part, bits 0-14), the tuning's mode (bits 15-16), `CMAC_NVIDIA_NEW_WORK`
-/// (bit 17), the host's card AMD's (bit 18).
+/// The reasons (4 bits a part, bits 0-19), the tuning's mode (bits 20-21), `CMAC_NVIDIA_NEW_WORK`
+/// (bit 22), the host's card AMD's (bit 23), `CMAC_ADAPTIVE=0` (bit 24).
 static WHY: AtomicU32 = AtomicU32::new(0);
 /// What [`on_before_host`] saw of the card: 0 not asked, 1 not AMD's, 2 AMD's.
 static PRE_HOST: AtomicU8 = AtomicU8::new(0);
+/// Places in [`WHY`] after the five reasons.
+const MODE_AT: u32 = 5 * WHY_WIDTH;
+const NVIDIA_ALL_AT: u32 = MODE_AT + 2;
+const AMD_AT: u32 = NVIDIA_ALL_AT + 1;
+const ADAPTIVE_OFF_AT: u32 = AMD_AT + 1;
 
 fn store(d: Decided, amd: bool) {
-    let word = u32::from(d.why) | u32::from(d.tune_mode & 3) << 15 | u32::from(d.nvidia_all) << 17 | u32::from(amd) << 18;
+    let word = d.why | u32::from(d.tune_mode & 3) << MODE_AT | u32::from(d.nvidia_all) << NVIDIA_ALL_AT | u32::from(amd) << AMD_AT | u32::from(d.adaptive_off) << ADAPTIVE_OFF_AT;
     WHY.store(word, Relaxed);
     ON.store(d.on | RESOLVED, Relaxed);
 }
@@ -279,7 +315,8 @@ pub fn resolve_at_host(amd: bool) {
         .iter()
         .map(|&p| format!("{}={}({})", p.switch(), if d.on & p.bit() != 0 { "on" } else { "off" }, d.why(p).words()))
         .collect();
-    tracing::info!(card = if amd { "amd" } else { "other" }, "learning parts: {}", parts.join(" "));
+    let adaptive = if d.adaptive_off { "off" } else { "on" };
+    tracing::info!(card = if amd { "amd" } else { "other" }, adaptive, "learning parts: {}", parts.join(" "));
 }
 
 /// [`resolve_at_host`] once, where nothing resolved yet: for a path that keys translations and
@@ -323,7 +360,13 @@ pub fn why(part: Part) -> Why {
     if ON.load(Relaxed) & RESOLVED == 0 {
         return Why::NotRead;
     }
-    Why::of_code((WHY.load(Relaxed) >> (3 * part as u32)) as u8)
+    Why::of_code((WHY.load(Relaxed) >> (WHY_WIDTH * part as u32) & WHY_BITS) as u8)
+}
+
+/// Whether the launcher's "Adaptive Engine" is off in this run (`CMAC_ADAPTIVE=0`; false until
+/// resolved).
+pub fn adaptive_off() -> bool {
+    ON.load(Relaxed) & RESOLVED != 0 && WHY.load(Relaxed) >> ADAPTIVE_OFF_AT & 1 != 0
 }
 
 /// The tuning's machinery (B's siblings, checks, duels, saved choices) runs: with the tuning
@@ -337,8 +380,8 @@ pub fn tune_machinery() -> bool {
 /// [`Part::Tune`]'s run-time side), or before any translation is keyed.
 pub fn turn_off(part: Part, why: Why) {
     debug_assert!(matches!(why, Why::OffAfterCrashes | Why::Missing), "{why:?}");
-    let shift = 3 * part as u32;
-    let _ = WHY.fetch_update(Relaxed, Relaxed, |w| Some(w & !(7 << shift) | (why as u32) << shift));
+    let shift = WHY_WIDTH * part as u32;
+    let _ = WHY.fetch_update(Relaxed, Relaxed, |w| Some(w & !(WHY_BITS << shift) | (why as u32) << shift));
     ON.fetch_and(!part.bit(), Relaxed);
     if part == Part::Library {
         turn_off(Part::LibraryPrefetch, why);
@@ -349,13 +392,27 @@ pub fn turn_off(part: Part, why: Why) {
 // black box's (`mudskipper-blackbox` `detect::submit_shape`); a test below pins them.
 
 /// The parts' bits of event 860's word `p[2]`: B on (41) and why (42-44), C2 on (45) and why
-/// (46-48), C1 on (49) and why (50-52), `CMAC_NVIDIA_NEW_WORK` (53), the tuning's mode (54-55).
-/// On another card than AMD's with everything off, every why is 1 ("not AMD").
+/// (46-48), C1 on (49) and why (50-52), `CMAC_NVIDIA_NEW_WORK` (53), the tuning's mode (54-55),
+/// the launcher's "Adaptive Engine" off (60, the plan's reserved bit: `CMAC_ADAPTIVE=0`).
+/// On another card than AMD's with everything off, every why is 1 ("not AMD"). The why fields
+/// are 3 bits: [`Why::AdaptiveOff`] (8) is written there as 2 ("switch"), with bit 60 saying which.
 pub fn shader_opt_bits() -> u64 {
     let word = WHY.load(Relaxed);
-    let part = |p: Part, at: u32| u64::from(on(p)) << at | u64::from(why(p) as u8) << (at + 1);
-    part(Part::Tune, 41) | part(Part::LdsTrim, 45) | part(Part::ConstLearn, 49) | u64::from(word >> 17 & 1) << 53 | u64::from(word >> 15 & 3) << 54
+    let code = |p: Part| match why(p) {
+        Why::AdaptiveOff => Why::Switch as u8,
+        w => w as u8,
+    };
+    let part = |p: Part, at: u32| u64::from(on(p)) << at | u64::from(code(p) & 7) << (at + 1);
+    part(Part::Tune, 41)
+        | part(Part::LdsTrim, 45)
+        | part(Part::ConstLearn, 49)
+        | u64::from(word >> NVIDIA_ALL_AT & 1) << 53
+        | u64::from(word >> MODE_AT & 3) << 54
+        | u64::from(adaptive_off()) << SHADER_OPT_ADAPTIVE_OFF
 }
+
+/// Event 860 `shader_opt`'s bit for the launcher's "Adaptive Engine" off (`CMAC_ADAPTIVE=0`).
+pub const SHADER_OPT_ADAPTIVE_OFF: u32 = 60;
 
 /// The parts' bits of event 860's `live` word: the library on (12), its loading ahead on (13),
 /// its PC-layout copy on (14, its own lane's; 0 here), the card the settings start saw AMD's
@@ -525,10 +582,57 @@ mod tests {
         WHY.store(0, Relaxed);
     }
 
+    /// The launcher's "Adaptive Engine" (`CMAC_ADAPTIVE`): `0` turns every part off with why 8,
+    /// over every other switch, on both makers; `1` on another card than AMD's is that card's
+    /// "all" switch; `1` on an AMD card and unset change nothing.
+    #[test]
+    fn the_adaptive_engine_master_toggle() {
+        let passed = lists_word(&[], NV_LIST, |_| false);
+        for amd in [false, true] {
+            for list in [lists(), passed] {
+                let env = env_of(&[(ADAPTIVE, "0"), ("CMAC_TUNE", "1"), ("CMAC_LIBRARY", "1"), (AMD_ALL, "1"), (NVIDIA_ALL, "1")]);
+                let d = decide(amd, list, &env);
+                assert_eq!(d.on, 0, "amd={amd}: 0 wins over everything");
+                assert!(d.adaptive_off);
+                assert!(Part::EVERY.iter().all(|&p| d.why(p) == Why::AdaptiveOff), "amd={amd}: {d:?}");
+                assert_eq!(d.tune_mode, 0);
+                // `1` on AMD and unset: exactly as without it.
+                for given in [&[(ADAPTIVE, "1")][..], &[(ADAPTIVE, " ")][..]] {
+                    if amd {
+                        assert_eq!(decide(amd, list, &env_of(given)), decide(amd, list, &env_of(&[])), "{given:?}");
+                    }
+                }
+            }
+        }
+        // `1` on another card: as CMAC_NVIDIA_NEW_WORK (the parts' why 4), never on AMD's.
+        let on_nv = decide(false, lists(), &env_of(&[(ADAPTIVE, "1")]));
+        assert_eq!(on_nv.on, 0b1_1111);
+        assert!(Part::EVERY.iter().all(|&p| on_nv.why(p) == Why::NvidiaAll));
+        assert_eq!(decide(true, lists(), &env_of(&[(ADAPTIVE, "1")])).on, 0, "held on AMD until each gate");
+        // A part's own `0` still wins under the toggle on.
+        let one_off = decide(false, lists(), &env_of(&[(ADAPTIVE, "1"), ("CMAC_TUNE", "0")]));
+        assert_eq!((one_off.on & Part::Tune.bit(), one_off.why(Part::Tune)), (0, Why::Switch));
+        // The run state and event 860: why 2 in the 3-bit fields, bit 60 set.
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store(decide(true, lists(), &env_of(&[(ADAPTIVE, "0")])), true);
+        assert!(adaptive_off());
+        assert_eq!(why(Part::Tune), Why::AdaptiveOff);
+        let opt = shader_opt_bits();
+        assert_eq!(opt >> SHADER_OPT_ADAPTIVE_OFF & 1, 1);
+        assert_eq!((opt >> 42 & 7, opt >> 46 & 7, opt >> 50 & 7), (2, 2, 2));
+        assert_eq!(opt & (1 << 41 | 1 << 45 | 1 << 49), 0);
+        assert_eq!(opt >> 56 & 0b1111, 0, "56-59 are the pixel tuning's");
+        store(decide(true, lists(), &env_of(&[])), true);
+        assert!(!adaptive_off());
+        assert_eq!(shader_opt_bits() >> SHADER_OPT_ADAPTIVE_OFF, 0);
+        ON.store(0, Relaxed);
+        WHY.store(0, Relaxed);
+    }
+
     /// The codes are the black box's; a part's bit is its number.
     #[test]
     fn the_codes_are_pinned() {
-        let codes = [Why::NotRead, Why::NotAmd, Why::Switch, Why::Default, Why::NvidiaAll, Why::OffAfterCrashes, Why::Missing, Why::AwaitingGate];
+        let codes = [Why::NotRead, Why::NotAmd, Why::Switch, Why::Default, Why::NvidiaAll, Why::OffAfterCrashes, Why::Missing, Why::AwaitingGate, Why::AdaptiveOff];
         for (n, why) in codes.into_iter().enumerate() {
             assert_eq!((why as usize, Why::of_code(n as u8)), (n, why));
         }
