@@ -985,7 +985,72 @@ pub(crate) fn open(card: Card) {
     if bb::running() {
         bb::set_meta("shader.tune", &line);
     }
+    *STATUS.lock().unwrap_or_else(PoisonError::into_inner) = Some(StatusCounts::of(&r.t));
     *RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+}
+
+/// The tuning's lines of the launcher's status file `<cache>\learning.txt` (plan §7, design-a5):
+/// counts only, and `tuning_key`, a hash of the adopted choices (empty when none, so an untouched
+/// PC's preparation mark keeps its name). Set at [`open`] and again at [`end_clean`], which runs
+/// before the library writes the file; nothing while the tuning is off.
+static STATUS: Mutex<Option<StatusCounts>> = Mutex::new(None);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StatusCounts {
+    /// Programs on the hot list with no variant left in work.
+    done: u32,
+    /// Programs on the hot list.
+    hot: u32,
+    /// Variants adopted (used from the first frame).
+    chosen: u32,
+    /// Variants bad or slower.
+    rejected: u32,
+    /// The adopted choices' hash, 8 hex digits; empty when nothing is adopted.
+    key: String,
+}
+
+impl StatusCounts {
+    fn of(t: &Tuning) -> StatusCounts {
+        let live = || t.variants.iter().filter(|v| !v.dormant());
+        let mut adopted: Vec<(u64, VariantId)> = live().filter(|v| v.state == Verdict::Adopted).map(|v| (v.program, v.variant)).collect();
+        adopted.sort_unstable_by_key(|&(p, v)| (p, v.pack()));
+        let key = if adopted.is_empty() {
+            String::new()
+        } else {
+            let mut h = blake3::Hasher::new();
+            for (p, v) in &adopted {
+                h.update(&p.to_le_bytes());
+                h.update(&v.pack().to_le_bytes());
+            }
+            h.finalize().to_hex()[..8].to_owned()
+        };
+        let in_work = |p: u64| live().any(|v| v.program == p && sched::open(v.state));
+        StatusCounts {
+            done: t.programs.iter().filter(|p| !in_work(p.program)).count() as u32,
+            hot: t.programs.len() as u32,
+            chosen: adopted.len() as u32,
+            rejected: live().filter(|v| v.state.is_bad() || v.state == Verdict::Lost).count() as u32,
+            key,
+        }
+    }
+
+    fn lines(&self, lines: &mut Vec<(&'static str, String)>) {
+        lines.push(("tune_done", self.done.to_string()));
+        lines.push(("tune_hot", self.hot.to_string()));
+        lines.push(("tune_chosen", self.chosen.to_string()));
+        lines.push(("tune_rejected", self.rejected.to_string()));
+        if !self.key.is_empty() {
+            lines.push(("tuning_key", self.key.clone()));
+        }
+    }
+}
+
+/// The hook `cmac-hle`'s library calls when it writes `<cache>\learning.txt`
+/// (`dstorage::add_learning_status`): the tuning's counts, nothing while it is off.
+pub fn learning_status(lines: &mut Vec<(&'static str, String)>) {
+    if let Some(s) = STATUS.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        s.lines(lines);
+    }
 }
 
 /// [`open`] over a given folder and parts: `None` when the tuning is off (nothing touched) or
@@ -1395,6 +1460,8 @@ pub fn end_clean() {
         {
             tracing::warn!("self-tuning shaders: tuning.bin not saved at the end: {err}");
         }
+        // The launcher's status lines (`learning_status`): the library writes them after this.
+        *STATUS.lock().unwrap_or_else(PoisonError::into_inner) = Some(StatusCounts::of(&r.t));
         if let Some(text) = progress {
             let _ = file::write_whole(&r.dir, PROGRESS, text.as_bytes());
         }
@@ -1821,5 +1888,37 @@ mod tests {
         assert!(pack_command("rdna9", &[]).is_err());
         assert!(pack_command("rdna3", &[to]).unwrap().contains("pub(crate) const RDNA3"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The launcher's status lines (design-a5): counts of the hot list, done, adopted and
+    /// rejected, and a `tuning_key` only when something is adopted (an untouched PC's mark keeps
+    /// its name); the key follows the adopted set, not the order it was saved in.
+    #[test]
+    fn the_status_lines_count_the_tuning_and_key_only_adopted_choices() {
+        let rec = |p: u64, k: u32, state: Verdict| {
+            let mut r = VariantRec::new(p, v(k), [0; 16], [0; 16]);
+            r.state = state;
+            r
+        };
+        let prog = |p: u64| file::ProgramRec { program: p, chosen: 0xff, ..Default::default() };
+        let mut t = Tuning::default();
+        t.programs = vec![prog(1), prog(2), prog(3)];
+        t.variants = vec![rec(1, 1, Verdict::Adopted), rec(2, 1, Verdict::Checking), rec(2, 2, Verdict::BadDifferent), rec(3, 1, Verdict::Lost)];
+        let s = StatusCounts::of(&t);
+        assert_eq!((s.done, s.hot, s.chosen, s.rejected), (2, 3, 1, 2));
+        assert_eq!(s.key.len(), 8);
+        let mut lines = Vec::new();
+        s.lines(&mut lines);
+        assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), ["tune_done", "tune_hot", "tune_chosen", "tune_rejected", "tuning_key"]);
+        // The same adopted set in another order: the same key.
+        t.variants.reverse();
+        assert_eq!(StatusCounts::of(&t).key, s.key);
+        // Nothing adopted: no key line.
+        t.variants.retain(|r| r.state != Verdict::Adopted);
+        let none = StatusCounts::of(&t);
+        assert!(none.key.is_empty());
+        let mut lines = Vec::new();
+        none.lines(&mut lines);
+        assert!(lines.iter().all(|l| l.0 != "tuning_key"));
     }
 }

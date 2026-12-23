@@ -101,6 +101,9 @@ pub fn run(
     // The self-tuning shaders' saved choices (2026-12-23, `cmac_gpu::tune`): only the folder's
     // name here; nothing is made in it unless the tuning is on (never while it is held).
     cmac_gpu::tune::use_dir(cfg.cache_dir.join("tuning"));
+    // Its counts in the launcher's `learning.txt` (written by the library, if on): nothing while
+    // the tuning is off.
+    cmac_hle::modules::dstorage::add_learning_status(cmac_gpu::tune::learning_status);
     // Keep an owner in this scope until the watchdog guard has joined its worker.
     let image = Arc::new(cmac_loader::load(&prepared, &images)?);
     // The title's watchdog is fed while a draw or dispatch waits for its
