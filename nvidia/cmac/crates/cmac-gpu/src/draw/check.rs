@@ -3,17 +3,14 @@
 //! `record_views` is the model), and the two halves of one shadow check around the game's own
 //! dispatch, [`State::check_begin`] and [`State::check_finish`].
 //!
-//! No call site yet: the integration lane puts them in `State::dispatch` (between the held window's
-//! `dispatching()` and its drop, around the shared group loop), behind `tune::check::wants`. With
-//! tuning off nothing here runs on any card.
+//! Called from `State::dispatch` (between the held window's `dispatching()` and its drop, around
+//! the shared group loop `run_groups`) when `tune::siblings::pick` gives a check, which only
+//! `tune::check::wants` starts (wave 3, 2026-12-23). With tuning off nothing here runs on any card.
 //!
 //! The draw form (design-px §4) adds the render targets to [`State::check_outputs`] later; the
 //! enumeration takes `p.compute` from the pipeline for that.
 //!
 //! Cache: NONE.
-
-// (The integration lane's call site uses these; until then they are built and tested only.)
-#![allow(dead_code)]
 
 use super::*;
 use crate::tune::check::record::{self, MOST_OUTS, Out, Range};

@@ -19,6 +19,31 @@ pub(super) fn pick(p: &HostPipeline, beer: bool) -> &HostPipeline {
     inline_v2::sibling_of(p).unwrap_or(p)
 }
 
+/// What a direct dispatch of stock pipeline `p` runs (2026-12-23, the self-tuning's B2): the pipeline bound, the one
+/// the dispatch's hooks read (Ray Reconstruction, the light estimate, the groups: what runs today, also when a tuned
+/// sibling is bound in its place), the duel's ticket and the shadow check asked for.
+pub(super) struct Picked<'a> {
+    pub(super) p: &'a HostPipeline,
+    pub(super) hooks: &'a HostPipeline,
+    pub(super) ticket: Option<crate::tune::Ticket>,
+    pub(super) check: Option<crate::tune::siblings::Check>,
+}
+
+/// [`pick`] for a direct dispatch, with the self-tuning's siblings (`crate::tune::siblings`): with none made in the
+/// run (every run with `CMAC_TUNE` off) one load more than [`pick`], and exactly [`pick`]'s choice. Beer RR's programs
+/// are never tuned; indirect dispatches keep [`pick`] (they run the original).
+#[inline]
+pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
+    let today = pick(p, beer);
+    if !beer
+        && crate::tune::siblings::ready()
+        && let Some(t) = crate::tune::siblings::pick(p)
+    {
+        return Picked { p: t.bind.unwrap_or(today), hooks: today, ticket: t.ticket, check: t.check };
+    }
+    Picked { p: today, hooks: today, ticket: None, check: None }
+}
+
 /// The pipeline a draw of `p` binds: its inline sibling where one was made before the world
 /// (`CMAC_INLINE_GRAPHICS_BIND=1`), else `p`.
 #[inline]

@@ -750,6 +750,11 @@ const RUNTIME_ONLY_LMB_BARRIERS: [&str; 4] =
 /// own and its pipeline a blob under its own name. (In vodka the switch is in the identity, because there the
 /// inline form replaces the stage's translation.)
 const RUNTIME_ONLY_INLINE_BIND: [&str; 3] = ["CMAC_INLINE_COMPUTE_V2", "CMAC_INLINE_GRAPHICS_BIND", "CMAC_INLINE_COMPUTE_BIND"];
+/// Nor does the self-tuning (`CMAC_TUNE`, `crate::tune`, 2026-12-23; the learning plan's B5): its siblings are made
+/// beside the title's pipelines from published stock ones, under names of their own, and every pipeline described
+/// here is made as without it. Its saved choices are never an identity input either (design-b2 §4.12: each new
+/// choice would throw the manifest away). Not `CMAC_NVIDIA_NEW_WORK`, which changes stock translations (C2).
+const RUNTIME_ONLY_TUNE: [&str; 1] = ["CMAC_TUNE"];
 /// Nor do those of vodka v0.9.0's Super Resolution beside Ray Reconstruction and of the film on wet roads
 /// (2026-12-22): what a frame's upscale records, which DLSS features are held, which textures are let go.
 const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
@@ -1947,6 +1952,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_LMB_BARRIERS.contains(&key.as_str())
         // (Vodka v0.9.0's inline binding: siblings beside the pipelines described, 2026-12-22.)
         && !RUNTIME_ONLY_INLINE_BIND.contains(&key.as_str())
+        // (The self-tuning's siblings beside the pipelines described, 2026-12-23.)
+        && !RUNTIME_ONLY_TUNE.contains(&key.as_str())
         // (Super Resolution beside Ray Reconstruction and wet roads, 2026-12-22.)
         && !RUNTIME_ONLY_RR_GAPS.contains(&key.as_str())
         // (The card memory budget's, 2026-12-22.)
@@ -2477,6 +2484,25 @@ mod tests {
     /// not in the list, does. Each name was followed to where it is read: a patch of the title's
     /// code, a thread priority, a wake, a frame-rate cap or a guard, none of them a shader's bytes
     /// or a pipeline's description (review, 2026-12-22).
+    /// The self-tuning's switch keeps the warm manifest at every word; the learning parts' NVIDIA switch, which
+    /// changes stock translations (C2), still throws it away (review B §6.9; 2026-12-23).
+    #[test]
+    fn the_tuning_switch_keeps_the_manifest_and_the_nvidia_parts_do_not() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let with = |key: &str, value: &str| {
+            let mut run = base.clone();
+            run.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            decode(&bytes, &run.identity())
+        };
+        for value in ["0", "saved", "1", "session"] {
+            assert!(with("CMAC_TUNE", value).is_some(), "CMAC_TUNE={value} invalidated the manifest");
+        }
+        assert!(!affects_blobs(OsStr::new("CMAC_TUNE")));
+        assert!(affects_blobs(OsStr::new(crate::new_work::NVIDIA_ALL)));
+        assert!(!RUNTIME_ONLY_TUNE.contains(&crate::new_work::NVIDIA_ALL));
+    }
+
     #[test]
     fn none_of_the_more_better_switches_is_in_the_identity() {
         let base = parts();
@@ -2616,6 +2642,7 @@ mod tests {
             .chain(RUNTIME_ONLY_LMB_JOBS)
             .chain(RUNTIME_ONLY_LMB_BARRIERS)
             .chain(RUNTIME_ONLY_INLINE_BIND)
+            .chain(RUNTIME_ONLY_TUNE)
             .chain(RUNTIME_ONLY_RR_GAPS)
             .chain(RUNTIME_ONLY_CARD_MEMORY)
             .chain(RUNTIME_ONLY_PRESENT22)

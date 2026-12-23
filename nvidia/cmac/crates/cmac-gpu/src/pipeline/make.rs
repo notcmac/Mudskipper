@@ -431,6 +431,9 @@ impl Pending {
                 index_pipeline_name(&p.name);
                 // (`CMAC_INLINE_GRAPHICS_BIND=1`: its inline sibling, before the world or never; 2026-12-22.)
                 super::inline_v2::graphics_made(p, self.key, &self.shaders, self.graphics.as_ref());
+                // (`CMAC_TUNE`: a planned program's self-tuning siblings, before the world or never; one load
+                // without a plan. 2026-12-23.)
+                crate::tune::siblings::made(p);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -1450,7 +1453,7 @@ pub(super) fn effective_compile_slots(max_threads: usize, commit_headroom: Optio
 
 /// Windows' commit headroom now, as the workers' wait reads it
 /// (`SystemCommit::sample`); none where it cannot be read (2026-12-10).
-pub(super) fn commit_headroom_now() -> Option<u64> {
+pub(crate) fn commit_headroom_now() -> Option<u64> {
     SystemCommit::sample().map(|commit| commit.headroom())
 }
 
@@ -3916,6 +3919,8 @@ pub fn wait_until_all_made() {
         crate::rrraw::state::close_preparation();
         // The inline siblings (`CMAC_INLINE_COMPUTE_V2`): none is begun from here on, and nothing is waited for.
         super::inline_v2::close_preparation();
+        // The self-tuning's siblings (`CMAC_TUNE`): none is made from here on; the adopted become their slots.
+        crate::tune::siblings::close_preparation();
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     sync_driver_compiler_priority(false);
@@ -6183,12 +6188,139 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
         .map(drop)
 }
 
+// ---- The self-tuning's siblings: a low-priority job kind under the compiler guard (2026-12-23) ----
+//
+// The learning plan's §5 B2 and review B §3.1: a tuned sibling is compiled where the compiler guard
+// looks, so a driver compiler crash on one is caught, the variant is left out at the next start
+// (`warm-bad.txt`, through `super::guard::note` under the job's key) and pinned on it (the job's
+// `crashed`, which `crate::tune` turns into `BadCrashed`). One worker of its own at the lowest
+// priority this pool uses (below normal), in guard slot [`SIDE_SLOT`], made at the first job and
+// ended at the fence before the world ([`side_close`]): it never takes a title pipeline's worker,
+// and the title's pipelines are never queued behind it. Nothing here runs unless the self-tuning
+// queued a job (`crate::tune::siblings`, off on every card until its gate).
+
+/// The compiler guard's slot of the siblings' worker (the title's workers are at most 32).
+const SIDE_SLOT: usize = super::guard::SLOTS - 1;
+
+/// One sibling to make: its key in `warm-bad.txt`, the making, and what a crash in it says.
+pub(crate) struct SideJob {
+    pub(crate) key: String,
+    pub(crate) make: Box<dyn FnOnce() + Send>,
+    pub(crate) crashed: Box<dyn FnOnce() + Send>,
+}
+
+struct Side {
+    jobs: VecDeque<SideJob>,
+    closed: bool,
+    running: bool,
+}
+
+static SIDE: Mutex<Side> = Mutex::new(Side { jobs: VecDeque::new(), closed: false, running: false });
+static SIDE_MORE: Condvar = Condvar::new();
+/// The job the siblings' worker is making: its key and what a crash in it says.
+static SIDE_IN_HAND: Mutex<Option<(String, Box<dyn FnOnce() + Send>)>> = Mutex::new(None);
+
+/// Queues a sibling's making; false (and nothing queued) once the fence before the world closed it.
+pub(crate) fn side_job(job: SideJob) -> bool {
+    let mut side = SIDE.lock().unwrap_or_else(|e| e.into_inner());
+    if side.closed {
+        return false;
+    }
+    side.jobs.push_back(job);
+    if !side.running {
+        side.running = spawn_side();
+    }
+    SIDE_MORE.notify_one();
+    true
+}
+
+/// The fence before the world: nothing more is made; the jobs still queued are dropped, and their
+/// count given back (the one in hand finishes, and is refused as late by its maker).
+pub(crate) fn side_close() -> usize {
+    let mut side = SIDE.lock().unwrap_or_else(|e| e.into_inner());
+    side.closed = true;
+    let dropped = side.jobs.len();
+    side.jobs.clear();
+    SIDE_MORE.notify_all();
+    dropped
+}
+
+fn spawn_side() -> bool {
+    super::guard::start(lost);
+    let mut builder = std::thread::Builder::new().name("cmac-pipelines-tune".into());
+    if let Some(stack) = worker_stack() {
+        builder = builder.stack_size(stack);
+    }
+    let spawned = builder.spawn(|| {
+        super::guard::worker(SIDE_SLOT);
+        super::blobs::waits_for_room();
+        set_own_thread_priority(false);
+        loop {
+            let job = {
+                let mut side = SIDE.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(job) = side.jobs.pop_front() {
+                        break Some(job);
+                    }
+                    if side.closed {
+                        side.running = false;
+                        break None;
+                    }
+                    side = SIDE_MORE.wait(side).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let Some(SideJob { key, make, crashed }) = job else { return };
+            if super::guard::is_bad(&key) {
+                tracing::warn!(key, "self-tuning: a sibling the driver's compiler crashed on before is left out (CMAC_COMPILER_GUARD)");
+                crashed();
+                continue;
+            }
+            *SIDE_IN_HAND.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, crashed));
+            // (A panic is the sibling not made, never the worker's end.)
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).is_err() {
+                tracing::error!("self-tuning: making a sibling panicked; it is not made");
+            }
+            SIDE_IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+    });
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "self-tuning: no thread for the siblings; none is made");
+            false
+        }
+    }
+}
+
+/// The driver's compiler crashed under the siblings' worker, which sleeps for good: the sibling is
+/// remembered in `warm-bad.txt`, pinned on its variant, and another worker takes the queue.
+fn side_lost(rip: u64, address: u64) {
+    let job = SIDE_IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((key, crashed)) = job {
+        tracing::error!(
+            key,
+            rip = format_args!("{rip:#x}"),
+            address = format_args!("{address:#x}"),
+            "self-tuning: the driver's compiler crashed making a sibling; it is left out from now on (CMAC_COMPILER_GUARD)"
+        );
+        let _ = super::guard::note(&key, "crashed the compiler (a self-tuning sibling)");
+        crashed();
+    }
+    let mut side = SIDE.lock().unwrap_or_else(|e| e.into_inner());
+    side.running = !side.closed && spawn_side();
+}
+
 /// The driver's compiler crashed under the worker at `slot` (at `rip`,
 /// reading or writing `address`), which sleeps for good now
 /// (`CMAC_COMPILER_GUARD`, `super::guard`): its pipeline is left out and
 /// remembered, whoever waits for it is told, the counts it held are given
 /// back, and another worker takes its place.
 fn lost(slot: usize, rip: u64, address: u64) {
+    // (The self-tuning's siblings' worker, 2026-12-23: its own job and its own replacement.)
+    if slot == SIDE_SLOT {
+        side_lost(rip, address);
+        return;
+    }
     let job = IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).get_mut(slot).and_then(Option::take);
     let Some((_, p)) = job else {
         return;
