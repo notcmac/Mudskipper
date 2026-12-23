@@ -62,13 +62,13 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// List the files packed in this program (cmac, dlss, fsr, rt: the
-    /// NVIDIA engine, DLSS, FidelityFX, the AMD ray tracing shaders), one
-    /// line each (2026-12-14).
+    /// List the files packed in this program (cmac, dlss, fsr, vise: the
+    /// CMAC Engine, DLSS, FidelityFX, the VISE mod menu), one line each
+    /// (2026-12-14).
     #[cfg(windows)]
     Packs {
         /// Fail where one of these packs holds nothing (comma-separated or
-        /// repeated), as the release checks do with `rt`.
+        /// repeated), as the release checks do.
         #[arg(long)]
         require: Vec<String>,
     },

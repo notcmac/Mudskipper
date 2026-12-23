@@ -1,19 +1,24 @@
 //! The Settings page. Since 2026-12-18 (the launcher revamp) it follows
-//! vodka 0.7.7's Settings page (launcher/src/pages/settings.ts and
-//! settings/*, skuza-oss/vodka, GPL-3.0-or-later): every setting in groups
-//! that open and close (all closed at first, several open at once, each
-//! header with its name, a short summary of its values, how many differ
-//! from the defaults and a chevron), a search over every group that opens
-//! the groups it finds something in, the settings changed from their
-//! defaults with a way back for one, a group or all, the presets and
-//! profiles in one slim row, and an approximate video memory bar from the
-//! launcher's own budget (`memory.rs`). Under each value a line says what
-//! that value does. Ctrl+F, Ctrl+K or / go to the search; Esc clears it.
+//! vodka's Settings page (launcher/src/pages/settings.ts and settings/*,
+//! skuza-oss/vodka, GPL-3.0-or-later): a search over every setting, the
+//! settings changed from their defaults with a way back for one, a group or
+//! all, the presets and profiles in one slim row, and an approximate video
+//! memory bar from the launcher's own budget (`memory.rs`). Ctrl+F, Ctrl+K
+//! or / go to the search; Esc clears it.
+//!
+//! 2026-12-23, the owner: "let's just do what Vodka does, make it easier for
+//! people to kind of skim through settings", with the explanation "on the
+//! right hand side of the screen", everything "pushed up really far", no
+//! title and a small search box over the video memory. So one topic is open
+//! at a time ([`Tab`]), its settings one compact line each under headings
+//! (`catalog::heading`), and what the one under the mouse or the keys does
+//! stands on the right in full ([`about`]). (Until then: groups that opened
+//! and closed down one page, each setting with its text under it.)
 //!
 //! Every card and engine has its own rows ([`catalog::entries`]): none
 //! that means nothing there.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -24,11 +29,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, Set
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
 
 use super::canvas::Face;
-use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, ROSE_BRIGHT, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
+use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
 use super::profiles::{self, Action, own};
 use super::super::choices::{Choices, Maker, share_rate_ms};
 use super::super::{BUSY, CacheHealth, fmt_num};
-use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, cache_summary, dlss_files, edit_hint, help_text, hub, lang, open_settings, passes, set_text, switch_of, usable, with};
+use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, controls, dlss_files, edit_hint, help_text, hub, lang, passes, set_text, switch_of, switch_page, usable, with};
 #[cfg(test)]
 use super::values;
 
@@ -93,15 +98,16 @@ pub(super) enum Item {
     Row(What),
 }
 
-/// The groups a sub-tab of the old page stands for: what the Home page's
-/// and the next run's shortcuts open (`open_settings`, `Own::SubTab`).
+/// The groups a tab shows, top down.
 fn groups_of(tab: Tab) -> &'static [Group] {
     match tab {
-        Tab::Graphics => &[Group::Upscaling, Group::Display, Group::Quality],
+        Tab::Upscaling => &[Group::Upscaling],
+        Tab::Quality => &[Group::Quality],
+        Tab::Display => &[Group::Display],
         Tab::Controller => &[Group::Controller],
-        Tab::Performance => &[Group::Advanced, Group::NewWork],
-        Tab::Tools => &[Group::Launcher],
-        Tab::Console => &[],
+        Tab::Game => &[Group::Game],
+        Tab::Launcher => &[Group::Launcher],
+        Tab::Advanced => &[Group::Advanced, Group::Experimental],
     }
 }
 
@@ -117,37 +123,33 @@ pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
         .collect()
 }
 
-/// The page's change of view's key: 0.0 as the console opens or closes,
-/// 1.0 once it is in place.
+/// The tabs' change's key: 0.0 as another opens, 1.0 once it is in place.
 pub(super) fn tab_key() -> u64 {
     kit::key("settings.tab", 0)
 }
 
-/// The page's scroll view (the console keeps its own).
-pub(super) fn scroll_key(tab: Tab) -> &'static str {
-    match tab {
-        Tab::Console => "settings.console",
-        _ => "settings.groups",
-    }
-}
+/// The settings' scroll view, and the explanation's.
+pub(super) const ROWS: &str = "settings.rows";
+const ABOUT: &str = "settings.about";
 
-/// What the page holds besides the choices: the groups open, the search,
-/// the "changed" filter and the profile menu (per thread: the tests draw
-/// on threads of their own).
+/// What the page holds besides the choices: the search, the "changed"
+/// filter, the profile menu and the setting explained (per thread: the tests
+/// draw on threads of their own).
 #[derive(Default)]
 struct Look {
-    open: u16,
     query: String,
     changed_only: bool,
     menu: bool,
-    /// A group just opened, scrolled up to where it shows.
-    reveal: Option<Group>,
+    /// The setting last under the mouse or the keys: it stays explained until
+    /// another is.
+    at: Option<Id>,
+    /// Every output size is shown under Output resolution (2026-12-23: all of
+    /// them stood there always, which hid the rest of the tab's settings).
+    sizes: bool,
 }
 
 thread_local! {
     static LOOK: RefCell<Look> = RefCell::new(Look::default());
-    /// The sub-tab last seen: a shortcut to another opens its groups.
-    static LAST_TAB: Cell<Tab> = const { Cell::new(Tab::Graphics) };
 }
 
 /// The search's text as typed (`EN_CHANGE` of [`SEARCH`]).
@@ -155,22 +157,39 @@ pub(super) fn typed(text: &str) {
     let text = text.trim().to_owned();
     let changed = LOOK.with_borrow_mut(|l| std::mem::replace(&mut l.query, text.clone()) != text);
     if changed {
-        kit::scroll_to(scroll_key(Tab::Graphics), 0);
+        kit::scroll_to(ROWS, 0);
     }
+}
+
+/// The whole of a tab to be seen: the search emptied, the filter off and the
+/// profile menu away.
+pub(super) fn whole(window: HWND) {
+    let searched = LOOK.with_borrow_mut(|l| {
+        (l.changed_only, l.menu) = (false, false);
+        !l.query.is_empty()
+    });
+    if searched {
+        set_text(window, SEARCH, "");
+        typed("");
+    }
+}
+
+/// The profile menu put away; false where it was not open.
+pub(super) fn menu_away() -> bool {
+    LOOK.with_borrow_mut(|l| std::mem::take(&mut l.menu))
 }
 
 /// The page's own actions, which change only what it shows: done here,
 /// `true`; else the menu closes and `false` (the action is the profiles').
 pub(super) fn page_act(a: Action) -> bool {
     LOOK.with_borrow_mut(|l| match a {
-        Action::Open(g) => {
-            l.open ^= g.bit();
-            l.reveal = (l.open & g.bit() != 0).then_some(g);
-            true
-        }
         Action::Changed => {
             l.changed_only = !l.changed_only;
-            kit::scroll_to(scroll_key(Tab::Graphics), 0);
+            kit::scroll_to(ROWS, 0);
+            true
+        }
+        Action::Sizes => {
+            l.sizes = !l.sizes;
             true
         }
         Action::Menu => {
@@ -201,8 +220,8 @@ pub(super) fn keys(window: HWND, w: WPARAM) -> bool {
         let focused = !search.is_null() && GetFocus() == search;
         let settings = with(|s| s.page == Page::Settings).unwrap_or(false);
         if (ctrl && (key == u16::from(b'F') || key == u16::from(b'K'))) || (!ctrl && key == VK_OEM_2 && !focused && settings) {
-            if !settings || with(|s| s.tab == Tab::Console).unwrap_or(false) {
-                open_settings(window, Tab::Graphics);
+            if !settings {
+                switch_page(window, Page::Settings);
             }
             SetFocus(search);
             // (EM_SETSEL: all of it, to type over.)
@@ -214,7 +233,7 @@ pub(super) fn keys(window: HWND, w: WPARAM) -> bool {
             return true;
         }
         if key == VK_ESCAPE && settings {
-            if LOOK.with_borrow_mut(|l| std::mem::take(&mut l.menu)) {
+            if menu_away() {
                 again(window);
                 return true;
             }
@@ -316,7 +335,7 @@ fn places() -> Vec<(&'static str, Icon, Hit)> {
     let mut all: Vec<(&'static str, Icon, Hit)> =
         Page::TABS.into_iter().filter(|page| *page != Page::Settings).map(|page| (t(page.name()), super::shell::icon_of(page), Hit::Own(Own::Nav(page)))).collect();
     all.push((t(Page::Info.name()), Icon::Info, Hit::Own(Own::Nav(Page::Info))));
-    all.push((t("launcher.heading.diagnostics"), Icon::Terminal, Hit::Own(Own::SubTab(Tab::Console))));
+    all.push((t(Page::Console.name()), Icon::Terminal, Hit::Own(Own::Nav(Page::Console))));
     for (name, action) in [("launcher.hub.create", Action::Create), ("look.share.import.label", Action::Import), ("look.share.export.label", Action::Export)] {
         all.push((t(name), Icon::Page, Hit::Own(own(action))));
     }
@@ -340,38 +359,24 @@ fn changed(id: Id, c: &Choices, d: &Choices) -> bool {
     }
 }
 
-/// The page: its header; the search with the "changed" filter and Reset
-/// all; the presets and profiles; then, scrolled, the groups (the video
-/// memory meter on the header's right). The console (Advanced > Console) stands in their place
-/// while it is open.
+/// How far under the top bar the page begins, and the room between its two
+/// columns.
+const TOP: i32 = 14;
+const GAP: i32 = 30;
+/// A setting's one line.
+const ROW_H: i32 = 44;
+
+/// The page. On the left the tabs, the presets and profiles, then the open
+/// tab's settings, scrolled; on the right the search, the video memory, what
+/// the setting under the mouse or the keys does, and the settings changed. A
+/// search and the "changed" filter look through every tab.
 pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
-    // The video memory meter sits on the header's right (2026-12-18, the
-    // user: "make the video memory smaller and to the side": as a card over
-    // the groups it left room for three options of an opened one).
-    let side = if card_mb(s).is_some() { MEMORY_W + 24 } else { 0 };
-    let [x, y, _, h] = ui.page_header([area[0], area[1], area[2] - side, area[3]], t("launcher.nav.settings"), t("launcher.settings.sub"));
-    let w = area[2] - 2 * kit::PAGE_PAD;
+    let [x, y, w, h] = [area[0] + kit::PAGE_PAD, area[1] + TOP, area[2] - 2 * kit::PAGE_PAD, area[3] - TOP];
+    let side_w = if w >= 1000 { 340 } else { 300 };
+    let (left_w, side_x) = (w - side_w - GAP, x + w - side_w);
     let came = ui.anim(tab_key(), 1.0, PAGE_MS);
     let drop = ((1.0 - came) * 10.0).round() as i32;
-    // A shortcut to a sub-tab of the old page opens its groups.
-    if LAST_TAB.get() != s.tab {
-        LAST_TAB.set(s.tab);
-        if s.tab != Tab::Graphics {
-            LOOK.with_borrow_mut(|l| groups_of(s.tab).iter().for_each(|g| l.open |= g.bit()));
-        }
-    }
-    // The Settings and Console tabs, as 1.5.4 had them (2026-12-18, the
-    // owner: "is console gone? ... put it back in like we had it").
-    let header_y = y;
-    strip(ui, [x, y, w], s.tab);
-    let (y, h) = (y + STRIP_H, h - STRIP_H);
-    if s.tab == Tab::Console {
-        super::page_console::draw(ui, [x, y + 10 + drop, w, h - 10], &s.choices);
-        ui.sheet([x - 12, y, w + 28, h], NIGHT, 1.0 - came);
-        return;
-    }
 
-    memory_bar(ui, s, [x + w - MEMORY_W, header_y - kit::HEADER_H + 12, MEMORY_W]);
     let c = &s.choices;
     let cmac = true;
     let enabled = !BUSY.load(Ordering::Acquire);
@@ -379,44 +384,34 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let all = catalog::entries(c, cmac);
     let differs: Vec<bool> = all.iter().map(|e| changed(e.id, c, &d)).collect();
     let n_changed = differs.iter().filter(|&&b| b).count();
-    let (query, changed_only, open, menu, reveal) = LOOK.with_borrow_mut(|l| (l.query.clone(), l.changed_only && n_changed > 0, l.open, l.menu, l.reveal.take()));
+    let (query, changed_only, menu, was) = LOOK.with_borrow(|l| (l.query.clone(), l.changed_only && n_changed > 0, l.menu, l.at));
     let terms = catalog::terms(&query);
-    let shown: Vec<bool> = all
-        .iter()
-        .zip(&differs)
-        .map(|(e, &differs)| (!changed_only || differs) && (terms.is_empty() || catalog::matches(&catalog::haystack(e, c), &terms)))
-        .collect();
     let filtering = changed_only || !terms.is_empty();
+    let shown = |n: usize, e: &Entry| (!changed_only || differs[n]) && (terms.is_empty() || catalog::matches(&catalog::haystack(e, c), &terms));
 
-    // The search, the "changed" filter and Reset all.
-    let reset = Button::quiet("Reset all").icon(Icon::Refresh).enabled(enabled && n_changed > 0);
-    let label = if n_changed == 0 { "No changes".to_owned() } else { format!("Changed  {n_changed}") };
-    let filter = Button::secondary(&label).active(changed_only).enabled(n_changed > 0);
-    let (rw, cw) = (ui.button_w(&reset), ui.button_w(&filter).max(116));
-    let sw = w - rw - cw - 16;
-    search_box(ui, s, [x, y, sw, 36], &query);
-    ui.button([x + sw + 8, y, cw, 36], &filter, own(Action::Changed));
-    ui.button([x + w - rw, y, rw, 36], &reset, own(Action::ResetAll));
-    // The presets and profiles, one slim row.
-    let more = profiles::bar(ui, c, [x, y + 46, w], enabled);
-    profiles::tools(ui, c, [x, y + 88, w], enabled);
+    // The left column's head: the tabs, the presets, the profile in use.
+    tabs(ui, [x, y, left_w], (!filtering).then_some(s.tab));
+    let (more, bar_h) = profiles::bar(ui, c, [x, y + 48, left_w], enabled);
+    let tools_y = y + 48 + bar_h + 6;
+    profiles::tools(ui, c, [x, tools_y, left_w], enabled);
 
-    let view = [x - 12, y + 132, w + 28, h - 132];
-    let top = ui.scroll_begin(scroll_key(s.tab), view);
-    let mut at = top + 6 + drop;
-    let mut any = false;
+    // The settings.
+    let list_y = tools_y + profiles::TOOLS_H + 6;
+    let view = [x - 12, list_y, left_w + 28, y + h - list_y];
+    let top = ui.scroll_begin(ROWS, view);
+    let mut at = top + drop;
     // The search goes to the launcher's other pages and the profile's
     // actions too (2026-12-22): they stand first, each a button.
     let places = if terms.is_empty() { Vec::new() } else { places_found(&query) };
-    if !places.is_empty() {
-        any = true;
-        at += 4 + ui.section(x + 8, at + 2, w - 16, t("launcher.search.goto"));
-        let mut bx = x + 8;
+    let mut any = !places.is_empty();
+    if any {
+        at += 4 + ui.section(x, at, left_w, t("launcher.search.goto"));
+        let mut bx = x;
         for (name, icon, hit) in places {
             let button = Button::secondary(name).icon(icon);
             let bw = ui.button_w(&button);
-            if bx > x + 8 && bx + bw > x + w - 8 {
-                bx = x + 8;
+            if bx > x && bx + bw > x + left_w {
+                bx = x;
                 at += BUTTON_H + 8;
             }
             if ui.visible(at, BUTTON_H) {
@@ -424,93 +419,147 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
             }
             bx += bw + 8;
         }
-        at += BUTTON_H + 16;
+        at += BUTTON_H + 12;
     }
-    for group in Group::ALL {
-        let members: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(_, e)| e.group == group).collect();
-        if members.is_empty() {
-            continue;
-        }
-        let found: Vec<(usize, &Entry)> = members.iter().copied().filter(|(n, _)| shown[*n]).collect();
-        if filtering && found.is_empty() {
-            continue;
-        }
-        any = true;
-        // A group opened low on the page comes up to where it shows.
-        if reveal == Some(group) && at - top > view[3] / 3 {
-            kit::scroll_to(scroll_key(s.tab), at - top - 6 - drop);
-        }
-        let n_group = members.iter().filter(|(n, _)| differs[*n]).count();
-        let is_open = filtering || open & group.bit() != 0;
-        let summary = match group {
-            _ if filtering => format!("{} found", found.len()),
-            // (The shader cache's state with Mudskipper's engine.)
-            Group::Advanced if !cmac => format!("{}  \u{b7}  {}", catalog::summary(group, c, cmac), cache_summary(s.cache).0),
-            _ => catalog::summary(group, c, cmac),
-        };
-        at += header(ui, group, [x, at, w], is_open, n_group, &summary, enabled && !filtering);
-        if !is_open {
-            continue;
-        }
-        let body = at;
-        if group == Group::Experimental && !filtering {
-            at += note(ui, [x + 8, at + 4, w - 16], "First the engine's new pieces, one by one; then settings of the game itself that nobody has tested: some may look wrong or stop the game. Each can be changed back in the in-game menu (F1).");
-        }
-        let mut sub = None;
+    let groups = if filtering { &Group::ALL[..] } else { groups_of(s.tab) };
+    let lists: Vec<(Group, Vec<(usize, &Entry)>)> = groups
+        .iter()
+        .map(|&group| {
+            let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| e.group == group && shown(*n, e)).collect();
+            // (Those under one heading together, else in their order.)
+            found.sort_by_key(|(_, e)| catalog::heading(e).0);
+            (group, found)
+        })
+        .filter(|(_, found)| !found.is_empty())
+        .collect();
+    any |= !lists.is_empty();
+    // The setting explained: the one under the mouse, else the last, else the
+    // first there is. (The one the keys are on is known once it is drawn.)
+    let ids: Vec<Id> = lists.iter().flat_map(|(_, found)| found.iter().map(|(_, e)| e.id)).collect();
+    let by_keys = controls::focused().is_some();
+    let mut now = ids.iter().find(|&&id| !by_keys && ui.over(row_key(id))).or_else(|| ids.iter().find(|&&id| was == Some(id))).or(ids.first()).copied();
+    // Every line drawn, for the one the keys are on.
+    let mut lines: Vec<(Id, Rect)> = Vec::new();
+    for (group, found) in lists {
+        let n_group = all.iter().zip(&differs).filter(|(e, differs)| e.group == group && **differs).count();
+        let mut under = None;
         for (n, e) in found {
-            if e.sub.is_some() && e.sub != sub {
-                sub = e.sub;
-                at += 4 + ui.section(x + 8, at + 2, w - 16, e.sub.map_or("", |s| s.name()));
+            // (Found by a search or the filter: under their tab's name.)
+            let (place, name) = if filtering { (0, group.name()) } else { catalog::heading(e) };
+            if under != Some(place) {
+                at += heading(ui, [x, at, left_w], t(name), under.is_none().then_some((group, n_group)), enabled);
+                if group == Group::Experimental && !filtering && under.is_none() {
+                    let words = "First the engine's new pieces, one by one; then settings of the game itself that nobody has tested: some may look wrong or stop the game. Each can be changed back in the in-game menu (F1).";
+                    at += ui.notice([x, at + 2, left_w], Tone::Warn, "", words) + 10;
+                }
+                under = Some(place);
             }
-            at += entry(ui, s, e.id, cmac, [x + 8, at, w - 16], view, differs[n], enabled);
+            let row_h = entry(ui, s, e.id, cmac, [x, at, left_w], view, Stands { differs: differs[n], enabled, explained: now == Some(e.id) });
+            lines.push((e.id, [x - 8, at, left_w + 16, row_h]));
+            at += row_h;
         }
         if group == Group::Advanced && !filtering {
-            at += tools(ui, [x + 8, at + 10, w - 24], cmac, enabled) + 10;
+            at += tools(ui, [x, at + 12, left_w], cmac, enabled) + 12;
         }
-        // The group's body, a thread down its left.
-        if ui.visible(body, at - body) {
-            ui.c.fill_rect_argb([x - 6, body + 4, 2, (at - body - 8).max(0)], with_alpha(ROSE, 0.30));
-        }
-        at += 14;
+        at += 10;
     }
     if !any {
-        let words = if terms.is_empty() { "Nothing has been changed from the defaults.".to_owned() } else { format!("No setting matches \u{201c}{query}\u{201d}.") };
-        ui.empty([x, at + 8, w, 180], Icon::Info, "Nothing to show", &words);
+        ui.empty([x, at + 8, left_w, 180], Icon::Info, t("look.sheet.find_none"), &query);
         at += 200;
     }
-    ui.scroll_end(at - top + 24);
+    ui.scroll_end(at - top + 20);
     ui.sheet(view, NIGHT, 1.0 - came);
+
+    let keyed = controls::focused().and_then(|hit| ui.region(hit)).and_then(|[kx, ky, kw, kh]| lines.iter().find(|(_, at)| kit::inside(*at, kx + kw / 2, ky + kh / 2)));
+    if let Some(&(id, _)) = keyed
+        && now != Some(id)
+    {
+        now = Some(id);
+        // (Its line is lit at the next paint.)
+        ui.keep_moving();
+    }
+    if now != was {
+        LOOK.with_borrow_mut(|l| l.at = now);
+        kit::scroll_to(ABOUT, 0);
+    }
+
+    // The right column.
+    search_box(ui, s, [side_x, y, side_w, 34], &query);
+    let mut side_y = y + 34 + 10;
+    if card_mb(s).is_some() {
+        memory_bar(ui, s, [side_x + 12, side_y, side_w - 24]);
+        side_y += MEMORY_H + 10;
+    }
+    // At its foot the settings changed: how many, only them, and every one
+    // back; on two rows where one does not hold their words.
+    let reset = Button::quiet(t("look.foot.reset_all")).icon(Icon::Refresh).enabled(enabled && n_changed > 0);
+    let reset_w = ui.button_w(&reset);
+    let label = tf("look.sheet.several", &[&n_changed]);
+    let filter = Button::secondary(&label).active(changed_only).enabled(n_changed > 0);
+    let foot = y + h - 14 - BUTTON_H;
+    let two = ui.button_w(&filter) + 8 + reset_w > side_w;
+    let (filter_at, reset_at) = if two {
+        ([side_x, foot - BUTTON_H - 6, side_w, BUTTON_H], [side_x, foot, side_w, BUTTON_H])
+    } else {
+        ([side_x, foot, side_w - reset_w - 8, BUTTON_H], [side_x + side_w - reset_w, foot, reset_w, BUTTON_H])
+    };
+    ui.button(filter_at, &filter, own(Action::Changed));
+    ui.button(reset_at, &reset, own(Action::ResetAll));
+    let words = t("launcher.settings.sub");
+    let words_h = ui.c.text_height(words, side_w - 8, 12, 400);
+    let words_y = filter_at[1] - 10 - words_h;
+    ui.c.text(words, [side_x + 4, words_y, side_w - 8, words_h], 12, 400, DIM, DT_WORDBREAK);
+    about(ui, s, now.and_then(|id| all.iter().find(|e| e.id == id)), cmac, [side_x, side_y, side_w, words_y - 10 - side_y]);
+
     if menu {
         profile_menu(ui, area, more, c, enabled);
     }
 }
 
-/// The tab strip's height, with its line and the gap under it.
-const STRIP_H: i32 = 46;
-
-/// The tab strip at the top of the page: Settings and Console, the open one
-/// marked by a sliding underline (1.5.4's strip, where the console was a tab
-/// beside Graphics, Performance and Tools).
-fn strip(ui: &mut Ui, [x, y, w]: [i32; 3], open: Tab) {
+/// The tabs along the page's top, the open one marked by a line that slides
+/// under it; none is while a search or the filter looks through them all.
+fn tabs(ui: &mut Ui, [x, y, w]: [i32; 3], open: Option<Tab>) {
+    // (As much room about the names as there is, at most 14 a side.)
+    let names: i32 = Tab::ALL.iter().map(|tab| ui.c.text_width(t(tab.name()), 14, 600)).sum();
+    let pad = ((w - names) / (2 * Tab::ALL.len() as i32)).clamp(4, 14);
     let mut tx = x;
-    let mut open_at = (x, 0);
-    for (tab, key) in [(Tab::Graphics, "launcher.nav.settings"), (Tab::Console, Tab::Console.name())] {
-        let name = t(key);
+    let mut line = None;
+    for tab in Tab::ALL {
+        let name = t(tab.name());
         let name_w = ui.c.text_width(name, 14, 600);
-        let at = [tx, y, name_w + 28, 36];
-        let is_open = (open == Tab::Console) == (tab == Tab::Console);
+        let at = [tx, y, name_w + 2 * pad, 36];
+        let is_open = open == Some(tab);
         let hover = ui.hit(at, Own::SubTab(tab));
         let ink = if is_open { INK } else { mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff };
-        ui.c.text(name, [tx + 14, y - 1, name_w + 4, 34], 14, 600, ink, LINE);
+        ui.c.text(name, [tx + pad, y - 1, name_w + 4, 34], 14, 600, ink, LINE);
         if is_open {
-            open_at = (tx + 14, name_w);
+            line = Some((tx + pad, name_w));
         }
-        tx += at[2] + 4;
+        tx += at[2];
     }
     ui.hairline(x, y + 37, w);
-    let ux = ui.anim(kit::key("settings.under", 0), open_at.0 as f32, PAGE_MS);
-    let uw = ui.anim(kit::key("settings.under", 1), open_at.1 as f32, PAGE_MS);
-    ui.c.gradient_h_argb([ux.round() as i32, y + 35, uw.round() as i32, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
+    if let Some((lx, lw)) = line {
+        let ux = ui.anim(kit::key("settings.under", 0), lx as f32, PAGE_MS);
+        let uw = ui.anim(kit::key("settings.under", 1), lw as f32, PAGE_MS);
+        ui.c.gradient_h_argb([ux.round() as i32, y + 35, uw.round() as i32, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
+    }
+}
+
+/// A heading over the settings that belong together. On a group's first, at
+/// the right, how many of the group's settings are changed and the way back
+/// for them. Returns its height.
+fn heading(ui: &mut Ui, [x, y, w]: [i32; 3], name: &str, group: Option<(Group, usize)>, enabled: bool) -> i32 {
+    let h = ui.section(x, y, w, name);
+    if let Some((group, n)) = group.filter(|&(_, n)| n > 0)
+        && ui.visible(y, h)
+    {
+        let back = Button::link(t("look.foot.reset")).enabled(enabled);
+        let back_w = ui.button_w(&back);
+        ui.button([x + w - back_w, y + 7, back_w, 24], &back, own(Action::ResetGroup(group)));
+        let word = tf("look.sheet.several", &[&n]);
+        ui.tag(x + w - back_w - 10 - ui.tag_w(&word), y + 9, &word, Tone::Accent);
+    }
+    h
 }
 
 /// The search box: its frame, a magnifier, the text (the real box stands
@@ -535,65 +584,24 @@ fn search_box(ui: &mut Ui, s: &State, at: Rect, query: &str) {
     s.edits.set(edits);
 }
 
-/// The page as the pictures show it: the groups open, the search, the
-/// "changed" filter and the profile menu.
+/// The page as the pictures show it: the search, the "changed" filter, the
+/// profile menu and the setting explained.
 #[cfg(test)]
-pub(super) fn look_as(open: &[Group], query: &str, changed_only: bool, menu: bool) {
-    LOOK.with_borrow_mut(|l| *l = Look { open: open.iter().fold(0, |b, g| b | g.bit()), query: query.to_owned(), changed_only, menu, reveal: open.first().copied() });
-    LAST_TAB.set(Tab::Graphics);
+pub(super) fn look_as(query: &str, changed_only: bool, menu: bool, at: Option<Id>) {
+    LOOK.with_borrow_mut(|l| *l = Look { query: query.to_owned(), changed_only, menu, at, sizes: at == Some(Id::Row(What::Output)) });
 }
 
-/// A group's header: its name, the summary of its values, how many of
-/// them differ from the defaults with a way back, and its chevron. A
-/// click opens or closes it. Returns its height.
-fn header(ui: &mut Ui, group: Group, [x, y, w]: [i32; 3], open: bool, n_changed: usize, summary: &str, can_close: bool) -> i32 {
-    const H: i32 = 58;
-    let ground = [x - 12, y, w + 24, H - 6];
-    if !ui.visible(y, H) {
-        return H;
-    }
-    // (Where it has changes, its Reset stands apart: the header's click is
-    // on either side of it.)
-    let back = Button::link("Reset");
-    let word = format!("{n_changed} changed");
-    let chevron_x = x + w - 26;
-    let tag_x = chevron_x - ui.tag_w(&word) - 12;
-    let back_w = ui.button_w(&back);
-    let back_x = tag_x - back_w - 14;
-    let hover = match (can_close, n_changed > 0) {
-        (false, _) => 0.0,
-        (true, false) => ui.hit(ground, own(Action::Open(group))),
-        (true, true) => {
-            let a = ui.hit([ground[0], y, back_x - 6 - ground[0], ground[3]], own(Action::Open(group)));
-            a.max(ui.hit([back_x + back_w + 6, y, ground[0] + ground[2] - back_x - back_w - 6, ground[3]], own(Action::Open(group))))
-        }
-    };
-    let opening = ui.anim(kit::key("settings.group", group as u64), if open { 1.0 } else { 0.0 }, 160);
-    ui.c.round_argb(ground, 10, with_alpha(0xffffff, 0.045 + 0.035 * hover + 0.015 * opening));
-    ui.c.stroke_round_argb(ground, 10, 1.0, mix(0x1cffffff, with_alpha(ROSE, 0.45), opening * 0.6));
-    ui.c.text(group.name(), [x + 4, y + 7, w / 2, 22], 15, 600, INK, LINE);
-    let mut right = chevron_x;
-    ui.icon(if open { Icon::Up } else { Icon::Down }, [chevron_x, y, 22, H - 6], 10, mix(0xff00_0000 | DIM, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
-    if n_changed > 0 {
-        ui.tag(tag_x, y + (H - 6 - 20) / 2, &word, Tone::Accent);
-        ui.button([back_x, y + 14, back_w, H - 34], &back, own(Action::ResetGroup(group)));
-        right = back_x;
-    }
-    ui.c.text(summary, [x + 4, y + 29, right - x - 16, 18], 13, 400, DIM, LINE);
-    H
+/// The setting explained at the last paint.
+#[cfg(test)]
+pub(super) fn explained() -> Option<Id> {
+    LOOK.with_borrow(|l| l.at)
 }
 
-/// A line of warning on an amber ground ([`Ui::notice`]). Returns its height.
-fn note(ui: &mut Ui, [x, y, w]: [i32; 3], text: &str) -> i32 {
-    ui.notice([x, y, w], Tone::Warn, "", text) + 10
-}
-
-/// Advanced's buttons: the console, the Info page, and (cmac) a fresh
+/// Advanced's buttons: the Info page, and (cmac) a fresh
 /// pipeline cache. Returns their height.
 fn tools(ui: &mut Ui, [x, y, w]: [i32; 3], cmac: bool, enabled: bool) -> i32 {
     if ui.visible(y, BUTTON_H) {
-        let r = ui.button_right(x + w, y, &Button::secondary(t("launcher.heading.diagnostics")).icon(Icon::Terminal), Own::SubTab(Tab::Console));
-        let r = ui.button_right(r, y, &Button::secondary(t("launcher.nav.info")), Own::Hub(hub::Action::Go(Page::Info)));
+        let r = ui.button_right(x + w, y, &Button::secondary(t("launcher.nav.info")), Own::Hub(hub::Action::Go(Page::Info)));
         if cmac {
             ui.button_right(r, y, &Button::secondary(t("launcher.hub.rebuild")).enabled(enabled), own(Action::Rebuild));
         }
@@ -632,8 +640,8 @@ fn profile_menu(ui: &mut Ui, area: Rect, more: Rect, c: &Choices, enabled: bool)
     }
 }
 
-/// The video memory meter's width on the header's right.
-const MEMORY_W: i32 = 360;
+/// The video memory card's height.
+const MEMORY_H: i32 = 62;
 
 /// The card's memory in MB: the sample's in the pictures, else this PC's.
 fn card_mb(s: &State) -> Option<u64> {
@@ -675,7 +683,7 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let textures = p.textures_mb.unwrap_or(0);
     let total = game + rays + generated + textures;
     let parts = [("Game", game, with_alpha(0xb9a6d6, 0.9)), ("RT", rays, with_alpha(ORANGE, 1.0)), ("Frame gen", generated, with_alpha(ROSE, 1.0)), ("Textures", textures, with_alpha(TEAL, 0.9))];
-    ui.card([x - 12, y, w + 24, 62]);
+    ui.card([x - 12, y, w + 24, MEMORY_H]);
     let title = t("launcher.row.video_memory");
     ui.c.text(title, [x, y + 7, w / 2, 20], 13, 600, INK, LINE);
     let figure = format!("~{} of {}", gb(total), gb(p.usable_mb));
@@ -720,24 +728,40 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     }
     let mut lx = x;
     for (name, mb, argb) in parts.iter().filter(|(_, mb, _)| *mb > 0) {
-        ui.c.circle_f(lx as f32 + 3.0, (y + 49) as f32, 3.0, *argb);
-        let word = format!("{name} {}", gb(*mb));
+        // (The figure over the bar says GB for them all.)
+        let word = format!("{name} {}", gb(*mb).trim_end_matches(" GB"));
         let ww = ui.c.text_width(&word, 11, 400);
         if lx + 9 + ww > x + w {
             break;
         }
+        ui.c.circle_f(lx as f32 + 3.0, (y + 49) as f32, 3.0, *argb);
         ui.c.text(&word, [lx + 9, y + 41, ww + 4, 16], 11, 400, SUBTEXT, LINE);
-        lx += ww + 20;
+        lx += ww + 9 + 9;
     }
 }
-/// One setting at `[x, y, w]`: its name (a dot where it differs from its
-/// default), what it does, a line on what its value does, its control,
-/// and Reset where it differs. A row of the window's own opens its full
-/// help on a click on its name. Returns its height.
-#[allow(clippy::too_many_arguments)]
-fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: Rect, differs: bool, enabled: bool) -> i32 {
+/// What a setting's line is drawn by besides the setting.
+struct Stands {
+    differs: bool,
+    enabled: bool,
+    /// What it does stands on the right.
+    explained: bool,
+}
+
+/// The key a setting's line is told by under the mouse.
+fn row_key(id: Id) -> u64 {
+    match id {
+        Id::Row(what) => kit::key("settings.row", what as u64),
+        Id::Mine(mine) => kit::key("settings.mine", mine as u64),
+        Id::Key(key) => kit::key(key, 1),
+        Id::Ini(key) => kit::key(key, 2),
+        Id::Start(key) => kit::key(key, 3),
+    }
+}
+
+/// Whether the setting can be changed now.
+fn can_change(s: &State, id: Id, enabled: bool) -> bool {
     let c = &s.choices;
-    let on = match id {
+    match id {
         Id::Row(what) => usable(what, c, s.progress.is_some()),
         // (DLSS Ray Reconstruction's needs, 2026-12-19.)
         Id::Ini("ray_reconstruction") => enabled && catalog::ray_reconstruction_usable(c),
@@ -746,12 +770,44 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         Id::Mine(Mine::BeerRr) => enabled && catalog::beer_rr_once_missing(c).is_none(),
         Id::Mine(m) if outside(m) || matches!(m, Mine::Shortcut | Mine::Steam) => true,
         _ => enabled,
-    };
+    }
+}
+
+/// Whether its control is a switch.
+fn is_switch(id: Id) -> bool {
+    matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy | Mine::BeerRr)) || catalog::kind(id) == Kind::Switch
+}
+
+/// Whether a switch is on.
+fn is_on(id: Id, c: &Choices) -> bool {
+    match id {
+        Id::Row(what) => switch_of(what, &mut c.clone()).is_some_and(|b| *b),
+        _ => catalog::options(id, c).1 == 1,
+    }
+}
+
+/// One setting's line at `[x, y, w]`: its name, with a dot and a way back to
+/// the default where it differs from it, and its control on the right. (The
+/// launch overrides' box and the output sizes stand under theirs.) Returns
+/// its height.
+fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: Rect, stands: Stands) -> i32 {
+    let c = &s.choices;
+    let Stands { differs, enabled, explained } = stands;
     let kind = catalog::kind(id);
-    let switch = matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy | Mine::BeerRr)) || kind == Kind::Switch;
+    let what = if let Id::Row(what) = id { Some(what) } else { None };
+    let sized = what == Some(What::Output) && cmac;
+    let sizes = (sized && LOOK.with_borrow(|l| l.sizes)).then(|| output_sizes::Panel::of(ui, c, w - 24));
+    let below = if kind == Kind::Overrides { 38 + 10 } else { sizes.as_ref().map_or(0, |p| p.h) };
+    let total = ROW_H + below;
+    if !ui.visible(y, total) {
+        return total;
+    }
+
+    let on = can_change(s, id, enabled);
+    let switch = is_switch(id);
     let (all, chosen) = catalog::options(id, c);
     let labels: Vec<&str> = all.iter().map(String::as_str).collect();
-    let side_by_side = kind == Kind::Step && !switch && !labels.is_empty() && labels.len() <= 4 && ui.segmented_w(&labels) <= 330;
+    let side_by_side = kind == Kind::Step && !switch && !labels.is_empty() && labels.len() <= 4 && ui.segmented_w(&labels) <= 300;
     let note = (kind == Kind::Field).then(|| target_note(c, on));
     // (Your colour's button carries the colour that is chosen, 2026-12-22.)
     let colour = super::skin::own_text();
@@ -777,67 +833,42 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         Kind::Button => ui.button_w(&button).max(132),
         _ => 0,
     };
-    let back = Button::link("Reset");
-    let back_w = if differs { ui.button_w(&back) + 16 } else { 0 };
-    let what = if let Id::Row(what) = id { Some(what) } else { None };
-    let open = what.is_some() && s.expanded == what;
 
-    // NVIDIA's DLSS files: whether they are in place, and where.
-    let dlss = (what == Some(What::DlssFiles)).then(dlss_files);
-    let dlss_state = dlss.as_ref().map(|(ready, dir, lacking)| {
-        if *ready { (t("launcher.dlss.in_place").to_owned(), Tone::Good, dir.display().to_string()) } else { (tf("launcher.dlss.n_missing", &[&lacking.len()]), Tone::Warn, lacking.join(", ")) }
-    });
-    let mut look = Row::new(catalog::label(id)).text(catalog::help(id)).right(control_w + back_w).enabled(on).last();
-    if what.is_some() {
-        look = look.chevron(open);
-    }
+    // Its ground: lit under the mouse, in the accent while it is explained.
+    let lit = ui.hover([x - 8, y, w + 16, total], row_key(id));
+    let chosen_now = ui.anim(row_key(id) ^ 0x51ed, if explained { 1.0 } else { 0.0 }, 100);
+    ui.c.round_argb([x - 8, y + 1, w + 16, total - 2], 8, with_alpha(0xffffff, 0.045 * lit.max(chosen_now)));
+    ui.c.round_argb([x - 8, y + 1, w + 16, total - 2], 8, with_alpha(ROSE, 0.07 * chosen_now));
+    ui.c.round_argb([x - 8, y + 10, 3, ROW_H - 20], 1, with_alpha(ROSE, chosen_now));
+
+    let ctl = [x + w - 8 - control_w, y, control_w, ROW_H];
     if differs {
-        look = look.dot(Tone::Accent, false);
+        ui.dot(x + 5, y + ROW_H / 2, Tone::Accent, false);
+        // One way back, beside its control.
+        const BACK: i32 = 28;
+        let at = [ctl[0] - BACK - 8, y + (ROW_H - BACK) / 2, BACK, BACK];
+        let hover = if on { ui.hit(at, own(Action::Reset(id))) } else { 0.0 };
+        ui.c.round_argb(at, 8, with_alpha(0xffffff, 0.05 + 0.12 * hover));
+        ui.icon(Icon::Refresh, at, 12, if on { mix(0xff00_0000 | ROSE, 0xff00_0000 | INK, hover) & 0x00ff_ffff } else { FAINT });
     }
-    if let Some((word, tone, where_)) = &dlss_state {
-        look = look.tag(word, *tone).note(where_);
-    }
-    let why = catalog::why(id, c);
-    let row_h = ui.row_h(w - 8, &look);
-    let why_h = if why.is_some() { 16 } else { 0 };
-    let sizes = (what == Some(What::Output) && cmac).then(|| output_sizes::Panel::of(ui, c, w - 8));
-    let below = if kind == Kind::Overrides { 38 + 10 } else { sizes.as_ref().map_or(0, |p| p.h) };
-    let key = match id {
-        Id::Row(what) => what as u64,
-        _ => 10_000 + kit::key(catalog::label(id), 0) % 1_000_000,
-    };
-    let opening = ui.anim(kit::key("settings.open", key), if open { 1.0 } else { 0.0 }, 160);
-    let detail = what.filter(|_| opening > 0.0).map(|what| Detail::of(ui, s, what, cmac, w));
-    let detail_h = detail.as_ref().map_or(0, |d| (d.h as f32 * opening).round() as i32);
-    let total = row_h + why_h + below + detail_h;
-
-    let lit = ui.hover([x - 8, y, w + 16, total], kit::key("settings.row", key));
-    if ui.visible(y, total) {
-        ui.c.round_argb([x - 8, y + 1, w + 16, total - 2], 8, with_alpha(0xffffff, 0.035 * lit + 0.025 * opening));
-    }
-    let placed = ui.row(x, y, w - 8, &look);
-    if let Some(what) = what {
-        ui.hit([placed.left[0], y, placed.left[2] - 12, row_h - 6], Own::Expand(what));
-    }
-    let ctl = [placed.right[0] + back_w, y, control_w, row_h];
-    if let Some(why) = &why
-        && ui.visible(y + row_h - 12, 18)
-    {
-        ui.c.text(why, [x + 22 * i32::from(differs), y + row_h - 12, placed.left[2] - 24, 18], 12, 600, mix(0xff00_0000 | ROSE, 0xff00_0000 | SUBTEXT, 0.35) & 0x00ff_ffff, LINE);
-    }
-    if differs && ui.visible(y, row_h) {
-        let bw = back_w - 16;
-        ui.button([placed.right[0], y + (row_h - 24) / 2, bw, 24], &back.enabled(on), own(Action::Reset(id)));
+    // (The way back's place is kept: a name is not cut anew as it is changed.)
+    let name = catalog::label(id);
+    let room = ctl[0] - 44 - x - 16;
+    if sized {
+        // Its name opens every size there is under it.
+        let name_w = ui.c.text_width(name, 14, 600).min(room - 26);
+        let at = [x + 8, y + 6, name_w + 38, ROW_H - 12];
+        let hover = ui.hit(at, own(Action::Sizes));
+        ui.c.round_argb(at, 8, with_alpha(0xffffff, 0.05 + 0.08 * hover));
+        ui.icon(if sizes.is_some() { Icon::Up } else { Icon::Down }, [x + 20 + name_w, y, 20, ROW_H], 10, mix(0xff00_0000 | DIM, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
+        ui.c.text(name, [x + 16, y, name_w + 2, ROW_H], 14, 600, INK, LINE);
+    } else {
+        ui.c.text(name, [x + 16, y, room, ROW_H], 14, 600, if on { INK } else { FAINT }, LINE);
     }
 
     match (what, kind) {
-        (Some(what), _) if switch => {
-            let set = switch_of(what, &mut c.clone()).is_some_and(|b| *b);
-            ui.switch(centred(ctl, SWITCH_W, SWITCH_H), set, on, Own::Toggle(what));
-        }
-        (None, _) if switch => {
-            ui.switch(centred(ctl, SWITCH_W, SWITCH_H), chosen == 1, on, own(Action::Choose(id, u16::from(chosen == 0))));
-        }
+        (Some(what), _) if switch => ui.switch(centred(ctl, SWITCH_W, SWITCH_H), is_on(id, c), on, Own::Toggle(what)),
+        (None, _) if switch => ui.switch(centred(ctl, SWITCH_W, SWITCH_H), chosen == 1, on, own(Action::Choose(id, u16::from(chosen == 0)))),
         (_, Kind::Step) => {
             let place = centred(ctl, control_w, CHOICE_H);
             let count = all.len().max(1);
@@ -860,13 +891,10 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
             }
         }
         (_, Kind::Field) => {
-            let frame = centred(ctl, 110, 36);
-            if let Some(note) = &note
-                && ui.visible(y, row_h)
-            {
-                ui.c.text(note, [ctl[0], y, control_w - 122, row_h], 13, 400, if on { DIM } else { FAINT }, LINE | DT_RIGHT);
+            if let Some(note) = &note {
+                ui.c.text(note, [ctl[0], y, control_w - 122, ROW_H], 13, 400, if on { DIM } else { FAINT }, LINE | DT_RIGHT);
             }
-            field(ui, s, 2, frame, on, view);
+            field(ui, s, 2, [ctl[0] + control_w - 110, y + (ROW_H - 36) / 2, 110, 36], on, view);
         }
         (Some(what), Kind::Button) => {
             // Amber where it is the thing to do: shaders out of date,
@@ -875,46 +903,99 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
                 && match what {
                     What::Shaders => s.cache.needs_shaders(),
                     What::Warm => s.cache.needs_warm(),
-                    What::DlssFiles => dlss.as_ref().is_some_and(|(ready, ..)| !ready),
+                    What::DlssFiles => !dlss_files().0,
                     _ => false,
                 };
             let button = if wanted { button.tone(Tone::Warn) } else { button };
             ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), Own::Do(what));
         }
-        (None, Kind::Button) => ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), own(match id {
-            Id::Mine(Mine::Steam) => Action::Steam,
-            Id::Mine(Mine::Setup) => Action::Setup,
-            Id::Mine(Mine::Earlier) => Action::Earlier,
-            Id::Mine(Mine::Colour) => Action::Colour,
-            Id::Mine(Mine::PackSave) => Action::PackSave,
-            Id::Mine(Mine::PackUse) => Action::PackUse,
-            _ => Action::Shortcut,
-        })),
-        (_, Kind::Overrides) => field(ui, s, 1, [x, y + row_h + why_h - 4, w - 8, 38], true, view),
+        (None, Kind::Button) => {
+            let action = match id {
+                Id::Mine(Mine::Steam) => Action::Steam,
+                Id::Mine(Mine::Setup) => Action::Setup,
+                Id::Mine(Mine::Earlier) => Action::Earlier,
+                Id::Mine(Mine::Colour) => Action::Colour,
+                Id::Mine(Mine::PackSave) => Action::PackSave,
+                Id::Mine(Mine::PackUse) => Action::PackUse,
+                _ => Action::Shortcut,
+            };
+            ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), own(action));
+        }
+        (_, Kind::Overrides) => field(ui, s, 1, [x + 8, y + ROW_H - 2, w - 16, 38], true, view),
         _ => {}
     }
-
     if let Some(sizes) = &sizes {
-        sizes.draw(ui, c, [x, y + row_h + why_h, w - 8], on);
+        sizes.draw(ui, c, [x + 16, y + ROW_H + 4, w - 24], on);
     }
-    // The full help opens under the row, its height easing in.
-    if let Some(detail) = &detail
-        && detail_h > 0
-    {
-        let top = y + row_h + why_h + below;
-        ui.clip_begin([x, top, w, detail_h]);
-        detail.draw(ui, x, top, w - 8);
-        ui.clip_end();
-    }
-    ui.hairline(x, y + total - 1, w - 8);
+    ui.hairline(x + 16, y + total - 1, w - 24);
     total
+}
+
+/// What the setting `of` does, in full, in the card at `[x, y, w, h]`: where
+/// it stands, its name, its value now, its help, what that value does, and
+/// what else there is to know of it. It scrolls where it is longer than the
+/// card.
+fn about(ui: &mut Ui, s: &State, of: Option<&Entry>, cmac: bool, [x, y, w, h]: Rect) {
+    ui.card([x, y, w, h]);
+    let Some(e) = of else { return };
+    let (c, id) = (&s.choices, e.id);
+    let what = if let Id::Row(what) = id { Some(what) } else { None };
+
+    let mut parts: Vec<(String, i32, i32, u32, i32)> = Vec::new();
+    let tab = Tab::ALL.into_iter().find(|&tab| groups_of(tab).contains(&e.group)).map_or("", |tab| t(tab.name()));
+    let under = t(catalog::heading(e).1);
+    parts.push((if tab == under { tab.to_owned() } else { format!("{tab}  \u{b7}  {under}") }, 12, 600, DIM, 6));
+    parts.push((catalog::label(id).to_owned(), 18, 700, INK, 4));
+    let value = match (what, catalog::kind(id)) {
+        // NVIDIA's DLSS files: whether they are in place, and where.
+        (Some(What::DlssFiles), _) => {
+            let (ready, dir, lacking) = dlss_files();
+            if ready { format!("{}\n{}", t("launcher.dlss.in_place"), dir.display()) } else { format!("{}\n{}", tf("launcher.dlss.n_missing", &[&lacking.len()]), lacking.join(", ")) }
+        }
+        _ if is_switch(id) => t(if is_on(id, c) { "launcher.value.on" } else { "launcher.value.off" }).to_owned(),
+        (_, Kind::Step) => {
+            let (all, chosen) = catalog::options(id, c);
+            all.get(chosen).cloned().unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    parts.push((value, 14, 600, ROSE, 12));
+    let mut help = what.map_or_else(|| catalog::help(id).to_owned(), |what| help_text(what, cmac));
+    // What the next start passes, with the launch overrides
+    // (2026-12-07, plan UI-11: it stood under Play's help).
+    if what == Some(What::Overrides) {
+        let passed = passes(c);
+        if !passed.is_empty() {
+            help = format!("{help}\n\n{passed}");
+        }
+    }
+    parts.push((help, 14, 400, SUBTEXT, 12));
+    if let Some(why) = catalog::why(id, c) {
+        parts.push((why, 13, 600, mix(0xff00_0000 | ROSE, 0xff00_0000 | SUBTEXT, 0.35) & 0x00ff_ffff, 14));
+    }
+    for (name, value, ink) in what.map(|what| more(s, what, cmac)).unwrap_or_default() {
+        parts.push((name.to_owned(), 12, 600, DIM, 1));
+        parts.push((value, 13, 600, ink, 10));
+    }
+
+    let top = ui.scroll_begin(ABOUT, [x + 2, y + 6, w - 4, h - 12]);
+    let (tx, tw) = (x + 18, w - 38);
+    let mut at = top + 10;
+    for (text, size, weight, ink, gap) in parts.iter().filter(|part| !part.0.is_empty()) {
+        let th = ui.c.text_height(text, tw, *size, *weight);
+        if ui.visible(at, th) {
+            ui.c.text(text, [tx, at, tw, th], *size, *weight, *ink, DT_WORDBREAK);
+        }
+        at += th + gap;
+    }
+    ui.scroll_end(at - top);
 }
 
 /// The width a stepper takes for the choices `all`: its widest text and
 /// its two arrows.
 fn stepper_w(ui: &Ui, all: &[String]) -> i32 {
     let widest = all.iter().map(|v| ui.c.text_width(v, 13, 600)).max().unwrap_or(0);
-    (widest + 2 * (CHOICE_H - 6) + 36).clamp(200, 330)
+    (widest + 2 * (CHOICE_H - 6) + 36).clamp(200, 300)
 }
 
 /// What stands beside the target frame rate's box: what the typed rate does.
@@ -959,46 +1040,7 @@ pub(super) fn field(ui: &mut Ui, s: &State, n: usize, at: Rect, on: bool, view: 
     }
 }
 
-/// A row's full help: the text, and what else there is to know of it (what
-/// it needs, where the game's own menu has it, the setting's name), each a
-/// name and a value.
-struct Detail {
-    help: String,
-    help_h: i32,
-    more: Vec<(&'static str, String, u32)>,
-    h: i32,
-}
-
-impl Detail {
-    fn of(ui: &Ui, s: &State, what: What, cmac: bool, w: i32) -> Detail {
-        let mut help = help_text(what, cmac);
-        // What the next start passes, with the launch overrides
-        // (2026-12-07, plan UI-11: it stood under Play's help).
-        if what == What::Overrides {
-            let passed = passes(&s.choices);
-            if !passed.is_empty() {
-                help = format!("{help}\n\n{passed}");
-            }
-        }
-        let help_h = ui.c.text_height(&help, w - 40, 13, 400);
-        let more = more(s, what, cmac);
-        let h = 2 + help_h + if more.is_empty() { 0 } else { 10 + 22 * more.len() as i32 } + 16;
-        Detail { help, help_h, more, h }
-    }
-
-    fn draw(&self, ui: &mut Ui, x: i32, y: i32, w: i32) {
-        ui.c.text(&self.help, [x, y + 2, w - 40, self.help_h], 13, 400, SUBTEXT, DT_WORDBREAK);
-        let mut at = y + 2 + self.help_h + 10;
-        for (name, value, ink) in &self.more {
-            ui.c.text(name, [x, at, 176, 20], 12, 600, DIM, LINE);
-            ui.c.text(value, [x + 184, at, w - 224, 20], 13, 600, *ink, LINE);
-            at += 22;
-        }
-    }
-}
-
-/// What else there is to know of a row, under its full help (the
-/// inspector's lines beside the rows until 2026-12-10).
+/// What else there is to know of a row, under its full help.
 fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
     let c = &s.choices;
     let mut more: Vec<(&'static str, String, u32)> = Vec::new();
@@ -1101,6 +1143,11 @@ mod tests {
         items(tab, c, cmac).into_iter().filter_map(|item| if let Item::Row(what) = item { Some(what) } else { None }).collect()
     }
 
+    /// The rows of the three tabs about the picture.
+    fn graphics(c: &Choices) -> Vec<What> {
+        [Tab::Upscaling, Tab::Display, Tab::Quality].into_iter().flat_map(|tab| rows(tab, c)).collect()
+    }
+
     /// Each card and engine has its own rows, and none that means nothing
     /// there: Reflex and the DLSS files on an NVIDIA RTX card alone, Anti-Lag
     /// 2 on an AMD card, Mudskipper's renderer and shader cache only where
@@ -1112,21 +1159,21 @@ mod tests {
         let amd = Choices { maker: Maker::Amd, ray_tracing: false, ..Choices::default() };
         let other = Choices { maker: Maker::Other, ..Choices::default() };
 
-        let g = rows(Tab::Graphics, &nvidia);
+        let g = graphics(&nvidia);
         assert!(g.contains(&What::Reflex) && g.contains(&What::FramegenLevel));
         assert!(!g.contains(&What::AntiLag) && !g.contains(&What::Framegen) && !g.contains(&What::FramegenTarget));
         // 2026-12-22. An AMD card: cmac's rows, with Anti-Lag 2 and no Reflex or DLSS 5.
-        let g = rows(Tab::Graphics, &amd);
+        let g = graphics(&amd);
         assert!(g.contains(&What::AntiLag) && g.contains(&What::FramegenLevel));
         assert!(!g.contains(&What::Framegen) && !g.contains(&What::FramegenTimes) && !g.contains(&What::FramegenTarget));
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::Neural));
-        let g = rows(Tab::Graphics, &other);
+        let g = graphics(&other);
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::AntiLag), "neither maker's own on another card");
         for c in [&nvidia, &amd, &other] {
-            assert!(rows(Tab::Graphics, c).contains(&What::Sharpen), "{:?}", c.maker);
+            assert!(graphics(c).contains(&What::Sharpen), "{:?}", c.maker);
         }
         for c in [&nvidia, &amd, &other] {
-            let g = rows(Tab::Graphics, c);
+            let g = graphics(c);
             for what in [What::Fsr, What::FsrVersion, What::Cap, What::Output, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics] {
                 assert!(g.contains(&what), "{:?}: {what:?}", c.maker);
             }
@@ -1138,26 +1185,25 @@ mod tests {
         for c in [&nvidia, &amd, &other] {
             for (ray_tracing, rt_level) in [(true, 3), (false, 0)] {
                 let c = Choices { ray_tracing, rt_level, ..(*c).clone() };
-                assert!(!rows(Tab::Graphics, &c).contains(&What::RtParts), "{:?}", c.maker);
+                assert!(!graphics(&c).contains(&What::RtParts), "{:?}", c.maker);
             }
         }
 
         // Advanced.
         // (Mudskipper's renderer, shader cache and warm-up rows were an AMD card's.)
         // (2026-12-22: no card plays Mudskipper's engine now; one engine for both makers.)
-        let p = rows(Tab::Performance, &amd);
+        let p = rows(Tab::Advanced, &amd);
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
         assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
-        let p = rows(Tab::Performance, &nvidia);
+        let p = rows(Tab::Advanced, &nvidia);
         assert!(p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
         // (The performance overlay sits with the display's rows since
         // 2026-12-19, as vodka 0.8.1's Display > Overlays has it.)
-        assert!(!p.contains(&What::PerfOverlay) && rows(Tab::Graphics, &nvidia).contains(&What::PerfOverlay));
+        assert!(!p.contains(&What::PerfOverlay) && graphics(&nvidia).contains(&What::PerfOverlay));
         assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
-        assert!(!rows(Tab::Performance, &other).contains(&What::DlssFiles));
+        assert!(!rows(Tab::Advanced, &other).contains(&What::DlssFiles));
         for c in [&nvidia, &amd, &other] {
-            assert_eq!(rows(Tab::Tools, c), [What::ThemeTune]);
-            assert!(rows(Tab::Console, c).is_empty());
+            assert_eq!(rows(Tab::Launcher, c), [What::ThemeTune]);
         }
     }
 
@@ -1183,17 +1229,32 @@ mod tests {
         }
     }
 
-    /// The groups open and close by themselves, the profile menu closes on
-    /// any other action, a shortcut to a sub-tab opens its group, and
-    /// Reset all puts back the defaults while keeping the game's place and
-    /// what else Extra holds.
+    /// Every group stands under one tab, and every setting under a heading
+    /// of its own tab, each heading's place its own.
     #[test]
-    fn groups_open_and_reset_puts_back_the_defaults() {
+    fn every_setting_stands_under_a_tab_and_a_heading() {
+        for group in Group::ALL {
+            assert_eq!(Tab::ALL.iter().filter(|&&tab| groups_of(tab).contains(&group)).count(), 1, "{group:?}");
+        }
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, neural: usize::from(maker == Maker::NvidiaRtx), ..Choices::default() };
+            let mut names: Vec<(Group, u8, &str)> = Vec::new();
+            for e in catalog::entries(&c, true) {
+                let (place, name) = catalog::heading(&e);
+                assert!(!t(name).is_empty() && !t(name).starts_with("look.") && !t(name).starts_with("launcher."), "{:?}: {name}", e.id);
+                if let Some(other) = names.iter().find(|n| n.0 == e.group && (n.1 == place) != (n.2 == name)) {
+                    panic!("{:?}: {name} and {}", e.id, other.2);
+                }
+                names.push((e.group, place, name));
+            }
+        }
+    }
+
+    /// The profile menu closes on any other action, and Reset all puts back
+    /// the defaults while keeping the game's place and what else Extra holds.
+    #[test]
+    fn the_menu_closes_and_reset_puts_back_the_defaults() {
         LOOK.with_borrow_mut(|l| *l = Look::default());
-        assert!(page_act(Action::Open(Group::Quality)) && page_act(Action::Open(Group::Game)));
-        assert_eq!(LOOK.with_borrow(|l| l.open), Group::Quality.bit() | Group::Game.bit());
-        assert!(page_act(Action::Open(Group::Quality)));
-        assert_eq!(LOOK.with_borrow(|l| l.open), Group::Game.bit());
         // (The search's places, 2026-12-22: every one is found by its own
         // name, the Settings page is not among them, and nothing typed or
         // nothing like it finds none.)

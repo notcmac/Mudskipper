@@ -1298,6 +1298,27 @@ mod tests {
         assert!(!vise_state(Some(dir), false).on);
     }
 
+    /// A new install (2026-12-23, 2.2.1's had no mod menu): no VISE folder
+    /// yet, and the launcher puts the whole kit there when it opens.
+    #[test]
+    fn a_new_install_gets_the_whole_vise_kit() {
+        use super::super::super::cmac::pack;
+        if !pack::carries_vise() {
+            return;
+        }
+        let root = temp();
+        let dir = root.path().join("VISE");
+        assert!(!vise_state(Some(dir.clone()), true).installed);
+        vise_kit(&dir).unwrap();
+        let v = vise_state(Some(dir.clone()), true);
+        assert!(v.installed && v.on && v.luau);
+        assert_eq!(v.plugins.len(), VISE_PLUGINS.len());
+        for (name, bytes) in pack::vise_files().unwrap() {
+            assert_eq!(fs::read(dir.join(&name)).unwrap(), bytes, "{name}");
+        }
+        assert!(dir.join("scripts").is_dir() && dir.join("plugins/vise-menu-settings.json").is_file());
+    }
+
     #[test]
     fn story_slots_are_counted_with_the_newest_save() {
         let root = temp();

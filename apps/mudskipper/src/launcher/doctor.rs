@@ -492,7 +492,7 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
     }
     if has("unhandled exception") || has("panicked at") {
         // (Settings' Reset all since 2026-12-18, and the bug report in the one
-        // log's place: Settings > Console > Bug report.)
+        // log's place: Home > Console > Bug report.)
         return Some(finding!("crash", "crash"));
     }
     None
@@ -737,7 +737,7 @@ mod tests {
         }
         assert!(fixes[0].contains("Ready Check") && fixes[2].contains("Ready Check"));
         assert!(fixes[1].contains("that folder on Home"), "{}", fixes[1]);
-        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Settings > Console > Bug report"));
+        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Home > Console > Bug report"));
     }
 
     #[test]
