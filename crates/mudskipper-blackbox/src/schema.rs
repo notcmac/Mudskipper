@@ -4191,7 +4191,10 @@ event_kinds! {
     /// leaves its bit 0); `shader_opt` the translator's effective
     /// `CMAC_SHADER_OPT` passes (low 32 bits; bit 32: the switch was set;
     /// bit 33: split joins on, `CMAC_AMD_SPLIT_JOINS` as resolved; bits 34-36
-    /// why, [`crate::detect::submit_shape::split_joins_why`], 0 not read);
+    /// why, [`crate::detect::submit_shape::split_joins_why`], 0 not read; bit
+    /// 37 the local shadow traces' LDS-trimmed builds taken,
+    /// `CMAC_AMD_LDS_TRIM` as resolved, bits 38-40 why,
+    /// [`crate::detect::submit_shape::amd_lds_trim_why`], 0 not read);
     /// `detail` `pack_u32x2(send as prepared's mode: 0 off, 1 report, 2
     /// live; the relay's priority: 0 MMCSS, 1 above normal, 2 unchanged)`.
     /// `aux` bit 0 an AMD card, bit 1 the card was lost (the last, from the

@@ -39,6 +39,23 @@ pub const OPT_BIT_SPLIT_JOINS: u32 = 33;
 /// Event 860's `shader_opt` bits 34-36: why split joins came out so ([`split_joins_why`]).
 pub const OPT_SHIFT_SPLIT_JOINS_WHY: u32 = 34;
 
+/// Event 860's `shader_opt` bit 37: the local shadow traces' LDS-trimmed builds taken
+/// (`CMAC_AMD_LDS_TRIM` as resolved, 2026-12-23).
+pub const OPT_BIT_AMD_LDS_TRIM: u32 = 37;
+/// Event 860's `shader_opt` bits 38-40: why ([`amd_lds_trim_why`]); 0 not read.
+pub const OPT_SHIFT_AMD_LDS_TRIM_WHY: u32 = 38;
+
+/// The words for the LDS-trimmed builds' reason code (the engine's `LdsTrimWhy::code`): 0 not read.
+pub fn amd_lds_trim_why(code: u64) -> &'static str {
+    match code {
+        1 => "not AMD",
+        2 => "switch",
+        3 => "CMAC_REV9=shadows",
+        4 => "AMD default",
+        _ => "not read",
+    }
+}
+
 /// The words for split joins' reason code (the engine's `SplitJoinsWhy::code`): 0 not read.
 pub fn split_joins_why(code: u64) -> &'static str {
     match code {
@@ -124,6 +141,11 @@ fn states(e: &EventRec) -> String {
     if why != 0 {
         let on = if opt >> OPT_BIT_SPLIT_JOINS & 1 != 0 { "on" } else { "off" };
         parts.push(format!("CMAC_AMD_SPLIT_JOINS {on} ({})", split_joins_why(why)));
+    }
+    let trim_why = opt >> OPT_SHIFT_AMD_LDS_TRIM_WHY & 0b111;
+    if trim_why != 0 {
+        let on = if opt >> OPT_BIT_AMD_LDS_TRIM & 1 != 0 { "on" } else { "off" };
+        parts.push(format!("CMAC_AMD_LDS_TRIM {on} ({})", amd_lds_trim_why(trim_why)));
     }
     parts.join("; ")
 }
@@ -313,6 +335,23 @@ mod tests {
         // An older engine's event (no reason): nothing said.
         let v = submit_suspects(&view(&[ev(1, EventKind::SubmitShape, 0, [0, ALL, 0, 0])]));
         assert!(!v[0].what.contains("SPLIT_JOINS"), "{}", v[0].what);
+    }
+
+    #[test]
+    fn the_lds_trim_and_its_reason_are_stated_and_change_no_suspect() {
+        let opt = AMD_SHADER_OPT | 4 << OPT_SHIFT_SPLIT_JOINS_WHY | 1 << OPT_BIT_AMD_LDS_TRIM | 4 << OPT_SHIFT_AMD_LDS_TRIM_WHY;
+        let e = [ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, opt, 0])];
+        let v = submit_suspects(&view(&e));
+        assert!(v[0].what.contains("CMAC_AMD_LDS_TRIM on (AMD default)"), "{}", v[0].what);
+        assert!(v[0].what.contains("CMAC_AMD_SPLIT_JOINS off (known AMD family before RDNA 4)"), "{}", v[0].what);
+        let lines: Vec<String> = suspects(&e[0], &no_meta).into_iter().map(|s| s.line).collect();
+        assert_eq!(lines, ["CMAC_SHADER_OPT=0"], "the passes still read as 0x7f");
+        let off = AMD_SHADER_OPT | 3 << OPT_SHIFT_AMD_LDS_TRIM_WHY;
+        let v = submit_suspects(&view(&[ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, off, 0])]));
+        assert!(v[0].what.contains("CMAC_AMD_LDS_TRIM off (CMAC_REV9=shadows)"), "{}", v[0].what);
+        // An older engine's event (no reason): nothing said.
+        let v = submit_suspects(&view(&[ev(1, EventKind::SubmitShape, 0, [0, ALL, 0, 0])]));
+        assert!(!v[0].what.contains("LDS_TRIM"), "{}", v[0].what);
     }
 
     #[test]

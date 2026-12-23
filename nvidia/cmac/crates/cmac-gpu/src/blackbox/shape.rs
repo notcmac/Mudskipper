@@ -60,6 +60,10 @@ pub(crate) struct Shape {
     /// (`cmac_shader::emit::SplitJoinsWhy::code`; 0 not read). 2026-12-23.
     pub(crate) split_joins: bool,
     pub(crate) split_joins_why: u8,
+    /// The local shadow traces' LDS-trimmed builds (`CMAC_AMD_LDS_TRIM` as resolved) and why
+    /// (`crate::shader_replace::LdsTrimWhy::code`; 0 not read). 2026-12-23.
+    pub(crate) lds_trim: bool,
+    pub(crate) lds_trim_why: u8,
 }
 
 impl Shape {
@@ -91,12 +95,19 @@ impl Shape {
             relay,
             crate::host::host_if_initialized().is_some_and(|h| h.is_amd()),
         );
-        shape.with_split_joins(split_joins, why.code())
+        let (lds_trim, lds_trim_why) =
+            crate::shader_replace::amd_lds_trim_resolved().map_or((false, 0), |(on, why)| (on, why.code()));
+        shape.with_split_joins(split_joins, why.code()).with_lds_trim(lds_trim, lds_trim_why)
     }
 
     /// This shape with split joins and their reason code. Pure.
     pub(crate) fn with_split_joins(self, on: bool, why: u8) -> Shape {
         Shape { split_joins: on, split_joins_why: why, ..self }
+    }
+
+    /// This shape with the LDS-trimmed builds' state and their reason code. Pure.
+    pub(crate) fn with_lds_trim(self, on: bool, why: u8) -> Shape {
+        Shape { lds_trim: on, lds_trim_why: why, ..self }
     }
 
     /// The shape of these states (`replace`: `None` not read). Pure.
@@ -119,7 +130,7 @@ impl Shape {
             live |= u64::from(on) << ss::BIT_AMD_RT_REPLACE;
             known |= 1 << ss::BIT_AMD_RT_REPLACE;
         }
-        Shape { live, known, shader_opt, shader_opt_set, send_mode, relay, amd, split_joins: false, split_joins_why: 0 }
+        Shape { live, known, shader_opt, shader_opt_set, send_mode, relay, amd, split_joins: false, split_joins_why: 0, lds_trim: false, lds_trim_why: 0 }
     }
 
     /// Event 860's `aux` and fields. Pure.
@@ -128,7 +139,9 @@ impl Shape {
         let opt = u64::from(self.shader_opt)
             | (u64::from(self.shader_opt_set) << 32)
             | (u64::from(self.split_joins) << ss::OPT_BIT_SPLIT_JOINS)
-            | (u64::from(self.split_joins_why & 0b111) << ss::OPT_SHIFT_SPLIT_JOINS_WHY);
+            | (u64::from(self.split_joins_why & 0b111) << ss::OPT_SHIFT_SPLIT_JOINS_WHY)
+            | (u64::from(self.lds_trim) << ss::OPT_BIT_AMD_LDS_TRIM)
+            | (u64::from(self.lds_trim_why & 0b111) << ss::OPT_SHIFT_AMD_LDS_TRIM_WHY);
         (aux, [self.live, self.known, opt, pack_u32x2(u64::from(self.send_mode), u64::from(self.relay))])
     }
 
@@ -152,6 +165,13 @@ impl Shape {
             match self.split_joins_why {
                 0 => "not read".to_owned(),
                 why => format!("{} ({})", if self.split_joins { "on" } else { "off" }, ss::split_joins_why(u64::from(why))),
+            },
+        ));
+        out.push((
+            "CMAC_AMD_LDS_TRIM",
+            match self.lds_trim_why {
+                0 => "not read".to_owned(),
+                why => format!("{} ({})", if self.lds_trim { "on" } else { "off" }, ss::amd_lds_trim_why(u64::from(why))),
             },
         ));
         out
@@ -295,6 +315,28 @@ mod tests {
         assert!(s.states().contains(&("CMAC_AMD_SPLIT_JOINS", "on (RDNA 4 or unknown AMD)".to_owned())));
         let s = s.with_split_joins(false, W::NotAmd.code());
         assert!(s.states().contains(&("CMAC_AMD_SPLIT_JOINS", "off (not AMD)".to_owned())));
+    }
+
+    /// The LDS-trimmed builds' state and reason ride above split joins' (2026-12-23).
+    #[test]
+    fn the_shape_carries_the_lds_trim_and_why() {
+        use crate::shader_replace::LdsTrimWhy as W;
+        let s = Shape::from_states([false; 10], false, None, 0x7f, false, 2, 0, true);
+        assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "not read".to_owned())));
+        let s = s.with_split_joins(true, 3).with_lds_trim(true, W::Default.code());
+        let (_, p) = s.event(false);
+        assert_eq!(p[2] & 0xffff_ffff, 0x7f, "the passes as they were");
+        assert_eq!(p[2] >> ss::OPT_BIT_SPLIT_JOINS & 1, 1);
+        assert_eq!(p[2] >> ss::OPT_SHIFT_SPLIT_JOINS_WHY & 0b111, 3, "split joins' reason as it was");
+        assert_eq!(p[2] >> ss::OPT_BIT_AMD_LDS_TRIM & 1, 1);
+        assert_eq!(p[2] >> ss::OPT_SHIFT_AMD_LDS_TRIM_WHY & 0b111, 4);
+        assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "on (AMD default)".to_owned())));
+        let s = s.with_lds_trim(false, W::Switch.code());
+        assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "off (switch)".to_owned())));
+        let s = s.with_lds_trim(false, W::Rev9.code());
+        assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "off (CMAC_REV9=shadows)".to_owned())));
+        let s = s.with_lds_trim(false, W::NotAmd.code());
+        assert!(s.states().contains(&("CMAC_AMD_LDS_TRIM", "off (not AMD)".to_owned())));
     }
 
     #[test]
