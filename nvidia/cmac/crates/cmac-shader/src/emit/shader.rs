@@ -1132,6 +1132,14 @@ impl Shader {
                 self.flags |= flags::EARLY_DEPTH;
             }
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin lds-trim
+        // (2026-12-23, the learning plan's C2: `CMAC_LDS_AUTO_TRIM`. The group memory the
+        // finished code can reach, laid out again where more groups then fit a unit; nothing
+        // unless the part is on.)
+        let _ = self.trim_lds();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         #[cfg(test)]
         LISTING.with(|l| l.replace(self.m.listing()));
         let mut resources = None;

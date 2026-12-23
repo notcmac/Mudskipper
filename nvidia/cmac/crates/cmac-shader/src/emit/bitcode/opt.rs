@@ -76,6 +76,13 @@ mod legacy;
 // (2026-12-18: `CMAC_MESH_FOLD`, a later switch's source of its own.)
 pub(in crate::emit) mod mesh_fold;
 // cmac-key:added-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin lds-trim
+// (2026-12-23: the learning plan's C2, `CMAC_LDS_AUTO_TRIM`; a child here for `Module`'s own
+// fields, as `mesh_fold` is.)
+pub(in crate::emit) mod lds_trim;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;

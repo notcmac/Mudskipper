@@ -156,6 +156,15 @@ pub use wave32_retry::{
     key as wave32_retry_key, set_note as set_wave32_retry_note,
 };
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin lds-trim
+// 2026-12-23 (the learning plan's C2, `CMAC_LDS_AUTO_TRIM`): the automatic group-memory trim's
+// note and counts, for the host's black box.
+pub use bitcode::opt::lds_trim::{
+    Kept as LdsTrimKept, LdsTrimCounts, LdsTrimNote, Trim as LdsTrim, counts as lds_trim_counts, set_note as set_lds_trim_note,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};

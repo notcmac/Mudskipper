@@ -317,6 +317,7 @@ pub fn run(
     // said to be NVIDIA's). A device made below for the pipelines resolves them again, by its card.
     cmac_hle::settings::groups::publish();
     cmac_gpu::new_work::resolve_at_host(!nvidia && cmac_gpu::hwinfo::amd_card());
+    cmac_shader::emit::set_new_work(cmac_gpu::new_work::bits());
     // (2026-12-22: `CMAC_SHADER_TRANSLATOR=lmb081` follows from more of the host than that.)
     cmac_gpu::lmb081::offline_host();
     let dll = validate.then(Validator::default_path).flatten();

@@ -265,6 +265,8 @@ pub mod gdfg_side;
 pub mod phase_programs;
 // Lane rtstate (2026-12-23): render-target state of post and water reads (events 895, 896, CMAC_RT_STATE_LOG).
 pub mod rt_state;
+// The learning plan's C2 (2026-12-23): the CMAC engine's automatic group-memory trim (event 865).
+pub mod lds_auto_trim;
 
 use history::{History, Second};
 
@@ -776,6 +778,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 890, name: "phase_programs", run: phase_programs::phase_programs },
     // Lane rtstate (2026-12-23): post and water reads in the widened read layout, castable lists (895, 896).
     Detector { id: 895, name: "post_water_rt_state", run: rt_state::rt_state },
+    // The learning plan's C2 (2026-12-23): the automatic group-memory trim, CMAC_LDS_AUTO_TRIM (event 865).
+    Detector { id: 865, name: "lds_auto_trim", run: lds_auto_trim::lds_auto_trim },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
