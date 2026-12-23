@@ -5497,6 +5497,9 @@ fn create() -> windows::core::Result<Host> {
         // before the passes are first read: logged here, with a warning where they were not.
         let passes_read_early = cmac_shader::emit::shader_opt_read();
         cmac_shader::emit::set_host_amd(is_amd);
+        // 2026-12-23. The learning parts (`crate::new_work`): resolved with the vendor, before any
+        // translation is keyed. On another card than AMD's with nothing given, all off as before.
+        crate::new_work::resolve_at_host(is_amd);
         // 2026-12-23. An AMD card of a known family before RDNA 4 (its device id,
         // `crate::amdgen`): split joins default off (`CMAC_AMD_SPLIT_JOINS`; the compiler crash
         // they avoid is RDNA 4's). Said with the vendor, before any translation is keyed.

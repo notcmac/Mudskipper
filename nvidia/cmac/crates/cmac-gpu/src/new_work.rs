@@ -1,0 +1,539 @@
+//! The learning library and the self-tuning shaders (2026-12-23, the learning plan's §0b and
+//! §2.2): one place that answers "is this part on in this run, and why". Every part, the
+//! translator's key code and the black box read it; nothing else reads the parts' switches.
+//!
+//! The parts, each with one switch, the same name on every card: the automatic group-memory
+//! trim (`CMAC_LDS_AUTO_TRIM`), the learning library (`CMAC_LIBRARY`, with its loading ahead,
+//! `CMAC_LIBRARY_PREFETCH`), the learned constants (`CMAC_CONST_LEARN`) and the self-tuning
+//! shaders (`CMAC_TUNE`).
+//!
+//! Who decides, in order:
+//! 1. the part's own switch, given in the environment (its row in F1 or the launcher puts it
+//!    there);
+//! 2. its group's row (`cmac-hle` `settings::groups`), when the player turned the group off;
+//! 3. the held-back list of the card's maker: `NOT_YET_ON_AMD` on an AMD card (a part waits
+//!    there until its gate passed), `NOT_YET_ON_NVIDIA` on every other card (until a tester
+//!    tried it there); `CMAC_AMD_NEW_WORK=1` / `CMAC_NVIDIA_NEW_WORK=1` put the maker's list on;
+//! 4. else on.
+//!
+//! The lists are `settings::groups`' own (one place to delete a line when a gate passes): it
+//! hands them here ([`use_lists`]) and writes nothing into the environment for these parts on
+//! any card, so another card's environment stays as the release before had it and the black
+//! box's reason is "not AMD", not "switch". Before the lists are handed over (a test, a tool
+//! that does not read the settings) every part counts as held on every card: off.
+//!
+//! Resolved once at the host device ([`resolve_at_host`], `crate::host` right after the
+//! translator is told the vendor, before any translation is keyed), and by the command line's
+//! translation without a device. The library opens before the device: [`on_before_host`] asks
+//! the same rule with the card [`crate::hwinfo::amd_card`] finds then.
+//!
+//! Cache: NONE. This file is no translator source; the translator gets the bits from here.
+//!
+//! The switches and their plans (`AGENTS.md`: "promote it to default or remove it"):
+//! - `CMAC_LIBRARY` (`1` / `0` / `nodetiled`): AMD default after Gate A; `nodetiled` removed at
+//!   2.4 if unused. `CMAC_LIBRARY_PREFETCH` (`1` / `0`): held with the library; removed at 2.4
+//!   if unused.
+//! - `CMAC_TUNE` (`0` / `saved` / `1` / `session`): `1` the AMD default after Gate B; stays (the
+//!   player's three words; `session` is the launcher's handshake).
+//! - `CMAC_CONST_LEARN` (`1` / `0`): AMD default after Gate C; folded into `CMAC_TUNE` once both
+//!   makers have it on.
+//! - `CMAC_LDS_AUTO_TRIM` (`1` / `0`): AMD default after the standing check; removed (the pass
+//!   always runs) after two releases with no trim report.
+//! - `CMAC_NVIDIA_NEW_WORK` (`1` / unset): ignored on an AMD card; removed when
+//!   `NOT_YET_ON_NVIDIA` is empty.
+
+use std::ffi::OsString;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
+
+/// The switch that puts the held-back list of an AMD card on (`settings::groups::AMD_ALL`).
+pub const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
+/// The switch that puts the held-back list of every other card on
+/// (`settings::groups::NVIDIA_ALL`). Ignored on an AMD card.
+pub const NVIDIA_ALL: &str = "CMAC_NVIDIA_NEW_WORK";
+
+/// A part of the learning-and-tuning work. Its number is its bit in [`bits`] (the translator's
+/// order: C2, A, C1, B).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Part {
+    /// C2: the automatic group-memory trim (a translator pass for every program).
+    LdsTrim = 0,
+    /// A: the learning library (the streamed data's store learns, evicts, maps areas).
+    Library = 1,
+    /// C1: learned constants (per program; brings B's machinery with it, without B's knobs).
+    ConstLearn = 2,
+    /// B: the self-tuning shaders (per program).
+    Tune = 3,
+    /// A4: the library's loading ahead, a sub-part of [`Part::Library`]: never on without it.
+    LibraryPrefetch = 4,
+}
+
+impl Part {
+    /// The parts with a switch of their own in `settings::groups::TABLE` and the held-back lists.
+    pub const ALL: [Part; 4] = [Part::LdsTrim, Part::Library, Part::ConstLearn, Part::Tune];
+    /// Every part, the sub-parts too.
+    pub const EVERY: [Part; 5] = [Part::LdsTrim, Part::Library, Part::ConstLearn, Part::Tune, Part::LibraryPrefetch];
+
+    /// Its switch.
+    pub const fn switch(self) -> &'static str {
+        match self {
+            Part::LdsTrim => "CMAC_LDS_AUTO_TRIM",
+            Part::Library => "CMAC_LIBRARY",
+            Part::ConstLearn => "CMAC_CONST_LEARN",
+            Part::Tune => "CMAC_TUNE",
+            Part::LibraryPrefetch => "CMAC_LIBRARY_PREFETCH",
+        }
+    }
+
+    /// Its bit in [`bits`].
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// The words its switch takes (`cmac_core::switch::word`): the usual on and off words, and
+    /// the part's own. Any other value is ignored with a warning: the part keeps its default.
+    const fn words(self) -> &'static [&'static str] {
+        match self {
+            Part::Library => &["1", "on", "true", "yes", "0", "off", "false", "no", "nodetiled"],
+            Part::Tune => &["1", "on", "true", "yes", "0", "off", "false", "no", "saved", "session"],
+            _ => SWITCH_WORDS,
+        }
+    }
+
+    /// The part whose own switch is `name` (the four of [`Part::ALL`]).
+    pub fn of_switch(name: &str) -> Option<Part> {
+        Part::ALL.into_iter().find(|p| p.switch() == name)
+    }
+}
+
+const SWITCH_WORDS: &[&str] = &["1", "on", "true", "yes", "0", "off", "false", "no"];
+const OFF_WORDS: [&str; 4] = ["0", "off", "false", "no"];
+
+/// Why a part came out on or off. The code is the black box's (`learn_why`, event 860).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Why {
+    /// Not resolved yet.
+    NotRead = 0,
+    /// Held: the card is not AMD's, and the part is in `NOT_YET_ON_NVIDIA`.
+    NotAmd = 1,
+    /// A switch said so: the part's own, its group's row, or `CMAC_AMD_NEW_WORK` on an AMD card.
+    Switch = 2,
+    /// The card's default: on, the part is in no held-back list of this card's maker.
+    Default = 3,
+    /// `CMAC_NVIDIA_NEW_WORK` put it on, on a card that is not AMD's.
+    NvidiaAll = 4,
+    /// Off after crashes (the tuning's safety, B8).
+    OffAfterCrashes = 5,
+    /// Off: it needs what is missing (an unknown game build, or C1 without B's machinery).
+    Missing = 6,
+    /// Held: an AMD card, and the part is in `NOT_YET_ON_AMD` until its gate passed.
+    AwaitingGate = 7,
+}
+
+impl Why {
+    fn of_code(code: u8) -> Why {
+        [
+            Why::NotRead,
+            Why::NotAmd,
+            Why::Switch,
+            Why::Default,
+            Why::NvidiaAll,
+            Why::OffAfterCrashes,
+            Why::Missing,
+            Why::AwaitingGate,
+        ][usize::from(code & 7)]
+    }
+
+    /// Its words in the log.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Why::NotRead => "not read",
+            Why::NotAmd => "not AMD",
+            Why::Switch => "switch",
+            Why::Default => "default",
+            Why::NvidiaAll => "CMAC_NVIDIA_NEW_WORK",
+            Why::OffAfterCrashes => "off after crashes",
+            Why::Missing => "missing what it needs",
+            Why::AwaitingGate => "awaiting its gate",
+        }
+    }
+}
+
+/// The rule, pure. `value`: what the part's own switch (or its group's row) says, `None` where
+/// nothing does; `all`: the card maker's "all" switch is on; `held`: the part is in the card
+/// maker's held-back list; `amd`: the card is AMD's.
+pub fn resolve(value: Option<bool>, all: bool, held: bool, amd: bool) -> (bool, Why) {
+    match (value, held, amd) {
+        (Some(on), ..) => (on, Why::Switch),
+        (None, false, _) => (true, Why::Default),
+        (None, true, true) if all => (true, Why::Switch),
+        (None, true, true) => (false, Why::AwaitingGate),
+        (None, true, false) if all => (true, Why::NvidiaAll),
+        (None, true, false) => (false, Why::NotAmd),
+    }
+}
+
+/// The lists as `settings::groups` handed them over, by part bit: held on an AMD card (bits
+/// 0-7), held on another card (8-15), the part's group turned off (16-23); bit 31: handed over.
+static LISTS: AtomicU32 = AtomicU32::new(0);
+const HANDED: u32 = 1 << 31;
+
+/// From `settings::groups` (its `apply`, and the command line's translation): the held-back
+/// lists, and whether a part's group is off. Before this, every part is held on every card.
+pub fn use_lists(not_yet_on_amd: &[&str], not_yet_on_nvidia: &[&str], group_off: impl Fn(&str) -> bool) {
+    LISTS.store(lists_word(not_yet_on_amd, not_yet_on_nvidia, group_off), Relaxed);
+}
+
+fn lists_word(amd: &[&str], other: &[&str], group_off: impl Fn(&str) -> bool) -> u32 {
+    let mask = |has: &dyn Fn(&str) -> bool| Part::ALL.iter().filter(|p| has(p.switch())).fold(0u32, |m, p| m | u32::from(p.bit()));
+    HANDED | mask(&|s| amd.contains(&s)) | mask(&|s| other.contains(&s)) << 8 | mask(&group_off) << 16
+}
+
+/// What one resolution decided.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Decided {
+    /// By [`Part::bit`].
+    on: u8,
+    /// 3 bits a part, by its number.
+    why: u16,
+    /// `CMAC_TUNE`'s word: 0 not read or off, 1 `saved`, 2 `1` (or on by default), 3 `session`.
+    tune_mode: u8,
+    /// `CMAC_NVIDIA_NEW_WORK` was on (recorded on every card; it acts only on another than AMD's).
+    nvidia_all: bool,
+}
+
+impl Decided {
+    fn why(self, part: Part) -> Why {
+        Why::of_code((self.why >> (3 * part as u16)) as u8)
+    }
+}
+
+/// The rule over this run's switches: `env` reads a variable, `lists` is [`LISTS`]' word.
+fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Decided {
+    let lists = if lists & HANDED == 0 { HANDED | 0xff | 0xff << 8 } else { lists };
+    let held_mask = if amd { lists as u8 } else { (lists >> 8) as u8 };
+    let group_off = (lists >> 16) as u8;
+    let said = |part: Part| cmac_core::switch::word_in(part.switch(), env(part.switch()).as_deref(), part.words());
+    let on_word = |name: &str| {
+        cmac_core::switch::word_in(name, env(name).as_deref(), SWITCH_WORDS).is_some_and(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)))
+    };
+    let all = on_word(if amd { AMD_ALL } else { NVIDIA_ALL });
+    let mut d = Decided { on: 0, why: 0, tune_mode: 0, nvidia_all: on_word(NVIDIA_ALL) };
+    let set = |d: &mut Decided, part: Part, (on, why): (bool, Why)| {
+        d.on |= if on { part.bit() } else { 0 };
+        d.why |= (why as u16) << (3 * part as u16);
+    };
+    for part in Part::ALL {
+        let value = said(part).map(|w| !OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)));
+        let value = value.or((group_off & part.bit() != 0).then_some(false));
+        set(&mut d, part, resolve(value, all, held_mask & part.bit() != 0, amd));
+    }
+    // The loading ahead: only with the library, and off by its own switch.
+    let library = (d.on & Part::Library.bit() != 0, d.why(Part::Library));
+    let prefetch = match said(Part::LibraryPrefetch) {
+        Some(w) if library.0 && OFF_WORDS.iter().any(|o| o.eq_ignore_ascii_case(w)) => (false, Why::Switch),
+        _ => library,
+    };
+    set(&mut d, Part::LibraryPrefetch, prefetch);
+    if d.on & Part::Tune.bit() != 0 {
+        d.tune_mode = match said(Part::Tune) {
+            Some(w) if w.eq_ignore_ascii_case("saved") => 1,
+            Some(w) if w.eq_ignore_ascii_case("session") => 3,
+            _ => 2,
+        };
+    }
+    d
+}
+
+fn env_var(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+/// The parts that are on, by [`Part::bit`]; bit 7: resolved.
+static ON: AtomicU8 = AtomicU8::new(0);
+const RESOLVED: u8 = 1 << 7;
+/// The reasons (3 bits a part, bits 0-14), the tuning's mode (bits 15-16), `CMAC_NVIDIA_NEW_WORK`
+/// (bit 17), the host's card AMD's (bit 18).
+static WHY: AtomicU32 = AtomicU32::new(0);
+/// What [`on_before_host`] saw of the card: 0 not asked, 1 not AMD's, 2 AMD's.
+static PRE_HOST: AtomicU8 = AtomicU8::new(0);
+
+fn store(d: Decided, amd: bool) {
+    let word = u32::from(d.why) | u32::from(d.tune_mode & 3) << 15 | u32::from(d.nvidia_all) << 17 | u32::from(amd) << 18;
+    WHY.store(word, Relaxed);
+    ON.store(d.on | RESOLVED, Relaxed);
+}
+
+/// Resolves every part for this run's card (`amd`: the host device's adapter is AMD's), once
+/// the host device is made and before any translation is keyed; the command line's translation
+/// calls it with the card it finds. A later call (a device made after a translation without
+/// one) decides again by the same rule.
+pub fn resolve_at_host(amd: bool) {
+    let d = decide(amd, LISTS.load(Relaxed), &env_var);
+    store(d, amd);
+    if LISTS.load(Relaxed) & HANDED == 0 {
+        tracing::warn!("learning parts resolved before the settings handed over their lists: all held off");
+    }
+    let parts: Vec<String> = Part::EVERY
+        .iter()
+        .map(|&p| format!("{}={}({})", p.switch(), if d.on & p.bit() != 0 { "on" } else { "off" }, d.why(p).words()))
+        .collect();
+    tracing::info!(card = if amd { "amd" } else { "other" }, "learning parts: {}", parts.join(" "));
+}
+
+/// [`resolve_at_host`] once, where nothing resolved yet: for a path that keys translations and
+/// may run without the host device (the cache pack's identity, asked once the host is made).
+pub fn ensure_resolved(amd: impl FnOnce() -> bool) {
+    if ON.load(Relaxed) & RESOLVED == 0 {
+        resolve_at_host(amd());
+    }
+}
+
+/// Whether `part` is on, before the host device is made (the library opens before it): the
+/// same rule as [`resolve_at_host`], with the card [`crate::hwinfo::amd_card`] finds then.
+/// Once resolved at the host, the host's answer.
+pub fn on_before_host(part: Part) -> bool {
+    before_host(part, crate::hwinfo::amd_card, LISTS.load(Relaxed), &env_var)
+}
+
+fn before_host(part: Part, amd: impl FnOnce() -> bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> bool {
+    if ON.load(Relaxed) & RESOLVED != 0 {
+        return on(part);
+    }
+    let amd = amd();
+    PRE_HOST.store(1 + u8::from(amd), Relaxed);
+    decide(amd, lists, env).on & part.bit() != 0
+}
+
+/// Whether `part` is on in this run: one relaxed load. Off until resolved.
+#[inline]
+pub fn on(part: Part) -> bool {
+    ON.load(Relaxed) & part.bit() != 0
+}
+
+/// The parts that are on, by [`Part::bit`] (bit 7 clear): for the translator's keys and the
+/// black box. 0 until resolved.
+pub fn bits() -> u8 {
+    ON.load(Relaxed) & !RESOLVED
+}
+
+/// Why `part` is on or off ([`Why::NotRead`] until resolved).
+pub fn why(part: Part) -> Why {
+    if ON.load(Relaxed) & RESOLVED == 0 {
+        return Why::NotRead;
+    }
+    Why::of_code((WHY.load(Relaxed) >> (3 * part as u32)) as u8)
+}
+
+/// The tuning's machinery (B's siblings, checks, duels, saved choices) runs: with the tuning
+/// on, and with the learned constants on (they bring it in without B's knobs).
+pub fn tune_machinery() -> bool {
+    on(Part::Tune) || on(Part::ConstLearn)
+}
+
+/// Turns `part` off for the rest of the run, with the reason (`OffAfterCrashes` or `Missing`):
+/// for a part the translator does not key ([`Part::Library`], [`Part::LibraryPrefetch`],
+/// [`Part::Tune`]'s run-time side), or before any translation is keyed.
+pub fn turn_off(part: Part, why: Why) {
+    debug_assert!(matches!(why, Why::OffAfterCrashes | Why::Missing), "{why:?}");
+    let shift = 3 * part as u32;
+    let _ = WHY.fetch_update(Relaxed, Relaxed, |w| Some(w & !(7 << shift) | (why as u32) << shift));
+    ON.fetch_and(!part.bit(), Relaxed);
+    if part == Part::Library {
+        turn_off(Part::LibraryPrefetch, why);
+    }
+}
+
+// ---- The black box (event 860 `shader_opt`, the learning plan's §7). The positions are the
+// black box's (`mudskipper-blackbox` `detect::submit_shape`); a test below pins them.
+
+/// The parts' bits of event 860's word `p[2]`: B on (41) and why (42-44), C2 on (45) and why
+/// (46-48), C1 on (49) and why (50-52), `CMAC_NVIDIA_NEW_WORK` (53), the tuning's mode (54-55).
+/// On another card than AMD's with everything off, every why is 1 ("not AMD").
+pub fn shader_opt_bits() -> u64 {
+    let word = WHY.load(Relaxed);
+    let part = |p: Part, at: u32| u64::from(on(p)) << at | u64::from(why(p) as u8) << (at + 1);
+    part(Part::Tune, 41) | part(Part::LdsTrim, 45) | part(Part::ConstLearn, 49) | u64::from(word >> 17 & 1) << 53 | u64::from(word >> 15 & 3) << 54
+}
+
+/// The parts' bits of event 860's `live` word: the library on (12), its loading ahead on (13),
+/// its PC-layout copy on (14, its own lane's; 0 here), the card the settings start saw AMD's
+/// (15, from [`on_before_host`]).
+pub fn live_bits() -> u32 {
+    u32::from(on(Part::Library)) << 12 | u32::from(on(Part::LibraryPrefetch)) << 13 | u32::from(PRE_HOST.load(Relaxed) == 2) << 15
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// The tests that touch this file's statics, one at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let map: HashMap<String, OsString> = pairs.iter().map(|(k, v)| ((*k).to_owned(), OsString::from(v))).collect();
+        move |name| map.get(name).cloned()
+    }
+
+    const AMD_LIST: &[&str] = &["CMAC_LDS_AUTO_TRIM", "CMAC_LIBRARY", "CMAC_CONST_LEARN", "CMAC_TUNE"];
+    const NV_LIST: &[&str] = &["CMAC_LDS_AUTO_TRIM", "CMAC_LIBRARY", "CMAC_CONST_LEARN", "CMAC_TUNE"];
+
+    fn lists() -> u32 {
+        lists_word(AMD_LIST, NV_LIST, |_| false)
+    }
+
+    /// T7: the rule's table.
+    #[test]
+    fn the_rule_given_wins_then_the_list_then_on() {
+        for amd in [false, true] {
+            for all in [false, true] {
+                for held in [false, true] {
+                    assert_eq!(resolve(Some(true), all, held, amd), (true, Why::Switch));
+                    assert_eq!(resolve(Some(false), all, held, amd), (false, Why::Switch), "given wins over the all switch");
+                }
+                assert_eq!(resolve(None, all, false, amd), (true, Why::Default));
+            }
+        }
+        assert_eq!(resolve(None, false, true, true), (false, Why::AwaitingGate));
+        assert_eq!(resolve(None, true, true, true), (true, Why::Switch));
+        assert_eq!(resolve(None, false, true, false), (false, Why::NotAmd));
+        assert_eq!(resolve(None, true, true, false), (true, Why::NvidiaAll));
+    }
+
+    /// T7: over the switches: unset is off on both makers while the parts are listed; `1` on,
+    /// `0` off, blank unset; the "all" switch acts on its own maker only.
+    #[test]
+    fn the_switches_on_both_makers() {
+        let none = env_of(&[]);
+        for amd in [false, true] {
+            let d = decide(amd, lists(), &none);
+            assert_eq!(d.on, 0, "amd={amd}: every part held");
+            let held = if amd { Why::AwaitingGate } else { Why::NotAmd };
+            assert!(Part::EVERY.iter().all(|&p| d.why(p) == held), "amd={amd}: {d:?}");
+            assert_eq!(d.tune_mode, 0);
+            let d = decide(amd, lists(), &env_of(&[("CMAC_TUNE", "1"), ("CMAC_LIBRARY", "0"), ("CMAC_LDS_AUTO_TRIM", " ")]));
+            assert_eq!(d.on, Part::Tune.bit(), "amd={amd}");
+            assert_eq!((d.why(Part::Tune), d.why(Part::Library), d.why(Part::LdsTrim)), (Why::Switch, Why::Switch, held), "blank is unset");
+            assert_eq!(d.tune_mode, 2);
+        }
+        // The all switches.
+        let nv_all = env_of(&[(NVIDIA_ALL, "1")]);
+        let on_nv = decide(false, lists(), &nv_all);
+        assert_eq!(on_nv.on, 0b1_1111);
+        assert!(Part::EVERY.iter().all(|&p| on_nv.why(p) == Why::NvidiaAll));
+        assert!(on_nv.nvidia_all);
+        let on_amd = decide(true, lists(), &nv_all);
+        assert_eq!(on_amd.on, 0, "CMAC_NVIDIA_NEW_WORK is ignored on an AMD card");
+        assert!(on_amd.nvidia_all, "but recorded");
+        assert_eq!(decide(true, lists(), &env_of(&[(AMD_ALL, "1")])).on, 0b1_1111);
+        assert_eq!(decide(false, lists(), &env_of(&[(AMD_ALL, "1")])).on, 0, "CMAC_AMD_NEW_WORK is AMD's");
+        let given = decide(false, lists(), &env_of(&[(NVIDIA_ALL, "1"), ("CMAC_TUNE", "0")]));
+        assert_eq!((given.on & Part::Tune.bit(), given.why(Part::Tune)), (0, Why::Switch), "a switch given by itself wins");
+        // Off the list (a gate passed): on by default; the group's row turns it off.
+        let passed = lists_word(&AMD_LIST[1..], NV_LIST, |_| false);
+        assert_eq!(decide(true, passed, &none).on, Part::LdsTrim.bit());
+        assert_eq!(decide(true, passed, &none).why(Part::LdsTrim), Why::Default);
+        assert_eq!(decide(false, passed, &none).on, 0, "still held on another card");
+        let group_off = lists_word(&AMD_LIST[1..], NV_LIST, |s| s == "CMAC_LDS_AUTO_TRIM");
+        assert_eq!(decide(true, group_off, &none).on, 0);
+        assert_eq!(decide(true, group_off, &none).why(Part::LdsTrim), Why::Switch);
+        assert_eq!(decide(true, group_off, &env_of(&[("CMAC_LDS_AUTO_TRIM", "1")])).on, Part::LdsTrim.bit(), "its own switch wins over the group");
+        // Lists never handed over: held on every card.
+        assert_eq!(decide(true, 0, &none).on, 0);
+        assert_eq!(decide(true, 0, &none).why(Part::Tune), Why::AwaitingGate);
+        assert_eq!(decide(true, 0, &env_of(&[("CMAC_TUNE", "saved")])).tune_mode, 1);
+        assert_eq!(decide(true, 0, &env_of(&[("CMAC_TUNE", "session")])).tune_mode, 3);
+        assert_eq!(decide(true, 0, &env_of(&[("CMAC_TUNE", "bogus")])).on, 0, "an unknown word keeps the default");
+    }
+
+    /// The loading ahead follows the library, and its own `0` turns it off alone.
+    #[test]
+    fn the_loading_ahead_needs_the_library() {
+        let lib = env_of(&[("CMAC_LIBRARY", "1"), ("CMAC_LIBRARY_PREFETCH", "0")]);
+        let d = decide(true, lists(), &lib);
+        assert_eq!(d.on, Part::Library.bit());
+        assert_eq!(d.why(Part::LibraryPrefetch), Why::Switch);
+        let d = decide(true, lists(), &env_of(&[("CMAC_LIBRARY_PREFETCH", "1")]));
+        assert_eq!(d.on, 0, "never without the library");
+        assert_eq!(decide(true, lists(), &env_of(&[("CMAC_LIBRARY", "nodetiled")])).on, Part::Library.bit() | Part::LibraryPrefetch.bit());
+    }
+
+    /// T7: a card told wrong before the device fails safe both ways, and both entry points
+    /// share the rule.
+    #[test]
+    fn both_entry_points_share_the_rule_and_a_wrong_card_fails_safe() {
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ON.store(0, Relaxed);
+        let none = env_of(&[]);
+        for amd in [false, true] {
+            for (env, list) in [(env_of(&[]), lists()), (env_of(&[("CMAC_LIBRARY", "1")]), lists()), (env_of(&[]), 0)] {
+                let want = decide(amd, list, &env).on & Part::Library.bit() != 0;
+                assert_eq!(before_host(Part::Library, || amd, list, &env), want);
+            }
+        }
+        // The settings saw an AMD card, the host is another maker's (and the other way): with
+        // nothing given, held on both, so nothing goes on that was not tried.
+        assert!(!before_host(Part::Library, || true, lists(), &none));
+        assert!(!before_host(Part::Library, || false, lists(), &none));
+        assert_eq!(PRE_HOST.load(Relaxed), 1);
+        // Once resolved at the host, the host's answer.
+        store(decide(false, lists(), &env_of(&[("CMAC_LIBRARY", "1")])), false);
+        assert!(before_host(Part::Library, || panic!("not asked once resolved"), 0, &none));
+        ON.store(0, Relaxed);
+    }
+
+    /// `on`, `bits`, `why`, `ensure_resolved`, `turn_off` and the black box's bits (§7).
+    #[test]
+    fn the_run_state_and_the_black_box_bits() {
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ON.store(0, Relaxed);
+        WHY.store(0, Relaxed);
+        assert_eq!((bits(), why(Part::Tune), shader_opt_bits()), (0, Why::NotRead, 0));
+        // Another card's run with everything off: why 1 in every why field (review C §4.4).
+        store(decide(false, lists(), &env_of(&[])), false);
+        assert_eq!(bits(), 0);
+        let nv = shader_opt_bits();
+        assert_eq!(nv, 1 << 42 | 1 << 46 | 1 << 50);
+        assert_eq!(live_bits() & !(1 << 15), 0);
+        // An AMD run with the tuning on (`session`) and the trim's group off.
+        let env = env_of(&[("CMAC_TUNE", "session"), (NVIDIA_ALL, "1")]);
+        store(decide(true, lists_word(AMD_LIST, NV_LIST, |s| s == "CMAC_LDS_AUTO_TRIM"), &env), true);
+        assert!(on(Part::Tune) && !on(Part::LdsTrim) && tune_machinery());
+        assert_eq!(bits(), Part::Tune.bit());
+        let amd = shader_opt_bits();
+        assert_eq!(amd >> 41 & 1, 1, "B on");
+        assert_eq!(amd >> 42 & 7, Why::Switch as u64);
+        assert_eq!(amd >> 45 & 1, 0, "C2 off");
+        assert_eq!(amd >> 46 & 7, Why::Switch as u64, "its group");
+        assert_eq!(amd >> 50 & 7, Why::AwaitingGate as u64);
+        assert_eq!(amd >> 53 & 1, 1, "CMAC_NVIDIA_NEW_WORK recorded");
+        assert_eq!(amd >> 54 & 3, 3, "session");
+        assert_eq!(amd >> 56, 0, "56-63 not ours");
+        // Resolved already: `ensure_resolved` asks nothing.
+        ensure_resolved(|| panic!("not asked"));
+        // Off after crashes.
+        store(decide(true, lists(), &env_of(&[("CMAC_LIBRARY", "1")])), true);
+        assert_eq!(live_bits() & 0x7000, 0x3000);
+        turn_off(Part::Library, Why::OffAfterCrashes);
+        assert_eq!((on(Part::Library), on(Part::LibraryPrefetch)), (false, false));
+        assert_eq!(why(Part::Library), Why::OffAfterCrashes);
+        assert_eq!(why(Part::LibraryPrefetch), Why::OffAfterCrashes);
+        ON.store(0, Relaxed);
+        WHY.store(0, Relaxed);
+    }
+
+    /// The codes are the black box's; a part's bit is its number.
+    #[test]
+    fn the_codes_are_pinned() {
+        let codes = [Why::NotRead, Why::NotAmd, Why::Switch, Why::Default, Why::NvidiaAll, Why::OffAfterCrashes, Why::Missing, Why::AwaitingGate];
+        for (n, why) in codes.into_iter().enumerate() {
+            assert_eq!((why as usize, Why::of_code(n as u8)), (n, why));
+        }
+        assert_eq!(Part::EVERY.map(|p| p.bit()), [1, 2, 4, 8, 16]);
+        assert!(Part::ALL.iter().all(|p| Part::of_switch(p.switch()) == Some(*p)));
+        assert_eq!(Part::of_switch("CMAC_LIBRARY_PREFETCH"), None, "a sub-part has no row of its own");
+    }
+}
