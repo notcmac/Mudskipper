@@ -45,16 +45,33 @@ fn named(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The files of `folder` that belong to `names`: those named, and the other
+/// half of each one's pair. The driver tells a program by the last eight
+/// digits of a name and maps the halves one after the other, so the engine's
+/// list can hold one alone: on the owner's PC on 2026-12-23 it did, the
+/// 32 GB half went, the 16 GB one stayed and the next start still took 31 s.
+fn pairs(folder: &Path, names: &[&str]) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut files: Vec<(PathBuf, u64)> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            // (Names of the driver's form alone: [`named`], whose sixteen
+            // digits are ASCII, so the cut at eight is between two of them.)
+            !named(&name).is_empty() && names.iter().any(|n| n[8..].eq_ignore_ascii_case(&name[8..]))
+        })
+        .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| (e.path(), m.len())))
+        .collect();
+    files.sort();
+    files
+}
+
 /// Clears the pair in `folder` that the engine's list in `pipelines` names,
 /// where it is over [`LIMIT`] and was not cleared for `program` before; the
 /// bytes given back.
 fn clear(folder: &Path, pipelines: &Path, program: &str) -> std::io::Result<Option<u64>> {
     let Ok(text) = std::fs::read_to_string(pipelines.join(FILES)) else { return Ok(None) };
-    let files: Vec<(PathBuf, u64)> = named(&text)
-        .into_iter()
-        .map(|name| folder.join(name))
-        .filter_map(|path| std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| (path, m.len())))
-        .collect();
+    let files = pairs(folder, &named(&text));
     let size = files.iter().map(|f| f.1).sum::<u64>();
     let stamp = pipelines.join(CLEARED);
     if size < LIMIT || std::fs::read_to_string(&stamp).is_ok_and(|was| was.trim() == program) {
@@ -121,7 +138,8 @@ mod tests {
         file(other, 1 << 20);
         // No list yet: nothing is known to be the engine's.
         assert_eq!(clear(&folder, &pipelines, "one").unwrap(), None);
-        std::fs::write(pipelines.join(FILES), format!("{a}\n{b}\n")).unwrap();
+        // (The engine saw one of the pair alone, as on the owner's PC: both go.)
+        std::fs::write(pipelines.join(FILES), format!("{a}\n")).unwrap();
         // Under the limit: kept.
         assert_eq!(clear(&folder, &pipelines, "one").unwrap(), None);
         file(a, LIMIT);
