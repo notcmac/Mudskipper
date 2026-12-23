@@ -1213,13 +1213,15 @@ pub mod learning {
     pub struct StreamAtHitch {
         /// aux: an AMD card (bit 0), library on (1), loading ahead on (2), the title's thread
         /// waited at a Submit or for queue room (3), a control sample (4), a slow frame, not a
-        /// hitch (5), the title-polled wait in 4 ms steps, at most 63 (bits 8-13).
+        /// hitch (5), the title's polls not followed in this run (6: `CMAC_DSTORAGE_BARRIER_PRIO=0`,
+        /// so the polled wait reads 0), the title-polled wait in 4 ms steps, at most 63 (bits 8-13).
         pub amd: bool,
         pub library: bool,
         pub prefetch: bool,
         pub title_waited: bool,
         pub control: bool,
         pub slow: bool,
+        pub polls_untracked: bool,
         pub polled_wait_4ms: u8,
         /// Reads finished in the frame that took 50 ms or more from submit; reads started in
         /// the frame that waited 50 ms or more for a worker; waiting and running at the present.
@@ -1249,6 +1251,7 @@ pub mod learning {
                 | flag(self.title_waited, 3)
                 | flag(self.control, 4)
                 | flag(self.slow, 5)
+                | flag(self.polls_untracked, 6)
                 | put(self.polled_wait_4ms as u64, 8, 6);
             (
                 aux,
@@ -1272,6 +1275,7 @@ pub mod learning {
                 title_waited: has(e.aux, 3),
                 control: has(e.aux, 4),
                 slow: has(e.aux, 5),
+                polls_untracked: has(e.aux, 6),
                 polled_wait_4ms: get(e.aux, 8, 6),
                 late_finished,
                 late_started,
@@ -1293,14 +1297,16 @@ pub mod learning {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct LibraryMinute {
         /// aux: AMD (bit 0), the library on (1), at the cap (2), not writing (3), the identity
-        /// changed this run (4), PC-layout records on (5), the store's state (bits 8-9: 0 off,
-        /// 1 being read, 2 ready, 3 failed).
+        /// changed this run (4), PC-layout records on (5), the drive's reserve (not the cap)
+        /// stopped the store (6; then 2 is clear), the store's state (bits 8-9: 0 off, 1 being
+        /// read, 2 ready, 3 failed).
         pub amd: bool,
         pub library: bool,
         pub at_cap: bool,
         pub not_writing: bool,
         pub identity_changed: bool,
         pub pc_layout: bool,
+        pub drive_full: bool,
         pub state: u8,
         /// Store hits and misses in the minute.
         pub hits: u64,
@@ -1327,6 +1333,7 @@ pub mod learning {
                 | flag(self.not_writing, 3)
                 | flag(self.identity_changed, 4)
                 | flag(self.pc_layout, 5)
+                | flag(self.drive_full, 6)
                 | put(self.state as u64, 8, 2);
             (
                 aux,
@@ -1350,6 +1357,7 @@ pub mod learning {
                 not_writing: has(e.aux, 3),
                 identity_changed: has(e.aux, 4),
                 pc_layout: has(e.aux, 5),
+                drive_full: has(e.aux, 6),
                 state: get(e.aux, 8, 2),
                 hits,
                 misses,
@@ -1801,10 +1809,10 @@ pub mod learning {
                 TuningConfirm { result: 3, without_us_x10: 166_000, with_us_x10: 160_000, ratio_x1e4: 9_639, quads: 32,
                     kept: 8, dropped: 1 }
                 StreamAtHitch { amd: true, library: true, prefetch: true, title_waited: true, control: true, slow: true,
-                    polled_wait_4ms: 63, late_finished: 3, late_started: 1, waiting: 40, running: 8, oldest_waiting_us: 92_000,
+                    polls_untracked: true, polled_wait_4ms: 63, late_finished: 3, late_started: 1, waiting: 40, running: 8, oldest_waiting_us: 92_000,
                     longest_finished_us: 140_000, unpack_us: 30_000, detile_us: 8_000, warm: 1, store: 20, decoded: 5, memory: 2 }
                 LibraryMinute { amd: true, library: true, at_cap: true, not_writing: true, identity_changed: true, pc_layout: true,
-                    state: 3, hits: 5000, misses: 300, entries: 120_000, mib: 9000, pc_hits: 40, pc_saved_ms_x10: 55,
+                    drive_full: true, state: 3, hits: 5000, misses: 300, entries: 120_000, mib: 9000, pc_hits: 40, pc_saved_ms_x10: 55,
                     hit_permille: 620, hit_permille_last: 480, hit_permille_before: 310, run: 7 }
                 AreaLearned { last: true, loaded: true, fresh: true, decayed: true, capped: true, overrun: true, unplaced: true,
                     camera: true, cells: 312, visited: 40, keys: 154_000, keys_most: 3000, file_kib: 2400, placed: 9000,
@@ -1851,8 +1859,8 @@ pub mod learning {
             all_on(TuningReject { knob: 255, value: 255, reason: 255, in_use: true, nvidia: true, ..Default::default() }.event().0);
             all_on(TuningSafety { what: 255, last_end: 255, unclean_in_row: 255, nvidia: true, ..Default::default() }.event().0);
             all_on(TuningSession { kind: 255, end: true, ended_why: 255, mode: 255, nvidia: true, ..Default::default() }.event().0);
-            all_on(StreamAtHitch { polled_wait_4ms: 255, amd: true, slow: true, ..Default::default() }.event().0);
-            all_on(LibraryMinute { state: 255, amd: true, pc_layout: true, ..Default::default() }.event().0);
+            all_on(StreamAtHitch { polled_wait_4ms: 255, amd: true, slow: true, polls_untracked: true, ..Default::default() }.event().0);
+            all_on(LibraryMinute { state: 255, amd: true, pc_layout: true, drive_full: true, ..Default::default() }.event().0);
         }
 
         /// The privacy pins (plan §7): these structs carry counts only. Naming every field here

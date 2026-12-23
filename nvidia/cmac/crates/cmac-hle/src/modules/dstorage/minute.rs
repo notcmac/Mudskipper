@@ -175,8 +175,9 @@ impl All {
 
 /// `now` against the reader's `last` (taken now if none), the seconds between; `last` moves.
 fn window(last: &Mutex<Option<All>>) -> (All, All, f64) {
-    let now = All::now();
     let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    // Taken under the lock: the end of the run's window ([`bb_last`]) can meet a tick.
+    let now = All::now();
     let was = last.replace(now).unwrap_or_default();
     let seconds = match (was.at, now.at) {
         (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f64(),
@@ -300,9 +301,6 @@ pub(super) fn bb_minute() {
     static LAST: Mutex<Option<All>> = Mutex::new(None);
     super::bb::drain();
     let (now, was, seconds) = window(&LAST);
-    if was.at.is_none() {
-        return;
-    }
     super::bb::minute(&now.store, &was.store);
     let w = now.stats.since(&was.stats).work(seconds, WORKERS.load(Relaxed));
     let (aux, p) = stream_cost(&w, d(now.mips[7], was.mips[7])).event();
@@ -314,11 +312,20 @@ pub(super) fn bb_ten_seconds() {
     static LAST: Mutex<Option<All>> = Mutex::new(None);
     super::bb::drain();
     let (now, was, _) = window(&LAST);
-    if was.at.is_none() {
-        return;
-    }
     let (aux, p) = inflate_window(&now.ram, &was.ram, &now.stats.since(&was.stats)).event();
     mudskipper_blackbox::event_with(InflateCache::KIND, aux, mudskipper_blackbox::StrId::NONE, p);
+}
+
+/// The last partial windows at the end of a run (`super::library_at_exit`, before the black box
+/// stops): 480, then 898 and 903, so the tail of the streaming is not lost (review of waves
+/// 0-2). The first windows count from the process's start: the totals start at 0 there, so
+/// a window from nothing is right (only 903's busy ‰ reads 0, with no start time to divide
+/// by). Nothing where the streaming is not measured.
+pub(super) fn bb_last() {
+    if cmac_gpu::blackbox::storage::active() {
+        bb_ten_seconds();
+        bb_minute();
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +338,19 @@ mod phase0_tests {
     }
 
     // (Event 898's test moved to `bb.rs` with its maker, learning plan A1.)
+
+    /// Review of waves 0-2: the first window is sent, counted from nothing (the totals start
+    /// at 0 with the process), not thrown away.
+    #[test]
+    fn the_first_window_counts_from_nothing() {
+        let last = Mutex::new(None);
+        let (now, was, seconds) = window(&last);
+        assert!(was.at.is_none() && seconds == 0.0);
+        let m = super::super::bb::library_minute(&now.store, &was.store, false, false);
+        assert_eq!((m.hits, m.misses), (now.store.hits, now.store.misses));
+        let (_, was, _) = window(&last);
+        assert!(was.at.is_some(), "the next window starts where the first ended");
+    }
 
     #[test]
     fn event_903_carries_the_late_split() {

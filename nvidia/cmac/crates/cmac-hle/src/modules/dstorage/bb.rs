@@ -12,7 +12,8 @@
 //! ([`minute`], called by `minute::bb_minute`, where the streaming is measured: an AMD card, or
 //! the library on by `CMAC_NVIDIA_NEW_WORK`); 901 and 905 from the library itself. An event
 //! made before the black box runs (the store opens early) waits here, at most [`WAITING_MOST`],
-//! and goes out at the black box's next tick ([`drain`]). With the library off, 901 and 905
+//! and goes out, in order, ahead of the next event or at the next [`drain`] (the black box's
+//! tick, the library writer's upkeep, the end of the run). With the library off, 901 and 905
 //! are never made.
 
 use std::sync::Mutex;
@@ -36,24 +37,41 @@ struct Waiting {
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
 fn emit(kind: EventKind, (aux, p): (u16, [u64; 4]), note: Option<String>) {
-    if mudskipper_blackbox::running() {
-        mudskipper_blackbox::event_raw(kind as u16, aux, StrId::NONE, p, note.as_deref());
-        return;
-    }
-    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
-    if waiting.len() < WAITING_MOST {
-        waiting.push(Waiting { kind, aux, p, note });
+    emit_with(&WAITING, mudskipper_blackbox::running(), Waiting { kind, aux, p, note }, &mut send);
+}
+
+fn send(w: Waiting) {
+    mudskipper_blackbox::event_raw(w.kind as u16, w.aux, StrId::NONE, w.p, w.note.as_deref());
+}
+
+/// `w` sent once the black box runs, after the events still waiting (review of waves 0-2: a
+/// new event went out ahead of older waiting ones); else it waits.
+fn emit_with(queue: &Mutex<Vec<Waiting>>, running: bool, w: Waiting, send: &mut impl FnMut(Waiting)) {
+    let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
+    if running {
+        for old in waiting.drain(..) {
+            send(old);
+        }
+        send(w);
+    } else if waiting.len() < WAITING_MOST {
+        waiting.push(w);
     }
 }
 
-/// The events made before the black box ran, in their order (on its thread, each tick).
+/// The events made before the black box ran, in their order: from the black box's ticks, and
+/// from the library writer's upkeep and the end of the run, which run whenever the library is
+/// on (review of waves 0-2: with `CMAC_LOG_STORAGE=0` the black box's ticks never ran).
 pub(super) fn drain() {
-    if !mudskipper_blackbox::running() {
+    drain_with(&WAITING, mudskipper_blackbox::running(), &mut send);
+}
+
+fn drain_with(queue: &Mutex<Vec<Waiting>>, running: bool, send: &mut impl FnMut(Waiting)) {
+    if !running {
         return;
     }
-    let waiting = std::mem::take(&mut *WAITING.lock().unwrap_or_else(|e| e.into_inner()));
-    for w in waiting {
-        mudskipper_blackbox::event_raw(w.kind as u16, w.aux, StrId::NONE, w.p, w.note.as_deref());
+    let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
+    for w in waiting.drain(..) {
+        send(w);
     }
 }
 
@@ -82,7 +100,10 @@ pub(super) fn library_minute(now: &StoreSnap, was: &StoreSnap, amd: bool, librar
     LibraryMinute {
         amd,
         library,
-        at_cap: now.full,
+        // What stopped the store: the cap, or the drive's reserve (review of waves 0-2: both read
+        // as the cap, and the detector advised a larger library on a full drive).
+        at_cap: now.full && !now.drive_full,
+        drive_full: now.drive_full,
         not_writing: !now.writing,
         identity_changed: now.identity_changed,
         state: now.state.min(3),
@@ -159,5 +180,37 @@ mod tests {
         let got = back(library_minute(&now, &StoreSnap::default(), true, true));
         assert_eq!((got.mib, got.hit_permille, got.hit_permille_last, got.hit_permille_before, got.run), (30 << 10, 750, 640, 500, 12));
         assert!(got.library && got.identity_changed);
+    }
+
+    /// A store stopped by the drive's reserve is not "at the cap" (review of waves 0-2).
+    #[test]
+    fn event_898_tells_a_full_drive_from_the_cap() {
+        let drive = StoreSnap { full: true, drive_full: true, library: true, ..StoreSnap::default() };
+        let got = back(library_minute(&drive, &StoreSnap::default(), true, true));
+        assert!(got.drive_full && !got.at_cap);
+        let cap = StoreSnap { full: true, library: true, ..StoreSnap::default() };
+        let got = back(library_minute(&cap, &StoreSnap::default(), true, true));
+        assert!(got.at_cap && !got.drive_full);
+    }
+
+    fn upkeep(n: u64) -> Waiting {
+        Waiting { kind: LibraryUpkeep::KIND, aux: 0, p: [n, 0, 0, 0], note: None }
+    }
+
+    /// Events made before the black box ran go out first and in order, whether a new event or
+    /// a drain sends them (review of waves 0-2).
+    #[test]
+    fn waiting_events_go_out_in_order_ahead_of_new_ones() {
+        let queue = Mutex::new(Vec::new());
+        let mut sent = Vec::new();
+        let mut send = |w: Waiting| sent.push(w.p[0]);
+        emit_with(&queue, false, upkeep(1), &mut send);
+        emit_with(&queue, false, upkeep(2), &mut send);
+        drain_with(&queue, false, &mut send);
+        emit_with(&queue, true, upkeep(3), &mut send);
+        emit_with(&queue, false, upkeep(4), &mut send);
+        drain_with(&queue, true, &mut send);
+        assert_eq!(sent, [1, 2, 3, 4]);
+        assert!(queue.lock().unwrap().is_empty());
     }
 }
