@@ -91,7 +91,9 @@ pub(super) fn feed(hash: u64, f: &mut Feed) -> bool {
         return false;
     }
     f.u64(FULL_RES_TAG);
-    f.bytes(crate::sibling_code());
+    // 2026-12-23 (plan §2.1, Q3): its own code, not all the sibling code, so an AMD-only sibling
+    // edit leaves these programs' keys on an NVIDIA card.
+    f.bytes(crate::feature_code(crate::Feature::FullRes));
     true
 }
 
@@ -149,7 +151,7 @@ mod tests {
     #[test]
     fn the_cache_fits_its_lds() {
         for (len, fnv, bytes) in LDS_BYTES {
-            assert!(bytes.is_multiple_of(512) && bytes <= 32 * 1024 && bytes >= 3332 + 4 * 256);
+            assert!(bytes.is_multiple_of(512) && (3332 + 4 * 256..=32 * 1024).contains(&bytes));
             let positions = CODE
                 .iter()
                 .filter(|r| (r.len, r.fnv) == (len, fnv))

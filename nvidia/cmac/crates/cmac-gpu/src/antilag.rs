@@ -40,7 +40,7 @@
 #![cfg(windows)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows::core::{GUID, HRESULT, Interface};
@@ -274,7 +274,7 @@ pub fn tick_start() {
     };
     // An interface made at this tick was given MODE_ON by `create`: that was
     // this tick's Update, and a second would count as another frame.
-    let hr = if fresh { HRESULT(0) } else { api.update(mode) };
+    let hr = if fresh { HRESULT(0) } else { timed(false, || api.update(mode)) };
     if hr.is_err() {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::warn!(?hr, run, "Anti-Lag 2: the driver refused a tick's update (said once)"));
@@ -287,6 +287,8 @@ pub fn tick_start() {
     }
     ASKED.store(wanted, Relaxed);
     GIVEN.store(mode, Relaxed);
+    drop(_one);
+    update_window(mode == MODE_ON);
 }
 
 // ---- Lane gdfg2 (2026-12-22): frame generation's marks with GDFG, ported from Mudskipper's AMD engine ----
@@ -367,7 +369,7 @@ fn mark(flags: u32, kind: usize) {
     }
     let Some(api) = api(false) else { return };
     let mut data = ApiDataV2::new(flags);
-    let hr = api.update_raw((&raw mut data).cast());
+    let hr = timed(true, || api.update_raw((&raw mut data).cast()));
     // S_OK and S_FALSE are both success.
     if hr.0 == 0 || hr.0 == 1 {
         MARKS[kind].fetch_add(1, Relaxed);
@@ -386,6 +388,95 @@ pub(crate) fn gdfg_end_of_rendering() {
 /// One of our presents is about to be made: of a generated picture (`true`) or the title's own.
 pub(crate) fn gdfg_frame_type(generated: bool) {
     mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 }, if generated { MARK_GENERATED } else { MARK_REAL });
+}
+
+// ---- Lane idle2-pacing (2026-12-23, idle-2 plan item 10): the driver's Update time ----
+//
+// Each `Update` given to the driver (the tick's and GDFG's marks) is timed: its time is the
+// driver's sleep before the game tick. Every window of about 5 s with calls in it, a line
+// ("Anti-Lag 2 update: ...") and the black box's `antilag_update` (955). Only where Anti-Lag 2 is
+// given to the driver, which needs AMD's driver extension: nothing changes on another card.
+
+/// Calls, µs in them, the longest µs, calls of 1 ms or more, since the last window.
+static UPDATES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// GDFG's marks were among the calls since the last window.
+static MARKS_TIMED: AtomicBool = AtomicBool::new(false);
+/// The last window's end, ms since [`since_start_ms`]'s start (0: none yet).
+static WINDOW_AT: AtomicU64 = AtomicU64::new(0);
+const WINDOW_MS: u64 = 5000;
+
+fn since_start_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// `call`, timed into [`UPDATES`] (`mark`: one of GDFG's marks).
+fn timed(mark: bool, call: impl FnOnce() -> HRESULT) -> HRESULT {
+    let began = std::time::Instant::now();
+    let hr = call();
+    note_update(began.elapsed().as_micros() as u64, mark);
+    hr
+}
+
+fn note_update(us: u64, mark: bool) {
+    UPDATES[0].fetch_add(1, Relaxed);
+    UPDATES[1].fetch_add(us, Relaxed);
+    UPDATES[2].fetch_max(us, Relaxed);
+    if us >= 1000 {
+        UPDATES[3].fetch_add(1, Relaxed);
+    }
+    if mark {
+        MARKS_TIMED.store(true, Relaxed);
+    }
+}
+
+/// The window's line and black box event when one is due (after a tick's update).
+fn update_window(on: bool) {
+    let now = since_start_ms();
+    let at = WINDOW_AT.load(Relaxed);
+    if at == 0 {
+        // (The first window starts at the first tick.)
+        let _ = WINDOW_AT.compare_exchange(0, now, Relaxed, Relaxed);
+        return;
+    }
+    if now.saturating_sub(at) < WINDOW_MS || WINDOW_AT.compare_exchange(at, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let [calls, us, longest, over] = UPDATES.each_ref().map(|c| c.swap(0, Relaxed));
+    let marks = MARKS_TIMED.swap(false, Relaxed);
+    if calls == 0 {
+        return;
+    }
+    let seconds = (now - at) as f64 / 1000.0;
+    tracing::info!(
+        calls,
+        update_us = us,
+        longest_us = longest,
+        over_1ms = over,
+        "Anti-Lag 2 update: {calls} driver updates in {seconds:.1} s, {:.3} ms a call on average (the driver's sleep \
+         before the tick), the longest {:.2} ms, {over} of 1 ms or more{}",
+        us as f64 / calls as f64 / 1000.0,
+        longest as f64 / 1000.0,
+        if marks { "; GDFG's marks among them" } else { "" },
+    );
+    if mudskipper_blackbox::running() {
+        crate::blackbox::note_antilag_update([calls, us, longest, over], antilag_aux(on, marks, now - at));
+    }
+}
+
+/// `antilag_update`'s `aux`: bit 0 the mode on, bit 1 GDFG's marks, the window's seconds above (at most 0x1fff).
+fn antilag_aux(on: bool, marks: bool, window_ms: u64) -> u16 {
+    u16::from(on) | (u16::from(marks) << 1) | (((window_ms / 1000).min(0x1fff) as u16) << 2)
+}
+
+#[cfg(test)]
+mod update_tests {
+    #[test]
+    fn the_window_aux_packs_mode_marks_and_seconds() {
+        assert_eq!(super::antilag_aux(true, false, 5_200), 1 | (5 << 2));
+        assert_eq!(super::antilag_aux(false, true, 999), 2);
+        assert_eq!(super::antilag_aux(true, true, u64::MAX) >> 2, 0x1fff);
+    }
 }
 
 #[cfg(test)]

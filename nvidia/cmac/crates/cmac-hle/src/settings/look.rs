@@ -1186,7 +1186,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             Item::Start(i) if super::extra::fixed(i) => refuse(s, t("look.start.fixed").to_owned()),
             Item::Start(i) if icons(i) => {
                 if act & RESET != 0 {
-                    super::extra::set(s, i, super::extra::rest_of(i));
+                    super::extra::set(s, i, super::extra::rest_of(s, i));
                 } else {
                     let next = icon_choice(super::extra::current(s, i)).map_or(usize::from(back), |at| 1 - at);
                     set_to(s, item, next);
@@ -1197,7 +1197,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let now = super::extra::current(s, i);
                 // (Reset is the value the row has with nothing kept, `extra::rest_of`: not always the first.)
                 let to = if act & RESET != 0 {
-                    super::extra::rest_of(i)
+                    super::extra::rest_of(s, i)
                 } else if back {
                     (now + n - 1) % n
                 } else {

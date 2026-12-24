@@ -45,6 +45,9 @@ pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config,
     d3d12x::configure_preload_threads(preload_threads_setting(threads.as_deref()));
     d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(cfg, &settings)?);
     d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
+    // The self-tuning shaders' saved choices (2026-12-23, `cmac_gpu::tune`), read only: the pass
+    // makes the chosen siblings and writes nothing there (no file, no end marker).
+    cmac_gpu::tune::use_dir_read_only(cfg.cache_dir.join("tuning"));
     cmac_hle::settings::prepare_shaders(&settings);
     // 2026-12-22. The launcher's question before a pass: what the warm
     // manifest's identity follows from, answered before the device is made

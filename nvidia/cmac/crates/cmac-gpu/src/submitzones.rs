@@ -11,12 +11,19 @@
 //! with it, and the stage goes on after it: zones end in the order they
 //! began.
 //! A reader of the trace finds the frames by "the title's present".
+//!
+//! Lane idle2-pacing (2026-12-23, idle-2 plan item 9): on an AMD card the same places and stages
+//! are also timed without the profiler ([`places`]): self time per place, summed over the
+//! submitting threads, taken at each title present; a frame of the hitch threshold or more gets
+//! a "prep places:" line with its two heaviest preparing stages and the black box's
+//! `prep_places` (956). `CMAC_PREP_PLACES=0` turns it off; other cards never time.
 
 use std::cell::RefCell;
 use cmac_tracy::Zone;
 
-/// A place or stage that has a zone.
-#[derive(Clone, Copy)]
+/// A place or stage that has a zone. The order is the black box's place numbers
+/// (`mudskipper_blackbox::detect::pacing::PLACES`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Place {
     // `Host::submit`, stage by stage.
     /// Waiting for the submission lock.
@@ -129,30 +136,37 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
+    /// [`places`]: the place timed before this one on the thread (`None`: not timed).
+    timed: Option<Option<Place>>,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
+    let timed = places::enter(place);
     if !cmac_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, timed };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, timed }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
+    let timed = places::submission();
     if !cmac_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, timed };
     }
     let zone = cmac_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, timed }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        if let Some(outer) = self.timed.take() {
+            places::leave(outer);
+        }
         if !cmac_tracy::ON {
             return;
         }
@@ -169,6 +183,7 @@ impl Drop for Opened {
 
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
+    places::to(place);
     if !cmac_tracy::ON {
         return;
     }
@@ -195,4 +210,254 @@ pub(crate) fn within(kind: Kind) -> Zone {
 pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
     let _host = within(Kind::Host);
     f()
+}
+
+/// Lane idle2-pacing (2026-12-23, idle-2 plan item 9): the places and stages timed without the
+/// profiler, on an AMD card only (`CMAC_PREP_PLACES=0` turns it off; never on another card, whose
+/// submit path then costs one atomic load a place). Each thread charges the time since its last
+/// change to the place it was in (self time: a place entered inside a stage stops the stage's
+/// clock until it is left), summed over threads into one total a place; the title's present takes
+/// the frame's totals. A frame of the hitch threshold (`CMAC_HITCH_MS`, 65 ms) or more, outside
+/// the startup compile, gets a "prep places:" line (at most one a second) and the black box's
+/// `prep_places` (956) with its two heaviest preparing stages (`plan_card_order` to
+/// `card_before` in `Place`'s order, the sweep and the settles inside them included: wider than the
+/// hitch line's `prep_ms`, which starts during `make_waiting` and leaves the settles out) and the
+/// heaviest other place.
+pub(crate) mod places {
+    use super::Place;
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    /// Places in [`Place`]'s order.
+    pub(crate) const COUNT: usize = Place::FrameWait as usize + 1;
+    /// The preparing stages: `plan_card_order` to `card_before`.
+    const PREP: std::ops::RangeInclusive<usize> = Place::Plan as usize..=Place::CardBefore as usize;
+
+    /// µs a place this frame, over all threads.
+    static US: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+    /// Submissions begun this frame.
+    static SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
+    /// The last title present, µs since [`since_start_us`]'s start (0: none yet).
+    static FRAME_AT: AtomicU64 = AtomicU64::new(0);
+    /// The last line, ms since the start (0: none yet).
+    static SAID_AT: AtomicU64 = AtomicU64::new(0);
+    /// 0 not decided yet (no host device), 1 timing, 2 not.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+
+    thread_local! {
+        /// The place this thread is in and since when.
+        static NOW: Cell<Option<(Place, Instant)>> = const { Cell::new(None) };
+    }
+
+    /// Whether places are timed: an AMD card's host device made and the switch not off.
+    pub(crate) fn on() -> bool {
+        match STATE.load(Relaxed) {
+            1 => true,
+            2 => false,
+            _ => decide(),
+        }
+    }
+
+    #[cold]
+    fn decide() -> bool {
+        // (Only a host already made: asking would make the device from the submit path.)
+        let Some(host) = crate::host::host_if_initialized() else { return false };
+        let on = host.is_amd() && cmac_core::switch::on_unless_off("CMAC_PREP_PLACES");
+        if STATE.compare_exchange(0, if on { 1 } else { 2 }, Relaxed, Relaxed).is_ok() && on {
+            tracing::info!(
+                "prep places (CMAC_PREP_PLACES): the submit path's places timed on this AMD card; frames of {} ms or more \
+                 say their heaviest preparing stages",
+                hitch_threshold_us() / 1000
+            );
+        }
+        on
+    }
+
+    fn since_start_us(now: Instant) -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        now.saturating_duration_since(*START.get_or_init(Instant::now)).as_micros() as u64 + 1
+    }
+
+    /// `CMAC_HITCH_MS` as the hitch line reads it (`host::hitch_threshold_us`): 65 ms unless set, 0 none.
+    fn hitch_threshold_us() -> u64 {
+        static THRESH: OnceLock<u64> = OnceLock::new();
+        *THRESH.get_or_init(|| threshold_of(std::env::var("CMAC_HITCH_MS").ok().as_deref()))
+    }
+
+    fn threshold_of(value: Option<&str>) -> u64 {
+        value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(65).saturating_mul(1000)
+    }
+
+    /// The thread's time since its last change to the place it was in.
+    fn charge(now: Instant) {
+        if let Some((place, since)) = NOW.get() {
+            US[place as usize].fetch_add(now.saturating_duration_since(since).as_micros() as u64, Relaxed);
+        }
+    }
+
+    /// `place` entered: the place this thread was in before (`None` from [`super::enter`]'s guard:
+    /// not timed).
+    pub(super) fn enter(place: Place) -> Option<Option<Place>> {
+        if !on() {
+            return None;
+        }
+        let now = Instant::now();
+        // (Charged before the frame's totals are taken: the presenting thread's own time up to its
+        // present belongs to this frame, not the next. Review of lane idle2-pacing, 2026-12-23.)
+        charge(now);
+        if place == Place::Present {
+            frame(now);
+        }
+        Some(NOW.replace(Some((place, now))).map(|(p, _)| p))
+    }
+
+    /// A submission begun: its first stage is the lock.
+    pub(super) fn submission() -> Option<Option<Place>> {
+        if !on() {
+            return None;
+        }
+        SUBMISSIONS.fetch_add(1, Relaxed);
+        enter(Place::Lock)
+    }
+
+    /// A place left: back to `outer`.
+    pub(super) fn leave(outer: Option<Place>) {
+        let now = Instant::now();
+        charge(now);
+        NOW.set(outer.map(|p| (p, now)));
+    }
+
+    /// The next stage of the place this thread is in (none outside a timed place).
+    pub(super) fn to(place: Place) {
+        if !on() {
+            return;
+        }
+        let now = Instant::now();
+        charge(now);
+        if NOW.get().is_some() {
+            NOW.set(Some((place, now)));
+        }
+    }
+
+    /// A frame's places: preparing µs, its two heaviest stages and the heaviest other place, as
+    /// (place, µs).
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct Split {
+        pub(crate) prep_us: u64,
+        pub(crate) top: [(usize, u64); 2],
+        pub(crate) other: (usize, u64),
+    }
+
+    pub(crate) fn split(us: &[u64; COUNT]) -> Split {
+        let mut prep: Vec<(usize, u64)> = PREP.map(|i| (i, us[i])).collect();
+        prep.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let other = (0..COUNT)
+            .filter(|i| !PREP.contains(i))
+            .map(|i| (i, us[i]))
+            .fold((0, 0), |best, x| if x.1 > best.1 { x } else { best });
+        Split { prep_us: PREP.map(|i| us[i]).sum(), top: [prep[0], prep[1]], other }
+    }
+
+    /// The title's present at `now`: the frame's totals taken; a hitch frame said.
+    fn frame(now: Instant) {
+        let at = since_start_us(now);
+        let before = FRAME_AT.swap(at, Relaxed);
+        let us: [u64; COUNT] = US.each_ref().map(|c| c.swap(0, Relaxed));
+        let submissions = SUBMISSIONS.swap(0, Relaxed);
+        let thresh = hitch_threshold_us();
+        let interval = at.saturating_sub(before);
+        if before == 0 || thresh == 0 || interval < thresh || crate::pipeline::startup_active() {
+            return;
+        }
+        let s = split(&us);
+        let pack = mudskipper_blackbox::payload::pack_u32x2;
+        if mudskipper_blackbox::running() {
+            crate::blackbox::note_prep_places(
+                [
+                    pack(interval, s.prep_us),
+                    pack(s.top[0].0 as u64, s.top[0].1),
+                    pack(s.top[1].0 as u64, s.top[1].1),
+                    pack(s.other.0 as u64, s.other.1),
+                ],
+                submissions,
+            );
+        }
+        let ms_now = at / 1000;
+        let said = SAID_AT.load(Relaxed);
+        if (said != 0 && ms_now.saturating_sub(said) < 1000) || SAID_AT.compare_exchange(said, ms_now, Relaxed, Relaxed).is_err() {
+            return;
+        }
+        let name = |i: usize| mudskipper_blackbox::detect::pacing::PLACES.get(i).copied().unwrap_or("?");
+        let ms = |us: u64| us as f64 / 1000.0;
+        tracing::info!(
+            interval_ms = ms(interval),
+            prep_ms = ms(s.prep_us),
+            submissions,
+            "prep places: a frame of {:.1} ms whose {submissions} submissions spent {:.1} ms preparing: {} {:.1} ms, {} {:.1} ms; \
+             outside preparing the most: {} {:.1} ms (CMAC_PREP_PLACES; self time, summed over the submitting threads)",
+            ms(interval),
+            ms(s.prep_us),
+            name(s.top[0].0),
+            ms(s.top[0].1),
+            name(s.top[1].0),
+            ms(s.top[1].1),
+            name(s.other.0),
+            ms(s.other.1),
+        );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_places_are_the_black_boxs_in_order() {
+            let names = mudskipper_blackbox::detect::pacing::PLACES;
+            assert_eq!(COUNT, names.len());
+            assert_eq!(names[Place::Lock as usize], "the submission lock");
+            assert_eq!(names[Place::Steps as usize], "steps (copies, refreshes, fills)");
+            assert_eq!(names[Place::Most as usize], "execute_late: the wait under 256 lists");
+            assert_eq!(names[Place::Present as usize], "the title's present");
+            assert_eq!(PREP, mudskipper_blackbox::detect::pacing::PREP);
+        }
+
+        #[test]
+        fn a_frame_splits_into_its_heaviest_stages() {
+            let mut us = [0u64; COUNT];
+            us[Place::Steps as usize] = 40_200;
+            us[Place::Begin as usize] = 6_100;
+            us[Place::Plan as usize] = 900;
+            us[Place::Most as usize] = 3_000;
+            us[Place::Lock as usize] = 1_000;
+            let s = split(&us);
+            assert_eq!(s.prep_us, 47_200);
+            assert_eq!(s.top, [(Place::Steps as usize, 40_200), (Place::Begin as usize, 6_100)]);
+            assert_eq!(s.other, (Place::Most as usize, 3_000));
+            // Nothing timed: the first places, 0 µs.
+            let s = split(&[0; COUNT]);
+            assert_eq!((s.prep_us, s.top, s.other), (0, [(1, 0), (2, 0)], (0, 0)));
+        }
+
+        #[test]
+        fn the_threshold_reads_as_the_hitch_lines() {
+            assert_eq!(threshold_of(None), 65_000);
+            assert_eq!(threshold_of(Some(" 100 ")), 100_000);
+            assert_eq!(threshold_of(Some("0")), 0);
+        }
+
+        #[test]
+        fn a_thread_charges_self_time_and_goes_back_to_its_stage() {
+            // (Not through `on()`: the charge and the stack alone, on this test's own thread.)
+            let t0 = Instant::now();
+            NOW.set(Some((Place::Steps, t0)));
+            let before = US[Place::Steps as usize].load(Relaxed);
+            leave(Some(Place::Steps));
+            assert!(US[Place::Steps as usize].load(Relaxed) >= before);
+            assert_eq!(NOW.get().map(|(p, _)| p), Some(Place::Steps));
+            leave(None);
+            assert!(NOW.get().is_none());
+        }
+    }
 }

@@ -29,6 +29,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::host::{FastSet, Reuse};
 
+// Phase 0's constant probe (`CMAC_CONST_PROBE`), a child for `readable` and `append`; removed with C1.
+#[path = "constprobe.rs"]
+pub(crate) mod constprobe;
+
 /// Since the last report: ranges compared; ranges whose span of title
 /// memory could not be read in place (not compared); ranges that differ in
 /// the transient pool and elsewhere, of all of them those off 256 bytes,
@@ -261,8 +265,9 @@ pub(crate) fn read_past(
     size: u32,
     end: u32,
     computed: u32,
-    program: impl FnOnce() -> String,
+    program: impl Fn() -> String,
 ) {
+    constprobe::seen(place, address, size, end, computed, &program);
     PAST[0].fetch_add(1, Relaxed);
     let past = end > size;
     let past_room = end > size.next_multiple_of(256);
@@ -336,4 +341,5 @@ pub(crate) fn line(frames: f64) {
         PAST_SAID[0].lock().unwrap_or_else(|e| e.into_inner()).len(),
         PAST_SAID[1].lock().unwrap_or_else(|e| e.into_inner()).len(),
     );
+    constprobe::line();
 }

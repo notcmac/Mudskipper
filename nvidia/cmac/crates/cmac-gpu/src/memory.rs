@@ -616,6 +616,12 @@ pub(crate) fn forget_heap(host: &HostHeap) {
     drop(gone);
 }
 
+/// The card address of the faults buffer draws bind at `SLOT_FAULTS` (`Ready::faults`), once
+/// made: what the exactness check puts back after a variant's run on its scratch one.
+pub(crate) fn faults_address() -> Option<u64> {
+    memory().as_ref().map(|m| m.faults.2)
+}
+
 /// Where the directory is (diagnostics): 0 not made yet, 1 the PC's
 /// memory, 2 the card's.
 #[cfg(feature = "diagnostics")]

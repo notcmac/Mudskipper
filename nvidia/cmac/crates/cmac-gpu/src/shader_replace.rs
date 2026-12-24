@@ -1239,7 +1239,8 @@ const AMD_LDS_DIR: &str = "amd-lds";
 const AMD_LDS_WIDE_DIR: &str = "amd-lds/heap-2097152";
 
 /// Why the LDS-trimmed builds are taken or not ([`amd_lds_trim_resolved`]); the code rides in
-/// event 860's `shader_opt` bits 43-45 (`mudskipper_blackbox::detect::submit_shape`).
+/// event 860's `shader_opt` bits 37-40 (on 37, why 38-40;
+/// `mudskipper_blackbox::detect::submit_shape`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LdsTrimWhy {
     /// Not an AMD card: never read, never taken.
