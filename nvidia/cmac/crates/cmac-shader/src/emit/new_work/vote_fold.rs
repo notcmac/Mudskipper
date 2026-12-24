@@ -43,9 +43,10 @@
 //! no stock, sibling, feature or other part's digest moves. While it is armed, [`key`] (its code,
 //! `alike.rs`'s code and the switch's programs) goes into the shader cache's keys.
 //!
-//! Black box: each program it surveys is told to the host's note ([`set_note`]) once, with its
-//! wave votes and how many fold; `cmac-gpu` logs it, records a `log_event` and keeps the meta
-//! `shader.vote_fold` / `shader.vote_fold.counts`.
+//! Black box: each program it surveys is told to the host's note ([`set_note`]), with its wave
+//! votes and how many fold, again only when a later lowering of it (a retry) changes those, and
+//! the totals count each program's latest lowering; `cmac-gpu` logs it, records a `log_event`
+//! and keeps the meta `shader.vote_fold` / `shader.vote_fold.counts`.
 //!
 //! Plan (`AGENTS.md`: "becomes default or removed"): `CMAC_VOTE_FOLD` stays a by-hash tester
 //! switch until the RGA gate on `39f0e9aeb156a61c` (more than 30% fewer `v_cmp_ne_i32 vcc` and
@@ -55,8 +56,7 @@
 
 use crate::ir::Value;
 use crate::structure::Atom;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// The switch.
@@ -188,10 +188,6 @@ pub fn key_for(switch: &Switch) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-static PROGRAMS: AtomicU64 = AtomicU64::new(0);
-static VOTES: AtomicU64 = AtomicU64::new(0);
-static FOLDED: AtomicU64 = AtomicU64::new(0);
-
 /// The programs surveyed since the start, and their votes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VoteFoldCounts {
@@ -212,7 +208,7 @@ pub struct VoteFoldNote {
     pub votes: u32,
     /// Of those, the ones whose condition `alike` proves the same in every lane.
     pub folded: u32,
-    /// [`counts`] with this one counted.
+    /// [`counts`] with this lowering counted (in place of the program's earlier one).
     pub counts: VoteFoldCounts,
 }
 
@@ -224,26 +220,57 @@ pub fn set_note(note: fn(&VoteFoldNote)) {
     let _ = NOTE.set(note);
 }
 
+/// The programs surveyed since the start ([`Survey`]).
+static SURVEY: Mutex<Option<Survey>> = Mutex::new(None);
+
 /// The counts so far.
 pub fn counts() -> VoteFoldCounts {
-    VoteFoldCounts { programs: PROGRAMS.load(Relaxed), votes: VOTES.load(Relaxed), folded: FOLDED.load(Relaxed) }
+    SURVEY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.counts).unwrap_or_default()
 }
 
-/// The program `program` has `votes` wave votes of which `folded` fold: counted and told once
-/// per program (a translation is lowered again on a retry; a hash of 0 is told each time).
+/// The programs surveyed: each program's latest lowering, and the totals of those.
+#[derive(Default)]
+struct Survey {
+    /// By program hash (not 0): its votes and folds as last lowered.
+    seen: HashMap<u64, (u32, u32)>,
+    counts: VoteFoldCounts,
+}
+
+impl Survey {
+    /// Takes in the program `program`'s lowering with `votes` wave votes of which `folded`
+    /// fold: whether it is news to tell. A program lowered again (a retry with more of its
+    /// branches taken by the whole wave) replaces what its last lowering counted, so the totals
+    /// are those of its latest lowering, not its first try's; the same numbers again are no
+    /// news. A hash of 0 (outside a translation) is counted each time.
+    fn take(&mut self, program: u64, votes: u32, folded: u32) -> bool {
+        let before = if program == 0 { None } else { self.seen.insert(program, (votes, folded)) };
+        match before {
+            Some(was) if was == (votes, folded) => return false,
+            Some((v, f)) => {
+                self.counts.votes -= u64::from(v);
+                self.counts.folded -= u64::from(f);
+            }
+            None => self.counts.programs += 1,
+        }
+        self.counts.votes += u64::from(votes);
+        self.counts.folded += u64::from(folded);
+        true
+    }
+}
+
+/// The program `program` has `votes` wave votes of which `folded` fold: counted by its latest
+/// lowering ([`Survey::take`]) and told whenever that changes what was told.
 pub(crate) fn survey(program: u64, votes: u32, folded: u32) {
-    static SEEN: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
-    if program != 0 {
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        if !seen.get_or_insert_with(HashSet::new).insert(program) {
+    let counts = {
+        let mut guard = SURVEY.lock().unwrap_or_else(|e| e.into_inner());
+        let s = guard.get_or_insert_with(Survey::default);
+        if !s.take(program, votes, folded) {
             return;
         }
-    }
-    PROGRAMS.fetch_add(1, Relaxed);
-    VOTES.fetch_add(u64::from(votes), Relaxed);
-    FOLDED.fetch_add(u64::from(folded), Relaxed);
+        s.counts
+    };
     if let Some(note) = NOTE.get() {
-        note(&VoteFoldNote { program, votes, folded, counts: counts() });
+        note(&VoteFoldNote { program, votes, folded, counts });
     }
 }
 
@@ -265,6 +292,22 @@ mod tests {
         assert!(Switch::All.takes(0) && !Switch::Off.takes(0));
         // (more than 16 hex digits is no program hash)
         assert_eq!(parse(Some("139f0e9aeb156a61c")), Switch::Off);
+    }
+
+    /// A program lowered again counts by its latest lowering: the totals are never the first
+    /// try's plus the retry's, and the same numbers again are not told twice.
+    #[test]
+    fn a_program_lowered_again_counts_by_its_latest_lowering() {
+        let mut s = Survey::default();
+        assert!(s.take(7, 2, 0));
+        assert!(s.take(7, 9, 4), "a retry with more wide branches is news");
+        assert!(!s.take(7, 9, 4), "the same again is not");
+        assert!(s.take(8, 1, 1));
+        assert_eq!(s.counts, VoteFoldCounts { programs: 2, votes: 10, folded: 5 });
+        assert!(s.take(7, 3, 1), "fewer after all");
+        assert_eq!(s.counts, VoteFoldCounts { programs: 2, votes: 4, folded: 2 });
+        assert!(s.take(0, 1, 0) && s.take(0, 1, 0), "outside a translation: each time");
+        assert_eq!(s.counts, VoteFoldCounts { programs: 4, votes: 6, folded: 2 });
     }
 
     #[test]

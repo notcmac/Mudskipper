@@ -6471,7 +6471,8 @@ impl<'a> Lower<'a> {
         // 2026-12-23 (`CMAC_VOTE_FOLD`, an AMD host only, off unless the switch takes the
         // program): a compute program with wave votes whose one host wave is one console wave
         // (no exchange, no halves, the console's lanes and wave size) asks `alike` what every
-        // lane holds alike, for `wave_wide`'s fold; each program's votes and folds are told once.
+        // lane holds alike, for `wave_wide`'s fold; each program's votes and folds are told, by
+        // its latest lowering.
         let vote_alike = if super::vote_fold::takes(super::by_hash::current_hash())
             && exchange.is_none()
             && halves.is_none()
