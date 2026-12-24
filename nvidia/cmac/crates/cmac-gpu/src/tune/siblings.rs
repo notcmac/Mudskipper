@@ -462,7 +462,8 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     };
     if MADE.load(Relaxed) >= MOST_PSOS {
         refuse(5);
-        super::not_made(program, v);
+        // (The budget's, not the variant's: open for a later run, review defect 4.)
+        super::capped(program, v);
         return;
     }
     if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
@@ -711,7 +712,9 @@ pub(crate) const MOST_DRAW_PIPELINES: usize = 2;
 /// [`MOST_PSOS`] (96) is the compute and pixel siblings' shared cap: pixel programs alone could
 /// take all of it, 96 driver compiles at the load. 24 is [`MOST_DRAW_PIPELINES`] (2) for each of
 /// 12 variants (4 programs, 3 siblings), about 1-3 s of the worker's time at 40-120 ms a compile,
-/// inside the load (the fence waits for none: what is late is only counted). Past it, `cap`.
+/// inside the load (the fence waits for none: what is late is only counted). Past it, `cap`: the
+/// variant is not counted not made and stays open for a later run (`tune::capped`, review
+/// defect 4; [`MOST_PSOS`] is 128 now, room for the whole compute plan beside it).
 pub(crate) const MOST_DRAW_PSOS: u32 = 24;
 
 /// How a pixel sibling is made: `pipeline/make.rs`'s own, handed at its publish hook (its stage
@@ -1097,7 +1100,8 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     };
     if MADE.load(Relaxed) >= MOST_PSOS || DRAWS_MADE.load(Relaxed) >= MOST_DRAW_PSOS {
         refuse_draw(DrawRow::Cap);
-        super::not_made(program, v);
+        // (The budget's, not the variant's: open for a later run, review defect 4.)
+        super::capped(program, v);
         return;
     }
     if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
@@ -1716,11 +1720,24 @@ mod tests {
     /// slot's sibling (the one its checks ran on); another program's rows are its own.
     #[test]
     fn only_the_checked_row_binds_a_sibling() {
-        let rows = [(1, [true, false, true]), (2, [true, true, false]), (1, [true, true, true]), (1, [false, true, false])];
-        assert_eq!(checked_rows(&rows), vec![[true, false, true], [true, true, false], [false, true, false], [false, false, false]]);
+        let rows = [(1, [true, false, true, false]), (2, [true, true, false, false]), (1, [true, true, true, false]), (1, [false, true, false, true])];
+        assert_eq!(
+            checked_rows(&rows),
+            vec![[true, false, true, false], [true, true, false, false], [false, true, false, false], [false, false, false, true]]
+        );
         assert!(checked_rows(&[]).is_empty());
         assert_eq!(MOST_DRAW_PIPELINES, 2, "the first and one fallback");
-        assert!(MOST_DRAW_PSOS as usize == MOST_DRAW_PIPELINES * TUNING_PROGRAMS * MOST_SIBLINGS && MOST_DRAW_PSOS < MOST_PSOS);
+        assert!(MOST_DRAW_PSOS < MOST_PSOS);
+    }
+
+    /// Review defect 4 (2026-12-24): the shared cap holds every compute sibling the plan can hold
+    /// beside the whole draw budget, so pixel siblings never take the compute ones' place; past
+    /// the draw budget a variant is capped and stays open (`tune::capped`), never not made.
+    #[test]
+    fn the_pso_budget_holds_the_compute_plan_beside_the_draws() {
+        const { assert!(SESSION_PROGRAMS * MOST_SIBLINGS + MOST_DRAW_PSOS as usize <= MOST_PSOS as usize) };
+        const { assert!(MOST_PROGRAMS * MOST_SIBLINGS + MOST_DRAW_PSOS as usize <= MOST_PSOS as usize) };
+        const { assert!(MOST_DRAW_PSOS as usize >= MOST_DRAW_PIPELINES * MOST_SIBLINGS, "one pixel program's whole set") };
     }
 
     /// 2026-12-24: a pixel program given up for checking settles whole until its twin passed,
