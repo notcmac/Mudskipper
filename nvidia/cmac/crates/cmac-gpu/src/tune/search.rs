@@ -880,6 +880,28 @@ mod tests {
         assert_eq!(suspect_rules(&t2), [1, 2]);
     }
 
+    /// The search's chains reach the translator as the same rules in the same order: every id of
+    /// this build's rule set is a valid search id, and a full chain packs to the translator's word.
+    #[test]
+    fn a_search_chain_is_the_translators_chain() {
+        assert!(SHADER_IDS.iter().all(|&id| id != 0), "0 is no rule");
+        assert!(SHADER_IDS.iter().enumerate().all(|(i, a)| !SHADER_IDS[i + 1..].contains(a)));
+        for &id in &SHADER_IDS {
+            let c = Chain::EMPTY.push(id).unwrap();
+            let sc = shader_chain(c).unwrap();
+            assert_eq!(sc.rules().map(|r| r.id()).collect::<Vec<_>>(), [id]);
+        }
+        let mut c = Chain::EMPTY;
+        for &id in SHADER_IDS.iter().rev().take(CHAIN_MAX) {
+            c = c.push(id).unwrap();
+        }
+        let sc = shader_chain(c).unwrap();
+        assert_eq!(sc.word(), u64::from(c.pack()));
+        assert_eq!(sc.rules().map(|r| r.id()).collect::<Vec<_>>(), c.rules().collect::<Vec<_>>());
+        assert_eq!(shader_chain(Chain::EMPTY), None, "the empty chain is the base, not a candidate");
+        assert_eq!(shader_chain(Chain::unpack(0xff).unwrap()), None, "an id this build does not have");
+    }
+
     #[test]
     fn chains_carry_over_changes_by_the_table() {
         let f = Fake::new(&[(1, 10), (2, 50), (3, 30)]);
