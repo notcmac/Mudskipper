@@ -190,6 +190,19 @@ pub use bitcode::opt::rules::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin vote-fold
+// 2026-12-23 (lighting fix #4, `CMAC_VOTE_FOLD`): an AMD host's wave votes on conditions `alike`
+// proves the same in every lane, lowered as the condition itself (`emit/new_work/vote_fold.rs`).
+#[path = "new_work/vote_fold.rs"]
+pub(crate) mod vote_fold;
+pub use vote_fold::{
+    SWITCH as VOTE_FOLD_SWITCH, Switch as VoteFoldSwitch, VoteFoldCounts, VoteFoldNote, armed as vote_fold_armed,
+    counts as vote_fold_counts, key as vote_fold_key, parse as parse_vote_fold, set_note as set_vote_fold_note,
+    switch as vote_fold_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin const-learn
 // 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
 // program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,

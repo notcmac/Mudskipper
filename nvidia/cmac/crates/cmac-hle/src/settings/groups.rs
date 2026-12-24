@@ -122,6 +122,9 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_CARD_POOL", "0"),
     (Speed, "CMAC_NEXT_HEAP_AHEAD", "0"),
     (Speed, "CMAC_TLS_DIRECT", "0"),
+    // 2026-12-23. An AMD card's wave votes on conditions alike in every lane, folded (part of the
+    // shaders' key while on; never on NVIDIA, `cmac_shader::emit::vote_fold`).
+    (Speed, "CMAC_VOTE_FOLD", "0"),
     // From vodka v0.9.0: the process and its audio threads.
     (Speed, "CMAC_DISABLE_ECOQOS", "0"),
     (Speed, "CMAC_AUDIO_CORES", "all"),
@@ -316,6 +319,8 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_INLINE_COMPUTE_V2",
     "CMAC_LOCAL_WAVE_BODY",
     "CMAC_LIGHT_62EB",
+    // 2026-12-23 (lighting fix #4): until the RGA gate on 39f0e9aeb156a61c and one off/on drive.
+    "CMAC_VOTE_FOLD",
     // The learning library and the self-tuning shaders (2026-12-23): each until its gate
     // passes (the learning plan's Gates 0, A, B and C); a gate passed is one line deleted here.
     // The trim came back 2026-12-23: a user drive with it on lost the card (cause not found).

@@ -1775,6 +1775,14 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
         hash.update(&nv);
     }
     // cmac-key:new-work-end
+    // cmac-key:new-work-begin vote-fold
+    // 2026-12-23. And an AMD card's wave-vote fold while it is armed (`CMAC_VOTE_FOLD`), as
+    // `build` takes it in. Nothing where it is not (every NVIDIA card, and AMD with it off).
+    if let Some(fold) = cmac_shader::emit::vote_fold_key() {
+        hash.update(b"vote fold:");
+        hash.update(&fold);
+    }
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
     *hash.finalize().as_bytes()
 }

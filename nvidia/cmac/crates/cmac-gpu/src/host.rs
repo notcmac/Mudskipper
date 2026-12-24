@@ -5548,6 +5548,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-22. An AMD card of 64-lane waves: the translator's second try with 32-lane
         // forms (`CMAC_WAVE32_RETRY`), logged and put in the black box (`crate::blackbox`).
         crate::blackbox::wave32_retry_start(is_amd);
+        // 2026-12-23. An AMD card: the translator's wave-vote fold (`CMAC_VOTE_FOLD`, off unless
+        // the switch names it), logged and put in the black box per program.
+        crate::blackbox::vote_fold_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
