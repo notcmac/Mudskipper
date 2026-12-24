@@ -391,6 +391,9 @@ enum Tab {
     Game,
     Launcher,
     Advanced,
+    /// Custom's own menu (2026-12-24): the settings a game's graphics menu has, from the
+    /// tabs above (`catalog::custom_place`). Not one of [`Tab::ALL`], which Advanced shows.
+    Graphics,
 }
 
 impl Tab {
@@ -406,6 +409,7 @@ impl Tab {
             Tab::Game => "launcher.ready.game",
             Tab::Launcher => "launcher.hub.launcher",
             Tab::Advanced => "launcher.hub.advanced",
+            Tab::Graphics => "launcher.settings.tab.graphics",
         }
     }
 }
@@ -5790,6 +5794,55 @@ mod tests {
             let state = state_of(c, Page::Settings);
             settings::look_as("", false, false, None);
             kit::scroll_to(settings::ROWS, 0);
+            // 2026-12-24. Each preset: what it is, no graphics setting but the screen's, and no
+            // Advanced; Custom: its own menu, with Advanced; then Advanced, every tab as below.
+            let graphics = [What::Fsr, What::FsrVersion, What::Sharpen, What::FramegenLevel, What::RayTracing, What::Draw, What::MediumGraphics, What::Console, What::Cap];
+            let row_of = |tables: &Tables, w: What| tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Step(at, _) | Own::Toggle(at) | Own::Pick(at, _)) if at == w));
+            let advanced = Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Advanced)));
+            settings::advanced_as(false);
+            for n in 0..profiles::CUSTOM {
+                let mut p = c.clone();
+                profiles::preset(&mut p, n);
+                profiles::use_for_test(Some(n), None);
+                for tab in [Tab::Upscaling, Tab::Display] {
+                    settings::look_as("", false, false, None);
+                    let name = format!("{prefix}-settings-preset-{n}-{tab:?}").to_ascii_lowercase();
+                    let tables = shot(&name, &State { tab, panel: false, ..state_of(&p, Page::Settings) });
+                    controls_lie_clear(&tables, &name);
+                    for w in graphics {
+                        assert!(!row_of(&tables, w), "{name}: {w:?} in a preset");
+                    }
+                    assert!(!tables.regions().iter().any(|r| r.hit == advanced), "{name}: Advanced");
+                    for other in [Tab::Upscaling, Tab::Quality, Tab::Advanced] {
+                        assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
+                    }
+                    // (Upscaling is no tab of a preset's: it opens on the screen's.)
+                    assert!(row_of(&tables, What::Output), "{name}: the output resolution");
+                }
+                // A search finds no graphics setting either.
+                settings::look_as("upscal", false, false, None);
+                let tables = shot(&format!("{prefix}-settings-preset-{n}-search"), &state_of(&p, Page::Settings));
+                assert!(!row_of(&tables, What::Fsr), "{prefix} {n}: found by a search");
+            }
+            profiles::use_for_test(Some(profiles::CUSTOM), None);
+            settings::look_as("", false, false, None);
+            let name = format!("{prefix}-settings-custom");
+            let tables = shot(&name, &State { tab: Tab::Upscaling, panel: false, ..state_of(c, Page::Settings) });
+            controls_lie_clear(&tables, &name);
+            assert!(tables.regions().iter().any(|r| r.hit == advanced), "{name}: Advanced");
+            for w in [What::Fsr, What::Output] {
+                assert!(row_of(&tables, w), "{name}: {w:?}");
+            }
+            for other in [Tab::Graphics, Tab::Game, Tab::Controller, Tab::Launcher] {
+                assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
+            }
+            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(Tab::Advanced))), "{name}");
+            kit::scroll_to(settings::ROWS, 100_000);
+            let mut tables = tables;
+            let graphics_tab = State { tab: Tab::Graphics, panel: false, ..state_of(c, Page::Settings) };
+            picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &graphics_tab));
+            kit::scroll_to(settings::ROWS, 0);
+            settings::advanced_as(true);
             for tab in Tab::ALL {
                 settings::look_as("", false, false, None);
                 let state = State { tab, panel: false, ..state_of(c, Page::Settings) };

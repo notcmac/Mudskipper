@@ -46,6 +46,8 @@ pub(super) enum Action {
     /// The output sizes under their setting shown or put away (2026-12-23).
     Sizes,
     Menu,
+    /// Custom's own menu or every setting there is (2026-12-24).
+    Advanced,
     Shortcut,
     /// 2026-12-22, Settings > Launcher > Steam library: this launcher added
     /// to the player's Steam library (`launcher::steam`).
@@ -81,7 +83,7 @@ pub(super) enum Action {
 /// ps5 pro mode, ultra = ps5 pro (more better), CUSTOM"): each preset is its
 /// console and nothing else ([`preset`]); the settings show only in Custom.
 /// (CMAC, Max FPS, Performance, Balanced and Quality until then.)
-const CHOICES: [&str; 6] = [
+pub(super) const CHOICES: [&str; 6] = [
     "launcher.preset.potato",
     "launcher.preset.low",
     "launcher.preset.medium",
@@ -400,7 +402,9 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             c.fsr = BALANCED;
             console(c, 2);
         }
-        _ => more_better::choose(c, ultra_graphics()),
+        ULTRA => more_better::choose(c, ultra_graphics()),
+        // (No other: Custom is the settings as they are, [`put`].)
+        _ => debug_assert!(false, "no preset {index}"),
     }
 }
 
@@ -1556,7 +1560,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             return Ok(());
         }
         // (The page's own, `act`.)
-        Action::Changed | Action::Sizes | Action::Menu | Action::Shape(_) => return Ok(()),
+        Action::Changed | Action::Sizes | Action::Menu | Action::Advanced | Action::Shape(_) => return Ok(()),
     }
     show(window, c);
     saved(window);
@@ -1699,7 +1703,8 @@ mod tests {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
             let rtx = maker == Maker::NvidiaRtx;
             for n in 0..CUSTOM {
-                let (mut c, mut plain) = (layered(maker), Choices { maker, ..Choices::default() });
+                // (VSync is the screen's, as the window mode is: a preset leaves it.)
+                let (mut c, mut plain) = (layered(maker), Choices { maker, extra: "CMAC_VSYNC=1; ini.sync_interval=1".into(), ..Choices::default() });
                 preset(&mut c, n);
                 preset(&mut plain, n);
                 // The same, whatever was there before; never the player's own beside it.

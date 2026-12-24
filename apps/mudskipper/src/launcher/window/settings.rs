@@ -109,8 +109,68 @@ fn groups_of(tab: Tab) -> &'static [Group] {
         Tab::Launcher => &[Group::Launcher],
         // ("Adaptive Engine" and "Tune my PC" first on the tab, 2026-12-23.)
         Tab::Advanced => &[Group::Adaptive, Group::Advanced, Group::Experimental],
+        // (Custom's own menu: one list, by its own sections, from whichever group,
+        // [`catalog::custom_place`]; these for the search's tab names.)
+        Tab::Graphics => &[Group::Display, Group::Upscaling, Group::Quality],
     }
 }
+
+/// What the page shows (2026-12-24, the owner: "all of the profiles should match there
+/// respective console and not have any other option settings in the settings page, setting
+/// should only appear once the Custom mode is selected ... if you click advanced it gives you
+/// access to all the setting options").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum View {
+    /// A preset in use: what it is, and no graphics setting but the screen's.
+    Preset(usize),
+    /// Custom: the settings a game's own graphics menu has.
+    Custom,
+    /// Custom with Advanced: every setting there is, as the page had them all until then.
+    Advanced,
+}
+
+/// The page's view for the settings `c`.
+pub(super) fn view_of(c: &Choices) -> View {
+    match profiles::preset_in_use(c) {
+        Some(n) => View::Preset(n),
+        None if LOOK.with_borrow(|l| l.advanced) => View::Advanced,
+        None => View::Custom,
+    }
+}
+
+/// The tabs a view has, in their order.
+fn tabs_of(view: View) -> &'static [Tab] {
+    match view {
+        View::Preset(_) => &[Tab::Display, Tab::Game, Tab::Controller, Tab::Launcher],
+        View::Custom => &[Tab::Graphics, Tab::Game, Tab::Controller, Tab::Launcher],
+        View::Advanced => &Tab::ALL,
+    }
+}
+
+/// The tab `tab` opens in `view`: itself where the view has it, else the view's first.
+fn tab_in(view: View, tab: Tab) -> Tab {
+    let tabs = tabs_of(view);
+    if tabs.contains(&tab) { tab } else { tabs[0] }
+}
+
+/// Whether the view shows the setting `e`: the settings that are no graphics settings in
+/// every view; in a preset only the screen's besides (its graphics are its console's), in
+/// Custom its own menu's.
+pub(super) fn shows(view: View, e: &Entry) -> bool {
+    let not_graphics = catalog::NOT_GRAPHICS.contains(&e.group);
+    match view {
+        View::Preset(_) => not_graphics || catalog::PRESET_SHOWS.contains(&e.id),
+        View::Custom => not_graphics || catalog::custom_place(e.id).is_some(),
+        View::Advanced => true,
+    }
+}
+
+/// The page with Advanced on or off, as the pictures show it.
+#[cfg(test)]
+pub(super) fn advanced_as(on: bool) {
+    LOOK.with_borrow_mut(|l| l.advanced = on);
+}
+
 
 /// The window's own rows ([`What`]) the groups of `tab` hold for the
 /// choices `c` (`cmac`: cmac plays), top down: the language tests' and the
@@ -147,6 +207,8 @@ struct Look {
     /// Every output size is shown under Output resolution (2026-12-23: all of
     /// them stood there always, which hid the rest of the tab's settings).
     sizes: bool,
+    /// Every setting there is shown in Custom, not its own menu alone (2026-12-24).
+    advanced: bool,
 }
 
 thread_local! {
@@ -191,6 +253,11 @@ pub(super) fn page_act(a: Action) -> bool {
         }
         Action::Sizes => {
             l.sizes = !l.sizes;
+            true
+        }
+        Action::Advanced => {
+            l.advanced = !l.advanced;
+            kit::scroll_to(ROWS, 0);
             true
         }
         Action::Menu => {
@@ -384,7 +451,10 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let cmac = true;
     let enabled = !BUSY.load(Ordering::Acquire);
     let d = catalog::defaults(c);
-    let all = catalog::entries(c, cmac);
+    // (A view's own settings alone, for the search and the "changed" filter too.)
+    let shown_as = view_of(c);
+    let tab = tab_in(shown_as, s.tab);
+    let all: Vec<Entry> = catalog::entries(c, cmac).into_iter().filter(|e| shows(shown_as, e)).collect();
     let differs: Vec<bool> = all.iter().map(|e| changed(e.id, c, &d)).collect();
     let n_changed = differs.iter().filter(|&&b| b).count();
     let (query, changed_only, menu, was) = LOOK.with_borrow(|l| (l.query.clone(), l.changed_only && n_changed > 0, l.menu, l.at));
@@ -393,7 +463,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let shown = |n: usize, e: &Entry| (!changed_only || differs[n]) && (terms.is_empty() || catalog::matches(&catalog::haystack(e, c), &terms));
 
     // The left column's head: the tabs, the presets, the profile in use.
-    tabs(ui, [x, y, left_w], (!filtering).then_some(s.tab));
+    tabs(ui, [x, y, left_w], (!filtering).then_some(tab), shown_as);
     let (more, bar_h) = profiles::bar(ui, c, [x, y + 48, left_w], enabled);
     let tools_y = y + 48 + bar_h + 6;
     profiles::tools(ui, c, [x, tools_y, left_w], enabled);
@@ -403,6 +473,13 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let view = [x - 12, list_y, left_w + 28, y + h - list_y];
     let top = ui.scroll_begin(ROWS, view);
     let mut at = top + drop;
+    // A preset: what it is, and the way to change its settings (Custom).
+    if let View::Preset(n) = shown_as
+        && !filtering
+    {
+        let title = tf("launcher.preset.note.title", &[&t(profiles::CHOICES[n]), &profiles::about(n)]);
+        at += ui.notice([x, at + 4, left_w], Tone::Accent, &title, t("launcher.preset.note.text")) + 14;
+    }
     // The search goes to the launcher's other pages and the profile's
     // actions too (2026-12-22): they stand first, each a button.
     let places = if terms.is_empty() { Vec::new() } else { places_found(&query) };
@@ -424,17 +501,31 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         }
         at += BUTTON_H + 12;
     }
-    let groups = if filtering { &Group::ALL[..] } else { groups_of(s.tab) };
-    let lists: Vec<(Group, Vec<(usize, &Entry)>)> = groups
-        .iter()
-        .map(|&group| {
-            let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| e.group == group && shown(*n, e)).collect();
-            // (Those under one heading together, else in their order.)
-            found.sort_by_key(|(_, e)| catalog::heading(e).0);
-            (group, found)
-        })
-        .filter(|(_, found)| !found.is_empty())
-        .collect();
+    let groups = if filtering { &Group::ALL[..] } else { groups_of(tab) };
+    // Custom's own menu: one list, in its own order and under its own headings.
+    let menu_tab = tab == Tab::Graphics && !filtering;
+    let place = |e: &Entry| -> (u8, &'static str) {
+        match catalog::custom_place(e.id) {
+            Some(((section, _), name)) if menu_tab => (section, name),
+            _ => catalog::heading(e),
+        }
+    };
+    let lists: Vec<(Group, Vec<(usize, &Entry)>)> = if menu_tab {
+        let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| catalog::custom_place(e.id).is_some() && shown(*n, e)).collect();
+        found.sort_by_key(|(_, e)| catalog::custom_place(e.id).map(|(at, _)| at));
+        vec![(Group::Display, found)]
+    } else {
+        groups
+            .iter()
+            .map(|&group| {
+                let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| e.group == group && shown(*n, e)).collect();
+                // (Those under one heading together, else in their order.)
+                found.sort_by_key(|(_, e)| catalog::heading(e).0);
+                (group, found)
+            })
+            .collect()
+    };
+    let lists: Vec<_> = lists.into_iter().filter(|(_, found)| !found.is_empty()).collect();
     any |= !lists.is_empty();
     // The setting explained: the one under the mouse, else the last, else the
     // first there is. (The one the keys are on is known once it is drawn.)
@@ -448,9 +539,11 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         let mut under = None;
         for (n, e) in found {
             // (Found by a search or the filter: under their tab's name.)
-            let (place, name) = if filtering { (0, group.name()) } else { catalog::heading(e) };
+            let (place, name) = if filtering { (0, group.name()) } else { place(e) };
             if under != Some(place) {
-                at += heading(ui, [x, at, left_w], t(name), under.is_none().then_some((group, n_group)), enabled);
+                // (Custom's menu mixes groups: no group's "back" on its headings.)
+                let back = (under.is_none() && !menu_tab).then_some((group, n_group));
+                at += heading(ui, [x, at, left_w], t(name), back, enabled);
                 if group == Group::Experimental && !filtering && under.is_none() {
                     let words = "First the engine's new pieces, one by one; then settings of the game itself that nobody has tested: some may look wrong or stop the game. Each can be changed back in the in-game menu (F1).";
                     at += ui.notice([x, at + 2, left_w], Tone::Warn, "", words) + 10;
@@ -521,13 +614,22 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
 
 /// The tabs along the page's top, the open one marked by a line that slides
 /// under it; none is while a search or the filter looks through them all.
-fn tabs(ui: &mut Ui, [x, y, w]: [i32; 3], open: Option<Tab>) {
+fn tabs(ui: &mut Ui, [x, y, w]: [i32; 3], open: Option<Tab>, view: View) {
+    // Advanced at the right in Custom (2026-12-24): lit while every setting is shown.
+    let mut room = w;
+    if !matches!(view, View::Preset(_)) {
+        let advanced = Button::secondary(t("launcher.settings.advanced")).icon(Icon::Settings).active(view == View::Advanced);
+        let bw = ui.button_w(&advanced);
+        ui.button([x + w - bw, y, bw, BUTTON_H], &advanced, own(Action::Advanced));
+        room -= bw + 12;
+    }
+    let all = tabs_of(view);
     // (As much room about the names as there is, at most 14 a side.)
-    let names: i32 = Tab::ALL.iter().map(|tab| ui.c.text_width(t(tab.name()), 14, 600)).sum();
-    let pad = ((w - names) / (2 * Tab::ALL.len() as i32)).clamp(4, 14);
+    let names: i32 = all.iter().map(|tab| ui.c.text_width(t(tab.name()), 14, 600)).sum();
+    let pad = ((room - names) / (2 * all.len() as i32)).clamp(4, 14);
     let mut tx = x;
     let mut line = None;
-    for tab in Tab::ALL {
+    for &tab in all {
         let name = t(tab.name());
         let name_w = ui.c.text_width(name, 14, 600);
         let at = [tx, y, name_w + 2 * pad, 36];
@@ -591,7 +693,7 @@ fn search_box(ui: &mut Ui, s: &State, at: Rect, query: &str) {
 /// profile menu and the setting explained.
 #[cfg(test)]
 pub(super) fn look_as(query: &str, changed_only: bool, menu: bool, at: Option<Id>) {
-    LOOK.with_borrow_mut(|l| *l = Look { query: query.to_owned(), changed_only, menu, at, sizes: at == Some(Id::Row(What::Output)) });
+    LOOK.with_borrow_mut(|l| *l = Look { query: query.to_owned(), changed_only, menu, at, sizes: at == Some(Id::Row(What::Output)), advanced: l.advanced });
 }
 
 /// The setting explained at the last paint.
@@ -1058,11 +1160,11 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
     let c = &s.choices;
     let mut more: Vec<(&'static str, String, u32)> = Vec::new();
     let shared = (t("launcher.meta.in_game_sync"), t("launcher.meta.shared_f1").to_owned(), ROSE);
-    let series_x = (t("launcher.meta.requires"), t("launcher.meta.series_x").to_owned(), AMBER);
     match what {
         // (Cmac's frame generation row too, 2026-12-08.)
         What::Fsr | What::FsrVersion | What::Framegen | What::FramegenLevel => {
-            more.push(if c.series_s { series_x } else { shared });
+            // (The Series S leaves these rows as they are: no "requires Series X" since 2026-12-24.)
+            more.push(shared);
             if what == What::FsrVersion && c.maker == Maker::NvidiaRtx {
                 let (ready, _, lacking) = dlss_files();
                 let state = if ready { t("launcher.dlss.in_place").to_owned() } else { tf("launcher.dlss.missing", &[&lacking.join(", ")]) };
@@ -1076,7 +1178,7 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
         // (DLSS 5's eight controls too, 2026-12-22: F1's live rows.)
         row if super::neural_row(row).is_some() => more.push(shared),
         What::FramegenTimes | What::FramegenTarget => {
-            more.push(if c.series_s { series_x } else { (t("launcher.meta.requires"), t("launcher.meta.needs_fg").to_owned(), SUBTEXT) });
+            more.push((t("launcher.meta.requires"), t("launcher.meta.needs_fg").to_owned(), SUBTEXT));
         }
         // The folder Import a save copies from, while it is on (2026-12-12).
         What::ImportSave if c.import_save => more.push((t("launcher.meta.folder"), c.import_from.clone(), TEAL)),
@@ -1240,6 +1342,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 2026-12-24. A preset shows no graphics setting but the screen's; Custom a game's own
+    /// graphics menu (ray tracing, frame generation, the upscaler, quality and distances), each
+    /// of its settings one there is, under its own section; Advanced every setting there is.
+    /// The settings that are no graphics settings stand in every view.
+    #[test]
+    fn a_preset_shows_no_graphics_settings_and_custom_its_own_menu() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd] {
+            let c = Choices { maker, ..Choices::default() };
+            let all = catalog::entries(&c, true);
+            let ids = |view: View| all.iter().filter(|e| shows(view, e)).map(|e| e.id).collect::<Vec<_>>();
+            let (preset, custom, advanced) = (ids(View::Preset(profiles::POTATO)), ids(View::Custom), ids(View::Advanced));
+            assert_eq!(advanced.len(), all.len());
+            for e in &all {
+                let graphics = !catalog::NOT_GRAPHICS.contains(&e.group);
+                assert_eq!(preset.contains(&e.id), !graphics || catalog::PRESET_SHOWS.contains(&e.id), "{maker:?} {:?}", e.id);
+                if !graphics {
+                    assert!(custom.contains(&e.id), "{maker:?} {:?}", e.id);
+                }
+            }
+            for id in [Id::Row(What::Fsr), Id::Row(What::FramegenLevel), Id::Row(What::RayTracing), Id::Row(What::Draw), Id::Row(What::Output), Id::Row(What::Sharpen), Id::Key("CMAC_TEXTURE_DETAIL"), Id::Key("CMAC_CROWD_DENSITY"), Id::Ini("directional_shadow_quality")] {
+                assert!(custom.contains(&id), "{maker:?}: {id:?} in Custom");
+                assert!(!preset.contains(&id) || id == Id::Row(What::Output), "{maker:?}: {id:?} in a preset");
+            }
+            // Reflex on an RTX card, Anti-Lag 2 on AMD's.
+            let latency = if maker == Maker::NvidiaRtx { What::Reflex } else { What::AntiLag };
+            assert!(custom.contains(&Id::Row(latency)), "{maker:?}");
+            // Advanced's own (Tune my PC, the Experimental levels) in Advanced alone.
+            let advanced_own = |e: &&Entry| matches!(e.group, Group::Adaptive | Group::Advanced | Group::Experimental);
+            assert!(all.iter().filter(advanced_own).all(|e| !preset.contains(&e.id)), "{maker:?}");
+            for group in [Group::Adaptive, Group::Advanced, Group::Experimental] {
+                assert!(all.iter().any(|e| e.group == group && !custom.contains(&e.id)), "{maker:?} {group:?}");
+            }
+        }
+        // Each of Custom's own is a setting there is, and each section has one name.
+        let every: Vec<Id> = [Maker::NvidiaRtx, Maker::Amd].into_iter().flat_map(|maker| catalog::entries(&Choices { maker, ..Choices::default() }, true)).map(|e| e.id).collect();
+        let mut names = std::collections::HashMap::new();
+        for e in catalog::entries(&Choices { maker: Maker::NvidiaRtx, ..Choices::default() }, true) {
+            if let Some(((section, _), name)) = catalog::custom_place(e.id) {
+                assert_eq!(*names.entry(section).or_insert(name), name, "{section}");
+                assert!(!t(name).is_empty() && t(name) != name, "{name}: no text");
+            }
+        }
+        for (id, ..) in catalog::custom_menu() {
+            assert!(every.contains(id), "{id:?}: no such setting");
+        }
+        // Tabs: a preset's and Custom's, then Advanced's every one.
+        assert_eq!(tabs_of(View::Preset(0)), &[Tab::Display, Tab::Game, Tab::Controller, Tab::Launcher]);
+        assert_eq!((tab_in(View::Custom, Tab::Upscaling), tab_in(View::Preset(1), Tab::Quality), tab_in(View::Advanced, Tab::Graphics)), (Tab::Graphics, Tab::Display, Tab::Upscaling));
+        assert_eq!(tabs_of(View::Advanced), &Tab::ALL);
+        // The Advanced button: on and off, Custom then.
+        LOOK.with_borrow_mut(|l| *l = Look::default());
+        profiles::use_for_test(Some(profiles::CUSTOM), None);
+        let c = Choices::default();
+        assert_eq!(view_of(&c), View::Custom);
+        assert!(page_act(Action::Advanced));
+        assert_eq!(view_of(&c), View::Advanced);
+        assert!(page_act(Action::Advanced));
+        assert_eq!(view_of(&c), View::Custom);
+        let mut p = c.clone();
+        profiles::preset(&mut p, profiles::HIGH);
+        profiles::use_for_test(Some(profiles::HIGH), None);
+        assert_eq!(view_of(&p), View::Preset(profiles::HIGH));
+        profiles::use_for_test(None, None);
     }
 
     /// Every group stands under one tab, and every setting under a heading
