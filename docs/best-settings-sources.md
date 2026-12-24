@@ -5,6 +5,13 @@
 > plays on every card, frame generation is not recommended to anyone, and Balanced is the preset of most
 > cards. What follows is the record behind the list of 2026-12-10, with its two engines and two goals; the
 > memory rules in it still hold.
+>
+> **Since 2026-12-24** the presets are the consoles': Potato (everything at its lowest), Low (Xbox
+> Series S), Medium (Xbox Series X), High (PS5 Pro) and Ultra (LARP More Better's PS5 Pro), and the
+> first setup picks Potato on 4 GB or less, Low up to 9 GB and on a slow card, High on 23 GB and more
+> (not an RTX 3090), else Medium (`recommend::profile_for`); "Made for your graphics card" then fits it
+> to the card, as Custom where that changes anything. The
+> Max FPS, Performance, Balanced and CMAC presets named below are the earlier launcher's.
 
 Every recommendation in `best-settings-by-card.md` / `BEST-SETTINGS.txt`, with where it comes from.
 Paths are in this repository unless marked **upstream** (larpcity/larp
