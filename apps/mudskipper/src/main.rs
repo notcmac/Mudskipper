@@ -96,6 +96,19 @@ enum Command {
         #[arg(long, default_value = "")]
         extra: String,
     },
+    /// Find which of the game's shaders this PC's own NVIDIA RTX card runs faster
+    /// in another version, by flying the same scene again and again, and have
+    /// Play use those (2026-12-24). It takes most of an hour with nobody at the
+    /// PC. The scene tool is installed on the Benchmark page.
+    #[cfg(windows)]
+    Tune {
+        /// The track, as for `benchmark`.
+        #[arg(long, default_value = "vice-city-downtown-1")]
+        track: String,
+        /// Take the tuning of this card away again.
+        #[arg(long)]
+        forget: bool,
+    },
     /// Put the newest logs, recordings and settings in one zip for a bug
     /// report, with the Windows user and computer names taken out.
     ZipLogs,
@@ -278,6 +291,8 @@ fn main() -> Result<()> {
         Command::Packs { require } => launcher::packs(&require),
         #[cfg(windows)]
         Command::Benchmark { track, repeats, warm, capped, extra } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra),
+        #[cfg(windows)]
+        Command::Tune { track, forget } => launcher::tune_here(&track, forget),
         Command::ZipLogs => ziplogs::run(),
         Command::Observe { what } => support::observe(&what),
         Command::Report(args) => report::run(args),

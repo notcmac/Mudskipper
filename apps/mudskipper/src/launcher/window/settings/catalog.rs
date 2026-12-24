@@ -1130,10 +1130,12 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         // click are greyed ([`beer_rr_missing`], [`beer_rr_once_missing`]).
         Id::Key(BEER) => match beer_rr_missing(c) {
             Some(why) => why.to_owned(),
+            None if at == 0 && card_too_small_for_beer_rr() => t("launcher.beer_rr.small_card").to_owned(),
             None => t(if at == 0 { "launcher.beer_rr.on" } else { "launcher.beer_rr.off" }).to_owned(),
         },
         Id::Mine(Mine::BeerRr) => match beer_rr_once_missing(c) {
             Some(why) => why.to_owned(),
+            None if card_too_small_for_beer_rr() => t("launcher.beer_rr.small_card").to_owned(),
             None => t(if at == 1 { "launcher.beer_rr.once.on" } else { "launcher.beer_rr.once.off" }).to_owned(),
         },
         // Reflex 2 Frame Warp (2026-12-19): what is missing first.
@@ -1181,6 +1183,24 @@ thread_local! {
 
 /// Beer RR's row in the Extra settings.
 const BEER: &str = more_better::BEER;
+
+/// Whether the engine leaves Beer RR off on this PC's card for its memory
+/// (2026-12-24): on a card of 10 GB or less the game's render targets share
+/// their memory (`cmac_gpu::cardmem::share_pool`), and Beer RR needs them
+/// apart. Its rows said "on" there while the game drew its own reflections.
+fn card_too_small_for_beer_rr() -> bool {
+    #[cfg(test)]
+    if let Some(small) = SMALL_CARD.get() {
+        return small;
+    }
+    launcher::pc::pc_card_is_small()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the tests say of the card's size; `None`: as it is on this PC.
+    static SMALL_CARD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
 
 /// What Beer RR's own row lacks on `c` (2026-12-22): all that Ray
 /// Reconstruction needs, and Ray Reconstruction itself on; `None` where it can
@@ -1681,6 +1701,11 @@ mod tests {
         let mut on = off.clone();
         set(rr, 1, &mut on);
         assert_eq!(beer_rr_missing(&on), None);
+        // On a card of 10 GB or less it stays off, and both rows say so.
+        SMALL_CARD.set(Some(true));
+        assert_eq!(why(row, &on).as_deref(), Some(t("launcher.beer_rr.small_card")));
+        assert_eq!(why(once, &on).as_deref(), Some(t("launcher.beer_rr.small_card")));
+        SMALL_CARD.set(Some(false));
         assert_eq!(why(row, &on).as_deref(), Some(t("launcher.beer_rr.on")));
         set(row, 1, &mut on);
         assert!(on.extra.contains("CMAC_RR_RAW=0"), "{}", on.extra);

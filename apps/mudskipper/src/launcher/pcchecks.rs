@@ -103,6 +103,8 @@ pub(super) enum Id {
     Dxr,
     Scheduling,
     GameMode,
+    /// The graphics memory Windows keeps back (2026-12-24).
+    CardMemory,
     Power,
     Game,
     Remappers,
@@ -150,12 +152,15 @@ pub(super) enum Fix {
     /// The replacement shaders written out again whole from this program's
     /// own pack (2026-12-18, vodka 0.7.7's "Restore"; no administrator).
     Shaders,
+    /// Windows told to keep less of the card's memory back ([`KEPT_BACK`];
+    /// administrator, then a restart; 2026-12-24).
+    CardMemory,
 }
 
 impl Fix {
     /// Every fix there is, for the page to number its buttons by
     /// ([`Fix::index`]). (Eight since Windows Update's page went, 2026-12-11.)
-    pub(super) const ALL: [Fix; 9] = [
+    pub(super) const ALL: [Fix; 10] = [
         Fix::PageFile,
         Fix::Scheduling,
         Fix::ShaderHeap,
@@ -165,6 +170,7 @@ impl Fix {
         Fix::Open(Page::NvidiaDrivers),
         Fix::Open(Page::AmdDrivers),
         Fix::Shaders,
+        Fix::CardMemory,
     ];
 
     /// Its place in [`Fix::ALL`].
@@ -179,6 +185,7 @@ impl Fix {
             Fix::Open(Page::NvidiaDrivers) => 6,
             Fix::Open(Page::AmdDrivers) => 7,
             Fix::Shaders => 8,
+            Fix::CardMemory => 9,
         }
     }
 
@@ -193,17 +200,18 @@ impl Fix {
             Fix::PowerPlan => "launcher.checks.fix.power",
             Fix::Open(_) => "launcher.checks.fix.driver",
             Fix::Shaders => "launcher.checks.fix.shaders",
+            Fix::CardMemory => "launcher.checks.fix.card_memory",
         })
     }
 
     /// Whether Windows asks for an administrator's rights for it.
     pub(super) fn admin(self) -> bool {
-        matches!(self, Fix::PageFile | Fix::Scheduling | Fix::ShaderHeap)
+        matches!(self, Fix::PageFile | Fix::Scheduling | Fix::ShaderHeap | Fix::CardMemory)
     }
 
     /// Whether it takes effect only after Windows is restarted.
     pub(super) fn restart(self) -> bool {
-        matches!(self, Fix::PageFile | Fix::Scheduling)
+        matches!(self, Fix::PageFile | Fix::Scheduling | Fix::CardMemory)
     }
 
     /// Whether it changes this PC (a page opened in the browser does not):
@@ -239,6 +247,7 @@ impl Fix {
             Fix::GameMode => t("launcher.checks.does.game_mode").to_owned(),
             Fix::PowerPlan => t("launcher.checks.does.power").to_owned(),
             Fix::Shaders => t("launcher.checks.does.shaders").to_owned(),
+            Fix::CardMemory => t("launcher.checks.does.card_memory").to_owned(),
             Fix::Open(_) => String::new(),
         }
     }
@@ -327,10 +336,11 @@ pub(super) fn report() -> Report {
 }
 
 /// The fixes "Fix all recommended" makes: every fix of `checks` that changes
-/// this PC, each once.
+/// this PC, each once. (Not what Windows keeps back of the card's memory: an
+/// offer, for the whole PC and not documented, so only its own button sets it.)
 pub(super) fn fixable(checks: &[Check]) -> Vec<Fix> {
     let mut out: Vec<Fix> = Vec::new();
-    for fix in checks.iter().filter(|c| c.level != Level::Good).filter_map(|c| c.fix).filter(|f| f.changes()) {
+    for fix in checks.iter().filter(|c| c.level != Level::Good).filter_map(|c| c.fix).filter(|f| f.changes() && *f != Fix::CardMemory) {
         if !out.contains(&fix) {
             out.push(fix);
         }
@@ -567,6 +577,8 @@ struct Facts {
     running: Vec<String>,
     /// `HwSchMode` in the registry (2: asked for).
     hags_setting: Option<u32>,
+    /// What Windows is told to keep back of the card's memory ([`KEPT_BACK`]).
+    kept_back: KeptBack,
     /// Cmac's `nv-profile`: `Some(Some(mb))` set, `Some(None)` the driver's
     /// 512 MB, `None` not read.
     heap: Option<Option<u32>>,
@@ -655,6 +667,7 @@ fn all(f: &Facts) -> Vec<Check> {
     let dlss_g = nvidia && f.card.as_ref().is_none_or(|(_, name, _)| super::cmac::runs_dlss_g(name));
     out.extend(scheduling(adapter.and_then(|a| a.hags), f.hags_setting, nvidia, dlss_g));
     out.push(game_mode(f.game_mode_off));
+    out.extend(f.card.as_ref().and_then(|(_, _, bytes)| card_memory(*bytes, f.kept_back)));
     out.extend(f.power.as_ref().map(power));
     out.extend(game(f.game));
     out.push(remappers(&f.running));
@@ -1121,6 +1134,56 @@ fn scheduling(live: Option<(bool, bool)>, setting: Option<u32>, nvidia: bool, dl
     Some(check(Id::Scheduling, NAME, level, t(key).to_owned(), fix))
 }
 
+/// What Windows keeps back of a card's memory, 2026-12-24. Windows' own
+/// graphics kernel takes two parts off a card's memory before it tells a
+/// program how much it may use: one against fragments, one below the cap of a
+/// process, each a share of the memory with a most in MB. Its values, in the
+/// order of [`KEPT_BACK`]: 10 % and 5 %, at most 512 and 256 MB, never under 32
+/// MB each. A card of 6 GB loses 768 MB so, as much as one of 16.
+///
+/// Found by GetJinxedSis (Jinx, `4b1b305`), who read it in `dxgmms2.sys` of
+/// Windows build 26300 and measured it on an RTX 4050 of 6 GB (5,152 MB for the
+/// game before, 5,564 after). Written here from that description, no code of
+/// it. Microsoft does not document the values, and no card was measured here:
+/// so it is offered on small cards only, by a button of its own, with Undo.
+const MEMORY_MANAGER: &str = "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\MemoryManager";
+const KEPT_BACK: [(&str, u32); 4] = [
+    ("VideoMemoryFragmentationBuffer", 4),
+    ("ProcessBudgetCapBuffer", 2),
+    ("MaxVideoMemoryFragmentationBuffer", 256),
+    ("MaxProcessBudgetCapBuffer", 128),
+];
+/// The values of [`KEPT_BACK`] as they are set; `None`: Windows' own.
+type KeptBack = [Option<u32>; 4];
+/// Cards of up to this much memory are offered it.
+const SMALL_CARD: u64 = 10 * GB + GB / 2;
+
+/// The MB Windows keeps back of a card of `mb` with these values set.
+fn kept_back_mb(mb: u64, [fragments, cap, most_fragments, most_cap]: KeptBack) -> u64 {
+    let part = |share: Option<u32>, own: u32, most: Option<u32>, own_most: u32| {
+        (mb * u64::from(share.unwrap_or(own).min(50)) / 100).min(u64::from(most.unwrap_or(own_most).max(32)))
+    };
+    part(fragments, 10, most_fragments, 512) + part(cap, 5, most_cap, 256)
+}
+
+/// The graphics memory Windows keeps back, on a small card: an offer, never a
+/// fault, and good once less is asked for.
+fn card_memory(bytes: u64, set: KeptBack) -> Option<Check> {
+    const NAME: &str = "launcher.checks.name.card_memory";
+    // (Under 2 GB it is a chip that uses the PC's memory.)
+    if !(2 * GB..=SMALL_CARD).contains(&bytes) {
+        return None;
+    }
+    let mb = bytes >> 20;
+    let (now, less) = (kept_back_mb(mb, set), kept_back_mb(mb, KEPT_BACK.map(|(_, value)| Some(value))));
+    Some(if now <= less {
+        check(Id::CardMemory, NAME, Level::Good, tf("launcher.checks.card_memory.on", &[&now]), None)
+    } else {
+        let found = tf("launcher.checks.card_memory.offer", &[&now, &((bytes + GB / 2) / GB), &(now - less)]);
+        check(Id::CardMemory, NAME, Level::Info, found, Some(Fix::CardMemory))
+    })
+}
+
 /// The chosen game's folder (vodka's game files check, with no file named:
 /// `super::whole`).
 fn game(whole: Option<bool>) -> Option<Check> {
@@ -1267,6 +1330,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         cache_drive,
         running: running(),
         hags_setting: reg_dword(HKEY_LOCAL_MACHINE, GRAPHICS_DRIVERS, "HwSchMode"),
+        kept_back: kept_back_now(),
         heap: (nvidia && cmac).then(|| programs.first().and_then(|exe| super::cmac::heap_now(exe))).flatten(),
         nv_cache: nvidia_setting.map(|(cache, _)| cache),
         nv_dxr: nvidia_setting.and_then(|(_, dxr)| dxr),
@@ -1286,6 +1350,11 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         shaders: shader_audit(),
         adapters,
     }
+}
+
+/// [`Facts::kept_back`] read now.
+fn kept_back_now() -> KeptBack {
+    KEPT_BACK.map(|(name, _)| reg_dword(HKEY_LOCAL_MACHINE, MEMORY_MANAGER, name))
 }
 
 /// [`Facts::shaders`] read now (2026-12-18).
@@ -1787,6 +1856,25 @@ const RUN_PAGE_FAILED: u32 = 2;
 const RUN_PAGE_ROLLBACK_FAILED: u32 = 4;
 const RUN_SCHEDULING_FAILED: u32 = 8;
 const RUN_HEAP_FAILED: u32 = 16;
+const RUN_CARD_MEMORY_FAILED: u32 = 32;
+
+/// The part of an administrator's run that sets [`KEPT_BACK`]'s values, each
+/// taken out again where it is `None`. (The key is made only where it is not
+/// there: made again, it would lose what else is in it.)
+fn kept_back_script(set: KeptBack) -> Option<String> {
+    let key = ps_quoted(&format!("HKLM:\\{MEMORY_MANAGER}"))?;
+    let values: String = KEPT_BACK
+        .iter()
+        .zip(set)
+        .map(|((name, _), value)| match value {
+            Some(v) => format!(";New-ItemProperty -LiteralPath {key} -Name {name} -PropertyType DWord -Value {v} -Force|Out-Null"),
+            None => format!(";Remove-ItemProperty -LiteralPath {key} -Name {name} -ErrorAction SilentlyContinue"),
+        })
+        .collect();
+    Some(format!(
+        "try{{if(-not(Test-Path -LiteralPath {key})){{New-Item -Path {key}|Out-Null}}{values}}}catch{{$r=$r -bor {RUN_CARD_MEMORY_FAILED}}}"
+    ))
+}
 
 /// The page file's part of the run (2026-12-17; `$k` the key, `$want` the
 /// entries asked for). The setting before is read first and nothing is
@@ -1823,7 +1911,7 @@ const PAGE_SCRIPT: &str = concat!(
 /// the `reg.exe add` before), cmac's shader heap (`heap`: its program and
 /// MB). `None` where there is nothing to run, or where a text could not be
 /// passed whole (then nothing runs at all).
-fn elevated_script(page: Option<&PagePlan>, scheduling: bool, heap: Option<(&Path, u32)>) -> Option<String> {
+fn elevated_script(page: Option<&PagePlan>, scheduling: bool, heap: Option<(&Path, u32)>, card_memory: bool) -> Option<String> {
     let mut parts = vec!["$ErrorActionPreference='Stop'".to_owned(), "$r=0".to_owned()];
     if let Some(plan) = page {
         let wanted = plan.wanted.iter().map(|e| ps_quoted(e)).collect::<Option<Vec<_>>>()?;
@@ -1836,6 +1924,9 @@ fn elevated_script(page: Option<&PagePlan>, scheduling: bool, heap: Option<(&Pat
         parts.push(format!(
             "try{{New-ItemProperty -LiteralPath {key} -Name HwSchMode -PropertyType DWord -Value 2 -Force|Out-Null}}catch{{$r=$r -bor {RUN_SCHEDULING_FAILED}}}"
         ));
+    }
+    if card_memory {
+        parts.push(kept_back_script(KEPT_BACK.map(|(_, value)| Some(value)))?);
     }
     if let Some((exe, mb)) = heap {
         let exe = ps_quoted(&exe.to_string_lossy())?;
@@ -1861,6 +1952,7 @@ fn run_failures(code: u32) -> Vec<&'static str> {
         (RUN_PAGE_ROLLBACK_FAILED, "page file not put back"),
         (RUN_SCHEDULING_FAILED, "GPU scheduling"),
         (RUN_HEAP_FAILED, "shader heap"),
+        (RUN_CARD_MEMORY_FAILED, "graphics memory kept back"),
     ];
     let known = parts.iter().fold(0, |all, (bit, _)| all | bit);
     let mut out: Vec<&'static str> = parts.iter().filter(|(bit, _)| code & bit != 0).map(|&(_, name)| name).collect();
@@ -1999,7 +2091,7 @@ fn make(fixes: &[Fix], _c: &Choices, window: HWND) -> (Option<String>, Option<Pa
         tracing::warn!("page file fix: its setting was not read, or cannot be rewritten whole; left as it is");
     }
     let heap = fixes.contains(&Fix::ShaderHeap).then(cmac_program).flatten();
-    let script = elevated_script(planned.as_ref(), fixes.contains(&Fix::Scheduling), heap.as_deref().map(|exe| (exe, heap_wanted())));
+    let script = elevated_script(planned.as_ref(), fixes.contains(&Fix::Scheduling), heap.as_deref().map(|exe| (exe, heap_wanted())), fixes.contains(&Fix::CardMemory));
     let powershell = system.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let ran = match &script {
         None => Ok(0),
@@ -2088,6 +2180,7 @@ fn remember(fixes: &[Fix]) {
                 }
             }
             Fix::Scheduling => keep_first(&mut kept, "hags".into(), dword(reg_dword(HKEY_LOCAL_MACHINE, GRAPHICS_DRIVERS, "HwSchMode"))),
+            Fix::CardMemory => keep_first(&mut kept, "card_memory".into(), kept_back_now().map(dword).join("|")),
             Fix::ShaderHeap | Fix::Shaders | Fix::Open(_) => {}
         }
     }
@@ -2110,6 +2203,7 @@ fn undo_lines(kept: &[(String, String)]) -> Vec<String> {
             Some(match k.as_str() {
                 "page_file" => tf("launcher.checks.undo.page_file", &[&v.replace('|', ", ")]),
                 "hags" => t("launcher.checks.undo.hags").to_owned(),
+                "card_memory" => t("launcher.checks.undo.card_memory").to_owned(),
                 "game_mode" => t("launcher.checks.undo.game_mode").to_owned(),
                 "power" => t("launcher.checks.undo.power").to_owned(),
                 k if k.starts_with("gpu:") => tf("launcher.checks.undo.gpu", &[&Path::new(&k[4..]).file_name()?.to_string_lossy()]),
@@ -2121,8 +2215,9 @@ fn undo_lines(kept: &[(String, String)]) -> Vec<String> {
 
 /// The administrator's run of Undo: the page file put back as `plan` asks
 /// (Windows' own sizing kept where it asks for it), and GPU scheduling set
-/// back (`Some(None)`: its value taken out, as before the fix).
-fn undo_script(plan: Option<&PagePlan>, hags: Option<Option<u32>>) -> Option<String> {
+/// back (`Some(None)`: its value taken out, as before the fix), and so what
+/// Windows keeps back of the card's memory.
+fn undo_script(plan: Option<&PagePlan>, hags: Option<Option<u32>>, card_memory: Option<KeptBack>) -> Option<String> {
     let mut parts = vec!["$ErrorActionPreference='Stop'".to_owned(), "$r=0".to_owned()];
     if let Some(plan) = plan {
         let wanted = plan.wanted.iter().map(|e| ps_quoted(e)).collect::<Option<Vec<_>>>()?;
@@ -2140,6 +2235,9 @@ fn undo_script(plan: Option<&PagePlan>, hags: Option<Option<u32>>) -> Option<Str
             None => format!("Remove-ItemProperty -LiteralPath {key} -Name HwSchMode -ErrorAction SilentlyContinue"),
         };
         parts.push(format!("try{{{set}}}catch{{$r=$r -bor {RUN_SCHEDULING_FAILED}}}"));
+    }
+    if let Some(set) = card_memory {
+        parts.push(kept_back_script(set)?);
     }
     if parts.len() == 2 {
         return None;
@@ -2167,6 +2265,7 @@ pub(super) fn undo(window: HWND, c: &Choices) -> bool {
         let parse = |v: &str| v.parse::<u32>().ok();
         let mut plan = None;
         let mut hags = None;
+        let mut card_memory = None;
         for (k, v) in &kept {
             let done = match k.as_str() {
                 k if k.starts_with("gpu:") => {
@@ -2192,6 +2291,11 @@ pub(super) fn undo(window: HWND, c: &Choices) -> bool {
                     hags = Some(parse(v));
                     continue;
                 }
+                "card_memory" => {
+                    let mut values = v.split('|').map(parse);
+                    card_memory = Some(std::array::from_fn(|_| values.next().flatten()));
+                    continue;
+                }
                 _ => continue,
             };
             if done.is_err() {
@@ -2199,7 +2303,7 @@ pub(super) fn undo(window: HWND, c: &Choices) -> bool {
             }
         }
         let mut why = None;
-        if let Some(script) = undo_script(plan.as_ref(), hags) {
+        if let Some(script) = undo_script(plan.as_ref(), hags, card_memory) {
             let powershell = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
             let ran = super::cmac::elevated(&powershell, &format!("-NoLogo -NoProfile -NonInteractive -Command \"{script}\""), target as HWND);
             let code = match ran {
@@ -2215,11 +2319,14 @@ pub(super) fn undo(window: HWND, c: &Choices) -> bool {
             if code == u32::MAX || code & (1 | RUN_SCHEDULING_FAILED) != 0 {
                 left.extend(kept.iter().filter(|(k, _)| k == "hags").cloned());
             }
+            if code == u32::MAX || code & (1 | RUN_CARD_MEMORY_FAILED) != 0 {
+                left.extend(kept.iter().filter(|(k, _)| k == "card_memory").cloned());
+            }
         }
         if let Some(file) = &file {
             let _ = if left.is_empty() { std::fs::remove_file(file) } else { std::fs::write(file, left.iter().map(|(k, v)| format!("{k}\t{v}\r\n")).collect::<String>()) };
         }
-        let restart = kept.iter().any(|(k, _)| (k == "page_file" || k == "hags") && !left.iter().any(|(l, _)| l == k));
+        let restart = kept.iter().any(|(k, _)| ["page_file", "hags", "card_memory"].contains(&k.as_str()) && !left.iter().any(|(l, _)| l == k));
         let mut told = said(kept.len(), left.len(), restart, why);
         if left.is_empty() {
             told.text = if restart { t("launcher.checks.undo.done_restart") } else { t("launcher.checks.undo.done") }.to_owned();
@@ -2313,6 +2420,7 @@ mod samples {
             cache_drive: Some('C'),
             running: vec!["explorer.exe".into()],
             hags_setting: None,
+            kept_back: [None; 4],
             heap: Some(Some(2048)),
             nv_cache: Some(NvCache::Mb(102_400)),
             nv_dxr: None,
@@ -2347,6 +2455,8 @@ mod samples {
     /// overlays check, 2026-12-11.)
     fn nvidia_pc_to_fix() -> Facts {
         let mut f = nvidia_pc();
+        // (2026-12-24: 8 GB, as the RTX 4070 of a laptop: offered what Windows keeps back.)
+        f.card = Some((NVIDIA, "NVIDIA GeForce RTX 4070".into(), 8 * GB));
         f.adapters[1] = Adapter { driver: version(31, 0, 15, 6636), hags: Some((true, false)), ..f.adapters[1].clone() };
         Facts {
             ram: Some(16 * GB),
@@ -2369,6 +2479,7 @@ mod samples {
             paging: Some("C:\\pagefile.sys 40960 40960".into()),
             heap: Some(Some(2048)),
             hags_setting: Some(2),
+            kept_back: [None; 4],
             shaders: Some(Some((1460, 0, 0, 0))),
             ..nvidia_pc_to_fix()
         }
@@ -2685,7 +2796,7 @@ mod tests {
         // one PowerShell run with the heap too since 2026-12-17, `reg_adds`
         // taken out).
         let plan = page_plan("?:\\pagefile.sys\0\0", 'C', 32768).unwrap();
-        let run = elevated_script(Some(&plan), true, Some((Path::new("C:\\cmac\\cmac.exe"), 2048))).unwrap();
+        let run = elevated_script(Some(&plan), true, Some((Path::new("C:\\cmac\\cmac.exe"), 2048)), false).unwrap();
         assert!(run.contains("PagingFiles") && run.contains("@('C:\\pagefile.sys 32768 32768')") && run.contains("HwSchMode"), "{run}");
         assert!(run.contains("'C:\\cmac\\cmac.exe' 'nv-profile' '--mb' '2048'") && run.ends_with("exit $r"), "{run}");
         assert!(matches!(paging("C:\\pagefile.sys 32768 32768"), Paging::Custom(first, _) if first >= PAGE_FLOOR_MB), "what it writes is good");
@@ -2720,12 +2831,12 @@ mod tests {
     /// quoted for PowerShell and it carries no `"` (the command line's).
     #[test]
     fn the_administrators_run_reads_back_and_puts_back() {
-        assert_eq!(elevated_script(None, false, None), None, "nothing to run: no prompt");
+        assert_eq!(elevated_script(None, false, None, false), None, "nothing to run: no prompt");
         let plan = page_plan("?:\\pagefile.sys\0D:\\pagefile.sys 0 0\0", 'C', 32768).unwrap();
-        let page_only = elevated_script(Some(&plan), false, None).unwrap();
+        let page_only = elevated_script(Some(&plan), false, None, false).unwrap();
         assert!(page_only.contains("$want=[string[]]@('C:\\pagefile.sys 32768 32768','D:\\pagefile.sys 0 0')"), "{page_only}");
         assert!(!page_only.contains("HwSchMode") && !page_only.contains("nv-profile"));
-        let run = elevated_script(Some(&plan), true, Some((Path::new("C:\\it's\\cmac.exe"), 1024))).unwrap();
+        let run = elevated_script(Some(&plan), true, Some((Path::new("C:\\it's\\cmac.exe"), 1024)), false).unwrap();
         assert!(!run.contains('"') && run.starts_with("$ErrorActionPreference='Stop';$r=0;") && run.ends_with(";exit $r"), "{run}");
         assert!(run.contains("$k='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management'"), "{run}");
         assert!(run.contains("'C:\\it''s\\cmac.exe'"), "{run}");
@@ -2740,7 +2851,7 @@ mod tests {
         }
         assert_eq!(run.matches('\'').count() % 2, 0, "{run}");
         // A text that could not be passed whole: nothing runs at all.
-        assert_eq!(elevated_script(Some(&plan), true, Some((Path::new("C:\\a\"b\\cmac.exe"), 1024))), None);
+        assert_eq!(elevated_script(Some(&plan), true, Some((Path::new("C:\\a\"b\\cmac.exe"), 1024)), false), None);
         assert_eq!(ps_quoted("it\u{2019}s"), Some("'it\u{2019}\u{2019}s'".to_owned()));
         assert_eq!(ps_quoted("a\nb"), None);
         assert_eq!(run_failures(0), Vec::<&str>::new());
@@ -2801,11 +2912,49 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().all(|l| !l.contains("launcher.")) && lines[2].contains("cmac.exe"), "{lines:?}");
         let plan = PagePlan { before: vec!["C:\\pagefile.sys 40960 40960".into()], wanted: vec!["?:\\pagefile.sys".into()] };
-        let script = undo_script(Some(&plan), Some(None)).unwrap();
+        let script = undo_script(Some(&plan), Some(None), None).unwrap();
         assert!(script.contains("$keep=$true") && script.contains("Remove-ItemProperty") && script.ends_with("exit $r"), "{script}");
-        assert!(undo_script(None, None).is_none());
+        assert!(undo_script(None, None, None).is_none());
         let fixed = PagePlan { before: vec![], wanted: vec!["C:\\pagefile.sys 1 1".into()] };
-        assert!(!undo_script(Some(&fixed), Some(Some(1))).unwrap().contains("$keep=$true"));
+        assert!(!undo_script(Some(&fixed), Some(Some(1)), None).unwrap().contains("$keep=$true"));
+    }
+
+    /// 2026-12-24. What Windows keeps back, by the rule and the figures its
+    /// finder published, and who is offered less of it.
+    #[test]
+    fn a_small_card_is_offered_the_memory_windows_keeps_back() {
+        const OWN: KeptBack = [None; 4];
+        let less = KEPT_BACK.map(|(_, value)| Some(value));
+        // (RTX 4050 of 6 GB, RTX 3050 of 4, and a card of 16.)
+        for (mb, own, set) in [(5_920, 768, 354), (3_962, 594, 237), (16_048, 768, 384)] {
+            assert_eq!((kept_back_mb(mb, OWN), kept_back_mb(mb, less)), (own, set), "{mb}");
+        }
+        assert_eq!(kept_back_mb(8_192, [Some(0), Some(99), None, Some(1)]), 32, "never more than half, and Windows' own least");
+        let offer = card_memory(8 * GB, OWN).unwrap();
+        assert_eq!((offer.level, offer.fix), (Level::Info, Some(Fix::CardMemory)));
+        assert!(offer.found.contains("768") && offer.found.contains("384") && offer.found.contains('8'), "{}", offer.found);
+        let on = card_memory(8 * GB, less).unwrap();
+        assert_eq!((on.level, on.fix), (Level::Good, None));
+        assert!(card_memory(16 * GB, OWN).is_none() && card_memory(GB / 2, OWN).is_none(), "no need, and no memory of its own");
+        // An offer: "Fix all" leaves it, its own button asks first and it can be undone.
+        assert!(fixable(&[offer]).is_empty());
+        let asked = question(&[Fix::CardMemory]).unwrap();
+        assert!(asked.lines.len() == 1 && asked.notes.len() == 3, "{asked:?}");
+    }
+
+    #[test]
+    fn the_memory_kept_back_is_set_and_put_back_value_by_value() {
+        let run = elevated_script(None, false, None, true).unwrap();
+        assert!(!run.contains('"') && run.contains("MemoryManager") && run.ends_with("exit $r"), "{run}");
+        for (name, value) in KEPT_BACK {
+            assert!(run.contains(&format!("-Name {name} -PropertyType DWord -Value {value} -Force")), "{name}: {run}");
+        }
+        // Its key made again would lose what else is in it.
+        assert!(run.contains("if(-not(Test-Path") && !run.contains("New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\MemoryManager' -Force"), "{run}");
+        let back = undo_script(None, None, Some([None, Some(7), None, None])).unwrap();
+        assert_eq!((back.matches("Remove-ItemProperty").count(), back.matches("-Value 7 ").count()), (3, 1), "{back}");
+        assert_eq!(run_failures(RUN_CARD_MEMORY_FAILED), ["graphics memory kept back"]);
+        assert_eq!(undo_lines(&[("card_memory".into(), "-|-|-|-".into())]).len(), 1);
     }
 
     /// The checks vodka 0.7.7's System page has (2026-12-18): the card, the
@@ -2852,7 +3001,7 @@ mod tests {
     fn every_text_is_in_the_catalog() {
         let mut shown: Vec<String> = [nvidia_pc(), amd_pc()].iter().flat_map(all).flat_map(|c| [c.name, c.found]).collect();
         shown.extend([Level::Good, Level::Info, Level::Recommended, Level::Problem].map(|l| l.word().to_owned()));
-        let fixes = [Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap, Fix::GpuChoice, Fix::GameMode, Fix::PowerPlan, Fix::Shaders];
+        let fixes = [Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap, Fix::GpuChoice, Fix::GameMode, Fix::PowerPlan, Fix::Shaders, Fix::CardMemory];
         // (Windows Update's page went with the Windows check, 2026-12-11.)
         for fix in fixes.into_iter().chain([Fix::Open(Page::AmdDrivers)]) {
             shown.push(fix.label().to_owned());

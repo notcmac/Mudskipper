@@ -1072,17 +1072,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // (2026-12-06; cmac's `menu_choices` takes `ray_tracing = 0` as
     // `CMAC_RT=off` at its start), so the F1 menu's row can change it in the
     // game; with no title folder yet it is `CMAC_RT` for the run, as before.
-    let rt_off_why = if small_card_mb().is_some() {
-        "Ray tracing Off (a card under 10.5 GB: it does not fit beside the textures)"
-    } else {
-        "Ray tracing Off chosen"
-    };
     menu.push(ForMenu {
         key: "ray_tracing",
         value: if c.ray_tracing { "1" } else { "0" }.to_owned(),
         switch: "CMAC_RT",
         switch_value: if c.ray_tracing { "hardware" } else { "off" }.to_owned(),
-        why: if c.ray_tracing { "the Ray tracing level chosen" } else { rt_off_why },
+        why: if c.ray_tracing { "the Ray tracing level chosen" } else { "Ray tracing Off chosen" },
         file: MenuFile::Menu,
     });
     if c.ray_tracing {
@@ -1200,6 +1195,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
         let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, bytes)| (name.as_str(), *bytes));
         let memory_trials = keeps_memory_trials(card);
+        // 2026-12-24. The shaders this card was measured to run faster (`mudskipper tune`), beside
+        // the translator they were compared with. A list typed in Extra wins.
+        if trial.contains(&(TRANSLATOR, "vodka077")) && let Some(list) = super::benchmark::tune::saved(&own) {
+            set(super::benchmark::tune::ONLY, list.to_string_lossy().into_owned(), "the shaders tuned for this card");
+        }
         for (name, value) in trial {
             // 2026-12-19: vodka 0.8.1's memory layout on every card but a large RTX 50
             // ([`OWN_MEMORY_TRIALS`]).
@@ -1463,12 +1463,6 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
             ("rt_dynamic_shadows", "on"),
         ],
     }
-}
-
-/// The card the game runs on in MB when it has under 10.5 GB (10,752 MB,
-/// the launcher's line for a small card), else `None`.
-fn small_card_mb() -> Option<u64> {
-    crate::launcher::pc::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
 }
 
 // (`stream_budget`, the title's streamed memory lowered on the command line

@@ -692,7 +692,7 @@ mod tests {
     /// not called): the box is asked what it would give.
     #[test]
     fn the_lower_end_cards_advice_is_in_the_box_it_is_kept_from() {
-        // A 6 GB RTX card: Series S, textures two steps down, the game's own stream budget.
+        // A 6 GB RTX card: Series S, textures a step down, the game's own stream budget.
         let (card, memory) = ("NVIDIA GeForce RTX 2060", Some(6u64 << 30));
         let before = Choices {
             maker: Maker::NvidiaRtx,
@@ -708,7 +708,7 @@ mod tests {
 
         let mut wanted = before.clone();
         let advised = recommend::apply(&mut wanted, &recommend::advice(&before, card, memory, None));
-        assert!(wanted.extra.contains("CMAC_TEXTURE_DETAIL=2") && !wanted.extra.contains("stream_budget"), "the advice itself: {}", wanted.extra);
+        assert!(wanted.extra.contains("CMAC_TEXTURE_DETAIL=1") && !wanted.extra.contains("stream_budget"), "the advice itself: {}", wanted.extra);
 
         let changed = show_low(boxes.0, &before, card, memory);
         assert_eq!(changed, advised);
@@ -716,7 +716,7 @@ mod tests {
         // What `saved` reads back and keeps.
         let kept = text(boxes.0, EXTRA);
         assert_eq!(kept, wanted.extra);
-        assert!(kept.contains("CMAC_TEXTURE_DETAIL=2"), "the texture detail is lost: {kept}");
+        assert!(kept.contains("CMAC_TEXTURE_DETAIL=1"), "the texture detail is lost: {kept}");
         assert!(!kept.contains("start.stream_budget"), "the old stream budget stays: {kept}");
         assert!(kept.contains("MUD_X=1"), "what the player typed is gone: {kept}");
         // The game's place and the target rate are as they were.

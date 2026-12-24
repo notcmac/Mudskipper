@@ -111,7 +111,8 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         // card gives a game, the 85% aim and what fits (`memory::advice`).
         // Cmac's levels are checked against the plan; an AMD card is told
         // as before, ray tracing being on or off there.
-        let plan = super::memory::plan(c, memory >> 20, 0);
+        // (With the output and graphics fixed above since 2026-12-24: rays that fit then stay.)
+        let plan = super::memory::plan(&fixed, memory >> 20, 0);
         if c.ray_tracing && plan.rt_fits == 0 {
             found.push(Finding {
                 key: "ray_tracing",
@@ -653,11 +654,14 @@ mod tests {
         assert_eq!(keys(&found), "output");
         assert!(found[0].issue.contains("4K") && found[0].issue.contains("8 GB"), "{}", found[0].issue);
         assert_eq!(fixed.output, OUTPUT_1080P);
-        // High graphics and ray tracing too.
+        // High graphics too; ray tracing fits at 1080p since 2026-12-24, not at 4K.
         let c = Choices { output: 1, graphics: HIGH, ray_tracing: true, ..Choices::default() };
         let (found, fixed) = before_play(&c, RTX_4060);
-        assert_eq!(keys(&found), "graphics,ray_tracing");
-        assert_eq!((fixed.graphics, fixed.ray_tracing), (LOW, false));
+        assert_eq!(keys(&found), "graphics");
+        assert_eq!((fixed.graphics, fixed.ray_tracing), (LOW, true));
+        let c = Choices { output: 3, series_s: true, ray_tracing: true, ..Choices::default() };
+        let (found, fixed) = before_play(&c, RTX_4060);
+        assert_eq!((keys(&found).as_str(), fixed.ray_tracing), ("ray_tracing", false));
         // Fine at 1080p, and on a Series S (its own lower size).
         assert!(before_play(&Choices { output: 1, ray_tracing: false, ..Choices::default() }, RTX_4060).0.is_empty());
         assert!(before_play(&Choices { output: 3, series_s: true, ray_tracing: false, ..Choices::default() }, RTX_4060).0.is_empty());
