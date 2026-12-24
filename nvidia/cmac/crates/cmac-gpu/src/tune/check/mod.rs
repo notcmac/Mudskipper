@@ -16,8 +16,13 @@
 //! NVIDIA only with `CMAC_TUNE` or `CMAC_NVIDIA_NEW_WORK` there). [`arm`] refuses unless
 //! `crate::tune::on()`.
 //!
+//! - [`draws`]: the draw form (the plan's §5b, B3g): its own gate and rotation, armed only in
+//!   "Tune my PC", its refusals; its checks share this module's session, tallies and events
+//!   (867 with the draw bit, 878's draw lanes).
+//!
 //! Cache: NONE. Not in the translator; it moves no key on either card maker.
 
+pub(crate) mod draws;
 pub(crate) mod record;
 pub(crate) mod sites;
 
@@ -298,6 +303,9 @@ pub(crate) struct Tally {
     pub(crate) runs_before: u32,
     /// The first difference's place (packed).
     pub(crate) first: Option<u64>,
+    /// A pixel program's checks (draws), and whether one was of an indirect draw (event 867).
+    pub(crate) draw: bool,
+    pub(crate) indirect: bool,
 }
 
 impl Tally {
@@ -520,6 +528,9 @@ pub(crate) struct Pending {
     pub(crate) variant: u64,
     pub(crate) twin: bool,
     pub(crate) lds_atomics: bool,
+    /// A draw's check ([`draws`]), and of an indirect draw.
+    pub(crate) draw: bool,
+    pub(crate) indirect: bool,
     /// Where its outputs lie, for the first difference's place; which are buffers.
     pub(crate) plan: record::Plan,
     pub(crate) buffers: u8,
@@ -565,6 +576,7 @@ pub(crate) fn refused(why: Unchecked) {
 pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
     let mut changed = Vec::new();
     let mut ended = false;
+    let mut ended_draw = false;
     let done: Vec<(Pending, Outcome)> = {
         let s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -606,7 +618,11 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
     let mut tallies = TALLIES.lock().unwrap_or_else(|e| e.into_inner());
     let tallies = tallies.get_or_insert_with(HashMap::new);
     for (p, outcome) in done {
-        ended = true;
+        if p.draw {
+            ended_draw = true;
+        } else {
+            ended = true;
+        }
         if outcome == Outcome::Lost {
             LOST.fetch_add(1, Relaxed);
         }
@@ -614,6 +630,8 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
         let t = tallies.entry(key).or_insert_with(|| if p.twin { Tally::twin(p.lds_atomics) } else { Tally::variant(0) });
         // (A twin tally [`carry`] made does not know the atomics yet.)
         t.lds_atomics |= p.twin && p.lds_atomics;
+        t.draw |= p.draw;
+        t.indirect |= p.indirect;
         let before = t.standing();
         t.record(outcome, scene);
         let now = t.standing();
@@ -624,11 +642,14 @@ pub(crate) fn poll(frame: u64, scene: u32) -> Vec<(u64, u64, Standing)> {
             check_event(key.0, t, nvidia, covered, seen);
         }
         if matches!(now, Standing::Different | Standing::Unchecked(_)) {
-            disarm();
+            if p.draw { draws::disarm() } else { disarm() }
         }
     }
     if ended {
         ROTATION.lock().unwrap_or_else(|e| e.into_inner()).ended();
+    }
+    if ended_draw {
+        draws::ended();
     }
     minute(frame);
     changed
@@ -689,6 +710,8 @@ pub(crate) fn check_event(program: u64, t: &Tally, nvidia: bool, covered: u32, s
         verdict: t.verdict_code(),
         unchecked,
         nvidia,
+        draw: t.draw,
+        indirect: t.indirect,
         program,
         matched: u64::from(t.matched),
         differed: u64::from(t.differed),
@@ -714,7 +737,8 @@ pub(crate) fn check_event(program: u64, t: &Tally, nvidia: bool, covered: u32, s
     }
     let (aux, p) = e.event();
     let note = format!(
-        "{}{}; first difference {}",
+        "{}{}{}; first difference {}",
+        if t.draw { if t.indirect { "draws (indirect); " } else { "draws; " } } else { "" },
         if t.twin { "twin; " } else { "" },
         match t.standing() {
             Standing::Unchecked(u) => u.words(),
@@ -766,6 +790,7 @@ fn minute(_frame: u64) {
 /// The counts for event 878.
 pub(crate) fn cost() -> TuningCheckCost {
     let r = |u: Unchecked| REFUSED[usize::from(u.code())].load(Relaxed);
+    let d = draws::refusals();
     TuningCheckCost {
         checks: CHECKS.load(Relaxed),
         copies: COPIES.load(Relaxed),
@@ -775,12 +800,20 @@ pub(crate) fn cost() -> TuningCheckCost {
         refused_arena: r(Unchecked::Arena),
         mib_copied: BYTES.load(Relaxed) >> 20,
         lost: LOST.load(Relaxed),
+        draw_msaa: d[draws::Refusal::Msaa as usize],
+        draw_depth_write: d[draws::Refusal::DepthWrite as usize],
+        draw_open_query: d[draws::Refusal::OpenQuery as usize],
+        draw_twin_state: d[draws::Refusal::TwinState as usize],
+        draw_expanded_rects: d[draws::Refusal::ExpandedRects as usize],
+        draw_args_written: d[draws::Refusal::ArgsWritten as usize],
+        draw_other: d[draws::Refusal::Other as usize],
+        draw_checks: draws::checks(),
     }
 }
 
 /// Event 878 with the run's counts so far; the other refusals in its note.
 pub(crate) fn cost_event() {
-    if !bb::running() || CHECKS.load(Relaxed) == 0 && REFUSED.iter().all(|r| r.load(Relaxed) == 0) {
+    if !bb::running() || CHECKS.load(Relaxed) == 0 && REFUSED.iter().all(|r| r.load(Relaxed) == 0) && draws::refusals().iter().all(|&n| n == 0) {
         return;
     }
     let (aux, p) = cost().event();

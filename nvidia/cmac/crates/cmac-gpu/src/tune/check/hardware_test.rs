@@ -369,3 +369,303 @@ fn the_seq_tells_a_stale_slot() {
     assert!(record::results(&rig.ring, 5 + record::RING_CHECKS, 7, plan.outs).is_none());
     assert!(record::results(&rig.ring, 5 + record::RING_CHECKS, 6, plan.outs).is_some());
 }
+
+// ---- B3g: the draw form (the learning plan's §5b, design-px §12; 2026-12-23) ----
+//
+// A full-screen triangle over two 32×32 `R32_FLOAT` render targets (MRT) and a pixel-stage
+// `RWByteAddressBuffer` (a root UAV), drawn directly or through `ExecuteIndirect`, each draw call
+// issued by `draws::DrawCall` as the game's are. The targets start in the render-target layout.
+
+use super::draws::DrawCall;
+
+/// The pixel programs' common part: `R0` and `R1` the targets, `U` the pixel UAV at texel
+/// index `i` (0..1024).
+fn pixel_program(body: &str) -> String {
+    format!(
+        "RWByteAddressBuffer U : register(u2);
+struct Out {{ float r0 : SV_Target0; float r1 : SV_Target1; }};
+float4 vs(uint v : SV_VertexID) : SV_Position {{
+    float2 t = float2((v << 1) & 2, v & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}}
+Out ps(float4 at : SV_Position) {{
+    uint2 p = uint2(at.xy);
+    uint i = p.y * 32 + p.x;
+    Out o;
+    {body}
+    return o;
+}}"
+    )
+}
+
+const PX_ORIGINAL: &str = "o.r0 = 1.0 + i; o.r1 = 0.5 * i; U.Store(4 * i, i ^ 0x5a5a5a5au);";
+/// The same values another way.
+const PX_EXACT: &str = "o.r0 = (float)(i + 1); o.r1 = (float)i * 0.5; U.Store(4 * i, (i | 0x5a5a5a5au) - (i & 0x5a5a5a5au));";
+/// One bit off in the second target only, at texel (7, 3).
+const PX_SECOND_TARGET: &str =
+    "o.r0 = 1.0 + i; o.r1 = asfloat(asuint(0.5 * i) ^ (i == 3 * 32 + 7 ? 1u : 0u)); U.Store(4 * i, i ^ 0x5a5a5a5au);";
+/// One bit off in the pixel UAV only, at word 100.
+const PX_UAV: &str = "o.r0 = 1.0 + i; o.r1 = 0.5 * i; U.Store(4 * i, (i ^ 0x5a5a5a5au) ^ (i == 100 ? 1u : 0u));";
+
+const PX_SIDE: u32 = 32;
+
+struct DrawRig {
+    stand: Stand,
+    root: ID3D12RootSignature,
+    targets: [ID3D12Resource; 2],
+    rtvs: ID3D12DescriptorHeap,
+    uav: ID3D12Resource,
+    args: ID3D12Resource,
+    signature: ID3D12CommandSignature,
+    arena: Arena,
+    ring: Ring,
+    compare: ComparePass,
+}
+
+fn draw_rig() -> Option<DrawRig> {
+    let stand = stand()?;
+    let d = &stand.device;
+    let root = crate::host::root_signature_from_params(d, &[crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 2)]).unwrap();
+    // SAFETY: an initialized description.
+    let rtvs: ID3D12DescriptorHeap = unsafe {
+        d.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 2, ..Default::default() })
+    }
+    .unwrap();
+    let target = || {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(PX_SIDE),
+            Height: PX_SIDE,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: initialized descriptions; the out pointer lives through the call.
+        unsafe { d.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, None, &mut made).unwrap() };
+        made.unwrap()
+    };
+    let targets = [target(), target()];
+    // SAFETY: live targets and the heap's two slots.
+    unsafe {
+        let step = d.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+        let start = rtvs.GetCPUDescriptorHandleForHeapStart();
+        for (k, t) in targets.iter().enumerate() {
+            d.CreateRenderTargetView(t, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start.ptr + k * step });
+        }
+    }
+    let uav = record::buffer(d, u64::from(PX_SIDE * PX_SIDE) * 4, D3D12_HEAP_TYPE_DEFAULT, true).unwrap();
+    // The indirect draw's arguments: three vertices, one instance.
+    let args = record::buffer(d, 16, D3D12_HEAP_TYPE_UPLOAD, false).unwrap();
+    let mut mapped = std::ptr::null_mut();
+    // SAFETY: an upload buffer of 16 bytes.
+    unsafe {
+        args.Map(0, None, Some(&mut mapped)).unwrap();
+        mapped.cast::<[u32; 4]>().write([3, 1, 0, 0]);
+        args.Unmap(0, None);
+    }
+    let arg = D3D12_INDIRECT_ARGUMENT_DESC { Type: D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, ..Default::default() };
+    let mut signature: Option<ID3D12CommandSignature> = None;
+    // SAFETY: an initialized description (no root arguments: no root signature needed).
+    unsafe {
+        d.CreateCommandSignature(
+            &D3D12_COMMAND_SIGNATURE_DESC { ByteStride: 16, NumArgumentDescs: 1, pArgumentDescs: &arg, NodeMask: 0 },
+            None,
+            &mut signature,
+        )
+        .unwrap()
+    };
+    Some(DrawRig {
+        arena: Arena::new(d, 1 << 20).unwrap(),
+        ring: Ring::new(d).unwrap(),
+        compare: ComparePass::new(d).unwrap(),
+        stand,
+        root,
+        targets,
+        rtvs,
+        uav,
+        args,
+        signature: signature.unwrap(),
+    })
+}
+
+/// The render-target layout (`D3D12_BARRIER_LAYOUT_RENDER_TARGET`).
+const LAYOUT_RENDER_TARGET: u32 = 2;
+
+impl DrawRig {
+    /// A graphics pipeline of `body`; `add`: additive blending (one + one) on both targets.
+    fn pso(&self, body: &str, add: bool) -> ID3D12PipelineState {
+        let source = pixel_program(body);
+        let vs = crate::host::compile(&source, s!("vs"), s!("vs_5_1")).unwrap();
+        let ps = crate::host::compile(&source, s!("ps"), s!("ps_5_1")).unwrap();
+        let mut blend = D3D12_BLEND_DESC { IndependentBlendEnable: false.into(), ..Default::default() };
+        blend.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: add.into(),
+            SrcBlend: D3D12_BLEND_ONE,
+            DestBlend: D3D12_BLEND_ONE,
+            BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ONE,
+            DestBlendAlpha: D3D12_BLEND_ONE,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            RenderTargetWriteMask: 0xf,
+            ..Default::default()
+        };
+        let mut formats = [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN; 8];
+        formats[0] = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT;
+        formats[1] = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT;
+        let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            // SAFETY: the root signature lives through the call (a borrowed pointer).
+            pRootSignature: unsafe { std::mem::transmute_copy(&self.root) },
+            VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr().cast(), BytecodeLength: vs.len() },
+            PS: D3D12_SHADER_BYTECODE { pShaderBytecode: ps.as_ptr().cast(), BytecodeLength: ps.len() },
+            BlendState: blend,
+            SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC { FillMode: D3D12_FILL_MODE_SOLID, CullMode: D3D12_CULL_MODE_NONE, DepthClipEnable: true.into(), ..Default::default() },
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 2,
+            RTVFormats: formats,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        // SAFETY: the description and the code live through the call.
+        unsafe { self.stand.device.CreateGraphicsPipelineState(&desc).unwrap() }
+    }
+
+    fn outs(&self) -> Vec<Out> {
+        let mut outs = vec![Out::Buffer { buffer: self.uav.clone(), offset: 0, len: u64::from(PX_SIDE * PX_SIDE) * 4, root: true }];
+        for t in &self.targets {
+            outs.push(Out::Texture { texture: t.clone(), subs: smallvec::smallvec![0], layout: LAYOUT_RENDER_TARGET });
+        }
+        outs
+    }
+
+    /// One draw check of `variant` against `original` (check `check`, seq `seq`), the targets
+    /// cleared to `clear` first; `indirect`: through `ExecuteIndirect`. Returns the results and
+    /// the first target's texels after it, as floats.
+    fn check(&self, original: &str, variant: &str, add: bool, clear: f32, indirect: bool, check: u32, seq: u32) -> (Vec<OutResult>, record::Plan, Vec<f32>) {
+        let (o, v) = (self.pso(original, add), self.pso(variant, add));
+        let outs = self.outs();
+        let plan = record::plan(&self.stand.device, &outs, self.arena.budget).unwrap();
+        let back = record::buffer(&self.stand.device, 32 * 256, D3D12_HEAP_TYPE_READBACK, false).unwrap();
+        let tex = plan.pieces[1];
+        self.stand.run(|list| {
+            let list7: ID3D12GraphicsCommandList7 = list.cast().unwrap();
+            let call = if indirect {
+                DrawCall::Indirect { signature: &self.signature, max: 1, args: &self.args, at: 0, count: None, count_at: 0 }
+            } else {
+                DrawCall::Direct { count: 3, instances: 1, from: 0, first_instance: 0 }
+            };
+            // SAFETY: an open list; every resource lives through the run.
+            unsafe {
+                let step = self.stand.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+                let start = self.rtvs.GetCPUDescriptorHandleForHeapStart();
+                let handles = [start, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start.ptr + step }];
+                for h in handles {
+                    list.ClearRenderTargetView(h, &[clear, clear, clear, clear], None);
+                }
+                list.OMSetRenderTargets(2, Some(handles.as_ptr()), false, None);
+                list.RSSetViewports(&[D3D12_VIEWPORT { Width: PX_SIDE as f32, Height: PX_SIDE as f32, MaxDepth: 1.0, ..Default::default() }]);
+                list.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: PX_SIDE as i32, bottom: PX_SIDE as i32 }]);
+                list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                list.SetGraphicsRootSignature(&self.root);
+                list.SetGraphicsRootUnorderedAccessView(0, self.uav.GetGPUVirtualAddress());
+                list.SetPipelineState(&o);
+                let shadow = Shadow { list, outs: &outs, plan: &plan, arena: &self.arena, ring: &self.ring, check, seq };
+                let waits = PlainWaits(&list7);
+                record::global(&list7, barriers::Global { sync: [barriers::SYNC_ALL, barriers::SYNC_ALL], access: [barriers::ACCESS_COMMON, barriers::ACCESS_COMMON] });
+                shadow.before(&waits, &v, &o, None, &mut || call.issue(list));
+                call.issue(list);
+                shadow.after(&waits, &self.compare);
+                // The first target as it is now, for the restore's test.
+                record::global(&list7, barriers::Global { sync: [barriers::SYNC_ALL, barriers::SYNC_COPY], access: [barriers::ACCESS_COMMON, barriers::ACCESS_COMMON] });
+                let [to, from] = barriers::around(&self.targets[0], [0, 0, 0, 0, 0, 0], LAYOUT_RENDER_TARGET, ACCESS_COPY_SOURCE);
+                barriers::record_textures(list, &[to]);
+                let mut fp = tex.footprint.unwrap();
+                fp.Offset = 0;
+                let dst = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&back),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: fp },
+                };
+                let src = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&self.targets[0]),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                barriers::record_textures(list, &[from]);
+            }
+        });
+        let got = record::results(&self.ring, check, seq, plan.outs).expect("the check's result came back").to_vec();
+        let mut mapped = std::ptr::null_mut();
+        // SAFETY: a read-back buffer the finished list wrote.
+        let texels = unsafe {
+            back.Map(0, None, Some(&mut mapped)).unwrap();
+            let all = std::slice::from_raw_parts(mapped.cast::<f32>(), 32 * 64);
+            let mut v = Vec::new();
+            for row in 0..tex.rows as usize {
+                let at = row * (tex.pitch / 4) as usize;
+                v.extend_from_slice(&all[at..at + PX_SIDE as usize]);
+            }
+            back.Unmap(0, None);
+            v
+        };
+        (got, plan, texels)
+    }
+}
+
+/// Design-px §12, test 1: an exact pixel variant passes on every output, direct and indirect;
+/// the twin check too.
+#[test]
+#[ignore = "needs a D3D12 device with enhanced barriers"]
+fn an_exact_pixel_variant_passes_direct_and_indirect() {
+    let Some(rig) = draw_rig() else { return };
+    for (k, indirect) in [false, true].into_iter().enumerate() {
+        let (got, _, _) = rig.check(PX_ORIGINAL, PX_EXACT, false, 0.0, indirect, 10 + k as u32, 20 + k as u32);
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|r| r.differing == 0), "indirect {indirect}: {got:?}");
+    }
+    let (got, _, _) = rig.check(PX_ORIGINAL, PX_ORIGINAL, false, 0.0, false, 12, 22);
+    assert!(got.iter().all(|r| r.differing == 0));
+}
+
+/// Tests 2 and 4: a one-bit difference in the second target only is caught there, at its texel.
+#[test]
+#[ignore = "needs a D3D12 device with enhanced barriers"]
+fn a_difference_in_the_second_target_only_is_caught_at_its_texel() {
+    let Some(rig) = draw_rig() else { return };
+    let (got, plan, _) = rig.check(PX_ORIGINAL, PX_SECOND_TARGET, false, 0.0, false, 13, 23);
+    assert_eq!((got[0].differing, got[1].differing), (0, 0), "{got:?}");
+    assert_eq!((got[2].differing, got[2].xor), (1, 1));
+    let spot = record::locate(&plan, 2, got[2].first.unwrap()).unwrap();
+    assert_eq!((spot.x, spot.y), (7, 3));
+}
+
+/// Test 5: a pixel-stage UAV difference is caught.
+#[test]
+#[ignore = "needs a D3D12 device with enhanced barriers"]
+fn a_pixel_uav_difference_is_caught() {
+    let Some(rig) = draw_rig() else { return };
+    let (got, plan, _) = rig.check(PX_ORIGINAL, PX_UAV, false, 0.0, true, 14, 24);
+    assert_eq!((got[0].differing, got[0].xor), (1, 1));
+    assert_eq!(record::locate(&plan, 0, got[0].first.unwrap()).unwrap().byte, 400);
+    assert_eq!((got[1].differing, got[2].differing), (0, 0));
+}
+
+/// Tests 3 and 7: with additive blending onto a target that is not zero, the restore gives the
+/// original the variant's old bytes back: both agree, and the target after the check is what one
+/// plain draw makes (the frame goes on as without the check).
+#[test]
+#[ignore = "needs a D3D12 device with enhanced barriers"]
+fn additive_blending_agrees_after_the_restore() {
+    let Some(rig) = draw_rig() else { return };
+    let (got, _, texels) = rig.check(PX_ORIGINAL, PX_EXACT, true, 5.0, false, 15, 25);
+    assert!(got.iter().all(|r| r.differing == 0), "{got:?}");
+    for (i, t) in texels.iter().enumerate() {
+        assert_eq!(*t, 5.0 + 1.0 + i as f32, "texel {i}: blended once onto the cleared value");
+    }
+}

@@ -537,6 +537,10 @@ pub(crate) struct State {
     views: Views,
     /// What the host list has: pipeline, root signature, heaps.
     host_pipeline: usize,
+    /// The self-tuning's duel ticket for the draw being prepared (the plan's §5b, B2g): set by
+    /// `inline_bind::pick_pair`'s path (lane W5-px-make defines the setter), taken at the draw
+    /// call (`tuned_draw`), so it never reaches the next draw. `None` with tuning off.
+    tune_ticket: Option<crate::tune::Ticket>,
     /// Graphics, compute.
     host_roots: [usize; 2],
     /// The root arguments the host list has under those root signatures.
@@ -4769,6 +4773,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             views,
             host_pipeline,
+            tune_ticket,
             host_roots,
             sent: _,
             host_heaps,
@@ -4860,6 +4865,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         views.reuse();
         *host_pipeline = 0;
+        *tune_ticket = None;
         *host_roots = [0; 2];
         *host_heaps = [0; 2];
         *heap_tables = [(0, [0; 2], 0); 2];
@@ -6205,6 +6211,10 @@ impl State {
             };
             if *selected == p.pso { p.first_bind.run(selected.as_raw() as usize, set) } else { set() }
             drop(timed);
+            // (The self-tuning's listing, §5b B4g: one pair a graphics bind change, named by its pixel program.)
+            if !compute && crate::cardzones::duel::listing() {
+                crate::cardzones::duel::list_bind(list, check::pixel_program(p));
+            }
             last_set::done(noted);
             if let Some(since) = since {
                 crate::pipeline::real_bind(selected.as_raw() as usize, since.elapsed(), p.compute, &p.name);
@@ -10140,6 +10150,8 @@ impl State {
         } else { None };
         let mut tile = expanded.is_some();
         let prepared = self.prepare_variant(list, false, false, &mut tile);
+        // (The self-tuning's ticket, §5b: taken here, so a draw that does not run never passes it on.)
+        let ticket = self.tune_ticket.take();
         if prepared == Prepare::MaskedOut {
             return;
         }
@@ -10191,11 +10203,9 @@ impl State {
                 viewports(list, &[viewport]);
             }
             let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
-            // SAFETY: an open list with everything set.
-            unsafe {
-                list.list
-                    .DrawInstanced(count, instances, from, first_instance)
-            };
+            // The host call; with the self-tuning at work (§5b) a duel's pair or a shadow check around it.
+            let facts = crate::tune::check::draws::DrawFacts { expanded_rects: rects, other_form: tile, ..Default::default() };
+            self.tuned_draw(list, ticket, facts, crate::tune::check::draws::DrawCall::Direct { count, instances, from, first_instance });
             drop(timed);
             crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
@@ -10484,6 +10494,8 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.trace("indexed", indices, first);
         let prepared = self.prepare(list, true);
+        // (The self-tuning's ticket, §5b: taken here, so a draw that does not run never passes it on.)
+        let ticket = self.tune_ticket.take();
         if prepared == Prepare::MaskedOut {
             return;
         }
@@ -10510,11 +10522,9 @@ impl State {
                 viewports(list, &[viewport]);
             }
             let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
-            // SAFETY: an open list with everything set.
-            unsafe {
-                list.list
-                    .DrawIndexedInstanced(indices, instances, first, base, first_instance)
-            };
+            // The host call; with the self-tuning at work (§5b) a duel's pair or a shadow check around it.
+            let call = crate::tune::check::draws::DrawCall::Indexed { indices, instances, first, base, first_instance };
+            self.tuned_draw(list, ticket, crate::tune::check::draws::DrawFacts::default(), call);
             drop(timed);
             crate::cardzones::work(list, || crate::cardzones::Work::Draw);
             slow::mark(slow::CALL);
@@ -10783,6 +10793,8 @@ impl State {
             }
             _ => Prepare::Dropped,
         };
+        // (The self-tuning's ticket, §5b: taken here, so a draw that does not run never passes it on.)
+        let ticket = self.tune_ticket.take();
         match prepared {
             Prepare::Ready => {}
             Prepare::MaskedOut => return Prepare::MaskedOut,
@@ -10872,7 +10884,23 @@ impl State {
                     if tile_param.is_some() {
                         tiles::missed(kind, stride, max, "quad mask or alternate pipeline selected");
                     }
-                    execute();
+                    match kind {
+                        // The one host call of an indirect draw; with the self-tuning at work (§5b) a duel's pair or
+                        // a shadow check around it, both runs on the same clamped arguments.
+                        DRAW | INDEXED => {
+                            let facts = crate::tune::check::draws::DrawFacts { other_form: raw.is_some(), ..Default::default() };
+                            let call = crate::tune::check::draws::DrawCall::Indirect {
+                                signature: &signature,
+                                max,
+                                args: &bounded,
+                                at,
+                                count: count_buffer,
+                                count_at,
+                            };
+                            self.tuned_draw(list, ticket, facts, call);
+                        }
+                        _ => execute(),
+                    }
                 }
             }
         };

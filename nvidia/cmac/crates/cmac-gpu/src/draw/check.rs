@@ -7,15 +7,53 @@
 //! the shared group loop `run_groups`) when `tune::siblings::pick` gives a check, which only
 //! `tune::check::wants` starts (wave 3, 2026-12-23). With tuning off nothing here runs on any card.
 //!
-//! The draw form (design-px §4) adds the render targets to [`State::check_outputs`] later; the
-//! enumeration takes `p.compute` from the pipeline for that.
+//! The draw form (the learning plan's §5b, B3g and B4g; design-px §4-§5): [`State::tuned_draw`]
+//! is the host call of `draw.rs`'s three draw call sites (direct, indexed, the non-tile indirect
+//! draw). With nothing armed it is the call as before, after one `Option` (the duel's ticket,
+//! `State::tune_ticket`, taken by the caller) and one relaxed load each for the listing and the
+//! draws' gate (`tune::check::draws::wants`). A duel's ticket puts B4's two timestamps around
+//! the call; a check runs the variant on the saved outputs first ([`State::draw_check_begin`]):
+//! the outputs are [`State::check_outputs`]'s (the graphics roots: tables, root views) and every
+//! bound render target's named subresources ([`State::target_outputs`]).
 //!
 //! Cache: NONE.
 
 use super::*;
+use crate::tune::check::draws::{self, DrawCall, DrawFacts, Refusal};
 use crate::tune::check::record::{self, MOST_OUTS, Out, Range};
 use crate::tune::check::{self as tc, Unchecked};
 use smallvec::SmallVec;
+
+/// The subresources a render target view writes, from its description's words (format,
+/// dimension, then the dimension's fields: the same places as an unordered view's), on a texture
+/// of `shape`. `Err(true)`: a multisampled view; `Err(false)`: a buffer, a range off the texture,
+/// or a plain 2D view of an array texture (what `RtvRecord::desc` makes of a view with no
+/// description, whose slices are then all of them: refused).
+pub(crate) fn rtv_subresources(words: [u32; 6], shape: [u32; 3]) -> Result<SmallVec<[u32; 4]>, bool> {
+    // D3D12_RTV_DIMENSION: 4 2D, 6 2D multisampled, 7 2D multisampled array.
+    if matches!(words[1], 6 | 7) {
+        return Err(true);
+    }
+    if words[1] == 4 && shape[1] > 1 {
+        return Err(false);
+    }
+    let mut d = [0u32; 10];
+    d[..6].copy_from_slice(&words);
+    uav_subresources(Some(&d), shape).ok_or(false)
+}
+
+/// The pixel program of graphics pipeline `p` (its pixel stage's hash, as B2 names a program),
+/// 0 with none: the listing's name for a graphics bind (§5b B4g).
+pub(super) fn pixel_program(p: &HostPipeline) -> u64 {
+    p.stages.iter().find(|s| s.shader.stage == "pixel").and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0)
+}
+
+/// A render target's layout a check can copy it from and back to: the render-target layout, or
+/// a common one (0, the direct queue's 18).
+const fn target_layout_ok(layout: u32) -> bool {
+    matches!(layout, 2 | 0 | 18)
+}
+
 
 /// The subresources a texture unordered-access view writes, from its description's words
 /// (`D3D12_UNORDERED_ACCESS_VIEW_DESC` in the host's layout: format, dimension, then the
@@ -100,6 +138,8 @@ pub(crate) struct Begun {
     outs: SmallVec<[Out; MOST_OUTS]>,
     plan: record::Plan,
     seq: u32,
+    /// A draw's check: `Some(indirect)`.
+    draw: Option<bool>,
 }
 
 impl State {
@@ -241,6 +281,27 @@ impl State {
             Ok(outs) => outs,
             Err(why) => return refuse(why),
         };
+        match self.shadow_begin(list, p, variant, ask, outs, None, run) {
+            Ok(begun) => Some(begun),
+            Err(why) => refuse(why),
+        }
+    }
+
+    /// The part of a check's first half shared by dispatches and draws (`draw`: `Some(indirect)`):
+    /// the session, the plan, the variant's faults buffer, then save, the variant, capture B and
+    /// restore. `Err`: refused, nothing recorded (the caller counts it).
+    #[allow(clippy::too_many_arguments)]
+    fn shadow_begin(
+        &mut self,
+        list: &HostList,
+        p: &HostPipeline,
+        variant: &ID3D12PipelineState,
+        ask: CheckAsk,
+        outs: SmallVec<[Out; MOST_OUTS]>,
+        draw: Option<bool>,
+        run: &mut dyn FnMut(&mut State),
+    ) -> Result<Begun, Unchecked> {
+        let refuse = Err;
         let Some(host) = crate::host::host() else { return refuse(Unchecked::Arena) };
         // (B2's "the card's budget is tight" check comes with the integration lane: not tight here.)
         if let Err(why) = tc::open(&host.device, !host.is_amd(), false) {
@@ -262,7 +323,8 @@ impl State {
             let shadow = record::Shadow { list: &quiet, outs: &outs, plan: &plan, arena: &s.arena, ring: &s.ring, check: seq, seq };
             // SAFETY: a live buffer of the session's.
             let scratch = unsafe { s.faults.GetGPUVirtualAddress() };
-            let faults = faults_param.zip(real_faults).map(|(param, real)| record::Faults { param, scratch, real });
+            let graphics = draw.is_some();
+            let faults = faults_param.zip(real_faults).map(|(param, real)| record::Faults { param, scratch, real, graphics });
             // SAFETY: an open list with `p`'s root signature and arguments bound; the variant has the
             // same root signature object; the outputs are the bound ones, in their layouts.
             let moved = unsafe { shadow.before(&ListWaits(list), variant, &p.pso, faults, &mut || run(self)) };
@@ -272,7 +334,114 @@ impl State {
         // What is set on the list now: the bind cache must say so.
         self.host_pipeline = p.pso.as_raw() as usize;
         BEGUN_MOVED.with(|m| m.set(moved));
-        Some(Begun { ask, outs, plan, seq })
+        Ok(Begun { ask, outs, plan, seq, draw })
+    }
+
+    /// Every bound render target a draw writes: the subresources its view names, in their
+    /// layout now (design-px §4.1). A target with no host copy is a null view and writes nothing.
+    pub(super) fn target_outputs(&self, list: &HostList) -> Result<SmallVec<[Out; MOST_OUTS]>, DrawRefusedWhy> {
+        let mut outs = SmallVec::new();
+        for record in &self.target_views {
+            let Some(tex) = host_texture(record.resource as usize, false) else { continue };
+            let Some(desc) = record.desc() else { continue };
+            // SAFETY: a render target view's description is 24 bytes, six words (`RtvRecord`).
+            let words: [u32; 6] = unsafe { std::mem::transmute_copy(&desc) };
+            let subs = rtv_subresources(words, tex.shape()).map_err(|msaa| {
+                if msaa { DrawRefusedWhy::Draw(Refusal::Msaa) } else { DrawRefusedWhy::Check(Unchecked::Other) }
+            })?;
+            let mut layouts = subs.iter().map(|&s| list.layout_of_now(&tex, s));
+            let Some(Some(layout)) = layouts.next() else { return Err(DrawRefusedWhy::Check(Unchecked::Layout)) };
+            if !target_layout_ok(layout) || layouts.any(|l| l != Some(layout)) {
+                return Err(DrawRefusedWhy::Check(Unchecked::Layout));
+            }
+            outs.push(Out::Texture { texture: tex.texture.clone(), subs, layout });
+        }
+        Ok(outs)
+    }
+
+    /// The host call of a draw (`draw.rs`'s three call sites, after the HUD scissors and the
+    /// front-end viewport are set): the call as before with nothing running; B4's pair around it
+    /// for a duel's `ticket` (§5b B4g); a draw counted for the listing; or, when the draws' gate
+    /// gives one, the shadow check (B3g) with the game's own call between its halves.
+    pub(super) fn tuned_draw(&mut self, list: &HostList, ticket: Option<crate::tune::Ticket>, facts: DrawFacts, call: DrawCall<'_>) {
+        if let Some(t) = ticket {
+            // (The held barriers first, so the first timestamp is after them: as for a dispatch.)
+            let _: &ID3D12GraphicsCommandList = &list.list;
+            crate::cardzones::duel::before(list, &t);
+            // SAFETY: an open list with everything set.
+            unsafe { call.issue(&list.list) };
+            crate::cardzones::duel::after(list);
+            return;
+        }
+        crate::cardzones::duel::list_drawn(list);
+        if let Some(ask) = draws::wants(self.host_pipeline) {
+            let begun = self.draw_check_begin(list, ask, facts, &call);
+            // SAFETY: as below; the original's pipeline is bound again by the first half.
+            unsafe { call.issue(&list.list) };
+            if let Some(begun) = begun {
+                self.check_finish(list, begun);
+            }
+            return;
+        }
+        // SAFETY: an open list with everything set.
+        unsafe { call.issue(&list.list) };
+    }
+
+    /// A draw check's first half (design-px §4.2 steps 1-5): the refusals of v1, the outputs
+    /// (the graphics roots' and the targets'), then the shared core with the variant's draw
+    /// issued exactly as the game's. `None`: refused (counted), nothing recorded.
+    pub(super) fn draw_check_begin(&mut self, list: &HostList, a: draws::Ask, facts: DrawFacts, call: &DrawCall<'_>) -> Option<Begun> {
+        match self.draw_outputs(list, a, facts, call) {
+            Ok(outs) => {
+                let quiet = list.list.quiet().clone();
+                let mut run = |_: &mut State| {
+                    // SAFETY: the draw's state is set; the variant's pipeline was just set.
+                    unsafe { call.issue(&quiet) }
+                };
+                match self.shadow_begin(list, a.original, &a.variant.pso, a.ask, outs, Some(call.indirect()), &mut run) {
+                    Ok(begun) => Some(begun),
+                    Err(why) => {
+                        DrawRefusedWhy::Check(why).count();
+                        None
+                    }
+                }
+            }
+            Err(why) => {
+                why.count();
+                None
+            }
+        }
+    }
+
+    /// What a checked draw writes, or why it is not checked.
+    fn draw_outputs(&self, list: &HostList, a: draws::Ask, mut facts: DrawFacts, call: &DrawCall<'_>) -> Result<SmallVec<[Out; MOST_OUTS]>, DrawRefusedWhy> {
+        let p = a.original;
+        facts.samples = facts.samples.max(p.samples);
+        facts.depth_written |= self.depth != 0 && self.depth_state != DEPTH_READ;
+        // (`query_open` and `twin_state` come from the call site: the engine opens no occlusion or
+        // statistics query of its own, and the bind sets again what the depth twin's pass left,
+        // `HostList::pass_state_left`, before the draw: both are false today.)
+        facts.other_form |= p.mesh || p.raw.is_some();
+        if let Some(r) = draws::refusal(&facts) {
+            return Err(DrawRefusedWhy::Draw(r));
+        }
+        if a.variant.root.as_raw() != p.root.as_raw() {
+            return Err(DrawRefusedWhy::Check(Unchecked::Root));
+        }
+        if is_replacement(a.ask.variant) {
+            return Err(DrawRefusedWhy::Check(Unchecked::Other));
+        }
+        let mut outs = self.check_outputs(list, p).map_err(DrawRefusedWhy::Check)?;
+        let args = call.argument_buffers();
+        if outs.iter().any(|o| matches!(o, Out::Buffer { buffer, .. } if args.iter().flatten().any(|a| a.as_raw() == buffer.as_raw()))) {
+            return Err(DrawRefusedWhy::Draw(Refusal::ArgsWritten));
+        }
+        let targets = self.target_outputs(list)?;
+        if outs.len() + targets.len() > MOST_OUTS {
+            return Err(DrawRefusedWhy::Check(Unchecked::TooBigTable));
+        }
+        outs.extend(targets);
+        Ok(outs)
     }
 
     /// The second half, after the game's own dispatch: capture A, compare, read back; the check is
@@ -280,7 +449,7 @@ impl State {
     /// pipeline: everything is bound again at the next bind.
     pub(super) fn check_finish(&mut self, list: &HostList, begun: Begun) {
         let quiet = list.list.quiet().clone();
-        let Begun { ask, outs, plan, seq } = begun;
+        let Begun { ask, outs, plan, seq, draw } = begun;
         // (The first half's seq and ring place: one each a check.)
         let moved = tc::finish_session(|s| {
             let shadow = record::Shadow { list: &quiet, outs: &outs, plan: &plan, arena: &s.arena, ring: &s.ring, check: seq, seq };
@@ -288,7 +457,12 @@ impl State {
             unsafe { shadow.after(&ListWaits(list), &s.compare) }
         });
         self.after_foreign(list);
-        let Some(mut moved) = moved else { return tc::refused(Unchecked::Arena) };
+        let Some(mut moved) = moved else {
+            return if draw.is_some() { draws::refused_unchecked(Unchecked::Arena) } else { tc::refused(Unchecked::Arena) };
+        };
+        if draw.is_some() {
+            draws::begun();
+        }
         moved += BEGUN_MOVED.with(std::cell::Cell::take);
         let buffers = outs.iter().enumerate().filter(|(_, o)| o.is_buffer()).fold(0u8, |m, (i, _)| m | 1 << i);
         tc::begun(
@@ -300,6 +474,8 @@ impl State {
                 variant: ask.variant,
                 twin: ask.twin,
                 lds_atomics: ask.lds_atomics,
+                draw: draw.is_some(),
+                indirect: draw == Some(true),
                 plan,
                 buffers,
                 fence: None,
@@ -316,9 +492,43 @@ thread_local! {
     static BEGUN_MOVED: std::cell::Cell<record::Moved> = const { std::cell::Cell::new(record::Moved { copies: 0, bytes: 0 }) };
 }
 
+/// Why a draw's outputs could not be listed: a draw's refusal or B3's.
+pub(super) enum DrawRefusedWhy {
+    Draw(Refusal),
+    Check(Unchecked),
+}
+
+impl DrawRefusedWhy {
+    /// Counted as the draws' refusal (event 878).
+    fn count(self) {
+        match self {
+            DrawRefusedWhy::Draw(r) => draws::refused(r),
+            DrawRefusedWhy::Check(u) => draws::refused_unchecked(u),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Design-px §4.1: a target view's subresources (the unordered view's places); a
+    /// multisampled view, a buffer and an undescribed array are refused.
+    #[test]
+    fn a_target_views_subresources_come_from_its_description() {
+        let w = |dim: u32, a: u32, b: u32, c: u32, d: u32| [28, dim, a, b, c, d];
+        // A 2D view of mip 1 of a 3-mip texture.
+        assert_eq!(rtv_subresources(w(4, 1, 0, 0, 0), [3, 1, 1]).map(|s| s.to_vec()), Ok(vec![1]));
+        // A 2D array view, mip 0, slices 2..4 of 4 (mips 2): 0 + 2*2, 0 + 3*2.
+        assert_eq!(rtv_subresources(w(5, 0, 2, 2, 0), [2, 4, 1]).map(|s| s.to_vec()), Ok(vec![4, 6]));
+        // No description on a plain texture: mip 0 (`RtvRecord::desc` makes a 2D one).
+        assert_eq!(rtv_subresources(w(4, 0, 0, 0, 0), [5, 1, 1]).map(|s| s.to_vec()), Ok(vec![0]));
+        assert_eq!(rtv_subresources(w(4, 0, 0, 0, 0), [1, 6, 1]), Err(false), "an array's slices are not known");
+        assert_eq!(rtv_subresources(w(6, 0, 0, 0, 0), [1, 1, 1]), Err(true), "multisampled");
+        assert_eq!(rtv_subresources(w(7, 0, 0, 1, 0), [1, 2, 1]), Err(true));
+        assert_eq!(rtv_subresources(w(1, 0, 0, 0, 0), [1, 1, 1]), Err(false), "a buffer");
+        assert!(target_layout_ok(2) && target_layout_ok(0) && !target_layout_ok(3) && !target_layout_ok(1));
+    }
 
     fn subs(desc: Option<&[u32; 10]>, shape: [u32; 3]) -> Option<Vec<u32>> {
         uav_subresources(desc, shape).map(|s| s.to_vec())
