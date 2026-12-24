@@ -125,6 +125,9 @@ pub const NEVER_IN_A_SET: u32 = super::bitcode::opt::IDIOMS
     | super::SAMPLER_WATERFALL
     | NOT_EXACT;
 
+// No set may hold one of them (checked when built).
+const _: () = assert!((OPT_SETS[1] | OPT_SETS[2] | OPT_SETS[3]) & NEVER_IN_A_SET == 0);
+
 /// The black box's knob kind of the pass set ([`Knob::kind`]). design-px §2.3 named 10, but the
 /// payload's `knob` codes give 10 to "several knobs" and [`KIND_PASS`] took 11, so it is 12;
 /// `payload::learning::knob::NAMES` gains it with the recorder.
