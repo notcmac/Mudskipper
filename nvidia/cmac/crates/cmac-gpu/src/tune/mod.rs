@@ -525,6 +525,9 @@ pub(crate) struct Run {
     /// Made this run (B2), and asked of B2 at the preparation.
     made: HashSet<(u64, VariantId)>,
     asked: Vec<(u64, VariantId)>,
+    /// What the preparation asked for (event 866's note, 2026-12-24): programs, variants, and the
+    /// new candidates among them (neither adopted nor waiting for the confirmation).
+    planned: Planned,
     /// This run's passing compares and scene ids.
     cover: HashMap<(u64, VariantId), (u32, HashSet<u32>)>,
     checks: u32,
@@ -563,6 +566,7 @@ impl Run {
             sched: sched::Sched::default(),
             made: HashSet::new(),
             asked: Vec::new(),
+            planned: Planned::default(),
             cover: HashMap::new(),
             checks: 0,
             adopted: 0,
@@ -792,7 +796,11 @@ impl Run {
     }
 
     /// The variants B2 makes at the preparation: the adopted ones, and in `1` / `session` the next
-    /// one to try of each hot program.
+    /// to try of the hot programs: in `1` one each of the first [`siblings::TUNING_PROGRAMS`]; in
+    /// "Tune my PC" up to [`siblings::SESSION_EACH`] each of the first
+    /// [`siblings::SESSION_PROGRAMS`], [`siblings::SESSION_SIBLINGS`] in all (2026-12-24, its
+    /// sizing). Only what B2's plan can hold is asked, so a candidate the plan would leave out is
+    /// never counted as asked and not made ([`Run::finish`]).
     fn chosen(&mut self) -> Vec<(u64, VariantId)> {
         if self.mode == Mode::Off {
             return Vec::new();
@@ -803,14 +811,35 @@ impl Run {
         if self.mode == Mode::Session {
             out.extend(self.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)));
         }
+        out.dedup();
         if self.mode.works() {
+            let (programs, each, mut left) = if self.mode == Mode::Session {
+                (siblings::SESSION_PROGRAMS, siblings::SESSION_EACH, siblings::SESSION_SIBLINGS)
+            } else {
+                (siblings::TUNING_PROGRAMS, 1, siblings::TUNING_PROGRAMS)
+            };
+            let mut tuning = 0;
             for p in self.hot_list() {
-                if let Some(v) = self.candidates(p).into_iter().find(|&v| self.sched_verdict(p, v).is_none_or(sched::open)) {
-                    out.push((p, v));
+                if tuning == programs || left == 0 {
+                    break;
+                }
+                let have = out.iter().filter(|x| x.0 == p).count();
+                let room = siblings::MOST_SIBLINGS.saturating_sub(have).min(each).min(left);
+                let next: Vec<(u64, VariantId)> = self
+                    .candidates(p)
+                    .into_iter()
+                    .filter(|&v| !out.contains(&(p, v)) && self.sched_verdict(p, v).is_none_or(sched::open))
+                    .take(room)
+                    .map(|v| (p, v))
+                    .collect();
+                if !next.is_empty() {
+                    tuning += 1;
+                    left -= next.len();
+                    out.extend(next);
                 }
             }
         }
-        out.dedup();
+        self.planned = Planned::of(&out, |p, v| self.verdict(p, v).is_some_and(|s| s.may_be_chosen() || s == Verdict::Won));
         self.asked = out.clone();
         out
     }
@@ -1455,7 +1484,40 @@ fn reject_event(r: &VariantRec, reason: u8, offset: u64, nvidia: bool, in_use: b
     bb::event_raw(ev::TuningReject::KIND as u16, aux, program_text(r.program), p, Some(&note));
 }
 
-/// Event 866 `tuning_session`, at a session's start and end.
+/// What one preparation asked B2 for (event 866's note).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Planned {
+    programs: u32,
+    variants: u32,
+    /// Variants neither adopted nor waiting for the confirmation: the new candidates.
+    candidates: u32,
+    /// Programs with a new candidate (under test this run).
+    tuning: u32,
+}
+
+impl Planned {
+    /// Of `chosen`'s list; `kept`: a variant adopted or won already.
+    fn of(chosen: &[(u64, VariantId)], kept: impl Fn(u64, VariantId) -> bool) -> Planned {
+        let mut programs: Vec<u64> = chosen.iter().map(|c| c.0).collect();
+        programs.sort_unstable();
+        programs.dedup();
+        let new: Vec<&(u64, VariantId)> = chosen.iter().filter(|&&(p, v)| !kept(p, v)).collect();
+        let mut tuning: Vec<u64> = new.iter().map(|c| c.0).collect();
+        tuning.sort_unstable();
+        tuning.dedup();
+        Planned { programs: programs.len() as u32, variants: chosen.len() as u32, candidates: new.len() as u32, tuning: tuning.len() as u32 }
+    }
+
+    fn words(&self) -> String {
+        format!(
+            "planned {} variants of {} programs, {} new candidates of {} programs under test",
+            self.variants, self.programs, self.candidates, self.tuning
+        )
+    }
+}
+
+/// Event 866 `tuning_session`, at a session's start and end. Its note says what the
+/// preparation planned ([`Planned`]; the payload's lanes are full).
 fn session_event(r: &Run, end: bool, ended_why: u8) {
     if !bb::running() {
         return;
@@ -1477,7 +1539,7 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
         frames: r.frames as u64,
     };
     let (aux, p) = e.event();
-    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, None);
+    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&r.planned.words()));
 }
 
 /// Adds an entry to the end marker and writes it before returning (the variant is used only
@@ -1923,6 +1985,56 @@ mod tests {
 
     fn two_variants(_: u64) -> Vec<VariantId> {
         vec![v(1), v(2)]
+    }
+
+    fn five_variants(_: u64) -> Vec<VariantId> {
+        (1..=5).map(v).collect()
+    }
+
+    /// 2026-12-24: "Tune my PC" asks for up to three open candidates of each of the ten
+    /// heaviest programs, 24 in all, beside the winners it confirms; quiet tuning one each of
+    /// four. Only that is asked, so the programs past the cap are never counted as not made.
+    #[test]
+    fn a_session_plans_several_candidates_of_the_heaviest_programs() {
+        let dir = temp("session-plan");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        assert_eq!(r.mode, Mode::Session);
+        r.defaults = five_variants;
+        let list: Vec<(u64, u32)> = (1..=12u64).map(|p| (p, 2000 - p as u32)).collect();
+        r.hot(&list);
+        // Program 1's first candidate is settled, its second won earlier (to confirm).
+        set_state(&mut r, 1, v(1), Verdict::Lost);
+        set_state(&mut r, 1, v(2), Verdict::Won);
+        let chosen = r.chosen();
+        assert_eq!(chosen.len(), 1 + siblings::SESSION_SIBLINGS, "the winner, then 24 candidates");
+        assert_eq!(chosen[0], (1, v(2)));
+        let of = |p: u64| chosen.iter().filter(|c| c.0 == p).map(|c| c.1).collect::<Vec<_>>();
+        assert_eq!(of(1), [v(2), v(3), v(4), v(5)], "the winner and the next three open");
+        assert_eq!(of(2), [v(1), v(2), v(3)]);
+        assert_eq!(of(8), [v(1), v(2), v(3)]);
+        assert!(of(9).is_empty(), "24 in all: eight programs of three");
+        assert_eq!(
+            r.planned,
+            Planned { programs: 8, variants: 25, candidates: 24, tuning: 8 },
+            "the new candidates apart from the winner"
+        );
+        assert!(r.planned.words().starts_with("planned 25 variants of 8 programs"));
+        // A program with fewer open candidates leaves its places to the next ones.
+        for k in 1..=4 {
+            set_state(&mut r, 2, v(k), Verdict::Lost);
+        }
+        let chosen = r.chosen();
+        assert_eq!(chosen.iter().filter(|c| c.0 == 2).count(), 1);
+        assert_eq!(chosen.iter().filter(|c| c.0 == 9).count(), 2, "the places left go on down the list");
+        // Quiet tuning: one each of four, so nothing past them is asked (and counted not made).
+        let dir2 = temp("play-plan");
+        let (mut q, _) = open_in(&dir2, false, amd(), true, false, 2);
+        assert_eq!(q.mode, Mode::Play);
+        q.defaults = five_variants;
+        q.hot(&list);
+        assert_eq!(q.chosen(), [(1, v(1)), (2, v(1)), (3, v(1)), (4, v(1))]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     fn world(mode: Mode) -> sched::Second {
