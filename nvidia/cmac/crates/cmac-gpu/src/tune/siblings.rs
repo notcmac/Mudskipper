@@ -2072,6 +2072,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 2026-12-24: B1's eight defaults are "Tune my PC"'s; quiet tuning (`CMAC_TUNE=1`) keeps
+    /// the three knobs it always had, in their old order (wave 32, wave 64, split joins).
+    #[test]
+    fn quiet_tuning_asks_the_three_old_knobs_in_their_old_order() {
+        use super::super::{carry, file, open_in};
+        use cmac_shader::emit::{AmdKnobs, DeclaredWave, SplitJoins};
+        let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
+        let old = [
+            knob(AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }),
+            knob(AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() }),
+            knob(AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() }),
+        ];
+        let id = carry::Identity {
+            card: file::Card { vendor: 0x1002, device: 0x744c, subsys: 0x1, revision: 0xc8, driver: 7 },
+            game: [4; 32],
+            translator: [5; 32],
+            knobs_version: super::super::KNOBS_VERSION,
+        };
+        let p = 0x00c0_ffee_u64;
+        for (word, session) in [(2, false), (3, true)] {
+            let dir = std::env::temp_dir().join(format!("cmac-tune-quiet-{word}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (mut r, _) = open_in(&dir, false, id, true, false, word);
+            assert_eq!(r.mode, if session { super::super::Mode::Session } else { super::super::Mode::Play });
+            r.defaults = default_candidates;
+            if session {
+                assert_eq!(r.candidates(p), default_candidates(p), "Tune my PC: all eight, B1's order");
+                assert_eq!(r.candidates(p).len(), 8);
+            } else {
+                assert_eq!(r.candidates(p), old, "quiet tuning: the old three, the old order");
+                r.hot(&[(p, 2_500)]);
+                assert_eq!(r.chosen(), [(p, old[0])]);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A difference found mid-way is fed at once and condemns the variant (B3 → B5).
     #[test]
     fn a_difference_is_fed_once_and_never_again() {

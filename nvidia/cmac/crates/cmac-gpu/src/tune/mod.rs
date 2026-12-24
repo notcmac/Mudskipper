@@ -547,6 +547,21 @@ fn no_defaults(_: u64) -> Vec<VariantId> {
     Vec::new()
 }
 
+/// Whether a B1 default is quiet tuning's (2026-12-24): the three knobs it always had, the
+/// declared wave at 32 and 64 lanes and split joins per lane. B1's other defaults (the pass sets,
+/// the hoist, the dominating loads) are "Tune my PC"'s only, so nothing outside a session
+/// changes; kept in B1's order, so quiet tuning asks the three in their old order.
+fn quiet_default(v: &VariantId) -> bool {
+    use cmac_shader::emit::{AmdKnobs, DeclaredWave, SplitJoins};
+    let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
+    [
+        knob(AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }),
+        knob(AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() }),
+        knob(AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() }),
+    ]
+    .contains(v)
+}
+
 impl Run {
     fn new(dir: PathBuf, read_only: bool, t: Tuning, id: carry::Identity, mode: Mode) -> Run {
         let run = t.header.runs.saturating_add(1);
@@ -613,6 +628,9 @@ impl Run {
     /// (§6c; a search variant only while its chain is known and not banned).
     fn candidates(&self, program: u64) -> Vec<VariantId> {
         let mut defaults = (self.defaults)(program);
+        if self.mode != Mode::Session {
+            defaults.retain(quiet_default);
+        }
         defaults.extend(
             self.t
                 .variants
@@ -1245,6 +1263,7 @@ pub(crate) fn open(card: Card) {
         r.t.header.bad_ends,
         if r.t.header.flags & file::FLAG_OFF_AFTER_BAD_ENDS != 0 { "; off after two bad ends (a reset, a new driver or engine build tries again)" } else { "" }
     );
+    let line = if r.mode == Mode::Play { line + "; quiet tuning asks B1's three old knobs only" } else { line };
     tracing::info!("self-tuning shaders (CMAC_TUNE): {line}");
     if bb::running() {
         bb::set_meta("shader.tune", &line);
