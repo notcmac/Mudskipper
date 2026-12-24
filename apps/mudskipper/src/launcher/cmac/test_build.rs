@@ -252,7 +252,7 @@ pub(crate) fn without_groups(extra: &str) -> String {
 /// `settings/groups.rs` `NOT_YET_ON_AMD`, most of which has no row), and the
 /// switch that puts all of it on. (The learning rows until each gate passes: a gate passed
 /// is one line deleted here and in the engine's list; the loading ahead goes with the library.)
-pub(crate) const NOT_YET_ON_AMD: &[&str] = &["inline_compute_v2", "library", "library_prefetch", "shader_tuning", "const_learn", "lds_auto_trim"];
+pub(crate) const NOT_YET_ON_AMD: &[&str] = &["inline_compute_v2", "shader_tuning", "const_learn", "lds_auto_trim"];
 const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
 
 /// The rows the engine leaves at their group's off value on every card that is not AMD's
