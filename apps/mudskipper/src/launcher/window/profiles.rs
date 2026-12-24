@@ -1809,6 +1809,12 @@ fn tune_now(window: HWND, c: &Choices) {
         }
         return;
     }
+    // An RTX card: the engine's session has no knob that acts there (its translator's are AMD's
+    // alone), the search on the Benchmark page does (2026-12-24).
+    if settings::catalog::tuned_by_search(c) {
+        switch_page(window, Page::Benchmark);
+        return page_benchmark::begin_tuning(window, c);
+    }
     let minutes = learning::tune_minutes();
     let sure = ask::yes(
         window,

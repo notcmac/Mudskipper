@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "Wyłączona: streaming działa jak dotąd. {0} na dysku.",
     "launcher.library.status_over": "Zawiera {0}; przy następnym starcie przycięta do {1}.",
     "launcher.tune.now.label": "Dostrój mój PC",
-    "launcher.tune.now.help": "Przelatuje dwukrotnie trasę benchmarku, a silnik stroi swoje shadery pod twoją kartę.",
+    "launcher.tune.now.help": "Znajduje shadery szybsze na twojej karcie. Trasa benchmarku przelatuje w tym czasie sama.",
     "launcher.tune.now.button": "Dostrój mój PC",
     "launcher.tune.now.why": "Około {0} minut; nie dotykaj komputera.",
     "launcher.tune.now.ask_title": "Dostroić teraz ten PC?",

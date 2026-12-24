@@ -614,7 +614,13 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // "Adaptive Engine" and "Tune my PC" (2026-12-23, the learning plan's A5): first on the page.
     // (The four rows of whole groups of new engine work are gone since 2.2.2.)
     if cmac {
-        add(Group::Adaptive, &[Id::Mine(Mine::Adaptive), Id::Mine(Mine::TuneNow)]);
+        add(Group::Adaptive, &[Id::Mine(Mine::Adaptive)]);
+        // ("Tune my PC" where there is something to tune, 2026-12-24: the engine's own session on
+        // Radeon, whose knobs do nothing on another maker's card, and the Benchmark page's search
+        // on an RTX card, [`tuned_by_search`].)
+        if amd || rtx {
+            add(Group::Adaptive, &[Id::Mine(Mine::TuneNow)]);
+        }
     }
     // Upscaling and frame generation.
     if cmac {
@@ -1011,10 +1017,16 @@ pub(in super::super) fn library_on(c: &Choices) -> bool {
     test_build::row("library").is_some_and(|row| row.values[test_build::at_for(&c.extra, row, c.maker)].0 == "1")
 }
 
+/// Whether "Tune my PC" is the Benchmark page's search for this card's shaders
+/// (`launcher::benchmark::tune`, 2026-12-24) and not the engine's own session: on an RTX card.
+pub(in super::super) fn tuned_by_search(c: &Choices) -> bool {
+    c.maker == Maker::NvidiaRtx
+}
+
 /// Whether a learning row can be changed: not while "Adaptive Engine" is turned off (greyed).
 /// (Its default off on another card than AMD's greys nothing: a tester turns single rows on.)
 pub(in super::super) fn learning_usable(id: Id, c: &Choices) -> bool {
-    let learning = LEARNING_ROWS.contains(&id) || id == Id::Mine(Mine::TuneNow);
+    let learning = LEARNING_ROWS.contains(&id) || id == Id::Mine(Mine::TuneNow) && !tuned_by_search(c);
     !learning || !test_build::adaptive_off_by_hand(&c.extra)
 }
 
@@ -1378,6 +1390,9 @@ fn learning_why(id: Id, c: &Choices, at: usize) -> Option<String> {
             (true, _) => "launcher.adaptive.on_why",
             (false, _) => "launcher.adaptive.off_why",
         }).to_owned());
+    }
+    if id == Id::Mine(Mine::TuneNow) && tuned_by_search(c) {
+        return Some(tf("launcher.tune.now.why", &[&super::super::page_benchmark::tuning_minutes()]));
     }
     if test_build::adaptive_off_by_hand(&c.extra) {
         return Some(t("launcher.learning.adaptive_off").to_owned());
@@ -2148,7 +2163,9 @@ mod tests {
             let c = Choices { maker, ..Choices::default() };
             assert!(!entries(&c, false).iter().any(|e| e.group == Group::Adaptive), "{maker:?}");
             let ids: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Adaptive).map(|e| e.id).collect();
-            assert_eq!(ids, [adaptive, Id::Mine(Mine::TuneNow)], "{maker:?}");
+            let tune = Id::Mine(Mine::TuneNow);
+            // (Another maker's card has nothing to tune: no button that does nothing, 2026-12-24.)
+            assert_eq!(ids, if maker == Maker::Other { vec![adaptive] } else { vec![adaptive, tune] }, "{maker:?}");
             let own = usize::from(maker == Maker::Amd);
             assert_eq!((options(adaptive, &c).1, default_of(adaptive, &defaults(&c))), (own, own), "{maker:?}");
             assert!(has_value(adaptive) && matches!(kind(Id::Mine(Mine::TuneNow)), Kind::Button));
@@ -2157,6 +2174,10 @@ mod tests {
             assert_eq!(options(adaptive, &flipped).1, 1 - own, "{maker:?}");
             assert!(flipped.extra.contains("CMAC_ADAPTIVE="), "{maker:?}: {}", flipped.extra);
             assert_eq!(learning_usable(Id::Start("library"), &flipped), own == 0, "{maker:?}: greyed while off");
+            // The search is no part of the Adaptive Engine: off by hand leaves it as it is.
+            let off = Choices { extra: "CMAC_ADAPTIVE=0".into(), ..c.clone() };
+            assert_eq!(learning_usable(tune, &off), maker == Maker::NvidiaRtx, "{maker:?}");
+            assert_eq!(why(tune, &c) == why(tune, &off), maker == Maker::NvidiaRtx, "{maker:?}");
             set(adaptive, own, &mut flipped);
             assert_eq!(flipped.extra, c.extra, "{maker:?}");
             assert!(!label(adaptive).is_empty() && !help(adaptive).is_empty() && why(adaptive, &c).is_some());

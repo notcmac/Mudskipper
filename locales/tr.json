@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "Kapalı: akış eskisi gibi çalışır. Diskte {0} tutuluyor.",
     "launcher.library.status_over": "{0} tutuyor; bir sonraki başlangıçta {1} boyutuna kırpılır.",
     "launcher.tune.now.label": "Bilgisayarımı ayarla",
-    "launcher.tune.now.help": "Motor gölgelendiricilerini kartına göre ayarlarken Benchmark parkurunu iki kez uçar.",
+    "launcher.tune.now.help": "Kartında daha hızlı çalışan gölgelendiricileri bulur. Bu sırada Benchmark parkuru kendi kendine uçar.",
     "launcher.tune.now.button": "Bilgisayarımı ayarla",
     "launcher.tune.now.why": "Yaklaşık {0} dakika; bilgisayara dokunma.",
     "launcher.tune.now.ask_title": "Bu bilgisayar şimdi ayarlansın mı?",

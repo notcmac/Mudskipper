@@ -387,8 +387,13 @@ fn tuning(on: bool) -> Vec<Line> {
     all
 }
 
-/// Asks, and tunes.
-fn begin_tuning(window: HWND, c: &Choices) {
+/// About how long it takes (min): said in Settings too, by "Tune my PC".
+pub(super) fn tuning_minutes() -> u32 {
+    tune::minutes(TUNED_OVER)
+}
+
+/// Asks, and tunes. (Settings' "Tune my PC" on an RTX card is this too, 2026-12-24.)
+pub(super) fn begin_tuning(window: HWND, c: &Choices) {
     if let Some(why) = blocked(c, true) {
         return ask::toast(window, Tone::Warn, why);
     }

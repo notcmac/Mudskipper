@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "Desactivada: el streaming funciona como antes. {0} guardados en disco.",
     "launcher.library.status_over": "Contiene {0}; se recorta a {1} en el próximo inicio.",
     "launcher.tune.now.label": "Ajustar mi PC",
-    "launcher.tune.now.help": "Recorre dos veces la pista del benchmark mientras el motor ajusta sus shaders a tu tarjeta.",
+    "launcher.tune.now.help": "Busca los shaders que van más rápido en tu tarjeta. Mientras, la pista del benchmark se recorre sola.",
     "launcher.tune.now.button": "Ajustar mi PC",
     "launcher.tune.now.why": "Unos {0} minutos; no toques el PC.",
     "launcher.tune.now.ask_title": "¿Ajustar este PC ahora?",
