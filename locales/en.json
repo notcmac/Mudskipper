@@ -3256,7 +3256,7 @@
     "launcher.library.status_off": "Off: streaming works as before. {0} kept on disk.",
     "launcher.library.status_over": "Holds {0}; trimmed to {1} at the next start.",
     "launcher.tune.now.label": "Tune my PC",
-    "launcher.tune.now.help": "Flies the Benchmark track twice while the engine tunes its shaders to your card.",
+    "launcher.tune.now.help": "Finds the shaders that run faster on your card. The Benchmark track flies by itself meanwhile.",
     "launcher.tune.now.button": "Tune my PC",
     "launcher.tune.now.why": "About {0} minutes; leave the PC alone.",
     "launcher.tune.now.ask_title": "Tune this PC now?",

@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "Désactivée : le streaming fonctionne comme avant. {0} gardés sur le disque.",
     "launcher.library.status_over": "Contient {0} ; réduite à {1} au prochain démarrage.",
     "launcher.tune.now.label": "Régler mon PC",
-    "launcher.tune.now.help": "Survole deux fois le parcours du benchmark pendant que le moteur règle ses shaders pour votre carte.",
+    "launcher.tune.now.help": "Trouve les shaders plus rapides sur votre carte. Le parcours du benchmark défile seul pendant ce temps.",
     "launcher.tune.now.button": "Régler mon PC",
     "launcher.tune.now.why": "Environ {0} minutes ; ne touchez pas au PC.",
     "launcher.tune.now.ask_title": "Régler ce PC maintenant ?",

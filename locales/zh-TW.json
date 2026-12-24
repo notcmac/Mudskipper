@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "關閉：串流載入照舊。磁碟上保留 {0}。",
     "launcher.library.status_over": "目前佔用 {0}；下次啟動時精簡到 {1}。",
     "launcher.tune.now.label": "調校我的電腦",
-    "launcher.tune.now.help": "引擎為你的顯示卡調校著色器時，飛行兩遍基準測試路線。",
+    "launcher.tune.now.help": "找出在你的顯示卡上執行更快的著色器。期間基準測試路線會自動飛行。",
     "launcher.tune.now.button": "調校我的電腦",
     "launcher.tune.now.why": "約 {0} 分鐘；請勿操作電腦。",
     "launcher.tune.now.ask_title": "現在調校這台電腦？",

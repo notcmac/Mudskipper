@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "Aus: Streaming wie bisher. {0} auf der Platte.",
     "launcher.library.status_over": "Enthält {0}; beim nächsten Start auf {1} gekürzt.",
     "launcher.tune.now.label": "PC abstimmen",
-    "launcher.tune.now.help": "Fliegt die Benchmark-Strecke zweimal, während die Engine ihre Shader auf deine Karte abstimmt.",
+    "launcher.tune.now.help": "Findet die Shader, die auf deiner Karte schneller laufen. Die Benchmark-Strecke fliegt dabei von selbst.",
     "launcher.tune.now.button": "PC abstimmen",
     "launcher.tune.now.why": "Etwa {0} Minuten; lass den PC in Ruhe.",
     "launcher.tune.now.ask_title": "Diesen PC jetzt abstimmen?",

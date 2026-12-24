@@ -3233,7 +3233,7 @@
     "launcher.library.status_off": "关闭：流式加载照旧。磁盘上保留 {0}。",
     "launcher.library.status_over": "当前占用 {0}；下次启动时精简到 {1}。",
     "launcher.tune.now.label": "调优我的电脑",
-    "launcher.tune.now.help": "引擎为你的显卡调优着色器时，飞行两遍基准测试路线。",
+    "launcher.tune.now.help": "找出在你的显卡上运行更快的着色器。期间基准测试路线会自动飞行。",
     "launcher.tune.now.button": "调优我的电脑",
     "launcher.tune.now.why": "约 {0} 分钟；请勿操作电脑。",
     "launcher.tune.now.ask_title": "现在调优这台电脑？",
