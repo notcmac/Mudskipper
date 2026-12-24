@@ -1688,9 +1688,16 @@ pub(crate) fn armed() -> Option<(u64, VariantId, Verdict)> {
     .flatten()
 }
 
-/// The variants that won their duel and wait for "Tune my PC"'s whole-frame confirmation.
+/// The variants that won their duel and wait for "Tune my PC"'s whole-frame confirmation, the
+/// best ratio first (a confirmation takes one winner a program: its fastest goes first).
 pub(crate) fn won() -> Vec<(u64, VariantId)> {
-    with_run(|r| r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)).collect()).unwrap_or_default()
+    let ratio = |v: &VariantRec| if v.orig_ns == 0 { u64::MAX } else { u64::from(v.var_ns) * 1000 / u64::from(v.orig_ns) };
+    with_run(|r| {
+        let mut w: Vec<&VariantRec> = r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).collect();
+        w.sort_by_key(|v| (ratio(v), v.variant.pack()));
+        w.into_iter().map(|v| (v.program, v.variant)).collect()
+    })
+    .unwrap_or_default()
 }
 
 /// B2: a variant it cannot use.
@@ -2308,6 +2315,25 @@ mod tests {
         assert!(!live_push(&mut m, Kind::Duel, 3, v(1)), "full: no");
         assert_eq!(m.entries.len(), live::MOST);
         assert!(m.entries.iter().filter(|e| e.0 == Kind::Making).count() == live::MOST - 1, "nothing dropped");
+    }
+
+    /// Review 2026-12-24, defect 2: the winners come best ratio first, so the one winner a
+    /// program a confirmation takes is that program's fastest.
+    #[test]
+    fn the_winners_come_best_ratio_first() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("won-order");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        for (k, var_ns) in [(1, 900), (2, 700), (3, 800)] {
+            let mut w = VariantRec::new(0xb0, v(k), [1; 16], [2; 16]);
+            w.state = Verdict::Won;
+            (w.orig_ns, w.var_ns) = (1000, var_ns);
+            r.t.variants.push(w);
+        }
+        *RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+        assert_eq!(won(), [(0xb0, v(2)), (0xb0, v(3)), (0xb0, v(1))]);
+        *RUN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Review waves 0-2, mod.rs:922: a "Tune my PC" run's marker names the `Won` variants its

@@ -1524,8 +1524,11 @@ fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
             e.sibling(slot)?;
             Some((p, slot, v))
         })
-        .take(duel::CONFIRM_MAX)
         .collect();
+    let (set, waiting) = one_per_program(set, duel::CONFIRM_MAX);
+    if waiting > 0 {
+        tracing::info!(waiting, "self-tuning: one winner a program per confirmation: the others wait for the next");
+    }
     if set.is_empty() {
         return;
     }
@@ -1550,6 +1553,17 @@ fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
             tracing::debug!("self-tuning: no confirmation ({})", why.words());
         }
     }
+}
+
+/// The whole-frame confirmation set: at most `most`, and at most one winner of a program (its
+/// first; `tune::won` gives the best ratio first). A program has one `confirming` slot and the
+/// confirmation ticket matches by program, so a second winner of it would not run, yet be
+/// adopted on Kept (review 2026-12-24, defect 2). The others wait for a later confirmation; the
+/// count of those that wait is returned.
+fn one_per_program(won: Vec<(u64, u8, VariantId)>, most: usize) -> (Vec<(u64, u8, VariantId)>, usize) {
+    let mut seen = HashSet::new();
+    let (set, waiting): (Vec<_>, Vec<_>) = won.into_iter().partition(|s| seen.insert(s.0));
+    (set.into_iter().take(most).collect(), waiting.len())
 }
 
 /// A pixel program the draws' gate gave up (`check::draws::GIVE_UP_AFTER` refusals in a row,
@@ -1700,6 +1714,19 @@ mod tests {
 
     fn v(k: u32) -> VariantId {
         VariantId { knobs: k, ..VariantId::ORIGINAL }
+    }
+
+    /// Review 2026-12-24, defect 2: two winners of one program never share a confirmation set
+    /// (one `confirming` slot a program); the first (best ratio) goes, the other waits.
+    #[test]
+    fn a_confirmation_takes_one_winner_a_program() {
+        let won = vec![(1, 2, v(2)), (2, 1, v(1)), (1, 1, v(1)), (3, 3, v(3)), (1, 3, v(3))];
+        let (set, waiting) = one_per_program(won.clone(), 24);
+        assert_eq!(set, [(1, 2, v(2)), (2, 1, v(1)), (3, 3, v(3))], "the first of each program, in order");
+        assert_eq!(waiting, 2, "program 1's others wait");
+        let (set, _) = one_per_program(won, 2);
+        assert_eq!(set, [(1, 2, v(2)), (2, 1, v(1))], "and at most the set's room");
+        assert_eq!(one_per_program(Vec::new(), 24), (Vec::new(), 0));
     }
 
     /// 2026-12-24: a saved winner yields to the stock pipeline while its pipeline is armed for a
