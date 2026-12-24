@@ -313,7 +313,7 @@ fn tuning_programs(mode: super::Mode) -> usize {
 
 /// The plan, pure: programs in B5's order, [`MOST_SIBLINGS`] each, at most [`MOST_PROGRAMS`],
 /// and at most [`TUNING_PROGRAMS`] whose siblings are not all adopted; sorted by program.
-fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)> {
+pub(super) fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)> {
     let mut by: Vec<(u64, Vec<VariantId>)> = Vec::new();
     for &(p, v) in chosen {
         if v == VariantId::ORIGINAL || p == 0 {
