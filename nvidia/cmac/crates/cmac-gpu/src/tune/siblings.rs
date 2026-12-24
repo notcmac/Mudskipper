@@ -1116,14 +1116,13 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
     let e = row.entry;
     let sibling = |slot: u8| row.sibs.get(usize::from(slot).checked_sub(1)?).copied().flatten();
     e.dispatches.fetch_add(1, Relaxed);
-    if super::ACTIVE.load(Relaxed) == e.program {
-        if check::wants(pso) {
-            return Some(Pick { bind: None, ticket: None, check: check_with(e, sibling) });
-        }
-        if let Some(t) = duel::ticket(e.program) {
-            let bind = if t.arm() == Arm::Variant && !AA_RUNNING.load(Relaxed) { sibling(e.testing.load(Relaxed)) } else { None };
-            return Some(Pick { bind, ticket: Some(t), check: None });
-        }
+    // (A draw's exactness check is not picked here: the draw call asks `check::draws::wants` with the
+    // pipeline bound, the stock one, which is what this gives outside a duel. 2026-12-24, the wave-5 merge.)
+    if super::ACTIVE.load(Relaxed) == e.program
+        && let Some(t) = duel::ticket(e.program)
+    {
+        let bind = if t.arm() == Arm::Variant && !AA_RUNNING.load(Relaxed) { sibling(e.testing.load(Relaxed)) } else { None };
+        return Some(Pick { bind, ticket: Some(t), check: None });
     }
     if duel::active()
         && let Some(t) = duel::confirm_ticket(e.program)
@@ -1163,6 +1162,27 @@ struct Driver {
 }
 
 static DRIVER: Mutex<Option<Driver>> = Mutex::new(None);
+
+/// Arms B3's check of `e`'s sibling `slot` (variant `v`), one every `every`: a compute program's on
+/// its stock pipeline (`check::arm`), a pixel program's through the draws' own gate
+/// (`check::draws::arm`, "Tune my PC" with `CMAC_TUNE_DRAWS` only) on the first stock graphics
+/// pipeline that has that slot made, so the check runs the sibling under test.
+fn arm_checks(e: &Entry, v: VariantId, slot: u8, every: u64) -> bool {
+    if !e.draw.load(Relaxed) {
+        return check::arm(e.stock_pso.load(Relaxed), every);
+    }
+    let Some(i) = usize::from(slot).checked_sub(1) else { return false };
+    let row = FROZEN_DRAWS.get().and_then(|f| f.iter().find(|r| std::ptr::eq(r.entry, e) && r.sibs.get(i).copied().flatten().is_some()));
+    let Some(row) = row else { return false };
+    let sibling = row.sibs[i].map(|s| (s, v.pack()));
+    check::draws::arm(check::draws::Armed { program: e.program, stock: row.pso, sibling }, every)
+}
+
+/// No check of either kind runs any more.
+fn disarm_checks() {
+    check::disarm();
+    check::draws::disarm();
+}
 
 /// Once a second, right after [`super::second`] (`host.rs`): runs the check, the duel, the
 /// confirmation and the listing for what the scheduler armed. Returns at once unless the tuning
@@ -1216,7 +1236,7 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
             AA_RUNNING.store(false, Relaxed);
         }
         if d.phase != Phase::Confirming {
-            check::disarm();
+            disarm_checks();
             d.phase = Phase::Idle;
         }
         d.armed = armed.map(|a| (a.0, a.1));
@@ -1231,14 +1251,15 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
         Some((p, v, state)) if active == p && d.phase != Phase::Confirming => {
             duel::listing_stop();
             let e = entry(p);
-            let pso = e.map_or(0, |e| e.stock_pso.load(Relaxed));
             let slot = e.and_then(|e| e.slot_of(v)).unwrap_or(0);
             let made = e.is_some_and(|e| e.sibling(slot).is_some());
+            let arm = |every: u64| e.is_some_and(|e| arm_checks(e, v, slot, every));
             if !made {
                 // (Armed but not made this run: the scheduler parks it for want of dispatches.)
             } else if state.may_duel() {
                 if d.phase != Phase::Dueling {
-                    let aa = !duel::aa_passed();
+                    // (A pixel program's duels have their own A/A, §5b.)
+                    let aa = !duel::aa_passed_for(p);
                     match duel::start(p, slot, v, aa) {
                         Ok(()) => {
                             AA_RUNNING.store(aa, Relaxed);
@@ -1247,15 +1268,15 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
                         Err(why) => tracing::debug!(program = %format!("{p:016x}"), "self-tuning: no duel ({})", why.words()),
                     }
                     // B3's tripwire while a variant proved only in this run runs live.
-                    if state == Verdict::CheckedThisRun && check::arm(pso, check::EVERY_TRIPWIRE) {
+                    if state == Verdict::CheckedThisRun && arm(check::EVERY_TRIPWIRE) {
                         d.session_open = true;
                     } else if state != Verdict::CheckedThisRun {
-                        check::disarm();
+                        disarm_checks();
                     }
                 }
                 checking = state == Verdict::CheckedThisRun;
             } else if d.phase != Phase::Checking {
-                if check::arm(pso, u64::from(super::check_every().max(1))) {
+                if arm(u64::from(super::check_every().max(1))) {
                     d.phase = Phase::Checking;
                     d.session_open = true;
                 }
@@ -1267,13 +1288,13 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
         Some(_) => {
             // Armed, but no work this second (a menu, a scene break): nothing is checked.
             if d.phase == Phase::Checking {
-                check::disarm();
+                disarm_checks();
                 d.phase = Phase::Idle;
             }
         }
         None => {
             if d.phase == Phase::Checking {
-                check::disarm();
+                disarm_checks();
                 d.phase = Phase::Idle;
             }
             // "Tune my PC": the winners as a whole frame, once each.
@@ -1414,7 +1435,7 @@ pub(crate) fn frame(interval: std::time::Duration) {
         super::compared(program, v, false, first, scene);
         duel::stop(duel::Abort::Different);
         AA_RUNNING.store(false, Relaxed);
-        check::disarm();
+        disarm_checks();
         if let Some(e) = entry(program)
             && e.current.load(Relaxed) != 0
         {
@@ -1483,6 +1504,18 @@ mod tests {
         assert!(pick_draw_at(0x1234, false).is_none() && pick_draw_at(0x1234, true).is_none());
         assert!(FROZEN_DRAWS.get().is_none() && lock(&DRAWS).is_empty());
         assert_eq!(DRAWS_MADE.load(Relaxed), 0);
+    }
+
+    /// The wave-5 merge: a pixel program's check is armed only through the draws' gate, on a
+    /// stock graphics pipeline that has the slot made; with none (every unit test run, every run
+    /// with `CMAC_TUNE_DRAWS` off) nothing is armed, and slot 0 never arms.
+    #[test]
+    fn a_pixel_programs_check_needs_a_pipeline_with_its_slot() {
+        let e = Entry::new(0x77, &[v(1)]);
+        e.draw.store(true, Relaxed);
+        assert!(!arm_checks(&e, v(1), 1, 1));
+        assert!(!arm_checks(&e, v(1), 0, 1));
+        assert!(check::draws::wants(0).is_none());
     }
 
     /// B2g on an NVIDIA card (0x10DE): `CMAC_TUNE_DRAWS` held there (nothing given) resolves

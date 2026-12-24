@@ -537,10 +537,6 @@ pub(crate) struct State {
     views: Views,
     /// What the host list has: pipeline, root signature, heaps.
     host_pipeline: usize,
-    /// The self-tuning's duel ticket for the draw being prepared (the plan's §5b, B2g): set by
-    /// `inline_bind::pick_pair`'s path (lane W5-px-make defines the setter), taken at the draw
-    /// call (`tuned_draw`), so it never reaches the next draw. `None` with tuning off.
-    tune_ticket: Option<crate::tune::Ticket>,
     /// Graphics, compute.
     host_roots: [usize; 2],
     /// The root arguments the host list has under those root signatures.
@@ -4773,7 +4769,6 @@ impl State {
             #[cfg(feature = "diagnostics")]
             views,
             host_pipeline,
-            tune_ticket,
             host_roots,
             sent: _,
             host_heaps,
@@ -4865,7 +4860,6 @@ impl State {
         #[cfg(feature = "diagnostics")]
         views.reuse();
         *host_pipeline = 0;
-        *tune_ticket = None;
         *host_roots = [0; 2];
         *host_heaps = [0; 2];
         *heap_tables = [(0, [0; 2], 0); 2];
@@ -10151,7 +10145,7 @@ impl State {
         let mut tile = expanded.is_some();
         let prepared = self.prepare_variant(list, false, false, &mut tile);
         // (The self-tuning's ticket, §5b: taken here, so a draw that does not run never passes it on.)
-        let ticket = self.tune_ticket.take();
+        let ticket = self.tune_ticket().and_then(|t| t.ticket);
         if prepared == Prepare::MaskedOut {
             return;
         }
@@ -10495,7 +10489,7 @@ impl State {
         self.trace("indexed", indices, first);
         let prepared = self.prepare(list, true);
         // (The self-tuning's ticket, §5b: taken here, so a draw that does not run never passes it on.)
-        let ticket = self.tune_ticket.take();
+        let ticket = self.tune_ticket().and_then(|t| t.ticket);
         if prepared == Prepare::MaskedOut {
             return;
         }
@@ -10794,7 +10788,7 @@ impl State {
             _ => Prepare::Dropped,
         };
         // (The self-tuning's ticket, §5b: taken here, so a draw that does not run never passes it on.)
-        let ticket = self.tune_ticket.take();
+        let ticket = self.tune_ticket().and_then(|t| t.ticket);
         match prepared {
             Prepare::Ready => {}
             Prepare::MaskedOut => return Prepare::MaskedOut,

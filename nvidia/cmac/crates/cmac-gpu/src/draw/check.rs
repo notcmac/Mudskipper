@@ -375,7 +375,17 @@ impl State {
         }
         crate::cardzones::duel::list_drawn(list);
         if let Some(ask) = draws::wants(self.host_pipeline) {
-            let begun = self.draw_check_begin(list, ask, facts, &call);
+            // (The original is the title's own pipeline, bound now: the armed stock pipeline. Peeked, never
+            // made or waited for; a quad mask, tile or inline pipeline bound in its place is not checked.)
+            let bound = self.host_pipeline;
+            let original = crate::pipeline::peek_host_pipeline(self.pipeline as This).filter(|p| p.pso.as_raw() as usize == bound);
+            let begun = match original {
+                Some(original) => self.draw_check_begin(list, original, ask, facts, &call),
+                None => {
+                    draws::refused(Refusal::Other);
+                    None
+                }
+            };
             // SAFETY: as below; the original's pipeline is bound again by the first half.
             unsafe { call.issue(&list.list) };
             if let Some(begun) = begun {
@@ -390,15 +400,16 @@ impl State {
     /// A draw check's first half (design-px §4.2 steps 1-5): the refusals of v1, the outputs
     /// (the graphics roots' and the targets'), then the shared core with the variant's draw
     /// issued exactly as the game's. `None`: refused (counted), nothing recorded.
-    pub(super) fn draw_check_begin(&mut self, list: &HostList, a: draws::Ask, facts: DrawFacts, call: &DrawCall<'_>) -> Option<Begun> {
-        match self.draw_outputs(list, a, facts, call) {
+    pub(super) fn draw_check_begin(&mut self, list: &HostList, original: &HostPipeline, a: draws::Ask, facts: DrawFacts, call: &DrawCall<'_>) -> Option<Begun> {
+        let variant = a.sibling.unwrap_or(original);
+        match self.draw_outputs(list, original, variant, a, facts, call) {
             Ok(outs) => {
                 let quiet = list.list.quiet().clone();
                 let mut run = |_: &mut State| {
                     // SAFETY: the draw's state is set; the variant's pipeline was just set.
                     unsafe { call.issue(&quiet) }
                 };
-                match self.shadow_begin(list, a.original, &a.variant.pso, a.ask, outs, Some(call.indirect()), &mut run) {
+                match self.shadow_begin(list, original, &variant.pso, a.ask, outs, Some(call.indirect()), &mut run) {
                     Ok(begun) => Some(begun),
                     Err(why) => {
                         DrawRefusedWhy::Check(why).count();
@@ -414,8 +425,15 @@ impl State {
     }
 
     /// What a checked draw writes, or why it is not checked.
-    fn draw_outputs(&self, list: &HostList, a: draws::Ask, mut facts: DrawFacts, call: &DrawCall<'_>) -> Result<SmallVec<[Out; MOST_OUTS]>, DrawRefusedWhy> {
-        let p = a.original;
+    fn draw_outputs(
+        &self,
+        list: &HostList,
+        p: &HostPipeline,
+        variant: &HostPipeline,
+        a: draws::Ask,
+        mut facts: DrawFacts,
+        call: &DrawCall<'_>,
+    ) -> Result<SmallVec<[Out; MOST_OUTS]>, DrawRefusedWhy> {
         facts.samples = facts.samples.max(p.samples);
         facts.depth_written |= self.depth != 0 && self.depth_state != DEPTH_READ;
         // (`query_open` and `twin_state` come from the call site: the engine opens no occlusion or
@@ -425,7 +443,7 @@ impl State {
         if let Some(r) = draws::refusal(&facts) {
             return Err(DrawRefusedWhy::Draw(r));
         }
-        if a.variant.root.as_raw() != p.root.as_raw() {
+        if variant.root.as_raw() != p.root.as_raw() {
             return Err(DrawRefusedWhy::Check(Unchecked::Root));
         }
         if is_replacement(a.ask.variant) {

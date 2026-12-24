@@ -98,7 +98,6 @@ impl State {
     /// The self-tuning's ticket and shadow check for the draw just prepared ([`pick_pair`], B2g), taken: at the draw
     /// call (direct, indexed, indirect: B3g and B4g's sites), so it never reaches the next draw. `None` with no pixel
     /// sibling picked (every run with `CMAC_TUNE_DRAWS` off).
-    #[allow(dead_code, reason = "read at the draw call sites, B3g and B4g's (the learning plan's wave 5)")]
     pub(super) fn tune_ticket(&mut self) -> Option<crate::tune::siblings::Pick> {
         TUNE_PICK.take()
     }

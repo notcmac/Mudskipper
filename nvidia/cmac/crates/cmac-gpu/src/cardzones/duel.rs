@@ -939,7 +939,6 @@ pub(crate) fn aa_known(passed: bool) {
 
 /// Whether the A/A check of `program`'s kind passed on this PC: the draws' own for a pixel
 /// program (§5b), else [`aa_passed`]'s. B2's driver asks this before a duel of `program`.
-#[allow(dead_code)] // (Its caller is the siblings' driver, lane W5-px-make, in place of `aa_passed`.)
 pub(crate) fn aa_passed_for(program: u64) -> bool {
     aa_of(is_draw_program(program)).0.load(Relaxed) == AA_PASSED
 }

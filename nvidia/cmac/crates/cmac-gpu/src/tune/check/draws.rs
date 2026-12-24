@@ -17,8 +17,8 @@
 //! counted for event 878's draw lanes), and the draw call itself ([`DrawCall`]). Results go
 //! through the module's session, tallies and 867 (with the draw bit and the indirect bit).
 //!
-//! Gate: armed only with the tuning's machinery on, the pixel tuning on ([`set_on`], from
-//! `new_work`'s `Part::TuneDraws`: `CMAC_TUNE_DRAWS`, in `NOT_YET_ON_AMD` and
+//! Gate: armed only with the tuning's machinery on, the pixel tuning on (`new_work::tune_draws`,
+//! `Part::TuneDraws`: `CMAC_TUNE_DRAWS`, in `NOT_YET_ON_AMD` and
 //! `NOT_YET_ON_NVIDIA`, so off on every card), and the mode "Tune my PC" (design-px §4.6: a draw
 //! check makes its frame 0.6-1.8 ms slower, so never in quiet play). With nothing armed,
 //! [`wants`] is one relaxed load of a 0.
@@ -29,7 +29,7 @@ use super::{Rotation, Standing, Unchecked};
 use crate::draw::CheckAsk;
 use crate::pipeline::host::HostPipeline;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D12::{ID3D12CommandSignature, ID3D12GraphicsCommandList, ID3D12Resource};
 
 /// Why a draw is not checked (v1, design-px §4.5): event 878's draw lanes, in this order.
@@ -147,9 +147,6 @@ impl DrawCall<'_> {
 
 // ---- The gate ----
 
-/// The pixel tuning's part is on in this run (`new_work`'s `Part::TuneDraws`; lane W5-px-make
-/// calls [`set_on`] where the parts resolve). False until then, on every card.
-static DRAWS_ON: AtomicBool = AtomicBool::new(false);
 /// The armed pipeline's `pso` address (the pipeline a draw of the program binds today), or 0.
 static ARMED: AtomicUsize = AtomicUsize::new(0);
 static ARMED_WITH: Mutex<Option<Armed>> = Mutex::new(None);
@@ -157,27 +154,22 @@ static ROTATION: Mutex<Rotation> = Mutex::new(Rotation::new(super::EVERY));
 static REFUSED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static CHECKS: AtomicU64 = AtomicU64::new(0);
 
-/// The pixel tuning's part, as resolved (lane W5-px-make: `new_work::on(Part::TuneDraws)`).
-#[allow(dead_code)] // (Its caller is `new_work`'s resolution, lane W5-px-make.)
-pub(crate) fn set_on(on: bool) {
-    DRAWS_ON.store(on, Relaxed);
-}
-
-/// What is armed: the program, the pipeline a draw binds today and the sibling under test.
+/// What is armed: the program, the `pso` address of the stock pipeline its draws bind today
+/// (the draw call gives the pipeline itself: a stock pipeline is the title's and is not kept
+/// for the run) and the sibling under test.
 #[derive(Clone, Copy)]
 pub(crate) struct Armed {
     pub(crate) program: u64,
-    pub(crate) stock: &'static HostPipeline,
+    pub(crate) stock: usize,
     /// The sibling ([`crate::tune::VariantId::pack`] `variant`); `None`: only the twin check.
     pub(crate) sibling: Option<(&'static HostPipeline, u64)>,
 }
 
-/// One check [`wants`] gave: the variant to run first (the original itself for the twin
-/// check) and what is said of it.
+/// One check [`wants`] gave: the sibling to run first (`None`: the original itself, the twin
+/// check) and what is said of it. The original is the stock pipeline bound at the draw.
 #[derive(Clone, Copy)]
 pub(crate) struct Ask {
-    pub(crate) original: &'static HostPipeline,
-    pub(crate) variant: &'static HostPipeline,
+    pub(crate) sibling: Option<&'static HostPipeline>,
     pub(crate) ask: CheckAsk,
 }
 
@@ -188,11 +180,11 @@ pub(crate) const fn may_arm(tuning_on: bool, draws_on: bool, mode: crate::tune::
 }
 
 /// B6 (the siblings' driver, for a pixel program): check the draws that bind `armed.stock`,
-/// one every `every` frames. Refused, and nothing changes, unless [`may_arm`].
-#[allow(dead_code)] // (Its caller is the siblings' graphics arm, lane W5-px-make.)
+/// one every `every` frames. Refused, and nothing changes, unless [`may_arm`] (the pixel
+/// tuning's part as resolved now, `new_work::tune_draws`: a run that turned it off arms nothing).
 pub(crate) fn arm(armed: Armed, every: u64) -> bool {
-    let pso = windows::core::Interface::as_raw(&armed.stock.pso) as usize;
-    if !may_arm(crate::tune::on(), DRAWS_ON.load(Relaxed), crate::tune::mode(), pso) {
+    let pso = armed.stock;
+    if !may_arm(crate::tune::on(), crate::new_work::tune_draws(), crate::tune::mode(), pso) {
         return false;
     }
     *ROTATION.lock().unwrap_or_else(|e| e.into_inner()) = Rotation::new(every.max(1));
@@ -249,10 +241,10 @@ fn due() -> Option<Ask> {
 fn pick(a: Armed, twin_done: bool) -> Option<Ask> {
     if !twin_done {
         let ask = CheckAsk { program: a.program, variant: 0, twin: true, lds_atomics: false };
-        return Some(Ask { original: a.stock, variant: a.stock, ask });
+        return Some(Ask { sibling: None, ask });
     }
     let (sibling, variant) = a.sibling?;
-    Some(Ask { original: a.stock, variant: sibling, ask: CheckAsk { program: a.program, variant, twin: false, lds_atomics: false } })
+    Some(Ask { sibling: Some(sibling), ask: CheckAsk { program: a.program, variant, twin: false, lds_atomics: false } })
 }
 
 /// The check [`wants`] gave was refused before anything was recorded.
