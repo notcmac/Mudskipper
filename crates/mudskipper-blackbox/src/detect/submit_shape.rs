@@ -65,8 +65,11 @@ pub const OPT_SHIFT_CONST_LEARN_WHY: u32 = 50;
 pub const OPT_BIT_NVIDIA_NEW_WORK: u32 = 53;
 /// Bits 54-55: the tune mode ([`tune_mode`]).
 pub const OPT_SHIFT_TUNE_MODE: u32 = 54;
-/// Bits 56-59: reserved for the learning plan (the pixel tuning, plan §5b).
-pub const OPT_RESERVED_LEARNING: u64 = 0b1111 << 56;
+/// Bit 56: the pixel tuning (`CMAC_TUNE_DRAWS`, plan §5b) on, as resolved (the engine's
+/// `new_work::Part::TuneDraws`). Nothing without `CMAC_TUNE` (why 6).
+pub const OPT_BIT_TUNE_DRAWS: u32 = 56;
+/// Bits 57-59: why ([`learn_why`]).
+pub const OPT_SHIFT_TUNE_DRAWS_WHY: u32 = 57;
 /// Bit 60: the launcher's "Adaptive Engine" off (`CMAC_ADAPTIVE=0`): every part off; their why
 /// fields then read 2 ("switch"), which this bit makes code 8 ([`learn_why`]).
 pub const OPT_BIT_ADAPTIVE_OFF: u32 = 60;
@@ -115,6 +118,7 @@ fn learning_states(opt: u64) -> Vec<String> {
     let mut out = Vec::new();
     for (name, bit, shift) in [
         ("CMAC_TUNE", OPT_BIT_TUNE, OPT_SHIFT_TUNE_WHY),
+        ("CMAC_TUNE_DRAWS", OPT_BIT_TUNE_DRAWS, OPT_SHIFT_TUNE_DRAWS_WHY),
         ("CMAC_LDS_AUTO_TRIM", OPT_BIT_LDS_AUTO_TRIM, OPT_SHIFT_LDS_AUTO_TRIM_WHY),
         ("CMAC_CONST_LEARN", OPT_BIT_CONST_LEARN, OPT_SHIFT_CONST_LEARN_WHY),
     ] {
@@ -203,6 +207,7 @@ pub fn suspects(e: &EventRec, meta: &dyn Fn(&str) -> Option<String>) -> Vec<Susp
     }
     // (The learning plan's shader parts, newest work first; the library is CPU side, no suspect.)
     for (name, bit) in [
+        ("CMAC_TUNE_DRAWS", OPT_BIT_TUNE_DRAWS),
         ("CMAC_TUNE", OPT_BIT_TUNE),
         ("CMAC_CONST_LEARN", OPT_BIT_CONST_LEARN),
         ("CMAC_LDS_AUTO_TRIM", OPT_BIT_LDS_AUTO_TRIM),
@@ -515,7 +520,8 @@ mod tests {
             ("const learn why", field(OPT_SHIFT_CONST_LEARN_WHY, 3)),
             ("NVIDIA new work", field(OPT_BIT_NVIDIA_NEW_WORK, 1)),
             ("tune mode", field(OPT_SHIFT_TUNE_MODE, 2)),
-            ("reserved for the learning plan", OPT_RESERVED_LEARNING),
+            ("pixel tuning", field(OPT_BIT_TUNE_DRAWS, 1)),
+            ("pixel tuning why", field(OPT_SHIFT_TUNE_DRAWS_WHY, 3)),
             ("Adaptive Engine off", field(OPT_BIT_ADAPTIVE_OFF, 1)),
             ("Adaptive Engine on", field(OPT_BIT_ADAPTIVE_ON, 1)),
         ]);
@@ -568,6 +574,25 @@ mod tests {
         // `CMAC_NVIDIA_NEW_WORK=1`: said.
         let e = [ev(1, EventKind::SubmitShape, 0, [0, ALL, nv | 1 << OPT_BIT_NVIDIA_NEW_WORK, 0])];
         assert!(submit_suspects(&view(&e))[0].what.contains("CMAC_NVIDIA_NEW_WORK on"));
+    }
+
+    /// The pixel tuning's bits 56-59 (plan §5b): stated with its why, and a suspect when on
+    /// (named before `CMAC_TUNE`, whose part it rides on). Off on NVIDIA: why 1, no suspect.
+    #[test]
+    fn the_pixel_tuning_bits_are_read() {
+        let on = 1 << OPT_BIT_TUNE | 2 << OPT_SHIFT_TUNE_WHY | 1 << OPT_BIT_TUNE_DRAWS | 2 << OPT_SHIFT_TUNE_DRAWS_WHY;
+        let e = [ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, on, 0])];
+        let what = &submit_suspects(&view(&e))[0].what;
+        assert!(what.contains("CMAC_TUNE_DRAWS on (switch)"), "{what}");
+        let lines: Vec<String> = suspects(&e[0], &no_meta).into_iter().map(|s| s.line).collect();
+        assert_eq!(lines, ["CMAC_TUNE_DRAWS=0", "CMAC_TUNE=0"]);
+        let held = 7 << OPT_SHIFT_TUNE_DRAWS_WHY;
+        let what = &submit_suspects(&view(&[ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, held, 0])]))[0].what;
+        assert!(what.contains("CMAC_TUNE_DRAWS off (awaiting its gate)"), "{what}");
+        let nv = 1 << OPT_SHIFT_TUNE_DRAWS_WHY;
+        let e = [ev(1, EventKind::SubmitShape, 0, [0, ALL, nv, 0])];
+        assert!(submit_suspects(&view(&e))[0].what.contains("CMAC_TUNE_DRAWS off (not AMD"));
+        assert!(suspects(&e[0], &no_meta).is_empty());
     }
 
     /// Review waves 0-2 (shape.rs:137, new_work.rs:246): the toggle's bits 60 and 61 are read.

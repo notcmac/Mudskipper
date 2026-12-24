@@ -332,6 +332,24 @@ pub mod learning {
     /// "None" in a 64-bit offset word.
     pub const NO_OFFSET: u64 = u64::MAX;
 
+    /// The "draw (pixel program)" bit of the pixel tuning (plan §5b, design-px §7): the same
+    /// `aux` bit in every TUNING kind (862-869, 875-881), so a detector tests one bit. The plan
+    /// wrote bit 15, which is the black box's own note bit ([`crate::AUX_NOTE`]); bit 14 is the
+    /// highest bit free in every one of those layouts (`every_tuning_aux_leaves_the_draw_bit_free`).
+    pub const AUX_DRAW: u16 = 1 << DRAW_BIT;
+    const DRAW_BIT: u32 = 14;
+
+    /// `aux` with the draw bit set for a pixel program: for the TUNING kinds whose struct has no
+    /// `draw` field of its own (862, 863, 864, 866, 875-877).
+    pub const fn with_draw(aux: u16, draw: bool) -> u16 {
+        aux | flag(draw, DRAW_BIT)
+    }
+
+    /// Whether a TUNING event is about a pixel program (a draw).
+    pub const fn is_draw(aux: u16) -> bool {
+        has(aux, DRAW_BIT)
+    }
+
     /// The knob kinds of 862 and 863 (4 bits).
     pub mod knob {
         /// The original kept.
@@ -354,8 +372,13 @@ pub mod learning {
         pub const SWITCH: u8 = 9;
         /// Several knobs at once (the event's text names them).
         pub const SEVERAL: u8 = 10;
+        /// The pixel tuning's pass set (plan §5b, B1 additions; compute too). The plan's "kind 10"
+        /// was already `SEVERAL`'s code, so it takes the next free one.
+        pub const OPT_SET: u8 = 11;
+        /// inline_v2's graphics form for one program (optional, plan §5b).
+        pub const INLINE_FORM: u8 = 12;
         /// Their names, by code.
-        pub const NAMES: [&str; 11] = [
+        pub const NAMES: [&str; 13] = [
             "original",
             "split joins",
             "wave",
@@ -367,6 +390,8 @@ pub mod learning {
             "LDS trim",
             "switch",
             "several knobs",
+            "pass set",
+            "inline form",
         ];
     }
 
@@ -461,8 +486,12 @@ pub mod learning {
         pub const TRANSLATION: u8 = 8;
         /// Not checkable (atomics, global coherence).
         pub const NOT_CHECKABLE: u8 = 9;
+        /// A pixel variant's form or signatures differ from the original's (B2g's identity rows).
+        pub const FORM_DIFFERS: u8 = 10;
+        /// Not checkable as a draw (B3g's refusals: multisampling, depth written, ...).
+        pub const NOT_A_CHECKABLE_DRAW: u8 = 11;
         /// Their names, by code (0: none).
-        pub const NAMES: [&str; 10] = [
+        pub const NAMES: [&str; 12] = [
             "none",
             "different",
             "slower or a tie",
@@ -473,6 +502,8 @@ pub mod learning {
             "guard misses",
             "translation or validation failed",
             "not checkable",
+            "the form or signatures differ",
+            "not checkable as a draw",
         ];
     }
 
@@ -737,6 +768,10 @@ pub mod learning {
         pub verdict: u8,
         pub unchecked: u8,
         pub nvidia: bool,
+        /// A pixel program's checks (bit 14, [`AUX_DRAW`]); of an indirect draw (bit 13). The
+        /// compares then count draws.
+        pub draw: bool,
+        pub indirect: bool,
         pub program: u64,
         /// Compares that matched, that differed.
         pub matched: u64,
@@ -754,7 +789,11 @@ pub mod learning {
     impl TuningCheck {
         pub const KIND: EventKind = EventKind::TuningCheck;
         pub fn event(&self) -> (u16, [u64; 4]) {
-            let aux = put(self.verdict as u64, 0, 2) | put(self.unchecked as u64, 2, 4) | flag(self.nvidia, 6);
+            let aux = put(self.verdict as u64, 0, 2)
+                | put(self.unchecked as u64, 2, 4)
+                | flag(self.nvidia, 6)
+                | flag(self.indirect, 13)
+                | flag(self.draw, DRAW_BIT);
             (
                 aux,
                 [
@@ -773,6 +812,8 @@ pub mod learning {
                 verdict: get(e.aux, 0, 2),
                 unchecked: get(e.aux, 2, 4),
                 nvidia: has(e.aux, 6),
+                draw: has(e.aux, DRAW_BIT),
+                indirect: has(e.aux, 13),
                 program: e.p[0],
                 matched,
                 differed,
@@ -1038,6 +1079,20 @@ pub mod learning {
         pub mib_copied: u64,
         /// Checks that could not finish.
         pub lost: u64,
+        /// The draws' refusals (plan §5b, B3g; each at most 255): multisampled targets, a
+        /// writable depth or stencil, an open query, the depth twin's pass state, rectangles
+        /// expanded on the processor, a pixel output among an indirect draw's arguments, and
+        /// the rest (a quad mask variant, tiles, mesh, Beer RR, the shown target's hooks); and
+        /// the draw checks run. In the high halves of `p[2]` and `p[3]`, so an older 878 (whose
+        /// MiB and lost counts never reach 2^32) reads 0 there.
+        pub draw_msaa: u64,
+        pub draw_depth_write: u64,
+        pub draw_open_query: u64,
+        pub draw_twin_state: u64,
+        pub draw_expanded_rects: u64,
+        pub draw_args_written: u64,
+        pub draw_other: u64,
+        pub draw_checks: u64,
     }
 
     impl TuningCheckCost {
@@ -1048,14 +1103,24 @@ pub mod learning {
                 [
                     pack_u32x2(self.checks, self.copies),
                     pack_u16x4(self.refused_layout, self.too_big_root, self.too_big_table, self.refused_arena),
-                    self.mib_copied,
-                    self.lost,
+                    pack_u32x2(
+                        self.mib_copied,
+                        pack_u8x8([self.draw_twin_state, self.draw_expanded_rects, self.draw_args_written, self.draw_other, 0, 0, 0, 0]),
+                    ),
+                    pack_u32x2(
+                        self.lost,
+                        pack_u8x8([self.draw_msaa, self.draw_depth_write, self.draw_open_query, self.draw_checks, 0, 0, 0, 0]),
+                    ),
                 ],
             )
         }
         pub fn of(e: &EventRec) -> Self {
             let [checks, copies] = unpack_u32x2(e.p[0]);
             let [refused_layout, too_big_root, too_big_table, refused_arena] = unpack_u16x4(e.p[1]);
+            let [mib_copied, high2] = unpack_u32x2(e.p[2]);
+            let [lost, high3] = unpack_u32x2(e.p[3]);
+            let [draw_twin_state, draw_expanded_rects, draw_args_written, draw_other, ..] = unpack_u8x8(high2);
+            let [draw_msaa, draw_depth_write, draw_open_query, draw_checks, ..] = unpack_u8x8(high3);
             Self {
                 checks,
                 copies,
@@ -1063,8 +1128,16 @@ pub mod learning {
                 too_big_root,
                 too_big_table,
                 refused_arena,
-                mib_copied: e.p[2],
-                lost: e.p[3],
+                mib_copied,
+                lost,
+                draw_msaa,
+                draw_depth_write,
+                draw_open_query,
+                draw_twin_state,
+                draw_expanded_rects,
+                draw_args_written,
+                draw_other,
+                draw_checks,
             }
         }
     }
@@ -1090,6 +1163,8 @@ pub mod learning {
         pub variant: u8,
         /// The duel was an A/A check (the sibling a copy of the original).
         pub aa: bool,
+        /// A pixel program's duel (bit 14, [`AUX_DRAW`]): its arms time draws.
+        pub draw: bool,
         pub program: u64,
         /// The arms' median block ns: the original's, the variant's.
         pub a_ns: u64,
@@ -1106,7 +1181,7 @@ pub mod learning {
         pub const KIND: EventKind = EventKind::TuningDuel;
         pub fn event(&self) -> (u16, [u64; 4]) {
             (
-                put(self.result as u64, 0, 4) | put(self.variant as u64, 4, 2) | flag(self.aa, 6),
+                put(self.result as u64, 0, 4) | put(self.variant as u64, 4, 2) | flag(self.aa, 6) | flag(self.draw, DRAW_BIT),
                 [
                     self.program,
                     pack_u32x2(self.a_ns, self.b_ns),
@@ -1123,6 +1198,7 @@ pub mod learning {
                 result: get(e.aux, 0, 4),
                 variant: get(e.aux, 4, 2),
                 aa: has(e.aux, 6),
+                draw: has(e.aux, DRAW_BIT),
                 program: e.p[0],
                 a_ns,
                 b_ns,
@@ -1137,8 +1213,9 @@ pub mod learning {
     /// 880 `tuning_duel_drops` (B4), with each 879.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct TuningDuelDrops {
-        /// The variant's slot (bits 0-1).
+        /// The variant's slot (bits 0-1); a pixel program's duel (bit 14, [`AUX_DRAW`]).
         pub variant: u8,
+        pub draw: bool,
         pub program: u64,
         pub incomplete: u64,
         pub spoiled: u64,
@@ -1147,26 +1224,33 @@ pub mod learning {
         pub mixed: u64,
         pub queues_seen: u64,
         pub mad_x1e5: u64,
+        /// The listing's pairs not taken on graphics binds since the listing began (its pool or a
+        /// list's heap full; plan §5b, B4g). In the top 16 bits of `p[2]`, above the queues
+        /// seen (a mask of at most 2 bits), so an older 880 reads 0 there.
+        pub binds_full: u64,
     }
 
     impl TuningDuelDrops {
         pub const KIND: EventKind = EventKind::TuningDuelDrops;
         pub fn event(&self) -> (u16, [u64; 4]) {
             (
-                put(self.variant as u64, 0, 2),
+                put(self.variant as u64, 0, 2) | flag(self.draw, DRAW_BIT),
                 [
                     self.program,
                     pack_u16x4(self.incomplete, self.spoiled, self.repeated, self.overflowed),
-                    pack_u32x2(self.mixed, self.queues_seen),
+                    pack_u32x2(self.mixed, pack_u16x4(self.queues_seen, self.binds_full, 0, 0)),
                     self.mad_x1e5,
                 ],
             )
         }
         pub fn of(e: &EventRec) -> Self {
             let [incomplete, spoiled, repeated, overflowed] = unpack_u16x4(e.p[1]);
-            let [mixed, queues_seen] = unpack_u32x2(e.p[2]);
+            let [mixed, high] = unpack_u32x2(e.p[2]);
+            let [queues_seen, binds_full, _, _] = unpack_u16x4(high);
             Self {
                 variant: get(e.aux, 0, 2),
+                draw: has(e.aux, DRAW_BIT),
+                binds_full,
                 program: e.p[0],
                 incomplete,
                 spoiled,
@@ -1807,8 +1891,8 @@ pub mod learning {
                     top_before: 7, top_after: 12, second_before: 8, second_after: 10, top: u64::MAX }
                 TuningSession { kind: 3, end: true, ended_why: 5, mode: 3, nvidia: true, hot: 24, chosen: 9, rejected: 6, waiting: 9,
                     now: 11, checks: 4000, check_ms: 900, frames: 54_000 }
-                TuningCheck { verdict: 3, unchecked: 15, nvidia: true, program: 2, matched: 200, differed: 1, check_us: 450,
-                    restore_us: 80, scenes: 3, runs: 2, covered: 5, seen: 6 }
+                TuningCheck { verdict: 3, unchecked: 15, nvidia: true, draw: true, indirect: true, program: 2, matched: 200,
+                    differed: 1, check_us: 450, restore_us: 80, scenes: 3, runs: 2, covered: 5, seen: 6 }
                 ConstGuard { setting_changed: true, nvidia: true, checks: 1 << 40, misses: 3, misses_unexplained: 1, doubles: 70_000,
                     doubles_most: 30, frames: 3600, guard_us: 120_000 }
                 TuningSafety { what: 7, last_end: 2, unclean_in_row: 15, nvidia: true, program: 5, choices_kept: 9,
@@ -1818,11 +1902,12 @@ pub mod learning {
                 TuneSiblings { amd: true, nvidia_on: true, programs: 24, made: 60, late: 2, refused: [1, 2, 3, 4, 5, 6, 7, 255] }
                 TuneSlot { program: 3, from: 0, to: 2, frame: 12_345, reason: 4 }
                 TuningCheckCost { checks: 600, copies: 1800, refused_layout: 1, too_big_root: 2, too_big_table: 3,
-                    refused_arena: 4, mib_copied: 300, lost: 5 }
-                TuningDuel { result: 15, variant: 3, aa: true, program: 4, a_ns: 120_000, b_ns: 110_000, ratio_x1e4: 9_166, se_x1e5: 120,
+                    refused_arena: 4, mib_copied: 300, lost: 5, draw_msaa: 6, draw_depth_write: 7, draw_open_query: 8,
+                    draw_twin_state: 9, draw_expanded_rects: 10, draw_args_written: 11, draw_other: 12, draw_checks: 255 }
+                TuningDuel { result: 15, variant: 3, aa: true, draw: true, program: 4, a_ns: 120_000, b_ns: 110_000, ratio_x1e4: 9_166, se_x1e5: 120,
                     quads: 64, frames: 900 }
-                TuningDuelDrops { variant: 3, program: 4, incomplete: 1, spoiled: 2, repeated: 3, overflowed: 4, mixed: 5,
-                    queues_seen: 2, mad_x1e5: 77 }
+                TuningDuelDrops { variant: 3, draw: true, program: 4, incomplete: 1, spoiled: 2, repeated: 3, overflowed: 4,
+                    mixed: 5, queues_seen: 2, mad_x1e5: 77, binds_full: 900 }
                 TuningConfirm { result: 3, without_us_x10: 166_000, with_us_x10: 160_000, ratio_x1e4: 9_639, quads: 32,
                     kept: 8, dropped: 1 }
                 StreamAtHitch { amd: true, library: true, prefetch: true, title_waited: true, control: true, slow: true,
@@ -1878,6 +1963,51 @@ pub mod learning {
             all_on(TuningSession { kind: 255, end: true, ended_why: 255, mode: 255, nvidia: true, ..Default::default() }.event().0);
             all_on(StreamAtHitch { polled_wait_4ms: 255, amd: true, slow: true, polls_untracked: true, ..Default::default() }.event().0);
             all_on(LibraryMinute { state: 255, amd: true, pc_layout: true, drive_full: true, ..Default::default() }.event().0);
+        }
+
+        /// The draw bit (plan §5b): free in every TUNING layout with each field at its top, set
+        /// only by a `draw` field or [`with_draw`], and never the note bit.
+        #[test]
+        fn every_tuning_aux_leaves_the_draw_bit_free() {
+            const { assert!(AUX_DRAW != AUX_NOTE && AUX_DRAW & AUX_NOTE == 0) };
+            let free = |name: &str, aux: u16| assert_eq!(aux & (AUX_DRAW | AUX_NOTE), 0, "{name} uses the draw bit");
+            free("862", TuningChoice { knob: 255, value: 255, from_pack: true, loaded: true, frame_checked: true, nvidia: true, ..Default::default() }.event().0);
+            free("863", TuningReject { knob: 255, value: 255, reason: 255, in_use: true, nvidia: true, ..Default::default() }.event().0);
+            free("864", ConstSpecialize { adopted: true, why: 255, nvidia: true, ..Default::default() }.event().0);
+            free("865", LdsAutoTrim { amd: true, nvidia: true, all_hot: true, ..Default::default() }.event().0);
+            free("866", TuningSession { kind: 255, end: true, ended_why: 255, mode: 255, nvidia: true, ..Default::default() }.event().0);
+            free("867", TuningCheck { verdict: 255, unchecked: 255, nvidia: true, indirect: true, ..Default::default() }.event().0);
+            free("868", ConstGuard { setting_changed: true, nvidia: true, ..Default::default() }.event().0);
+            free("869", TuningSafety { what: 255, last_end: 255, unclean_in_row: 255, nvidia: true, ..Default::default() }.event().0);
+            free("875", TuneTranslate { amd: true, failed: true, ..Default::default() }.event().0);
+            free("876", TuneSiblings { amd: true, nvidia_on: true, ..Default::default() }.event().0);
+            free("877", TuneSlot::default().event().0);
+            free("878", TuningCheckCost::default().event().0);
+            free("879", TuningDuel { result: 255, variant: 255, aa: true, ..Default::default() }.event().0);
+            free("880", TuningDuelDrops { variant: 255, ..Default::default() }.event().0);
+            free("881", TuningConfirm { result: 255, ..Default::default() }.event().0);
+            // Set by the field or the helper, read back by `is_draw`.
+            assert!(is_draw(TuningCheck { draw: true, ..Default::default() }.event().0));
+            assert!(is_draw(TuningDuel { draw: true, ..Default::default() }.event().0));
+            assert!(is_draw(TuningDuelDrops { draw: true, ..Default::default() }.event().0));
+            let aux = with_draw(TuningChoice { knob: knob::OPT_SET, nvidia: true, ..Default::default() }.event().0, true);
+            assert!(is_draw(aux) && aux & AUX_NOTE == 0);
+            assert_eq!(TuningChoice::of(&rec(TuningChoice::KIND, (aux, [0; 4]))).knob, knob::OPT_SET, "the draw bit leaves the knob");
+            assert!(!is_draw(with_draw(0, false)));
+            assert_eq!((knob::NAMES[knob::OPT_SET as usize], knob::NAMES[knob::INLINE_FORM as usize]), ("pass set", "inline form"));
+            assert_eq!(reject::NAMES[reject::NOT_A_CHECKABLE_DRAW as usize], "not checkable as a draw");
+        }
+
+        /// An 878 and an 880 written before the draws' lanes read 0 in them (their counts never
+        /// reached the high halves).
+        #[test]
+        fn older_cost_and_drop_events_read_no_draw_counts() {
+            let old878 = EventRec { kind: TuningCheckCost::KIND as u16, p: [pack_u32x2(10, 30), 0, 300, 5], ..Default::default() };
+            let c = TuningCheckCost::of(&old878);
+            assert_eq!((c.mib_copied, c.lost, c.draw_checks, c.draw_msaa, c.draw_other), (300, 5, 0, 0, 0));
+            let old880 = EventRec { kind: TuningDuelDrops::KIND as u16, p: [4, 0, pack_u32x2(5, 2), 77], ..Default::default() };
+            let d = TuningDuelDrops::of(&old880);
+            assert_eq!((d.mixed, d.queues_seen, d.binds_full, d.draw), (5, 2, 0, false));
         }
 
         /// The privacy pins (plan §7): these structs carry counts only. Naming every field here
