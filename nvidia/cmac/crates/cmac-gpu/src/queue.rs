@@ -1824,6 +1824,7 @@ extern "system" fn present(
         let mut reflex = crate::reflex::present_begin();
         let shown = host.present(&texture, &over, frame, &mut reflex);
         reflex.finish();
+        host.card_frame_presented();
         #[cfg(feature = "diagnostics")]
         blinks(frame, resource, shown);
         #[cfg(not(feature = "diagnostics"))]

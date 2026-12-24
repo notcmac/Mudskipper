@@ -809,6 +809,17 @@ const RUNTIME_ONLY_PRESENT22: [&str; 12] = [
     "CMAC_PRESENT_MAX_INFLIGHT",
     "CMAC_COLOR_FILTER",
 ];
+/// Our own low latency wait before a game tick (`crate::reflex` `own`; 2026-12-24): when a frame is begun.
+const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
+/// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
+const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
+/// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).
+const RUNTIME_ONLY_STAGING: [&str; 1] = ["CMAC_STAGING_BAR"];
+/// The card's clocks behind menus and black screens (`crate::cardawake`) and a guard of the title's
+/// own code (`apps/cmac` `title_guards/node_lock.rs`), both recompdev/tequila's; 2026-12-24.
+const RUNTIME_ONLY_TEQUILA06: [&str; 2] = ["CMAC_CARD_AWAKE", "CMAC_NODE_LOCK_PAIR"];
+/// 2026-12-24. A smaller card tried on a large one: the rules for memory only.
+const RUNTIME_ONLY_CARD_LIKE: [&str; 1] = ["CMAC_CARD_LIKE_MB"];
 /// The switches of the split lighting phase and the recording workers (`apps/cmac`
 /// `subrender/schedule.rs`, 2026-12-22): which part of the recording waits for which and when a
 /// worker wakes, and no pipeline. The last (ours, the review of the same day): whether a part of
@@ -1776,6 +1787,11 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     if crate::lmb081::on() {
         hash.update(b"translator lmb081");
         hash.update(crate::lmb081::key());
+        // 2026-12-24. And which programs are its own beside vodka 0.7.7's.
+        if let Some(list) = crate::lmb081::list_digest() {
+            hash.update(b"these programs alone");
+            hash.update(&list);
+        }
     }
     // 2026-12-22. And an AMD card's second try with 32-lane forms while it is armed
     // (`CMAC_WAVE32_RETRY`), as `build` takes it in. Nothing where it is not (every NVIDIA card).
@@ -1971,6 +1987,11 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_CARD_MEMORY.contains(&key.as_str())
         // (2026-12-22: the present's.)
         && !RUNTIME_ONLY_PRESENT22.contains(&key.as_str())
+        && !RUNTIME_ONLY_TICK_PACE.contains(&key.as_str())
+        && !RUNTIME_ONLY_SL_CHAIN.contains(&key.as_str())
+        && !RUNTIME_ONLY_STAGING.contains(&key.as_str())
+        && !RUNTIME_ONLY_TEQUILA06.contains(&key.as_str())
+        && !RUNTIME_ONLY_CARD_LIKE.contains(&key.as_str())
         && !RUNTIME_ONLY_LIGHTSPLIT090.contains(&key.as_str())
         // (vodka v0.9.0's card memory and uploads, 2026-12-22.)
         && !RUNTIME_ONLY_VODKA090_MEM.contains(&key.as_str())
@@ -2651,6 +2672,11 @@ mod tests {
             .chain(RUNTIME_ONLY_RR_GAPS)
             .chain(RUNTIME_ONLY_CARD_MEMORY)
             .chain(RUNTIME_ONLY_PRESENT22)
+            .chain(RUNTIME_ONLY_TICK_PACE)
+            .chain(RUNTIME_ONLY_SL_CHAIN)
+            .chain(RUNTIME_ONLY_STAGING)
+            .chain(RUNTIME_ONLY_TEQUILA06)
+            .chain(RUNTIME_ONLY_CARD_LIKE)
             .chain(RUNTIME_ONLY_LIGHTSPLIT090)
             .chain(RUNTIME_ONLY_VODKA090_MEM.iter().copied())
             .chain(RUNTIME_ONLY_COPIES090)

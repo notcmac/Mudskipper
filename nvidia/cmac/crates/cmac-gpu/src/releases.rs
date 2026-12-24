@@ -205,9 +205,47 @@ static COUNTS: Counts = Counts {
     peak: AtomicU64::new(0),
 };
 
-/// How long one release took (the reaper's too).
-pub(crate) fn note_release(took: Duration) {
-    COUNTS.longest_us.fetch_max(took.as_micros() as u64, Ordering::Relaxed);
+/// A release of one object that took this long is named in the log.
+const SLOW: Duration = Duration::from_millis(20);
+/// The most such lines in a run.
+const SLOW_SAID: u32 = 200;
+
+/// One release under way, for its time and, where it is slow, its name
+/// (2026-12-24: in a session of 2026-12-23 three releases of 148 to 161 ms fell
+/// in the frames of 150 to 255 ms beside a load, and nothing said of what).
+pub(crate) struct Release {
+    from: Instant,
+    /// The bytes of the streamed textures' heaps: fewer behind it, and the
+    /// last texture of a heap took the heap with it.
+    heaps: Option<u64>,
+}
+
+impl Release {
+    pub(crate) fn begin() -> Self {
+        Self { heaps: crate::texheap::bytes().map(|[heaps, _]| heaps), from: Instant::now() }
+    }
+
+    /// It is over: `what` was let go, of a batch of `batch` bytes.
+    pub(crate) fn end(self, what: &'static str, batch: u64) {
+        let took = self.from.elapsed();
+        COUNTS.longest_us.fetch_max(took.as_micros() as u64, Ordering::Relaxed);
+        if took < SLOW {
+            return;
+        }
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.fetch_add(1, Ordering::Relaxed) >= SLOW_SAID {
+            return;
+        }
+        let now = crate::texheap::bytes().map(|[heaps, _]| heaps);
+        let heaps_gone = self.heaps.zip(now).map_or(0, |(before, now)| before.saturating_sub(now));
+        tracing::warn!(
+            ms = took.as_secs_f64() * 1e3,
+            what,
+            batch_kib = batch >> 10,
+            texture_heaps_gone_mb = heaps_gone >> 20,
+            "a slow release of host memory: threads that make some meanwhile wait for it"
+        );
+    }
 }
 
 /// Once a second from the sweep: a line a minute, if anything was released.
@@ -263,6 +301,11 @@ const RELEASE_PENDING_BATCHES: usize = 256;
 trait Gone: Send {
     /// Lets one object go; false once none is left.
     fn release_one(&mut self) -> bool;
+
+    /// What it holds, for the log.
+    fn what(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
 }
 
 impl<T: Send> Gone for Vec<T> {
@@ -339,9 +382,9 @@ impl Shared {
                 if let Some(gate) = self.gate {
                     gate.wait(self.timing.quiet, until);
                 }
-                let from = Instant::now();
+                let release = Release::begin();
                 let released = gone.release_one();
-                note_release(from.elapsed());
+                release.end(gone.what(), bytes);
                 if !released {
                     break;
                 }

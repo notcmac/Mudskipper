@@ -170,6 +170,83 @@ pub(crate) fn ready() -> bool {
     FG_READY.load(Acquire)
 }
 
+/// 2026-12-24. Whether our swap chain is Streamline's proxy only while frame generation is asked
+/// for (`CMAC_SL_SWAP_CHAIN`: unset or `asked`), or in the whole run, as before (`always`).
+///
+/// Streamline's swap chain has a queue of its own: at each present the picture goes to it, and our
+/// queue waits until it has been taken, with frame generation off too. Measured on an RTX 5070 Ti
+/// (`CMAC_CARD_TIMES`): the card stood 0.35 ms after each present so, and 0.02 ms without it.
+fn chain_when_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = std::env::var("CMAC_SL_SWAP_CHAIN").ok();
+        let on = chain_when_asked_by(value.as_deref());
+        tracing::info!(
+            CMAC_SL_SWAP_CHAIN = value.as_deref().unwrap_or("not set"),
+            "Streamline: our swap chain is its proxy {}",
+            if on { "while frame generation is on, a plain one otherwise" } else { "always" }
+        );
+        on
+    })
+}
+
+fn chain_when_asked_by(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| ["always", "1", "on"].iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
+}
+
+/// Whether the swap chain is Streamline's proxy, or the next one made is to be.
+pub(crate) fn owns_chain() -> bool {
+    ready() && (SWAP_CHAIN_PROXIED.load(Acquire) || chain_wanted(chain_when_asked(), crate::dlssfg::asked_count()))
+}
+
+fn chain_wanted(when_asked: bool, asked: u32) -> bool {
+    !when_asked || asked != 0
+}
+
+/// The presents in a row frame generation is off for before its swap chain is let go: a player who
+/// steps through F1's choices passes "off" on the way.
+const PRESENTS_OFF: u32 = 120;
+
+/// Asked once at each present: whether the swap chain that stands is of the other kind than frame
+/// generation, on or off, calls for, and is to be made again now.
+pub(crate) fn chain_to_change() -> bool {
+    static OFF_FOR: AtomicU32 = AtomicU32::new(0);
+    if !ready() || !chain_when_asked() {
+        return false;
+    }
+    let off_for = if crate::dlssfg::asked_count() != 0 { 0 } else { OFF_FOR.load(Relaxed).saturating_add(1) };
+    OFF_FOR.store(off_for, Relaxed);
+    changes(SWAP_CHAIN_PROXIED.load(Acquire), off_for)
+}
+
+/// [`chain_to_change`] for the chain that stands (`proxied`) and the presents in a row frame
+/// generation has been off for.
+fn changes(proxied: bool, off_for: u32) -> bool {
+    if proxied { off_for >= PRESENTS_OFF } else { off_for == 0 }
+}
+
+/// Diagnostics builds, for a test without a hand on F1: `CMAC_FG_FLIP_EVERY=<presents>` turns frame
+/// generation on and off by itself, each time after that many presents.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn flip_for_a_test() {
+    static EVERY: OnceLock<Option<u32>> = OnceLock::new();
+    static PRESENTED: AtomicU32 = AtomicU32::new(0);
+    let every = EVERY.get_or_init(|| std::env::var("CMAC_FG_FLIP_EVERY").ok()?.trim().parse().ok().filter(|n| *n > 0));
+    if let Some(every) = every
+        && PRESENTED.fetch_add(1, Relaxed) % every == every - 1
+    {
+        let on = crate::dlssfg::asked_count() == 0;
+        tracing::info!(on, live = live(), "CMAC_FG_FLIP_EVERY: frame generation turned on or off");
+        crate::dlssfg::ask(u32::from(on));
+    }
+}
+
+/// Our swap chain is let go, or a plain one was made while frame generation is off: none of
+/// Streamline's until [`swap_chain_made`] says so again. Frame generation stays ready.
+pub(crate) fn chain_let_go() {
+    SWAP_CHAIN_PROXIED.store(false, Release);
+}
+
 /// The device and its direct queue were made through Streamline's proxies
 /// for frame generation at some point of this run, whether or not frame
 /// generation through it is still ready: a swap chain made then gets no
@@ -744,6 +821,10 @@ fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
 /// the swap chain; `None` where frame generation through it is not ready.
 pub(crate) fn swap_chain_factory(factory: &IDXGIFactory2) -> Option<(IDXGIFactory2, ID3D12CommandQueue)> {
     if !FG_READY.load(Acquire) {
+        return None;
+    }
+    // (Off when the swap chain is made: a plain one, until it is turned on. 2026-12-24.)
+    if !chain_wanted(chain_when_asked(), crate::dlssfg::asked_count()) {
         return None;
     }
     let sl = SL.get()?;
@@ -1641,7 +1722,7 @@ pub(crate) fn status() -> Option<String> {
     if let Some(why) = WHY_NOT.get() {
         return Some(format!("Streamline: {why}."));
     }
-    if !live() {
+    if !live() && !(ready() && chain_when_asked()) {
         return Some("Streamline: not in (see the log).".to_owned());
     }
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1684,6 +1765,23 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_swap_chain_is_streamlines_only_while_frame_generation_is_on() {
+        for value in [None, Some(""), Some("asked"), Some("0")] {
+            assert!(chain_when_asked_by(value), "{value:?}");
+        }
+        for value in ["always", " Always ", "1"] {
+            assert!(!chain_when_asked_by(Some(value)), "{value}");
+        }
+        // Which one is made: a plain one only with frame generation off, and never with `always`.
+        assert!(!chain_wanted(true, 0) && chain_wanted(true, 1));
+        assert!(chain_wanted(false, 0) && chain_wanted(false, 3));
+        // Turned on: at the next present. Turned off: once it stays off. Nothing else changes it.
+        assert!(changes(false, 0) && changes(true, PRESENTS_OFF));
+        assert!(!changes(true, 0) && !changes(true, 1) && !changes(true, PRESENTS_OFF - 1));
+        assert!(!changes(false, 1) && !changes(false, u32::MAX));
+    }
 
     #[test]
     fn a_barred_picture_is_its_part_of_the_back_buffer() {

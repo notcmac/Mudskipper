@@ -34,6 +34,8 @@
 //! too, or after it with the copies of one place read one after another
 //! (`crate::shadow`, `close_off_lock`).
 
+use std::sync::OnceLock;
+
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::host::host;
@@ -267,7 +269,7 @@ pub(crate) struct Want {
 
 /// Allocates CPU-written, GPU-read staging memory.
 ///
-/// Under Wine/Proton (`on_wine == true`) while local card memory stays within
+/// Under Wine/Proton (`on_card == true`) while local card memory stays within
 /// the placeable budget (`within_budget() == true`, i.e. `cardmem::may_place`,
 /// `<= 80%` of the active local VRAM budget), prefers a card-mapped buffer
 /// (`D3D12_HEAP_TYPE_GPU_UPLOAD` / ReBAR, matching `host::scratch_buffer` and
@@ -281,20 +283,60 @@ pub(crate) struct Want {
 /// guard keeps VRAM-constrained (e.g. 8 GiB) adapters on host `UPLOAD` memory
 /// once local usage nears budget.
 ///
-/// On native Windows (`on_wine == false`), keeps the existing `UPLOAD` path
-/// unchanged until native Windows ReBAR / 8 GiB VRAM behavior is separately
-/// verified.
+/// On native Windows only with `CMAC_STAGING_BAR=1` ([`uploads_on_card`]).
 fn allocate_staging<T>(
-    on_wine: bool,
+    on_card: bool,
     within_budget: impl FnOnce() -> bool,
     try_card: impl FnOnce() -> Option<T>,
     try_upload: impl FnOnce() -> Option<T>,
 ) -> Option<T> {
-    if on_wine && within_budget() {
+    if on_card && within_budget() {
         try_card().or_else(try_upload)
     } else {
         try_upload()
     }
+}
+
+/// What `CMAC_STAGING_BAR` says: whether upload memory lies in the card's
+/// memory the CPU maps; `None`: not said.
+fn on_card_asked(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Some(true),
+        _ => None,
+    }
+}
+
+/// `CMAC_STAGING_BAR` (read once), else `otherwise`.
+///
+/// An Nsight recording of the city flight (RTX 5070 Ti, 2026-12-24) shows the
+/// card copying some 35 MB a frame out of the PC's memory right behind the
+/// upscaler, 0.7 ms in which its cores have next to nothing to do. Written to
+/// the card's memory by the CPU beforehand, those copies cross no bus.
+fn uploads_on_card(otherwise: bool) -> bool {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let asked = on_card_asked(std::env::var("CMAC_STAGING_BAR").ok().as_deref());
+            if let Some(on) = asked {
+                tracing::info!(on, "upload memory in the card's memory the CPU maps (CMAC_STAGING_BAR)");
+            }
+            asked
+        })
+        .unwrap_or(otherwise)
+}
+
+/// `bytes` of memory the CPU writes and the card copies from, and never the
+/// CPU reads: in the card's memory where [`uploads_on_card`] (`otherwise`
+/// where the switch says nothing), the host has such memory and it is not
+/// short of it, else upload memory.
+pub(crate) fn upload_memory(host: &crate::host::Host, bytes: u64, otherwise: bool) -> Option<(ID3D12Resource, *mut u8)> {
+    allocate_staging(
+        uploads_on_card(otherwise),
+        || crate::cardmem::may_place(bytes),
+        || host.card_mapped_buffer(crate::hostmem::Pool::Upload, bytes),
+        || host.upload_buffer(crate::hostmem::Pool::Upload, bytes),
+    )
 }
 
 impl Want {
@@ -335,12 +377,7 @@ impl Want {
     pub(crate) fn make(self) -> Option<Made> {
         let host = host()?;
         let bytes = if self.own { self.len } else { ARENA };
-        let (buffer, data) = allocate_staging(
-            crate::host::on_wine(),
-            || crate::cardmem::may_place(bytes),
-            || host.card_mapped_buffer(crate::hostmem::Pool::Upload, bytes),
-            || host.upload_buffer(crate::hostmem::Pool::Upload, bytes),
-        )?;
+        let (buffer, data) = upload_memory(host, bytes, crate::host::on_wine())?;
         if !self.own {
             let name = self.name;
             crate::host::name(&buffer, || name.into());
@@ -485,6 +522,17 @@ mod tests {
             None
         });
         assert_eq!((got, asked), (None, 1));
+    }
+
+    #[test]
+    fn the_switch_says_where_upload_memory_lies_or_nothing() {
+        assert_eq!(on_card_asked(None), None);
+        assert_eq!(on_card_asked(Some("")), None);
+        assert_eq!(on_card_asked(Some("card")), None);
+        assert_eq!(on_card_asked(Some(" 1 ")), Some(true));
+        assert_eq!(on_card_asked(Some("On")), Some(true));
+        assert_eq!(on_card_asked(Some("0")), Some(false));
+        assert_eq!(on_card_asked(Some("off")), Some(false));
     }
 
     #[test]

@@ -62,7 +62,7 @@ fn card() -> Option<u64> {
         let (adapter, _) = crate::adapter::preferred()?;
         // SAFETY: a plain query of an adapter of our own.
         let desc = unsafe { adapter.GetDesc1() }.ok()?;
-        Some(desc.DedicatedVideoMemory as u64)
+        Some(crate::hwinfo::dedicated(desc.DedicatedVideoMemory as u64))
     })
 }
 

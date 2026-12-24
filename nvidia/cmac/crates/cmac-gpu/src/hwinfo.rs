@@ -7,6 +7,70 @@
 //! nothing here changes anything, and every read that fails leaves its
 //! field at "not known" (zero, `None`, [`Vendor::Other`]).
 
+use std::sync::OnceLock;
+
+/// `CMAC_CARD_LIKE_MB` (for tests, unset): the engine takes the card for one
+/// of so many MB, to try on a large card what it does on a small one. Every
+/// rule that goes by the card's size sees that size ([`dedicated`]), and the
+/// budget is what Windows would give a program there ([`like_budget`]). The
+/// system itself still has the whole card, so nothing is moved to the PC's
+/// memory for want of room: a use over the budget shows in the memory line,
+/// and not as the slow frames it would mean on a real one. Ours, 2026-12-24.
+fn like() -> Option<u64> {
+    static LIKE: OnceLock<Option<u64>> = OnceLock::new();
+    *LIKE.get_or_init(|| {
+        let like = parse_like(&std::env::var("CMAC_CARD_LIKE_MB").unwrap_or_default());
+        if let Some(bytes) = like {
+            tracing::warn!(
+                card_mb = bytes >> 20,
+                budget_mb = like_budget(bytes) >> 20,
+                "the card is taken for a smaller one (CMAC_CARD_LIKE_MB, for tests)"
+            );
+        }
+        like
+    })
+}
+
+/// At least 2 GB, as the smallest card the title was ever tried on.
+fn parse_like(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok().filter(|mb| (2048..=1 << 20).contains(mb)).map(|mb| mb << 20)
+}
+
+/// What Windows gives a program of a card of `card` bytes: all but a tenth
+/// (512 MiB at most) and a twentieth (256 MiB at most), as GetJinxedSis (Jinx
+/// 4b1b305) read it in Windows' graphics kernel.
+fn like_budget(card: u64) -> u64 {
+    card - (card / 10).min(512 << 20) - (card / 20).min(256 << 20)
+}
+
+/// The card's own memory for every rule that goes by it: `own`, or what
+/// `CMAC_CARD_LIKE_MB` says where that is less.
+pub(crate) fn dedicated(own: u64) -> u64 {
+    like().map_or(own, |like| own.min(like))
+}
+
+/// The system's `budget`, or the smaller card's of `CMAC_CARD_LIKE_MB`.
+pub(crate) fn budget(budget: u64) -> u64 {
+    like().map_or(budget, |like| budget.min(like_budget(like)))
+}
+
+#[cfg(test)]
+mod like_tests {
+    use super::{like_budget, parse_like};
+
+    #[test]
+    fn a_smaller_card_has_its_own_size_and_budget() {
+        assert_eq!(parse_like(" 8192 "), Some(8 << 30));
+        for no in ["", "0", "1024", "8 GB", "-1"] {
+            assert_eq!(parse_like(no), None, "{no:?}");
+        }
+        // (An RTX 4050 of 6 GB: 5,152 MB of 5,920 measured by Jinx's author.)
+        assert_eq!(like_budget(5_920 << 20) >> 20, 5_152);
+        assert_eq!(like_budget(8 << 30) >> 20, 7_424);
+        assert_eq!(like_budget(4 << 30) >> 20, 3_481);
+    }
+}
+
 /// Who made the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vendor {
@@ -184,7 +248,7 @@ fn card() -> Option<(String, Vendor, u64, Option<Display>)> {
             hdr: d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
         })
     });
-    Some((name, Vendor::of(desc.VendorId), (desc.DedicatedVideoMemory as u64) >> 20, display))
+    Some((name, Vendor::of(desc.VendorId), dedicated(desc.DedicatedVideoMemory as u64) >> 20, display))
 }
 
 /// The primary display's mode: width, height and refresh rate (0 when not

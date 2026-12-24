@@ -4,6 +4,42 @@
 use super::*;
 use cmac_shader::RootType;
 
+/// 2026-12-24. `CMAC_LMB_ONLY`'s file: a program is the first word of a line, and whatever else is
+/// written beside or between them is not one.
+#[test]
+fn a_list_of_programs_is_the_hashes_its_lines_begin_with() {
+    let text = "# compute, by the card's time\n230256e2aabbccdd 0.363 ms\n\n  6d7fe7745ab9c6d8\nnot-a-program-xx\n12345\n\
+                230256E2AABBCCDD again\n";
+    assert_eq!(programs_listed(text), HashSet::from([0x2302_56e2_aabb_ccdd, 0x6d7f_e774_5ab9_c6d8]));
+    assert!(programs_listed("").is_empty());
+    // (The launcher's `tune` writes this line into the lists it makes.)
+    assert!(!asks_for_tunings(text));
+    assert!(asks_for_tunings("# card: some card\r\n# with the measured tunings\r\n230256e2aabbccdd\r\n"));
+    // And one that cannot be read, or shares a layout by its name, stays where it is.
+    assert!(!stands_alone(b"no container", 1));
+    assert!(!stands_alone(b"no container", theirs::shadow_atlas_layout_hashes()[0]));
+}
+
+/// 2026-12-24. The engine's own list: each program once, in order, and none that this translator
+/// is never given beside vodka 0.7.7's.
+#[test]
+fn the_engines_own_list_names_programs_that_stand_alone() {
+    assert!(FASTER.is_sorted_by(|a, b| a < b), "sorted, each once");
+    let layouts = theirs::shadow_atlas_layout_hashes();
+    for program in FASTER {
+        assert!(!layouts.contains(program) && !theirs::rr_raw(*program), "{program:016x}");
+    }
+}
+
+/// 2026-12-24. The tunings beside the engine's own list can be read, and each belongs to a program
+/// of [`FASTER`].
+#[test]
+fn the_measured_tunings_belong_to_the_programs_that_use_them() {
+    let listed: HashSet<u64> = FASTER.iter().copied().collect();
+    let tuned = theirs::tunes_named(FASTER_TUNES).expect("the tunings can be read");
+    assert!(!tuned.is_empty() && tuned.iter().all(|p| listed.contains(p)));
+}
+
 // ----- Not chosen: as test build 2 -----
 
 /// The keys of a player's kept shaders as test build 2 (57b5ced and its patches) makes them, by

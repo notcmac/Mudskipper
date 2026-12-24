@@ -482,7 +482,7 @@ fn make_ready() -> Option<Ready> {
         .adapter()
         // SAFETY: a plain query.
         .and_then(|a| unsafe { a.GetDesc1() }.ok())
-        .map_or(0, |d| d.DedicatedVideoMemory as u64);
+        .map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64));
     let size = pool_bytes(card);
     let Some(copies) = make_copies(&host.device, size) else {
         tracing::warn!(

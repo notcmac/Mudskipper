@@ -73,6 +73,9 @@ mod samples;
 mod cpubound;
 // 2026-12-22. No marker after an off, and no end without its start (vodka v0.9.0, CMAC_REFLEX_PAIRED_MARKS).
 mod activation;
+// 2026-12-24. Our own wait in place of the driver's sleep (after COROQ 1.4.2, CMAC_TICK_PACE).
+mod own;
+pub(crate) use own::stands_in as own_wait;
 pub(crate) use cpubound::{Load, frame_load};
 pub(crate) use samples::FrameTiming;
 #[cfg(test)]
@@ -103,6 +106,20 @@ struct SleepMode {
     use_markers: u8,
     use_min_queue_time: u8,
     reserved: [u8; 30],
+}
+
+impl SleepMode {
+    fn new(on: bool, boost: bool) -> Self {
+        Self {
+            version: version::<Self>(),
+            low_latency: u8::from(on),
+            boost: u8::from(boost),
+            minimum_interval_us: 0,
+            use_markers: 1,
+            use_min_queue_time: 0,
+            reserved: [0; 30],
+        }
+    }
 }
 
 /// `NV_LATENCY_MARKER_PARAMS_V1`.
@@ -167,6 +184,22 @@ static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 const NONE: u8 = u8::MAX;
 
+// 2026-12-24. The boost by itself, from recompdev/tequila v0.6.0 (520ac57, GPL-3.0-or-later).
+/// Whether the card is to be kept awake whatever the mode
+/// ([`crate::cardawake`]), and whether the driver was last told so.
+static LIFT: AtomicBool = AtomicBool::new(false);
+static GIVEN_LIFT: AtomicBool = AtomicBool::new(false);
+
+/// Asks that the card stay at its highest performance state whatever the load,
+/// or no longer. The driver hears of it as it does of the mode, at the title's
+/// next tick or present ([`give_lift`]).
+pub(crate) fn lift(awake: bool) {
+    LIFT.store(awake, Relaxed);
+}
+
+/// One thread at a time gives the driver a mode ([`give`], [`give_lift`]).
+static GIVING: Mutex<()> = Mutex::new(());
+
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
@@ -227,6 +260,10 @@ fn effective(wanted: u8, reserved: bool, force: bool, promote: bool) -> (u8, boo
 }
 
 fn effective_now() -> (u8, bool) {
+    // (Our own wait stands in, [`own`]: the driver's mode is off meanwhile.)
+    if own::stands_in() {
+        return (Mode::Off as u8, false);
+    }
     let wanted = WANTED.load(Relaxed);
     let promote = wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0;
     effective(wanted, crate::xefg::reserves_latency(), reflex_with_xefg(), promote)
@@ -251,13 +288,15 @@ fn api() -> Option<&'static Api> {
     if stale(wanted) {
         give(wanted);
     }
+    if LIFT.load(Relaxed) != GIVEN_LIFT.load(Relaxed) && GIVEN.load(Relaxed) != NONE {
+        give_lift();
+    }
     if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
 }
 
 /// Gives the mode asked for to the driver: one thread at a time.
 #[cold]
 fn give(wanted: u8) {
-    static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     if !stale(wanted) {
         return;
@@ -309,6 +348,50 @@ fn give(wanted: u8) {
     }
     ACTIVE.store(active, Relaxed);
     GIVEN.store(wanted, Relaxed);
+    // The mode just given has taken the lift away.
+    GIVEN_LIFT.store(false, Relaxed);
+}
+
+/// Tells the driver of [`lift`]: the boost of the mode as it was last given,
+/// and nothing else of it. No activation, frame or verdict changes. Where the
+/// mode is Streamline's it goes through Streamline; where our own wait has the
+/// ticks, or the mode is off, to the driver itself, whose boost does not need
+/// its low latency mode.
+#[cold]
+fn give_lift() {
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let lift = LIFT.load(Relaxed);
+    if GIVEN_LIFT.swap(lift, Relaxed) == lift || crate::xefg::reserves_latency() {
+        return;
+    }
+    let mode = GIVEN.load(Relaxed);
+    let boost = lift || mode == Mode::Boost as u8;
+    let active = ACTIVE.load(Relaxed);
+    let streamline = crate::slfg::reflex_ready();
+    let status = if streamline && active {
+        Ok(crate::slfg::reflex_set(u32::from(if boost { Mode::Boost as u8 } else { mode }), GIVEN_LIMIT.load(Relaxed)))
+    } else {
+        driver_mode(!streamline && active && !cpubound::paused(), boost)
+    };
+    tracing::info!(awake = lift, ?status, "the card's clocks: kept up while the title draws next to nothing (CMAC_CARD_AWAKE)");
+}
+
+/// Gives the driver itself its low latency mode `on`, with `boost`: its
+/// status, or why there is no such call. Also where Streamline has the mode.
+fn driver_mode(on: bool, boost: bool) -> Result<i32, String> {
+    let host = crate::host::host().ok_or("no host device")?;
+    let query = interface()?;
+    // SAFETY: NVAPI's export, which takes a function's number and returns the
+    // function or null.
+    let set = unsafe { query(SET_SLEEP_MODE) };
+    if set.is_null() {
+        return Err("NVAPI has no NvAPI_D3D_SetSleepMode".into());
+    }
+    // SAFETY: the function of that number, with its signature from NVAPI's header.
+    let set: unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32 = unsafe { std::mem::transmute(set) };
+    let mut mode = SleepMode::new(on, boost);
+    // SAFETY: the host device and a structure of the version it names.
+    Ok(unsafe { set(host.device.as_raw(), &mut mode) })
 }
 
 /// Gives the driver its low latency mode `on`, with `boost`: its status.
@@ -317,15 +400,7 @@ fn give_mode(api: &Api, on: bool, boost: bool) -> i32 {
     if api.streamline {
         return crate::slfg::reflex_set(u32::from(on) + u32::from(boost), GIVEN_LIMIT.load(Relaxed));
     }
-    let mut mode = SleepMode {
-        version: version::<SleepMode>(),
-        low_latency: u8::from(on),
-        boost: u8::from(boost),
-        minimum_interval_us: 0,
-        use_markers: 1,
-        use_min_queue_time: 0,
-        reserved: [0; 30],
-    };
+    let mut mode = SleepMode::new(on, boost);
     // SAFETY: the host device and a structure of the version it names.
     unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
 }
@@ -704,6 +779,8 @@ fn sleep_enabled() -> bool {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
+    // 2026-12-24. Our own wait, where it stands in for the driver's sleep.
+    own::before_tick();
     let Some(api) = api() else {
         // (`CMAC_FRAME_TRACE`, a measurement: the tick's line and its time since the one before;
         // nothing without it or `CMAC_THIN_HITCH_MS`. 2026-12-18.)
@@ -918,6 +995,7 @@ pub(crate) fn line() {
     let slept = SLEPT_US.swap(0, Relaxed);
     let longest = LONGEST_US.swap(0, Relaxed);
     let unslept = UNSLEPT.swap(0, Relaxed);
+    own::line();
     if !ACTIVE.load(Relaxed) {
         return;
     }

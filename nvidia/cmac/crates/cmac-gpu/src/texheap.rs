@@ -344,7 +344,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                 // The card's own memory (upstream LarpCity #5690), with vodka's
                 // budget test and size override ([`block_size`], merged
                 // 2026-12-10).
-                let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
+                let dedicated = adapter.GetDesc().map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64));
                 // (`roomy`: vodka 88d765f's larger heaps, 2026-12-11.)
                 let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated, roomy);
                 let mut allocator = std::ptr::null_mut();

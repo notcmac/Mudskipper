@@ -110,6 +110,7 @@ mod partial_wave_tests;
 mod user_zero_rows_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{RR_RAW, RrRaw, rr_raw, rr_raw as rr_raw_for};
+pub use by_hash::tune_table::{set_measured_tunes, tunes_named};
 pub use by_hash::{RrRtBlend, RrStrip, code_key, parse_rr_rt_blend, rr_rt_blend, rr_strip, rules_for, shadow_atlas_layout_hashes, submerged_volume_columns_hash};
 
 static HOST_NVIDIA_WINDOWS_STATE: std::sync::atomic::AtomicBool =

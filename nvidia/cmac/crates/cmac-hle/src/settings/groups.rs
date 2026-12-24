@@ -92,6 +92,10 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_FLIP_REBASE", "0"),
     (Speed, "CMAC_VSYNC_CAPS", "0"),
     (Speed, "CMAC_REFLEX_SIM_END", "0"),
+    (Speed, "CMAC_TICK_PACE", "0"),
+    (Speed, "CMAC_SL_SWAP_CHAIN", "always"),
+    // From tequila v0.6.0: the card's clocks stay up behind menus.
+    (Speed, "CMAC_CARD_AWAKE", "0"),
     (Speed, "CMAC_SL_REARM", "0"),
     (Speed, "CMAC_SL_REFLEX_SLEEP", "1"),
     (Speed, "CMAC_PRESENT_MAX_INFLIGHT", "0"),

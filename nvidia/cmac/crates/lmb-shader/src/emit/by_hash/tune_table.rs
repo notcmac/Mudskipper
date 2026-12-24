@@ -512,7 +512,31 @@ pub(crate) fn tune_for(hash: u64) -> Option<ShaderTuneVec> {
     if hash == 0 {
         return None;
     }
-    override_for(hash).or_else(|| loaded_table().lookup(hash).filter(|tv| !tv.is_empty()))
+    override_for(hash)
+        .or_else(|| MEASURED.get().and_then(|t| t.lookup(hash)))
+        .or_else(|| loaded_table().lookup(hash).filter(|tv| !tv.is_empty()))
+}
+
+/// The tunings [`set_measured_tunes`] was given.
+static MEASURED: OnceLock<LoadedTable> = OnceLock::new();
+
+/// CMAC, 2026-12-24. Gives the programs of `json` (as `CMAC_LMB_SHADER_TUNE_JSON`'s file has them)
+/// the tuning the host's card was measured to run them fastest in, before the first translation;
+/// how many it names. They go before the compiled-in table, and into the key of each program
+/// named and of no other. Nothing where `CMAC_LMB_SHADER_TUNE_JSON` says something of its own.
+pub fn set_measured_tunes(json: &str) -> Result<usize, String> {
+    if std::env::var_os("CMAC_LMB_SHADER_TUNE_JSON").is_some_and(|v| !v.is_empty()) {
+        return Ok(0);
+    }
+    let table = parse_tune_json(json)?.yielding_to(env_explicitly_off);
+    Ok(MEASURED.get_or_init(|| table).exact.len())
+}
+
+/// How many programs `json` tunes, or why it cannot be read.
+pub fn tunes_named(json: &str) -> Result<Vec<u64>, String> {
+    let mut named: Vec<u64> = parse_tune_json(json)?.exact.into_keys().collect();
+    named.sort_unstable();
+    Ok(named)
 }
 
 const OVERRIDES_NEXT_TO_EXE: &str = "shader_overrides";

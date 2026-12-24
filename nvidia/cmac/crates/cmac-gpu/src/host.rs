@@ -2417,6 +2417,11 @@ trait ReleasePayload: Send {
         false
     }
 
+    /// What it holds, for the log (`crate::releases`, 2026-12-24).
+    fn what(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Whether others hold the host object too, so that letting it go here is
     /// a count going down and not a release (asked on the thread that lands).
     fn held_elsewhere(&self) -> bool {
@@ -2841,14 +2846,15 @@ fn release_in_turns(items: Vec<ReleaseEntry>, bytes: usize) {
     for mut entry in items {
         loop {
             crate::releases::turn(until);
-            let from = std::time::Instant::now();
+            let release = crate::releases::Release::begin();
+            let (what, bytes) = (entry.object.what(), entry.bytes as u64);
             let more = entry.object.release_one();
             if !more {
                 drop(entry);
-                crate::releases::note_release(from.elapsed());
+                release.end(what, bytes);
                 break;
             }
-            crate::releases::note_release(from.elapsed());
+            release.end(what, bytes);
         }
     }
 }
@@ -15169,14 +15175,33 @@ impl Host {
         if !crate::perf_flags::submit_scopes() {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+            self.execute_timed(queue, lists);
             return;
         }
         scopes.execute(lists, base, |call| {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
+            self.execute_timed(queue, call);
         });
+    }
+
+    /// Sends closed lists of the title's in one call, timed on the graphics
+    /// queue while our own low latency wait goes by it (`crate::cardpace`,
+    /// 2026-12-24).
+    fn execute_timed(&self, queue: usize, lists: &[Option<ID3D12CommandList>]) {
+        // SAFETY: closed lists and our queue.
+        let send = |lists: &[Option<ID3D12CommandList>]| self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+        if queue == crate::queues::GRAPHICS {
+            crate::cardpace::sending(&self.device, &self.queues[queue], lists, send);
+        } else {
+            send(lists);
+        }
+    }
+
+    /// The title's frame has been presented: its times on the card are closed,
+    /// and those of earlier frames read (`crate::cardpace`, 2026-12-24).
+    pub(crate) fn card_frame_presented(&self) {
+        crate::cardpace::presented(|run| self.with_queue(crate::queues::GRAPHICS, |q| run(q)));
     }
 
     /// Sends a submission's `lists` to host queue `queue` and signals its
@@ -20677,7 +20702,7 @@ const BUFFERS_GENERATING: u32 = 3;
 /// without. (Its other half, only the pacer presenting, is not ported: this
 /// tree's pacer is a later one.) (2026-12-22: three without it too, [`BUFFERS`].)
 fn buffers() -> u32 {
-    if crate::slfg::ready() {
+    if crate::slfg::owns_chain() {
         return crate::slfg::buffers();
     }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
@@ -21080,7 +21105,8 @@ fn present_max_inflight() -> usize {
     });
     paced_in_flight(
         explicit,
-        crate::slfg::live(),
+        // (Our own wait keeps the queue short too: `crate::reflex`, 2026-12-24.)
+        crate::slfg::live() || crate::reflex::own_wait(),
         !crate::frame::generation_paces(),
         crate::reflex::presenting(),
         buffers(),
@@ -21429,6 +21455,9 @@ impl Meter {
         // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, GPL-3.0-or-later,
         // after recompdev/tequila; 2026-12-11).
         hitch_line(self.presented, now);
+        if self.presented.is_some() {
+            crate::cardawake::presented(crate::draw::drawn(), now);
+        }
         self.frame_at(hwnd, now);
     }
 
@@ -24871,6 +24900,28 @@ impl Host {
             window_destroyed(p.hwnd.0);
             *presenter = None;
         }
+        // Frame generation through Streamline turned on or off since: its swap chain costs the card
+        // a stand at every present, so it is ours only while it is on (`crate::slfg`, 2026-12-24).
+        // Let go as for another window; the one made below is of the other kind.
+        #[cfg(feature = "diagnostics")]
+        crate::slfg::flip_for_a_test();
+        if crate::slfg::chain_to_change()
+            && let Some(p) = presenter.as_ref()
+        {
+            settle_now(WHY_SYNC);
+            crate::dlssfg::prepare_change(true)?;
+            if !present_queue_idle(p.present_queue.as_deref(), frame, None) {
+                return None;
+            }
+            crate::framewarp::before_resize();
+            tracing::info!(
+                frame,
+                frame_generation = crate::dlssfg::asked_count(),
+                "swap chain: made again, frame generation through Streamline was turned on or off"
+            );
+            crate::slfg::chain_let_go();
+            *presenter = None;
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -25554,6 +25605,7 @@ impl Host {
                         .cast::<IDXGISwapChain3>()?
                 }
                 (None, None) => {
+                    crate::slfg::chain_let_go();
                     let own = crate::present_queue::create(
                         &self.device,
                         crate::present_queue::Chain {
@@ -25612,7 +25664,12 @@ impl Host {
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
+            // (Once a window: a swap chain made again for the same one, as frame generation is
+            // turned on or off, leaves it as the player has it since. 2026-12-24.)
+            static ASKED_OF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let first = ASKED_OF.swap(hwnd.0 as usize, Ordering::Relaxed) != hwnd.0 as usize;
             match display_mode.as_str() {
+                _ if !first => {}
                 "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         Some(hwnd),
@@ -26329,7 +26386,7 @@ impl Host {
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+            .map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64))
     }
 
     /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]).

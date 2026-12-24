@@ -341,7 +341,7 @@ fn card_memory() -> u64 {
         .and_then(|h| h.adapter())
         // SAFETY: a plain query.
         .and_then(|a| unsafe { a.GetDesc1() }.ok())
-        .map_or(0, |d| d.DedicatedVideoMemory as u64)
+        .map_or(0, |d| crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64))
 }
 
 /// The smallest title buffer whose copy goes to the card's memory and the

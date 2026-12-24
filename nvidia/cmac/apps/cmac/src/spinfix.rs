@@ -9,7 +9,9 @@
 //! - its job queue's pop (+0x4d9da60) tries again at once when another thread was first; here with
 //!   a pause;
 //! - its frame heap's allocation (+0x31e30) works its alignment out with 64-bit divisions; here
-//!   without. What it cannot answer goes to the title's own function.
+//!   without. What it cannot answer goes to the title's own function. A thread that asks before the
+//!   title laid the heap out waits for it instead of stopping the title (ours, 2026-12-24,
+//!   [`frameheap_awaited`]).
 //!
 //! Each site's bytes are compared first; one that differs is left alone, the other two still go in.
 //!
@@ -553,8 +555,49 @@ extern "system" fn frameheap_alloc_hook(
 
     match frameheap_bump_cas(state_slot, size as u32, (is_reverse as u8) != 0, delta, lcm) {
         Some(offset) => (offset as u64).wrapping_add(heap_base),
+        // (Laid out meanwhile: the title's own function then takes from it.)
+        None if heap_base == 0 && !frameheap_awaited(|| frameheap_laid_out(heap)) => {
+            tracing::error!(heap, size, "frame heap: still not laid out, the title stops here");
+            frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx)
+        }
         None => frameheap_fallback(size, is_reverse, class_idx, caller_align, heap_idx),
     }
+}
+
+/// Whether the title has given frame heap `heap` its memory: its buffers, its base and its room.
+fn frameheap_laid_out(heap: usize) -> bool {
+    // SAFETY: as in [`frameheap_alloc_hook`], read anew each time: another thread writes them.
+    unsafe {
+        let base = (FRAMEHEAP_BASE.load(Ordering::Relaxed) + heap * 8) as *const u64;
+        let buffer = (FRAMEHEAP_BUFFERS.load(Ordering::Relaxed)
+            + heap * FRAMEHEAP_BUFFER_STRIDE.load(Ordering::Relaxed)) as *const u64;
+        let state = &*((FRAMEHEAP_STATE.load(Ordering::Relaxed) + heap * 8) as *const std::sync::atomic::AtomicU64);
+        base.read_volatile() != 0 && buffer.read_volatile() != 0 && state.load(Ordering::Acquire) != 0
+    }
+}
+
+/// 2026-12-24 (ours). The title draws its loading screen on one thread for about two seconds before
+/// another lays the frame heaps out. A draw of that time whose shared block needs memory of them
+/// asks a heap with no room, and the title stops itself (`int3` at +0x31f50): seen in one start of
+/// 128, with every heap still zero in the dump. Such a thread waits here for the heap instead, for
+/// a bounded time: should the other thread be waiting for this one, it ends as it did before.
+/// Whether the heap was there in time.
+#[cold]
+#[inline(never)]
+fn frameheap_awaited(laid_out: impl Fn() -> bool) -> bool {
+    const MOST: std::time::Duration = std::time::Duration::from_secs(15);
+    let began = std::time::Instant::now();
+    tracing::warn!("frame heap: asked for memory before the title laid it out; this thread waits for it");
+    while !laid_out() {
+        if began.elapsed() >= MOST {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // (Its fields are written one after another.)
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    tracing::info!(ms = began.elapsed().as_millis() as u64, "frame heap: laid out, the thread goes on");
+    true
 }
 
 /// Puts the three in, unless `CMAC_TTAS_SPINFIX=0`. Call before the title runs, and after whatever
@@ -752,6 +795,28 @@ mod tests {
         assert_eq!(off, 0x100);
         assert_eq!(slot.load(Ordering::Relaxed) as u32, 0x140);
         assert_eq!(frameheap_bump_cas(&slot, 8192, false, 0, 0x100), None);
+    }
+
+    /// 2026-12-24. A thread that asks a frame heap for memory before another laid it out goes on
+    /// once it is there.
+    #[test]
+    fn a_draw_before_the_frame_heaps_waits_until_they_are_laid_out() {
+        let there = AtomicBool::new(false);
+        let asked = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                frameheap_awaited(|| {
+                    asked.fetch_add(1, Ordering::Relaxed);
+                    there.load(Ordering::Acquire)
+                }) && there.load(Ordering::Acquire)
+            });
+            while asked.load(Ordering::Relaxed) < 3 {
+                std::thread::yield_now();
+            }
+            assert!(!waits.is_finished(), "it went on without the heap");
+            there.store(true, Ordering::Release);
+            assert!(waits.join().unwrap());
+        });
     }
 
     #[test]

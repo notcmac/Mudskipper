@@ -181,6 +181,10 @@ pub mod fence;
 pub mod frame;
 mod finals;
 pub mod cardzones;
+// What the card did in each of the title's frames, for our own low latency wait (after COROQ 1.4.2; 2026-12-24).
+mod cardpace;
+// The card's clocks stay up behind menus and black screens (recompdev/tequila v0.6.0; 2026-12-24).
+mod cardawake;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
 mod fillclose;
