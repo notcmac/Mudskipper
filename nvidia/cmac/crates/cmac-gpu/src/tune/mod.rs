@@ -530,6 +530,9 @@ pub(crate) struct Run {
     planned: Planned,
     /// Programs the preparation left out, past B2's [`siblings::MOST_PROGRAMS`] (event 866's note).
     past_plan: u32,
+    /// Asked and refused by B2's pipelines' budget this run (2026-12-24, review defect 4): taken
+    /// out of `asked`, so [`Run::finish`] does not count them not made (event 866's end note).
+    capped: u32,
     /// This run's passing compares and scene ids.
     cover: HashMap<(u64, VariantId), (u32, HashSet<u32>)>,
     checks: u32,
@@ -570,6 +573,7 @@ impl Run {
             asked: Vec::new(),
             planned: Planned::default(),
             past_plan: 0,
+            capped: 0,
             cover: HashMap::new(),
             checks: 0,
             adopted: 0,
@@ -1045,11 +1049,28 @@ impl Run {
         text
     }
 
+    /// B2's pipelines' budget refused `(p, v)` before it was made (review defect 4): not the
+    /// variant's fault, so it is no longer asked (never counted not made, open for a later run).
+    /// Counted once a run.
+    fn capped(&mut self, p: u64, v: VariantId) {
+        if self.made.contains(&(p, v)) {
+            return;
+        }
+        let before = self.asked.len();
+        self.asked.retain(|&a| a != (p, v));
+        if self.asked.len() < before {
+            self.capped = self.capped.saturating_add(1);
+        }
+    }
+
     /// The run's end: the variants asked and not made, the session's record. Gives the file's
     /// bytes when there is something to write.
     fn finish(&mut self) -> Option<Vec<u8>> {
         if self.read_only || self.mode == Mode::Off {
             return None;
+        }
+        if self.capped > 0 {
+            tracing::info!("self-tuning: {} variants capped by the pipelines' budget, left open for a later run", self.capped);
         }
         let asked = std::mem::take(&mut self.asked);
         // Only a run that reached the world had the time to make what it asked for.
@@ -1570,6 +1591,9 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
     if r.past_plan > 0 {
         note.push_str(&format!(", {} programs past the {}-program plan left out", r.past_plan, siblings::MOST_PROGRAMS));
     }
+    if end && r.capped > 0 {
+        note.push_str(&format!(", {} capped by the pipelines' budget (left open)", r.capped));
+    }
     bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&note));
 }
 
@@ -1705,6 +1729,13 @@ pub(crate) fn whole_frame(kept: &[(u64, VariantId)], dropped: &[(u64, VariantId)
 /// B2: a variant it did not make (refused for now, or late): its end-marker entry goes.
 pub(crate) fn not_made(program: u64, variant: VariantId) {
     live_remove(program, variant);
+}
+
+/// B2: a variant its pipelines' budget refused before it was made (review defect 4): as
+/// [`not_made`], and it is not counted not made at the run's end ([`Run::capped`]).
+pub(crate) fn capped(program: u64, variant: VariantId) {
+    live_remove(program, variant);
+    with_run(|r| r.capped(program, variant));
 }
 
 /// The scheduler's armed program and variant with its verdict (B2's glue, once a second).
@@ -2378,6 +2409,32 @@ mod tests {
         }
         assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
         assert_eq!(r.chosen(), [(p, v(2))], "the next candidate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review defect 4 (2026-12-24): a candidate the pipelines' budget refused before it was made
+    /// is never counted not made, however many runs: it stays open and is asked again.
+    #[test]
+    fn a_candidate_capped_by_the_budget_stays_open() {
+        let dir = temp("capped");
+        let p = 0x9a;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 900)]);
+        for _ in 0..3 {
+            assert_eq!(r.chosen(), [(p, v(1))], "asked again");
+            r.reached_world = true;
+            r.capped(p, v(1));
+            r.capped(p, v(1));
+            r.finish();
+            assert!(r.index(p, v(1)).is_none_or(|i| r.t.variants[i].not_made == 0), "never counted not made");
+        }
+        assert_eq!(r.capped, 3, "counted once a run");
+        assert_ne!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
+        // Made on one pipeline and capped on another: just made.
+        r.made.insert((p, v(1)));
+        r.capped(p, v(1));
+        assert_eq!(r.capped, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
