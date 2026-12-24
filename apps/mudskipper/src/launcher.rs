@@ -1271,18 +1271,44 @@ fn choose_language() {
     i18n::set_language(&value);
 }
 
-/// `mudskipper benchmark` (2026-12-23): the Benchmark page's scene flight with
-/// the choices as they are, from the command line; its figures printed.
-pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str) -> Result<()> {
-    use benchmark::{How, Plan, tool};
+/// The track `track` of the scene tool, and the choices as they are, for flights begun from the
+/// command line.
+fn flown_here(track: &str) -> Result<(usize, Choices)> {
+    use benchmark::tool;
     choose_language();
     let at = tool::track_at(track).with_context(|| format!("no such track: {track} (there are {})", tool::TRACKS.join(", ")))?;
     anyhow::ensure!(tool::place().is_some(), "the scene tool is not installed: download it on the launcher's Benchmark page");
     provide_dlss();
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let exe = game_to_play(&saved.exe, &here()).filter(|g| whole(g)).context("the game was not found: choose its folder in the launcher")?;
-    let extra = benchmark::with_switches(&saved.extra, extra);
-    let c = Choices { maker: choices::Maker::of_this_pc(), exe: exe.to_string_lossy().into_owned(), extra, ..saved };
+    Ok((at, Choices { maker: choices::Maker::of_this_pc(), exe: exe.to_string_lossy().into_owned(), ..saved }))
+}
+
+/// `mudskipper tune` (2026-12-24, [`benchmark::tune`]): the shaders this PC's card runs faster in
+/// another version, found by flights and used by Play; with `forget` taken away again.
+pub(crate) fn tune_here(track: &str, forget: bool) -> Result<()> {
+    let own = home()?.join("cmac");
+    if forget {
+        return benchmark::tune::forget(&own);
+    }
+    let (at, c) = flown_here(track)?;
+    match benchmark::tune::tune(&c, at, &own, &|_| ())? {
+        benchmark::tune::Outcome::Better { from, to, shaders } => {
+            println!("{from:.1} FPS before, {to:.1} FPS now: {:+.1} FPS with {shaders} shaders changed. Play uses them from now on.", to - from);
+            println!("To take it back: mudskipper tune --forget");
+        }
+        benchmark::tune::Outcome::Same { from, to } => println!("{from:.1} FPS now, {to:.1} FPS with the best list: not better, so nothing was changed."),
+        benchmark::tune::Outcome::Nothing => println!("No shader is faster the other way on this card: nothing was changed."),
+    }
+    Ok(())
+}
+
+/// `mudskipper benchmark` (2026-12-23): the Benchmark page's scene flight with
+/// the choices as they are, from the command line; its figures printed.
+pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str) -> Result<()> {
+    use benchmark::{How, Plan, tool};
+    let (at, mut c) = flown_here(track)?;
+    c.extra = benchmark::with_switches(&c.extra, extra);
     let plan = Plan { how: How::Track(at), repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new() };
     println!("{}: about {} min a run", tool::track_name(tool::TRACKS[at]), tool::minutes(at));
     let made = benchmark::run_here(&c, &plan)?;

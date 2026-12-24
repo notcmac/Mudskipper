@@ -36,6 +36,7 @@ use super::recommend::with_typed;
 use super::{BUSY, Job};
 
 pub(super) mod tool;
+pub(super) mod tune;
 
 /// The most variants beside the settings as they are, and the most results
 /// compared at once.
@@ -395,6 +396,7 @@ pub(super) fn look(window: HWND) {
     let target = window as usize;
     std::thread::spawn(move || {
         tool::look();
+        tune::look();
         let all = folder().map(|f| read_all(&f)).unwrap_or_default();
         *history_now() = Some(all);
         refresh(target);
@@ -437,6 +439,8 @@ pub(super) enum Step {
     Closing,
     /// The scene tool flies.
     Flying(u32),
+    /// It flies to tune the shaders ([`tune`]): the flight's number.
+    Tuning(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -488,16 +492,36 @@ pub(super) fn stop() {
 /// Starts the series `plan` with the choices `c`. False where one runs, or
 /// the game or another job does.
 pub(super) fn start(window: HWND, c: Choices, plan: Plan) -> bool {
+    let first = Now { variant: 0, of: plan.variants.len() + 1, repeats: plan.repeats, step: Step::Starting };
+    run(window, first, move |target| series(target, &c, &plan))
+}
+
+/// Tunes the shaders for this PC's card over the track `track` ([`tune`], 2026-12-24); `over` is
+/// told how it ended. False as [`start`].
+pub(super) fn start_tuning(window: HWND, c: Choices, track: usize, over: fn(usize, tune::Outcome)) -> bool {
+    let at = |flight| Now { variant: 0, of: 1, repeats: 1, step: Step::Tuning(flight) };
+    run(window, at(1), move |target| {
+        let own = super::home()?.join("cmac");
+        match tune::tune(&c, track, &own, &|flight| now(target, at(flight))) {
+            Ok(outcome) => over(target, outcome),
+            Err(_) if stopping() => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    })
+}
+
+/// Has `job` run on a thread of its own as the one thing this page does.
+fn run(window: HWND, first: Now, job: impl FnOnce(usize) -> Result<()> + Send + 'static) -> bool {
     if BUSY.load(Ordering::Acquire) || RUNNING.swap(true, Ordering::AcqRel) {
         return false;
     }
     STOP.store(false, Ordering::Release);
     *SAID.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let of = plan.variants.len() + 1;
-    now(window as usize, Now { variant: 0, of, repeats: plan.repeats, step: Step::Starting });
+    now(window as usize, first);
     let target = window as usize;
     std::thread::spawn(move || {
-        if let Err(e) = series(target, &c, &plan) {
+        if let Err(e) = job(target) {
             tracing::warn!("benchmark: {e:#}");
             *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
         }

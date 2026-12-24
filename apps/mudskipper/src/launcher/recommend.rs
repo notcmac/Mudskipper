@@ -25,7 +25,15 @@
 //! the detail distance High: 8.5 GB of the card in use, vodka 8.3 GB.)
 //! Only 8 GB cards and less keep Series S, with full textures and the
 //! detail distance at High. Textures go down only under 7 GB (vodka's fix
-//! for black textures there).
+//! for black textures there; one level since 2026-12-24, two before).
+//!
+//! 2026-12-24, an RTX 5070 Ti taken for smaller cards (`CMAC_CARD_LIKE_MB`),
+//! Series S at 1080p, a city flight: as an RTX 4060 (7,188 MB for the game)
+//! 4,894 MB in use without rays and 5,124 MB with rays Low, 73.6 and 74.6
+//! fps; as a 6 GB card (5,187 MB) 4,760 MB without rays and with full
+//! textures. So an RTX card of 8 GB has rays Low like every larger one. No
+//! real card of that size has been measured, and no AMD one: those of 8 GB
+//! keep rays Off until one has.
 //!
 //! Since 2026-12-23 it agrees with the presets on a card of 10 GB or more: the
 //! console's detail distances (they pay for Ray Reconstruction with raw reflections, as in
@@ -162,19 +170,19 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::RayTracing(0),
             Set::Draw(1),
             Set::Stream(None),
-            Set::Textures(2),
+            Set::Textures(1),
         ]),
         // 8 GB: Series S keeps the render targets small (Series X gave 2 to
-        // 12 fps in 10 reports); everything else at its best. Rays stay Off
-        // here: as an 8 GB card on the rig (Series S, 1080p) the engine held
-        // 7.0 to 7.3 GB of a 7.2 GB budget without them (vodka 0.7.7 5.9 GB
-        // with them; the difference is mostly the alias pool's host copies,
-        // 1392 MB here against vodka's 435 MB of tiles).
+        // 12 fps in 10 reports); everything else at its best. Rays Low on an
+        // RTX card since 2026-12-24 (module comment). They were Off: the
+        // engine held 7.0 to 7.3 GB of a 7.2 GB budget without them, mostly
+        // the alias pool's copies, 1,392 MB then and 468 MB now.
         7..=9 => out.extend([
             Set::Console(true),
             Set::Output(1),
             Set::Upscaler(if card.slow { 3 } else { 2 }),
-            Set::RayTracing(0),
+            Set::RayTracing(if card.rtx > 0 { 1 } else { 0 }),
+            Set::RayReconstruction(card.runs_ray_reconstruction()),
             Set::Draw(1),
             Set::Stream(None),
             Set::Textures(0),
@@ -397,7 +405,7 @@ mod tests {
             ("RTX 4060 Ti", 16, Some(false)),
             ("RTX 3080", 10, Some(false)),
             ("RTX 3090", 24, Some(false)),
-            ("RTX 4060", 8, None),
+            ("RTX 4060", 8, Some(false)),
             ("RTX 2060", 6, None),
         ] {
             let said = sets(name, gb).into_iter().find_map(|s| if let Set::RayReconstruction(on) = s { Some(on) } else { None });
@@ -434,9 +442,9 @@ mod tests {
             assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.contains(&Set::RayTracing(3)), "{name}");
         }
-        // No RTX card of 10 GB or more is told to turn rays Off (every ray
+        // No RTX card of 8 GB or more is told to turn rays Off (every ray
         // misses then: no reflections in windows).
-        for (name, gb) in [("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
+        for (name, gb) in [("RTX 4060", 8), ("RTX 3070", 8), ("RTX 2080", 8), ("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
             assert!(!sets(name, gb).contains(&Set::RayTracing(0)), "{name}");
         }
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::Stream(None)));
@@ -447,8 +455,10 @@ mod tests {
             assert!(s.contains(&Set::RayTracing(rays)) && s.contains(&Set::Console(false)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.iter().any(|x| matches!(x, Set::RayReconstruction(_))), "{name}");
         }
+        // 8 GB: rays Low on RTX; not measured on AMD, so Off there (2026-12-24).
+        assert!(sets("RTX 4060", 8).contains(&Set::RayTracing(1)) && sets("RX 7600", 8).contains(&Set::RayTracing(0)));
         // Under 7 GB: textures down (vodka's fix for black textures there).
-        assert!(sets("RTX 2060", 6).contains(&Set::Textures(2)));
+        assert!(sets("RTX 2060", 6).contains(&Set::Textures(1)) && sets("RTX 2060", 6).contains(&Set::RayTracing(0)));
     }
 
     /// Apply sets each line, Extra's other settings kept; a second Apply has

@@ -12,15 +12,15 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mudskipper_core::i18n::{format as tf, text as t};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DT_WORDBREAK, *};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
-use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, SECONDS, Status, Step, VARIANTS, Variant, tool};
-use super::super::choices::Choices;
+use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, SECONDS, Status, Step, VARIANTS, Variant, tool, tune};
+use super::super::choices::{Choices, Maker};
 use super::ask;
 use super::canvas::Canvas;
 use super::kit::{self, BUTTON_H, Button, CHOICE_H, DIM, Hit, INK, Icon, LINE, NIGHT, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, Tables, Tone, Ui, with_alpha};
@@ -41,6 +41,8 @@ const COMPARE: u32 = 19;
 const BACK: u32 = 20;
 const COPY: u32 = 21;
 const SAVE: u32 = 22;
+const TUNE: u32 = 23;
+const UNTUNE: u32 = 24;
 /// A variant's: this and its place times [`PER_VARIANT`]; 0 opens it, 1
 /// removes it, then two for each of [`FIELDS`] (back, on).
 const VARIANT: u32 = 100;
@@ -48,6 +50,8 @@ const PER_VARIANT: u32 = 20;
 /// A result's: this and its place times [`PER_RESULT`].
 const RESULT: u32 = 200;
 const PER_RESULT: u32 = 4;
+/// The track the shaders are tuned over (`tool::TRACKS`): the city, where the card has most to do.
+const TUNED_OVER: usize = 4;
 /// The most results listed.
 const LISTED: usize = 100;
 
@@ -290,6 +294,9 @@ fn page(ui: &mut Ui, area: Rect, c: &Choices, p: &Page, all: &[Entry]) {
     let on = now.is_none();
     at += card(ui, [x, at, w], t("launcher.bench.options"), &options(p, on)) + GAP;
     at += card(ui, [x, at, w], t("launcher.bench.configs"), &configurations(c, p, on)) + GAP;
+    if p.flight && c.maker == Maker::NvidiaRtx {
+        at += card(ui, [x, at, w], t("launcher.tune.title"), &tuning(on && why.is_none())) + GAP;
+    }
     let latest = latest(all);
     if !latest.is_empty() {
         at += latest_card(ui, [x, at, w], &latest) + GAP;
@@ -299,7 +306,10 @@ fn page(ui: &mut Ui, area: Rect, c: &Choices, p: &Page, all: &[Entry]) {
 }
 
 fn running_card(ui: &mut Ui, at: [i32; 3], now: &Now) -> i32 {
-    let title = format!("{}  ({}/{})", benchmark::variant_name(now.variant), now.variant + 1, now.of);
+    let title = match now.step {
+        Step::Tuning(_) => t("launcher.tune.title").to_owned(),
+        _ => format!("{}  ({}/{})", benchmark::variant_name(now.variant), now.variant + 1, now.of),
+    };
     let text = if benchmark::stopping() {
         t("launcher.bench.stopping").to_owned()
     } else {
@@ -312,6 +322,7 @@ fn running_card(ui: &mut Ui, at: [i32; 3], now: &Now) -> i32 {
             Step::Flying(0) => t("launcher.bench.step.warm").to_owned(),
             Step::Flying(n) => tf("launcher.bench.step.run", &[&n, &now.repeats]),
             Step::Closing => t("launcher.bench.step.closing").to_owned(),
+            Step::Tuning(n) => tf("launcher.tune.flight", &[&n, &tune::FLIGHTS]),
         }
     };
     ui.notice(at, Tone::Busy, &title, &text)
@@ -357,6 +368,46 @@ fn tool_line() -> Line {
     }
     let text = view.failed.map_or(about.clone(), |why| format!("{about}\n{}", tf("launcher.bench.tool_failed", &[&why])));
     Line::new(name, text, Control::Button(tf("launcher.bench.tool_get", &[&tool::SIZE_MB]), Icon::Down, false, TOOL), true)
+}
+
+/// The shaders tuned for this PC's own card ([`tune`], 2026-12-24): what it does, what it gained
+/// here, and its button.
+fn tuning(on: bool) -> Vec<Line> {
+    let go = Control::Button(t("launcher.tune.go").to_owned(), Icon::Stopwatch, false, TUNE);
+    let mut about = tf("launcher.tune.text", &[&tune::minutes(TUNED_OVER)]);
+    if NO_GAIN.load(Ordering::Acquire) {
+        about.push_str(&format!("\n{}", t("launcher.tune.no_gain")));
+    }
+    let mut all = vec![Line::new(t("launcher.tune.name"), about, go, on)];
+    if let Some((from, to)) = tune::gained() {
+        all[0].tag = Some((t("launcher.tune.done").to_owned(), Tone::Good));
+        let undo = Control::Button(t("launcher.tune.undo").to_owned(), Icon::Delete, false, UNTUNE);
+        all.push(Line::new(t("launcher.tune.in_use"), tf("launcher.tune.gain", &[&number(from), &number(to)]), undo, on));
+    }
+    all
+}
+
+/// Asks, and tunes.
+fn begin_tuning(window: HWND, c: &Choices) {
+    if let Some(why) = blocked(c, true) {
+        return ask::toast(window, Tone::Warn, why);
+    }
+    let popup = ask::Popup::question(t("launcher.tune.title")).text(tf("launcher.tune.ask", &[&tune::minutes(TUNED_OVER)])).yes(t("launcher.tune.go")).cancel(t("launcher.pop.cancel"));
+    if !ask::yes(window, popup) {
+        return;
+    }
+    let Some(c) = super::checked(window, c.clone()) else { return };
+    if benchmark::start_tuning(window, c, TUNED_OVER, tuned) {
+        kit::scroll_to("bench", 0);
+    }
+}
+
+/// The last one found nothing better: said on its row until the launcher closes. (Nobody is at the
+/// PC when it ends, so no toast.)
+static NO_GAIN: AtomicBool = AtomicBool::new(false);
+
+fn tuned(_: usize, outcome: tune::Outcome) {
+    NO_GAIN.store(!matches!(outcome, tune::Outcome::Better { .. }), Ordering::Release);
 }
 
 /// A set of settings in a line.
@@ -691,6 +742,13 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
             return;
         }
         COPY | SAVE => return take(window, id == SAVE),
+        TUNE => return begin_tuning(window, c),
+        UNTUNE => {
+            if let Err(why) = super::super::home().and_then(|home| tune::forget(&home.join("cmac"))) {
+                ask::tell(window, ask::failed(t("launcher.tune.undo"), &why));
+            }
+            return benchmark::look(window);
+        }
         _ => {}
     }
     if id >= RESULT {

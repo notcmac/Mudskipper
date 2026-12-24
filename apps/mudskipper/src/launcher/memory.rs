@@ -25,6 +25,14 @@
 //! Quality and ray tracing held 6.4 to 6.8 GB with a texture budget of
 //! 2.5 GB, so about 3.6 GB besides the textures and 0.8 GB of it ray
 //! tracing's; an RX 9070 XT at 4K on Mudskipper held 11 to 12 GB.
+//!
+//! Measured again on 2026-12-24 with today's engine, an RTX 5070 Ti taken
+//! for a card of 7,956 MB (`CMAC_CARD_LIKE_MB`; no real 8 GB card), a city
+//! flight with DLSS Balanced and rays Low: besides the textures 4,134 MB at
+//! 1080p and 4,477 MB at 1440p, on the Series S profile 3,480 MB at 1080p;
+//! without rays there 230 MB less. The render targets share their memory on
+//! such a card now, and rays no longer have to go for the textures. Ray
+//! Reconstruction is not counted: it took about 0.6 GB more at 1080p.
 
 use super::choices::{Choices, RT_LEVELS};
 
@@ -70,17 +78,19 @@ fn lines(output: usize) -> u32 {
     super::outputs::lines(output)
 }
 
-/// Cmac's need besides the streamed textures at `lines` of output, with
-/// ray tracing at `rt` (an index of [`RT_LEVELS`]) and frame generation.
-fn cmac_need(lines: u32, rt: usize, framegen: bool) -> u64 {
+/// Cmac's need besides the streamed textures at `lines` of output, on the
+/// Series S profile or not, with ray tracing at `rt` (an index of
+/// [`RT_LEVELS`]) and frame generation. (The module's figures of 2026-12-24;
+/// 4K is that of the play logs before them.)
+fn cmac_need(lines: u32, series_s: bool, rt: usize, framegen: bool) -> u64 {
     let base = match lines {
         2160.. => 5_000,
-        1440.. => 4_100,
-        _ => 3_600,
-    };
+        1440.. => 4_200,
+        _ => 3_900,
+    } - if series_s { 550 } else { 0 };
     // Ray tracing's structures and pools: the scene's, about the same at
     // every level (a level sets the rays, not what they are traced in).
-    let rays = if rt > 0 { 800 } else { 0 };
+    let rays = if rt > 0 { 300 } else { 0 };
     let generated = match (framegen, lines) {
         (false, _) => 0,
         (true, 2160..) => 800,
@@ -127,10 +137,10 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
     let rt = if c.ray_tracing { c.rt_level.max(1) } else { 0 };
     // (DLSS 5 since 2026-12-22: the plan did not count it.)
     let neural = neural_need(c, lines);
-    let need_mb = cmac_need(lines, rt, framegen) + neural;
+    let need_mb = cmac_need(lines, c.series_s, rt, framegen) + neural;
     let room = aim_mb.saturating_sub(need_mb);
     let textures_mb = Some((room / 100 * 100).clamp(LEAST_TEXTURES_MB, GAME_TEXTURES_MB));
-    let rays_fit = aim_mb.saturating_sub(cmac_need(lines, 1, framegen) + neural) >= LEAST_TEXTURES_MB;
+    let rays_fit = aim_mb.saturating_sub(cmac_need(lines, c.series_s, 1, framegen) + neural) >= LEAST_TEXTURES_MB;
     let rt_fits = if rays_fit { RT_LEVELS.len() - 1 } else { 0 };
     Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb, rt_fits, fits: room >= LEAST_TEXTURES_MB }
 }
@@ -265,17 +275,25 @@ mod tests {
     }
 
     #[test]
-    fn an_8_gb_card_at_1080p_fits_without_ray_tracing_only() {
+    fn an_8_gb_card_at_1080p_fits_with_ray_tracing() {
         // The friend's RTX 4060: 7,956 MB, nothing else holding it.
         let off = plan(&nvidia(1, 0), 7_956, 0);
         assert_eq!(off.usable_mb, 7_160 - 400);
         assert_eq!(off.aim_mb, 6_760 * 85 / 100);
         assert!(off.fits, "{off:?}");
-        assert_eq!(off.textures_mb, Some(2_100));
-        assert_eq!(off.rt_fits, 0);
+        assert_eq!(off.textures_mb, Some(1_800));
+        // (Until 2026-12-24 rays did not fit there.)
         let on = plan(&nvidia(1, 3), 7_956, 0);
-        assert!(!on.fits && on.textures_mb == Some(LEAST_TEXTURES_MB), "{on:?}");
-        assert!(advice(&nvidia(1, 3), &on).contains("ray tracing Off (it does not fit"));
+        assert!(on.fits && on.rt_fits == 3 && on.textures_mb == Some(LEAST_TEXTURES_MB), "{on:?}");
+        // The Series S profile leaves the textures more, with frame generation too.
+        let small = |framegen| Choices { series_s: true, framegen, fsr: 1, ..nvidia(1, 1) };
+        assert_eq!([false, true].map(|f| plan(&small(f), 7_956, 0).textures_mb), [Some(2_000), Some(1_700)]);
+        // At 1440p on Series X they do not, nor on a card of 6 GB.
+        for (c, card) in [(nvidia(2, 1), 7_956), (small(false), 5_955)] {
+            let p = plan(&c, card, 0);
+            assert!(!p.fits && p.rt_fits == 0, "{p:?}");
+            assert!(advice(&c, &p).contains("ray tracing Off (it does not fit"));
+        }
     }
 
     #[test]
@@ -299,7 +317,7 @@ mod tests {
 
     #[test]
     fn trim_takes_off_the_least_that_fits() {
-        // The RTX 4060 with ray tracing at 1080p: ray tracing goes, nothing else.
+        // The RTX 4060 with ray tracing and frame generation at 1080p: ray tracing goes, nothing else.
         let c = Choices { framegen: true, fsr: 1, ..nvidia(1, 3) };
         let t = trim(&c, 7_956).expect("a trim fits");
         assert!(!t.ray_tracing && t.framegen && t.output == 1, "{t:?}");
@@ -320,7 +338,7 @@ mod tests {
     #[test]
     fn trim_turns_dlss_5_off_before_the_games_own_settings() {
         let dlss5 = |c: Choices| Choices { dlss: true, fsr: 1, neural: 1, ..c };
-        // 8 GB at 1080p fits without it (2,100 MB for textures), not with it
+        // 8 GB at 1080p fits without it (1,500 MB for textures), not with it
         // at three passes; ray tracing off already.
         let c = Choices { neural_more: [2, 0, 0, 0, 0, 0, 0, 0], framegen: true, ..dlss5(nvidia(1, 0)) };
         assert_eq!(neural_need(&c, 1080), 3 * 420 + 8);
