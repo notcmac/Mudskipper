@@ -692,7 +692,9 @@ pub enum Refusal {
     KeyNotRead,
     /// Not a compute program (the knob is compute-only).
     NotCompute,
-    /// The declared wave: the program declares one already.
+    /// The declared wave: the program declares one already (no longer given since 2026-12-24:
+    /// [`Refusal::SameAsDeclared`], [`Refusal::WaveDependent`] and [`Refusal::GroupOverWave`]
+    /// say why; kept so the codes after it stay).
     AlreadyDeclared,
     /// The declared wave: the group would become one flat row (`Shader::flat_group`).
     FlatRow,
@@ -724,10 +726,21 @@ pub enum Refusal {
     /// The pass set's word is the process word already (wave 5): no stock code under another
     /// name.
     SameAsProcess,
+    /// The declared wave: the program declares this wave size already (its stock code under
+    /// another name).
+    SameAsDeclared,
+    /// The declared wave: the program declares the other size because its code depends on the
+    /// wave (lanes read across, lane masks, a console wave in two host waves, lane pairs, a flat
+    /// row): another size would change what it computes.
+    WaveDependent,
+    /// The declared wave: the program declares the other size and its group does not fit one
+    /// wave of 32 lanes, so another size would split the group memory it shares without
+    /// barriers across waves.
+    GroupOverWave,
 }
 
 /// How many refusals there are.
-pub const REFUSALS: usize = 20;
+pub const REFUSALS: usize = 23;
 
 impl Refusal {
     pub const ALL: [Refusal; REFUSALS] = [
@@ -751,6 +764,9 @@ impl Refusal {
         Refusal::BoundedScalarReads,
         Refusal::SplitJoinsSwitch,
         Refusal::SameAsProcess,
+        Refusal::SameAsDeclared,
+        Refusal::WaveDependent,
+        Refusal::GroupOverWave,
     ];
 
     /// Its code in event 875's `refusal` lane: 1.. by [`Refusal::ALL`]'s order (0 none).
@@ -780,6 +796,9 @@ impl Refusal {
             Refusal::BoundedScalarReads => "a program whose scalar reads keep their bounds",
             Refusal::SplitJoinsSwitch => "widened split joins against CMAC_AMD_SPLIT_JOINS=1",
             Refusal::SameAsProcess => "the same as the process pass set",
+            Refusal::SameAsDeclared => "the wave size the program declares already",
+            Refusal::WaveDependent => "a declared wave size the code depends on",
+            Refusal::GroupOverWave => "a declared wave size whose group fills more than one wave of 32",
         }
     }
 }
@@ -1049,18 +1068,34 @@ fn program_of(container: &[u8]) -> Result<u64, ShaderError> {
 /// The declared wave (`lower.rs`, after every lowering decision and after the lowering took the
 /// stock `wave_size` it returns, so the forms are tried as for the stock program and only the
 /// DXIL's `WaveSize` differs): the wave size the shader is finished with.
+///
+/// A program the stock lowering gave a wave size (`declared`) may take the other size only where
+/// that is exact by its argument (2026-12-24). The lowering declares a size for two reasons:
+/// code that depends on the console's wave (`wave_bound`: lanes read across, lane masks as
+/// numbers, a console wave in two host waves, lane pairs, a flat row, a whole-wave section
+/// emitted as wave reductions or prefixes), which is already emitted
+/// for that size, so any other is refused ([`Refusal::WaveDependent`]); and a group of one
+/// console wave with group memory, which the console shares within its wave without barriers.
+/// The second stays exact at the other size while the whole group fits one wave of either size
+/// (at most [`ONE_WAVE_EITHER_SIZE`] threads): every thread is in the one host wave as before,
+/// and the group memory, the thread ids and the first lane are the same. A larger group is
+/// refused ([`Refusal::GroupOverWave`]), and the size declared already is no sibling
+/// ([`Refusal::SameAsDeclared`]). B3's check still proves every such sibling on the card.
 pub(in crate::emit) fn declared_wave(
     w: DeclaredWave,
     compute: bool,
     threads: Option<[u32; 3]>,
     declared: Option<u32>,
+    wave_bound: bool,
     coherent_views: bool,
 ) -> Option<u32> {
     let n = w.lanes();
     let why = match threads {
         _ if !compute => Some(Refusal::NotCompute),
         None => Some(Refusal::NotCompute),
-        _ if declared.is_some() => Some(Refusal::AlreadyDeclared),
+        _ if declared == Some(n) => Some(Refusal::SameAsDeclared),
+        _ if declared.is_some() && wave_bound => Some(Refusal::WaveDependent),
+        Some(t) if declared.is_some() && t.iter().product::<u32>() > ONE_WAVE_EITHER_SIZE => Some(Refusal::GroupOverWave),
         _ if coherent_views => Some(Refusal::CoherentViews),
         // (the negation of `Shader::flat_group`: the group stays the console's)
         Some(t) if t[0] % n != 0 && t.iter().product::<u32>() % n == 0 => Some(Refusal::FlatRow),
@@ -1077,6 +1112,10 @@ pub(in crate::emit) fn declared_wave(
         }
     }
 }
+
+/// The most threads a group may have for a declared wave size to change to the other one: one
+/// wave of the smaller size holds it whole ([`declared_wave`]).
+const ONE_WAVE_EITHER_SIZE: u32 = 32;
 
 /// The program's split-joins choice in `Lower::split_join`: whether the skip is taken
 /// wave-wide. `shape` is the stock test without the host's term (`amd_split_joins_enabled`),
@@ -1735,7 +1774,7 @@ mod tests {
     fn the_declared_wave_keeps_the_group_the_consoles() {
         let at = |w, compute, threads, declared, coherent| {
             OUTCOME.set(TuneOutcome::default());
-            let wave = declared_wave(w, compute, threads, declared, coherent);
+            let wave = declared_wave(w, compute, threads, declared, false, coherent);
             (wave, OUTCOME.get())
         };
         let (wave, o) = at(DeclaredWave::W32, true, Some([64, 1, 1]), None, false);
@@ -1745,15 +1784,44 @@ mod tests {
         // 8x4: 32 threads, a flat row in waves of 32; 8x2 in waves of 32 is not whole waves.
         assert_eq!(at(DeclaredWave::W32, true, Some([8, 4, 1]), None, false).1.refusal, Some(Refusal::FlatRow));
         assert_eq!(at(DeclaredWave::W32, true, Some([8, 2, 1]), None, false).0, Some(32));
+        // A group of 64 declared for its group memory does not fit one wave of 32.
         assert_eq!(at(DeclaredWave::W32, true, Some([64, 1, 1]), Some(64), false), (Some(64), TuneOutcome {
             declared_wave: Applied::Refused,
-            refusal: Some(Refusal::AlreadyDeclared),
-            refusals: 1 << (Refusal::AlreadyDeclared.code() - 1),
+            refusal: Some(Refusal::GroupOverWave),
+            refusals: 1 << (Refusal::GroupOverWave.code() - 1),
             ..TuneOutcome::default()
         }));
         assert_eq!(at(DeclaredWave::W32, true, Some([64, 1, 1]), None, true).1.refusal, Some(Refusal::CoherentViews));
         assert_eq!(at(DeclaredWave::W32, false, None, None, false).1.refusal, Some(Refusal::NotCompute));
         assert_eq!(at(DeclaredWave::W32, false, Some([64, 1, 1]), None, false).1.refusal, Some(Refusal::NotCompute));
+    }
+
+    /// A declared wave size takes the other size only where the code does not depend on it and
+    /// the group fits one wave of either size (2026-12-24).
+    #[test]
+    fn a_declared_wave_takes_the_other_size_only_where_that_is_exact() {
+        let at = |w, threads, declared, bound| {
+            OUTCOME.set(TuneOutcome::default());
+            let wave = declared_wave(w, true, Some(threads), declared, bound, false);
+            (wave, OUTCOME.get().declared_wave, OUTCOME.get().refusal)
+        };
+        // The size declared already: its stock code under another name.
+        assert_eq!(at(DeclaredWave::W64, [64, 1, 1], Some(64), false), (Some(64), Applied::Refused, Some(Refusal::SameAsDeclared)));
+        assert_eq!(at(DeclaredWave::W32, [32, 1, 1], Some(32), true), (Some(32), Applied::Refused, Some(Refusal::SameAsDeclared)));
+        // Code tied to its size keeps it, whatever the group.
+        assert_eq!(at(DeclaredWave::W32, [32, 1, 1], Some(64), true), (Some(64), Applied::Refused, Some(Refusal::WaveDependent)));
+        assert_eq!(at(DeclaredWave::W64, [16, 1, 1], Some(32), true), (Some(32), Applied::Refused, Some(Refusal::WaveDependent)));
+        // A group of one wave with group memory: the other size while the group fits 32 lanes.
+        assert_eq!(at(DeclaredWave::W32, [32, 1, 1], Some(64), false), (Some(32), Applied::Done, None));
+        assert_eq!(at(DeclaredWave::W64, [16, 2, 1], Some(32), false), (Some(64), Applied::Done, None));
+        assert_eq!(at(DeclaredWave::W32, [48, 1, 1], Some(64), false), (Some(64), Applied::Refused, Some(Refusal::GroupOverWave)));
+        // (8x4 in waves of 32 would be a flat row: still refused.)
+        assert_eq!(at(DeclaredWave::W32, [8, 4, 1], Some(64), false), (Some(64), Applied::Refused, Some(Refusal::FlatRow)));
+        // An undeclared program ignores `wave_bound` (its translation is width-agnostic).
+        assert_eq!(at(DeclaredWave::W32, [64, 1, 1], None, true), (Some(32), Applied::Done, None));
+        for r in [Refusal::SameAsDeclared, Refusal::WaveDependent, Refusal::GroupOverWave] {
+            assert!(!r.words().is_empty() && r.code() as usize <= REFUSALS);
+        }
     }
 
     #[test]
@@ -1809,6 +1877,11 @@ mod tests {
     /// first vector register (with `lds`, after a group-memory round trip: `ds_write_b32` then
     /// `ds_read_b32` at its own address, one 512-byte granule declared) to a UAV.
     fn sample(lds: bool) -> Sample {
+        sample_of(lds, 64)
+    }
+
+    /// [`sample`] with a group of `threads` in one row.
+    fn sample_of(lds: bool, threads: u32) -> Sample {
         const S_ENDPGM: u32 = 0xBF81_0000;
         let mut words = vec![
             // s_mov_b32 s5, 0
@@ -1846,7 +1919,7 @@ mod tests {
                 user_data: 4,
                 slot: 1,
             }],
-            io: StageIo::Cs(ComputeIo { rsrc2, threads: [64, 1, 1] }),
+            io: StageIo::Cs(ComputeIo { rsrc2, threads: [threads, 1, 1] }),
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
         let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
@@ -1928,7 +2001,26 @@ mod tests {
         assert_ne!(tuned.dxil, stock.dxil);
         validate(&tuned.dxil);
         let (_, _, o) = lowered(&s, Some(W32));
-        assert_eq!((o.declared_wave, o.refusal), (Applied::Refused, Some(Refusal::AlreadyDeclared)));
+        assert_eq!((o.declared_wave, o.refusal), (Applied::Refused, Some(Refusal::GroupOverWave)));
+        let (_, _, o) = lowered(&s, Some(W64));
+        assert_eq!((o.declared_wave, o.refusal), (Applied::Refused, Some(Refusal::SameAsDeclared)));
+    }
+
+    /// A group of 32 threads declared 64 lanes only for its group memory takes waves of 32 in its
+    /// DXIL alone: the lowering sees the stock size, the bindings stay, and it validates.
+    #[test]
+    fn a_one_wave_group_declared_for_its_group_memory_takes_the_other_size() {
+        let s = sample_of(true, 32);
+        let (stock, stock_wave, _) = lowered(&s, None);
+        assert_eq!(stock_wave, Some(64), "one console wave with group memory declares its wave");
+        let (tuned, wave, o) = lowered(&s, Some(W32));
+        assert_eq!(wave, stock_wave, "the forms see the stock wave");
+        assert_eq!((o.declared_wave, o.refusal), (Applied::Done, None));
+        assert_ne!(tuned.dxil, stock.dxil);
+        assert_eq!((&tuned.user_data, &tuned.root_uavs), (&stock.user_data, &stock.root_uavs), "the same bindings");
+        validate(&tuned.dxil);
+        let (_, _, o) = lowered(&s, Some(W64));
+        assert_eq!(o.refusal, Some(Refusal::SameAsDeclared));
     }
 
     /// This file keys B alone: it is a new-work source, in B's digest, and in no other part's.
@@ -1967,7 +2059,8 @@ mod tests {
         assert_eq!(o.refusal, Some(Refusal::AlreadyDeclared));
         let bit = |r: Refusal| 1u32 << (r.code() - 1);
         assert_eq!(o.refusals, bit(Refusal::AlreadyDeclared) | bit(Refusal::OwnBarriers));
-        assert_eq!(Refusal::SameAsProcess.code(), REFUSALS as u16, "a new refusal goes last");
+        assert_eq!(Refusal::GroupOverWave.code(), REFUSALS as u16, "a new refusal goes last");
+        assert_eq!(Refusal::SameAsProcess.code(), 20, "the codes before stay");
         OUTCOME.set(TuneOutcome::default());
     }
 
