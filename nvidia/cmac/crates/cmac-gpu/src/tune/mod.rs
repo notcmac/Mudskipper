@@ -528,6 +528,8 @@ pub(crate) struct Run {
     /// What the preparation asked for (event 866's note, 2026-12-24): programs, variants, and the
     /// new candidates among them (neither adopted nor waiting for the confirmation).
     planned: Planned,
+    /// Programs the preparation left out, past B2's [`siblings::MOST_PROGRAMS`] (event 866's note).
+    past_plan: u32,
     /// This run's passing compares and scene ids.
     cover: HashMap<(u64, VariantId), (u32, HashSet<u32>)>,
     checks: u32,
@@ -567,6 +569,7 @@ impl Run {
             made: HashSet::new(),
             asked: Vec::new(),
             planned: Planned::default(),
+            past_plan: 0,
             cover: HashMap::new(),
             checks: 0,
             adopted: 0,
@@ -799,8 +802,9 @@ impl Run {
     /// to try of the hot programs: in `1` one each of the first [`siblings::TUNING_PROGRAMS`]; in
     /// "Tune my PC" up to [`siblings::SESSION_EACH`] each of the first
     /// [`siblings::SESSION_PROGRAMS`], [`siblings::SESSION_SIBLINGS`] in all (2026-12-24, its
-    /// sizing). Only what B2's plan can hold is asked, so a candidate the plan would leave out is
-    /// never counted as asked and not made ([`Run::finish`]).
+    /// sizing). B2's plan holds [`siblings::MOST_PROGRAMS`] programs: a hot program past them gets
+    /// no candidates, and `asked` holds only what the plan keeps ([`siblings::plan_of`]), so a
+    /// variant the plan leaves out is never counted as asked and not made ([`Run::finish`]).
     fn chosen(&mut self) -> Vec<(u64, VariantId)> {
         if self.mode == Mode::Off {
             return Vec::new();
@@ -812,6 +816,7 @@ impl Run {
             out.extend(self.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)));
         }
         out.dedup();
+        let mut past_plan: Vec<u64> = Vec::new();
         if self.mode.works() {
             let (programs, each, mut left) = if self.mode == Mode::Session {
                 (siblings::SESSION_PROGRAMS, siblings::SESSION_EACH, siblings::SESSION_SIBLINGS)
@@ -832,6 +837,14 @@ impl Run {
                     .take(room)
                     .map(|v| (p, v))
                     .collect();
+                // A program the plan has no place for: its candidates would never be made.
+                if !next.is_empty() {
+                    let plan = siblings::plan_of(&out);
+                    if plan.len() >= siblings::MOST_PROGRAMS && !plan.iter().any(|(q, _)| *q == p) {
+                        past_plan.push(p);
+                        continue;
+                    }
+                }
                 if !next.is_empty() {
                     tuning += 1;
                     left -= next.len();
@@ -839,8 +852,22 @@ impl Run {
                 }
             }
         }
-        self.planned = Planned::of(&out, |p, v| self.verdict(p, v).is_some_and(|s| s.may_be_chosen() || s == Verdict::Won));
-        self.asked = out.clone();
+        let plan = siblings::plan_of(&out);
+        let held = |p: u64, v: VariantId| plan.iter().any(|(q, vs)| *q == p && vs.contains(&v));
+        past_plan.extend(out.iter().filter(|&&(p, v)| p != 0 && v != VariantId::ORIGINAL && !held(p, v)).map(|x| x.0));
+        past_plan.sort_unstable();
+        past_plan.dedup();
+        self.past_plan = past_plan.len() as u32;
+        if !past_plan.is_empty() {
+            tracing::info!(
+                "self-tuning: {} programs past the {}-program plan left out this run (not asked): {}",
+                past_plan.len(),
+                siblings::MOST_PROGRAMS,
+                past_plan.iter().map(|p| format!("{p:016x}")).collect::<Vec<_>>().join(" ")
+            );
+        }
+        self.asked = out.iter().copied().filter(|&(p, v)| held(p, v)).collect();
+        self.planned = Planned::of(&self.asked, |p, v| self.verdict(p, v).is_some_and(|s| s.may_be_chosen() || s == Verdict::Won));
         out
     }
 
@@ -1539,7 +1566,11 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
         frames: r.frames as u64,
     };
     let (aux, p) = e.event();
-    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&r.planned.words()));
+    let mut note = r.planned.words();
+    if r.past_plan > 0 {
+        note.push_str(&format!(", {} programs past the {}-program plan left out", r.past_plan, siblings::MOST_PROGRAMS));
+    }
+    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&note));
 }
 
 /// Adds an entry to the end marker and writes it before returning (the variant is used only
@@ -2045,6 +2076,52 @@ mod tests {
         assert_eq!(q.chosen(), [(1, v(1)), (2, v(1)), (3, v(1)), (4, v(1))]);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Review defect 3 (2026-12-24): B2's plan holds 24 programs. With 20 programs carrying an
+    /// adopted or won variant, only four hot programs get candidates, and with 30 the ones past
+    /// the plan are not asked: nothing is counted not made (so never `REFUSED_NOT_MADE`).
+    #[test]
+    fn the_programs_past_the_plan_are_neither_given_candidates_nor_asked() {
+        let dir = temp("program-cap");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        assert_eq!(r.mode, Mode::Session);
+        r.defaults = five_variants;
+        // 20 programs with a choice (100..=119; the even ones adopted, the odd ones won).
+        for p in 100..120u64 {
+            set_state(&mut r, p, v(1), if p % 2 == 0 { Verdict::Adopted } else { Verdict::Won });
+        }
+        let list: Vec<(u64, u32)> = (1..=12u64).map(|p| (p, 2000 - p as u32)).collect();
+        r.hot(&list);
+        let chosen = r.chosen();
+        let mut programs: Vec<u64> = chosen.iter().map(|c| c.0).collect();
+        programs.sort_unstable();
+        programs.dedup();
+        assert_eq!(programs.len(), siblings::MOST_PROGRAMS, "20 with a choice and 4 hot programs");
+        assert!(chosen.iter().all(|c| c.0 >= 100 || c.0 <= 4), "no candidates past the plan");
+        assert_eq!(r.asked, chosen, "all of it planned");
+        assert_eq!(r.past_plan, 8, "hot programs 5..=12 left out");
+        assert_eq!(r.planned.programs as usize, siblings::MOST_PROGRAMS);
+        // 30 programs with a choice: the plan keeps 24 of them and none of the hot ones.
+        for p in 120..130u64 {
+            set_state(&mut r, p, v(1), Verdict::Adopted);
+        }
+        let chosen = r.chosen();
+        assert!(chosen.iter().all(|c| c.0 >= 100), "no hot program has a place");
+        let plan = siblings::plan_of(&chosen);
+        let planned: Vec<(u64, VariantId)> = plan.iter().flat_map(|(p, vs)| vs.iter().map(|&x| (*p, x))).collect();
+        assert_eq!(r.asked.len(), planned.len());
+        assert!(r.asked.iter().all(|a| planned.contains(a)), "only what the plan keeps is asked");
+        assert_eq!(r.past_plan, 6 + 12, "six with a choice and the twelve hot ones");
+        // Two runs that make what the plan held: nothing is refused as not made.
+        for _ in 0..2 {
+            r.chosen();
+            r.made = r.asked.iter().copied().collect();
+            r.reached_world = true;
+            let _ = r.finish();
+        }
+        assert!(r.t.variants.iter().all(|x| x.not_made == 0 && !x.state.is_bad()), "nothing counted not made");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn world(mode: Mode) -> sched::Second {
