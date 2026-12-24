@@ -916,6 +916,7 @@ impl Run {
             if !rules.ready(program, over, &chains) {
                 if did {
                     self.search_programs.insert(program);
+                    self.search.programs = self.search_programs.len() as u32;
                     self.dirty = true;
                 }
                 return;
@@ -946,7 +947,9 @@ impl Run {
         } else if crate::new_work::tune_search_off() {
             "CMAC_TUNE=nosearch"
         } else if search::rules().is_none() {
-            "no rule set: not an AMD card"
+            // (`open` registers the rules on an AMD card with the tuning's part on; the learned
+            // constants alone bring the machinery in without it.)
+            if self.id.card.vendor == AMD { "no rule set: the tuning's part off" } else { "no rule set: not an AMD card" }
         } else {
             self.mode.words()
         };
@@ -2122,7 +2125,6 @@ mod tests {
 
     #[test]
     fn a_difference_rejects_at_once_and_unclean_ends_turn_tuning_off() {
-
         let dir = temp("unclean");
         let p = 0x77;
         let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
