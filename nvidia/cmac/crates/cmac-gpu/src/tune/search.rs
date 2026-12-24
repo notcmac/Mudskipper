@@ -28,20 +28,24 @@
 //! machinery on its variant record, unchanged.
 //!
 //! Black box: the run's line ([`RunCounts`], `crate::blackbox::tune::search_line`) and a
-//! line for each ban (`search_ban`); the suspect rules (in two or more banned chains) are in
+//! line for each ban (`search_ban`), and at the open a line when the carry changed the records
+//! (`search_carried`); the suspect rules (in two or more banned chains) are in
 //! both, for the `tuning_state` detector.
 //!
 //! Cache: NONE. Nothing here touches the translator or a key; the rule set's version goes into
 //! the translator's key feed on the rules lane's side.
 
-// (Not wired into `tune::Run` yet: the plug-in is several hooks (a `Rules` over cmac-shader,
-// `Run::candidates`, the carry, the scheduler's step), not one call; wave 3 dropped the module-wide
-// allowance it leaned on. This one goes when the search is wired.)
-#![allow(dead_code)]
+// Wired (2026-12-23, lane w6-search-wire): [`ShaderRules`] over cmac-shader's rules (registered
+// by `tune::open` on an AMD card), `Run::candidates` ([`pending`], [`may_offer`]), the carry at
+// `tune::open_in` ([`carry`]), the scheduler's `search_step` in `Run::tick` ([`settle`],
+// [`next_round`], [`plan`]), B2's making (`siblings::make_one` with [`shader_chain`]) and the
+// run's line at `tune::end_clean`.
 
 use super::file::{CHAIN_BANNED, CHAIN_SETTLED, CHAIN_WON, ChainRec, SEARCH_DONE, SearchRec, Tuning};
 use super::{Mode, Verdict, VariantId, carry::Carried};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Programs searched at most (per rule set, driver, game build and translator).
 pub(crate) const PROGRAMS: usize = 24;
@@ -146,6 +150,12 @@ pub(crate) trait Rules: Send + Sync {
     /// then not tried. A rule whose pattern is absent gives the start's cost (not cheaper, so
     /// not tried).
     fn cost(&self, program: u64, base: VariantId, chain: Chain) -> Option<Cost>;
+    /// Whether [`Rules::cost`] has its answers for every chain of `chains` over `base` (a rule set
+    /// whose estimates take time works them out off the caller's thread and says `false` until
+    /// then; [`plan`] waits for it, or a missing estimate would end the search early).
+    fn ready(&self, _program: u64, _base: VariantId, _chains: &[Chain]) -> bool {
+        true
+    }
 }
 
 static RULES: OnceLock<&'static dyn Rules> = OnceLock::new();
@@ -267,14 +277,7 @@ pub(crate) fn plan(t: &mut Tuning, rules: &dyn Rules, program: u64, base: Varian
         finish(t, i, counts);
         return Planned::Done;
     }
-    let start = if s.best == 0 {
-        Chain::EMPTY
-    } else {
-        match t.chains.iter().find(|c| c.program == program && c.slot == s.best).and_then(|c| Chain::unpack(c.chain)) {
-            Some(c) => c,
-            None => Chain::EMPTY,
-        }
-    };
+    let start = start_of(t, &s);
     let Some(start_cost) = rules.cost(program, s.base, start) else {
         return Planned::NoCost;
     };
@@ -334,6 +337,35 @@ pub(crate) fn plan(t: &mut Tuning, rules: &dyn Rules, program: u64, base: Varian
     Planned::Round(out)
 }
 
+/// The chain a search's next round starts from: its best so far, else none (the base).
+fn start_of(t: &Tuning, s: &SearchRec) -> Chain {
+    if s.best == 0 {
+        return Chain::EMPTY;
+    }
+    t.chains.iter().find(|c| c.program == s.program && c.slot == s.best).and_then(|c| Chain::unpack(c.chain)).unwrap_or(Chain::EMPTY)
+}
+
+/// What [`plan`] would ask [`Rules::cost`] for `program`'s next round (`base` as [`plan`]'s,
+/// for a new search): the variant the chains go over, the start chain and its neighbours.
+/// `None` when [`plan`] would not score anything: the search done, a round still open, or
+/// [`PROGRAMS`] searched already. For [`Rules::ready`] before [`plan`].
+pub(crate) fn next_round(t: &Tuning, rules: &dyn Rules, program: u64, base: VariantId) -> Option<(VariantId, Vec<Chain>)> {
+    let (base, start) = match t.searches.iter().find(|s| s.program == program) {
+        Some(s) if s.flags & SEARCH_DONE != 0 => return None,
+        // (The limits: nothing to score, `plan` marks it done.)
+        Some(s) if s.rounds >= ROUNDS || s.made >= LIFETIME => return Some((s.base, Vec::new())),
+        Some(s) => (s.base, start_of(t, s)),
+        None if t.searches.len() >= PROGRAMS => return None,
+        None => (VariantId { spare: 0, ..base }, Chain::EMPTY),
+    };
+    if t.chains.iter().any(|c| c.program == program && c.flags & (CHAIN_BANNED | CHAIN_SETTLED) == 0) {
+        return None;
+    }
+    let mut chains = vec![start];
+    chains.extend(rules.ids().iter().filter_map(|&id| start.push(id)));
+    Some((base, chains))
+}
+
 fn finish(t: &mut Tuning, i: usize, counts: &mut RunCounts) {
     if t.searches[i].flags & SEARCH_DONE == 0 {
         t.searches[i].flags |= SEARCH_DONE;
@@ -344,8 +376,8 @@ fn finish(t: &mut Tuning, i: usize, counts: &mut RunCounts) {
 /// What [`settle`] found for one program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settled {
-    /// Chains banned now (for the black box's ban line).
-    pub banned: Vec<Chain>,
+    /// Chains banned now, with the verdict that banned them (for the black box's ban line).
+    pub banned: Vec<(Chain, Verdict)>,
     /// The round closed with this winner (its slot), the new start.
     pub winner: Option<u8>,
     /// The round closed (all its candidates judged).
@@ -374,10 +406,10 @@ pub(crate) fn settle(t: &mut Tuning, program: u64, counts: &mut RunCounts) -> Se
         }
         let state = t.variants.iter().find(|v| v.program == program && v.variant == variant_of(&c) && !v.dormant()).map(|v| v.state);
         let flags = match state {
-            Some(Verdict::BadDifferent | Verdict::BadCrashed | Verdict::BadRefused) => {
+            Some(bad @ (Verdict::BadDifferent | Verdict::BadCrashed | Verdict::BadRefused)) => {
                 counts.banned += 1;
                 if let Some(ch) = Chain::unpack(c.chain) {
-                    out.banned.push(ch);
+                    out.banned.push((ch, bad));
                 }
                 CHAIN_BANNED | CHAIN_SETTLED
             }
@@ -492,6 +524,132 @@ pub(crate) fn note_made(counts: &mut RunCounts, variant: VariantId) {
     if variant.spare != 0 {
         counts.made += 1;
     }
+}
+
+// ---- the rule set over the translator (cmac-shader's rewrite rules) ----
+
+/// cmac-shader's rule ids, in its order ([`cmac_shader::emit::RewriteRule::ALL`]).
+const SHADER_IDS: [RuleId; cmac_shader::emit::RewriteRule::ALL.len()] = {
+    let mut out = [0; cmac_shader::emit::RewriteRule::ALL.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = cmac_shader::emit::RewriteRule::ALL[i].id();
+        i += 1;
+    }
+    out
+};
+
+/// The rule set of this build: cmac-shader's rewrite rules (`emit/new_work/rules/`), its
+/// version [`cmac_shader::emit::REWRITE_RULESET`], its estimate the translator's own score of
+/// the finished module ([`cmac_shader::emit::rewrite_score`]; the weights are the rules lane's,
+/// UNVERIFIED: only B4's duel decides). Registered by `tune::open` on an AMD card only: the
+/// rules take effect on an AMD host only, so elsewhere the search has no rule set and is off.
+///
+/// The estimates take translations (one a chain, about a dozen a round): [`Rules::ready`] works
+/// them out on a thread of their own, one program at a time, and keeps them for the run
+/// ([`COSTS`]); the scheduler looks at the program again [`super::sched::SEARCH_AGAIN_S`] later.
+pub(crate) struct ShaderRules;
+
+pub(crate) static SHADER_RULES: ShaderRules = ShaderRules;
+
+/// (program, base variant packed, chain packed).
+type CostKey = (u64, u64, u32);
+
+/// The run's estimates (`None`: not to be had, the chain is not tried).
+static COSTS: Mutex<Option<HashMap<CostKey, Option<Cost>>>> = Mutex::new(None);
+/// A thread is working estimates out.
+static COSTING: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A search chain as the translator's (the same packing: rule ids from the low byte up).
+/// `None` for the empty chain or ids this build's rule set does not have.
+pub(crate) fn shader_chain(c: Chain) -> Option<cmac_shader::emit::RewriteChain> {
+    cmac_shader::emit::RewriteChain::from_word(u64::from(c.pack())).ok().filter(|c| !c.is_empty())
+}
+
+/// The translator's score as the search's [`Cost`] (its weight is the score).
+fn cost_of_score(score: u64) -> Cost {
+    Cost { instructions: u32::try_from(score).unwrap_or(u32::MAX), registers: 0, loads: 0 }
+}
+
+impl Rules for ShaderRules {
+    fn version(&self) -> u32 {
+        u32::from(cmac_shader::emit::REWRITE_RULESET)
+    }
+
+    fn ids(&self) -> &[RuleId] {
+        &SHADER_IDS
+    }
+
+    fn cost(&self, program: u64, base: VariantId, chain: Chain) -> Option<Cost> {
+        lock(&COSTS).as_ref()?.get(&(program, base.pack(), chain.pack())).copied().flatten()
+    }
+
+    fn ready(&self, program: u64, base: VariantId, chains: &[Chain]) -> bool {
+        let missing = {
+            let g = lock(&COSTS);
+            chains.iter().any(|c| !g.as_ref().is_some_and(|m| m.contains_key(&(program, base.pack(), c.pack()))))
+        };
+        if !missing {
+            return true;
+        }
+        if COSTING.swap(true, Relaxed) {
+            return false;
+        }
+        let chains = chains.to_vec();
+        let spawned = std::thread::Builder::new().name("cmac-tune-search".into()).spawn(move || {
+            let since = std::time::Instant::now();
+            let found = estimate(program, base, &chains);
+            let scored = found.iter().filter(|e| e.1.is_some()).count();
+            {
+                let mut g = lock(&COSTS);
+                let m = g.get_or_insert_with(HashMap::new);
+                for (c, k) in found {
+                    m.insert((program, base.pack(), c.pack()), k);
+                }
+            }
+            COSTING.store(false, Relaxed);
+            tracing::debug!(
+                program = %format!("{program:016x}"),
+                "rewrite search: {scored} of {} estimates in {} ms",
+                chains.len(),
+                since.elapsed().as_millis()
+            );
+        });
+        if spawned.is_err() {
+            COSTING.store(false, Relaxed);
+        }
+        false
+    }
+}
+
+/// The estimates of `chains` over `base` of `program`: a chain's score after it; the empty
+/// chain's is the module's before any rule (any neighbour's score before). All `None` without
+/// the program's container or off an AMD host.
+fn estimate(program: u64, base: VariantId, chains: &[Chain]) -> Vec<(Chain, Option<Cost>)> {
+    let container = crate::pipeline::container_of(program);
+    let knobs = cmac_shader::emit::AmdKnobs::from_word(base.knobs).ok();
+    let mut before = None;
+    let mut out: Vec<(Chain, Option<Cost>)> = chains
+        .iter()
+        .map(|&c| {
+            let o = container
+                .as_deref()
+                .zip(shader_chain(c))
+                .and_then(|(bytes, sc)| cmac_shader::emit::rewrite_score(bytes, knobs, sc));
+            if let Some(o) = o {
+                before.get_or_insert(o.score_before);
+            }
+            (c, o.map(|o| cost_of_score(o.score_after)))
+        })
+        .collect();
+    for e in out.iter_mut().filter(|e| e.0.is_empty()) {
+        e.1 = before.map(cost_of_score);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -687,7 +845,7 @@ mod tests {
         judge(&mut t, vs[1], Verdict::Won, 800);
         judge(&mut t, vs[2], Verdict::BadCrashed, 0);
         let s = settle(&mut t, P, &mut n);
-        assert_eq!(s.banned.iter().map(|c| c.words()).collect::<Vec<_>>(), ["2", "1"]);
+        assert_eq!(s.banned.iter().map(|(c, _)| c.words()).collect::<Vec<_>>(), ["2", "1"]);
         assert_eq!(n.banned, 2);
         assert_eq!(chain_of(&t, P, vs[0]), None, "a banned chain is never made");
         assert!(!pending(&t, P).contains(&vs[0]));

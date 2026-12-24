@@ -1832,6 +1832,13 @@ pub(crate) mod static_samplers;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod catalog;
 mod created;
+
+/// The container of program `program` (its short hash), read back from `created-shaders.bin`:
+/// for the rewrite search's cost estimate (`tune::search`, the learning plan's §6c), on its own
+/// thread. `None` when it is not there.
+pub(crate) fn container_of(program: u64) -> Option<Vec<u8>> {
+    created::load_shader_bytes(&format!("{program:016x}"))
+}
 // Rev 5, 2026-12-15. Distinguish cached driver loads from waiting on a worker.
 mod first_use;
 pub(crate) use first_use::report_first_use;

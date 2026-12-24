@@ -220,7 +220,15 @@ fn dxil_hash(bytes: &[u8]) -> [u8; 16] {
 /// checked against the stock translation's, made as a whole pipeline of its own under the compiler guard, and
 /// checked against the stock pipeline. `label` names it for tools (`{hash} tune {label}`) and its card time.
 /// Called on the self-tuning's maker (`super::make::side_job`), before the fence before the world only.
-pub(crate) fn tuned_sibling(stock: &Arc<Shader>, shape: &Shape, knobs: cmac_shader::emit::AmdKnobs, label: &str) -> Result<Made, Refused> {
+/// With a rewrite `chain` (the rewrite search's candidate, the learning plan's §6c) it is translated by
+/// `cmac_shader::emit::translate_amd_searched` instead: the chain over the base's `knobs` (empty: the stock form).
+pub(crate) fn tuned_sibling(
+    stock: &Arc<Shader>,
+    shape: &Shape,
+    knobs: cmac_shader::emit::AmdKnobs,
+    chain: Option<cmac_shader::emit::RewriteChain>,
+    label: &str,
+) -> Result<Made, Refused> {
     let own = stock.translated().ok_or(Refused::NotStock("no translation"))?;
     if own.replaced {
         // (A knob varies the title's program; a replacement is another algorithm. Folder recipes are not in v1.)
@@ -235,7 +243,10 @@ pub(crate) fn tuned_sibling(stock: &Arc<Shader>, shape: &Shape, knobs: cmac_shad
     let container = stock.load_container_vec().ok_or(Refused::NotStock("no container"))?;
     let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
         super::translation_of(&container, |c| {
-            cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned())
+            match chain {
+                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
+                None => cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
+            }
         })
     })
     .map_err(Refused::NotTranslated)?;

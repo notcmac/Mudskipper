@@ -167,8 +167,7 @@ pub(crate) fn search_ban_shape() -> u64 {
 
 /// At the run's end (beside `tune::end_clean`) and at the tuning's open with `on` false: the
 /// run's search line. Level 2 (a warning) when a rule is suspect: a broken rule is our bug.
-// Called from `tune`'s run end once the search is wired in (`tune/mod.rs`, the merge's hook).
-#[allow(dead_code)]
+// Called from `tune::end_clean` (a run that tuned) and `tune::open` (the search off).
 pub(crate) fn search_line(on: bool, why: &str, c: &crate::tune::search::RunCounts, suspects: &[u8]) {
     let text = search_text(on, why, c, suspects);
     tracing::info!("{text}");
@@ -181,7 +180,6 @@ pub(crate) fn search_line(on: bool, why: &str, c: &crate::tune::search::RunCount
 
 /// A chain banned (it differed, crashed or was refused): one warning line, program and rule ids
 /// only.
-#[allow(dead_code)]
 pub(crate) fn search_ban(program: u64, chain: crate::tune::search::Chain, verdict: crate::tune::Verdict) {
     let text = format!("rewrite search: program {program:016x}, chain {} banned ({verdict:?})", chain.words());
     tracing::warn!("{text}");
@@ -190,12 +188,51 @@ pub(crate) fn search_ban(program: u64, chain: crate::tune::search::Chain, verdic
     }
 }
 
+/// The words of what the search's carry did at the tuning's open (a change of rule set, driver,
+/// game build or translator).
+pub(crate) fn search_carried_text(c: &crate::tune::search::SearchCarried) -> String {
+    format!(
+        "rewrite search carried: {}chains dropped {}, banned kept {}, searches started again {}, variants dropped {}",
+        if c.new_rules { "a new rule set; " } else { "" },
+        c.chains_dropped,
+        c.banned_kept,
+        c.restarted,
+        c.variants_dropped
+    )
+}
+
+/// The shape of the carry's line.
+pub(crate) fn search_carried_shape() -> u64 {
+    bb::payload::fnv64(&[b"tune_search_carried"])
+}
+
+/// At the tuning's open, when the search's carry changed something: one line (level 3).
+pub(crate) fn search_carried(c: &crate::tune::search::SearchCarried) {
+    let text = search_carried_text(c);
+    tracing::info!("{text}");
+    if bb::running() {
+        bb::log_event(3, "cmac_gpu::tune::search", search_carried_shape(), &text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_search_line_reads_as_words() {
+    fn the_search_carry_reads_as_words() {
+        let c = crate::tune::search::SearchCarried { new_rules: true, chains_dropped: 3, banned_kept: 0, restarted: 0, variants_dropped: 2 };
+        assert_eq!(
+            search_carried_text(&c),
+            "rewrite search carried: a new rule set; chains dropped 3, banned kept 0, searches started again 0, variants dropped 2"
+        );
+        assert_ne!(search_carried_shape(), search_line_shape());
+        assert_ne!(search_carried_shape(), search_ban_shape());
+    }
+
+    #[test]
+    fn the_search_line_reads_as_words
+() {
         let c = crate::tune::search::RunCounts { programs: 3, planned: 6, made: 5, checked: 4, won: 1, banned: 2, done: 1 };
         assert_eq!(
             search_text(true, "default", &c, &[3, 7]),
