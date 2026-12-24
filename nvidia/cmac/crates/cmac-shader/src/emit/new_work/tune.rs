@@ -2146,6 +2146,24 @@ mod tests {
         });
     }
 
+    /// The set's word reaches the emitter: under a process word of no passes, a set's translation
+    /// is not the stock one, and is byte-equal to the stock translation made with the set's word
+    /// as the process word (the synthetic programs give the same bytes under 0x7f and every set,
+    /// so a test at AMD's default word alone would pass with the set never applied).
+    #[test]
+    fn a_pass_sets_translation_is_the_one_its_word_makes() {
+        for lds in [false, true] {
+            let s = sample(lds);
+            let bare = super::super::with_shader_opt(0, || lowered(&s, None).0.dxil);
+            for k in OptSet::ALL {
+                let tuned = super::super::with_shader_opt(0, || lowered(&s, Some(set(k))).0.dxil);
+                let as_process = super::super::with_shader_opt(k.passes(), || lowered(&s, None).0.dxil);
+                assert_ne!(tuned, bare, "{k:?} lds {lds}: the set changed nothing");
+                assert_eq!(tuned, as_process, "{k:?} lds {lds}: the set's own word");
+            }
+        }
+    }
+
     /// Through the API: a container that does not parse is refused before the set is weighed; an
     /// NVIDIA card makes none.
     #[test]
