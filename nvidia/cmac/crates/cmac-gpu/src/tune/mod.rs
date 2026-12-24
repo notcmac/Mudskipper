@@ -1106,7 +1106,7 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     let changed = o.damage.is_some()
         || o.dropped > 0
         || o.carried.changed()
-        || o.search != search::SearchCarried::default()
+        || o.search.changed()
         || marker.is_some()
         || o.aged > 0
         || o.pack;
@@ -1301,7 +1301,7 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
         return None;
     };
     let (r, o) = open_in(&dir, read_only, id, tune_on, const_on, word);
-    if o.search != search::SearchCarried::default() {
+    if o.search.changed() {
         crate::blackbox::tune::search_carried(&o.search);
     }
     match o.damage {

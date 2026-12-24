@@ -472,6 +472,15 @@ pub(crate) struct SearchCarried {
     pub variants_dropped: u32,
 }
 
+impl SearchCarried {
+    /// Whether the carry changed the records (the file is written again and the black box told).
+    /// `banned_kept` alone is not a change: banned chains stay banned across runs, so counting
+    /// it would rewrite `tuning.bin` and log the carry at every open of a file with a ban.
+    pub(crate) fn changed(&self) -> bool {
+        self.new_rules || self.chains_dropped > 0 || self.restarted > 0 || self.variants_dropped > 0
+    }
+}
+
 /// The search's rules over a change, after `carry::carry` (`c`) and with this build's rule set
 /// version (`None`: no rule set registered, the records are kept as they are).
 pub(crate) fn carry(t: &mut Tuning, c: &Carried, version: Option<u32>) -> SearchCarried {
@@ -874,6 +883,7 @@ mod tests {
         // Nothing changed: all kept, and the saved chain is replayed the same.
         let c = carry(&mut t, &Carried::default(), Some(1));
         assert_eq!(c, SearchCarried { banned_kept: 1, ..SearchCarried::default() });
+        assert!(!c.changed(), "a ban kept is no change: no rewrite, no carry line at every open");
         assert_eq!(t, saved);
         assert_eq!(chain_of(&t, P, vs[0]).unwrap().words(), "2");
         // Round trip through the file: the same chains, the same replay.
@@ -890,6 +900,7 @@ mod tests {
             let c = carry(&mut u, &change, Some(1));
             assert!(!c.new_rules);
             assert_eq!((c.chains_dropped, c.banned_kept, c.restarted, c.variants_dropped), (2, 1, 1, 2));
+            assert!(c.changed());
             assert!(u.searches.is_empty());
             assert_eq!(u.chains.len(), 1);
             assert_eq!(chain_of(&u, P, vs[0]), None, "the winner is searched again");
@@ -904,6 +915,7 @@ mod tests {
         let c = carry(&mut u, &Carried::default(), Some(2));
         assert!(c.new_rules);
         assert_eq!((c.chains_dropped, c.banned_kept, c.variants_dropped), (3, 0, 3));
+        assert!(c.changed());
         assert!(u.chains.is_empty() && u.searches.is_empty());
         assert!(u.variants.iter().all(|v| v.variant.spare == 0));
     }
