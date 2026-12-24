@@ -525,6 +525,20 @@ pub(crate) struct Run {
     /// Made this run (B2), and asked of B2 at the preparation.
     made: HashSet<(u64, VariantId)>,
     asked: Vec<(u64, VariantId)>,
+    /// B2 said it did not make (refused for now) ([`not_made`]).
+    unmade: HashSet<(u64, VariantId)>,
+    /// "Tune my PC" on AMD: asked and cut off by the fence before the world (not made by then,
+    /// or made and published after it), so not usable this run: neither made nor refused, it
+    /// stays open ([`Run::fence`], [`Run::late`]; 2026-12-24).
+    late: HashSet<(u64, VariantId)>,
+    /// What the preparation asked for (event 866's note, 2026-12-24): programs, variants, and the
+    /// new candidates among them (neither adopted nor waiting for the confirmation).
+    planned: Planned,
+    /// Programs the preparation left out, past B2's [`siblings::MOST_PROGRAMS`] (event 866's note).
+    past_plan: u32,
+    /// Asked and refused by B2's pipelines' budget this run (2026-12-24, review defect 4): taken
+    /// out of `asked`, so [`Run::finish`] does not count them not made (event 866's end note).
+    capped: u32,
     /// This run's passing compares and scene ids.
     cover: HashMap<(u64, VariantId), (u32, HashSet<u32>)>,
     checks: u32,
@@ -542,6 +556,21 @@ pub(crate) struct Run {
 
 fn no_defaults(_: u64) -> Vec<VariantId> {
     Vec::new()
+}
+
+/// Whether a B1 default is quiet tuning's (2026-12-24): the three knobs it always had, the
+/// declared wave at 32 and 64 lanes and split joins per lane. B1's other defaults (the pass sets,
+/// the hoist, the dominating loads) are "Tune my PC"'s only, so nothing outside a session
+/// changes; kept in B1's order, so quiet tuning asks the three in their old order.
+fn quiet_default(v: &VariantId) -> bool {
+    use cmac_shader::emit::{AmdKnobs, DeclaredWave, SplitJoins};
+    let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
+    [
+        knob(AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }),
+        knob(AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() }),
+        knob(AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() }),
+    ]
+    .contains(v)
 }
 
 impl Run {
@@ -563,6 +592,11 @@ impl Run {
             sched: sched::Sched::default(),
             made: HashSet::new(),
             asked: Vec::new(),
+            unmade: HashSet::new(),
+            late: HashSet::new(),
+            planned: Planned::default(),
+            past_plan: 0,
+            capped: 0,
             cover: HashMap::new(),
             checks: 0,
             adopted: 0,
@@ -609,6 +643,9 @@ impl Run {
     /// (§6c; a search variant only while its chain is known and not banned).
     fn candidates(&self, program: u64) -> Vec<VariantId> {
         let mut defaults = (self.defaults)(program);
+        if self.mode != Mode::Session {
+            defaults.retain(quiet_default);
+        }
         defaults.extend(
             self.t
                 .variants
@@ -792,7 +829,12 @@ impl Run {
     }
 
     /// The variants B2 makes at the preparation: the adopted ones, and in `1` / `session` the next
-    /// one to try of each hot program.
+    /// to try of the hot programs: in `1` one each of the first [`siblings::TUNING_PROGRAMS`]; in
+    /// "Tune my PC" up to [`siblings::SESSION_EACH`] each of the first
+    /// [`siblings::SESSION_PROGRAMS`], [`siblings::SESSION_SIBLINGS`] in all (2026-12-24, its
+    /// sizing). B2's plan holds [`siblings::MOST_PROGRAMS`] programs: a hot program past them gets
+    /// no candidates, and `asked` holds only what the plan keeps ([`siblings::plan_of`]), so a
+    /// variant the plan leaves out is never counted as asked and not made ([`Run::finish`]).
     fn chosen(&mut self) -> Vec<(u64, VariantId)> {
         if self.mode == Mode::Off {
             return Vec::new();
@@ -803,15 +845,59 @@ impl Run {
         if self.mode == Mode::Session {
             out.extend(self.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)));
         }
+        out.dedup();
+        let mut past_plan: Vec<u64> = Vec::new();
         if self.mode.works() {
+            let (programs, each, mut left) = if self.mode == Mode::Session {
+                (siblings::SESSION_PROGRAMS, siblings::SESSION_EACH, siblings::SESSION_SIBLINGS)
+            } else {
+                (siblings::TUNING_PROGRAMS, 1, siblings::TUNING_PROGRAMS)
+            };
+            let mut tuning = 0;
             for p in self.hot_list() {
-                if let Some(v) = self.candidates(p).into_iter().find(|&v| self.sched_verdict(p, v).is_none_or(sched::open)) {
-                    out.push((p, v));
+                if tuning == programs || left == 0 {
+                    break;
+                }
+                let have = out.iter().filter(|x| x.0 == p).count();
+                let room = siblings::MOST_SIBLINGS.saturating_sub(have).min(each).min(left);
+                let next: Vec<(u64, VariantId)> = self
+                    .candidates(p)
+                    .into_iter()
+                    .filter(|&v| !out.contains(&(p, v)) && self.sched_verdict(p, v).is_none_or(sched::open))
+                    .take(room)
+                    .map(|v| (p, v))
+                    .collect();
+                // A program the plan has no place for: its candidates would never be made.
+                if !next.is_empty() {
+                    let plan = siblings::plan_of(&out);
+                    if plan.len() >= siblings::MOST_PROGRAMS && !plan.iter().any(|(q, _)| *q == p) {
+                        past_plan.push(p);
+                        continue;
+                    }
+                }
+                if !next.is_empty() {
+                    tuning += 1;
+                    left -= next.len();
+                    out.extend(next);
                 }
             }
         }
-        out.dedup();
-        self.asked = out.clone();
+        let plan = siblings::plan_of(&out);
+        let held = |p: u64, v: VariantId| plan.iter().any(|(q, vs)| *q == p && vs.contains(&v));
+        past_plan.extend(out.iter().filter(|&&(p, v)| p != 0 && v != VariantId::ORIGINAL && !held(p, v)).map(|x| x.0));
+        past_plan.sort_unstable();
+        past_plan.dedup();
+        self.past_plan = past_plan.len() as u32;
+        if !past_plan.is_empty() {
+            tracing::info!(
+                "self-tuning: {} programs past the {}-program plan left out this run (not asked): {}",
+                past_plan.len(),
+                siblings::MOST_PROGRAMS,
+                past_plan.iter().map(|p| format!("{p:016x}")).collect::<Vec<_>>().join(" ")
+            );
+        }
+        self.asked = out.iter().copied().filter(|&(p, v)| held(p, v)).collect();
+        self.planned = Planned::of(&self.asked, |p, v| self.verdict(p, v).is_some_and(|s| s.may_be_chosen() || s == Verdict::Won));
         out
     }
 
@@ -989,17 +1075,67 @@ impl Run {
         text
     }
 
+    /// B2's pipelines' budget refused `(p, v)` before it was made (review defect 4): not the
+    /// variant's fault, so it is no longer asked (never counted not made, open for a later run).
+    /// Counted once a run.
+    fn capped(&mut self, p: u64, v: VariantId) {
+        if self.made.contains(&(p, v)) {
+            return;
+        }
+        let before = self.asked.len();
+        self.asked.retain(|&a| a != (p, v));
+        if self.asked.len() < before {
+            self.capped = self.capped.saturating_add(1);
+        }
+    }
+
+    /// Only "Tune my PC" on AMD keeps a late variant open (nothing else changes).
+    fn keeps_late(&self) -> bool {
+        self.mode == Mode::Session && self.id.card.vendor == AMD
+    }
+
+    /// At the fence before the world (B2's [`siblings::close_preparation`]): `unready` are the
+    /// plan's variants with no sibling published by then. One B2 said nothing of yet (still
+    /// queued, in hand, or its stock pipeline not published) is late, not "not made".
+    fn fence(&mut self, unready: &[(u64, VariantId)]) {
+        if !self.keeps_late() {
+            return;
+        }
+        for &(p, v) in unready {
+            if !self.made.contains(&(p, v)) && !self.unmade.contains(&(p, v)) && !self.verdict(p, v).is_some_and(|s| s.is_bad()) {
+                self.late.insert((p, v));
+            }
+        }
+    }
+
+    /// B2: a variant made but published after the fence, not usable this run: late.
+    fn late(&mut self, program: u64, variant: VariantId) {
+        if self.keeps_late() {
+            self.made.remove(&(program, variant));
+            self.late.insert((program, variant));
+        }
+    }
+
     /// The run's end: the variants asked and not made, the session's record. Gives the file's
     /// bytes when there is something to write.
     fn finish(&mut self) -> Option<Vec<u8>> {
         if self.read_only || self.mode == Mode::Off {
             return None;
         }
+        if self.capped > 0 {
+            tracing::info!("self-tuning: {} variants capped by the pipelines' budget, left open for a later run", self.capped);
+        }
         let asked = std::mem::take(&mut self.asked);
         // Only a run that reached the world had the time to make what it asked for.
         let asked = if self.reached_world { asked } else { Vec::new() };
+        let mut late = 0u32;
         for (p, v) in asked {
             if self.made.contains(&(p, v)) {
+                continue;
+            }
+            // Cut off by the fence: neither made nor refused, asked again next run.
+            if self.late.contains(&(p, v)) {
+                late += 1;
                 continue;
             }
             // A variant never made has no record yet: a placeholder (no code) counts its runs, so
@@ -1016,6 +1152,9 @@ impl Run {
                 self.reject(i, Verdict::BadRefused, carry::REFUSED_NOT_MADE, ev::reject::TRANSLATION, ev::NO_OFFSET);
             }
             self.dirty = true;
+        }
+        if late > 0 {
+            tracing::info!("self-tuning: {late} variants asked were late at the fence: neither made nor refused, they stay open");
         }
         if self.mode.works() && self.reached_world {
             self.t.sessions.push(file::SessionRec {
@@ -1216,6 +1355,7 @@ pub(crate) fn open(card: Card) {
         r.t.header.bad_ends,
         if r.t.header.flags & file::FLAG_OFF_AFTER_BAD_ENDS != 0 { "; off after two bad ends (a reset, a new driver or engine build tries again)" } else { "" }
     );
+    let line = if r.mode == Mode::Play { line + "; quiet tuning asks B1's three old knobs only" } else { line };
     tracing::info!("self-tuning shaders (CMAC_TUNE): {line}");
     if bb::running() {
         bb::set_meta("shader.tune", &line);
@@ -1455,7 +1595,40 @@ fn reject_event(r: &VariantRec, reason: u8, offset: u64, nvidia: bool, in_use: b
     bb::event_raw(ev::TuningReject::KIND as u16, aux, program_text(r.program), p, Some(&note));
 }
 
-/// Event 866 `tuning_session`, at a session's start and end.
+/// What one preparation asked B2 for (event 866's note).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Planned {
+    programs: u32,
+    variants: u32,
+    /// Variants neither adopted nor waiting for the confirmation: the new candidates.
+    candidates: u32,
+    /// Programs with a new candidate (under test this run).
+    tuning: u32,
+}
+
+impl Planned {
+    /// Of `chosen`'s list; `kept`: a variant adopted or won already.
+    fn of(chosen: &[(u64, VariantId)], kept: impl Fn(u64, VariantId) -> bool) -> Planned {
+        let mut programs: Vec<u64> = chosen.iter().map(|c| c.0).collect();
+        programs.sort_unstable();
+        programs.dedup();
+        let new: Vec<&(u64, VariantId)> = chosen.iter().filter(|&&(p, v)| !kept(p, v)).collect();
+        let mut tuning: Vec<u64> = new.iter().map(|c| c.0).collect();
+        tuning.sort_unstable();
+        tuning.dedup();
+        Planned { programs: programs.len() as u32, variants: chosen.len() as u32, candidates: new.len() as u32, tuning: tuning.len() as u32 }
+    }
+
+    fn words(&self) -> String {
+        format!(
+            "planned {} variants of {} programs, {} new candidates of {} programs under test",
+            self.variants, self.programs, self.candidates, self.tuning
+        )
+    }
+}
+
+/// Event 866 `tuning_session`, at a session's start and end. Its note says what the
+/// preparation planned ([`Planned`]; the payload's lanes are full).
 fn session_event(r: &Run, end: bool, ended_why: u8) {
     if !bb::running() {
         return;
@@ -1477,7 +1650,17 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
         frames: r.frames as u64,
     };
     let (aux, p) = e.event();
-    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, None);
+    let mut note = r.planned.words();
+    if r.past_plan > 0 {
+        note.push_str(&format!(", {} programs past the {}-program plan left out", r.past_plan, siblings::MOST_PROGRAMS));
+    }
+    if end && r.capped > 0 {
+        note.push_str(&format!(", {} capped by the pipelines' budget (left open)", r.capped));
+    }
+    if end && !r.late.is_empty() {
+        note.push_str(&format!(", {} late at the fence (kept open)", r.late.len()));
+    }
+    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&note));
 }
 
 /// Adds an entry to the end marker and writes it before returning (the variant is used only
@@ -1577,7 +1760,9 @@ pub(crate) fn made(program: u64, variant: VariantId, orig: [u8; 16], var: [u8; 1
         if pack.iter().any(|e| e.program == program && e.variant == variant.pack()) {
             r.t.variants[i].flags |= file::VARIANT_FROM_PACK;
         }
-        r.made.insert((program, variant));
+        if !r.late.contains(&(program, variant)) {
+            r.made.insert((program, variant));
+        }
         search::note_made(&mut r.search, variant);
         r.dirty = true;
         let s = r.t.variants[i].state;
@@ -1611,7 +1796,28 @@ pub(crate) fn whole_frame(kept: &[(u64, VariantId)], dropped: &[(u64, VariantId)
 
 /// B2: a variant it did not make (refused for now, or late): its end-marker entry goes.
 pub(crate) fn not_made(program: u64, variant: VariantId) {
+    with_run(|r| {
+        r.unmade.insert((program, variant));
+    });
     live_remove(program, variant);
+}
+
+/// B2: a variant its pipelines' budget refused before it was made (review defect 4): as
+/// [`not_made`], and it is not counted not made at the run's end ([`Run::capped`]).
+pub(crate) fn capped(program: u64, variant: VariantId) {
+    live_remove(program, variant);
+    with_run(|r| r.capped(program, variant));
+}
+
+/// B2 at the fence before the world: the plan's variants with no sibling published by then
+/// ([`Run::fence`]).
+pub(crate) fn fence(unready: &[(u64, VariantId)]) {
+    with_run(|r| r.fence(unready));
+}
+
+/// B2: a variant made and published after the fence ([`Run::late`]).
+pub(crate) fn late(program: u64, variant: VariantId) {
+    with_run(|r| r.late(program, variant));
 }
 
 /// The scheduler's armed program and variant with its verdict (B2's glue, once a second).
@@ -1626,9 +1832,16 @@ pub(crate) fn armed() -> Option<(u64, VariantId, Verdict)> {
     .flatten()
 }
 
-/// The variants that won their duel and wait for "Tune my PC"'s whole-frame confirmation.
+/// The variants that won their duel and wait for "Tune my PC"'s whole-frame confirmation, the
+/// best ratio first (a confirmation takes one winner a program: its fastest goes first).
 pub(crate) fn won() -> Vec<(u64, VariantId)> {
-    with_run(|r| r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).map(|v| (v.program, v.variant)).collect()).unwrap_or_default()
+    let ratio = |v: &VariantRec| if v.orig_ns == 0 { u64::MAX } else { u64::from(v.var_ns) * 1000 / u64::from(v.orig_ns) };
+    with_run(|r| {
+        let mut w: Vec<&VariantRec> = r.t.variants.iter().filter(|v| !v.dormant() && v.state == Verdict::Won).collect();
+        w.sort_by_key(|v| (ratio(v), v.variant.pack()));
+        w.into_iter().map(|v| (v.program, v.variant)).collect()
+    })
+    .unwrap_or_default()
 }
 
 /// B2: a variant it cannot use.
@@ -1925,6 +2138,105 @@ mod tests {
         vec![v(1), v(2)]
     }
 
+    fn five_variants(_: u64) -> Vec<VariantId> {
+        (1..=5).map(v).collect()
+    }
+
+    /// 2026-12-24: "Tune my PC" asks for up to three open candidates of each of the ten
+    /// heaviest programs, 24 in all, beside the winners it confirms; quiet tuning one each of
+    /// four. Only that is asked, so the programs past the cap are never counted as not made.
+    #[test]
+    fn a_session_plans_several_candidates_of_the_heaviest_programs() {
+        let dir = temp("session-plan");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        assert_eq!(r.mode, Mode::Session);
+        r.defaults = five_variants;
+        let list: Vec<(u64, u32)> = (1..=12u64).map(|p| (p, 2000 - p as u32)).collect();
+        r.hot(&list);
+        // Program 1's first candidate is settled, its second won earlier (to confirm).
+        set_state(&mut r, 1, v(1), Verdict::Lost);
+        set_state(&mut r, 1, v(2), Verdict::Won);
+        let chosen = r.chosen();
+        assert_eq!(chosen.len(), 1 + siblings::SESSION_SIBLINGS, "the winner, then 24 candidates");
+        assert_eq!(chosen[0], (1, v(2)));
+        let of = |p: u64| chosen.iter().filter(|c| c.0 == p).map(|c| c.1).collect::<Vec<_>>();
+        // The winner takes one of program 1's three slots (the duel's 1..=3), so two open beside it.
+        assert_eq!(of(1), [v(2), v(3), v(4)], "the winner and the next two open");
+        assert!(chosen.iter().all(|c| of(c.0).len() <= siblings::MOST_SIBLINGS), "never a slot past the duel's");
+        assert_eq!(of(2), [v(1), v(2), v(3)]);
+        assert_eq!(of(8), [v(1), v(2), v(3)]);
+        assert_eq!(of(9), [v(1)], "24 in all: two, seven programs of three, then one");
+        assert!(of(10).is_empty());
+        assert_eq!(
+            r.planned,
+            Planned { programs: 9, variants: 25, candidates: 24, tuning: 9 },
+            "the new candidates apart from the winner"
+        );
+        assert!(r.planned.words().starts_with("planned 25 variants of 9 programs"));
+        // A program with fewer open candidates leaves its places to the next ones.
+        for k in 1..=4 {
+            set_state(&mut r, 2, v(k), Verdict::Lost);
+        }
+        let chosen = r.chosen();
+        assert_eq!(chosen.iter().filter(|c| c.0 == 2).count(), 1);
+        assert_eq!(chosen.iter().filter(|c| c.0 == 9).count(), 3, "the places left go on down the list");
+        // Quiet tuning: one each of four, so nothing past them is asked (and counted not made).
+        let dir2 = temp("play-plan");
+        let (mut q, _) = open_in(&dir2, false, amd(), true, false, 2);
+        assert_eq!(q.mode, Mode::Play);
+        q.defaults = five_variants;
+        q.hot(&list);
+        assert_eq!(q.chosen(), [(1, v(1)), (2, v(1)), (3, v(1)), (4, v(1))]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Review defect 3 (2026-12-24): B2's plan holds 24 programs. With 20 programs carrying an
+    /// adopted or won variant, only four hot programs get candidates, and with 30 the ones past
+    /// the plan are not asked: nothing is counted not made (so never `REFUSED_NOT_MADE`).
+    #[test]
+    fn the_programs_past_the_plan_are_neither_given_candidates_nor_asked() {
+        let dir = temp("program-cap");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        assert_eq!(r.mode, Mode::Session);
+        r.defaults = five_variants;
+        // 20 programs with a choice (100..=119; the even ones adopted, the odd ones won).
+        for p in 100..120u64 {
+            set_state(&mut r, p, v(1), if p % 2 == 0 { Verdict::Adopted } else { Verdict::Won });
+        }
+        let list: Vec<(u64, u32)> = (1..=12u64).map(|p| (p, 2000 - p as u32)).collect();
+        r.hot(&list);
+        let chosen = r.chosen();
+        let mut programs: Vec<u64> = chosen.iter().map(|c| c.0).collect();
+        programs.sort_unstable();
+        programs.dedup();
+        assert_eq!(programs.len(), siblings::MOST_PROGRAMS, "20 with a choice and 4 hot programs");
+        assert!(chosen.iter().all(|c| c.0 >= 100 || c.0 <= 4), "no candidates past the plan");
+        assert_eq!(r.asked, chosen, "all of it planned");
+        assert_eq!(r.past_plan, 8, "hot programs 5..=12 left out");
+        assert_eq!(r.planned.programs as usize, siblings::MOST_PROGRAMS);
+        // 30 programs with a choice: the plan keeps 24 of them and none of the hot ones.
+        for p in 120..130u64 {
+            set_state(&mut r, p, v(1), Verdict::Adopted);
+        }
+        let chosen = r.chosen();
+        assert!(chosen.iter().all(|c| c.0 >= 100), "no hot program has a place");
+        let plan = siblings::plan_of(&chosen);
+        let planned: Vec<(u64, VariantId)> = plan.iter().flat_map(|(p, vs)| vs.iter().map(|&x| (*p, x))).collect();
+        assert_eq!(r.asked.len(), planned.len());
+        assert!(r.asked.iter().all(|a| planned.contains(a)), "only what the plan keeps is asked");
+        assert_eq!(r.past_plan, 6 + 12, "six with a choice and the twelve hot ones");
+        // Two runs that make what the plan held: nothing is refused as not made.
+        for _ in 0..2 {
+            r.chosen();
+            r.made = r.asked.iter().copied().collect();
+            r.reached_world = true;
+            let _ = r.finish();
+        }
+        assert!(r.t.variants.iter().all(|x| x.not_made == 0 && !x.state.is_bad()), "nothing counted not made");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn world(mode: Mode) -> sched::Second {
         sched::Second { mode, steady_s: 30.0, menu: false, draws: 5000.0, gpu_ms: 8.0, best_gpu_ms: 0.0, card_times: false }
     }
@@ -2182,6 +2494,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Review defect 4 (2026-12-24): a candidate the pipelines' budget refused before it was made
+    /// is never counted not made, however many runs: it stays open and is asked again.
+    #[test]
+    fn a_candidate_capped_by_the_budget_stays_open() {
+        let dir = temp("capped");
+        let p = 0x9a;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 900)]);
+        for _ in 0..3 {
+            assert_eq!(r.chosen(), [(p, v(1))], "asked again");
+            r.reached_world = true;
+            r.capped(p, v(1));
+            r.capped(p, v(1));
+            r.finish();
+            assert!(r.index(p, v(1)).is_none_or(|i| r.t.variants[i].not_made == 0), "never counted not made");
+        }
+        assert_eq!(r.capped, 3, "counted once a run");
+        assert_ne!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
+        // Made on one pipeline and capped on another: just made.
+        r.made.insert((p, v(1)));
+        r.capped(p, v(1));
+        assert_eq!(r.capped, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2026-12-24 (variants review, late made): in "Tune my PC" a variant cut off by the fence
+    /// before the world (made but published after it, or never reached) is neither made nor
+    /// refused: it stays open over runs, while one B2 said it did not make still gives way.
+    /// Quiet tuning keeps the old count.
+    #[test]
+    fn a_variant_late_at_the_fence_stays_open() {
+        let dir = temp("late-made");
+        let p = 0x9a;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        assert_eq!(r.mode, Mode::Session);
+        r.defaults = five_variants;
+        r.hot(&[(p, 900)]);
+        for _ in 0..2 {
+            assert_eq!(r.chosen(), [(p, v(1)), (p, v(2)), (p, v(3))]);
+            (r.made.clear(), r.late.clear(), r.unmade.clear());
+            // v(1) made before the fence and published after it; v(2) still queued; v(3) not made.
+            carry::made(&mut r.t, p, v(1), [1; 16], [2; 16], r.run);
+            r.made.insert((p, v(1)));
+            r.unmade.insert((p, v(3)));
+            r.fence(&[(p, v(1)), (p, v(2)), (p, v(3))]);
+            r.late(p, v(1));
+            assert!(!r.made.contains(&(p, v(1))), "a late sibling is never armed");
+            r.reached_world = true;
+            r.finish();
+        }
+        let i = r.index(p, v(1)).expect("its record");
+        assert_eq!(r.t.variants[i].not_made, 0);
+        assert!(r.verdict(p, v(1)).is_some_and(sched::open), "made late: open");
+        assert!(r.verdict(p, v(2)).is_none_or(sched::open), "never reached: open");
+        assert_eq!(r.verdict(p, v(3)), Some(Verdict::BadRefused), "not made: gives way");
+        assert_eq!(r.chosen(), [(p, v(1)), (p, v(2)), (p, v(4))]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Quiet tuning: nothing changes, the fence keeps nothing open.
+        let dir = temp("late-made-play");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 900)]);
+        for _ in 0..2 {
+            assert_eq!(r.chosen(), [(p, v(1))]);
+            r.fence(&[(p, v(1))]);
+            assert!(r.late.is_empty());
+            r.reached_world = true;
+            r.finish();
+        }
+        assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Review waves 0-2, mod.rs:1175: no entry is dropped for room, and variants being made
     /// leave the arm's place.
     #[test]
@@ -2196,6 +2583,25 @@ mod tests {
         assert!(!live_push(&mut m, Kind::Duel, 3, v(1)), "full: no");
         assert_eq!(m.entries.len(), live::MOST);
         assert!(m.entries.iter().filter(|e| e.0 == Kind::Making).count() == live::MOST - 1, "nothing dropped");
+    }
+
+    /// Review 2026-12-24, defect 2: the winners come best ratio first, so the one winner a
+    /// program a confirmation takes is that program's fastest.
+    #[test]
+    fn the_winners_come_best_ratio_first() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = temp("won-order");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        for (k, var_ns) in [(1, 900), (2, 700), (3, 800)] {
+            let mut w = VariantRec::new(0xb0, v(k), [1; 16], [2; 16]);
+            w.state = Verdict::Won;
+            (w.orig_ns, w.var_ns) = (1000, var_ns);
+            r.t.variants.push(w);
+        }
+        *RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+        assert_eq!(won(), [(0xb0, v(2)), (0xb0, v(3)), (0xb0, v(1))]);
+        *RUN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Review waves 0-2, mod.rs:922: a "Tune my PC" run's marker names the `Won` variants its

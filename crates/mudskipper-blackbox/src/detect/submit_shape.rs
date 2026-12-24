@@ -74,8 +74,12 @@ pub const OPT_SHIFT_TUNE_DRAWS_WHY: u32 = 57;
 /// fields then read 2 ("switch"), which this bit makes code 8 ([`learn_why`]).
 pub const OPT_BIT_ADAPTIVE_OFF: u32 = 60;
 /// Bit 61: `CMAC_ADAPTIVE=1` given: a why 4 on another card than AMD's is the toggle, not
-/// `CMAC_NVIDIA_NEW_WORK` (62-63 left free).
+/// `CMAC_NVIDIA_NEW_WORK`.
 pub const OPT_BIT_ADAPTIVE_ON: u32 = 61;
+/// Bit 62 (2026-12-24): the pixel tuning on by "Tune my PC" (`CMAC_TUNE=session` on an AMD card,
+/// nothing typed for `CMAC_TUNE_DRAWS`): its why field then reads 2, which this bit makes code 9
+/// ([`learn_why`]), so a run tells the session's turn-on from a switch typed (63 left free).
+pub const OPT_BIT_DRAWS_BY_SESSION: u32 = 62;
 /// A `why` field's width (3 bits) as a mask.
 pub const WHY_MASK: u64 = 0b111;
 
@@ -99,6 +103,7 @@ pub fn learn_why(code: u64) -> &'static str {
         6 => "needs what is missing (an unknown game build, or learned constants without tuning's machinery)",
         7 => "awaiting its gate",
         8 => "Adaptive Engine off",
+        9 => "on by the Tune my PC session",
         _ => "not read",
     }
 }
@@ -128,6 +133,7 @@ fn learning_states(opt: u64) -> Vec<String> {
             // (The 3-bit field's 2 with bit 60 is code 8; a 4 with bit 61 is the toggle.)
             let words = match why {
                 2 if opt >> OPT_BIT_ADAPTIVE_OFF & 1 != 0 => learn_why(8),
+                2 if bit == OPT_BIT_TUNE_DRAWS && opt >> OPT_BIT_DRAWS_BY_SESSION & 1 != 0 => learn_why(9),
                 4 if opt >> OPT_BIT_ADAPTIVE_ON & 1 != 0 => "Adaptive Engine on, as CMAC_NVIDIA_NEW_WORK",
                 w => learn_why(w),
             };
@@ -524,8 +530,9 @@ mod tests {
             ("pixel tuning why", field(OPT_SHIFT_TUNE_DRAWS_WHY, 3)),
             ("Adaptive Engine off", field(OPT_BIT_ADAPTIVE_OFF, 1)),
             ("Adaptive Engine on", field(OPT_BIT_ADAPTIVE_ON, 1)),
+            ("pixel tuning by the session", field(OPT_BIT_DRAWS_BY_SESSION, 1)),
         ]);
-        assert_eq!(opt, (1 << 62) - 1, "bits 0-61 named, 62-63 free");
+        assert_eq!(opt, (1 << 63) - 1, "bits 0-62 named, 63 free");
         let live = disjoint(&[
             ("ports", field(0, PORTS.len() as u32)),
             ("host RT", field(BIT_RT_HOST, 1)),
@@ -586,6 +593,15 @@ mod tests {
         assert!(what.contains("CMAC_TUNE_DRAWS on (switch)"), "{what}");
         let lines: Vec<String> = suspects(&e[0], &no_meta).into_iter().map(|s| s.line).collect();
         assert_eq!(lines, ["CMAC_TUNE_DRAWS=0", "CMAC_TUNE=0"]);
+        // On by "Tune my PC" (bit 62, 2026-12-24): said so, still a suspect with its way off.
+        let by_session = on | 3 << OPT_SHIFT_TUNE_MODE | 1 << OPT_BIT_DRAWS_BY_SESSION;
+        let e = [ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, by_session, 0])];
+        let what = &submit_suspects(&view(&e))[0].what;
+        assert!(what.contains("CMAC_TUNE_DRAWS on (on by the Tune my PC session)"), "{what}");
+        assert!(what.contains("CMAC_TUNE on (switch), mode session"), "{what}: the tuning's own why stays");
+        let lines: Vec<String> = suspects(&e[0], &no_meta).into_iter().map(|s| s.line).collect();
+        assert_eq!(lines, ["CMAC_TUNE_DRAWS=0", "CMAC_TUNE=0"]);
+        assert_eq!(learn_why(9), "on by the Tune my PC session");
         let held = 7 << OPT_SHIFT_TUNE_DRAWS_WHY;
         let what = &submit_suspects(&view(&[ev(1, EventKind::SubmitShape, AUX_AMD, [0, ALL, held, 0])]))[0].what;
         assert!(what.contains("CMAC_TUNE_DRAWS off (awaiting its gate)"), "{what}");
