@@ -163,6 +163,8 @@ fn run_as(run: &str) {
         },
         ..emit::AmdKnobs::default()
     };
+    // Wave 5 (§5b): each pass set alone.
+    let sets = emit::TuneOptSet::ALL.map(|s| emit::AmdKnobs { opt_set: Some(s), ..emit::AmdKnobs::default() });
     let off = (emit::amd_code_key().copied(), emit::nv_new_work_key());
     let word = emit::shader_opt();
     emit::set_new_work(emit::NEW_WORK_TUNE);
@@ -170,7 +172,7 @@ fn run_as(run: &str) {
     assert_eq!(emit::shader_opt(), word, "{run}: the pass word with the part on, outside any scope");
     if !amd {
         assert_eq!(off, (None, None), "an NVIDIA card's keys have no new work");
-        for k in [knobs, passes] {
+        for k in [knobs, passes].into_iter().chain(sets) {
             let refused = emit::translate_amd_tuned(&[], k).unwrap_err();
             assert_eq!(refused.refusal, emit::TuneRefusal::NotAmd);
             assert_eq!(emit::rules_for_amd_tuned(&[], k), Err(emit::TuneRefusal::NotAmd), "no tuned key either");
@@ -186,8 +188,17 @@ fn run_as(run: &str) {
         if !amd {
             assert_eq!(emit::rules_for_amd_tuned(&bytes, knobs), Err(emit::TuneRefusal::NotAmd), "{hash:016x}: NVIDIA keys no tuned program");
             assert_eq!(emit::rules_for_amd_tuned(&bytes, passes), Err(emit::TuneRefusal::NotAmd), "{hash:016x}: nor one with pass knobs");
+            for k in sets {
+                assert_eq!(emit::rules_for_amd_tuned(&bytes, k), Err(emit::TuneRefusal::NotAmd), "{hash:016x}: nor one with a pass set");
+            }
         } else {
             assert_ne!(emit::rules_for_amd_tuned(&bytes, passes).expect("an AMD host keys it"), on.0, "{hash:016x}: a pass vector keys its own");
+            let mut keys = vec![on.0];
+            for k in sets {
+                let key = emit::rules_for_amd_tuned(&bytes, k).expect("an AMD host keys a pass set");
+                assert!(!keys.contains(&key), "{hash:016x} {:?}: a pass set keys its own", k.opt_set);
+                keys.push(key);
+            }
             assert_eq!(emit::rules_for(&bytes), on.0, "{hash:016x}: and the stock key stays");
         }
     }

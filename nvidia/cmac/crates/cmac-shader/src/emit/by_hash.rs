@@ -1565,6 +1565,28 @@ mod tune_feed_tests {
         }
     }
 
+    /// Wave 5 (§5b): each pass set keys its own program alone, apart from every other set.
+    #[test]
+    fn a_pass_set_moves_its_programs_digest_alone() {
+        use crate::emit::tune::OptSet;
+        let (x, y) = (digest(X), digest(Y));
+        let of = |s: OptSet| AmdKnobs { opt_set: Some(s), ..AmdKnobs::default() };
+        test_host(true, true, || {
+            let mut seen = vec![x];
+            for s in OptSet::ALL {
+                with_scope(X, of(s), || {
+                    let d = digest(X);
+                    assert!(!seen.contains(&d), "{s:?}: a digest of its own");
+                    seen.push(d);
+                    assert_eq!(digest(Y), y, "{s:?}: another program");
+                });
+            }
+        });
+        for (amd, on) in [(false, true), (true, false)] {
+            test_host(amd, on, || with_scope(X, of(OptSet::Wide), || assert_eq!(digest(X), x, "amd {amd} on {on}")));
+        }
+    }
+
     /// §6c: the rewrite hook is in `rules_digest`: a chain moves its own program's digest alone.
     #[test]
     fn a_rewrite_chain_moves_its_programs_digest_alone() {
