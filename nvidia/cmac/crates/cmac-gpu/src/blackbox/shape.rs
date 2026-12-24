@@ -120,8 +120,9 @@ impl Shape {
     /// bits 41-55 and 60-61, `live`/`known` into bits 12, 13 and 15 (14, the PC-layout copy, is
     /// its own lane's and kept). Others' bits are masked out. Pure.
     pub(crate) fn with_learning(self, opt: u64, live: u64, known: u64) -> Shape {
-        // (41-55 the learning parts, 56-59 the pixel tuning, `CMAC_TUNE_DRAWS`: on and why, 60-61 the toggle.)
-        const OPT: u64 = ((1 << 60) - (1 << 41)) | (0b11 << 60);
+        // (41-55 the learning parts, 56-59 the pixel tuning, `CMAC_TUNE_DRAWS`: on and why, 60-61 the toggle,
+        // 62 the pixel tuning on by "Tune my PC", 2026-12-24.)
+        const OPT: u64 = ((1 << 60) - (1 << 41)) | (0b111 << 60);
         const LIB: u64 = 0b1011 << 12;
         Shape { learning_opt: opt & OPT, live: self.live & !LIB | live & LIB, known: self.known & !LIB | known & LIB, ..self }
     }
@@ -373,6 +374,10 @@ mod tests {
         // The toggle's bits are the reader's.
         assert_eq!(crate::new_work::SHADER_OPT_ADAPTIVE_OFF, ss::OPT_BIT_ADAPTIVE_OFF);
         assert_eq!(crate::new_work::SHADER_OPT_ADAPTIVE_ON, ss::OPT_BIT_ADAPTIVE_ON);
+        assert_eq!(crate::new_work::SHADER_OPT_DRAWS_BY_SESSION, ss::OPT_BIT_DRAWS_BY_SESSION);
+        // Bit 62 (the pixel tuning on by the session) is kept; 63 is no one's.
+        let s62 = s.with_learning(1 << 62 | 1 << 63, 0, 0);
+        assert_eq!(s62.event(false).1[2], before[2] | 1 << 62);
     }
 
     #[test]
