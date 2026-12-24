@@ -77,12 +77,45 @@ use crate::pipeline::{PipelineKey, Shader};
 
 /// Programs with siblings in a run (the hot list's length).
 pub(crate) const MOST_PROGRAMS: usize = 24;
-/// Siblings of one program (with the original, four versions).
+/// Siblings of one program (with the original, four versions). "Tune my PC" asks up to
+/// [`SESSION_EACH`] candidates of a program with none adopted or won, fewer beside those
+/// (2026-12-24: 4, for three candidates and a winner, made a slot 4 the duel refuses, so the
+/// scheduler stayed armed on it all run; back to 3, held to [`DUEL_SLOTS`]).
 pub(crate) const MOST_SIBLINGS: usize = 3;
-/// Programs with candidates under test in one run (the rest carry only their choice).
+/// The sibling slots `cardzones::duel` judges: `refusal` and `confirm_start` take 1..=3 and
+/// events 879 / 880 carry the slot in two bits. A plan's slot past them is never duelled.
+const DUEL_SLOTS: usize = 3;
+const _: () = assert!(MOST_SIBLINGS == DUEL_SLOTS, "every sibling slot must be one the duel takes");
+/// Programs with candidates under test in one run of quiet tuning (`CMAC_TUNE=1`; the rest
+/// carry only their choice).
 pub(crate) const TUNING_PROGRAMS: usize = 4;
-/// Sibling pipelines in a run, all programs.
-const MOST_PSOS: u32 = 96;
+/// "Tune my PC" (2026-12-24): the hot programs with candidates, the candidates each, and in all.
+///
+/// Sized from what one run of the session can judge. A run is one flight of the session's track
+/// (about 11 minutes with the load; "Tune my PC" flies it twice), so about 540 s of work once
+/// the 10 s steady gate ([`super::sched::STEADY_S`]) and the scene breaks are taken out. A
+/// variant that passes takes its proof, [`super::PROOF_COMPARES`] compares at one checked
+/// dispatch every [`super::sched::CHECK_EVERY_SESSION`] frames (800 frames, about 13 s at
+/// 60 fps), then its duel, 43 quads of four [`crate::cardzones::duel::BLOCK`]-frame blocks
+/// (1,376 frames, about 23 s; up to twice that with the one extension, and out after 12 quads
+/// when clearly slower). Less the run's one A/A check (a duel) and the whole-frame confirmation
+/// (another, about 25 s), that is 12 or so variants a run, more when some differ or lose early,
+/// fewer below 60 fps: about [`SESSION_SIBLINGS`] over the session's two flights. A candidate
+/// not reached is made again in the next run (siblings are not kept), so planning a little over
+/// one run's work costs only its making on the siblings' worker before the world (one
+/// translation and one pipeline each, under a second for most, and what is not made by the
+/// fence is counted late). The scheduler takes the programs in the hot list's order and each
+/// program's candidates in turn, so the heaviest are judged first; [`SESSION_EACH`] spreads the
+/// session over the top 8 to [`SESSION_PROGRAMS`] programs instead of four, and the next
+/// flight plans each program's next three (a verdict settled is never asked again).
+pub(crate) const SESSION_PROGRAMS: usize = 10;
+pub(crate) const SESSION_EACH: usize = 3;
+pub(crate) const SESSION_SIBLINGS: usize = 24;
+/// Sibling pipelines in a run, all programs: the session's [`SESSION_SIBLINGS`] compute
+/// siblings, and a pixel program's sibling takes one a graphics pipeline
+/// ([`MOST_DRAW_PIPELINES`]), with room for the adopted and won ones (2026-12-24; was 96 for 4
+/// programs of 3). [`ROOM`] still stops the making short of the commit limit.
+const MOST_PSOS: u32 = 128;
 /// Windows' commit headroom a sibling's making leaves (as `inline_v2::pairs`).
 const ROOM: u64 = 8 << 30;
 /// The listing's sums go to the hot list this often (seconds).
@@ -110,11 +143,11 @@ struct Sib {
 pub(crate) struct Entry {
     program: u64,
     sibs: Vec<Sib>,
-    /// The program's slot: 0 the original, 1..=3 a sibling. Written only by [`set_current`].
+    /// The program's slot: 0 the original, 1..=[`MOST_SIBLINGS`] a sibling. Written only by [`set_current`].
     current: AtomicU8,
-    /// The sibling under test (1..=3, 0 none): the duel's arm B and the check's variant.
+    /// The sibling under test (1..=[`MOST_SIBLINGS`], 0 none): the duel's arm B and the check's variant.
     testing: AtomicU8,
-    /// The sibling a whole-frame confirmation runs (1..=3, 0 none).
+    /// The sibling a whole-frame confirmation runs (1..=[`MOST_SIBLINGS`], 0 none).
     confirming: AtomicU8,
     /// The stock pipeline's `pso` address (its last publish before the fence).
     stock_pso: AtomicUsize,
@@ -150,7 +183,7 @@ impl Entry {
         }
     }
 
-    /// Sibling `slot` (1..=3) if made.
+    /// Sibling `slot` (1..=[`MOST_SIBLINGS`]) if made.
     fn sibling(&self, slot: u8) -> Option<&'static HostPipeline> {
         let i = usize::from(slot).checked_sub(1)?;
         self.sibs.get(i)?.made.get().copied()
@@ -192,16 +225,31 @@ fn entry(program: u64) -> Option<&'static Entry> {
 
 // ---- Before the world ----
 
-/// B1's default candidates of a program, in order: the declared wave at 32 and at 64 lanes,
-/// split joins per lane (never widened by default: a driver crash on RDNA 4). A knob that does
-/// not apply to a program is refused by B1 and, not made twice, marked refused by B5.
+/// B1's default candidates of a program, in order (each one knob, so a verdict names its knob):
+/// the declared wave at 32 lanes, the wide pass set (`0x500E08FF`), the declared wave at 64,
+/// split joins per lane (never widened by default: a driver crash on RDNA 4), the pass set's
+/// ALU and guard halves, then the two pass knobs whose argument is exact on its own (the
+/// invariant hoist, the dominating loads). Left out: the group-memory floor (exact only for
+/// in-bounds accesses), the raw load width (a read near a view's end), the waterfall drop and
+/// the interval scan (bounds the check may never meet), and the place-descriptors pass (AMD's
+/// compiler has crashed on moved heap indices). A knob that does not apply to a program is
+/// refused by B1 and marked refused by B5, so its slot goes to the next candidate in the next
+/// run. "Tune my PC" plans the first three still open (2026-12-24: one wave size is the stock
+/// one's on a program that declares it, so the other knobs follow it early).
 fn default_candidates(_program: u64) -> Vec<VariantId> {
-    use cmac_shader::emit::{AmdKnobs, DeclaredWave, SplitJoins};
+    use cmac_shader::emit::{AmdKnobs, DeclaredWave, PassKnobs, SplitJoins, TuneHoist, TuneOptSet};
     let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
+    let set = |s: TuneOptSet| knob(AmdKnobs { opt_set: Some(s), ..AmdKnobs::default() });
+    let pass = |p: PassKnobs| knob(AmdKnobs { passes: p, ..AmdKnobs::default() });
     vec![
         knob(AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }),
+        set(TuneOptSet::Wide),
         knob(AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() }),
         knob(AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() }),
+        set(TuneOptSet::AluSide),
+        set(TuneOptSet::GuardSide),
+        pass(PassKnobs { hoist: Some(TuneHoist::All), ..PassKnobs::NONE }),
+        pass(PassKnobs { dom_loads: true, ..PassKnobs::NONE }),
     ]
 }
 
@@ -220,7 +268,7 @@ pub(crate) fn start(card: super::file::Card) {
         return;
     }
     let chosen = super::chosen();
-    plan(&capped(&chosen, &|p, v| super::may_run_live(p, v, LiveUse::Chosen)));
+    plan(&capped(&chosen, &|p, v| super::may_run_live(p, v, LiveUse::Chosen), tuning_programs(super::mode())));
 }
 
 /// Whether the host is an AMD card (false before the host device).
@@ -235,16 +283,43 @@ fn plan(chosen: &[(u64, VariantId)]) {
         by.into_iter().map(|(p, v)| &*Box::leak(Box::new(Entry::new(p, &v)))).collect()
     });
     PLANNED.store(!table.is_empty(), Release);
-    let line = format!("{} programs, {} siblings planned", table.len(), table.iter().map(|e| e.sibs.len()).sum::<usize>());
+    let line = plan_line(table.iter().map(|e| (e.program, e.sibs.len())), super::mode());
     tracing::info!("self-tuning siblings: {line}");
     if bb::running() {
         bb::set_meta("shader.tune.siblings", &format!("planned: {line}"));
     }
 }
 
+/// The plan's words for the log and the meta `shader.tune.siblings` (2026-12-24: the limits and
+/// each program's count, by program): "2 programs, 4 siblings planned (Tune my PC: up to 10
+/// programs, 3 each, 24 in all; 34fb51b8a0312e82:3 39f0e9aeb156a61c:1)".
+fn plan_line(by: impl Iterator<Item = (u64, usize)>, mode: super::Mode) -> String {
+    let by: Vec<(u64, usize)> = by.collect();
+    let total: usize = by.iter().map(|b| b.1).sum();
+    let (programs, each, all) = if mode == super::Mode::Session {
+        (SESSION_PROGRAMS, SESSION_EACH, SESSION_SIBLINGS)
+    } else {
+        (TUNING_PROGRAMS, 1, TUNING_PROGRAMS)
+    };
+    let each_program: Vec<String> = by.iter().map(|(p, n)| format!("{p:016x}:{n}")).collect();
+    format!(
+        "{} programs, {total} siblings planned ({}: up to {programs} programs, {each} each, {all} in all; {})",
+        by.len(),
+        mode.words(),
+        if each_program.is_empty() { "-".to_owned() } else { each_program.join(" ") }
+    )
+}
+
+/// The programs under test the run's mode allows: [`TUNING_PROGRAMS`] in quiet tuning; in
+/// "Tune my PC" `tune::chosen` holds them to [`SESSION_PROGRAMS`] already, and a winner waiting
+/// for its confirmation takes no place of a program under test.
+fn tuning_programs(mode: super::Mode) -> usize {
+    if mode == super::Mode::Session { MOST_PROGRAMS } else { TUNING_PROGRAMS }
+}
+
 /// The plan, pure: programs in B5's order, [`MOST_SIBLINGS`] each, at most [`MOST_PROGRAMS`],
 /// and at most [`TUNING_PROGRAMS`] whose siblings are not all adopted; sorted by program.
-fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)> {
+pub(super) fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)> {
     let mut by: Vec<(u64, Vec<VariantId>)> = Vec::new();
     for &(p, v) in chosen {
         if v == VariantId::ORIGINAL || p == 0 {
@@ -262,9 +337,9 @@ fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)> {
     by
 }
 
-/// [`plan_of`]'s tuning cap: `chosen` comes adopted-first; the programs past the first
-/// [`TUNING_PROGRAMS`] with a candidate keep only their adopted variants.
-fn capped(chosen: &[(u64, VariantId)], adopted: &dyn Fn(u64, VariantId) -> bool) -> Vec<(u64, VariantId)> {
+/// [`plan_of`]'s tuning cap: `chosen` comes adopted-first; the programs past the first `most`
+/// ([`tuning_programs`]) with a candidate keep only their adopted variants.
+fn capped(chosen: &[(u64, VariantId)], adopted: &dyn Fn(u64, VariantId) -> bool, most: usize) -> Vec<(u64, VariantId)> {
     let mut tuning: Vec<u64> = Vec::new();
     chosen
         .iter()
@@ -276,7 +351,7 @@ fn capped(chosen: &[(u64, VariantId)], adopted: &dyn Fn(u64, VariantId) -> bool)
             if tuning.contains(&p) {
                 return true;
             }
-            if tuning.len() < TUNING_PROGRAMS {
+            if tuning.len() < most {
                 tuning.push(p);
                 return true;
             }
@@ -393,7 +468,8 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
     };
     if MADE.load(Relaxed) >= MOST_PSOS {
         refuse(5);
-        super::not_made(program, v);
+        // (The budget's, not the variant's: open for a later run, review defect 4.)
+        super::capped(program, v);
         return;
     }
     if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
@@ -420,6 +496,8 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
             let _g = lock(&PUBLISH);
             if CLOSED.load(Acquire) {
                 LATE.fetch_add(1, Relaxed);
+                // (Made, not usable this run: neither made nor refused.)
+                super::late(program, v);
                 return;
             }
             let sib = &e.sibs[usize::from(slot) - 1];
@@ -461,6 +539,11 @@ pub(crate) fn close_preparation() {
         f.sort_by_key(|(k, _)| *k);
         f
     };
+    // The plan's variants with no sibling published by now: B5 keeps the ones B2 said nothing of
+    // open (late, not "not made"; nothing is published past `CLOSED`).
+    let unready: Vec<(u64, VariantId)> =
+        TABLE.get().into_iter().flatten().flat_map(|e| e.sibs.iter().filter(|s| s.made.get().is_none()).map(|s| (e.program, s.variant))).collect();
+    super::fence(&unready);
     let draws = freeze_draws();
     let mut current = 0;
     let mut draw_programs: Vec<&'static Entry> = Vec::new();
@@ -490,8 +573,9 @@ pub(crate) fn close_preparation() {
     let refused: [u64; 8] = std::array::from_fn(|i| REFUSED[i].load(Relaxed));
     let late = LATE.load(Relaxed);
     let line = format!(
-        "{programs} programs with siblings, {made} made, {current} chosen, {late} late, refused: {}",
-        ev::SIBLING_REFUSALS.iter().zip(refused).filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
+        "{programs} programs with siblings, {made} made, {current} chosen, {late} late, refused: {}; the translator refused: {}",
+        ev::SIBLING_REFUSALS.iter().zip(refused).filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", "),
+        translator_refusals(&cmac_shader::emit::tune_counts())
     );
     tracing::info!("self-tuning siblings at the fence: {line}");
     if let Some(d) = &draw_line {
@@ -511,8 +595,21 @@ pub(crate) fn close_preparation() {
             refused,
         };
         let (aux, p) = e.event();
-        bb::event_raw(ev::TuneSiblings::KIND as u16, aux, bb::StrId::NONE, p, None);
+        // (The note carries the line: B1's refusals by name, which the lanes fold into "validation".)
+        bb::event_raw(ev::TuneSiblings::KIND as u16, aux, bb::StrId::NONE, p, Some(&line));
     }
+}
+
+/// B1's refusals so far by name ("a declared wave size the code depends on 3, ..."), "-" none: the
+/// fence's line, so a knob refused before any duel says why (2026-12-24).
+fn translator_refusals(c: &cmac_shader::emit::TuneCounts) -> String {
+    let named: Vec<String> = cmac_shader::emit::TuneRefusal::ALL
+        .iter()
+        .zip(c.refused)
+        .filter(|(_, n)| *n > 0)
+        .map(|(r, n)| format!("{} {n}", r.words()))
+        .collect();
+    if named.is_empty() { "-".to_owned() } else { named.join(", ") }
 }
 
 /// Points `e` at `slot` for real (0 the original) and records event 877 (`reason`: the
@@ -614,8 +711,24 @@ fn check_with(e: &Entry, sibling: impl Fn(u8) -> Option<&'static HostPipeline>) 
 
 // ---- B2g: the pixel programs' siblings (the plan's §5b, design-px §3) ----
 
-/// Graphics pipelines of one pixel program its siblings are made for (design-b2 decision 7).
-pub(crate) const MOST_DRAW_PIPELINES: usize = 4;
+/// Graphics pipelines of one pixel program its siblings are made for (design-b2 decision 7; 4
+/// until 2026-12-24). A pixel program is drawn through a handful of pipelines (its vertex stages,
+/// target formats, blend states); a sibling is checked, and so bound, only on the first one with
+/// its slot made ([`checked_rows`], `arm_checks`): the others' draws run the stock pipeline. The
+/// second is the fallback for a first whose sibling was refused (its pipeline differs, the host
+/// refused it). Each costs [`MOST_SIBLINGS`] driver compiles on the siblings' worker before the
+/// world, none in it.
+pub(crate) const MOST_DRAW_PIPELINES: usize = 2;
+
+/// Graphics siblings made in one run, all pixel programs (2026-12-24, "Tune my PC" on AMD cards).
+/// The run plans at most [`TUNING_PROGRAMS`] programs under test with [`MOST_SIBLINGS`] each, and
+/// [`MOST_PSOS`] (96) is the compute and pixel siblings' shared cap: pixel programs alone could
+/// take all of it, 96 driver compiles at the load. 24 is [`MOST_DRAW_PIPELINES`] (2) for each of
+/// 12 variants (4 programs, 3 siblings), about 1-3 s of the worker's time at 40-120 ms a compile,
+/// inside the load (the fence waits for none: what is late is only counted). Past it, `cap`: the
+/// variant is not counted not made and stays open for a later run (`tune::capped`, review
+/// defect 4; [`MOST_PSOS`] is 128 now, room for the whole compute plan beside it).
+pub(crate) const MOST_DRAW_PSOS: u32 = 24;
 
 /// How a pixel sibling is made: `pipeline/make.rs`'s own, handed at its publish hook (its stage
 /// translation and raw sibling are that module's).
@@ -664,7 +777,7 @@ pub(crate) enum DrawRow {
     Headroom,
     /// After the fence before the world.
     Late,
-    /// The pipelines' cap ([`MOST_DRAW_PIPELINES`], [`MOST_PSOS`]).
+    /// The pipelines' cap ([`MOST_DRAW_PIPELINES`], [`MOST_DRAW_PSOS`], [`MOST_PSOS`]).
     Cap,
     /// The host refused the pipeline, or what is not said above.
     Other,
@@ -797,6 +910,9 @@ struct DrawSlot {
     entry: &'static Entry,
     /// By slot - 1.
     sibs: [Option<&'static HostPipeline>; MOST_SIBLINGS],
+    /// By slot - 1: this row's sibling is the program's checked one ([`checked_rows`]), the only
+    /// one bound.
+    checked: [bool; MOST_SIBLINGS],
     /// An inline_v2 pair was met at a draw of it: it runs today's, and is counted once.
     inline_met: AtomicBool,
 }
@@ -995,9 +1111,10 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
             return;
         }
     };
-    if MADE.load(Relaxed) >= MOST_PSOS {
+    if MADE.load(Relaxed) >= MOST_PSOS || DRAWS_MADE.load(Relaxed) >= MOST_DRAW_PSOS {
         refuse_draw(DrawRow::Cap);
-        super::not_made(program, v);
+        // (The budget's, not the variant's: open for a later run, review defect 4.)
+        super::capped(program, v);
         return;
     }
     if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
@@ -1049,6 +1166,10 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     let _g = lock(&PUBLISH);
     if CLOSED.load(Acquire) {
         refuse_draw(DrawRow::Late);
+        // (Made, not usable this run unless an earlier pipeline of it was published in time.)
+        if sib.made.get().is_none() {
+            super::late(program, v);
+        }
         return;
     }
     let made: &'static HostPipeline = Box::leak(Box::new(made));
@@ -1068,14 +1189,43 @@ fn freeze_draws() -> Vec<DrawSlot> {
     let mut slots: Vec<DrawSlot> = Vec::new();
     for (pso, slot, pipeline, e) in made {
         if slots.last().is_none_or(|s| s.pso != pso) {
-            slots.push(DrawSlot { pso, entry: e, sibs: [None; MOST_SIBLINGS], inline_met: AtomicBool::new(false) });
+            slots.push(DrawSlot { pso, entry: e, sibs: [None; MOST_SIBLINGS], checked: [false; MOST_SIBLINGS], inline_met: AtomicBool::new(false) });
             let _ = e.stock_pso.compare_exchange(0, pso, Relaxed, Relaxed);
         }
         if let Some(s) = slots.last_mut().and_then(|s| s.sibs.get_mut(usize::from(slot) - 1)) {
             *s = Some(pipeline);
         }
     }
+    let rows: Vec<(u64, [bool; MOST_SIBLINGS])> = slots.iter().map(|s| (s.entry.program, s.sibs.map(|p| p.is_some()))).collect();
+    for (s, checked) in slots.iter_mut().zip(checked_rows(&rows)) {
+        s.checked = checked;
+    }
     slots
+}
+
+/// Which row's sibling of each slot is the checked one (pure, 2026-12-24): of a program's rows
+/// (stock pipelines, in the frozen order), the first with that slot made, the same row
+/// `arm_checks` arms the check on. Only it binds the sibling (duel, confirmation, choice): a
+/// sibling is proved on the pipeline its checks ran on, never on another stock pipeline (other
+/// target formats, blend state, vertex stage), whose draws run the stock pipeline.
+fn checked_rows(rows: &[(u64, [bool; MOST_SIBLINGS])]) -> Vec<[bool; MOST_SIBLINGS]> {
+    let mut seen: Vec<(u64, [bool; MOST_SIBLINGS])> = Vec::new();
+    rows.iter()
+        .map(|&(program, made)| {
+            let i = match seen.iter().position(|s| s.0 == program) {
+                Some(i) => i,
+                None => {
+                    seen.push((program, [false; MOST_SIBLINGS]));
+                    seen.len() - 1
+                }
+            };
+            std::array::from_fn(|k| {
+                let first = made[k] && !seen[i].1[k];
+                seen[i].1[k] |= made[k];
+                first
+            })
+        })
+        .collect()
 }
 
 /// The meta line of the pixel siblings at the fence; `None` with `CMAC_TUNE_DRAWS` off.
@@ -1116,8 +1266,19 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
         return None;
     }
     let e = row.entry;
-    let sibling = |slot: u8| row.sibs.get(usize::from(slot).checked_sub(1)?).copied().flatten();
-    e.dispatches.fetch_add(1, Relaxed);
+    // (Only the checked row's sibling binds: [`checked_rows`].)
+    let sibling = |slot: u8| {
+        let i = usize::from(slot).checked_sub(1)?;
+        if !*row.checked.get(i)? {
+            return None;
+        }
+        row.sibs.get(i).copied().flatten()
+    };
+    // (Counted for the scheduler's parking only on a row whose sibling may be checked: a program
+    // drawn only through its other pipelines is parked, not held armed for ever.)
+    if row.checked.contains(&true) {
+        e.dispatches.fetch_add(1, Relaxed);
+    }
     // (A draw's exactness check is not picked here: the draw call asks `check::draws::wants` with the
     // pipeline bound, the stock one, which is what this gives outside a duel. 2026-12-24, the wave-5 merge.)
     if super::ACTIVE.load(Relaxed) == e.program
@@ -1132,10 +1293,18 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
         let bind = if t.arm() == Arm::Variant { sibling(e.confirming.load(Relaxed)) } else { None };
         return Some(Pick { bind, ticket: None, check: None });
     }
-    match e.current.load(Relaxed) {
-        0 => None,
-        k => sibling(k).map(|b| Pick { bind: Some(b), ticket: None, check: None }),
-    }
+    let under_check = super::ACTIVE.load(Relaxed) == e.program && check::draws::armed_stock() == pso;
+    let k = draw_slot(e.current.load(Relaxed), under_check)?;
+    sibling(k).map(|b| Pick { bind: Some(b), ticket: None, check: None })
+}
+
+/// The slot a draw outside a duel binds (pure): the program's slot (0, the original: none), but
+/// the stock pipeline while that pipeline is armed for a check of its program (2026-12-24: the
+/// draws' gate asks for the stock pipeline bound, so a saved winner bound in its place would keep
+/// every check of the program's other variants from running; both are exact, so the picture is
+/// the same).
+const fn draw_slot(current: u8, under_check: bool) -> Option<u8> {
+    if current == 0 || under_check { None } else { Some(current) }
 }
 
 // ---- Each second and each frame ----
@@ -1223,6 +1392,13 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
         if d.phase == Phase::Confirming {
             d.phase = Phase::Idle;
         }
+    }
+    // A pixel program whose draws were all refused (`check::draws::GIVE_UP_AFTER` in a row): it
+    // settles unchecked, so the scheduler moves on next second and nothing of it is used.
+    if let Some(program) = check::draws::take_gave_up()
+        && let Some(e) = entry(program)
+    {
+        settle_unchecked(e);
     }
     let armed = super::armed();
     let active = super::ACTIVE.load(Relaxed);
@@ -1315,6 +1491,7 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
         if d.listing_s >= LISTING_TAKE_S {
             d.listing_s = 0;
             let l = duel::listing_take();
+            note_listed(l.programs.iter().filter(|t| t.draw).map(|t| t.program));
             let hot: Vec<(u64, u32)> =
                 l.programs.iter().take(super::sched::HOT).map(|t| (t.program, (t.ms_a_frame * 1000.0).round().min(f64::from(u32::MAX)) as u32)).collect();
             if !hot.is_empty() {
@@ -1368,8 +1545,11 @@ fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
             e.sibling(slot)?;
             Some((p, slot, v))
         })
-        .take(duel::CONFIRM_MAX)
         .collect();
+    let (set, waiting) = one_per_program(set, duel::CONFIRM_MAX);
+    if waiting > 0 {
+        tracing::info!(waiting, "self-tuning: one winner a program per confirmation: the others wait for the next");
+    }
     if set.is_empty() {
         return;
     }
@@ -1396,6 +1576,95 @@ fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
     }
 }
 
+/// The whole-frame confirmation set: at most `most`, and at most one winner of a program (its
+/// first; `tune::won` gives the best ratio first). A program has one `confirming` slot and the
+/// confirmation ticket matches by program, so a second winner of it would not run, yet be
+/// adopted on Kept (review 2026-12-24, defect 2). The others wait for a later confirmation; the
+/// count of those that wait is returned.
+fn one_per_program(won: Vec<(u64, u8, VariantId)>, most: usize) -> (Vec<(u64, u8, VariantId)>, usize) {
+    let mut seen = HashSet::new();
+    let (set, waiting): (Vec<_>, Vec<_>) = won.into_iter().partition(|s| seen.insert(s.0));
+    (set.into_iter().take(most).collect(), waiting.len())
+}
+
+/// A pixel program the draws' gate gave up (`check::draws::GIVE_UP_AFTER` refusals in a row,
+/// 2026-12-24): never adopted unchecked. Its twin check never passed: the whole program is not
+/// checkable (as a twin that differs: never tuned, every sibling settles). It did: the variant
+/// under test settles as not checkable. Either way its draws run the stock pipeline from now on.
+fn settle_unchecked(e: &Entry) {
+    let twin_done = matches!(check::tally(e.program, 0).map(|t| t.standing()), Some(Standing::TwinPassed));
+    let testing = e.testing.load(Relaxed);
+    let (program, whole) = (e.program, settle_whole(twin_done, testing));
+    if whole {
+        super::never(program);
+        e.uncheckable.store(true, Relaxed);
+        for s in &e.sibs {
+            super::refused(program, s.variant, super::Refusal::NotCheckable);
+        }
+    } else if let Some(s) = e.sibs.get(usize::from(testing) - 1) {
+        super::refused(program, s.variant, super::Refusal::NotCheckable);
+    }
+    if e.current.load(Relaxed) != 0 && (whole || e.current.load(Relaxed) == testing) {
+        set_current(e, 0, 2);
+    }
+    tracing::info!(program = %format!("{program:016x}"), whole, "self-tuning: a pixel program's draws could not be checked: settled unchecked, the stock pipeline kept");
+}
+
+/// The pixel programs the listing timed in this run (distinct), for event 878 and the log.
+static DRAWS_LISTED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+
+/// The listing's pixel programs of one take: counted once each in the run; a new one is said.
+fn note_listed(programs: impl Iterator<Item = u64>) {
+    let mut g = lock(&DRAWS_LISTED);
+    let set = g.get_or_insert_with(HashSet::new);
+    let before = set.len();
+    set.extend(programs);
+    if set.len() > before {
+        tracing::info!(listed = set.len(), "self-tuning: pixel programs listed so far in the run");
+    }
+}
+
+/// Distinct pixel programs the listing timed so far in this run (event 878).
+pub(crate) fn draws_listed() -> u64 {
+    lock(&DRAWS_LISTED).as_ref().map_or(0, |s| s.len() as u64)
+}
+
+/// A difference that came back for a variant that is no longer the armed one (2026-12-24: a
+/// tripwire check still in flight when its duel ended and the scheduler moved on). The armed
+/// pair's checks reach B5 through `news`; this one would be kept only in the run's tally, and the
+/// variant could go on to win in a later run. Fed to B5 now (one difference is final), marked fed
+/// so a later arm of the same pair does not feed it twice, and a pixel program's slot on it goes
+/// back to the stock pipeline.
+fn late_different(program: u64, v: VariantId, scene: u32) {
+    let Some(t) = check::tally(program, v.pack()) else { return };
+    {
+        let mut g = lock(&DRIVER);
+        let Some(d) = g.as_mut() else { return };
+        if d.armed == Some((program, v)) {
+            // (The armed pair: fed below, by `news`.)
+            return;
+        }
+        let (_, differed) = news(d.fed.entry((program, v.pack())).or_default(), &t);
+        if differed == 0 {
+            return;
+        }
+    }
+    super::compared(program, v, false, t.first.unwrap_or(0) as u32, scene);
+    tracing::info!(program = %format!("{program:016x}"), variant = %format!("{:016x}", v.pack()), "self-tuning: a late check found a difference: the variant is bad");
+    if let Some(e) = entry(program)
+        && let Some(slot) = e.slot_of(v)
+        && e.current.load(Relaxed) == slot
+    {
+        set_current(e, 0, 2);
+    }
+}
+
+/// [`settle_unchecked`]'s rule (pure): the whole program when its twin never passed or no
+/// variant is under test, else only the variant under test.
+const fn settle_whole(twin_done: bool, testing: u8) -> bool {
+    !twin_done || testing == 0
+}
+
 /// At each presented frame (`host.rs`, beside `cardzones::frame`), with the time since the last:
 /// the duel's frame, and the checks in flight read back into B5's verdicts. Two loads with
 /// nothing running.
@@ -1415,10 +1684,24 @@ pub(crate) fn frame(interval: std::time::Duration) {
                 for s in &e.sibs {
                     super::refused(*program, s.variant, super::Refusal::NotCheckable);
                 }
+                // (A pixel program's saved winner goes too: its draws run the stock pipeline.)
+                if e.draw.load(Relaxed) && e.current.load(Relaxed) != 0 {
+                    set_current(e, 0, 2);
+                }
             }
         } else if *variant != 0 && matches!(standing, Standing::Unchecked(_)) {
             // (Its checks are lost too often: no proof can come, the variant settles.)
-            super::refused(*program, VariantId::unpack(*variant), super::Refusal::NotCheckable);
+            let v = VariantId::unpack(*variant);
+            super::refused(*program, v, super::Refusal::NotCheckable);
+            if let Some(e) = entry(*program)
+                && e.draw.load(Relaxed)
+                && let Some(slot) = e.slot_of(v)
+                && e.current.load(Relaxed) == slot
+            {
+                set_current(e, 0, 2);
+            }
+        } else if *variant != 0 && *standing == Standing::Different {
+            late_different(*program, VariantId::unpack(*variant), scene);
         }
     }
     let armed = lock(&DRIVER).as_ref().and_then(|d| d.armed);
@@ -1454,9 +1737,66 @@ mod tests {
         VariantId { knobs: k, ..VariantId::ORIGINAL }
     }
 
+    /// Review 2026-12-24, defect 2: two winners of one program never share a confirmation set
+    /// (one `confirming` slot a program); the first (best ratio) goes, the other waits.
+    #[test]
+    fn a_confirmation_takes_one_winner_a_program() {
+        let won = vec![(1, 2, v(2)), (2, 1, v(1)), (1, 1, v(1)), (3, 3, v(3)), (1, 3, v(3))];
+        let (set, waiting) = one_per_program(won.clone(), 24);
+        assert_eq!(set, [(1, 2, v(2)), (2, 1, v(1)), (3, 3, v(3))], "the first of each program, in order");
+        assert_eq!(waiting, 2, "program 1's others wait");
+        let (set, _) = one_per_program(won, 2);
+        assert_eq!(set, [(1, 2, v(2)), (2, 1, v(1))], "and at most the set's room");
+        assert_eq!(one_per_program(Vec::new(), 24), (Vec::new(), 0));
+    }
+
+    /// 2026-12-24: a saved winner yields to the stock pipeline while its pipeline is armed for a
+    /// check (the check can run), and binds again once disarmed.
+    #[test]
+    fn a_saved_winner_yields_to_the_stock_pipeline_while_checked() {
+        assert_eq!(draw_slot(0, false), None);
+        assert_eq!(draw_slot(0, true), None);
+        assert_eq!(draw_slot(2, false), Some(2));
+        assert_eq!(draw_slot(2, true), None, "armed here: the stock pipeline, so the draws' gate sees it");
+    }
+
+    /// 2026-12-24: of a program's stock pipelines only the first with a slot made binds that
+    /// slot's sibling (the one its checks ran on); another program's rows are its own.
+    #[test]
+    fn only_the_checked_row_binds_a_sibling() {
+        let rows = [(1, [true, false, true]), (2, [true, true, false]), (1, [true, true, true]), (1, [false, true, false])];
+        assert_eq!(checked_rows(&rows), vec![[true, false, true], [true, true, false], [false, true, false], [false, false, false]]);
+        assert!(checked_rows(&[]).is_empty());
+        assert_eq!(MOST_DRAW_PIPELINES, 2, "the first and one fallback");
+        assert!(MOST_DRAW_PSOS < MOST_PSOS);
+    }
+
+    /// Review defect 4 (2026-12-24): the shared cap holds every compute sibling the plan can hold
+    /// beside the whole draw budget, so pixel siblings never take the compute ones' place; past
+    /// the draw budget a variant is capped and stays open (`tune::capped`), never not made.
+    #[test]
+    fn the_pso_budget_holds_the_compute_plan_beside_the_draws() {
+        const { assert!(SESSION_PROGRAMS * MOST_SIBLINGS + MOST_DRAW_PSOS as usize <= MOST_PSOS as usize) };
+        const { assert!(MOST_PROGRAMS * MOST_SIBLINGS + MOST_DRAW_PSOS as usize <= MOST_PSOS as usize) };
+        const { assert!(MOST_DRAW_PSOS as usize >= MOST_DRAW_PIPELINES * MOST_SIBLINGS, "one pixel program's whole set") };
+    }
+
+    /// 2026-12-24: a pixel program given up for checking settles whole until its twin passed,
+    /// then only the variant under test; the listing's pixel programs are counted once each.
+    #[test]
+    fn a_given_up_program_settles_and_listed_programs_count_once() {
+        assert!(settle_whole(false, 1), "the twin never passed: the whole program");
+        assert!(settle_whole(true, 0), "nothing under test: the whole program");
+        assert!(!settle_whole(true, 2), "the twin passed: the variant under test only");
+        let before = draws_listed();
+        note_listed([0xfeed_0001u64, 0xfeed_0002, 0xfeed_0001].into_iter());
+        note_listed([0xfeed_0002u64].into_iter());
+        assert_eq!(draws_listed(), before + 2);
+    }
+
     #[test]
     fn the_plan_groups_by_program_caps_and_sorts() {
-        let mut chosen = vec![(9, v(1)), (3, v(1)), (9, v(2)), (9, v(2)), (9, v(3)), (9, v(4)), (5, VariantId::ORIGINAL)];
+        let mut chosen = vec![(9, v(1)), (3, v(1)), (9, v(2)), (9, v(2)), (9, v(3)), (9, v(4)), (9, v(5)), (5, VariantId::ORIGINAL)];
         let plan = plan_of(&chosen);
         assert_eq!(plan, vec![(3, vec![v(1)]), (9, vec![v(1), v(2), v(3)])], "deduplicated, three a program, the original never");
         chosen = (1..=40).map(|p| (p, v(1))).collect();
@@ -1467,18 +1807,60 @@ mod tests {
     fn at_most_four_programs_are_under_test_and_choices_always_stay() {
         let chosen: Vec<(u64, VariantId)> = (1..=8).map(|p| (p, v(1))).chain([(7, v(9))]).collect();
         let adopted = |p: u64, k: VariantId| p == 7 && k == v(9);
-        let kept = capped(&chosen, &adopted);
+        let kept = capped(&chosen, &adopted, tuning_programs(super::super::Mode::Play));
         assert_eq!(kept.iter().filter(|x| !adopted(x.0, x.1)).map(|x| x.0).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
         assert!(kept.contains(&(7, v(9))));
+        // "Tune my PC": `tune::chosen` held the programs already; the cap keeps them all.
+        let kept = capped(&chosen, &adopted, tuning_programs(super::super::Mode::Session));
+        assert_eq!(kept.len(), chosen.len());
+    }
+
+    /// 2026-12-24: the session's sizing holds together, and the plan's words name its limits and
+    /// each program's count.
+    #[test]
+    fn the_session_plan_fits_its_limits_and_says_them() {
+        const { assert!(SESSION_EACH <= MOST_SIBLINGS, "a won variant takes one of the candidates' places") };
+        const { assert!(MOST_SIBLINGS == DUEL_SLOTS && DUEL_SLOTS < 4, "slots 1..=3: the duel's range, events 879 / 880's two bits") };
+        const { assert!(SESSION_PROGRAMS <= MOST_PROGRAMS && SESSION_SIBLINGS <= SESSION_PROGRAMS * SESSION_EACH) };
+        const { assert!(SESSION_PROGRAMS * MOST_SIBLINGS <= MOST_PSOS as usize) };
+        let line = plan_line([(0x34fb, 3), (0x39f0, 1)].into_iter(), super::super::Mode::Session);
+        assert_eq!(
+            line,
+            "2 programs, 4 siblings planned (Tune my PC: up to 10 programs, 3 each, 24 in all; 00000000000034fb:3 00000000000039f0:1)"
+        );
+        assert!(plan_line(std::iter::empty(), super::super::Mode::Play).ends_with("up to 4 programs, 1 each, 4 in all; -)"));
+    }
+
+    /// The translator's refusals read by name in the fence's line.
+    #[test]
+    fn the_translator_refusals_read_by_name() {
+        let mut c = cmac_shader::emit::TuneCounts::default();
+        assert_eq!(translator_refusals(&c), "-");
+        let at = |r: cmac_shader::emit::TuneRefusal| r.code() as usize - 1;
+        c.refused[at(cmac_shader::emit::TuneRefusal::WaveDependent)] = 2;
+        c.refused[at(cmac_shader::emit::TuneRefusal::SameAsDeclared)] = 1;
+        assert_eq!(translator_refusals(&c), "the wave size the program declares already 1, a declared wave size the code depends on 2");
     }
 
     #[test]
     fn the_default_candidates_are_b1_words_that_round_trip() {
         let c = default_candidates(1);
-        assert_eq!(c.len(), 3);
+        assert_eq!(c.len(), 8);
         for x in &c {
-            assert!(cmac_shader::emit::AmdKnobs::from_word(x.knobs).is_ok_and(|k| !k.is_empty()));
-            assert_eq!((x.replacement, x.constants), (0, 0));
+            let k = cmac_shader::emit::AmdKnobs::from_word(x.knobs);
+            assert!(k.is_ok_and(|k| !k.is_empty() && k.knobs().count() == 1), "one knob each: {:08x}", x.knobs);
+            assert_eq!((x.replacement, x.constants, x.spare), (0, 0, 0));
+        }
+        let mut words: Vec<u32> = c.iter().map(|x| x.knobs).collect();
+        words.sort_unstable();
+        words.dedup();
+        assert_eq!(words.len(), c.len(), "no candidate twice");
+        // Neither the floor, the raw load width, the waterfall drop, the scan nor the descriptor
+        // placement by default.
+        use cmac_shader::emit::TuneKnob as K;
+        for x in &c {
+            let k = cmac_shader::emit::AmdKnobs::from_word(x.knobs).unwrap();
+            assert!(k.knobs().all(|n| !matches!(n, K::LdsFloor | K::RawLoadWidth | K::SamplerWaterfallDrop | K::IntervalScan | K::PlaceDescriptors)));
         }
         // Never the widened split joins by default (RDNA 4's driver crash).
         assert!(c.iter().all(|x| x.knobs >> 3 & 3 != 2));
@@ -1682,7 +2064,7 @@ mod tests {
         r.defaults = default_candidates;
         r.hot(&[(p, 2_500)]);
         let chosen = r.chosen();
-        let plan = plan_of(&capped(&chosen, &|_, _| false));
+        let plan = plan_of(&capped(&chosen, &|_, _| false, tuning_programs(r.mode)));
         let v = default_candidates(p)[0];
         assert_eq!(plan, [(p, vec![v])], "B1's first knob, planned by B2");
         // B2 made it: the DXIL rule opens a record.
@@ -1744,9 +2126,46 @@ mod tests {
         r.defaults = default_candidates;
         let chosen = r.chosen();
         let adopted = |q: u64, w: VariantId| r.verdict(q, w) == Some(Verdict::Adopted);
-        assert_eq!(plan_of(&capped(&chosen, &adopted)), [(p, vec![v])]);
+        assert_eq!(plan_of(&capped(&chosen, &adopted, tuning_programs(r.mode))), [(p, vec![v])]);
         assert!(live_rule(r.mode, Verdict::Adopted, LiveUse::Chosen, false));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2026-12-24: B1's eight defaults are "Tune my PC"'s; quiet tuning (`CMAC_TUNE=1`) keeps
+    /// the three knobs it always had, in their old order (wave 32, wave 64, split joins).
+    #[test]
+    fn quiet_tuning_asks_the_three_old_knobs_in_their_old_order() {
+        use super::super::{carry, file, open_in};
+        use cmac_shader::emit::{AmdKnobs, DeclaredWave, SplitJoins};
+        let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
+        let old = [
+            knob(AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }),
+            knob(AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() }),
+            knob(AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() }),
+        ];
+        let id = carry::Identity {
+            card: file::Card { vendor: 0x1002, device: 0x744c, subsys: 0x1, revision: 0xc8, driver: 7 },
+            game: [4; 32],
+            translator: [5; 32],
+            knobs_version: super::super::KNOBS_VERSION,
+        };
+        let p = 0x00c0_ffee_u64;
+        for (word, session) in [(2, false), (3, true)] {
+            let dir = std::env::temp_dir().join(format!("cmac-tune-quiet-{word}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (mut r, _) = open_in(&dir, false, id, true, false, word);
+            assert_eq!(r.mode, if session { super::super::Mode::Session } else { super::super::Mode::Play });
+            r.defaults = default_candidates;
+            if session {
+                assert_eq!(r.candidates(p), default_candidates(p), "Tune my PC: all eight, B1's order");
+                assert_eq!(r.candidates(p).len(), 8);
+            } else {
+                assert_eq!(r.candidates(p), old, "quiet tuning: the old three, the old order");
+                r.hot(&[(p, 2_500)]);
+                assert_eq!(r.chosen(), [(p, old[0])]);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A difference found mid-way is fed at once and condemns the variant (B3 → B5).

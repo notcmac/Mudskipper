@@ -2550,10 +2550,10 @@ mod tests {
         assert_eq!(level(None, Some(2), true, true), Some((Level::Good, None)));
         assert_eq!(level(None, Some(1), true, true), Some((Level::Recommended, Some(Fix::Scheduling))));
         assert_eq!(level(None, None, true, true), None);
-        // An RTX 30 card has no DLSS frame generation, FSR's needs none: only told.
+        // An RTX 30 card has no DLSS frame generation, GDFG needs none: only told.
         assert_eq!(level(Some((true, false)), None, true, false), Some((Level::Good, None)));
         assert_eq!(level(Some((true, false)), None, false, false), Some((Level::Good, None)));
-        assert!(scheduling(Some((true, false)), None, false, false).unwrap().found.contains("FSR"));
+        assert!(scheduling(Some((true, false)), None, false, false).unwrap().found.contains("GDFG"));
         assert!(scheduling(Some((true, true)), None, true, true).unwrap().found.contains("DLSS"));
     }
 

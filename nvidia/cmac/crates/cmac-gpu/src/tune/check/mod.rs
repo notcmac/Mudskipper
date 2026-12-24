@@ -813,10 +813,18 @@ pub(crate) fn cost() -> TuningCheckCost {
 
 /// Event 878 with the run's counts so far; the other refusals in its note.
 pub(crate) fn cost_event() {
-    if !bb::running() || CHECKS.load(Relaxed) == 0 && REFUSED.iter().all(|r| r.load(Relaxed) == 0) && draws::refusals().iter().all(|&n| n == 0) {
+    let quiet = CHECKS.load(Relaxed) == 0 && REFUSED.iter().all(|r| r.load(Relaxed) == 0) && draws::refusals().iter().all(|&n| n == 0);
+    if !bb::running() || quiet && draws::arms() == 0 {
         return;
     }
     let (aux, p) = cost().event();
+    // (2026-12-24: the pixel programs' run so far, which 878's words have no room for: in its note
+    // and the meta `shader.tune.draws.run`, so a standing run proves what the session did.)
+    let pixel = draws::run_line(crate::tune::siblings::draws_listed());
+    if let Some(line) = &pixel {
+        bb::set_meta("shader.tune.draws.run", line);
+        tracing::info!("self-tuning pixel programs so far: {line}");
+    }
     let others: Vec<String> = Unchecked::ALL
         .iter()
         .filter(|u| !matches!(u, Unchecked::Layout | Unchecked::TooBigRoot | Unchecked::TooBigTable | Unchecked::Arena))
@@ -824,6 +832,7 @@ pub(crate) fn cost_event() {
             let n = REFUSED[usize::from(u.code())].load(Relaxed);
             (n > 0).then(|| format!("{} {n}", u.words()))
         })
+        .chain(pixel)
         .collect();
     bb::event_raw(TuningCheckCost::KIND as u16, aux, bb::StrId::NONE, p, Some(&others.join(", ")));
 }

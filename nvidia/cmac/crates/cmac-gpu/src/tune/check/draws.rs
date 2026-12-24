@@ -18,10 +18,14 @@
 //! through the module's session, tallies and 867 (with the draw bit and the indirect bit).
 //!
 //! Gate: armed only with the tuning's machinery on, the pixel tuning on (`new_work::tune_draws`,
-//! `Part::TuneDraws`: `CMAC_TUNE_DRAWS`, in `NOT_YET_ON_AMD` and
-//! `NOT_YET_ON_NVIDIA`, so off on every card), and the mode "Tune my PC" (design-px §4.6: a draw
-//! check makes its frame 0.6-1.8 ms slower, so never in quiet play). With nothing armed,
-//! [`wants`] is one relaxed load of a 0.
+//! `Part::TuneDraws`: `CMAC_TUNE_DRAWS`, in `NOT_YET_ON_AMD` and `NOT_YET_ON_NVIDIA`, so off in
+//! play on every card; on an AMD card "Tune my PC" turns it on, 2026-12-24), and the mode "Tune
+//! my PC" (design-px §4.6: a draw check makes its frame 0.6-1.8 ms slower, so never in quiet
+//! play). With nothing armed, [`wants`] is one relaxed load of a 0.
+//!
+//! Bounds (2026-12-24): one draw check in flight, at most one every [`EVERY_SESSION`] frames;
+//! a program whose due draws are refused [`GIVE_UP_AFTER`] times in a row is given up (settled
+//! unchecked, the stock pipeline kept), so one uncheckable program cannot hold the session.
 //!
 //! Cache: NONE. Not in the translator; it moves no key on either card maker.
 
@@ -149,10 +153,82 @@ impl DrawCall<'_> {
 
 /// The armed pipeline's `pso` address (the pipeline a draw of the program binds today), or 0.
 static ARMED: AtomicUsize = AtomicUsize::new(0);
-static ARMED_WITH: Mutex<Option<Armed>> = Mutex::new(None);
+/// What is armed and the refusals in a row, under one lock (2026-12-24): [`arm_now`] stores
+/// [`ARMED`] and moves the streak while holding it, [`give_up`] reads the armed program and
+/// swaps [`ARMED`] while holding it, so a give-up counted for one arm can never disarm or name
+/// the next one.
+static GATE: Mutex<Gate> = Mutex::new(Gate::new());
 static ROTATION: Mutex<Rotation> = Mutex::new(Rotation::new(super::EVERY));
 static REFUSED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static CHECKS: AtomicU64 = AtomicU64::new(0);
+/// Pixel programs armed so far, each once however often it is armed again (event 878), and
+/// given up ([`GIVE_UP_AFTER`]).
+static ARMS: AtomicU64 = AtomicU64::new(0);
+static GAVE_UP_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Give-ups dropped because the streak was no longer the armed one's ([`Stale`]; event 878's
+/// note, the meta `shader.tune.draws.run`).
+static STALE_GIVE_UPS: AtomicU64 = AtomicU64::new(0);
+
+/// [`GATE`]'s state.
+struct Gate {
+    armed: Option<Armed>,
+    /// Refusals in a row since the last check begun, for `owner`.
+    streak: u32,
+    /// The (program, variant) the streak was counted for: kept when the same pair is armed again
+    /// (the tripwire's arm, an arm after "no work this second"), so re-arming cannot keep a
+    /// program whose every draw is refused from being given up; started again for another pair.
+    owner: Option<(u64, u64)>,
+    /// The programs armed so far, for [`ARMS`] (a session lists a handful).
+    programs: Vec<u64>,
+}
+
+impl Gate {
+    const fn new() -> Self {
+        Gate { armed: None, streak: 0, owner: None, programs: Vec::new() }
+    }
+}
+
+fn gate() -> std::sync::MutexGuard<'static, Gate> {
+    GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The (program, variant) of an arm, the streak's owner.
+fn owner_of(a: &Armed) -> (u64, u64) {
+    (a.program, a.sibling.map_or(0, |s| s.1))
+}
+
+/// Why a give-up was dropped (2026-12-24, black box: counted and logged).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stale {
+    /// Nothing was ever armed.
+    NothingArmed,
+    /// The streak was counted for another (program, variant) than the one armed.
+    NotItsStreak,
+    /// Disarmed meanwhile: the driver moved on, nothing to give up.
+    Disarmed,
+}
+
+/// The program given up and not yet taken by the siblings' driver ([`take_gave_up`]), 0: none.
+static GAVE_UP: AtomicU64 = AtomicU64::new(0);
+
+/// The draws' check rate in "Tune my PC", at least (frames between two checked draws; 2026-12-24).
+/// A draw check makes its frame 0.6-1.8 ms slower (design-px §4.6: the saved outputs' copies, the
+/// variant's draw, the compare). The compute checks' session rate (`sched::CHECK_EVERY_SESSION`,
+/// 4) would be 15 checks a second at 60 fps, up to 27 ms of extra card work a second (0.45 ms a
+/// frame on average, every fourth frame 1.8 ms late). One in 6 is 10 a second, at most 18 ms a
+/// second (0.3 ms a frame on average), and a variant's proof (200 compares over 3 scenes, after
+/// the twin's 20) still comes in about 22 s of steady world: the 12 variants a session can make
+/// (4 programs under test, 3 siblings each) take about 4.5 min of checking, inside the two
+/// flights of "Tune my PC" with the duels after them. The tripwire's slower rate (120) is kept.
+pub(crate) const EVERY_SESSION: u64 = 6;
+
+/// Refusals in a row, with no check begun between them, after which the armed pixel program is
+/// given up for checking (2026-12-24). A program whose every draw is refused (a depth that
+/// writes, multisampled targets, a layout the copies refuse) would otherwise stay armed for the
+/// whole session, since its draws keep it from being parked: at [`EVERY_SESSION`] a due draw comes
+/// about every 6 frames, so 64 of them are about 6 s of world. Given up, nothing of it is used:
+/// its variants settle as not checkable (`tune::siblings::frame`), the stock pipeline stays.
+pub(crate) const GIVE_UP_AFTER: u32 = 64;
 
 /// What is armed: the program, the `pso` address of the stock pipeline its draws bind today
 /// (the draw call gives the pipeline itself: a stock pipeline is the title's and is not kept
@@ -180,22 +256,94 @@ pub(crate) const fn may_arm(tuning_on: bool, draws_on: bool, mode: crate::tune::
 }
 
 /// B6 (the siblings' driver, for a pixel program): check the draws that bind `armed.stock`,
-/// one every `every` frames. Refused, and nothing changes, unless [`may_arm`] (the pixel
-/// tuning's part as resolved now, `new_work::tune_draws`: a run that turned it off arms nothing).
+/// one every `every` frames, never more often than [`EVERY_SESSION`]. Refused, and nothing
+/// changes, unless [`may_arm`] (the pixel tuning's part as resolved now, `new_work::tune_draws`:
+/// a run that turned it off arms nothing).
 pub(crate) fn arm(armed: Armed, every: u64) -> bool {
-    let pso = armed.stock;
-    if !may_arm(crate::tune::on(), crate::new_work::tune_draws(), crate::tune::mode(), pso) {
+    if !may_arm(crate::tune::on(), crate::new_work::tune_draws(), crate::tune::mode(), armed.stock) {
         return false;
     }
-    *ROTATION.lock().unwrap_or_else(|e| e.into_inner()) = Rotation::new(every.max(1));
-    *ARMED_WITH.lock().unwrap_or_else(|e| e.into_inner()) = Some(armed);
-    ARMED.store(pso, Relaxed);
+    arm_now(armed, every);
     true
+}
+
+/// [`arm`] past its gate: the rotation, the program, the counts (a test arms a fake pipeline here).
+fn arm_now(armed: Armed, every: u64) {
+    *ROTATION.lock().unwrap_or_else(|e| e.into_inner()) = Rotation::new(every.max(EVERY_SESSION));
+    let owner = owner_of(&armed);
+    let (first, again) = {
+        let mut g = gate();
+        let first = !g.programs.contains(&armed.program);
+        if first {
+            g.programs.push(armed.program);
+            ARMS.fetch_add(1, Relaxed);
+        }
+        let again = g.owner == Some(owner);
+        if !again {
+            g.streak = 0;
+            g.owner = Some(owner);
+        }
+        g.armed = Some(armed);
+        ARMED.store(armed.stock, Relaxed);
+        (first, again)
+    };
+    tracing::info!(
+        program = %format!("{:016x}", armed.program),
+        variant = %format!("{:016x}", owner.1),
+        every = every.max(EVERY_SESSION),
+        first,
+        again,
+        "self-tuning: a pixel program armed for its draw checks"
+    );
 }
 
 /// No draw is checked any more.
 pub(crate) fn disarm() {
     ARMED.store(0, Relaxed);
+}
+
+/// The armed stock pipeline's `pso` address, 0: nothing armed (`tune::siblings::pick_draw`: the
+/// draws of a program under check bind the stock pipeline, so a saved winner bound in its place
+/// does not keep the check from ever running).
+#[inline]
+pub(crate) fn armed_stock() -> usize {
+    ARMED.load(Relaxed)
+}
+
+/// The pixel program given up for checking since the last call ([`GIVE_UP_AFTER`]), if any.
+pub(crate) fn take_gave_up() -> Option<u64> {
+    match GAVE_UP.swap(0, Relaxed) {
+        0 => None,
+        p => Some(p),
+    }
+}
+
+/// Pixel programs armed and given up so far (event 878).
+pub(crate) fn arms() -> u64 {
+    ARMS.load(Relaxed)
+}
+
+pub(crate) fn gave_up() -> u64 {
+    GAVE_UP_COUNT.load(Relaxed)
+}
+
+/// The pixel programs' run so far, one line (event 878's note, the meta
+/// `shader.tune.draws.run`): `listed` (the listing's, `tune::siblings::draws_listed`), armed,
+/// checks begun, refused draws, given up (and the give-ups dropped as
+/// stale, when any). `None` with the pixel tuning off and nothing counted.
+pub(crate) fn run_line(listed: u64) -> Option<String> {
+    let refused: u64 = refusals().iter().sum();
+    line_of(crate::new_work::tune_draws(), listed, arms(), checks(), refused, gave_up())
+        .map(|l| with_stale(l, STALE_GIVE_UPS.load(Relaxed)))
+}
+
+fn with_stale(line: String, stale: u64) -> String {
+    if stale == 0 { line } else { format!("{line}, {stale} stale give-ups dropped") }
+}
+
+fn line_of(on: bool, listed: u64, armed: u64, checked: u64, refused: u64, gave_up: u64) -> Option<String> {
+    (on || listed + armed + checked + refused + gave_up > 0)
+        .then(|| format!("pixel programs: {listed} listed, {armed} armed, {checked} draw checks, {refused} draws refused, {gave_up} given up"))
 }
 
 /// At a draw call, with the pipeline bound now (`State::host_pipeline`): the check to run on
@@ -216,7 +364,7 @@ fn due() -> Option<Ask> {
     if !ROTATION.lock().unwrap_or_else(|e| e.into_inner()).arrive(crate::queue::presented()) {
         return None;
     }
-    let armed = *ARMED_WITH.lock().unwrap_or_else(|e| e.into_inner());
+    let armed = gate().armed;
     let Some(a) = armed else {
         refused(Refusal::Other);
         return None;
@@ -248,9 +396,51 @@ fn pick(a: Armed, twin_done: bool) -> Option<Ask> {
 }
 
 /// The check [`wants`] gave was refused before anything was recorded.
+/// After [`GIVE_UP_AFTER`] in a row the armed program is given up: disarmed, and named once for
+/// the siblings' driver ([`take_gave_up`]), which settles its variants unchecked.
 pub(crate) fn refused(why: Refusal) {
     REFUSED[why as usize].fetch_add(1, Relaxed);
     ended();
+    // (Counted for what is armed when it lands: one refusal of the last arm may count for the
+    // next, which at worst moves that one's give-up a draw sooner; never names the wrong one.)
+    let mut g = gate();
+    g.streak = g.streak.saturating_add(1);
+    if g.streak >= GIVE_UP_AFTER {
+        let _ = give_up(&mut g);
+    }
+}
+
+/// With [`GATE`] held across the read and the swap: gives up the armed program when the streak
+/// is its own and at [`GIVE_UP_AFTER`], else drops the give-up (counted and logged).
+#[cold]
+fn give_up(g: &mut Gate) -> Result<u64, Stale> {
+    let stale = |why: Stale, g: &Gate| {
+        STALE_GIVE_UPS.fetch_add(1, Relaxed);
+        tracing::info!(
+            ?why,
+            streak = g.streak,
+            owner = %g.owner.map_or_else(String::new, |(p, v)| format!("{p:016x}/{v:016x}")),
+            "self-tuning: a pixel give-up dropped (the streak is not the armed program's)"
+        );
+        Err(why)
+    };
+    let Some(a) = g.armed else { return stale(Stale::NothingArmed, g) };
+    if g.owner != Some(owner_of(&a)) || g.streak < GIVE_UP_AFTER {
+        return stale(Stale::NotItsStreak, g);
+    }
+    if ARMED.swap(0, Relaxed) == 0 {
+        return stale(Stale::Disarmed, g);
+    }
+    g.streak = 0;
+    GAVE_UP_COUNT.fetch_add(1, Relaxed);
+    GAVE_UP.store(a.program, Relaxed);
+    let d = refusals();
+    tracing::info!(
+        program = %format!("{:016x}", a.program),
+        "self-tuning: a pixel program given up for checking after {GIVE_UP_AFTER} refused draws in a row (refused so far: {})",
+        Refusal::ALL.iter().filter(|r| d[**r as usize] > 0).map(|r| format!("{} {}", r.words(), d[*r as usize])).collect::<Vec<_>>().join(", ")
+    );
+    Ok(a.program)
 }
 
 /// B3's own refusal of a draw's check (layout, too big, root, arena): one of 878's B3 lanes and
@@ -263,6 +453,7 @@ pub(crate) fn refused_unchecked(why: Unchecked) {
 /// A draw's check was recorded.
 pub(crate) fn begun() {
     CHECKS.fetch_add(1, Relaxed);
+    gate().streak = 0;
 }
 
 /// A draw's check ended (came back, lost or refused): the next may start.
@@ -290,6 +481,7 @@ mod tests {
     /// included, a draw costs one load).
     #[test]
     fn draws_arm_only_in_a_session_with_the_part_on() {
+        let _one = one();
         if ARMED.load(Relaxed) == 0 {
             for pso in [0usize, 1, 0xdead_beef, usize::MAX] {
                 assert!(wants(pso).is_none());
@@ -323,6 +515,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_counted_and_frees_the_rotation() {
+        let _one = one();
         let before = refusals()[Refusal::OpenQuery as usize];
         {
             let mut r = ROTATION.lock().unwrap();
@@ -333,5 +526,184 @@ mod tests {
         assert_eq!(refusals()[Refusal::OpenQuery as usize], before + 1);
         assert!(ROTATION.lock().unwrap().arrive(2), "ended: the next may start");
         ROTATION.lock().unwrap().ended();
+    }
+
+    /// The tests that touch this file's statics, one at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    fn one() -> std::sync::MutexGuard<'static, ()> {
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Outside a session (every test run: the tuning is off) [`arm`] refuses and nothing is armed.
+    #[test]
+    fn arm_refuses_without_the_session() {
+        let _one = one();
+        disarm();
+        assert!(!arm(Armed { program: 0x77, stock: 0x5000, sibling: None }, 4));
+        assert_eq!(armed_stock(), 0);
+        assert!(wants(0x5000).is_none());
+    }
+
+    /// 2026-12-24: the draw side driven with a fake pipeline address. Armed, a draw that binds
+    /// another pipeline is not asked; the armed one is asked the twin check first (the original
+    /// against itself, no sibling bound), once, until the check ends; the rate is never under
+    /// [`EVERY_SESSION`]; the counts move.
+    #[test]
+    fn an_armed_program_asks_its_twin_check_once_at_a_time() {
+        let _one = one();
+        let arms_before = arms();
+        arm_now(Armed { program: 0x0d4a_0001, stock: 0x6000, sibling: None }, 1);
+        assert_eq!((armed_stock(), arms_before + 1), (0x6000, arms()));
+        assert_eq!(ROTATION.lock().unwrap().every, EVERY_SESSION, "never faster than one in six");
+        assert!(wants(0x6001).is_none(), "another pipeline (a saved winner, an inline pair)");
+        let ask = wants(0x6000).expect("due: the first occurrence");
+        assert!(ask.sibling.is_none() && ask.ask.twin && ask.ask.program == 0x0d4a_0001 && ask.ask.variant == 0);
+        assert!(wants(0x6000).is_none(), "one check at a time");
+        let checks_before = checks();
+        begun();
+        assert_eq!(checks(), checks_before + 1);
+        ended();
+        disarm();
+        assert!(wants(0x6000).is_none(), "disarmed: nothing");
+    }
+
+    #[test]
+    fn the_run_line_says_the_counts() {
+        assert_eq!(line_of(false, 0, 0, 0, 0, 0), None, "off and nothing: no line (NVIDIA, quiet play)");
+        assert_eq!(
+            line_of(true, 3, 2, 40, 7, 1).as_deref(),
+            Some("pixel programs: 3 listed, 2 armed, 40 draw checks, 7 draws refused, 1 given up")
+        );
+        assert!(line_of(true, 0, 0, 0, 0, 0).is_some(), "on in a session, nothing yet: said as zeros");
+    }
+
+    /// The pure pick: the twin until it passed, then the sibling; past the twin with no
+    /// sibling nothing (the caller counts a refusal, never a draw unchecked).
+    #[test]
+    fn the_pick_is_the_twin_then_the_sibling() {
+        let a = Armed { program: 9, stock: 1, sibling: None };
+        assert!(pick(a, false).is_some_and(|k| k.ask.twin && k.sibling.is_none()));
+        assert!(pick(a, true).is_none());
+    }
+
+    /// 2026-12-24: [`GIVE_UP_AFTER`] refusals in a row disarm the program and name it once; a
+    /// check begun between them starts the count again; a program disarmed meanwhile is not
+    /// given up.
+    #[test]
+    fn refused_draws_in_a_row_give_the_program_up() {
+        let _one = one();
+        let _ = take_gave_up();
+        let gave = gave_up();
+        arm_now(Armed { program: 0xabc, stock: 0x7000, sibling: None }, 6);
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            refused(Refusal::DepthWrite);
+        }
+        begun();
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            refused(Refusal::DepthWrite);
+        }
+        assert_eq!((armed_stock(), take_gave_up()), (0x7000, None), "a check came between");
+        refused(Refusal::DepthWrite);
+        assert_eq!(armed_stock(), 0, "given up: disarmed");
+        assert_eq!((take_gave_up(), take_gave_up(), gave_up()), (Some(0xabc), None, gave + 1));
+        // Disarmed by the driver before the count ran out: nothing given up.
+        arm_now(Armed { program: 0xdef, stock: 0x7100, sibling: None }, 6);
+        disarm();
+        for _ in 0..GIVE_UP_AFTER {
+            refused(Refusal::Other);
+        }
+        assert_eq!(take_gave_up(), None);
+        ROTATION.lock().unwrap().ended();
+    }
+
+    /// 2026-12-24, the give-up race, the two steps interleaved by hand: the 64th refusal of
+    /// program A lands after the driver disarmed A and armed B. Before, `give_up` read B and
+    /// swapped B's pipeline out (B disarmed silently, or named and saved as never). Now the arm
+    /// started B's own streak under the lock, so the late refusal is one of B's, nothing given up.
+    #[test]
+    fn a_late_refusal_of_the_last_arm_never_gives_up_the_next() {
+        let _one = one();
+        let _ = take_gave_up();
+        let gave = gave_up();
+        arm_now(Armed { program: 0x0a11, stock: 0x8000, sibling: None }, 6);
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            refused(Refusal::DepthWrite);
+        }
+        disarm();
+        arm_now(Armed { program: 0x0b22, stock: 0x8100, sibling: None }, 6);
+        refused(Refusal::DepthWrite); // (A's 64th, landing after B's arm.)
+        assert_eq!((armed_stock(), take_gave_up(), gave_up()), (0x8100, None, gave), "B still armed, nothing named");
+        assert_eq!(gate().streak, 1);
+        disarm();
+        ROTATION.lock().unwrap().ended();
+    }
+
+    /// The give-up's own check, with a gate built by hand: a streak counted for another
+    /// (program, variant) than the armed one is dropped and counted, [`ARMED`] untouched; the
+    /// armed one's own streak at [`GIVE_UP_AFTER`] gives it up.
+    #[test]
+    fn a_give_up_needs_the_armed_ones_own_streak() {
+        let _one = one();
+        let _ = take_gave_up();
+        let stale = STALE_GIVE_UPS.load(Relaxed);
+        let b = Armed { program: 0x0c33, stock: 0x8200, sibling: None };
+        ARMED.store(b.stock, Relaxed);
+        // Counted for (A, variant 1), B armed: not B's.
+        let mut g = Gate { armed: Some(b), streak: GIVE_UP_AFTER, owner: Some((0x0a11, 1)), programs: Vec::new() };
+        assert_eq!(give_up(&mut g), Err(Stale::NotItsStreak));
+        // The same program, another variant: not this arm's either.
+        g.owner = Some((0x0c33, 1));
+        assert_eq!(give_up(&mut g), Err(Stale::NotItsStreak));
+        // Its own, but short of the count.
+        g.owner = Some(owner_of(&b));
+        g.streak = GIVE_UP_AFTER - 1;
+        assert_eq!(give_up(&mut g), Err(Stale::NotItsStreak));
+        assert_eq!((armed_stock(), take_gave_up()), (0x8200, None));
+        let mut none = Gate::new();
+        assert_eq!(give_up(&mut none), Err(Stale::NothingArmed));
+        assert_eq!(STALE_GIVE_UPS.load(Relaxed), stale + 4);
+        g.streak = GIVE_UP_AFTER;
+        assert_eq!(give_up(&mut g), Ok(0x0c33));
+        assert_eq!((armed_stock(), take_gave_up(), g.streak), (0, Some(0x0c33), 0));
+        // Disarmed meanwhile.
+        g.streak = GIVE_UP_AFTER;
+        assert_eq!(give_up(&mut g), Err(Stale::Disarmed));
+    }
+
+    /// 2026-12-24: [`ARMS`] counts programs, not arms; the same pair armed again (the tripwire,
+    /// after "no work this second") keeps its streak, so re-arming cannot defeat
+    /// [`GIVE_UP_AFTER`]; another program starts its own.
+    #[test]
+    fn arming_the_same_program_again_counts_once_and_keeps_its_streak() {
+        let _one = one();
+        let _ = take_gave_up();
+        let before = arms();
+        let c = Armed { program: 0x0d44, stock: 0x8300, sibling: None };
+        arm_now(c, 6);
+        arm_now(c, check_every_tripwire());
+        assert_eq!(arms(), before + 1, "one program, two arms");
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            refused(Refusal::Msaa);
+        }
+        disarm();
+        arm_now(c, 6);
+        assert_eq!((arms(), gate().streak), (before + 1, GIVE_UP_AFTER - 1), "armed again: the streak kept");
+        refused(Refusal::Msaa);
+        assert_eq!((armed_stock(), take_gave_up()), (0, Some(0x0d44)), "given up across the re-arm");
+        arm_now(Armed { program: 0x0e55, stock: 0x8400, sibling: None }, 6);
+        assert_eq!((arms(), gate().streak), (before + 2, 0), "another program: counted, its own streak");
+        disarm();
+        ROTATION.lock().unwrap().ended();
+    }
+
+    fn check_every_tripwire() -> u64 {
+        super::super::EVERY_TRIPWIRE
+    }
+
+    #[test]
+    fn the_run_line_says_the_stale_give_ups_when_any() {
+        assert_eq!(with_stale("x".into(), 0), "x");
+        assert_eq!(with_stale("x".into(), 2), "x, 2 stale give-ups dropped");
     }
 }

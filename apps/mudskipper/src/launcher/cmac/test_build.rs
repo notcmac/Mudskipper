@@ -176,8 +176,30 @@ pub(crate) const ADAPTIVE: &str = "CMAC_ADAPTIVE";
 
 /// The learning parts' own switches (`cmac_gpu::new_work::Part::ALL`): what "Adaptive Engine"
 /// off writes as `0` at Play. (`CMAC_TUNE_DRAWS`, the tuning's pixel programs, has no row: "Tune
-/// my PC" takes draws while it is on; held on both makers in the engine's lists until Gate B-px.)
+/// my PC" takes draws while it is on, on a Radeon card only ([`session_takes_draws`]); held on
+/// both makers in the engine's lists until Gate B-px.)
 pub(crate) const LEARNING_SWITCHES: [&str; 5] = ["CMAC_LIBRARY", "CMAC_TUNE", "CMAC_CONST_LEARN", "CMAC_LDS_AUTO_TRIM", "CMAC_TUNE_DRAWS"];
+
+/// The tuning's pixel programs' switch (no row: [`LEARNING_SWITCHES`]).
+pub(crate) const TUNE_DRAWS: &str = "CMAC_TUNE_DRAWS";
+
+/// Whether the engine turns the pixel tuning on by itself for this start: "Tune my PC"
+/// (`CMAC_TUNE=session`) on an AMD card, with nothing typed for [`TUNE_DRAWS`], the speed group
+/// not off and "Adaptive Engine" not off by hand (the engine's `cmac_gpu::new_work` session rule,
+/// 2026-12-24; `the_lists_are_the_engines` checks it is there). The launcher writes nothing for
+/// it: the engine decides, and this is only the launcher's view of it (its log line). Never on
+/// another card.
+pub(crate) fn session_takes_draws(extra: &str, card: Option<Maker>) -> bool {
+    card == Some(Maker::Amd)
+        && kept(extra, "CMAC_TUNE").is_some_and(|v| v.eq_ignore_ascii_case("session"))
+        // (A word that is neither on nor off is unset, as the engine reads it: there
+        // `CMAC_TUNE_DRAWS=disable` is ignored with a warning and the session takes draws.)
+        && kept(extra, TUNE_DRAWS).filter(|v| on_word(v) || off_word(v)).is_none()
+        && !off(extra, SPEED)
+        && !adaptive_off_by_hand(extra)
+        // (`CMAC_AMD_NEW_WORK=1` puts it on as a switch, not by the session.)
+        && !kept(extra, AMD_ALL).is_some_and(on_word)
+}
 
 /// Whether "Adaptive Engine" is on in `extra` on `card`: as kept, else on on a Radeon card (and
 /// in a test, `None`), off on every other.
@@ -204,7 +226,7 @@ pub(crate) fn adaptive_off_by_hand(extra: &str) -> bool {
 
 /// The launcher's older row of texture sharpness (until 2026-12-22), a number
 /// in place of the game's own, and what each of its values is nearest to now.
-const OLD_SHARPNESS: &str = "CMAC_MIP_BIAS";
+pub(crate) const OLD_SHARPNESS: &str = "CMAC_MIP_BIAS";
 const OLD_SHARPNESS_VALUES: [(&str, &str); 3] = [("auto", "sharp"), ("-0.5", "soft"), ("-1", "sharp")];
 
 /// The row of `key`.
@@ -252,7 +274,7 @@ pub(crate) fn without_groups(extra: &str) -> String {
 /// `settings/groups.rs` `NOT_YET_ON_AMD`, most of which has no row), and the
 /// switch that puts all of it on. (The learning rows until each gate passes: a gate passed
 /// is one line deleted here and in the engine's list; the loading ahead goes with the library.)
-pub(crate) const NOT_YET_ON_AMD: &[&str] = &["inline_compute_v2", "library", "library_prefetch", "shader_tuning", "const_learn", "lds_auto_trim"];
+pub(crate) const NOT_YET_ON_AMD: &[&str] = &["inline_compute_v2", "shader_tuning", "const_learn", "lds_auto_trim"];
 const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
 
 /// The rows the engine leaves at their group's off value on every card that is not AMD's
@@ -553,6 +575,37 @@ mod tests {
         assert!(new_work.contains(&format!("pub const ADAPTIVE: &str = \"{ADAPTIVE}\";")));
         for s in LEARNING_SWITCHES {
             assert!(new_work.contains(&format!("=> \"{s}\",")), "{s} is no part's switch");
+        }
+        // The session's rule for the pixel tuning ([`session_takes_draws`]) is the engine's: AMD,
+        // the session's mode, only while the card's list holds it.
+        assert!(new_work.contains(&format!("Part::TuneDraws => \"{TUNE_DRAWS}\",")));
+        assert!(
+            new_work.contains("if amd && d.tune_mode == 3 && d.why(Part::TuneDraws) == Why::AwaitingGate {"),
+            "the engine's session rule for CMAC_TUNE_DRAWS moved: check session_takes_draws"
+        );
+        assert!(new_work.contains("let all = all && (amd || part != Part::TuneDraws);"), "another card's all switch leaves it held");
+    }
+
+    /// 2026-12-24: the launcher's view of the engine's session rule: "Tune my PC" on a Radeon
+    /// card only, and a typed switch, the speed group off, "Adaptive Engine" off by hand or the
+    /// AMD all switch say otherwise. Normal play: never.
+    #[test]
+    fn the_session_takes_draws_on_a_radeon_card_only() {
+        let session = crate::launcher::cmac::learning::TUNE_SESSION;
+        assert!(session_takes_draws(session, Some(Maker::Amd)));
+        assert!(session_takes_draws(&format!("CMAC_RT=on;{session}"), Some(Maker::Amd)));
+        for card in [None, Some(Maker::NvidiaRtx)] {
+            assert!(!session_takes_draws(session, card), "{card:?}");
+        }
+        for extra in ["", "CMAC_TUNE=1", "CMAC_TUNE=saved"] {
+            assert!(!session_takes_draws(extra, Some(Maker::Amd)), "{extra:?}: normal play");
+        }
+        for more in ["CMAC_TUNE_DRAWS=0", "CMAC_TUNE_DRAWS=1", &format!("{SPEED}=0"), &format!("{ADAPTIVE}=0"), "CMAC_AMD_NEW_WORK=1"] {
+            assert!(!session_takes_draws(&format!("{session};{more}"), Some(Maker::Amd)), "{more}");
+        }
+        // 2026-12-24: a junk word is unset in the engine (ignored with a warning), so here too.
+        for junk in ["CMAC_TUNE_DRAWS=disable", "CMAC_TUNE_DRAWS=enabled", "CMAC_TUNE_DRAWS=2"] {
+            assert!(session_takes_draws(&format!("{session};{junk}"), Some(Maker::Amd)), "{junk}");
         }
     }
 
