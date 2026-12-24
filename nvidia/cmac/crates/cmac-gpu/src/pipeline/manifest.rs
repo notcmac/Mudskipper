@@ -754,7 +754,8 @@ const RUNTIME_ONLY_INLINE_BIND: [&str; 3] = ["CMAC_INLINE_COMPUTE_V2", "CMAC_INL
 /// beside the title's pipelines from published stock ones, under names of their own, and every pipeline described
 /// here is made as without it. Its saved choices are never an identity input either (design-b2 §4.12: each new
 /// choice would throw the manifest away). Not `CMAC_NVIDIA_NEW_WORK`, which changes stock translations (C2).
-const RUNTIME_ONLY_TUNE: [&str; 1] = ["CMAC_TUNE"];
+/// `CMAC_TUNE_DRAWS` (its pixel programs, §5b): graphics siblings beside the title's, as its compute ones.
+const RUNTIME_ONLY_TUNE: [&str; 2] = ["CMAC_TUNE", "CMAC_TUNE_DRAWS"];
 /// Nor do those of vodka v0.9.0's Super Resolution beside Ray Reconstruction and of the film on wet roads
 /// (2026-12-22): what a frame's upscale records, which DLSS features are held, which textures are let go.
 const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
@@ -2499,6 +2500,7 @@ mod tests {
             assert!(with("CMAC_TUNE", value).is_some(), "CMAC_TUNE={value} invalidated the manifest");
         }
         assert!(!affects_blobs(OsStr::new("CMAC_TUNE")));
+        assert!(with("CMAC_TUNE_DRAWS", "1").is_some() && !affects_blobs(OsStr::new("CMAC_TUNE_DRAWS")), "the pixel tuning keeps it too");
         assert!(affects_blobs(OsStr::new(crate::new_work::NVIDIA_ALL)));
         assert!(!RUNTIME_ONLY_TUNE.contains(&crate::new_work::NVIDIA_ALL));
     }

@@ -271,6 +271,10 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_TUNE", "0"),
     (Speed, "CMAC_CONST_LEARN", "0"),
     (Speed, "CMAC_LDS_AUTO_TRIM", "0"),
+    // The tuning's pixel programs (§5b): nothing without `CMAC_TUNE`; no row of its own in the
+    // launcher ("Tune my PC" takes draws while it is on). Folded into `CMAC_TUNE` (removed) once
+    // it is on by default on both makers.
+    (Speed, "CMAC_TUNE_DRAWS", "0"),
 ];
 
 /// The switches of [`TABLE`] that stay at their off value on an AMD card
@@ -319,6 +323,8 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_LIBRARY",
     "CMAC_CONST_LEARN",
     "CMAC_TUNE",
+    // The tuning's pixel programs: until Gate B-px.
+    "CMAC_TUNE_DRAWS",
 ];
 
 /// The switch that puts [`NOT_YET_ON_AMD`] on.
@@ -337,6 +343,7 @@ pub const NOT_YET_ON_NVIDIA: &[&str] = &[
     "CMAC_LIBRARY",       // A
     "CMAC_CONST_LEARN",   // C1
     "CMAC_TUNE",          // B
+    "CMAC_TUNE_DRAWS",    // B's pixel programs (§5b)
 ];
 
 /// The switch that puts [`NOT_YET_ON_NVIDIA`] on (ignored on an AMD card).
@@ -663,6 +670,7 @@ mod tests {
     fn a_group_that_is_off_reaches_its_learning_parts() {
         let speed_off = |g| g == Speed;
         assert!(in_a_group_off(speed_off, "CMAC_TUNE") && in_a_group_off(speed_off, "CMAC_LDS_AUTO_TRIM"));
+        assert!(in_a_group_off(speed_off, "CMAC_TUNE_DRAWS"), "the pixel tuning goes with the tuning's group");
         assert!(!in_a_group_off(speed_off, "CMAC_LIBRARY"), "the library is the streaming group's");
         assert!(in_a_group_off(|g| g == Streaming, "CMAC_LIBRARY"));
         assert!(!in_a_group_off(|_| true, "CMAC_NOT_IN_THE_TABLE"));
