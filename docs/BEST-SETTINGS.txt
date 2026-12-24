@@ -4,7 +4,8 @@ Mudskipper 2.2
 
 The launcher knows this list. The quickest way to use it:
 
-  First setup ....................... picks your card's preset for you
+  First setup ....................... picks your card's preset for you (Potato, Low, Medium,
+                                      High or Ultra) and fits it to your card
   Ready Check > Recommended settings  each setting for your card; nothing changes until you
                                       press Apply
   Settings .......................... every preset, in the bar at the top
@@ -52,7 +53,7 @@ xx60 card", an RX x600 counts too.
 
 6 GB (below the 8 GB the game needs: expect trouble)
 ----------------------------------------------------
-  Graphics preset ....... Max FPS
+  Graphics preset ....... Low (Potato on 4 GB or less)
   Console ............... Xbox Series S
   Output resolution ..... 1920 x 1080
   Upscaler .............. Performance
@@ -62,7 +63,7 @@ xx60 card", an RX x600 counts too.
 
 8 GB
 ----
-  Graphics preset ....... Performance
+  Graphics preset ....... Low
   Console ............... Xbox Series S
   Output resolution ..... 1920 x 1080
   Upscaler .............. Balanced (Performance on an xx50 or xx60 card)
@@ -75,7 +76,7 @@ xx60 card", an RX x600 counts too.
 
 10 TO 12 GB
 -----------
-  Graphics preset ....... Balanced (Performance on an xx50 or xx60 card)
+  Graphics preset ....... Medium (Low on an xx50 or xx60 card)
   Console ............... Xbox Series X
   Output resolution ..... 2560 x 1440 (1920 x 1080 on an xx50 or xx60 card or a 1080p screen)
   Upscaler .............. Balanced (Quality on a 1080p screen)
@@ -89,7 +90,7 @@ xx60 card", an RX x600 counts too.
 
 16 GB
 -----
-  Graphics preset ....... Balanced (Performance on an xx60 card)
+  Graphics preset ....... Medium (Low on an xx60 card)
   Console ............... Xbox Series X
   Output resolution ..... 2560 x 1440 (1920 x 1080 on a 1080p screen)
   Upscaler .............. Balanced (Quality on a 1080p screen)
@@ -101,7 +102,7 @@ xx60 card", an RX x600 counts too.
 
 24 GB AND MORE
 --------------
-  Graphics preset ....... CMAC (Balanced on an RTX 3090 or 3090 Ti)
+  Graphics preset ....... High (Medium on an RTX 3090 or 3090 Ti)
   Console ............... Xbox Series X
   Output resolution ..... 2560 x 1440 or your screen's
   Upscaler .............. Quality (Balanced on an RTX 3090 or 3090 Ti)
@@ -113,15 +114,16 @@ xx60 card", an RX x600 counts too.
 
 WANT MORE FRAMES?  In this order
 --------------------------------
-  1. Graphics preset one step faster: CMAC > Balanced > Performance > Max FPS.
-  2. Upscaler one step lower (Quality > Balanced > Performance). Never Ultra Performance: it draws
-     blue faults on shorelines.
+  1. Graphics preset one step faster: Ultra > High > Medium > Low > Potato.
+  2. Upscaler one step lower (Quality > Balanced > Performance). Ultra Performance (Potato's) draws
+     blue faults on shorelines: keep it for a PC that runs nothing else.
   3. Ray tracing one step lower.
-  4. Frame generation, for more frames on screen: DLSS on RTX 40 and 50, FSR on every other card.
+  4. Frame generation, for more frames on screen: DLSS on RTX 40 and 50, Mudskipper's own (GDFG)
+     on every other card.
 
 WANT A BETTER PICTURE?
 ----------------------
-  - The CMAC preset, at Upscaler Quality.
+  - The High or Ultra preset (Ultra needs a strong card), or Custom at Upscaler Quality.
   - Raw Reflections (Beer RR), RTX cards: Settings, one click. It works through Ray
     Reconstruction, so it costs an RTX 20 or 30 more than it does an RTX 40 or 50.
   - Texture sharpness: Sharp.
