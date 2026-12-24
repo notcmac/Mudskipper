@@ -77,9 +77,15 @@ use crate::pipeline::{PipelineKey, Shader};
 
 /// Programs with siblings in a run (the hot list's length).
 pub(crate) const MOST_PROGRAMS: usize = 24;
-/// Siblings of one program (with the original, five versions): "Tune my PC"'s
-/// [`SESSION_EACH`] candidates beside the program's adopted or won variant (2026-12-24; was 3).
-pub(crate) const MOST_SIBLINGS: usize = 4;
+/// Siblings of one program (with the original, four versions). "Tune my PC" asks up to
+/// [`SESSION_EACH`] candidates of a program with none adopted or won, fewer beside those
+/// (2026-12-24: 4, for three candidates and a winner, made a slot 4 the duel refuses, so the
+/// scheduler stayed armed on it all run; back to 3, held to [`DUEL_SLOTS`]).
+pub(crate) const MOST_SIBLINGS: usize = 3;
+/// The sibling slots `cardzones::duel` judges: `refusal` and `confirm_start` take 1..=3 and
+/// events 879 / 880 carry the slot in two bits. A plan's slot past them is never duelled.
+const DUEL_SLOTS: usize = 3;
+const _: () = assert!(MOST_SIBLINGS == DUEL_SLOTS, "every sibling slot must be one the duel takes");
 /// Programs with candidates under test in one run of quiet tuning (`CMAC_TUNE=1`; the rest
 /// carry only their choice).
 pub(crate) const TUNING_PROGRAMS: usize = 4;
@@ -1740,7 +1746,7 @@ mod tests {
     fn the_plan_groups_by_program_caps_and_sorts() {
         let mut chosen = vec![(9, v(1)), (3, v(1)), (9, v(2)), (9, v(2)), (9, v(3)), (9, v(4)), (9, v(5)), (5, VariantId::ORIGINAL)];
         let plan = plan_of(&chosen);
-        assert_eq!(plan, vec![(3, vec![v(1)]), (9, vec![v(1), v(2), v(3), v(4)])], "deduplicated, four a program, the original never");
+        assert_eq!(plan, vec![(3, vec![v(1)]), (9, vec![v(1), v(2), v(3)])], "deduplicated, three a program, the original never");
         chosen = (1..=40).map(|p| (p, v(1))).collect();
         assert_eq!(plan_of(&chosen).len(), MOST_PROGRAMS);
     }
@@ -1761,7 +1767,8 @@ mod tests {
     /// each program's count.
     #[test]
     fn the_session_plan_fits_its_limits_and_says_them() {
-        const { assert!(SESSION_EACH < MOST_SIBLINGS, "a won variant keeps a place beside the candidates") };
+        const { assert!(SESSION_EACH <= MOST_SIBLINGS, "a won variant takes one of the candidates' places") };
+        const { assert!(MOST_SIBLINGS == DUEL_SLOTS && DUEL_SLOTS < 4, "slots 1..=3: the duel's range, events 879 / 880's two bits") };
         const { assert!(SESSION_PROGRAMS <= MOST_PROGRAMS && SESSION_SIBLINGS <= SESSION_PROGRAMS * SESSION_EACH) };
         const { assert!(SESSION_PROGRAMS * MOST_SIBLINGS <= MOST_PSOS as usize) };
         let line = plan_line([(0x34fb, 3), (0x39f0, 1)].into_iter(), super::super::Mode::Session);
