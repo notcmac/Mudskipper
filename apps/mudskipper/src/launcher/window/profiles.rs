@@ -285,7 +285,7 @@ const POTATO_KEYS: [(&str, &str); 9] = [
 /// preset sets (sun and local shadows, mirrors, tessellation, textures,
 /// volumetrics, water, decals, water lighting and simulation; cmac's
 /// `PRESET_KEYS`) are left to it, which knows their smallest sizes.
-const POTATO_LEVELS: [(&str, &str); 30] = [
+const POTATO_LEVELS: [(&str, &str); 32] = [
     ("lighting_quality", "low"),
     ("global_illumination_quality", "low"),
     ("reflection_quality", "low"),
@@ -316,6 +316,10 @@ const POTATO_LEVELS: [(&str, &str); 30] = [
     ("tree_tessellation_enabled", "off"),
     ("map_msaa", "off"),
     ("rt_dynamic_shadows", "off"),
+    // (Their lowest is their last: the least detail on cars, the most small things left out.
+    // The decorations' and the textures' own shifts are left at the game's, untried by any preset.)
+    ("vehicle_lod_bias", "1"),
+    ("small_cull_threshold", "4"),
 ];
 
 /// The places of [`PROFILES`]' upscaler modes the presets use.
@@ -1779,7 +1783,8 @@ mod tests {
         };
         for (key, value) in POTATO_LEVELS {
             let f = cmac::experimental::field(key).unwrap_or_else(|| panic!("{key}: no field"));
-            let least = if key == "lens_flares_screen_res_div_exponent" { f.values[f.values.len() - 1] } else { f.values[0] };
+            let last = ["lens_flares_screen_res_div_exponent", "vehicle_lod_bias", "small_cull_threshold"].contains(&key);
+            let least = if last { f.values[f.values.len() - 1] } else { f.values[0] };
             assert_eq!(value, least, "{key}");
             assert!(shipped(key), "{key}: no shipped preset sets it");
         }
