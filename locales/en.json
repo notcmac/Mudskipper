@@ -81,7 +81,7 @@
     "launcher.preset.low.about": "Xbox Series S mode",
     "launcher.preset.medium": "Medium",
     "launcher.preset.medium.about": "Xbox Series X mode",
-    "launcher.preset.note.text": "This preset sets every graphics setting to match its console. Pick Custom to change them; Custom starts from this preset's settings.",
+    "launcher.preset.note.text": "This preset sets every graphics setting to match its console. Ray tracing, the upscaler and frame generation can be changed here and the preset stays; pick Custom to change the rest. Custom starts from this preset's settings.",
     "launcher.preset.note.title": "{0}: {1}",
     "launcher.preset.potato": "Potato",
     "launcher.preset.potato.about": "Everything off or at its lowest, frame generation up to 4x",
