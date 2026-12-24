@@ -513,10 +513,12 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let filtering = changed_only || !terms.is_empty();
     let shown = |n: usize, e: &Entry| (!changed_only || differs[n]) && (terms.is_empty() || catalog::matches(&catalog::haystack(e, c), &terms));
 
-    // The left column's head: the tabs, the presets, the profile in use.
-    tabs(ui, [x, y, left_w], (!filtering).then_some(tab), shown_as);
-    let (more, bar_h) = profiles::bar(ui, c, [x, y + 48, left_w], enabled);
-    let tools_y = y + 48 + bar_h + 6;
+    // The left column's head: the preset picker, then the tabs (Advanced with them), then the
+    // profile in use (2026-12-24, the owner: "all of those tabs to be below the preset options").
+    let (more, bar_h) = profiles::bar(ui, c, [x, y, left_w], enabled);
+    let tabs_y = y + bar_h + 12;
+    tabs(ui, [x, tabs_y, left_w], (!filtering).then_some(tab), shown_as);
+    let tools_y = tabs_y + 48;
     profiles::tools(ui, c, [x, tools_y, left_w], enabled);
 
     // The settings.
