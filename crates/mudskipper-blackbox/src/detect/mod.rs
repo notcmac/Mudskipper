@@ -275,6 +275,17 @@ pub mod tuning;
 pub mod library;
 // The learning plan's A3/A4 (2026-12-23): the area map (899) and the loading ahead's verdicts (900-906).
 pub mod area_map;
+// Lane idle-host (2026-12-23): copy-queue waits' bad state and Present blocks (events 920, 921).
+pub mod copy_waits;
+// Lane idle-timing (2026-12-23): the title's host lists a frame, barrier-only runs, extra lists (event 905).
+pub mod host_lists;
+// Lane idle-barriers (2026-12-23): the CMAC engine's own barriers, every build (events 930-932);
+// lane idle2-rtbar (2026-12-23): ray-tracing joins and barrier runs, AMD cards (events 950-952).
+pub mod our_barriers;
+// Lane idle2-copy (2026-12-23): the copy boundary, its tail, latency, places, copies back, budgets (events 940-944).
+pub mod copy_boundary;
+// Lane idle2-pacing (2026-12-23): in-play scoping, Anti-Lag 2 update time, hitch frames' preparing (events 955, 956).
+pub mod pacing;
 
 use history::{History, Second};
 
@@ -798,6 +809,34 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 898, name: "library_learning", run: library::library_learning },
     // The learning plan's A3 (2026-12-23): the area map (event 899).
     Detector { id: 899, name: "area_map", run: area_map::area_map },
+    // Lane idle-host (2026-12-23): the graphics queue behind slow copy-queue waits (920); Present calls of 8 ms or
+    // more (921) with the mouse's state.
+    Detector { id: 920, name: "copy_wait_bad_state", run: copy_waits::copy_wait_bad_state },
+    Detector { id: 921, name: "present_blocks", run: copy_waits::present_blocks },
+    // Lane idle-timing (2026-12-23): host lists a frame in normal play, barrier-only runs, one boundary's cost (905).
+    Detector { id: 922, name: "host_lists", run: host_lists::host_lists },
+    // Lane idle-barriers (2026-12-23): our copy waits, read entries given COPY, ray-tracing call barriers (930-932).
+    Detector { id: 930, name: "our_barriers", run: our_barriers::our_barriers },
+    // Lane idle2-copy (2026-12-23): the boundary after the copies back by the wait (940), the copy queue's
+    // latency (941), where submissions go behind it and the poll (942), copies back (943), budgets (944).
+    Detector { id: 940, name: "copyback_tail", run: copy_boundary::copyback_tail },
+    Detector { id: 941, name: "copy_latency_late", run: copy_boundary::copy_latency_late },
+    Detector { id: 942, name: "copy_wait_sites", run: copy_boundary::copy_wait_sites },
+    Detector { id: 943, name: "copyback_bytes", run: copy_boundary::copyback_bytes },
+    Detector { id: 944, name: "budget_quiet", run: copy_boundary::budget_quiet },
+    // Lane idle2-lists (2026-12-23): carriers asked for but refused, or what they saved (945, 946); what the sent
+    // host lists hold (947).
+    Detector { id: 945, name: "carriers_refused", run: host_lists::carriers },
+    Detector { id: 947, name: "list_shapes", run: host_lists::list_shapes },
+    // Lane idle2-rtbar (2026-12-23): ray-tracing calls that could be joined, joins lost, calls mixing
+    // levels (950-951); barrier calls back to back and copies' runs (952). AMD cards alone.
+    Detector { id: 950, name: "rt_join", run: our_barriers::rt_join },
+    Detector { id: 952, name: "barrier_runs", run: our_barriers::barrier_runs },
+    // Lane idle2-pacing (2026-12-23): Anti-Lag 2's update time (955), hitch frames' preparing by stage (956), Present
+    // blocks outside play left out of present_blocks (957, events 921).
+    Detector { id: 955, name: "antilag_update", run: pacing::antilag_update },
+    Detector { id: 956, name: "prep_places", run: pacing::prep_places },
+    Detector { id: 957, name: "present_blocks_outside_play", run: pacing::present_blocks_outside_play },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).

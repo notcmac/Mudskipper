@@ -136,6 +136,10 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether `adapter` is an AMD card ([`Host::is_amd`]), read once at the
+    /// device's making: it was an adapter query and a string a call, on
+    /// paths that ask per submission (lane idle2-copy, 2026-12-23).
+    amd: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -796,6 +800,9 @@ pub(crate) mod sendprep;
 // (SyncBefore/SyncAfter NONE, Debug Layer ID 1417), inside the fence groups (2026-12-11, round 5
 // upstream sync).
 mod scopes;
+/// The copy boundary's counts and AMD switches (`CMAC_AMD_COPY_POLL`,
+/// `CMAC_AMD_COPYBACK_ORDER`, `CMAC_AMD_BUDGET_QUIET`; lane idle2-copy, 2026-12-23).
+pub(crate) mod copylane;
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -1419,6 +1426,9 @@ pub(crate) fn copy_line(frames: f64) {
     crate::record_stats::report(frames, &c[..2 * COPY_CLASSES]);
     prelude::line(frames);
     let skips = take_early_skips();
+    copy_waits_event(frames, waits, skips, crate::cardzones::take_copy_wait_us());
+    // (The copy boundary's counts: where, how soon, copies back; lane idle2-copy, 2026-12-23.)
+    copylane::window(frames);
     if c.iter().all(|&v| v == 0) && waits == [0, 0] && skips == [0, 0] {
         return;
     }
@@ -1451,6 +1461,51 @@ pub(crate) fn copy_line(frames: f64) {
         n(skips[0]),
         n(skips[1]),
     );
+}
+
+/// The black box's `copy_waits` event (920; lane idle-host, 2026-12-23) of
+/// [`copy_line`]'s window, always (the plan's M1: is the 1.75 ms copy-wait
+/// session a repeatable bad state): the host submissions put behind the copy
+/// queue ([`COPY_WAITS`]: placed, not reached) and the early feed's skips
+/// (busy, live), ×10 a frame; `card_us` the graphics queue's time behind those
+/// waits from the last `CMAC_CARD_TIMES` window
+/// (`crate::cardzones::take_copy_wait_us`). The detector
+/// `copy_wait_bad_state` reads it. Nothing when there is nothing to say.
+fn copy_waits_event(frames: f64, waits: [u64; 2], skips: [u64; 2], card_us: u64) {
+    if !mudskipper_blackbox::running() {
+        return;
+    }
+    let Some(p) = copy_waits_payload(frames, waits, skips, card_us) else { return };
+    let amd = host_if_initialized().is_some_and(Host::is_amd);
+    let aux = u16::from(crate::cardzones::times()) | u16::from(feed_early_live()) << 1 | u16::from(amd) << 2;
+    mudskipper_blackbox::event_with(mudskipper_blackbox::EventKind::CopyWaits, aux, mudskipper_blackbox::StrId::NONE, p);
+}
+
+/// [`copy_waits_event`]'s payload; `None` with nothing to say. Pure.
+fn copy_waits_payload(frames: f64, waits: [u64; 2], skips: [u64; 2], card_us: u64) -> Option<[u64; 4]> {
+    if frames <= 0.0 || (waits == [0, 0] && skips == [0, 0] && card_us == 0) {
+        return None;
+    }
+    let pack = mudskipper_blackbox::payload::pack_u32x2;
+    let x10 = |v: u64| (v as f64 * 10.0 / frames).round() as u64;
+    Some([pack(x10(waits[0]), x10(waits[1])), pack(x10(skips[0]), x10(skips[1])), card_us, frames.round() as u64])
+}
+
+#[cfg(test)]
+mod copy_waits_event_tests {
+    use super::copy_waits_payload;
+    use mudskipper_blackbox::payload::unpack_u32x2;
+
+    #[test]
+    fn counts_go_as_tenths_a_frame() {
+        // 300 frames: 2490 placed, 2490 not reached (8.3 a frame); 6 busy, 2175 live skips.
+        let p = copy_waits_payload(300.0, [2490, 2490], [6, 2175], 7).unwrap();
+        assert_eq!(unpack_u32x2(p[0]), [83, 83]);
+        assert_eq!(unpack_u32x2(p[1]), [0, 73]);
+        assert_eq!((p[2], p[3]), (7, 300));
+        assert_eq!(copy_waits_payload(300.0, [0, 0], [0, 0], 0), None);
+        assert_eq!(copy_waits_payload(0.0, [5, 5], [0, 0], 0), None);
+    }
 }
 
 /// A retired object, dropped on whatever thread finishes the submission.
@@ -4004,6 +4059,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     crate::thinhitch::present(interval);
     let thresh = hitch_threshold_us();
     let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    // (Taken at every present, said in a hitch line; lane idle2-copy's hook for lane 4, 2026-12-23.)
+    let places = copylane::hitch_places();
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
     // (The frame's waits for the black box's wait columns, 2026-12-22.)
     crate::blackbox::note_waits(&h_us);
@@ -4070,6 +4127,9 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
         ds_polled_ms = ds.map(|s| ms(s.polled_us())),
         ds_work_ms = ds.map(|s| ms(s.work_us)),
         ds_detile_ms = ds.map(|s| ms(s.detile_us)),
+        // (Lane 4's sub-timers: the frame's two heaviest places of a submission, AMD cards only;
+        // the hook is lane idle2-copy's, 2026-12-23.)
+        prep_places = places.map(copylane::hitch_places_said).as_deref(),
         "hitch: frame interval exceeded threshold (CMAC_HITCH_MS; the times overlap across threads)"
     );
 }
@@ -5673,6 +5733,7 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             pix_queue_events: [Mutex::default(), Mutex::default()],
+            amd: adapter_is_amd(adapter.as_ref()),
             adapter,
         })
     }
@@ -8465,6 +8526,14 @@ struct Deferred {
     /// Whether the indirect-work budget is zeroed for this recording (a
     /// step on the CPU, or in the list for the card's copy).
     budget_zeroed: bool,
+    /// `CMAC_AMD_BUDGET_QUIET` left the card's copy of the budget in
+    /// unordered access at a recording's close in the native list as it is
+    /// open now ([`HostList::card_budget_out`]): a recording that goes on in
+    /// the list (`CMAC_CARRIERS`) zeroes it from there, not from common
+    /// ([`HostList::zero_card_budget`]). False again when the list is opened
+    /// ([`HostList::open`]): its last submission finished, and the buffer
+    /// went back to common at the end of its `ExecuteCommandLists` call.
+    budget_unordered: bool,
     /// The bytes of the indirect scratch buffer the clamps of this
     /// recording wrote, from its start ([`HostList::indirect_slot`]).
     indirect_used: u64,
@@ -8561,6 +8630,7 @@ impl Deferred {
             readbacks,
             readback_backs,
             budget_zeroed,
+            budget_unordered,
             indirect_used,
             open_uses,
             at_close,
@@ -8591,6 +8661,7 @@ impl Deferred {
         readbacks.reuse();
         readback_backs.reuse();
         *budget_zeroed = false;
+        *budget_unordered = false;
         *indirect_used = 0;
         open_uses.reuse();
         at_close.reuse();
@@ -11456,6 +11527,10 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     let us = waiting.elapsed().as_micros() as u64;
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
+    // (The card is the limit: `CMAC_AMD_COPY_POLL`'s guard; lane idle2-copy, 2026-12-23.)
+    if why == WHY_MOST {
+        copylane::most_settled();
+    }
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
     note_hitch_us(HITCH_GPU_WAIT, us);
@@ -12324,6 +12399,45 @@ impl Host {
         out
     }
 
+    /// An empty list of ours, closed, for `CMAC_DEBUG_EXTRA_LISTS`
+    /// (`crate::rec::extra_lists`): one of the small lists, kept until
+    /// submission `number` has finished. `None` where none could be had.
+    /// With `CMAC_DEBUG_EXTRA_LISTS_COPY` it holds one 4-byte copy
+    /// (`crate::rec::extra_command`; idle-2 lane LISTS, 2026-12-23).
+    fn empty_list(&self, number: u64) -> Option<ID3D12CommandList> {
+        let (lease, list) = self.small_list()?;
+        crate::rec::extra_command(self, &list);
+        // SAFETY: an open list of ours, with nothing recorded but the copy above.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out = if closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        out
+    }
+
+    /// With `CMAC_CARD_TIMES`, behind submission `number`'s title lists on
+    /// their queue: the read-backs of the timestamps of `stamped`, the title
+    /// lists it sends, that their closes left to it
+    /// (`crate::cardzones::resolve_all`; 2026-12-23, idle-gap plan M2). One
+    /// of the small lists, kept until the submission has finished, timed as
+    /// the layer's own work. `None` where no list could be had or nothing
+    /// was to be read; those lists' times are then not read.
+    fn read_backs_list(&self, number: u64, stamped: &[&HostList]) -> Option<ID3D12CommandList> {
+        let (lease, list) = self.small_list()?;
+        crate::cardzones::layer(&list, false, crate::cardzones::READ_BACKS_NAME);
+        let read = crate::cardzones::resolve_all(&list, stamped.iter().copied());
+        // (A list not sent is not closed for the card's times: they are
+        // not read.)
+        if read > 0 {
+            crate::cardzones::layer_close(&list);
+        }
+        // SAFETY: an open list of ours; closed also where nothing was
+        // recorded, as a list kept is.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out = if read > 0 && closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        out
+    }
+
     /// Ahead of submission `number`'s lists, and of the card's other copies
     /// ([`Host::card_before`]): the bytes of taken buffers of the
     /// write-combined heap and of buffer objects waiting to go up to their
@@ -12746,6 +12860,7 @@ impl Host {
                     fail(format_args!("copies could not be sent on the copy queue ({e})"));
                 }
                 keep_copy(number, (lease, list));
+                copylane::sent(&local);
                 for (idx, val) in local.into_iter().enumerate() {
                     if val != 0 {
                         COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
@@ -12778,6 +12893,7 @@ impl Host {
                 fail(format_args!("copies could not be sent on the copy queue ({e})"));
             }
             keep_copy(number, (lease, list));
+            copylane::sent(&local);
             for (idx, val) in local.into_iter().enumerate() {
                 if val != 0 {
                     COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
@@ -12842,6 +12958,7 @@ impl Host {
             fail(format_args!("copies could not be sent on the copy queue ({e})"));
         }
         keep_copy(number, (lease, list));
+        copylane::sent(&batch.counts);
         for (counter, count) in COPY_COUNTS.iter().zip(std::mem::take(&mut batch.counts)) {
             if count != 0 {
                 counter.fetch_add(count, Ordering::Relaxed);
@@ -12865,6 +12982,7 @@ impl Host {
             }
             self.copy_sent.store(value, Ordering::Release);
             COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
+            copylane::signalled(value);
         }
     }
 
@@ -12878,6 +12996,11 @@ impl Host {
     /// under the lock of [`Host::copy_waited`], so that whatever any thread
     /// sends to the queue after it returns is behind the copies.
     fn behind_copies(&self, queue: usize) {
+        self.behind_copies_at(queue, copylane::Site::Other);
+    }
+
+    /// [`Host::behind_copies`] at `site`, for the counts by place (`copylane`).
+    fn behind_copies_at(&self, queue: usize, site: copylane::Site) {
         self.signal_copies();
         let value = self.copy_sent.load(Ordering::Acquire);
         let mut waited = self.copy_waited.lock().unwrap_or_else(|e| e.into_inner());
@@ -12888,8 +13011,12 @@ impl Host {
         COPY_WAITS[0].fetch_add(1, Ordering::Relaxed);
         // SAFETY: a plain query.
         if unsafe { self.copy_fence.GetCompletedValue() } >= value {
+            copylane::placed(site, false);
+            copylane::behind(value, false);
             return;
         }
+        copylane::placed(site, true);
+        copylane::behind(value, true);
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
         if let Err(e) = self.with_queue(queue, |q| unsafe { q.Wait(&self.copy_fence, value) }) {
@@ -13929,7 +14056,7 @@ impl Host {
         // object's): the graphics queue, which runs them, goes behind
         // those first, as the submission's lists do.
         if !copies.is_empty() {
-            self.behind_copies(crate::queues::GRAPHICS);
+            self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::CardBefore);
         }
         // Held for the submission's own call, or sent now (`ahead`). A copy
         // that has no card side may lie in memory that keeps one state for
@@ -15222,12 +15349,15 @@ impl Host {
         if !crate::perf_flags::submit_scopes() {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
+            crate::cardzones::calling(lists);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
             return;
         }
         scopes.execute(lists, base, |call| {
             // SAFETY: closed lists and our queue.
             crate::blackbox::shape::called(queue);
+            // (With `CMAC_CARD_TIMES`, the list that begins a call; lane idle2-copy, 2026-12-23.)
+            crate::cardzones::calling(call);
             self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
         });
     }
@@ -15452,7 +15582,7 @@ impl Host {
     pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
         Self::send_tile_mappings(
             unmaps,
-            || self.behind_copies(crate::queues::GRAPHICS),
+            || self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::TilesSend),
             || self.graphics_send(crate::queues::SEND_TILES, |_| false),
             || self.sends_made.store(true, Ordering::Relaxed),
             || {
@@ -15488,7 +15618,7 @@ impl Host {
     /// larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5, by
     /// larp-amd-fix (2026-12-10; `CMAC_TILES_AFTER_COPIES`).
     pub(crate) fn tiles_behind_copies(&self) {
-        self.behind_copies(crate::queues::GRAPHICS);
+        self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Tiles);
     }
 
     /// A send mapped chunks of the pieces' buffers on the graphics queue
@@ -15798,15 +15928,28 @@ impl Host {
     pub(crate) fn present_swap_chain(&self, swap_chain: &IDXGISwapChain3, tearing: Option<bool>) -> windows::core::HRESULT {
         // Interval 0 with the tearing flag, or `CMAC_VSYNC`'s interval 1
         // ([`present_params`]; from vodka 9ce1d88, ported 2026-12-10).
-        self.present_with(swap_chain, present_params(tearing))
+        // (Frame generation's present, `crate::dlssfg`: the only caller.)
+        self.present_locked(swap_chain, present_params(tearing), PRESENT_FRAME_GEN)
     }
 
     /// [`Host::present_swap_chain`] with the sync interval and flags given.
-    fn present_with(&self, swap_chain: &IDXGISwapChain3, (sync_interval, flags): (u32, DXGI_PRESENT)) -> windows::core::HRESULT {
-        with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
+    fn present_with(&self, swap_chain: &IDXGISwapChain3, params: (u32, DXGI_PRESENT)) -> windows::core::HRESULT {
+        self.present_locked(swap_chain, params, 0)
+    }
+
+    /// [`Host::present_with`]: the call under the graphics queue's lock, a
+    /// [`present_block`] noted when it took [`PRESENT_BLOCK`] or more (`aux`
+    /// its other bits).
+    fn present_locked(&self, swap_chain: &IDXGISwapChain3, (sync_interval, flags): (u32, DXGI_PRESENT), aux: u16) -> windows::core::HRESULT {
+        let asked = std::time::Instant::now();
+        let mut locked = asked;
+        let hr = with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
+            locked = std::time::Instant::now();
             // SAFETY: valid swap chain created on `self.queues[GRAPHICS]`.
             unsafe { swap_chain.Present(sync_interval, flags) }
-        })
+        });
+        present_block(self, swap_chain, asked.elapsed(), locked - asked, (sync_interval, flags), PRESENT_LOCKED | aux);
+        hr
     }
 
     /// [`Host::present_swap_chain`] for a swap chain made on a queue of its
@@ -15817,8 +15960,12 @@ impl Host {
     /// GPL-3.0-or-later; 2026-12-22.)
     pub(crate) fn present_on_its_queue(&self, swap_chain: &IDXGISwapChain3, tearing: Option<bool>) -> windows::core::HRESULT {
         let (sync_interval, flags) = present_params(tearing);
+        let asked = std::time::Instant::now();
         // SAFETY: a valid swap chain, made on the present queue whose turn the caller holds.
-        unsafe { swap_chain.Present(sync_interval, flags) }
+        let hr = unsafe { swap_chain.Present(sync_interval, flags) };
+        let aux = PRESENT_OWN_QUEUE | PRESENT_FRAME_GEN;
+        present_block(self, swap_chain, asked.elapsed(), std::time::Duration::ZERO, (sync_interval, flags), aux);
+        hr
     }
 
     /// The graphics queue waits for `value` of `fence` before it runs what
@@ -15933,7 +16080,8 @@ impl Host {
             // submission, which may be this one: their list, its allocator
             // and their upload memory are used again once it has finished,
             // so it must not finish before the copy queue has run them.
-            self.behind_copies(crate::queues::GRAPHICS);
+            self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Present);
+            crate::cardzones::origin(crate::cardzones::ORIGIN_PRESENT);
             self.send_lists(&mut submitted, crate::queues::GRAPHICS, &[list.list.cast().ok()], &scopes::Scopes::default(), 0)
         });
         let fence = match fence {
@@ -16320,6 +16468,12 @@ impl Host {
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         // 2026-12-15: live costs use only the first and final timestamps.
         let every_run = sendprep::time_every_run(overlap);
+        // (2026-12-23, idle-gap plan M2: title lists sent with barriers alone, next to each other,
+        // `crate::rec::Thin`; with `CMAC_CARD_TIMES` the title lists whose timestamps this
+        // submission reads back, `crate::cardzones::resolve_once`.)
+        let mut thin = crate::rec::Thin::default();
+        let resolving = late && crate::cardzones::resolve_once();
+        let mut stamped: Vec<&HostList> = Vec::new();
         for (i, list) in runs.iter().enumerate() {
             #[cfg(feature = "diagnostics")]
             if timed {
@@ -16403,14 +16557,20 @@ impl Host {
                 // runs, so its names cannot end an execution scope.
                 {
                     let named = list.record.named();
-                    scopes.title(first, named.iter().map(|(&key, n)| (key, n.none)));
+                    // (A call ends before the list: no run of barrier-only lists crosses it.)
+                    if scopes.title(first, named.iter().map(|(&key, n)| (key, n.none))) {
+                        thin.end();
+                    }
                 }
                 list.layouts_submitted();
                 // Unless nothing but state was recorded into it
                 // (`CMAC_SKIP_EMPTY_LISTS`, `crate::rec`).
-                if crate::rec::goes(&list.list) {
+                if crate::rec::goes(&list.list, &mut thin, lists.len()) {
                     lists.push(list.list.raw().cast().ok());
                     list.take_after_signal(&mut signalled_work);
+                    if resolving {
+                        stamped.push(list);
+                    }
                 }
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
@@ -16423,6 +16583,8 @@ impl Host {
             if late && list.ends_at_write() {
                 ends.push(lists.len());
                 scopes.end();
+                // (Nor across a fence group's end: `crate::rec::Thin`.)
+                thin.end();
             }
         }
         // Copies of the textures the title reads by raw address
@@ -16434,6 +16596,28 @@ impl Host {
         if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
             scopes.copyback(&mut lists, Some(behind.list), &behind.sources);
         }
+        thin.finish();
+        // `CMAC_DEBUG_EXTRA_LISTS=N` (a measurement, `crate::rec::extra_lists`): N empty lists
+        // behind the title lists of the first title submission of a frame on the graphics queue.
+        if late && !own && queue == crate::queues::GRAPHICS {
+            let mut sent = 0;
+            for _ in 0..crate::rec::extra_lists() {
+                if let Some(empty) = self.empty_list(this_submission) {
+                    lists.push(Some(empty));
+                    sent += 1;
+                }
+            }
+            crate::rec::extra_sent(sent);
+        }
+        // With `CMAC_CARD_TIMES`: the read-backs of the title lists' timestamps, once for the
+        // submission and behind its lists (`crate::cardzones::resolve_all`; 2026-12-23).
+        if resolving
+            && crate::cardzones::unresolved(stamped.iter().copied())
+            && let Some(read_backs) = self.read_backs_list(this_submission, &stamped)
+        {
+            lists.push(Some(read_backs));
+        }
+        drop(stamped);
         timing16.enter(4);
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
@@ -16657,6 +16841,9 @@ impl Host {
                 }
                 owed
             };
+            // (`CMAC_AMD_COPY_POLL`, AMD only: a bounded poll of the copy fence before the queue is
+            // put behind it, outside the queue-order lock below; lane idle2-copy, 2026-12-23.)
+            self.copies_settle_briefly(queue);
             let signalled = crate::submitzones::host(|| {
                 // The compute queue's lists and the relay's fetch go to the
                 // queues one at a time ([`Host::behind_fetch`]).
@@ -16677,7 +16864,8 @@ impl Host {
                 // Behind every copy the copy queue was sent so far, whichever
                 // thread queued it: the lists may read what any of them
                 // copies.
-                self.behind_copies(queue);
+                self.behind_copies_at(queue, copylane::Site::Submit);
+                crate::cardzones::origin(crate::cardzones::ORIGIN_TITLE);
                 self.send_groups(&mut submitted, queue, &lists, &ends, &scopes)
             });
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -16791,7 +16979,10 @@ impl Host {
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
         // Behind every copy the copy queue was sent so far, as above.
-        self.behind_copies(crate::queues::GRAPHICS);
+        // (`CMAC_AMD_COPY_POLL`, AMD only: a bounded poll first; lane idle2-copy, 2026-12-23.)
+        self.copies_settle_briefly(crate::queues::GRAPHICS);
+        self.behind_copies_at(crate::queues::GRAPHICS, copylane::Site::Sync);
+        crate::cardzones::origin(crate::cardzones::ORIGIN_SYNC);
         let mut base = 0;
         for (i, group) in groups.iter().enumerate() {
             let _zone = cmac_tracy::zone!("synchronous submission: run and wait");
@@ -17449,6 +17640,9 @@ impl HostList {
     /// it held before.
     pub(crate) fn open(&self) {
         self.close_left_open();
+        // (`CMAC_AMD_BUDGET_QUIET`: the budget is in the common state again, whether or not
+        // `clear` ran; lane idle2-copy review, 2026-12-23.)
+        self.deferred().budget_unordered = false;
         if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -18607,7 +18801,7 @@ impl HostList {
         // SAFETY: as above; the caller records commands on live objects.
         let recorded = unsafe {
             self.open_side(LEASE_BEHIND, list).and_then(|()| {
-                crate::cardzones::layer(list, false, "layer: copies back behind the lists");
+                crate::cardzones::layer(list, false, crate::cardzones::COPYBACK_NAME);
                 record(list);
                 crate::cardzones::layer_close(list);
                 list.Close()
@@ -18827,9 +19021,12 @@ impl HostList {
                     words.add(k).write_volatile(0);
                 }
             })));
+            // (Left in unordered access by a recording before this one in the native list:
+            // `CMAC_AMD_BUDGET_QUIET` under `CMAC_CARRIERS`.)
+            let unordered = std::mem::take(&mut deferred.budget_unordered);
             drop(deferred);
             if let Some(card) = card {
-                self.zero_card_budget(card);
+                self.zero_card_budget(card, unordered);
             }
         }
         // SAFETY: a live buffer.
@@ -18854,7 +19051,10 @@ impl HostList {
     /// Records, before the list's first clamp, the zeroing of the card's
     /// copy of the budget: common, written as a copy, then left for
     /// unordered access until the list closes ([`HostList::card_budget_out`]).
-    fn zero_card_budget(&self, card: &ID3D12Resource) {
+    /// `unordered`: a recording before this one in the native list left it in
+    /// unordered access (`CMAC_AMD_BUDGET_QUIET`), so it is taken from there,
+    /// behind that recording's clamps, instead of from common.
+    fn zero_card_budget(&self, card: &ID3D12Resource, unordered: bool) {
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
         let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
@@ -18865,13 +19065,11 @@ impl HostList {
         // (2026-12-12, round 8).
         // SAFETY: an open list7 (inherits ID3D12GraphicsCommandList2); the
         // buffer is the list's own and in the common state at the start of
-        // every recording.
+        // every recording, or in unordered access where a recording before
+        // this one in the native list left it there (`unordered`).
+        let before = copylane::budget_before_zeroing(unordered);
         unsafe {
-            self.list.ResourceBarrier(&[transition(
-                card,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            )]);
+            self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
             self.list.list7().WriteBufferImmediate(zeros.len() as u32, zeros.as_ptr(), None);
             self.list.ResourceBarrier(&[transition(
                 card,
@@ -18893,6 +19091,17 @@ impl HostList {
         else {
             return;
         };
+        // `CMAC_AMD_BUDGET_QUIET` (AMD only, idle-2 plan B-M3; lane idle2-copy, 2026-12-23): the
+        // notes copied back feed only debug lines and the diagnostics check, so with neither the
+        // copy and both transitions are left out. The buffer stays in unordered access; a buffer
+        // is back in the common state when its `ExecuteCommandLists` call ends, as the next
+        // recording's zeroing takes it; a recording that goes on in the same native list
+        // (`CMAC_CARRIERS`) takes it from unordered access (`Deferred::budget_unordered`; the
+        // first recording of a carried list cannot know at its close that one will follow).
+        if copylane::budget_quiet() {
+            self.deferred().budget_unordered = true;
+            return;
+        }
         // SAFETY: an open list; both buffers are the list's own. The
         // mapped one is promoted from common to the copy destination.
         unsafe {
@@ -20708,6 +20917,104 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// A Present call this long or longer is a [`present_block`] (the plan's M3:
+/// the drives' lumped presents blocked 15-40 ms).
+const PRESENT_BLOCK: std::time::Duration = std::time::Duration::from_millis(8);
+/// [`present_block`]'s `aux` bits (the black box's `present_block`, 921;
+/// `mudskipper_blackbox::detect::copy_waits`): made under the graphics
+/// queue's lock; on a present queue of its own; frame generation's present;
+/// an AMD card.
+const PRESENT_LOCKED: u16 = 1;
+const PRESENT_OWN_QUEUE: u16 = 2;
+const PRESENT_FRAME_GEN: u16 = 4;
+const PRESENT_AMD: u16 = 8;
+
+/// A Present call of `swap_chain` took `took` (of it `lock` waiting for the
+/// graphics queue's lock): from [`PRESENT_BLOCK`] on, the black box's
+/// `present_block` event (921) with the swap chain's back buffers and the
+/// sync interval and flags, and a log line (lane idle-host, 2026-12-23).
+/// Below it nothing but the comparison. The detector `present_blocks` adds
+/// the mouse's state (the last `mouse_yield`).
+fn present_block(
+    host: &Host,
+    swap_chain: &IDXGISwapChain3,
+    took: std::time::Duration,
+    lock: std::time::Duration,
+    (sync_interval, flags): (u32, DXGI_PRESENT),
+    aux: u16,
+) {
+    if took < PRESENT_BLOCK {
+        return;
+    }
+    // SAFETY: a live swap chain; a plain query, once a block.
+    let buffers = unsafe { swap_chain.GetDesc1() }.map_or(0, |d| d.BufferCount);
+    // (The card never changes under a run: read once, not an adapter query a block.)
+    static AMD: OnceLock<bool> = OnceLock::new();
+    let aux = aux | if *AMD.get_or_init(|| host.is_amd()) { PRESENT_AMD } else { 0 };
+    // The log line at most once a second, with the blocks since the last one: a card-bound run (or
+    // VSync) can block every Present, and a line a frame would cost the present thread (review of
+    // lane idle-host, 2026-12-23). The black box gets every block.
+    use std::sync::atomic::AtomicU64;
+    static SAID_AT: AtomicU64 = AtomicU64::new(0);
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    static LONGEST_US: AtomicU64 = AtomicU64::new(0);
+    let took_us = took.as_micros() as u64;
+    SINCE.fetch_add(1, Ordering::Relaxed);
+    LONGEST_US.fetch_max(took_us, Ordering::Relaxed);
+    let now = now_ms().max(1);
+    let said = SAID_AT.load(Ordering::Relaxed);
+    if present_block_say_now(said, now) && SAID_AT.compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        let (blocks, longest_us) = (SINCE.swap(0, Ordering::Relaxed), LONGEST_US.swap(0, Ordering::Relaxed));
+        tracing::info!(
+            took_ms = took.as_secs_f64() * 1e3,
+            lock_ms = lock.as_secs_f64() * 1e3,
+            buffers,
+            sync_interval,
+            aux,
+            blocks,
+            "swap chain: a Present call blocked {:.1} ms ({:.1} of it for the graphics queue's lock), {buffers} \
+             buffers; {blocks} blocks of {} ms or more since the last line, the longest {:.1} ms",
+            took.as_secs_f64() * 1e3,
+            lock.as_secs_f64() * 1e3,
+            PRESENT_BLOCK.as_millis(),
+            longest_us as f64 / 1e3,
+        );
+    }
+    if mudskipper_blackbox::running() {
+        mudskipper_blackbox::event_with(
+            mudskipper_blackbox::EventKind::PresentBlock,
+            aux,
+            mudskipper_blackbox::StrId::NONE,
+            [
+                took_us,
+                lock.as_micros() as u64,
+                u64::from(buffers),
+                mudskipper_blackbox::payload::pack_u32x2(u64::from(sync_interval), u64::from(flags.0)),
+            ],
+        );
+    }
+}
+
+/// Whether [`present_block`]'s log line is due at `now` (ms, [`now_ms`]) when
+/// the last went out at `said` (0: none yet): the first block, then at most
+/// once a second. Pure.
+fn present_block_say_now(said: u64, now: u64) -> bool {
+    said == 0 || now.saturating_sub(said) >= 1000
+}
+
+#[cfg(test)]
+mod present_block_tests {
+    use super::present_block_say_now;
+
+    #[test]
+    fn the_log_line_goes_out_first_then_once_a_second() {
+        assert!(present_block_say_now(0, 5));
+        assert!(!present_block_say_now(5, 900));
+        assert!(!present_block_say_now(5, 1004));
+        assert!(present_block_say_now(5, 1005));
+    }
+}
+
 /// Three also without frame generation since 2026-12-22, as vodka v0.9.0 (its
 /// f189c66): with two, a present waits for the screen to let one go.
 /// `CMAC_SWAP_BUFFERS=2` is as before.
@@ -21689,6 +21996,8 @@ impl Meter {
             crate::mips::line(frames);
             crate::rec::line(frames);
             crate::barriers::held::line(frames);
+            // (Lane idle-barriers: the layer's own barriers, every build, a window of 5 s.)
+            crate::barriers::tally::line(frames);
             crate::cardsend::line(frames);
             crate::slotfree::line(frames);
             crate::indirect::hoist::line(frames);
@@ -25454,8 +25763,11 @@ impl Host {
                     (Some(own), Some(buffer)) => {
                         let turn = own.present();
                         if self.with_queue(crate::queues::GRAPHICS, |graphics| turn.copy_to_back(&self.device, graphics, buffer, &back)) {
+                            let asked = std::time::Instant::now();
                             // SAFETY: our swap chain, made on the present queue, whose turn is held.
                             let hr = reflex.display(|| p.swap_chain.Present(sync_interval, flags));
+                            let took = asked.elapsed();
+                            present_block(self, &p.swap_chain, took, std::time::Duration::ZERO, (sync_interval, flags), PRESENT_OWN_QUEUE);
                             turn.presented();
                             presented(hr)
                         } else {
@@ -26401,15 +26713,10 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
-    /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]).
+    /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]), as read
+    /// once at the device's making ([`adapter_is_amd`]).
     pub(crate) fn is_amd(&self) -> bool {
-        self.adapter
-            .as_ref()
-            .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .is_some_and(|d| {
-                let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
-                amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
-            })
+        self.amd
     }
 
     /// The generation of the host's AMD card by its PCI device id (`crate::amdgen`): `None`
@@ -29340,6 +29647,15 @@ mod compare_own_call_tests {
         assert_eq!(call_groups(&lists, Some(0)), vec![&lists[..]]);
         assert_eq!(call_groups(&lists, Some(3)), vec![&lists[..]]);
     }
+}
+
+/// Whether `adapter` is an AMD GPU ([`amd_adapter`]); `false` without one.
+fn adapter_is_amd(adapter: Option<&IDXGIAdapter3>) -> bool {
+    // SAFETY: a plain query of a live adapter.
+    adapter.and_then(|a| unsafe { a.GetDesc1() }.ok()).is_some_and(|d| {
+        let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+        amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
+    })
 }
 
 /// Whether an adapter with this vendor id and description is AMD's

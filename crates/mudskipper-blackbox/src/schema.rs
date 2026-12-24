@@ -4443,6 +4443,150 @@ event_kinds! {
     /// budget, the last runs' hit rates, this run's number
     /// ([`crate::payload::learning::PrefetchState`]).
     PrefetchState = 906, "prefetch_state", ["why", "budget_mib", "runs", "run"];
+    /// Lane idle-host (the GPU crate's `host::copy_line`, 2026-12-23), each
+    /// frame line (about 5 s), always: how host submissions stood against the
+    /// copy queue. `waits` `pack_u32x2(placed ×10 a frame, not reached ×10 a
+    /// frame)`: submissions put behind copies they were not behind yet, and of
+    /// them those whose copies the copy queue had not finished (a wait went on
+    /// the queue); `skips` `pack_u32x2(busy ×10, live ×10)` a frame: the fed
+    /// heap's early sends left out (the submission lock taken; earlier
+    /// submissions still on the card); `card_us` `pack_u32x2(µs a frame, of it
+    /// µs behind the present)` the graphics queue stood sent and not begun
+    /// behind a wait for the copy queue, from the last `CMAC_CARD_TIMES`
+    /// window (0 0 without it); `frames` the window's frames. `aux` bit 0
+    /// `CMAC_CARD_TIMES` on, bit 1 `CMAC_FEED_EARLY_LIVE` on, bit 2 an AMD card.
+    CopyWaits = 920, "copy_waits", ["waits", "skips", "card_us", "frames"];
+    /// Lane idle-host (the GPU crate's `host::present_block`, 2026-12-23): a
+    /// swap chain Present call that took 8 ms or more. `present_us` the whole
+    /// call, `lock_us` of it the wait for the graphics queue's lock before the
+    /// call, `buffers` the swap chain's back buffers, `sync` `pack_u32x2(sync
+    /// interval, present flags)`. `aux` bit 0 made under the graphics queue's
+    /// lock, bit 1 on a present queue of its own, bit 2 frame generation's
+    /// present (`crate::dlssfg`), bit 3 an AMD card. The mouse's state is the
+    /// last `mouse_yield` (665) before it.
+    PresentBlock = 921, "present_block", ["present_us", "lock_us", "buffers", "sync"];
+    /// Lane idle-timing (the GPU crate's `rec::line`, 2026-12-23, idle-gap
+    /// plan M2), every run, each window of about 5 s: the title's host lists
+    /// a frame. `submitted_x10` those submissions had ×10; `left_x10` those
+    /// left out with nothing but state recorded ×10 (low half) and the empty
+    /// lists `CMAC_DEBUG_EXTRA_LISTS` added ×10 (high half); `barriers_x10`
+    /// those sent with barriers alone ×10; `runs` the runs of 2 or more of
+    /// those next to each other among a submission's title lists ×10 (low
+    /// half) and the longest run (high half). `aux` the window's frames
+    /// ([`AUX_FRAMES`]), with [`AUX_SWITCH`] where the extra lists were on.
+    HostLists = 922, "host_lists", ["submitted_x10", "left_x10", "barriers_x10", "runs"];
+    /// Lane idle-barriers (the CMAC engine's `barriers::tally`, 2026-12-23), each window (about
+    /// 5 s), every build: the layer's own waits around its copies on the card, a frame ×10, two to
+    /// a word (high 32 bits, low 32 bits): recorded naming every stage on a side (full) and
+    /// narrower; recorded as buffer barriers (`CMAC_SCOPED_BARRIERS`) and pairs made one
+    /// (`CMAC_COPY_BATCH_BARRIERS`); asked for at copies of buffers (and elsewhere) and into
+    /// textures; at copies of textures into buffers and into readback blocks.
+    CopyWaitsOurs = 930, "copy_waits_ours", ["full_narrow_x10", "scoped_paired_x10", "buffers_into_textures_x10", "textures_blocks_x10"];
+    /// Lane idle-barriers, each window: the title's texture barrier entries passed ×10 a frame,
+    /// those given COPY on the host ×10, of them those whose sync named graphics stages alone ×10,
+    /// the window's frames.
+    ReadWidenedOurs = 931, "read_widened_ours", ["entries_x10", "widened_x10", "graphics_only_x10", "frames"];
+    /// Lane idle-barriers, each window: the ray-tracing structure build calls and their builds ×10
+    /// a frame (high, low 32 bits); their barrier calls and the global unordered access barriers
+    /// among them ×10 (high, low); the trailing barriers `CMAC_RT_BARRIER_FOLD` left out ×10; the
+    /// window's frames.
+    RtBuildBarriers = 932, "rt_build_barriers", ["calls_builds_x10", "barriers_globals_x10", "folded_x10", "frames"];
+    /// Lane idle2-copy (the CMAC engine's `cardzones::report`, 2026-12-23, idle-2 plan 2c), each
+    /// `CMAC_CARD_TIMES` window: the graphics queue's time between lists in eight parts, each as
+    /// µs a frame and stretches ×10 a frame, two parts to a word (`pack_u16x4(µs, ×10, µs, ×10)`):
+    /// `copyback_wait` after the copies back at a submission behind a wait for the copy queue,
+    /// and at one with no wait; `copyback_inside` after the copies back inside their submission,
+    /// and after the read-backs of the timestamps at a submission; `other` after any other list
+    /// at a submission, and after the present's copy; `calls` inside a submission at a call after
+    /// its first, and inside one call. `aux` the window's frames.
+    CopyBoundary = 940, "copy_boundary", ["copyback_wait", "copyback_inside", "other", "calls"];
+    /// Lane idle2-copy (the CMAC engine's `host::copylane`, idle-2 plan M0), each window with
+    /// `CMAC_CARD_TIMES` or `CMAC_COPY_LATENCY`: when the copy queue finished what a host
+    /// submission was put behind, timed from the wait placed on the graphics queue, ×10 a frame
+    /// `pack_u16x4(<100 µs, <250, <500, <1000)`; `late` `pack_u16x4(1 ms or more, reached when the
+    /// wait would have been placed (no wait), not seen in 1 s, 0)` ×10 a frame; `lead`
+    /// `pack_u32x2(mean µs from the copy fence's signal to the wait, p90 µs from the signal to
+    /// done)`; `sends` `pack_u32x2(mean KB a fence signal, largest KB)`. `aux` the window's frames.
+    CopyLatency = 941, "copy_latency", ["after_wait_x10", "late_x10", "lead", "sends"];
+    /// Lane idle2-copy (`host::copylane`), each window, every build: the host submissions put
+    /// behind the copy queue ×10 a frame by where (`placed` `pack_u16x4(the title's submission, the
+    /// card copies' compare, tile mappings, tile unmaps)`, `placed2` `pack_u16x4(the present's
+    /// copy, a submission waited for at once, CMAC_AMD_COPY_POLL hits, misses)`), and of them
+    /// those the copy queue had not reached (a wait on the queue): `waited` as `placed`, `waited2`
+    /// `pack_u16x4(the present's, waited for at once, polls skipped by a guard, µs spun a frame)`.
+    /// `aux` the window's frames.
+    CopyWaitSites = 942, "copy_wait_sites", ["placed", "placed2", "waited", "waited2"];
+    /// Lane idle2-copy (`copyback`, idle-2 plan K1), each window, every build: the copies back
+    /// behind submissions a frame: `lists` `pack_u32x2(lists ×10, texture copies ×10)`,
+    /// `texture_bytes` bytes a frame, `objects` `pack_u32x2(readback object copies ×10, their
+    /// ranges ×10)`, `object_bytes` bytes a frame. `aux` the window's frames (low 12 bits) and
+    /// bit 12 CMAC_AMD_COPYBACK_ORDER on, bit 13 CMAC_AMD_COPY_POLL on, bit 14
+    /// CMAC_AMD_BUDGET_QUIET on, bit 15 an AMD card.
+    CopybackBytes = 943, "copyback_bytes", ["lists", "texture_bytes", "objects", "object_bytes"];
+    /// Lane idle2-copy (`host::HostList::card_budget_out`, idle-2 plan B-M3), each window, every
+    /// build: lists closed with a clamped indirect budget ×10 a frame, of them those whose
+    /// 40-byte copy back of the budget's notes was left out (`CMAC_AMD_BUDGET_QUIET`) ×10, the
+    /// window's frames, 0. `aux` as `copyback_bytes`'.
+    BudgetQuiet = 944, "budget_quiet", ["closes_x10", "quiet_x10", "frames", "spare"];
+    /// Lane idle2-lists (the CMAC engine's `host::carrying::line`, 2026-12-23), once a run:
+    /// whether the title recordings of a submission share host lists (`CMAC_CARRIERS`).
+    /// `aux` bit 0 asked for, bit 1 on, bit 2 an AMD card; `text` why it was refused (none
+    /// where it was not); `refusal` the reason's code (0 none, 1 a diagnostics build, 2
+    /// `CMAC_GPU_TIMING`, 3 `CMAC_D3D12_DRED`); `dred` `CMAC_D3D12_DRED`'s mode (0 off, 1 the
+    /// layer's per-draw notes, 2 `hw`, the runtime's data alone).
+    CarriersState = 945, "carriers_state", ["refusal", "dred", "", ""];
+    /// Lane idle2-lists, each carriers line with carriers on: title recordings ×10 a frame, host
+    /// lists that took them ×10, small ones held for their submission ×10 (low half) and those
+    /// that joined a list begun before them ×10 (high half), those parted at a wait or a write
+    /// ×10 (low) and lists left open closed with nothing after them ×10 (high). `aux` the
+    /// window's frames ([`AUX_FRAMES`]).
+    CarriersWindow = 946, "carriers_window", ["recordings_x10", "lists_x10", "held_joined_x10", "parted_unused_x10"];
+    /// Lane idle2-lists (the CMAC engine's `rec::line`, every run, the window of `host_lists`,
+    /// 905): what the title's host lists sent hold, a frame ×10: all sent, those with a title draw
+    /// or dispatch, those with commands but no title draw (copies, clears, resolves, and the
+    /// layer's own ray tracing builds, their dispatches and detiling), those with barriers
+    /// alone (low half) and what `CMAC_DEBUG_EXTRA_LISTS`' lists held (high half: 0 none, 1
+    /// nothing, 2 one 4-byte copy, `CMAC_DEBUG_EXTRA_LISTS_COPY`). `aux` as in 905.
+    ListShapes = 947, "list_shapes", ["sent_x10", "drawn_x10", "commands_x10", "barriers_extra"];
+    /// Lane idle2-rtbar (the CMAC engine's `barriers::tally`, 2026-12-23), each window (about 5 s),
+    /// AMD cards alone: the ray-tracing build calls a frame ×10, four 16-bit fields to a word
+    /// (highest first). `adjacent` right behind another call's builds, of them joinable, joined
+    /// (`CMAC_AMD_RT_JOIN_CALLS`), and calls building bottom and top levels together; `by_a` and
+    /// `by_b` what came between the call before and the call (a command, a barrier, a title barrier,
+    /// a title dispatch; a copy wait, the call's own uploads), then the calls first on their list
+    /// and the held barriers recorded at the next command; `frames` the window's frames (low 32
+    /// bits) and the switches (high 32: bit 0 join, bit 1 `CMAC_RT_SCOPED` in force, bit 2
+    /// `CMAC_AMD_COPY_RUNS`).
+    RtJoin = 950, "rt_join", ["adjacent_joinable_joined_mixed", "by_a", "by_b_fresh_recorded", "frames"];
+    /// Lane idle2-rtbar, each window, AMD cards alone, a frame ×10, 16-bit fields: why adjacent
+    /// calls were not joinable (top level, decode, compacted size, layer scratch; ranges met,
+    /// barrier shape), then the build calls and the title's build calls; the title's rehydrate and
+    /// copy calls, the trailing barriers left out (`CMAC_RT_BARRIER_FOLD`), the builds; `frames` as
+    /// in `rt_join`.
+    RtJoinWhy = 951, "rt_join_why", ["top_decode_post_scratch", "overlap_shape_calls_titlebuilds", "rehydrates_copies_folded_builds", "frames"];
+    /// Lane idle2-rtbar, each window, AMD cards alone, a frame ×10: the counted `Barrier` calls and
+    /// those right after another with no command between (32-bit halves); the title's legacy
+    /// barrier calls, their transitions, those with 2 or more, the split first halves dropped
+    /// (16-bit fields); copies on the card alone, right after another, of those touching no byte of
+    /// the run's, runs of 2 or more (16-bit fields); the window's longest run ×10 (bits 48-63), the
+    /// pairs of waits `CMAC_AMD_COPY_RUNS` left out (bits 32-47) and the frames (low 32 bits).
+    BarrierRuns = 952, "barrier_runs", ["calls_back_to_back_x10", "legacy_calls_transitions_multi_begin", "copies_pairs_free_runs", "longest_dropped_frames"];
+    /// Lane idle2-pacing (the GPU crate's `antilag`, 2026-12-23), each window of about 5 s while
+    /// Anti-Lag 2 is given to the driver (AMD cards only: the driver's extension): `calls` the
+    /// driver's `Update` calls (the game ticks' and frame generation's marks), `update_us` the µs
+    /// spent inside them (the driver's sleep before the tick), `longest_us` the longest call,
+    /// `over_1ms` the calls of 1 ms or more. `aux` bit 0 the last mode given was on, bit 1 GDFG's
+    /// marks among the calls, bits 2.. the window's seconds.
+    AntiLagUpdate = 955, "antilag_update", ["calls", "update_us", "longest_us", "over_1ms"];
+    /// Lane idle2-pacing (the GPU crate's `submitzones`, 2026-12-23; AMD cards only,
+    /// `CMAC_PREP_PLACES`): a frame of the hitch threshold (`CMAC_HITCH_MS`, 65 ms) or more, outside
+    /// the startup compile, with where its submissions' preparing went: `frame`
+    /// `pack_u32x2(the frame's interval µs, its preparing µs)`, `top1` and `top2`
+    /// `pack_u32x2(place, µs)` the two heaviest preparing stages, `other` `pack_u32x2(place, µs)`
+    /// the heaviest place outside preparing (waits, the title's calls). Places are the indices of
+    /// [`crate::detect::pacing::PLACES`]. Self time on the submitting threads, summed over threads.
+    /// `aux` the frame's submissions (at most 0x7fff).
+    PrepPlaces = 956, "prep_places", ["frame", "top1", "top2", "other"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

@@ -108,6 +108,15 @@
 //! 2026-12-23. The self-tuning's timing duel and listing mode ([`duel`], the learning plan's
 //! B4): timestamps around one program's dispatches only, from a pool of their own, kept in a
 //! list's [`OnList`] beside its marks. Nothing with the tuning off.
+//!
+//! 2026-12-23, idle-gap plan M2: with `CMAC_CARD_TIMES` a title list's
+//! timestamps are no work of the list's ([`unseen`]), so lists with state
+//! alone are left out as in normal play, and its close leaves their
+//! read-back to the submission ([`resolve_once`]): one list of the layer's
+//! own behind the submission's title lists reads all of them back
+//! ([`resolve_all`], timed under [`READ_BACKS_NAME`]). The time between two
+//! title lists then holds no read-back; the measured read-backs
+//! ([`PROBE_EVERY`]) are those of the layer's own lists alone.
 
 pub(crate) mod duel;
 mod pass;
@@ -503,6 +512,15 @@ struct Marks {
     /// The close measured its read-back ([`PROBE_EVERY`]): one more
     /// timestamp is behind those, taken after a read-back.
     probed: bool,
+    /// The timestamps the close took are in the read-back buffer once the
+    /// list has run: read back by the close itself, or, a title list's with
+    /// `CMAC_CARD_TIMES`, by its submission's list of read-backs
+    /// ([`resolve_once`], [`resolve_all`]) that was sent behind it.
+    resolved: bool,
+    /// With `CMAC_CARD_TIMES`, the native list's COM identity at its close
+    /// ([`identity`]): whether it began an `ExecuteCommandLists` call
+    /// ([`began_call`]). 0: not known.
+    native: usize,
 }
 
 // SAFETY: the pointer is into a mapped buffer the struct owns.
@@ -534,7 +552,7 @@ impl OnList {
         self.key.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
-        (m.on, m.closed, m.probed) = (false, 0, false);
+        (m.on, m.closed, m.probed, m.resolved, m.native) = (false, 0, false, false, 0);
     }
 }
 
@@ -606,23 +624,46 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
-        // (By pass alone, the timestamp is no work of the list's: [`unseen`]. 2026-12-22.)
-        let to = if unseen() { list.list.quiet() } else { &*list.list };
+        // (With the sums, the timestamp is no work of the list's: [`unseen`]. By pass since
+        // 2026-12-22, `CMAC_CARD_TIMES` since 2026-12-23.)
+        let to = if unseen() { list.list.quiet() } else { list.list.stamps() };
         marked(to, &list.zones, key, scope, name());
     }
 }
 
-/// 2026-12-22. Whether a title list's timestamps are kept from counting as
-/// work of the list's (`crate::rec`): with the times by pass alone
-/// (`CMAC_CARD_PASS_TIMES` without `CMAC_CARD_TIMES` or the profiler). A
-/// list in which nothing but state was recorded then takes no read-back
-/// ([`close`]) and is left out of its submission as in a run that measures
-/// nothing, so the run sends the lists an unmeasured one sends. With
-/// `CMAC_CARD_TIMES` every list is sent, as before.
+/// Whether a title list's timestamps are kept from counting as work of the
+/// list's (`crate::rec`): with the sums (`CMAC_CARD_PASS_TIMES` since
+/// 2026-12-22, `CMAC_CARD_TIMES` since 2026-12-23, idle-gap plan M2), not
+/// with the profiler. A list in which nothing but state was recorded then
+/// takes no read-back ([`close`]) and is left out of its submission as in a
+/// run that measures nothing, so the run sends the lists an unmeasured one
+/// sends and the time between lists is that of normal play (before, every
+/// list was sent with `CMAC_CARD_TIMES`, ~200 a frame, and the time between
+/// lists counted boundaries normal play does not have).
 #[inline]
 fn unseen() -> bool {
-    pass::on() && !times() && !cmac_tracy::ON
+    summed() && !cmac_tracy::ON
 }
+
+/// Whether a title list's close leaves the read-back of its timestamps to
+/// its submission ([`resolve_all`]): with `CMAC_CARD_TIMES` (2026-12-23,
+/// idle-gap plan M2), not with the profiler or by pass alone. A read-back
+/// at every close stood on the card between every two lists (0.28-0.30 ms
+/// a frame measured, "the lists' read-backs of their timestamps"); one list
+/// of read-backs behind the submission's lists takes them all, timed as
+/// the layer's own work under [`READ_BACKS_NAME`].
+#[inline]
+pub(crate) fn resolve_once() -> bool {
+    times() && !cmac_tracy::ON
+}
+
+/// The name a submission's list of read-backs ([`resolve_all`]) is timed
+/// under.
+pub(crate) const READ_BACKS_NAME: &str = "layer: read-backs of the timestamps of a submission's lists";
+
+/// The mark of the list of copies back behind a submission's lists
+/// (`crate::host::HostList::record_behind`, `crate::copyback`).
+pub(crate) const COPYBACK_NAME: &str = "layer: copies back behind the lists";
 
 /// [`mark`] for work of the layer's own, by its name.
 #[inline(always)]
@@ -669,7 +710,8 @@ fn marked(
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
-/// timestamp, and all of them into the list's buffer.
+/// timestamp, and all of them into the list's buffer (with
+/// [`resolve_once`], by its submission instead).
 pub(crate) fn close(list: &HostList) {
     if !on() {
         return;
@@ -677,25 +719,37 @@ pub(crate) fn close(list: &HostList) {
     if sparse() && list.zones.key.load(Ordering::Relaxed) == SKIP_SAMPLE {
         return;
     }
-    // (By pass alone: a list with nothing but state and our own timestamps
+    // (With the sums: a list with nothing but state and our own timestamps
     // drops its marks and stays as it would be unmeasured; [`unseen`].)
     if unseen() && !list.list.worked() {
         list.zones.reset();
         return;
     }
-    close_on(&list.list, &list.zones);
+    close_on(list.list.stamps(), &list.zones, resolve_once());
 }
 
-/// [`close`] of `list`, whose marks are `zones`.
-fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
+/// [`close`] of `list`, whose marks are `zones`. `later`: the read-back is
+/// left to the submission ([`resolve_all`]), and none is measured.
+fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList, later: bool) {
     let mut m = zones.marks();
     let count = m.marks.len() as u32;
     if !m.on || count == 0 {
         return;
     }
+    if m.stamps.is_none() {
+        return;
+    }
+    // (Lane idle2-copy, 2026-12-23: which list begins a call, for the time between lists.)
+    m.native = if times() { identity(list) } else { 0 };
     let Some(stamps) = &m.stamps else {
         return;
     };
+    if later {
+        // SAFETY: an open list and its own heap.
+        unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, count) };
+        (m.closed, m.probed, m.resolved) = (count as usize + 1, false, false);
+        return;
+    }
     // One close in so many measures what the read-back takes: the same
     // read-back first, into the buffer's second half, and a timestamp
     // behind it. The read-back that counts then takes that timestamp too.
@@ -711,7 +765,44 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
         }
         list.ResolveQueryData(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1 + u32::from(probed), &stamps.back, 0);
     }
-    (m.closed, m.probed) = (count as usize + 1, probed);
+    (m.closed, m.probed, m.resolved) = (count as usize + 1, probed, true);
+}
+
+/// Whether one of `lists`, title lists a submission sends, has timestamps
+/// its close left to be read back ([`resolve_once`]).
+pub(crate) fn unresolved<'a>(mut lists: impl Iterator<Item = &'a HostList>) -> bool {
+    lists.any(|list| {
+        let m = list.zones.marks();
+        m.on && m.closed != 0 && !m.resolved
+    })
+}
+
+/// Into `list`, open, a list of the layer's own that goes behind the title
+/// lists of a submission on their queue (2026-12-23, idle-gap plan M2): the
+/// read-back of the timestamps of each of `lists` whose close left it
+/// ([`resolve_once`]), each once. Those read are told resolved, so their
+/// landing reads them; one whose list of read-backs never goes is not read.
+/// How many were read back.
+pub(crate) fn resolve_all<'a>(list: &ID3D12GraphicsCommandList, lists: impl Iterator<Item = &'a HostList>) -> usize {
+    let mut read = 0;
+    for host in lists {
+        let mut m = host.zones.marks();
+        if !m.on || m.closed == 0 || m.resolved {
+            continue;
+        }
+        let Some(stamps) = &m.stamps else {
+            continue;
+        };
+        // SAFETY: an open list of ours; the heap and buffer are the title
+        // list's, which runs ahead of this one on the same queue and lands
+        // with it.
+        unsafe {
+            list.ResolveQueryData(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, m.closed as u32, &stamps.back, 0);
+        }
+        m.resolved = true;
+        read += 1;
+    }
+    read
 }
 
 /// A list's read-back of its timestamps is on the card behind its last
@@ -804,13 +895,13 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
     let at = list.as_raw() as usize;
     LAYERS.with(|layers| {
         if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && x.zones.marks().closed == 0) {
-            close_on(list, &layer.zones);
+            close_on(list, &layer.zones, false);
             // (A send ahead goes to its queue right after its close.)
             if layer.ahead
                 && times()
                 && let Some(host) = crate::host::host()
             {
-                layer.sent = Sending::now(host, crate::queues::GRAPHICS);
+                layer.sent = Sending::now(host, crate::queues::GRAPHICS, ORIGIN_AHEAD);
             }
         }
     });
@@ -902,11 +993,11 @@ impl OwnerLanded {
         if !summed() {
             return;
         }
-        close_on(list, &self.zones);
+        close_on(list, &self.zones, false);
         // (How it was sent is for the time between lists, which the sums
         // by what ran alone say.)
         if times() && self.zones.marks().closed != 0 {
-            self.sent = Sending::now(host, crate::queues::GRAPHICS);
+            self.sent = Sending::now(host, crate::queues::GRAPHICS, ORIGIN_OWNER);
         }
     }
 
@@ -937,6 +1028,18 @@ pub(crate) const WAIT_OTHER: u8 = 2;
 /// The compute queue's, for the relay's fetch of card copies.
 pub(crate) const WAIT_FETCH: u8 = 4;
 
+/// The last [`report`] window's time the graphics queue stood sent and not
+/// begun behind a wait for the copy queue, µs a frame, and of it behind the
+/// present, as `pack_u32x2` (lane idle-host, 2026-12-23; 0 without
+/// `CMAC_CARD_TIMES`): the black box's `copy_waits` event
+/// (`crate::host::copy_line`).
+static COPY_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// [`COPY_WAIT_US`], taken (so a window is sent once).
+pub(crate) fn take_copy_wait_us() -> u64 {
+    COPY_WAIT_US.swap(0, Ordering::Relaxed)
+}
+
 /// The waits (`WAIT_`) put on each host queue since a submission's first
 /// lists were last sent to it.
 static WAITS: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
@@ -963,31 +1066,135 @@ fn behind_name(behind: u8) -> &'static str {
 
 /// How lists came to their queue: the submission they were sent as, by a
 /// number of its own (0: none taken); what the queue's clock read before
-/// the call that sent its first lists (0: not read); and the waits put on
-/// the queue ahead of them (`WAIT_` bits).
+/// the call that sent its first lists (0: not read); the waits put on
+/// the queue ahead of them (`WAIT_` bits); and who sent it (`ORIGIN_`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Sending {
     submission: u64,
     clock: u64,
     behind: u8,
+    origin: u8,
 }
 
 impl Sending {
-    /// A submission about to go to host queue `queue`.
-    fn now(host: &crate::host::Host, queue: usize) -> Self {
+    /// A submission about to go to host queue `queue`, sent by `origin`.
+    fn now(host: &crate::host::Host, queue: usize, origin: u8) -> Self {
         static SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
         Sending {
             submission: SUBMISSIONS.fetch_add(1, Ordering::Relaxed) + 1,
             clock: host.queue_clock(queue).map_or(0, |(now, _)| now),
             behind: WAITS[queue].swap(0, Ordering::Relaxed),
+            origin,
         }
+    }
+}
+
+/// Who sent a submission (lane idle2-copy, 2026-12-23, idle-2 plan 2a): the
+/// time a submission stood sent and not begun, by its sender, so that the
+/// boundaries that are not the title's own calls are named.
+pub(crate) const ORIGIN_OTHER: u8 = 0;
+/// `Host::submit`'s submission sent ahead (a title `ExecuteCommandLists`).
+pub(crate) const ORIGIN_TITLE: u8 = 1;
+/// `Host::submit`'s submission waited for at once.
+pub(crate) const ORIGIN_SYNC: u8 = 2;
+/// The present's copy, a submission of its own before the present.
+pub(crate) const ORIGIN_PRESENT: u8 = 3;
+/// A list of the layer's own sent ahead of a submission's lists (texture
+/// sends, tile mappings: [`layer`] with `ahead`).
+pub(crate) const ORIGIN_AHEAD: u8 = 4;
+/// A list its owner sends and lands (frame generation's, [`OwnerLanded`]).
+pub(crate) const ORIGIN_OWNER: u8 = 5;
+const ORIGINS: usize = 6;
+
+/// An `ORIGIN_`'s name in the report.
+fn origin_name(origin: u8) -> &'static str {
+    match origin {
+        ORIGIN_TITLE => "the title's submissions",
+        ORIGIN_SYNC => "submissions waited for at once",
+        ORIGIN_PRESENT => "the present's copy",
+        ORIGIN_AHEAD => "the layer's sends ahead",
+        ORIGIN_OWNER => "frame generation's lists",
+        _ => "others",
     }
 }
 
 thread_local! {
     /// How the submission this thread prepares was sent, from its first
     /// lists' send on.
-    static SENT: Cell<Sending> = const { Cell::new(Sending { submission: 0, clock: 0, behind: 0 }) };
+    static SENT: Cell<Sending> = const { Cell::new(Sending { submission: 0, clock: 0, behind: 0, origin: 0 }) };
+    /// Who sends the submission this thread prepares ([`origin`]).
+    static ORIGIN: Cell<u8> = const { Cell::new(ORIGIN_OTHER) };
+    /// `ExecuteCommandLists` calls made for the submission this thread
+    /// prepares ([`calling`]).
+    static CALLS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The submission this thread prepares is sent by `origin` (an `ORIGIN_`):
+/// told before its first lists go ([`sending`]). With the sums on only.
+pub(crate) fn origin(origin: u8) {
+    if times() {
+        ORIGIN.set(origin);
+    }
+}
+
+/// The lists that begin an `ExecuteCommandLists` call of a submission after
+/// its first call (lane idle2-copy, 2026-12-23, idle-2 plan 2b), by the
+/// submission's number and the list's COM identity: the time before such a
+/// list is told apart from the time between two lists of one call
+/// ([`Gaps::next_call`]). Taken as the list lands.
+static CALL_FIRSTS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+/// [`CALL_FIRSTS`] is cleared past this many (lists sent and never landed:
+/// a submission waited for at once).
+const CALL_FIRSTS_MOST: usize = 512;
+
+/// A list's COM identity: its `IUnknown` (the one pointer COM keeps the
+/// same for every interface of an object).
+fn identity(list: &impl Interface) -> usize {
+    list.cast::<windows::core::IUnknown>().map_or(0, |u| u.as_raw() as usize)
+}
+
+/// An `ExecuteCommandLists` call of `lists` is about to go to a queue for
+/// the submission this thread prepares ([`sending`] noted it): its first
+/// list, after the submission's first call, begins a call. With the sums
+/// on only.
+pub(crate) fn calling<T: Interface>(lists: &[Option<T>]) {
+    if !times() {
+        return;
+    }
+    let submission = SENT.get().submission;
+    if submission == 0 {
+        return;
+    }
+    let calls = CALLS.get();
+    CALLS.set(calls + 1);
+    if calls == 0 {
+        return;
+    }
+    if let Some(Some(first)) = lists.first() {
+        let id = identity(first);
+        let mut firsts = CALL_FIRSTS.lock().unwrap_or_else(|e| e.into_inner());
+        if firsts.len() >= CALL_FIRSTS_MOST {
+            firsts.clear();
+        }
+        firsts.push((submission, id));
+    }
+}
+
+/// Whether the list `native` (its [`identity`]) of `submission` began an
+/// `ExecuteCommandLists` call after the submission's first ([`calling`]):
+/// taken.
+fn began_call(submission: u64, native: usize) -> bool {
+    if submission == 0 || native == 0 {
+        return false;
+    }
+    let mut firsts = CALL_FIRSTS.lock().unwrap_or_else(|e| e.into_inner());
+    match firsts.iter().position(|&f| f == (submission, native)) {
+        Some(i) => {
+            firsts.swap_remove(i);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Before lists of the submission this thread prepares go to host queue
@@ -998,7 +1205,8 @@ pub(crate) fn sending(host: &crate::host::Host, queue: usize) {
         return;
     }
     if SENT.get().submission == 0 {
-        SENT.set(Sending::now(host, queue));
+        SENT.set(Sending::now(host, queue, ORIGIN.take()));
+        CALLS.set(0);
     } else {
         // A wait put between a submission's sends holds lists inside it,
         // not the next submission.
@@ -1009,6 +1217,8 @@ pub(crate) fn sending(host: &crate::host::Host, queue: usize) {
 /// What [`sending`] noted for the submission this thread prepared, for its
 /// flight, which lands its lists with it ([`landed`]).
 pub(crate) fn sent_at() -> Sending {
+    ORIGIN.set(ORIGIN_OTHER);
+    CALLS.set(0);
     SENT.take()
 }
 
@@ -1048,7 +1258,7 @@ pub(crate) fn layers_unread() {
     if !on() {
         return;
     }
-    SENT.take();
+    sent_at();
     let layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
     SPARE.lock().unwrap_or_else(|e| e.into_inner()).extend(layers);
 }
@@ -1131,7 +1341,7 @@ fn same_scope(a: Option<&str>, b: Option<&str>) -> bool {
 /// [`landed`] for a list whose marks are `zones`.
 fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     let m = zones.marks();
-    let Some(stamps) = m.stamps.as_ref().filter(|_| m.closed == m.marks.len() + 1) else {
+    let Some(stamps) = m.stamps.as_ref().filter(|_| m.closed == m.marks.len() + 1 && m.resolved) else {
         return;
     };
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
@@ -1158,6 +1368,7 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             READ_BACKS[queue].lock().unwrap_or_else(|e| e.into_inner()).add(t[m.closed].saturating_sub(end));
             end = end.max(t[m.closed]);
         }
+        let call_first = began_call(sent.submission, m.native);
         SPANS[queue].lock().unwrap_or_else(|e| e.into_inner()).spans.push(Span {
             start: t[0],
             end,
@@ -1165,6 +1376,7 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             last: m.marks[m.marks.len() - 1].name.clone(),
             first_scope: m.marks[0].scope,
             last_scope: m.marks[m.marks.len() - 1].scope,
+            call_first,
         });
     }
     if !cmac_tracy::ON || !cmac_tracy::connected() {
@@ -1319,6 +1531,9 @@ struct Span {
     /// The render phases of its first and last marks.
     first_scope: Option<&'static str>,
     last_scope: Option<&'static str>,
+    /// It began an `ExecuteCommandLists` call after its submission's first
+    /// ([`began_call`]).
+    call_first: bool,
 }
 
 /// A host queue's lists landed since the last report, and of those before
@@ -1375,6 +1590,31 @@ struct Gaps {
     /// list whose first mark are under one render phase, by that phase:
     /// the time between lists inside it.
     in_phase: std::collections::HashMap<&'static str, Sum>,
+    /// Lane idle2-copy, 2026-12-23 (idle-2 plan 2b): of `inside`, the
+    /// stretches before a list that begins an `ExecuteCommandLists` call of
+    /// its submission after the first ([`Span::call_first`]); the rest are
+    /// between two lists of one call.
+    next_call: Sum,
+    /// (Plan 2a.) `sent` by who sent the submission (`ORIGIN_`).
+    sent_origin: [Sum; ORIGINS],
+    /// (Plan 2c.) `inside` and `sent` by the last kind of work before the
+    /// stretch and by the stretch's class ([`after_class`]).
+    after_class: std::collections::HashMap<(String, u8), Sum>,
+}
+
+/// [`Gaps::after_class`]'s class of a stretch inside a submission, before a
+/// list in the same call; and before one that begins another call. The
+/// classes of a stretch before a submission are its `WAIT_` bits (0-7).
+const AFTER_SAME_CALL: u8 = 8;
+const AFTER_NEXT_CALL: u8 = 9;
+
+/// A [`Gaps::after_class`] class's name.
+fn after_class_name(class: u8) -> &'static str {
+    match class {
+        AFTER_SAME_CALL => "inside a call",
+        AFTER_NEXT_CALL => "at a call of the same submission",
+        behind => behind_name(behind),
+    }
 }
 
 impl Sum {
@@ -1417,8 +1657,13 @@ fn gaps_of(spans: &mut Spans, late: u64) -> Gaps {
             {
                 gaps.in_phase.entry(phase).or_default().add(gap);
             }
+            let mut class = AFTER_SAME_CALL;
             let had = if s.sent.submission != 0 && s.sent.submission == spans.submission {
                 gaps.inside.add(gap);
+                if s.call_first {
+                    gaps.next_call.add(gap);
+                    class = AFTER_NEXT_CALL;
+                }
                 gap
             } else if s.sent.clock == 0 {
                 gaps.unknown.add(gap);
@@ -1428,7 +1673,9 @@ fn gaps_of(spans: &mut Spans, late: u64) -> Gaps {
                 gaps.unsent.add(cut - spans.reach);
                 gaps.sent.add(s.start - cut);
                 let behind = usize::from(s.sent.behind & 7);
+                class = behind as u8;
                 gaps.sent_behind[behind].add(s.start - cut);
+                gaps.sent_origin[usize::from(s.sent.origin).min(ORIGINS - 1)].add(s.start - cut);
                 let lead = spans.reach.saturating_sub(s.sent.clock);
                 gaps.sent_lead[behind].add(lead);
                 if lead < late {
@@ -1444,6 +1691,7 @@ fn gaps_of(spans: &mut Spans, late: u64) -> Gaps {
                     Some(sum) => sum.add(had),
                     None => gaps.after.entry(spans.last.as_ref().to_owned()).or_default().add(had),
                 }
+                gaps.after_class.entry((spans.last.as_ref().to_owned(), class)).or_default().add(had);
             }
         }
         if s.end >= spans.reach {
@@ -1485,6 +1733,7 @@ pub(crate) fn report() {
     let mut classes = [ClassSum::default(); CLASSES.len()];
     let mut bb_window = crate::blackbox::cardpass::Window::default();
     let mut details: Vec<PhaseDetail> = Vec::new();
+    let mut bounds: Option<String> = None;
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
@@ -1537,8 +1786,24 @@ pub(crate) fn report() {
         };
         gap(gaps.all, format!("{BETWEEN}{tag}"));
         gap(gaps.inside, format!("{BETWEEN}: lists of one submission{tag}"));
+        // (Lane idle2-copy, 2026-12-23, idle-2 plan 2b: those before a list that begins a call.)
+        gap(gaps.next_call, format!("{BETWEEN}: lists of one submission, at a call after its first{tag}"));
+        // (Plans 2a and 2c: the graphics queue's stretches by sender and by the kind before and
+        // the wait, a line of their own and the black box's `copy_boundary`.)
+        if queue == crate::queues::GRAPHICS {
+            let parts = copy_boundary_parts(&gaps);
+            bounds = Some(bounds_line(&gaps, &parts, &ms, frames));
+            copy_boundary_event(&parts, hz, frames);
+        }
         gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent{tag}"));
         gap(gaps.sent, format!("{BETWEEN}: a submission sent and not begun{tag}"));
+        // (Lane idle-host, 2026-12-23: the graphics queue's time behind waits for the copy queue, for
+        // the black box's `copy_waits` window, `crate::host::copy_line`.)
+        if queue == crate::queues::GRAPHICS {
+            let (s, present) = (gaps.sent_behind[WAIT_COPY as usize], gaps.sent_present[WAIT_COPY as usize]);
+            let us = |ticks: u64| (ms(ticks) * 1e3 / frames).round() as u64;
+            COPY_WAIT_US.store(mudskipper_blackbox::payload::pack_u32x2(us(s.ticks), us(present.ticks)), Ordering::Relaxed);
+        }
         for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
             if s.stretches > 0 {
                 let (late, lead) = (gaps.sent_late[behind], gaps.sent_lead[behind]);
@@ -1658,6 +1923,115 @@ pub(crate) fn report() {
             stood.join("; ")
         ));
     }
+    if let Some(bounds) = bounds {
+        crate::overlay::record::logged("BOUNDS", bounds);
+    }
+}
+
+/// The graphics queue's time between lists in the parts that tell where the
+/// copy boundary's cost lies (lane idle2-copy, 2026-12-23, idle-2 plan 2c),
+/// in this order ([`copy_boundary_parts`]): after the copies back, at a
+/// submission boundary with a wait for the copy queue; at one with no wait;
+/// inside the submission (the read-backs of the timestamps follow it); after
+/// the read-backs of the timestamps at a submission boundary; after any
+/// other list at a submission boundary; after the present's copy; inside a
+/// submission at a call after its first; inside one call (those two not
+/// after the copies back). They add up to all of it.
+const BOUNDARY_PARTS: [&str; 8] = [
+    "after the copies back, at a submission behind a wait for the copy queue",
+    "after the copies back, at a submission with no wait",
+    "after the copies back, inside their submission",
+    "after the read-backs of the timestamps, at a submission",
+    "after any other list, at a submission",
+    "after the present's copy",
+    "inside a submission, at a call after its first",
+    "inside one call",
+];
+
+/// [`BOUNDARY_PARTS`] of `gaps`. Pure.
+fn copy_boundary_parts(gaps: &Gaps) -> [Sum; 8] {
+    let mut parts = [Sum::default(); 8];
+    let mut put = |i: usize, s: &Sum| {
+        parts[i].stretches += s.stretches;
+        parts[i].ticks += s.ticks;
+        parts[i].longest = parts[i].longest.max(s.longest);
+    };
+    for ((name, class), s) in &gaps.after_class {
+        let boundary = *class < AFTER_SAME_CALL;
+        let i = match name.as_str() {
+            COPYBACK_NAME if !boundary => 2,
+            COPYBACK_NAME if class & WAIT_COPY != 0 => 0,
+            COPYBACK_NAME => 1,
+            READ_BACKS_NAME if boundary => 3,
+            PRESENT_COPY if boundary => 5,
+            _ if boundary => 4,
+            _ if *class == AFTER_NEXT_CALL => 6,
+            _ => 7,
+        };
+        put(i, s);
+    }
+    parts
+}
+
+/// The line after the stood line (`BOUNDS:` in a recording): [`BOUNDARY_PARTS`],
+/// the submission boundaries by sender, and the heaviest kinds before a
+/// stretch by class, as ms a frame (stretches a frame, µs each).
+fn bounds_line(gaps: &Gaps, parts: &[Sum; 8], ms: &impl Fn(u64) -> f64, frames: f64) -> String {
+    let said = |s: &Sum| {
+        format!(
+            "{:.3} ({:.1}, {:.1})",
+            ms(s.ticks) / frames,
+            s.stretches as f64 / frames,
+            ms(s.ticks) * 1e3 / s.stretches.max(1) as f64
+        )
+    };
+    let parts: Vec<String> = BOUNDARY_PARTS.iter().zip(parts).map(|(name, s)| format!("{name} {}", said(s))).collect();
+    let origins: Vec<String> = gaps
+        .sent_origin
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.stretches > 0)
+        .map(|(o, s)| format!("{} {}", origin_name(o as u8), said(s)))
+        .collect();
+    let mut after: Vec<(&(String, u8), &Sum)> = gaps.after_class.iter().collect();
+    after.sort_by_key(|(_, s)| std::cmp::Reverse(s.ticks));
+    let after: Vec<String> = after
+        .into_iter()
+        .take(6)
+        .map(|((name, class), s)| format!("after {name}, {} {}", after_class_name(*class), said(s)))
+        .collect();
+    format!(
+        "the time between lists on the graphics queue by the kind before it and the wait (CMAC_CARD_TIMES), per frame \
+         over {frames:.0} frames as ms a frame (stretches a frame, microseconds each): {}; submissions sent and not \
+         begun by who sent them: {}; the heaviest by kind and class: {}",
+        parts.join("; "),
+        if origins.is_empty() { "none".to_owned() } else { origins.join("; ") },
+        after.join("; ")
+    )
+}
+
+/// The black box's `copy_boundary` event (940) of [`BOUNDARY_PARTS`]
+/// ([`copy_boundary_payload`]); `aux` the window's frames.
+fn copy_boundary_event(parts: &[Sum; 8], hz: u64, frames: f64) {
+    if !mudskipper_blackbox::running() {
+        return;
+    }
+    let p = copy_boundary_payload(parts, hz, frames);
+    let aux = frames.round().clamp(1.0, f64::from(u16::MAX)) as u16;
+    mudskipper_blackbox::event_with(mudskipper_blackbox::EventKind::CopyBoundary, aux, mudskipper_blackbox::StrId::NONE, p);
+}
+
+/// [`copy_boundary_event`]'s payload: each part as µs a frame and stretches
+/// ×10 a frame, two parts to a word (`pack_u16x4`), in [`BOUNDARY_PARTS`]'
+/// order. Pure.
+fn copy_boundary_payload(parts: &[Sum; 8], hz: u64, frames: f64) -> [u64; 4] {
+    let frames = frames.max(1.0);
+    let us = |s: &Sum| (s.ticks as f64 * 1e6 / hz.max(1) as f64 / frames).round() as u64;
+    let x10 = |s: &Sum| (s.stretches as f64 * 10.0 / frames).round() as u64;
+    std::array::from_fn(|w| {
+        let (a, b) = (&parts[2 * w], &parts[2 * w + 1]);
+        mudskipper_blackbox::payload::pack_u16x4(us(a), x10(a), us(b), x10(b))
+    })
 }
 
 /// 2026-12-18. The classes [`report`]'s second line sums every kind into, by the kind's
@@ -2429,7 +2803,15 @@ mod phase_program_tests {
     }
 
     fn span(start: u64, end: u64, first: Option<&'static str>, last: Option<&'static str>) -> Span {
-        Span { start, end, sent: Sending::default(), last: Cow::Borrowed("x"), first_scope: first, last_scope: last }
+        Span {
+            start,
+            end,
+            sent: Sending::default(),
+            last: Cow::Borrowed("x"),
+            first_scope: first,
+            last_scope: last,
+            call_first: false,
+        }
     }
 
     /// The time between two lists is the phase's only where the list before ends in it and
@@ -2450,6 +2832,66 @@ mod phase_program_tests {
         assert_eq!((l.stretches, l.ticks, l.longest), (2, 130, 100));
         assert_eq!(gaps.in_phase[GBUFFER].ticks, 10);
         assert_eq!(gaps.in_phase.len(), 2);
+    }
+
+    fn sent_span(start: u64, end: u64, submission: u64, behind: u8, origin: u8, last: &'static str, call_first: bool) -> Span {
+        Span {
+            start,
+            end,
+            sent: Sending { submission, clock: 1, behind, origin },
+            last: Cow::Borrowed(last),
+            first_scope: None,
+            last_scope: None,
+            call_first,
+        }
+    }
+
+    /// Lane idle2-copy (idle-2 plan 2a-2c): a stretch after the copies back is filed by its
+    /// wait or as inside its submission, one before a list that begins a call apart from one
+    /// inside a call, a submission boundary by its sender; the eight parts add up to every
+    /// stretch, and the payload is µs and tenths a frame.
+    #[test]
+    fn the_copy_boundary_parts_follow_the_kind_before_and_the_wait() {
+        let mut spans = Spans::new();
+        spans.spans = vec![
+            sent_span(0, 100, 1, 0, ORIGIN_TITLE, "draws", false),
+            // Inside submission 1: 10 ticks in one call, 20 at its second call.
+            sent_span(110, 200, 1, 0, ORIGIN_TITLE, "draws", false),
+            sent_span(220, 300, 1, 0, ORIGIN_TITLE, COPYBACK_NAME, true),
+            // Submission 2 behind a copy wait after the copies back: 70 ticks.
+            sent_span(370, 400, 2, WAIT_COPY, ORIGIN_TITLE, COPYBACK_NAME, false),
+            // Submission 3 with no wait after the copies back: 60.
+            sent_span(460, 500, 3, 0, ORIGIN_PRESENT, PRESENT_COPY, false),
+            // Submission 4 after the present's copy: 90.
+            sent_span(590, 600, 4, WAIT_COPY, ORIGIN_TITLE, "draws", false),
+            // Submission 5 after another list: 25; inside it after the copies back: 40.
+            sent_span(625, 700, 5, 0, ORIGIN_AHEAD, COPYBACK_NAME, false),
+            sent_span(740, 800, 5, 0, ORIGIN_AHEAD, READ_BACKS_NAME, false),
+            // Submission 6 after the read-backs: 30.
+            sent_span(830, 900, 6, 0, ORIGIN_TITLE, "draws", false),
+        ];
+        let gaps = gaps_of(&mut spans, 0);
+        assert_eq!((gaps.next_call.stretches, gaps.next_call.ticks), (1, 20));
+        let parts = copy_boundary_parts(&gaps);
+        let ticks: Vec<u64> = parts.iter().map(|s| s.ticks).collect();
+        assert_eq!(ticks, [70, 60, 40, 30, 25, 90, 20, 10]);
+        assert_eq!(parts.iter().map(|s| s.ticks).sum::<u64>(), gaps.all.ticks);
+        assert_eq!(gaps.sent_origin[ORIGIN_PRESENT as usize].ticks, 60);
+        assert_eq!(gaps.sent_origin[ORIGIN_AHEAD as usize].ticks, 25);
+        assert_eq!(gaps.sent_origin[ORIGIN_TITLE as usize].ticks, 70 + 90 + 30);
+        // Ticks at 1 MHz are µs: over 2 frames.
+        let p = copy_boundary_payload(&parts, 1_000_000, 2.0);
+        use mudskipper_blackbox::payload::unpack_u16x4;
+        assert_eq!(unpack_u16x4(p[0]), [35, 5, 30, 5]);
+        assert_eq!(unpack_u16x4(p[1]), [20, 5, 15, 5]);
+        assert_eq!(unpack_u16x4(p[2]), [13, 5, 45, 5]);
+        assert_eq!(unpack_u16x4(p[3]), [10, 5, 5, 5]);
+        let ms = |t: u64| t as f64 / 1e3;
+        let line = bounds_line(&gaps, &parts, &ms, 2.0);
+        assert!(line.contains("after the copies back, at a submission behind a wait for the copy queue 0.035 (0.5, 70.0)"), "{line}");
+        assert!(line.contains("the present's copy 0.030 (0.5, 60.0)"), "{line}");
+        assert!(line.contains("inside a submission, at a call after its first 0.010 (0.5, 20.0)"), "{line}");
+        assert!(line.contains("after layer: the present's copy, behind a wait for the copy queue 0.045"), "{line}");
     }
 
     /// The phases by program: the heaviest first, the time between lists among the rows,
