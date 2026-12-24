@@ -192,7 +192,9 @@ pub(crate) const TUNE_DRAWS: &str = "CMAC_TUNE_DRAWS";
 pub(crate) fn session_takes_draws(extra: &str, card: Option<Maker>) -> bool {
     card == Some(Maker::Amd)
         && kept(extra, "CMAC_TUNE").is_some_and(|v| v.eq_ignore_ascii_case("session"))
-        && kept(extra, TUNE_DRAWS).is_none()
+        // (A word that is neither on nor off is unset, as the engine reads it: there
+        // `CMAC_TUNE_DRAWS=disable` is ignored with a warning and the session takes draws.)
+        && kept(extra, TUNE_DRAWS).filter(|v| on_word(v) || off_word(v)).is_none()
         && !off(extra, SPEED)
         && !adaptive_off_by_hand(extra)
         // (`CMAC_AMD_NEW_WORK=1` puts it on as a switch, not by the session.)
@@ -600,6 +602,10 @@ mod tests {
         }
         for more in ["CMAC_TUNE_DRAWS=0", "CMAC_TUNE_DRAWS=1", &format!("{SPEED}=0"), &format!("{ADAPTIVE}=0"), "CMAC_AMD_NEW_WORK=1"] {
             assert!(!session_takes_draws(&format!("{session};{more}"), Some(Maker::Amd)), "{more}");
+        }
+        // 2026-12-24: a junk word is unset in the engine (ignored with a warning), so here too.
+        for junk in ["CMAC_TUNE_DRAWS=disable", "CMAC_TUNE_DRAWS=enabled", "CMAC_TUNE_DRAWS=2"] {
+            assert!(session_takes_draws(&format!("{session};{junk}"), Some(Maker::Amd)), "{junk}");
         }
     }
 
