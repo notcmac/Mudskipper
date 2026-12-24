@@ -173,10 +173,10 @@ pub use bitcode::opt::lds_trim::{
 #[path = "new_work/tune.rs"]
 pub(crate) mod tune;
 pub use tune::{
-    AmdKnobs, Applied as TuneApplied, DeclaredWave, Hoist as TuneHoist, Knob as TuneKnob, MAX_LDS_FLOOR_DWORDS, PassKnobs,
-    Place as TunePlace, RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins,
-    TuneCounts, TuneNote, TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note,
-    translate_amd_tuned,
+    AmdKnobs, Applied as TuneApplied, DeclaredWave, Hoist as TuneHoist, KIND_OPT_SET as TUNE_KIND_OPT_SET, Knob as TuneKnob,
+    MAX_LDS_FLOOR_DWORDS, OPT_SETS as TUNE_OPT_SETS, OptSet as TuneOptSet, PassKnobs, Place as TunePlace,
+    RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote,
+    TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
@@ -451,7 +451,9 @@ pub fn shader_opt() -> u32 {
     // cmac-key:sibling-begin
     // cmac-key:new-work-begin tune
     // (2026-12-23, the learning plan's B1: a tuned program's own pass word, in its scope alone;
-    // one thread-local read giving `None` everywhere else, `emit::tune::passes_in_scope`.)
+    // one thread-local read giving `None` everywhere else, `emit::tune::passes_in_scope`. Wave 5,
+    // §5b: the pass set's word too, `tune::OptSet`, ahead of the AMD branch, for pixel programs
+    // as well as compute.)
     if let Some(passes) = tune::passes_in_scope() {
         return passes;
     }
