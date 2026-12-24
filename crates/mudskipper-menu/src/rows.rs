@@ -217,10 +217,6 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     // 2026-12-22). Mudskipper has no such rows: passed over there.
     (Tab::Engine, &[
         ("look.section.perf_pipelines", &["+pipeline_wait", "+shader_translator"]),
-        // Four rows that each turn a whole group of new switches off
-        // (`cmac_hle::settings::groups`; 2026-12-22). First on the Display page under the test
-        // build's name until 2026-12-23.
-        ("look.section.new_work", &["+new_speed_work", "+new_picture_work", "+new_streaming_work", "+newest_speed_work"]),
         ("look.section.experimental_work", &[
             "+thin_scheduler",
             "+thin_threads",

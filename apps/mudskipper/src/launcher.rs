@@ -1321,7 +1321,7 @@ pub(crate) fn run() -> Result<()> {
 
 /// `mudskipper.exe packs` (2026-12-14): each pack this program carries, its
 /// files and their size, one line each; an error where a pack named in
-/// `require` (`cmac`, `dlss`, `fsr`) holds nothing, so a release
+/// `require` (`cmac`, `dlss`, `fsr`, `vise`) holds nothing, so a release
 /// check can refuse an exe built without, say, the CMAC Engine.
 pub(crate) fn packs(require: &[String]) -> Result<()> {
     let listed = cmac::pack::listing()?;
@@ -1338,7 +1338,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
         match listed.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
             Some(l) if l.files > 0 => {}
             Some(_) => missing.push(name.to_owned()),
-            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr)"),
+            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, vise)"),
         }
     }
     anyhow::ensure!(missing.is_empty(), "mudskipper.exe was built without these packs: {}", missing.join(", "));

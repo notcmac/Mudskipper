@@ -7,11 +7,12 @@
 //! works before a start: with no menu file yet (a first start) its switch goes to
 //! the engine instead.
 //!
-//! The first four rows turn a whole group of new switches off. What
-//! is in a group is the engine's to say (`cmac-hle` `settings/groups.rs`
-//! `TABLE`); here is only which other rows show the old behaviour while a group
-//! is off ([`Row::group`], the twin of `ROWS` there). A row the player set by hand
-//! goes before a group.
+//! The engine has four switches that each turn a whole group of what is new off, to find
+//! a fault (`cmac-hle` `settings/groups.rs` `TABLE`). They were rows here and in F1 until
+//! 2026-12-23 (the owner: "keep the features, but don't have the option to turn them on or
+//! off"): typed by hand they still work, and here is only which rows show the old behaviour
+//! then ([`Row::group`], the twin of `ROWS` there). A row the player set by hand goes before
+//! a group. A choice an older version kept for one is dropped ([`without_groups`]).
 
 use super::experimental::START_PREFIX;
 use crate::launcher::choices::Maker;
@@ -26,17 +27,17 @@ pub(crate) struct Row {
     pub(crate) label: &'static str,
     pub(crate) about: &'static str,
     pub(crate) values: &'static [(&'static str, &'static str)],
-    /// The group row that turns it off too, and its value then.
+    /// The switch of the group that turns it off too, and its value then.
     pub(crate) group: Option<(&'static str, &'static str)>,
 }
 
 const ON_OFF: &[(&str, &str)] = &[("1", "launcher.value.on"), ("0", "launcher.value.off")];
 const OFF_ON: &[(&str, &str)] = &[("0", "launcher.value.off"), ("1", "launcher.value.on")];
 
-pub(crate) const SPEED: &str = "new_speed_work";
-pub(crate) const PICTURE: &str = "new_picture_work";
-pub(crate) const NEWEST: &str = "newest_speed_work";
-pub(crate) const STREAMING: &str = "new_streaming_work";
+pub(crate) const SPEED: &str = "CMAC_NEW_SPEED_WORK";
+pub(crate) const PICTURE: &str = "CMAC_NEW_PICTURE_WORK";
+pub(crate) const NEWEST: &str = "CMAC_NEWEST_SPEED_WORK";
+pub(crate) const STREAMING: &str = "CMAC_NEW_STREAMING_WORK";
 
 macro_rules! row {
     ($key:literal, $switch:literal, $values:expr, $group:expr) => {
@@ -51,12 +52,8 @@ macro_rules! row {
     };
 }
 
-/// Every one of them. The four groups first: what the others rest at goes by them.
+/// Every one of them.
 pub(crate) const ROWS: &[Row] = &[
-    row!("new_speed_work", "CMAC_NEW_SPEED_WORK", ON_OFF, None),
-    row!("new_picture_work", "CMAC_NEW_PICTURE_WORK", ON_OFF, None),
-    row!("new_streaming_work", "CMAC_NEW_STREAMING_WORK", ON_OFF, None),
-    row!("newest_speed_work", "CMAC_NEWEST_SPEED_WORK", ON_OFF, None),
     // What a player sees.
     row!(
         "texture_sharpness",
@@ -236,10 +233,18 @@ fn on_word(v: &str) -> bool {
     ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w))
 }
 
-/// Whether the group row `group` is off in `extra`: its switch typed by hand
-/// first, then the row.
+/// Whether the group of the switch `group` is turned off in `extra`.
 pub(crate) fn off(extra: &str, group: &str) -> bool {
-    row(group).is_some_and(|r| kept(extra, r.switch).or_else(|| kept(extra, &format!("{START_PREFIX}{group}"))).is_some_and(off_word))
+    kept(extra, group).is_some_and(off_word)
+}
+
+/// `extra` without what an older version kept for the groups' own rows (until 2026-12-23):
+/// a group turned off there comes back on, as there is no row to do it with any more.
+pub(crate) fn without_groups(extra: &str) -> String {
+    ["new_speed_work", "new_picture_work", "new_streaming_work", "newest_speed_work"].iter().fold(extra.to_owned(), |extra, key| {
+        let name = format!("{START_PREFIX}{key}");
+        if extra.to_ascii_lowercase().contains(&name) { crate::launcher::recommend::with_typed(&extra, &name, None) } else { extra }
+    })
 }
 
 /// The rows the engine leaves at their group's off value on an AMD card until
@@ -363,8 +368,7 @@ pub(crate) fn adopt(extra: &str, row: &Row, v: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Each row once, with its words in the catalog, and its group a group row
-    /// whose off value it has.
+    /// Each row once, with its words in the catalog, and the value its group gives it.
     #[test]
     fn every_row_has_words_and_a_group_it_can_follow() {
         use mudskipper_core::i18n::text as t;
@@ -377,7 +381,7 @@ mod tests {
                 assert_ne!(t(name), *name, "{name} has no text");
             }
             if let Some((group, value)) = r.group {
-                assert!(row(group).is_some_and(|g| g.group.is_none() && g.values[1].0 == "0"), "{}: {group}", r.key);
+                assert!([SPEED, PICTURE, NEWEST, STREAMING].contains(&group), "{}: {group}", r.key);
                 assert!(r.values.iter().any(|v| v.0 == value), "{}: no {value}", r.key);
             }
         }
@@ -558,12 +562,20 @@ mod tests {
     fn a_row_set_by_hand_goes_before_its_group() {
         for r in ROWS {
             let Some((group, value)) = r.group else { continue };
-            let extra = set("", row(group).unwrap(), 1);
+            let extra = format!("{group}=0");
             assert!(off(&extra, group) && !off("", group), "{group}");
             assert_eq!((r.values[at(&extra, r)].0, handed(&extra, r)), (value, ""), "{}", r.key);
             let by_hand = set(&extra, r, 0);
             assert_eq!((at(&by_hand, r), handed(&by_hand, r)), (0, r.values[0].0), "{}", r.key);
         }
+    }
+
+    /// A group an older version had turned off is on again, and nothing else is touched.
+    #[test]
+    fn a_group_turned_off_by_an_older_version_is_on_again() {
+        let old = "CMAC_VSYNC=1; start.new_picture_work=0; start.aniso16=0; start.newest_speed_work=0";
+        assert_eq!(without_groups(old), "CMAC_VSYNC=1; start.aniso16=0");
+        assert_eq!(without_groups("a\n b=1;"), "a\n b=1;", "the player's own text is left as it is");
     }
 
     /// The older row's numbers: read as the nearest word, not handed on, and gone once

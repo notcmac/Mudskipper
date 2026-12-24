@@ -22,7 +22,7 @@
 <p align="center">
   <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.2</a></b> &nbsp;·&nbsp;
   <b><a href="https://discord.com/invite/UjhwgXUuue">Join the Discord</a></b> &nbsp;·&nbsp;
-  <a href="docs/release-notes/v2.2.1.md">What's new in 2.2.1</a>
+  <a href="docs/release-notes/v2.2.2.md">What's new in 2.2.2</a>
 </p>
 
 ## What's new in 2.2
@@ -36,7 +36,7 @@
 - **Smoother:** everything is prepared before the world appears, streaming keeps up better at speed, and the processor has less to do in every draw.
 - **A guided first setup, Add to Steam**, a recommended graphics preset for your card, and PS5 controller feel and speaker sounds.
 
-Full list: [2.2.1](docs/release-notes/v2.2.1.md) · [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
+Full list: [2.2.2](docs/release-notes/v2.2.2.md) · [2.2.1](docs/release-notes/v2.2.1.md) · [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 
 ## How fast
 
@@ -98,8 +98,8 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 - **Ready Check** looks over your PC for the usual causes of crashes and low frame rates (driver, page file, shader cache, Windows settings). It explains what it found and offers a fix, changes nothing until you say so, and anything it changes can be undone.
 - **Prep and play** prepares every shader and pipeline before the game opens, with one progress bar for all of it.
 - **First setup** takes a new player through nine short steps: the game, the PC, a graphics preset for the card, Steam.
-- **Home** has one graphics preset to choose, with the one for your card marked.
-- **Settings** with search, presets and profiles you can save, rename and delete, and a meter for how much video memory the game gets. Only the settings your card uses are shown.
+- **Home** starts the game, turns on the extras you own, looks for updates and opens the console.
+- **Settings** by topic, each explained beside the list, with search, presets and profiles you can save, rename and delete, and a meter for how much video memory the game gets. Only the settings your card uses are shown.
 - **Benchmark** flies a fixed route through the city by itself, or measures where you play, and compares your settings. The flight uses [VIrage](https://github.com/VIrage-bench/VIrage), downloaded when you ask for it.
 - **Achievements**: what you have, what is left and how far along you are.
 - **Saves** are backed up before every Play (the newest 10 are kept). Import a save or start fresh in a click.
@@ -132,7 +132,7 @@ Press **F1** in the game. The menu pulls out from the side, with the frame rate 
 
 ## Get playing
 
-1. Download **`Mudskipper-2.2.1-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+1. Download **`Mudskipper-2.2.2-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
 2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
 3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
 4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.
@@ -194,7 +194,7 @@ cd ..\..
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. NVIDIA's DLSS and Streamline files are not in the repository. To pack them in, put your own copy in a `dlss` folder at the top of the repository before step 2. Without them, NVIDIA cards use FSR instead. AMD's FidelityFX files are in `bin/` and are packed in by themselves.
+The program is `target\release\mudskipper.exe`. Two folders are not in the repository: `dlss` (NVIDIA's DLSS and Streamline files) and `VISE` (the mod menu). Put your own copies at the top of the repository before step 2: a release build stops when either is missing or incomplete. To build without them, set `MUD_DLSS_PACK=0` or `MUD_VISE_PACK=0`. NVIDIA cards then use FSR, and there is no mod menu. AMD's FidelityFX files are in `bin/` and are packed in by themselves.
 
 | Folder | What is in it |
 |---|---|

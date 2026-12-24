@@ -1,7 +1,7 @@
 // The BLAKE3 digests of the stock VISE files (VISE c7dbaae, MIT), shared by
-// `vise.rs` (both engines refuse to start a changed stock file), `build.rs`
-// (only these files are packed into mudskipper.exe) and the launcher's Mods
-// page (a changed stock file is named there). Included with `include!`.
+// `vise.rs`, `build.rs` and the launcher's Mods page. They only tell the
+// version we tested from another one, which is said and used all the same
+// (2026-12-23; before, it was refused). Included with `include!`.
 
 /// `vise_core.dll`, the runtime both engines bootstrap.
 #[allow(dead_code)]

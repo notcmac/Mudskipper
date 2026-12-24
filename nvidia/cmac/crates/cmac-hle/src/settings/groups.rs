@@ -1,6 +1,8 @@
-//! "New engine features" (2026-12-22): four rows that each turn a whole group of new
-//! switches off at once, so that a player gets past one bad piece without a
-//! new build and without typing a switch. All four are on unless turned off.
+//! What is new in the engine (2026-12-22), in four groups, each with one switch that
+//! turns all of it off, to find which piece a fault comes from. All four are on.
+//! (They were rows in F1 and the launcher until 2026-12-23, the owner: "keep the features,
+//! but don't have the option to turn them on or off". A `new_speed_work = 0` that an older
+//! version left in the menu's file says nothing any more.)
 //!
 //! [`TABLE`] is the one place that says what belongs to which group: the
 //! group, the switch, and the value that turns it off (what the build before
@@ -21,7 +23,7 @@
 
 use std::path::Path;
 
-/// One of the four rows.
+/// One of the four groups.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Group {
     /// New, and only about speed.
@@ -36,16 +38,6 @@ pub enum Group {
 
 impl Group {
     pub const ALL: [Group; 4] = [Group::Speed, Group::Picture, Group::Streaming, Group::Newest];
-
-    /// Its row: the key in the menu's own file (F1 and the launcher).
-    pub const fn row(self) -> &'static str {
-        match self {
-            Group::Speed => "new_speed_work",
-            Group::Picture => "new_picture_work",
-            Group::Streaming => "new_streaming_work",
-            Group::Newest => "newest_speed_work",
-        }
-    }
 
     /// Its switch (`0` turns the group off).
     pub const fn switch(self) -> &'static str {
@@ -474,11 +466,6 @@ fn on_word(value: &str) -> bool {
     ["1", "on", "true", "yes"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
 }
 
-/// Whether a group is off: its variable says so, else its row.
-fn off_by(var: Option<String>, row: Option<String>) -> bool {
-    var.filter(|v| !v.trim().is_empty()).or(row).is_some_and(|v| off_word(&v))
-}
-
 /// What the groups that are off set: every switch of theirs that is not given;
 /// and with `held` those of its list in the groups that are on. Never a learning
 /// part's switch (`cmac_gpu::new_work::Part`): those read the lists and the
@@ -493,7 +480,7 @@ fn sets(off: impl Fn(Group) -> bool, held: Option<Holds>, given: impl Fn(&str) -
 /// file for when). `menu`: the title's settings file, beside which the menu's
 /// own file lies.
 pub fn apply(menu: &Path) {
-    let off = Group::ALL.map(|g| off_by(std::env::var(g.switch()).ok(), super::menu_value(menu, g.row())));
+    let off = Group::ALL.map(Group::is_off);
     // Given: in the environment, or by a row of its own that the menu's file has.
     let given = |name: &str| {
         super::env_chooses(std::env::var_os(name).as_deref())
@@ -502,24 +489,17 @@ pub fn apply(menu: &Path) {
                     && super::menu_value(menu, key).is_some_and(|v| !v.trim().is_empty())
             })
     };
-    for (group, off) in Group::ALL.into_iter().zip(off) {
-        if off && !given(group.switch()) {
-            // SAFETY: at the start, before any thread of ours reads the environment.
-            unsafe { std::env::set_var(group.switch(), "0") };
-            super::set_by_menu(group.switch());
-        }
-    }
     publish_with(|g| off[g as usize]);
     let held = holds_back(cmac_gpu::hwinfo::amd_card, env_value);
     let set = sets(|g| off[g as usize], held, given);
     for &(_, switch, value) in &set {
-        // SAFETY: as above.
+        // SAFETY: at the start, before any thread of ours reads the environment.
         unsafe { std::env::set_var(switch, value) };
         super::set_by_menu(switch);
     }
     for group in Group::ALL.into_iter().filter(|g| off[*g as usize]) {
         let names: Vec<String> = set.iter().filter(|(g, ..)| *g == group).map(|(_, s, v)| format!("{s}={v}")).collect();
-        println!("settings       new engine features: {} is off: {}", group.row(), names.join(" "));
+        println!("settings       new engine features: {}=0: {}", group.switch(), names.join(" "));
     }
     let later: Vec<&str> = set.iter().filter(|(g, ..)| !off[*g as usize]).map(|(_, s, _)| *s).collect();
     if held == Some(Holds::Amd) && !later.is_empty() {
@@ -580,23 +560,17 @@ mod tests {
             let switch = row.first.expect("a row of a switch");
             assert!(TABLE.iter().any(|(g, s, v)| g == group && *s == switch && v == value), "{key}: {switch}={value} is not in {group:?}");
         }
+        // The groups themselves are no rows (2026-12-23): their switches alone turn them off.
         for group in Group::ALL {
-            let row = &extra::STARTS[extra::start(group.row()).unwrap_or_else(|| panic!("{group:?} has no row"))];
-            assert_eq!((row.first, row.values[0].0), (Some(group.switch()), "1"), "{group:?}: on first");
             assert_eq!(Group::ALL[group as usize], group);
+            assert!(!extra::STARTS.iter().any(|row| row.first == Some(group.switch())), "{group:?} has a row");
         }
     }
 
-    /// On unless an off word; the variable goes before the row; and what is given
-    /// stays as it is.
+    /// On unless an off word; and what is given stays as it is.
     #[test]
     fn a_group_is_on_until_it_is_turned_off_and_what_is_given_wins() {
-        let some = |v: &str| Some(v.to_owned());
-        assert!(!off_by(None, None));
-        assert!(off_by(None, some("0")));
-        assert!(!off_by(None, some("1")));
-        assert!(off_by(some("off"), some("1")), "the variable first");
-        assert!(!off_by(some(" "), None), "blank is unset");
+        assert!(off_word("0") && off_word(" Off ") && !off_word("1") && !off_word(" "));
         assert!(sets(|_| false, None, |_| false).is_empty());
         let speed = sets(|g| g == Speed, None, |s| s == "CMAC_MAIN_PRIO");
         assert!(speed.iter().all(|(g, ..)| *g == Speed));

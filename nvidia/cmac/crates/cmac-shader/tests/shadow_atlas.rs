@@ -100,24 +100,38 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
 }
 
 /// The code lines of `text` as dxc compiles them with `CMAC_SHADOW_ATLAS_PACKED`
-/// defined (`packed`) or not: the `#ifdef CMAC_SHADOW_ATLAS_PACKED` / `#else` /
-/// `#endif` blocks resolved, comment lines left out. (The blocks do not nest,
-/// and the files have no other conditional.)
-fn build_lines(text: &str, packed: bool) -> Vec<&str> {
+/// defined (`packed`) or not, and with `CMAC_LDS_TRIM` (the AMD build of 2.2.1,
+/// `lds`) or not: the blocks of the two resolved, comment lines left out. (The
+/// blocks do not nest, and the files have no other conditional.)
+fn build_lines(text: &str, packed: bool, lds: bool) -> Vec<&str> {
     let mut lines = Vec::new();
-    // None: outside a block; Some(true): in the packed branch; Some(false): in the console's.
-    let mut branch = None;
+    // None: outside a block; Some((taken, first)): whether the lines of the branch
+    // it is in are compiled, and whether that is the one before `#else`.
+    let mut branch: Option<(bool, bool)> = None;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("#ifdef CMAC_SHADOW_ATLAS_PACKED") {
+        if trimmed.starts_with("#if") {
             assert_eq!(branch, None, "a nested block");
-            branch = Some(true);
+            // (The trimmed build is one of the layer's layout only: the files say so themselves.)
+            let taken = if trimmed.starts_with("#ifdef CMAC_SHADOW_ATLAS_PACKED") {
+                packed || lds
+            } else if trimmed.starts_with("#ifdef CMAC_LDS_TRIM") {
+                lds
+            } else if trimmed.starts_with("#if defined(CMAC_LDS_TRIM) && !defined(CMAC_SHADOW_ATLAS_PACKED)") {
+                lds && !packed
+            } else {
+                panic!("a conditional this test does not know: {trimmed}");
+            };
+            branch = Some((taken, true));
         } else if trimmed.starts_with("#else") {
-            assert_eq!(branch, Some(true), "#else outside a block");
-            branch = Some(false);
-        } else if trimmed.starts_with("#endif") && branch.is_some() {
+            let Some((taken, true)) = branch else {
+                panic!("#else outside a block")
+            };
+            branch = Some((!taken, false));
+        } else if trimmed.starts_with("#endif") {
+            assert!(branch.is_some(), "#endif outside a block");
             branch = None;
-        } else if branch.is_none_or(|b| b == packed) && !trimmed.starts_with("//") {
+        } else if branch.is_none_or(|(taken, _)| taken) && !trimmed.starts_with("//") {
             lines.push(line);
         }
     }
@@ -138,23 +152,26 @@ fn replacements_keep_the_visibility_in_the_high_bits() {
         "c07823591d4c66c0",
     ] {
         let text = std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
-        // The build for the layer's layout: every store shifts the value above the class,
-        // and no read takes the class from bit 6.
-        let code = build_lines(&text, true);
-        let stores = code.iter().filter(|l| l.contains("mad(63.0f")).count();
-        let ours = code
-            .iter()
-            .filter(|l| l.contains("mad(63.0f") && l.contains("<< 2u) |"))
-            .count();
-        assert!(
-            stores > 0 && stores == ours,
-            "{hash}: {ours} of {stores} stores ours"
-        );
-        let class_at_6 = code.iter().any(|l| l.contains(">> 6u) & 3u"));
-        assert!(!class_at_6, "{hash} reads the class at bit 6");
+        // The build for the layer's layout, and the AMD one of it: every store shifts the
+        // value above the class, and no read takes the class from bit 6.
+        let mut stores = 0;
+        for lds in [false, true] {
+            let code = build_lines(&text, true, lds);
+            stores = code.iter().filter(|l| l.contains("mad(63.0f")).count();
+            let ours = code
+                .iter()
+                .filter(|l| l.contains("mad(63.0f") && l.contains("<< 2u) |"))
+                .count();
+            assert!(
+                stores > 0 && stores == ours,
+                "{hash}, lds {lds}: {ours} of {stores} stores ours"
+            );
+            let class_at_6 = code.iter().any(|l| l.contains(">> 6u) & 3u"));
+            assert!(!class_at_6, "{hash}, lds {lds} reads the class at bit 6");
+        }
         // The console's build: the same stores, none of them shifted (the two layouts never
         // mix in one build).
-        let console = build_lines(&text, false);
+        let console = build_lines(&text, false, false);
         let console_stores = console.iter().filter(|l| l.contains("mad(63.0f")).count();
         let shifted = console
             .iter()

@@ -711,15 +711,12 @@ fn how_long() -> String {
 /// The running job's bar, the same as the bottom bar's (one bar for the whole
 /// job, `Ui::glide`): how far it is, in words too, and whether it is done.
 fn job(ui: &mut Ui, s: &State) -> (Option<f32>, String, bool, String) {
-    let key = kit::key("job-progress", 0);
     let Some(p) = &s.progress else {
-        if !busy() {
-            ui.glide_end(key);
-        }
+        shell::job_bar_end(ui, !busy());
         return (None, t("launcher.ready.working").to_owned(), false, String::new());
     };
     let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
-    let bar = ui.glide(key, kit::Fed { step: p.step, steps: p.steps, count, left: super::super::super::countdown::left() });
+    let bar = shell::job_bar(ui, p, count);
     let done = bar.done();
     let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
     let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));
@@ -755,7 +752,7 @@ fn shaders(ui: &mut Ui, s: &State, f: &Flow, [x, y, w, _]: Rect) {
     if preparing(s) {
         let (ratio, percent, done, under) = job(ui, s);
         ui.card([x, at, w, 152]);
-        let step = s.progress.as_ref().map(|p| if p.steps > 1 { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() });
+        let step = s.progress.as_ref().map(shell::job_title);
         ui.dot(x + PAD + 6, at + 30, Tone::Accent, true);
         ui.c.text(step.as_deref().unwrap_or(t("launcher.ready.working")), [x + PAD + 22, at + 18, inner - 122, 24], 15, 600, kit::INK, LINE);
         ui.c.text(&percent, [x + w - PAD - 100, at + 18, 100, 24], 16, 700, if done { kit::TEAL } else { kit::ROSE_BRIGHT }, LINE | DT_RIGHT);

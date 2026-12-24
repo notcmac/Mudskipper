@@ -42,12 +42,6 @@ const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.of
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
-    // "New engine features" (2026-12-22): four rows, each a group of new switches (`super::groups`
-    // has what is in which, and who wins). On first: off is what the build before did.
-    Start { key: "new_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_SPEED_WORK") },
-    Start { key: "new_picture_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_PICTURE_WORK") },
-    Start { key: "new_streaming_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEW_STREAMING_WORK") },
-    Start { key: "newest_speed_work", store: Store::Menu, values: ON_OFF, first: Some("CMAC_NEWEST_SPEED_WORK") },
     // How sharp textures are sampled under an upscaler (`cmac_gpu::sampler`): the title's own
     // bias whole, softened by one level, or left out as in test build 2. Read once.
     Start {
@@ -615,13 +609,20 @@ pub(super) fn waiting(s: &State, i: usize) -> bool {
 }
 
 /// The value a row has while its own line is not in the menu's file, by what
-/// that file has (`kept`): [`unkept`], or a group row's off value while that
-/// group is off ([`super::groups`], 2026-12-22).
+/// that file has (`kept`): [`unkept`], or its group's off value while that
+/// group's switch says off ([`super::groups`], 2026-12-22; the groups are no rows
+/// since 2.2.2).
 fn resting(o: &Start, kept: impl Fn(&str) -> Option<String>) -> usize {
-    resting_by(o, &kept)
+    resting_by(o, &kept, &super::groups::Group::is_off)
 }
 
-fn resting_by(o: &Start, kept: &dyn Fn(&str) -> Option<String>) -> usize {
+/// [`resting`] with what says a group is off (`is_off`) given: for the tests.
+#[cfg(test)]
+fn resting_while(o: &Start, is_off: impl Fn(super::groups::Group) -> bool) -> usize {
+    resting_by(o, &|_| None, &is_off)
+}
+
+fn resting_by(o: &Start, kept: &dyn Fn(&str) -> Option<String>, is_off: &dyn Fn(super::groups::Group) -> bool) -> usize {
     // (The loading ahead follows the library, as `cmac_gpu::new_work` decides it: with no line
     // of its own it shows the library's value, kept or resting. Review waves 0-2.)
     if o.key == "library_prefetch"
@@ -629,14 +630,10 @@ fn resting_by(o: &Start, kept: &dyn Fn(&str) -> Option<String>) -> usize {
     {
         let lib = &STARTS[i];
         let given = if fixed(i) { lib.first.and_then(first_raw).and_then(|w| match_first_value(lib, &w)) } else { kept(lib.key).and_then(|k| lib.values.iter().position(|v| v.0 == k)) };
-        let n = given.unwrap_or_else(|| resting_by(lib, kept));
+        let n = given.unwrap_or_else(|| resting_by(lib, kept, is_off));
         return o.values.iter().position(|v| v.0 == lib.values[n].0).unwrap_or_else(|| unkept(o));
     }
-    let off = super::groups::of_row(o.key).and_then(|(group, value)| {
-        let i = start(group.row())?;
-        let word = if fixed(i) { first_raw(group.switch()) } else { kept(group.row()) };
-        word.is_some_and(|w| super::groups::off_word(&w)).then_some(value)
-    });
+    let off = super::groups::of_row(o.key).and_then(|(group, value)| is_off(group).then_some(value));
     // (Or what an AMD card has not on yet, 2026-12-23.)
     let off = off.or_else(|| super::groups::held_back(o.first));
     off.and_then(|value| o.values.iter().position(|v| v.0 == value)).unwrap_or_else(|| unkept(o))
@@ -1655,7 +1652,7 @@ mod tests {
     #[test]
     fn the_third_test_builds_rows_have_a_place_and_words() {
         for key in [
-            "new_speed_work", "new_picture_work", "new_streaming_work", "newest_speed_work", "texture_sharpness", "full_reflections",
+            "texture_sharpness", "full_reflections",
             "driver_background", "cache_cleanup", "sl_hudless", "frame_pacing", "yellow_cast", "thin_scheduler", "occlusion_avx512",
             "next_heap_ahead", "tls_direct", "job_futex", "sysdep_queue_wake", "lock_shard", "rt_nvapi_native", "inline_compute_v2",
             "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio", "ds_rumble_hum", "ds_bt_haptics",
@@ -1680,17 +1677,14 @@ mod tests {
     fn a_row_rests_at_its_groups_off_value_while_the_group_is_off() {
         for &(key, group, value) in super::super::groups::ROWS {
             let o = &STARTS[start(key).expect("a row")];
-            if start(group.row()).is_some_and(fixed) {
-                continue; // set where the tests run
-            }
             // (A part held on this card rests at the same off value with its group on.)
             let on = if super::super::groups::held_back(o.first).is_some() { o.values.iter().position(|v| v.0 == value).expect("its off value") } else { default_of(o) };
-            assert_eq!(resting(o, |_| None), on, "{key}");
-            assert_eq!(resting(o, |k| (k == group.row()).then(|| "1".to_owned())), on, "{key}");
-            assert_eq!(o.values[resting(o, |k| (k == group.row()).then(|| "0".to_owned()))].0, value, "{key}");
+            assert_eq!(resting_while(o, |_| false), on, "{key}");
+            assert_eq!(resting_while(o, |g| g != group), on, "{key}");
+            assert_eq!(o.values[resting_while(o, |g| g == group)].0, value, "{key}");
         }
         let gain = &STARTS[start("haptics_gain").expect("haptics_gain")];
-        assert_eq!(resting(gain, |_| Some("0".to_owned())), unkept(gain), "in no group: the engine's start value");
+        assert_eq!(resting_while(gain, |_| true), unkept(gain), "in no group: the engine's start value");
     }
 
     /// The black bars' row (2026-12-22, vodka a5c12d3): off first, the picture as it

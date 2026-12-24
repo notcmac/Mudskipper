@@ -3,6 +3,7 @@
 //! and pipeline recipes. Only a missing recipe list needs title discovery.
 
 mod discovery;
+mod sources;
 
 use super::{Console, keep_graphics_pipelines, pipelines_dir, preload_threads_setting, title_dir};
 use crate::shader::MAX_FILE;
@@ -73,7 +74,7 @@ pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config,
     }
     if stage == "shaders" {
         cmac_gpu::cachepack::read_at_start();
-        return shaders(root, &cfg.cache_dir);
+        return shaders(root, &cfg.cache_dir, &cfg.cache_subdir("shaders")?);
     }
     if d3d12x::preload_before_title() {
         super::preload_before_title();
@@ -117,12 +118,24 @@ fn inputs(root: &Path, cache: &Path) -> Result<Vec<(std::path::PathBuf, u64)>> {
 // what sixteen did in 129 s), though 3 GB were available a minute later and
 // the limit read every half second said sixteen. The limit still says how
 // many of the pool work now.
-fn shaders(root: &Path, cache: &Path) -> Result<()> {
+//
+// 2026-12-23. In two steps, each with a count of its own that moves: where the shaders are
+// (`sources`: `PROGRESS find <bytes> <of>`, only for files not searched before; all 44 GB were
+// read at every pass until now, with nothing to show for it before the last hundredths), and
+// then those places alone, translated.
+fn shaders(root: &Path, cache: &Path, keep: &Path) -> Result<()> {
     let workers = pipeline::preparation_pool();
     // (And the driver's cache out of the working set, as in the next stage.)
     pipeline::preparation_translating(workers);
-    let files = inputs(root, cache)?;
-    let total = files.iter().map(|(_, len)| len).sum::<u64>();
+    let began = Instant::now();
+    let holders = sources::holders(root, &inputs(root, cache)?, keep, |bytes, total| println!("PROGRESS find {bytes} {total}"))?;
+    let total = holders.iter().map(sources::Holder::bytes).sum::<u64>();
+    println!(
+        "shaders: {} files of the game hold shaders, {} MB of them, known after {:.1} s",
+        holders.len(),
+        total >> 20,
+        began.elapsed().as_secs_f64()
+    );
     let (allowed, limit) = pipeline::preparation_workers();
     let active = AtomicUsize::new(allowed.min(workers));
     let failed = AtomicU64::new(0);
@@ -171,23 +184,26 @@ fn shaders(root: &Path, cache: &Path) -> Result<()> {
                     }
                 })?;
         }
-        for (file, len) in files {
+        for holder in &holders {
             let mut closed = false;
-            discovery::visit(&file, |source| {
+            let mut read = 0u64;
+            discovery::visit(&holder.path, &holder.spans, |source| {
                 seen += 1;
+                read += source.len() as u64;
                 if unique.insert(blake3::hash(&source)) && send.send(source.into_owned()).is_err() {
                     closed = true;
                     return false;
                 }
                 if last.elapsed() >= Duration::from_millis(500) {
-                    progress(bytes);
+                    // (Packed records are larger once unpacked: never past the file's own share.)
+                    progress(bytes + read.min(holder.bytes()));
                     last = Instant::now();
                 }
                 true
             })
             .context("scanning a shader source")?;
             ensure!(!closed, "Shader workers stopped early");
-            bytes += len;
+            bytes += holder.bytes();
             if last.elapsed() >= Duration::from_millis(500) {
                 progress(bytes);
                 last = Instant::now();
