@@ -165,6 +165,28 @@ pub(super) fn shows(view: View, e: &Entry) -> bool {
     }
 }
 
+/// The settings the view `view` shows for `c` ([`shows`]), each under the group it stands
+/// under there: in a preset the frame cap stands with the screen's (2026-12-24: the cap is the
+/// player's, which no preset sets; its own group, Upscaling, is no preset's tab).
+fn entries_in(view: View, c: &Choices) -> Vec<Entry> {
+    catalog::entries(c, true)
+        .into_iter()
+        .filter(|e| shows(view, e))
+        .map(|mut e| {
+            if matches!(view, View::Preset(_)) && e.id == Id::Row(What::Cap) {
+                e.group = Group::Display;
+            }
+            e
+        })
+        .collect()
+}
+
+/// Custom's own menu again the next time Custom is shown, not Advanced's every setting
+/// (2026-12-24: a preset was picked).
+pub(super) fn advanced_off() {
+    LOOK.with_borrow_mut(|l| l.advanced = false);
+}
+
 /// The page with Advanced on or off, as the pictures show it.
 #[cfg(test)]
 pub(super) fn advanced_as(on: bool) {
@@ -367,7 +389,13 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
 pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()> {
     let cmac = true;
     let mut d = catalog::defaults(c);
-    let all = catalog::entries(c, cmac);
+    // (A group's Reset puts back the settings the page shows under it alone, those it counts:
+    // in a preset not the console row and the screen's others it hides, in Custom not what was
+    // set in Advanced. 2026-12-24.)
+    let all = match group {
+        Some(_) => entries_in(view_of(c), c),
+        None => catalog::entries(c, cmac),
+    };
     if group.is_none() {
         *c = d.clone();
     }
@@ -454,7 +482,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     // (A view's own settings alone, for the search and the "changed" filter too.)
     let shown_as = view_of(c);
     let tab = tab_in(shown_as, s.tab);
-    let all: Vec<Entry> = catalog::entries(c, cmac).into_iter().filter(|e| shows(shown_as, e)).collect();
+    let all: Vec<Entry> = entries_in(shown_as, c);
     let differs: Vec<bool> = all.iter().map(|e| changed(e.id, c, &d)).collect();
     let n_changed = differs.iter().filter(|&&b| b).count();
     let (query, changed_only, menu, was) = LOOK.with_borrow(|l| (l.query.clone(), l.changed_only && n_changed > 0, l.menu, l.at));
@@ -1459,8 +1487,15 @@ mod tests {
         reset(&mut quality, Some(Group::Display)).unwrap();
         assert!(!changed(Id::Row(What::Borderless), &quality, &d) && !changed(Id::Key("CMAC_VSYNC"), &quality, &d));
         assert!(changed(Id::Ini("water_reflection_quality"), &quality, &d), "another group's stays");
+        // (2026-12-24: a group's Reset puts back only what the page shows under it. In Custom's
+        // own menu an Experimental level set in Advanced is not shown, so it stays.)
+        profiles::use_for_test(Some(profiles::CUSTOM), None);
+        assert_eq!(view_of(&quality), View::Custom);
+        reset(&mut quality, Some(Group::Experimental)).unwrap();
+        assert!(changed(Id::Ini("water_reflection_quality"), &quality, &d), "hidden in Custom's menu: kept");
         // (The launcher's own behaviours are files of the PC: not reset
         // here, Launcher's group is left alone.)
+        LOOK.with_borrow_mut(|l| l.advanced = true);
         reset(&mut quality, Some(Group::Experimental)).unwrap();
         assert!(!changed(Id::Ini("water_reflection_quality"), &quality, &d));
         // Ray Reconstruction turned off by its one click comes back with its group, and
@@ -1475,5 +1510,36 @@ mod tests {
         assert!(!changed(once, &rays, &d) && rays.before_beer.is_empty(), "{}", rays.extra);
         assert_eq!(quality.exe, "x.exe");
         assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini.water_reflection_quality"), "{}", quality.extra);
+        LOOK.with_borrow_mut(|l| l.advanced = false);
+        profiles::use_for_test(None, None);
+    }
+
+    /// 2026-12-24: in a preset, the Display group's Reset puts back the rows the page shows
+    /// there alone (the output, the window, the frame cap), never the console or VSync it
+    /// hides; the frame cap stands with the screen's rows there. Picking a preset leaves
+    /// Advanced, so Custom opens on its own menu again.
+    #[test]
+    fn a_presets_reset_leaves_what_it_hides() {
+        LOOK.with_borrow_mut(|l| *l = Look::default());
+        let mut c = Choices { maker: Maker::Amd, exe: "x.exe".into(), ..Choices::default() };
+        profiles::preset(&mut c, profiles::LOW);
+        profiles::use_for_test(Some(profiles::LOW), None);
+        assert_eq!(view_of(&c), View::Preset(profiles::LOW));
+        let shown = entries_in(view_of(&c), &c);
+        assert!(shown.iter().any(|e| e.id == Id::Row(What::Cap) && e.group == Group::Display), "the frame cap with the screen's");
+        assert!(!shown.iter().any(|e| e.id == Id::Row(What::Console) || e.id == Id::Key("CMAC_VSYNC")));
+        let d = catalog::defaults(&c);
+        catalog::set(Id::Key("CMAC_VSYNC"), 1, &mut c);
+        catalog::set(Id::Row(What::Borderless), 0, &mut c);
+        assert!(c.series_s && changed(Id::Row(What::Borderless), &c, &d));
+        reset(&mut c, Some(Group::Display)).unwrap();
+        assert!(!changed(Id::Row(What::Borderless), &c, &d), "shown: put back");
+        assert!(c.series_s, "the console: the preset's, hidden, kept");
+        assert!(changed(Id::Key("CMAC_VSYNC"), &c, &d), "VSync: hidden, kept");
+        // Advanced off once a preset is picked.
+        LOOK.with_borrow_mut(|l| l.advanced = true);
+        advanced_off();
+        assert!(!LOOK.with_borrow(|l| l.advanced));
+        profiles::use_for_test(None, None);
     }
 }

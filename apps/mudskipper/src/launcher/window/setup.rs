@@ -245,6 +245,15 @@ thread_local! {
     static OFFERED: Cell<bool> = const { Cell::new(false) };
     /// "Play when it is ready" was pressed on the last step.
     static PLAY_AFTER: Cell<bool> = const { Cell::new(false) };
+    /// No launcher was used here before: nothing saved, no choice of the player's
+    /// (2026-12-24, [`new_pc`]).
+    static NEW_PC: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this start is a new player's, with nothing saved before ([`begin`]): the
+/// settings then start in a preset, Medium (`profiles::start_new`), not in Custom.
+pub(super) fn new_pc() -> bool {
+    NEW_PC.get()
 }
 static LOOKED: Mutex<Looked> = Mutex::new(Looked { steam: None, shortcut: None, time: None });
 
@@ -312,6 +321,7 @@ pub(super) fn begin() {
     // (Or anything else a used launcher leaves, 2026-12-22, `marker::used_before`:
     // settings that cannot be read for a moment are no new PC.)
     let settings = !super::super::read("launcher.txt").trim().is_empty() || marker::used_before(&root);
+    NEW_PC.set(!settings);
     match marker::start(marker::read(&root).as_deref(), settings) {
         marker::Start::Setup { step, far } => {
             FLOW.set(Some(Flow::at(step, far, false)));
@@ -645,6 +655,9 @@ fn start_from(window: HWND, from: Origin) {
             if recommend::apply(&mut c, &advice) > 0 {
                 show(window, c);
                 saved(window);
+                // (The preset with the card's own changes is no console's alone: Custom,
+                // whose settings show as they are, 2026-12-24.)
+                profiles::act(window, profiles::Action::Use(profiles::CUSTOM));
             }
         }
     }

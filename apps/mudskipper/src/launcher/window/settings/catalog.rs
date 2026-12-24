@@ -210,9 +210,10 @@ pub(in super::super) fn custom_place(id: Id) -> Option<((u8, usize), &'static st
     CUSTOM_MENU.iter().enumerate().find(|(_, (at, ..))| *at == id).map(|(n, &(_, section, name))| ((section, n), name))
 }
 
-/// The settings a preset shows (2026-12-24): those of the screen it is shown on, which every
+/// The settings a preset shows (2026-12-24): those of the screen it is shown on and the frame
+/// cap (the player's, as the in-game menu has it), which every
 /// preset leaves as they are. (Its other settings are the console's: none to change.)
-pub(in super::super) const PRESET_SHOWS: [Id; 2] = [Id::Row(What::Output), Id::Row(What::Borderless)];
+pub(in super::super) const PRESET_SHOWS: [Id; 3] = [Id::Row(What::Output), Id::Row(What::Borderless), Id::Row(What::Cap)];
 
 /// The groups whose settings are no graphics settings: shown whatever is picked.
 pub(in super::super) const NOT_GRAPHICS: [Group; 3] = [Group::Game, Group::Controller, Group::Launcher];
@@ -2148,7 +2149,10 @@ mod tests {
         set(Id::Start("library"), 0, &mut changed);
         assert_eq!(options(Id::Start("library"), &changed).1, 0);
         assert!(library_on(&changed) && !library_on(&c));
+        // (Advanced's Reset is Advanced's view's, where its rows show, 2026-12-24.)
+        super::super::advanced_as(true);
         super::super::reset(&mut changed, Some(Group::Advanced)).unwrap();
+        super::super::advanced_as(false);
         assert!(!changed.extra.contains("library"), "{}", changed.extra);
         let all_on = Choices { extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..c.clone() };
         assert!(test_build::LEARNING.iter().all(|k| options(Id::Start(k), &all_on).1 == 0), "the toggle on is all of it");
