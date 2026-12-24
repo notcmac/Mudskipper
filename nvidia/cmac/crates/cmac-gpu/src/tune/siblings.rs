@@ -697,8 +697,22 @@ fn check_with(e: &Entry, sibling: impl Fn(u8) -> Option<&'static HostPipeline>) 
 
 // ---- B2g: the pixel programs' siblings (the plan's §5b, design-px §3) ----
 
-/// Graphics pipelines of one pixel program its siblings are made for (design-b2 decision 7).
-pub(crate) const MOST_DRAW_PIPELINES: usize = 4;
+/// Graphics pipelines of one pixel program its siblings are made for (design-b2 decision 7; 4
+/// until 2026-12-24). A pixel program is drawn through a handful of pipelines (its vertex stages,
+/// target formats, blend states); a sibling is checked, and so bound, only on the first one with
+/// its slot made ([`checked_rows`], `arm_checks`): the others' draws run the stock pipeline. The
+/// second is the fallback for a first whose sibling was refused (its pipeline differs, the host
+/// refused it). Each costs [`MOST_SIBLINGS`] driver compiles on the siblings' worker before the
+/// world, none in it.
+pub(crate) const MOST_DRAW_PIPELINES: usize = 2;
+
+/// Graphics siblings made in one run, all pixel programs (2026-12-24, "Tune my PC" on AMD cards).
+/// The run plans at most [`TUNING_PROGRAMS`] programs under test with [`MOST_SIBLINGS`] each, and
+/// [`MOST_PSOS`] (96) is the compute and pixel siblings' shared cap: pixel programs alone could
+/// take all of it, 96 driver compiles at the load. 24 is [`MOST_DRAW_PIPELINES`] (2) for each of
+/// 12 variants (4 programs, 3 siblings), about 1-3 s of the worker's time at 40-120 ms a compile,
+/// inside the load (the fence waits for none: what is late is only counted). Past it, `cap`.
+pub(crate) const MOST_DRAW_PSOS: u32 = 24;
 
 /// How a pixel sibling is made: `pipeline/make.rs`'s own, handed at its publish hook (its stage
 /// translation and raw sibling are that module's).
@@ -747,7 +761,7 @@ pub(crate) enum DrawRow {
     Headroom,
     /// After the fence before the world.
     Late,
-    /// The pipelines' cap ([`MOST_DRAW_PIPELINES`], [`MOST_PSOS`]).
+    /// The pipelines' cap ([`MOST_DRAW_PIPELINES`], [`MOST_DRAW_PSOS`], [`MOST_PSOS`]).
     Cap,
     /// The host refused the pipeline, or what is not said above.
     Other,
@@ -880,6 +894,9 @@ struct DrawSlot {
     entry: &'static Entry,
     /// By slot - 1.
     sibs: [Option<&'static HostPipeline>; MOST_SIBLINGS],
+    /// By slot - 1: this row's sibling is the program's checked one ([`checked_rows`]), the only
+    /// one bound.
+    checked: [bool; MOST_SIBLINGS],
     /// An inline_v2 pair was met at a draw of it: it runs today's, and is counted once.
     inline_met: AtomicBool,
 }
@@ -1078,7 +1095,7 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
             return;
         }
     };
-    if MADE.load(Relaxed) >= MOST_PSOS {
+    if MADE.load(Relaxed) >= MOST_PSOS || DRAWS_MADE.load(Relaxed) >= MOST_DRAW_PSOS {
         refuse_draw(DrawRow::Cap);
         super::not_made(program, v);
         return;
@@ -1151,14 +1168,43 @@ fn freeze_draws() -> Vec<DrawSlot> {
     let mut slots: Vec<DrawSlot> = Vec::new();
     for (pso, slot, pipeline, e) in made {
         if slots.last().is_none_or(|s| s.pso != pso) {
-            slots.push(DrawSlot { pso, entry: e, sibs: [None; MOST_SIBLINGS], inline_met: AtomicBool::new(false) });
+            slots.push(DrawSlot { pso, entry: e, sibs: [None; MOST_SIBLINGS], checked: [false; MOST_SIBLINGS], inline_met: AtomicBool::new(false) });
             let _ = e.stock_pso.compare_exchange(0, pso, Relaxed, Relaxed);
         }
         if let Some(s) = slots.last_mut().and_then(|s| s.sibs.get_mut(usize::from(slot) - 1)) {
             *s = Some(pipeline);
         }
     }
+    let rows: Vec<(u64, [bool; MOST_SIBLINGS])> = slots.iter().map(|s| (s.entry.program, s.sibs.map(|p| p.is_some()))).collect();
+    for (s, checked) in slots.iter_mut().zip(checked_rows(&rows)) {
+        s.checked = checked;
+    }
     slots
+}
+
+/// Which row's sibling of each slot is the checked one (pure, 2026-12-24): of a program's rows
+/// (stock pipelines, in the frozen order), the first with that slot made, the same row
+/// `arm_checks` arms the check on. Only it binds the sibling (duel, confirmation, choice): a
+/// sibling is proved on the pipeline its checks ran on, never on another stock pipeline (other
+/// target formats, blend state, vertex stage), whose draws run the stock pipeline.
+fn checked_rows(rows: &[(u64, [bool; MOST_SIBLINGS])]) -> Vec<[bool; MOST_SIBLINGS]> {
+    let mut seen: Vec<(u64, [bool; MOST_SIBLINGS])> = Vec::new();
+    rows.iter()
+        .map(|&(program, made)| {
+            let i = match seen.iter().position(|s| s.0 == program) {
+                Some(i) => i,
+                None => {
+                    seen.push((program, [false; MOST_SIBLINGS]));
+                    seen.len() - 1
+                }
+            };
+            std::array::from_fn(|k| {
+                let first = made[k] && !seen[i].1[k];
+                seen[i].1[k] |= made[k];
+                first
+            })
+        })
+        .collect()
 }
 
 /// The meta line of the pixel siblings at the fence; `None` with `CMAC_TUNE_DRAWS` off.
@@ -1199,8 +1245,19 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
         return None;
     }
     let e = row.entry;
-    let sibling = |slot: u8| row.sibs.get(usize::from(slot).checked_sub(1)?).copied().flatten();
-    e.dispatches.fetch_add(1, Relaxed);
+    // (Only the checked row's sibling binds: [`checked_rows`].)
+    let sibling = |slot: u8| {
+        let i = usize::from(slot).checked_sub(1)?;
+        if !*row.checked.get(i)? {
+            return None;
+        }
+        row.sibs.get(i).copied().flatten()
+    };
+    // (Counted for the scheduler's parking only on a row whose sibling may be checked: a program
+    // drawn only through its other pipelines is parked, not held armed for ever.)
+    if row.checked.contains(&true) {
+        e.dispatches.fetch_add(1, Relaxed);
+    }
     // (A draw's exactness check is not picked here: the draw call asks `check::draws::wants` with the
     // pipeline bound, the stock one, which is what this gives outside a duel. 2026-12-24, the wave-5 merge.)
     if super::ACTIVE.load(Relaxed) == e.program
@@ -1215,10 +1272,18 @@ fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
         let bind = if t.arm() == Arm::Variant { sibling(e.confirming.load(Relaxed)) } else { None };
         return Some(Pick { bind, ticket: None, check: None });
     }
-    match e.current.load(Relaxed) {
-        0 => None,
-        k => sibling(k).map(|b| Pick { bind: Some(b), ticket: None, check: None }),
-    }
+    let under_check = super::ACTIVE.load(Relaxed) == e.program && check::draws::armed_stock() == pso;
+    let k = draw_slot(e.current.load(Relaxed), under_check)?;
+    sibling(k).map(|b| Pick { bind: Some(b), ticket: None, check: None })
+}
+
+/// The slot a draw outside a duel binds (pure): the program's slot (0, the original: none), but
+/// the stock pipeline while that pipeline is armed for a check of its program (2026-12-24: the
+/// draws' gate asks for the stock pipeline bound, so a saved winner bound in its place would keep
+/// every check of the program's other variants from running; both are exact, so the picture is
+/// the same).
+const fn draw_slot(current: u8, under_check: bool) -> Option<u8> {
+    if current == 0 || under_check { None } else { Some(current) }
 }
 
 // ---- Each second and each frame ----
@@ -1306,6 +1371,13 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
         if d.phase == Phase::Confirming {
             d.phase = Phase::Idle;
         }
+    }
+    // A pixel program whose draws were all refused (`check::draws::GIVE_UP_AFTER` in a row): it
+    // settles unchecked, so the scheduler moves on next second and nothing of it is used.
+    if let Some(program) = check::draws::take_gave_up()
+        && let Some(e) = entry(program)
+    {
+        settle_unchecked(e);
     }
     let armed = super::armed();
     let active = super::ACTIVE.load(Relaxed);
@@ -1398,6 +1470,7 @@ pub(crate) fn second(fps: f64, gpu_ms: f64) {
         if d.listing_s >= LISTING_TAKE_S {
             d.listing_s = 0;
             let l = duel::listing_take();
+            note_listed(l.programs.iter().filter(|t| t.draw).map(|t| t.program));
             let hot: Vec<(u64, u32)> =
                 l.programs.iter().take(super::sched::HOT).map(|t| (t.program, (t.ms_a_frame * 1000.0).round().min(f64::from(u32::MAX)) as u32)).collect();
             if !hot.is_empty() {
@@ -1479,6 +1552,84 @@ fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
     }
 }
 
+/// A pixel program the draws' gate gave up (`check::draws::GIVE_UP_AFTER` refusals in a row,
+/// 2026-12-24): never adopted unchecked. Its twin check never passed: the whole program is not
+/// checkable (as a twin that differs: never tuned, every sibling settles). It did: the variant
+/// under test settles as not checkable. Either way its draws run the stock pipeline from now on.
+fn settle_unchecked(e: &Entry) {
+    let twin_done = matches!(check::tally(e.program, 0).map(|t| t.standing()), Some(Standing::TwinPassed));
+    let testing = e.testing.load(Relaxed);
+    let (program, whole) = (e.program, settle_whole(twin_done, testing));
+    if whole {
+        super::never(program);
+        e.uncheckable.store(true, Relaxed);
+        for s in &e.sibs {
+            super::refused(program, s.variant, super::Refusal::NotCheckable);
+        }
+    } else if let Some(s) = e.sibs.get(usize::from(testing) - 1) {
+        super::refused(program, s.variant, super::Refusal::NotCheckable);
+    }
+    if e.current.load(Relaxed) != 0 && (whole || e.current.load(Relaxed) == testing) {
+        set_current(e, 0, 2);
+    }
+    tracing::info!(program = %format!("{program:016x}"), whole, "self-tuning: a pixel program's draws could not be checked: settled unchecked, the stock pipeline kept");
+}
+
+/// The pixel programs the listing timed in this run (distinct), for event 878 and the log.
+static DRAWS_LISTED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+
+/// The listing's pixel programs of one take: counted once each in the run; a new one is said.
+fn note_listed(programs: impl Iterator<Item = u64>) {
+    let mut g = lock(&DRAWS_LISTED);
+    let set = g.get_or_insert_with(HashSet::new);
+    let before = set.len();
+    set.extend(programs);
+    if set.len() > before {
+        tracing::info!(listed = set.len(), "self-tuning: pixel programs listed so far in the run");
+    }
+}
+
+/// Distinct pixel programs the listing timed so far in this run (event 878).
+pub(crate) fn draws_listed() -> u64 {
+    lock(&DRAWS_LISTED).as_ref().map_or(0, |s| s.len() as u64)
+}
+
+/// A difference that came back for a variant that is no longer the armed one (2026-12-24: a
+/// tripwire check still in flight when its duel ended and the scheduler moved on). The armed
+/// pair's checks reach B5 through `news`; this one would be kept only in the run's tally, and the
+/// variant could go on to win in a later run. Fed to B5 now (one difference is final), marked fed
+/// so a later arm of the same pair does not feed it twice, and a pixel program's slot on it goes
+/// back to the stock pipeline.
+fn late_different(program: u64, v: VariantId, scene: u32) {
+    let Some(t) = check::tally(program, v.pack()) else { return };
+    {
+        let mut g = lock(&DRIVER);
+        let Some(d) = g.as_mut() else { return };
+        if d.armed == Some((program, v)) {
+            // (The armed pair: fed below, by `news`.)
+            return;
+        }
+        let (_, differed) = news(d.fed.entry((program, v.pack())).or_default(), &t);
+        if differed == 0 {
+            return;
+        }
+    }
+    super::compared(program, v, false, t.first.unwrap_or(0) as u32, scene);
+    tracing::info!(program = %format!("{program:016x}"), variant = %format!("{:016x}", v.pack()), "self-tuning: a late check found a difference: the variant is bad");
+    if let Some(e) = entry(program)
+        && let Some(slot) = e.slot_of(v)
+        && e.current.load(Relaxed) == slot
+    {
+        set_current(e, 0, 2);
+    }
+}
+
+/// [`settle_unchecked`]'s rule (pure): the whole program when its twin never passed or no
+/// variant is under test, else only the variant under test.
+const fn settle_whole(twin_done: bool, testing: u8) -> bool {
+    !twin_done || testing == 0
+}
+
 /// At each presented frame (`host.rs`, beside `cardzones::frame`), with the time since the last:
 /// the duel's frame, and the checks in flight read back into B5's verdicts. Two loads with
 /// nothing running.
@@ -1498,10 +1649,24 @@ pub(crate) fn frame(interval: std::time::Duration) {
                 for s in &e.sibs {
                     super::refused(*program, s.variant, super::Refusal::NotCheckable);
                 }
+                // (A pixel program's saved winner goes too: its draws run the stock pipeline.)
+                if e.draw.load(Relaxed) && e.current.load(Relaxed) != 0 {
+                    set_current(e, 0, 2);
+                }
             }
         } else if *variant != 0 && matches!(standing, Standing::Unchecked(_)) {
             // (Its checks are lost too often: no proof can come, the variant settles.)
-            super::refused(*program, VariantId::unpack(*variant), super::Refusal::NotCheckable);
+            let v = VariantId::unpack(*variant);
+            super::refused(*program, v, super::Refusal::NotCheckable);
+            if let Some(e) = entry(*program)
+                && e.draw.load(Relaxed)
+                && let Some(slot) = e.slot_of(v)
+                && e.current.load(Relaxed) == slot
+            {
+                set_current(e, 0, 2);
+            }
+        } else if *variant != 0 && *standing == Standing::Different {
+            late_different(*program, VariantId::unpack(*variant), scene);
         }
     }
     let armed = lock(&DRIVER).as_ref().and_then(|d| d.armed);
@@ -1535,6 +1700,40 @@ mod tests {
 
     fn v(k: u32) -> VariantId {
         VariantId { knobs: k, ..VariantId::ORIGINAL }
+    }
+
+    /// 2026-12-24: a saved winner yields to the stock pipeline while its pipeline is armed for a
+    /// check (the check can run), and binds again once disarmed.
+    #[test]
+    fn a_saved_winner_yields_to_the_stock_pipeline_while_checked() {
+        assert_eq!(draw_slot(0, false), None);
+        assert_eq!(draw_slot(0, true), None);
+        assert_eq!(draw_slot(2, false), Some(2));
+        assert_eq!(draw_slot(2, true), None, "armed here: the stock pipeline, so the draws' gate sees it");
+    }
+
+    /// 2026-12-24: of a program's stock pipelines only the first with a slot made binds that
+    /// slot's sibling (the one its checks ran on); another program's rows are its own.
+    #[test]
+    fn only_the_checked_row_binds_a_sibling() {
+        let rows = [(1, [true, false, true]), (2, [true, true, false]), (1, [true, true, true]), (1, [false, true, false])];
+        assert_eq!(checked_rows(&rows), vec![[true, false, true], [true, true, false], [false, true, false], [false, false, false]]);
+        assert!(checked_rows(&[]).is_empty());
+        assert_eq!(MOST_DRAW_PIPELINES, 2, "the first and one fallback");
+        assert!(MOST_DRAW_PSOS as usize == MOST_DRAW_PIPELINES * TUNING_PROGRAMS * MOST_SIBLINGS && MOST_DRAW_PSOS < MOST_PSOS);
+    }
+
+    /// 2026-12-24: a pixel program given up for checking settles whole until its twin passed,
+    /// then only the variant under test; the listing's pixel programs are counted once each.
+    #[test]
+    fn a_given_up_program_settles_and_listed_programs_count_once() {
+        assert!(settle_whole(false, 1), "the twin never passed: the whole program");
+        assert!(settle_whole(true, 0), "nothing under test: the whole program");
+        assert!(!settle_whole(true, 2), "the twin passed: the variant under test only");
+        let before = draws_listed();
+        note_listed([0xfeed_0001u64, 0xfeed_0002, 0xfeed_0001].into_iter());
+        note_listed([0xfeed_0002u64].into_iter());
+        assert_eq!(draws_listed(), before + 2);
     }
 
     #[test]

@@ -365,8 +365,17 @@ impl State {
     /// front-end viewport are set): the call as before with nothing running; B4's pair around it
     /// for a duel's `ticket` (§5b B4g); a draw counted for the listing; or, when the draws' gate
     /// gives one, the shadow check (B3g) with the game's own call between its halves.
+    ///
+    /// The draws' gate is asked first, a duel's ticket after it (2026-12-24, as a dispatch's
+    /// `tune::siblings::pick` does): a duel of a variant proved only in this run arms B3's
+    /// tripwire (`check::EVERY_TRIPWIRE`) on the stock pipeline, whose draws carry tickets in the
+    /// duel's original arm; asked after the ticket, the tripwire never ran on a draw. A draw the
+    /// gate takes is checked and not timed: its frame is spoiled for the duel (`draws::wants`).
     pub(super) fn tuned_draw(&mut self, list: &HostList, ticket: Option<crate::tune::Ticket>, facts: DrawFacts, call: DrawCall<'_>) {
-        if let Some(t) = ticket {
+        let check = draws::wants(self.host_pipeline);
+        if check.is_none()
+            && let Some(t) = ticket
+        {
             // (The held barriers first, so the first timestamp is after them: as for a dispatch.)
             let _: &ID3D12GraphicsCommandList = &list.list;
             crate::cardzones::duel::before(list, &t);
@@ -376,7 +385,7 @@ impl State {
             return;
         }
         crate::cardzones::duel::list_drawn(list);
-        if let Some(ask) = draws::wants(self.host_pipeline) {
+        if let Some(ask) = check {
             // (The original is the title's own pipeline, bound now: the armed stock pipeline. Peeked, never
             // made or waited for; a quad mask, tile or inline pipeline bound in its place is not checked.)
             let bound = self.host_pipeline;
