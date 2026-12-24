@@ -1469,15 +1469,16 @@ mod tests {
         assert_eq!(DRAWS_MADE.load(Relaxed), 0);
     }
 
-    /// B2g on an NVIDIA card (0x10DE): with `CMAC_TUNE_DRAWS` held there (nothing given) the
-    /// graphics arm makes nothing, whatever else is on.
+    /// B2g on an NVIDIA card (0x10DE): `CMAC_TUNE_DRAWS` held there (nothing given) resolves
+    /// off, so the graphics arm's first load ([`crate::new_work::tune_draws`]) is false. (The
+    /// run's resolved word is not read here: `new_work`'s own tests store it under their lock,
+    /// with the pixel tuning on for a moment; `new_work::tests::the_pixel_tuning_needs_the_tuning`
+    /// covers the word.)
     #[test]
     fn the_pixel_tuning_is_held_on_nvidia() {
         use crate::new_work::{Part, Why, resolve};
         assert_eq!(resolve(None, false, true, false), (false, Why::NotAmd));
         assert_eq!(Part::of_switch("CMAC_TUNE_DRAWS"), Some(Part::TuneDraws));
-        // (Unresolved in a unit test run: off, as `made_draw`'s first load reads it.)
-        assert!(!crate::new_work::tune_draws());
     }
 
     /// B2g: one refusal per identity row at the hook, in order, and none for a plain pair.
