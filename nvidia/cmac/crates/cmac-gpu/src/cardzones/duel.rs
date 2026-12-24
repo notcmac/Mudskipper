@@ -32,6 +32,15 @@
 //! dispatch, from this module's own pool: the per-program card time the scheduler ranks by
 //! ([`listing_take`]), in normal play, without `CMAC_CARD_TIMES`.
 //!
+//! Pixel programs (the learning plan's §5b, B4g; 2026-12-23): the same duel around a draw's
+//! host call (`draw.rs`'s three call sites, through `State::tuned_draw`), but only in "Tune my
+//! PC" ([`Refused::NotSession`]: a check or a duel of a draw spikes its frame), after an A/A check
+//! of its own (a draw's stretch can hold the tail of earlier draws: the compute A/A says nothing
+//! of it), and its 879/880 carry the draw bit. The listing also puts one pair around each
+//! graphics bind where the pipeline changes ([`list_bind`]), named by the pixel program, with the
+//! draws under it counted ([`list_drawn`]): the per-pixel-program times B6 ranks by. A program is
+//! a draw's once the listing saw it bound for draws ([`is_draw_program`]).
+//!
 //! What a variant needs to run live: [`crate::tune::may_run_live`] (the one gate), checked at
 //! [`start`] and [`confirm_start`]. The duel refuses with the card's times on
 //! (`super::on()`: full marks change the card's schedule and cost) and with the tuning off
@@ -417,6 +426,8 @@ pub(crate) struct Verdict {
     pub queues_seen: u8,
     /// Frames the duel ran.
     pub frames: u32,
+    /// A pixel program's duel (its pairs went around draws).
+    pub draw: bool,
 }
 
 impl Verdict {
@@ -457,6 +468,8 @@ pub(crate) struct Duel {
     /// This duel's own number (never 0): its pairs carry it, so pairs of an earlier duel still in
     /// flight never land in this one ([`harvest`]).
     id: u32,
+    /// A pixel program's duel.
+    draw: bool,
 }
 
 /// The next duel's [`Duel::id`].
@@ -479,6 +492,7 @@ impl Duel {
             drops: Drops::default(),
             extended: false,
             hitches: Hitches::default(),
+            draw: false,
         }
     }
 
@@ -606,6 +620,7 @@ impl Duel {
             drops: self.drops,
             queues_seen: self.queues_seen,
             frames: self.at,
+            draw: self.draw,
         }
     }
 }
@@ -705,13 +720,21 @@ static MODE: AtomicU8 = AtomicU8::new(IDLE);
 static STATE: AtomicU64 = AtomicU64::new(0);
 /// The confirmation's programs (0: none).
 static CONFIRM_SET: [AtomicU64; CONFIRM_MAX] = [const { AtomicU64::new(0) }; CONFIRM_MAX];
-/// The A/A check on this PC: 0 not yet, 1 passed, 2 failed.
+/// The A/A check on this PC: 0 not yet, 1 passed, 2 failed; for dispatches, and (§5b) apart
+/// for draws ([`AA_DRAWS`]), whose stretch is another thing to time.
 static AA: AtomicU8 = AtomicU8::new(0);
+static AA_DRAWS: AtomicU8 = AtomicU8::new(0);
 const AA_PASSED: u8 = 1;
 const AA_FAILED: u8 = 2;
 /// A/A checks that did not pass in this run, and how many make the PC failed.
 static AA_FAILS: AtomicU8 = AtomicU8::new(0);
+static AA_FAILS_DRAWS: AtomicU8 = AtomicU8::new(0);
 const AA_TRIES: u8 = 2;
+
+/// The A/A state and failures of one kind.
+fn aa_of(draw: bool) -> (&'static AtomicU8, &'static AtomicU8) {
+    if draw { (&AA_DRAWS, &AA_FAILS_DRAWS) } else { (&AA, &AA_FAILS) }
+}
 
 static DUEL: Mutex<Option<Duel>> = Mutex::new(None);
 static CONFIRM: Mutex<Option<Confirm>> = Mutex::new(None);
@@ -784,6 +807,8 @@ pub(crate) enum Refused {
     BadSet,
     /// The frames are not limited by the card: the confirmation is put off.
     NotCardBound,
+    /// A pixel program outside "Tune my PC" (§5b: a draw's duel and checks run only there).
+    NotSession,
 }
 
 impl Refused {
@@ -799,6 +824,7 @@ impl Refused {
             Refused::AaFailed => "the A/A check failed",
             Refused::BadSet => "bad set",
             Refused::NotCardBound => "not card-bound",
+            Refused::NotSession => "a draw outside Tune my PC",
         }
     }
 }
@@ -815,11 +841,16 @@ struct Ask {
     live: bool,
     aa: bool,
     aa_state: u8,
+    /// A pixel program's duel, and whether the run is "Tune my PC".
+    draw: bool,
+    session: bool,
 }
 
 fn refusal(a: Ask) -> Option<Refused> {
     Some(if !a.tune_on {
         Refused::TuneOff
+    } else if a.draw && !a.session {
+        Refused::NotSession
     } else if a.mode == DUELING || a.mode == CONFIRMING {
         Refused::Busy
     } else if a.card_times {
@@ -844,6 +875,7 @@ fn refusal(a: Ask) -> Option<Refused> {
 /// the A/A check (Q5). Ends any listing. Fills the stamp pool here, never on a recording thread.
 pub(crate) fn start(program: u64, sibling: u8, variant: VariantId, aa: bool) -> Result<(), Refused> {
     let mut g = lock(&DUEL);
+    let draw = is_draw_program(program);
     let ask = Ask {
         tune_on: tune::on(),
         mode: MODE.load(Relaxed),
@@ -853,7 +885,9 @@ pub(crate) fn start(program: u64, sibling: u8, variant: VariantId, aa: bool) -> 
         sibling,
         live: tune::may_run_live(program, variant, LiveUse::DuelArm),
         aa,
-        aa_state: AA.load(Relaxed),
+        aa_state: aa_of(draw).0.load(Relaxed),
+        draw,
+        session: tune::mode() == tune::Mode::Session,
     };
     if let Some(r) = refusal(ask) {
         meta("tune.duel", &format!("refused {program:016x}: {}", r.words()));
@@ -863,10 +897,12 @@ pub(crate) fn start(program: u64, sibling: u8, variant: VariantId, aa: bool) -> 
     end_listing("off (a duel started)");
     fill_pool();
     read_clocks();
-    *g = Some(Duel::new(program, sibling, variant, aa, DUEL_RULE));
+    let mut d = Duel::new(program, sibling, variant, aa, DUEL_RULE);
+    d.draw = draw;
+    *g = Some(d);
     STATE.store(state_word(0), Relaxed);
     MODE.store(DUELING, Relaxed);
-    tracing::info!(program = format!("{program:016x}"), sibling, variant = format!("{:016x}", variant.pack()), aa, "tuning duel: started");
+    tracing::info!(program = format!("{program:016x}"), sibling, variant = format!("{:016x}", variant.pack()), aa, draw, "tuning duel: started");
     meta("tune.duel", &format!("running {program:016x} sibling {sibling}{}", if aa { " (A/A)" } else { "" }));
     Ok(())
 }
@@ -901,6 +937,13 @@ pub(crate) fn aa_known(passed: bool) {
     AA_FAILS.store(fails, Relaxed);
 }
 
+/// Whether the A/A check of `program`'s kind passed on this PC: the draws' own for a pixel
+/// program (§5b), else [`aa_passed`]'s. B2's driver asks this before a duel of `program`.
+#[allow(dead_code)] // (Its caller is the siblings' driver, lane W5-px-make, in place of `aa_passed`.)
+pub(crate) fn aa_passed_for(program: u64) -> bool {
+    aa_of(is_draw_program(program)).0.load(Relaxed) == AA_PASSED
+}
+
 /// The A/A state and this run's failures from a saved result ([`aa_known`]).
 const fn aa_loaded(passed: bool) -> (u8, u8) {
     if passed { (AA_PASSED, 0) } else { (0, AA_TRIES - 1) }
@@ -928,9 +971,10 @@ pub(crate) fn aa_passed() -> bool {
 fn finished(v: Verdict) {
     if let Some(passed) = v.aa_result() {
         // (One duel runs at a time, so its verdict is the only writer here.)
-        let (state, fails) = aa_after(AA.load(Relaxed), AA_FAILS.load(Relaxed), passed);
-        AA.store(state, Relaxed);
-        AA_FAILS.store(fails, Relaxed);
+        let (aa, aa_fails) = aa_of(v.draw);
+        let (state, fails) = aa_after(aa.load(Relaxed), aa_fails.load(Relaxed), passed);
+        aa.store(state, Relaxed);
+        aa_fails.store(fails, Relaxed);
     }
     if MODE.load(Relaxed) == IDLE {
         close_pool();
@@ -1132,6 +1176,9 @@ enum Tag {
     Duel(Ticket, u32),
     /// The listing: the program's hash.
     Listing(u64),
+    /// The listing on a graphics bind (§5b): the pixel program's hash, and the draws recorded
+    /// under the bind while the pair was open.
+    ListingDraw(u64, u32),
 }
 
 #[derive(Default)]
@@ -1251,6 +1298,18 @@ pub(crate) fn after(list: &HostList) {
     m.open = false;
 }
 
+/// Closes `m`'s open pair (its second timestamp), if one is.
+fn close_open(list: &HostList, m: &mut DuelMarks) {
+    if !m.open {
+        return;
+    }
+    let i = m.tags.len() as u32 - 1;
+    if let Some(s) = &m.stamps {
+        stamp(list, s, 2 * i + 1);
+    }
+    m.open = false;
+}
+
 /// [`after`] for the listing.
 #[inline]
 #[allow(dead_code)] // (`draw.rs` calls [`after`] for both.)
@@ -1334,16 +1393,20 @@ fn harvest(tags: &[Tag], t: &[u64], queue: usize, hz: u64, repeated: bool) {
     }
     // (Only while the listing runs: its frames are counted only then, so pairs landing after
     // its end, a duel's start included, would skew `listing_take` upward.)
-    if !repeated && listing() && tags.iter().any(|t| matches!(t, Tag::Listing(_))) {
+    if !repeated && listing() && tags.iter().any(|t| matches!(t, Tag::Listing(_) | Tag::ListingDraw(..))) {
         let mut g = lock(&LISTED);
         let map = g.get_or_insert_with(HashMap::new);
         for (i, tag) in tags.iter().enumerate() {
-            if let Tag::Listing(p) = tag
-                && let Some(ns) = pair(i)
-            {
-                let e = map.entry(*p).or_default();
+            let (p, n, draw) = match *tag {
+                Tag::Listing(p) => (p, 1, false),
+                Tag::ListingDraw(p, draws) => (p, draws, true),
+                Tag::Duel(..) => continue,
+            };
+            if let Some(ns) = pair(i) {
+                let e = map.entry(p).or_default();
                 e.0 += ns.round() as u64;
-                e.1 += 1;
+                e.1 += n;
+                e.2 |= draw;
             }
         }
     }
@@ -1351,8 +1414,30 @@ fn harvest(tags: &[Tag], t: &[u64], queue: usize, hz: u64, repeated: bool) {
 
 // ---- the listing ----
 
-/// The listing's sums since its start: program → (ns, dispatches).
-static LISTED: Mutex<Option<HashMap<u64, (u64, u32)>>> = Mutex::new(None);
+/// The listing's sums since its start: program → (ns, dispatches or draws, a pixel program).
+static LISTED: Mutex<Option<HashMap<u64, (u64, u32, bool)>>> = Mutex::new(None);
+/// Pairs not taken on graphics binds (a chosen list's heap full) since the listing began: 880's.
+static LISTING_BINDS_FULL: AtomicU64 = AtomicU64::new(0);
+/// The pixel programs the listing saw, with their last estimates: draws a frame, card ms a
+/// frame (B6's rule for draws, `tune::sched::offer_draw`).
+static DRAW_PROGRAMS: Mutex<Option<HashMap<u64, (f64, f64)>>> = Mutex::new(None);
+
+/// Whether `program` is a pixel program (the listing saw it on a graphics bind, or B2g said
+/// so through [`note_draw_program`]).
+pub(crate) fn is_draw_program(program: u64) -> bool {
+    lock(&DRAW_PROGRAMS).as_ref().is_some_and(|m| m.contains_key(&program))
+}
+
+/// B2g (W5-px-make's graphics arm): `program` is a pixel program, before the listing saw it.
+#[allow(dead_code)] // (Its caller is the graphics arm of `tune::made`, lane W5-px-make.)
+pub(crate) fn note_draw_program(program: u64) {
+    lock(&DRAW_PROGRAMS).get_or_insert_with(HashMap::new).entry(program).or_insert((0.0, 0.0));
+}
+
+/// A pixel program's last listing estimate: draws a frame, card ms a frame (0, 0 not listed yet).
+pub(crate) fn draw_seen(program: u64) -> Option<(f64, f64)> {
+    lock(&DRAW_PROGRAMS).as_ref()?.get(&program).copied()
+}
 static LISTING_FRAMES: AtomicU64 = AtomicU64::new(0);
 static LISTED_LISTS: AtomicU64 = AtomicU64::new(0);
 static LISTING_FULL: AtomicU64 = AtomicU64::new(0);
@@ -1421,7 +1506,14 @@ pub(crate) fn list_before(list: &HostList, program: u64) {
             LISTED_LISTS.fetch_add(1, Relaxed);
         }
     }
-    if m.listing != 2 || m.open {
+    if m.listing != 2 {
+        return;
+    }
+    // (A graphics bind's pair ends at the first dispatch after it: its stretch is its draws'.)
+    if m.open && matches!(m.tags.last(), Some(Tag::ListingDraw(..))) {
+        close_open(list, &mut m);
+    }
+    if m.open {
         return;
     }
     if !m.room() {
@@ -1435,14 +1527,72 @@ pub(crate) fn list_before(list: &HostList, program: u64) {
     }
 }
 
+/// At a graphics bind where the pipeline changes (`draw.rs`'s bind, §5b) while [`listing`]:
+/// the open pair ends (the stretch of the last bind's draws) and a new one starts, named by
+/// `program` (the pixel stage's hash). One pair a bind change, never one a draw, keeps a list's
+/// heap from filling; a full heap is counted in 880's `binds_full`.
+pub(crate) fn list_bind(list: &HostList, program: u64) {
+    if MODE.load(Relaxed) != LISTING {
+        return;
+    }
+    let on = &list.zones.duel;
+    let mut m = on.marks();
+    on.has.store(true, Relaxed);
+    if m.listing == 0 {
+        let chosen = super::chosen(list.id(), PRESENTS.load(Relaxed));
+        m.listing = if chosen { 2 } else { 1 };
+        if chosen {
+            LISTED_LISTS.fetch_add(1, Relaxed);
+        }
+    }
+    if m.listing != 2 {
+        return;
+    }
+    close_open(list, &mut m);
+    if program == 0 {
+        return;
+    }
+    if !m.room() {
+        LISTING_BINDS_FULL.fetch_add(1, Relaxed);
+        return;
+    }
+    if let Some(s) = &m.stamps {
+        stamp(list, s, 2 * m.tags.len() as u32);
+        m.tags.push(Tag::ListingDraw(program, 0));
+        m.open = true;
+    }
+}
+
+/// A draw recorded while [`listing`] (`draw.rs`'s three call sites): counted under the open
+/// graphics bind's pair. One load with the listing off.
+#[inline]
+pub(crate) fn list_drawn(list: &HostList) {
+    if MODE.load(Relaxed) != LISTING {
+        return;
+    }
+    let on = &list.zones.duel;
+    if !on.has.load(Relaxed) {
+        return;
+    }
+    let mut m = on.marks();
+    if m.open
+        && let Some(Tag::ListingDraw(_, n)) = m.tags.last_mut()
+    {
+        *n = n.saturating_add(1);
+    }
+}
+
 /// One program's card time in the listing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ProgramTime {
     pub program: u64,
     /// Estimated card ms a frame (sampled ns × [`LISTING_EVERY`] / frames).
     pub ms_a_frame: f64,
-    /// Dispatches timed (sampled).
+    /// Dispatches timed (sampled); for a pixel program, its draws.
     pub dispatches: u32,
+    /// A pixel program (its time is its binds' stretches), and its estimated draws a frame.
+    pub draw: bool,
+    pub draws_a_frame: f64,
 }
 
 /// What the listing found.
@@ -1457,13 +1607,16 @@ pub(crate) struct Listing {
 }
 
 /// The per-program times from sums `map` over `frames`, the heaviest first.
-fn ranked(map: &HashMap<u64, (u64, u32)>, frames: u64) -> Vec<ProgramTime> {
+fn ranked(map: &HashMap<u64, (u64, u32, bool)>, frames: u64) -> Vec<ProgramTime> {
+    let per_frame = |n: f64| n * LISTING_EVERY as f64 / frames.max(1) as f64;
     let mut v: Vec<ProgramTime> = map
         .iter()
-        .map(|(&program, &(ns, dispatches))| ProgramTime {
+        .map(|(&program, &(ns, dispatches, draw))| ProgramTime {
             program,
-            ms_a_frame: ns as f64 * LISTING_EVERY as f64 / frames.max(1) as f64 / 1e6,
+            ms_a_frame: per_frame(ns as f64) / 1e6,
             dispatches,
+            draw,
+            draws_a_frame: if draw { per_frame(f64::from(dispatches)) } else { 0.0 },
         })
         .collect();
     v.sort_by(|a, b| b.ms_a_frame.total_cmp(&a.ms_a_frame).then(a.program.cmp(&b.program)));
@@ -1481,6 +1634,14 @@ pub(crate) fn listing_take() -> Listing {
         full: LISTING_FULL.swap(0, Relaxed) + POOL_EMPTY.swap(0, Relaxed),
         programs: ranked(&map, frames),
     };
+    // The pixel programs' estimates, for B6's rule for draws.
+    if l.programs.iter().any(|p| p.draw) {
+        let mut g = lock(&DRAW_PROGRAMS);
+        let m = g.get_or_insert_with(HashMap::new);
+        for p in l.programs.iter().filter(|p| p.draw) {
+            m.insert(p.program, (p.draws_a_frame, p.ms_a_frame));
+        }
+    }
     let top: Vec<String> = l.programs.iter().take(8).map(|p| format!("{:016x} {:.3} ms", p.program, p.ms_a_frame)).collect();
     tracing::info!(frames = l.frames, lists = l.lists, full = l.full, "tuning listing: {}", top.join(", "));
     meta("tune.listing", &format!("{} frames, {} lists, {} full; {}", l.frames, l.lists, l.full, top.join(", ")));
@@ -1501,6 +1662,7 @@ fn duel_event(v: &Verdict) -> TuningDuel {
         result: v.outcome.code(),
         variant: v.sibling & 3,
         aa: v.aa,
+        draw: v.draw,
         program: v.program,
         a_ns: v.a_ns.max(0.0).round() as u64,
         b_ns: v.b_ns.max(0.0).round() as u64,
@@ -1515,6 +1677,8 @@ fn duel_event(v: &Verdict) -> TuningDuel {
 fn drops_event(v: &Verdict) -> TuningDuelDrops {
     TuningDuelDrops {
         variant: v.sibling & 3,
+        draw: v.draw,
+        binds_full: LISTING_BINDS_FULL.load(Relaxed),
         program: v.program,
         incomplete: u64::from(v.drops.incomplete),
         spoiled: u64::from(v.drops.spoiled),
@@ -1639,6 +1803,33 @@ mod tests {
             let base = 100_000.0 * if arm == Arm::Variant { 1.0 - gain } else { 1.0 };
             Some(base * (1.0 + noise * r.next()))
         }
+    }
+
+    /// §5b: the listing ranks pixel programs by their binds' stretches, their draws a frame
+    /// estimated as the time is (one list in 16).
+    #[test]
+    fn the_listing_ranks_draws_with_their_draws_a_frame() {
+        let mut map = HashMap::new();
+        map.insert(1, (2_000_000u64, 32u32, false));
+        map.insert(2, (8_000_000, 4, true));
+        let r = ranked(&map, 32);
+        assert_eq!(r[0].program, 2);
+        assert!(r[0].draw && (r[0].draws_a_frame - 2.0).abs() < 1e-9, "{r:?}");
+        assert!((r[0].ms_a_frame - 4.0).abs() < 1e-9);
+        assert!(!r[1].draw && r[1].draws_a_frame == 0.0);
+    }
+
+    /// §5b: a draw's A/A state is its own, and a duel of a draw carries the draw bit.
+    #[test]
+    fn draws_have_their_own_aa_state_and_bit() {
+        assert!(!std::ptr::eq(aa_of(true).0, aa_of(false).0));
+        let mut d = duel();
+        d.draw = true;
+        let v = d.verdict(Outcome::NotFaster, None);
+        assert!(v.draw && duel_event(&v).draw && drops_event(&v).draw);
+        note_draw_program(0x5eed_d4a3);
+        assert!(is_draw_program(0x5eed_d4a3) && !is_draw_program(0x5eed_d4a4));
+        assert_eq!(draw_seen(0x5eed_d4a3), Some((0.0, 0.0)));
     }
 
     #[test]
@@ -1873,8 +2064,13 @@ mod tests {
             live: true,
             aa: false,
             aa_state: AA_PASSED,
+            draw: false,
+            session: false,
         };
         assert_eq!(refusal(ok), None);
+        // §5b: a pixel program's duel only in "Tune my PC".
+        assert_eq!(refusal(Ask { draw: true, ..ok }), Some(Refused::NotSession));
+        assert_eq!(refusal(Ask { draw: true, session: true, ..ok }), None);
         assert_eq!(refusal(Ask { mode: LISTING, ..ok }), None);
         // NVIDIA with `CMAC_TUNE` held off: refused before anything else (no pool, no state).
         assert_eq!(refusal(Ask { tune_on: false, ..ok }), Some(Refused::TuneOff));
@@ -1981,7 +2177,7 @@ mod tests {
 
     #[test]
     fn the_listing_ranks_by_estimated_ms() {
-        let map: HashMap<u64, (u64, u32)> = [(1, (1_000_000, 10)), (2, (4_000_000, 3)), (3, (0, 1))].into_iter().collect();
+        let map: HashMap<u64, (u64, u32, bool)> = [(1, (1_000_000, 10, false)), (2, (4_000_000, 3, false)), (3, (0, 1, false))].into_iter().collect();
         let r = ranked(&map, 160);
         assert_eq!(r.iter().map(|p| p.program).collect::<Vec<_>>(), [2, 1, 3]);
         // 4 ms sampled on one list in 16 over 160 frames: 0.4 ms a frame.
