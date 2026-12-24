@@ -99,6 +99,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/rules/lab.rs",
     "emit/new_work/rules/sel.rs",
     "emit/new_work/search_cost.rs",
+    // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
+    "emit/new_work/vote_fold.rs",
 ];
 
 #[test]
@@ -241,6 +243,9 @@ fn core_reaches_scoped_only_at_known_sites() {
 
     let expected_refs: Vec<(String, String)> = vec![
         ("emit/lower.rs", "alike: Option<super::alike::Alike>,"),
+        // (2026-12-23) the wave-vote fold (`CMAC_VOTE_FOLD`, an AMD host only): its own `alike`;
+        // `emit::vote_fold::key` takes `alike.rs` into every key while the fold is armed.
+        ("emit/lower.rs", "vote_alike: Option<super::alike::Alike>,"),
         ("emit/lower.rs", "own_bits: super::own_bits::OwnBits,"),
         ("emit/lower.rs", "ray_queries: HashMap<u32, rayquery::OpenQuery>,"),
         ("emit/lower.rs", "return super::alike::find(p, st, &res.waterfall.reads)?.branches_around(p, st, needs);"),
@@ -254,6 +259,8 @@ fn core_reaches_scoped_only_at_known_sites() {
         // compute program with such a read (`by_hash::uniform_first_gate`), as
         // `tag12_for_compute_programs_with_a_first_lane_read` there checks.
         ("emit/lower.rs", "alike = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
+        // (2026-12-23) the wave-vote fold: `alike::find` for the programs it takes.
+        ("emit/lower.rs", "let found = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
         ("emit/lower.rs", "&& counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();"),
         ("emit/lower.rs", "self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;"),
         ("emit/lower.rs", "self.spanned(inst, live, |l| l.bvh(inst, b, i)).map_err(|why| unsupported(offset, why))?;"),
