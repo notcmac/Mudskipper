@@ -248,7 +248,14 @@ pub(crate) fn launch_line(extra: &str, maker: crate::launcher::choices::Maker) -
             format!("{}={}{}", r.key, r.values[at].0, if handed.is_empty() { "(rest)" } else { "(row)" })
         })
         .collect();
-    format!("learning: adaptive {adaptive} ({by}) · card {maker:?} · {}", rows.join(" "))
+    // (The pixel tuning has no row: "Tune my PC" on a Radeon card turns it on in the engine,
+    // 2026-12-24; a typed one is said as typed.)
+    let draws = if test_build::session_takes_draws(extra, Some(maker)) {
+        " · pixel tuning on (Tune my PC)".to_owned()
+    } else {
+        super::typed(extra).get(test_build::TUNE_DRAWS).map(|v| format!(" · pixel tuning {v} (typed)")).unwrap_or_default()
+    };
+    format!("learning: adaptive {adaptive} ({by}) · card {maker:?} · {}{draws}", rows.join(" "))
 }
 
 #[cfg(test)]
@@ -260,6 +267,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp");
         dir
+    }
+
+    /// 2026-12-24: the launch line says when "Tune my PC" takes pixel programs (a Radeon card)
+    /// and a typed switch as typed; normal play and another card say nothing of it.
+    #[test]
+    fn the_launch_line_says_the_pixel_tuning() {
+        use crate::launcher::choices::Maker;
+        assert!(launch_line(TUNE_SESSION, Maker::Amd).ends_with(" · pixel tuning on (Tune my PC)"));
+        assert!(!launch_line(TUNE_SESSION, Maker::NvidiaRtx).contains("pixel tuning"));
+        assert!(!launch_line("", Maker::Amd).contains("pixel tuning"));
+        assert!(launch_line(&format!("{TUNE_SESSION};CMAC_TUNE_DRAWS=0"), Maker::Amd).ends_with(" · pixel tuning 0 (typed)"));
     }
 
     #[test]

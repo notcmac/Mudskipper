@@ -320,7 +320,8 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_LIBRARY",
     "CMAC_CONST_LEARN",
     "CMAC_TUNE",
-    // The tuning's pixel programs: until Gate B-px.
+    // The tuning's pixel programs: until Gate B-px. (Held in play only: a "Tune my PC" session,
+    // `CMAC_TUNE=session`, takes them on an AMD card, `cmac_gpu::new_work`, 2026-12-24.)
     "CMAC_TUNE_DRAWS",
 ];
 
