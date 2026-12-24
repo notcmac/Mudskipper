@@ -112,7 +112,9 @@ pub(crate) fn replace_word(text: &str, word: &str, with: &str) -> String {
     out
 }
 
-fn crc32(data: &[u8]) -> u32 {
+/// A zip's checksum of `data` (the Mods page's ZIP mods are read by it too,
+/// `launcher::addons::read_zip`, 2026-12-24).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         std::array::from_fn(|i| (0..8).fold(i as u32, |c, _| if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }))
@@ -170,7 +172,7 @@ fn zip_size(packed: &[Packed]) -> usize {
 
 /// Writes a ZIP of `(name, bytes)` entries, each deflated where that makes
 /// it smaller (stored only until 2026-12-11).
-fn write_zip(dest: &Path, entries: Vec<(String, Vec<u8>)>) -> Result<()> {
+pub(crate) fn write_zip(dest: &Path, entries: Vec<(String, Vec<u8>)>) -> Result<()> {
     write_packed(dest, &pack(entries)?)
 }
 

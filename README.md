@@ -103,7 +103,7 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 - **Benchmark** flies a fixed route through the city by itself, or measures where you play, and compares your settings. The flight uses [VIrage](https://github.com/VIrage-bench/VIrage), downloaded when you ask for it.
 - **Achievements**: what you have, what is left and how far along you are.
 - **Saves** are backed up before every Play (the newest 10 are kept). Import a save or start fresh in a click.
-- **Mods**: turn VISE, its plugins and scripts on or off. `.dll` and `.asi` mods in a `mods` folder load with the game.
+- **Mods**: turn VISE, its plugins and scripts on or off. `.dll` and `.asi` mods in a `mods` folder load with the game. Install a mod from its ZIP file after a look at what is in it, then switch or remove it as a whole; removed files are kept, not deleted. An older VISE is updated in a click, and put back in another. (`MUD_MOD_INSTALLER=0` turns the installer and the VISE update off.)
 - **Console and bug reports**: watch the game's live output, and make a bug report zip with your Windows user and computer names taken out.
 - **Updates** are checked and verified before they are installed, and nothing downloads until you say yes.
 - **Five skins**, nine languages, and a window that remembers its size and place.
