@@ -904,11 +904,41 @@ fn put(l: &List, c: &mut Choices, index: usize) {
     }
 }
 
-/// Whether `c` is the profile `index` to the letter.
+/// Whether `c` is still the profile `index`: to the letter, but in a preset the player's own
+/// rows (`catalog::PRESET_PLAYS`: the upscaler's mode and the upscaler, frame generation, the
+/// ray tracing level) are left out, as the frame cap is (2026-12-24, the owner: "rt and
+/// resolution and upscale option must be avalible for all presets and frame gen"). Picking the
+/// preset still sets them ([`put`]); changed after, it is still the preset, not "(changed)". A
+/// saved profile is compared whole.
 fn is_at(l: &List, c: &Choices, index: usize) -> bool {
     let mut copy = c.clone();
     put(l, &mut copy, index);
+    if index < CUSTOM {
+        players_rows(c, &mut copy);
+    }
     Picture::capture(&copy) == Picture::capture(c)
+}
+
+/// Whether `c` is the profile `index` to the letter, the player's rows of a preset too: which
+/// preset the settings are where none was picked, and whether picking one would change them.
+fn is_exactly(l: &List, c: &Choices, index: usize) -> bool {
+    let mut copy = c.clone();
+    put(l, &mut copy, index);
+    Picture::capture(&copy) == Picture::capture(c)
+}
+
+/// The values of the rows a player sets in a preset (`catalog::PRESET_PLAYS`) copied from
+/// `from` into `to`: the upscaler's mode, the upscaler (FSR 4, DLSS, XeSS), frame generation
+/// and its frames, and ray tracing with its level.
+fn players_rows(from: &Choices, to: &mut Choices) {
+    to.fsr = from.fsr;
+    to.fsr4 = from.fsr4;
+    to.dlss = from.dlss;
+    to.xess_sr = from.xess_sr;
+    to.framegen = from.framegen;
+    to.framegen_times = from.framegen_times;
+    to.ray_tracing = from.ray_tracing;
+    to.rt_level = from.rt_level;
 }
 
 /// Keeps which profile is in use, for the next start too.
@@ -995,13 +1025,14 @@ pub(super) fn refresh() {
 /// The profile in use, and whether its settings were changed since it was
 /// picked or saved. One picked stays the one in use while its settings are
 /// changed (2026-12-21, the owner: "make the CMAC template editable"); with
-/// none picked, the one the settings are, else Custom.
+/// none picked, the one the settings are to the letter, else Custom. (A preset picked keeps
+/// the player's rows as the player set them, [`is_at`].)
 fn in_use(l: &List, c: &Choices) -> (usize, bool) {
     if let Some(index) = l.base.as_deref().and_then(|b| at_key(l, b)) {
         return (index, index != CUSTOM && !is_at(l, c, index));
     }
     let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| is_at(l, c, n));
-    (saved.or_else(|| (0..CUSTOM).find(|&n| is_at(l, c, n))).unwrap_or(CUSTOM), false)
+    (saved.or_else(|| (0..CUSTOM).find(|&n| is_exactly(l, c, n))).unwrap_or(CUSTOM), false)
 }
 
 fn selected(l: &List, c: &Choices) -> usize {
@@ -1276,7 +1307,7 @@ fn saved_or_why<'l>(l: &'l List, c: &Choices) -> std::result::Result<&'l Named, 
 /// finds with none picked.
 fn title_after_delete(l: &List, c: &Choices, gone: &Path) -> String {
     let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| l.saved[n - CUSTOM - 1].path != gone && is_at(l, c, n));
-    title(l, saved.or_else(|| (0..CUSTOM).find(|&n| is_at(l, c, n))).unwrap_or(CUSTOM))
+    title(l, saved.or_else(|| (0..CUSTOM).find(|&n| is_exactly(l, c, n))).unwrap_or(CUSTOM))
 }
 
 /// The most characters a profile's name has: what its file reads back with
@@ -1445,7 +1476,7 @@ fn create(dir: &Path, name: &str, picture: &Picture) -> Result<PathBuf> {
 fn asks_first(l: &List, c: &Choices, n: usize) -> bool {
     let (index, changed) = in_use(l, c);
     let own_settings = index == CUSTOM || index > CUSTOM && changed;
-    n != index && n != CUSTOM && own_settings && !is_at(l, c, n)
+    n != index && n != CUSTOM && own_settings && !is_exactly(l, c, n)
 }
 
 fn perform(window: HWND, a: Action) -> Result<()> {
@@ -2698,6 +2729,73 @@ mod tests {
         assert_eq!(preset_in_use(&capped), Some(HIGH));
         capped.cap = "33.333".into();
         assert_eq!(preset_in_use(&capped), Some(HIGH));
+        use_for_test(None, None);
+    }
+
+    /// 2026-12-24, the owner: "rt and resolution and upscale option must be avalible for all
+    /// presets and frame gen". Each preset sets them to its console's (Potato 4x frame
+    /// generation, no rays on a card under 10.5 GB); the player's ray tracing, upscaler and its
+    /// mode and frame generation changed after leave it the preset, not "(changed)", on every
+    /// card; any other setting changed still does. Picking another preset puts its own back.
+    /// None picked, and a saved profile, go by every setting as before.
+    #[test]
+    fn a_presets_rays_upscaler_and_frame_generation_are_the_players() {
+        let list = List::default();
+        let rows = |c: &Choices| (c.fsr, c.fsr4, c.dlss, c.xess_sr, c.framegen, c.framegen_times, c.ray_tracing, c.rt_level);
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for small in [false, true] {
+                SMALL_FOR_TEST.set(small);
+                for n in 0..CUSTOM {
+                    let mut c = layered(maker);
+                    preset(&mut c, n);
+                    let picked = rows(&c);
+                    if n == POTATO {
+                        assert!(c.framegen && c.framegen_times == POTATO_FRAMES && !c.ray_tracing, "{maker:?} small={small}");
+                    }
+                    if small && [LOW, MEDIUM, HIGH].contains(&n) {
+                        assert!(!c.ray_tracing && c.rt_level == 0, "{maker:?} {n}");
+                    }
+                    use_for_test(Some(n), None);
+                    // Each changed by the player: still the preset.
+                    let mut mine = c.clone();
+                    mine.ray_tracing = !c.ray_tracing;
+                    mine.rt_level = if c.ray_tracing { 0 } else { 2 };
+                    assert!(is_at(&list, &mine, n) && !is_exactly(&list, &mine, n), "{maker:?} {n} rays");
+                    assert_eq!(preset_in_use(&mine), Some(n), "{maker:?} {n} rays");
+                    mine.fsr = if c.fsr == QUALITY { BALANCED } else { QUALITY };
+                    mine.fsr4 = !c.fsr4;
+                    mine.dlss = !c.dlss;
+                    mine.xess_sr = true;
+                    assert_eq!(preset_in_use(&mine), Some(n), "{maker:?} {n} upscaler");
+                    mine.framegen = !c.framegen;
+                    mine.framegen_times = 3;
+                    assert_eq!(preset_in_use(&mine), Some(n), "{maker:?} {n} frame generation");
+                    assert_eq!(in_use(&List { base: key_at(&list, n), ..List::default() }, &mine), (n, false));
+                    // Another setting changed: changed.
+                    let mut other = mine.clone();
+                    other.draw = 2;
+                    assert_eq!(preset_in_use(&other), None, "{maker:?} {n} draw");
+                    // Picked again, or another picked: that preset's own.
+                    for b in 0..CUSTOM {
+                        let mut again = mine.clone();
+                        preset(&mut again, b);
+                        let mut fresh = layered(maker);
+                        preset(&mut fresh, b);
+                        assert_eq!(rows(&again), rows(&fresh), "{maker:?} {n} then {b}");
+                        if b == n {
+                            assert_eq!(rows(&again), picked);
+                        }
+                    }
+                    // None picked: the preset to the letter alone.
+                    use_for_test(None, None);
+                    assert_eq!(preset_in_use(&mine), None, "{maker:?} {n}: none picked");
+                    // A saved profile is compared whole.
+                    use_for_test(None, Some((&c, "Mine")));
+                    assert!(in_use_now(&mine).1, "{maker:?} {n}: a saved profile");
+                }
+            }
+        }
+        SMALL_FOR_TEST.set(false);
         use_for_test(None, None);
     }
 

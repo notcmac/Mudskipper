@@ -166,19 +166,38 @@ pub(super) fn shows(view: View, e: &Entry) -> bool {
 }
 
 /// The settings the view `view` shows for `c` ([`shows`]), each under the group it stands
-/// under there: in a preset the frame cap stands with the screen's (2026-12-24: the cap is the
-/// player's, which no preset sets; its own group, Upscaling, is no preset's tab).
+/// under there: in a preset the frame cap and the rows the player sets in it stand with the
+/// screen's (2026-12-24: the cap is the player's, which no preset sets; their own groups,
+/// Upscaling and Quality, are no preset's tab).
 fn entries_in(view: View, c: &Choices) -> Vec<Entry> {
     catalog::entries(c, true)
         .into_iter()
         .filter(|e| shows(view, e))
         .map(|mut e| {
-            if matches!(view, View::Preset(_)) && e.id == Id::Row(What::Cap) {
+            if matches!(view, View::Preset(_)) && (e.id == Id::Row(What::Cap) || catalog::PRESET_PLAYS.contains(&e.id)) {
                 e.group = Group::Display;
             }
             e
         })
         .collect()
+}
+
+/// The settings the preset shown puts in, where one is (2026-12-24): what the rows the player
+/// sets in it (`catalog::PRESET_PLAYS`) rest at there, for its Reset and its changed ones.
+fn preset_rest(view: View, c: &Choices) -> Option<Choices> {
+    let View::Preset(n) = view else { return None };
+    let mut p = c.clone();
+    profiles::preset(&mut p, n);
+    Some(p)
+}
+
+/// What `id` rests at in `view`: a player's row of a preset at the preset's own (`rest`), every
+/// other at this PC's default (`d`).
+fn rest_of<'a>(id: Id, d: &'a Choices, rest: Option<&'a Choices>) -> &'a Choices {
+    match rest {
+        Some(p) if catalog::PRESET_PLAYS.contains(&id) => p,
+        _ => d,
+    }
 }
 
 /// Custom's own menu again the next time Custom is shown, not Advanced's every setting
@@ -392,6 +411,8 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     // (A group's Reset puts back the settings the page shows under it alone, those it counts:
     // in a preset not the console row and the screen's others it hides, in Custom not what was
     // set in Advanced. 2026-12-24.)
+    // (In a preset the rows the player sets in it go back to the preset's own, 2026-12-24.)
+    let rest = group.and_then(|_| preset_rest(view_of(c), c));
     let all = match group {
         Some(_) => entries_in(view_of(c), c),
         None => catalog::entries(c, cmac),
@@ -414,7 +435,7 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
             // (Its rows go to their own defaults, which are what it sets: 2026-12-23.)
             Id::Mine(Mine::BeerRr) => {}
             id if catalog::has_value(id) => {
-                catalog::set(id, catalog::default_of(id, &d), c);
+                catalog::set(id, catalog::default_of(id, rest_of(id, &d, rest.as_ref())), c);
                 // (What a row rests at goes by the four group rows, which stand first in `entries`, 2026-12-22.)
                 d.extra.clone_from(&c.extra);
             }
@@ -483,7 +504,9 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let shown_as = view_of(c);
     let tab = tab_in(shown_as, s.tab);
     let all: Vec<Entry> = entries_in(shown_as, c);
-    let differs: Vec<bool> = all.iter().map(|e| changed(e.id, c, &d)).collect();
+    // (In a preset the rows the player sets in it are changed from the preset's own, 2026-12-24.)
+    let rest = preset_rest(shown_as, c);
+    let differs: Vec<bool> = all.iter().map(|e| changed(e.id, c, rest_of(e.id, &d, rest.as_ref()))).collect();
     let n_changed = differs.iter().filter(|&&b| b).count();
     let (query, changed_only, menu, was) = LOOK.with_borrow(|l| (l.query.clone(), l.changed_only && n_changed > 0, l.menu, l.at));
     let terms = catalog::terms(&query);
@@ -532,9 +555,12 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let groups = if filtering { &Group::ALL[..] } else { groups_of(tab) };
     // Custom's own menu: one list, in its own order and under its own headings.
     let menu_tab = tab == Tab::Graphics && !filtering;
+    // (A preset's screen rows and the player's rows in it under Custom's own headings: the
+    // output, the upscaler, frame generation, ray tracing. 2026-12-24.)
+    let menu_places = menu_tab || matches!(shown_as, View::Preset(_));
     let place = |e: &Entry| -> (u8, &'static str) {
         match catalog::custom_place(e.id) {
-            Some(((section, _), name)) if menu_tab => (section, name),
+            Some(((section, _), name)) if menu_places => (section, name),
             _ => catalog::heading(e),
         }
     };
@@ -548,7 +574,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
             .map(|&group| {
                 let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| e.group == group && shown(*n, e)).collect();
                 // (Those under one heading together, else in their order.)
-                found.sort_by_key(|(_, e)| catalog::heading(e).0);
+                found.sort_by_key(|(_, e)| place(e).0);
                 (group, found)
             })
             .collect()
@@ -1372,7 +1398,8 @@ mod tests {
         }
     }
 
-    /// 2026-12-24. A preset shows no graphics setting but the screen's; Custom a game's own
+    /// 2026-12-24. A preset shows no graphics setting but the screen's and the player's own in it
+    /// (ray tracing, the upscaler and its mode, frame generation); Custom a game's own
     /// graphics menu (ray tracing, frame generation, the upscaler, quality and distances), each
     /// of its settings one there is, under its own section; Advanced every setting there is.
     /// The settings that are no graphics settings stand in every view.
@@ -1391,9 +1418,18 @@ mod tests {
                     assert!(custom.contains(&e.id), "{maker:?} {:?}", e.id);
                 }
             }
-            for id in [Id::Row(What::Fsr), Id::Row(What::FramegenLevel), Id::Row(What::RayTracing), Id::Row(What::Draw), Id::Row(What::Output), Id::Row(What::Sharpen), Id::Key("CMAC_TEXTURE_DETAIL"), Id::Key("CMAC_CROWD_DENSITY"), Id::Ini("directional_shadow_quality")] {
+            for id in [Id::Row(What::Draw), Id::Row(What::Sharpen), Id::Key("CMAC_TEXTURE_DETAIL"), Id::Key("CMAC_CROWD_DENSITY"), Id::Ini("directional_shadow_quality"), Id::Key("CMAC_VSYNC"), Id::Row(What::Console)] {
                 assert!(custom.contains(&id), "{maker:?}: {id:?} in Custom");
-                assert!(!preset.contains(&id) || id == Id::Row(What::Output), "{maker:?}: {id:?} in a preset");
+                assert!(!preset.contains(&id), "{maker:?}: {id:?} in a preset");
+            }
+            // The screen's, the frame cap and the player's own (2026-12-24): in a preset and in
+            // Custom's own menu.
+            for id in catalog::PRESET_SHOWS {
+                assert!(custom.contains(&id) && preset.contains(&id), "{maker:?}: {id:?}");
+            }
+            // No other frame generation row in a preset (XeSS's, the backend, the old switch).
+            for id in [Id::Row(What::XessFg), Id::Row(What::FgBackend), Id::Row(What::Framegen), Id::Row(What::FramegenTimes)] {
+                assert!(!preset.contains(&id), "{maker:?}: {id:?} in a preset");
             }
             // Reflex on an RTX card, Anti-Lag 2 on AMD's.
             let latency = if maker == Maker::NvidiaRtx { What::Reflex } else { What::AntiLag };
@@ -1540,6 +1576,66 @@ mod tests {
         LOOK.with_borrow_mut(|l| l.advanced = true);
         advanced_off();
         assert!(!LOOK.with_borrow(|l| l.advanced));
+        profiles::use_for_test(None, None);
+    }
+
+    /// 2026-12-24, the owner: "rt and resolution and upscale option must be avalible for all
+    /// presets and frame gen". Every preset shows ray tracing, the upscaler's mode, the
+    /// upscaler and frame generation on its Display tab, under Custom's own headings; changed
+    /// there by their rows, the page stays on the preset; its Display Reset puts the preset's
+    /// own back, and picking another preset puts that one's.
+    #[test]
+    fn a_preset_shows_and_keeps_the_players_rays_upscaler_and_frame_generation() {
+        LOOK.with_borrow_mut(|l| *l = Look::default());
+        let plays = catalog::PRESET_PLAYS;
+        let at = |c: &Choices| plays.map(|id| catalog::options(id, c).1);
+        for maker in [Maker::NvidiaRtx, Maker::Amd] {
+            for n in 0..profiles::CUSTOM {
+                let mut c = Choices { maker, exe: "x.exe".into(), ..Choices::default() };
+                profiles::preset(&mut c, n);
+                profiles::use_for_test(Some(n), None);
+                assert_eq!(view_of(&c), View::Preset(n), "{maker:?} {n}");
+                let shown = entries_in(view_of(&c), &c);
+                for id in plays {
+                    let e = shown.iter().find(|e| e.id == id).unwrap_or_else(|| panic!("{maker:?} {n}: {id:?} not shown"));
+                    assert_eq!(e.group, Group::Display, "{maker:?} {n}: {id:?} on the preset's Display tab");
+                    assert!(catalog::custom_place(id).is_some(), "{id:?}: a heading of Custom's own");
+                }
+                let own = at(&c);
+                let d = catalog::defaults(&c);
+                let rest = preset_rest(view_of(&c), &c);
+                assert!(plays.iter().all(|&id| !changed(id, &c, rest_of(id, &d, rest.as_ref()))), "{maker:?} {n}: as the preset has them");
+                // Each row to another value: still the preset.
+                for (k, id) in plays.into_iter().enumerate() {
+                    let count = catalog::options(id, &c).0.len();
+                    if count > 1 {
+                        catalog::set(id, (own[k] + 1) % count, &mut c);
+                    }
+                    assert_eq!(view_of(&c), View::Preset(n), "{maker:?} {n}: {id:?} changed");
+                }
+                assert_ne!(at(&c), own, "{maker:?} {n}: changed");
+                assert!(plays.iter().any(|&id| changed(id, &c, rest_of(id, &d, rest.as_ref()))), "{maker:?} {n}");
+                // The Display group's Reset: the preset's own again, and still the preset.
+                let mut reset_c = c.clone();
+                reset(&mut reset_c, Some(Group::Display)).unwrap();
+                assert_eq!(at(&reset_c), own, "{maker:?} {n}: reset");
+                assert_eq!(view_of(&reset_c), View::Preset(n));
+                // Another preset picked: its own.
+                for b in 0..profiles::CUSTOM {
+                    let mut other = c.clone();
+                    profiles::preset(&mut other, b);
+                    let mut fresh = Choices { maker, exe: "x.exe".into(), ..Choices::default() };
+                    profiles::preset(&mut fresh, b);
+                    assert_eq!(at(&other), at(&fresh), "{maker:?} {n} then {b}");
+                }
+            }
+        }
+        // Custom and Advanced: as they were, these rows changed against this PC's defaults.
+        profiles::use_for_test(Some(profiles::CUSTOM), None);
+        let c = Choices { maker: Maker::Amd, ..Choices::default() };
+        assert_eq!(view_of(&c), View::Custom);
+        assert!(preset_rest(View::Custom, &c).is_none() && preset_rest(View::Advanced, &c).is_none());
+        assert!(entries_in(View::Custom, &c).iter().filter(|e| plays.contains(&e.id)).all(|e| e.group != Group::Display));
         profiles::use_for_test(None, None);
     }
 }
