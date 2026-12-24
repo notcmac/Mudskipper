@@ -7508,7 +7508,17 @@ impl<'a> Lower<'a> {
         // the stock program and only the DXIL's `WaveSize` differs; `emit::tune`.)
         if let Some(w) = super::tune::current().and_then(|k| k.declared_wave) {
             let compute = matches!(self.x.native.io, StageIo::Cs(_)) && self.s.mesh.is_none() && !self.s.pixel;
-            self.s.wave_size = super::tune::declared_wave(w, compute, self.s.threads, self.s.wave_size, self.s.coherent_views);
+            // (2026-12-24: what ties the emitted code to its declared size, read before the
+            // size changes; a program declared only for its one-wave group memory may take the
+            // other size, `tune::declared_wave`.)
+            let wave_bound = self.console_lanes
+                || self.exchange.is_some()
+                || self.halves.is_some()
+                || self.local
+                || LANE_PAIRS.get()
+                || self.s.flat_group();
+            self.s.wave_size =
+                super::tune::declared_wave(w, compute, self.s.threads, self.s.wave_size, wave_bound, self.s.coherent_views);
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
