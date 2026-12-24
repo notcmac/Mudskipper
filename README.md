@@ -22,7 +22,7 @@
 <p align="center">
   <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.2</a></b> &nbsp;·&nbsp;
   <b><a href="https://discord.com/invite/UjhwgXUuue">Join the Discord</a></b> &nbsp;·&nbsp;
-  <a href="docs/release-notes/v2.2.2.md">What's new in 2.2.2</a>
+  <a href="docs/release-notes/v2.2.3.md">What's new in 2.2.3</a>
 </p>
 
 ## What's new in 2.2
@@ -36,7 +36,7 @@
 - **Smoother:** everything is prepared before the world appears, streaming keeps up better at speed, and the processor has less to do in every draw.
 - **A guided first setup, Add to Steam**, a recommended graphics preset for your card, and PS5 controller feel and speaker sounds.
 
-Full list: [2.2.2](docs/release-notes/v2.2.2.md) · [2.2.1](docs/release-notes/v2.2.1.md) · [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
+Full list: [2.2.3](docs/release-notes/v2.2.3.md) · [2.2.2](docs/release-notes/v2.2.2.md) · [2.2.1](docs/release-notes/v2.2.1.md) · [2.2.0](docs/release-notes/v2.2.0.md) · [2.1.3](docs/release-notes/v2.1.3.md) · [2.1.2](docs/release-notes/v2.1.2.md) · [2.1.1](docs/release-notes/v2.1.1.md) · [2.1.0](docs/release-notes/v2.1.0.md) · [2.0.0](docs/release-notes/v2.0.0.md).
 
 ## How fast
 

@@ -184,7 +184,20 @@ fn keep_spares(releases: u64, buffers: impl Iterator<Item = Vec<u8>>) {
 /// by its last owner instead.
 fn remember(key: Key, decoded: &Arc<Vec<u8>>, limit: usize) {
     let releases = RELEASES.load(Relaxed);
-    let evicted = shard(&key).lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);
+    let evicted = {
+        let mut shard = shard(&key).lock().unwrap_or_else(|e| e.into_inner());
+        if cmac_gpu::blackbox::storage::active() {
+            // (Phase 0: whether anything new is kept, event 480's bit 1.)
+            let had = shard.data.contains_key(&key);
+            let evicted = shard.insert(key, decoded.clone(), limit);
+            if !had && shard.data.contains_key(&key) {
+                RAM_KEPT.fetch_add(1, Relaxed);
+            }
+            evicted
+        } else {
+            shard.insert(key, decoded.clone(), limit)
+        }
+    };
     if !evicted.is_empty() {
         keep_spares(releases, evicted.into_iter().filter_map(Arc::into_inner));
     }
@@ -297,7 +310,70 @@ fn shard(key: &Key) -> &'static Mutex<Shard> {
     &shards[(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60) as usize]
 }
 
+// ---- the learning plan's Phase 0 (2026-12-23): the cache's counts in every build, monotonic,
+// counted only where the streaming is measured (`cmac_gpu::blackbox::storage::active`, AMD
+// only); event 480 and the minute's work line diff them against their own last copies.
+
+static RAM_HITS: AtomicU64 = AtomicU64::new(0);
+static RAM_MISSES: AtomicU64 = AtomicU64::new(0);
+static RAM_HIT_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Decodes kept (new keys put in a shard).
+static RAM_KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// How [`serve`] answered its last request on this thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// Decoded here.
+    Decoded,
+    /// From the decoded bytes kept in RAM.
+    Ram,
+    /// From the decoded-result store.
+    Stored,
+}
+
+thread_local! {
+    static ANSWER: std::cell::Cell<Answer> = const { std::cell::Cell::new(Answer::Decoded) };
+}
+
+/// How this thread's last [`serve`] answered (back to `Decoded` after).
+pub(super) fn take_answer() -> Answer {
+    ANSWER.replace(Answer::Decoded)
+}
+
+/// The cache's counts since the start, and the bytes it holds now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RamSnap {
+    pub(super) hits: u64,
+    pub(super) misses: u64,
+    pub(super) hit_bytes: u64,
+    pub(super) kept: u64,
+    pub(super) held_bytes: u64,
+}
+
+/// [`RamSnap`] now: sixteen short shard locks for the bytes held (read every ten seconds on
+/// the black box's thread, never on a worker).
+pub(super) fn ram_snap() -> RamSnap {
+    let held_bytes = CACHE
+        .get()
+        .map_or(0, |shards| shards.iter().map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).used as u64).sum());
+    RamSnap {
+        hits: RAM_HITS.load(Relaxed),
+        misses: RAM_MISSES.load(Relaxed),
+        hit_bytes: RAM_HIT_BYTES.load(Relaxed),
+        kept: RAM_KEPT.load(Relaxed),
+        held_bytes,
+    }
+}
+
 fn count(hit: bool, size: usize, memory: bool) {
+    if cmac_gpu::blackbox::storage::active() {
+        if hit {
+            RAM_HITS.fetch_add(1, Relaxed);
+            RAM_HIT_BYTES.fetch_add(size as u64, Relaxed);
+        } else {
+            RAM_MISSES.fetch_add(1, Relaxed);
+        }
+    }
     static REPORT: OnceLock<bool> = OnceLock::new();
     if !*REPORT.get_or_init(|| std::env::var("CMAC_INFLATE_STATS").is_ok_and(|v| v.trim() == "1")) {
         return;
@@ -370,8 +446,10 @@ fn serve_with_limit(
     let hit = bucket.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
     count(hit.is_some(), size as usize, memory);
     if let Some(data) = hit {
+        ANSWER.set(Answer::Ram);
         return Some(Ok(data));
     }
+    ANSWER.set(Answer::Decoded);
     // The persistent store next (a file source of 16 KiB or more): a hit is
     // the stored decode, kept here as well, with no read of the archive and
     // no inflate (vodka 0.8.1, skuza-oss/vodka, GPL-3.0-or-later, 2475487:
@@ -384,6 +462,7 @@ fn serve_with_limit(
         let decoded = Arc::new(data);
         drop(stored);
         remember(key, &decoded, limit);
+        ANSWER.set(Answer::Stored);
         return Some(Ok(decoded));
     }
     // No lock held during I/O, decoding or copying to the title. Cache only
@@ -624,7 +703,11 @@ mod tests {
         };
         assert!(serve_with_limit(&req, 0).is_none());
         let first = serve_with_limit(&req, MIB).unwrap().unwrap();
+        // (Phase 0's one `Served`: the first is decoded, the second from RAM; a take resets.)
+        assert_eq!(take_answer(), Answer::Decoded);
         let again = serve_with_limit(&req, MIB).unwrap().unwrap();
+        assert_eq!(take_answer(), Answer::Ram);
+        assert_eq!(take_answer(), Answer::Decoded);
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(first.as_slice(), &[0x41; 4096]);
         src.copy_from_slice(&[

@@ -1589,6 +1589,9 @@ impl HostPipeline {
         };
         // (The parameters pointed at them until here.)
         drop(ranges);
+        // `CMAC_SHADER_SAVE`: the serialized root signature and the graphics state, for RGA
+        // (2026-12-23, the learning plan's Phase 0 shader room).
+        save_for_rga(shaders, g, &root_blob);
         // Only names the cached blobs from here on.
         root_blob.extend(places);
         // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e, from
@@ -3294,6 +3297,76 @@ pub(crate) fn denied_stages(visible: &[D3D12_SHADER_VISIBILITY]) -> D3D12_ROOT_S
         }
     }
     deny
+}
+
+/// `CMAC_SHADER_SAVE=<dir>`: `<hashes joined by '+'>.rs.bin`, the root signature's bytes as
+/// serialized (RGA's `--rs-bin`), and for a graphics pipeline `<names>.pso.txt` ([`pso_text`]).
+fn save_for_rga(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, root: &[u8]) {
+    let Some(dir) = super::shader_save::dir() else {
+        return;
+    };
+    let names = shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>().join("+");
+    super::shader_save::write(dir, &format!("{names}.rs.bin"), root);
+    if let Some(g) = g {
+        super::shader_save::write(dir, &format!("{names}.pso.txt"), pso_text(g).as_bytes());
+    }
+}
+
+/// A graphics state as `key=value` lines (numbers as D3D12 has them), which `rga-room.ps1`
+/// turns into RGA's `.gpso`.
+fn pso_text(g: &GraphicsState) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let count = (g.targets.NumRenderTargets as usize).min(8);
+    let _ = writeln!(s, "format=1");
+    let _ = writeln!(s, "rtv_count={count}");
+    let rtvs: Vec<String> = g.targets.RTFormats[..count].iter().map(|f| f.0.to_string()).collect();
+    let _ = writeln!(s, "rtv_formats={}", rtvs.join(" "));
+    let _ = writeln!(s, "dsv_format={}", g.depth_format.0);
+    let _ = writeln!(s, "topology_type={}", g.topology.0);
+    let _ = writeln!(s, "sample_count={}", g.samples.Count);
+    let _ = writeln!(s, "sample_quality={}", g.samples.Quality);
+    for e in &g.inputs {
+        // SAFETY: the names point into `g.names`, which `g` owns.
+        let name = if e.SemanticName.is_null() { String::new() } else { unsafe { e.SemanticName.to_string() }.unwrap_or_default() };
+        let _ = writeln!(
+            s,
+            "input={name} {} {} {} {} {} {}",
+            e.SemanticIndex, e.Format.0, e.InputSlot, e.AlignedByteOffset, e.InputSlotClass.0, e.InstanceDataStepRate
+        );
+    }
+    s
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn the_graphics_state_sidecar_names_targets_depth_and_inputs() {
+        let mut g = GraphicsState::default();
+        g.targets.NumRenderTargets = 2;
+        g.targets.RTFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        g.targets.RTFormats[1] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g.depth_format = DXGI_FORMAT_D32_FLOAT;
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        g.names = vec![CString::new("TEXCOORD").unwrap()];
+        g.inputs = vec![D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(g.names[0].as_ptr().cast()),
+            SemanticIndex: 1,
+            Format: DXGI_FORMAT_R32G32_FLOAT,
+            InputSlot: 0,
+            AlignedByteOffset: 12,
+            InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        }];
+        let text = pso_text(&g);
+        assert!(text.contains("rtv_count=2\n"), "{text}");
+        assert!(text.contains(&format!("rtv_formats={} {}\n", DXGI_FORMAT_R16G16B16A16_FLOAT.0, DXGI_FORMAT_R8G8B8A8_UNORM.0)), "{text}");
+        assert!(text.contains(&format!("dsv_format={}\n", DXGI_FORMAT_D32_FLOAT.0)), "{text}");
+        assert!(text.contains(&format!("topology_type={}\n", D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0)), "{text}");
+        assert!(text.contains(&format!("input=TEXCOORD 1 {} 0 12 0 0\n", DXGI_FORMAT_R32G32_FLOAT.0)), "{text}");
+    }
 }
 
 fn root_signature(

@@ -312,6 +312,12 @@ pub fn run(
         s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
     });
     cmac_shader::emit::set_host_nvidia(nvidia);
+    // 2026-12-23. The learning parts (`cmac_gpu::new_work`) key translations: resolved as the game
+    // resolves them, with the settings' lists and this PC's card (another maker's where the host is
+    // said to be NVIDIA's). A device made below for the pipelines resolves them again, by its card.
+    cmac_hle::settings::groups::publish();
+    cmac_gpu::new_work::resolve_at_host(!nvidia && cmac_gpu::hwinfo::amd_card());
+    cmac_shader::emit::set_new_work(cmac_gpu::new_work::bits());
     // (2026-12-22: `CMAC_SHADER_TRANSLATOR=lmb081` follows from more of the host than that.)
     cmac_gpu::lmb081::offline_host();
     let dll = validate.then(Validator::default_path).flatten();

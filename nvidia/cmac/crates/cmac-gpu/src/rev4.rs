@@ -22,7 +22,24 @@ pub(crate) fn wake_early() -> bool {
 
 pub(crate) fn scoped_rt() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::rev3::enabled("CMAC_RT_SCOPED"))
+    *ON.get_or_init(|| {
+        crate::rev3::enabled("CMAC_RT_SCOPED")
+            || amd_scoped_rt(cmac_core::switch::on("CMAC_AMD_RT_SCOPED"), crate::barriers::held::track())
+    })
+}
+
+/// `CMAC_AMD_RT_SCOPED` (lane idle2-rtbar 2026-12-23, R2 of the idle-2 plan): `CMAC_RT_SCOPED` on
+/// AMD cards alone, off unless `1` (`asked`) and on an AMD card (`amd`). Its worth is the barrier
+/// between a bottom level and a top level built in one call (`crate::rt` `record_jobs`, the
+/// level change), not speed (~0.01 ms). Becomes the AMD default if the black box's `rt_join`
+/// shows calls that mix levels and a standing run with it shows the same pictures; removed if no
+/// call mixes levels.
+fn amd_scoped_rt(asked: bool, amd: bool) -> bool {
+    let on = asked && amd;
+    if on {
+        tracing::info!("host ray tracing: a structure build call orders a level change and narrows its instance waits (CMAC_AMD_RT_SCOPED)");
+    }
+    on
 }
 
 // 2026-12-15: publish one consistent decision for each call. Normal is
@@ -249,6 +266,12 @@ fn rounded_behind(behind: f64, idle: f64, enable: bool) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_amd_scoped_switch_is_off_unless_asked_and_on_amd() {
+        assert!(!amd_scoped_rt(false, true));
+        assert!(!amd_scoped_rt(true, false));
+        assert!(amd_scoped_rt(true, true));
+    }
     #[test]
     fn rounding_is_opt_in_and_does_not_hide_impossible_values() {
         assert_eq!(rounded_behind(0.10006, 0.1, true), 0.1);

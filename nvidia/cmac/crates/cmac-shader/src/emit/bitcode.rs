@@ -10,6 +10,15 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod opt;
 mod pairs;
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin const-learn
+// (2026-12-23, the learning plan's C1: learned constants written into a program's own
+// specialised translation. Its file is `emit/new_work/const_spec.rs`, a child here for the
+// module's insides; nothing runs outside its scope.)
+#[path = "new_work/const_spec.rs"]
+pub(crate) mod const_spec;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup
 /// tables that are never iterated (so output ordering never depends on hashes).
@@ -348,6 +357,11 @@ pub(crate) struct Module {
     /// 2026-12-22. The first-lane reads of heap indices an AMD host keeps, by instruction
     /// (`opt`'s `heap_first_lane_reads`); empty on any other host.
     pub(crate) keep_rlf: Vec<bool>,
+    // cmac-key:new-work-begin const-learn
+    /// 2026-12-23 (C1). The known fields' sites the lowering noted in this module inside a
+    /// learned-constant scope (`const_spec::note`); empty otherwise, and taken by the pass.
+    pub(crate) learned_sites: Vec<const_spec::Site>,
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
 }
 

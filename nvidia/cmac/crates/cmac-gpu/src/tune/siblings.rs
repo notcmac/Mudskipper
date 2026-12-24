@@ -1,0 +1,1765 @@
+//! B2: up to four versions of one program (the learning plan's §5 B2, design-b2, review B §3;
+//! 2026-12-23), and the glue that runs B3's check and B4's duel on them in play.
+//!
+//! **Before the world.** [`start`] at the host device registers B1's default candidates and B2's
+//! dispatch counter with [`crate::tune`], opens the run's tuning ([`crate::tune::open`]) and takes
+//! its plan ([`crate::tune::chosen`]): each program's adopted variant, and while tuning the next
+//! to try of at most [`TUNING_PROGRAMS`] hot programs, [`MOST_SIBLINGS`] a program,
+//! [`MOST_PROGRAMS`] in all. When a compute pipeline of a planned program is published
+//! ([`made`], `pipeline/make.rs`'s publish hook), its siblings are queued as a low-priority job
+//! kind under the compiler guard (`pipeline::make::side_job`): B3's classifier first (a program
+//! it cannot check is never tuned), then B1's translation (`pipeline::abi::tuned_sibling`), the
+//! ABI and pipeline checks (`rr`, hair resolve, Beer RR, the root signature, the views), and B5's
+//! DXIL rule ([`crate::tune::made`]). The end marker names each variant before its compile
+//! ([`crate::tune::making`]). At the fence before the world ([`close_preparation`]) nothing more
+//! is made: what is not made by then is late (B5 counts it), the adopted variants that the one
+//! gate allows ([`crate::tune::may_run_live`] with `Chosen`) become their program's slot, and
+//! event 876 tells what was made and refused.
+//!
+//! **Per dispatch** ([`pick`], from `draw/inline_bind.rs`): slot 0 is exactly what runs today
+//! (Beer RR's choice, then inline_v2's, then the stock pipeline), so "off" and "original" are
+//! v2.2.1's. With no sibling made in the run ([`ready`] false, every run with the tuning off) the
+//! cost is one `Acquire` load. With siblings: a binary search over at most 24 pipeline addresses,
+//! then for the program under test ([`crate::tune::ACTIVE`]) the check's gate
+//! ([`check::wants`]), the duel's ticket or the confirmation's, else the program's slot.
+//!
+//! **Each second** ([`second`], after `tune::second` in `host.rs`): the scheduler's armed program
+//! is checked (twin check first, then the variant, one shadow check every
+//! [`crate::tune::check_every`] frames), dueled once it may duel (an A/A check against the
+//! original itself first, once a run, then the real duel with B3's tripwire for a variant proved
+//! only in this run), and in "Tune my PC" the winners are confirmed as a whole frame. With nothing
+//! armed, the duel's listing mode gives the hot list ([`crate::tune::hot`]). **Each frame**
+//! ([`frame`]): the duel's frame, and the checks in flight read back into B5's verdicts.
+//!
+//! What a variant needs to run for real is [`crate::tune::may_run_live`]: checked at each duel's
+//! and confirmation's start (`cardzones::duel`) and for each choice at the fence. Never in play:
+//! a `Won` variant without "Tune my PC"'s confirmation (the owner's Q4).
+//!
+//! Black box: 876 `tune_siblings` (at the fence), 877 `tune_slot` (each slot change), the meta
+//! `shader.tune.siblings`.
+//!
+//! Cache: NONE. No translator code (B1's tuned translations are its own keys); nothing here moves
+//! a key on either card maker. No switch of its own: `CMAC_TUNE`'s part (`crate::tune::on`), held
+//! on every card until Gate B; with it off nothing here is planned, queued, made or asked.
+//!
+//! Not in v1 (design-b2 §4, review B §3.7): folder (`replacement`) recipes, indirect dispatches
+//! (they run the original), and a tuned translation kept in the shader cache (made again at each
+//! start, on the siblings' worker).
+//!
+//! **Pixel programs (B2g, the plan's §5b, design-px §3; 2026-12-23).** With `CMAC_TUNE_DRAWS`
+//! (`crate::new_work::tune_draws`, held on every card until Gate B-px; nothing without
+//! `CMAC_TUNE`) the publish hook's graphics arm ([`made`]) takes a planned pixel program's graphics
+//! pipelines, at most [`MOST_DRAW_PIPELINES`] a program: each sibling is the stock vertex stage and
+//! graphics state with only the pixel stage tuned (`pipeline/make.rs`'s [`DrawMaker`]), one variant
+//! translation per sibling and one pipeline per stock pipeline. B2g's identity rows ([`DrawRow`])
+//! refuse a pipeline at the hook (mesh, Beer RR, quad mask, tiles, inline forms, lean forms, other
+//! stages) and a variant after its translation ([`signature_row`]: the input and output
+//! signatures and the shader flags byte-equal) and its build ([`draw_row`]: the root signature
+//! object, the views, rectangles, vertex slots, samples, sample mask). Per draw ([`pick_draw`],
+//! from `draw/inline_bind.rs`'s `pick_pair`): what runs today unless the program's slot or its
+//! test says otherwise, and never over an inline_v2 pair (counted once a pipeline). Black box: the
+//! rows go into event 876's lanes and the meta `shader.tune.draws` ([`draw_refusals`]). The
+//! checks and duels on draws (B3g, B4g) are wave 5's other lane.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use mudskipper_blackbox::{self as bb, payload::learning as ev};
+use windows::core::Interface;
+
+use super::check::{self, Standing, Unchecked};
+use super::{Arm, LiveUse, Ticket, VariantId, Verdict};
+use crate::cardzones::duel;
+use crate::pipeline::abi::{self, Shape};
+use crate::pipeline::host::{GraphicsState, HostPipeline};
+use crate::pipeline::{PipelineKey, Shader};
+
+/// Programs with siblings in a run (the hot list's length).
+pub(crate) const MOST_PROGRAMS: usize = 24;
+/// Siblings of one program (with the original, four versions).
+pub(crate) const MOST_SIBLINGS: usize = 3;
+/// Programs with candidates under test in one run (the rest carry only their choice).
+pub(crate) const TUNING_PROGRAMS: usize = 4;
+/// Sibling pipelines in a run, all programs.
+const MOST_PSOS: u32 = 96;
+/// Windows' commit headroom a sibling's making leaves (as `inline_v2::pairs`).
+const ROOM: u64 = 8 << 30;
+/// The listing's sums go to the hot list this often (seconds).
+const LISTING_TAKE_S: u32 = 10;
+/// A check session's card objects go after this many seconds with nothing checked.
+const CLOSE_AFTER_S: u32 = 3;
+
+/// What B2 may do with a sibling (B5's [`super::Use`]): nothing, under test only, or the choice.
+const USE_NONE: u8 = 0;
+const USE_TEST: u8 = 1;
+const USE_CHOICE: u8 = 2;
+
+/// One sibling of a program.
+struct Sib {
+    variant: VariantId,
+    /// Its pipeline (of a pixel program: its first graphics pipeline; [`DRAWS`] has each).
+    made: OnceLock<&'static HostPipeline>,
+    usable: AtomicU8,
+    /// Of a pixel program: its pixel stage and its use ([`USE_TEST`], [`USE_CHOICE`]), translated
+    /// once for all its pipelines; `None` not made.
+    pixel: OnceLock<Option<(Arc<Shader>, u8)>>,
+}
+
+/// One planned program.
+pub(crate) struct Entry {
+    program: u64,
+    sibs: Vec<Sib>,
+    /// The program's slot: 0 the original, 1..=3 a sibling. Written only by [`set_current`].
+    current: AtomicU8,
+    /// The sibling under test (1..=3, 0 none): the duel's arm B and the check's variant.
+    testing: AtomicU8,
+    /// The sibling a whole-frame confirmation runs (1..=3, 0 none).
+    confirming: AtomicU8,
+    /// The stock pipeline's `pso` address (its last publish before the fence).
+    stock_pso: AtomicUsize,
+    queued: AtomicBool,
+    lds_atomics: AtomicBool,
+    /// B3 cannot check the program (its classifier, or the twin check): none of its siblings is made or used.
+    uncheckable: AtomicBool,
+    dispatches: AtomicU64,
+    /// A pixel program: its siblings are graphics pipelines (B2g), it is never in [`FROZEN`].
+    draw: AtomicBool,
+    /// Its graphics pipelines taken (at most [`MOST_DRAW_PIPELINES`]).
+    draw_pipelines: AtomicU8,
+}
+
+impl Entry {
+    fn new(program: u64, variants: &[VariantId]) -> Entry {
+        Entry {
+            program,
+            sibs: variants
+                .iter()
+                .map(|&variant| Sib { variant, made: OnceLock::new(), usable: AtomicU8::new(USE_NONE), pixel: OnceLock::new() })
+                .collect(),
+            current: AtomicU8::new(0),
+            testing: AtomicU8::new(0),
+            confirming: AtomicU8::new(0),
+            stock_pso: AtomicUsize::new(0),
+            queued: AtomicBool::new(false),
+            lds_atomics: AtomicBool::new(false),
+            uncheckable: AtomicBool::new(false),
+            dispatches: AtomicU64::new(0),
+            draw: AtomicBool::new(false),
+            draw_pipelines: AtomicU8::new(0),
+        }
+    }
+
+    /// Sibling `slot` (1..=3) if made.
+    fn sibling(&self, slot: u8) -> Option<&'static HostPipeline> {
+        let i = usize::from(slot).checked_sub(1)?;
+        self.sibs.get(i)?.made.get().copied()
+    }
+
+    fn slot_of(&self, variant: VariantId) -> Option<u8> {
+        self.sibs.iter().position(|s| s.variant == variant).map(|i| i as u8 + 1)
+    }
+}
+
+/// The run's plan, by program (sorted).
+static TABLE: OnceLock<Vec<&'static Entry>> = OnceLock::new();
+/// The plan has programs: the publish hook looks (one load otherwise).
+static PLANNED: AtomicBool = AtomicBool::new(false);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+/// Any sibling made by the fence: dispatches ask (one `Acquire` load otherwise).
+static READY: AtomicBool = AtomicBool::new(false);
+/// At the fence: (stock `pso` address, entry), sorted, of the programs with a sibling made.
+static FROZEN: OnceLock<Vec<(usize, &'static Entry)>> = OnceLock::new();
+/// A sibling's publish against the fence.
+static PUBLISH: Mutex<()> = Mutex::new(());
+static MADE: AtomicU32 = AtomicU32::new(0);
+static LATE: AtomicU64 = AtomicU64::new(0);
+/// Refusals by event 876's lanes (`payload::learning::SIBLING_REFUSALS`).
+static REFUSED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+/// The duel running is an A/A check: its arm B binds the original.
+static AA_RUNNING: AtomicBool = AtomicBool::new(false);
+/// A check is armed or in flight: [`frame`] reads it back.
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn entry(program: u64) -> Option<&'static Entry> {
+    let t = TABLE.get()?;
+    t.binary_search_by_key(&program, |e| e.program).ok().map(|i| t[i])
+}
+
+// ---- Before the world ----
+
+/// B1's default candidates of a program, in order: the declared wave at 32 and at 64 lanes,
+/// split joins per lane (never widened by default: a driver crash on RDNA 4). A knob that does
+/// not apply to a program is refused by B1 and, not made twice, marked refused by B5.
+fn default_candidates(_program: u64) -> Vec<VariantId> {
+    use cmac_shader::emit::{AmdKnobs, DeclaredWave, SplitJoins};
+    let knob = |k: AmdKnobs| VariantId { knobs: k.word(), ..VariantId::ORIGINAL };
+    vec![
+        knob(AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() }),
+        knob(AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() }),
+        knob(AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() }),
+    ]
+}
+
+/// B2's dispatch count of a program this run (for the scheduler's parking).
+fn dispatches_of(program: u64) -> Option<u64> {
+    entry(program).map(|e| e.dispatches.load(Relaxed))
+}
+
+/// At the host device, after the learning parts are resolved (`host.rs`): the run's tuning opens
+/// and its plan is taken. With the tuning off it reads, writes and plans nothing.
+pub(crate) fn start(card: super::file::Card) {
+    super::use_defaults(default_candidates);
+    super::use_dispatches(dispatches_of);
+    super::open(card);
+    if !super::on() || super::mode() == super::Mode::Off {
+        return;
+    }
+    let chosen = super::chosen();
+    plan(&capped(&chosen, &|p, v| super::may_run_live(p, v, LiveUse::Chosen)));
+}
+
+/// Whether the host is an AMD card (false before the host device).
+fn amd() -> bool {
+    crate::host::host().is_some_and(|h| h.is_amd())
+}
+
+/// The plan of `chosen` (B5's list: the adopted first, then the candidates).
+fn plan(chosen: &[(u64, VariantId)]) {
+    let table = TABLE.get_or_init(|| {
+        let by = plan_of(chosen);
+        by.into_iter().map(|(p, v)| &*Box::leak(Box::new(Entry::new(p, &v)))).collect()
+    });
+    PLANNED.store(!table.is_empty(), Release);
+    let line = format!("{} programs, {} siblings planned", table.len(), table.iter().map(|e| e.sibs.len()).sum::<usize>());
+    tracing::info!("self-tuning siblings: {line}");
+    if bb::running() {
+        bb::set_meta("shader.tune.siblings", &format!("planned: {line}"));
+    }
+}
+
+/// The plan, pure: programs in B5's order, [`MOST_SIBLINGS`] each, at most [`MOST_PROGRAMS`],
+/// and at most [`TUNING_PROGRAMS`] whose siblings are not all adopted; sorted by program.
+fn plan_of(chosen: &[(u64, VariantId)]) -> Vec<(u64, Vec<VariantId>)> {
+    let mut by: Vec<(u64, Vec<VariantId>)> = Vec::new();
+    for &(p, v) in chosen {
+        if v == VariantId::ORIGINAL || p == 0 {
+            continue;
+        }
+        if let Some((_, vs)) = by.iter_mut().find(|(q, _)| *q == p) {
+            if vs.len() < MOST_SIBLINGS && !vs.contains(&v) {
+                vs.push(v);
+            }
+        } else if by.len() < MOST_PROGRAMS {
+            by.push((p, vec![v]));
+        }
+    }
+    by.sort_by_key(|(p, _)| *p);
+    by
+}
+
+/// [`plan_of`]'s tuning cap: `chosen` comes adopted-first; the programs past the first
+/// [`TUNING_PROGRAMS`] with a candidate keep only their adopted variants.
+fn capped(chosen: &[(u64, VariantId)], adopted: &dyn Fn(u64, VariantId) -> bool) -> Vec<(u64, VariantId)> {
+    let mut tuning: Vec<u64> = Vec::new();
+    chosen
+        .iter()
+        .copied()
+        .filter(|&(p, v)| {
+            if adopted(p, v) {
+                return true;
+            }
+            if tuning.contains(&p) {
+                return true;
+            }
+            if tuning.len() < TUNING_PROGRAMS {
+                tuning.push(p);
+                return true;
+            }
+            false
+        })
+        .collect()
+}
+
+/// The publish hook (`pipeline/make.rs`, beside `inline_v2::graphics_made`): a compute pipeline of
+/// a planned program has its siblings queued, once; a graphics one of a planned pixel program its
+/// own with `CMAC_TUNE_DRAWS` ([`made_draw`], B2g: `key`, `shaders`, `state` and `maker` are its).
+/// One load with nothing planned.
+pub(crate) fn made(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state: Option<&Arc<GraphicsState>>, maker: &DrawMaker) {
+    if !PLANNED.load(Acquire) || CLOSED.load(Relaxed) {
+        return;
+    }
+    if !p.compute {
+        made_draw(p, key, shaders, state, maker);
+        return;
+    }
+    if p.raw.is_some() || p.stages.len() != 1 {
+        return;
+    }
+    let stage = &p.stages[0];
+    if stage.inline.plan.is_some() || stage.shader.container_len() == 0 || stage.quad || stage.fallback || stage.lean.is_some() {
+        return;
+    }
+    let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok() else { return };
+    let Some(e) = entry(program) else { return };
+    e.stock_pso.store(p.pso.as_raw() as usize, Relaxed);
+    if e.queued.swap(true, Relaxed) {
+        return;
+    }
+    let shape = Arc::new(Shape::of(p));
+    for (i, sib) in e.sibs.iter().enumerate() {
+        let slot = i as u8 + 1;
+        let v = sib.variant;
+        let (shader, shape) = (stage.shader.clone(), shape.clone());
+        let job = crate::pipeline::side_job(crate::pipeline::SideJob {
+            key: format!("tune:{program:016x}:{:016x}", v.pack()),
+            make: Box::new(move || make_one(e, slot, &shader, &shape)),
+            crashed: Box::new(move || {
+                refuse(7);
+                super::refused(program, v, super::Refusal::CompileCrash);
+            }),
+        });
+        if !job {
+            LATE.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+fn refuse(lane: usize) {
+    REFUSED[lane.min(7)].fetch_add(1, Relaxed);
+}
+
+/// Makes sibling `slot` of `e` from stock program `stock` (of stock pipeline `shape`), on the
+/// siblings' worker.
+fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
+    let v = e.sibs[usize::from(slot) - 1].variant;
+    let program = e.program;
+    if CLOSED.load(Acquire) {
+        LATE.fetch_add(1, Relaxed);
+        return;
+    }
+    // B3's classifier, once a program: what it cannot check is never tuned.
+    if slot == 1 {
+        // The stock translation's root SRVs (every stage's; siblings are compute, one stage), for
+        // B3's "reads SLOT_STRIDES and stores -> heap-picked" rule.
+        let root_srvs: Vec<u8> = shape.stages.iter().flat_map(|s| s.root_srvs.iter().map(|&(slot, _)| slot)).collect();
+        let sites = stock
+            .with_container(|c| check::sites::classify_container(c, &root_srvs))
+            .unwrap_or(check::sites::Sites::No(Unchecked::NotDecoded));
+        match sites {
+            check::sites::Sites::Yes { lds_atomics, .. } => e.lds_atomics.store(lds_atomics, Relaxed),
+            check::sites::Sites::No(why) => {
+                check::not_checkable_event(program, why, !amd());
+                super::never(program);
+                e.uncheckable.store(true, Relaxed);
+            }
+        }
+    }
+    if e.uncheckable.load(Relaxed) {
+        refuse(7);
+        super::refused(program, v, super::Refusal::NotCheckable);
+        return;
+    }
+    if v.replacement != 0 || v.constants != 0 {
+        // (Folder recipes and C1's constants are not made here in v1.)
+        refuse(7);
+        super::not_made(program, v);
+        return;
+    }
+    // The rewrite search's candidate (`spare` not 0, §6c): its chain, over the base's knobs.
+    let chain = if v.spare != 0 {
+        match super::search_chain(program, v) {
+            Some(c) => Some(c),
+            None => {
+                refuse(7);
+                super::not_made(program, v);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
+        Ok(k) if !k.is_empty() || chain.is_some() => k,
+        _ => {
+            refuse(7);
+            super::not_made(program, v);
+            return;
+        }
+    };
+    if MADE.load(Relaxed) >= MOST_PSOS {
+        refuse(5);
+        super::not_made(program, v);
+        return;
+    }
+    if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
+        refuse(4);
+        super::refused(program, v, super::Refusal::OverBudget);
+        return;
+    }
+    super::making(program, v);
+    let label = match chain {
+        Some(c) => format!("{slot} {:08x} r{:x}", v.knobs, c.word()),
+        None => format!("{slot} {:08x}", v.knobs),
+    };
+    match abi::tuned_sibling(stock, shape, knobs, chain, &label) {
+        Ok(made) => {
+            let used = super::made(program, v, made.orig, made.var);
+            let usable = match used {
+                super::Use::Original => {
+                    tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a sibling made and not usable (its verdict)");
+                    return;
+                }
+                super::Use::UnderTest => USE_TEST,
+                super::Use::Sibling => USE_CHOICE,
+            };
+            let _g = lock(&PUBLISH);
+            if CLOSED.load(Acquire) {
+                LATE.fetch_add(1, Relaxed);
+                return;
+            }
+            let sib = &e.sibs[usize::from(slot) - 1];
+            if sib.made.set(Box::leak(Box::new(made.pipeline))).is_ok() {
+                sib.usable.store(usable, Relaxed);
+                MADE.fetch_add(1, Relaxed);
+            }
+        }
+        Err(why) => {
+            refuse(why.lane());
+            tracing::info!(program = %format!("{program:016x}"), variant = %format!("{:016x}", v.pack()), "self-tuning: a sibling not made ({why:?})");
+            if why.lasting() {
+                super::refused(program, v, super::Refusal::Abi);
+            } else {
+                super::not_made(program, v);
+            }
+        }
+    }
+}
+
+/// The fence before the world (`pipeline/make.rs`, after inline_v2's): nothing is made from
+/// here on; the adopted siblings become their programs' slots; event 876. Waits for nothing.
+pub(crate) fn close_preparation() {
+    if !PLANNED.load(Acquire) {
+        return;
+    }
+    let dropped = crate::pipeline::side_close();
+    let frozen = {
+        let _g = lock(&PUBLISH);
+        CLOSED.store(true, Release);
+        LATE.fetch_add(dropped as u64, Relaxed);
+        let mut f: Vec<(usize, &'static Entry)> = TABLE
+            .get()
+            .into_iter()
+            .flatten()
+            .filter(|e| !e.draw.load(Relaxed) && e.sibs.iter().any(|s| s.made.get().is_some()) && e.stock_pso.load(Relaxed) != 0)
+            .map(|e| (e.stock_pso.load(Relaxed), *e))
+            .collect();
+        f.sort_by_key(|(k, _)| *k);
+        f
+    };
+    let draws = freeze_draws();
+    let mut current = 0;
+    let mut draw_programs: Vec<&'static Entry> = Vec::new();
+    for row in &draws {
+        if !draw_programs.iter().any(|e| std::ptr::eq(*e, row.entry)) {
+            draw_programs.push(row.entry);
+        }
+    }
+    for e in frozen.iter().map(|&(_, e)| e).chain(draw_programs.iter().copied()) {
+        for (i, s) in e.sibs.iter().enumerate() {
+            if s.usable.load(Relaxed) == USE_CHOICE && s.made.get().is_some() && super::may_run_live(e.program, s.variant, LiveUse::Chosen) {
+                set_current(e, i as u8 + 1, 1);
+                current += 1;
+                break;
+            }
+        }
+    }
+    let any = !frozen.is_empty();
+    let programs = frozen.len() + draw_programs.len();
+    let _ = FROZEN.set(frozen);
+    READY.store(any, Release);
+    let draws_any = !draws.is_empty();
+    let draw_line = draws_line(draws.len(), draw_programs.len());
+    let _ = FROZEN_DRAWS.set(draws);
+    DRAWS_READY.store(draws_any, Release);
+    let made = MADE.load(Relaxed);
+    let refused: [u64; 8] = std::array::from_fn(|i| REFUSED[i].load(Relaxed));
+    let late = LATE.load(Relaxed);
+    let line = format!(
+        "{programs} programs with siblings, {made} made, {current} chosen, {late} late, refused: {}",
+        ev::SIBLING_REFUSALS.iter().zip(refused).filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
+    );
+    tracing::info!("self-tuning siblings at the fence: {line}");
+    if let Some(d) = &draw_line {
+        tracing::info!("self-tuning pixel siblings at the fence: {d}");
+    }
+    if bb::running() {
+        bb::set_meta("shader.tune.siblings", &line);
+        if let Some(d) = &draw_line {
+            bb::set_meta("shader.tune.draws", d);
+        }
+        let e = ev::TuneSiblings {
+            amd: amd(),
+            nvidia_on: !amd(),
+            programs: TABLE.get().map_or(0, Vec::len) as u64,
+            made: u64::from(made),
+            late,
+            refused,
+        };
+        let (aux, p) = e.event();
+        bb::event_raw(ev::TuneSiblings::KIND as u16, aux, bb::StrId::NONE, p, None);
+    }
+}
+
+/// Points `e` at `slot` for real (0 the original) and records event 877 (`reason`: the
+/// payload's `SLOT_REASONS`). A sibling slot only if made and allowed as the choice.
+fn set_current(e: &Entry, slot: u8, reason: u64) {
+    let from = e.current.swap(slot, Relaxed);
+    if from == slot || !bb::running() {
+        return;
+    }
+    let ev = ev::TuneSlot { program: e.program, from: u64::from(from), to: u64::from(slot), frame: crate::queue::presented(), reason };
+    let (aux, p) = ev.event();
+    bb::event_raw(ev::TuneSlot::KIND as u16, aux, bb::StrId::NONE, p, None);
+}
+
+// ---- Per dispatch ----
+
+/// Whether any sibling was made in this run: one `Acquire` load (false with the tuning off).
+#[inline(always)]
+pub(crate) fn ready() -> bool {
+    READY.load(Acquire)
+}
+
+/// A shadow check the dispatch is to run (B3): the sibling (`None`: the twin check, the original
+/// against itself) and what is said of it.
+pub(crate) struct Check {
+    pub(crate) sibling: Option<&'static HostPipeline>,
+    pub(crate) ask: crate::draw::CheckAsk,
+}
+
+/// What B2 says of one dispatch of a stock pipeline with siblings.
+pub(crate) struct Pick {
+    /// The sibling to bind; `None`: what runs today.
+    pub(crate) bind: Option<&'static HostPipeline>,
+    /// The duel's ticket ([`duel::before`] takes it).
+    pub(crate) ticket: Option<Ticket>,
+    pub(crate) check: Option<Check>,
+}
+
+fn frozen(pso: usize) -> Option<&'static Entry> {
+    let f = FROZEN.get()?;
+    f.binary_search_by_key(&pso, |(k, _)| *k).ok().map(|i| f[i].1)
+}
+
+/// The one pick (F4's contract, review B §1.4) for a dispatch of stock pipeline `stock`, once
+/// [`ready`]: `None` for a pipeline without siblings, or with slot 0 and nothing under test (what
+/// runs today). For the program under test it reads the duel's ticket in one load, so the bind
+/// and the timestamps' arm agree.
+pub(crate) fn pick(stock: &HostPipeline) -> Option<Pick> {
+    let pso = stock.pso.as_raw() as usize;
+    let e = frozen(pso)?;
+    e.dispatches.fetch_add(1, Relaxed);
+    if super::ACTIVE.load(Relaxed) == e.program {
+        if check::wants(pso) {
+            return Some(Pick { bind: None, ticket: None, check: check_for(e) });
+        }
+        if let Some(t) = duel::ticket(e.program) {
+            let bind = if t.arm() == Arm::Variant && !AA_RUNNING.load(Relaxed) { e.sibling(e.testing.load(Relaxed)) } else { None };
+            return Some(Pick { bind, ticket: Some(t), check: None });
+        }
+    }
+    if duel::active()
+        && let Some(t) = duel::confirm_ticket(e.program)
+    {
+        let bind = if t.arm() == Arm::Variant { e.sibling(e.confirming.load(Relaxed)) } else { None };
+        return Some(Pick { bind, ticket: None, check: None });
+    }
+    match e.current.load(Relaxed) {
+        0 => None,
+        k => Some(Pick { bind: e.sibling(k), ticket: None, check: None }),
+    }
+}
+
+/// The check the gate gave for `e`: the twin check until it passed, then the sibling under test.
+/// None (and the gate's sample given back) where there is nothing to check with.
+#[cold]
+fn check_for(e: &Entry) -> Option<Check> {
+    check_with(e, |slot| e.sibling(slot))
+}
+
+/// [`check_for`] with the sibling of `slot` as `sibling` gives it (a draw's: of its own stock
+/// pipeline).
+fn check_with(e: &Entry, sibling: impl Fn(u8) -> Option<&'static HostPipeline>) -> Option<Check> {
+    let twin_done = matches!(check::tally(e.program, 0).map(|t| t.standing()), Some(Standing::TwinPassed));
+    let lds_atomics = e.lds_atomics.load(Relaxed);
+    if !twin_done {
+        let ask = crate::draw::CheckAsk { program: e.program, variant: 0, twin: true, lds_atomics };
+        return Some(Check { sibling: None, ask });
+    }
+    let slot = e.testing.load(Relaxed);
+    let (Some(sibling), Some(sib)) = (sibling(slot), e.sibs.get(usize::from(slot).wrapping_sub(1))) else {
+        check::refused(Unchecked::Other);
+        return None;
+    };
+    let ask = crate::draw::CheckAsk { program: e.program, variant: sib.variant.pack(), twin: false, lds_atomics };
+    // (A frame with a shadow check is no duel frame.)
+    duel::spoil_now();
+    Some(Check { sibling: Some(sibling), ask })
+}
+
+// ---- B2g: the pixel programs' siblings (the plan's §5b, design-px §3) ----
+
+/// Graphics pipelines of one pixel program its siblings are made for (design-b2 decision 7).
+pub(crate) const MOST_DRAW_PIPELINES: usize = 4;
+
+/// How a pixel sibling is made: `pipeline/make.rs`'s own, handed at its publish hook (its stage
+/// translation and raw sibling are that module's).
+pub(crate) struct DrawMaker {
+    /// The pixel stage tuned with B1's knobs, checked against the stock one (bindings,
+    /// [`signature_row`], not the same code), with both DXIL hashes.
+    pub(crate) pixel: PixelMaker,
+    /// The graphics pipeline of the stock vertex stage, the tuned pixel stage and the stock state,
+    /// named by the label.
+    pub(crate) draw: PipelineMaker,
+}
+
+pub(crate) type PixelMaker = fn(&Arc<Shader>, cmac_shader::emit::AmdKnobs) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), abi::Refused>;
+pub(crate) type PipelineMaker = fn(&Arc<Shader>, &Arc<Shader>, &GraphicsState, &str) -> Option<HostPipeline>;
+
+/// B2g's identity rows: why a graphics pipeline or a pixel sibling is not tuned (design-px §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawRow {
+    /// Not the same root signature object.
+    Root,
+    /// The translation's bindings or the pipeline's views differ.
+    Inputs,
+    InputSignature,
+    OutputSignature,
+    /// The shader flags word (`SFI0`).
+    Flags,
+    /// The rectangle geometry stage.
+    Rects,
+    /// The vertex buffer slots.
+    Slots,
+    Samples,
+    SampleMask,
+    /// A six-vertex tile variant (Rev 8's tiles).
+    Tile,
+    /// A quad mask variant.
+    Quad,
+    Mesh,
+    BeerRr,
+    /// An inline_v2 form (the stage's, or the pair a draw binds today).
+    InlinePair,
+    /// A lean or fallback form.
+    Lean,
+    /// Not one vertex and one pixel stage of the title's own programs, or no graphics state.
+    Stages,
+    /// Windows' commit headroom under 8 GiB.
+    Headroom,
+    /// After the fence before the world.
+    Late,
+    /// The pipelines' cap ([`MOST_DRAW_PIPELINES`], [`MOST_PSOS`]).
+    Cap,
+    /// The host refused the pipeline, or what is not said above.
+    Other,
+}
+
+impl DrawRow {
+    pub(crate) const ALL: [DrawRow; 20] = [
+        DrawRow::Root,
+        DrawRow::Inputs,
+        DrawRow::InputSignature,
+        DrawRow::OutputSignature,
+        DrawRow::Flags,
+        DrawRow::Rects,
+        DrawRow::Slots,
+        DrawRow::Samples,
+        DrawRow::SampleMask,
+        DrawRow::Tile,
+        DrawRow::Quad,
+        DrawRow::Mesh,
+        DrawRow::BeerRr,
+        DrawRow::InlinePair,
+        DrawRow::Lean,
+        DrawRow::Stages,
+        DrawRow::Headroom,
+        DrawRow::Late,
+        DrawRow::Cap,
+        DrawRow::Other,
+    ];
+
+    /// Its words in the log and the meta.
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            DrawRow::Root => "root",
+            DrawRow::Inputs => "inputs",
+            DrawRow::InputSignature => "input signature",
+            DrawRow::OutputSignature => "output signature",
+            DrawRow::Flags => "flags",
+            DrawRow::Rects => "rects",
+            DrawRow::Slots => "slots",
+            DrawRow::Samples => "samples",
+            DrawRow::SampleMask => "sample mask",
+            DrawRow::Tile => "tile",
+            DrawRow::Quad => "quad",
+            DrawRow::Mesh => "mesh",
+            DrawRow::BeerRr => "Beer RR",
+            DrawRow::InlinePair => "inline pair",
+            DrawRow::Lean => "lean",
+            DrawRow::Stages => "stages",
+            DrawRow::Headroom => "headroom",
+            DrawRow::Late => "late",
+            DrawRow::Cap => "cap",
+            DrawRow::Other => "other",
+        }
+    }
+
+    /// Its lane in event 876 (`payload::learning::SIBLING_REFUSALS`): 0 inputs differ, 2 lean
+    /// form, 3 pipeline, 4 memory, 5 capacity, 7 other.
+    pub(crate) const fn lane(self) -> usize {
+        match self {
+            DrawRow::Inputs | DrawRow::InputSignature | DrawRow::OutputSignature | DrawRow::Flags => 0,
+            DrawRow::Lean => 2,
+            DrawRow::Root
+            | DrawRow::Rects
+            | DrawRow::Slots
+            | DrawRow::Samples
+            | DrawRow::SampleMask
+            | DrawRow::Tile
+            | DrawRow::Quad
+            | DrawRow::Mesh
+            | DrawRow::BeerRr
+            | DrawRow::InlinePair
+            | DrawRow::Stages => 3,
+            DrawRow::Headroom => 4,
+            DrawRow::Cap => 5,
+            DrawRow::Late | DrawRow::Other => 7,
+        }
+    }
+
+    /// The row of a field `abi::pipeline_difference` or `abi::Refused::Abi` names.
+    fn of_field(field: &str) -> DrawRow {
+        if let Some(row) = DrawRow::ALL.into_iter().find(|r| r.words() == field) {
+            return row;
+        }
+        match field {
+            "compute" => DrawRow::Mesh,
+            "raw" => DrawRow::BeerRr,
+            "views" | "heap_structures" => DrawRow::Inputs,
+            _ if abi_field(field) => DrawRow::Inputs,
+            _ => DrawRow::Other,
+        }
+    }
+}
+
+/// A field of the translation's bindings (`abi::abi_difference`'s names).
+fn abi_field(field: &str) -> bool {
+    [
+        "stage",
+        "user_data",
+        "static_samplers",
+        "samplers",
+        "root_cbvs",
+        "root_srvs",
+        "root_uavs",
+        "root_indexed_views",
+        "half_views",
+        "slot_views",
+        "promoted",
+        "vodka",
+        "threads",
+    ]
+    .contains(&field)
+}
+
+/// B2g's refusals by [`DrawRow::ALL`].
+static DRAW_REFUSED: [AtomicU64; DrawRow::ALL.len()] = [const { AtomicU64::new(0) }; DrawRow::ALL.len()];
+/// Graphics siblings made.
+static DRAWS_MADE: AtomicU32 = AtomicU32::new(0);
+/// The graphics pipelines the hook took, by key (each once).
+static DRAW_SEEN: Mutex<Option<HashSet<PipelineKey>>> = Mutex::new(None);
+/// Before the fence: (stock `pso` address, slot, the sibling, its program).
+static DRAWS: Mutex<Vec<(usize, u8, &'static HostPipeline, &'static Entry)>> = Mutex::new(Vec::new());
+/// Any graphics sibling made by the fence: draws ask (one `Acquire` load otherwise).
+static DRAWS_READY: AtomicBool = AtomicBool::new(false);
+/// At the fence: the stock graphics pipelines with a sibling, sorted by `pso` address.
+static FROZEN_DRAWS: OnceLock<Vec<DrawSlot>> = OnceLock::new();
+
+/// One stock graphics pipeline with siblings, at the fence.
+struct DrawSlot {
+    pso: usize,
+    entry: &'static Entry,
+    /// By slot - 1.
+    sibs: [Option<&'static HostPipeline>; MOST_SIBLINGS],
+    /// An inline_v2 pair was met at a draw of it: it runs today's, and is counted once.
+    inline_met: AtomicBool,
+}
+
+/// A refusal by row `row`: its count and its lane in event 876.
+fn refuse_draw(row: DrawRow) {
+    DRAW_REFUSED[row as usize].fetch_add(1, Relaxed);
+    if row == DrawRow::Late {
+        LATE.fetch_add(1, Relaxed);
+    } else {
+        refuse(row.lane());
+    }
+}
+
+/// B2g's refusals so far, by row, for the black box (event 876's pixel rows, the meta
+/// `shader.tune.draws`).
+pub(crate) fn draw_refusals() -> [(&'static str, u64); DrawRow::ALL.len()] {
+    std::array::from_fn(|i| (DrawRow::ALL[i].words(), DRAW_REFUSED[i].load(Relaxed)))
+}
+
+/// What the hook sees of a stock graphics pipeline (pure, for [`hook_row`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DrawFacts {
+    pub(crate) mesh: bool,
+    pub(crate) beer: bool,
+    pub(crate) quad: bool,
+    pub(crate) tile: bool,
+    pub(crate) inline: bool,
+    pub(crate) lean: bool,
+    /// One vertex and one pixel stage of the title's own programs, with its graphics state.
+    pub(crate) two_stages: bool,
+}
+
+impl DrawFacts {
+    fn of(p: &HostPipeline, shaders: &[Arc<Shader>], state: bool) -> DrawFacts {
+        let stages_are = |names: &[&str]| p.stages.len() == names.len() && p.stages.iter().zip(names).all(|(s, n)| s.shader.stage == *n);
+        DrawFacts {
+            mesh: p.mesh,
+            beer: p.raw.is_some(),
+            quad: p.quad_stage || p.stages.iter().any(|s| s.quad),
+            tile: p.tile_pso.is_some(),
+            inline: p.stages.iter().any(|s| s.inline.plan.is_some()),
+            lean: p.stages.iter().any(|s| s.lean.is_some() || s.fallback),
+            two_stages: state
+                && stages_are(&["vertex", "pixel"])
+                && shaders.len() == 2
+                && shaders.iter().zip(&p.stages).all(|(a, b)| Arc::ptr_eq(a, &b.shader))
+                && p.stages.iter().all(|s| s.shader.container_len() != 0),
+        }
+    }
+}
+
+/// The first identity row a stock graphics pipeline fails at the hook, `None` if its pixel
+/// program may be tuned in it.
+pub(crate) fn hook_row(f: &DrawFacts) -> Option<DrawRow> {
+    [
+        (f.mesh, DrawRow::Mesh),
+        (f.beer, DrawRow::BeerRr),
+        (f.quad, DrawRow::Quad),
+        (f.tile, DrawRow::Tile),
+        (f.inline, DrawRow::InlinePair),
+        (f.lean, DrawRow::Lean),
+        (!f.two_stages, DrawRow::Stages),
+    ]
+    .into_iter()
+    .find(|(failed, _)| *failed)
+    .map(|(_, row)| row)
+}
+
+/// The first of the input signature, the output signature and the shader flags in which the
+/// pixel code `variant` differs from `stock` (byte-equal parts, or both absent); `Other` for a
+/// container that does not parse.
+pub(crate) fn signature_row(stock: &[u8], variant: &[u8]) -> Option<DrawRow> {
+    use cmac_shader::{Container, FourCC};
+    let (Ok(a), Ok(b)) = (Container::parse(stock), Container::parse(variant)) else {
+        return Some(DrawRow::Other);
+    };
+    [(FourCC::ISG1, DrawRow::InputSignature), (FourCC::OSG1, DrawRow::OutputSignature), (FourCC::SFI0, DrawRow::Flags)]
+        .into_iter()
+        .find(|&(part, _)| a.part(part).map(|p| p.data) != b.part(part).map(|p| p.data))
+        .map(|(_, row)| row)
+}
+
+/// What a made graphics pipeline is bound by and drawn with, of [`draw_row`]'s rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DrawShape {
+    pub(crate) shape: Shape,
+    pub(crate) samples: u32,
+    pub(crate) sample_mask: u32,
+}
+
+impl DrawShape {
+    fn of(p: &HostPipeline) -> DrawShape {
+        DrawShape { shape: Shape::of(p), samples: p.samples, sample_mask: p.sample_mask }
+    }
+}
+
+/// The first identity row in which sibling `b` differs from stock pipeline `a` (design-px §3:
+/// rects, tile, slots, samples and the sample mask first, then `abi::pipeline_difference`'s
+/// fields: the root signature object, the views, quad, lean, Beer RR), `None` if `b` may be
+/// bound in its place.
+pub(crate) fn draw_row(a: &DrawShape, b: &DrawShape) -> Option<DrawRow> {
+    let rows = [
+        (a.shape.rects != b.shape.rects, DrawRow::Rects),
+        (a.shape.tile != b.shape.tile, DrawRow::Tile),
+        (a.shape.slots != b.shape.slots, DrawRow::Slots),
+        (a.samples != b.samples, DrawRow::Samples),
+        (a.sample_mask != b.sample_mask, DrawRow::SampleMask),
+    ];
+    if let Some((_, row)) = rows.into_iter().find(|(differs, _)| *differs) {
+        return Some(row);
+    }
+    abi::pipeline_difference(&a.shape, &b.shape).map(DrawRow::of_field)
+}
+
+/// The graphics arm of [`made`]: the stock graphics pipeline `p` (made of `shaders` and `state`,
+/// known by `key`) of a planned pixel program has its siblings queued, once a pipeline, at most
+/// [`MOST_DRAW_PIPELINES`] a program. Nothing without `CMAC_TUNE_DRAWS` (one load).
+fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state: Option<&Arc<GraphicsState>>, maker: &DrawMaker) {
+    if !crate::new_work::tune_draws() {
+        return;
+    }
+    let Some(pixel) = p.stages.iter().find(|s| s.shader.stage == "pixel") else { return };
+    let Some(program) = u64::from_str_radix(&pixel.shader.hash, 16).ok() else { return };
+    let Some(e) = entry(program) else { return };
+    e.draw.store(true, Relaxed);
+    // (The duels and the scheduler know it as a pixel program before the listing saw it.)
+    duel::note_draw_program(program);
+    if !lock(&DRAW_SEEN).get_or_insert_with(HashSet::new).insert(key) {
+        return;
+    }
+    if let Some(row) = hook_row(&DrawFacts::of(p, shaders, state.is_some())) {
+        refuse_draw(row);
+        tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel program's pipeline not taken ({})", row.words());
+        return;
+    }
+    if usize::from(e.draw_pipelines.fetch_add(1, Relaxed)) >= MOST_DRAW_PIPELINES {
+        refuse_draw(DrawRow::Cap);
+        return;
+    }
+    let (Some(state), [vertex, pixel_shader]) = (state, shaders) else { return };
+    let stock = Arc::new(DrawShape::of(p));
+    let stock_pso = p.pso.as_raw() as usize;
+    for (i, sib) in e.sibs.iter().enumerate() {
+        let slot = i as u8 + 1;
+        let v = sib.variant;
+        let (vertex, pixel_shader, state, stock) = (vertex.clone(), pixel_shader.clone(), state.clone(), stock.clone());
+        let (make_pixel, make_draw_fn) = (maker.pixel, maker.draw);
+        let job = crate::pipeline::side_job(crate::pipeline::SideJob {
+            key: format!("tune:{program:016x}:{:016x}:{key}", v.pack()),
+            make: Box::new(move || {
+                let draw = Draw { stock_pso, vertex: &vertex, pixel: &pixel_shader, state: &state, stock: &stock };
+                make_draw(e, slot, &draw, make_pixel, make_draw_fn);
+            }),
+            crashed: Box::new(move || {
+                refuse(7);
+                super::refused(program, v, super::Refusal::CompileCrash);
+            }),
+        });
+        if !job {
+            refuse_draw(DrawRow::Late);
+        }
+    }
+}
+
+/// One stock graphics pipeline a sibling is made for.
+struct Draw<'a> {
+    stock_pso: usize,
+    vertex: &'a Arc<Shader>,
+    pixel: &'a Arc<Shader>,
+    state: &'a GraphicsState,
+    stock: &'a DrawShape,
+}
+
+/// Makes sibling `slot` of pixel program `e` for stock pipeline `d`, on the siblings' worker: the
+/// variant's pixel stage once ([`DrawMaker::pixel`], B5's DXIL rule), then its pipeline
+/// ([`DrawMaker::draw`]) and [`draw_row`].
+fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, make_pipeline: PipelineMaker) {
+    let sib = &e.sibs[usize::from(slot) - 1];
+    let (program, v) = (e.program, sib.variant);
+    if CLOSED.load(Acquire) {
+        refuse_draw(DrawRow::Late);
+        return;
+    }
+    if v.replacement != 0 || v.constants != 0 {
+        // (Folder recipes and C1's constants are not made here in v1.)
+        refuse_draw(DrawRow::Other);
+        super::not_made(program, v);
+        return;
+    }
+    let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
+        Ok(k) if !k.is_empty() => k,
+        _ => {
+            refuse_draw(DrawRow::Other);
+            super::not_made(program, v);
+            return;
+        }
+    };
+    if MADE.load(Relaxed) >= MOST_PSOS {
+        refuse_draw(DrawRow::Cap);
+        super::not_made(program, v);
+        return;
+    }
+    if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
+        refuse_draw(DrawRow::Headroom);
+        super::refused(program, v, super::Refusal::OverBudget);
+        return;
+    }
+    let pixel = sib.pixel.get_or_init(|| {
+        super::making(program, v);
+        match make_pixel(d.pixel, knobs) {
+            Ok((shader, orig, var)) => match super::made(program, v, orig, var) {
+                super::Use::Original => {
+                    tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling made and not usable (its verdict)");
+                    None
+                }
+                super::Use::UnderTest => Some((shader, USE_TEST)),
+                super::Use::Sibling => Some((shader, USE_CHOICE)),
+            },
+            Err(why) => {
+                let row = match &why {
+                    abi::Refused::Abi(field) => DrawRow::of_field(field),
+                    _ => DrawRow::Other,
+                };
+                DRAW_REFUSED[row as usize].fetch_add(1, Relaxed);
+                refuse(why.lane());
+                tracing::info!(program = %format!("{program:016x}"), variant = %format!("{:016x}", v.pack()), "self-tuning: a pixel sibling not made ({why:?})");
+                if why.lasting() {
+                    super::refused(program, v, super::Refusal::Abi);
+                } else {
+                    super::not_made(program, v);
+                }
+                None
+            }
+        }
+    });
+    let Some((pixel, usable)) = pixel.clone() else { return };
+    let label = format!("{slot} {:08x}", v.knobs);
+    let Some(made) = make_pipeline(d.vertex, &pixel, d.state, &label) else {
+        refuse_draw(DrawRow::Other);
+        super::not_made(program, v);
+        return;
+    };
+    if let Some(row) = draw_row(d.stock, &DrawShape::of(&made)) {
+        refuse_draw(row);
+        tracing::info!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling's pipeline differs ({})", row.words());
+        super::refused(program, v, super::Refusal::Abi);
+        return;
+    }
+    let _g = lock(&PUBLISH);
+    if CLOSED.load(Acquire) {
+        refuse_draw(DrawRow::Late);
+        return;
+    }
+    let made: &'static HostPipeline = Box::leak(Box::new(made));
+    lock(&DRAWS).push((d.stock_pso, slot, made, e));
+    let _ = sib.made.set(made);
+    sib.usable.store(usable, Relaxed);
+    MADE.fetch_add(1, Relaxed);
+    DRAWS_MADE.fetch_add(1, Relaxed);
+}
+
+/// At the fence (after [`CLOSED`]: nothing is pushed any more): the graphics siblings made, by stock
+/// pipeline, sorted; each pixel program's first stock pipeline becomes its `stock_pso` (the one
+/// its checks are armed on).
+fn freeze_draws() -> Vec<DrawSlot> {
+    let mut made = std::mem::take(&mut *lock(&DRAWS));
+    made.sort_by_key(|&(pso, slot, ..)| (pso, slot));
+    let mut slots: Vec<DrawSlot> = Vec::new();
+    for (pso, slot, pipeline, e) in made {
+        if slots.last().is_none_or(|s| s.pso != pso) {
+            slots.push(DrawSlot { pso, entry: e, sibs: [None; MOST_SIBLINGS], inline_met: AtomicBool::new(false) });
+            let _ = e.stock_pso.compare_exchange(0, pso, Relaxed, Relaxed);
+        }
+        if let Some(s) = slots.last_mut().and_then(|s| s.sibs.get_mut(usize::from(slot) - 1)) {
+            *s = Some(pipeline);
+        }
+    }
+    slots
+}
+
+/// The meta line of the pixel siblings at the fence; `None` with `CMAC_TUNE_DRAWS` off.
+fn draws_line(pipelines: usize, programs: usize) -> Option<String> {
+    if !crate::new_work::tune_draws() {
+        return None;
+    }
+    let refused: Vec<String> = draw_refusals().iter().filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect();
+    Some(format!(
+        "{programs} pixel programs, {} siblings made for {pipelines} pipelines, refused: {}",
+        DRAWS_MADE.load(Relaxed),
+        if refused.is_empty() { "none".to_owned() } else { refused.join(", ") }
+    ))
+}
+
+/// Whether any graphics sibling was made in this run: one `Acquire` load (false with
+/// `CMAC_TUNE_DRAWS` off, on every card until Gate B-px).
+#[inline(always)]
+pub(crate) fn draws_ready() -> bool {
+    DRAWS_READY.load(Acquire)
+}
+
+/// The one pick (F4's contract) for a draw of stock graphics pipeline `stock`, once
+/// [`draws_ready`]: as [`pick`] for a dispatch, with the sibling of this stock pipeline. `inline`:
+/// the draw binds an inline_v2 pair today, which is kept (slot 0 is what runs today; counted once
+/// a pipeline).
+pub(crate) fn pick_draw(stock: &HostPipeline, inline: bool) -> Option<Pick> {
+    pick_draw_at(stock.pso.as_raw() as usize, inline)
+}
+
+fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
+    let f = FROZEN_DRAWS.get()?;
+    let row = &f[f.binary_search_by_key(&pso, |s| s.pso).ok()?];
+    if inline {
+        if !row.inline_met.swap(true, Relaxed) {
+            refuse_draw(DrawRow::InlinePair);
+        }
+        return None;
+    }
+    let e = row.entry;
+    let sibling = |slot: u8| row.sibs.get(usize::from(slot).checked_sub(1)?).copied().flatten();
+    e.dispatches.fetch_add(1, Relaxed);
+    // (A draw's exactness check is not picked here: the draw call asks `check::draws::wants` with the
+    // pipeline bound, the stock one, which is what this gives outside a duel. 2026-12-24, the wave-5 merge.)
+    if super::ACTIVE.load(Relaxed) == e.program
+        && let Some(t) = duel::ticket(e.program)
+    {
+        let bind = if t.arm() == Arm::Variant && !AA_RUNNING.load(Relaxed) { sibling(e.testing.load(Relaxed)) } else { None };
+        return Some(Pick { bind, ticket: Some(t), check: None });
+    }
+    if duel::active()
+        && let Some(t) = duel::confirm_ticket(e.program)
+    {
+        let bind = if t.arm() == Arm::Variant { sibling(e.confirming.load(Relaxed)) } else { None };
+        return Some(Pick { bind, ticket: None, check: None });
+    }
+    match e.current.load(Relaxed) {
+        0 => None,
+        k => sibling(k).map(|b| Pick { bind: Some(b), ticket: None, check: None }),
+    }
+}
+
+// ---- Each second and each frame ----
+
+/// What runs for the armed program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Checking,
+    Dueling,
+    Confirming,
+}
+
+#[derive(Default)]
+struct Driver {
+    armed: Option<(u64, VariantId)>,
+    phase: Phase,
+    /// The checks fed to B5 so far, by (program, variant): matched, differed.
+    fed: HashMap<(u64, u64), (u32, u32)>,
+    listing_s: u32,
+    idle_s: u32,
+    session_open: bool,
+    /// The winners a confirmation ran for (not asked again in the run).
+    confirmed: Vec<(u64, VariantId)>,
+}
+
+static DRIVER: Mutex<Option<Driver>> = Mutex::new(None);
+
+/// Arms B3's check of `e`'s sibling `slot` (variant `v`), one every `every`: a compute program's on
+/// its stock pipeline (`check::arm`), a pixel program's through the draws' own gate
+/// (`check::draws::arm`, "Tune my PC" with `CMAC_TUNE_DRAWS` only) on the first stock graphics
+/// pipeline that has that slot made, so the check runs the sibling under test.
+fn arm_checks(e: &Entry, v: VariantId, slot: u8, every: u64) -> bool {
+    if !e.draw.load(Relaxed) {
+        return check::arm(e.stock_pso.load(Relaxed), every);
+    }
+    let Some(i) = usize::from(slot).checked_sub(1) else { return false };
+    let row = FROZEN_DRAWS.get().and_then(|f| f.iter().find(|r| std::ptr::eq(r.entry, e) && r.sibs.get(i).copied().flatten().is_some()));
+    let Some(row) = row else { return false };
+    let sibling = row.sibs[i].map(|s| (s, v.pack()));
+    check::draws::arm(check::draws::Armed { program: e.program, stock: row.pso, sibling }, every)
+}
+
+/// No check of either kind runs any more.
+fn disarm_checks() {
+    check::disarm();
+    check::draws::disarm();
+}
+
+/// Once a second, right after [`super::second`] (`host.rs`): runs the check, the duel, the
+/// confirmation and the listing for what the scheduler armed. Returns at once unless the tuning
+/// is at work (one load).
+pub(crate) fn second(fps: f64, gpu_ms: f64) {
+    if !matches!(super::mode(), super::Mode::Play | super::Mode::Session) {
+        return;
+    }
+    let mut g = lock(&DRIVER);
+    let d = g.get_or_insert_with(Driver::default);
+    // What finished.
+    if let Some(v) = duel::poll() {
+        AA_RUNNING.store(false, Relaxed);
+        if !v.aa
+            && let Some(out) = duel_outcome(v.outcome, v.a_ns, v.b_ns, v.stats.mad, v.frames_used[1])
+        {
+            super::dueled(v.program, v.variant, out);
+        }
+        if d.phase == Phase::Dueling {
+            d.phase = Phase::Idle;
+        }
+    }
+    if let Some(c) = duel::confirm_poll() {
+        let set: Vec<(u64, VariantId)> =
+            c.set.iter().filter_map(|&(p, slot)| Some((p, entry(p)?.sibs.get(usize::from(slot).checked_sub(1)?)?.variant))).collect();
+        match c.outcome {
+            duel::ConfirmOutcome::Kept => super::whole_frame(&set, &[]),
+            duel::ConfirmOutcome::Dropped => super::whole_frame(&[], &set),
+            _ => {}
+        }
+        for &(p, _) in &c.set {
+            if let Some(e) = entry(p) {
+                e.confirming.store(0, Relaxed);
+            }
+        }
+        if d.phase == Phase::Confirming {
+            d.phase = Phase::Idle;
+        }
+    }
+    let armed = super::armed();
+    let active = super::ACTIVE.load(Relaxed);
+    // A new armed program (or none): what ran for the last one stops.
+    if armed.map(|a| (a.0, a.1)) != d.armed {
+        if let Some((p, _)) = d.armed
+            && let Some(e) = entry(p)
+        {
+            e.testing.store(0, Relaxed);
+        }
+        if d.phase == Phase::Dueling {
+            duel::stop(duel::Abort::Stopped);
+            AA_RUNNING.store(false, Relaxed);
+        }
+        if d.phase != Phase::Confirming {
+            disarm_checks();
+            d.phase = Phase::Idle;
+        }
+        d.armed = armed.map(|a| (a.0, a.1));
+        if let Some((p, v, _)) = armed
+            && let Some(e) = entry(p)
+        {
+            e.testing.store(e.slot_of(v).unwrap_or(0), Relaxed);
+        }
+    }
+    let mut checking = false;
+    match armed {
+        Some((p, v, state)) if active == p && d.phase != Phase::Confirming => {
+            duel::listing_stop();
+            let e = entry(p);
+            let slot = e.and_then(|e| e.slot_of(v)).unwrap_or(0);
+            let made = e.is_some_and(|e| e.sibling(slot).is_some());
+            let arm = |every: u64| e.is_some_and(|e| arm_checks(e, v, slot, every));
+            if !made {
+                // (Armed but not made this run: the scheduler parks it for want of dispatches.)
+            } else if state.may_duel() {
+                if d.phase != Phase::Dueling {
+                    // (A pixel program's duels have their own A/A, §5b.)
+                    let aa = !duel::aa_passed_for(p);
+                    match duel::start(p, slot, v, aa) {
+                        Ok(()) => {
+                            AA_RUNNING.store(aa, Relaxed);
+                            d.phase = Phase::Dueling;
+                        }
+                        Err(why) => tracing::debug!(program = %format!("{p:016x}"), "self-tuning: no duel ({})", why.words()),
+                    }
+                    // B3's tripwire while a variant proved only in this run runs live.
+                    if state == Verdict::CheckedThisRun && arm(check::EVERY_TRIPWIRE) {
+                        d.session_open = true;
+                    } else if state != Verdict::CheckedThisRun {
+                        disarm_checks();
+                    }
+                }
+                checking = state == Verdict::CheckedThisRun;
+            } else if d.phase != Phase::Checking {
+                if arm(u64::from(super::check_every().max(1))) {
+                    d.phase = Phase::Checking;
+                    d.session_open = true;
+                }
+                checking = true;
+            } else {
+                checking = true;
+            }
+        }
+        Some(_) => {
+            // Armed, but no work this second (a menu, a scene break): nothing is checked.
+            if d.phase == Phase::Checking {
+                disarm_checks();
+                d.phase = Phase::Idle;
+            }
+        }
+        None => {
+            if d.phase == Phase::Checking {
+                disarm_checks();
+                d.phase = Phase::Idle;
+            }
+            // "Tune my PC": the winners as a whole frame, once each.
+            if super::mode() == super::Mode::Session && d.phase == Phase::Idle {
+                confirm(d, fps, gpu_ms);
+            }
+            if d.phase == Phase::Idle && !duel::listing() {
+                let _ = duel::listing_start();
+            }
+        }
+    }
+    CHECKING.store(checking || d.phase == Phase::Checking, Relaxed);
+    // The listing's sums into the hot list.
+    if duel::listing() {
+        d.listing_s += 1;
+        if d.listing_s >= LISTING_TAKE_S {
+            d.listing_s = 0;
+            let l = duel::listing_take();
+            let hot: Vec<(u64, u32)> =
+                l.programs.iter().take(super::sched::HOT).map(|t| (t.program, (t.ms_a_frame * 1000.0).round().min(f64::from(u32::MAX)) as u32)).collect();
+            if !hot.is_empty() {
+                super::hot(&hot);
+            }
+        }
+    }
+    // The check's card objects go once nothing is checked for a while.
+    if CHECKING.load(Relaxed) {
+        d.idle_s = 0;
+    } else if d.session_open {
+        d.idle_s += 1;
+        if d.idle_s >= CLOSE_AFTER_S {
+            check::close();
+            d.session_open = false;
+        }
+    }
+}
+
+/// What B5 keeps of a finished duel (not an A/A check): faster, slower, or a tie (a tie or an inconclusive duel
+/// keeps the original); nothing for an abort or a nomination (the latter waits for "Tune my PC"'s own
+/// confirmation). `mad` is the spread of `ln(B/A)`, given in ns of arm A.
+fn duel_outcome(outcome: duel::Outcome, a_ns: f64, b_ns: f64, mad: f64, frames: u32) -> Option<super::DuelOutcome> {
+    let faster = match outcome {
+        duel::Outcome::Faster => Some(true),
+        duel::Outcome::Slower => Some(false),
+        duel::Outcome::NotFaster | duel::Outcome::Inconclusive => None,
+        duel::Outcome::Nominated | duel::Outcome::Aborted(_) => return None,
+    };
+    let ns = |x: f64| x.max(0.0).min(f64::from(u32::MAX)) as u32;
+    Some(super::DuelOutcome { faster, orig_ns: ns(a_ns), var_ns: ns(b_ns), mad_ns: ns(mad * a_ns), frames })
+}
+
+/// The checks of tally `t` not yet given to B5 (`fed` is what was): new matches, new differences.
+fn news(fed: &mut (u32, u32), t: &check::Tally) -> (u32, u32) {
+    let new = (t.matched.saturating_sub(fed.0), t.differed.saturating_sub(fed.1));
+    *fed = (t.matched, t.differed);
+    new
+}
+
+/// Starts the whole-frame confirmation of the winners made in this run (not asked before), of
+/// those the end marker named at open (`tune::confirmable`); the rest wait for the next session.
+fn confirm(d: &mut Driver, fps: f64, gpu_ms: f64) {
+    let listed = super::confirmable();
+    let won: Vec<(u64, VariantId)> = super::won().into_iter().filter(|w| !d.confirmed.contains(w) && listed.contains(w)).collect();
+    let set: Vec<(u64, u8, VariantId)> = won
+        .iter()
+        .filter_map(|&(p, v)| {
+            let e = entry(p)?;
+            let slot = e.slot_of(v)?;
+            e.sibling(slot)?;
+            Some((p, slot, v))
+        })
+        .take(duel::CONFIRM_MAX)
+        .collect();
+    if set.is_empty() {
+        return;
+    }
+    // The frames are the card's when its busy time fills the second (no cap holding them).
+    let card_bound = fps > 0.0 && gpu_ms * fps >= 900.0;
+    for &(p, slot, _) in &set {
+        if let Some(e) = entry(p) {
+            e.confirming.store(slot, Relaxed);
+        }
+    }
+    match duel::confirm_start(&set, card_bound) {
+        Ok(()) => {
+            d.phase = Phase::Confirming;
+            d.confirmed.extend(set.iter().map(|s| (s.0, s.2)));
+        }
+        Err(why) => {
+            for &(p, _, _) in &set {
+                if let Some(e) = entry(p) {
+                    e.confirming.store(0, Relaxed);
+                }
+            }
+            tracing::debug!("self-tuning: no confirmation ({})", why.words());
+        }
+    }
+}
+
+/// At each presented frame (`host.rs`, beside `cardzones::frame`), with the time since the last:
+/// the duel's frame, and the checks in flight read back into B5's verdicts. Two loads with
+/// nothing running.
+pub(crate) fn frame(interval: std::time::Duration) {
+    duel::frame(interval);
+    if !CHECKING.load(Relaxed) {
+        return;
+    }
+    let scene = crate::sessionwatch::scene();
+    let changed = check::poll(crate::queue::presented(), scene);
+    for (program, variant, standing) in &changed {
+        if *variant == 0 && matches!(standing, Standing::Unchecked(_)) {
+            // The original differs from itself (or its checks are lost): never tuned, and its siblings settle.
+            super::never(*program);
+            if let Some(e) = entry(*program) {
+                e.uncheckable.store(true, Relaxed);
+                for s in &e.sibs {
+                    super::refused(*program, s.variant, super::Refusal::NotCheckable);
+                }
+            }
+        } else if *variant != 0 && matches!(standing, Standing::Unchecked(_)) {
+            // (Its checks are lost too often: no proof can come, the variant settles.)
+            super::refused(*program, VariantId::unpack(*variant), super::Refusal::NotCheckable);
+        }
+    }
+    let armed = lock(&DRIVER).as_ref().and_then(|d| d.armed);
+    let Some((program, v)) = armed else { return };
+    let Some(t) = check::tally(program, v.pack()) else { return };
+    let (matched, differed) = {
+        let mut g = lock(&DRIVER);
+        let Some(d) = g.as_mut() else { return };
+        news(d.fed.entry((program, v.pack())).or_default(), &t)
+    };
+    for _ in 0..matched {
+        super::compared(program, v, true, 0, scene);
+    }
+    if differed > 0 {
+        let first = t.first.unwrap_or(0) as u32;
+        super::compared(program, v, false, first, scene);
+        duel::stop(duel::Abort::Different);
+        AA_RUNNING.store(false, Relaxed);
+        disarm_checks();
+        if let Some(e) = entry(program)
+            && e.current.load(Relaxed) != 0
+        {
+            set_current(e, 0, 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(k: u32) -> VariantId {
+        VariantId { knobs: k, ..VariantId::ORIGINAL }
+    }
+
+    #[test]
+    fn the_plan_groups_by_program_caps_and_sorts() {
+        let mut chosen = vec![(9, v(1)), (3, v(1)), (9, v(2)), (9, v(2)), (9, v(3)), (9, v(4)), (5, VariantId::ORIGINAL)];
+        let plan = plan_of(&chosen);
+        assert_eq!(plan, vec![(3, vec![v(1)]), (9, vec![v(1), v(2), v(3)])], "deduplicated, three a program, the original never");
+        chosen = (1..=40).map(|p| (p, v(1))).collect();
+        assert_eq!(plan_of(&chosen).len(), MOST_PROGRAMS);
+    }
+
+    #[test]
+    fn at_most_four_programs_are_under_test_and_choices_always_stay() {
+        let chosen: Vec<(u64, VariantId)> = (1..=8).map(|p| (p, v(1))).chain([(7, v(9))]).collect();
+        let adopted = |p: u64, k: VariantId| p == 7 && k == v(9);
+        let kept = capped(&chosen, &adopted);
+        assert_eq!(kept.iter().filter(|x| !adopted(x.0, x.1)).map(|x| x.0).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        assert!(kept.contains(&(7, v(9))));
+    }
+
+    #[test]
+    fn the_default_candidates_are_b1_words_that_round_trip() {
+        let c = default_candidates(1);
+        assert_eq!(c.len(), 3);
+        for x in &c {
+            assert!(cmac_shader::emit::AmdKnobs::from_word(x.knobs).is_ok_and(|k| !k.is_empty()));
+            assert_eq!((x.replacement, x.constants), (0, 0));
+        }
+        // Never the widened split joins by default (RDNA 4's driver crash).
+        assert!(c.iter().all(|x| x.knobs >> 3 & 3 != 2));
+    }
+
+    #[test]
+    fn slot_zero_is_today_and_a_sibling_slot_needs_its_pipeline() {
+        let e = Entry::new(5, &[v(1), v(2)]);
+        assert_eq!(e.current.load(Relaxed), 0);
+        assert!(e.sibling(0).is_none() && e.sibling(1).is_none() && e.sibling(4).is_none());
+        assert_eq!(e.slot_of(v(2)), Some(2));
+        assert_eq!(e.slot_of(v(3)), None);
+    }
+
+    #[test]
+    fn with_nothing_planned_the_hooks_do_nothing() {
+        // (No plan in a unit test run: the tuning is off, as on every card until Gate B.)
+        assert!(!ready());
+        assert!(!PLANNED.load(Relaxed));
+        assert!(frozen(0x1234).is_none());
+        close_preparation();
+        assert!(!ready(), "no fence work and nothing ready without a plan");
+        // B2g: nothing made, a draw binds what it binds today (one load), nothing refused.
+        assert!(!draws_ready());
+        assert!(pick_draw_at(0x1234, false).is_none() && pick_draw_at(0x1234, true).is_none());
+        assert!(FROZEN_DRAWS.get().is_none() && lock(&DRAWS).is_empty());
+        assert_eq!(DRAWS_MADE.load(Relaxed), 0);
+    }
+
+    /// The wave-5 merge: a pixel program's check is armed only through the draws' gate, on a
+    /// stock graphics pipeline that has the slot made; with none (every unit test run, every run
+    /// with `CMAC_TUNE_DRAWS` off) nothing is armed, and slot 0 never arms.
+    #[test]
+    fn a_pixel_programs_check_needs_a_pipeline_with_its_slot() {
+        let e = Entry::new(0x77, &[v(1)]);
+        e.draw.store(true, Relaxed);
+        assert!(!arm_checks(&e, v(1), 1, 1));
+        assert!(!arm_checks(&e, v(1), 0, 1));
+        assert!(check::draws::wants(0).is_none());
+    }
+
+    /// B2g on an NVIDIA card (0x10DE): `CMAC_TUNE_DRAWS` held there (nothing given) resolves
+    /// off, so the graphics arm's first load ([`crate::new_work::tune_draws`]) is false. (The
+    /// run's resolved word is not read here: `new_work`'s own tests store it under their lock,
+    /// with the pixel tuning on for a moment; `new_work::tests::the_pixel_tuning_needs_the_tuning`
+    /// covers the word.)
+    #[test]
+    fn the_pixel_tuning_is_held_on_nvidia() {
+        use crate::new_work::{Part, Why, resolve};
+        assert_eq!(resolve(None, false, true, false), (false, Why::NotAmd));
+        assert_eq!(Part::of_switch("CMAC_TUNE_DRAWS"), Some(Part::TuneDraws));
+    }
+
+    /// B2g: one refusal per identity row at the hook, in order, and none for a plain pair.
+    #[test]
+    fn each_hook_row_refuses_its_pipeline() {
+        let plain = DrawFacts { two_stages: true, ..DrawFacts::default() };
+        assert_eq!(hook_row(&plain), None);
+        let rows = [
+            (DrawFacts { mesh: true, ..plain }, DrawRow::Mesh),
+            (DrawFacts { beer: true, ..plain }, DrawRow::BeerRr),
+            (DrawFacts { quad: true, ..plain }, DrawRow::Quad),
+            (DrawFacts { tile: true, ..plain }, DrawRow::Tile),
+            (DrawFacts { inline: true, ..plain }, DrawRow::InlinePair),
+            (DrawFacts { lean: true, ..plain }, DrawRow::Lean),
+            (DrawFacts { two_stages: false, ..plain }, DrawRow::Stages),
+        ];
+        for (facts, row) in rows {
+            assert_eq!(hook_row(&facts), Some(row), "{facts:?}");
+            assert_eq!(row.lane(), if row == DrawRow::Lean { 2 } else { 3 });
+        }
+        assert_eq!(hook_row(&DrawFacts { mesh: true, quad: true, ..plain }), Some(DrawRow::Mesh), "the first row");
+    }
+
+    /// A DXBC container of `parts`, as `Container::parse` reads one.
+    fn container(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let header = 0x20 + 4 * parts.len();
+        let mut body = Vec::new();
+        let mut offsets = Vec::new();
+        for (cc, data) in parts {
+            offsets.push((header + body.len()) as u32);
+            body.extend_from_slice(*cc);
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(data);
+        }
+        let total = (header + body.len()) as u32;
+        let mut out = b"DXBC".to_vec();
+        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&(parts.len() as u32).to_le_bytes());
+        for o in offsets {
+            out.extend_from_slice(&o.to_le_bytes());
+        }
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// B2g: the input and output signatures and the flags word are byte-equal, or refused by their row.
+    #[test]
+    fn the_signatures_and_flags_must_be_byte_equal() {
+        let stock = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 12]), (b"DXIL", &[9; 8])]);
+        let same_but_code = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 12]), (b"DXIL", &[7; 8])]);
+        assert_eq!(signature_row(&stock, &same_but_code), None, "only the code differs");
+        let input = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[4; 12]), (b"OSG1", &[3; 12])]);
+        assert_eq!(signature_row(&stock, &input), Some(DrawRow::InputSignature));
+        let output = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 16])]);
+        assert_eq!(signature_row(&stock, &output), Some(DrawRow::OutputSignature));
+        let flags = container(&[(b"SFI0", &[1, 0, 1, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 12])]);
+        assert_eq!(signature_row(&stock, &flags), Some(DrawRow::Flags));
+        let no_flags = container(&[(b"ISG1", &[2; 12]), (b"OSG1", &[3; 12])]);
+        assert_eq!(signature_row(&stock, &no_flags), Some(DrawRow::Flags), "a part dropped differs");
+        assert_eq!(signature_row(&stock, b"not a container"), Some(DrawRow::Other));
+        for row in [DrawRow::InputSignature, DrawRow::OutputSignature, DrawRow::Flags] {
+            assert_eq!(row.lane(), 0, "inputs differ");
+            assert_eq!(DrawRow::of_field(row.words()), row, "abi::Refused::Abi carries its words");
+        }
+    }
+
+    fn shape() -> DrawShape {
+        DrawShape {
+            shape: Shape {
+                compute: false,
+                mesh: false,
+                rects: false,
+                tile: false,
+                slots: 0b11,
+                quad_stage: false,
+                root: 0x1000,
+                hair_resolve: false,
+                rr: crate::rr::Roles::default(),
+                raw: false,
+                stages: Vec::new(),
+            },
+            samples: 1,
+            sample_mask: u32::MAX,
+        }
+    }
+
+    /// B2g: one refusal per identity row after the build, and none for the same shape.
+    #[test]
+    fn each_built_row_refuses_its_sibling() {
+        let a = shape();
+        assert_eq!(draw_row(&a, &a.clone()), None);
+        let with = |f: fn(&mut DrawShape)| {
+            let mut b = shape();
+            f(&mut b);
+            draw_row(&a, &b)
+        };
+        assert_eq!(with(|b| b.shape.rects = true), Some(DrawRow::Rects));
+        assert_eq!(with(|b| b.shape.tile = true), Some(DrawRow::Tile));
+        assert_eq!(with(|b| b.shape.slots = 1), Some(DrawRow::Slots));
+        assert_eq!(with(|b| b.samples = 4), Some(DrawRow::Samples));
+        assert_eq!(with(|b| b.sample_mask = 1), Some(DrawRow::SampleMask));
+        assert_eq!(with(|b| b.shape.root = 0x2000), Some(DrawRow::Root), "the same root signature object");
+        assert_eq!(with(|b| b.shape.mesh = true), Some(DrawRow::Mesh));
+        assert_eq!(with(|b| b.shape.quad_stage = true), Some(DrawRow::Quad));
+        assert_eq!(with(|b| b.shape.raw = true), Some(DrawRow::BeerRr));
+        assert_eq!(DrawRow::of_field("views"), DrawRow::Inputs);
+        assert_eq!(DrawRow::of_field("root_srvs"), DrawRow::Inputs);
+        assert_eq!(DrawRow::of_field("lean"), DrawRow::Lean);
+        assert_eq!(DrawRow::of_field("stages"), DrawRow::Stages);
+        assert_eq!(DrawRow::of_field("hair_resolve"), DrawRow::Other);
+    }
+
+    /// B2g's rows: each once, each a lane of event 876 and words of its own.
+    #[test]
+    fn the_draw_rows_are_pinned() {
+        for (n, row) in DrawRow::ALL.into_iter().enumerate() {
+            assert_eq!(row as usize, n);
+            assert!(row.lane() < ev::SIBLING_REFUSALS.len());
+            assert!(!DrawRow::ALL[..n].iter().any(|r| r.words() == row.words()), "{row:?}");
+        }
+        assert_eq!((DrawRow::Headroom.lane(), DrawRow::Cap.lane(), DrawRow::Late.lane()), (4, 5, 7));
+        assert_eq!(draw_refusals().len(), DrawRow::ALL.len());
+    }
+
+    /// The end-to-end path of review B §7.5, without a card: one program through B1's default
+    /// candidate (planned by B2), B2's making (B5's DXIL rule), B3's twin check and check (its
+    /// tallies fed to B5 as the glue feeds them), B4's A/A duel and real duel (its decision rule and
+    /// the glue's outcome), B5's file saved and read again over four runs, and chosen at the start
+    /// (the plan and the fence's gate). The card side of each step has its own `#[ignore]` hardware
+    /// tests (`tune::check::hardware_test`); the whole on the card waits for a standing run.
+    #[test]
+    fn end_to_end_one_program_from_its_knob_to_chosen_at_the_start() {
+        use super::super::{TUNING, carry, file, live, live_rule, open_in};
+        use check::{Outcome, Tally};
+        let dir = std::env::temp_dir().join(format!("cmac-tune-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = carry::Identity {
+            card: file::Card { vendor: 0x1002, device: 0x744c, subsys: 0x1, revision: 0xc8, driver: 7 },
+            game: [4; 32],
+            translator: [5; 32],
+            knobs_version: super::super::KNOBS_VERSION,
+        };
+        let clean = |run: u32| live::Marker { state: live::End::Clean, run, pid: 1, started: 0, entries: Vec::new() };
+        let p = 0x00c0_ffee_u64;
+        // Run 1, quiet tuning: the listing put the program on the hot list.
+        let (mut r, _) = open_in(&dir, false, id, true, false, 2);
+        r.defaults = default_candidates;
+        r.hot(&[(p, 2_500)]);
+        let chosen = r.chosen();
+        let plan = plan_of(&capped(&chosen, &|_, _| false));
+        let v = default_candidates(p)[0];
+        assert_eq!(plan, [(p, vec![v])], "B1's first knob, planned by B2");
+        // B2 made it: the DXIL rule opens a record.
+        carry::made(&mut r.t, p, v, [1; 16], [2; 16], r.run);
+        r.made.insert((p, v));
+        assert_eq!(r.verdict(p, v), Some(Verdict::Untried));
+        // B3: the twin check, then 200 compares over 3 scenes, each fed to B5 as `frame` feeds it.
+        let mut twin = Tally::twin(false);
+        for i in 0..check::TWIN_COMPARES {
+            twin.record(Outcome::Equal, i % 2);
+        }
+        assert_eq!(twin.standing(), Standing::TwinPassed);
+        let (mut t, mut fed) = (Tally::variant(0), (0, 0));
+        for i in 0..check::PROVED_COMPARES {
+            let scene = i % 3;
+            t.record(Outcome::Equal, scene);
+            let (same, differed) = news(&mut fed, &t);
+            assert_eq!((same, differed), (1, 0));
+            r.compared(p, v, true, 0, scene);
+        }
+        assert_eq!(t.standing(), Standing::CheckedThisRun);
+        assert_eq!(r.verdict(p, v), Some(Verdict::CheckedThisRun), "B3 and B5 agree");
+        // B4: the A/A check against the original itself is a tie; the real duel is a win.
+        let quads = |m: f64| (0..duel::DUEL_RULE.min_quads).map(|i| m + if i % 2 == 0 { 0.001 } else { -0.001 }).collect::<Vec<f64>>();
+        assert_eq!(duel::decide(&quads(0.0), &duel::DUEL_RULE).0, duel::Decision::NotFaster, "A/A");
+        assert_eq!(duel::decide(&quads(-0.1), &duel::DUEL_RULE).0, duel::Decision::Faster);
+        assert_eq!(duel_outcome(duel::Outcome::Aborted(duel::Abort::Different), 1.0, 1.0, 0.0, 1), None);
+        assert_eq!(duel_outcome(duel::Outcome::Nominated, 1.0, 1.0, 0.0, 1), None);
+        assert_eq!(duel_outcome(duel::Outcome::NotFaster, 1.0, 1.0, 0.0, 1).map(|o| o.faster), Some(None), "a tie");
+        let won = duel_outcome(duel::Outcome::Faster, 1_000_000.0, 900_000.0, 0.01, 602).unwrap();
+        assert_eq!((won.faster, won.orig_ns, won.var_ns, won.mad_ns, won.frames), (Some(true), 1_000_000, 900_000, 10_000, 602));
+        r.dueled(p, v, won);
+        assert_eq!(r.sched_verdict(p, v), Some(Verdict::Won), "won, waiting for its second run");
+        r.reached_world = true;
+        file::write_whole(&dir, TUNING, &r.finish().unwrap()).unwrap();
+        live::write(&dir, &clean(1)).unwrap();
+        // Run 2, quiet tuning: reloaded; the proof spans two runs, so the duel's win counts.
+        let (mut r, _) = open_in(&dir, false, id, true, false, 2);
+        r.defaults = default_candidates;
+        carry::made(&mut r.t, p, v, [1; 16], [2; 16], r.run);
+        r.compared(p, v, true, 0, 9);
+        assert_eq!(r.verdict(p, v), Some(Verdict::Won));
+        assert!(!live_rule(r.mode, Verdict::Won, LiveUse::Chosen, false), "never chosen in play without the confirmation (Q4)");
+        r.reached_world = true;
+        file::write_whole(&dir, TUNING, &r.finish().unwrap()).unwrap();
+        live::write(&dir, &clean(2)).unwrap();
+        // Run 3, Tune my PC: the winner is planned for its confirmation, and confirmed whole-frame.
+        let (mut r, _) = open_in(&dir, false, id, true, false, 3);
+        r.defaults = default_candidates;
+        assert!(r.chosen().contains(&(p, v)), "a waiting winner is made in Tune my PC");
+        assert!(live_rule(r.mode, Verdict::Won, LiveUse::ConfirmArm, false));
+        r.whole_frame(&[(p, v)], &[]);
+        assert_eq!(r.verdict(p, v), Some(Verdict::Adopted));
+        r.reached_world = true;
+        file::write_whole(&dir, TUNING, &r.finish().unwrap()).unwrap();
+        live::write(&dir, &clean(3)).unwrap();
+        // Run 4, saved choices: planned, and the fence's gate lets it be the program's slot.
+        let (mut r, _) = open_in(&dir, false, id, true, false, 1);
+        r.defaults = default_candidates;
+        let chosen = r.chosen();
+        let adopted = |q: u64, w: VariantId| r.verdict(q, w) == Some(Verdict::Adopted);
+        assert_eq!(plan_of(&capped(&chosen, &adopted)), [(p, vec![v])]);
+        assert!(live_rule(r.mode, Verdict::Adopted, LiveUse::Chosen, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A difference found mid-way is fed at once and condemns the variant (B3 → B5).
+    #[test]
+    fn a_difference_is_fed_once_and_never_again() {
+        let mut t = check::Tally::variant(0);
+        let mut fed = (0, 0);
+        t.record(check::Outcome::Equal, 0);
+        t.record(check::Outcome::Equal, 1);
+        assert_eq!(news(&mut fed, &t), (2, 0));
+        t.record(check::Outcome::Different { first: 0x40 }, 1);
+        assert_eq!(news(&mut fed, &t), (0, 1));
+        assert_eq!(news(&mut fed, &t), (0, 0), "each check is given to B5 once");
+        assert_eq!(t.standing(), Standing::Different);
+    }
+}

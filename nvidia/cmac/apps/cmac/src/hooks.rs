@@ -1905,7 +1905,20 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     cmac_hle::dlss::render_frame_begins();
     cmac_hle::rrtitle::render_frame_begins();
     crate::hud_virtual::frame_begins();
+    // The learning library's area map (A3, 2026-12-23): where the camera is, once a frame on
+    // this thread (its flags pick the drawing record). One relaxed load while it is off.
+    if cmac_gpu::whereabouts::wanted()
+        && let Some(c) = camera()
+    {
+        cmac_gpu::whereabouts::publish([c.matrix[3][0], c.matrix[3][1], c.matrix[3][2]]);
+    }
     original(token)
+}
+
+/// Whether the render thread's frame begin is hooked (`frame_token_posting`, placed by
+/// [`reflex`]).
+pub fn frame_hooked() -> bool {
+    POST_FRAME_TOKEN.load(Ordering::Acquire) != 0
 }
 
 /// Detours the title's in-game tick and its render thread's posting of a
@@ -2739,6 +2752,17 @@ fn camera() -> Option<cmac_hle::dlssfg::Camera> {
 /// Gives frame generation the title's camera, if this build's viewport
 /// records are known; false if not. Call before the title runs.
 pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
+    if !viewports(blake3_hex, base) {
+        return false;
+    }
+    cmac_hle::dlssfg::set_camera_source(camera);
+    true
+}
+
+/// Notes this build's viewport records ([`VIEWPORTS`], which [`camera`] reads); false if they
+/// are not known. For frame generation ([`camera_source`]) and the learning library's area map
+/// (2026-12-23). Call before the title runs.
+pub fn viewports(blake3_hex: &str, base: usize) -> bool {
     let Some(viewports) = cmac_game::hooks::hooks(blake3_hex).and_then(|h| h.viewports) else {
         return false;
     };
@@ -2746,7 +2770,6 @@ pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
         return false;
     };
     let _ = VIEWPORTS.set((viewports, base, tls_index));
-    cmac_hle::dlssfg::set_camera_source(camera);
     true
 }
 

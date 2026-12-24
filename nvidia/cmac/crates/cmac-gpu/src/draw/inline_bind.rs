@@ -19,14 +19,69 @@ pub(super) fn pick(p: &HostPipeline, beer: bool) -> &HostPipeline {
     inline_v2::sibling_of(p).unwrap_or(p)
 }
 
+/// What a direct dispatch of stock pipeline `p` runs (2026-12-23, the self-tuning's B2): the pipeline bound, the one
+/// the dispatch's hooks read (Ray Reconstruction, the light estimate, the groups: what runs today, also when a tuned
+/// sibling is bound in its place), the duel's ticket and the shadow check asked for.
+pub(super) struct Picked<'a> {
+    pub(super) p: &'a HostPipeline,
+    pub(super) hooks: &'a HostPipeline,
+    pub(super) ticket: Option<crate::tune::Ticket>,
+    pub(super) check: Option<crate::tune::siblings::Check>,
+}
+
+/// [`pick`] for a direct dispatch, with the self-tuning's siblings (`crate::tune::siblings`): with none made in the
+/// run (every run with `CMAC_TUNE` off) one load more than [`pick`], and exactly [`pick`]'s choice. Beer RR's programs
+/// are never tuned; indirect dispatches keep [`pick`] (they run the original).
+#[inline]
+pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
+    let today = pick(p, beer);
+    if !beer
+        && crate::tune::siblings::ready()
+        && let Some(t) = crate::tune::siblings::pick(p)
+    {
+        return Picked { p: t.bind.unwrap_or(today), hooks: today, ticket: t.ticket, check: t.check };
+    }
+    Picked { p: today, hooks: today, ticket: None, check: None }
+}
+
 /// The pipeline a draw of `p` binds: its inline sibling where one was made before the world
-/// (`CMAC_INLINE_GRAPHICS_BIND=1`), else `p`.
+/// (`CMAC_INLINE_GRAPHICS_BIND=1`), else `p`; with the self-tuning's pixel siblings
+/// (`CMAC_TUNE_DRAWS`, the learning plan's §5b B2g, 2026-12-23) the one `crate::tune::siblings::pick_draw`
+/// picks, whose ticket and check the draw call takes ([`State::tune_ticket`]). With no pixel sibling made in
+/// the run (every run with it off, on every card until Gate B-px) one load more than before, and the same
+/// choice. Indirect draws pick here too (`prepare_variant`).
 #[inline]
 pub(super) fn pick_pair(p: &HostPipeline) -> &HostPipeline {
+    if crate::tune::siblings::draws_ready() {
+        return pick_tuned_pair(p);
+    }
+    inline_pair(p)
+}
+
+/// [`pick_pair`] before the self-tuning: the inline sibling or `p`.
+#[inline]
+fn inline_pair(p: &HostPipeline) -> &HostPipeline {
     if !inline_v2::pairs_ready() {
         return p;
     }
     inline_v2::sibling_of_pair(p).unwrap_or(p)
+}
+
+thread_local! {
+    /// What [`pick_pair`] said of the draw being prepared on this thread: its ticket and check, until the draw call
+    /// takes them ([`State::tune_ticket`]). Written at every pick once pixel siblings exist, so a draw dropped after
+    /// its pick leaves nothing for the next one.
+    static TUNE_PICK: std::cell::Cell<Option<crate::tune::siblings::Pick>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`pick_pair`] once pixel siblings exist: what runs today unless the tuning picks a sibling of `p`; an inline pair
+/// bound today keeps it (slot 0 is what runs today).
+fn pick_tuned_pair(p: &HostPipeline) -> &HostPipeline {
+    let today = inline_pair(p);
+    let picked = crate::tune::siblings::pick_draw(p, !std::ptr::eq(today, p));
+    let bind = picked.as_ref().and_then(|t| t.bind);
+    TUNE_PICK.set(picked);
+    bind.unwrap_or(today)
 }
 
 /// The slot a view's word names: the list's for its entry, or the null slot where the list has none of its own (its
@@ -40,6 +95,13 @@ fn token(word: Option<u32>, null: u32) -> u32 {
 }
 
 impl State {
+    /// The self-tuning's ticket and shadow check for the draw just prepared ([`pick_pair`], B2g), taken: at the draw
+    /// call (direct, indexed, indirect: B3g and B4g's sites), so it never reaches the next draw. `None` with no pixel
+    /// sibling picked (every run with `CMAC_TUNE_DRAWS` off).
+    pub(super) fn tune_ticket(&mut self) -> Option<crate::tune::siblings::Pick> {
+        TUNE_PICK.take()
+    }
+
     /// Writes the moved views' slots into the stage's user data `values`, from the lists `table_lists` just made for it.
     pub(super) fn inline_words(&mut self, compute: bool, plan: &InlinePlan, values: &mut [u32]) {
         let host = match self.heaps[0] {
@@ -159,6 +221,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B2g: with no pixel sibling made (`CMAC_TUNE_DRAWS` off, every card until Gate B-px) no pick is kept for the
+    /// draw call.
+    #[test]
+    fn with_no_pixel_sibling_no_ticket_is_kept() {
+        assert!(!crate::tune::siblings::draws_ready());
+        assert!(TUNE_PICK.take().is_none());
+    }
 
     #[test]
     fn inline_v2_writes_the_lists_slot_without_its_shift_or_the_null_slot() {

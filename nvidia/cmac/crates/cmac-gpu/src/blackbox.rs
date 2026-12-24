@@ -36,6 +36,9 @@ use mudskipper_blackbox::{self as bb, Col, FrameRec, flags};
 mod bench;
 pub(crate) mod cardpass;
 pub(crate) mod shape;
+// The learning plan (2026-12-23): Phase 0's streaming figures; System B's and C's events.
+pub mod storage;
+pub(crate) mod tune;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
@@ -193,11 +196,78 @@ pub(crate) fn note_phase_programs(d: &crate::cardzones::PhaseDetail, frames: f64
     }
 }
 
+/// `crate::rec::line`'s window (`rec::LINE_SECONDS`, every run; 2026-12-23, idle-gap plan M2):
+/// the title's host lists a frame as `host_lists` (922): submitted ×10, left out ×10 | extra
+/// lists ×10 << 32, sent with barriers alone ×10, runs of 2 or more of those ×10 | the longest
+/// run << 32; `aux` the window's frames, with `AUX_SWITCH` where `CMAC_DEBUG_EXTRA_LISTS` is set.
+pub(crate) fn note_host_lists(p: [u64; 4], frames: u64, extra: bool) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16 | if extra { bb::AUX_SWITCH } else { 0 };
+    bb::event_with(bb::EventKind::HostLists, aux, bb::StrId::NONE, p);
+}
+
+/// The same window, what the sent lists hold (idle-2 lane LISTS, 2026-12-23), as
+/// `list_shapes` (947): sent ×10, with a draw or dispatch ×10, with commands but no draw
+/// ×10, with barriers alone ×10 | what the extra lists hold (`rec::ExtraKind`) << 32; `aux`
+/// as for [`note_host_lists`].
+pub(crate) fn note_list_shapes(p: [u64; 4], frames: u64, extra: bool) {
+    let aux = frames.min(u64::from(bb::AUX_FRAMES)) as u16 | if extra { bb::AUX_SWITCH } else { 0 };
+    bb::event_with(bb::EventKind::ListShapes, aux, bb::StrId::NONE, p);
+}
+
+/// Once a run, at the first carriers line (`host::carrying::line`; idle-2 lane LISTS,
+/// 2026-12-23): `carriers_state` (945). `aux` bit 0 `CMAC_CARRIERS` asked for, bit 1 on,
+/// bit 2 an AMD card; `text` why it was refused ("" where it was not); the refusal's code
+/// (`carrying::Refusal`), `CMAC_D3D12_DRED`'s mode (0 off, 1 the layer's notes, 2 `hw`).
+pub(crate) fn note_carriers_state(aux: u16, why: &str, refusal: u64, dred: u64) {
+    let text = if why.is_empty() { bb::StrId::NONE } else { bb::intern(why) };
+    bb::event_with(bb::EventKind::CarriersState, aux, text, [refusal, dred, 0, 0]);
+}
+
+/// The carriers line's window (`host::carrying::line`, with carriers on): `carriers_window`
+/// (946), title recordings ×10 a frame, host lists that took them ×10, small ones held ×10 |
+/// joined ×10 << 32, parted ×10 | left open unused ×10 << 32; `aux` the window's frames.
+pub(crate) fn note_carriers_window(p: [u64; 4], frames: u64) {
+    bb::event_with(bb::EventKind::CarriersWindow, frames.min(u64::from(bb::AUX_FRAMES)) as u16, bb::StrId::NONE, p);
+}
+
 /// `crate::rtstate::report`'s window (about 5 s, `CMAC_RT_STATE_LOG` only): read barrier
 /// entries widened ×10 a frame, of them on render-target or depth textures ×10, in the post
 /// effects and water phases ×10, the window's frames (`rt_state_widened`, 896; 2026-12-23).
 pub(crate) fn note_rt_state_widened(p: [u64; 4]) {
     bb::event_with(bb::EventKind::RtStateWidened, 0, bb::StrId::NONE, p);
+}
+
+/// `crate::antilag`'s window (about 5 s while Anti-Lag 2 is given to the driver; lane idle2-pacing
+/// 2026-12-23): the driver's `Update` calls, µs in them, the longest, those of 1 ms or more
+/// (`antilag_update`, 955).
+#[cfg(windows)]
+pub(crate) fn note_antilag_update(p: [u64; 4], aux: u16) {
+    bb::event_with(bb::EventKind::AntiLagUpdate, aux & 0x7fff, bb::StrId::NONE, p);
+}
+
+/// `crate::submitzones`' hitch frame (AMD, `CMAC_PREP_PLACES`; lane idle2-pacing 2026-12-23): the
+/// frame's interval and preparing, its two heaviest preparing stages and the heaviest other place
+/// (`prep_places`, 956); `aux` the frame's submissions.
+pub(crate) fn note_prep_places(p: [u64; 4], submissions: u64) {
+    bb::event_with(bb::EventKind::PrepPlaces, submissions.min(0x7fff) as u16, bb::StrId::NONE, p);
+}
+
+/// `crate::barriers::tally`'s window (about 5 s, every build; lane idle-barriers 2026-12-23):
+/// the layer's copy waits (`copy_waits_ours`, 930), the title's read entries given COPY
+/// (`read_widened_ours`, 931), the ray-tracing build calls' barriers (`rt_build_barriers`, 932).
+pub(crate) fn note_our_barriers(p: [[u64; 4]; 3]) {
+    bb::event_with(bb::EventKind::CopyWaitsOurs, 0, bb::StrId::NONE, p[0]);
+    bb::event_with(bb::EventKind::ReadWidenedOurs, 0, bb::StrId::NONE, p[1]);
+    bb::event_with(bb::EventKind::RtBuildBarriers, 0, bb::StrId::NONE, p[2]);
+}
+
+/// `crate::barriers::tally`'s window on an AMD card (lane idle2-rtbar 2026-12-23): the ray-tracing
+/// build calls by what is behind them (`rt_join`, 950), why adjacent ones could not be joined
+/// (`rt_join_why`, 951), the barrier calls back to back and the copies' runs (`barrier_runs`, 952).
+pub(crate) fn note_rt_join(p: [[u64; 4]; 3]) {
+    bb::event_with(bb::EventKind::RtJoin, 0, bb::StrId::NONE, p[0]);
+    bb::event_with(bb::EventKind::RtJoinWhy, 0, bb::StrId::NONE, p[1]);
+    bb::event_with(bb::EventKind::BarrierRuns, 0, bb::StrId::NONE, p[2]);
 }
 
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
@@ -251,6 +321,65 @@ fn wave32_retry(r: &cmac_shader::emit::Wave32Retry) {
         bb::log_event(3, "cmac_shader::wave32_retry", shape, &message);
         bb::set_meta("shader.wave32_retries", &format!("tries {}, translated {}, failed {}", c.tries, c.translated, c.failed));
     }
+}
+
+// ---- the translator's wave-vote fold (AMD, 2026-12-23) ----
+
+/// The host is made: on an AMD card the translator's wave-vote fold (`CMAC_VOTE_FOLD`,
+/// `cmac_shader::emit`) may be armed; each program it looks at is logged and recorded
+/// ([`vote_fold`]). The meta `shader.vote_fold` says whether it is armed and for which programs
+/// (on an AMD card only; nothing on NVIDIA, where it never folds).
+pub(crate) fn vote_fold_start(is_amd: bool) {
+    cmac_shader::emit::set_vote_fold_note(vote_fold);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::vote_fold_armed();
+    let what = vote_fold_switch_text(&cmac_shader::emit::vote_fold_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::VOTE_FOLD_SWITCH, "translator: wave votes on conditions alike in every lane folded: {what}");
+    bb::set_meta("shader.vote_fold", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn vote_fold_switch_text(s: &cmac_shader::emit::VoteFoldSwitch) -> String {
+    use cmac_shader::emit::VoteFoldSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the fold looked at (`cmac_shader::emit::VoteFoldNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::vote_fold`; its shape says whether any vote folded,
+/// so a report groups the programs that folded apart from those that kept every vote) and the
+/// meta `shader.vote_fold.counts` (`programs N, votes N, folded N`) updated.
+fn vote_fold(n: &cmac_shader::emit::VoteFoldNote) {
+    let c = n.counts;
+    let program = format!("{:016x}", n.program);
+    let message = format!("program {program}: {} of {} wave votes folded (condition alike in every lane)", n.folded, n.votes);
+    tracing::info!(program, votes = n.votes, folded = n.folded, "translator vote fold: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"vote_fold", &[u8::from(n.folded > 0)]]);
+        bb::log_event(3, "cmac_shader::vote_fold", shape, &message);
+        bb::set_meta("shader.vote_fold.counts", &format!("programs {}, votes {}, folded {}", c.programs, c.votes, c.folded));
+    }
+}
+
+/// 2026-12-23. The fold's meta names the switch's programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_vote_fold_meta_names_its_programs() {
+    use cmac_shader::emit::VoteFoldSwitch as S;
+    assert_eq!(vote_fold_switch_text(&S::Off), "off");
+    assert_eq!(vote_fold_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        vote_fold_switch_text(&cmac_shader::emit::parse_vote_fold(Some("39f0e9aeb156a61c"))),
+        "on (1 programs: 39f0e9aeb156a61c)"
+    );
 }
 
 // ---- the memory paths (2026-12-22) ----
@@ -339,6 +468,9 @@ pub(crate) struct Raw {
     /// last `CMAC_CARD_TIMES` window's; all 0 while not measured): by
     /// [`cardpass::PASSES`], then timed, then between.
     pub(crate) card: [u64; CARD_GAUGES],
+    /// The streaming's totals (Phase 0, AMD only: all 0 on another card): reads waiting (a
+    /// gauge), served, their bytes, failed (counters).
+    pub(crate) ds: storage::Totals,
 }
 
 impl Raw {
@@ -362,6 +494,7 @@ impl Raw {
             menu: crate::overlay::middle_shown(),
             waits: WAITS.each_ref().map(|a| a.load(Relaxed)),
             card: CARD.each_ref().map(|a| a.load(Relaxed)),
+            ds: storage::totals(),
         }
     }
 }
@@ -381,6 +514,11 @@ pub(crate) struct Filler {
 }
 
 impl Filler {
+    /// The typical frame so far (µs; a slow mean of the frames that were no hitch).
+    pub(crate) fn typical_us(&self) -> u64 {
+        self.typical_us as u64
+    }
+
     /// The record of a frame `frame_us` long whose reading at its end is
     /// `now` (the first frame's changes are 0). Pure but for `self`.
     pub(crate) fn fill(&mut self, now: &Raw, frame_us: u64, out: &mut FrameRec) {
@@ -418,6 +556,12 @@ impl Filler {
         if now.ram_commit > 0 {
             out.set(Col::RamCommitLessCard, now.ram_commit.saturating_sub(now.vram_in_use));
         }
+        // (The streaming, the learning plan's Phase 0: reads waiting now; reads served and
+        // their bytes in the frame. `storage_faults` stays 0: `detect::hitch` weighs each 5 ms
+        // as a page fault, which a failed read is not; failures go to the minute's line.)
+        out.set(Col::DsQueued, now.ds.queued);
+        out.set(Col::DsServed, d(now.ds.served, b.ds.served));
+        out.set(Col::DsBytes, d(now.ds.bytes, b.ds.bytes));
         let mut f = 0;
         if now.recording {
             f |= flags::RECORDING;
@@ -457,6 +601,8 @@ struct State {
     ui: bb::schema::ui_only::Tracker,
     /// Our menu shown in this frame and the [`worst::BEFORE`] before it.
     menus: [bool; worst::BEFORE + 1],
+    /// The frames that get a streaming event 897 (Phase 0).
+    stream: storage::Picker,
 }
 
 use mudskipper_blackbox::detect::worst;
@@ -495,6 +641,10 @@ pub(crate) fn frame() {
     if let Some((aux, p)) = worst_frame(&s.rec, menu) {
         bb::event_with(bb::EventKind::WorstFrame, aux, bb::StrId::NONE, p);
     }
+    // (The learning plan's Phase 0, AMD only: the streaming at a hitch, a slow frame or a
+    // control frame, event 897, from the take the hitch line noted at this present.)
+    let typical = s.filler.typical_us();
+    storage::at_frame(&mut s.stream, &s.rec, typical);
 }
 
 /// The text of this engine's `stall_waits` events (the detector tells them
@@ -572,6 +722,7 @@ impl State {
             rec: FrameRec::ZERO,
             ui: bb::schema::ui_only::Tracker::default(),
             menus: [false; worst::BEFORE + 1],
+            stream: storage::Picker::default(),
         }
     }
 
@@ -631,6 +782,8 @@ fn status_line() -> Option<String> {
 /// On `mud-bb` after each write: the RAM gauges; the status line once a minute.
 fn tick(t: &bb::Tick<'_>) {
     shape::tick();
+    // (The streaming's minute and ten-second events, 898/903/480, AMD only.)
+    storage::tick(t.now_us);
     static SAID_AT: AtomicU64 = AtomicU64::new(0);
     if let Some((private, working)) = private_and_working() {
         RAM[0].store(private, Relaxed);

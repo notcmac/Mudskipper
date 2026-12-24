@@ -793,9 +793,25 @@ pub mod reserved_events {
     pub const CPU: Range<u16> = 180..200;
     pub const BLACK_BOX: Range<u16> = 200..220;
     pub const SPEED: Range<u16> = 220..240;
+    /// The learning plan's shader tuning (Systems B and C), 2026-12-23:
+    /// 862-869 named in [`super::EventKind`].
+    pub const TUNING: Range<u16> = 862..870;
+    /// The shader tuning's own kinds (B1-B4), 875-881, all named. 883 is
+    /// held, outside it, for `tuning_switch_arm` (put off with the switch
+    /// duel): no kind may take it.
+    pub const TUNING_MORE: Range<u16> = 875..882;
+    /// The code held for the switch duel's arm (not a kind yet).
+    pub const TUNING_SWITCH_ARM: u16 = 883;
+    /// The learning plan's streaming library (Phase 0 and System A),
+    /// 2026-12-23: 897-906 named; 907-909 kept for A4's optional
+    /// texture-ahead step.
+    pub const LIBRARY: Range<u16> = 897..910;
 
     /// The lane a code belongs to, if reserved.
     pub fn lane_of(code: u16) -> Option<&'static str> {
+        if code == TUNING_SWITCH_ARM {
+            return Some("learning: shaders");
+        }
         [
             (CARS, "cars / stale data"),
             (COMPACTION, "compaction"),
@@ -804,10 +820,38 @@ pub mod reserved_events {
             (CPU, "CPU / submission"),
             (BLACK_BOX, "black box"),
             (SPEED, "speed"),
+            (TUNING, "learning: shaders"),
+            (TUNING_MORE, "learning: shaders"),
+            (LIBRARY, "learning: library"),
         ]
         .into_iter()
         .find(|(r, _)| r.contains(&code))
         .map(|(_, n)| n)
+    }
+}
+
+/// Detector ids claimed by the learning plan (2026-12-23) before their
+/// detectors exist, so the lanes that write them never collide: a lane adds
+/// its [`crate::detect::Detector`] with exactly this id and name. Verdict
+/// events keep the id, so an id is never reused.
+pub mod reserved_detectors {
+    /// `(id, name, what it covers)`.
+    pub const LEARNING: &[(u16, &str, &str)] = &[
+        (862, "tuning_state", "choices, rejects, the whole-frame result, the C2 line (events 862-869)"),
+        (865, "lds_auto_trim", "the automatic group-memory trim, C2 (event 865)"),
+        (866, "new_work_maker", "which learning parts are on per card maker and why (event 860)"),
+        (867, "tuning_exact", "a choice without a proof (events 862, 863, 867)"),
+        (868, "const_guard_cost", "learned constants' guard cost, C1 (event 868)"),
+        (879, "tuning_duels", "the timing duels, B4 (events 879-881)"),
+        (897, "stream_at_hitch", "streaming at hitches, Phase 0 (events 897, 903)"),
+        (898, "library_learning", "the library's verdicts and hit rate run by run, A1/A2/A4 (898, 900-906)"),
+        (899, "area_map", "the area map, A3 (event 899)"),
+        (907, "learning_settings", "the launcher's learning settings and resets, A5"),
+    ];
+
+    /// The name claimed for detector `id`, if the learning plan claimed it.
+    pub fn name_of(id: u16) -> Option<&'static str> {
+        LEARNING.iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| *n)
     }
 }
 
@@ -2437,6 +2481,8 @@ event_kinds! {
     /// served, MB held now)`, `ms` `pack_u32x2(worker ms saved, ms a larger
     /// cache would have saved)` (at the misses' measured cost a byte).
     /// `aux` bit 0 `MUD_INFLATE_CACHE_BIG` on, bit 1 nothing new kept now.
+    /// The CMAC engine fills it too (the learning plan's Phase 0, 2026-12-23;
+    /// [`crate::payload::learning::InflateCache`]).
     InflateCache = 480, "inflate_cache", ["reads", "ghosts", "mb", "ms"];
     /// Lane s3-stream (the GPU crate's `cardcache::take`, 2026-12-21), about
     /// once a second while the card cache looked: `looks` `pack_u32x2(new
@@ -4274,6 +4320,273 @@ event_kinds! {
     /// ×10 a frame; of them on render-target or depth textures; of them in
     /// the post effects and water phases; the window's frames.
     RtStateWidened = 896, "rt_state_widened", ["widened_x10", "on_targets_x10", "in_post_water_x10", "frames"];
+    // -- The learning plan (2026-12-23): the shader tuning (Systems B and C,
+    // codes 862-869 and 875-881) and the streaming library (Phase 0 and
+    // System A, 897-906). Every layout is a pure struct of
+    // `crate::payload::learning` (`event()` packs, `of()` unpacks); the engine
+    // and the detectors use those, never their own shifts. --
+    /// Self-tuning (B5): a program's variant chosen, and at start one per
+    /// choice loaded from the saved choices or a starting pack. `text` the
+    /// program's hash (then ` | ` and the variant's knobs as words);
+    /// `program` its [`crate::payload::hex_key`]; `us_x10` the original's
+    /// and the chosen one's median µs ×10 a frame; `proof` compares passed,
+    /// scenes, runs and duel frames a side; `spread` the variant's MAD µs ×10
+    /// and the margin over the spread ×10. `aux` the knob kind and value, a
+    /// starting pack, loaded, whole-frame checked, an NVIDIA card
+    /// ([`crate::payload::learning::TuningChoice`]).
+    TuningChoice = 862, "tuning_choice", ["program", "us_x10", "proof", "spread"];
+    /// Self-tuning (B5): a variant dropped. `offset` the first differing
+    /// byte (`u64::MAX` none), `where` the output that differed and the
+    /// compares passed before it, `us_x10` the original's and the variant's
+    /// µs ×10. `aux` the knob, the reason, in use when dropped
+    /// ([`crate::payload::learning::TuningReject`]).
+    TuningReject = 863, "tuning_reject", ["program", "offset", "where", "us_x10"];
+    /// Learned constants (C1): a specialized version adopted or dropped.
+    /// Counts only, never a learned value: fields and bytes written in, the
+    /// instruction count before and after, the original's and the
+    /// specialized µs ×10 ([`crate::payload::learning::ConstSpecialize`]).
+    ConstSpecialize = 864, "const_specialize", ["program", "fields", "instructions", "us_x10"];
+    /// The automatic group-memory trim (C2), at the end of the preparation
+    /// before the world and at exit, fresh translations only: programs
+    /// trimmed and looked at, KiB saved and programs kept whole, the top two
+    /// programs' groups a unit before and after, the top program's key
+    /// ([`crate::payload::learning::LdsAutoTrim`]).
+    LdsAutoTrim = 865, "lds_auto_trim", ["programs", "kib", "groups", "top"];
+    /// A tuning session's start and end (B5/B6): hot list, chosen, rejected,
+    /// waiting; the program under test; shadow checks and their card ms; the
+    /// session's frames. `aux` the kind, the end and why, the tune mode
+    /// ([`crate::payload::learning::TuningSession`]).
+    TuningSession = 866, "tuning_session", ["programs", "now", "checks", "frames"];
+    /// The exactness check's progress on the card (B3), every 10 s for the
+    /// program under test and at each verdict: compares matched and
+    /// differed, a check's and a restore's µs, scenes, runs and the
+    /// program's places covered and seen
+    /// ([`crate::payload::learning::TuningCheck`]).
+    TuningCheck = 867, "tuning_check", ["program", "compares", "cost_us", "cover"];
+    /// Learned constants' guard (C1), each minute while a specialized
+    /// version is in use: checks and misses (counted at submission), the
+    /// doubles (guarded dispatches recorded both ways, on the recording
+    /// threads), frames and guard µs. Counts only
+    /// ([`crate::payload::learning::ConstGuard`]).
+    ConstGuard = 868, "const_guard", ["checks", "misses", "doubles", "frames"];
+    /// Tuning's crash watch and saved-choice file (B8), at start and on each
+    /// action: the marked program, choices kept and dropped, bad marks kept
+    /// and dropped, the identity's hash. `aux` what, the last end, unclean
+    /// ends in a row ([`crate::payload::learning::TuningSafety`]).
+    TuningSafety = 869, "tuning_safety", ["program", "choices", "bad_marks", "identity"];
+    /// One tuned translation made (B1, not a cache hit): the knob vector as
+    /// B1 packs it, what the translator did with each knob and a refusal,
+    /// group memory before and after
+    /// ([`crate::payload::learning::TuneTranslate`]).
+    TuneTranslate = 875, "tune_translate", ["program", "knobs", "outcome", "lds"];
+    /// The variants made at the end of the preparation (B2): programs in
+    /// the table, pipelines made, made late, refusals by reason (8 × 8 bits)
+    /// ([`crate::payload::learning::TuneSiblings`]).
+    TuneSiblings = 876, "tune_siblings", ["programs", "made", "late", "refused"];
+    /// A program's slot changed (B2): from and to, the frame, the reason
+    /// ([`crate::payload::learning::TuneSlot`]).
+    TuneSlot = 877, "tune_slot", ["program", "slots", "frame", "reason"];
+    /// The exactness check's cost (B3), each minute while checking: checks
+    /// and copies, refusals (layout, too big for the root or the table, the
+    /// arena), MiB copied, checks lost
+    /// ([`crate::payload::learning::TuningCheckCost`]).
+    TuningCheckCost = 878, "tuning_check_cost", ["checks", "refused", "mib_copied", "lost"];
+    /// A timing duel's verdict (B4): the arms' median ns, the ratio and its
+    /// spread, the quads and frames an arm. `aux` the result and the variant
+    /// ([`crate::payload::learning::TuningDuel`]).
+    TuningDuel = 879, "tuning_duel", ["program", "ns", "spread", "quads"];
+    /// A timing duel's dropped samples (B4): incomplete, spoiled, repeated,
+    /// overflowed; mixed and queues seen; the MAD ×1e5
+    /// ([`crate::payload::learning::TuningDuelDrops`]).
+    TuningDuelDrops = 880, "tuning_duel_drops", ["program", "drops", "mixed", "mad_x1e5"];
+    /// The whole-frame confirmation (B4): the frame's median µs ×10 without
+    /// and with the winners, the ratio and quads, programs kept and dropped
+    /// ([`crate::payload::learning::TuningConfirm`]).
+    TuningConfirm = 881, "tuning_confirm", ["without_us_x10", "with_us_x10", "ratio", "programs"];
+    /// Phase 0: streaming at a hitch, a slow frame or a control frame,
+    /// recorded just after its frame's record (match it by `frame`, not by
+    /// time): late reads, the oldest waiting read and the longest finished,
+    /// unpacking and rearranging µs, how reads were served
+    /// ([`crate::payload::learning::StreamAtHitch`]).
+    StreamAtHitch = 897, "stream_at_hitch", ["reads", "longest_us", "work_us", "served"];
+    /// The library each minute and at the stop (AMD, or NVIDIA with its part
+    /// on): store hits and misses, entries and MiB, PC-layout hits, the hit
+    /// rate this run and the last runs
+    /// ([`crate::payload::learning::LibraryMinute`]).
+    LibraryMinute = 898, "library_minute", ["lookups", "size", "pc_layout", "runs"];
+    /// The area map (A3) at each fold and at the end: counts only, never a
+    /// position, a cell id or a key
+    /// ([`crate::payload::learning::AreaLearned`]).
+    AreaLearned = 899, "area_learned", ["cells", "keys", "file_kib", "run"];
+    /// Loading ahead (A4) each minute: warm hits, store hits not warm, MiB
+    /// read ahead, MiB never used ([`crate::payload::learning::PrefetchMinute`]).
+    PrefetchMinute = 900, "prefetch_minute", ["warm_hits", "store_not_warm", "mib_read", "mib_waste"];
+    /// The library's upkeep (A1): each eviction batch, compaction, torn tail,
+    /// reset or cap change ([`crate::payload::learning::LibraryUpkeep`]).
+    LibraryUpkeep = 901, "library_upkeep", ["entries", "mib", "coldest", "ms"];
+    /// Loading ahead (A4), with each 900: raced and bad records, pauses by
+    /// reason, the warm set and its budget, ticks
+    /// ([`crate::payload::learning::PrefetchMore`]).
+    PrefetchMore = 902, "prefetch_more", ["raced", "pauses", "set", "ticks"];
+    /// Phase 0's streaming cost each minute: reads and late reads, where the
+    /// late reads' time went (‰), submit-to-done p50 and p99, rearranging on
+    /// the CPU ([`crate::payload::learning::StreamCostMinute`]).
+    StreamCostMinute = 903, "stream_cost_minute", ["reads", "late_split", "latency_us", "detile"];
+    /// The PC-layout copy (A2) turned itself off, once: the reason, the
+    /// first differing offset, the subresource, the format
+    /// ([`crate::payload::learning::LibraryDetiledOff`]).
+    LibraryDetiledOff = 904, "library_detiled_off", ["reason", "offset", "subresource", "format"];
+    /// A reset of the learning at start (A1 reads A5's marker): what, MiB,
+    /// its age in days, by whom ([`crate::payload::learning::LearningReset`]).
+    LearningReset = 905, "learning_reset", ["what", "mib", "age_days", "by"];
+    /// Loading ahead (A4) at start and on a change: on or why off, the
+    /// budget, the last runs' hit rates, this run's number
+    /// ([`crate::payload::learning::PrefetchState`]).
+    PrefetchState = 906, "prefetch_state", ["why", "budget_mib", "runs", "run"];
+    /// Lane idle-host (the GPU crate's `host::copy_line`, 2026-12-23), each
+    /// frame line (about 5 s), always: how host submissions stood against the
+    /// copy queue. `waits` `pack_u32x2(placed ×10 a frame, not reached ×10 a
+    /// frame)`: submissions put behind copies they were not behind yet, and of
+    /// them those whose copies the copy queue had not finished (a wait went on
+    /// the queue); `skips` `pack_u32x2(busy ×10, live ×10)` a frame: the fed
+    /// heap's early sends left out (the submission lock taken; earlier
+    /// submissions still on the card); `card_us` `pack_u32x2(µs a frame, of it
+    /// µs behind the present)` the graphics queue stood sent and not begun
+    /// behind a wait for the copy queue, from the last `CMAC_CARD_TIMES`
+    /// window (0 0 without it); `frames` the window's frames. `aux` bit 0
+    /// `CMAC_CARD_TIMES` on, bit 1 `CMAC_FEED_EARLY_LIVE` on, bit 2 an AMD card.
+    CopyWaits = 920, "copy_waits", ["waits", "skips", "card_us", "frames"];
+    /// Lane idle-host (the GPU crate's `host::present_block`, 2026-12-23): a
+    /// swap chain Present call that took 8 ms or more. `present_us` the whole
+    /// call, `lock_us` of it the wait for the graphics queue's lock before the
+    /// call, `buffers` the swap chain's back buffers, `sync` `pack_u32x2(sync
+    /// interval, present flags)`. `aux` bit 0 made under the graphics queue's
+    /// lock, bit 1 on a present queue of its own, bit 2 frame generation's
+    /// present (`crate::dlssfg`), bit 3 an AMD card. The mouse's state is the
+    /// last `mouse_yield` (665) before it.
+    PresentBlock = 921, "present_block", ["present_us", "lock_us", "buffers", "sync"];
+    /// Lane idle-timing (the GPU crate's `rec::line`, 2026-12-23, idle-gap
+    /// plan M2), every run, each window of about 5 s: the title's host lists
+    /// a frame. `submitted_x10` those submissions had ×10; `left_x10` those
+    /// left out with nothing but state recorded ×10 (low half) and the empty
+    /// lists `CMAC_DEBUG_EXTRA_LISTS` added ×10 (high half); `barriers_x10`
+    /// those sent with barriers alone ×10; `runs` the runs of 2 or more of
+    /// those next to each other among a submission's title lists ×10 (low
+    /// half) and the longest run (high half). `aux` the window's frames
+    /// ([`AUX_FRAMES`]), with [`AUX_SWITCH`] where the extra lists were on.
+    HostLists = 922, "host_lists", ["submitted_x10", "left_x10", "barriers_x10", "runs"];
+    /// Lane idle-barriers (the CMAC engine's `barriers::tally`, 2026-12-23), each window (about
+    /// 5 s), every build: the layer's own waits around its copies on the card, a frame ×10, two to
+    /// a word (high 32 bits, low 32 bits): recorded naming every stage on a side (full) and
+    /// narrower; recorded as buffer barriers (`CMAC_SCOPED_BARRIERS`) and pairs made one
+    /// (`CMAC_COPY_BATCH_BARRIERS`); asked for at copies of buffers (and elsewhere) and into
+    /// textures; at copies of textures into buffers and into readback blocks.
+    CopyWaitsOurs = 930, "copy_waits_ours", ["full_narrow_x10", "scoped_paired_x10", "buffers_into_textures_x10", "textures_blocks_x10"];
+    /// Lane idle-barriers, each window: the title's texture barrier entries passed ×10 a frame,
+    /// those given COPY on the host ×10, of them those whose sync named graphics stages alone ×10,
+    /// the window's frames.
+    ReadWidenedOurs = 931, "read_widened_ours", ["entries_x10", "widened_x10", "graphics_only_x10", "frames"];
+    /// Lane idle-barriers, each window: the ray-tracing structure build calls and their builds ×10
+    /// a frame (high, low 32 bits); their barrier calls and the global unordered access barriers
+    /// among them ×10 (high, low); the trailing barriers `CMAC_RT_BARRIER_FOLD` left out ×10; the
+    /// window's frames.
+    RtBuildBarriers = 932, "rt_build_barriers", ["calls_builds_x10", "barriers_globals_x10", "folded_x10", "frames"];
+    /// Lane idle2-copy (the CMAC engine's `cardzones::report`, 2026-12-23, idle-2 plan 2c), each
+    /// `CMAC_CARD_TIMES` window: the graphics queue's time between lists in eight parts, each as
+    /// µs a frame and stretches ×10 a frame, two parts to a word (`pack_u16x4(µs, ×10, µs, ×10)`):
+    /// `copyback_wait` after the copies back at a submission behind a wait for the copy queue,
+    /// and at one with no wait; `copyback_inside` after the copies back inside their submission,
+    /// and after the read-backs of the timestamps at a submission; `other` after any other list
+    /// at a submission, and after the present's copy; `calls` inside a submission at a call after
+    /// its first, and inside one call. `aux` the window's frames.
+    CopyBoundary = 940, "copy_boundary", ["copyback_wait", "copyback_inside", "other", "calls"];
+    /// Lane idle2-copy (the CMAC engine's `host::copylane`, idle-2 plan M0), each window with
+    /// `CMAC_CARD_TIMES` or `CMAC_COPY_LATENCY`: when the copy queue finished what a host
+    /// submission was put behind, timed from the wait placed on the graphics queue, ×10 a frame
+    /// `pack_u16x4(<100 µs, <250, <500, <1000)`; `late` `pack_u16x4(1 ms or more, reached when the
+    /// wait would have been placed (no wait), not seen in 1 s, 0)` ×10 a frame; `lead`
+    /// `pack_u32x2(mean µs from the copy fence's signal to the wait, p90 µs from the signal to
+    /// done)`; `sends` `pack_u32x2(mean KB a fence signal, largest KB)`. `aux` the window's frames.
+    CopyLatency = 941, "copy_latency", ["after_wait_x10", "late_x10", "lead", "sends"];
+    /// Lane idle2-copy (`host::copylane`), each window, every build: the host submissions put
+    /// behind the copy queue ×10 a frame by where (`placed` `pack_u16x4(the title's submission, the
+    /// card copies' compare, tile mappings, tile unmaps)`, `placed2` `pack_u16x4(the present's
+    /// copy, a submission waited for at once, CMAC_AMD_COPY_POLL hits, misses)`), and of them
+    /// those the copy queue had not reached (a wait on the queue): `waited` as `placed`, `waited2`
+    /// `pack_u16x4(the present's, waited for at once, polls skipped by a guard, µs spun a frame)`.
+    /// `aux` the window's frames.
+    CopyWaitSites = 942, "copy_wait_sites", ["placed", "placed2", "waited", "waited2"];
+    /// Lane idle2-copy (`copyback`, idle-2 plan K1), each window, every build: the copies back
+    /// behind submissions a frame: `lists` `pack_u32x2(lists ×10, texture copies ×10)`,
+    /// `texture_bytes` bytes a frame, `objects` `pack_u32x2(readback object copies ×10, their
+    /// ranges ×10)`, `object_bytes` bytes a frame. `aux` the window's frames (low 12 bits) and
+    /// bit 12 CMAC_AMD_COPYBACK_ORDER on, bit 13 CMAC_AMD_COPY_POLL on, bit 14
+    /// CMAC_AMD_BUDGET_QUIET on, bit 15 an AMD card.
+    CopybackBytes = 943, "copyback_bytes", ["lists", "texture_bytes", "objects", "object_bytes"];
+    /// Lane idle2-copy (`host::HostList::card_budget_out`, idle-2 plan B-M3), each window, every
+    /// build: lists closed with a clamped indirect budget ×10 a frame, of them those whose
+    /// 40-byte copy back of the budget's notes was left out (`CMAC_AMD_BUDGET_QUIET`) ×10, the
+    /// window's frames, 0. `aux` as `copyback_bytes`'.
+    BudgetQuiet = 944, "budget_quiet", ["closes_x10", "quiet_x10", "frames", "spare"];
+    /// Lane idle2-lists (the CMAC engine's `host::carrying::line`, 2026-12-23), once a run:
+    /// whether the title recordings of a submission share host lists (`CMAC_CARRIERS`).
+    /// `aux` bit 0 asked for, bit 1 on, bit 2 an AMD card; `text` why it was refused (none
+    /// where it was not); `refusal` the reason's code (0 none, 1 a diagnostics build, 2
+    /// `CMAC_GPU_TIMING`, 3 `CMAC_D3D12_DRED`); `dred` `CMAC_D3D12_DRED`'s mode (0 off, 1 the
+    /// layer's per-draw notes, 2 `hw`, the runtime's data alone).
+    CarriersState = 945, "carriers_state", ["refusal", "dred", "", ""];
+    /// Lane idle2-lists, each carriers line with carriers on: title recordings ×10 a frame, host
+    /// lists that took them ×10, small ones held for their submission ×10 (low half) and those
+    /// that joined a list begun before them ×10 (high half), those parted at a wait or a write
+    /// ×10 (low) and lists left open closed with nothing after them ×10 (high). `aux` the
+    /// window's frames ([`AUX_FRAMES`]).
+    CarriersWindow = 946, "carriers_window", ["recordings_x10", "lists_x10", "held_joined_x10", "parted_unused_x10"];
+    /// Lane idle2-lists (the CMAC engine's `rec::line`, every run, the window of `host_lists`,
+    /// 905): what the title's host lists sent hold, a frame ×10: all sent, those with a title draw
+    /// or dispatch, those with commands but no title draw (copies, clears, resolves, and the
+    /// layer's own ray tracing builds, their dispatches and detiling), those with barriers
+    /// alone (low half) and what `CMAC_DEBUG_EXTRA_LISTS`' lists held (high half: 0 none, 1
+    /// nothing, 2 one 4-byte copy, `CMAC_DEBUG_EXTRA_LISTS_COPY`). `aux` as in 905.
+    ListShapes = 947, "list_shapes", ["sent_x10", "drawn_x10", "commands_x10", "barriers_extra"];
+    /// Lane idle2-rtbar (the CMAC engine's `barriers::tally`, 2026-12-23), each window (about 5 s),
+    /// AMD cards alone: the ray-tracing build calls a frame ×10, four 16-bit fields to a word
+    /// (highest first). `adjacent` right behind another call's builds, of them joinable, joined
+    /// (`CMAC_AMD_RT_JOIN_CALLS`), and calls building bottom and top levels together; `by_a` and
+    /// `by_b` what came between the call before and the call (a command, a barrier, a title barrier,
+    /// a title dispatch; a copy wait, the call's own uploads), then the calls first on their list
+    /// and the held barriers recorded at the next command; `frames` the window's frames (low 32
+    /// bits) and the switches (high 32: bit 0 join, bit 1 `CMAC_RT_SCOPED` in force, bit 2
+    /// `CMAC_AMD_COPY_RUNS`).
+    RtJoin = 950, "rt_join", ["adjacent_joinable_joined_mixed", "by_a", "by_b_fresh_recorded", "frames"];
+    /// Lane idle2-rtbar, each window, AMD cards alone, a frame ×10, 16-bit fields: why adjacent
+    /// calls were not joinable (top level, decode, compacted size, layer scratch; ranges met,
+    /// barrier shape), then the build calls and the title's build calls; the title's rehydrate and
+    /// copy calls, the trailing barriers left out (`CMAC_RT_BARRIER_FOLD`), the builds; `frames` as
+    /// in `rt_join`.
+    RtJoinWhy = 951, "rt_join_why", ["top_decode_post_scratch", "overlap_shape_calls_titlebuilds", "rehydrates_copies_folded_builds", "frames"];
+    /// Lane idle2-rtbar, each window, AMD cards alone, a frame ×10: the counted `Barrier` calls and
+    /// those right after another with no command between (32-bit halves); the title's legacy
+    /// barrier calls, their transitions, those with 2 or more, the split first halves dropped
+    /// (16-bit fields); copies on the card alone, right after another, of those touching no byte of
+    /// the run's, runs of 2 or more (16-bit fields); the window's longest run ×10 (bits 48-63), the
+    /// pairs of waits `CMAC_AMD_COPY_RUNS` left out (bits 32-47) and the frames (low 32 bits).
+    BarrierRuns = 952, "barrier_runs", ["calls_back_to_back_x10", "legacy_calls_transitions_multi_begin", "copies_pairs_free_runs", "longest_dropped_frames"];
+    /// Lane idle2-pacing (the GPU crate's `antilag`, 2026-12-23), each window of about 5 s while
+    /// Anti-Lag 2 is given to the driver (AMD cards only: the driver's extension): `calls` the
+    /// driver's `Update` calls (the game ticks' and frame generation's marks), `update_us` the µs
+    /// spent inside them (the driver's sleep before the tick), `longest_us` the longest call,
+    /// `over_1ms` the calls of 1 ms or more. `aux` bit 0 the last mode given was on, bit 1 GDFG's
+    /// marks among the calls, bits 2.. the window's seconds.
+    AntiLagUpdate = 955, "antilag_update", ["calls", "update_us", "longest_us", "over_1ms"];
+    /// Lane idle2-pacing (the GPU crate's `submitzones`, 2026-12-23; AMD cards only,
+    /// `CMAC_PREP_PLACES`): a frame of the hitch threshold (`CMAC_HITCH_MS`, 65 ms) or more, outside
+    /// the startup compile, with where its submissions' preparing went: `frame`
+    /// `pack_u32x2(the frame's interval µs, its preparing µs)`, `top1` and `top2`
+    /// `pack_u32x2(place, µs)` the two heaviest preparing stages, `other` `pack_u32x2(place, µs)`
+    /// the heaviest place outside preparing (waits, the title's calls). Places are the indices of
+    /// [`crate::detect::pacing::PLACES`]. Self time on the submitting threads, summed over threads.
+    /// `aux` the frame's submissions (at most 0x7fff).
+    PrepPlaces = 956, "prep_places", ["frame", "top1", "top2", "other"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -4409,6 +4722,82 @@ mod tests {
         for k in EventKind::ALL {
             assert_eq!(EventKind::from_code(*k as u16), Some(*k));
             assert!(!k.help().is_empty());
+        }
+    }
+
+    /// The learning plan's registry (2026-12-23, plan §7): its 25 kinds sit in its ranges, its
+    /// ranges hold nothing else, 883 stays free, and its detector ids are free or taken by the
+    /// detector named for them.
+    #[test]
+    fn learning_kinds_are_in_their_ranges() {
+        use reserved_events::{LIBRARY, TUNING, TUNING_MORE, TUNING_SWITCH_ARM, lane_of};
+        let learning = [
+            EventKind::TuningChoice,
+            EventKind::TuningReject,
+            EventKind::ConstSpecialize,
+            EventKind::LdsAutoTrim,
+            EventKind::TuningSession,
+            EventKind::TuningCheck,
+            EventKind::ConstGuard,
+            EventKind::TuningSafety,
+            EventKind::TuneTranslate,
+            EventKind::TuneSiblings,
+            EventKind::TuneSlot,
+            EventKind::TuningCheckCost,
+            EventKind::TuningDuel,
+            EventKind::TuningDuelDrops,
+            EventKind::TuningConfirm,
+            EventKind::StreamAtHitch,
+            EventKind::LibraryMinute,
+            EventKind::AreaLearned,
+            EventKind::PrefetchMinute,
+            EventKind::LibraryUpkeep,
+            EventKind::PrefetchMore,
+            EventKind::StreamCostMinute,
+            EventKind::LibraryDetiledOff,
+            EventKind::LearningReset,
+            EventKind::PrefetchState,
+        ];
+        let in_ranges = |c: u16| TUNING.contains(&c) || TUNING_MORE.contains(&c) || LIBRARY.contains(&c);
+        for k in learning {
+            let c = k as u16;
+            assert!(in_ranges(c), "{k:?} ({c}) outside the learning ranges");
+            assert!(lane_of(c).is_some_and(|l| l.starts_with("learning")), "{k:?}");
+            assert!(k.fields().iter().all(|f| !f.is_empty()), "{k:?} names its four words");
+            assert!(!k.help().is_empty());
+        }
+        for k in EventKind::ALL {
+            let c = *k as u16;
+            assert!(!in_ranges(c) || learning.contains(k), "{k:?} ({c}) inside a learning range");
+            assert_ne!(c, TUNING_SWITCH_ARM, "883 is held for the switch duel's arm");
+        }
+        assert_eq!(lane_of(TUNING_SWITCH_ARM), Some("learning: shaders"));
+        assert_eq!(lane_of(881), Some("learning: shaders"));
+        assert_eq!(lane_of(882), None, "the range ends at 881");
+        assert_eq!(lane_of(909), Some("learning: library"));
+        assert_eq!(lane_of(910), None);
+        assert_eq!(lane_of(870), None, "GDFG's codes are not the learning plan's");
+        // Names are unique across the whole table.
+        let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "event names are unique");
+        // The detector ids.
+        let mut ids: Vec<u16> = reserved_detectors::LEARNING.iter().map(|(i, _, _)| *i).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), reserved_detectors::LEARNING.len(), "one claim an id");
+        for d in crate::detect::DETECTORS {
+            if let Some(name) = reserved_detectors::name_of(d.id) {
+                assert_eq!(d.name, name, "detector id {} is claimed for {name}", d.id);
+            }
+        }
+        for (_, name, _) in reserved_detectors::LEARNING {
+            assert!(
+                crate::detect::DETECTORS.iter().all(|d| d.name != *name || reserved_detectors::name_of(d.id) == Some(name)),
+                "{name} under another id"
+            );
         }
     }
 

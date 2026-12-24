@@ -156,6 +156,64 @@ pub use wave32_retry::{
     key as wave32_retry_key, set_note as set_wave32_retry_note,
 };
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin lds-trim
+// 2026-12-23 (the learning plan's C2, `CMAC_LDS_AUTO_TRIM`): the automatic group-memory trim's
+// note and counts, for the host's black box.
+pub use bitcode::opt::lds_trim::{
+    Kept as LdsTrimKept, LdsTrimCounts, LdsTrimNote, Trim as LdsTrim, counts as lds_trim_counts, set_note as set_lds_trim_note,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-23 (the learning plan's B1, `CMAC_TUNE`): per-program AMD knobs, applied only inside
+// a tuned scope bound to one program; a new-work source of its own (`new_work_sources`).
+// (Wave 3: `pub(crate)` for `resource::track`'s sampler-waterfall knob point.)
+#[path = "new_work/tune.rs"]
+pub(crate) mod tune;
+pub use tune::{
+    AmdKnobs, Applied as TuneApplied, DeclaredWave, Hoist as TuneHoist, KIND_OPT_SET as TUNE_KIND_OPT_SET, Knob as TuneKnob,
+    MAX_LDS_FLOOR_DWORDS, OPT_SETS as TUNE_OPT_SETS, OptSet as TuneOptSet, PassKnobs, Place as TunePlace,
+    RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote,
+    TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
+};
+// (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
+// cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
+pub use bitcode::opt::rules::{
+    Chain as RewriteChain, ChainError as RewriteChainError, ChainOutcome as RewriteOutcome, RULESET as REWRITE_RULESET,
+    Refusal as RewriteRefusal, RewriteCounts, RewriteNote, RewriteRefused, Rewritten, Rule as RewriteRule, counts as rewrite_counts,
+    lab as rewrite_lab, rewrite_score, rules_for_amd_rewritten, search_cost as rewrite_cost, set_note as set_rewrite_note, translate_amd_rewritten,
+    translate_amd_searched,
+    with_chain as with_rewrite_chain,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin vote-fold
+// 2026-12-23 (lighting fix #4, `CMAC_VOTE_FOLD`): an AMD host's wave votes on conditions `alike`
+// proves the same in every lane, lowered as the condition itself (`emit/new_work/vote_fold.rs`).
+#[path = "new_work/vote_fold.rs"]
+pub(crate) mod vote_fold;
+pub use vote_fold::{
+    SWITCH as VOTE_FOLD_SWITCH, Switch as VoteFoldSwitch, VoteFoldCounts, VoteFoldNote, armed as vote_fold_armed,
+    counts as vote_fold_counts, key as vote_fold_key, parse as parse_vote_fold, set_note as set_vote_fold_note,
+    switch as vote_fold_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin const-learn
+// 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
+// program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,
+// a child of `bitcode`).
+pub use bitcode::const_spec::{
+    ConstCounts, ConstNote, ConstRefused, Known as ConstKnown, KnownField as ConstKnownField, MAX_FIELDS as CONST_MAX_FIELDS,
+    Refusal as ConstRefusal, Specialized as ConstSpecialized, counts as const_counts, guard_word as const_guard_word,
+    rules_for_const, set_note as set_const_note, translate_const, view_dword as const_view_dword,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
@@ -404,6 +462,17 @@ fn loop_report_enabled(value: Option<&std::ffi::OsStr>) -> bool {
 /// Part of the translation: the shader cache keys on it (`cmac-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // (2026-12-23, the learning plan's B1: a tuned program's own pass word, in its scope alone;
+    // one thread-local read giving `None` everywhere else, `emit::tune::passes_in_scope`. Wave 5,
+    // §5b: the pass set's word too, `tune::OptSet`, ahead of the AMD branch, for pixel programs
+    // as well as compute.)
+    if let Some(passes) = tune::passes_in_scope() {
+        return passes;
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     #[cfg(test)]
     if let Some(passes) = TEST_SHADER_OPT.get() {
         return passes;
@@ -435,8 +504,12 @@ pub fn shader_opt_read() -> bool {
 /// keys: what only an AMD host runs lies between the `cmac-key:sibling` lines, so an NVIDIA
 /// card's kept translations do not move for it. `None`
 /// on any other host.
+///
+/// 2026-12-23 (plan §2.1): the sibling code with the learning-and-tuning work's all-program part
+/// (C2, the group-memory trim) and whether it is on ([`amd_code_key_for`]); B's and C1's code is
+/// in the keys of the programs they change, not here.
 pub fn amd_code_key() -> Option<&'static [u8; 32]> {
-    lower::host_is_amd().then(crate::sibling_code)
+    lower::host_is_amd().then(|| amd_code_key_cached(new_work_bits()))
 }
 
 /// The passes an AMD host runs with `CMAC_SHADER_OPT` unset: upstream LarpCity's AMD release set,
@@ -454,6 +527,151 @@ fn passes_for_host(value: Option<&str>, amd: bool) -> u32 {
     }
     parse_shader_opt(value)
 }
+
+// cmac-key:new-work-begin keys
+// 2026-12-23 (plan §0b, §2.1). Which parts of the learning-and-tuning work this process's
+// translations are made with. The translator reads no switch for them: `cmac-gpu`'s resolver
+// (`new_work::resolve_at_host`) says them once ([`set_new_work`]) right after
+// `set_host_amd` and before any translation is keyed, as `set_local_wave_body` is said.
+
+/// C2, the automatic group-memory trim (`CMAC_LDS_AUTO_TRIM`): every program's translation.
+pub const NEW_WORK_LDS_TRIM: u8 = crate::NewWorkPart::LdsTrim.bit();
+/// A, the learning library (`CMAC_LIBRARY`): not the translator's; its bit is kept free here so the
+/// layer's word can be given as it is.
+pub const NEW_WORK_LIBRARY: u8 = 1 << 1;
+/// C1, learned constants (`CMAC_CONST_LEARN`): the programs it specialises.
+pub const NEW_WORK_CONST_LEARN: u8 = crate::NewWorkPart::ConstLearn.bit();
+/// B, the per-program tuning (`CMAC_TUNE`): the programs it tunes.
+pub const NEW_WORK_TUNE: u8 = crate::NewWorkPart::Tune.bit();
+/// The bits that change what the translator makes (all but the library's).
+pub const NEW_WORK_TRANSLATOR: u8 = NEW_WORK_LDS_TRIM | NEW_WORK_CONST_LEARN | NEW_WORK_TUNE;
+
+/// The parts said by [`set_new_work`]: none until then, as on every card that is not AMD's while
+/// its parts are held off.
+static NEW_WORK_BITS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Whether a key read the parts ([`new_work_read`]).
+static NEW_WORK_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// A test's or a tool's parts for its thread only ([`with_new_work`]).
+    static NEW_WORK_FORCED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Says which parts (bits [`NEW_WORK_LDS_TRIM`] and the rest) translations from here on are made
+/// with. To be said once, before any program is translated or any key is made; the bits that are
+/// not the translator's are kept but change nothing here.
+pub fn set_new_work(bits: u8) {
+    NEW_WORK_BITS.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs `f` with this thread's parts as `bits`, whatever [`set_new_work`] said.
+pub fn with_new_work<R>(bits: u8, f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&NEW_WORK_FORCED, Some(bits), f)
+}
+
+/// The parts this thread's translations are made with (for the black box's event 860 too).
+pub fn new_work_bits() -> u8 {
+    NEW_WORK_FORCED.get().unwrap_or_else(|| NEW_WORK_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Whether the part of `bit` is on for this thread's translations.
+pub fn new_work_on(bit: u8) -> bool {
+    new_work_bits() & bit != 0
+}
+
+/// Whether a key has read the parts in this process: the host warns when it says them after
+/// that, as with [`shader_opt_read`].
+pub fn new_work_read() -> bool {
+    NEW_WORK_READ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`amd_code_key`] for the parts `bits`, made once for each state of C2.
+fn amd_code_key_cached(bits: u8) -> &'static [u8; 32] {
+    static KEYS: [std::sync::OnceLock<[u8; 32]>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    NEW_WORK_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    let trim = usize::from(bits & NEW_WORK_LDS_TRIM != 0);
+    KEYS[trim].get_or_init(|| amd_code_key_for(bits))
+}
+
+/// An AMD host's code key with the parts `bits`: the sibling code and C2's bit, and C2's code
+/// while it is on. Only C2 is in it (review C §3.2): B and C1 change only the programs they key
+/// one by one, so turning them on or off, or editing them, leaves every other AMD program's key.
+pub fn amd_code_key_for(bits: u8) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"cmac amd code 2");
+    hash.update(crate::sibling_code());
+    let trim = bits & NEW_WORK_LDS_TRIM;
+    hash.update(&[trim]);
+    if trim != 0 {
+        hash.update(crate::new_work_code(crate::NewWorkPart::LdsTrim));
+    }
+    *hash.finalize().as_bytes()
+}
+
+/// On a host that is not AMD's: the code and the bit of the learning-and-tuning work's
+/// all-program part (C2) while it is on; `None` while it is off, so an NVIDIA card's keys are
+/// the ones they were (`shader_cache.rs` `build()` and the warm manifest take it beside
+/// [`amd_code_key`] once C2's lane adds the two calls). B and C1 key the programs they change.
+pub fn nv_new_work_key() -> Option<[u8; 32]> {
+    let bits = new_work_bits();
+    NEW_WORK_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    nv_new_work_key_for(lower::host_is_amd(), bits)
+}
+
+/// [`nv_new_work_key`] on a host that is AMD's or not (`amd`) with the parts `bits`.
+pub fn nv_new_work_key_for(amd: bool, bits: u8) -> Option<[u8; 32]> {
+    let global = bits & NEW_WORK_LDS_TRIM;
+    (!amd && global != 0).then(|| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"cmac nv new work 1");
+        hash.update(&[global]);
+        hash.update(crate::new_work_code(crate::NewWorkPart::LdsTrim));
+        *hash.finalize().as_bytes()
+    })
+}
+
+#[cfg(test)]
+mod new_work_key_tests {
+    //! 2026-12-23 (plan §2.1 T4-T6). In the new-work region: these tests move no key.
+    use super::*;
+
+    #[test]
+    fn an_nvidia_card_has_no_new_work_key_while_c2_is_off() {
+        for bits in 0..=u8::MAX {
+            assert_eq!(nv_new_work_key_for(true, bits), None, "an AMD host: {bits:#x}");
+            let nv = nv_new_work_key_for(false, bits);
+            assert_eq!(nv.is_some(), bits & NEW_WORK_LDS_TRIM != 0, "{bits:#x}");
+            // B, C1 and the library never enter the all-program key.
+            assert_eq!(nv, nv_new_work_key_for(false, bits & NEW_WORK_LDS_TRIM), "{bits:#x}");
+        }
+        with_new_work(0, || assert_eq!(nv_new_work_key_for(false, new_work_bits()), None));
+    }
+
+    #[test]
+    fn the_amd_key_moves_with_c2_alone() {
+        let off = amd_code_key_for(0);
+        let on = amd_code_key_for(NEW_WORK_LDS_TRIM);
+        assert_ne!(off, on);
+        for bits in 0..=u8::MAX {
+            let want = if bits & NEW_WORK_LDS_TRIM != 0 { on } else { off };
+            assert_eq!(amd_code_key_for(bits), want, "{bits:#x}");
+        }
+        assert_ne!(&off, crate::sibling_code(), "the key is not the bare sibling code");
+    }
+
+    #[test]
+    fn a_thread_can_have_its_own_parts() {
+        let all = NEW_WORK_TRANSLATOR | NEW_WORK_LIBRARY;
+        with_new_work(all, || {
+            assert_eq!(new_work_bits(), all);
+            assert!(new_work_on(NEW_WORK_TUNE) && new_work_on(NEW_WORK_CONST_LEARN) && new_work_on(NEW_WORK_LDS_TRIM));
+            with_new_work(0, || assert!(!new_work_on(NEW_WORK_TUNE)));
+        });
+        assert_eq!(NEW_WORK_TRANSLATOR, 0b1101);
+        assert_eq!([NEW_WORK_LDS_TRIM, NEW_WORK_LIBRARY, NEW_WORK_CONST_LEARN, NEW_WORK_TUNE], [1, 2, 4, 8]);
+    }
+}
+// cmac-key:new-work-end
 
 // cmac-key:sibling-end
 #[cfg(test)]

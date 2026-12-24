@@ -435,6 +435,30 @@ pub(crate) fn score(frames: &[FrameRec], index: usize, typical_us: u64, is_h: &[
         paging += e.p[2].min(excess);
         cited.push(e.id);
     }
+    // The CMAC engine's streaming at this frame (event 897, the learning plan's Phase 0,
+    // 2026-12-23; AMD only), recorded just after the record and found by its frame number: the
+    // title polling an unfinished batch counts whole (up to the excess); a late read only a
+    // quarter of the excess (a late read on another thread is no proof the frame waited for
+    // it, and the control frames show how often one is just there).
+    if let Some(e) = super::stream_hitch::of_frame(frames, index, events) {
+        let s = crate::payload::learning::StreamAtHitch::of(e);
+        let l = super::stream_hitch::link(&s, excess);
+        if l.strong {
+            let polled = super::stream_hitch::polled_us(&s);
+            paging += polled.min(excess);
+            parts.push(format!("the title polled an unfinished streaming batch {:.0} ms", ms(polled)));
+            cited.push(e.id);
+        } else if l.weak {
+            paging += excess / 4;
+            parts.push(format!(
+                "{} late streaming reads (oldest waiting {:.0} ms, longest {:.0} ms)",
+                s.late_finished,
+                ms(s.oldest_waiting_us),
+                ms(s.longest_finished_us)
+            ));
+            cited.push(e.id);
+        }
+    }
     part_causes.resize(parts.len(), Cause::Paging);
 
     // Compile.
@@ -853,6 +877,29 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// The learning plan's Phase 0 (2026-12-23): an 897 recorded after its hitch's record (its
+    /// time past the frame, its number the frame's) with the title polling an unfinished batch
+    /// names the storage; a late read alone takes a quarter of the excess.
+    #[test]
+    fn hitch_scores_a_stream_event_recorded_after_its_frame() {
+        use crate::payload::learning::StreamAtHitch;
+        let mut f = frames(200);
+        f[150].set(Col::FrameUs, 120_000);
+        let at = f[150].time_us() + 50;
+        let strong = StreamAtHitch { amd: true, polled_wait_4ms: 25, ..Default::default() }.event();
+        let e = vec![EventRec { id: 9, us: at, frame: 150, kind: EventKind::StreamAtHitch as u16, aux: strong.0, p: strong.1, ..Default::default() }];
+        let hs = attribute(&view(&f, &e));
+        let h = hs.iter().find(|h| h.index == 150).expect("the hitch");
+        assert_eq!(h.cause, Cause::Paging, "{}", h.text());
+        assert!(h.events.contains(&9));
+        let weak = StreamAtHitch { amd: true, late_finished: 3, ..Default::default() }.event();
+        let e = vec![EventRec { id: 10, us: at, frame: 150, kind: EventKind::StreamAtHitch as u16, aux: weak.0, p: weak.1, ..Default::default() }];
+        let hs = attribute(&view(&f, &e));
+        let h = hs.iter().find(|h| h.index == 150).expect("the hitch");
+        assert!(h.events.contains(&10));
+        assert_eq!(h.scores[3], h.excess_us() / 4, "{:?}", h.scores);
     }
 
     #[test]

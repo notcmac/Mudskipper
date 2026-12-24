@@ -107,7 +107,8 @@ fn groups_of(tab: Tab) -> &'static [Group] {
         Tab::Controller => &[Group::Controller],
         Tab::Game => &[Group::Game],
         Tab::Launcher => &[Group::Launcher],
-        Tab::Advanced => &[Group::Advanced, Group::Experimental],
+        // ("Adaptive Engine" and "Tune my PC" first on the tab, 2026-12-23.)
+        Tab::Advanced => &[Group::Adaptive, Group::Advanced, Group::Experimental],
     }
 }
 
@@ -287,6 +288,8 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
             }
         }
         Mine::Mode | Mine::Lazy | Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::PackSave | Mine::PackUse | Mine::BeerRr => {}
+        // (Kept in the choices, `catalog::set`; buttons, `profiles::act`. 2026-12-23.)
+        Mine::Adaptive | Mine::TuneNow | Mine::LibrarySize | Mine::LibraryReset | Mine::TuneReset => {}
     }
     Ok(())
 }
@@ -769,13 +772,16 @@ fn can_change(s: &State, id: Id, enabled: bool) -> bool {
         Id::Key(super::super::more_better::BEER) => enabled && catalog::beer_rr_missing(c).is_none(),
         Id::Mine(Mine::BeerRr) => enabled && catalog::beer_rr_once_missing(c).is_none(),
         Id::Mine(m) if outside(m) || matches!(m, Mine::Shortcut | Mine::Steam) => true,
-        _ => enabled,
+        // (The learning rows greyed while "Adaptive Engine" is off, 2026-12-23; a reset not while
+        // the game or a reset runs.)
+        Id::Mine(Mine::LibraryReset | Mine::TuneReset) => enabled && catalog::learning_usable(id, c) && !super::super::cmac::learning::game_running(),
+        _ => enabled && catalog::learning_usable(id, c),
     }
 }
 
 /// Whether its control is a switch.
 fn is_switch(id: Id) -> bool {
-    matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy | Mine::BeerRr)) || catalog::kind(id) == Kind::Switch
+    matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy | Mine::BeerRr | Mine::Adaptive)) || catalog::kind(id) == Kind::Switch
 }
 
 /// Whether a switch is on.
@@ -823,6 +829,10 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         // (Cache packs, 2026-12-22: `cmac::cachepack`.)
         Id::Mine(Mine::PackSave) => Button::secondary(t("launcher.pack.save.button")),
         Id::Mine(Mine::PackUse) => Button::secondary(t("launcher.pack.use.button")),
+        // (The learning library and the self-tuning shaders, 2026-12-23: `cmac::learning`.)
+        Id::Mine(Mine::TuneNow) => Button::secondary(t("launcher.tune.now.button")),
+        Id::Mine(Mine::LibraryReset) => Button::secondary(t("launcher.library.reset.button")),
+        Id::Mine(Mine::TuneReset) => Button::secondary(t("launcher.tune.reset.button")),
         _ => Button::secondary("Make shortcut"),
     };
     let control_w = match kind {
@@ -917,6 +927,9 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
                 Id::Mine(Mine::Colour) => Action::Colour,
                 Id::Mine(Mine::PackSave) => Action::PackSave,
                 Id::Mine(Mine::PackUse) => Action::PackUse,
+                Id::Mine(Mine::TuneNow) => Action::TuneNow,
+                Id::Mine(Mine::LibraryReset) => Action::LibraryReset,
+                Id::Mine(Mine::TuneReset) => Action::TuneReset,
                 _ => Action::Shortcut,
             };
             ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), own(action));

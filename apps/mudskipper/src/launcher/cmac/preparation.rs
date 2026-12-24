@@ -3,6 +3,7 @@
 //! execute the title, change the player's settings, or seed any saves.
 
 use super::{BTreeMap, Cmac, HWND, Mark, Path, Result};
+use crate::launcher::choices::Maker;
 use crate::launcher::{self, Choices, Progress, compile, window};
 use mudskipper_core::i18n::{format as tf, text as t};
 use std::fs::File;
@@ -202,8 +203,35 @@ pub(super) fn effects(c: &Choices, own: &Path) -> String {
     if here || menus.iter().any(|text| super::ini_value(text, "aniso16").as_deref() == Some("0")) {
         values.push("aniso0".to_owned());
     }
+    // (The engine's status file is this PC's: never read in a test.)
+    let tuning_key = if cfg!(test) { None } else { super::learning::status(c).map(|s| s.tuning_key) };
+    values.extend(learning_words(&c.extra, c.maker, tuning_key));
     values.sort_unstable();
     values.join("-")
+}
+
+/// 2026-12-23. The learning rows that move shader keys (the self-tuning B, learned constants C1,
+/// the group-memory trim C2), on either card: a part in effect is a word, so a change (a row
+/// chosen, a gate passed, "Adaptive Engine" turned off) prepares again before Play, not in the
+/// game. A part off is no word: a card untouched keeps the mark it had (the library moves no
+/// shader key and says nothing). The tuner's choices, as the engine last said them (`tuning_key`,
+/// B5), are one word more: a new winner is made before the world.
+fn learning_words(extra: &str, maker: Maker, tuning_key: Option<String>) -> Vec<String> {
+    let mut words = Vec::new();
+    // ("Adaptive Engine" off by hand: the engine runs every part off, whatever a row says.)
+    let rows: &[&str] = if super::test_build::adaptive_off_by_hand(extra) { &[] } else { &["shader_tuning", "const_learn", "lds_auto_trim"] };
+    for &key in rows {
+        let Some(row) = super::test_build::row(key) else { continue };
+        let at = super::test_build::at_for(extra, row, maker);
+        let v = row.values[at].0;
+        if v != "0" || at != super::test_build::rest_for(extra, row, maker) {
+            words.push(format!("{key}{v}"));
+        }
+    }
+    if let Some(k) = tuning_key.filter(|k| !k.is_empty()) {
+        words.push(format!("tune{}", &k[..8.min(k.len())]));
+    }
+    words
 }
 
 pub(super) fn force() -> bool {
@@ -611,6 +639,28 @@ mod tests {
             std::fs::write(title.join("menu_style.ini"), text).unwrap();
             assert_eq!(effects(&c, tmp.path()), wanted, "{text:?}");
         }
+    }
+
+    /// 2026-12-23: the learning rows' words. Untouched on another card than AMD's (and on AMD
+    /// before the gates) none: the mark is the one before; a row turned on is a word, the
+    /// tuner's choices are one, and "Adaptive Engine" off takes them away again.
+    #[test]
+    fn the_learning_rows_that_move_shader_keys_are_words() {
+        use super::super::test_build;
+        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
+            // AMD: the trim passed its gate (2026-12-23) and rests on, so it is a word untouched.
+            let rest: &[&str] = if test_build::NOT_YET_ON_AMD.contains(&"lds_auto_trim") || maker != Maker::Amd { &[] } else { &["lds_auto_trim1"] };
+            assert_eq!(learning_words("", maker, None), rest, "{maker:?}");
+            let r = test_build::row("lds_auto_trim").unwrap();
+            let on = test_build::set_for("", r, 0, maker);
+            assert_eq!(learning_words(&on, maker, None), ["lds_auto_trim1"], "{maker:?}: {on}");
+            let off = test_build::set_adaptive(&on, Some(maker), false);
+            let off = if off == on { format!("{on};CMAC_ADAPTIVE=0") } else { off };
+            assert!(learning_words(&off, maker, None).is_empty(), "{maker:?}: {off}");
+        }
+        assert_eq!(learning_words("", Maker::NvidiaRtx, Some("9f3a01c2aa".into())), ["tune9f3a01c2"]);
+        let saved = test_build::set_for("", test_build::row("shader_tuning").unwrap(), 1, Maker::NvidiaRtx);
+        assert_eq!(learning_words(&saved, Maker::NvidiaRtx, None), ["shader_tuningsaved"]);
     }
 
     /// 2026-12-23. A setting that changes no shader asks for no pass; a new engine, driver or

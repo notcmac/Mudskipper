@@ -5800,8 +5800,9 @@ mod tests {
                 for other in Tab::ALL {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
                 }
-                // (Its first setting stands high on the page.)
-                let first = tables.regions().iter().filter(|r| r.at[1] > 200 && r.at[0] < 800 && r.at[1] < bottom_y()).map(|r| r.at[1]).min();
+                // (Its first setting stands high on the page; a switch's control stands at x 802, the
+                // scroll bar's thumb at 857: "Adaptive Engine" first on Advanced, 2026-12-24.)
+                let first = tables.regions().iter().filter(|r| r.at[1] > 200 && r.at[0] < 850 && r.at[1] < bottom_y()).map(|r| r.at[1]).min();
                 assert!(first.is_some_and(|y| y < 260), "{name}: {first:?}");
                 kit::scroll_to(settings::ROWS, 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));

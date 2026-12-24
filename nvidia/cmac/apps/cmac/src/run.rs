@@ -48,6 +48,9 @@ pub fn run(
     // (2026-12-22: the game's build for a cache pack written when the game ends,
     // `cmac_gpu::cachepack`; kept only, nothing is read or written for it here.)
     cmac_gpu::cachepack::set_game(*original_hash.as_bytes());
+    // (2026-12-23: and for the self-tuning shaders' saved choices, `cmac_gpu::tune`: a new game
+    // build sends their proofs back to checking.)
+    cmac_gpu::tune::set_game(*original_hash.as_bytes());
     let hash = prepared.original_hash.to_hex();
     let build = cmac_game::identify(&hash);
     match build {
@@ -95,6 +98,12 @@ pub fn run(
     cmac_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     cmac_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    // The self-tuning shaders' saved choices (2026-12-23, `cmac_gpu::tune`): only the folder's
+    // name here; nothing is made in it unless the tuning is on (never while it is held).
+    cmac_gpu::tune::use_dir(cfg.cache_dir.join("tuning"));
+    // Its counts in the launcher's `learning.txt` (written by the library, if on): nothing while
+    // the tuning is off.
+    cmac_hle::modules::dstorage::add_learning_status(cmac_gpu::tune::learning_status);
     // Keep an owner in this scope until the watchdog guard has joined its worker.
     let image = Arc::new(cmac_loader::load(&prepared, &images)?);
     // The title's watchdog is fed while a draw or dispatch waits for its
@@ -397,6 +406,13 @@ pub fn run(
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
     crate::hooks::reflex(&hash, image.base());
+    // The learning library's area map and loading ahead (A3/A4, 2026-12-23): the camera is
+    // known with this build's viewport records and the render thread's frame hook. Nothing is
+    // asked or started with the library off.
+    if cmac_hle::modules::dstorage::area_wanted() {
+        let camera = crate::hooks::viewports(&hash, image.base()) && crate::hooks::frame_hooked();
+        cmac_hle::modules::dstorage::camera_known(camera, &hash);
+    }
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
@@ -596,6 +612,12 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     drop(_title_watchdog);
     println!("title exited with {code}");
+    // A clean end for the self-tuning shaders (their end marker, the saved choices, event 866),
+    // before the black box closes (2026-12-23).
+    cmac_gpu::tune::end_clean();
+    // The learning library's last learning flushed and its status file written, before the
+    // black box closes; nothing with the library off (2026-12-23).
+    cmac_hle::modules::dstorage::library_at_exit();
     // The black box's last second and the run's report (2026-12-22).
     cmac_gpu::blackbox::stop();
     Ok(())
@@ -1407,7 +1429,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 70] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 75] = [
         // 2026-12-19: F1's DLSS INT8 row (`cmac_gpu::streamline`, vodka
         // 0.7.7's `LARP_DLSS_INT8`), read before NGX starts. Off sets nothing.
         ("dlss_int8", "CMAC_DLSS_INT8", |v| {
@@ -1552,6 +1574,13 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("lock_shard", "CMAC_LOCK_SHARD", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("rt_nvapi_native", "CMAC_RT_NVAPI_NATIVE", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("inline_compute_v2", "CMAC_INLINE_COMPUTE_V2", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        // The learning parts (2026-12-23, `cmac_gpu::new_work`): a row kept in the file is its
+        // switch. (`CMAC_TUNE=session` is the launcher's "Tune my PC" alone, never a row.)
+        ("library", "CMAC_LIBRARY", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        ("library_prefetch", "CMAC_LIBRARY_PREFETCH", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        ("shader_tuning", "CMAC_TUNE", |v| ["1", "saved", "0"].into_iter().find(|k| *k == v)),
+        ("const_learn", "CMAC_CONST_LEARN", |v| ["1", "0"].into_iter().find(|k| *k == v)),
+        ("lds_auto_trim", "CMAC_LDS_AUTO_TRIM", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("ds_ps5_feel", "CMAC_DS_PS5_FEEL", |v| ["on", "off"].into_iter().find(|k| *k == v)),
         ("ds_speaker", "CMAC_DS_SPEAKER", |v| (v == "1").then_some("1")),
         ("ds_speaker_gain", "CMAC_DS_SPEAKER_GAIN_DB", |v| {

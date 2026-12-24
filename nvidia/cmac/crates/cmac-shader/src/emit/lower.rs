@@ -1181,6 +1181,14 @@ struct Lower<'a> {
     /// compute program whose console wave is one host wave and exchanges nothing, for its
     /// first-lane reads (2026-12-11).
     alike: Option<super::alike::Alike>,
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin vote-fold
+    /// 2026-12-23 (`CMAC_VOTE_FOLD`, an AMD host only): what every lane of the console wave holds
+    /// alike, where one host wave is one console wave, for [`Self::wave_wide`]'s fold
+    /// ([`super::vote_fold`]); `None` unless the fold takes the program.
+    vote_alike: Option<super::alike::Alike>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The program tests float classes (`v_cmp_class_*`, `v_cmpx_class_*`): `FAST_MUL_LEGACY`
     /// keeps the legacy product's tests then. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
     /// f9586a2, as at v0.5.2 (2026-12-10).
@@ -5408,6 +5416,21 @@ pub fn set_host_amd_pre_rdna4(on: bool) {
     HOST_AMD_PRE_RDNA4.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+// cmac-key:new-work-begin tune
+/// 2026-12-23 (the learning plan's B1). Whether [`set_host_amd_pre_rdna4`] said so: the tuning
+/// refuses the widened split joins without it (`emit::tune`).
+pub(super) fn host_amd_pre_rdna4() -> bool {
+    HOST_AMD_PRE_RDNA4.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether `inst` reads or writes group memory, for the tuning's group-memory floor: as
+/// [`lds_use`] tells it, so `ds_swizzle` and the `*permute` ops (cross-lane, no group memory)
+/// do not count (review waves 0-2 [b1]).
+pub(super) fn uses_group_memory(inst: &Inst) -> bool {
+    matches!(lds_use(inst), LdsUse::Read | LdsUse::Write)
+}
+// cmac-key:new-work-end
+
 // cmac-key:sibling-end
 /// What `CMAC_AMD_SPLIT_JOINS` asks for: `1` on, `0` off, anything else the host's default.
 pub(super) fn amd_split_joins_asked(value: Option<&str>) -> Option<bool> {
@@ -6326,6 +6349,19 @@ impl<'a> Lower<'a> {
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
             }
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin tune
+            // (2026-12-23, the learning plan's B1: a tuned program's group-memory floor, after the
+            // wave decision so a program without group memory keeps its declaration, and after
+            // every slot the lowering hands out, so no address moves; `emit::tune`.)
+            if let Some(floor) = super::tune::current().and_then(|k| k.lds_floor_dwords) {
+                let uses = insts().any(uses_group_memory);
+                let own = super::by_hash::current_lowering().own_barriers.is_some();
+                let shrunk = super::by_hash::full_res::lds_bytes(&x.native.code, cs.lds_bytes()) != cs.lds_bytes();
+                s.lds_dwords = super::tune::lds_floor(s.lds_dwords, floor, uses, own, shrunk);
+            }
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
         }
         let mut no_barrier = HashSet::new();
         let mut mesh_alloc = None;
@@ -6430,6 +6466,42 @@ impl<'a> Lower<'a> {
         {
             alike = super::alike::find(p, x.st, &x.res.waterfall.reads);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin vote-fold
+        // 2026-12-23 (`CMAC_VOTE_FOLD`, an AMD host only, off unless the switch takes the
+        // program): a compute program with wave votes whose one host wave is one console wave
+        // (no exchange, no halves, the console's lanes and wave size) asks `alike` what every
+        // lane holds alike, for `wave_wide`'s fold; each program's votes and folds are told, by
+        // its latest lowering.
+        let vote_alike = if super::vote_fold::takes(super::by_hash::current_hash())
+            && exchange.is_none()
+            && halves.is_none()
+            && console_lanes
+            && !LOCAL_WAVES.get()
+            && matches!(x.native.io, StageIo::Cs(_))
+            && s.wave_size == Some(if p.wave64 { 64 } else { 32 })
+            && x.st.wide.iter().any(|&b| x.st.wave_any.get(b).copied().flatten().is_some())
+        {
+            let found = super::alike::find(p, x.st, &x.res.waterfall.reads);
+            let (mut votes, mut folded) = (0u32, 0u32);
+            for &b in x.st.wide.iter() {
+                if x.st.wave_any.get(b).copied().flatten().is_none() {
+                    continue;
+                }
+                votes += 1;
+                if let (Some(a), LaneExit::Branch { when, .. }) = (&found, x.st.exits[b])
+                    && super::vote_fold::condition_alike(&x.st.bools.support(when), |v| a.holds(v, b))
+                {
+                    folded += 1;
+                }
+            }
+            super::vote_fold::survey(super::by_hash::current_hash(), votes, folded);
+            found
+        } else {
+            None
+        };
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (vodka f9586a2, as at v0.5.2: see `has_class_check`, 2026-12-10)
         let has_class_check = insts().any(|i| {
             matches!(
@@ -6523,6 +6595,11 @@ impl<'a> Lower<'a> {
             } else {
                 None
             },
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin vote-fold
+            vote_alike,
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             has_class_check,
             batch_slots: if LOCAL_WAVES.get() { None } else { batch_slots },
             lane_batch: HashMap::new(),
@@ -7424,6 +7501,17 @@ impl<'a> Lower<'a> {
         let user_rows = self.user_data.map_or_else(Vec::new, |h| self.s.m.cbuffer_rows(h));
         #[cfg(all(test, windows))]
         let blocks_and_phis = self.s.m.blocks_and_phis();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-23, the learning plan's B1: a tuned program's declared wave, set after every
+        // lowering decision and after `wave_size` above was taken, so the forms are tried as for
+        // the stock program and only the DXIL's `WaveSize` differs; `emit::tune`.)
+        if let Some(w) = super::tune::current().and_then(|k| k.declared_wave) {
+            let compute = matches!(self.x.native.io, StageIo::Cs(_)) && self.s.mesh.is_none() && !self.s.pixel;
+            self.s.wave_size = super::tune::declared_wave(w, compute, self.s.threads, self.s.wave_size, self.s.coherent_views);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let dxil = {
             let _zone = cmac_tracy::zone!("shader: write DXIL");
             // 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 (GPL-3.0-or-later).
@@ -10122,6 +10210,18 @@ impl<'a> Lower<'a> {
             let mine = self.boolean(when, c)?;
             let i1t = self.s.t.i1;
             self.s.flags |= flags::WAVE_OPS;
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin vote-fold
+            // 2026-12-23 (`CMAC_VOTE_FOLD`, an AMD host only): a condition `alike` proves the same
+            // in every lane of the wave here is the vote's answer itself, for any non-empty set of
+            // running lanes (`emit/new_work/vote_fold.rs`). The flag above stays as it was.
+            if let Some(a) = &self.vote_alike
+                && super::vote_fold::condition_alike(&self.x.st.bools.support(when), |v| a.holds(v, b))
+            {
+                return Ok(mine);
+            }
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             let (name, code) = if any { ("waveAnyTrue", 113) } else { ("waveAllTrue", 114) };
             return Ok(self.s.op(c, name, Attr::NoUnwind, i1t, code, &[mine]));
         }
@@ -13340,6 +13440,15 @@ impl<'a> Lower<'a> {
                             }
                         };
                         let x = self.s.m.extract(c, row, (byte >> 2) & 3);
+                        // cmac-key:sibling-begin
+                        // cmac-key:new-work-begin const-learn
+                        // (2026-12-23, the learning plan's C1: which value is which dword, for a
+                        // learned-constant scope; nothing outside one, `const_spec::note`.)
+                        let per_lane = matches!(src, Source::Loaded { load, .. } if self.x.res.waterfall.loads.contains(load));
+                        let place = self.table_place(src);
+                        super::bitcode::const_spec::note(&mut self.s.m, x, place, byte, per_lane);
+                        // cmac-key:new-work-end
+                        // cmac-key:sibling-end
                         self.write(inst, Reg::S(code + k as u8), x, None);
                     }
                 }
@@ -14204,6 +14313,26 @@ impl<'a> Lower<'a> {
             // other paths that do not widen (`CMAC_AMD_SPLIT_JOINS`).
             && !amd_split_joins_enabled()
             && whole.is_some();
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-23, the learning plan's B1: a tuned program's own split-joins choice in place
+        // of the host's: the test above without its host term; `emit::tune::split_joins`.)
+        let widenable = match super::tune::current().and_then(|k| k.split_joins) {
+            Some(choice) => {
+                let shape = matches!(self.x.native.io, StageIo::Cs(cs) if cs.threads.iter().product::<u32>() <= wave)
+                    && !(self.x.native.wave64 && host_uses_wave32())
+                    && !LANE_PAIRS.get()
+                    && !LOCAL_WAVES.get()
+                    && whole.is_some();
+                // (a form made with every join per lane, `with_split_joins`, is per lane for
+                // stock and knob alike: the knob changes nothing there; review waves 0-2 [b1])
+                let forced = SPLIT_JOINS.get();
+                super::tune::split_joins(choice, shape && !forced, widenable && !forced)
+            }
+            None => widenable,
+        };
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if !widenable || SPLIT_JOINS.get() {
             return Ok(true);
         }
@@ -21645,6 +21774,148 @@ mod int_image_load_tests {
         assert!(first_lane_read_is_a_wave_op(UNIFORM_FIRST, true, 0));
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin vote-fold
+    /// 2026-12-23 (`CMAC_VOTE_FOLD`): a wave32 compute program that compares `0 < src`
+    /// (`v_cmp_lt_f32 vcc, 0, src`), branches the whole wave on it (`s_cbranch_vccz`) over a
+    /// move of the image load into the stored value, lowered with the fold's switch `switch`.
+    /// Its DXIL, and whether a wave vote is left in it.
+    fn vote_branch(switch: super::super::vote_fold::Switch, src: u16) -> (Vec<u8>, bool) {
+        const fn v_cmp_lt_f32_vcc(src0: u16, vsrc1: u8) -> u32 {
+            0x7C00_0000 | 0x01 << 17 | (vsrc1 as u32) << 9 | (src0 as u32 & 0x1FF)
+        }
+        const S_CBRANCH_VCCZ_OVER_ONE: u32 = 0xBF80_0000 | 0x06 << 16 | 1;
+        assert!(src >= 256, "a VGPR source");
+        // as `lower_image_cs_with`, with the branch on VCC taken by the whole wave
+        // (`structure_wide`, as the lowering's retry makes it) and a group of 32 threads
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&s_load_dwordx8(16, 6));
+        for i in 0..4u8 {
+            words.push(vop1(0x001, i + 1, i as u16));
+        }
+        words.extend_from_slice(&image_load_2d(5, 1, 16, 1));
+        words.extend_from_slice(&[v_cmp_lt_f32_vcc(128, (src - 256) as u8), S_CBRANCH_VCCZ_OVER_ONE, vop1(0x001, 0, 256 + 5)]);
+        words.extend_from_slice(&buffer_store_dword(0, 8, 0));
+        words.push(S_ENDPGM);
+        let table = |user_data, slot| RootParam {
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            sgprs: 1,
+            base_register: 0,
+            user_data,
+            slot,
+        };
+        let used = |kind, dwords, user_data, slot| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            lower_bound: 0,
+            stride: 0,
+            dwords,
+            user_data,
+            slot,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
+                table(4, 1),
+                table(6, 2),
+            ],
+            used: vec![used(ResourceType::Uav, 4, 4, 1), used(ResourceType::Srv, 8, 6, 2)],
+            io: StageIo::Cs(ComputeIo { rsrc2: 7 << 1, threads: [32, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let per_lane = structure::structure(&p).expect("structure");
+        let wide: std::collections::HashSet<usize> =
+            (0..p.blocks.len()).filter(|&b| per_lane.wave_any.get(b).copied().flatten().is_some()).collect();
+        assert_eq!(wide.len(), 1, "one branch on a lane mask");
+        let st = structure::structure_wide(&p, &wide).expect("structure_wide");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let was = super::TEST_HOST_WAVE32.replace(Some(true));
+        let lowered = super::super::vote_fold::with_switch(switch, || {
+            crate::emit::with_shader_opt(0, || {
+                super::lower(&super::Parts {
+                    native: &native,
+                    p: &p,
+                    st: &st,
+                    io: &stage_io,
+                    res: &res,
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    prims: Vec::new(),
+                    mesh_stride: 0,
+                })
+            })
+        });
+        super::TEST_HOST_WAVE32.set(was);
+        let lowered = lowered.expect("lower");
+        let vote = dxil_names(&lowered.dxil).iter().any(|n| n.contains("waveAllTrue") || n.contains("waveAnyTrue"));
+        (lowered.dxil, vote)
+    }
+
+    /// The fold takes a wave vote out only where `alike` proves its condition the same in every
+    /// lane (a root constant moved into a VGPR, `v1`), never for the lane's own thread index
+    /// (`v0`), and nowhere with the switch off or naming another program; with the switch off,
+    /// or where it does not fold, the DXIL is byte for byte the one without the fold.
+    #[test]
+    fn the_vote_fold_takes_only_votes_on_conditions_alike_in_every_lane() {
+        use super::super::vote_fold::Switch;
+        const V: u16 = 256;
+        let (stock_alike, vote) = vote_branch(Switch::Off, V + 1);
+        assert!(vote, "the vote is there without the fold");
+        let (folded, vote) = vote_branch(Switch::All, V + 1);
+        assert!(!vote, "an alike condition: no vote");
+        assert_ne!(folded, stock_alike);
+        // (the hash a test translates under is 0: a list without it folds nothing)
+        let (listed_other, vote) = vote_branch(Switch::Programs(vec![0x39f0_e9ae_b156_a61c]), V + 1);
+        assert!(vote && listed_other == stock_alike, "another program's list");
+        let (stock_lane, vote) = vote_branch(Switch::Off, V);
+        assert!(vote);
+        let (kept, vote) = vote_branch(Switch::All, V);
+        assert!(vote, "the lane's own thread index: the vote stays");
+        assert_eq!(kept, stock_lane, "nothing else changes where nothing folds");
+    }
+
+    /// Why the fold is exact: for a condition `c` the same in every running lane, and any
+    /// non-empty set of running lanes of a 32- or 64-lane wave, the vote all-true and the vote
+    /// any-true are `c` itself (each active set and each `c`, the empty set aside).
+    #[test]
+    fn a_vote_on_a_condition_alike_in_every_lane_is_the_condition() {
+        let all = |active: u64, bits: u64| active & !bits == 0;
+        let any = |active: u64, bits: u64| active & bits != 0;
+        for width in [32u32, 64] {
+            let full = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+            // every single lane, every prefix, every suffix, and a spread of other sets
+            let mut sets: Vec<u64> = (0..width).map(|l| 1u64 << l).collect();
+            sets.extend((1..=width).map(|n| if n == 64 { u64::MAX } else { (1u64 << n) - 1 }));
+            sets.extend((0..width).map(|l| full & !((1u64 << l) - 1)));
+            let mut x = 0x9E37_79B9_7F4A_7C15u64;
+            for _ in 0..4096 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                sets.push(x & full);
+            }
+            for active in sets.into_iter().filter(|&a| a != 0) {
+                for c in [false, true] {
+                    // every running lane holds `c`; the lanes not running hold anything
+                    for idle in [0, u64::MAX, x] {
+                        let bits = (if c { active } else { 0 }) | (idle & !active);
+                        assert_eq!(all(active, bits), c, "all-true, {active:#x}");
+                        assert_eq!(any(active, bits), c, "any-true, {active:#x}");
+                    }
+                }
+            }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The program's user data and DXIL, lowered with user-data rows adding the host's zero
     /// (`wanted`) or not.
     fn lower_with_user_zero(wanted: bool) -> (Vec<super::UserData>, Vec<u8>) {

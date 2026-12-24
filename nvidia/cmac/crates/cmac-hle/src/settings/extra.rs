@@ -119,6 +119,21 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "lock_shard", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LOCK_SHARD") },
     Start { key: "rt_nvapi_native", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RT_NVAPI_NATIVE") },
     Start { key: "inline_compute_v2", store: Store::Menu, values: ON_OFF, first: Some("CMAC_INLINE_COMPUTE_V2") },
+    // The learning library and the self-tuning shaders (2026-12-23, the learning plan's §0b and A5;
+    // `cmac_gpu::new_work` decides each part). On first: what shows while a part is held off on
+    // this card (`groups::NOT_YET_ON_AMD`, `NOT_YET_ON_NVIDIA`) or the launcher's "Adaptive
+    // Engine" is off is its off value, by `groups::held_back`. The launcher's twins:
+    // `launcher::cmac::test_build` `ROWS`.
+    Start { key: "library", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LIBRARY") },
+    Start { key: "library_prefetch", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LIBRARY_PREFETCH") },
+    Start {
+        key: "shader_tuning",
+        store: Store::Menu,
+        values: &[("1", "menu.choice.on"), ("saved", "look.start.shader_tuning.saved"), ("0", "menu.choice.off")],
+        first: Some("CMAC_TUNE"),
+    },
+    Start { key: "const_learn", store: Store::Menu, values: ON_OFF, first: Some("CMAC_CONST_LEARN") },
+    Start { key: "lds_auto_trim", store: Store::Menu, values: ON_OFF, first: Some("CMAC_LDS_AUTO_TRIM") },
     // The PS5 controller's part of LARP More Better v0.8.1 (its section "controls").
     Start {
         key: "ds_ps5_feel",
@@ -589,26 +604,44 @@ pub(super) fn waiting(s: &State, i: usize) -> bool {
         None => Ok(unset),
         Some(k) => o.values.iter().position(|v| v.0 == k).ok_or(k),
     };
-    at(menu::value(s, o.key), resting(o)) != at(started.get(o.key).cloned(), resting(o))
+    at(menu::value(s, o.key), resting(o, |k| menu::value(s, k)))
+        != at(started.get(o.key).cloned(), resting(o, |k| started.get(k).cloned()))
 }
 
-/// The value a row has while its own line is not in the menu's file: [`unkept`],
-/// or its group's off value while that group's switch says off
-/// ([`super::groups`], 2026-12-22).
-fn resting(o: &Start) -> usize {
-    resting_while(o, super::groups::Group::is_off)
+/// The value a row has while its own line is not in the menu's file, by what
+/// that file has (`kept`): [`unkept`], or its group's off value while that
+/// group's switch says off ([`super::groups`], 2026-12-22; the groups are no rows
+/// since 2.2.2).
+fn resting(o: &Start, kept: impl Fn(&str) -> Option<String>) -> usize {
+    resting_by(o, &kept, &super::groups::Group::is_off)
 }
 
+/// [`resting`] with what says a group is off (`is_off`) given: for the tests.
+#[cfg(test)]
 fn resting_while(o: &Start, is_off: impl Fn(super::groups::Group) -> bool) -> usize {
+    resting_by(o, &|_| None, &is_off)
+}
+
+fn resting_by(o: &Start, kept: &dyn Fn(&str) -> Option<String>, is_off: &dyn Fn(super::groups::Group) -> bool) -> usize {
+    // (The loading ahead follows the library, as `cmac_gpu::new_work` decides it: with no line
+    // of its own it shows the library's value, kept or resting. Review waves 0-2.)
+    if o.key == "library_prefetch"
+        && let Some(i) = start("library")
+    {
+        let lib = &STARTS[i];
+        let given = if fixed(i) { lib.first.and_then(first_raw).and_then(|w| match_first_value(lib, &w)) } else { kept(lib.key).and_then(|k| lib.values.iter().position(|v| v.0 == k)) };
+        let n = given.unwrap_or_else(|| resting_by(lib, kept, is_off));
+        return o.values.iter().position(|v| v.0 == lib.values[n].0).unwrap_or_else(|| unkept(o));
+    }
     let off = super::groups::of_row(o.key).and_then(|(group, value)| is_off(group).then_some(value));
     // (Or what an AMD card has not on yet, 2026-12-23.)
     let off = off.or_else(|| super::groups::held_back(o.first));
     off.and_then(|value| o.values.iter().position(|v| v.0 == value)).unwrap_or_else(|| unkept(o))
 }
 
-/// What a row goes back to: [`resting`].
-pub(super) fn rest_of(i: usize) -> usize {
-    resting(&STARTS[i])
+/// What a row goes back to: [`resting`] by the menu's file as it is now.
+pub(super) fn rest_of(s: &State, i: usize) -> usize {
+    resting(&STARTS[i], |k| menu::value(s, k))
 }
 
 /// The value a start row had when this run started, by its name as the row
@@ -617,7 +650,7 @@ pub(super) fn started_name(s: &State, i: usize) -> String {
     let o = &STARTS[i];
     let started = menu::started(s);
     match started.and_then(|v| v.get(o.key)) {
-        None => name(o.values[resting(o)].1).to_owned(),
+        None => name(o.values[resting(o, |k| started.and_then(|v| v.get(k).cloned()))].1).to_owned(),
         Some(k) => o.values.iter().find(|v| v.0 == *k).map_or_else(|| k.clone(), |v| name(v.1).to_owned()),
     }
 }
@@ -662,7 +695,7 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
         Store::Menu if o.key == "panel_shown" => cmac_gpu::overlay::perf::size() as usize,
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
-            .unwrap_or_else(|| rest_of(i)),
+            .unwrap_or_else(|| rest_of(s, i)),
     };
     Selection { index, custom: None }
 }
@@ -955,7 +988,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     // (2026-12-22: the translator's usual one by its name, not by no entry: the launcher follows
     // a choice it finds, and would hand its own back for one that is gone.)
     // (And a value the row would have anyway is no line, so that a group row still speaks for it.)
-    let said = to != rest_of(i) || o.key == "shader_translator";
+    let said = to != rest_of(s, i) || o.key == "shader_translator";
     menu::set_value(s, o.key, (said && !value.is_empty()).then_some(value));
     if o.key.starts_with("panel_") {
         // At once: the panels read it at their next painting.
@@ -1149,6 +1182,8 @@ pub(super) fn restart(s: &mut State) -> bool {
     match cmd.spawn() {
         Ok(_) => {
             println!("settings       menu: restarting");
+            // A normal end: the tuning's end marker says so (review waves 0-2, extra.rs:1192).
+            cmac_gpu::tune::end_clean();
             crate::playtime::checkpoint();
             crate::modules::gameinput::shutdown();
             std::process::exit(0);
@@ -1165,6 +1200,7 @@ pub(super) fn restart(s: &mut State) -> bool {
 pub(super) fn exit(s: &mut State) {
     menu::flush(s);
     println!("settings       menu: the game is ended");
+    cmac_gpu::tune::end_clean();
     crate::playtime::checkpoint();
     crate::modules::gameinput::shutdown();
     std::process::exit(0);
@@ -1413,6 +1449,51 @@ mod tests {
         }
     }
 
+    /// Review waves 0-2 (test_build.rs:268): the loading ahead with no line of its own shows the
+    /// library's value, as the engine runs it; each learning part rests at its group's off value
+    /// while its group is off (`groups::ROWS`).
+    #[test]
+    fn the_loading_ahead_rests_at_the_librarys_value() {
+        let o = &STARTS[start("library_prefetch").expect("library_prefetch")];
+        let lib = start("library").expect("library");
+        if fixed(lib) {
+            return; // set where the tests run
+        }
+        for word in ["1", "0"] {
+            assert_eq!(o.values[resting(o, |k| (k == "library").then(|| word.to_owned()))].0, word);
+        }
+        assert_eq!(o.values[resting(o, |_| None)].0, STARTS[lib].values[resting(&STARTS[lib], |_| None)].0);
+        for key in ["library", "shader_tuning", "const_learn", "lds_auto_trim"] {
+            assert!(super::super::groups::of_row(key).is_some_and(|(_, v)| v == "0"), "{key} follows its group");
+        }
+    }
+
+    /// The learning parts' rows (2026-12-23): each part's switch is a row's first, with its words,
+    /// and the tuning's `saved` (`session` is the launcher's alone, never a row).
+    #[test]
+    fn the_learning_rows_are_the_parts_switches() {
+        use cmac_gpu::new_work::Part;
+        for (key, part) in [
+            ("library", Part::Library),
+            ("library_prefetch", Part::LibraryPrefetch),
+            ("shader_tuning", Part::Tune),
+            ("const_learn", Part::ConstLearn),
+            ("lds_auto_trim", Part::LdsTrim),
+        ] {
+            let o = &STARTS[start(key).unwrap_or_else(|| panic!("{key} start"))];
+            assert_eq!((o.store, o.first), (Store::Menu, Some(part.switch())), "{key}");
+            assert_eq!(o.values[0].0, "1", "{key}: on first, held by `groups::held_back`");
+            for part in ["label", "about"] {
+                let key = format!("look.start.{key}.{part}");
+                assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
+            }
+        }
+        let tune = &STARTS[start("shader_tuning").expect("shader_tuning")];
+        assert_eq!(match_first_value(tune, " SAVED "), Some(1));
+        assert_eq!(match_first_value(tune, "session"), None);
+        assert_ne!(cmac_core::i18n::text("look.start.shader_tuning.saved"), "look.start.shader_tuning.saved");
+    }
+
     #[test]
     fn env_and_cli_values_map_to_start_option_choices() {
         let by_key = |k: &str| &STARTS[start(k).unwrap_or_else(|| panic!("missing start {k}"))];
@@ -1596,8 +1677,10 @@ mod tests {
     fn a_row_rests_at_its_groups_off_value_while_the_group_is_off() {
         for &(key, group, value) in super::super::groups::ROWS {
             let o = &STARTS[start(key).expect("a row")];
-            assert_eq!(resting_while(o, |_| false), default_of(o), "{key}");
-            assert_eq!(resting_while(o, |g| g != group), default_of(o), "{key}");
+            // (A part held on this card rests at the same off value with its group on.)
+            let on = if super::super::groups::held_back(o.first).is_some() { o.values.iter().position(|v| v.0 == value).expect("its off value") } else { default_of(o) };
+            assert_eq!(resting_while(o, |_| false), on, "{key}");
+            assert_eq!(resting_while(o, |g| g != group), on, "{key}");
             assert_eq!(o.values[resting_while(o, |g| g == group)].0, value, "{key}");
         }
         let gain = &STARTS[start("haptics_gain").expect("haptics_gain")];

@@ -49,17 +49,24 @@ const WARM_S: u32 = 30;
 const CLOSE_AFTER: Duration = Duration::from_secs(6);
 
 /// What a variant may change, in the order of [`Variant`]'s places.
-pub(super) const FIELDS: [&str; 6] = [
+pub(super) const FIELDS: [&str; 7] = [
     "launcher.output.label",
     "launcher.row.upscaler",
     "setting.upscaler_mode.label",
     "launcher.framegen.label",
     "setting.texture_detail.label",
     "launcher.bench.profile",
+    "launcher.bench.field.learning",
 ];
 const OUTPUT: usize = 0;
 const FRAME_GENERATION: usize = 3;
 const PROFILE: usize = 5;
+/// The learning library and the self-tuning shaders off or on (2026-12-23, the learning plan's
+/// A5 and §0b: a tester's off run and on run). On uses the saved tuning (`saved`): the on run
+/// measures the choices made, never tunes during it.
+const LEARNING: usize = 6;
+const LEARNING_OFF: &str = "CMAC_ADAPTIVE=0;CMAC_LIBRARY=0;CMAC_TUNE=0;CMAC_CONST_LEARN=0;CMAC_LDS_AUTO_TRIM=0";
+const LEARNING_ON: &str = "CMAC_ADAPTIVE=1;CMAC_NVIDIA_NEW_WORK=1;CMAC_LIBRARY=1;CMAC_TUNE=saved;CMAC_CONST_LEARN=1;CMAC_LDS_AUTO_TRIM=1";
 
 /// A variant's changes: 0 as set, else a place in [`choices`] and one.
 pub(super) type Variant = [u8; FIELDS.len()];
@@ -85,7 +92,9 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
         // (Intel's own frame generation would stand in its place.)
         FRAME_GENERATION => of("CMAC_XESS_FG=0;CMAC_FRAME_GENERATION", &[(t("launcher.value.off"), "off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")]),
         4 => of("CMAC_TEXTURE_DETAIL", &[(t("launcher.value.full"), "full"), ("-1", "1 level down"), ("-2", "2 levels down")]),
-        _ => vec![("Series X", String::new()), ("Series S", String::new())],
+        PROFILE => vec![("Series X", String::new()), ("Series S", String::new())],
+        LEARNING => vec![(t("launcher.value.off"), LEARNING_OFF.to_owned()), (t("launcher.value.on"), LEARNING_ON.to_owned())],
+        _ => Vec::new(),
     }
 }
 
@@ -154,7 +163,7 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
             },
             FRAME_GENERATION if c.framegen && c.fsr != 0 => format!("{}x", c.framegen_times.clamp(2, 4)),
             FRAME_GENERATION => t("launcher.value.off").to_owned(),
-            4 => t("launcher.bench.as_set").to_owned(),
+            4 | LEARNING => t("launcher.bench.as_set").to_owned(),
             _ => (if c.series_s { "Series S" } else { "Series X" }).to_owned(),
         }
     };
@@ -286,6 +295,10 @@ impl Entry {
     }
 
     pub(super) fn how_text(&self) -> String {
+        // ("Tune my PC"'s run, 2026-12-23: kept, never compared with a measuring one.)
+        if let Some(track) = self.how.strip_prefix(TUNE_PREFIX) {
+            return tf("launcher.bench.tune_run", &[&tool::track_name(track)]);
+        }
         match self.how.strip_prefix("here ") {
             Some(seconds) => tf("launcher.bench.here_for", &[&seconds]),
             None => tool::track_name(&self.how),
@@ -545,6 +558,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
             when: words(&super::local_stamp(std::time::SystemTime::now())),
             how: match plan.how {
                 How::Here => format!("here {}", plan.seconds),
+                How::Track(at) if tuning(c) => format!("{TUNE_PREFIX}{}", tool::TRACKS[at.min(tool::TRACKS.len() - 1)]),
                 How::Track(at) => tool::TRACKS[at.min(tool::TRACKS.len() - 1)].to_owned(),
             },
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -580,6 +594,15 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A "Tune my PC" series' `how` before its track (2026-12-23): the tuner swaps shaders during
+/// it, so its figures are honest but stand apart ([`Entry::like`] never matches a measuring run).
+const TUNE_PREFIX: &str = "tune ";
+
+/// Whether the choices `c` start the engine's tuning session (`CMAC_TUNE=session`, "Tune my PC").
+fn tuning(c: &Choices) -> bool {
+    c.extra.split([';', '\n']).filter_map(|p| p.split_once('=')).any(|(k, v)| k.trim().eq_ignore_ascii_case("CMAC_TUNE") && v.trim().eq_ignore_ascii_case("session"))
 }
 
 /// `2026-12-22_22-05-10` as it is read: `2026-12-22 22:05`.
@@ -714,7 +737,7 @@ pub(super) fn sample() -> Vec<Entry> {
         version: "2.1.3".into(),
         card: "NVIDIA GeForce RTX 5070 Ti".into(),
         picture: "2560x1440 \u{b7} DLSS \u{b7} DLSS 2x".into(),
-        settings: settings(&c, &[0, n as u8, 0, 0, 0, 0]).into_iter().map(|(a, b)| (a.to_owned(), b)).collect(),
+        settings: settings(&c, &[0, n as u8, 0, 0, 0, 0, 0]).into_iter().map(|(a, b)| (a.to_owned(), b)).collect(),
         runs: (0..4).map(|run| Figures { run, fps: fps + f64::from(run), low: kept(fps * 0.7), p95: kept(1200.0 / fps), p99: kept(1500.0 / fps), shown }).collect(),
         ..Entry::default()
     };
@@ -754,7 +777,7 @@ mod tests {
         let c = Choices { extra: "CMAC_REFLEX=on; CMAC_RESOLUTION=1280x720".into(), ..Choices::default() };
         let same = applied(&c, &Variant::default(), false);
         assert_eq!((same.extra, same.series_s), (with_switches(&c.extra, "CMAC_VARIED_WEATHER=off"), c.series_s));
-        let changed = applied(&c, &[2, 0, 3, 1, 0, 2], true);
+        let changed = applied(&c, &[2, 0, 3, 1, 0, 2, 0], true);
         for part in ["CMAC_REFLEX=on", "CMAC_RESOLUTION=2560x1440", "CMAC_UPSCALER_SCALE=quality", "CMAC_FRAME_GENERATION=off", "CMAC_XESS_FG=0", "CMAC_FRAME_RATE=uncapped"] {
             assert_eq!(changed.extra.matches(part).count(), 1, "{part} in {}", changed.extra);
         }
@@ -764,10 +787,35 @@ mod tests {
     #[test]
     fn a_flight_counts_no_generated_frames() {
         let c = Choices { framegen: true, ..Choices::default() };
-        let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0], how)[FRAME_GENERATION].1.clone();
+        let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0, 0], how)[FRAME_GENERATION].1.clone();
         assert_eq!((how(How::Here).as_str(), how(How::Track(0)).as_str()), ("3x", t("launcher.value.off")));
-        let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0], true).extra, NO_GENERATION);
+        let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0, 0], true).extra, NO_GENERATION);
         assert!(extra.contains("CMAC_FRAME_GENERATION=off") && !extra.contains("3x"), "{extra}");
+    }
+
+    /// 2026-12-23, the learning plan's A5: the Learning field's off and on runs, the profile still
+    /// field 5, and a "Tune my PC" run kept apart from measuring ones.
+    #[test]
+    fn the_learning_field_and_a_tuning_run() {
+        assert_eq!((FIELDS[PROFILE], FIELDS[LEARNING]), ("launcher.bench.profile", "launcher.bench.field.learning"));
+        let c = Choices::default();
+        let mut on = Variant::default();
+        on[LEARNING] = 2;
+        let extra = applied(&c, &on, false).extra;
+        for part in ["CMAC_ADAPTIVE=1", "CMAC_NVIDIA_NEW_WORK=1", "CMAC_LIBRARY=1", "CMAC_TUNE=saved", "CMAC_CONST_LEARN=1", "CMAC_LDS_AUTO_TRIM=1"] {
+            assert_eq!(extra.matches(part).count(), 1, "{part} in {extra}");
+        }
+        on[LEARNING] = 1;
+        let off = applied(&c, &on, false);
+        assert!(off.extra.contains("CMAC_ADAPTIVE=0") && off.extra.contains("CMAC_TUNE=0") && !off.series_s, "{}", off.extra);
+        assert_eq!(settings(&c, &on)[LEARNING].1, t("launcher.value.off"));
+        assert_eq!(settings(&c, &Variant::default())[PROFILE].1, "Series X");
+        let tune = Choices { extra: with_switches("", "CMAC_TUNE=session"), ..Choices::default() };
+        assert!(tuning(&tune) && !tuning(&c));
+        let measured = Entry { how: tool::TRACKS[0].to_owned(), ..Entry::default() };
+        let tuned = Entry { how: format!("{TUNE_PREFIX}{}", tool::TRACKS[0]), ..Entry::default() };
+        assert!(!tuned.like(&measured) && tuned.like(&tuned.clone()));
+        assert!(tuned.how_text().contains(&tool::track_name(tool::TRACKS[0])));
     }
 
     #[test]
