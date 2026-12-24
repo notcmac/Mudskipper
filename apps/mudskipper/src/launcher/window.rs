@@ -3891,9 +3891,11 @@ fn not_saved_box(e: &anyhow::Error) -> ask::Popup {
 }
 
 /// `c` for a start of the game that is beginning (`super::start`): with
-/// Play settings' Play without mods for it, where asked (2026-12-18).
+/// Play settings' Play without mods for it, where asked (2026-12-18), and the
+/// preset in use named (2026-12-24, `Choices::preset`).
 pub(super) fn for_this_start(c: Choices) -> Choices {
-    play_menu::for_this_start(c)
+    let preset = profiles::preset_for_start(&c);
+    Choices { preset, ..play_menu::for_this_start(c) }
 }
 
 /// The Play settings menu put away (Escape, a click outside it, a choice);
@@ -4551,7 +4553,13 @@ pub(super) fn run() -> Result<()> {
     // Whether this is the first time ever, asked before the settings are read
     // (`kept` may write them; 2026-12-22, `setup`).
     setup::begin();
-    let first = kept();
+    let mut first = kept();
+    // A new player starts in a preset, Medium (2026-12-24: the Series X, the
+    // launcher's console before the presets), not in Custom; the first setup's
+    // own choice still comes after.
+    if setup::new_pc() {
+        profiles::start_new(&mut first);
+    }
     let ready = if first.exe.is_empty() { t("launcher.status.choose") } else { t("launcher.status.ready") };
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
         choices: first.clone(),
@@ -5796,7 +5804,7 @@ mod tests {
             kit::scroll_to(settings::ROWS, 0);
             // 2026-12-24. Each preset: what it is, no graphics setting but the screen's, and no
             // Advanced; Custom: its own menu, with Advanced; then Advanced, every tab as below.
-            let graphics = [What::Fsr, What::FsrVersion, What::Sharpen, What::FramegenLevel, What::RayTracing, What::Draw, What::MediumGraphics, What::Console, What::Cap];
+            let graphics = [What::Fsr, What::FsrVersion, What::Sharpen, What::FramegenLevel, What::RayTracing, What::Draw, What::MediumGraphics, What::Console];
             let row_of = |tables: &Tables, w: What| tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Step(at, _) | Own::Toggle(at) | Own::Pick(at, _)) if at == w));
             let advanced = Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Advanced)));
             settings::advanced_as(false);
@@ -5818,6 +5826,8 @@ mod tests {
                     }
                     // (Upscaling is no tab of a preset's: it opens on the screen's.)
                     assert!(row_of(&tables, What::Output), "{name}: the output resolution");
+                    // (And the frame cap, the player's, 2026-12-24.)
+                    assert!(row_of(&tables, What::Cap), "{name}: the frame cap");
                 }
                 // A search finds no graphics setting either.
                 settings::look_as("upscal", false, false, None);

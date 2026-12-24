@@ -18,7 +18,8 @@ pub(super) static MINIMISE: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum Action {
     /// A preset, Custom or a saved profile picked on the Settings page: leaving
-    /// Custom's own settings for a preset asks first ([`replace_box`]).
+    /// Custom's own settings (or a saved profile's not saved) for a preset or a
+    /// saved profile asks first ([`replace_box`]).
     Pick(usize),
     /// The same without asking (the first setup's own choice of a preset).
     Use(usize),
@@ -279,47 +280,108 @@ const POTATO_KEYS: [(&str, &str); 9] = [
     ("CMAC_HEAT_HAZE", "0"),
 ];
 
-/// Potato's levels of the game's own settings, each at its lowest: only levels
-/// a shipped preset already sets ([`PRO`], LARP More Better's, the lighter
-/// levels of before), so none is one nobody has run. The ten the game's own Low
-/// preset sets (sun and local shadows, mirrors, tessellation, textures,
-/// volumetrics, water, decals, water lighting and simulation; cmac's
-/// `PRESET_KEYS`) are left to it, which knows their smallest sizes.
-const POTATO_LEVELS: [(&str, &str); 32] = [
-    ("lighting_quality", "low"),
+/// Potato's levels of the game's own settings: every one of them off or at its lowest (the
+/// owner, 2026-12-24: "potato = everything is off or set to the lowest option"), but those of
+/// [`POTATO_LEFT`].
+const POTATO_LEVELS: [(&str, &str); 72] = [
+    ("ambient_lighting_quality", "low"),
     ("global_illumination_quality", "low"),
-    ("reflection_quality", "low"),
+    ("hair_quality", "low"),
+    ("lighting_quality", "low"),
     ("particle_quality", "low"),
-    ("particle_lighting_quality", "low"),
+    ("reflection_quality", "low"),
     ("subsurface_scatter_quality", "low"),
-    ("volumetrics_lighting_quality", "low"),
-    ("volumetrics_raymarch_resolution_unclamped", "off"),
-    ("timecycle_quality", "low"),
-    ("lens_flares_screen_res_div_exponent", "4"),
-    ("ssro_sample_count", "1"),
+    ("alpha_transmission", "low"),
+    ("bvh_quality", "low"),
+    ("damage_models_enabled", "off"),
     ("deepsurface_quality", "low"),
+    ("directional_screen_space_shadow_quality", "0"),
     ("fur_display_quality", "low"),
+    ("grass_lod", "0.25"),
     ("hair_gpu_memory_budget", "low"),
     ("hair_simulation_quality", "low"),
-    ("pom_quality", "low"),
+    ("object_detail_distance", "0.25"),
+    ("texture_distance_all", "0.25"),
+    ("texture_distance_high_mat", "0.0625"),
+    ("texture_distance_medium_mat", "0.125"),
+    ("texture_distance_low_mat", "0.25"),
+    ("texture_distance_buildings", "0.25"),
+    ("texture_distance_objects", "0.25"),
+    ("texture_distance_hd_models", "0.25"),
+    ("texture_distance_lone_hd", "0.25"),
+    ("texture_distance_distant", "0.5"),
+    ("texture_distance_far_1", "1"),
+    ("texture_distance_far_2", "2"),
+    ("texture_distance_far_3", "4"),
+    ("texture_distance_far_4", "8"),
     ("texture_streaming_quality", "low"),
+    ("particle_lighting_quality", "low"),
     ("people_texture_limit", "low"),
     ("people_props_texture_limit", "low"),
-    ("vehicle_texture_limit", "low"),
-    ("weapon_texture_limit", "low"),
+    ("pom_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("scattering_volume_quality", "low"),
     ("shadow_alpha_shadow_quality", "low"),
     ("shadow_alpha_tinted_shadows", "off"),
     ("shadow_grass_shadows", "low"),
     ("shadow_long_shadows", "off"),
     ("shadow_particle_shadows", "off"),
-    ("water_surface_wave_sim_quality", "low"),
+    ("shadow_soft_shadows", "low"),
+    ("ssro_sample_count", "1"),
+    ("terrain_quality", "low"),
+    ("terrain_shadow_quality", "low"),
+    ("tree_quality", "low"),
     ("tree_tessellation_enabled", "off"),
+    ("imposter_quality", "low"),
+    ("vehicle_texture_limit", "low"),
+    ("vehicle_hd_count", "0"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_quality", "low"),
+    ("water_refraction_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    ("water_tessellation_quality", "low"),
+    ("weapon_texture_limit", "low"),
+    ("world_height_shadow_quality", "0"),
     ("map_msaa", "off"),
-    ("rt_dynamic_shadows", "off"),
-    // (Their lowest is their last: the least detail on cars, the most small things left out.
-    // The decorations' and the textures' own shifts are left at the game's, untried by any preset.)
+    ("timecycle_quality", "low"),
+    // (Their lowest is their last: the least detail on cars, the most small things left out,
+    // the smallest lens flares, decorations and textures.)
     ("vehicle_lod_bias", "1"),
     ("small_cull_threshold", "4"),
+    ("lens_flares_screen_res_div_exponent", "4"),
+    ("decoration_texture_shift", "3"),
+    ("texture_level_bias", "1"),
+    // (Variable-rate shading on is the coarser picture: shaded in larger blocks.)
+    ("vrs_enabled", "on"),
+];
+
+/// The game's own settings Potato leaves alone. The ten the game's own Low preset sets (sun
+/// and local shadows, mirrors, tessellation, textures, volumetrics, water, decals, water
+/// lighting and simulation; cmac's `PRESET_KEYS`): that preset (`graphics` Low) knows their
+/// smallest sizes. And three that are no level of the picture: the asynchronous compute and
+/// transfer queues (off, the same work only waits longer) and the texture upgrades a frame (how
+/// fast the streamer catches up: at its least, textures stay blurry long after they are near).
+#[cfg(test)]
+const POTATO_LEFT: [&str; 13] = [
+    "directional_shadow_quality",
+    "local_shadow_quality",
+    "mirror_quality",
+    "tessellation",
+    "texture_quality",
+    "volumetrics_quality",
+    "water_quality",
+    "decal_quality",
+    "water_lighting_quality",
+    "water_simulation_quality",
+    "async_compute_enabled",
+    "transfer_queues_enabled",
+    "texture_upgrades_a_frame",
 ];
 
 /// The places of [`PROFILES`]' upscaler modes the presets use.
@@ -331,6 +393,29 @@ const ULTRA_PERFORMANCE: usize = 6;
 /// generation makes them: GDFG has 4x on every card; DLSS's makes what the card
 /// and its driver give (4x on an RTX 50, 2x on an RTX 40).
 pub(super) const POTATO_FRAMES: u8 = 4;
+
+/// The texture rows of Custom's menu kept as start rows (`cmac::test_build`): 16x anisotropic
+/// filtering and the texture sharpness, with an older launcher's sharpness. A preset takes
+/// them off with the rest ([`LAYERED`]): its view does not show them.
+const START_LAYERED: [&str; 3] = ["start.aniso16", "start.texture_sharpness", cmac::test_build::OLD_SHARPNESS];
+
+thread_local! {
+    /// The card a test's presets are made for: a small one or not ([`small_card`]).
+    #[cfg(test)]
+    static SMALL_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this PC's card has under 10.5 GB (10,752 MB, the launcher's line for a small card).
+fn small_card() -> bool {
+    #[cfg(test)]
+    {
+        SMALL_FOR_TEST.get()
+    }
+    #[cfg(not(test))]
+    {
+        crate::launcher::pc::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752)
+    }
+}
 
 /// The console's own picture on this card: what every preset starts from.
 fn console_base(c: &mut Choices) {
@@ -349,17 +434,21 @@ fn console_base(c: &mut Choices) {
     c.xess_fg = 0;
     c.framegen = false;
     c.framegen_times = 2;
-    c.target_fps.clear();
-    c.cap = super::super::choices::UNCAPPED.into();
+    // (The frame cap and the frame-generation target are the player's, as the screen's
+    // VSync is: no console runs uncapped, and the in-game menu's cap is followed.)
     c.reflex = 1;
     c.antilag = true;
-    // (Ray tracing at High: the console's own ray-traced shadows, `cmac::rt_settings`;
-    // an NVIDIA card keeps its sun's and local lights' at low, as always.)
-    c.ray_tracing = true;
-    c.rt_level = RT_LEVELS.len() - 1;
+    // Ray tracing at High, where the card has room for it: the sun's and local lights'
+    // ray-traced shadows at the console's own low on every card at Low, Medium and High
+    // (`cmac::console_rays`; on an NVIDIA card always). On a card under 10.5 GB off, as the
+    // launcher has it there by default (`Choices::read`) and the card's advice says
+    // (`recommend`): the textures fill such a card without rays.
+    let small = small_card();
+    c.ray_tracing = !small;
+    c.rt_level = if small { 0 } else { RT_LEVELS.len() - 1 };
     c.draw = 0;
     c.graphics = super::super::choices::CONSOLE_GRAPHICS;
-    for key in LAYERED {
+    for key in LAYERED.into_iter().chain(START_LAYERED) {
         set(c, key, "");
     }
     // (The frame pacing's sync interval is no picture: it stays as it is.)
@@ -412,28 +501,9 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
     }
 }
 
-/// The CMAC profile's levels of the game's own picture settings (`ini.*` of
-/// [`crate::launcher::choices::CMAC_EXTRA`], less the frame pacing's `sync_interval` and Ray
-/// Reconstruction, which no profile carries).
-fn levels() -> impl Iterator<Item = (&'static str, &'static str)> {
-    super::super::choices::CMAC_EXTRA
-        .split("; ")
-        .filter_map(|p| p.split_once('='))
-        .filter(|(k, _)| k.starts_with("ini.") && *k != "ini.sync_interval" && !more_better::is_ray_reconstructions(k))
-}
-
-/// A new profile (2026-12-21, the owner: "every new custom profile"): each of [`levels`]'
-/// settings at the CMAC profile's level where `c` has none chosen. Whether any was set.
-fn with_levels(c: &mut Choices) -> bool {
-    let mut any = false;
-    for (key, value) in levels() {
-        if extra(c, key).is_none() {
-            set(c, key, value);
-            any = true;
-        }
-    }
-    any
-}
+// (A new profile took the CMAC profile's levels where none was chosen, 2026-12-21, the owner:
+// "every new custom profile". Since 2026-12-24 Custom starts from the preset in use, so a new
+// profile keeps exactly the settings shown: those levels would have changed a console's.)
 
 fn options(key: &str) -> &'static [&'static str] {
     match key {
@@ -886,6 +956,14 @@ fn read_profile(path: &Path) -> Option<(String, Picture)> {
 pub(super) fn refresh() {
     let Ok(h) = home() else { return };
     MINIMISE.store(h.join("minimise-on-play").is_file(), Ordering::Release);
+    if !cfg!(test) {
+        move_old_profiles(&h);
+    }
+    // (A new player's Medium, kept as the one in use: [`start_new`].)
+    if NEW_PLAYER.swap(false, Ordering::AcqRel) && !h.join(BASE_FILE).exists() {
+        let _ = fs::create_dir_all(&h);
+        keep_base(&h, Some(IDS[MEDIUM]));
+    }
     let mut saved = vec![];
     for e in fs::read_dir(h.join("profiles"))
         .into_iter()
@@ -905,7 +983,8 @@ pub(super) fn refresh() {
     }
     saved.sort_by(|a, b| a.path.cmp(&b.path));
     // (A preset saved over by an earlier launcher, `profiles\presets\*.mudprofile`, is
-    // no longer read: the presets are the consoles' own since 2026-12-24.)
+    // no preset's since 2026-12-24, the presets being the consoles' own: it is a saved
+    // profile of its own now, [`move_old_profiles`].)
     let base = fs::read_to_string(h.join(BASE_FILE)).ok();
     LIST.with_borrow_mut(|l| {
         l.saved = saved;
@@ -971,11 +1050,58 @@ pub(super) fn look_word(c: &Choices) -> &'static str {
     (0..CUSTOM).find(|&n| is(n)).map_or("own", |n| IDS[n])
 }
 
-/// The preset in use, where one is (2026-12-24): the Settings page then shows no
-/// graphics settings, only what the preset is. `None` in Custom and with a
-/// saved profile, whose settings are the player's own.
+/// The preset in use, where one is as it is (2026-12-24): the Settings page then shows no
+/// graphics settings, only what the preset is. `None` in Custom, with a saved profile, whose
+/// settings are the player's own, and with a preset changed since (by the in-game menu, or the
+/// card's advice): its settings are then no longer its console's alone, and the page shows
+/// them as Custom does.
 pub(super) fn preset_in_use(c: &Choices) -> Option<usize> {
-    LIST.with_borrow(|l| Some(selected(l, c)).filter(|&n| n < CUSTOM))
+    LIST.with_borrow(|l| Some(in_use(l, c)).filter(|&(n, changed)| n < CUSTOM && !changed).map(|(n, _)| n))
+}
+
+/// The preset in use for a start of the game (`Choices::preset`): its name in files, changed
+/// since or not (it is still its console), else empty.
+pub(super) fn preset_for_start(c: &Choices) -> &'static str {
+    LIST.with_borrow(|l| IDS.get(selected(l, c)).copied().unwrap_or(""))
+}
+
+/// A new player's settings (2026-12-24, `setup::new_pc`): the preset Medium, the Series X,
+/// the launcher's console before the presets; kept as the one in use once the list is read
+/// ([`refresh`]). The first setup's own choice comes after.
+pub(super) fn start_new(c: &mut Choices) {
+    preset(c, MEDIUM);
+    NEW_PLAYER.store(true, Ordering::Release);
+}
+
+/// A new player's first start ([`start_new`]), until the list is first read.
+static NEW_PLAYER: AtomicBool = AtomicBool::new(false);
+
+/// The Custom settings an earlier launcher kept apart (`custom.mudprofile` in its folder) and
+/// the presets it let a player save over (`profiles\presets\*.mudprofile`; 2026-12-24): each
+/// moved into the profiles folder as a saved profile of its own, named after it with "(old)",
+/// so that none is out of reach. Each is moved only once it is copied; one that does not read
+/// stays where it is.
+fn move_old_profiles(home: &Path) {
+    let dir = home.join("profiles");
+    let old = std::iter::once((home.join("custom.mudprofile"), Some("Custom")))
+        .chain(fs::read_dir(dir.join("presets")).into_iter().flatten().flatten().map(|e| (e.path(), None)))
+        .filter(|(path, _)| path.extension().is_some_and(|x| x == "mudprofile") && path.is_file());
+    for (path, name) in old.collect::<Vec<_>>() {
+        let Some((was, picture)) = read_profile(&path) else { continue };
+        let taken: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| read_profile(&e.path()).map(|(n, _)| n)).collect();
+        let of = name.unwrap_or(was.as_str());
+        let free = (1..100)
+            .map(|n| {
+                let tail = if n == 1 { " (old)".to_owned() } else { format!(" (old {n})") };
+                let head: String = of.trim().chars().take(NAME_MOST - tail.chars().count()).collect();
+                format!("{}{tail}", head.trim_end())
+            })
+            .find(|free| !taken.iter().any(|other| other.to_lowercase() == free.to_lowercase()) && !CHOICES.iter().any(|&key| t(key).to_lowercase() == free.to_lowercase()));
+        let Some(free) = free else { continue };
+        if create(&dir, &free, &picture).is_ok() {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// What the preset `index` is, in a sentence.
@@ -1078,7 +1204,9 @@ pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
             button("launcher.profile.copy", Action::Duplicate, false);
         }
     }
-    if index >= CUSTOM {
+    // (A changed preset too, 2026-12-24: its changes can be kept as a profile of their own,
+    // the preset itself being never saved over.)
+    if index >= CUSTOM || changed {
         button("launcher.hub.create", Action::Create, index == CUSTOM);
     }
     if changed {
@@ -1259,9 +1387,9 @@ pub(super) fn delete_box(name: &str, then: &str) -> ask::Popup {
         .cancel(t("launcher.pop.delete.back"))
 }
 
-/// Custom's own settings left for the preset `name` (2026-12-24): the preset's
-/// replace them, and they are not kept. Enter and the controller start on
-/// Keep Custom.
+/// Custom's own settings, or a saved profile's not saved, left for the preset or
+/// saved profile `name` (2026-12-24): its settings replace them, and they are not
+/// kept. Enter and the controller start on Keep my settings.
 pub(super) fn replace_box(name: &str) -> ask::Popup {
     ask::Popup::danger(tf("launcher.pop.replace.title", &[&name]))
         .text(t("launcher.pop.replace.text"))
@@ -1311,6 +1439,15 @@ fn create(dir: &Path, name: &str, picture: &Picture) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether picking the profile `n` with the settings `c` asks first ([`replace_box`]): it
+/// would replace Custom's own settings, or a saved profile's changed and not saved, with
+/// other settings (a preset's or a saved profile's; 2026-12-24). Custom itself keeps them.
+fn asks_first(l: &List, c: &Choices, n: usize) -> bool {
+    let (index, changed) = in_use(l, c);
+    let own_settings = index == CUSTOM || index > CUSTOM && changed;
+    n != index && n != CUSTOM && own_settings && !is_at(l, c, n)
+}
+
 fn perform(window: HWND, a: Action) -> Result<()> {
     let mut c = chosen(window);
     let root = home()?;
@@ -1327,14 +1464,16 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         }
         Action::Pick(n) | Action::Use(n) => {
             // Custom's own settings, or a saved profile's changed and not saved, left for a
-            // preset: asked first, for they are not kept (2026-12-24).
-            let (index, changed, lost, name) = LIST.with_borrow(|l| {
-                let (index, changed) = in_use(l, &c);
-                (index, changed, n < CUSTOM && !is_at(l, &c, n), title(l, n))
-            });
-            let own_settings = index == CUSTOM || index > CUSTOM && changed;
-            if matches!(a, Action::Pick(_)) && n != index && own_settings && lost && !ask::yes(window, replace_box(&name)) {
+            // preset or a saved profile: asked first, for they are not kept (2026-12-24).
+            // (Custom alone keeps them as they are, [`put`].)
+            let (ask_first, name) = LIST.with_borrow(|l| (asks_first(l, &c, n), title(l, n)));
+            if matches!(a, Action::Pick(_)) && ask_first && !ask::yes(window, replace_box(&name)) {
                 return Ok(());
+            }
+            // (A preset picked: Custom's own menu again, not Advanced's every setting, the
+            // next time Custom is.)
+            if n < CUSTOM {
+                settings::advanced_off();
             }
             LIST.with_borrow_mut(|l| {
                 l.undo = Some(Undo { base: l.base.clone(), ..Undo::capture(&c) });
@@ -1371,11 +1510,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Create => {
             // (Its name checked like a renamed one's, 2026-12-22: [`ask_name`].)
             let Some(name) = ask_name(window, save_box(), "", None) else { return Ok(()) };
-            // (With the CMAC profile's levels where none is chosen, 2026-12-21: [`with_levels`].)
-            let before = c.clone();
-            if with_levels(&mut c) {
-                keep_for_undo(&before);
-            }
+            // (The settings shown, exactly: no level added since 2026-12-24.)
             let path = create(&profiles, &name, &Picture::capture(&c))?;
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
@@ -1418,10 +1553,18 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             }
             delete(&profiles, &path)?;
             // The settings stay as they are: no longer a saved profile's,
-            // they are a preset's where they match one, else Custom's.
+            // they are a preset's where they match one, else Custom's. That one is
+            // kept as the one in use (2026-12-24): with none kept, Custom's page
+            // would turn into a preset's in the middle of an edit, as soon as the
+            // settings came to match one.
             keep_base(&root, None);
             refresh();
-            let now = LIST.with_borrow(|l| title(l, selected(l, &c)));
+            let now = LIST.with_borrow_mut(|l| {
+                let now = selected(l, &c);
+                l.base = key_at(l, now);
+                keep_base(&root, l.base.as_deref());
+                title(l, now)
+            });
             ask::toast(window, Tone::Good, &tf("launcher.profile.deleted", &[&name, &now]));
             return Ok(());
         }
@@ -1666,7 +1809,7 @@ pub(super) fn act(window: HWND, a: Action) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::choices::{CONSOLE_GRAPHICS, GRAPHICS, LIGHTER, REFLEX};
+    use super::super::super::choices::{CONSOLE_GRAPHICS, GRAPHICS, REFLEX};
     use super::*;
     #[test]
     fn profiles_only_carry_graphics_fields() {
@@ -1693,7 +1836,7 @@ mod tests {
     /// preset is starts from these too.
     fn layered(maker: Maker) -> Choices {
         let mut c = Choices { maker, sharpen: 4, neural: 1, xess_sr: true, draw: 2, framegen: true, framegen_times: 3, cap: "16.667".into(), reflex: 0, antilag: false, series_s: true, ..Choices::default() };
-        c.extra = "SECRET=1; ini.sync_interval=1; ini.mirror_quality=low; ini.bvh_quality=ultra; CMAC_TEXTURE_DETAIL=1; CMAC_HEAT_HAZE=0; CMAC_RT_QUALITY=max; CMAC_DLSS_PRESET=K; CMAC_VSYNC=1".into();
+        c.extra = "SECRET=1; ini.sync_interval=1; ini.mirror_quality=low; ini.bvh_quality=ultra; CMAC_TEXTURE_DETAIL=1; CMAC_HEAT_HAZE=0; CMAC_RT_QUALITY=max; CMAC_DLSS_PRESET=K; CMAC_VSYNC=1; start.aniso16=16; start.texture_sharpness=off; CMAC_MIP_BIAS=-1".into();
         c
     }
 
@@ -1708,7 +1851,7 @@ mod tests {
             let rtx = maker == Maker::NvidiaRtx;
             for n in 0..CUSTOM {
                 // (VSync is the screen's, as the window mode is: a preset leaves it.)
-                let (mut c, mut plain) = (layered(maker), Choices { maker, extra: "CMAC_VSYNC=1; ini.sync_interval=1".into(), ..Choices::default() });
+                let (mut c, mut plain) = (layered(maker), Choices { maker, cap: "16.667".into(), extra: "CMAC_VSYNC=1; ini.sync_interval=1".into(), ..Choices::default() });
                 preset(&mut c, n);
                 preset(&mut plain, n);
                 // The same, whatever was there before; never the player's own beside it.
@@ -1719,8 +1862,12 @@ mod tests {
                 assert_eq!(extra(&c, "ini.sync_interval"), (n != ULTRA).then_some("1"), "{maker:?} {n}");
                 assert_eq!((c.dlss, c.fsr4, c.xess_sr, c.sharpen, c.neural), (rtx, maker == Maker::Amd, false, 0, 0), "{maker:?} {n}");
                 assert_eq!((selected(&list, &c), look_word(&c)), (n, IDS[n]), "{maker:?} {n}");
-                assert_eq!(c.cap, super::super::super::choices::UNCAPPED, "{maker:?} {n}");
-                for key in ["CMAC_HEAT_HAZE", "CMAC_RT_QUALITY", "CMAC_DLSS_PRESET"].into_iter().filter(|k| (n != POTATO || POTATO_KEYS.iter().all(|(p, _)| p != k)) && (n != ULTRA || *k != "CMAC_RT_QUALITY")) {
+                // (The frame cap is the player's: kept, and no part of what makes the preset.)
+                assert_eq!(c.cap, "16.667", "{maker:?} {n}");
+                for key in ["CMAC_HEAT_HAZE", "CMAC_RT_QUALITY", "CMAC_DLSS_PRESET", "start.aniso16", "start.texture_sharpness", "CMAC_MIP_BIAS"]
+                    .into_iter()
+                    .filter(|k| (n != POTATO || POTATO_KEYS.iter().all(|(p, _)| p != k)) && (n != ULTRA || *k != "CMAC_RT_QUALITY"))
+                {
                     assert_eq!(extra(&c, key), None, "{maker:?} {n}: {key} is no console's");
                 }
             }
@@ -1775,19 +1922,53 @@ mod tests {
             };
             assert_eq!(value, least, "{key}");
         }
-        // Each level of the game's at its lowest, and only levels a shipped preset sets.
-        let shipped = |key: &str| {
-            PRO.iter().any(|(k, _)| *k == key)
-                || LIGHTER.iter().any(|(k, _)| k.strip_prefix("ini.") == Some(key))
-                || mudskipper_menu::lmb_presets::ALL.iter().any(|p| p.levels.iter().any(|(k, _)| *k == key))
-        };
+        // Each level of the game's at its lowest: every one of them, but those the game's own
+        // Low preset sets and the three that are no level of the picture (2026-12-24).
         for (key, value) in POTATO_LEVELS {
             let f = cmac::experimental::field(key).unwrap_or_else(|| panic!("{key}: no field"));
-            let last = ["lens_flares_screen_res_div_exponent", "vehicle_lod_bias", "small_cull_threshold"].contains(&key);
-            let least = if last { f.values[f.values.len() - 1] } else { f.values[0] };
+            let last = ["lens_flares_screen_res_div_exponent", "vehicle_lod_bias", "small_cull_threshold", "decoration_texture_shift", "texture_level_bias"].contains(&key);
+            let least = match key {
+                // (Shaded in larger blocks: the coarser picture.)
+                "vrs_enabled" => "on",
+                _ if last => f.values[f.values.len() - 1],
+                _ => f.values[0],
+            };
             assert_eq!(value, least, "{key}");
-            assert!(shipped(key), "{key}: no shipped preset sets it");
+            assert!(!POTATO_LEFT.contains(&key), "{key}");
+            assert_eq!(POTATO_LEVELS.iter().filter(|(k, _)| *k == key).count(), 1, "{key} twice");
         }
+        for f in cmac::experimental::ALL {
+            assert!(POTATO_LEVELS.iter().any(|(k, _)| *k == f.key) || POTATO_LEFT.contains(&f.key), "{}: not at its lowest in Potato", f.key);
+        }
+        for key in POTATO_LEFT.iter().take(10) {
+            assert!(cmac::experimental::field(key).is_some(), "{key}");
+        }
+        // And on the engine's side: each level handed over as it is set.
+        let mut c = layered(Maker::Amd);
+        preset(&mut c, POTATO);
+        let chosen = cmac::experimental::chosen(&c.extra);
+        for (key, value) in POTATO_LEVELS {
+            assert!(chosen.iter().any(|(k, v)| *k == key && v == value), "{key}={value}");
+        }
+    }
+
+    /// 2026-12-24: on a card under 10.5 GB the consoles trace no rays, as the launcher has it
+    /// there by default and the card's advice says; on a larger one they trace them at High.
+    #[test]
+    fn a_small_card_gets_the_consoles_without_rays() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for small in [false, true] {
+                SMALL_FOR_TEST.set(small);
+                for n in [LOW, MEDIUM, HIGH] {
+                    let mut c = layered(maker);
+                    preset(&mut c, n);
+                    let rays = if small { (false, 0) } else { (true, RT_LEVELS.len() - 1) };
+                    assert_eq!((c.ray_tracing, c.rt_level), rays, "{maker:?} {n} small={small}");
+                    assert_eq!(look_word(&c), IDS[n], "{maker:?} {n} small={small}");
+                }
+            }
+        }
+        SMALL_FOR_TEST.set(false);
     }
 
     /// Custom starts from the settings in use, whichever preset gave them (the owner: "when
@@ -2463,5 +2644,99 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// 2026-12-24: leaving Custom's own settings, or a saved profile's not saved, for any other
+    /// settings asks first, a saved profile's as well as a preset's; Custom keeps them, and
+    /// nothing is asked where nothing would be lost.
+    #[test]
+    fn leaving_own_settings_for_a_saved_profile_asks_first() {
+        let mut mine = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut mine, HIGH);
+        mine.fsr = QUALITY;
+        let mut list = List { saved: vec![Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: Picture::capture(&mine) }], ..List::default() };
+        let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut c, LOW);
+        c.draw = 2;
+        // In Custom: a saved profile and a preset ask, Custom does not.
+        list.base = key_at(&list, CUSTOM);
+        assert!(asks_first(&list, &c, CUSTOM + 1), "Custom to a saved profile");
+        assert!(asks_first(&list, &c, MEDIUM), "Custom to a preset");
+        assert!(!asks_first(&list, &c, CUSTOM));
+        // A saved profile changed: the same; as it was saved, nothing is lost.
+        let other = Named { path: PathBuf::from("b.mudprofile"), name: "Other".into(), picture: Picture::capture(&c) };
+        list.saved.push(other);
+        list.base = key_at(&list, CUSTOM + 1);
+        let mut changed = mine.clone();
+        changed.draw = 1;
+        assert!(asks_first(&list, &changed, CUSTOM + 2), "a changed saved profile to another");
+        assert!(!asks_first(&list, &mine, CUSTOM + 2), "a saved profile as it was saved");
+        // A preset in use, changed or not: its settings are its console's, never asked about.
+        list.base = key_at(&list, LOW);
+        assert!(!asks_first(&list, &c, CUSTOM + 1));
+    }
+
+    /// 2026-12-24: a preset changed since it was picked (the in-game menu, the card's advice)
+    /// is no longer shown as the preset alone: the page shows its settings as Custom does. A
+    /// start still names it, for its console.
+    #[test]
+    fn a_changed_preset_shows_its_settings() {
+        let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut c, MEDIUM);
+        use_for_test(Some(MEDIUM), None);
+        assert_eq!((preset_in_use(&c), preset_for_start(&c)), (Some(MEDIUM), "medium"));
+        c.draw = 2;
+        assert_eq!((preset_in_use(&c), preset_for_start(&c)), (None, "medium"));
+        use_for_test(Some(CUSTOM), None);
+        assert_eq!(preset_for_start(&c), "");
+        use_for_test(None, Some((&c, "Mine")));
+        assert_eq!(preset_for_start(&c), "");
+        // The frame cap is the player's: a preset with another cap is still the preset.
+        let mut capped = Choices { maker: Maker::Amd, cap: "16.667".into(), ..Choices::default() };
+        preset(&mut capped, HIGH);
+        use_for_test(Some(HIGH), None);
+        assert_eq!(preset_in_use(&capped), Some(HIGH));
+        capped.cap = "33.333".into();
+        assert_eq!(preset_in_use(&capped), Some(HIGH));
+        use_for_test(None, None);
+    }
+
+    /// 2026-12-24: a new player's settings start in Medium, the Series X.
+    #[test]
+    fn a_new_player_starts_in_medium() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        start_new(&mut c);
+        NEW_PLAYER.store(false, Ordering::Release);
+        assert_eq!(look_word(&c), "medium");
+        assert!(!c.series_s);
+        let list = List::default();
+        assert_eq!(in_use(&list, &c), (MEDIUM, false));
+    }
+
+    /// 2026-12-24: an earlier launcher's Custom settings (`custom.mudprofile`) and its presets
+    /// saved over (`profiles\presets`) become saved profiles of their own, named with "(old)",
+    /// their settings as they were; a file that is no profile stays where it is.
+    #[test]
+    fn an_earlier_launchers_custom_and_presets_become_saved_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let (dir, presets) = (home.path().join("profiles"), home.path().join("profiles").join("presets"));
+        fs::create_dir_all(&presets).unwrap();
+        let mut custom = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut custom, LOW);
+        custom.draw = 2;
+        let mut balanced = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut balanced, HIGH);
+        fs::write(home.path().join("custom.mudprofile"), Picture::capture(&custom).encode("Custom")).unwrap();
+        fs::write(presets.join("balanced.mudprofile"), Picture::capture(&balanced).encode("Balanced")).unwrap();
+        fs::write(presets.join("broken.mudprofile"), "not a profile").unwrap();
+        move_old_profiles(home.path());
+        let mut found: Vec<(String, Picture)> = fs::read_dir(&dir).unwrap().flatten().filter_map(|e| read_profile(&e.path())).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(found, vec![("Balanced (old)".to_owned(), Picture::capture(&balanced)), ("Custom (old)".to_owned(), Picture::capture(&custom))]);
+        assert!(!home.path().join("custom.mudprofile").exists() && !presets.join("balanced.mudprofile").exists());
+        assert!(presets.join("broken.mudprofile").exists(), "no profile: left as it is");
+        // Once only: nothing left to move, nothing made twice.
+        move_old_profiles(home.path());
+        assert_eq!(fs::read_dir(&dir).unwrap().flatten().filter(|e| read_profile(&e.path()).is_some()).count(), 2);
     }
 }

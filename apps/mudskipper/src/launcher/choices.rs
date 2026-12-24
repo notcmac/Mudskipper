@@ -444,6 +444,13 @@ pub(super) struct Choices {
     /// kept. 2026-12-22.
     pub before_preset: String,
     pub before_beer: String,
+    /// The launcher's preset in use for this start (2026-12-24): its name in files (`potato`,
+    /// `low`, `medium`, `high`, `ultra`), empty in Custom and with a saved profile. Set for each
+    /// start of the game (`window::for_this_start`), never saved: Medium, High and Ultra name
+    /// the Series X on the command line, over the console the in-game menu (F1) chose, and Low,
+    /// Medium and High keep the consoles' own ray-traced shadows on every card
+    /// (`cmac::cmac_env`).
+    pub preset: &'static str,
 }
 
 
@@ -886,6 +893,7 @@ impl Default for Choices {
             extra: CMAC_EXTRA.into(),
             before_preset: String::new(),
             before_beer: String::new(),
+            preset: "",
         }
     }
 }
@@ -2044,6 +2052,7 @@ mod tests {
             // (2026-12-22).
             before_preset: "fsr:3|CMAC_RT_QUALITY:crisp".into(),
             before_beer: "fsr:2|ray_tracing:1".into(),
+            preset: "",
         };
         let menu = c.menu("cheats=1\nfsr_profile=quality\n");
         assert!(menu.contains("cheats=1\n"), "the menu's other settings stay: {menu}");
