@@ -65,7 +65,7 @@ pub(crate) struct More {
 }
 
 /// Whether `CMAC_SHADER_TRANSLATOR` names vodka 0.7.7's translator.
-fn asked() -> bool {
+pub(crate) fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| match std::env::var("CMAC_SHADER_TRANSLATOR").as_deref().map(str::trim) {
         Ok("vodka077") => true,

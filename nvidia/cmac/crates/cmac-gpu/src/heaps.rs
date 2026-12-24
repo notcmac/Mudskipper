@@ -206,7 +206,7 @@ fn small_card_heaps(device: &ID3D12Device) -> bool {
                 .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
                 .and_then(|adapter| adapter.GetDesc1())
         };
-        let on = desc.is_ok_and(|d| small_board(d.VendorId, d.DedicatedVideoMemory as u64));
+        let on = desc.is_ok_and(|d| small_board(d.VendorId, crate::hwinfo::dedicated(d.DedicatedVideoMemory as u64)));
         tracing::info!(active = on, "NVIDIA 32 MiB placed buffer heap trial");
         on
     })

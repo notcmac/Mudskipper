@@ -7,11 +7,12 @@
 //! 93d865d, 6b7af0d and 6ac9aaa, `crates/larp-gpu/src/host.rs`
 //! (`UploadPrelude`, `upload_route`, `prelude_takes`, `UploadMark`),
 //! 2026-12-22. Vodka has it off; here on by the owner's word of the same day:
-//! unset or `1`, the uploads of plain buffers short of [`EARLY_COPY_BYTES`];
-//! `all` for every upload a graphics list can make short of
+//! `1`, the uploads of plain buffers short of [`EARLY_COPY_BYTES`]; `all`, and
+//! unset since 2026-12-24, every upload a graphics list can make short of
 //! [`BULK_COPY_BYTES`], where the copy queue shares the graphics queue's
 //! hardware queue (an NVIDIA card under Windows; `CMAC_COPY_QUEUE_PARALLEL=0|1`
-//! says it for another), else as `1`; `0`: none.
+//! says it for another), else as `1`; `0`: none. (`all` flew the same way over
+//! the city at 57.1 frames a second instead of 56.3, RTX 5070 Ti, 1440p.)
 //!
 //! Why: with one hardware queue behind both, a copy list runs behind the
 //! graphics work already queued and the submission behind it waits for it.
@@ -58,8 +59,8 @@ pub(super) enum Mode {
 fn setting(value: Option<&str>) -> Mode {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("0" | "off" | "false" | "no") => Mode::Off,
-        Some("all") => Mode::All,
-        _ => Mode::Plain,
+        Some("1" | "on" | "true" | "yes" | "plain") => Mode::Plain,
+        _ => Mode::All,
     }
 }
 
@@ -436,14 +437,16 @@ mod tests {
     const UPLOADS: [CopyClass; 3] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken];
 
     #[test]
-    fn plain_uploads_unless_turned_off_and_all_only_on_one_hardware_queue() {
+    fn all_uploads_unless_asked_otherwise_and_only_on_one_hardware_queue() {
         for value in [" 0 ", "off", "FALSE", "no"] {
             assert_eq!(setting(Some(value)), Mode::Off, "{value}");
         }
-        for value in [None, Some(""), Some("1"), Some(" on "), Some("TRUE"), Some("yes")] {
-            assert_eq!(setting(value), Mode::Plain, "{value:?}");
+        for value in ["1", " on ", "TRUE", "yes", "plain"] {
+            assert_eq!(setting(Some(value)), Mode::Plain, "{value}");
         }
-        assert_eq!(setting(Some("All")), Mode::All);
+        for value in [None, Some(""), Some("All")] {
+            assert_eq!(setting(value), Mode::All, "{value:?}");
+        }
         assert!(!parallel(true, false, None), "an NVIDIA card under Windows");
         assert!(parallel(true, true, None) && parallel(false, false, None));
         assert!(!parallel(false, false, Some("0")) && parallel(true, false, Some("1")));

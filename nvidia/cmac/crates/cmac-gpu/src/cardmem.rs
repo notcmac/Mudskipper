@@ -169,7 +169,7 @@ fn target_for(budget: u64, headroom: u64) -> u64 {
 pub(crate) fn fresh_figures() -> Option<Figures> {
     let asked = ASKED.load(Relaxed);
     crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: crate::hwinfo::budget(if asked == 0 { system } else { system.min(asked) }),
         system,
         used,
     })
@@ -220,7 +220,7 @@ fn look() -> (Option<Figures>, u64) {
         // to 5 GB here, so the guard and the caches went by 4.25 to 4.7 GB
         // and the textures were starved ("game looks like ps1", an RTX
         // 3060 Ti; `crate::smallcard`'s comment).
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: crate::hwinfo::budget(if asked == 0 { system } else { system.min(asked) }),
         system,
         used,
     });
@@ -997,7 +997,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          placed {} on 4 KiB, {} MB less than at 64 KiB{}{}",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.budget < f.system { " (--card-budget or CMAC_CARD_LIKE_MB)" } else { "" },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],

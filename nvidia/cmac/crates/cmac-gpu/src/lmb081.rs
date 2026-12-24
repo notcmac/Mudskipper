@@ -22,7 +22,7 @@
 //! pairs), takes vodka 0.7.7's translation, whatever that is good for elsewhere: said and
 //! counted ([`fell_back`]).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Once, OnceLock};
@@ -67,10 +67,152 @@ pub(crate) const PROMO_CBV_SPACE: u32 = theirs::PROMO_CBV_SPACE;
 pub(crate) const STATIC_VIEW_SPACE: u32 = theirs::STATIC_VIEW_SPACE;
 pub(crate) const FLAT_TABLE_SPACE: u32 = theirs::FLAT_TABLE_SPACE;
 
-/// Whether `CMAC_SHADER_TRANSLATOR` names LMB v0.8.1's translator.
+/// Whether `CMAC_SHADER_TRANSLATOR` names LMB v0.8.1's translator, or some programs are its
+/// own in a run by vodka 0.7.7's ([`only`]).
 pub(crate) fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| names_it(std::env::var("CMAC_SHADER_TRANSLATOR").ok().as_deref()))
+    *ASKED.get_or_init(|| named() || only().is_some())
+}
+
+/// Whether every program is this translator's: `CMAC_SHADER_TRANSLATOR` names it.
+fn named() -> bool {
+    static NAMED: OnceLock<bool> = OnceLock::new();
+    *NAMED.get_or_init(|| names_it(std::env::var("CMAC_SHADER_TRANSLATOR").ok().as_deref()))
+}
+
+/// The programs this translator is given in a run by vodka 0.7.7's ([`only`]).
+struct Only {
+    programs: HashSet<u64>,
+    /// The engine's own list ([`FASTER`]), for the cards it was measured on alone.
+    built_in: bool,
+    /// With the tunings of [`FASTER_TUNES`]: the engine's own list, and a file that says so
+    /// ([`WITH_TUNINGS`]).
+    tuned: bool,
+}
+
+/// The line a file of `CMAC_LMB_ONLY` asks for the measured tunings with (the launcher's `tune`).
+const WITH_TUNINGS: &str = "# with the measured tunings";
+
+/// 2026-12-24. The programs an RTX 50 card ran faster in this translator's code than in vodka
+/// 0.7.7's, each timed on the card itself in the same flight over the city (`CMAC_CARD_TIMES_FILE`),
+/// and faster by more than two flights of the same code differ. Those that gained from a tuning
+/// of their own have it in [`FASTER_TUNES`]. (Not this translator's register modes,
+/// `CMAC_LMB_BLACKWELL_REG_OPT`: the four that were flown over the same programs gained nothing
+/// together, and the card was reset in the flight of the fifth, `f32-ur-aggr`.)
+const FASTER: &[u64] = include!("lmb081/faster.rs");
+
+/// The tuning some of [`FASTER`] ran faster with, in the form of `CMAC_LMB_SHADER_TUNE_JSON`.
+const FASTER_TUNES: &str = include_str!("lmb081/faster-tunes.json");
+
+/// Whether this run's programs have the tunings of [`FASTER_TUNES`]: the engine's own list on a
+/// card it was measured for, or a file that asks for them. (The programs
+/// that are not on it stay in vodka 0.7.7's own optimization profiles: seven others were flown
+/// over all of them, and none gained more than two flights of the same code differ.)
+fn with_tunings() -> bool {
+    only().is_some_and(|only| only.tuned) && on()
+}
+
+/// 2026-12-24. The programs that are this translator's in a run by vodka 0.7.7's, by the first
+/// sixteen digits of the BLAKE3 of their container (as every log line names them): all others
+/// keep the translations and the pipelines they have. So a program is drawn by whichever
+/// translator's code the card runs faster, without the 80,000 pipelines of the title being made
+/// again. [`FASTER`] unless `CMAC_LMB_ONLY=<file>` names a list of its own (`auto` is as if it were
+/// not set); none with
+/// `CMAC_LMB_ONLY=0`, with a file that lists nothing, and where another translator is named.
+fn only() -> Option<&'static Only> {
+    static ONLY: OnceLock<Option<Only>> = OnceLock::new();
+    ONLY.get_or_init(|| {
+        let set = std::env::var_os("CMAC_LMB_ONLY").filter(|p| !p.is_empty() && p != "auto");
+        if set.as_deref().and_then(|v| v.to_str()).is_some_and(|v| matches!(v.trim(), "0" | "off")) {
+            return None;
+        }
+        if named() || !crate::vodka077::asked() {
+            if set.is_some() {
+                tracing::warn!("CMAC_LMB_ONLY: only beside CMAC_SHADER_TRANSLATOR=vodka077, not used");
+            }
+            return None;
+        }
+        let Some(path) = set else {
+            return (!FASTER.is_empty()).then(|| Only { programs: FASTER.iter().copied().collect(), built_in: true, tuned: true });
+        };
+        let (programs, tuned) = match std::fs::read_to_string(&path) {
+            Ok(text) => (programs_listed(&text), asks_for_tunings(&text)),
+            Err(e) => {
+                tracing::warn!(error = %e, "CMAC_LMB_ONLY: the list cannot be read, not used");
+                return None;
+            }
+        };
+        tracing::info!(programs = programs.len(), tuned, "CMAC_LMB_ONLY: these programs alone are LARP More Better v0.8.1's translator's");
+        (!programs.is_empty()).then_some(Only { programs, built_in: false, tuned })
+    })
+    .as_ref()
+}
+
+/// Which programs are this translator's, for the identity the prepared pipelines are kept under
+/// (`crate::pipeline::manifest`): another list is other pipelines, though no translation's own
+/// key moves for it ([`key`]). Nothing where every program is.
+pub(crate) fn list_digest() -> Option<[u8; 32]> {
+    let only = only()?;
+    let mut programs: Vec<u64> = only.programs.iter().copied().collect();
+    programs.sort_unstable();
+    let mut hash = blake3::Hasher::new();
+    for program in programs {
+        hash.update(&program.to_le_bytes());
+    }
+    if only.tuned {
+        hash.update(FASTER_TUNES.as_bytes());
+    }
+    Some(*hash.finalize().as_bytes())
+}
+
+/// Whether a list has the line [`WITH_TUNINGS`].
+fn asks_for_tunings(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == WITH_TUNINGS)
+}
+
+/// The programs a list names: the first word of each line, if it is sixteen hex digits.
+fn programs_listed(text: &str) -> HashSet<u64> {
+    text.lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|word| word.len() == 16)
+        .filter_map(|word| u64::from_str_radix(word, 16).ok())
+        .collect()
+}
+
+/// Whether the listed program of `container` (its `hash`) can be given to this translator: it
+/// [`stands_alone`]. Found out once a program.
+fn may_be_given(container: &[u8], hash: u64) -> bool {
+    static KNOWN: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    *known.entry(hash).or_insert_with(|| {
+        let alone = stands_alone(container, hash);
+        if !alone {
+            tracing::info!("CMAC_LMB_ONLY: {hash:016x} shares a layout with other programs, it stays with vodka 0.7.7's translator");
+        }
+        alone
+    })
+}
+
+/// Whether one program may be this translator's while the others are vodka 0.7.7's: the two read
+/// the same code of it. Each rewrites the code of some programs that share data with others, and
+/// not alike: the lighting tiles' word past pixel 4,096 (vodka v0.9.0 widens the column in place,
+/// LMB puts its ninth bit in bit 30), the lists of tiles two halves of a console wave allocate, the
+/// shadow atlas's bytes. One of those programs alone in the other's layout would be read wrong in
+/// every picture. A program that cannot be read is not given away either.
+fn stands_alone(container: &[u8], hash: u64) -> bool {
+    /// The two writers of the shadow atlas beside the seven LMB rewrites after the code is read.
+    const ATLAS_WRITERS: [u64; 2] = [0xeb9a_057a_81d1_8c42, 0xe6ac_855a_4cdd_b16d];
+    if theirs::shadow_atlas_layout_hashes().contains(&hash) || ATLAS_WRITERS.contains(&hash) || theirs::rr_raw(hash) {
+        return false;
+    }
+    let codes = || {
+        let parsed = lmb_shader::Container::parse(container).ok()?;
+        let part = parsed.part(lmb_shader::FourCC::DXIL)?.data;
+        let lmb: Vec<_> = lmb_shader::native_programs(part).ok()?.iter().map(|p| p.patched_code()).collect();
+        let vodka: Vec<_> = larp_shader::native_programs(part).ok()?.iter().map(|p| p.patched_code()).collect();
+        Some((lmb, vodka))
+    };
+    codes().is_some_and(|(lmb, vodka)| !lmb.is_empty() && lmb == vodka)
 }
 
 /// Whether a `CMAC_SHADER_TRANSLATOR` value names it.
@@ -83,6 +225,10 @@ fn names_it(value: Option<&str>) -> bool {
 pub fn on() -> bool {
     if !asked() {
         return false;
+    }
+    // (The engine's own list: silent on every other card, which keeps the one translator.)
+    if only().is_some_and(|only| only.built_in) {
+        return cmac_shader::emit::host_nvidia() && facts().blackwell;
     }
     if cmac_shader::emit::host_nvidia() {
         return true;
@@ -102,8 +248,16 @@ pub fn translates(container: &[u8]) -> bool {
     }
     let hash = blake3::hash(container).to_hex();
     let hash = &hash[..16];
+    // (Without a list every program goes on; with one, a listed one does.)
+    let number = u64::from_str_radix(hash, 16).unwrap_or_default();
+    if !named() && !only().is_some_and(|only| only.programs.contains(&number)) {
+        return false;
+    }
+    // (The folder is asked first: reading it settles the lighting tiles' word, which
+    // `stands_alone` has to know.)
     !["vertex", "pixel", "compute", "mesh"].iter().any(|stage| crate::shader_replace::has(hash, stage))
         && !crate::shader_cache::postfx_strips(container).any()
+        && (named() || may_be_given(container, number))
 }
 
 /// Says once which translator this run's shaders are made by. (vodka's and this one's say what
@@ -111,7 +265,7 @@ pub fn translates(container: &[u8]) -> bool {
 pub(crate) fn say() {
     static SAID: Once = Once::new();
     SAID.call_once(|| {
-        let translator = if on() {
+        let translator = if on() && named() {
             NAME
         } else if crate::vodka077::on() {
             "vodka077"
@@ -191,12 +345,21 @@ fn ready() {
             flag("CMAC_LMB_CS_S23_SINGLE_BANK"),
             flag("CMAC_LMB_CS_SINGLE_ROOT"),
         ));
+        let tuned = if with_tunings() {
+            theirs::set_measured_tunes(FASTER_TUNES).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the measured tunings cannot be read, not used");
+                0
+            })
+        } else {
+            0
+        };
         let state = |on: bool| passes().into_iter().filter(|p| p.1 == on).map(|p| p.0).collect::<Vec<_>>().join(" ");
         let set = switches_set();
         tracing::info!(
             sources = %hex(&lmb_shader::TRANSLATOR_DIGEST),
             blackwell = facts.blackwell,
             native_16bit = facts.native_16bit,
+            measured_tunings = tuned,
             passes_on = %state(true),
             passes_off = %state(false),
             fast_math = ?theirs::fast_fp_mode(),
@@ -780,6 +943,8 @@ fn translation(container: &[u8], quad: bool, unpromoted: bool) -> Result<HostSha
 /// The key part that is the program's own: the rules by hash of both translators that may make
 /// it, and whether a build with diagnostics makes another translation of it.
 fn rules(container: &[u8]) -> [u8; 32] {
+    // (The measured tunings are among the rules, and are given with the host.)
+    ready();
     let mut hash = blake3::Hasher::new();
     hash.update(&theirs::rules_for(container));
     hash.update(&crate::vodka077::rules_for(container));

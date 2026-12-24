@@ -15,6 +15,7 @@
 //!   its end.
 //! - `CMAC_TITLE_DENOISERS=reflections` or `=0`: see [`denoisers`].
 //! - `CMAC_GROUP_ROUND_GUARD`: ours, 2026-12-23, see [`rounds`].
+//! - `CMAC_NODE_LOCK_PAIR`: recompdev/tequila's, 2026-12-24, see [`node_lock`].
 //!
 //! (`CMAC_TITLE_WATCHDOG=0` is `run.rs`'s: the 30 s watchdog itself told to quit.)
 
@@ -65,10 +66,12 @@ pub fn install(hash: &str, base: usize, size_of_image: usize) {
     if rounds {
         rounds::install(hash, base);
     }
+    node_lock::install(hash, base);
     denoisers::install(hash, base, denoisers);
 }
 
 mod denoisers;
+mod node_lock;
 mod rounds;
 mod watchdog_table;
 
@@ -520,7 +523,8 @@ mod tests {
         own.push(watchdog_lock::place());
         own.extend(denoisers::places());
         own.extend(rounds::places());
-        assert_eq!(own.len(), 14);
+        own.extend(node_lock::places());
+        assert_eq!(own.len(), 17);
         // The ray tracing guards' code too, where it was: `cmac_hle::rtguards` keeps its places to
         // itself, so they are read from its source.
         let rt = code_places(include_str!("../../../crates/cmac-hle/src/rtguards.rs"));
