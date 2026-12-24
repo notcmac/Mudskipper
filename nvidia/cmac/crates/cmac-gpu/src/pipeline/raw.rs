@@ -15,7 +15,8 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use super::host::HostPipeline;
-use super::{Shader, Translated};
+use super::Shader;
+use super::abi::abi_difference;
 use crate::host::HostList;
 use crate::rrraw::state::{self, BootFrame, BootNote, CULL, PROGRAMS, Refusal, SiblingResult, Taint, Token};
 
@@ -248,129 +249,8 @@ fn sibling(stock: &Arc<Shader>, keep: u16) -> Result<HostPipeline, Refusal> {
     Ok(pipeline)
 }
 
-type AbiField = (&'static str, fn(&Translated, &Translated) -> bool);
-
-/// What the bindings of a stage follow from, of its translation's record and of what vodka 0.7.7's translator says
-/// beside it (`crate::vodka077::More`).
-const ABI_FIELDS: [AbiField; 13] = [
-    ("stage", |a, b| a.host.stage == b.host.stage),
-    ("user_data", |a, b| a.host.user_data == b.host.user_data),
-    ("static_samplers", |a, b| a.host.static_samplers == b.host.static_samplers),
-    ("samplers", |a, b| a.host.samplers == b.host.samplers),
-    ("root_cbvs", |a, b| a.host.root_cbvs == b.host.root_cbvs),
-    ("root_srvs", |a, b| a.host.root_srvs == b.host.root_srvs),
-    ("root_uavs", |a, b| a.host.root_uavs == b.host.root_uavs),
-    ("root_indexed_views", |a, b| a.host.root_indexed_views == b.host.root_indexed_views),
-    ("half_views", |a, b| a.host.half_views == b.host.half_views),
-    ("slot_views", |a, b| a.host.slot_views == b.host.slot_views),
-    ("promoted", |a, b| a.host.promoted == b.host.promoted),
-    ("vodka", |a, b| a.vodka == b.vodka),
-    ("threads", |a, b| a.threads == b.threads),
-];
-
-fn abi_difference(a: &Translated, b: &Translated) -> Option<&'static str> {
-    ABI_FIELDS.iter().find(|(_, same)| !same(a, b)).map(|(name, _)| *name)
-}
-
-#[cfg(test)]
-mod abi_tests {
-    use super::super::{Translated, native_half};
-    use super::abi_difference;
-    use cmac_shader::emit::{HostShader, Promoted, UserData};
-    use cmac_shader::{HwStage, RootType};
-
-    fn stock() -> HostShader {
-        HostShader {
-            stage: HwStage::Cs,
-            dxil: vec![7],
-            user_data: Vec::new(),
-            samplers: Vec::new(),
-            static_samplers: Vec::new(),
-            root_cbvs: Vec::new(),
-            root_srvs: Vec::new(),
-            root_uavs: Vec::new(),
-            root_indexed_views: Vec::new(),
-            half_views: Vec::new(),
-            half_accesses: 0,
-            lds_meetings: [0; 2],
-            constant_reads: Vec::new(),
-            slot_views: Vec::new(),
-            promoted: Promoted::default(),
-        }
-    }
-
-    fn of(host: HostShader) -> Translated {
-        native_half(host, Vec::new())
-    }
-
-    fn changed() -> Vec<(&'static str, Translated)> {
-        let with = |name: &'static str, change: fn(&mut Translated)| {
-            let mut shader = of(stock());
-            change(&mut shader);
-            (name, shader)
-        };
-        vec![
-            with("stage", |s| s.host.stage = HwStage::Ps),
-            with("user_data", |s| {
-                s.host.user_data.push(UserData { index: 0, slot: 1, root: RootType::Constants, dword: 2 });
-            }),
-            with("static_samplers", |s| s.host.static_samplers.push(sampler())),
-            with("samplers", |s| s.host.samplers.push([1, 2, 3, 4])),
-            with("root_cbvs", |s| s.host.root_cbvs.push(3)),
-            with("root_srvs", |s| s.host.root_srvs.push(3)),
-            with("root_uavs", |s| s.host.root_uavs.push(3)),
-            with("root_indexed_views", |s| {
-                s.host.root_indexed_views.push(cmac_shader::resource::RootIndexedView {
-                    table_slot: 1,
-                    constant_slot: 2,
-                    constant_dword: 3,
-                    byte_offset: 4,
-                    shift: 5,
-                });
-            }),
-            with("half_views", |s| s.host.half_views.push((1, 2))),
-            with("slot_views", |s| s.host.slot_views.push((1, 2))),
-            with("promoted", |s| s.host.promoted.cbvs.push((128, 1, 2))),
-            with("vodka", |s| s.vodka = Some(std::sync::Arc::new(crate::vodka077::More { bundle: 3, ..Default::default() }))),
-            with("threads", |s| s.threads = Some([8, 8, 1])),
-        ]
-    }
-
-    fn sampler() -> cmac_shader::emit::StaticSampler {
-        cmac_shader::emit::StaticSampler::from_words([0; 4])
-    }
-
-    #[test]
-    fn abi_difference_names_the_field_that_differs() {
-        let stock = of(stock());
-        let changed = changed();
-        assert_eq!(changed.len(), super::ABI_FIELDS.len(), "every compared field has a case");
-        for (name, shader) in &changed {
-            assert_eq!(abi_difference(&stock, shader), Some(*name));
-            assert_eq!(abi_difference(shader, &stock), Some(*name));
-        }
-    }
-
-    #[test]
-    fn abi_difference_ignores_what_no_binding_depends_on() {
-        let base = of(stock());
-        let mut other = stock();
-        other.dxil = vec![1, 2, 3];
-        other.lds_meetings = [4, 1];
-        other.half_accesses = 9;
-        other.constant_reads.push((1, 2, 3, 4));
-        assert_eq!(abi_difference(&base, &of(other)), None);
-    }
-
-    #[test]
-    fn abi_difference_reports_the_first_of_several_fields() {
-        let base = of(stock());
-        let mut other = stock();
-        other.slot_views.push((1, 2));
-        other.user_data.push(UserData { index: 0, slot: 1, root: RootType::Constants, dword: 2 });
-        assert_eq!(abi_difference(&base, &of(other)), Some("user_data"));
-    }
-}
+// (`abi_difference` and the fields it compares moved to `super::abi` on 2026-12-23, shared with the
+// self-tuning's siblings; its tests went with it.)
 
 #[cfg(test)]
 mod rr_raw_slot_tests {

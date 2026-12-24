@@ -84,6 +84,8 @@ fn registered() -> Vec<&'static str> {
     // folder's data and checked by `tests/sources.rs`.)
     all.extend([1, 5].map(|n| cmac_shader::sibling_sources()[n]));
     all.extend_from_slice(cmac_shader::amd_sources());
+    // (2026-12-23, plan §2.1: the learning-and-tuning work's own files, in its parts' digests only.)
+    all.extend_from_slice(cmac_shader::new_work_sources());
     all
 }
 

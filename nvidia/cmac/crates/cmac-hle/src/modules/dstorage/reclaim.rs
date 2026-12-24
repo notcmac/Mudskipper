@@ -20,18 +20,46 @@ const EVERY_MS: u64 = 1000;
 const LOW: u64 = 2 << 30;
 const ENOUGH: u64 = 3 << 30;
 
-/// The cache's limit for this request: `budget`, or 0 while memory is short.
-pub(super) fn limit(budget: usize) -> usize {
+/// The look the in-memory caches obey (one state, so one look empties both).
+static STATE: State = State::new();
+
+fn started() -> &'static Option<Instant> {
     static ON: OnceLock<Option<Instant>> = OnceLock::new();
-    static STATE: State = State::new();
-    let start = ON.get_or_init(|| {
+    ON.get_or_init(|| {
         let on = super::topology::unless_off(std::env::var("CMAC_DSTORAGE_ZLIB_RECLAIM").ok().as_deref());
         tracing::info!(on, "dstorage: decoded blocks given back while memory is short (CMAC_DSTORAGE_ZLIB_RECLAIM; vodka 0.9.0, on unless 0)");
         on.then(Instant::now)
-    });
-    let Some(start) = start else { return budget };
+    })
+}
+
+/// What a short look gives back: the decoded zlib blocks and the loading ahead's warm set
+/// (A4, 2026-12-23; nothing more while it is off).
+fn release_all() {
+    release_decoded();
+    super::warm::release();
+}
+
+/// The cache's limit for this request: `budget`, or 0 while memory is short.
+pub(super) fn limit(budget: usize) -> usize {
+    let Some(start) = started() else { return budget };
     // (From 1 on: the first look is at once.)
-    STATE.limit(budget, start.elapsed().as_millis() as u64 + EVERY_MS, headroom, release_decoded)
+    STATE.limit(budget, start.elapsed().as_millis() as u64 + EVERY_MS, headroom, release_all)
+}
+
+/// Whether the PC is short of memory now, for the loading ahead (A4): the same look and
+/// thresholds as [`limit`] (at most once a second; its tick also makes the look happen while
+/// the workers are idle). With `CMAC_DSTORAGE_ZLIB_RECLAIM=0` the loading ahead still looks,
+/// through a state of its own that releases only its warm set.
+pub(super) fn short_now() -> bool {
+    static OWN: State = State::new();
+    static OWN_START: OnceLock<Instant> = OnceLock::new();
+    match started() {
+        Some(_) => limit(1) == 0,
+        None => {
+            let start = OWN_START.get_or_init(Instant::now);
+            OWN.limit(1, start.elapsed().as_millis() as u64 + EVERY_MS, headroom, super::warm::release) == 0
+        }
+    }
 }
 
 /// Bytes that may still be committed, and free RAM.

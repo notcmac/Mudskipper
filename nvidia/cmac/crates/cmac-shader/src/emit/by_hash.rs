@@ -922,6 +922,13 @@ fn rules_digest_with_scoped(
     any |= local_body::feed(h, &mut f);
     any |= program.is_some_and(|p| wide::feed(p.code.len(), || code_key(&p.code), &mut f));
     any |= full_res::feed(h, &mut f);
+    // cmac-key:new-work-begin tune
+    // (2026-12-23, the learning plan's B1: a tuned program's knob word and the tuning's code, in
+    // its own digest alone; nothing outside a tuned scope, `emit::tune::feed`.)
+    any |= super::tune::feed(h, &mut f);
+    // (§6c: a rewrite scope's chain and rule set, in its program's own digest alone.)
+    any |= super::bitcode::opt::rules::feed(h, &mut f);
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
@@ -1521,3 +1528,83 @@ mod tiled_shadow_tests {
         }
     }
 }
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+#[cfg(test)]
+mod tune_feed_tests {
+    //! 2026-12-23 (the learning plan's B1): a tuned program's knobs are in its own digest alone.
+    use super::*;
+    use crate::emit::tune::{AmdKnobs, DeclaredWave, SplitJoins, test_host, with_scope};
+
+    const X: u64 = 0x7e57_0000_0000_0001;
+    const Y: u64 = 0x7e57_0000_0000_0002;
+
+    fn digest(h: u64) -> [u8; 32] {
+        rules_digest(h, None, Rules::default(), false, None)
+    }
+
+    #[test]
+    fn a_knob_on_one_program_moves_its_digest_alone() {
+        let k = AmdKnobs { declared_wave: Some(DeclaredWave::W64), ..AmdKnobs::default() };
+        let other = AmdKnobs { split_joins: Some(SplitJoins::PerLane), ..AmdKnobs::default() };
+        let (x, y) = (digest(X), digest(Y));
+        assert_eq!(x, y, "two programs with no rules of their own");
+        test_host(true, true, || {
+            with_scope(X, k, || {
+                assert_ne!(digest(X), x, "the tuned program");
+                assert_eq!(digest(Y), y, "another program in the same scope");
+            });
+            let tuned = with_scope(X, k, || digest(X));
+            assert_ne!(tuned, with_scope(X, other, || digest(X)), "two vectors, two digests");
+            assert_eq!(with_scope(X, AmdKnobs::default(), || digest(X)), x, "an empty vector");
+            assert_eq!(digest(X), x, "out of the scope");
+        });
+        // Not an AMD card, or the part off: the stock digest in the scope too.
+        for (amd, on) in [(false, true), (true, false), (false, false)] {
+            test_host(amd, on, || with_scope(X, k, || assert_eq!(digest(X), x, "amd {amd} on {on}")));
+        }
+    }
+
+    /// Wave 5 (§5b): each pass set keys its own program alone, apart from every other set.
+    #[test]
+    fn a_pass_set_moves_its_programs_digest_alone() {
+        use crate::emit::tune::OptSet;
+        let (x, y) = (digest(X), digest(Y));
+        let of = |s: OptSet| AmdKnobs { opt_set: Some(s), ..AmdKnobs::default() };
+        test_host(true, true, || {
+            let mut seen = vec![x];
+            for s in OptSet::ALL {
+                with_scope(X, of(s), || {
+                    let d = digest(X);
+                    assert!(!seen.contains(&d), "{s:?}: a digest of its own");
+                    seen.push(d);
+                    assert_eq!(digest(Y), y, "{s:?}: another program");
+                });
+            }
+        });
+        for (amd, on) in [(false, true), (true, false)] {
+            test_host(amd, on, || with_scope(X, of(OptSet::Wide), || assert_eq!(digest(X), x, "amd {amd} on {on}")));
+        }
+    }
+
+    /// §6c: the rewrite hook is in `rules_digest`: a chain moves its own program's digest alone.
+    #[test]
+    fn a_rewrite_chain_moves_its_programs_digest_alone() {
+        use crate::emit::bitcode::opt::rules::{Chain, Rule, test_host as rules_host, with_chain};
+        let chain = Chain::new(&[Rule::AddChain]).unwrap();
+        let (x, y) = (digest(X), digest(Y));
+        rules_host(true, true, || {
+            with_chain(X, chain, || {
+                assert_ne!(digest(X), x, "the rewritten program");
+                assert_eq!(digest(Y), y, "another program");
+            });
+            assert_ne!(with_chain(X, chain, || digest(X)), with_chain(X, Chain::new(&[Rule::ShiftPair]).unwrap(), || digest(X)));
+            assert_eq!(with_chain(X, Chain::EMPTY, || digest(X)), x, "the empty chain");
+        });
+        for (amd, on) in [(false, true), (true, false)] {
+            rules_host(amd, on, || with_chain(X, chain, || assert_eq!(digest(X), x, "amd {amd} on {on}")));
+        }
+    }
+}
+// cmac-key:new-work-end
+// cmac-key:sibling-end

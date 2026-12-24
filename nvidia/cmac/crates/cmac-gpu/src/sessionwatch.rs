@@ -431,9 +431,109 @@ fn figures() -> Vec<Figure> {
     out
 }
 
+/// The scene as this watch tells breaks, for the self-tuning shaders
+/// (`crate::tune`, the learning plan's F4 "one scene clock", 2026-12-23): a
+/// number that goes up by one as each break begins (the world back after
+/// [`BREAK_SAMPLES`] samples under [`BREAK_DRAWS`]; a break resumed before
+/// the world settled is the same break, as the watch counts it), and the
+/// seconds of world since the last sample under [`BREAK_DRAWS`]. Fed by
+/// [`second`] before its switch is read, so it runs with the watch's lines
+/// off. The log's "scene break N" is this clock's scene N once settled.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct SceneClock {
+    scene: u32,
+    steady_s: f64,
+    in_world: bool,
+    world_seen: bool,
+    low: u32,
+    /// World samples since the open break began, while it has not settled.
+    open: Option<u32>,
+}
+
+impl SceneClock {
+    const START: SceneClock = SceneClock {
+        scene: 0,
+        steady_s: 0.0,
+        in_world: false,
+        world_seen: false,
+        low: 0,
+        open: None,
+    };
+
+    /// One second's sample: its length and its draws a frame.
+    pub(crate) fn feed(&mut self, secs: f64, draws: f64) {
+        if draws >= WORLD_DRAWS {
+            self.world_seen = true;
+            if self.low >= BREAK_SAMPLES && self.open.is_none() {
+                self.scene += 1;
+                self.open = Some(0);
+            }
+            self.low = 0;
+            if let Some(n) = self.open.as_mut() {
+                *n += 1;
+                if *n >= SETTLE {
+                    self.open = None;
+                }
+            }
+            self.steady_s += secs;
+            self.in_world = true;
+        } else {
+            self.in_world = false;
+            if draws < BREAK_DRAWS {
+                self.steady_s = 0.0;
+                if self.world_seen {
+                    self.low += 1;
+                    if let Some(n) = self.open.as_mut() {
+                        // The world did not settle after the break: the two are one.
+                        *n = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn scene(&self) -> u32 {
+        self.scene
+    }
+
+    pub(crate) fn steady_s(&self) -> f64 {
+        self.steady_s
+    }
+
+    pub(crate) fn in_world(&self) -> bool {
+        self.in_world
+    }
+}
+
+static CLOCK: Mutex<SceneClock> = Mutex::new(SceneClock::START);
+
+fn clock_feed(secs: f64, draws: f64) {
+    CLOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .feed(secs, draws);
+}
+
+/// The clock as it stands (see [`SceneClock`]).
+pub(crate) fn clock() -> SceneClock {
+    *CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The current scene's number in this run (0 before the first break).
+pub(crate) fn scene() -> u32 {
+    clock().scene()
+}
+
+/// Seconds of world since the last sample under [`BREAK_DRAWS`] (0 in a break).
+pub(crate) fn steady_s() -> f32 {
+    clock().steady_s() as f32
+}
+
 /// Once a second, from the frame line: the second's frame rate, wait for
 /// the card of a frame and draws a frame.
 pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
+    // The scene clock first, with the watch's lines on or off (2026-12-23).
+    clock_feed(secs, draws);
     if !enabled() {
         return;
     }
@@ -698,6 +798,52 @@ mod tests {
         };
         assert!(l.contains("scene break 1 (9 s"), "{l}");
         assert!(l.contains("the card's own in use +300 (now 6300)"), "{l}");
+    }
+
+    /// The scene clock's number is the watch's breaks, summed up and open,
+    /// over the same samples (the clock is fed before the watch's switch is
+    /// read; this is the pure clock under it, so it holds with the watch off).
+    #[test]
+    fn scene_clock_agrees_with_the_session_watch() {
+        let (mut w, mut reads) = (Watch::default(), 0);
+        let mut c = SceneClock::default();
+        assert_eq!(c, SceneClock::START);
+        let plan: [(u32, f64); 14] = [
+            (40, 13.0),
+            (30, 6000.0),
+            (8, 90.0),
+            (25, 7000.0),
+            (2, 90.0),
+            (12, 6000.0),
+            (5, 90.0),
+            (5, 6000.0),
+            (4, 90.0),
+            (20, 6000.0),
+            (3, 700.0),
+            (15, 6000.0),
+            (6, 90.0),
+            (3, 6000.0),
+        ];
+        for (n, draws) in plan {
+            for _ in 0..n {
+                run(&mut w, 1, s(30.0, 2.0, draws), (6000, 3000), &mut reads);
+                c.feed(1.0, draws);
+                assert_eq!(
+                    c.scene(),
+                    w.breaks + u32::from(w.open.is_some()),
+                    "{n} x {draws}"
+                );
+            }
+        }
+        assert_eq!(c.scene(), 3);
+        assert_eq!(c.steady_s(), 3.0);
+        assert!(c.in_world());
+        c.feed(1.0, 90.0);
+        assert_eq!((c.steady_s(), c.in_world()), (0.0, false));
+        // A second between the two lines neither counts nor breaks.
+        c.feed(1.0, 6000.0);
+        c.feed(1.0, 700.0);
+        assert_eq!((c.steady_s(), c.in_world()), (1.0, false));
     }
 
     #[test]

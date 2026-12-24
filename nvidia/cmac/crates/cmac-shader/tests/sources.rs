@@ -85,6 +85,23 @@ const SIBLINGS: &[&str] = &[
 // 2026-12-22. The AMD card's second try with 32-lane forms (`cmac_shader::amd_sources`): in a key only
 // while it is armed (`cmac_shader::emit::wave32_retry_key`).
 const AMD: &[&str] = &["emit/wave32_retry.rs"];
+// 2026-12-23 (plan §2.1). The learning-and-tuning work's own files (`cmac_shader::new_work_sources`): in
+// the parts' digests only (`cmac_shader::new_work_code`). Empty until the parts' lanes add
+// `emit/new_work/tune.rs`, `emit/new_work/const_spec.rs` and `emit/bitcode/opt/lds_trim.rs`.
+const NEW_WORK: &[&str] = &[
+    "emit/bitcode/opt/lds_trim.rs",
+    "emit/new_work/const_spec.rs",
+    "emit/new_work/tune.rs",
+    // (2026-12-23, plan §6c: the rewrite rules and the search's cost estimate.)
+    "emit/new_work/rules/mod.rs",
+    "emit/new_work/rules/addr.rs",
+    "emit/new_work/rules/int.rs",
+    "emit/new_work/rules/lab.rs",
+    "emit/new_work/rules/sel.rs",
+    "emit/new_work/search_cost.rs",
+    // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
+    "emit/new_work/vote_fold.rs",
+];
 
 #[test]
 fn sources_holds_every_source_but_the_data_entries_once() {
@@ -98,6 +115,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     let later = cmac_shader::later_sources();
     let siblings = cmac_shader::sibling_sources();
     let amd = cmac_shader::amd_sources();
+    let new_work = cmac_shader::new_work_sources();
     let mut code = 0;
     let mut missing = Vec::new();
     for path in &files {
@@ -113,13 +131,14 @@ fn sources_holds_every_source_but_the_data_entries_once() {
         let in_later = later.iter().any(|s| *s == text);
         let in_siblings = siblings.iter().any(|s| *s == text);
         let in_amd = amd.iter().any(|s| *s == text);
+        let in_new_work = new_work.iter().any(|s| *s == text);
         if text.starts_with(DATA_ENTRIES) {
             assert!(
                 name.starts_with("emit/by_hash/") || name == "emit/sites/table.rs",
                 "{name}: data entries outside `emit/by_hash/` and `emit/sites/table.rs`"
             );
             assert!(
-                !in_core && !in_scoped && !in_aux && !in_later && !in_siblings && !in_amd,
+                !in_core && !in_scoped && !in_aux && !in_later && !in_siblings && !in_amd && !in_new_work,
                 "{name}: data entries are not the translator's sources"
             );
         } else {
@@ -139,7 +158,8 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 + usize::from(in_aux)
                 + usize::from(in_later)
                 + usize::from(in_siblings)
-                + usize::from(in_amd);
+                + usize::from(in_amd)
+                + usize::from(in_new_work);
             assert!(
                 count <= 1,
                 "{name}: listed across multiple source buckets ({in_core}/{in_scoped}/{in_aux})"
@@ -151,6 +171,8 @@ fn sources_holds_every_source_but_the_data_entries_once() {
                 assert!(in_siblings, "{name}: expected in `sibling_sources`");
             } else if AMD.contains(&name.as_str()) {
                 assert!(in_amd, "{name}: expected in `amd_sources`");
+            } else if NEW_WORK.contains(&name.as_str()) {
+                assert!(in_new_work, "{name}: expected in `new_work_sources`");
             } else if LATER.contains(&name.as_str()) {
                 assert!(in_later, "{name}: expected in `later_sources`");
             } else if SCOPED.contains(&name.as_str()) {
@@ -168,7 +190,7 @@ fn sources_holds_every_source_but_the_data_entries_once() {
     );
     assert_eq!(
         code,
-        core.len() + scoped.len() + aux.len() + later.len() + siblings.len() + amd.len(),
+        core.len() + scoped.len() + aux.len() + later.len() + siblings.len() + amd.len() + new_work.len(),
         "`cmac_shader` source lists hold an entry twice"
     );
 }
@@ -221,6 +243,9 @@ fn core_reaches_scoped_only_at_known_sites() {
 
     let expected_refs: Vec<(String, String)> = vec![
         ("emit/lower.rs", "alike: Option<super::alike::Alike>,"),
+        // (2026-12-23) the wave-vote fold (`CMAC_VOTE_FOLD`, an AMD host only): its own `alike`;
+        // `emit::vote_fold::key` takes `alike.rs` into every key while the fold is armed.
+        ("emit/lower.rs", "vote_alike: Option<super::alike::Alike>,"),
         ("emit/lower.rs", "own_bits: super::own_bits::OwnBits,"),
         ("emit/lower.rs", "ray_queries: HashMap<u32, rayquery::OpenQuery>,"),
         ("emit/lower.rs", "return super::alike::find(p, st, &res.waterfall.reads)?.branches_around(p, st, needs);"),
@@ -234,6 +259,8 @@ fn core_reaches_scoped_only_at_known_sites() {
         // compute program with such a read (`by_hash::uniform_first_gate`), as
         // `tag12_for_compute_programs_with_a_first_lane_read` there checks.
         ("emit/lower.rs", "alike = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
+        // (2026-12-23) the wave-vote fold: `alike::find` for the programs it takes.
+        ("emit/lower.rs", "let found = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
         ("emit/lower.rs", "&& counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();"),
         ("emit/lower.rs", "self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;"),
         ("emit/lower.rs", "self.spanned(inst, live, |l| l.bvh(inst, b, i)).map_err(|why| unsupported(offset, why))?;"),

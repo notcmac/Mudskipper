@@ -1108,7 +1108,13 @@ pub fn landed(into: Destination, ok: bool) {
             let image = shifted_image(image);
             // (A streamed change may be detiled on the card, `CMAC_GPU_DETILE`:
             // vodka 682ed12, 2026-12-11.)
+            // (Its CPU rearranging timed where streaming is measured, the learning plan's
+            // Phase 0, AMD only: [`take_detile_ns`]. 2026-12-23.)
+            let t0 = crate::blackbox::storage::active().then(std::time::Instant::now);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu.image, image.as_ref(), DETILED_BYTES, kept_check(), cpu.gpu);
+            if let Some(t0) = t0 {
+                DETILE_NS.set(DETILE_NS.get() + t0.elapsed().as_nanos() as u64);
+            }
             // (Its texture made here, on the thread that read it and with no lock held, rather than by the
             // submission that copies into it: [`precreate`], 2026-12-22.)
             if (d.upload.is_some() || !d.gpu.is_empty()) && precreate() {
@@ -1708,6 +1714,9 @@ fn detile(
                 d.hashes.push(((level, slice), unsafe { piece_hash(data, &f, rows, row_bytes) }));
             }
             add(count, u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth));
+            if count == DETILED_BYTES {
+                add(CPU_DETILED_BYTES, u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth));
+            }
             let mut f = f;
             f.Offset += at;
             copies.push((sub, f));
@@ -3568,7 +3577,50 @@ const NOT_INDEXED: usize = 40;
 const CHECK_COMPARED: usize = 41;
 const CHECK_DIFFERENT: usize = 42;
 const CHECK_UNCOMPARED: usize = 43;
-const COUNTS: usize = 44;
+/// The streamed bytes rearranged on the CPU (a part of [`DETILED_BYTES`]).
+const CPU_DETILED_BYTES: usize = 44;
+const COUNTS: usize = 45;
+
+/// The release subset of the counts (the learning plan's Phase 0, 2026-12-23), monotonic, in
+/// every build but counted only where streaming is measured (`blackbox::storage::active`, AMD
+/// only): [`release_counts`] in this order.
+const RELEASE_OF: [usize; 8] =
+    [READS, READ_BYTES, DETILED_BYTES, NOT_DETILED, NO_UPLOAD, CARD_COPIES, CARD_BYTES, CPU_DETILED_BYTES];
+static RELEASE: [AtomicU64; RELEASE_OF.len()] = [const { AtomicU64::new(0) }; RELEASE_OF.len()];
+
+/// The place of count `i` in [`RELEASE`], if it is one.
+#[inline]
+const fn release_slot(i: usize) -> Option<usize> {
+    let mut k = 0;
+    while k < RELEASE_OF.len() {
+        if RELEASE_OF[k] == i {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
+/// The release subset since the start: mip reads (the title's `read_into` calls), their
+/// bytes, bytes made ready for the card (rearranged here or on the card), reads not
+/// rearranged, reads with no upload memory, card copies, their bytes, bytes rearranged on the
+/// CPU. All 0 where streaming is not measured.
+pub fn release_counts() -> [u64; 8] {
+    RELEASE.each_ref().map(|a| a.load(Relaxed))
+}
+
+thread_local! {
+    /// The CPU rearranging of the streamed reads this thread landed, ns, since the last
+    /// [`take_detile_ns`] (Phase 0, where streaming is measured).
+    static DETILE_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The ns this thread spent rearranging in [`landed`] since the last call, emptied: cmac-hle's
+/// storage worker moves them from the landing to the rearranging in its phase clock. A2
+/// reuses this timer.
+pub fn take_detile_ns() -> u64 {
+    DETILE_NS.replace(0)
+}
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -3578,6 +3630,11 @@ fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
     #[cfg(not(feature = "diagnostics"))]
     let _ = &FRAME;
+    if let Some(k) = release_slot(i)
+        && crate::blackbox::storage::active()
+    {
+        RELEASE[k].fetch_add(n, Relaxed);
+    }
     // In every build: the kept store's counts, for the session watch's
     // flicker line ([`watched`]). 2026-12-22.
     if let Some(count) = watched(i) {

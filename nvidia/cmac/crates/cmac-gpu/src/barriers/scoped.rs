@@ -75,6 +75,7 @@ fn copy_scope(phase: Wait, src: usize, dst: Option<usize>) -> Option<([Buffer; 2
 /// [`super::wait`] around a copy from `src` to `dst` on the card, or into a
 /// texture ([`copy_scope`]).
 pub(crate) fn wait_for_copy(list: &HostList, phase: Wait, src: &ID3D12Resource, dst: Option<&ID3D12Resource>) {
+    tally::site(if dst.is_some() { tally::Site::Buffers } else { tally::Site::IntoTexture });
     if on()
         && let Some((barriers, count)) = copy_scope(phase, src.as_raw() as usize, dst.map(|d| d.as_raw() as usize))
     {
@@ -96,6 +97,7 @@ pub(crate) fn wait_for_copy(list: &HostList, phase: Wait, src: &ID3D12Resource, 
 /// [`super::wait`] around a copy of a title texture into `dst`: the read goes
 /// by the title's own barriers of the texture, only the buffer needs one.
 pub(crate) fn wait_for_copy_dest(list: &HostList, phase: Wait, dst: &ID3D12Resource) {
+    tally::site(tally::Site::TextureToBuffer);
     if on() && matches!(phase, Wait::CopyBefore | Wait::CopyAfter) {
         record_buffers(list, phase, &[copy_buffer_barrier(phase, dst.as_raw() as usize, ACCESS_COPY_DEST)]);
     } else {
@@ -105,6 +107,7 @@ pub(crate) fn wait_for_copy_dest(list: &HostList, phase: Wait, dst: &ID3D12Resou
 
 fn record_buffers(list: &HostList, _phase: Wait, buffers: &[Buffer]) {
     list.noted_barrier();
+    tally::scoped();
     #[cfg(feature = "diagnostics")]
     {
         list.note_op(|| format!("wait (ours, {}): {} scoped buffer barriers", _phase.name(), buffers.len()));
@@ -145,6 +148,7 @@ fn copy_stages(layout: u32, compute: bool) -> Option<u32> {
 /// [`super::wait`] around a copy of a texture's subresource in `layout` (`None`:
 /// not known) into a readback item's block, memory of the layer's own.
 pub(crate) fn wait_for_block(list: &HostList, phase: Wait, layout: Option<u32>) {
+    tally::site(tally::Site::ToBlock);
     if !on() {
         wait(list, phase);
         return;
@@ -160,6 +164,7 @@ pub(crate) fn wait_for_block(list: &HostList, phase: Wait, layout: Option<u32>) 
         recorded(list, phase.site());
         crate::passes::by(phase.site());
     }
+    tally::recorded(&global);
     record(list.list.list7(), &[global], &[]);
 }
 

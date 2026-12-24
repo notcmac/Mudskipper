@@ -673,6 +673,7 @@ pub(crate) fn before(
         }
         if waited {
             // The copies' reads done before the execution may write the bytes.
+            crate::barriers::tally::site(crate::barriers::tally::Site::Other);
             crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
         }
         if textures {
