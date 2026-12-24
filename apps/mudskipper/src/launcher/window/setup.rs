@@ -514,7 +514,7 @@ fn choices_for(c: &Choices, card: &(String, Option<u64>), screen_h: Option<u32>,
     }
     let bytes = card.1.filter(|&b| b > 0);
     let screen_h = screen_h.or_else(|| super::super::choices::screen().map(|(_, h, _)| h));
-    let base = bytes.map_or("cmac", |b| recommend::profile_for(recommend::card(&card.0, b), screen_h));
+    let base = bytes.map_or("medium", |b| recommend::profile_for(recommend::card(&card.0, b), screen_h));
     // The one for the card stands for itself where the card's own settings
     // differ from the preset's; else the preset carries the word.
     let mut advised_preset = Some(base);
@@ -539,11 +539,11 @@ fn choices_for(c: &Choices, card: &(String, Option<u64>), screen_h: Option<u32>,
 /// What a preset is, in a sentence.
 fn preset_text(id: &str) -> String {
     let key = match id {
-        "cmac" => "launcher.setup.preset.cmac",
-        "max_fps" => "launcher.setup.preset.max_fps",
-        "performance" => "launcher.setup.preset.performance",
-        "balanced" => "launcher.setup.preset.balanced",
-        "quality" => "launcher.setup.preset.quality",
+        "potato" => "launcher.setup.preset.potato",
+        "low" => "launcher.setup.preset.low",
+        "medium" => "launcher.setup.preset.medium",
+        "high" => "launcher.setup.preset.high",
+        "ultra" => "launcher.setup.preset.ultra",
         _ => return String::new(),
     };
     t(key).to_owned()
@@ -636,9 +636,9 @@ pub(super) fn back(window: HWND) {
 fn start_from(window: HWND, from: Origin) {
     match from {
         Origin::Kept => {}
-        Origin::Preset(n) => profiles::act(window, profiles::Action::Pick(n)),
+        Origin::Preset(n) => profiles::act(window, profiles::Action::Use(n)),
         Origin::Card(n) => {
-            profiles::act(window, profiles::Action::Pick(n));
+            profiles::act(window, profiles::Action::Use(n));
             let mut c = chosen(window);
             let (name, bytes) = card();
             let advice = recommend::advice(&c, &name, bytes, None);

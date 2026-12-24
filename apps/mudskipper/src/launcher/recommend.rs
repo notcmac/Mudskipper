@@ -150,9 +150,10 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
     let at_1440 = |yes: bool| Set::Output(if yes && tall { 2 } else { 1 });
     let console = GRAPHICS.iter().position(|g| g.0 == "console").unwrap_or(2);
     let mut out = vec![Set::Graphics(console)];
-    // The upscaler of the preset the card starts from: Quality with the CMAC profile, Balanced
-    // with the others ([`profile_for`]).
-    let upscaler = Set::Upscaler(if profile_for(card, screen_h) == "cmac" { 1 } else { 2 });
+    // Quality on the fastest cards and on a 1080p screen, else Balanced (as the CMAC profile
+    // and Balanced gave until 2026-12-24).
+    let quality = card.gb >= 10 && !card.slow && (card.gb >= 23 && card.rtx != 30 || screen_h.is_some_and(|h| h < 1440));
+    let upscaler = Set::Upscaler(if quality { 1 } else { 2 });
     match card.gb {
         // Under the 8 GB the game needs: Series S at 1080p, textures down.
         ..=6 => out.extend([
@@ -226,22 +227,16 @@ impl Card {
     }
 }
 
-/// The preset a card starts from on a screen of `screen_h` lines, by its name in the profile
-/// bar's files (`window::profiles`). The recommended settings for the card go on top
-/// ([`apply`]), which know its generation and memory; this is the rest: the crowds, the traffic
-/// and the distances. (The first setup's since 2026-12-22, Home's graphics preset too
-/// since 2026-12-23. That day Balanced, the CMAC profile's picture drawn smaller, became the
-/// one for every card of 10 GB or more that is none of the slower ones, whoever made it: the
-/// CMAC profile stays for the few with power to spare, an RTX 4090 or 5090 and an RX 7900 XTX,
-/// and for a 1080p screen, where it draws fewer pixels than Balanced does at 1440p.)
-pub(super) fn profile_for(card: Card, screen_h: Option<u32>) -> &'static str {
+/// The preset for a card (2026-12-24, the consoles' presets): Potato for 4 GB or less, Low (the
+/// Series S) to 9 GB and on a slow card, High (the PS5 Pro) on 23 GB and more but an RTX 30's,
+/// else Medium (the Series X).
+pub(super) fn profile_for(card: Card, _screen_h: Option<u32>) -> &'static str {
     match card.gb {
-        ..=6 => "max_fps",
-        7..=9 => "performance",
-        _ if card.slow => "performance",
-        23.. if card.rtx != 30 => "cmac",
-        _ if screen_h.is_some_and(|h| h < 1440) => "cmac",
-        _ => "balanced",
+        ..=4 => "potato",
+        5..=9 => "low",
+        _ if card.slow => "low",
+        23.. if card.rtx != 30 => "high",
+        _ => "medium",
     }
 }
 
@@ -403,26 +398,26 @@ mod tests {
             let said = sets(name, gb).into_iter().find_map(|s| if let Set::RayReconstruction(on) = s { Some(on) } else { None });
             assert_eq!(said, wanted, "{name}");
         }
-        // Balanced on every card of 10 GB or more that is none of the slower ones, AMD's as
-        // NVIDIA's; DLSS or FSR Quality and the CMAC profile at 1080p and on the fastest.
+        // Medium (the Series X) on every card of 10 GB or more that is none of the slower ones,
+        // High (the PS5 Pro) on the fastest; DLSS or FSR Quality at 1080p and on the fastest.
         for (name, gb, lines, upscaler, preset) in [
-            ("RTX 4070 Ti", 12, 1440, 2, "balanced"),
-            ("RTX 5070", 12, 2160, 2, "balanced"),
-            ("RTX 4070 Ti", 12, 1080, 1, "cmac"),
-            ("RTX 3080", 10, 1440, 2, "balanced"),
-            ("RTX 5070 Ti", 16, 1440, 2, "balanced"),
-            ("RTX 5080", 16, 2160, 2, "balanced"),
-            ("RTX 3090", 24, 1440, 2, "balanced"),
-            ("RTX 4090", 24, 2160, 1, "cmac"),
-            ("RX 6700 XT", 12, 1440, 2, "balanced"),
-            ("RX 9070 XT", 16, 1440, 2, "balanced"),
-            ("RX 7800 XT", 16, 1080, 1, "cmac"),
-            ("RX 7900 XTX", 24, 1440, 1, "cmac"),
-            ("RX 9060 XT", 16, 1440, 2, "performance"),
-            ("RX 7600", 8, 1080, 3, "performance"),
-            ("RTX 4060 Ti", 16, 1440, 2, "performance"),
-            ("RTX 4060", 8, 1440, 3, "performance"),
-            ("RTX 2060", 6, 1080, 3, "max_fps"),
+            ("RTX 4070 Ti", 12, 1440, 2, "medium"),
+            ("RTX 5070", 12, 2160, 2, "medium"),
+            ("RTX 4070 Ti", 12, 1080, 1, "medium"),
+            ("RTX 3080", 10, 1440, 2, "medium"),
+            ("RTX 5070 Ti", 16, 1440, 2, "medium"),
+            ("RTX 5080", 16, 2160, 2, "medium"),
+            ("RTX 3090", 24, 1440, 2, "medium"),
+            ("RTX 4090", 24, 2160, 1, "high"),
+            ("RX 6700 XT", 12, 1440, 2, "medium"),
+            ("RX 9070 XT", 16, 1440, 2, "medium"),
+            ("RX 7800 XT", 16, 1080, 1, "medium"),
+            ("RX 7900 XTX", 24, 1440, 1, "high"),
+            ("RX 9060 XT", 16, 1440, 2, "low"),
+            ("RX 7600", 8, 1080, 3, "low"),
+            ("RTX 4060 Ti", 16, 1440, 2, "low"),
+            ("RTX 4060", 8, 1440, 3, "low"),
+            ("RTX 2060", 6, 1080, 3, "low"),
         ] {
             let card = card(name, gb * GB);
             assert!(table(card, Some(lines)).contains(&Set::Upscaler(upscaler)), "{name} at {lines}");
