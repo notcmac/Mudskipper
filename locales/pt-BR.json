@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Modo Xbox Series S",
     "launcher.preset.medium": "Médio",
     "launcher.preset.medium.about": "Modo Xbox Series X",
-    "launcher.preset.note.text": "Esta predefinição ajusta cada configuração gráfica para igualar o console dela. Escolha Personalizado para mudá-las; o Personalizado começa com as configurações desta predefinição.",
+    "launcher.preset.note.text": "Esta predefinição ajusta cada configuração gráfica como no seu console. O ray tracing, o upscaler e a geração de quadros podem ser alterados aqui e a predefinição continua; escolha Personalizado para alterar o resto. Personalizado começa com as configurações desta predefinição.",
     "launcher.preset.note.title": "{0}: {1}",
     "launcher.preset.potato": "Batata",
     "launcher.preset.potato.about": "Tudo desligado ou no mínimo, geração de quadros até 4x",

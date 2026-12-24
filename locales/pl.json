@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Tryb Xbox Series S",
     "launcher.preset.medium": "Średnie",
     "launcher.preset.medium.about": "Tryb Xbox Series X",
-    "launcher.preset.note.text": "Ten preset dopasowuje wszystkie ustawienia grafiki do swojej konsoli. Aby je zmienić, wybierz Niestandardowe; Niestandardowe zaczyna od ustawień tego presetu.",
+    "launcher.preset.note.text": "Ten preset ustawia każde ustawienie grafiki tak jak na jego konsoli. Ray tracing, skaler i generowanie klatek można zmienić tutaj, a preset zostaje; wybierz Niestandardowe, aby zmienić resztę. Niestandardowe zaczyna od ustawień tego presetu.",
     "launcher.preset.note.title": "{0}: {1}",
     "launcher.preset.potato": "Ziemniak",
     "launcher.preset.potato.about": "Wszystko wyłączone lub na minimum, generowanie klatek do 4x",
