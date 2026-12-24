@@ -7516,7 +7516,10 @@ impl<'a> Lower<'a> {
                 || self.halves.is_some()
                 || self.local
                 || LANE_PAIRS.get()
-                || self.s.flat_group();
+                || self.s.flat_group()
+                // (a whole-wave section is emitted as wave reductions and prefixes, whose float
+                // order may differ with the wave size)
+                || self.sections.values().any(|s| !s.is_empty());
             self.s.wave_size =
                 super::tune::declared_wave(w, compute, self.s.threads, self.s.wave_size, wave_bound, self.s.coherent_views);
         }

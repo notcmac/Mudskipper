@@ -1072,7 +1072,8 @@ fn program_of(container: &[u8]) -> Result<u64, ShaderError> {
 /// A program the stock lowering gave a wave size (`declared`) may take the other size only where
 /// that is exact by its argument (2026-12-24). The lowering declares a size for two reasons:
 /// code that depends on the console's wave (`wave_bound`: lanes read across, lane masks as
-/// numbers, a console wave in two host waves, lane pairs, a flat row), which is already emitted
+/// numbers, a console wave in two host waves, lane pairs, a flat row, a whole-wave section
+/// emitted as wave reductions or prefixes), which is already emitted
 /// for that size, so any other is refused ([`Refusal::WaveDependent`]); and a group of one
 /// console wave with group memory, which the console shares within its wave without barriers.
 /// The second stays exact at the other size while the whole group fits one wave of either size
