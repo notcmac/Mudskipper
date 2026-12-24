@@ -496,6 +496,8 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
             let _g = lock(&PUBLISH);
             if CLOSED.load(Acquire) {
                 LATE.fetch_add(1, Relaxed);
+                // (Made, not usable this run: neither made nor refused.)
+                super::late(program, v);
                 return;
             }
             let sib = &e.sibs[usize::from(slot) - 1];
@@ -537,6 +539,11 @@ pub(crate) fn close_preparation() {
         f.sort_by_key(|(k, _)| *k);
         f
     };
+    // The plan's variants with no sibling published by now: B5 keeps the ones B2 said nothing of
+    // open (late, not "not made"; nothing is published past `CLOSED`).
+    let unready: Vec<(u64, VariantId)> =
+        TABLE.get().into_iter().flatten().flat_map(|e| e.sibs.iter().filter(|s| s.made.get().is_none()).map(|s| (e.program, s.variant))).collect();
+    super::fence(&unready);
     let draws = freeze_draws();
     let mut current = 0;
     let mut draw_programs: Vec<&'static Entry> = Vec::new();
@@ -1159,6 +1166,10 @@ fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, 
     let _g = lock(&PUBLISH);
     if CLOSED.load(Acquire) {
         refuse_draw(DrawRow::Late);
+        // (Made, not usable this run unless an earlier pipeline of it was published in time.)
+        if sib.made.get().is_none() {
+            super::late(program, v);
+        }
         return;
     }
     let made: &'static HostPipeline = Box::leak(Box::new(made));
