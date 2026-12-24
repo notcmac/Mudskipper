@@ -531,7 +531,7 @@ mod tests {
         let nvidia = list("NOT_YET_ON_NVIDIA");
         // (The engine's held parts without a row here: the tuning's pixel programs, held on both makers.)
         const HELD_WITHOUT_A_ROW: [&str; 1] = ["CMAC_TUNE_DRAWS"];
-        assert!(HELD_WITHOUT_A_ROW.iter().all(|s| list("NOT_YET_ON_AMD").iter().any(|a| a == s) && !ROWS.iter().any(|r| r.switch == *s)));
+        assert!(HELD_WITHOUT_A_ROW.iter().all(|s| list("NOT_YET_ON_AMD").iter().any(|a| a.as_str() == *s) && !ROWS.iter().any(|r| r.switch == *s)));
         let mut ours: Vec<String> = NOT_YET_ON_NVIDIA.iter().map(|k| switch(k)).chain(HELD_WITHOUT_A_ROW.map(str::to_owned)).collect();
         ours.dedup();
         let (mut a, mut b) = (ours.clone(), nvidia.clone());
