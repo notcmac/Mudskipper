@@ -120,7 +120,8 @@ impl Shape {
     /// bits 41-55 and 60-61, `live`/`known` into bits 12, 13 and 15 (14, the PC-layout copy, is
     /// its own lane's and kept). Others' bits are masked out. Pure.
     pub(crate) fn with_learning(self, opt: u64, live: u64, known: u64) -> Shape {
-        const OPT: u64 = ((1 << 56) - (1 << 41)) | (0b11 << 60);
+        // (41-55 the learning parts, 56-59 the pixel tuning, `CMAC_TUNE_DRAWS`: on and why, 60-61 the toggle.)
+        const OPT: u64 = ((1 << 60) - (1 << 41)) | (0b11 << 60);
         const LIB: u64 = 0b1011 << 12;
         Shape { learning_opt: opt & OPT, live: self.live & !LIB | live & LIB, known: self.known & !LIB | known & LIB, ..self }
     }
@@ -364,7 +365,7 @@ mod tests {
         let opt = 1 << ss::OPT_BIT_TUNE | 2 << ss::OPT_SHIFT_TUNE_WHY | 1 << 60 | 1 << 61;
         let s = s.with_learning(opt | 0xf << 56 | 0xffff_ffff, 1 << ss::BIT_LIBRARY | 1 << 3, 0b1011 << ss::BIT_LIBRARY | 1 << 3);
         let (_, p) = s.event(false);
-        assert_eq!(p[2], before[2] | opt, "41-55 and 60-61 only: the pixel tuning's 56-59 and the passes untouched");
+        assert_eq!(p[2], before[2] | opt | 0xf << 56, "41-61 only, the pixel tuning's 56-59 included: the passes untouched");
         assert_eq!(p[0], before[0] | 1 << ss::BIT_LIBRARY);
         assert_eq!(p[1], before[1] | 0b1011 << ss::BIT_LIBRARY);
         // Nothing resolved (all 0): the event as before.
