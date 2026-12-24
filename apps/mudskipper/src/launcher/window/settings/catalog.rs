@@ -135,6 +135,82 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
     }
 }
 
+/// Custom's own menu (2026-12-24, the owner: "the settings for custom should be normal
+/// settings in games ... ray tracing related setting, frame gen related settings, graphic
+/// related settings, distance related settings, and more settings that are usualy found in a
+/// games settings screen"): the settings a game's own graphics menu has, by section, from the
+/// rows there already are. Advanced shows every setting there is ([`entries`]). Each with its
+/// section's place and name; a row this card has not is left out by [`entries`].
+const CUSTOM_MENU: &[(Id, u8, &str)] = &[
+    // The screen.
+    (Id::Row(What::Output), 0, "look.section.output"),
+    (Id::Row(What::Borderless), 0, "look.section.output"),
+    (Id::Key("CMAC_VSYNC"), 0, "look.section.output"),
+    (Id::Row(What::Cap), 0, "look.section.output"),
+    (Id::Ini("gamma"), 0, "look.section.output"),
+    (Id::Row(What::PerfOverlay), 0, "look.section.output"),
+    // The upscaler.
+    (Id::Row(What::Fsr), 1, "look.section.upscaler"),
+    (Id::Row(What::FsrVersion), 1, "look.section.upscaler"),
+    (Id::Row(What::Sharpen), 1, "look.section.upscaler"),
+    // Frame generation, then what holds the input delay down.
+    (Id::Row(What::FramegenLevel), 2, "look.section.generation"),
+    (Id::Row(What::Reflex), 3, "look.section.latency"),
+    (Id::Row(What::AntiLag), 3, "look.section.latency"),
+    // Ray tracing.
+    (Id::Row(What::RayTracing), 4, "look.section.ray_tracing"),
+    (Id::Ini("ray_reconstruction"), 4, "look.section.ray_tracing"),
+    (Id::Key("CMAC_RT_QUALITY"), 4, "look.section.ray_tracing"),
+    (Id::Ini("global_illumination_quality"), 4, "look.section.ray_tracing"),
+    (Id::Ini("reflection_quality"), 4, "look.section.ray_tracing"),
+    // The picture's quality.
+    (Id::Row(What::MediumGraphics), 5, "launcher.custom.quality"),
+    (Id::Row(What::Console), 5, "launcher.custom.quality"),
+    (Id::Ini("lighting_quality"), 5, "launcher.custom.quality"),
+    (Id::Ini("volumetrics_quality"), 5, "launcher.custom.quality"),
+    (Id::Ini("particle_quality"), 5, "launcher.custom.quality"),
+    (Id::Ini("water_quality"), 5, "launcher.custom.quality"),
+    (Id::Ini("tessellation"), 5, "launcher.custom.quality"),
+    (Id::Ini("hair_quality"), 5, "launcher.custom.quality"),
+    // Textures.
+    (Id::Key("CMAC_TEXTURE_DETAIL"), 6, "look.tab.textures"),
+    (Id::Start("texture_sharpness"), 6, "look.tab.textures"),
+    (Id::Start("aniso16"), 6, "look.tab.textures"),
+    (Id::Ini("texture_streaming_quality"), 6, "look.tab.textures"),
+    // Shadows.
+    (Id::Ini("directional_shadow_quality"), 7, "look.tab.shadows"),
+    (Id::Ini("local_shadow_quality"), 7, "look.tab.shadows"),
+    (Id::Ini("shadow_soft_shadows"), 7, "look.tab.shadows"),
+    (Id::Ini("shadow_grass_shadows"), 7, "look.tab.shadows"),
+    // Screen effects.
+    (Id::Key("CMAC_MOTION_BLUR"), 8, "look.section.effects"),
+    (Id::Key("CMAC_DEPTH_OF_FIELD"), 8, "look.section.effects"),
+    (Id::Ini("vignette"), 8, "look.section.effects"),
+    (Id::Key("CMAC_HEAT_HAZE"), 8, "look.section.effects"),
+    (Id::Key("CMAC_AIM_VIGNETTE"), 8, "look.section.effects"),
+    // How far the detail goes, and who is about.
+    (Id::Row(What::Draw), 9, "look.section.world_detail"),
+    (Id::Key("CMAC_DRAW_SCALE"), 9, "look.section.world_detail"),
+    (Id::Ini("object_detail_distance"), 9, "look.section.world_detail"),
+    (Id::Ini("grass_lod"), 9, "look.section.world_detail"),
+    (Id::Ini("tree_quality"), 9, "look.section.world_detail"),
+    (Id::Key("CMAC_CROWD_DENSITY"), 9, "look.section.world_detail"),
+    (Id::Key("CMAC_TRAFFIC_DENSITY"), 9, "look.section.world_detail"),
+];
+
+/// Where `id` stands in Custom's own menu: its place there (its section's, then its own) and
+/// its section's name; `None` where it is one for Advanced alone.
+pub(in super::super) fn custom_place(id: Id) -> Option<((u8, usize), &'static str)> {
+    CUSTOM_MENU.iter().enumerate().find(|(_, (at, ..))| *at == id).map(|(n, &(_, section, name))| ((section, n), name))
+}
+
+/// The settings a preset shows (2026-12-24): those of the screen it is shown on, which every
+/// preset leaves as they are. (Its other settings are the console's: none to change.)
+pub(in super::super) const PRESET_SHOWS: [Id; 2] = [Id::Row(What::Output), Id::Row(What::Borderless)];
+
+/// The groups whose settings are no graphics settings: shown whatever is picked.
+pub(in super::super) const NOT_GRAPHICS: [Group; 3] = [Group::Game, Group::Controller, Group::Launcher];
+
 /// The launcher's own behaviours that are settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(in super::super) enum Mine {

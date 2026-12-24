@@ -5865,14 +5865,14 @@ mod tests {
             let tables = shot(&format!("{prefix}-settings-undo-pro"), &State { tab: Tab::Display, ..state_of(&pro, Page::Settings) });
             controls_lie_clear(&tables, "undo-pro");
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
-            // 2026-12-21: CMAC saved over and changed again, and a saved profile
-            // changed, with their buttons; as saved, nothing to save.
+            // 2026-12-24: a preset changed (by the in-game menu) can be put back, and is
+            // never saved over; a saved profile changed, with its buttons.
             let has = |tables: &Tables, a: profiles::Action| tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(a))));
-            super::profiles::use_for_test(Some(c), None);
+            super::profiles::use_for_test(Some(super::profiles::MEDIUM), None);
             let tables = shot(&format!("{prefix}-settings-profile-changed"), &state_of(&pro, Page::Settings));
             controls_lie_clear(&tables, "profile changed");
-            assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::ResetProfile) && has(&tables, profiles::Action::Create), "{prefix}");
-            super::profiles::use_for_test(Some(c), Some("Rainy night drive"));
+            assert!(has(&tables, profiles::Action::Use(super::profiles::MEDIUM)) && !has(&tables, profiles::Action::Save), "{prefix}");
+            super::profiles::use_for_test(None, Some((c, "Rainy night drive")));
             for panel in [true, false] {
                 let name = format!("{prefix}-settings-profile-saved{}", if panel { "" } else { "-out" });
                 let tables = shot(&name, &State { panel, ..state_of(&pro, Page::Settings) });
