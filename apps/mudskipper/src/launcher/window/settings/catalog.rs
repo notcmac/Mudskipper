@@ -198,6 +198,12 @@ const CUSTOM_MENU: &[(Id, u8, &str)] = &[
     (Id::Key("CMAC_TRAFFIC_DENSITY"), 9, "look.section.world_detail"),
 ];
 
+/// Custom's own menu, whole, for the tests.
+#[cfg(test)]
+pub(in super::super) fn custom_menu() -> &'static [(Id, u8, &'static str)] {
+    CUSTOM_MENU
+}
+
 /// Where `id` stands in Custom's own menu: its place there (its section's, then its own) and
 /// its section's name; `None` where it is one for Advanced alone.
 pub(in super::super) fn custom_place(id: Id) -> Option<((u8, usize), &'static str)> {
