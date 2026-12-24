@@ -2143,4 +2143,315 @@ mod tests {
         Undo::capture(&before).apply(&mut later);
         assert!(later.neural == 1 && later.ray_tracing, "{later:?}");
     }
+
+    // End to end (2026-12-24): what each preset hands the engine, read from what Play passes
+    // (`cmac::passed`: the switches, then F1's rows by their switch or their key), on each maker.
+
+    /// The cards the presets are checked on: a Radeon, an RTX 40 or 50 with DLSS's frame
+    /// generation DLL and without it, an RTX 20 or 30, and another maker's. (Under test every RTX
+    /// card counts as one that runs DLSS frame generation, `cmac::this_card_runs_dlss_g`, so the
+    /// RTX 20 or 30 is the card with DLSS's models and no frame generation DLL; the RTX 20/30
+    /// branch of the generator itself is pinned in `cmac`'s tests.)
+    #[derive(Clone, Copy, Debug)]
+    enum Card {
+        Radeon,
+        Rtx4050WithDll,
+        Rtx4050NoDll,
+        Rtx2030,
+        Other,
+    }
+    const CARDS: [Card; 5] = [Card::Radeon, Card::Rtx4050WithDll, Card::Rtx4050NoDll, Card::Rtx2030, Card::Other];
+
+    impl Card {
+        fn maker(self) -> Maker {
+            match self {
+                Card::Radeon => Maker::Amd,
+                Card::Other => Maker::Other,
+                _ => Maker::NvidiaRtx,
+            }
+        }
+        fn rtx(self) -> bool {
+            self.maker() == Maker::NvidiaRtx
+        }
+        /// Whether DLSS's frame generation runs here.
+        fn dlss_g(self) -> bool {
+            matches!(self, Card::Rtx4050WithDll)
+        }
+        /// The player's choices on this card: a DLSS folder of its own (empty off RTX, so
+        /// no folder of the PC the tests run on is picked up), the output, the window and
+        /// the game's place of the player's, and settings of their own over everything.
+        fn choices(self, dir: &Path) -> Choices {
+            let dlss = dir.join(format!("{self:?}"));
+            fs::create_dir_all(&dlss).unwrap();
+            if self.rtx() {
+                fs::write(dlss.join("nvngx_dlss.dll"), b"x").unwrap();
+            }
+            if self.dlss_g() {
+                fs::write(dlss.join("nvngx_dlssg.dll"), b"x").unwrap();
+            }
+            let mut c = layered(self.maker());
+            c.extra = format!("{}; MUD_DLSS_DIR={}", c.extra, dlss.display());
+            c.output = 2;
+            c.borderless = true;
+            c.exe = "D:\\Games\\title\\title.exe".into();
+            c
+        }
+    }
+
+    /// What Play hands the engine for `c`.
+    fn handed(c: &Choices) -> Vec<String> {
+        cmac::passed(c)
+    }
+
+    /// The last value handed under any of `names` (a row's key or its switch).
+    fn row<'h>(h: &'h [String], names: &[&str]) -> Option<&'h str> {
+        h.iter().rev().filter_map(|p| p.split_once('=')).find(|(k, _)| names.contains(k)).map(|(_, v)| v)
+    }
+
+    fn generation(h: &[String]) -> Option<&str> {
+        row(h, &["frame_generation", "CMAC_FRAME_GENERATION"])
+    }
+    fn generator(h: &[String]) -> Option<&str> {
+        row(h, &["frame_generator", "CMAC_FRAME_GENERATOR"])
+    }
+    fn scale(fsr: usize) -> String {
+        format!("{:.3}", super::super::super::choices::PROFILE_SCALES[fsr])
+    }
+
+    /// `card`'s choices with the preset `n` put in.
+    fn on(card: Card, dir: &Path, n: usize) -> Choices {
+        let mut c = card.choices(dir);
+        preset(&mut c, n);
+        c
+    }
+
+    /// No FSR frame generation anywhere: not as the generator, not by any FSR frame
+    /// generation switch.
+    fn no_fsr_frame_generation(h: &[String], what: &str) {
+        for p in h {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            let k = k.to_ascii_uppercase();
+            assert!(!((k == "FRAME_GENERATOR" || k == "CMAC_FRAME_GENERATOR") && v.eq_ignore_ascii_case("fsr")), "{what}: {p}");
+            assert!(!(k.contains("FSR") && (k.contains("FRAMEGEN") || k.contains("FRAME_GEN")) && v != "0" && !v.eq_ignore_ascii_case("off")), "{what}: {p}");
+        }
+    }
+
+    /// Check 1: Potato asks for frame generation at 4x on every card: GDFG on a Radeon, another
+    /// maker's card and an RTX card without DLSS's, DLSS's on an RTX 40 or 50 with its DLL.
+    /// Never FSR's, in any preset on any card.
+    #[test]
+    fn potato_hands_frame_generation_at_4x_by_the_cards_own_generator() {
+        let dir = tempfile::tempdir().unwrap();
+        for card in CARDS {
+            let c = on(card, dir.path(), POTATO);
+            let h = handed(&c);
+            let most = c.framegen_times_most();
+            let asked = POTATO_FRAMES.min(most);
+            assert_eq!(asked, 4, "{card:?}: every card can be asked for 4x (most {most})");
+            assert_eq!(c.framegen_times_in_effect(), asked, "{card:?}");
+            assert_eq!(generation(&h), Some("4x"), "{card:?}: {h:?}");
+            let want = if card.dlss_g() { "dlss" } else { "gdfg" };
+            assert_eq!(generator(&h), Some(want), "{card:?}: {h:?}");
+            for n in 0..CUSTOM {
+                let h = handed(&on(card, dir.path(), n));
+                no_fsr_frame_generation(&h, &format!("{card:?} {n}"));
+                if let Some(g) = generator(&h) {
+                    assert!(g == "gdfg" || g == "dlss", "{card:?} {n}: {g}");
+                }
+            }
+        }
+    }
+
+    /// Check 2: Potato: ray tracing off, the upscaler at its fastest, every one of its Extra settings
+    /// and levels handed over, the vehicles' detail at its lowest, the game's own TAA, and the
+    /// player's output, window and game left as they were.
+    #[test]
+    fn potato_hands_the_lowest_of_everything_and_keeps_the_players_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let fastest = super::super::super::choices::PROFILE_SCALES.iter().copied().filter(|s| *s > 0.0).fold(f64::MAX, f64::min);
+        let mut failures = Vec::new();
+        for card in CARDS {
+            let before = card.choices(dir.path());
+            let was = handed(&before);
+            let c = on(card, dir.path(), POTATO);
+            let h = handed(&c);
+            assert_eq!(row(&h, &["CMAC_RT", "ray_tracing"]), Some("off"), "{card:?}: {h:?}");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(format!("{fastest:.3}").as_str()), "{card:?}");
+            assert_eq!(cmac::upscaler_mode(c.fsr), "ultra performance");
+            assert_eq!(row(&h, &["CMAC_UPSCALER", "upscaler"]), Some(if card.rtx() { "dlss" } else { "fsr" }), "{card:?}");
+            for (key, value) in POTATO_KEYS {
+                let want = if key == "CMAC_MOTION_BLUR" { "off" } else { value };
+                assert_eq!(row(&h, &[key]), Some(want), "{card:?}: {key}");
+            }
+            for (key, value) in POTATO_LEVELS {
+                assert_eq!(row(&h, &[key]), Some(value), "{card:?}: {key}");
+            }
+            // (The lowest vehicle detail is the last of its row, 1: the checked research.)
+            let lod = row(&h, &["vehicle_lod_bias"]);
+            if lod != Some("1") {
+                failures.push(format!("{card:?}: vehicle_lod_bias handed {lod:?}, not 1"));
+            }
+            assert_eq!(row(&h, &["taa"]), None, "{card:?}: TAA is the game's own under an upscaler");
+            assert_eq!((c.output, c.borderless, c.exe.as_str()), (before.output, before.borderless, before.exe.as_str()), "{card:?}");
+            for names in [&["CMAC_RESOLUTION", "resolution"][..], &["CMAC_DISPLAY_MODE", "display_mode"]] {
+                assert!(row(&was, names).is_some(), "{card:?}: {names:?}");
+                assert_eq!(row(&h, names), row(&was, names), "{card:?}: {names:?}");
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Check 3: Low is the Series S console mode, Medium the Series X, High the PS5 Pro console
+    /// profile, Ultra LARP More Better's PS5 Pro preset with its rows.
+    #[test]
+    fn the_console_presets_reach_the_engine_as_their_consoles() {
+        let dir = tempfile::tempdir().unwrap();
+        for card in CARDS {
+            let reflex = if card.rtx() { "on" } else { "off" };
+            let console = GRAPHICS[CONSOLE_GRAPHICS].0;
+            // Low: the Series S (`--console series-s`, which the command line takes from
+            // `series_s`: `cmac`'s tests), Balanced, the game's own levels, no PS5 Pro.
+            let c = on(card, dir.path(), LOW);
+            let h = handed(&c);
+            assert!(c.series_s, "{card:?}");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(BALANCED).as_str()), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some(console), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(reflex), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}");
+            // Medium: the Series X, Quality.
+            let c = on(card, dir.path(), MEDIUM);
+            let h = handed(&c);
+            assert!(!c.series_s, "{card:?}: no --console series-s");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(QUALITY).as_str()), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some(console), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}");
+            // High: the PS5 Pro's levels on the Series X, named for the black box.
+            let c = on(card, dir.path(), HIGH);
+            let h = handed(&c);
+            assert!(!c.series_s, "{card:?}");
+            assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), Some("ps5pro"), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(BALANCED).as_str()), "{card:?}");
+            for (k, v) in PRO {
+                assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
+            }
+            // Ultra: LARP More Better's PS5 Pro, its levels and rows; Ray Reconstruction and
+            // Beer RR only on an RTX card.
+            let c = on(card, dir.path(), ULTRA);
+            let h = handed(&c);
+            let mb = more_better::of(&c).unwrap_or_else(|| panic!("{card:?}: no More Better preset"));
+            assert_eq!(mb.key, "ps5_pro", "{card:?}");
+            assert!(!c.series_s, "{card:?}");
+            assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}: not vodka's PS5 Pro on top");
+            assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some("ps5_pro"), "{card:?}");
+            for (k, v) in mb.all_levels() {
+                assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
+            }
+            assert_eq!(generation(&h), Some("2x"), "{card:?}");
+            assert_eq!(generator(&h), Some(if card.dlss_g() { "dlss" } else { "gdfg" }), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(if card.rtx() { "boost" } else { "off" }), "{card:?}");
+            assert_eq!(more_better::ray_reconstruction_on(&c), card.rtx(), "{card:?}");
+            if !card.rtx() {
+                assert_ne!(row(&h, &["ray_reconstruction"]), Some("on"), "{card:?}");
+                assert_eq!(row(&h, &["rr_raw", more_better::BEER]), None, "{card:?}");
+            }
+        }
+    }
+
+    /// Check 4: No preset hands an NVIDIA card (or another maker's) an AMD-only switch, nor GDFG
+    /// where DLSS's frame generation runs; no Radeon gets DLSS's or Reflex's rows.
+    #[test]
+    fn no_preset_hands_a_card_another_makers_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        const AMD_ONLY: [&str; 5] = ["CMAC_FSR_VERSION", "CMAC_ANTILAG2", "antilag2", "CMAC_D3D12_DRED", "CMAC_ADAPTIVE"];
+        const NVIDIA_ONLY: [&str; 5] = ["rr_raw", "CMAC_RR_RAW", "shader_translator", "neural_rendering_scale", "CMAC_DLSS_PRESET"];
+        for card in CARDS {
+            for n in 0..CUSTOM {
+                let c = on(card, dir.path(), n);
+                let h = handed(&c);
+                let what = format!("{card:?} {n}");
+                if card.maker() != Maker::Amd {
+                    for key in AMD_ONLY {
+                        assert_eq!(row(&h, &[key]), None, "{what}: {key}");
+                    }
+                    for key in cmac::test_build::LEARNING_SWITCHES {
+                        assert!(!matches!(row(&h, &[key]), Some("1" | "on")), "{what}: {key} is the Radeon's learning");
+                    }
+                }
+                if card.dlss_g() && generation(&h).is_some_and(|g| g != "off") {
+                    assert_eq!(generator(&h), Some("dlss"), "{what}: GDFG where DLSS's runs");
+                }
+                if card.maker() == Maker::Amd {
+                    assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some("off"), "{what}");
+                    assert_ne!(row(&h, &["CMAC_UPSCALER", "upscaler"]), Some("dlss"), "{what}");
+                    assert_ne!(row(&h, &["ray_reconstruction"]), Some("on"), "{what}");
+                    assert!(!c.uses_dlss(), "{what}");
+                    for key in NVIDIA_ONLY {
+                        assert_eq!(row(&h, &[key]), None, "{what}: {key}");
+                    }
+                    assert_ne!(row(&h, &["neural_rendering"]), Some("on"), "{what}");
+                    // (A row of DLSS's set back to nothing, as More Better's preset does on every
+                    // card, is no DLSS.)
+                    let dlss = |p: &&String| p.to_ascii_uppercase().contains("DLSS") && !p.ends_with('=') && !p.ends_with("=off");
+                    assert!(!h.iter().any(|p| dlss(&p)), "{what}: {:?}", h.iter().filter(dlss).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+
+    /// Check 5: Custom picked right after a preset hands the engine what the preset handed it.
+    #[test]
+    fn custom_after_a_preset_hands_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = List::default();
+        for card in CARDS {
+            for n in 0..CUSTOM {
+                let c = on(card, dir.path(), n);
+                let mut custom = c.clone();
+                put(&list, &mut custom, CUSTOM);
+                assert_eq!(handed(&custom), handed(&c), "{card:?} {n}");
+                assert_eq!(custom.series_s, c.series_s, "{card:?} {n}: the command line");
+                assert_eq!(look_word(&custom), IDS[n], "{card:?} {n}");
+            }
+        }
+    }
+
+    /// Check 6: A preset put in twice is the same as once, and one put in after another is the
+    /// same as it alone: nothing of the first is left (Potato's lowest values above all).
+    #[test]
+    fn a_preset_leaves_nothing_of_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut failures = Vec::new();
+        for card in CARDS {
+            for b in 0..CUSTOM {
+                let alone = on(card, dir.path(), b);
+                let mut twice = alone.clone();
+                preset(&mut twice, b);
+                if handed(&twice) != handed(&alone) || twice != alone {
+                    failures.push(format!("{card:?} {b} twice: not the same as once"));
+                }
+                for a in 0..CUSTOM {
+                    let mut after = on(card, dir.path(), a);
+                    preset(&mut after, b);
+                    let (h, want) = (handed(&after), handed(&alone));
+                    if h != want {
+                        let left: Vec<_> = h.iter().filter(|p| !want.contains(p)).collect();
+                        let lost: Vec<_> = want.iter().filter(|p| !h.contains(p)).collect();
+                        failures.push(format!("{card:?} {a} then {b}: left {left:?}, lost {lost:?}"));
+                    }
+                    if Picture::capture(&after) != Picture::capture(&alone) || after.series_s != alone.series_s {
+                        failures.push(format!("{card:?} {a} then {b}: the settings differ"));
+                    }
+                    if a == POTATO && b != POTATO {
+                        for (key, value) in POTATO_KEYS.iter().copied().chain(POTATO_LEVELS.iter().copied()) {
+                            let key = if key.starts_with("CMAC_") { key.to_owned() } else { pro_key(key) };
+                            if extra(&after, &key) == Some(value) && extra(&alone, &key) != Some(value) {
+                                failures.push(format!("{card:?} Potato then {b}: {key}={value} left"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
 }
