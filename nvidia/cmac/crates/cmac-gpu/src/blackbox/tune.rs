@@ -215,9 +215,40 @@ pub(crate) fn search_carried(c: &crate::tune::search::SearchCarried) {
     }
 }
 
+/// The words of a search estimate whose translation panicked.
+pub(crate) fn search_estimate_panicked_text(program: u64) -> String {
+    format!("rewrite search: program {program:016x}, the estimate's translation panicked; its chains are not tried this run")
+}
+
+/// The shape of the panicked estimate's line.
+pub(crate) fn search_estimate_panicked_shape() -> u64 {
+    bb::payload::fnv64(&[b"tune_search_estimate_panicked"])
+}
+
+/// On the search's estimate thread, when a translation panicked: one warning (level 2, a bug
+/// for us: the same translation would panic in the making).
+pub(crate) fn search_estimate_panicked(program: u64) {
+    let text = search_estimate_panicked_text(program);
+    tracing::warn!("{text}");
+    if bb::running() {
+        bb::log_event(2, "cmac_gpu::tune::search", search_estimate_panicked_shape(), &text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panicked_estimate_reads_as_words() {
+        assert_eq!(
+            search_estimate_panicked_text(0x5e),
+            "rewrite search: program 000000000000005e, the estimate's translation panicked; its chains are not tried this run"
+        );
+        for other in [search_line_shape(), search_ban_shape(), search_carried_shape()] {
+            assert_ne!(search_estimate_panicked_shape(), other);
+        }
+    }
 
     #[test]
     fn the_search_carry_reads_as_words() {
@@ -231,8 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn the_search_line_reads_as_words
-() {
+    fn the_search_line_reads_as_words() {
         let c = crate::tune::search::RunCounts { programs: 3, planned: 6, made: 5, checked: 4, won: 1, banned: 2, done: 1 };
         assert_eq!(
             search_text(true, "default", &c, &[3, 7]),

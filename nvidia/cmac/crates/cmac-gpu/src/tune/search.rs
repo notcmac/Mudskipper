@@ -609,9 +609,20 @@ impl Rules for ShaderRules {
             return false;
         }
         let chains = chains.to_vec();
-        let spawned = std::thread::Builder::new().name("cmac-tune-search".into()).spawn(move || {
+        // The translator's stack (it recurses past the 2 MiB default on some programs: an
+        // overflow ends the process), as the pipeline workers'.
+        let mut builder = std::thread::Builder::new().name("cmac-tune-search".into());
+        if let Some(stack) = crate::pipeline::worker_stack_size() {
+            builder = builder.stack_size(stack);
+        }
+        let spawned = builder.spawn(move || {
             let since = std::time::Instant::now();
-            let found = estimate(program, base, &chains);
+            // A translation that panics gives no estimate (the chains are then not tried) and
+            // never leaves `COSTING` set, which would stop the search for the run.
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| estimate(program, base, &chains))).unwrap_or_else(|_| {
+                crate::blackbox::tune::search_estimate_panicked(program);
+                chains.iter().map(|&c| (c, None)).collect()
+            });
             let scored = found.iter().filter(|e| e.1.is_some()).count();
             {
                 let mut g = lock(&COSTS);
