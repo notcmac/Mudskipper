@@ -525,6 +525,12 @@ pub(crate) struct Run {
     /// Made this run (B2), and asked of B2 at the preparation.
     made: HashSet<(u64, VariantId)>,
     asked: Vec<(u64, VariantId)>,
+    /// B2 said it did not make (refused for now) ([`not_made`]).
+    unmade: HashSet<(u64, VariantId)>,
+    /// "Tune my PC" on AMD: asked and cut off by the fence before the world (not made by then,
+    /// or made and published after it), so not usable this run: neither made nor refused, it
+    /// stays open ([`Run::fence`], [`Run::late`]; 2026-12-24).
+    late: HashSet<(u64, VariantId)>,
     /// What the preparation asked for (event 866's note, 2026-12-24): programs, variants, and the
     /// new candidates among them (neither adopted nor waiting for the confirmation).
     planned: Planned,
@@ -566,6 +572,8 @@ impl Run {
             sched: sched::Sched::default(),
             made: HashSet::new(),
             asked: Vec::new(),
+            unmade: HashSet::new(),
+            late: HashSet::new(),
             planned: Planned::default(),
             cover: HashMap::new(),
             checks: 0,
@@ -1018,6 +1026,33 @@ impl Run {
         text
     }
 
+    /// Only "Tune my PC" on AMD keeps a late variant open (nothing else changes).
+    fn keeps_late(&self) -> bool {
+        self.mode == Mode::Session && self.id.card.vendor == AMD
+    }
+
+    /// At the fence before the world (B2's [`siblings::close_preparation`]): `unready` are the
+    /// plan's variants with no sibling published by then. One B2 said nothing of yet (still
+    /// queued, in hand, or its stock pipeline not published) is late, not "not made".
+    fn fence(&mut self, unready: &[(u64, VariantId)]) {
+        if !self.keeps_late() {
+            return;
+        }
+        for &(p, v) in unready {
+            if !self.made.contains(&(p, v)) && !self.unmade.contains(&(p, v)) && !self.verdict(p, v).is_some_and(|s| s.is_bad()) {
+                self.late.insert((p, v));
+            }
+        }
+    }
+
+    /// B2: a variant made but published after the fence, not usable this run: late.
+    fn late(&mut self, program: u64, variant: VariantId) {
+        if self.keeps_late() {
+            self.made.remove(&(program, variant));
+            self.late.insert((program, variant));
+        }
+    }
+
     /// The run's end: the variants asked and not made, the session's record. Gives the file's
     /// bytes when there is something to write.
     fn finish(&mut self) -> Option<Vec<u8>> {
@@ -1027,8 +1062,14 @@ impl Run {
         let asked = std::mem::take(&mut self.asked);
         // Only a run that reached the world had the time to make what it asked for.
         let asked = if self.reached_world { asked } else { Vec::new() };
+        let mut late = 0u32;
         for (p, v) in asked {
             if self.made.contains(&(p, v)) {
+                continue;
+            }
+            // Cut off by the fence: neither made nor refused, asked again next run.
+            if self.late.contains(&(p, v)) {
+                late += 1;
                 continue;
             }
             // A variant never made has no record yet: a placeholder (no code) counts its runs, so
@@ -1045,6 +1086,9 @@ impl Run {
                 self.reject(i, Verdict::BadRefused, carry::REFUSED_NOT_MADE, ev::reject::TRANSLATION, ev::NO_OFFSET);
             }
             self.dirty = true;
+        }
+        if late > 0 {
+            tracing::info!("self-tuning: {late} variants asked were late at the fence: neither made nor refused, they stay open");
         }
         if self.mode.works() && self.reached_world {
             self.t.sessions.push(file::SessionRec {
@@ -1539,7 +1583,11 @@ fn session_event(r: &Run, end: bool, ended_why: u8) {
         frames: r.frames as u64,
     };
     let (aux, p) = e.event();
-    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&r.planned.words()));
+    let mut note = r.planned.words();
+    if end && !r.late.is_empty() {
+        note.push_str(&format!(", {} late at the fence (kept open)", r.late.len()));
+    }
+    bb::event_raw(ev::TuningSession::KIND as u16, aux, bb::StrId::NONE, p, Some(&note));
 }
 
 /// Adds an entry to the end marker and writes it before returning (the variant is used only
@@ -1639,7 +1687,9 @@ pub(crate) fn made(program: u64, variant: VariantId, orig: [u8; 16], var: [u8; 1
         if pack.iter().any(|e| e.program == program && e.variant == variant.pack()) {
             r.t.variants[i].flags |= file::VARIANT_FROM_PACK;
         }
-        r.made.insert((program, variant));
+        if !r.late.contains(&(program, variant)) {
+            r.made.insert((program, variant));
+        }
         search::note_made(&mut r.search, variant);
         r.dirty = true;
         let s = r.t.variants[i].state;
@@ -1673,7 +1723,21 @@ pub(crate) fn whole_frame(kept: &[(u64, VariantId)], dropped: &[(u64, VariantId)
 
 /// B2: a variant it did not make (refused for now, or late): its end-marker entry goes.
 pub(crate) fn not_made(program: u64, variant: VariantId) {
+    with_run(|r| {
+        r.unmade.insert((program, variant));
+    });
     live_remove(program, variant);
+}
+
+/// B2 at the fence before the world: the plan's variants with no sibling published by then
+/// ([`Run::fence`]).
+pub(crate) fn fence(unready: &[(u64, VariantId)]) {
+    with_run(|r| r.fence(unready));
+}
+
+/// B2: a variant made and published after the fence ([`Run::late`]).
+pub(crate) fn late(program: u64, variant: VariantId) {
+    with_run(|r| r.late(program, variant));
 }
 
 /// The scheduler's armed program and variant with its verdict (B2's glue, once a second).
@@ -2291,6 +2355,55 @@ mod tests {
         }
         assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
         assert_eq!(r.chosen(), [(p, v(2))], "the next candidate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2026-12-24 (variants review, late made): in "Tune my PC" a variant cut off by the fence
+    /// before the world (made but published after it, or never reached) is neither made nor
+    /// refused: it stays open over runs, while one B2 said it did not make still gives way.
+    /// Quiet tuning keeps the old count.
+    #[test]
+    fn a_variant_late_at_the_fence_stays_open() {
+        let dir = temp("late-made");
+        let p = 0x9a;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 3);
+        assert_eq!(r.mode, Mode::Session);
+        r.defaults = five_variants;
+        r.hot(&[(p, 900)]);
+        for _ in 0..2 {
+            assert_eq!(r.chosen(), [(p, v(1)), (p, v(2)), (p, v(3))]);
+            (r.made.clear(), r.late.clear(), r.unmade.clear());
+            // v(1) made before the fence and published after it; v(2) still queued; v(3) not made.
+            carry::made(&mut r.t, p, v(1), [1; 16], [2; 16], r.run);
+            r.made.insert((p, v(1)));
+            r.unmade.insert((p, v(3)));
+            r.fence(&[(p, v(1)), (p, v(2)), (p, v(3))]);
+            r.late(p, v(1));
+            assert!(!r.made.contains(&(p, v(1))), "a late sibling is never armed");
+            r.reached_world = true;
+            r.finish();
+        }
+        let i = r.index(p, v(1)).expect("its record");
+        assert_eq!(r.t.variants[i].not_made, 0);
+        assert!(r.verdict(p, v(1)).is_some_and(sched::open), "made late: open");
+        assert!(r.verdict(p, v(2)).is_none_or(sched::open), "never reached: open");
+        assert_eq!(r.verdict(p, v(3)), Some(Verdict::BadRefused), "not made: gives way");
+        assert_eq!(r.chosen(), [(p, v(1)), (p, v(2)), (p, v(4))]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Quiet tuning: nothing changes, the fence keeps nothing open.
+        let dir = temp("late-made-play");
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 900)]);
+        for _ in 0..2 {
+            assert_eq!(r.chosen(), [(p, v(1))]);
+            r.fence(&[(p, v(1))]);
+            assert!(r.late.is_empty());
+            r.reached_world = true;
+            r.finish();
+        }
+        assert_eq!(r.verdict(p, v(1)), Some(Verdict::BadRefused));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
