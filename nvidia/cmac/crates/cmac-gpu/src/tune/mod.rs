@@ -2009,23 +2009,26 @@ mod tests {
         assert_eq!(chosen.len(), 1 + siblings::SESSION_SIBLINGS, "the winner, then 24 candidates");
         assert_eq!(chosen[0], (1, v(2)));
         let of = |p: u64| chosen.iter().filter(|c| c.0 == p).map(|c| c.1).collect::<Vec<_>>();
-        assert_eq!(of(1), [v(2), v(3), v(4), v(5)], "the winner and the next three open");
+        // The winner takes one of program 1's three slots (the duel's 1..=3), so two open beside it.
+        assert_eq!(of(1), [v(2), v(3), v(4)], "the winner and the next two open");
+        assert!(chosen.iter().all(|c| of(c.0).len() <= siblings::MOST_SIBLINGS), "never a slot past the duel's");
         assert_eq!(of(2), [v(1), v(2), v(3)]);
         assert_eq!(of(8), [v(1), v(2), v(3)]);
-        assert!(of(9).is_empty(), "24 in all: eight programs of three");
+        assert_eq!(of(9), [v(1)], "24 in all: two, seven programs of three, then one");
+        assert!(of(10).is_empty());
         assert_eq!(
             r.planned,
-            Planned { programs: 8, variants: 25, candidates: 24, tuning: 8 },
+            Planned { programs: 9, variants: 25, candidates: 24, tuning: 9 },
             "the new candidates apart from the winner"
         );
-        assert!(r.planned.words().starts_with("planned 25 variants of 8 programs"));
+        assert!(r.planned.words().starts_with("planned 25 variants of 9 programs"));
         // A program with fewer open candidates leaves its places to the next ones.
         for k in 1..=4 {
             set_state(&mut r, 2, v(k), Verdict::Lost);
         }
         let chosen = r.chosen();
         assert_eq!(chosen.iter().filter(|c| c.0 == 2).count(), 1);
-        assert_eq!(chosen.iter().filter(|c| c.0 == 9).count(), 2, "the places left go on down the list");
+        assert_eq!(chosen.iter().filter(|c| c.0 == 9).count(), 3, "the places left go on down the list");
         // Quiet tuning: one each of four, so nothing past them is asked (and counted not made).
         let dir2 = temp("play-plan");
         let (mut q, _) = open_in(&dir2, false, amd(), true, false, 2);
