@@ -256,3 +256,21 @@ fn a_rewritten_translation_is_refused_without_a_chain_or_with_the_part_off() {
     assert_eq!(off.refusal, RewriteRefusal::PartOff);
     assert!(off.error.is_none());
 }
+
+/// The search's making over a base's knobs refuses as the rewritten translation does, and its
+/// cost estimate has nothing to say where a chain cannot take effect (lane w6-search-wire).
+#[test]
+fn the_search_making_and_estimate_refuse_where_a_chain_cannot_take_effect() {
+    use cmac_shader::emit::{AmdKnobs, DeclaredWave, rewrite_score, translate_amd_searched};
+    let knobs = AmdKnobs { declared_wave: Some(DeclaredWave::W32), ..AmdKnobs::default() };
+    let none = translate_amd_searched(&[], knobs, RewriteChain::EMPTY).unwrap_err();
+    assert_eq!(none.refusal, RewriteRefusal::Empty);
+    let chain = RewriteChain::new(&[Rule::AddChain]).unwrap();
+    let off = cmac_shader::emit::with_new_work(0, || translate_amd_searched(&[], knobs, chain)).unwrap_err();
+    assert_eq!(off.refusal, RewriteRefusal::PartOff);
+    let plain = cmac_shader::emit::with_new_work(0, || translate_amd_searched(&[], AmdKnobs::default(), chain)).unwrap_err();
+    assert_eq!(plain.refusal, RewriteRefusal::PartOff);
+    assert_eq!(rewrite_score(&[], Some(knobs), RewriteChain::EMPTY), None);
+    assert_eq!(cmac_shader::emit::with_new_work(0, || rewrite_score(&[], Some(knobs), chain)), None);
+    assert_eq!(cmac_shader::emit::with_new_work(0, || rewrite_score(&[], None, chain)), None);
+}

@@ -183,7 +183,8 @@ pub use tune::{
 pub use bitcode::opt::rules::{
     Chain as RewriteChain, ChainError as RewriteChainError, ChainOutcome as RewriteOutcome, RULESET as REWRITE_RULESET,
     Refusal as RewriteRefusal, RewriteCounts, RewriteNote, RewriteRefused, Rewritten, Rule as RewriteRule, counts as rewrite_counts,
-    lab as rewrite_lab, rules_for_amd_rewritten, search_cost as rewrite_cost, set_note as set_rewrite_note, translate_amd_rewritten,
+    lab as rewrite_lab, rewrite_score, rules_for_amd_rewritten, search_cost as rewrite_cost, set_note as set_rewrite_note, translate_amd_rewritten,
+    translate_amd_searched,
     with_chain as with_rewrite_chain,
 };
 // cmac-key:new-work-end
