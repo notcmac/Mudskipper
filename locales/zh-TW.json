@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Xbox Series S 模式",
     "launcher.preset.medium": "中",
     "launcher.preset.medium.about": "Xbox Series X 模式",
-    "launcher.preset.note.text": "此預設會將所有圖形設定調整為與其主機相符。選擇「自訂」即可變更；自訂會從此預設的設定開始。",
+    "launcher.preset.note.text": "此預設會將所有圖形設定調整為與對應主機一致。光線追蹤、超解析度和幀生成可以在這裡更改，預設保持不變；選擇自訂可更改其餘設定。自訂以此預設的設定為起點。",
     "launcher.preset.note.title": "{0}：{1}",
     "launcher.preset.potato": "馬鈴薯",
     "launcher.preset.potato.about": "全部關閉或調至最低，幀生成最高 4x",

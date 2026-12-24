@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Modus der Xbox Series S",
     "launcher.preset.medium": "Mittel",
     "launcher.preset.medium.about": "Modus der Xbox Series X",
-    "launcher.preset.note.text": "Dieses Preset stellt jede Grafikeinstellung passend zu seiner Konsole ein. Wähle Benutzerdefiniert, um sie zu ändern; Benutzerdefiniert beginnt mit den Einstellungen dieses Presets.",
+    "launcher.preset.note.text": "Dieses Preset stellt jede Grafikeinstellung passend zu seiner Konsole ein. Raytracing, Upscaler und Framegenerierung lassen sich hier ändern, und das Preset bleibt; wähle Benutzerdefiniert, um den Rest zu ändern. Benutzerdefiniert beginnt mit den Einstellungen dieses Presets.",
     "launcher.preset.note.title": "{0}: {1}",
     "launcher.preset.potato": "Kartoffel",
     "launcher.preset.potato.about": "Alles aus oder auf der niedrigsten Stufe, Framegenerierung bis 4x",

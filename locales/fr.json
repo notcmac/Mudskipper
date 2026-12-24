@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Mode Xbox Series S",
     "launcher.preset.medium": "Moyen",
     "launcher.preset.medium.about": "Mode Xbox Series X",
-    "launcher.preset.note.text": "Ce préréglage règle chaque paramètre graphique comme sa console. Choisissez Personnalisé pour les modifier ; Personnalisé part des réglages de ce préréglage.",
+    "launcher.preset.note.text": "Ce préréglage règle chaque paramètre graphique comme sa console. Le ray tracing, l’upscaler et la génération d’images peuvent être modifiés ici sans quitter le préréglage ; choisissez Personnalisé pour modifier le reste. Personnalisé part des réglages de ce préréglage.",
     "launcher.preset.note.title": "{0} : {1}",
     "launcher.preset.potato": "Patate",
     "launcher.preset.potato.about": "Tout désactivé ou au minimum, génération d’images jusqu’à 4x",

@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Xbox Series S modu",
     "launcher.preset.medium": "Orta",
     "launcher.preset.medium.about": "Xbox Series X modu",
-    "launcher.preset.note.text": "Bu ön ayar her grafik ayarını konsoluna göre ayarlar. Değiştirmek için Özel'i seç; Özel bu ön ayarın ayarlarından başlar.",
+    "launcher.preset.note.text": "Bu ön ayar her grafik ayarını konsoluna göre yapar. Işın izleme, ölçekleyici ve kare üretimi burada değiştirilebilir ve ön ayar korunur; geri kalanını değiştirmek için Özel'i seç. Özel, bu ön ayarın ayarlarıyla başlar.",
     "launcher.preset.note.title": "{0}: {1}",
     "launcher.preset.potato": "Patates",
     "launcher.preset.potato.about": "Her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar",

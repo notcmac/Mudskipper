@@ -3224,7 +3224,7 @@
     "launcher.preset.low.about": "Modo Xbox Series S",
     "launcher.preset.medium": "Medio",
     "launcher.preset.medium.about": "Modo Xbox Series X",
-    "launcher.preset.note.text": "Este preajuste pone cada ajuste gráfico como en su consola. Elige Personalizado para cambiarlos; Personalizado parte de los ajustes de este preajuste.",
+    "launcher.preset.note.text": "Este preajuste ajusta cada opción gráfica como su consola. El trazado de rayos, el escalador y la generación de fotogramas se pueden cambiar aquí y el preajuste se mantiene; elige Personalizado para cambiar el resto. Personalizado parte de los ajustes de este preajuste.",
     "launcher.preset.note.title": "{0}: {1}",
     "launcher.preset.potato": "Patata",
     "launcher.preset.potato.about": "Todo desactivado o al mínimo, generación de fotogramas hasta 4x",
