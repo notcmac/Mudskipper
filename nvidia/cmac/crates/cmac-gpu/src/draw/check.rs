@@ -343,7 +343,9 @@ impl State {
         let mut outs = SmallVec::new();
         for record in &self.target_views {
             let Some(tex) = host_texture(record.resource as usize, false) else { continue };
-            let Some(desc) = record.desc() else { continue };
+            // (A target with a host copy but no description is still bound, with a default view, and written:
+            // never left out of the compare.)
+            let Some(desc) = record.desc() else { return Err(DrawRefusedWhy::Check(Unchecked::Other)) };
             // SAFETY: a render target view's description is 24 bytes, six words (`RtvRecord`).
             let words: [u32; 6] = unsafe { std::mem::transmute_copy(&desc) };
             let subs = rtv_subresources(words, tex.shape()).map_err(|msaa| {
