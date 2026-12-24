@@ -501,9 +501,29 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
     }
 }
 
-// (A new profile took the CMAC profile's levels where none was chosen, 2026-12-21, the owner:
-// "every new custom profile". Since 2026-12-24 Custom starts from the preset in use, so a new
-// profile keeps exactly the settings shown: those levels would have changed a console's.)
+/// The CMAC profile's levels of the game's own picture settings (`ini.*` of
+/// [`crate::launcher::choices::CMAC_EXTRA`], less the frame pacing's `sync_interval` and Ray
+/// Reconstruction, which no profile carries).
+fn levels() -> impl Iterator<Item = (&'static str, &'static str)> {
+    super::super::choices::CMAC_EXTRA
+        .split("; ")
+        .filter_map(|p| p.split_once('='))
+        .filter(|(k, _)| k.starts_with("ini.") && *k != "ini.sync_interval" && !more_better::is_ray_reconstructions(k))
+}
+
+/// A new profile (2026-12-21, the owner: "every new custom profile"; kept 2026-12-24, the owner:
+/// old behavior): each of [`levels`]' settings at the CMAC profile's level where `c` has none
+/// chosen. Whether any was set.
+fn with_levels(c: &mut Choices) -> bool {
+    let mut any = false;
+    for (key, value) in levels() {
+        if extra(c, key).is_none() {
+            set(c, key, value);
+            any = true;
+        }
+    }
+    any
+}
 
 fn options(key: &str) -> &'static [&'static str] {
     match key {
@@ -1541,7 +1561,12 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Create => {
             // (Its name checked like a renamed one's, 2026-12-22: [`ask_name`].)
             let Some(name) = ask_name(window, save_box(), "", None) else { return Ok(()) };
-            // (The settings shown, exactly: no level added since 2026-12-24.)
+            // (With the CMAC profile's levels where none is chosen, 2026-12-21: [`with_levels`];
+            // kept 2026-12-24, the owner: old behavior.)
+            let before = c.clone();
+            if with_levels(&mut c) {
+                keep_for_undo(&before);
+            }
             let path = create(&profiles, &name, &Picture::capture(&c))?;
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
@@ -2730,6 +2755,24 @@ mod tests {
         capped.cap = "33.333".into();
         assert_eq!(preset_in_use(&capped), Some(HIGH));
         use_for_test(None, None);
+    }
+
+    /// A new profile (2026-12-21, the owner: "every new custom profile"; kept 2026-12-24, the
+    /// owner: old behavior): the CMAC profile's levels where none is chosen, a choice kept.
+    #[test]
+    fn a_new_profile_takes_the_cmac_levels() {
+        let mut q = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut q, MEDIUM);
+        set(&mut q, "ini.mirror_quality", "low");
+        assert!(with_levels(&mut q));
+        assert_eq!(extra(&q, "ini.mirror_quality"), Some("low"));
+        assert_eq!(extra(&q, "ini.water_simulation_quality"), Some("high"));
+        assert!(levels().all(|(k, _)| extra(&q, k).is_some()));
+        assert!(levels().all(|(k, _)| k != "ini.sync_interval" && !more_better::is_ray_reconstructions(k)));
+        assert!(!with_levels(&mut q), "all set: nothing more");
+        // 2026-12-22. An AMD card plays cmac too (one engine for both makers).
+        let mut amd = Choices { maker: Maker::Amd, extra: String::new(), ..Choices::default() };
+        assert!(with_levels(&mut amd), "cmac's levels on an AMD card too");
     }
 
     /// 2026-12-24, the owner: "rt and resolution and upscale option must be avalible for all
