@@ -1101,7 +1101,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             // still sets moving objects' and distant lights' shadows, and the
             // game's F1 menu can raise them after.
             // (The same low on every card for the console presets, 2026-12-24: Low, Medium and
-            // High are their consoles, whose own these are, [`console_rays`].)
+            // High were their consoles; Low and Medium since the owner's "high should get medium ray
+            // tracing".)
             let (value, why) = match NVIDIA_RT_SHADOWS.iter().find(|&&(k, _)| k == key) {
                 Some(&(_, low)) if c.maker == Maker::NvidiaRtx => (low, "CMAC's fix for blocky shadows on NVIDIA: the console's own"),
                 Some(&(_, low)) if console_rays(c) => (low, "the console preset's own"),
@@ -1463,12 +1464,13 @@ const SUN_SHADOW_FIX: [(&str, &str); 2] = [("directional_screen_space_shadow_qua
 /// given while the blocks were taken to come from Medium).
 const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"), ("rt_local_shadows", "low")];
 
-/// Whether this start's preset is one of the three consoles (Low, Medium, High; 2026-12-24,
+/// Whether this start's preset is one of the two Xbox consoles (Low, Medium; 2026-12-24,
 /// `Choices::preset`): their ray-traced sun and local-light shadows are the console's own low
 /// ([`NVIDIA_RT_SHADOWS`]) on every card, not the Ray tracing level's. (Potato traces no rays;
-/// Ultra is LARP More Better's preset as it is.)
+/// Ultra is LARP More Better's preset as it is. High is the PS5 Pro with Medium rays, its
+/// shadows the level's: the owner, 2026-12-24, "high should get medium ray tracing".)
 fn console_rays(c: &Choices) -> bool {
-    matches!(c.preset, "low" | "medium" | "high")
+    matches!(c.preset, "low" | "medium")
 }
 
 /// The console the command line names for `c`: the Series S where it is chosen; the Series X
@@ -5137,10 +5139,10 @@ mod tests {
             assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?}");
             assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?}: the level's own");
         }
-        // 2026-12-24: the console presets keep the console's own low on every card; Custom,
-        // Ultra and Potato go by the level as before.
+        // 2026-12-24: Low and Medium keep the console's own low on every card; High (Medium rays,
+        // the owner), Custom, Ultra and Potato go by the level as before.
         for maker in [Maker::Amd, Maker::Other, Maker::NvidiaRtx] {
-            for (preset, low) in [("low", true), ("medium", true), ("high", true), ("ultra", false), ("potato", false), ("", false)] {
+            for (preset, low) in [("low", true), ("medium", true), ("high", false), ("ultra", false), ("potato", false), ("", false)] {
                 let mut c = Choices { maker, ray_tracing: true, rt_level: 3, preset, ..Choices::default() };
                 c.extra.clear();
                 let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));

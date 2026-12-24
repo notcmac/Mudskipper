@@ -393,6 +393,9 @@ const ULTRA_PERFORMANCE: usize = 6;
 /// generation makes them: GDFG has 4x on every card; DLSS's makes what the card
 /// and its driver give (4x on an RTX 50, 2x on an RTX 40).
 pub(super) const POTATO_FRAMES: u8 = 4;
+/// High's Ray tracing level (2026-12-24, the owner: "high should get medium ray tracing"):
+/// Medium of [`RT_LEVELS`].
+pub(super) const HIGH_RT: usize = 2;
 
 /// The texture rows of Custom's menu kept as start rows (`cmac::test_build`): 16x anisotropic
 /// filtering and the texture sharpness, with an older launcher's sharpness. A preset takes
@@ -494,6 +497,13 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
         HIGH => {
             c.fsr = BALANCED;
             console(c, 2);
+            // Ray tracing at Medium (2026-12-24, the owner: "high should get medium ray
+            // tracing"), its sun shadows the level's, not the Pro's low (`cmac::console_rays`
+            // holds Low and Medium only; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
+            if c.ray_tracing {
+                c.rt_level = HIGH_RT;
+            }
+            set(c, &pro_key("rt_directional_shadows"), "");
         }
         ULTRA => more_better::choose(c, ultra_graphics()),
         // (No other: Custom is the settings as they are, [`put`].)
@@ -1933,11 +1943,12 @@ mod tests {
                 let mut c = layered(maker);
                 preset(&mut c, n);
                 assert_eq!((c.series_s, c.fsr, c.graphics, c.draw), (series_s, fsr, CONSOLE_GRAPHICS, 0), "{maker:?} {n}");
-                assert_eq!((c.ray_tracing, c.rt_level, c.framegen, c.reflex), (true, RT_LEVELS.len() - 1, false, 1), "{maker:?} {n}");
+                let level = if n == HIGH { HIGH_RT } else { RT_LEVELS.len() - 1 };
+                assert_eq!((c.ray_tracing, c.rt_level, c.framegen, c.reflex), (true, level, false, 1), "{maker:?} {n}");
                 assert_eq!(pro_active(&c), n == HIGH, "{maker:?} {n}");
                 assert!(!more_better::ray_reconstruction_on(&c) && more_better::of(&c).is_none(), "{maker:?} {n}");
                 for f in carried().filter(|f| f.key != "sync_interval") {
-                    let pro = PRO.iter().find(|(k, _)| *k == f.key).map(|(_, v)| *v);
+                    let pro = PRO.iter().find(|(k, _)| *k == f.key && *k != "rt_directional_shadows").map(|(_, v)| *v);
                     assert_eq!(extra(&c, &pro_key(f.key)), pro.filter(|_| n == HIGH), "{maker:?} {n}: {}", f.key);
                 }
             }
@@ -2018,7 +2029,7 @@ mod tests {
                 for n in [LOW, MEDIUM, HIGH] {
                     let mut c = layered(maker);
                     preset(&mut c, n);
-                    let rays = if small { (false, 0) } else { (true, RT_LEVELS.len() - 1) };
+                    let rays = if small { (false, 0) } else { (true, if n == HIGH { HIGH_RT } else { RT_LEVELS.len() - 1 }) };
                     assert_eq!((c.ray_tracing, c.rt_level), rays, "{maker:?} {n} small={small}");
                     assert_eq!(look_word(&c), IDS[n], "{maker:?} {n} small={small}");
                 }
@@ -2578,9 +2589,13 @@ mod tests {
             assert!(!c.series_s, "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), Some("ps5pro"), "{card:?}");
             assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(BALANCED).as_str()), "{card:?}");
-            for (k, v) in PRO {
-                assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
+            // (Its sun shadows the Medium level's, the owner's "high should get medium ray tracing";
+            // an RTX card keeps CMAC's low.)
+            for (k, v) in PRO.iter().filter(|(k, _)| *k != "rt_directional_shadows") {
+                assert_eq!(row(&h, &[k]), Some(*v), "{card:?}: {k}");
             }
+            let sun = if c.maker == Maker::NvidiaRtx { "low" } else { "medium" };
+            assert_eq!(row(&h, &["rt_directional_shadows"]), Some(sun), "{card:?}");
             // Ultra: LARP More Better's PS5 Pro, its levels and rows; Ray Reconstruction and
             // Beer RR only on an RTX card.
             let c = on(card, dir.path(), ULTRA);
