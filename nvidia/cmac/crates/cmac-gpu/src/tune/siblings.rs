@@ -42,11 +42,26 @@
 //! a key on either card maker. No switch of its own: `CMAC_TUNE`'s part (`crate::tune::on`), held
 //! on every card until Gate B; with it off nothing here is planned, queued, made or asked.
 //!
-//! Not in v1 (design-b2 §4, review B §3.7): graphics (pixel) siblings, folder (`replacement`)
-//! recipes, indirect dispatches (they run the original), and a tuned translation kept in the
-//! shader cache (made again at each start, on the siblings' worker).
+//! Not in v1 (design-b2 §4, review B §3.7): folder (`replacement`) recipes, indirect dispatches
+//! (they run the original), and a tuned translation kept in the shader cache (made again at each
+//! start, on the siblings' worker).
+//!
+//! **Pixel programs (B2g, the plan's §5b, design-px §3; 2026-12-23).** With `CMAC_TUNE_DRAWS`
+//! (`crate::new_work::tune_draws`, held on every card until Gate B-px; nothing without
+//! `CMAC_TUNE`) the publish hook's graphics arm ([`made`]) takes a planned pixel program's graphics
+//! pipelines, at most [`MOST_DRAW_PIPELINES`] a program: each sibling is the stock vertex stage and
+//! graphics state with only the pixel stage tuned (`pipeline/make.rs`'s [`DrawMaker`]), one variant
+//! translation per sibling and one pipeline per stock pipeline. B2g's identity rows ([`DrawRow`])
+//! refuse a pipeline at the hook (mesh, Beer RR, quad mask, tiles, inline forms, lean forms, other
+//! stages) and a variant after its translation ([`signature_row`]: the input and output
+//! signatures and the shader flags byte-equal) and its build ([`draw_row`]: the root signature
+//! object, the views, rectangles, vertex slots, samples, sample mask). Per draw ([`pick_draw`],
+//! from `draw/inline_bind.rs`'s `pick_pair`): what runs today unless the program's slot or its
+//! test says otherwise, and never over an inline_v2 pair (counted once a pipeline). Black box: the
+//! rows go into event 876's lanes and the meta `shader.tune.draws` ([`draw_refusals`]). The
+//! checks and duels on draws (B3g, B4g) are wave 5's other lane.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -56,9 +71,9 @@ use windows::core::Interface;
 use super::check::{self, Standing, Unchecked};
 use super::{Arm, LiveUse, Ticket, VariantId, Verdict};
 use crate::cardzones::duel;
-use crate::pipeline::Shader;
 use crate::pipeline::abi::{self, Shape};
-use crate::pipeline::host::HostPipeline;
+use crate::pipeline::host::{GraphicsState, HostPipeline};
+use crate::pipeline::{PipelineKey, Shader};
 
 /// Programs with siblings in a run (the hot list's length).
 pub(crate) const MOST_PROGRAMS: usize = 24;
@@ -83,8 +98,12 @@ const USE_CHOICE: u8 = 2;
 /// One sibling of a program.
 struct Sib {
     variant: VariantId,
+    /// Its pipeline (of a pixel program: its first graphics pipeline; [`DRAWS`] has each).
     made: OnceLock<&'static HostPipeline>,
     usable: AtomicU8,
+    /// Of a pixel program: its pixel stage and its use ([`USE_TEST`], [`USE_CHOICE`]), translated
+    /// once for all its pipelines; `None` not made.
+    pixel: OnceLock<Option<(Arc<Shader>, u8)>>,
 }
 
 /// One planned program.
@@ -104,13 +123,20 @@ pub(crate) struct Entry {
     /// B3 cannot check the program (its classifier, or the twin check): none of its siblings is made or used.
     uncheckable: AtomicBool,
     dispatches: AtomicU64,
+    /// A pixel program: its siblings are graphics pipelines (B2g), it is never in [`FROZEN`].
+    draw: AtomicBool,
+    /// Its graphics pipelines taken (at most [`MOST_DRAW_PIPELINES`]).
+    draw_pipelines: AtomicU8,
 }
 
 impl Entry {
     fn new(program: u64, variants: &[VariantId]) -> Entry {
         Entry {
             program,
-            sibs: variants.iter().map(|&variant| Sib { variant, made: OnceLock::new(), usable: AtomicU8::new(USE_NONE) }).collect(),
+            sibs: variants
+                .iter()
+                .map(|&variant| Sib { variant, made: OnceLock::new(), usable: AtomicU8::new(USE_NONE), pixel: OnceLock::new() })
+                .collect(),
             current: AtomicU8::new(0),
             testing: AtomicU8::new(0),
             confirming: AtomicU8::new(0),
@@ -119,6 +145,8 @@ impl Entry {
             lds_atomics: AtomicBool::new(false),
             uncheckable: AtomicBool::new(false),
             dispatches: AtomicU64::new(0),
+            draw: AtomicBool::new(false),
+            draw_pipelines: AtomicU8::new(0),
         }
     }
 
@@ -258,12 +286,18 @@ fn capped(chosen: &[(u64, VariantId)], adopted: &dyn Fn(u64, VariantId) -> bool)
 }
 
 /// The publish hook (`pipeline/make.rs`, beside `inline_v2::graphics_made`): a compute pipeline of
-/// a planned program has its siblings queued, once. One load with nothing planned.
-pub(crate) fn made(p: &HostPipeline) {
+/// a planned program has its siblings queued, once; a graphics one of a planned pixel program its
+/// own with `CMAC_TUNE_DRAWS` ([`made_draw`], B2g: `key`, `shaders`, `state` and `maker` are its).
+/// One load with nothing planned.
+pub(crate) fn made(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state: Option<&Arc<GraphicsState>>, maker: &DrawMaker) {
     if !PLANNED.load(Acquire) || CLOSED.load(Relaxed) {
         return;
     }
-    if !p.compute || p.raw.is_some() || p.stages.len() != 1 {
+    if !p.compute {
+        made_draw(p, key, shaders, state, maker);
+        return;
+    }
+    if p.raw.is_some() || p.stages.len() != 1 {
         return;
     }
     let stage = &p.stages[0];
@@ -405,14 +439,21 @@ pub(crate) fn close_preparation() {
             .get()
             .into_iter()
             .flatten()
-            .filter(|e| e.sibs.iter().any(|s| s.made.get().is_some()) && e.stock_pso.load(Relaxed) != 0)
+            .filter(|e| !e.draw.load(Relaxed) && e.sibs.iter().any(|s| s.made.get().is_some()) && e.stock_pso.load(Relaxed) != 0)
             .map(|e| (e.stock_pso.load(Relaxed), *e))
             .collect();
         f.sort_by_key(|(k, _)| *k);
         f
     };
+    let draws = freeze_draws();
     let mut current = 0;
-    for &(_, e) in &frozen {
+    let mut draw_programs: Vec<&'static Entry> = Vec::new();
+    for row in &draws {
+        if !draw_programs.iter().any(|e| std::ptr::eq(*e, row.entry)) {
+            draw_programs.push(row.entry);
+        }
+    }
+    for e in frozen.iter().map(|&(_, e)| e).chain(draw_programs.iter().copied()) {
         for (i, s) in e.sibs.iter().enumerate() {
             if s.usable.load(Relaxed) == USE_CHOICE && s.made.get().is_some() && super::may_run_live(e.program, s.variant, LiveUse::Chosen) {
                 set_current(e, i as u8 + 1, 1);
@@ -422,9 +463,13 @@ pub(crate) fn close_preparation() {
         }
     }
     let any = !frozen.is_empty();
-    let programs = frozen.len();
+    let programs = frozen.len() + draw_programs.len();
     let _ = FROZEN.set(frozen);
     READY.store(any, Release);
+    let draws_any = !draws.is_empty();
+    let draw_line = draws_line(draws.len(), draw_programs.len());
+    let _ = FROZEN_DRAWS.set(draws);
+    DRAWS_READY.store(draws_any, Release);
     let made = MADE.load(Relaxed);
     let refused: [u64; 8] = std::array::from_fn(|i| REFUSED[i].load(Relaxed));
     let late = LATE.load(Relaxed);
@@ -433,8 +478,14 @@ pub(crate) fn close_preparation() {
         ev::SIBLING_REFUSALS.iter().zip(refused).filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
     );
     tracing::info!("self-tuning siblings at the fence: {line}");
+    if let Some(d) = &draw_line {
+        tracing::info!("self-tuning pixel siblings at the fence: {d}");
+    }
     if bb::running() {
         bb::set_meta("shader.tune.siblings", &line);
+        if let Some(d) = &draw_line {
+            bb::set_meta("shader.tune.draws", d);
+        }
         let e = ev::TuneSiblings {
             amd: amd(),
             nvidia_on: !amd(),
@@ -522,6 +573,12 @@ pub(crate) fn pick(stock: &HostPipeline) -> Option<Pick> {
 /// None (and the gate's sample given back) where there is nothing to check with.
 #[cold]
 fn check_for(e: &Entry) -> Option<Check> {
+    check_with(e, |slot| e.sibling(slot))
+}
+
+/// [`check_for`] with the sibling of `slot` as `sibling` gives it (a draw's: of its own stock
+/// pipeline).
+fn check_with(e: &Entry, sibling: impl Fn(u8) -> Option<&'static HostPipeline>) -> Option<Check> {
     let twin_done = matches!(check::tally(e.program, 0).map(|t| t.standing()), Some(Standing::TwinPassed));
     let lds_atomics = e.lds_atomics.load(Relaxed);
     if !twin_done {
@@ -529,7 +586,7 @@ fn check_for(e: &Entry) -> Option<Check> {
         return Some(Check { sibling: None, ask });
     }
     let slot = e.testing.load(Relaxed);
-    let (Some(sibling), Some(sib)) = (e.sibling(slot), e.sibs.get(usize::from(slot).wrapping_sub(1))) else {
+    let (Some(sibling), Some(sib)) = (sibling(slot), e.sibs.get(usize::from(slot).wrapping_sub(1))) else {
         check::refused(Unchecked::Other);
         return None;
     };
@@ -537,6 +594,531 @@ fn check_for(e: &Entry) -> Option<Check> {
     // (A frame with a shadow check is no duel frame.)
     duel::spoil_now();
     Some(Check { sibling: Some(sibling), ask })
+}
+
+// ---- B2g: the pixel programs' siblings (the plan's §5b, design-px §3) ----
+
+/// Graphics pipelines of one pixel program its siblings are made for (design-b2 decision 7).
+pub(crate) const MOST_DRAW_PIPELINES: usize = 4;
+
+/// How a pixel sibling is made: `pipeline/make.rs`'s own, handed at its publish hook (its stage
+/// translation and raw sibling are that module's).
+pub(crate) struct DrawMaker {
+    /// The pixel stage tuned with B1's knobs, checked against the stock one (bindings,
+    /// [`signature_row`], not the same code), with both DXIL hashes.
+    pub(crate) pixel: PixelMaker,
+    /// The graphics pipeline of the stock vertex stage, the tuned pixel stage and the stock state,
+    /// named by the label.
+    pub(crate) draw: PipelineMaker,
+}
+
+pub(crate) type PixelMaker = fn(&Arc<Shader>, cmac_shader::emit::AmdKnobs) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), abi::Refused>;
+pub(crate) type PipelineMaker = fn(&Arc<Shader>, &Arc<Shader>, &GraphicsState, &str) -> Option<HostPipeline>;
+
+/// B2g's identity rows: why a graphics pipeline or a pixel sibling is not tuned (design-px §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawRow {
+    /// Not the same root signature object.
+    Root,
+    /// The translation's bindings or the pipeline's views differ.
+    Inputs,
+    InputSignature,
+    OutputSignature,
+    /// The shader flags word (`SFI0`).
+    Flags,
+    /// The rectangle geometry stage.
+    Rects,
+    /// The vertex buffer slots.
+    Slots,
+    Samples,
+    SampleMask,
+    /// A six-vertex tile variant (Rev 8's tiles).
+    Tile,
+    /// A quad mask variant.
+    Quad,
+    Mesh,
+    BeerRr,
+    /// An inline_v2 form (the stage's, or the pair a draw binds today).
+    InlinePair,
+    /// A lean or fallback form.
+    Lean,
+    /// Not one vertex and one pixel stage of the title's own programs, or no graphics state.
+    Stages,
+    /// Windows' commit headroom under 8 GiB.
+    Headroom,
+    /// After the fence before the world.
+    Late,
+    /// The pipelines' cap ([`MOST_DRAW_PIPELINES`], [`MOST_PSOS`]).
+    Cap,
+    /// The host refused the pipeline, or what is not said above.
+    Other,
+}
+
+impl DrawRow {
+    pub(crate) const ALL: [DrawRow; 20] = [
+        DrawRow::Root,
+        DrawRow::Inputs,
+        DrawRow::InputSignature,
+        DrawRow::OutputSignature,
+        DrawRow::Flags,
+        DrawRow::Rects,
+        DrawRow::Slots,
+        DrawRow::Samples,
+        DrawRow::SampleMask,
+        DrawRow::Tile,
+        DrawRow::Quad,
+        DrawRow::Mesh,
+        DrawRow::BeerRr,
+        DrawRow::InlinePair,
+        DrawRow::Lean,
+        DrawRow::Stages,
+        DrawRow::Headroom,
+        DrawRow::Late,
+        DrawRow::Cap,
+        DrawRow::Other,
+    ];
+
+    /// Its words in the log and the meta.
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            DrawRow::Root => "root",
+            DrawRow::Inputs => "inputs",
+            DrawRow::InputSignature => "input signature",
+            DrawRow::OutputSignature => "output signature",
+            DrawRow::Flags => "flags",
+            DrawRow::Rects => "rects",
+            DrawRow::Slots => "slots",
+            DrawRow::Samples => "samples",
+            DrawRow::SampleMask => "sample mask",
+            DrawRow::Tile => "tile",
+            DrawRow::Quad => "quad",
+            DrawRow::Mesh => "mesh",
+            DrawRow::BeerRr => "Beer RR",
+            DrawRow::InlinePair => "inline pair",
+            DrawRow::Lean => "lean",
+            DrawRow::Stages => "stages",
+            DrawRow::Headroom => "headroom",
+            DrawRow::Late => "late",
+            DrawRow::Cap => "cap",
+            DrawRow::Other => "other",
+        }
+    }
+
+    /// Its lane in event 876 (`payload::learning::SIBLING_REFUSALS`): 0 inputs differ, 2 lean
+    /// form, 3 pipeline, 4 memory, 5 capacity, 7 other.
+    pub(crate) const fn lane(self) -> usize {
+        match self {
+            DrawRow::Inputs | DrawRow::InputSignature | DrawRow::OutputSignature | DrawRow::Flags => 0,
+            DrawRow::Lean => 2,
+            DrawRow::Root
+            | DrawRow::Rects
+            | DrawRow::Slots
+            | DrawRow::Samples
+            | DrawRow::SampleMask
+            | DrawRow::Tile
+            | DrawRow::Quad
+            | DrawRow::Mesh
+            | DrawRow::BeerRr
+            | DrawRow::InlinePair
+            | DrawRow::Stages => 3,
+            DrawRow::Headroom => 4,
+            DrawRow::Cap => 5,
+            DrawRow::Late | DrawRow::Other => 7,
+        }
+    }
+
+    /// The row of a field `abi::pipeline_difference` or `abi::Refused::Abi` names.
+    fn of_field(field: &str) -> DrawRow {
+        if let Some(row) = DrawRow::ALL.into_iter().find(|r| r.words() == field) {
+            return row;
+        }
+        match field {
+            "compute" => DrawRow::Mesh,
+            "raw" => DrawRow::BeerRr,
+            "views" | "heap_structures" => DrawRow::Inputs,
+            _ if abi_field(field) => DrawRow::Inputs,
+            _ => DrawRow::Other,
+        }
+    }
+}
+
+/// A field of the translation's bindings (`abi::abi_difference`'s names).
+fn abi_field(field: &str) -> bool {
+    [
+        "stage",
+        "user_data",
+        "static_samplers",
+        "samplers",
+        "root_cbvs",
+        "root_srvs",
+        "root_uavs",
+        "root_indexed_views",
+        "half_views",
+        "slot_views",
+        "promoted",
+        "vodka",
+        "threads",
+    ]
+    .contains(&field)
+}
+
+/// B2g's refusals by [`DrawRow::ALL`].
+static DRAW_REFUSED: [AtomicU64; DrawRow::ALL.len()] = [const { AtomicU64::new(0) }; DrawRow::ALL.len()];
+/// Graphics siblings made.
+static DRAWS_MADE: AtomicU32 = AtomicU32::new(0);
+/// The graphics pipelines the hook took, by key (each once).
+static DRAW_SEEN: Mutex<Option<HashSet<PipelineKey>>> = Mutex::new(None);
+/// Before the fence: (stock `pso` address, slot, the sibling, its program).
+static DRAWS: Mutex<Vec<(usize, u8, &'static HostPipeline, &'static Entry)>> = Mutex::new(Vec::new());
+/// Any graphics sibling made by the fence: draws ask (one `Acquire` load otherwise).
+static DRAWS_READY: AtomicBool = AtomicBool::new(false);
+/// At the fence: the stock graphics pipelines with a sibling, sorted by `pso` address.
+static FROZEN_DRAWS: OnceLock<Vec<DrawSlot>> = OnceLock::new();
+
+/// One stock graphics pipeline with siblings, at the fence.
+struct DrawSlot {
+    pso: usize,
+    entry: &'static Entry,
+    /// By slot - 1.
+    sibs: [Option<&'static HostPipeline>; MOST_SIBLINGS],
+    /// An inline_v2 pair was met at a draw of it: it runs today's, and is counted once.
+    inline_met: AtomicBool,
+}
+
+/// A refusal by row `row`: its count and its lane in event 876.
+fn refuse_draw(row: DrawRow) {
+    DRAW_REFUSED[row as usize].fetch_add(1, Relaxed);
+    if row == DrawRow::Late {
+        LATE.fetch_add(1, Relaxed);
+    } else {
+        refuse(row.lane());
+    }
+}
+
+/// B2g's refusals so far, by row, for the black box (event 876's pixel rows, the meta
+/// `shader.tune.draws`).
+pub(crate) fn draw_refusals() -> [(&'static str, u64); DrawRow::ALL.len()] {
+    std::array::from_fn(|i| (DrawRow::ALL[i].words(), DRAW_REFUSED[i].load(Relaxed)))
+}
+
+/// What the hook sees of a stock graphics pipeline (pure, for [`hook_row`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DrawFacts {
+    pub(crate) mesh: bool,
+    pub(crate) beer: bool,
+    pub(crate) quad: bool,
+    pub(crate) tile: bool,
+    pub(crate) inline: bool,
+    pub(crate) lean: bool,
+    /// One vertex and one pixel stage of the title's own programs, with its graphics state.
+    pub(crate) two_stages: bool,
+}
+
+impl DrawFacts {
+    fn of(p: &HostPipeline, shaders: &[Arc<Shader>], state: bool) -> DrawFacts {
+        let stages_are = |names: &[&str]| p.stages.len() == names.len() && p.stages.iter().zip(names).all(|(s, n)| s.shader.stage == *n);
+        DrawFacts {
+            mesh: p.mesh,
+            beer: p.raw.is_some(),
+            quad: p.quad_stage || p.stages.iter().any(|s| s.quad),
+            tile: p.tile_pso.is_some(),
+            inline: p.stages.iter().any(|s| s.inline.plan.is_some()),
+            lean: p.stages.iter().any(|s| s.lean.is_some() || s.fallback),
+            two_stages: state
+                && stages_are(&["vertex", "pixel"])
+                && shaders.len() == 2
+                && shaders.iter().zip(&p.stages).all(|(a, b)| Arc::ptr_eq(a, &b.shader))
+                && p.stages.iter().all(|s| s.shader.container_len() != 0),
+        }
+    }
+}
+
+/// The first identity row a stock graphics pipeline fails at the hook, `None` if its pixel
+/// program may be tuned in it.
+pub(crate) fn hook_row(f: &DrawFacts) -> Option<DrawRow> {
+    [
+        (f.mesh, DrawRow::Mesh),
+        (f.beer, DrawRow::BeerRr),
+        (f.quad, DrawRow::Quad),
+        (f.tile, DrawRow::Tile),
+        (f.inline, DrawRow::InlinePair),
+        (f.lean, DrawRow::Lean),
+        (!f.two_stages, DrawRow::Stages),
+    ]
+    .into_iter()
+    .find(|(failed, _)| *failed)
+    .map(|(_, row)| row)
+}
+
+/// The first of the input signature, the output signature and the shader flags in which the
+/// pixel code `variant` differs from `stock` (byte-equal parts, or both absent); `Other` for a
+/// container that does not parse.
+pub(crate) fn signature_row(stock: &[u8], variant: &[u8]) -> Option<DrawRow> {
+    use cmac_shader::{Container, FourCC};
+    let (Ok(a), Ok(b)) = (Container::parse(stock), Container::parse(variant)) else {
+        return Some(DrawRow::Other);
+    };
+    [(FourCC::ISG1, DrawRow::InputSignature), (FourCC::OSG1, DrawRow::OutputSignature), (FourCC::SFI0, DrawRow::Flags)]
+        .into_iter()
+        .find(|&(part, _)| a.part(part).map(|p| p.data) != b.part(part).map(|p| p.data))
+        .map(|(_, row)| row)
+}
+
+/// What a made graphics pipeline is bound by and drawn with, of [`draw_row`]'s rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DrawShape {
+    pub(crate) shape: Shape,
+    pub(crate) samples: u32,
+    pub(crate) sample_mask: u32,
+}
+
+impl DrawShape {
+    fn of(p: &HostPipeline) -> DrawShape {
+        DrawShape { shape: Shape::of(p), samples: p.samples, sample_mask: p.sample_mask }
+    }
+}
+
+/// The first identity row in which sibling `b` differs from stock pipeline `a` (design-px §3:
+/// rects, tile, slots, samples and the sample mask first, then `abi::pipeline_difference`'s
+/// fields: the root signature object, the views, quad, lean, Beer RR), `None` if `b` may be
+/// bound in its place.
+pub(crate) fn draw_row(a: &DrawShape, b: &DrawShape) -> Option<DrawRow> {
+    let rows = [
+        (a.shape.rects != b.shape.rects, DrawRow::Rects),
+        (a.shape.tile != b.shape.tile, DrawRow::Tile),
+        (a.shape.slots != b.shape.slots, DrawRow::Slots),
+        (a.samples != b.samples, DrawRow::Samples),
+        (a.sample_mask != b.sample_mask, DrawRow::SampleMask),
+    ];
+    if let Some((_, row)) = rows.into_iter().find(|(differs, _)| *differs) {
+        return Some(row);
+    }
+    abi::pipeline_difference(&a.shape, &b.shape).map(DrawRow::of_field)
+}
+
+/// The graphics arm of [`made`]: the stock graphics pipeline `p` (made of `shaders` and `state`,
+/// known by `key`) of a planned pixel program has its siblings queued, once a pipeline, at most
+/// [`MOST_DRAW_PIPELINES`] a program. Nothing without `CMAC_TUNE_DRAWS` (one load).
+fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state: Option<&Arc<GraphicsState>>, maker: &DrawMaker) {
+    if !crate::new_work::tune_draws() {
+        return;
+    }
+    let Some(pixel) = p.stages.iter().find(|s| s.shader.stage == "pixel") else { return };
+    let Some(program) = u64::from_str_radix(&pixel.shader.hash, 16).ok() else { return };
+    let Some(e) = entry(program) else { return };
+    e.draw.store(true, Relaxed);
+    if !lock(&DRAW_SEEN).get_or_insert_with(HashSet::new).insert(key) {
+        return;
+    }
+    if let Some(row) = hook_row(&DrawFacts::of(p, shaders, state.is_some())) {
+        refuse_draw(row);
+        tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel program's pipeline not taken ({})", row.words());
+        return;
+    }
+    if usize::from(e.draw_pipelines.fetch_add(1, Relaxed)) >= MOST_DRAW_PIPELINES {
+        refuse_draw(DrawRow::Cap);
+        return;
+    }
+    let (Some(state), [vertex, pixel_shader]) = (state, shaders) else { return };
+    let stock = Arc::new(DrawShape::of(p));
+    let stock_pso = p.pso.as_raw() as usize;
+    for (i, sib) in e.sibs.iter().enumerate() {
+        let slot = i as u8 + 1;
+        let v = sib.variant;
+        let (vertex, pixel_shader, state, stock) = (vertex.clone(), pixel_shader.clone(), state.clone(), stock.clone());
+        let (make_pixel, make_draw_fn) = (maker.pixel, maker.draw);
+        let job = crate::pipeline::side_job(crate::pipeline::SideJob {
+            key: format!("tune:{program:016x}:{:016x}:{key}", v.pack()),
+            make: Box::new(move || {
+                let draw = Draw { stock_pso, vertex: &vertex, pixel: &pixel_shader, state: &state, stock: &stock };
+                make_draw(e, slot, &draw, make_pixel, make_draw_fn);
+            }),
+            crashed: Box::new(move || {
+                refuse(7);
+                super::refused(program, v, super::Refusal::CompileCrash);
+            }),
+        });
+        if !job {
+            refuse_draw(DrawRow::Late);
+        }
+    }
+}
+
+/// One stock graphics pipeline a sibling is made for.
+struct Draw<'a> {
+    stock_pso: usize,
+    vertex: &'a Arc<Shader>,
+    pixel: &'a Arc<Shader>,
+    state: &'a GraphicsState,
+    stock: &'a DrawShape,
+}
+
+/// Makes sibling `slot` of pixel program `e` for stock pipeline `d`, on the siblings' worker: the
+/// variant's pixel stage once ([`DrawMaker::pixel`], B5's DXIL rule), then its pipeline
+/// ([`DrawMaker::draw`]) and [`draw_row`].
+fn make_draw(e: &'static Entry, slot: u8, d: &Draw<'_>, make_pixel: PixelMaker, make_pipeline: PipelineMaker) {
+    let sib = &e.sibs[usize::from(slot) - 1];
+    let (program, v) = (e.program, sib.variant);
+    if CLOSED.load(Acquire) {
+        refuse_draw(DrawRow::Late);
+        return;
+    }
+    if v.replacement != 0 || v.constants != 0 {
+        // (Folder recipes and C1's constants are not made here in v1.)
+        refuse_draw(DrawRow::Other);
+        super::not_made(program, v);
+        return;
+    }
+    let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
+        Ok(k) if !k.is_empty() => k,
+        _ => {
+            refuse_draw(DrawRow::Other);
+            super::not_made(program, v);
+            return;
+        }
+    };
+    if MADE.load(Relaxed) >= MOST_PSOS {
+        refuse_draw(DrawRow::Cap);
+        super::not_made(program, v);
+        return;
+    }
+    if crate::pipeline::commit_headroom().is_some_and(|h| h < ROOM) {
+        refuse_draw(DrawRow::Headroom);
+        super::refused(program, v, super::Refusal::OverBudget);
+        return;
+    }
+    let pixel = sib.pixel.get_or_init(|| {
+        super::making(program, v);
+        match make_pixel(d.pixel, knobs) {
+            Ok((shader, orig, var)) => match super::made(program, v, orig, var) {
+                super::Use::Original => {
+                    tracing::debug!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling made and not usable (its verdict)");
+                    None
+                }
+                super::Use::UnderTest => Some((shader, USE_TEST)),
+                super::Use::Sibling => Some((shader, USE_CHOICE)),
+            },
+            Err(why) => {
+                let row = match &why {
+                    abi::Refused::Abi(field) => DrawRow::of_field(field),
+                    _ => DrawRow::Other,
+                };
+                DRAW_REFUSED[row as usize].fetch_add(1, Relaxed);
+                refuse(why.lane());
+                tracing::info!(program = %format!("{program:016x}"), variant = %format!("{:016x}", v.pack()), "self-tuning: a pixel sibling not made ({why:?})");
+                if why.lasting() {
+                    super::refused(program, v, super::Refusal::Abi);
+                } else {
+                    super::not_made(program, v);
+                }
+                None
+            }
+        }
+    });
+    let Some((pixel, usable)) = pixel.clone() else { return };
+    let label = format!("{slot} {:08x}", v.knobs);
+    let Some(made) = make_pipeline(d.vertex, &pixel, d.state, &label) else {
+        refuse_draw(DrawRow::Other);
+        super::not_made(program, v);
+        return;
+    };
+    if let Some(row) = draw_row(d.stock, &DrawShape::of(&made)) {
+        refuse_draw(row);
+        tracing::info!(program = %format!("{program:016x}"), "self-tuning: a pixel sibling's pipeline differs ({})", row.words());
+        super::refused(program, v, super::Refusal::Abi);
+        return;
+    }
+    let _g = lock(&PUBLISH);
+    if CLOSED.load(Acquire) {
+        refuse_draw(DrawRow::Late);
+        return;
+    }
+    let made: &'static HostPipeline = Box::leak(Box::new(made));
+    lock(&DRAWS).push((d.stock_pso, slot, made, e));
+    let _ = sib.made.set(made);
+    sib.usable.store(usable, Relaxed);
+    MADE.fetch_add(1, Relaxed);
+    DRAWS_MADE.fetch_add(1, Relaxed);
+}
+
+/// At the fence (after [`CLOSED`]: nothing is pushed any more): the graphics siblings made, by stock
+/// pipeline, sorted; each pixel program's first stock pipeline becomes its `stock_pso` (the one
+/// its checks are armed on).
+fn freeze_draws() -> Vec<DrawSlot> {
+    let mut made = std::mem::take(&mut *lock(&DRAWS));
+    made.sort_by_key(|&(pso, slot, ..)| (pso, slot));
+    let mut slots: Vec<DrawSlot> = Vec::new();
+    for (pso, slot, pipeline, e) in made {
+        if slots.last().is_none_or(|s| s.pso != pso) {
+            slots.push(DrawSlot { pso, entry: e, sibs: [None; MOST_SIBLINGS], inline_met: AtomicBool::new(false) });
+            let _ = e.stock_pso.compare_exchange(0, pso, Relaxed, Relaxed);
+        }
+        if let Some(s) = slots.last_mut().and_then(|s| s.sibs.get_mut(usize::from(slot) - 1)) {
+            *s = Some(pipeline);
+        }
+    }
+    slots
+}
+
+/// The meta line of the pixel siblings at the fence; `None` with `CMAC_TUNE_DRAWS` off.
+fn draws_line(pipelines: usize, programs: usize) -> Option<String> {
+    if !crate::new_work::tune_draws() {
+        return None;
+    }
+    let refused: Vec<String> = draw_refusals().iter().filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect();
+    Some(format!(
+        "{programs} pixel programs, {} siblings made for {pipelines} pipelines, refused: {}",
+        DRAWS_MADE.load(Relaxed),
+        if refused.is_empty() { "none".to_owned() } else { refused.join(", ") }
+    ))
+}
+
+/// Whether any graphics sibling was made in this run: one `Acquire` load (false with
+/// `CMAC_TUNE_DRAWS` off, on every card until Gate B-px).
+#[inline(always)]
+pub(crate) fn draws_ready() -> bool {
+    DRAWS_READY.load(Acquire)
+}
+
+/// The one pick (F4's contract) for a draw of stock graphics pipeline `stock`, once
+/// [`draws_ready`]: as [`pick`] for a dispatch, with the sibling of this stock pipeline. `inline`:
+/// the draw binds an inline_v2 pair today, which is kept (slot 0 is what runs today; counted once
+/// a pipeline).
+pub(crate) fn pick_draw(stock: &HostPipeline, inline: bool) -> Option<Pick> {
+    pick_draw_at(stock.pso.as_raw() as usize, inline)
+}
+
+fn pick_draw_at(pso: usize, inline: bool) -> Option<Pick> {
+    let f = FROZEN_DRAWS.get()?;
+    let row = &f[f.binary_search_by_key(&pso, |s| s.pso).ok()?];
+    if inline {
+        if !row.inline_met.swap(true, Relaxed) {
+            refuse_draw(DrawRow::InlinePair);
+        }
+        return None;
+    }
+    let e = row.entry;
+    let sibling = |slot: u8| row.sibs.get(usize::from(slot).checked_sub(1)?).copied().flatten();
+    e.dispatches.fetch_add(1, Relaxed);
+    if super::ACTIVE.load(Relaxed) == e.program {
+        if check::wants(pso) {
+            return Some(Pick { bind: None, ticket: None, check: check_with(e, sibling) });
+        }
+        if let Some(t) = duel::ticket(e.program) {
+            let bind = if t.arm() == Arm::Variant && !AA_RUNNING.load(Relaxed) { sibling(e.testing.load(Relaxed)) } else { None };
+            return Some(Pick { bind, ticket: Some(t), check: None });
+        }
+    }
+    if duel::active()
+        && let Some(t) = duel::confirm_ticket(e.program)
+    {
+        let bind = if t.arm() == Arm::Variant { sibling(e.confirming.load(Relaxed)) } else { None };
+        return Some(Pick { bind, ticket: None, check: None });
+    }
+    match e.current.load(Relaxed) {
+        0 => None,
+        k => sibling(k).map(|b| Pick { bind: Some(b), ticket: None, check: None }),
+    }
 }
 
 // ---- Each second and each frame ----
@@ -880,6 +1462,148 @@ mod tests {
         assert!(frozen(0x1234).is_none());
         close_preparation();
         assert!(!ready(), "no fence work and nothing ready without a plan");
+        // B2g: nothing made, a draw binds what it binds today (one load), nothing refused.
+        assert!(!draws_ready());
+        assert!(pick_draw_at(0x1234, false).is_none() && pick_draw_at(0x1234, true).is_none());
+        assert!(FROZEN_DRAWS.get().is_none() && lock(&DRAWS).is_empty());
+        assert_eq!(DRAWS_MADE.load(Relaxed), 0);
+    }
+
+    /// B2g on an NVIDIA card (0x10DE): `CMAC_TUNE_DRAWS` held there (nothing given) resolves
+    /// off, so the graphics arm's first load ([`crate::new_work::tune_draws`]) is false. (The
+    /// run's resolved word is not read here: `new_work`'s own tests store it under their lock,
+    /// with the pixel tuning on for a moment; `new_work::tests::the_pixel_tuning_needs_the_tuning`
+    /// covers the word.)
+    #[test]
+    fn the_pixel_tuning_is_held_on_nvidia() {
+        use crate::new_work::{Part, Why, resolve};
+        assert_eq!(resolve(None, false, true, false), (false, Why::NotAmd));
+        assert_eq!(Part::of_switch("CMAC_TUNE_DRAWS"), Some(Part::TuneDraws));
+    }
+
+    /// B2g: one refusal per identity row at the hook, in order, and none for a plain pair.
+    #[test]
+    fn each_hook_row_refuses_its_pipeline() {
+        let plain = DrawFacts { two_stages: true, ..DrawFacts::default() };
+        assert_eq!(hook_row(&plain), None);
+        let rows = [
+            (DrawFacts { mesh: true, ..plain }, DrawRow::Mesh),
+            (DrawFacts { beer: true, ..plain }, DrawRow::BeerRr),
+            (DrawFacts { quad: true, ..plain }, DrawRow::Quad),
+            (DrawFacts { tile: true, ..plain }, DrawRow::Tile),
+            (DrawFacts { inline: true, ..plain }, DrawRow::InlinePair),
+            (DrawFacts { lean: true, ..plain }, DrawRow::Lean),
+            (DrawFacts { two_stages: false, ..plain }, DrawRow::Stages),
+        ];
+        for (facts, row) in rows {
+            assert_eq!(hook_row(&facts), Some(row), "{facts:?}");
+            assert_eq!(row.lane(), if row == DrawRow::Lean { 2 } else { 3 });
+        }
+        assert_eq!(hook_row(&DrawFacts { mesh: true, quad: true, ..plain }), Some(DrawRow::Mesh), "the first row");
+    }
+
+    /// A DXBC container of `parts`, as `Container::parse` reads one.
+    fn container(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let header = 0x20 + 4 * parts.len();
+        let mut body = Vec::new();
+        let mut offsets = Vec::new();
+        for (cc, data) in parts {
+            offsets.push((header + body.len()) as u32);
+            body.extend_from_slice(*cc);
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(data);
+        }
+        let total = (header + body.len()) as u32;
+        let mut out = b"DXBC".to_vec();
+        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&(parts.len() as u32).to_le_bytes());
+        for o in offsets {
+            out.extend_from_slice(&o.to_le_bytes());
+        }
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// B2g: the input and output signatures and the flags word are byte-equal, or refused by their row.
+    #[test]
+    fn the_signatures_and_flags_must_be_byte_equal() {
+        let stock = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 12]), (b"DXIL", &[9; 8])]);
+        let same_but_code = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 12]), (b"DXIL", &[7; 8])]);
+        assert_eq!(signature_row(&stock, &same_but_code), None, "only the code differs");
+        let input = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[4; 12]), (b"OSG1", &[3; 12])]);
+        assert_eq!(signature_row(&stock, &input), Some(DrawRow::InputSignature));
+        let output = container(&[(b"SFI0", &[1, 0, 0, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 16])]);
+        assert_eq!(signature_row(&stock, &output), Some(DrawRow::OutputSignature));
+        let flags = container(&[(b"SFI0", &[1, 0, 1, 0, 0, 0, 0, 0]), (b"ISG1", &[2; 12]), (b"OSG1", &[3; 12])]);
+        assert_eq!(signature_row(&stock, &flags), Some(DrawRow::Flags));
+        let no_flags = container(&[(b"ISG1", &[2; 12]), (b"OSG1", &[3; 12])]);
+        assert_eq!(signature_row(&stock, &no_flags), Some(DrawRow::Flags), "a part dropped differs");
+        assert_eq!(signature_row(&stock, b"not a container"), Some(DrawRow::Other));
+        for row in [DrawRow::InputSignature, DrawRow::OutputSignature, DrawRow::Flags] {
+            assert_eq!(row.lane(), 0, "inputs differ");
+            assert_eq!(DrawRow::of_field(row.words()), row, "abi::Refused::Abi carries its words");
+        }
+    }
+
+    fn shape() -> DrawShape {
+        DrawShape {
+            shape: Shape {
+                compute: false,
+                mesh: false,
+                rects: false,
+                tile: false,
+                slots: 0b11,
+                quad_stage: false,
+                root: 0x1000,
+                hair_resolve: false,
+                rr: crate::rr::Roles::default(),
+                raw: false,
+                stages: Vec::new(),
+            },
+            samples: 1,
+            sample_mask: u32::MAX,
+        }
+    }
+
+    /// B2g: one refusal per identity row after the build, and none for the same shape.
+    #[test]
+    fn each_built_row_refuses_its_sibling() {
+        let a = shape();
+        assert_eq!(draw_row(&a, &a.clone()), None);
+        let with = |f: fn(&mut DrawShape)| {
+            let mut b = shape();
+            f(&mut b);
+            draw_row(&a, &b)
+        };
+        assert_eq!(with(|b| b.shape.rects = true), Some(DrawRow::Rects));
+        assert_eq!(with(|b| b.shape.tile = true), Some(DrawRow::Tile));
+        assert_eq!(with(|b| b.shape.slots = 1), Some(DrawRow::Slots));
+        assert_eq!(with(|b| b.samples = 4), Some(DrawRow::Samples));
+        assert_eq!(with(|b| b.sample_mask = 1), Some(DrawRow::SampleMask));
+        assert_eq!(with(|b| b.shape.root = 0x2000), Some(DrawRow::Root), "the same root signature object");
+        assert_eq!(with(|b| b.shape.mesh = true), Some(DrawRow::Mesh));
+        assert_eq!(with(|b| b.shape.quad_stage = true), Some(DrawRow::Quad));
+        assert_eq!(with(|b| b.shape.raw = true), Some(DrawRow::BeerRr));
+        assert_eq!(DrawRow::of_field("views"), DrawRow::Inputs);
+        assert_eq!(DrawRow::of_field("root_srvs"), DrawRow::Inputs);
+        assert_eq!(DrawRow::of_field("lean"), DrawRow::Lean);
+        assert_eq!(DrawRow::of_field("stages"), DrawRow::Stages);
+        assert_eq!(DrawRow::of_field("hair_resolve"), DrawRow::Other);
+    }
+
+    /// B2g's rows: each once, each a lane of event 876 and words of its own.
+    #[test]
+    fn the_draw_rows_are_pinned() {
+        for (n, row) in DrawRow::ALL.into_iter().enumerate() {
+            assert_eq!(row as usize, n);
+            assert!(row.lane() < ev::SIBLING_REFUSALS.len());
+            assert!(!DrawRow::ALL[..n].iter().any(|r| r.words() == row.words()), "{row:?}");
+        }
+        assert_eq!((DrawRow::Headroom.lane(), DrawRow::Cap.lane(), DrawRow::Late.lane()), (4, 5, 7));
+        assert_eq!(draw_refusals().len(), DrawRow::ALL.len());
     }
 
     /// The end-to-end path of review B §7.5, without a card: one program through B1's default

@@ -4,8 +4,8 @@
 //!
 //! The parts, each with one switch, the same name on every card: the automatic group-memory
 //! trim (`CMAC_LDS_AUTO_TRIM`), the learning library (`CMAC_LIBRARY`, with its loading ahead,
-//! `CMAC_LIBRARY_PREFETCH`), the learned constants (`CMAC_CONST_LEARN`) and the self-tuning
-//! shaders (`CMAC_TUNE`).
+//! `CMAC_LIBRARY_PREFETCH`), the learned constants (`CMAC_CONST_LEARN`), the self-tuning
+//! shaders (`CMAC_TUNE`) and their pixel programs (`CMAC_TUNE_DRAWS`, the plan's §5b).
 //!
 //! Who decides, in order:
 //! 0. the launcher's master toggle "Adaptive Engine" (`CMAC_ADAPTIVE`, 2026-12-23): `0` turns
@@ -42,6 +42,9 @@
 //!   after the search is on by default with no `BAD` reports.
 //! - `CMAC_CONST_LEARN` (`1` / `0`): AMD default after Gate C; folded into `CMAC_TUNE` once both
 //!   makers have it on.
+//! - `CMAC_TUNE_DRAWS` (`1` / `0`): the self-tuning's pixel programs (§5b); nothing without
+//!   `CMAC_TUNE` (then off, "missing what it needs"). Held on both makers until Gate B-px; folded
+//!   into `CMAC_TUNE` (removed) once it is on by default on both makers.
 //! - `CMAC_LDS_AUTO_TRIM` (`1` / `0`): AMD default after the standing check; removed (the pass
 //!   always runs) after two releases with no trim report.
 //! - `CMAC_NVIDIA_NEW_WORK` (`1` / unset): ignored on an AMD card; removed when
@@ -76,13 +79,16 @@ pub enum Part {
     Tune = 3,
     /// A4: the library's loading ahead, a sub-part of [`Part::Library`]: never on without it.
     LibraryPrefetch = 4,
+    /// B's pixel programs (§5b, B2g-B4g): graphics siblings, their checks and duels. Its own
+    /// switch until Gate B-px (Q15), and never on without [`Part::Tune`].
+    TuneDraws = 5,
 }
 
 impl Part {
     /// The parts with a switch of their own in `settings::groups::TABLE` and the held-back lists.
-    pub const ALL: [Part; 4] = [Part::LdsTrim, Part::Library, Part::ConstLearn, Part::Tune];
+    pub const ALL: [Part; 5] = [Part::LdsTrim, Part::Library, Part::ConstLearn, Part::Tune, Part::TuneDraws];
     /// Every part, the sub-parts too.
-    pub const EVERY: [Part; 5] = [Part::LdsTrim, Part::Library, Part::ConstLearn, Part::Tune, Part::LibraryPrefetch];
+    pub const EVERY: [Part; 6] = [Part::LdsTrim, Part::Library, Part::ConstLearn, Part::Tune, Part::LibraryPrefetch, Part::TuneDraws];
 
     /// Its switch.
     pub const fn switch(self) -> &'static str {
@@ -92,6 +98,7 @@ impl Part {
             Part::ConstLearn => "CMAC_CONST_LEARN",
             Part::Tune => "CMAC_TUNE",
             Part::LibraryPrefetch => "CMAC_LIBRARY_PREFETCH",
+            Part::TuneDraws => "CMAC_TUNE_DRAWS",
         }
     }
 
@@ -110,7 +117,7 @@ impl Part {
         }
     }
 
-    /// The part whose own switch is `name` (the four of [`Part::ALL`]).
+    /// The part whose own switch is `name` (the five of [`Part::ALL`]).
     pub fn of_switch(name: &str) -> Option<Part> {
         Part::ALL.into_iter().find(|p| p.switch() == name)
     }
@@ -282,6 +289,12 @@ fn decide(amd: bool, lists: u32, env: &dyn Fn(&str) -> Option<OsString>) -> Deci
         };
         d.search_off = said(Part::Tune).is_some_and(|w| w.eq_ignore_ascii_case("nosearch"));
     }
+    // The pixel programs: nothing without the tuning (why 6, "missing what it needs").
+    if d.on & Part::TuneDraws.bit() != 0 && d.on & Part::Tune.bit() == 0 {
+        let at = WHY_WIDTH * Part::TuneDraws as u32;
+        d.on &= !Part::TuneDraws.bit();
+        d.why = d.why & !(WHY_BITS << at) | (Why::Missing as u32) << at;
+    }
     d
 }
 
@@ -292,14 +305,14 @@ fn env_var(name: &str) -> Option<OsString> {
 /// The parts that are on, by [`Part::bit`]; bit 7: resolved.
 static ON: AtomicU8 = AtomicU8::new(0);
 const RESOLVED: u8 = 1 << 7;
-/// The reasons (4 bits a part, bits 0-19), the tuning's mode (bits 20-21), `CMAC_NVIDIA_NEW_WORK`
-/// (bit 22), the host's card AMD's (bit 23), `CMAC_ADAPTIVE=0` (bit 24), `CMAC_TUNE=nosearch`
-/// (bit 25), `CMAC_ADAPTIVE=1` (bit 26).
+/// The reasons (4 bits a part, bits 0-23), the tuning's mode (bits 24-25), `CMAC_NVIDIA_NEW_WORK`
+/// (bit 26), the host's card AMD's (bit 27), `CMAC_ADAPTIVE=0` (bit 28), `CMAC_TUNE=nosearch`
+/// (bit 29), `CMAC_ADAPTIVE=1` (bit 30).
 static WHY: AtomicU32 = AtomicU32::new(0);
 /// What [`on_before_host`] saw of the card: 0 not asked, 1 not AMD's, 2 AMD's.
 static PRE_HOST: AtomicU8 = AtomicU8::new(0);
-/// Places in [`WHY`] after the five reasons.
-const MODE_AT: u32 = 5 * WHY_WIDTH;
+/// Places in [`WHY`] after the six reasons.
+const MODE_AT: u32 = 6 * WHY_WIDTH;
 const NVIDIA_ALL_AT: u32 = MODE_AT + 2;
 const AMD_AT: u32 = NVIDIA_ALL_AT + 1;
 const ADAPTIVE_OFF_AT: u32 = AMD_AT + 1;
@@ -403,6 +416,14 @@ pub fn tune_machinery() -> bool {
     on(Part::Tune) || on(Part::ConstLearn)
 }
 
+/// The tuning takes pixel programs too (`CMAC_TUNE_DRAWS`, §5b): never without [`Part::Tune`].
+/// One relaxed load; false on every card until Gate B-px.
+#[inline]
+pub fn tune_draws() -> bool {
+    let on = ON.load(Relaxed);
+    on & Part::TuneDraws.bit() != 0 && on & Part::Tune.bit() != 0
+}
+
 /// Turns `part` off for the rest of the run, with the reason (`OffAfterCrashes` or `Missing`):
 /// for a part the translator does not key ([`Part::Library`], [`Part::LibraryPrefetch`],
 /// [`Part::Tune`]'s run-time side), or before any translation is keyed.
@@ -413,6 +434,9 @@ pub fn turn_off(part: Part, why: Why) {
     ON.fetch_and(!part.bit(), Relaxed);
     if part == Part::Library {
         turn_off(Part::LibraryPrefetch, why);
+    }
+    if part == Part::Tune {
+        turn_off(Part::TuneDraws, why);
     }
 }
 
@@ -432,7 +456,8 @@ pub fn lower_tune_mode(mode: u8) {
 
 /// The parts' bits of event 860's word `p[2]`: B on (41) and why (42-44), C2 on (45) and why
 /// (46-48), C1 on (49) and why (50-52), `CMAC_NVIDIA_NEW_WORK` (53), the tuning's mode (54-55),
-/// the launcher's "Adaptive Engine" off (60, the plan's reserved bit: `CMAC_ADAPTIVE=0`).
+/// the pixel tuning on (56) and why (57-59, `CMAC_TUNE_DRAWS`, §5b), the launcher's "Adaptive
+/// Engine" off (60, the plan's reserved bit: `CMAC_ADAPTIVE=0`).
 /// On another card than AMD's with everything off, every why is 1 ("not AMD"). The why fields
 /// are 3 bits: [`Why::AdaptiveOff`] (8) is written there as 2 ("switch"), with bit 60 saying which.
 pub fn shader_opt_bits() -> u64 {
@@ -445,6 +470,7 @@ pub fn shader_opt_bits() -> u64 {
     part(Part::Tune, 41)
         | part(Part::LdsTrim, 45)
         | part(Part::ConstLearn, 49)
+        | part(Part::TuneDraws, 56)
         | u64::from(word >> NVIDIA_ALL_AT & 1) << 53
         | u64::from(word >> MODE_AT & 3) << 54
         | u64::from(adaptive_off()) << SHADER_OPT_ADAPTIVE_OFF
@@ -487,8 +513,8 @@ mod tests {
         move |name| map.get(name).cloned()
     }
 
-    const AMD_LIST: &[&str] = &["CMAC_LDS_AUTO_TRIM", "CMAC_LIBRARY", "CMAC_CONST_LEARN", "CMAC_TUNE"];
-    const NV_LIST: &[&str] = &["CMAC_LDS_AUTO_TRIM", "CMAC_LIBRARY", "CMAC_CONST_LEARN", "CMAC_TUNE"];
+    const AMD_LIST: &[&str] = &["CMAC_LDS_AUTO_TRIM", "CMAC_LIBRARY", "CMAC_CONST_LEARN", "CMAC_TUNE", "CMAC_TUNE_DRAWS"];
+    const NV_LIST: &[&str] = &["CMAC_LDS_AUTO_TRIM", "CMAC_LIBRARY", "CMAC_CONST_LEARN", "CMAC_TUNE", "CMAC_TUNE_DRAWS"];
 
     fn lists() -> u32 {
         lists_word(AMD_LIST, NV_LIST, |_| false)
@@ -531,13 +557,13 @@ mod tests {
         // The all switches.
         let nv_all = env_of(&[(NVIDIA_ALL, "1")]);
         let on_nv = decide(false, lists(), &nv_all);
-        assert_eq!(on_nv.on, 0b1_1111);
+        assert_eq!(on_nv.on, 0b11_1111);
         assert!(Part::EVERY.iter().all(|&p| on_nv.why(p) == Why::NvidiaAll));
         assert!(on_nv.nvidia_all);
         let on_amd = decide(true, lists(), &nv_all);
         assert_eq!(on_amd.on, 0, "CMAC_NVIDIA_NEW_WORK is ignored on an AMD card");
         assert!(on_amd.nvidia_all, "but recorded");
-        assert_eq!(decide(true, lists(), &env_of(&[(AMD_ALL, "1")])).on, 0b1_1111);
+        assert_eq!(decide(true, lists(), &env_of(&[(AMD_ALL, "1")])).on, 0b11_1111);
         assert_eq!(decide(false, lists(), &env_of(&[(AMD_ALL, "1")])).on, 0, "CMAC_AMD_NEW_WORK is AMD's");
         let given = decide(false, lists(), &env_of(&[(NVIDIA_ALL, "1"), ("CMAC_TUNE", "0")]));
         assert_eq!((given.on & Part::Tune.bit(), given.why(Part::Tune)), (0, Why::Switch), "a switch given by itself wins");
@@ -609,7 +635,7 @@ mod tests {
         store(decide(false, lists(), &env_of(&[])), false);
         assert_eq!(bits(), 0);
         let nv = shader_opt_bits();
-        assert_eq!(nv, 1 << 42 | 1 << 46 | 1 << 50);
+        assert_eq!(nv, 1 << 42 | 1 << 46 | 1 << 50 | 1 << 57);
         assert_eq!(live_bits() & !(1 << 15), 0);
         // An AMD run with the tuning on (`session`) and the trim's group off.
         let env = env_of(&[("CMAC_TUNE", "session"), (NVIDIA_ALL, "1")]);
@@ -624,7 +650,9 @@ mod tests {
         assert_eq!(amd >> 50 & 7, Why::AwaitingGate as u64);
         assert_eq!(amd >> 53 & 1, 1, "CMAC_NVIDIA_NEW_WORK recorded");
         assert_eq!(amd >> 54 & 3, 3, "session");
-        assert_eq!(amd >> 56, 0, "56-63 not ours");
+        assert_eq!(amd >> 56 & 1, 0, "the pixel tuning off");
+        assert_eq!(amd >> 57 & 7, Why::AwaitingGate as u64);
+        assert_eq!(amd >> 60, 0, "60-63 not ours");
         // Resolved already: `ensure_resolved` asks nothing.
         ensure_resolved(|| panic!("not asked"));
         // Off after crashes.
@@ -681,7 +709,7 @@ mod tests {
         }
         // `1` on another card: as CMAC_NVIDIA_NEW_WORK (the parts' why 4), never on AMD's.
         let on_nv = decide(false, lists(), &env_of(&[(ADAPTIVE, "1")]));
-        assert_eq!(on_nv.on, 0b1_1111);
+        assert_eq!(on_nv.on, 0b11_1111);
         assert!(Part::EVERY.iter().all(|&p| on_nv.why(p) == Why::NvidiaAll));
         assert_eq!(decide(true, lists(), &env_of(&[(ADAPTIVE, "1")])).on, 0, "held on AMD until each gate");
         // A part's own `0` still wins under the toggle on.
@@ -696,7 +724,7 @@ mod tests {
         assert_eq!(opt >> SHADER_OPT_ADAPTIVE_OFF & 1, 1);
         assert_eq!((opt >> 42 & 7, opt >> 46 & 7, opt >> 50 & 7), (2, 2, 2));
         assert_eq!(opt & (1 << 41 | 1 << 45 | 1 << 49), 0);
-        assert_eq!(opt >> 56 & 0b1111, 0, "56-59 are the pixel tuning's");
+        assert_eq!(opt >> 56 & 0b1111, 2 << 1, "56-59 are the pixel tuning's: off, why 2");
         store(decide(true, lists(), &env_of(&[])), true);
         assert!(!adaptive_off());
         assert_eq!(shader_opt_bits() >> SHADER_OPT_ADAPTIVE_OFF, 0);
@@ -735,6 +763,37 @@ mod tests {
         PRE_HOST.store(0, Relaxed);
     }
 
+    /// `CMAC_TUNE_DRAWS` (§5b): held on both makers, nothing without `CMAC_TUNE` (why 6), on
+    /// with it; the run-time turn-off of the tuning takes it too.
+    #[test]
+    fn the_pixel_tuning_needs_the_tuning() {
+        let none = env_of(&[]);
+        for amd in [false, true] {
+            let held = if amd { Why::AwaitingGate } else { Why::NotAmd };
+            assert_eq!(decide(amd, lists(), &none).why(Part::TuneDraws), held, "amd={amd}");
+            let alone = decide(amd, lists(), &env_of(&[("CMAC_TUNE_DRAWS", "1")]));
+            assert_eq!((alone.on, alone.why(Part::TuneDraws)), (0, Why::Missing), "amd={amd}: never without the tuning");
+            let both = decide(amd, lists(), &env_of(&[("CMAC_TUNE_DRAWS", "1"), ("CMAC_TUNE", "session")]));
+            assert_eq!(both.on, Part::Tune.bit() | Part::TuneDraws.bit(), "amd={amd}");
+            assert_eq!((both.why(Part::TuneDraws), both.tune_mode), (Why::Switch, 3));
+            let tune_only = decide(amd, lists(), &env_of(&[("CMAC_TUNE", "1")]));
+            assert_eq!(tune_only.on, Part::Tune.bit(), "amd={amd}: the pixel tuning has its own switch (Q15)");
+        }
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store(decide(true, lists(), &env_of(&[("CMAC_TUNE_DRAWS", "1"), ("CMAC_TUNE", "1")])), true);
+        assert!(tune_draws());
+        let opt = shader_opt_bits();
+        assert_eq!((opt >> 56 & 1, opt >> 57 & 7), (1, Why::Switch as u64));
+        assert_eq!(opt >> 54 & 3, 2, "the mode's bits did not move");
+        turn_off(Part::Tune, Why::OffAfterCrashes);
+        assert!(!tune_draws() && !on(Part::TuneDraws));
+        assert_eq!(why(Part::TuneDraws), Why::OffAfterCrashes);
+        store(decide(true, lists(), &none), true);
+        assert!(!tune_draws());
+        ON.store(0, Relaxed);
+        WHY.store(0, Relaxed);
+    }
+
     /// The codes are the black box's; a part's bit is its number.
     #[test]
     fn the_codes_are_pinned() {
@@ -742,7 +801,7 @@ mod tests {
         for (n, why) in codes.into_iter().enumerate() {
             assert_eq!((why as usize, Why::of_code(n as u8)), (n, why));
         }
-        assert_eq!(Part::EVERY.map(|p| p.bit()), [1, 2, 4, 8, 16]);
+        assert_eq!(Part::EVERY.map(|p| p.bit()), [1, 2, 4, 8, 16, 32]);
         assert!(Part::ALL.iter().all(|p| Part::of_switch(p.switch()) == Some(*p)));
         assert_eq!(Part::of_switch("CMAC_LIBRARY_PREFETCH"), None, "a sub-part has no row of its own");
     }

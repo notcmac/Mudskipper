@@ -178,8 +178,9 @@ pub(crate) const LEARNING: [&str; 5] = ["library", "library_prefetch", "shader_t
 pub(crate) const ADAPTIVE: &str = "CMAC_ADAPTIVE";
 
 /// The learning parts' own switches (`cmac_gpu::new_work::Part::ALL`): what "Adaptive Engine"
-/// off writes as `0` at Play.
-pub(crate) const LEARNING_SWITCHES: [&str; 4] = ["CMAC_LIBRARY", "CMAC_TUNE", "CMAC_CONST_LEARN", "CMAC_LDS_AUTO_TRIM"];
+/// off writes as `0` at Play. (`CMAC_TUNE_DRAWS`, the tuning's pixel programs, has no row: "Tune
+/// my PC" takes draws while it is on; held on both makers in the engine's lists until Gate B-px.)
+pub(crate) const LEARNING_SWITCHES: [&str; 5] = ["CMAC_LIBRARY", "CMAC_TUNE", "CMAC_CONST_LEARN", "CMAC_LDS_AUTO_TRIM", "CMAC_TUNE_DRAWS"];
 
 /// Whether "Adaptive Engine" is on in `extra` on `card`: as kept, else on on a Radeon card (and
 /// in a test, `None`), off on every other.
@@ -528,7 +529,10 @@ mod tests {
             assert!(groups.contains(&format!("({engine_group}, \"{}\", \"{off}\")", switch(key))), "{key}: not in the engine's {engine_group} group");
         }
         let nvidia = list("NOT_YET_ON_NVIDIA");
-        let mut ours: Vec<String> = NOT_YET_ON_NVIDIA.iter().map(|k| switch(k)).collect();
+        // (The engine's held parts without a row here: the tuning's pixel programs, held on both makers.)
+        const HELD_WITHOUT_A_ROW: [&str; 1] = ["CMAC_TUNE_DRAWS"];
+        assert!(HELD_WITHOUT_A_ROW.iter().all(|s| list("NOT_YET_ON_AMD").iter().any(|a| a.as_str() == *s) && !ROWS.iter().any(|r| r.switch == *s)));
+        let mut ours: Vec<String> = NOT_YET_ON_NVIDIA.iter().map(|k| switch(k)).chain(HELD_WITHOUT_A_ROW.map(str::to_owned)).collect();
         ours.dedup();
         let (mut a, mut b) = (ours.clone(), nvidia.clone());
         a.sort();

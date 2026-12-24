@@ -432,8 +432,9 @@ impl Pending {
                 // (`CMAC_INLINE_GRAPHICS_BIND=1`: its inline sibling, before the world or never; 2026-12-22.)
                 super::inline_v2::graphics_made(p, self.key, &self.shaders, self.graphics.as_ref());
                 // (`CMAC_TUNE`: a planned program's self-tuning siblings, before the world or never; one load
-                // without a plan. 2026-12-23.)
-                crate::tune::siblings::made(p);
+                // without a plan. 2026-12-23. Its graphics arm, `CMAC_TUNE_DRAWS`, takes the pipeline's
+                // shaders and state, as inline_v2's above: the learning plan's §5b B2g.)
+                crate::tune::siblings::made(p, self.key, &self.shaders, self.graphics.as_ref(), &DRAW_MAKER);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {
@@ -6290,6 +6291,85 @@ fn spawn_side() -> bool {
             false
         }
     }
+}
+
+// ---- B2g: the graphics arm of the siblings' job kind (the learning plan's §5b, design-px §3; 2026-12-23) ----
+//
+// A pixel program's tuned sibling is a graphics pipeline with the stock vertex stage (the same `Arc<Shader>`), the
+// stock graphics state (the same `Arc<GraphicsState>`) and only its pixel stage translated with B1's knobs. Its
+// identity rows (`crate::tune::siblings::signature_row` here, `draw_row` after the build) refuse anything that a
+// draw decides by besides the pixel code. Made on the siblings' worker only ([`side_job`]), under the compiler
+// guard, before the fence before the world. Nothing here runs unless `CMAC_TUNE_DRAWS` (held on every card until
+// Gate B-px) queued a job. Cache: NONE (a tuned translation is B1's own key, made again each run).
+
+/// What the siblings' graphics arm makes with ([`tuned_pixel`], [`tuned_draw`]): handed at the publish hook, as
+/// they need this module's own (the stage's translation and its raw sibling).
+const DRAW_MAKER: crate::tune::siblings::DrawMaker = crate::tune::siblings::DrawMaker { pixel: tuned_pixel, draw: tuned_draw };
+
+/// The pixel stage of a tuned graphics sibling: `stock`'s program translated by
+/// `cmac_shader::emit::translate_amd_tuned` with `knobs`, its bindings checked against the stock translation's
+/// (`super::abi`), its input and output signatures and shader flags byte-equal to the stock code's, and not the
+/// stock code under another name. With the first 16 bytes of the BLAKE3 of the stock and of its code (B5's DXIL
+/// rule).
+fn tuned_pixel(
+    stock: &Arc<Shader>,
+    knobs: cmac_shader::emit::AmdKnobs,
+) -> Result<(Arc<Shader>, [u8; 16], [u8; 16]), super::abi::Refused> {
+    use super::abi::Refused;
+    if stock.stage != "pixel" {
+        return Err(Refused::NotStock("not a pixel stage"));
+    }
+    let own = stock.translated().ok_or(Refused::NotStock("no translation"))?;
+    if own.replaced {
+        return Err(Refused::NotStock("a replacement"));
+    }
+    if own.vodka.is_some() || own.lmb.is_some() {
+        return Err(Refused::NotStock("another translator"));
+    }
+    if stock.container_len() == 0 {
+        return Err(Refused::NotStock("a sibling"));
+    }
+    let container = stock.load_container_vec().ok_or(Refused::NotStock("no container"))?;
+    let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
+        super::translation_of(&container, |c| {
+            cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned())
+        })
+    })
+    .map_err(Refused::NotTranslated)?;
+    if let Some(field) = super::abi::abi_difference(own, &variant) {
+        return Err(Refused::Abi(field));
+    }
+    let stock_code = stock.dxil_bytes_for(false, false).ok_or(Refused::NotStock("no code"))?;
+    if variant.host.dxil.is_empty() {
+        return Err(Refused::NotTranslated("no code".to_owned()));
+    }
+    if *stock_code == *variant.host.dxil {
+        return Err(Refused::SameAsStock);
+    }
+    if let Some(row) = crate::tune::siblings::signature_row(&stock_code, &variant.host.dxil) {
+        return Err(Refused::Abi(row.words()));
+    }
+    let hash = |bytes: &[u8]| {
+        let mut out = [0; 16];
+        out.copy_from_slice(&blake3::hash(bytes).as_bytes()[..16]);
+        out
+    };
+    let (orig, var) = (hash(&stock_code), hash(&variant.host.dxil));
+    Ok((Shader::raw_sibling(stock, variant), orig, var))
+}
+
+/// A tuned graphics sibling: `vertex` (the stock pipeline's own stage) and `pixel` ([`tuned_pixel`]) with the stock
+/// pipeline's `state`, made as `HostPipeline::new` makes the stock one (the rectangle geometry stage inside the
+/// build, as for inline_v2's pairs), under the compiler guard. `label` names it for tools and its card time.
+fn tuned_draw(vertex: &Arc<Shader>, pixel: &Arc<Shader>, state: &GraphicsState, label: &str) -> Option<HostPipeline> {
+    let made = {
+        let _compile = super::guard::Compile::begin();
+        HostPipeline::new(&[vertex.clone(), pixel.clone()], Some(state), false)
+    }?;
+    crate::host::name(&made.pso, || format!("{} tune {label}", pixel.hash));
+    let _ = made.card_name.set(Box::leak(format!("{} ~t{label}", pixel.hash).into_boxed_str()));
+    super::prebind::ahead(&made);
+    Some(made)
 }
 
 /// The driver's compiler crashed under the siblings' worker, which sleeps for good: the sibling is
