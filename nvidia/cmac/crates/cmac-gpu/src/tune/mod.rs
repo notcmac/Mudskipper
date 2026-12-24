@@ -501,6 +501,8 @@ pub(crate) struct Opened {
     pub marker: Option<live::Marker>,
     /// A write failed at open (the run then only uses what is saved).
     pub write_failed: bool,
+    /// The rewrite search's records over a change (§6c, [`search::carry`]).
+    pub search: search::SearchCarried,
 }
 
 /// One run's tuning state.
@@ -531,6 +533,11 @@ pub(crate) struct Run {
     session_open: bool,
     /// B1's default candidates (registered by [`use_defaults`]; none until then).
     defaults: fn(u64) -> Vec<VariantId>,
+    /// The rewrite search (§6c) works in this run ([`search::on`], set at [`open`]), what it did,
+    /// and the programs it looked at with something done.
+    search_on: bool,
+    search: search::RunCounts,
+    search_programs: HashSet<u64>,
 }
 
 fn no_defaults(_: u64) -> Vec<VariantId> {
@@ -562,6 +569,9 @@ impl Run {
             rejected: 0,
             session_open: false,
             defaults: DEFAULTS.get().copied().unwrap_or(no_defaults),
+            search_on: false,
+            search: search::RunCounts::default(),
+            search_programs: HashSet::new(),
         }
     }
 
@@ -595,10 +605,18 @@ impl Run {
     }
 
     /// The pack's first, then B1's defaults, then the variants the file already has for it (so
-    /// work in progress goes on when B1's list changes).
+    /// work in progress goes on when B1's list changes), then the rewrite search's still to judge
+    /// (§6c; a search variant only while its chain is known and not banned).
     fn candidates(&self, program: u64) -> Vec<VariantId> {
         let mut defaults = (self.defaults)(program);
-        defaults.extend(self.t.variants.iter().filter(|v| v.program == program && !v.dormant()).map(|v| v.variant));
+        defaults.extend(
+            self.t
+                .variants
+                .iter()
+                .filter(|v| v.program == program && !v.dormant() && search::may_offer(&self.t, program, v.variant))
+                .map(|v| v.variant),
+        );
+        defaults.extend(search::pending(&self.t, program));
         let pack = pack::pack_of_card(self.id.card.vendor, self.id.card.device, self.id.knobs_version);
         pack::order(program, pack, &defaults, &self.t)
     }
@@ -838,6 +856,9 @@ impl Run {
                 }
             }
         }
+        if action == sched::Action::Stay {
+            self.search_second(&mut sc, e.work, &hot);
+        }
         if self.mode == Mode::Session && self.seconds.is_multiple_of(PROGRESS_EVERY_S) {
             e.progress = Some(self.progress_text(&sc, &hot, dispatches));
         }
@@ -848,6 +869,91 @@ impl Run {
             self.since_save = 0;
         }
         e
+    }
+
+    /// Whether `program`'s fixed menu has settled (the rewrite search's start, §6c): every
+    /// candidate that is not the search's has its verdict in.
+    fn menu_settled(&self, program: u64) -> bool {
+        self.candidates(program).iter().filter(|v| v.spare == 0).all(|&v| self.sched_verdict(program, v).is_some_and(|s| !sched::open(s)))
+    }
+
+    /// B's best variant of `program` for a new search to start from (`spare` 0; one B2 can make
+    /// a chain over: no folder, no constants): the adopted one, else the fastest won, else the
+    /// original.
+    fn search_base(&self, program: u64) -> VariantId {
+        let ratio = |v: &VariantRec| if v.orig_ns == 0 { u64::MAX } else { u64::from(v.var_ns) * 1000 / u64::from(v.orig_ns) };
+        let usable = |v: &&VariantRec| v.program == program && !v.dormant() && v.variant.spare == 0 && v.variant.replacement == 0 && v.variant.constants == 0;
+        let of = |state: Verdict| self.t.variants.iter().filter(usable).filter(|v| v.state == state).min_by_key(|v| (ratio(v), v.variant.pack())).map(|v| v.variant);
+        of(Verdict::Adopted).or_else(|| of(Verdict::Won)).unwrap_or(VariantId::ORIGINAL)
+    }
+
+    /// The rewrite search's second (§6c), after the scheduler stayed: the next settled hot
+    /// program ([`sched::Sched::search_step`]) has its open chains settled ([`search::settle`],
+    /// a line for each ban) and, once its estimates are in ([`search::Rules::ready`]), its next
+    /// round planned ([`search::plan`]); the candidates are made at the next preparation.
+    fn search_second(&mut self, sc: &mut sched::Sched, work: bool, hot: &[u64]) {
+        if let Some(rules) = search::rules() {
+            self.search_with(rules, sc, work, hot);
+        }
+    }
+
+    /// [`Run::search_second`] with the rule set `rules`.
+    fn search_with(&mut self, rules: &dyn search::Rules, sc: &mut sched::Sched, work: bool, hot: &[u64]) {
+        let program = {
+            let settled = |p: u64| self.menu_settled(p);
+            sc.search_step(work, self.search_on, hot, &settled)
+        };
+        let Some(program) = program else {
+            return;
+        };
+        let s = search::settle(&mut self.t, program, &mut self.search);
+        for &(chain, verdict) in &s.banned {
+            crate::blackbox::tune::search_ban(program, chain, verdict);
+        }
+        let mut did = !s.banned.is_empty() || s.closed;
+        let base = self.search_base(program);
+        if let Some((over, chains)) = search::next_round(&self.t, rules, program, base) {
+            if !rules.ready(program, over, &chains) {
+                if did {
+                    self.search_programs.insert(program);
+                    self.search.programs = self.search_programs.len() as u32;
+                    self.dirty = true;
+                }
+                return;
+            }
+            match search::plan(&mut self.t, rules, program, base, self.run, &mut self.search) {
+                search::Planned::Round(vs) => {
+                    did = true;
+                    let words: Vec<String> = vs.iter().filter_map(|&v| search::chain_of(&self.t, program, v)).map(search::Chain::words).collect();
+                    let from = search::best(&self.t, program).map_or("the base".to_owned(), |v| format!("{:016x}", v.pack()));
+                    tracing::info!(program = %format!("{program:016x}"), "rewrite search: round planned over {:016x} from {from}: chains {}", base.pack(), words.join(" "));
+                }
+                search::Planned::Done | search::Planned::NoCost => did = true,
+                search::Planned::Waiting | search::Planned::Full => {}
+            }
+        }
+        if did {
+            self.search_programs.insert(program);
+            self.search.programs = self.search_programs.len() as u32;
+            self.dirty = true;
+        }
+    }
+
+    /// The rewrite search's line (§6c, `blackbox::tune::search_line`): on or off and why, this
+    /// run's counts and the suspect rules.
+    fn search_line(&self) {
+        let why = if self.search_on {
+            "CMAC_TUNE"
+        } else if crate::new_work::tune_search_off() {
+            "CMAC_TUNE=nosearch"
+        } else if search::rules().is_none() {
+            // (`open` registers the rules on an AMD card with the tuning's part on; the learned
+            // constants alone bring the machinery in without it.)
+            if self.id.card.vendor == AMD { "no rule set: the tuning's part off" } else { "no rule set: not an AMD card" }
+        } else {
+            self.mode.words()
+        };
+        crate::blackbox::tune::search_line(self.search_on, why, &self.search, &search::suspect_rules(&self.t));
     }
 
     /// The progress file's text (module comment).
@@ -980,6 +1086,8 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     // change.
     let id = if id.game == [0; 32] { carry::Identity { game: t.header.game, ..id } } else { id };
     o.carried = carry::carry(&mut t, &id);
+    // The rewrite search's chains over the same change (§6c): a new rule set drops them all.
+    o.search = search::carry(&mut t, &o.carried, search::rules().map(|r| r.version()));
     let marker = if read_only { None } else { live::read(dir) };
     // A marker whose judgement was saved and whose removal then failed is not judged twice
     // (review waves 0-2, mod.rs:928).
@@ -998,7 +1106,13 @@ pub(crate) fn open_in(dir: &Path, read_only: bool, id: carry::Identity, tune_on:
     }
     let off = t.header.flags & file::FLAG_OFF_AFTER_BAD_ENDS != 0;
     let mode = mode_for(tune_on, const_on, word, off, read_only);
-    let changed = o.damage.is_some() || o.dropped > 0 || o.carried.changed() || marker.is_some() || o.aged > 0 || o.pack;
+    let changed = o.damage.is_some()
+        || o.dropped > 0
+        || o.carried.changed()
+        || o.search.changed()
+        || marker.is_some()
+        || o.aged > 0
+        || o.pack;
     let mut r = Run::new(dir.to_owned(), read_only, t, id, mode);
     if !read_only {
         if changed && file::write_whole_synced(dir, TUNING, &file::encode(&r.t)).is_err() {
@@ -1063,7 +1177,17 @@ pub(crate) fn open(card: Card) {
     let game = GAME.get().copied().unwrap_or([0; 32]);
     let id = carry::Identity { card, game, translator: if tune_on || const_on { translator_identity() } else { [0; 32] }, knobs_version: KNOBS_VERSION };
     let why = if known_vendor(card.vendor) { crate::new_work::why(Part::Tune).words() } else { "not an AMD or NVIDIA card" };
-    let opened = open_with(DIR.get().cloned(), id, tune_on, const_on, word);
+    // The rewrite search's rule set (§6c): the translator's rules take effect on an AMD host only.
+    if card.vendor == AMD && tune_on {
+        search::use_rules(&search::SHADER_RULES);
+    }
+    let mut opened = open_with(DIR.get().cloned(), id, tune_on, const_on, word);
+    if let Some(r) = opened.as_mut() {
+        r.search_on = r.mode.works() && search::on(r.mode);
+        if r.mode.works() && !r.search_on {
+            r.search_line();
+        }
+    }
     // Event 860's mode bits say the mode the tuning runs in (review waves 0-2, mod.rs:934).
     crate::new_work::lower_tune_mode(opened.as_ref().map_or(Mode::Off, |r| r.mode) as u8);
     let Some(r) = opened else {
@@ -1180,6 +1304,9 @@ fn open_with(dir: Option<(PathBuf, bool)>, id: carry::Identity, tune_on: bool, c
         return None;
     };
     let (r, o) = open_in(&dir, read_only, id, tune_on, const_on, word);
+    if o.search.changed() {
+        crate::blackbox::tune::search_carried(&o.search);
+    }
     match o.damage {
         Some(file::Damage::Newer) => tracing::warn!("self-tuning shaders: tuning.bin is a newer build's; left as it is, off for this run"),
         Some(d) => tracing::warn!("self-tuning shaders: tuning.bin {}; kept aside as {BAD}, started empty", d.words()),
@@ -1423,6 +1550,12 @@ pub(crate) fn candidates(program: u64) -> Vec<VariantId> {
     with_run(|r| if r.mode.works() { r.candidates(program) } else { Vec::new() }).unwrap_or_default()
 }
 
+/// B2, making a rewrite search candidate (`spare` not 0, §6c): its chain as the translator's,
+/// `None` when the chain is not known or banned (it is not made then).
+pub(crate) fn search_chain(program: u64, variant: VariantId) -> Option<cmac_shader::emit::RewriteChain> {
+    with_run(|r| search::chain_of(&r.t, program, variant)).flatten().and_then(search::shader_chain)
+}
+
 /// B2, before a variant's compile: the end marker names it (kind 5), so a crash in the making
 /// is pinned on it. False: the marker could not name it (full of variants still being made, or
 /// not written): B2 must not make it now, and may ask again once a [`made`] or [`refused`]
@@ -1445,6 +1578,7 @@ pub(crate) fn made(program: u64, variant: VariantId, orig: [u8; 16], var: [u8; 1
             r.t.variants[i].flags |= file::VARIANT_FROM_PACK;
         }
         r.made.insert((program, variant));
+        search::note_made(&mut r.search, variant);
         r.dirty = true;
         let s = r.t.variants[i].state;
         if s.may_be_chosen() {
@@ -1608,6 +1742,9 @@ pub fn end_clean() {
             r.sched = sc;
             text
         });
+        if r.mode.works() {
+            r.search_line();
+        }
         if let Some(bytes) = r.finish()
             && let Err(err) = save_in_order(&r.dir, SNAPSHOTS.fetch_add(1, Relaxed) + 1, &bytes)
         {
@@ -1893,6 +2030,96 @@ mod tests {
         r.defaults = two_variants;
         assert_eq!(r.chosen(), [(p, v(1))]);
         assert_eq!(r.t.sessions.iter().map(|s| s.mode).collect::<Vec<_>>(), [2, 2, 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two rules: rule 1 takes 100 off the start's 1000, rule 2 takes 50.
+    struct TwoRules;
+
+    impl search::Rules for TwoRules {
+        fn version(&self) -> u32 {
+            1
+        }
+        fn ids(&self) -> &[search::RuleId] {
+            &[1, 2]
+        }
+        fn cost(&self, _: u64, _: VariantId, chain: search::Chain) -> Option<search::Cost> {
+            let off: u32 = chain.rules().map(|r| if r == 1 { 100 } else { 50 }).sum();
+            Some(search::Cost { instructions: 1000 - off, registers: 0, loads: 0 })
+        }
+    }
+
+    /// Rule estimates not in yet: the round waits.
+    struct NotReady;
+
+    impl search::Rules for NotReady {
+        fn version(&self) -> u32 {
+            1
+        }
+        fn ids(&self) -> &[search::RuleId] {
+            &[1]
+        }
+        fn cost(&self, _: u64, _: VariantId, _: search::Chain) -> Option<search::Cost> {
+            None
+        }
+        fn ready(&self, _: u64, _: VariantId, _: &[search::Chain]) -> bool {
+            false
+        }
+    }
+
+    fn set_state(r: &mut Run, p: u64, x: VariantId, state: Verdict) {
+        if r.index(p, x).is_none() {
+            carry::made(&mut r.t, p, x, [1; 16], [2; 16], r.run);
+        }
+        let i = r.index(p, x).unwrap();
+        r.t.variants[i].state = state;
+    }
+
+    #[test]
+    fn the_rewrite_search_plans_over_a_settled_menu_and_bans_a_different_chain() {
+        let dir = temp("search");
+        let p = 0x5e;
+        let (mut r, _) = open_in(&dir, false, amd(), true, false, 2);
+        r.defaults = two_variants;
+        r.hot(&[(p, 1500)]);
+        // Off (`CMAC_TUNE=nosearch`, or no rule set): nothing, even with a settled menu.
+        set_state(&mut r, p, v(1), Verdict::Lost);
+        set_state(&mut r, p, v(2), Verdict::BadDifferent);
+        r.search_with(&TwoRules, &mut sched::Sched::default(), true, &[p]);
+        assert!(r.t.searches.is_empty() && r.t.chains.is_empty(), "the search off");
+        r.search_on = true;
+        // The menu still open: nothing planned.
+        set_state(&mut r, p, v(1), Verdict::Checking);
+        r.search_with(&TwoRules, &mut sched::Sched::default(), true, &[p]);
+        assert!(r.t.searches.is_empty(), "the fixed menu first");
+        set_state(&mut r, p, v(1), Verdict::Lost);
+        // Not without the gate.
+        r.search_with(&TwoRules, &mut sched::Sched::default(), false, &[p]);
+        assert!(r.t.searches.is_empty());
+        // The estimates not in: nothing recorded yet.
+        r.search_with(&NotReady, &mut sched::Sched::default(), true, &[p]);
+        assert!(r.t.searches.is_empty(), "waits for the estimates");
+        // A round: both rules beat the start, over the original (nothing adopted or won).
+        r.search_with(&TwoRules, &mut sched::Sched::default(), true, &[p]);
+        let pending = search::pending(&r.t, p);
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|x| x.spare != 0 && x.knobs == 0));
+        assert_eq!(search::chain_of(&r.t, p, pending[0]).map(search::Chain::words).as_deref(), Some("1"));
+        assert_eq!((r.search.planned, r.search.programs), (2, 1));
+        // B2 makes the first at the next preparation.
+        assert_eq!(r.chosen(), [(p, pending[0])]);
+        assert!(r.candidates(p).ends_with(&pending));
+        // It differs: banned at the next look, never offered again; the second is next.
+        set_state(&mut r, p, pending[0], Verdict::BadDifferent);
+        r.search_with(&TwoRules, &mut sched::Sched::default(), true, &[p]);
+        assert_eq!(r.search.banned, 1);
+        assert!(!r.candidates(p).contains(&pending[0]));
+        assert_eq!(r.chosen(), [(p, pending[1])]);
+        assert_eq!(search::suspect_rules(&r.t), Vec::<search::RuleId>::new());
+        // Saved and read back: the same chains (the file's records).
+        let bytes = r.finish().expect("written");
+        let back = file::decode(&bytes).unwrap().tuning;
+        assert_eq!((back.chains.clone(), back.searches.clone()), (r.t.chains.clone(), r.t.searches.clone()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

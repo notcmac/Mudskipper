@@ -440,6 +440,9 @@ thread_local! {
     static OUTCOME: Cell<Option<ChainOutcome>> = const { Cell::new(None) };
     /// Whether [`feed`] fed this scope's program (the hook in `by_hash::rules_for` is in).
     static FED: Cell<bool> = const { Cell::new(false) };
+    /// What the chain did to the last module finished in this scope (the form the translation
+    /// gave), for the search's cost estimate ([`rewrite_score`]).
+    static LAST: Cell<Option<ChainOutcome>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -493,6 +496,7 @@ pub fn with_chain<R>(program: u64, chain: Chain, f: impl FnOnce() -> R) -> R {
 pub(in crate::emit) fn run_scoped(m: &mut Module) -> Option<ChainOutcome> {
     let chain = current()?;
     let out = apply_chain(m, chain);
+    LAST.set(Some(out));
     OUTCOME.with(|o| {
         let mut sum = o.get().unwrap_or_default();
         sum.add(&out);
@@ -669,6 +673,49 @@ fn refused_before(chain: Chain, on: bool, amd: bool, key_read: bool) -> Option<R
 /// not read the parts, the hooks are not in, or no rule found a site. Its key is
 /// [`rules_for_amd_rewritten`]'s. Told to the note ([`set_note`]) and counted.
 pub fn translate_amd_rewritten(container: &[u8], chain: Chain) -> Result<Rewritten, RewriteRefused> {
+    rewritten_over(container, None, chain)
+}
+
+/// B2's making of a rewrite search candidate (cmac-gpu `tune::siblings`, plan §6c step 3):
+/// [`translate_amd_rewritten`] over the base variant's knobs, `container` translated with `knobs`
+/// (B1's vector; empty: the stock form, exactly [`translate_amd_rewritten`]) and `chain` applied
+/// to its finished module. Refused as [`translate_amd_rewritten`] refuses. The knobs are not
+/// judged again here: the base is a variant B made and proved with them
+/// ([`crate::emit::translate_amd_tuned`]). B2 keeps no tuned translation in the shader cache.
+pub fn translate_amd_searched(container: &[u8], knobs: crate::emit::AmdKnobs, chain: Chain) -> Result<Rewritten, RewriteRefused> {
+    rewritten_over(container, Some(knobs).filter(|k| !k.is_empty()), chain)
+}
+
+/// Runs `f` inside B1's scope of `knobs` for `program` when there are knobs, else as it is.
+fn in_knobs<R>(program: u64, knobs: Option<crate::emit::AmdKnobs>, f: impl FnOnce() -> R) -> R {
+    match knobs {
+        Some(k) => crate::emit::tune::with_scope(program, k, f),
+        None => f(),
+    }
+}
+
+/// The search's cost estimate of one candidate on the PC, without the card (cmac-gpu
+/// `tune::search`, plan §6c step 2): `container` translated with `knobs` (`None` or empty: the
+/// stock form) and `chain` applied to its finished module; the module's score before the chain
+/// and after it ([`ChainOutcome`], of the last module finished). Never told to the note nor
+/// counted: no candidate is made. `None` where the chain cannot take effect here (the empty
+/// chain, the tuning's part off, not an AMD host), the module's hook did not run, or the
+/// translation failed.
+pub fn rewrite_score(container: &[u8], knobs: Option<crate::emit::AmdKnobs>, chain: Chain) -> Option<ChainOutcome> {
+    if chain.is_empty() || !live() {
+        return None;
+    }
+    let program = program_of(container).ok()?;
+    let knobs = knobs.filter(|k| !k.is_empty());
+    let was = LAST.replace(None);
+    let made = with_chain(program, chain, || in_knobs(program, knobs, || crate::emit::translate(container)));
+    let last = LAST.replace(was);
+    made.ok()?;
+    last
+}
+
+/// [`translate_amd_rewritten`], over `knobs` when given ([`translate_amd_searched`]).
+fn rewritten_over(container: &[u8], knobs: Option<crate::emit::AmdKnobs>, chain: Chain) -> Result<Rewritten, RewriteRefused> {
     let amd = host_amd();
     let program = program_of(container).unwrap_or(0);
     let refuse = |refusal: Refusal, outcome: ChainOutcome, error: Option<ShaderError>| {
@@ -684,13 +731,13 @@ pub fn translate_amd_rewritten(container: &[u8], chain: Chain) -> Result<Rewritt
     }
     // The key's hook: the chain must reach the program's own digest.
     let fed_was = FED.replace(false);
-    let _ = rules_for_amd_rewritten(container, chain);
+    let _ = with_chain(program, chain, || in_knobs(program, knobs, || crate::emit::rules_for(container)));
     let fed = FED.replace(fed_was);
     if !fed {
         return refuse(Refusal::NotHooked, ChainOutcome::default(), None);
     }
     let was = OUTCOME.replace(None);
-    let made = with_chain(program, chain, || crate::emit::translate(container));
+    let made = with_chain(program, chain, || in_knobs(program, knobs, || crate::emit::translate(container)));
     let outcome = OUTCOME.replace(was);
     let Some(outcome) = outcome else {
         // The module's hook never ran.

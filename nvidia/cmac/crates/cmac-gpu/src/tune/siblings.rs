@@ -370,8 +370,21 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
         super::not_made(program, v);
         return;
     }
+    // The rewrite search's candidate (`spare` not 0, §6c): its chain, over the base's knobs.
+    let chain = if v.spare != 0 {
+        match super::search_chain(program, v) {
+            Some(c) => Some(c),
+            None => {
+                refuse(7);
+                super::not_made(program, v);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let knobs = match cmac_shader::emit::AmdKnobs::from_word(v.knobs) {
-        Ok(k) if !k.is_empty() => k,
+        Ok(k) if !k.is_empty() || chain.is_some() => k,
         _ => {
             refuse(7);
             super::not_made(program, v);
@@ -389,8 +402,11 @@ fn make_one(e: &'static Entry, slot: u8, stock: &Arc<Shader>, shape: &Shape) {
         return;
     }
     super::making(program, v);
-    let label = format!("{slot} {:08x}", v.knobs);
-    match abi::tuned_sibling(stock, shape, knobs, &label) {
+    let label = match chain {
+        Some(c) => format!("{slot} {:08x} r{:x}", v.knobs, c.word()),
+        None => format!("{slot} {:08x}", v.knobs),
+    };
+    match abi::tuned_sibling(stock, shape, knobs, chain, &label) {
         Ok(made) => {
             let used = super::made(program, v, made.orig, made.var);
             let usable = match used {

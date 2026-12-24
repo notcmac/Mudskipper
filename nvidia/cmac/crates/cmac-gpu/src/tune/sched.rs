@@ -65,7 +65,6 @@ fn offered(program: u64) -> bool {
 }
 /// The rewrite search looks at a program again after this many seconds of the run (its round
 /// may have closed meanwhile).
-#[allow(dead_code)] // (the search's step; goes when the search is wired, `tune/search.rs`)
 pub(crate) const SEARCH_AGAIN_S: u32 = 60;
 
 /// One second as the gate sees it.
@@ -140,7 +139,6 @@ pub(crate) struct Sched {
     parked: Vec<(u64, u64, u32)>,
     tick: u32,
     /// The rewrite search: the programs looked at this run, and the tick.
-    #[allow(dead_code)] // (as `SEARCH_AGAIN_S`)
     searched: Vec<(u64, u32)>,
 }
 
@@ -221,7 +219,6 @@ impl Sched {
     /// one a second, only while the gate allows work and nothing is armed. The caller settles
     /// its open chains and plans its next round (`search::settle`, `search::plan`); the new
     /// candidates are made at the next preparation, never mid-drive.
-    #[allow(dead_code)] // (as `SEARCH_AGAIN_S`)
     pub(crate) fn search_step(&mut self, work: bool, search: bool, hot: &[u64], settled: &dyn Fn(u64) -> bool) -> Option<u64> {
         if !work || !search || self.armed.is_some() {
             return None;
