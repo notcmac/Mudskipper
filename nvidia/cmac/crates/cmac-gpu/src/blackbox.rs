@@ -256,6 +256,65 @@ fn wave32_retry(r: &cmac_shader::emit::Wave32Retry) {
     }
 }
 
+// ---- the translator's wave-vote fold (AMD, 2026-12-23) ----
+
+/// The host is made: on an AMD card the translator's wave-vote fold (`CMAC_VOTE_FOLD`,
+/// `cmac_shader::emit`) may be armed; each program it looks at is logged and recorded
+/// ([`vote_fold`]). The meta `shader.vote_fold` says whether it is armed and for which programs
+/// (on an AMD card only; nothing on NVIDIA, where it never folds).
+pub(crate) fn vote_fold_start(is_amd: bool) {
+    cmac_shader::emit::set_vote_fold_note(vote_fold);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::vote_fold_armed();
+    let what = vote_fold_switch_text(&cmac_shader::emit::vote_fold_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::VOTE_FOLD_SWITCH, "translator: wave votes on conditions alike in every lane folded: {what}");
+    bb::set_meta("shader.vote_fold", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn vote_fold_switch_text(s: &cmac_shader::emit::VoteFoldSwitch) -> String {
+    use cmac_shader::emit::VoteFoldSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the fold looked at (`cmac_shader::emit::VoteFoldNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::vote_fold`; its shape says whether any vote folded,
+/// so a report groups the programs that folded apart from those that kept every vote) and the
+/// meta `shader.vote_fold.counts` (`programs N, votes N, folded N`) updated.
+fn vote_fold(n: &cmac_shader::emit::VoteFoldNote) {
+    let c = n.counts;
+    let program = format!("{:016x}", n.program);
+    let message = format!("program {program}: {} of {} wave votes folded (condition alike in every lane)", n.folded, n.votes);
+    tracing::info!(program, votes = n.votes, folded = n.folded, "translator vote fold: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"vote_fold", &[u8::from(n.folded > 0)]]);
+        bb::log_event(3, "cmac_shader::vote_fold", shape, &message);
+        bb::set_meta("shader.vote_fold.counts", &format!("programs {}, votes {}, folded {}", c.programs, c.votes, c.folded));
+    }
+}
+
+/// 2026-12-23. The fold's meta names the switch's programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_vote_fold_meta_names_its_programs() {
+    use cmac_shader::emit::VoteFoldSwitch as S;
+    assert_eq!(vote_fold_switch_text(&S::Off), "off");
+    assert_eq!(vote_fold_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        vote_fold_switch_text(&cmac_shader::emit::parse_vote_fold(Some("39f0e9aeb156a61c"))),
+        "on (1 programs: 39f0e9aeb156a61c)"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,
