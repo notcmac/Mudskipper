@@ -18,8 +18,11 @@
 //! work); the [`Waits`] the caller hands in bracket each batch of copies (`barriers::wait_alone`
 //! in the game, so held title barriers are recorded first); and the core records its own global
 //! barriers after each batch too, so nothing it does leans on a wait the engine may hold back.
-//! The draw form (design-px §4) reuses this core: an output is a buffer range or texture
-//! subresources in a layout; the render-target layouts go through the same brackets.
+//! The draw form (design-px §4, `super::draws`) reuses this core: an output is a buffer range or
+//! texture subresources in a layout; a render target's `RENDER_TARGET` layout goes through the
+//! same brackets (`barriers::around` leaves it with the render-target sync), and the variant's
+//! faults go to the graphics root's parameter ([`Faults::graphics`]). The steps' copies are the
+//! same; between the variant's draw and the copies the global barriers wait for everything.
 //!
 //! Cache: NONE. Not in the translator; it moves no key.
 
@@ -513,6 +516,25 @@ pub(crate) struct Faults {
     pub(crate) param: u32,
     pub(crate) scratch: u64,
     pub(crate) real: u64,
+    /// A draw's (the graphics root's parameter, §5b B3g), else a dispatch's.
+    pub(crate) graphics: bool,
+}
+
+impl Faults {
+    /// Points the faults parameter at `address` on `list`.
+    ///
+    /// # Safety
+    /// An open list with the pipeline's root signature bound on the stated bind point.
+    unsafe fn set(&self, list: &ID3D12GraphicsCommandList, address: u64) {
+        // SAFETY: as the caller promised.
+        unsafe {
+            if self.graphics {
+                list.SetGraphicsRootUnorderedAccessView(self.param, address);
+            } else {
+                list.SetComputeRootUnorderedAccessView(self.param, address);
+            }
+        }
+    }
 }
 
 /// One shadow check's recording.
@@ -662,11 +684,11 @@ impl Shadow<'_> {
             // 3: the variant.
             self.list.SetPipelineState(variant);
             if let Some(f) = faults {
-                self.list.SetComputeRootUnorderedAccessView(f.param, f.scratch);
+                f.set(self.list, f.scratch);
             }
             run();
             if let Some(f) = faults {
-                self.list.SetComputeRootUnorderedAccessView(f.param, f.real);
+                f.set(self.list, f.real);
             }
             // 4: capture B.
             waits.before_copy(only);
@@ -825,6 +847,15 @@ mod tests {
         assert_eq!(locate(&plan, 1, 10 * 64), None);
         assert_eq!(Spot { out: 1, sub: 2, x: 5, y: 9, ..Spot::default() }.packed(false), 1 | 2 << 8 | 5 << 16 | 9 << 40);
         assert_eq!(Spot { out: 3, byte: 0x100, ..Spot::default() }.packed(true), 3 | 0x100 << 8);
+    }
+
+    /// §5b (B3g): a render target's layout holds no copy access, so the brackets take it to
+    /// the copy layouts and back around each batch; a common layout needs none.
+    #[test]
+    fn a_render_target_is_bracketed_for_its_copies() {
+        const RENDER_TARGET: u32 = 2;
+        assert!(!barriers::holds(RENDER_TARGET, ACCESS_COPY_SOURCE) && !barriers::holds(RENDER_TARGET, ACCESS_COPY_DEST));
+        assert!(barriers::holds(0, ACCESS_COPY_SOURCE) && barriers::holds(0, ACCESS_COPY_DEST));
     }
 
     #[test]

@@ -12,6 +12,13 @@
 //! a second and the frame cap are not readable here (UNVERIFIED in the design, not found);
 //! the steady and collapse rows keep the work out of hitches.
 //!
+//! Pixel programs (the plan's §5b, design-px §5-§6): they come from the listing's graphics
+//! binds (`cardzones::duel::list_bind`) like compute ones, but their checks and duels run only in
+//! "Tune my PC" (a draw check makes its frame 1-2 ms slower), and only one that runs at most
+//! [`DRAW_MOST_A_FRAME`] draws a frame for at least [`DRAW_LEAST_MS`] is offered (a many-draw
+//! material's stretches hold other draws' tails). In quiet play a pixel choice is only applied
+//! from a saved verdict: [`offer_draw`] keeps the scheduler from arming one there.
+//!
 //! The rewrite search (the plan's §6c) takes the seconds the scheduler leaves: with nothing
 //! armed, [`Sched::search_step`] names one settled hot program a second for `search`.
 //!
@@ -39,6 +46,23 @@ pub(crate) const CHECK_EVERY_SESSION: u32 = 4;
 pub(crate) const DUEL_BLOCK: u32 = 8;
 /// Programs on the hot list.
 pub(crate) const HOT: usize = 24;
+/// A pixel program is offered to the check and the duel only with at most this many draws a
+/// frame, and at least this many card ms a frame (design-px §5).
+pub(crate) const DRAW_MOST_A_FRAME: f64 = 8.0;
+pub(crate) const DRAW_LEAST_MS: f64 = 0.1;
+
+/// B6's rule for a pixel program (design-px §6.2): "Tune my PC" only, and the listing saw it at
+/// most [`DRAW_MOST_A_FRAME`] draws and at least [`DRAW_LEAST_MS`] a frame (`seen`: draws a
+/// frame, ms a frame; `None`: not listed yet).
+pub(crate) fn offer_draw(mode: Mode, seen: Option<(f64, f64)>) -> bool {
+    mode == Mode::Session && seen.is_some_and(|(draws, ms)| draws > 0.0 && draws <= DRAW_MOST_A_FRAME && ms >= DRAW_LEAST_MS)
+}
+
+/// Whether the scheduler may arm `program` now: a compute program always, a pixel program by
+/// [`offer_draw`].
+fn offered(program: u64) -> bool {
+    !crate::cardzones::duel::is_draw_program(program) || offer_draw(super::mode(), crate::cardzones::duel::draw_seen(program))
+}
 /// The rewrite search looks at a program again after this many seconds of the run (its round
 /// may have closed meanwhile).
 #[allow(dead_code)] // (the search's step; goes when the search is wired, `tune/search.rs`)
@@ -175,6 +199,9 @@ impl Sched {
             if let Some(p) = self.parked.iter().find(|p| p.0 == program)
                 && tick.saturating_sub(p.2) > BACK_S
             {
+                continue;
+            }
+            if !offered(program) {
                 continue;
             }
             if let Some(variant) = (v.next)(program) {
@@ -361,6 +388,26 @@ mod tests {
             seen.push(p);
         }
         assert_eq!(seen.len(), HOT);
+    }
+
+    /// §5b: a pixel program only in "Tune my PC", with few draws and enough time a frame.
+    #[test]
+    fn draws_are_offered_only_in_a_session_with_few_heavy_draws() {
+        assert!(offer_draw(Mode::Session, Some((1.0, 0.45))));
+        assert!(offer_draw(Mode::Session, Some((8.0, 0.1))));
+        assert!(!offer_draw(Mode::Play, Some((1.0, 0.45))), "quiet play: saved verdicts only");
+        assert!(!offer_draw(Mode::Saved, Some((1.0, 0.45))));
+        assert!(!offer_draw(Mode::Session, Some((9.0, 2.0))), "a many-draw material");
+        assert!(!offer_draw(Mode::Session, Some((1.0, 0.09))), "too light to time");
+        assert!(!offer_draw(Mode::Session, Some((0.0, 0.0))), "named by B2g, not listed yet");
+        assert!(!offer_draw(Mode::Session, None));
+        // In this test run the mode is off: a pixel program on the hot list is passed over, a
+        // compute one after it armed.
+        let draw = 0x0d4a_3000_0000_0001;
+        crate::cardzones::duel::note_draw_program(draw);
+        let w = World::new(&[(draw, &[10]), (2, &[20])]);
+        let mut s = Sched::default();
+        assert_eq!(w.step(&mut s, &[draw, 2], true), Action::Arm(2, v(20)));
     }
 
     #[test]
