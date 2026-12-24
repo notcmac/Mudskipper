@@ -59,9 +59,10 @@ pub(crate) fn offer_draw(mode: Mode, seen: Option<(f64, f64)>) -> bool {
 }
 
 /// Whether the scheduler may arm `program` now: a compute program always, a pixel program by
-/// [`offer_draw`].
+/// [`offer_draw`], and only with the pixel tuning on (`CMAC_TUNE_DRAWS`, as resolved now).
 fn offered(program: u64) -> bool {
-    !crate::cardzones::duel::is_draw_program(program) || offer_draw(super::mode(), crate::cardzones::duel::draw_seen(program))
+    !crate::cardzones::duel::is_draw_program(program)
+        || (crate::new_work::tune_draws() && offer_draw(super::mode(), crate::cardzones::duel::draw_seen(program)))
 }
 /// The rewrite search looks at a program again after this many seconds of the run (its round
 /// may have closed meanwhile).

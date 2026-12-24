@@ -1529,9 +1529,11 @@ pub(crate) fn list_before(list: &HostList, program: u64) {
 /// At a graphics bind where the pipeline changes (`draw.rs`'s bind, §5b) while [`listing`]:
 /// the open pair ends (the stretch of the last bind's draws) and a new one starts, named by
 /// `program` (the pixel stage's hash). One pair a bind change, never one a draw, keeps a list's
-/// heap from filling; a full heap is counted in 880's `binds_full`.
+/// heap from filling; a full heap is counted in 880's `binds_full`. Only with the pixel tuning
+/// on (`CMAC_TUNE_DRAWS`): with `CMAC_TUNE` alone no graphics pair takes the list's timestamps
+/// from the compute timings (and [`list_drawn`] counts nothing without an open pair).
 pub(crate) fn list_bind(list: &HostList, program: u64) {
-    if MODE.load(Relaxed) != LISTING {
+    if MODE.load(Relaxed) != LISTING || !crate::new_work::tune_draws() {
         return;
     }
     let on = &list.zones.duel;
