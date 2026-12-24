@@ -316,8 +316,9 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     // The learning library and the self-tuning shaders (2026-12-23): each until its gate
     // passes (the learning plan's Gates 0, A, B and C); a gate passed is one line deleted here.
     // The trim came back 2026-12-23: a user drive with it on lost the card (cause not found).
+    // The library left 2026-12-24 (the owner: on by default on AMD), its 15-minute drive not
+    // run: the Gate A hang was never pinned on it, and two clean drives ran without it.
     "CMAC_LDS_AUTO_TRIM",
-    "CMAC_LIBRARY",
     "CMAC_CONST_LEARN",
     "CMAC_TUNE",
     // The tuning's pixel programs: until Gate B-px.
@@ -616,7 +617,7 @@ mod tests {
             let switch = part.switch();
             assert!(NOT_YET_ON_NVIDIA.contains(&switch), "{switch} is not held on NVIDIA");
             // A part whose gate passed on AMD (its line deleted from NOT_YET_ON_AMD) goes here:
-            const GATE_PASSED_ON_AMD: &[&str] = &[];
+            const GATE_PASSED_ON_AMD: &[&str] = &["CMAC_LIBRARY"];
             assert_eq!(NOT_YET_ON_AMD.contains(&switch), !GATE_PASSED_ON_AMD.contains(&switch), "{switch}: held on AMD until its gate, and only then");
             assert!(TABLE.iter().any(|&(_, s, v)| s == switch && v == "0"), "{switch} has a row with 0");
         }
