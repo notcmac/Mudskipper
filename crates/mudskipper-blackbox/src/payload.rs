@@ -372,13 +372,16 @@ pub mod learning {
         pub const SWITCH: u8 = 9;
         /// Several knobs at once (the event's text names them).
         pub const SEVERAL: u8 = 10;
-        /// The pixel tuning's pass set (plan §5b, B1 additions; compute too). The plan's "kind 10"
-        /// was already `SEVERAL`'s code, so it takes the next free one.
-        pub const OPT_SET: u8 = 11;
+        /// One of the translator's pass knobs (the engine's `cmac_shader` tune `KIND_PASS`).
+        pub const PASS: u8 = 11;
+        /// The pixel tuning's pass set (plan §5b, B1 additions; compute too): the engine's
+        /// `KIND_OPT_SET`. The plan's "kind 10" was already `SEVERAL`'s code and 11 the pass
+        /// knobs', so it is 12.
+        pub const OPT_SET: u8 = 12;
         /// inline_v2's graphics form for one program (optional, plan §5b).
-        pub const INLINE_FORM: u8 = 12;
+        pub const INLINE_FORM: u8 = 13;
         /// Their names, by code.
-        pub const NAMES: [&str; 13] = [
+        pub const NAMES: [&str; 14] = [
             "original",
             "split joins",
             "wave",
@@ -390,6 +393,7 @@ pub mod learning {
             "LDS trim",
             "switch",
             "several knobs",
+            "translator pass",
             "pass set",
             "inline form",
         ];
@@ -1995,6 +1999,8 @@ pub mod learning {
             assert_eq!(TuningChoice::of(&rec(TuningChoice::KIND, (aux, [0; 4]))).knob, knob::OPT_SET, "the draw bit leaves the knob");
             assert!(!is_draw(with_draw(0, false)));
             assert_eq!((knob::NAMES[knob::OPT_SET as usize], knob::NAMES[knob::INLINE_FORM as usize]), ("pass set", "inline form"));
+            // (The engine's codes: cmac_shader tune `KIND_PASS` 11, `KIND_OPT_SET` 12.)
+            assert_eq!((knob::PASS, knob::OPT_SET, knob::NAMES[knob::PASS as usize]), (11, 12, "translator pass"));
             assert_eq!(reject::NAMES[reject::NOT_A_CHECKABLE_DRAW as usize], "not checkable as a draw");
         }
 
