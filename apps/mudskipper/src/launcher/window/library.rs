@@ -12,12 +12,17 @@
 //! gets a health line where something real is wrong: a name loaded from an
 //! earlier folder, a file there both on and off, a file that is not a 64-bit
 //! Windows DLL, an empty file, a runtime's own file, a changed stock VISE file.
+//! Since 2026-12-24 a mod is also installed from a ZIP file, shown first, and
+//! switched or removed as a whole ([`zipped`]), and an older VISE is updated to
+//! the version this program carries, with a way back ([`vise_swap`]); both
+//! after the Jinx launcher (`9cd1ceb`, see CREDITS.md), in our own code.
+//! `MUD_MOD_INSTALLER=0` turns the two off.
 //!
 //! Saves: the current saves (story slots, newest save, back up), other
 //! installs' saves to import, and the backups to restore. Ours are imported
 //! and restored when Play is next pressed (`launcher::start`), after a backup,
 //! so a running game never has its saves changed under it.
-use super::super::{amd_engine_saves, backup, cmac, local_stamp, saves, saves_place};
+use super::super::{addons, amd_engine_saves, backup, cmac, local_stamp, saves, saves_place};
 use super::*;
 use kit::{Button, Icon, LINE, Row, SWITCH_H, SWITCH_W, Tone};
 use std::cell::RefCell;
@@ -27,6 +32,9 @@ use std::path::PathBuf;
 use std::result::Result::Ok;
 use std::time::SystemTime;
 use windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK;
+
+mod vise_swap;
+mod zipped;
 
 include!("../../vise_pins.rs");
 
@@ -40,7 +48,15 @@ pub(super) enum Action {
     OpenMods(usize),
     Browse,
     Clear,
+    /// A mod from a ZIP file (2026-12-24): one installed, and one that is
+    /// switched or removed as a whole.
+    ZipPick,
+    ZipToggle(usize),
+    ZipRemove(usize),
     Vise,
+    /// VISE's own files changed for this program's, and back (2026-12-24).
+    ViseUpdate,
+    ViseBack,
     Plugin(usize),
     Script(usize),
     OpenPlugins,
@@ -121,6 +137,8 @@ struct Vise {
     carried: bool,
     on: bool,
     changed: bool,
+    /// The files an update replaced are kept ([`vise_swap`]).
+    back: bool,
     plugins_dir: PathBuf,
     scripts_dir: PathBuf,
     plugins: Vec<(String, PathBuf, bool)>,
@@ -155,6 +173,9 @@ struct Library {
     /// The switch that turned the loader off, where one did.
     forced: Option<&'static str>,
     extra: Option<PathBuf>,
+    /// ZIP mods and VISE's update are offered ([`installer_on`]).
+    installer: bool,
+    zipped: Vec<zipped::Zipped>,
     vise: Vise,
     warnings: Vec<String>,
 }
@@ -184,10 +205,22 @@ fn folders(config: &Path) -> Vec<PathBuf> {
         }
         list.push(bin.join("mods"));
     }
-    if let Some(local) = config.parent() {
-        list.push(local.join("cmac").join("mods"));
-    }
+    list.extend(own_mods(config));
     list
+}
+
+/// The player's own mods folder, where a ZIP's mod goes too (2026-12-24): no
+/// new version of the engine replaces it.
+fn own_mods(config: &Path) -> Option<PathBuf> {
+    config.parent().map(|local| local.join("cmac").join("mods"))
+}
+
+/// Whether mods are installed from a ZIP and VISE is updated here (2026-12-24):
+/// on unless `MUD_MOD_INSTALLER` is `0`, `off`, `false` or `no` in the
+/// launcher's settings or the environment. What is installed stays either way.
+fn installer_on(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    let value = settings.get("MUD_MOD_INSTALLER").cloned().or_else(|| std::env::var("MUD_MOD_INSTALLER").ok());
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 const PARKED: [&str; 2] = [".disabled", ".off"];
@@ -223,12 +256,14 @@ fn pe64(path: &Path) -> Option<bool> {
     use std::io::Read as _;
     let mut head = vec![0u8; 4096];
     let n = fs::File::open(path).ok()?.read(&mut head).ok()?;
-    head.truncate(n);
-    if !head.starts_with(b"MZ") || head.len() < 0x40 {
-        return Some(false);
-    }
-    let pe = u32::from_le_bytes(head[0x3c..0x40].try_into().ok()?) as usize;
-    Some(head.get(pe..pe + 6).is_some_and(|h| h[..4] == *b"PE\0\0" && u16::from_le_bytes([h[4], h[5]]) == 0x8664))
+    Some(is64(&head[..n]))
+}
+
+/// [`pe64`] of a file's first bytes.
+fn is64(head: &[u8]) -> bool {
+    let Some(at) = head.get(0x3c..0x40).filter(|_| head.starts_with(b"MZ")) else { return false };
+    let pe = u32::from_le_bytes([at[0], at[1], at[2], at[3]]) as usize;
+    head.get(pe..pe + 6).is_some_and(|h| h[..4] == *b"PE\0\0" && u16::from_le_bytes([h[4], h[5]]) == 0x8664)
 }
 
 /// Every folder's mods, with their health, in load order.
@@ -323,6 +358,7 @@ fn vise_state(dir: Option<PathBuf>, carried: bool) -> Vise {
         carried,
         on: installed && !root.join("disabled").exists(),
         changed,
+        back: vise_swap::previous(&root, &vise_swap::stock()).is_some(),
         plugins: parked_list(&plugins_dir, "asi"),
         scripts: parked_list(&scripts_dir, "luau"),
         luau: plugins_dir.join("vise-luau.asi").is_file(),
@@ -444,7 +480,10 @@ pub(super) fn refresh(c: &Choices) {
     let (engine, data) = saves_place(&root);
     let (slots, newest) = place_of(&data);
     let switch = "CMAC_NO_MODS";
-    let forced = c.settings(false).get(switch).cloned().or_else(|| std::env::var(switch).ok()).is_some_and(|v| v.trim() == "1").then_some(switch);
+    let settings = c.settings(false);
+    let installer = installer_on(&settings);
+    let zipped = own_mods(&config).filter(|_| installer).map(|mods| zipped::list(&config, &mods)).unwrap_or_default();
+    let forced = settings.get(switch).cloned().or_else(|| std::env::var(switch).ok()).is_some_and(|v| v.trim() == "1").then_some(switch);
     let native = forced.is_none() && !config.join("native-mods.disabled").is_file();
     let extra = fs::read_to_string(config.join("native-mods.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|d| d.is_absolute());
     let mut dirs: Vec<(PathBuf, bool)> = folders(&config).into_iter().map(|d| (d, false)).collect();
@@ -471,6 +510,8 @@ pub(super) fn refresh(c: &Choices) {
         native,
         forced,
         extra,
+        installer,
+        zipped,
         vise,
         warnings,
     });
@@ -526,6 +567,8 @@ enum Ctl<'a> {
     None,
     Switch(bool, bool, Action),
     Buttons(Vec<(Button<'a>, Action)>),
+    /// Buttons, and a switch at the right of them (2026-12-24).
+    Both(Vec<(Button<'a>, Action)>, bool, bool, Action),
 }
 
 /// Rows in one card: measured, the card drawn, then the rows and their controls.
@@ -534,10 +577,12 @@ fn group(ui: &mut Ui, x: i32, at: &mut i32, w: i32, rows: Vec<(Row<'_>, Ctl<'_>)
     let rows: Vec<(Row<'_>, Ctl<'_>)> = rows
         .into_iter()
         .map(|(r, c)| {
+            let wide = |b: &[(Button<'_>, Action)]| b.iter().map(|(b, _)| ui.button_w(b) + 8).sum::<i32>();
             let width = match &c {
                 Ctl::None => 0,
                 Ctl::Switch(..) => SWITCH_W + 8,
-                Ctl::Buttons(b) => b.iter().map(|(b, _)| ui.button_w(b) + 8).sum(),
+                Ctl::Buttons(b) => wide(b),
+                Ctl::Both(b, ..) => wide(b) + SWITCH_W + 8,
             };
             (if width > 0 { r.right(width) } else { r }, c)
         })
@@ -551,14 +596,15 @@ fn group(ui: &mut Ui, x: i32, at: &mut i32, w: i32, rows: Vec<(Row<'_>, Ctl<'_>)
     for (i, (r, c)) in rows.into_iter().enumerate() {
         let r = if i + 1 == n { r.last() } else { r };
         let p = ui.row(x + 18, y, inner, &r);
-        match c {
-            Ctl::None => {}
-            Ctl::Switch(on, enabled, a) => ui.switch([x + 18 + inner - SWITCH_W, y + (p.h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], on, enabled, hit(a)),
-            Ctl::Buttons(buttons) => {
-                let mut right = x + 18 + inner;
-                for (b, a) in buttons.iter().rev() {
-                    right = ui.button_right(right, y + (p.h - kit::BUTTON_H) / 2, b, hit(*a));
-                }
+        let mut right = x + 18 + inner;
+        if let Ctl::Switch(on, enabled, a) | Ctl::Both(_, on, enabled, a) = c {
+            right -= SWITCH_W;
+            ui.switch([right, y + (p.h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], on, enabled, hit(a));
+            right -= 8;
+        }
+        if let Ctl::Buttons(buttons) | Ctl::Both(buttons, ..) = c {
+            for (b, a) in buttons.iter().rev() {
+                right = ui.button_right(right, y + (p.h - kit::BUTTON_H) / 2, b, hit(*a));
             }
         }
         y += p.h;
@@ -631,6 +677,9 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
         rows.push((Row::new(t("launcher.mods.none")).enabled(false), Ctl::None));
     }
     group(ui, x, at, w, rows);
+    if l.installer {
+        draw_zipped(ui, x, at, w, l, idle);
+    }
     // The extra folder: vodka's "Optional. Mods here load first."; ours load it last.
     let mut b = vec![];
     if l.extra.is_some() {
@@ -639,7 +688,7 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
     b.push((Button::secondary(t("launcher.mods.browse")).enabled(idle), Action::Browse));
     let extra_path = l.extra.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     group(ui, x, at, w, vec![(Row::new(t("launcher.mods.extra")).text(t("launcher.mods.extra_note")).note(&extra_path), Ctl::Buttons(b))]);
-    draw_vise(ui, x, at, w, &l.vise, idle);
+    draw_vise(ui, x, at, w, &l.vise, l.installer, idle);
     // Add-on data packs (2026-12-19): files served over the game's own.
     super::addon_packs::draw_packs(ui, x, at, w, idle);
     let foot = t("launcher.mods.footer");
@@ -649,7 +698,26 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool)
     *at += kit::BUTTON_H + 20;
 }
 
-fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
+/// The mods installed from a ZIP file, each switched or removed as a whole,
+/// and the way to install one (2026-12-24, [`zipped`]).
+fn draw_zipped(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) {
+    let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(
+        Row::new(t("launcher.mods.zip")).text(t("launcher.mods.zip.text")),
+        Ctl::Buttons(vec![(Button::secondary(t("launcher.mods.zip.pick")).icon(Icon::Add).enabled(idle), Action::ZipPick)]),
+    )];
+    let counts: Vec<String> = l.zipped.iter().map(|m| tf("launcher.mods.zip.files", &[&m.files.len()])).collect();
+    for (i, (m, count)) in l.zipped.iter().zip(&counts).enumerate() {
+        let mut r = Row::new(&m.name).text(count);
+        if m.on && !l.native {
+            r = r.tag(t("launcher.mods.inactive"), Tone::Idle);
+        }
+        let remove = Button::quiet(t("launcher.pop.parts.remove_go")).enabled(idle);
+        rows.push((r, Ctl::Both(vec![(remove, Action::ZipRemove(i))], m.on, idle, Action::ZipToggle(i))));
+    }
+    group(ui, x, at, w, rows);
+}
+
+fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, installer: bool, idle: bool) {
     let state = if v.changed {
         t("launcher.mods.warn.vise")
     } else if v.installed {
@@ -660,9 +728,20 @@ fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
         t("launcher.mods.vise.absent")
     };
     let path = v.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
+    // Another version than ours can be updated, and an update taken back
+    // (2026-12-24, `vise_swap`).
+    let swap = if !installer || !v.installed {
+        vec![]
+    } else if v.changed && v.carried {
+        vec![(Button::secondary(t("launcher.mods.vise.update")).icon(Icon::Refresh).enabled(idle), Action::ViseUpdate)]
+    } else if !v.changed && v.back {
+        vec![(Button::quiet(t("launcher.pop.undo.go")).enabled(idle), Action::ViseBack)]
+    } else {
+        vec![]
+    };
     let mut rows: Vec<(Row<'_>, Ctl<'_>)> = vec![(
         Row::new("VISE").dot(if v.changed { Tone::Warn } else if v.on { Tone::Good } else { Tone::Idle }, false).text(state).note(&path),
-        Ctl::Switch(v.on, idle && v.installed, Action::Vise),
+        Ctl::Both(swap, v.on, idle && v.installed, Action::Vise),
     )];
     if !v.installed {
         group(ui, x, at, w, rows);
@@ -903,6 +982,50 @@ fn move_new(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Each of `moves` in turn ([`move_new`]), or none: where one fails, those
+/// before it are moved back (2026-12-24, [`zipped`] and [`vise_swap`]).
+fn move_all(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (i, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = move_new(from, to) {
+            for (from, to) in moves[..i].iter().rev() {
+                let _ = fs::rename(to, from);
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `rel`, with `/` between its parts, under `dir`.
+fn under(dir: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part))
+}
+
+/// A path in `dir` where nothing is yet: `name` and `end`, else with a number.
+fn fresh(dir: &Path, name: &str, end: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}{end}"));
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = dir.join(format!("{name} ({n}){end}"));
+    }
+    path
+}
+
+/// Removes the folders that `files` (each a path under `dir`, as [`under`]
+/// takes it) stood in, where nothing is left in them; never a link, nor `dir`.
+fn tidy<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) {
+    for mut rel in files {
+        while let Some((folder, _)) = rel.rsplit_once('/') {
+            let at = under(dir, folder);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_attributes() & 0x400 == 0) {
+                let _ = fs::remove_dir(&at);
+            }
+            rel = folder;
+        }
+    }
+}
+
 /// A mod on or off: `name` and `name.disabled`.
 fn flip_mod(m: &ModFile) -> Result<()> {
     let dir = m.path.parent().unwrap_or(Path::new("."));
@@ -974,9 +1097,48 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Clear => {
             let _ = fs::remove_file(config.join("native-mods.txt"));
         }
+        Action::ZipPick => {
+            let Some(mods) = own_mods(&config) else { return Ok(()) };
+            let Some(zip) = pick_file(window, "ZIP\0*.zip\0", t("launcher.mods.zip.pick")).map(PathBuf::from) else { return Ok(()) };
+            // (What is shown is what is installed: the ZIP is read once.)
+            let plan = zipped::plan(&zipped::name_of(&zip), addons::read_zip(&zip)?)?;
+            zipped::check_free(&plan, &mods)?;
+            if ask::yes(window, zip_box(&plan, &mods)) {
+                zipped::install(&plan, &config, &mods)?;
+                ask::toast(window, Tone::Good, &tf("launcher.mods.zip.installed", &[&plan.name]));
+            }
+        }
+        Action::ZipToggle(i) => {
+            if let (Some(m), Some(mods)) = (LIB.with_borrow(|l| l.zipped.get(i).cloned()), own_mods(&config)) {
+                zipped::set(&m, &mods, !m.on)?
+            }
+        }
+        Action::ZipRemove(i) => {
+            if let (Some(m), Some(mods)) = (LIB.with_borrow(|l| l.zipped.get(i).cloned()), own_mods(&config))
+                && ask::yes(window, zip_remove_box(&m.name))
+            {
+                let aside = zipped::remove(&m, &config, &mods, &local_stamp(SystemTime::now()))?;
+                ask::toast(window, Tone::Good, &tf("launcher.mods.zip.removed", &[&aside.display()]));
+            }
+        }
         Action::Vise => {
             if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone()) {
                 toggle(&dir.join("disabled"))?
+            }
+        }
+        Action::ViseUpdate => {
+            if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone())
+                && ask::yes(window, vise_update_box())
+            {
+                vise_swap::update(&dir, &local_stamp(SystemTime::now()), &cmac::pack::vise_files()?, &vise_swap::stock())?;
+                ask::toast(window, Tone::Good, t("launcher.mods.vise.updated"));
+            }
+        }
+        Action::ViseBack => {
+            if let Some(dir) = LIB.with_borrow(|l| l.vise.dir.clone())
+                && ask::yes(window, vise_back_box())
+            {
+                vise_swap::put_back(&dir, &local_stamp(SystemTime::now()), &vise_swap::stock())?
             }
         }
         Action::Plugin(i) | Action::Script(i) => {
@@ -1090,6 +1252,52 @@ pub(super) fn trust_box(dir: &str) -> ask::Popup {
     ask::Popup::warning(t("launcher.pop.trust.title")).text(t("launcher.hub.trust")).place(dir).yes(t("launcher.pop.trust.go")).cancel(t("launcher.pop.cancel"))
 }
 
+/// What a ZIP would put in the mods folder, before anything is written: what
+/// loads, what else comes with it and what stays in the ZIP, every file by its
+/// name under Details.
+fn zip_box(plan: &zipped::Plan, mods: &Path) -> ask::Popup {
+    let few = |names: &[String]| {
+        let more = if names.len() > 6 { ", \u{2026}" } else { "" };
+        format!("{}{more}", names.iter().take(6).map(String::as_str).collect::<Vec<_>>().join(", "))
+    };
+    let mut popup = ask::Popup::question(tf("launcher.mods.zip.ask", &[&plan.name])).text(t("launcher.mods.zip.trust")).line(few(&plan.loads), t("launcher.mods.zip.loads"));
+    let others = plan.files.len() - plan.loads.len();
+    if others > 0 {
+        popup = popup.line(tf("launcher.mods.zip.others", &[&others]), "");
+    }
+    if !plan.left_out.is_empty() {
+        popup = popup.line(tf("launcher.mods.zip.left_out", &[&plan.left_out.len()]), few(&plan.left_out));
+    }
+    let all: Vec<&str> = plan.files.iter().map(|(rel, _)| rel.as_str()).collect();
+    popup.place(mods.display().to_string()).details(all.join("\n")).yes(t("launcher.pop.parts.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// A ZIP's mod out of the mods folder: moved aside, never deleted.
+fn zip_remove_box(name: &str) -> ask::Popup {
+    ask::Popup::question(tf("launcher.mods.zip.remove", &[&name])).icon(Icon::Delete).text(t("launcher.mods.zip.remove_text")).yes(t("launcher.pop.parts.remove_go")).cancel(t("launcher.pop.cancel"))
+}
+
+fn vise_update_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.mods.vise.update_ask")).text(t("launcher.mods.vise.update_text")).yes(t("launcher.mods.vise.update")).cancel(t("launcher.pop.cancel"))
+}
+
+fn vise_back_box() -> ask::Popup {
+    ask::Popup::question(t("launcher.mods.vise.back_ask")).icon(Icon::Clock).text(t("launcher.mods.vise.back_text")).yes(t("launcher.pop.undo.go")).cancel(t("launcher.pop.cancel"))
+}
+
+/// The four above for a ZIP with something of everything.
+#[cfg(test)]
+pub(super) fn mod_boxes() -> [ask::Popup; 4] {
+    let file = |name: &str| (name.to_owned(), Vec::new());
+    let plan = zipped::Plan {
+        name: "Better Lamps 1.2".into(),
+        loads: vec!["lamps.asi".into(), "lamps-helper.dll".into()],
+        files: vec![file("lamps.ini"), file("lamps/textures/a-lamp-with-a-very-long-name-of-its-own.dds"), file("lamps.asi"), file("lamps-helper.dll")],
+        left_out: vec!["Better Lamps/README.txt".into(), "Better Lamps/setup.exe".into()],
+    };
+    [zip_box(&plan, Path::new(r"C:\Users\Player\AppData\Local\cmac\mods")), zip_remove_box(&plan.name), vise_update_box(), vise_back_box()]
+}
+
 /// A new story at the next Play: the saves are moved aside, never deleted.
 pub(super) fn fresh_box() -> ask::Popup {
     ask::Popup::question(t("launcher.pop.fresh.title")).text(t("launcher.fresh_game.short")).yes(t("launcher.saves.fresh")).cancel(t("launcher.pop.cancel"))
@@ -1104,7 +1312,8 @@ pub(super) fn act(window: HWND, a: Action) {
         return;
     }
     if let Err(e) = perform(window, a) {
-        let mods = matches!(a, Action::Native | Action::Toggle(..) | Action::OpenMods(_) | Action::Browse | Action::Clear | Action::Vise | Action::Plugin(_) | Action::Script(_) | Action::OpenPlugins | Action::OpenScripts);
+        let mods = matches!(a, Action::Native | Action::Toggle(..) | Action::OpenMods(_) | Action::Browse | Action::Clear | Action::Vise | Action::Plugin(_) | Action::Script(_) | Action::OpenPlugins | Action::OpenScripts)
+            || matches!(a, Action::ZipPick | Action::ZipToggle(_) | Action::ZipRemove(_) | Action::ViseUpdate | Action::ViseBack);
         ask::tell(window, ask::failed(t(if mods { "launcher.pop.failed.mods" } else { "launcher.pop.failed.saves" }), &e));
     }
     refresh(&chosen(window));
@@ -1124,6 +1333,7 @@ pub(super) fn sample(n: u32) {
             data: at(r"mudskipper\cmac\data"),
             native: true,
             folders: vec![Folder { path: at(r"mudskipper\cmac-engine\mods"), ..Folder::default() }, Folder { path: at(r"cmac\mods"), ..Folder::default() }],
+            installer: true,
             vise: Vise { carried: true, dir: Some(at(r"mudskipper\VISE")), ..Vise::default() },
             ..Library::default()
         }
@@ -1147,11 +1357,16 @@ pub(super) fn sample(n: u32) {
                 Folder { path: at(r"cmac\mods"), extra: false, files: vec![file(r"cmac\mods", "FPSUnlock.asi", true, Some(Health::Shadowed))] },
             ],
             extra: None,
+            installer: true,
+            zipped: [("Better Lamps 1.2", true), ("Quiet Horns", false)]
+                .map(|(name, on)| zipped::Zipped { name: name.into(), files: vec![format!("{name}.asi"), format!("{name}.ini")], on, ..zipped::Zipped::default() })
+                .into(),
             vise: Vise {
                 dir: Some(at(r"mudskipper\VISE")),
                 installed: true,
                 carried: true,
                 on: true,
+                back: true,
                 plugins_dir: at(r"mudskipper\VISE\plugins"),
                 scripts_dir: at(r"mudskipper\VISE\scripts"),
                 plugins: vec![("vise-luau.asi".into(), PathBuf::new(), true), ("vise-menu.asi".into(), PathBuf::new(), true)],
@@ -1265,6 +1480,37 @@ mod tests {
         let two = folders[0].files.iter().find(|m| m.name == "two.asi" && m.on).unwrap().clone();
         assert!(flip_mod(&two).is_err(), "two.asi.disabled is there already");
         assert!(a.join("two.asi").is_file());
+    }
+
+    /// (2026-12-24) ZIP mods and VISE's update are there unless turned off.
+    #[test]
+    fn the_mod_installer_has_a_switch() {
+        let mut settings = std::collections::BTreeMap::new();
+        assert!(installer_on(&settings) || std::env::var_os("MUD_MOD_INSTALLER").is_some());
+        for (value, on) in [("0", false), (" Off ", false), ("no", false), ("1", true)] {
+            settings.insert("MUD_MOD_INSTALLER".to_owned(), value.to_owned());
+            assert_eq!(installer_on(&settings), on, "{value}");
+        }
+    }
+
+    /// (2026-12-24) Several files are moved together or not at all, and the
+    /// folders they leave empty go, with nothing else.
+    #[test]
+    fn files_are_moved_together_and_leave_no_empty_folders() {
+        let root = temp();
+        let dir = root.path();
+        fs::create_dir_all(dir.join("a/b/c")).unwrap();
+        fs::write(dir.join("a/b/c/one"), b"1").unwrap();
+        fs::write(dir.join("a/two"), b"2").unwrap();
+        fs::write(dir.join("there"), b"mine").unwrap();
+        let (one, two) = (under(dir, "a/b/c/one"), under(dir, "a/two"));
+        assert!(move_all(&[(one.clone(), dir.join("moved")), (two.clone(), dir.join("there"))]).is_err());
+        assert!(one.is_file() && two.is_file() && !dir.join("moved").exists());
+        assert_eq!(fs::read(dir.join("there")).unwrap(), b"mine");
+        assert_eq!(fresh(dir, "there", ""), dir.join("there (2)"));
+        move_all(&[(one, dir.join("moved"))]).unwrap();
+        tidy(dir, ["a/b/c/one", "a/two", "there"].into_iter());
+        assert!(!dir.join("a/b").exists() && two.is_file(), "a folder with something in it stays");
     }
 
     #[test]

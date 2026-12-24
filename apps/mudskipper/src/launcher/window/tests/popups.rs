@@ -114,6 +114,10 @@ fn boxes() -> Vec<Sample> {
     for (name, popup) in ["import-older", "import-newer"].into_iter().zip(library::import_boxes()) {
         all.push(sample(name, Page::Saves, popup, YES_BACK));
     }
+    // (2026-12-24: a mod from a ZIP file, and VISE's update.)
+    for (name, popup) in ["zip-install", "zip-remove", "vise-update", "vise-back"].into_iter().zip(library::mod_boxes()) {
+        all.push(sample(name, Page::Mods, popup, YES_BACK));
+    }
     for s in &mut all {
         match s.name {
             "name-save" => s.line = Some("Quiet nights"),
