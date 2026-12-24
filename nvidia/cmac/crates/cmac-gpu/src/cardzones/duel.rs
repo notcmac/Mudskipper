@@ -1428,7 +1428,6 @@ pub(crate) fn is_draw_program(program: u64) -> bool {
 }
 
 /// B2g (W5-px-make's graphics arm): `program` is a pixel program, before the listing saw it.
-#[allow(dead_code)] // (Its caller is the graphics arm of `tune::made`, lane W5-px-make.)
 pub(crate) fn note_draw_program(program: u64) {
     lock(&DRAW_PROGRAMS).get_or_insert_with(HashMap::new).entry(program).or_insert((0.0, 0.0));
 }

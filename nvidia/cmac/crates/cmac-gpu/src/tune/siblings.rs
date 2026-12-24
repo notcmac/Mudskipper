@@ -923,6 +923,8 @@ fn made_draw(p: &HostPipeline, key: PipelineKey, shaders: &[Arc<Shader>], state:
     let Some(program) = u64::from_str_radix(&pixel.shader.hash, 16).ok() else { return };
     let Some(e) = entry(program) else { return };
     e.draw.store(true, Relaxed);
+    // (The duels and the scheduler know it as a pixel program before the listing saw it.)
+    duel::note_draw_program(program);
     if !lock(&DRAW_SEEN).get_or_insert_with(HashSet::new).insert(key) {
         return;
     }
