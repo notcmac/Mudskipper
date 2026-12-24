@@ -211,9 +211,26 @@ pub(in super::super) fn custom_place(id: Id) -> Option<((u8, usize), &'static st
 }
 
 /// The settings a preset shows (2026-12-24): those of the screen it is shown on and the frame
-/// cap (the player's, as the in-game menu has it), which every
-/// preset leaves as they are. (Its other settings are the console's: none to change.)
-pub(in super::super) const PRESET_SHOWS: [Id; 3] = [Id::Row(What::Output), Id::Row(What::Borderless), Id::Row(What::Cap)];
+/// cap (the player's, as the in-game menu has it), which every preset leaves as they are; and
+/// the ones the player sets in it ([`PRESET_PLAYS`]). (Its other settings are the console's:
+/// none to change.)
+pub(in super::super) const PRESET_SHOWS: [Id; 7] = [
+    Id::Row(What::Output),
+    Id::Row(What::Borderless),
+    Id::Row(What::Cap),
+    Id::Row(What::Fsr),
+    Id::Row(What::FsrVersion),
+    Id::Row(What::FramegenLevel),
+    Id::Row(What::RayTracing),
+];
+
+/// The rows of Custom's own menu a player sets in a preset too (2026-12-24, the owner: "rt and
+/// resolution and upscale option must be avalible for all presets and frame gen"): the
+/// upscaler's mode (the size drawn), the upscaler (DLSS, FSR 4 or 3.1, XeSS), frame generation
+/// (GDFG, DLSS's on an RTX card; never FSR's) and the ray tracing level. Picking a preset sets
+/// them to its console's; changed after, the preset is still the one in use
+/// (`profiles::is_at`), and its Reset puts the preset's back.
+pub(in super::super) const PRESET_PLAYS: [Id; 4] = [Id::Row(What::Fsr), Id::Row(What::FsrVersion), Id::Row(What::FramegenLevel), Id::Row(What::RayTracing)];
 
 /// The groups whose settings are no graphics settings: shown whatever is picked.
 pub(in super::super) const NOT_GRAPHICS: [Group; 3] = [Group::Game, Group::Controller, Group::Launcher];

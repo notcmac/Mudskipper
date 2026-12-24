@@ -5802,9 +5802,9 @@ mod tests {
             let state = state_of(c, Page::Settings);
             settings::look_as("", false, false, None);
             kit::scroll_to(settings::ROWS, 0);
-            // 2026-12-24. Each preset: what it is, no graphics setting but the screen's, and no
-            // Advanced; Custom: its own menu, with Advanced; then Advanced, every tab as below.
-            let graphics = [What::Fsr, What::FsrVersion, What::Sharpen, What::FramegenLevel, What::RayTracing, What::Draw, What::MediumGraphics, What::Console];
+            // 2026-12-24. Each preset: what it is, no graphics setting but the screen's and the
+            // player's own (ray tracing, the upscaler and its mode, frame generation), and no Advanced; Custom: its own menu, with Advanced; then Advanced, every tab as below.
+            let graphics = [What::Sharpen, What::Draw, What::MediumGraphics, What::Console];
             let row_of = |tables: &Tables, w: What| tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Step(at, _) | Own::Toggle(at) | Own::Pick(at, _)) if at == w));
             let advanced = Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Advanced)));
             settings::advanced_as(false);
@@ -5828,11 +5828,22 @@ mod tests {
                     assert!(row_of(&tables, What::Output), "{name}: the output resolution");
                     // (And the frame cap, the player's, 2026-12-24.)
                     assert!(row_of(&tables, What::Cap), "{name}: the frame cap");
+                    // (And the player's upscaler and frame generation, 2026-12-24; ray tracing below them,
+                    // found by a search below.)
+                    for w in [What::Fsr, What::FsrVersion, What::FramegenLevel] {
+                        assert!(row_of(&tables, w), "{name}: {w:?} in a preset");
+                    }
                 }
-                // A search finds no graphics setting either.
-                settings::look_as("upscal", false, false, None);
+                // A search finds no graphics setting the preset hides either, and the player's.
+                settings::look_as("sharpen", false, false, None);
                 let tables = shot(&format!("{prefix}-settings-preset-{n}-search"), &state_of(&p, Page::Settings));
-                assert!(!row_of(&tables, What::Fsr), "{prefix} {n}: found by a search");
+                assert!(!row_of(&tables, What::Sharpen), "{prefix} {n}: found by a search");
+                settings::look_as("upscal", false, false, None);
+                let tables = shot(&format!("{prefix}-settings-preset-{n}-search-upscaler"), &state_of(&p, Page::Settings));
+                assert!(row_of(&tables, What::Fsr), "{prefix} {n}: the upscaler found by a search");
+                settings::look_as("ray tracing", false, false, None);
+                let tables = shot(&format!("{prefix}-settings-preset-{n}-search-rays"), &state_of(&p, Page::Settings));
+                assert!(row_of(&tables, What::RayTracing), "{prefix} {n}: ray tracing found by a search");
             }
             profiles::use_for_test(Some(profiles::CUSTOM), None);
             settings::look_as("", false, false, None);
