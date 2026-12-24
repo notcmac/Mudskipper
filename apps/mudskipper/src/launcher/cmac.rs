@@ -5408,4 +5408,43 @@ mod tests {
         assert_eq!(env.get("CMAC_ADAPTIVE").map(String::as_str), Some("1"));
         assert_eq!(env.get("CMAC_LIBRARY"), None, "the engine turns them on by itself");
     }
+
+    /// 2026-12-24, the console presets: the command line names the Series S alone (Potato and
+    /// Low), never another console (Medium's Series X, High's and Ultra's PS5 Pro go by the
+    /// engine's own default and the levels), on every maker.
+    #[test]
+    fn only_the_series_s_is_named_on_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmac = Cmac { exe: dir.path().join("cmac.exe"), shaders: dir.path().join("shaders") };
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            for series_s in [false, true] {
+                let c = Choices { maker, series_s, fsr: 6, framegen: true, framegen_times: 4, ..Choices::default() };
+                let (env, _, _) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
+                let args: Vec<String> = command(&cmac, &c, dir.path(), dir.path(), &env).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+                let at = args.iter().position(|a| a == "--console");
+                assert_eq!(at.map(|i| args[i + 1].as_str()), series_s.then_some("series-s"), "{maker:?}: {args:?}");
+                assert_eq!(args.iter().filter(|a| *a == "--console").count(), usize::from(series_s), "{maker:?}: {args:?}");
+            }
+        }
+    }
+
+    /// 2026-12-24, Potato's 4x: an RTX 20 or 30 card makes no DLSS frame generation, so it is
+    /// GDFG's there, DLL or not; an RTX 40 or 50 with the DLL is DLSS's. 4x fits both (GDFG's
+    /// most is 4x).
+    #[test]
+    fn an_rtx_20_or_30_card_generates_by_gdfg() {
+        for name in ["NVIDIA GeForce RTX 2070 SUPER", "NVIDIA GeForce RTX 3080", "NVIDIA GeForce RTX 3060 Ti"] {
+            assert!(!runs_dlss_g(name), "{name}");
+            assert_eq!(frame_generator(runs_dlss_g(name), false, true, true).0, "gdfg", "{name}");
+        }
+        for name in ["NVIDIA GeForce RTX 4070", "NVIDIA GeForce RTX 5090"] {
+            assert!(runs_dlss_g(name), "{name}");
+            assert_eq!(frame_generator(runs_dlss_g(name), false, true, true).0, "dlss", "{name}");
+            assert_eq!(frame_generator(false, false, true, false).0, "gdfg", "{name}: no DLL");
+        }
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, framegen: true, framegen_times: 4, ..Choices::default() };
+            assert_eq!(frame_generation_word(c.framegen_times_in_effect()), "4x", "{maker:?}");
+        }
+    }
 }
