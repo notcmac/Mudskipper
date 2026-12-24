@@ -1764,11 +1764,8 @@ mod tests {
     /// slot's sibling (the one its checks ran on); another program's rows are its own.
     #[test]
     fn only_the_checked_row_binds_a_sibling() {
-        let rows = [(1, [true, false, true, false]), (2, [true, true, false, false]), (1, [true, true, true, false]), (1, [false, true, false, true])];
-        assert_eq!(
-            checked_rows(&rows),
-            vec![[true, false, true, false], [true, true, false, false], [false, true, false, false], [false, false, false, true]]
-        );
+        let rows = [(1, [true, false, true]), (2, [true, true, false]), (1, [true, true, true]), (1, [false, true, false])];
+        assert_eq!(checked_rows(&rows), vec![[true, false, true], [true, true, false], [false, true, false], [false, false, false]]);
         assert!(checked_rows(&[]).is_empty());
         assert_eq!(MOST_DRAW_PIPELINES, 2, "the first and one fallback");
         assert!(MOST_DRAW_PSOS < MOST_PSOS);
