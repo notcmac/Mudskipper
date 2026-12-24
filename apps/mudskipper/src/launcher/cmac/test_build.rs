@@ -226,7 +226,7 @@ pub(crate) fn adaptive_off_by_hand(extra: &str) -> bool {
 
 /// The launcher's older row of texture sharpness (until 2026-12-22), a number
 /// in place of the game's own, and what each of its values is nearest to now.
-const OLD_SHARPNESS: &str = "CMAC_MIP_BIAS";
+pub(crate) const OLD_SHARPNESS: &str = "CMAC_MIP_BIAS";
 const OLD_SHARPNESS_VALUES: [(&str, &str); 3] = [("auto", "sharp"), ("-0.5", "soft"), ("-1", "sharp")];
 
 /// The row of `key`.
