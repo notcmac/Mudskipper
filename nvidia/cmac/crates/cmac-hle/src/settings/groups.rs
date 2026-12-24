@@ -118,6 +118,9 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Speed, "CMAC_CARD_POOL", "0"),
     (Speed, "CMAC_NEXT_HEAP_AHEAD", "0"),
     (Speed, "CMAC_TLS_DIRECT", "0"),
+    // 2026-12-23. An AMD card's wave votes on conditions alike in every lane, folded (part of the
+    // shaders' key while on; never on NVIDIA, `cmac_shader::emit::vote_fold`).
+    (Speed, "CMAC_VOTE_FOLD", "0"),
     // From vodka v0.9.0: the process and its audio threads.
     (Speed, "CMAC_DISABLE_ECOQOS", "0"),
     (Speed, "CMAC_AUDIO_CORES", "all"),
@@ -260,6 +263,17 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_KEPT_HOLES", "auto"),
     (Newest, "CMAC_VRAM_TRIM", "0"),
     (Newest, "CMAC_STREAM_POOL_RAISE", "0"),
+    // ---- 2026-12-23. The learning library and the self-tuning shaders (the learning plan's §0b,
+    // §2.2), each one switch on every card (`cmac_gpu::new_work`). Held in both lists below until
+    // their gates pass; `apply` writes none of them: `new_work` reads the lists and the group.
+    (Streaming, "CMAC_LIBRARY", "0"),
+    (Speed, "CMAC_TUNE", "0"),
+    (Speed, "CMAC_CONST_LEARN", "0"),
+    (Speed, "CMAC_LDS_AUTO_TRIM", "0"),
+    // The tuning's pixel programs (§5b): nothing without `CMAC_TUNE`; no row of its own in the
+    // launcher ("Tune my PC" takes draws while it is on). Folded into `CMAC_TUNE` (removed) once
+    // it is on by default on both makers.
+    (Speed, "CMAC_TUNE_DRAWS", "0"),
 ];
 
 /// The switches of [`TABLE`] that stay at their off value on an AMD card
@@ -301,23 +315,117 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_INLINE_COMPUTE_V2",
     "CMAC_LOCAL_WAVE_BODY",
     "CMAC_LIGHT_62EB",
+    // 2026-12-23 (lighting fix #4): until the RGA gate on 39f0e9aeb156a61c and one off/on drive.
+    "CMAC_VOTE_FOLD",
+    // The learning library and the self-tuning shaders (2026-12-23): each until its gate
+    // passes (the learning plan's Gates 0, A, B and C); a gate passed is one line deleted here.
+    // The trim came back 2026-12-23: a user drive with it on lost the card (cause not found).
+    // The library left 2026-12-24 (the owner: on by default on AMD), its 15-minute drive not
+    // run: the Gate A hang was never pinned on it, and two clean drives ran without it.
+    "CMAC_LDS_AUTO_TRIM",
+    "CMAC_CONST_LEARN",
+    "CMAC_TUNE",
+    // The tuning's pixel programs: until Gate B-px. (Held in play only: a "Tune my PC" session,
+    // `CMAC_TUNE=session`, takes them on an AMD card, `cmac_gpu::new_work`, 2026-12-24.)
+    "CMAC_TUNE_DRAWS",
 ];
 
 /// The switch that puts [`NOT_YET_ON_AMD`] on.
-pub const AMD_ALL: &str = "CMAC_AMD_NEW_WORK";
+pub const AMD_ALL: &str = cmac_gpu::new_work::AMD_ALL;
 
-/// Whether [`NOT_YET_ON_AMD`] holds in this run: an AMD card, and the player
-/// did not ask for all of it.
-fn holds_back(amd: impl FnOnce() -> bool) -> bool {
-    std::env::var(AMD_ALL).map_or(true, |v| v.trim().is_empty() || off_word(&v)) && amd()
+/// The switches of [`TABLE`] that stay at their off value on every card that is
+/// not AMD's (NVIDIA's, Intel's, an unknown one) until a tester tried them there
+/// (2026-12-23, the learning plan's §0b). The mirror of [`NOT_YET_ON_AMD`]:
+/// `CMAC_NVIDIA_NEW_WORK=1` puts all of them on; a switch given by itself wins.
+/// To make one the NVIDIA default: delete its line here, with a release note.
+/// The list and [`NVIDIA_ALL`] are removed when the last line goes. Its switches
+/// are the learning parts only, which `apply` never writes: `cmac_gpu::new_work`
+/// reads this list itself, so another card's environment stays as before.
+pub const NOT_YET_ON_NVIDIA: &[&str] = &[
+    "CMAC_LDS_AUTO_TRIM", // C2
+    "CMAC_LIBRARY",       // A
+    "CMAC_CONST_LEARN",   // C1
+    "CMAC_TUNE",          // B
+    "CMAC_TUNE_DRAWS",    // B's pixel programs (§5b)
+];
+
+/// The switch that puts [`NOT_YET_ON_NVIDIA`] on (ignored on an AMD card).
+pub const NVIDIA_ALL: &str = cmac_gpu::new_work::NVIDIA_ALL;
+
+/// The launcher's master toggle "Adaptive Engine" (2026-12-23): `0` holds every learning part
+/// off on every card, `1` on a card that is not AMD's is [`NVIDIA_ALL`] (`cmac_gpu::new_work`).
+pub const ADAPTIVE: &str = cmac_gpu::new_work::ADAPTIVE;
+
+/// Which held-back list applies on this card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Holds {
+    /// [`NOT_YET_ON_AMD`].
+    Amd,
+    /// [`NOT_YET_ON_NVIDIA`]: every card that is not AMD's.
+    NotAmd,
+}
+
+impl Holds {
+    fn list(self) -> &'static [&'static str] {
+        match self {
+            Holds::Amd => NOT_YET_ON_AMD,
+            Holds::NotAmd => NOT_YET_ON_NVIDIA,
+        }
+    }
+
+    fn all_switch(self) -> &'static str {
+        match self {
+            Holds::Amd => AMD_ALL,
+            Holds::NotAmd => NVIDIA_ALL,
+        }
+    }
+}
+
+/// The list that holds in this run: the card's maker's, unless its "all"
+/// switch is on. `all`: reads that switch's value.
+/// (On a card that is not AMD's, the launcher's "Adaptive Engine" on, [`ADAPTIVE`]`=1`, is that
+/// card's "all" switch too.)
+fn holds_back(amd: impl FnOnce() -> bool, all: impl Fn(&str) -> Option<String>) -> Option<Holds> {
+    let holds = if amd() { Holds::Amd } else { Holds::NotAmd };
+    // (An on word only, as `cmac_gpu::new_work` reads these: any other word counts as unset there.)
+    let on = |name: &str| all(name).is_some_and(|v| on_word(&v));
+    let all_on = on(holds.all_switch()) || (holds == Holds::NotAmd && on(ADAPTIVE));
+    (!all_on).then_some(holds)
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// The value the switch `first` of a start row has on this card where nothing
-/// else says ([`NOT_YET_ON_AMD`]); `None`: the row's own first value.
+/// else says ([`NOT_YET_ON_AMD`], [`NOT_YET_ON_NVIDIA`]); `None`: the row's own
+/// first value. A switch in neither list never asks the card.
 pub(super) fn held_back(first: Option<&str>) -> Option<&'static str> {
-    let switch = first.filter(|s| NOT_YET_ON_AMD.contains(s))?;
+    let switch = first.filter(|s| NOT_YET_ON_AMD.contains(s) || NOT_YET_ON_NVIDIA.contains(s))?;
     let off = TABLE.iter().find(|(_, s, _)| *s == switch).map(|t| t.2)?;
-    holds_back(cmac_gpu::hwinfo::amd_card).then_some(off)
+    // (A learning part with the launcher's "Adaptive Engine" off: off, whatever the card.)
+    if cmac_gpu::new_work::Part::of_switch(switch).is_some() && env_value(ADAPTIVE).is_some_and(|v| off_word(&v)) {
+        return Some(off);
+    }
+    holds_back(cmac_gpu::hwinfo::amd_card, env_value).filter(|h| h.list().contains(&switch)).map(|_| off)
+}
+
+/// Hands the held-back lists and the groups that are off to `cmac_gpu::new_work`,
+/// which decides the learning parts by them (and writes nothing into the
+/// environment for them). `off`: whether a group is off.
+fn publish_with(off: impl Fn(Group) -> bool) {
+    cmac_gpu::new_work::use_lists(NOT_YET_ON_AMD, NOT_YET_ON_NVIDIA, |switch| in_a_group_off(&off, switch));
+}
+
+/// Whether `switch` belongs to a group that is off.
+fn in_a_group_off(off: impl Fn(Group) -> bool, switch: &str) -> bool {
+    TABLE.iter().any(|&(g, s, _)| s == switch && off(g))
+}
+
+/// [`publish_with`] for a run without the menu's file (the command line's
+/// translation): a group is off by its variable alone.
+pub fn publish() {
+    publish_with(Group::is_off);
 }
 
 /// The rows of a single switch that a group turns off too: the row's key, the
@@ -340,6 +448,12 @@ pub const ROWS: &[(&str, Group, &str)] = &[
     ("lock_shard", Newest, "0"),
     ("rt_nvapi_native", Newest, "0"),
     ("inline_compute_v2", Newest, "0"),
+    // (The learning parts, as `cmac_gpu::new_work` turns them off with their group; the loading
+    // ahead has no group of its own: it rests at the library's value, `extra::resting`.)
+    ("library", Streaming, "0"),
+    ("shader_tuning", Speed, "0"),
+    ("const_learn", Speed, "0"),
+    ("lds_auto_trim", Speed, "0"),
 ];
 
 /// The group that turns the row `key` off too, and the row's value then.
@@ -352,11 +466,20 @@ pub(super) fn off_word(value: &str) -> bool {
     ["0", "off", "false", "no"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
 }
 
+/// Whether `value` is an on word (`1`, `on`, `true`, `yes`): the all switches and the
+/// launcher's "Adaptive Engine" are on by these only (`cmac_gpu::new_work`).
+fn on_word(value: &str) -> bool {
+    ["1", "on", "true", "yes"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
+}
+
 /// What the groups that are off set: every switch of theirs that is not given;
-/// and with `amd` those of [`NOT_YET_ON_AMD`] in the groups that are on.
-fn sets(off: impl Fn(Group) -> bool, amd: bool, given: impl Fn(&str) -> bool) -> Vec<(Group, &'static str, &'static str)> {
-    let goes = |group, switch| off(group) || amd && NOT_YET_ON_AMD.contains(&switch);
-    TABLE.iter().copied().filter(|&(group, switch, _)| goes(group, switch) && !given(switch)).collect()
+/// and with `held` those of its list in the groups that are on. Never a learning
+/// part's switch (`cmac_gpu::new_work::Part`): those read the lists and the
+/// groups themselves.
+fn sets(off: impl Fn(Group) -> bool, held: Option<Holds>, given: impl Fn(&str) -> bool) -> Vec<(Group, &'static str, &'static str)> {
+    let goes = |group, switch| off(group) || held.is_some_and(|h| h.list().contains(&switch));
+    let learning = |switch| cmac_gpu::new_work::Part::of_switch(switch).is_some();
+    TABLE.iter().copied().filter(|&(group, switch, _)| goes(group, switch) && !given(switch) && !learning(switch)).collect()
 }
 
 /// Puts the groups that are off into the environment (see the head of this
@@ -372,8 +495,9 @@ pub fn apply(menu: &Path) {
                     && super::menu_value(menu, key).is_some_and(|v| !v.trim().is_empty())
             })
     };
-    let amd = holds_back(cmac_gpu::hwinfo::amd_card);
-    let set = sets(|g| off[g as usize], amd, given);
+    publish_with(|g| off[g as usize]);
+    let held = holds_back(cmac_gpu::hwinfo::amd_card, env_value);
+    let set = sets(|g| off[g as usize], held, given);
     for &(_, switch, value) in &set {
         // SAFETY: at the start, before any thread of ours reads the environment.
         unsafe { std::env::set_var(switch, value) };
@@ -384,8 +508,14 @@ pub fn apply(menu: &Path) {
         println!("settings       new engine features: {}=0: {}", group.switch(), names.join(" "));
     }
     let later: Vec<&str> = set.iter().filter(|(g, ..)| !off[*g as usize]).map(|(_, s, _)| *s).collect();
-    if !later.is_empty() {
+    if held == Some(Holds::Amd) && !later.is_empty() {
         println!("settings       new engine features: not yet on for AMD cards ({AMD_ALL}=1 for all, or one by its own name): {}", later.join(" "));
+    }
+    // The learning parts held on this card (`cmac_gpu::new_work` decides at the device; nothing written).
+    let learning: Vec<&str> = held.map_or(&[][..], Holds::list).iter().copied().filter(|s| cmac_gpu::new_work::Part::of_switch(s).is_some() && !given(s)).collect();
+    if let (Some(h), false) = (held, learning.is_empty()) {
+        let (maker, all) = if h == Holds::Amd { ("AMD cards, until their gates", AMD_ALL) } else { ("NVIDIA cards, until tried there", NVIDIA_ALL) };
+        println!("settings       learning parts: not yet on for {maker} ({all}=1 for all, or one by its own name): {}", learning.join(" "));
     }
 }
 
@@ -447,11 +577,12 @@ mod tests {
     #[test]
     fn a_group_is_on_until_it_is_turned_off_and_what_is_given_wins() {
         assert!(off_word("0") && off_word(" Off ") && !off_word("1") && !off_word(" "));
-        assert!(sets(|_| false, false, |_| false).is_empty());
-        let speed = sets(|g| g == Speed, false, |s| s == "CMAC_MAIN_PRIO");
+        assert!(sets(|_| false, None, |_| false).is_empty());
+        let speed = sets(|g| g == Speed, None, |s| s == "CMAC_MAIN_PRIO");
         assert!(speed.iter().all(|(g, ..)| *g == Speed));
         assert!(!speed.iter().any(|(_, s, _)| *s == "CMAC_MAIN_PRIO"), "a switch that is given keeps its value");
-        assert_eq!(speed.len() + 1, TABLE.iter().filter(|(g, ..)| *g == Speed).count());
+        let learning = |s: &str| cmac_gpu::new_work::Part::of_switch(s).is_some();
+        assert_eq!(speed.len() + 1, TABLE.iter().filter(|(g, s, _)| *g == Speed && !learning(s)).count());
     }
 
     /// An AMD card (2026-12-23): what was not tried on one keeps its off value,
@@ -462,14 +593,71 @@ mod tests {
             assert!(TABLE.iter().any(|(_, s, _)| s == switch), "{switch} is in no group");
             assert!(!NOT_YET_ON_AMD[..n].contains(switch), "{switch} twice");
         }
-        let amd = sets(|_| false, true, |s| s == "CMAC_CARRIERS");
-        assert_eq!(amd.len() + 1, NOT_YET_ON_AMD.len());
+        let learning = |s: &str| cmac_gpu::new_work::Part::of_switch(s).is_some();
+        let amd = sets(|_| false, Some(Holds::Amd), |s| s == "CMAC_CARRIERS");
+        assert_eq!(amd.len() + 1, NOT_YET_ON_AMD.iter().filter(|s| !learning(s)).count());
         assert!(amd.iter().all(|(_, s, _)| NOT_YET_ON_AMD.contains(s) && *s != "CMAC_CARRIERS"));
         assert!(amd.contains(&(Newest, "CMAC_DEEP_BARRIERS", "0")));
         // A group that is off takes its own as before, each once.
-        let both = sets(|g| g == Newest, true, |_| false);
+        let both = sets(|g| g == Newest, Some(Holds::Amd), |_| false);
         assert!((0..both.len()).all(|n| !both[..n].iter().any(|b| b.1 == both[n].1)));
         assert!(both.iter().any(|(_, s, _)| *s == "CMAC_CARD_PRELUDE") && both.iter().any(|(_, s, _)| *s == "CMAC_JOB_FUTEX"));
-        assert!(!holds_back(|| false), "no other card is asked");
+        assert_eq!(holds_back(|| true, |_| None), Some(Holds::Amd));
+        assert_eq!(holds_back(|| true, |s| (s == AMD_ALL).then(|| "1".to_owned())), None, "all of it asked for");
+        assert_eq!(holds_back(|| true, |s| (s == NVIDIA_ALL).then(|| "1".to_owned())), Some(Holds::Amd), "the other maker's switch");
+        assert_eq!(holds_back(|| true, |_| Some(" 0 ".to_owned())), Some(Holds::Amd), "an off word holds");
+    }
+
+    /// T8 (2026-12-23): another card than AMD's holds the learning parts only, and
+    /// `apply` writes none of them on any card: `cmac_gpu::new_work` reads the
+    /// lists. The two lists' learning parts are the four parts.
+    #[test]
+    fn what_was_not_tried_on_nvidia_is_off_there_and_only_there() {
+        for (n, switch) in NOT_YET_ON_NVIDIA.iter().enumerate() {
+            assert_eq!(TABLE.iter().filter(|(_, s, _)| s == switch).count(), 1, "{switch} once in the table");
+            assert!(!NOT_YET_ON_NVIDIA[..n].contains(switch), "{switch} twice");
+            assert!(cmac_gpu::new_work::Part::of_switch(switch).is_some(), "{switch}: only the learning parts are held there");
+        }
+        for part in cmac_gpu::new_work::Part::ALL {
+            let switch = part.switch();
+            assert!(NOT_YET_ON_NVIDIA.contains(&switch), "{switch} is not held on NVIDIA");
+            // A part whose gate passed on AMD (its line deleted from NOT_YET_ON_AMD) goes here:
+            const GATE_PASSED_ON_AMD: &[&str] = &["CMAC_LIBRARY"];
+            assert_eq!(NOT_YET_ON_AMD.contains(&switch), !GATE_PASSED_ON_AMD.contains(&switch), "{switch}: held on AMD until its gate, and only then");
+            assert!(TABLE.iter().any(|&(_, s, v)| s == switch && v == "0"), "{switch} has a row with 0");
+        }
+        assert_eq!(holds_back(|| false, |_| None), Some(Holds::NotAmd));
+        assert_eq!(holds_back(|| false, |s| (s == NVIDIA_ALL).then(|| "1".to_owned())), None);
+        assert_eq!(holds_back(|| false, |s| (s == AMD_ALL).then(|| "1".to_owned())), Some(Holds::NotAmd), "the other maker's switch");
+        // The launcher's "Adaptive Engine" on (2026-12-23): another card's "all"; not AMD's.
+        assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| "1".to_owned())), None);
+        assert_eq!(holds_back(|| true, |s| (s == ADAPTIVE).then(|| "1".to_owned())), Some(Holds::Amd));
+        assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| "0".to_owned())), Some(Holds::NotAmd));
+        // Review waves 0-2 (test_build.rs:268): a word that is neither on nor off is unset, as
+        // the engine reads it; an on word with spaces and any case is on.
+        for junk in ["maybe", "2", "enabled", "yes2"] {
+            for name in [ADAPTIVE, NVIDIA_ALL] {
+                assert_eq!(holds_back(|| false, |s| (s == name).then(|| junk.to_owned())), Some(Holds::NotAmd), "{name}={junk}");
+            }
+            assert_eq!(holds_back(|| true, |s| (s == AMD_ALL).then(|| junk.to_owned())), Some(Holds::Amd), "{junk}");
+        }
+        assert_eq!(holds_back(|| false, |s| (s == ADAPTIVE).then(|| " On ".to_owned())), None);
+        // Nothing written, held or by a group that is off, on either card.
+        for held in [None, Some(Holds::Amd), Some(Holds::NotAmd)] {
+            assert!(sets(|_| true, held, |_| false).iter().all(|(_, s, _)| !NOT_YET_ON_NVIDIA.contains(s)), "{held:?}");
+        }
+        assert!(sets(|_| false, Some(Holds::NotAmd), |_| false).is_empty(), "another card's environment as before");
+    }
+
+    /// A group that is off turns its learning parts off in `cmac_gpu::new_work`
+    /// (handed over, not written), and only its own.
+    #[test]
+    fn a_group_that_is_off_reaches_its_learning_parts() {
+        let speed_off = |g| g == Speed;
+        assert!(in_a_group_off(speed_off, "CMAC_TUNE") && in_a_group_off(speed_off, "CMAC_LDS_AUTO_TRIM"));
+        assert!(in_a_group_off(speed_off, "CMAC_TUNE_DRAWS"), "the pixel tuning goes with the tuning's group");
+        assert!(!in_a_group_off(speed_off, "CMAC_LIBRARY"), "the library is the streaming group's");
+        assert!(in_a_group_off(|g| g == Streaming, "CMAC_LIBRARY"));
+        assert!(!in_a_group_off(|_| true, "CMAC_NOT_IN_THE_TABLE"));
     }
 }

@@ -750,6 +750,12 @@ const RUNTIME_ONLY_LMB_BARRIERS: [&str; 4] =
 /// own and its pipeline a blob under its own name. (In vodka the switch is in the identity, because there the
 /// inline form replaces the stage's translation.)
 const RUNTIME_ONLY_INLINE_BIND: [&str; 3] = ["CMAC_INLINE_COMPUTE_V2", "CMAC_INLINE_GRAPHICS_BIND", "CMAC_INLINE_COMPUTE_BIND"];
+/// Nor does the self-tuning (`CMAC_TUNE`, `crate::tune`, 2026-12-23; the learning plan's B5): its siblings are made
+/// beside the title's pipelines from published stock ones, under names of their own, and every pipeline described
+/// here is made as without it. Its saved choices are never an identity input either (design-b2 §4.12: each new
+/// choice would throw the manifest away). Not `CMAC_NVIDIA_NEW_WORK`, which changes stock translations (C2).
+/// `CMAC_TUNE_DRAWS` (its pixel programs, §5b): graphics siblings beside the title's, as its compute ones.
+const RUNTIME_ONLY_TUNE: [&str; 2] = ["CMAC_TUNE", "CMAC_TUNE_DRAWS"];
 /// Nor do those of vodka v0.9.0's Super Resolution beside Ray Reconstruction and of the film on wet roads
 /// (2026-12-22): what a frame's upscale records, which DLSS features are held, which textures are let go.
 const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
@@ -1004,6 +1010,26 @@ const RUNTIME_ONLY_CARRIERS: [&str; 5] = [
 /// Nor do the input port's switches (lane inputa, 2026-12-22, from larp-more-better v0.8.1): the mouse
 /// camera's feel and mixed input, read in `cmac_hle`'s input module, never a pipeline.
 const RUNTIME_ONLY_INPUT_PORT: [&str; 3] = ["CMAC_MOUSE_PORT", "CMAC_MOUSE_CAMERA_SMOOTH", "CMAC_MIXED_INPUT"];
+/// Nor does the switch for the ray tracing build calls' trailing barrier (lane idle-barriers,
+/// 2026-12-23; `crate::rt`'s `fold`): which barriers a list records, never a pipeline's description.
+/// Its A/B runs (`0`, `named`) keep the warm manifest.
+const RUNTIME_ONLY_IDLE_BARRIERS: [&str; 1] = ["CMAC_RT_BARRIER_FOLD"];
+/// Nor do the copy boundary's switches (lane idle2-copy, 2026-12-23; `crate::host`'s `copylane`):
+/// when the submitting thread polls the copy fence, the order of the copies back, a list's budget
+/// copy back, and a measurement. Their off/on runs keep the warm manifest.
+const RUNTIME_ONLY_IDLE_COPY: [&str; 4] =
+    ["CMAC_AMD_COPY_POLL", "CMAC_AMD_COPYBACK_ORDER", "CMAC_AMD_BUDGET_QUIET", "CMAC_COPY_LATENCY"];
+/// Nor do lane idle2-rtbar's (2026-12-23; `crate::rt`'s `join`, `crate::rev4`, `crate::barriers::held`):
+/// which barriers a list records around the layer's ray tracing builds and the game's copies on the card,
+/// never a pipeline's description. Their off/on pairs keep the warm manifest.
+const RUNTIME_ONLY_IDLE2_RTBAR: [&str; 3] = ["CMAC_AMD_RT_JOIN_CALLS", "CMAC_AMD_RT_SCOPED", "CMAC_AMD_COPY_RUNS"];
+/// Nor do the idle-2 round's measurements and the device-removed data's mode (merge of the idle-2
+/// lanes, 2026-12-23): the submit path's place timer (lane pacing), the extra lists' copy (lane
+/// lists), the extra lists themselves, and `CMAC_D3D12_DRED` (a list's markers, the runtime's
+/// breadcrumbs and objects' names, never a pipeline's description; the AMD launcher's `hw` and an
+/// Extra box's `1` keep the warm manifest). Their off/on pairs keep the warm manifest.
+const RUNTIME_ONLY_IDLE2_MEASURE: [&str; 4] =
+    ["CMAC_PREP_PLACES", "CMAC_DEBUG_EXTRA_LISTS", "CMAC_DEBUG_EXTRA_LISTS_COPY", "CMAC_D3D12_DRED"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -1804,6 +1830,24 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
         hash.update(b"amd host code:");
         hash.update(amd);
     }
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin lds-trim
+    // 2026-12-23. And the learning work's all-program part on another card while it is on, as
+    // `build` takes it in. Nothing while it is off (every NVIDIA card until a tester turns it on).
+    if let Some(nv) = cmac_shader::emit::nv_new_work_key() {
+        hash.update(b"nv new work:");
+        hash.update(&nv);
+    }
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin vote-fold
+    // 2026-12-23. And an AMD card's wave-vote fold while it is armed (`CMAC_VOTE_FOLD`), as
+    // `build` takes it in. Nothing where it is not (every NVIDIA card, and AMD with it off).
+    if let Some(fold) = cmac_shader::emit::vote_fold_key() {
+        hash.update(b"vote fold:");
+        hash.update(&fold);
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     *hash.finalize().as_bytes()
 }
 
@@ -1981,6 +2025,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_LMB_BARRIERS.contains(&key.as_str())
         // (Vodka v0.9.0's inline binding: siblings beside the pipelines described, 2026-12-22.)
         && !RUNTIME_ONLY_INLINE_BIND.contains(&key.as_str())
+        // (The self-tuning's siblings beside the pipelines described, 2026-12-23.)
+        && !RUNTIME_ONLY_TUNE.contains(&key.as_str())
         // (Super Resolution beside Ray Reconstruction and wet roads, 2026-12-22.)
         && !RUNTIME_ONLY_RR_GAPS.contains(&key.as_str())
         // (The card memory budget's, 2026-12-22.)
@@ -2023,6 +2069,14 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_CARRIERS.contains(&key.as_str())
         // (The input port's, lane inputa, 2026-12-22.)
         && !RUNTIME_ONLY_INPUT_PORT.contains(&key.as_str())
+        // (The ray tracing build calls' trailing barrier, lane idle-barriers, 2026-12-23.)
+        && !RUNTIME_ONLY_IDLE_BARRIERS.contains(&key.as_str())
+        // (The copy boundary's, lane idle2-copy, 2026-12-23.)
+        && !RUNTIME_ONLY_IDLE_COPY.contains(&key.as_str())
+        // (Lane idle2-rtbar's barriers, 2026-12-23.)
+        && !RUNTIME_ONLY_IDLE2_RTBAR.contains(&key.as_str())
+        // (The idle-2 measurements and the device-removed data, 2026-12-23.)
+        && !RUNTIME_ONLY_IDLE2_MEASURE.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2530,6 +2584,26 @@ mod tests {
     /// not in the list, does. Each name was followed to where it is read: a patch of the title's
     /// code, a thread priority, a wake, a frame-rate cap or a guard, none of them a shader's bytes
     /// or a pipeline's description (review, 2026-12-22).
+    /// The self-tuning's switch keeps the warm manifest at every word; the learning parts' NVIDIA switch, which
+    /// changes stock translations (C2), still throws it away (review B §6.9; 2026-12-23).
+    #[test]
+    fn the_tuning_switch_keeps_the_manifest_and_the_nvidia_parts_do_not() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let with = |key: &str, value: &str| {
+            let mut run = base.clone();
+            run.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            decode(&bytes, &run.identity())
+        };
+        for value in ["0", "saved", "1", "session"] {
+            assert!(with("CMAC_TUNE", value).is_some(), "CMAC_TUNE={value} invalidated the manifest");
+        }
+        assert!(!affects_blobs(OsStr::new("CMAC_TUNE")));
+        assert!(with("CMAC_TUNE_DRAWS", "1").is_some() && !affects_blobs(OsStr::new("CMAC_TUNE_DRAWS")), "the pixel tuning keeps it too");
+        assert!(affects_blobs(OsStr::new(crate::new_work::NVIDIA_ALL)));
+        assert!(!RUNTIME_ONLY_TUNE.contains(&crate::new_work::NVIDIA_ALL));
+    }
+
     #[test]
     fn none_of_the_more_better_switches_is_in_the_identity() {
         let base = parts();
@@ -2669,6 +2743,7 @@ mod tests {
             .chain(RUNTIME_ONLY_LMB_JOBS)
             .chain(RUNTIME_ONLY_LMB_BARRIERS)
             .chain(RUNTIME_ONLY_INLINE_BIND)
+            .chain(RUNTIME_ONLY_TUNE)
             .chain(RUNTIME_ONLY_RR_GAPS)
             .chain(RUNTIME_ONLY_CARD_MEMORY)
             .chain(RUNTIME_ONLY_PRESENT22)
@@ -2693,6 +2768,11 @@ mod tests {
             .chain(RUNTIME_ONLY_OUTPUT_SIZES)
             .chain(RUNTIME_ONLY_BENCH)
             .chain(RUNTIME_ONLY_CARRIERS)
+            // (2026-12-23.)
+            .chain(RUNTIME_ONLY_IDLE_BARRIERS)
+            .chain(RUNTIME_ONLY_IDLE_COPY)
+            .chain(RUNTIME_ONLY_IDLE2_RTBAR)
+            .chain(RUNTIME_ONLY_IDLE2_MEASURE)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

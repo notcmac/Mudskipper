@@ -126,6 +126,11 @@ pub(crate) fn note_host(windows: Option<(u64, bool)>, blob_folder: fn() -> Optio
 /// (`crate::shader_cache::translator_identity`) and the build's kind, under a name of its own.
 /// Asked once the host is made, as that key is.
 fn translator() -> [u8; 32] {
+    // 2026-12-23. The learning parts key translations (`crate::new_work`): resolved as in the
+    // game (at the host, which is made by now; else with the card found), so a pack's identity
+    // equals the game's.
+    crate::new_work::ensure_resolved(crate::hwinfo::amd_card);
+    cmac_shader::emit::set_new_work(crate::new_work::bits());
     let mut hash = blake3::Hasher::new();
     hash.update(b"cmac-cache-pack-translator-v2");
     hash.update(&[u8::from(cfg!(feature = "diagnostics"))]);

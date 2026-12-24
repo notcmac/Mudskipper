@@ -599,6 +599,22 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
     f.used + grown + bytes <= f.target()
 }
 
+/// Whether the learning library's loading ahead (cmac-hle `dstorage::prefetch`, A4, 2026-12-23)
+/// may read now as far as this crate can tell: the title is not building pipelines in bulk,
+/// fewer pipelines are being made than there are spare processors (all but 8, at least 1), and
+/// the streamed textures' heaps still have room under the card's target (a texture's worth,
+/// 16 MiB). Relaxed loads and the frame's figures; no lock.
+pub fn prefetch_quiet() -> bool {
+    static SPARE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let spare = *SPARE.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(8).max(1) as u64));
+    quiet(crate::pipeline::bulk_building(), crate::pipeline::host_counts()[2], spare, may_grow(16 << 20))
+}
+
+/// [`prefetch_quiet`]'s rule. Pure.
+fn quiet(bulk: bool, making: u64, spare: u64, room: bool) -> bool {
+    !bulk && making < spare && room
+}
+
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
 /// under four fifths of the budget. Copies are made as the world loads,
@@ -1019,6 +1035,16 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+
+    /// The loading ahead (A4) waits for bulk pipeline building, a busy compiler and a full card.
+    #[test]
+    fn prefetch_is_quiet_only_without_bulk_building_busy_compiles_or_a_full_card() {
+        assert!(quiet(false, 0, 24, true));
+        assert!(quiet(false, 23, 24, true));
+        assert!(!quiet(false, 24, 24, true), "as many being made as spare processors");
+        assert!(!quiet(true, 0, 24, true), "bulk building");
+        assert!(!quiet(false, 0, 24, false), "no room on the card");
+    }
 
     // Upstream #5653's test (e0697ebf), with this tree's `10` (by the
     // budget) among the automatic values (2026-12-10).

@@ -416,7 +416,8 @@ pub(super) fn copy_dlss_files(interposer: &Path, to: &Path) -> Result<(usize, Pa
 
 /// Does `jobs` one after the other, up to the first that fails.
 fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
-    if BUSY.swap(true, Ordering::AcqRel) {
+    // (`SeqCst`: a library reset sets its flag, then looks here; `cmac::learning::wait_for_reset`.)
+    if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     // Play without mods, from Play settings: this start alone (2026-12-18).
@@ -433,6 +434,8 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     PLAY_NOW_FITS.store(true, Ordering::Release);
     let target = window as usize;
     std::thread::spawn(move || {
+        // A library reset started before this start: done first (review waves 0-2).
+        cmac::learning::wait_for_reset();
         // VISE's kit in place before either engine starts it (2026-12-18).
         if jobs.contains(&Job::Play) {
             window::library::vise_ready();

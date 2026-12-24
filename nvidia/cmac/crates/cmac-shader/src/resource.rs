@@ -225,6 +225,13 @@ pub fn track(
     // `emit::SAMPLER_WATERFALL` bit clear, which leaves every such loop as it stands
     // (2026-12-10).
     let collapse_samplers = crate::emit::shader_opt() & crate::emit::SAMPLER_WATERFALL != 0;
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // (2026-12-23, the learning plan's B1: a tuned program's sampler-waterfall drop is for a
+    // compute program alone, `emit::tune::sampler_waterfall`.)
+    let collapse_samplers = crate::emit::tune::sampler_waterfall(collapse_samplers, stage == HwStage::Cs);
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let mut copied_samplers = Vec::new();
     // The console compiler's waterfall reads the first lane's table offset
     // and loads that entry: accesses, offset reads and loads by block.

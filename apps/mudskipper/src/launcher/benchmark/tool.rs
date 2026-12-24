@@ -194,7 +194,9 @@ struct Taken;
 
 impl Taken {
     fn take() -> Result<Taken> {
-        ensure!(!BUSY.swap(true, Ordering::AcqRel), "the game or another job runs");
+        // (`SeqCst`, then a library reset on its way done first: `cmac::learning::wait_for_reset`.)
+        ensure!(!BUSY.swap(true, Ordering::SeqCst), "the game or another job runs");
+        cmac::learning::wait_for_reset();
         Ok(Taken)
     }
 }

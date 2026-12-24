@@ -283,7 +283,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mudskipper"
-version = "2.2.2"
+version = "2.2.4"
 dependencies = [
  "anyhow",
  "blake3",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-blackbox"
-version = "2.2.2"
+version = "2.2.4"
 dependencies = [
  "tempfile",
  "windows-sys",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-core"
-version = "2.2.2"
+version = "2.2.4"
 dependencies = [
  "anyhow",
  "serde",
@@ -811,7 +811,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "2.2.2"
+version = "2.2.4"
 dependencies = [
  "anyhow",
  "clap",

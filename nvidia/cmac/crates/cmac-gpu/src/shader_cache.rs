@@ -150,6 +150,22 @@ fn build() -> &'static [u8; 32] {
             hash.update(b"amd host code:");
             hash.update(amd);
         }
+        // cmac-key:new-work-begin vote-fold
+        // 2026-12-23. An AMD card's wave-vote fold (`CMAC_VOTE_FOLD`) while it is armed: its code,
+        // `alike`'s and the programs it takes; nothing where it is not (every NVIDIA card).
+        if let Some(fold) = cmac_shader::emit::vote_fold_key() {
+            hash.update(b"vote fold:");
+            hash.update(&fold);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:new-work-begin lds-trim
+        // 2026-12-23 (the learning plan §2.1). On a card that is not AMD's: the code and the bit
+        // of the all-program part (C2) while a tester turned it on; nothing while it is off.
+        if let Some(nv) = cmac_shader::emit::nv_new_work_key() {
+            hash.update(b"nv new work:");
+            hash.update(&nv);
+        }
+        // cmac-key:new-work-end
         // cmac-key:sibling-end
         // cmac-key:added-begin
         // 2026-12-17. And the later switches (`cmac_shader::LATER_SWITCHES`: promoted bindings and

@@ -407,8 +407,13 @@ pub(super) struct Copy {
 }
 
 impl Copy {
-    fn bytes(&self) -> u64 {
+    pub(super) fn bytes(&self) -> u64 {
         self.ranges.iter().map(|&(from, to)| (to - from) as u64).sum()
+    }
+
+    /// Its ranges, each a `CopyBufferRegion` (the window's counts, `super::take_window`).
+    pub(super) fn ranges(&self) -> usize {
+        self.ranges.len()
     }
 }
 

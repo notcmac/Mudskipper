@@ -619,6 +619,8 @@ mod trial16;
 pub(super) mod experimental;
 // 2026-12-22. The rows for what is new in CMAC, the four group rows first.
 pub(super) mod test_build;
+/// The learning library and the self-tuning shaders' files, status and resets (2026-12-23).
+pub(super) mod learning;
 // The test tools' `MUD_` names as cmac's (2026-12-22, one engine).
 mod twins;
 
@@ -1093,8 +1095,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             // Cheaper too: the frame rate the user also asked for. The level
             // still sets moving objects' and distant lights' shadows, and the
             // game's F1 menu can raise them after.
+            // (The same low on every card for the console presets, 2026-12-24: Low, Medium and
+            // High were their consoles; Low and Medium since the owner's "high should get medium ray
+            // tracing".)
             let (value, why) = match NVIDIA_RT_SHADOWS.iter().find(|&&(k, _)| k == key) {
                 Some(&(_, low)) if c.maker == Maker::NvidiaRtx => (low, "CMAC's fix for blocky shadows on NVIDIA: the console's own"),
+                Some(&(_, low)) if console_rays(c) => (low, "the console preset's own"),
                 _ => (value, "the Ray tracing level chosen"),
             };
             menu.push(ForMenu {
@@ -1140,11 +1146,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // run of this tree (an RX 9070 XT, 2026-12-11) lost the card with nothing
     // naming why. With it a lost card's log line carries the breadcrumbs (the
     // command each list stopped at, the program in flight) and the page fault
-    // (`cmac-gpu` `host.rs` `removal_data`). `CMAC_D3D12_DRED=0` in Extra turns
-    // it off, `=hw` keeps the runtime's data without cmac's per-draw notes.
-    if amd {
-        set("CMAC_D3D12_DRED", "1".to_owned(), "device-removed data on an AMD card: a lost card names its cause");
-    }
+    // (`cmac-gpu` `host.rs` `removal_data`).
+    // 2026-12-23: no longer set for players. A standing check priced it at ~0.8 ms of card
+    // time a frame (19.9 -> 19.1 ms, 46.5 -> 48.0 fps), and the user chose speed: it is off
+    // on every card unless typed (`CMAC_D3D12_DRED=1`, or `=hw` for the runtime's data only)
+    // in the Extra box, for a tester chasing a lost card.
     // The window, which cmac takes at its start from its menu's own file
     // (each with its switch's own words). (Mudskipper(1).)
     let window = if c.borderless { "borderless" } else { "windowed" };
@@ -1311,8 +1317,19 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
         set(&k, v, "typed in the launcher");
     }
+    // 2026-12-23. "Adaptive Engine" turned off by hand (`CMAC_ADAPTIVE=0`, typed above): every
+    // learning part's switch as `0` too, over anything typed or chosen, so the engine runs these
+    // parts as the release before. Untouched (the card's default) nothing is written: another
+    // card than AMD's starts exactly as before.
+    if test_build::adaptive_off_by_hand(&c.extra) {
+        for switch in test_build::LEARNING_SWITCHES {
+            set(switch, "0".to_owned(), "Adaptive Engine off");
+        }
+    }
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
+    // (The learning parts asked for, one line for the run's log and a tester's report.)
+    said.push(learning::launch_line(&c.extra, c.maker));
     (env, said, menu)
 }
 
@@ -1446,6 +1463,28 @@ const SUN_SHADOW_FIX: [(&str, &str); 2] = [("directional_screen_space_shadow_qua
 /// It replaces, on NVIDIA, the user's earlier "set to high" (2026-12-08,
 /// given while the blocks were taken to come from Medium).
 const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"), ("rt_local_shadows", "low")];
+
+/// Whether this start's preset is one of the two Xbox consoles (Low, Medium; 2026-12-24,
+/// `Choices::preset`): their ray-traced sun and local-light shadows are the console's own low
+/// ([`NVIDIA_RT_SHADOWS`]) on every card, not the Ray tracing level's. (Potato traces no rays;
+/// Ultra is LARP More Better's preset as it is. High is the PS5 Pro with Medium rays, its
+/// shadows the level's: the owner, 2026-12-24, "high should get medium ray tracing".)
+fn console_rays(c: &Choices) -> bool {
+    matches!(c.preset, "low" | "medium")
+}
+
+/// The console the command line names for `c`: the Series S where it is chosen; the Series X
+/// for the presets that are one (Medium, High and Ultra, 2026-12-24: over the console the
+/// in-game menu chose); else none, and the engine goes by F1's choice.
+fn console_named(c: &Choices) -> Option<&'static str> {
+    if c.series_s {
+        Some("series-s")
+    } else if matches!(c.preset, "medium" | "high" | "ultra") {
+        Some("series-x")
+    } else {
+        None
+    }
+}
 
 fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
     match level {
@@ -2557,8 +2596,8 @@ fn engine_command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTree
     if execute {
         cmd.arg("--execute");
     }
-    if c.series_s {
-        cmd.args(["--console", "series-s"]);
+    if let Some(console) = console_named(c) {
+        cmd.args(["--console", console]);
     }
     // (`--stream-budget` from the memory plan on a small card: gone
     // 2026-12-08, the card safety feature removed at the user's word.)
@@ -5094,6 +5133,20 @@ mod tests {
             assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?}");
             assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?}: the level's own");
         }
+        // 2026-12-24: Low and Medium keep the console's own low on every card; High (Medium rays,
+        // the owner), Custom, Ultra and Potato go by the level as before.
+        for maker in [Maker::Amd, Maker::Other, Maker::NvidiaRtx] {
+            for (preset, low) in [("low", true), ("medium", true), ("high", false), ("ultra", false), ("potato", false), ("", false)] {
+                let mut c = Choices { maker, ray_tracing: true, rt_level: 3, preset, ..Choices::default() };
+                c.extra.clear();
+                let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
+                let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
+                let sun = if low || maker == Maker::NvidiaRtx { "low" } else { "high" };
+                assert_eq!(value("rt_directional_shadows").as_deref(), Some(sun), "{maker:?} {preset}");
+                assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?} {preset}");
+                assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?} {preset}: the level's own");
+            }
+        }
     }
 
     /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]
@@ -5270,7 +5323,7 @@ mod tests {
     /// row as chosen and device-removed data; an NVIDIA card or another maker's
     /// gets none of them (one engine for both makers).
     #[test]
-    fn only_an_amd_card_gets_its_fsr_version_anti_lag_and_dred() {
+    fn only_an_amd_card_gets_its_fsr_version_and_anti_lag() {
         let dir = std::env::temp_dir();
         let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
         for maker in [Maker::NvidiaRtx, Maker::Other] {
@@ -5291,7 +5344,7 @@ mod tests {
             assert_eq!(value("frame_generation").map(|v| v.0), Some("4x"), "GDFG goes to 4x");
             assert_eq!(value("frame_generator").map(|v| v.0), Some("gdfg"));
             assert_eq!(value("reflex").map(|v| v.0), Some("off"));
-            assert_eq!(env.get("CMAC_D3D12_DRED").map(String::as_str), Some("1"));
+            assert!(!env.contains_key("CMAC_D3D12_DRED"), "crash recording is off for players (2026-12-23)");
             assert!(!env.contains_key("CMAC_DLSS_PATH"));
         }
         // Not upscaling: no FSR version.
@@ -5349,5 +5402,93 @@ mod tests {
         std::fs::write(to.join("7952987A").join("saves").join("u").join("v1").join("0"), b"cmac's").unwrap();
         assert!(seed_saves(&c, home.path(), &to).is_empty());
         assert_eq!(std::fs::read(save.join("0")).unwrap(), b"progress");
+    }
+
+    /// 2026-12-23, the learning plan's A5 7.4: on another card than AMD's with nothing chosen,
+    /// Play hands no learning switch and no learning row (the engine's own hold keeps every part
+    /// off, as the release before); a row turned on is handed; "Adaptive Engine" turned off by
+    /// hand writes every learning switch as `0`, over a row; turned on there it is the card's all.
+    #[test]
+    fn the_learning_parts_reach_the_engine_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let shaders = dir.path().join("cmac-engine").join("0123456789abcdef").join("shader-replace");
+        let cmac = Cmac { exe: shaders.with_file_name("cmac.exe"), shaders: shaders.clone() };
+        let learning = ["CMAC_LIBRARY", "CMAC_LIBRARY_PREFETCH", "CMAC_TUNE", "CMAC_CONST_LEARN", "CMAC_LDS_AUTO_TRIM", "CMAC_NVIDIA_NEW_WORK", "CMAC_ADAPTIVE"];
+        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
+            let c = Choices { maker, extra: String::new(), ..Choices::default() };
+            let (env, said, menu) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
+            for k in learning {
+                assert_eq!(env.get(k), None, "{maker:?}: {k}");
+            }
+            for key in test_build::LEARNING {
+                assert!(menu.iter().filter(|m| m.key == key).all(|m| m.value.is_empty() && m.switch.is_empty()), "{maker:?}: {key}");
+            }
+            assert!(said.iter().any(|l| l.starts_with("learning: ")), "{maker:?}");
+        }
+        // (In a test the rows rest by no card: a row set to off is a choice, `test_build`.)
+        let r = test_build::row("lds_auto_trim").unwrap();
+        let chosen = Choices { maker: Maker::NvidiaRtx, extra: test_build::set("", r, 1), ..Choices::default() };
+        let (env, _, menu) = cmac_env(&chosen, &cmac, dir.path(), &dir.path().join("fsr"));
+        assert!(menu.iter().any(|m| m.key == "lds_auto_trim" && m.value == "0" && m.switch == "CMAC_LDS_AUTO_TRIM") || env.contains_key("CMAC_LDS_AUTO_TRIM"));
+        let off = Choices { maker: Maker::Amd, extra: format!("{};{}", test_build::set_adaptive("", Some(Maker::Amd), false), "CMAC_TUNE=1"), ..Choices::default() };
+        let (env, _, menu) = cmac_env(&off, &cmac, dir.path(), &dir.path().join("fsr"));
+        assert_eq!(env.get("CMAC_ADAPTIVE").map(String::as_str), Some("0"));
+        for k in test_build::LEARNING_SWITCHES {
+            assert_eq!(env.get(k).map(String::as_str), Some("0"), "{k}: off wins over a typed one");
+            assert!(!menu.iter().any(|m| m.switch == k), "{k}");
+        }
+        let on = Choices { maker: Maker::NvidiaRtx, extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..Choices::default() };
+        let (env, ..) = cmac_env(&on, &cmac, dir.path(), &dir.path().join("fsr"));
+        assert_eq!(env.get("CMAC_ADAPTIVE").map(String::as_str), Some("1"));
+        assert_eq!(env.get("CMAC_LIBRARY"), None, "the engine turns them on by itself");
+    }
+
+    /// 2026-12-24, the console presets: the command line names the Series S for Potato and Low
+    /// (and wherever it is chosen), the Series X for Medium, High and Ultra (over a Series S
+    /// chosen in the in-game menu, F1), and no console in Custom or with a saved profile (F1's
+    /// choice then stands), on every maker. The engine reads `series-x` (`cmac run --console`).
+    #[test]
+    fn the_console_presets_name_their_console_on_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmac = Cmac { exe: dir.path().join("cmac.exe"), shaders: dir.path().join("shaders") };
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let cases = [
+                ("potato", true, Some("series-s")),
+                ("low", true, Some("series-s")),
+                ("medium", false, Some("series-x")),
+                ("high", false, Some("series-x")),
+                ("ultra", false, Some("series-x")),
+                ("", false, None),
+                ("", true, Some("series-s")),
+            ];
+            for (preset, series_s, named) in cases {
+                let c = Choices { maker, series_s, preset, fsr: 6, framegen: true, framegen_times: 4, ..Choices::default() };
+                let (env, _, _) = cmac_env(&c, &cmac, dir.path(), &dir.path().join("fsr"));
+                let args: Vec<String> = command(&cmac, &c, dir.path(), dir.path(), &env).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+                let at = args.iter().position(|a| a == "--console");
+                assert_eq!(at.map(|i| args[i + 1].as_str()), named, "{maker:?} {preset}: {args:?}");
+                assert_eq!(args.iter().filter(|a| *a == "--console").count(), usize::from(named.is_some()), "{maker:?} {preset}: {args:?}");
+            }
+        }
+    }
+
+    /// 2026-12-24, Potato's 4x: an RTX 20 or 30 card makes no DLSS frame generation, so it is
+    /// GDFG's there, DLL or not; an RTX 40 or 50 with the DLL is DLSS's. GDFG makes 4x; DLSS's
+    /// makes what the card gives (4x on an RTX 50, 2x on an RTX 40), hence "up to 4x".
+    #[test]
+    fn an_rtx_20_or_30_card_generates_by_gdfg() {
+        for name in ["NVIDIA GeForce RTX 2070 SUPER", "NVIDIA GeForce RTX 3080", "NVIDIA GeForce RTX 3060 Ti"] {
+            assert!(!runs_dlss_g(name), "{name}");
+            assert_eq!(frame_generator(runs_dlss_g(name), false, true, true).0, "gdfg", "{name}");
+        }
+        for name in ["NVIDIA GeForce RTX 4070", "NVIDIA GeForce RTX 5090"] {
+            assert!(runs_dlss_g(name), "{name}");
+            assert_eq!(frame_generator(runs_dlss_g(name), false, true, true).0, "dlss", "{name}");
+            assert_eq!(frame_generator(false, false, true, false).0, "gdfg", "{name}: no DLL");
+        }
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let c = Choices { maker, framegen: true, framegen_times: 4, ..Choices::default() };
+            assert_eq!(frame_generation_word(c.framegen_times_in_effect()), "4x", "{maker:?}");
+        }
     }
 }

@@ -251,6 +251,12 @@ enum Command {
     },
     /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
+    /// The self-tuning shaders' saved choices (`<cache>\tuning`, 2026-12-23): their status (the
+    /// launcher reads `--json`), a copy for a tester's report, a reset, and a starting pack.
+    Tune {
+        #[command(subcommand)]
+        action: TuneAction,
+    },
     /// Report startup timings from the latest play.log without starting the game.
     StartupReport {
         /// Use a specific log instead of looking in the usual logs folders.
@@ -297,6 +303,42 @@ enum Command {
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
+}
+
+/// `cmac tune`'s actions (`cmac_gpu::tune`).
+#[derive(Subcommand)]
+enum TuneAction {
+    /// What the saved choices say.
+    Status {
+        /// One line of JSON (for the launcher).
+        #[arg(long)]
+        json: bool,
+    },
+    /// A copy of the saved choices for a tester's report (PCI ids, the driver's version,
+    /// hashes and counts: no path, no name).
+    Export { file: PathBuf },
+    /// Delete the saved choices (run it with the game closed): the next sessions tune again.
+    Reset,
+    /// The Rust source of a starting pack from testers' files (dev side).
+    Pack {
+        /// rdna1, rdna2, rdna3 or rdna4.
+        #[arg(long)]
+        generation: String,
+        files: Vec<PathBuf>,
+    },
+}
+
+fn tune_command(action: TuneAction) -> Result<()> {
+    let dir = cmac_core::Config::load()?.cache_dir.join("tuning");
+    let text = match action {
+        TuneAction::Status { json } => Ok(cmac_gpu::tune::status(&dir, json)),
+        TuneAction::Export { file } => cmac_gpu::tune::export(&dir, &file),
+        TuneAction::Reset => cmac_gpu::tune::reset(&dir),
+        TuneAction::Pack { generation, files } => cmac_gpu::tune::pack_command(&generation, &files),
+    }
+    .map_err(anyhow::Error::msg)?;
+    println!("{text}");
+    Ok(())
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -481,6 +523,7 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
+        Command::Tune { action } => tune_command(action),
         Command::StartupReport { log } => startup_report::run(log),
         #[cfg(windows)]
         Command::Tdr { delay, reset } => tdr_cmd::command(delay, reset),
