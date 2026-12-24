@@ -40,7 +40,9 @@
 //!   Off unless asked for.
 //! - `0`, `off`: never (as before).
 //!
-//! Becomes default or removed: exact is on by default on AMD now (it cannot change a result).
+//! Becomes default or removed: off by default again (2026-12-24): a standing off/on pair showed
+//! no measurable gain (48.2-50.7 fps baselines, 48.9 with it off). Removed with its code if the
+//! next idle round finds no use for it; `1` turns exact on (AMD only) for testing.
 //! The switch is removed with its `0` once a standing run and the owner's next drive on AMD show
 //! no lost card and no change in the pictures; `named` becomes the AMD default if a standing run
 //! with it shows the same pictures and the counts show it fires (≥1 a call), else it is removed.
@@ -66,7 +68,7 @@ pub(super) fn parse(value: Option<&str>, amd: bool) -> Fold {
         return Fold::Off;
     }
     match value.map(|v| v.trim().to_ascii_lowercase()) {
-        None => Fold::Exact,
+        None => Fold::Off,
         Some(v) => match v.as_str() {
             "0" | "off" | "false" | "no" => Fold::Off,
             "named" => Fold::Named,
@@ -123,10 +125,10 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_on_other_cards_and_exact_by_default_on_amd() {
+    fn the_switch_is_off_on_other_cards_and_off_by_default_on_amd() {
         assert_eq!(parse(None, false), Fold::Off);
         assert_eq!(parse(Some("named"), false), Fold::Off);
-        assert_eq!(parse(None, true), Fold::Exact);
+        assert_eq!(parse(None, true), Fold::Off);
         assert_eq!(parse(Some("1"), true), Fold::Exact);
         assert_eq!(parse(Some(" Named "), true), Fold::Named);
         assert_eq!(parse(Some("0"), true), Fold::Off);
