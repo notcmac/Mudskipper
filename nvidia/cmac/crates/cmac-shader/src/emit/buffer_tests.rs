@@ -1898,6 +1898,53 @@ pub(super) mod gpu {
             }
         }
 
+        /// 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`). Lowered through the translator:
+        /// a max or min whose zero's sign is lost before the store (Exp, Log, `v_cvt_u32`) loses
+        /// its fix-up, and runs bit for bit as with it on every pair of edge values; one stored as
+        /// it is, or the divisor of `v_rcp_f32`, keeps it (the same DXIL).
+        #[test]
+        fn zero_sign_drops_only_fixups_whose_sign_is_lost() {
+            use crate::emit::bitcode::opt::zero_sign::{Switch, with_switch};
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    cases.push([a, b, 0, 0]);
+                }
+            }
+            let dxil = |on: bool, body: &[u32]| {
+                let switch = if on { Switch::All } else { Switch::Off };
+                with_switch(switch, || with_float_bits(0, || build_valu_cs(body).dxil))
+            };
+            let run = |on: bool, body: &[u32]| {
+                let switch = if on { Switch::All } else { Switch::Off };
+                with_switch(switch, || eval_shader(0, body, &cases))
+            };
+            for (op, name) in [(0x10u32, "max"), (0x0F, "min")] {
+                let m = vop2(op, 0, 2, vgpr(1));
+                // v_exp_f32 0x25, v_log_f32 0x27, v_cvt_u32_f32 0x07
+                for (what, body) in [
+                    ("exp", vec![m, vop1(0x025, 0, vgpr(0))]),
+                    ("log", vec![m, vop1(0x027, 0, vgpr(0))]),
+                    ("cvt_u32", vec![m, vop1(0x007, 0, vgpr(0))]),
+                ] {
+                    assert_ne!(dxil(false, &body), dxil(true, &body), "{name} then {what}: the fix-up goes");
+                    let (off, on) = (run(false, &body), run(true, &body));
+                    for ((label, a_res), (_, b_res)) in off.iter().zip(on.iter()) {
+                        for (&[a, b, ..], (&g0, &g1)) in cases.iter().zip(a_res.iter().zip(b_res.iter())) {
+                            assert!(
+                                bits_match_nan_aware(g1, g0),
+                                "{label} {name} then {what} ({a:#010x}, {b:#010x}): dropped {g1:#010x}, kept {g0:#010x}"
+                            );
+                        }
+                    }
+                }
+                // stored as it is; the divisor of a reciprocal (v_rcp_f32 0x2A): kept
+                for (what, body) in [("store", vec![m]), ("rcp", vec![m, vop1(0x02A, 0, vgpr(0))])] {
+                    assert_eq!(dxil(false, &body), dxil(true, &body), "{name} then {what}: the fix-up stays");
+                }
+            }
+        }
+
         #[test]
         fn legacy_mul_bit1_matches_baseline_across_edge_cases_and_constants() {
             let mut pair_cases = Vec::new();
@@ -4075,6 +4122,29 @@ pub(super) mod gpu {
         // And without the switch nothing is folded: the same bytes as before.
         let (again, _) = lower_title_mesh(true);
         assert_eq!(again.dxil, inst_mesh.dxil);
+
+        // 4. 2026-12-25, `CMAC_AMD_MESH_ONE_SITE` (`bitcode::opt::mesh_one_site`, the cut plan's
+        //    G-K3): both programs come out of the finished module with one `emitIndices` site
+        //    and pass the validator; the switch taking another program, or off, leaves the
+        //    bytes as they were.
+        use super::super::bitcode::opt::mesh_one_site::{Switch as OneSite, with_switch};
+        let emits = |listing: &str| listing.matches("[Int(169),").count();
+        for (instanced, before, sites) in [(false, &std_mesh, 2), (true, &inst_mesh, 3)] {
+            let (_, _) = lower_title_mesh(instanced);
+            let listing = super::super::shader::LISTING.with(|l| l.take());
+            assert_eq!(emits(&listing), sites, "{listing}");
+            // (the program being lowered here has the hash 0)
+            let (one, _) = with_switch(OneSite::Programs(vec![0]), 0, || lower_title_mesh(instanced));
+            let listing = super::super::shader::LISTING.with(|l| l.take());
+            assert_eq!(emits(&listing), 1, "{listing}");
+            validate_dxil(&one.dxil, "the mesh program with one site per output");
+            assert_ne!(one.dxil, before.dxil);
+            let (other, _) = with_switch(OneSite::Programs(vec![7]), 0, || lower_title_mesh(instanced));
+            assert_eq!(other.dxil, before.dxil);
+            // (`all` gates by the console VGPRs, which a lowering outside `emit` does not say)
+            let (all, _) = with_switch(OneSite::All, 255, || lower_title_mesh(instanced));
+            assert_eq!(all.dxil, before.dxil);
+        }
     }
 
     // From LarpCity (larpcity/larp, GPL-3.0) #6235 2fac2bf25 (ExzoTikStyle): runs of float atomic min/max on one

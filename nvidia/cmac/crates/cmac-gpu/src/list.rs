@@ -1502,6 +1502,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         // an entry of the kind counted there, `crate::computecheck`;
         // 2026-12-10.)
         let _counted = crate::computecheck::scope(list_type(this));
+        // (L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: an aliasing barrier may hand any texture's memory on;
+        // every stencil twin marked on the list is dirty. Legacy transitions are entries of the
+        // title's groups, `crate::barriers::title_transition_of`, and are looked at there.)
+        if list.twin_marked() && barriers.iter().any(|b| b.kind == 1) {
+            list.twin_aliased(None);
+        }
         let mut host: Vec<Barrier> = barriers
             .iter()
             .filter_map(|b| host_barrier(list, b))

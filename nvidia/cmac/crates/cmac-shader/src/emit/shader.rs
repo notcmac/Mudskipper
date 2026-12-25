@@ -1119,6 +1119,14 @@ impl Shader {
         // left dead; nothing unless the switch is on and the program is one it takes.)
         self.fold_mesh();
         // cmac-key:added-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin zero-sign
+        // (2026-12-25, the cut plan's X3: an AMD host's signed-zero fix-ups whose sign reaches no
+        // output dropped, before the clean-up takes what they leave; nothing in a program
+        // `CMAC_AMD_ZERO_SIGN` does not take, `bitcode::opt::zero_sign`.)
+        super::bitcode::opt::zero_sign::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -1154,6 +1162,13 @@ impl Shader {
                 self.flags |= flags::EARLY_DEPTH;
             }
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin mesh-one-site
+        // (2026-12-25, the cut plan's G-K3: `CMAC_AMD_MESH_ONE_SITE`. After the clean-up, so no
+        // pass splits the one site again; nothing unless an AMD card's switch takes the program.)
+        let _ = self.mesh_one_site();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // cmac-key:sibling-begin
         // cmac-key:new-work-begin lds-trim
         // (2026-12-23, the learning plan's C2: `CMAC_LDS_AUTO_TRIM`. The group memory the

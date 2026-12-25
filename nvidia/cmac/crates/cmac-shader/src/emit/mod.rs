@@ -203,6 +203,30 @@ pub use vote_fold::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin mesh-one-site
+// 2026-12-25 (the cut plan's G-K3, `CMAC_AMD_MESH_ONE_SITE`): one `emitIndices` site and one store
+// site per mesh output, on an AMD card (`emit/new_work/mesh_one_site.rs`, a child of `bitcode::opt`).
+pub use bitcode::opt::mesh_one_site::{
+    DEFAULT_VGPRS as MESH_ONE_SITE_DEFAULT_VGPRS, MeshOneSiteCounts, MeshOneSiteNote, Merged as MeshOneSiteMerged,
+    Outcome as MeshOneSiteOutcome, SWITCH as MESH_ONE_SITE_SWITCH, Switch as MeshOneSiteSwitch,
+    VGPRS_SWITCH as MESH_ONE_SITE_VGPRS_SWITCH, armed as mesh_one_site_armed, counts as mesh_one_site_counts,
+    parse as parse_mesh_one_site, set_note as set_mesh_one_site_note, switch as mesh_one_site_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin zero-sign
+// 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
+// sign reaches no output, or whose operands cannot be -0, dropped by program
+// (`emit/bitcode/opt/zero_sign.rs`).
+pub use bitcode::opt::zero_sign::{
+    SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
+    switch as zero_sign_switch, totals as zero_sign_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin half-alu
 // 2026-12-25 (the cut plan's X2 step 2, `CMAC_AMD_HALF_ALU`): an AMD host's native 16-bit float
 // add, subtract and multiply where the console rounds to nearest even, in the programs the
@@ -1771,6 +1795,12 @@ fn emit_forms(
     let _hash = by_hash::enter_hash(by_hash::hash(c));
     // and its lowering details by its own hash ([`by_hash::Lowering`])
     let _lowering = by_hash::enter_lowering(by_hash::lowering(c));
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin mesh-one-site
+    // (2026-12-25, G-K3: the console VGPRs `CMAC_AMD_MESH_ONE_SITE=all` gates by.)
+    let _vgprs = bitcode::opt::mesh_one_site::enter_vgprs(native.vgprs);
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     // A program named in [`by_hash`]: each host wave as a wave of its own, where its wave-wide
     // values are the allocation idiom's ([`lower::wave_local`]), before the form that has the
     // two host waves exchange them.
