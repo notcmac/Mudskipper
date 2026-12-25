@@ -4774,7 +4774,7 @@ fn a_run_without_a_device_says_why_and_what_to_check() {
 /// only on Windows AMD GPUs without native `SV_Barycentrics` (RDNA 1 / RX 5000),
 /// where `amdxc64.dll` hangs (`0x887A0006`) on pixel-shader
 /// `createHandleFromHeap(..., nonUniform=true)` feeding implicit-LOD samples (#417).
-fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, missing_barycentrics: bool) -> bool {
+pub(crate) fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, missing_barycentrics: bool) -> bool {
     is_amd && !wine && missing_barycentrics
 }
 

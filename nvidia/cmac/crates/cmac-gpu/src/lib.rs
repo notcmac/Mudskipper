@@ -190,6 +190,9 @@ mod hairtables;
 mod halves;
 pub mod hdr;
 pub mod hwinfo;
+// 2026-12-25 (the cut plan's X4a). `cmac translate --host amd-*`: offline translation as an AMD
+// card's run makes it; called by that command only.
+pub mod offline;
 // 2026-12-25 (the cut plan's X12 T6). Mesh programs' output sites read from their host code (the
 // G-buffer K3 guard): counted on an AMD card, into the log and the black box.
 pub mod meshsites;
