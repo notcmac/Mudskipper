@@ -21,7 +21,7 @@
 //! takes runs forced: a compute program's direct dispatches (indirect dispatches keep the stock
 //! pipeline), not a program with a replacement or of another translator; since 2026-12-25 (the cut
 //! plan's X5) also a pixel program's draws, direct and indirect, in every vertex + pixel pipeline
-//! the B2g identity rows take (`siblings::made_draw`: no mesh, quad, tile, inline or lean form),
+//! the B2g identity rows take (`siblings::made_draw`: no quad, tile, inline or lean form; mesh + pixel pipelines too, `siblings::forced_hook_row`),
 //! with `CMAC_TUNE_DRAWS` off as well.
 
 use super::VariantId;
