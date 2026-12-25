@@ -1460,7 +1460,9 @@ pub const SETTINGS: &[Setting] = &[
     // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
     untested("scattering_volume_quality", "Scattering volume quality", "Quality of the volumes light scatters in.", 0x598, Kind::I32, QUALITY, When::Now),
     untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces.", 0x59c, Kind::I32, QUALITY, When::Now),
-    untested("shadow_alpha_tinted_shadows", "Tinted see-through shadows", "Tinted shadows of see-through surfaces.", 0x5a0, Kind::Bool, SWITCH, When::Now),
+    // (At the next start since 2026-12-25: turned on while the title ran, it drew into a texture that it only makes as it starts, and
+    // stopped. Yotikz v4.3, GPL-3.0-or-later, 743854c.)
+    untested("shadow_alpha_tinted_shadows", "Tinted see-through shadows", "Tinted shadows of see-through surfaces.", 0x5a0, Kind::Bool, SWITCH, When::Start("the title makes the texture for them once, as it starts")),
     untested("shadow_grass_shadows", "Grass shadows", "Quality of grass shadows.", 0x5a4, Kind::I32, QUALITY, When::Now),
     untested("shadow_long_shadows", "Long shadows", "Long shadows.", 0x5a8, Kind::Bool, SWITCH, When::Now),
     untested("shadow_particle_shadows", "Particle shadows", "Shadows of particles.", 0x5a9, Kind::Bool, SWITCH, When::Now),
@@ -1757,6 +1759,13 @@ mod when_tests {
         // restart (or another row's frame reset), so the menu must not
         // say "at once" for it.
         let s = SETTINGS.iter().find(|s| s.key == "rt_local_shadows").expect("the option is there");
+        assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
+    }
+
+    /// Turned on while the title runs they stop it: their texture is made as it starts.
+    #[test]
+    fn tinted_shadows_wait_for_the_next_start() {
+        let s = SETTINGS.iter().find(|s| s.key == "shadow_alpha_tinted_shadows").expect("the option is there");
         assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
     }
 }

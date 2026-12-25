@@ -2982,6 +2982,7 @@
     "setting.start_reason.no_upscaler_or_reset": "DLSS 和 FSR 均不可用，或未挂钩游戏帧重置",
     "setting.start_reason.resolution": "游戏仅在启动时按此尺寸创建窗口与后台缓冲区",
     "setting.start_reason.rt_local_shadows": "游戏运行时会读取该值，但要等渲染器资源重新创建后才会按它绘制",
+    "setting.start_reason.tinted_shadows": "游戏只在启动时创建一次它们所用的纹理",
     "setting.start_reason.upload_buffers": "主机 GPU 上传缓冲区在设备启动时选定一次",
     "setting.start_reason.weather_fix": "该挂钩仅在程序启动前安装一次",
     "setting.subsurface_scatter_quality.about": "次表面散射品质（皮肤等材质）。",
