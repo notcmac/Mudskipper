@@ -46,8 +46,12 @@
 //! (`resolve_host_float_bits`).
 //!
 //! AMD only, by program: [`takes`] needs the host to be AMD's (`lower::host_is_amd`); the switch
-//! `CMAC_AMD_ZERO_SIGN` is off unless it names `all` or a comma list of program hashes (16 hex
-//! digits each, as `by_hash` and the logs name them). Any word it cannot read turns it off.
+//! `CMAC_AMD_ZERO_SIGN` names `all` or a comma list of program hashes (16 hex digits each, as
+//! `by_hash` and the logs name them); an off word, or any word it cannot read, turns it off.
+//! Unset: the AMD default ([`AMD_DEFAULT`], [`parse_with_default`]), on by default on an AMD card
+//! since 2026-12-25 (the cut plan): `fd46520032208bed`, whose card time a frame the Benchmark
+//! flights measured at 0.255 ms before and 0.176 ms with it (the other programs flown gained
+//! nothing and stay out). Any value set, an off word too, wins over it.
 //!
 //! Keys: this file is a new-work source of its own part (`NewWorkPart::ZeroSign`); its hooks in
 //! `shader.rs`, `opt.rs`, `by_hash.rs` and `emit/mod.rs` lie in `zero-sign` new-work regions
@@ -132,6 +136,33 @@ pub fn parse(value: Option<&str>) -> Switch {
     }
 }
 
+/// 2026-12-25 (the cut plan). The programs the pass takes on an AMD card with the switch unset
+/// (sorted): the one the Benchmark flights measured a gain in.
+pub const AMD_DEFAULT: [u64; 1] = [0xfd46_5200_3220_8bed];
+
+/// [`parse`], with the switch unset (`None`) the AMD default list ([`AMD_DEFAULT`]) in place of
+/// off: any value set, an off word too, is [`parse`]'s.
+pub fn parse_with_default(value: Option<&str>) -> Switch {
+    match value {
+        None => Switch::Programs(AMD_DEFAULT.to_vec()),
+        Some(_) => parse(value),
+    }
+}
+
+/// Whether this process's switch is the AMD default (the switch unset; false in tests, whose
+/// switch is [`with_switch`]'s).
+pub fn from_default() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        static UNSET: OnceLock<bool> = OnceLock::new();
+        *UNSET.get_or_init(|| std::env::var_os(SWITCH).is_none())
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's switch on its thread (else off: no other test's translation changes).
@@ -157,7 +188,7 @@ pub fn switch() -> Switch {
     {
         static SWITCH_READ: OnceLock<Switch> = OnceLock::new();
         SWITCH_READ
-            .get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref()))
+            .get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref()))
             .clone()
     }
 }
@@ -871,6 +902,23 @@ mod tests {
             assert_eq!(armed_for(true, &s), s != Switch::Off);
         }
         assert!(!armed() && !takes(0), "off by default");
+    }
+
+    /// 2026-12-25. Unset, the AMD default list; any value set wins, an off word too; never armed
+    /// off AMD, so an NVIDIA card's translation and keys take nothing from it.
+    #[test]
+    fn unset_takes_the_amd_default_and_a_value_set_wins() {
+        let default = parse_with_default(None);
+        assert_eq!(default, Switch::Programs(AMD_DEFAULT.to_vec()));
+        assert!(AMD_DEFAULT.is_sorted(), "takes binary-searches the list");
+        assert!(default.takes(0xfd46_5200_3220_8bed) && !default.takes(0x1171_43a2_78e9_a631));
+        for off in ["", "0", "off", "no", "fd46"] {
+            assert_eq!(parse_with_default(Some(off)), Switch::Off, "{off:?}");
+        }
+        assert_eq!(parse_with_default(Some("all")), Switch::All);
+        assert!(armed_for(true, &default));
+        assert!(!armed_for(false, &default), "never on an NVIDIA card");
+        assert!(!from_default(), "a test's switch is with_switch's");
     }
 
     /// Only a program the switch takes is run (and keyed, [`feed`] asks the same).

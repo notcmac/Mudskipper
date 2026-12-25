@@ -220,9 +220,10 @@ pub use bitcode::opt::mesh_one_site::{
 // sign reaches no output, or whose operands cannot be -0, dropped by program
 // (`emit/bitcode/opt/zero_sign.rs`).
 pub use bitcode::opt::zero_sign::{
-    SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    AMD_DEFAULT as ZERO_SIGN_AMD_DEFAULT, SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
     armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
-    switch as zero_sign_switch, totals as zero_sign_totals,
+    switch as zero_sign_switch, totals as zero_sign_totals, from_default as zero_sign_from_default,
+    parse_with_default as parse_zero_sign_with_default,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
@@ -234,10 +235,11 @@ pub use bitcode::opt::zero_sign::{
 #[path = "new_work/half_alu.rs"]
 pub(crate) mod half_alu;
 pub use half_alu::{
-    HalfAluCounts, HalfAluNote, HalfAluSites, KEPT as HALF_ALU_KEPT, KINDS as HALF_ALU_KINDS, Refusal as HalfAluRefusal,
+    AMD_DEFAULT as HALF_ALU_AMD_DEFAULT, HalfAluCounts, HalfAluNote, HalfAluSites, KEPT as HALF_ALU_KEPT, KINDS as HALF_ALU_KINDS, Refusal as HalfAluRefusal,
     SWITCH as HALF_ALU_SWITCH, Switch as HalfAluSwitch, armed as half_alu_armed, counts as half_alu_counts,
     host_native_16bit, parse as parse_half_alu, set_host_native_16bit, set_note as set_half_alu_note,
-    state as half_alu_state, switch as half_alu_switch,
+    state as half_alu_state, switch as half_alu_switch, from_default as half_alu_from_default,
+    parse_with_default as parse_half_alu_with_default,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

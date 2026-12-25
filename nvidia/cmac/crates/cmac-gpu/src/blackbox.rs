@@ -598,9 +598,18 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::zero_sign_armed();
-    let what = zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch());
+    let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
     bb::set_meta("shader.zero_sign", &what);
+}
+
+/// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
+/// its AMD default list is what runs (`half_alu`, `zero_sign`).
+const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
+
+/// `what`, and where the switch is unset (`default`) that its list is the AMD default.
+fn by_default(what: String, default: bool) -> String {
+    if default { format!("{what}, the AMD default: {AMD_DEFAULT_WORDS}") } else { what }
 }
 
 /// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
@@ -648,6 +657,12 @@ fn the_zero_sign_meta_names_its_programs() {
         zero_sign_switch_text(&cmac_shader::emit::parse_zero_sign(Some("fd46520032208bed"))),
         "on (1 programs: fd46520032208bed)"
     );
+    let default = cmac_shader::emit::parse_zero_sign_with_default(None);
+    assert_eq!(
+        by_default(zero_sign_switch_text(&default), true),
+        "on (1 programs: fd46520032208bed), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
+    );
+    assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
 }
 
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
@@ -655,15 +670,17 @@ fn the_zero_sign_meta_names_its_programs() {
 /// The host is made: on an AMD card with native 16-bit operations the translator's native half
 /// form (`CMAC_AMD_HALF_ALU`, `cmac_shader::emit::half_alu`) may be armed; each program it takes
 /// is logged and recorded ([`half_alu`]). The meta `shader.half_alu` says whether it is armed,
-/// for which programs, or why it is refused (with the switch on). Nothing on another card with
-/// the switch off.
+/// for which programs, or why it is refused (with the switch on), and whether the list is the
+/// AMD default (the switch unset). Nothing on another card with the switch off or unset.
 pub(crate) fn half_alu_start(is_amd: bool) {
     cmac_shader::emit::set_half_alu_note(half_alu);
     let switch = cmac_shader::emit::half_alu_switch();
-    if !is_amd && switch == cmac_shader::emit::HalfAluSwitch::Off {
+    let default = cmac_shader::emit::half_alu_from_default();
+    // (the AMD default is nothing to refuse on another maker's card: said only on AMD's)
+    if !is_amd && (switch == cmac_shader::emit::HalfAluSwitch::Off || default) {
         return;
     }
-    let what = half_alu_text(&switch, cmac_shader::emit::half_alu_state());
+    let what = by_default(half_alu_text(&switch, cmac_shader::emit::half_alu_state()), default);
     let armed = cmac_shader::emit::half_alu_armed();
     if armed || switch == cmac_shader::emit::HalfAluSwitch::Off {
         tracing::info!(armed, switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
@@ -724,6 +741,12 @@ fn the_half_alu_meta_names_its_programs_or_its_refusal() {
     assert_eq!(
         half_alu_text(&list, Err(R::No16BitOps)),
         "refused: the device has no native 16-bit shader operations (switch on (1 programs: 59b1ba494f18c894))"
+    );
+    let default = cmac_shader::emit::parse_half_alu_with_default(None);
+    assert_eq!(
+        by_default(half_alu_text(&default, Ok(true)), true),
+        "on (4 programs: 59b1ba494f18c894, 659fe9cae59dbd88, 7115e46a79c78f98, b8ca32a6899b87fb), the AMD default: on by \
+         default on an AMD card since 2026-12-25 (the cut plan)"
     );
 }
 
