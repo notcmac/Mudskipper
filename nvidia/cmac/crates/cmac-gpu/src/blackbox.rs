@@ -270,6 +270,14 @@ pub(crate) fn note_rt_join(p: [[u64; 4]; 3]) {
     bb::event_with(bb::EventKind::BarrierRuns, 0, bb::StrId::NONE, p[2]);
 }
 
+// ---- the cut plan's tooling (`CMAC_CUT_DIAG`, AMD cards; `crate::cutdiag`, 2026-12-25) ----
+
+/// `crate::cutdiag::reuse`'s window (G-K4): title memory of the phase-78 builds met by the
+/// watched phases' title work (`cut_reuse`, 960).
+pub(crate) fn note_cut_reuse(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutReuse, 0, bb::StrId::NONE, p);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

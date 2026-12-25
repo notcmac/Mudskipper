@@ -21883,6 +21883,7 @@ impl Meter {
         // nothing running (every run with the tuning off).
         crate::tune::siblings::frame(interval);
         crate::rtstate::frame();
+        crate::cutdiag::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -22240,6 +22241,7 @@ impl Meter {
             crate::list::record_priority_line();
             crate::cardzones::report();
             crate::rtstate::report();
+            crate::cutdiag::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();

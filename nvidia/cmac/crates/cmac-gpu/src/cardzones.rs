@@ -277,10 +277,11 @@ fn on_init(state: &AtomicU8) -> bool {
 
 /// Whether a written-down title list carries the title's render phase in
 /// its stream (`crate::list::thin`): whenever lists take timestamps, as the
-/// phase is what their marks are grouped by. 2026-12-22.
+/// phase is what their marks are grouped by. 2026-12-22. And with
+/// `CMAC_CUT_DIAG` (`crate::cutdiag`'s counters are by phase; 2026-12-25).
 #[inline(always)]
 pub(crate) fn phased() -> bool {
-    on()
+    on() || crate::cutdiag::on()
 }
 
 /// The render phase the title records on this thread ([`title_records`]),
@@ -358,9 +359,10 @@ pub(crate) fn scope() -> Option<&'static str> {
 }
 
 /// Whether the title's render phases are to be named: the card's times, or
-/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23).
+/// `CMAC_RT_STATE_LOG` (`crate::rtstate`, which reads [`scope`]; 2026-12-23). And
+/// `CMAC_CUT_DIAG` (`crate::cutdiag`, by phase number; 2026-12-25).
 pub fn phases_named() -> bool {
-    on() || crate::rtstate::on()
+    on() || crate::rtstate::on() || crate::cutdiag::on()
 }
 
 /// The timestamps of a list and where they are read.

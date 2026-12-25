@@ -4587,6 +4587,17 @@ event_kinds! {
     /// [`crate::detect::pacing::PLACES`]. Self time on the submitting threads, summed over threads.
     /// `aux` the frame's submissions (at most 0x7fff).
     PrepPlaces = 956, "prep_places", ["frame", "top1", "top2", "other"];
+    /// The cut plan's tooling (the CMAC engine's `cutdiag::reuse`, 2026-12-25; AMD cards with
+    /// `CMAC_CUT_DIAG`), each window (about 5 s), G-K4: title memory the phase-78 ray-tracing builds
+    /// read, build into or use as scratch, met by the title's work in the watched phases (23-26, 40,
+    /// 74-77, 79-82; bit i of a mask is the i-th of them). `frames_builds_calls`: the frames met, of
+    /// them with builds, build calls ×10 a frame in phase 78 and elsewhere (16 bits each, highest
+    /// first); `phase_masks`: the phases whose writes met the builds' inputs, whose uses met their
+    /// structures or scratch, whose reads met what phase 78's title work wrote, whose writes met
+    /// what it used (16 bits each); `frames_meeting`: frames met so by any phase, the same four;
+    /// `touches_x10`: buffer ranges seen ×10 a frame in the watched phases (high 32) and in phase
+    /// 78's title work (low 32). Buffers alone; a lower bound.
+    CutReuse = 960, "cut_reuse", ["frames_builds_calls", "phase_masks", "frames_meeting", "touches_x10"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

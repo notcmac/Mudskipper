@@ -1019,6 +1019,9 @@ const RUNTIME_ONLY_IDLE2_RTBAR: [&str; 3] = ["CMAC_AMD_RT_JOIN_CALLS", "CMAC_AMD
 /// Extra box's `1` keep the warm manifest). Their off/on pairs keep the warm manifest.
 const RUNTIME_ONLY_IDLE2_MEASURE: [&str; 4] =
     ["CMAC_PREP_PLACES", "CMAC_DEBUG_EXTRA_LISTS", "CMAC_DEBUG_EXTRA_LISTS_COPY", "CMAC_D3D12_DRED"];
+/// Nor does the cut plan's measurement switch (2026-12-25; `crate::cutdiag`): counters and logs, never a
+/// pipeline's description. Its diagnostics flight keeps the warm manifest.
+const RUNTIME_ONLY_CUT_DIAG: [&str; 1] = ["CMAC_CUT_DIAG"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder (vodka 0.8.1's `LARP_FRAME_WARP` prefix;
 // 2026-12-19): read at the present, no pipeline's description.
@@ -2056,6 +2059,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_IDLE2_RTBAR.contains(&key.as_str())
         // (The idle-2 measurements and the device-removed data, 2026-12-23.)
         && !RUNTIME_ONLY_IDLE2_MEASURE.contains(&key.as_str())
+        // (The cut plan's measurement, 2026-12-25.)
+        && !RUNTIME_ONLY_CUT_DIAG.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2747,6 +2752,7 @@ mod tests {
             .chain(RUNTIME_ONLY_IDLE_COPY)
             .chain(RUNTIME_ONLY_IDLE2_RTBAR)
             .chain(RUNTIME_ONLY_IDLE2_MEASURE)
+            .chain(RUNTIME_ONLY_CUT_DIAG)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

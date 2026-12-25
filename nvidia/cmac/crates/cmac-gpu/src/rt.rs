@@ -3203,6 +3203,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     // the call begins.
     let scratches: Vec<u64> = (0..count).map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0)).collect();
     let mut jobs = Vec::new();
+    // (`CMAC_CUT_DIAG`, a measurement: the structures built, as title ranges at their host
+    // sizes, `crate::cutdiag::reuse`.)
+    let mut dests: Vec<(u64, u64)> = Vec::new();
     for i in 0..count {
         let d = descs as u64 + i * 80;
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else { continue };
@@ -3225,6 +3228,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             };
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
+            if crate::cutdiag::on() {
+                dests.push((dest, dest.saturating_add(need)));
+            }
             // (In a slab: no block, and [`record_jobs`] takes a range of one, or the standing
             // structure's for an update; 2026-12-11, vodka 79a6612.)
             if let Placement::Block(block, span) = placement {
@@ -3235,7 +3241,24 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             jobs.push(job);
         }
     }
+    if crate::cutdiag::on() {
+        cut_reuse(&dests, &scratches);
+    }
     record(list, jobs, false);
+}
+
+/// `CMAC_CUT_DIAG` (a measurement, `crate::cutdiag::reuse`): a title build call's structures
+/// (`dests`), and the title ranges it reads as the call's jobs noted them ([`COPIES`]), those
+/// at one of the call's scratch addresses (`scratches`) apart.
+fn cut_reuse(dests: &[(u64, u64)], scratches: &[u64]) {
+    let (mut scratch, mut inputs) = (Vec::new(), Vec::new());
+    COPIES.with(|c| {
+        for (_, at, len) in c.borrow().iter() {
+            let span = (*at, at.saturating_add(*len));
+            if scratches.contains(at) { scratch.push(span) } else { inputs.push(span) }
+        }
+    });
+    crate::cutdiag::reuse::built(dests, &scratch, &inputs);
 }
 
 /// The scratch the title gave the build of the structure at `dest`: its address `at` in the
@@ -4891,6 +4914,8 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     if jobs.is_empty() {
         return;
     }
+    // (`CMAC_CUT_DIAG`: the refreshes below are the builds', not the title's work.)
+    let _building = crate::cutdiag::on().then(crate::cutdiag::reuse::building);
     let Some(ready) = made() else { return };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         // (Lane idle2-rtbar, AMD cards: what stands behind the call on its list, read before its
