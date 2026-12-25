@@ -379,6 +379,10 @@ pub(crate) fn shader_census(when: &str) {
     if let Some(sites) = crate::meshsites::summary() {
         tracing::info!("translations at {when}: mesh output sites (the K3 guard): {sites}");
     }
+    if cmac_shader::emit::mesh_one_site_armed() {
+        let c = cmac_shader::emit::mesh_one_site_counts();
+        tracing::info!("translations at {when}: one site per mesh output (CMAC_AMD_MESH_ONE_SITE): {}", mesh_one_site_counts_text(&c));
+    }
 }
 
 // ---- the translator's second try with 32-lane forms (AMD) ----
@@ -479,6 +483,94 @@ fn the_vote_fold_meta_names_its_programs() {
         vote_fold_switch_text(&cmac_shader::emit::parse_vote_fold(Some("39f0e9aeb156a61c"))),
         "on (1 programs: 39f0e9aeb156a61c)"
     );
+}
+
+// ---- one site per mesh output (AMD, 2026-12-25: the cut plan's G-K3) ----
+
+/// The host is made: on an AMD card the translator's one-site rewrite of mesh outputs
+/// (`CMAC_AMD_MESH_ONE_SITE`, `cmac_shader::emit`) may be armed; each mesh program it looks at
+/// is logged and recorded ([`mesh_one_site`]). The meta `shader.mesh_one_site` says whether it is
+/// armed and for which programs (on an AMD card only; nothing on NVIDIA, where it never runs).
+pub(crate) fn mesh_one_site_start(is_amd: bool) {
+    cmac_shader::emit::set_mesh_one_site_note(mesh_one_site);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::mesh_one_site_armed();
+    let what = mesh_one_site_switch_text(&cmac_shader::emit::mesh_one_site_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::MESH_ONE_SITE_SWITCH, "translator: one site per mesh output: {what}");
+    bb::set_meta("shader.mesh_one_site", &what);
+}
+
+/// The meta's words for the switch and its VGPR ceiling.
+fn mesh_one_site_switch_text((s, vgprs): &(cmac_shader::emit::MeshOneSiteSwitch, u16)) -> String {
+    use cmac_shader::emit::MeshOneSiteSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => format!("on (every mesh program of at most {vgprs} console VGPRs)"),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// What one mesh program came to, in words.
+fn mesh_one_site_text(n: &cmac_shader::emit::MeshOneSiteNote) -> String {
+    use cmac_shader::emit::MeshOneSiteOutcome as O;
+    let program = format!("{:016x}", n.program);
+    match n.outcome {
+        O::Merged(m) => format!(
+            "program {program}: rewritten, {} sites merged ({} emitIndices sites made one, {} outputs of {} store sites made one each)",
+            m.sites_merged(),
+            m.emit_sites,
+            m.outputs,
+            m.output_sites
+        ),
+        O::Refused(why) => format!("program {program}: left as it was ({why})"),
+    }
+}
+
+/// One mesh program the rewrite looked at (`cmac_shader::emit::MeshOneSiteNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::mesh_one_site`; its shape says whether it was
+/// rewritten) and the meta `shader.mesh_one_site.counts` (`programs N, rewritten N, sites merged N`).
+fn mesh_one_site(n: &cmac_shader::emit::MeshOneSiteNote) {
+    let c = n.counts;
+    let message = mesh_one_site_text(n);
+    let rewritten = matches!(n.outcome, cmac_shader::emit::MeshOneSiteOutcome::Merged(_));
+    tracing::info!(program = format!("{:016x}", n.program), rewritten, "translator mesh one site: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"mesh_one_site", &[u8::from(rewritten)]]);
+        bb::log_event(3, "cmac_shader::mesh_one_site", shape, &message);
+        bb::set_meta("shader.mesh_one_site.counts", &mesh_one_site_counts_text(&c));
+    }
+}
+
+fn mesh_one_site_counts_text(c: &cmac_shader::emit::MeshOneSiteCounts) -> String {
+    format!("programs {}, rewritten {}, sites merged {}", c.programs, c.rewritten, c.sites_merged)
+}
+
+/// 2026-12-25. The rewrite's metas and lines name the programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_mesh_one_site_words_name_programs_and_sites() {
+    use cmac_shader::emit::{MeshOneSiteCounts, MeshOneSiteMerged, MeshOneSiteNote, MeshOneSiteOutcome as O, MeshOneSiteSwitch as S};
+    assert_eq!(mesh_one_site_switch_text(&(S::Off, 104)), "off");
+    assert_eq!(mesh_one_site_switch_text(&(S::All, 104)), "on (every mesh program of at most 104 console VGPRs)");
+    assert_eq!(
+        mesh_one_site_switch_text(&(cmac_shader::emit::parse_mesh_one_site(Some("c89489afd89ee7f0")), 104)),
+        "on (1 programs: c89489afd89ee7f0)"
+    );
+    let counts = MeshOneSiteCounts { programs: 2, rewritten: 1, sites_merged: 3 };
+    let m = MeshOneSiteMerged { emit_sites: 3, outputs: 1, output_sites: 2 };
+    let n = MeshOneSiteNote { program: 0xc894_89af_d89e_e7f0, outcome: O::Merged(m), counts };
+    assert_eq!(
+        mesh_one_site_text(&n),
+        "program c89489afd89ee7f0: rewritten, 3 sites merged (3 emitIndices sites made one, 1 outputs of 2 store sites made one each)"
+    );
+    let r = MeshOneSiteNote { outcome: O::Refused("no return"), ..n };
+    assert_eq!(mesh_one_site_text(&r), "program c89489afd89ee7f0: left as it was (no return)");
+    assert_eq!(mesh_one_site_counts_text(&counts), "programs 2, rewritten 1, sites merged 3");
 }
 
 // ---- the memory paths (2026-12-22) ----

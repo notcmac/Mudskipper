@@ -929,6 +929,11 @@ fn rules_digest_with_scoped(
     // (§6c: a rewrite scope's chain and rule set, in its program's own digest alone.)
     any |= super::bitcode::opt::rules::feed(h, &mut f);
     // cmac-key:new-work-end
+    // cmac-key:new-work-begin mesh-one-site
+    // (2026-12-25, G-K3: a mesh program `CMAC_AMD_MESH_ONE_SITE` takes on an AMD card, in its own
+    // digest alone.)
+    any |= super::bitcode::opt::mesh_one_site::feed(h, program, &mut f);
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
