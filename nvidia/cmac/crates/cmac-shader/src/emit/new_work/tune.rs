@@ -45,7 +45,7 @@
 //! | Knob | Values | Passes | Exact? |
 //! |---|---|---|---|
 //! | `wave_uniform` | on | WAVE_UNIFORM (compute only) | B3 required |
-//! | `hoist` | all / budget 4 / budget 16 | HOIST, the budget in `opt.rs` | B3 required |
+//! | `hoist` | all / budget 4 / budget 16 / all with view reads (2026-12-25) | HOIST, the budget and the view reads in `opt.rs` | B3 required |
 //! | `place` | one dword / four lanes / first lane | PLACE (+ FOUR_LANE; first lane: + `descriptor_op`'s first-lane arm) | B3 required |
 //! | `dom_loads` | on | DOM_LOADS | B3 required |
 //! | `raw_width` | join / join + narrow / narrow | WIDE + RAW_READS, NARROW | B3 required |
@@ -96,11 +96,17 @@ const TUNE_TAG: u64 = 0x414d_4454_554e_0001;
 /// `MAX_CS_LDS_DWORDS`).
 pub const MAX_LDS_FLOOR_DWORDS: u16 = 8192;
 
-/// The bits of [`AmdKnobs::word`] that carry no knob of B1 (yet): 2 `wave32_forms` (put off),
-/// 31 for design-px §2.2's optional `inline_form`. Bit 5 (was `lds_meet_all`, dropped) and 20-28
-/// carry the pass knobs since wave 3 ([`PassKnobs`]), 29-30 the pass set's index since wave 5
-/// ([`OptSet`]).
-pub const RESERVED_BITS: u32 = 1 << 2 | 1 << 31;
+/// The bits of [`AmdKnobs::word`] that carry no knob of B1 (yet): 2 `wave32_forms` (put off).
+/// Bit 5 (was `lds_meet_all`, dropped) and 20-28 carry the pass knobs since wave 3
+/// ([`PassKnobs`]), 29-30 the pass set's index since wave 5 ([`OptSet`]); 31 (was kept for
+/// design-px §2.2's optional `inline_form`) the hoist knob's view-read form since 2026-12-25
+/// (the cut plan's PO-K1 step 3, [`Hoist::AllViews`]), taken only with hoist's bits at 1.
+pub const RESERVED_BITS: u32 = 1 << 2;
+
+/// 2026-12-25 (the cut plan's PO-K1 step 3). The bit of [`AmdKnobs::word`] that makes the hoist
+/// knob's [`Hoist::All`] its view-read form [`Hoist::AllViews`] (with hoist's bits 20-21 at 1
+/// only: any other hoist value with it is refused).
+pub const HOIST_VIEWS_BIT: u32 = 1 << 31;
 
 /// The pass words of the pass set ([`OptSet`]), by its index in [`AmdKnobs::word`] (bits 29-30):
 /// 0 none (the process word), 1 `0x500E08FF` (AMD's default `0x7f` with INT_RANGE, GUARDS,
@@ -184,13 +190,24 @@ pub enum Hoist {
     Budget4,
     /// At most 16.
     Budget16,
+    /// 2026-12-25 (the cut plan's PO-K1 step 3, the bilateral grid fd46520032208bed). [`Hoist::All`],
+    /// and a texel read of a shader-resource texture (`dx.op.textureLoad`) whose operands are made
+    /// outside the loop moves out of it from any block of the loop, where the loop writes no memory
+    /// but group memory (`opt.rs` `is_view_texel_read`, `loop_writes_group_memory_only`). Exact:
+    /// a view the program reads as a shader resource is never written while it runs (a D3D12
+    /// subresource is in a read-only state or unordered access, never both, for one dispatch), the
+    /// loop itself writes none, so every pass's read gives the one value the read before the loop
+    /// gives; a texel read never faults (out of range or through the null view it gives zeros) and
+    /// asks nothing of other lanes, so reading it on a path the loop would not have read it changes
+    /// nothing either. Word: hoist's bits at 1 and [`HOIST_VIEWS_BIT`].
+    AllViews,
 }
 
 impl Hoist {
     /// The most instructions `hoist_loop_invariant` moves in one program (`None`: no limit).
     pub const fn budget(self) -> Option<u32> {
         match self {
-            Hoist::All => None,
+            Hoist::All | Hoist::AllViews => None,
             Hoist::Budget4 => Some(4),
             Hoist::Budget16 => Some(16),
         }
@@ -252,7 +269,7 @@ impl PassKnobs {
     }
 
     /// Their bits of [`AmdKnobs::word`]: 5 interval scan, 20-21 hoist (1 all, 2 budget 4, 3
-    /// budget 16), 22-23 place (1 one dword, 2 four lanes, 3 first lane), 24 dom loads, 25-26 raw
+    /// budget 16; 1 with bit 31 the view-read form), 22-23 place (1 one dword, 2 four lanes, 3 first lane), 24 dom loads, 25-26 raw
     /// width (1 join, 2 join + narrow, 3 narrow), 27 wave uniform, 28 sampler waterfall drop.
     pub fn word(&self) -> u32 {
         let hoist = match self.hoist {
@@ -260,6 +277,7 @@ impl PassKnobs {
             Some(Hoist::All) => 1,
             Some(Hoist::Budget4) => 2,
             Some(Hoist::Budget16) => 3,
+            Some(Hoist::AllViews) => 1 | HOIST_VIEWS_BIT >> 20,
         };
         let place = match self.place {
             None => 0,
@@ -283,11 +301,14 @@ impl PassKnobs {
     }
 
     fn from_word(word: u32) -> Result<PassKnobs, Refusal> {
-        let hoist = match word >> 20 & 3 {
-            0 => None,
-            1 => Some(Hoist::All),
-            2 => Some(Hoist::Budget4),
-            _ => Some(Hoist::Budget16),
+        let hoist = match (word >> 20 & 3, word & HOIST_VIEWS_BIT != 0) {
+            (0, false) => None,
+            (1, false) => Some(Hoist::All),
+            (2, false) => Some(Hoist::Budget4),
+            (3, false) => Some(Hoist::Budget16),
+            (1, true) => Some(Hoist::AllViews),
+            // (the view-read form is hoist's "all" only)
+            _ => return Err(Refusal::Reserved),
         };
         let place = match word >> 22 & 3 {
             0 => None,
@@ -367,6 +388,8 @@ impl PassKnobs {
     fn changes(&self, knob: Knob, base: u32) -> bool {
         let only = self.only(knob);
         let budget = knob == Knob::HoistInvariant && self.hoist.is_some_and(|h| h.budget().is_some());
+        // (2026-12-25: so does hoist's view-read form)
+        let budget = budget || (knob == Knob::HoistInvariant && self.hoist == Some(Hoist::AllViews));
         // (the first-lane form changes what PLACE does even where PLACE is on, as a budget does)
         let first_lane = knob == Knob::PlaceDescriptors && self.place == Some(Place::FirstLane);
         budget || first_lane || (only.apply(base) ^ base) & knob.pass_bits() != 0
@@ -981,6 +1004,9 @@ thread_local! {
     static IN_BASE: Cell<bool> = const { Cell::new(false) };
     /// What the hoist budget leaves in the module being optimised (`None`: no budget).
     static HOIST_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+    /// 2026-12-25 (PO-K1 step 3). The view reads hoist's view-read form moved in the module being
+    /// optimised (each once), and its moves (a read moved out of two nested loops moves twice).
+    static VIEW_READS: std::cell::RefCell<(Vec<u32>, u32)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
 }
 
 #[cfg(test)]
@@ -1268,6 +1294,56 @@ pub(crate) fn sampler_waterfall(collapse: bool, compute: bool) -> bool {
 /// a scope with one).
 pub(in crate::emit) fn hoist_begin() {
     HOIST_LEFT.set(pass_knobs_here().and_then(|p| p.hoist).and_then(Hoist::budget));
+    VIEW_READS.with_borrow_mut(|v| *v = (Vec::new(), 0));
+}
+
+/// 2026-12-25 (the cut plan's PO-K1 step 3). Whether `opt.rs` `hoist_loop_invariant` may move a
+/// shader-resource texel read out of a loop that writes only group memory: inside a tuned scope
+/// whose hoist knob is [`Hoist::AllViews`], with the part on, on an AMD host
+/// ([`pass_knobs_here`]). False everywhere else after one thread-local read, so no stock
+/// translation, other program or NVIDIA card sees it.
+pub(in crate::emit) fn hoist_view_reads() -> bool {
+    pass_knobs_here().is_some_and(|p| p.hoist == Some(Hoist::AllViews))
+}
+
+/// What hoist's view-read form did in each program, by program: the last clean-up's counts that
+/// moved one ([`note_view_read`]), at most [`MOST_FIRST_LANE_NOTES`] programs.
+static VIEW_READ_NOTES: std::sync::Mutex<Vec<(u64, ViewReadNote)>> = std::sync::Mutex::new(Vec::new());
+
+/// 2026-12-25 (the cut plan's PO-K1 step 3). What hoist's view-read form did in one program's
+/// clean-up (`opt.rs` `hoist_loop_invariant`): `reads` texel reads of shader-resource views moved
+/// out of loops (each counted once), `moves` their moves (out of each loop of a nest). Every read
+/// is kept, once, before the loop; what is made from it moves by hoist's own rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewReadNote {
+    pub reads: u32,
+    pub moves: u32,
+}
+
+/// In `hoist_loop_invariant`, a view read `inst` moved out of a loop of the program emitted on this
+/// thread (only with [`hoist_view_reads`]): counted, and the program's note updated.
+pub(in crate::emit) fn note_view_read(inst: u32) {
+    let note = VIEW_READS.with_borrow_mut(|(seen, moves)| {
+        if !seen.contains(&inst) {
+            seen.push(inst);
+        }
+        *moves += 1;
+        ViewReadNote { reads: seen.len() as u32, moves: *moves }
+    });
+    let program = by_hash::current_hash();
+    let mut all = VIEW_READ_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = all.iter_mut().find(|(p, _)| *p == program) {
+        slot.1 = note;
+    } else if all.len() < MOST_FIRST_LANE_NOTES {
+        all.push((program, note));
+    }
+}
+
+/// What hoist's view-read form did in `program`'s last tuned translation that moved a read, if
+/// one was made with it in this process ([`ViewReadNote`]; `cmac-gpu`'s black box event 988).
+pub fn view_read_note(program: u64) -> Option<ViewReadNote> {
+    let all = VIEW_READ_NOTES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(p, _)| *p == program).map(|(_, n)| *n)
 }
 
 /// In `hoist_loop_invariant`, before an instruction moves out of its loop: whether the budget
@@ -1488,14 +1564,17 @@ mod tests {
         for passes in all_passes() {
             let k = AmdKnobs { passes, ..AmdKnobs::default() };
             assert_eq!(AmdKnobs::from_word(k.word()), Ok(k), "{k:?}");
-            assert_eq!(k.word() & !(1 << 5 | 0x1ff0_0000), 0, "{k:?}: the pass bits only");
+            assert_eq!(k.word() & !(1 << 5 | 0x1ff0_0000 | HOIST_VIEWS_BIT), 0, "{k:?}: the pass bits only");
         }
         assert_eq!(AmdKnobs::default().word(), 0);
         assert!(AmdKnobs::from_word(0).unwrap().is_empty());
-        // Bit 2 and 31 stay reserved (`wave32_forms`, design-px §2.2's `inline_form`); place's 3 is
-        // the first-lane form since 2026-12-25 (the cut plan's X5).
+        // Bit 2 stays reserved (`wave32_forms`); place's 3 is the first-lane form since 2026-12-25
+        // (the cut plan's X5); bit 31 is hoist's view-read form since 2026-12-25 (PO-K1 step 3),
+        // with hoist's bits at 1 only: alone or with a budget it is refused.
         assert_eq!(AmdKnobs::from_word(3 << 22).map(|k| k.passes.place), Ok(Some(Place::FirstLane)));
-        for bad in [1 << 2, 1 << 31, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
+        assert_eq!(AmdKnobs::from_word(1 << 31 | 1 << 20).map(|k| k.passes.hoist), Ok(Some(Hoist::AllViews)));
+        assert_eq!(AmdKnobs::from_word(0x8050_0000).map(|k| (k.passes.hoist, k.passes.place)), Ok((Some(Hoist::AllViews), Some(Place::OneDword))));
+        for bad in [1 << 2, 1 << 31, 1 << 31 | 2 << 20, 1 << 31 | 3 << 20, 1 << 31 | 1 << 22, 3, 3 << 3, (u32::from(MAX_LDS_FLOOR_DWORDS) + 1) << 6] {
             assert_eq!(AmdKnobs::from_word(bad), Err(Refusal::Reserved), "{bad:#x}");
         }
         // The word stays B1's 32 bits: `cmac-gpu`'s `VariantId` puts the replacement beside it.
@@ -1527,8 +1606,8 @@ mod tests {
 
     // ---- the pass knobs (wave 3) ----
 
-    fn hoists() -> [Option<Hoist>; 4] {
-        [None, Some(Hoist::All), Some(Hoist::Budget4), Some(Hoist::Budget16)]
+    fn hoists() -> [Option<Hoist>; 5] {
+        [None, Some(Hoist::All), Some(Hoist::Budget4), Some(Hoist::Budget16), Some(Hoist::AllViews)]
     }
 
     fn raws() -> [Option<RawWidth>; 4] {

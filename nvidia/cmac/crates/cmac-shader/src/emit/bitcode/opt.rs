@@ -1141,11 +1141,40 @@ impl Module {
                     .filter(|&b| in_loop[b])
                     .collect();
                 let mut hoisted = Vec::new();
+                // cmac-key:sibling-begin
+                // cmac-key:new-work-begin tune
+                // (2026-12-25, the cut plan's PO-K1 step 3: hoist's view-read form, a tuned program's
+                // shader-resource texel reads out of a loop that writes only group memory.)
+                let views = crate::emit::tune::hoist_view_reads()
+                    && self.loop_writes_group_memory_only(&effects, &loop_blocks);
+                // cmac-key:new-work-end
+                // cmac-key:sibling-end
                 for &b in &loop_blocks {
                     let in_header = b == h;
                     let body = std::mem::take(&mut self.blocks[b].body);
                     let mut keep = Vec::with_capacity(body.len());
                     for id in body {
+                        // cmac-key:sibling-begin
+                        // cmac-key:new-work-begin tune
+                        // (2026-12-25, PO-K1 step 3: `is_view_texel_read` says why it is exact.)
+                        if views
+                            && self.is_view_texel_read(id)
+                            && self.operands_outside_loop(
+                                &def_block,
+                                &in_loop,
+                                &self.insts[id as usize].op,
+                            )
+                            && crate::emit::tune::hoist_take()
+                        {
+                            crate::emit::tune::note_view_read(id);
+                            def_block[id as usize] = preheader;
+                            hoisted.push(id);
+                            round_changed = true;
+                            any_changed = true;
+                            continue;
+                        }
+                        // cmac-key:new-work-end
+                        // cmac-key:sibling-end
                         if self.is_hoistable_pure(&effects, id, in_header)
                             && self.operands_outside_loop(
                                 &def_block,
@@ -1183,6 +1212,67 @@ impl Module {
         any_changed
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    /// 2026-12-25 (the cut plan's PO-K1 step 3, hoist's view-read form `emit::tune::Hoist::AllViews`).
+    /// Whether `idx` is a texel read (`dx.op.textureLoad.*`) of a shader-resource texture: its
+    /// handle annotated as a texture kind (1-9: 1D to cube array) with no unordered-access, ordered
+    /// or coherent flag (`ResourceProperties` word 0 bits 12-15 clear). Such a view is never written
+    /// while the program runs: D3D12 keeps a subresource in a read-only state or in unordered
+    /// access for a dispatch, never both, so no lane of any group can change what it reads; a texel
+    /// read never faults (past the view's end or through the null view it gives zeros, D3D12's
+    /// bounds rule for descriptor views; textures have no root views) and reads no other lane, so it
+    /// may run where the program did not run it. With [`Self::loop_writes_group_memory_only`] and
+    /// every operand made outside the loop it gives in the preheader the value it gives on every
+    /// pass: the move changes no bit the program writes.
+    fn is_view_texel_read(&self, idx: u32) -> bool {
+        let Op::Call(f, args) = &self.insts[idx as usize].op else {
+            return false;
+        };
+        if !self.funcs[*f as usize].name.starts_with("dx.op.textureLoad.") {
+            return false;
+        }
+        let Some(&V::Inst(handle)) = args.get(1) else {
+            return false;
+        };
+        let Op::Call(annotate, a) = &self.insts[handle as usize].op else {
+            return false;
+        };
+        if self.funcs[*annotate as usize].name != "dx.op.annotateHandle" {
+            return false;
+        }
+        let Some(&V::Const(props)) = a.get(2) else {
+            return false;
+        };
+        let Const::Aggregate(words) = &self.consts[props as usize].1 else {
+            return false;
+        };
+        let Some(word) = words.first().and_then(|&w| self.int_k(V::Const(w))) else {
+            return false;
+        };
+        let kind = word.1 & 0xff;
+        (1..=9).contains(&kind) && word.1 & 0xf000 == 0
+    }
+
+    /// 2026-12-25 (PO-K1 step 3). Whether the loop of `blocks` writes no memory but group memory:
+    /// its stores and atomics go to address space 3, and its only calls with effects are barriers
+    /// (which change no memory). A texel read moves out of such a loop only
+    /// ([`Self::is_view_texel_read`]); the loop's own writes cannot reach a texture view.
+    fn loop_writes_group_memory_only(&self, effects: &[Effect], blocks: &[usize]) -> bool {
+        let group = |ptr: V| matches!(self.types[self.type_of(ptr).0 as usize], TypeDef::Ptr(_, 3));
+        blocks.iter().all(|&b| {
+            self.blocks[b].body.iter().all(|&i| match &self.insts[i as usize].op {
+                Op::Store(ptr, _) | Op::AtomicRmw(_, ptr, _) | Op::CmpXchg(ptr, _, _) => group(*ptr),
+                Op::Call(f, _) => {
+                    effects[*f as usize] != Effect::Writes
+                        || self.funcs[*f as usize].name.starts_with("dx.op.barrier")
+                }
+                _ => true,
+            })
+        })
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// Whether an integer division or remainder `op` by `by`, of type `ty`, could fault where
     /// the program did not run it: unless `by` is a constant other than 0 (and, dividing
     /// signed, other than -1, whose quotient of the least number overflows). A float one
@@ -16707,6 +16797,79 @@ mod set1_tests {
             assert_eq!(calls(&m, b, rlf).len(), 1);
             assert_eq!(calls(&m, b, heap).len(), 1);
         }
+    }
+
+    /// 2026-12-25 (the cut plan's PO-K1 step 3): the bilateral grid's loop in small. A texel read of
+    /// a view made before the loop, at literal coordinates, in the bounds-guarded block of a loop
+    /// that adds into group memory, and arithmetic made of it. `form`: the view's properties, and
+    /// what else the guarded block does (0 nothing, 1 a texture store, 2 the read's coordinate is
+    /// the loop's counter). Run inside a tuned scope of `hoist` on an AMD host; the preheader's
+    /// and the guarded block's texel reads and products after the clean-up.
+    fn view_read_loop(hoist: crate::emit::TuneHoist, props: (u32, u32), form: u8) -> [usize; 4] {
+        let mut s = Shader::new(false);
+        let entry = s.entry;
+        let preheader = s.m.new_block();
+        let header = s.m.new_block();
+        let guarded = s.m.new_block();
+        let latch = s.m.new_block();
+        let exit = s.m.new_block();
+        let (zero, one, two, eight) = (s.m.i32(0), s.m.i32(1), s.m.i32(2), s.m.i32(8));
+        let undef = s.m.undef(s.t.i32);
+        let lds = s.m.global("lds", s.t.i32, 3);
+        let index = s.op(entry, "groupId.i32", Attr::ReadNone, s.t.i32, 94, &[zero]);
+        let view = s.heap_handle(entry, index, false, false, props);
+        let bound = s.op(entry, "groupId.i32", Attr::ReadNone, s.t.i32, 94, &[one]);
+        let scale = s.m.cast(entry, Cast::Bitcast, bound, s.t.f32);
+        s.m.terminate(entry, Term::Br(preheader));
+        s.m.terminate(preheader, Term::Br(header));
+        let i = s.m.phi(header, s.t.i32);
+        let inside = s.m.cmp(header, pred::IULT, i, bound);
+        s.m.terminate(header, Term::CondBr(inside, guarded, latch));
+        let at = if form == 2 { i } else { two };
+        let texel = s.op(guarded, "textureLoad.f32", Attr::ReadOnly, s.t.res_ret, 66, &[view, zero, at, zero, undef, undef, undef, undef]);
+        let x = s.m.extract(guarded, texel, 0);
+        let product = s.m.bin(guarded, Bin::Mul, x, scale);
+        let bits = s.m.cast(guarded, Cast::Bitcast, product, s.t.i32);
+        s.m.atomic(guarded, super::super::Rmw::Add, lds, bits);
+        if form == 1 {
+            let out = s.heap_handle(entry, one, false, false, (2 | 0x1000, 0));
+            let void = s.m.void();
+            s.op(guarded, "textureStore.f32", Attr::NoUnwind, void, 67, &[out, zero, zero, undef, product, product, product, product]);
+        }
+        s.m.terminate(guarded, Term::Br(latch));
+        let next = s.m.bin(latch, Bin::Add, i, one);
+        s.m.set_phi(i, vec![(zero, preheader), (next, latch)]);
+        let repeat = s.m.cmp(latch, pred::IULT, next, eight);
+        s.m.terminate(latch, Term::CondBr(repeat, header, exit));
+        s.m.terminate(exit, Term::Ret);
+        let knobs = crate::emit::AmdKnobs {
+            passes: crate::emit::PassKnobs { hoist: Some(hoist), ..crate::emit::PassKnobs::NONE },
+            ..crate::emit::AmdKnobs::default()
+        };
+        crate::emit::tune::test_host(true, true, || crate::emit::tune::with_scope(7, knobs, || s.m.optimise(REUSE | HOIST)));
+        let m = &s.m;
+        let muls = |b: usize| m.blocks[b].body.iter().filter(|&&id| matches!(m.insts[id as usize].op, Op::Bin(Bin::Mul, ..))).count();
+        let load = "dx.op.textureLoad.f32";
+        [calls(m, preheader, load).len(), calls(m, guarded, load).len(), muls(preheader), muls(guarded)]
+    }
+
+    /// PO-K1 step 3: with hoist's view-read form the read of a shader-resource texture goes
+    /// before the loop with what is made of it; plain HOIST keeps it in the guarded block (a read
+    /// moves only from the header there, and a texel read is not pure to it), and so does the
+    /// view-read form where the loop writes a texture, where the view is an unordered-access one,
+    /// or where the coordinate changes from pass to pass.
+    #[test]
+    fn the_view_read_form_moves_a_shader_resource_texel_read_out_of_a_loop() {
+        use crate::emit::TuneHoist;
+        let srv = (2, 0);
+        assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 0), [1, 0, 1, 0], "the read and its product before the loop");
+        let note = crate::emit::tune_view_read_note(0).unwrap();
+        assert_eq!((note.reads, note.moves), (1, 1));
+        assert_eq!(view_read_loop(TuneHoist::All, srv, 0), [0, 1, 0, 1], "plain hoist: no texel read moves");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 1), [0, 1, 0, 1], "the loop writes a texture");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, (2 | 0x1000, 0), 0), [0, 1, 0, 1], "an unordered-access view");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, (11, 0), 0), [0, 1, 0, 1], "a raw buffer is not a texture");
+        assert_eq!(view_read_loop(TuneHoist::AllViews, srv, 2), [0, 1, 0, 1], "a coordinate made in the loop");
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end

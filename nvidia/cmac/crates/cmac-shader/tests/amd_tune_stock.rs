@@ -90,8 +90,9 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         ("emit/mod.rs", 3),
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
-        // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25)
-        ("emit/bitcode/opt.rs", 7),
+        // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25; PO-K1 step 3
+        // adds 3, 2026-12-25: hoist's view-read form in the loop, its helpers, its test)
+        ("emit/bitcode/opt.rs", 10),
         ("emit/shader.rs", 2),
     ] {
         let text = src(name);
