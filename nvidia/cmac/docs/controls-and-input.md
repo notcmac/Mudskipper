@@ -40,6 +40,7 @@ Stock `cmac` only supported keyboard-as-gamepad buttons with no mouse input. Our
 | **Map** | `M` or `V` | View |
 | **Pause** | `Esc` or `P` | Menu |
 | **Cmac Settings Menu** | **`F10`** | — |
+| **First-person view** *(build 1.0.2.1)* | **`F7`** | `View` + `R3` together (`Create` + `R3` on PlayStation) |
 | **Cmac Performance Overlay** | **`F9`** | — |
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 

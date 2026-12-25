@@ -48,6 +48,8 @@ mod switches;
 pub(crate) mod sticks;
 #[cfg(any(windows, test))]
 mod touchpad;
+// First person from a controller: View and the right stick's click (2026-12-25).
+mod viewchord;
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
@@ -937,12 +939,16 @@ fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
     held
 }
 
+/// First person from a controller ([`viewchord`]).
+static VIEW_CHORD: LazyLock<Mutex<viewchord::ViewChord>> = LazyLock::new(Default::default);
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
-fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState], first_person: bool) -> bool {
     use crate::settings as menu;
     let (held, pad_buttons, raw_vks) = menu_poll_state(pads, keys);
+    let held = if first_person { held | menu::FIRST_PERSON } else { held };
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     if pad_pressed || !keys.is_empty() {
         menu::from_pad(pad_pressed && keys.is_empty());
@@ -1381,7 +1387,10 @@ impl Hub {
         // (Both asked each poll since 2026-12-13: a press of start while only
         // the pipelines hold the input shows the "compile all" notice,
         // [`start_presses`].)
-        let menu = menu_input(&pads, &keys);
+        // (The menu reads the pads as they are; the title's lose what `viewchord` keeps back.)
+        let read = pads;
+        let first_person = lock(&VIEW_CHORD).read(&mut pads, Instant::now(), crate::mapmouse::is_map_active());
+        let menu = menu_input(&read, &keys, first_person);
         let pipelines = cmac_gpu::pipeline::holding_input();
         start_presses(&pads, &keys, pipelines && !menu);
         let blocked = menu || pipelines;
