@@ -481,6 +481,70 @@ fn the_vote_fold_meta_names_its_programs() {
     );
 }
 
+// ---- the translator's signed-zero fix-ups (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's signed-zero pass (`CMAC_AMD_ZERO_SIGN`,
+/// `cmac_shader::emit`, the cut plan's X3) may be armed; each program it looks at is logged and
+/// recorded ([`zero_sign`]). The meta `shader.zero_sign` says whether it is armed and for which
+/// programs (on an AMD card only; nothing on NVIDIA, where the fix-ups are never made).
+pub(crate) fn zero_sign_start(is_amd: bool) {
+    cmac_shader::emit::set_zero_sign_note(zero_sign);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::zero_sign_armed();
+    let what = zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
+    bb::set_meta("shader.zero_sign", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn zero_sign_switch_text(s: &cmac_shader::emit::ZeroSignSwitch) -> String {
+    use cmac_shader::emit::ZeroSignSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the pass looked at (`cmac_shader::emit::ZeroSignNote`): a log line, a `log_event`
+/// (level 3, target `cmac_shader::zero_sign`; its shape says whether any fix-up was kept) and the
+/// meta `shader.zero_sign.counts` updated.
+fn zero_sign(n: &cmac_shader::emit::ZeroSignNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} signed-zero fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 operand), {} kept",
+        c.sites, c.dead, c.signs, c.kept
+    );
+    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, "translator zero sign: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"zero_sign", &[u8::from(c.kept > 0)]]);
+        bb::log_event(3, "cmac_shader::zero_sign", shape, &message);
+        bb::set_meta(
+            "shader.zero_sign.counts",
+            &format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept),
+        );
+    }
+}
+
+/// 2026-12-25. The pass's meta names the switch's programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_zero_sign_meta_names_its_programs() {
+    use cmac_shader::emit::ZeroSignSwitch as S;
+    assert_eq!(zero_sign_switch_text(&S::Off), "off");
+    assert_eq!(zero_sign_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        zero_sign_switch_text(&cmac_shader::emit::parse_zero_sign(Some("fd46520032208bed"))),
+        "on (1 programs: fd46520032208bed)"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,
