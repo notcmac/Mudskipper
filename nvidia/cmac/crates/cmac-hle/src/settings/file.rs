@@ -227,6 +227,7 @@ fn start_reason_key(why: &str) -> Option<&'static str> {
         "the title takes the value while it runs, but draws with it only once its renderer's resources are made again" => {
             "setting.start_reason.rt_local_shadows"
         },
+        "the title makes the texture for them once, as it starts" => "setting.start_reason.tinted_shadows",
         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
         "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",

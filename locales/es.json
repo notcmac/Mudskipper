@@ -2982,6 +2982,7 @@
     "setting.start_reason.no_upscaler_or_reset": "no hay DLSS ni FSR, o no hay enganche del reinicio de fotograma del juego",
     "setting.start_reason.resolution": "el juego crea su ventana y búferes a este tamaño una vez, al iniciar",
     "setting.start_reason.rt_local_shadows": "el juego toma el valor mientras se ejecuta, pero solo dibuja con él cuando sus recursos de renderizado se crean de nuevo",
+    "setting.start_reason.tinted_shadows": "el juego crea la textura para ellas una sola vez, al iniciarse",
     "setting.start_reason.upload_buffers": "los búferes de subida de la GPU del anfitrión se eligen una vez al iniciar el dispositivo",
     "setting.start_reason.weather_fix": "el hook se instala una vez antes de iniciar el título",
     "setting.subsurface_scatter_quality.about": "Calidad de la dispersión subsuperficial (piel y similares).",
