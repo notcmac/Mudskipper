@@ -4598,6 +4598,11 @@ event_kinds! {
     /// `touches_x10`: buffer ranges seen ×10 a frame in the watched phases (high 32) and in phase
     /// 78's title work (low 32). Buffers alone; a lower bound.
     CutReuse = 960, "cut_reuse", ["frames_builds_calls", "phase_masks", "frames_meeting", "touches_x10"];
+    /// The cut plan's tooling (`cutdiag`, AMD cards with `CMAC_CUT_DIAG`), each window, G-K8: ray
+    /// tracing build calls kept apart by their index or position decode ×10 a frame; of them right
+    /// behind another call's builds with the decode alone in the way ×10; of those, the ones that
+    /// would pass the join's other checks and its range check ×10; the window's frames.
+    CutRtDecode = 961, "cut_rt_decode", ["decode_calls_x10", "adjacent_x10", "would_fit_x10", "frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

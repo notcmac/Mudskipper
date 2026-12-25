@@ -9,7 +9,10 @@
 //! (`crate::cardzones::phased`), and every report (about 5 s, [`report`]) logs one `cut diag`
 //! line per part and gives the black box its events (960 and up):
 //! - [`reuse`] (G-K4): title memory the phase-78 ray-tracing builds read or write, met by title
-//!   work of the phases around them (`cut diag reuse`, `cut_reuse` 960).
+//!   work of the phases around them (`cut diag reuse`, `cut_reuse` 960);
+//! - the build calls kept apart by their index or position decode, of them those right behind
+//!   another call's builds, and of those the ones that would pass the join's other checks and its
+//!   range check (G-K8; [`rt_decode`], `cut diag rt join`, `cut_rt_decode` 961).
 
 pub(crate) mod reuse;
 
@@ -113,11 +116,60 @@ pub(crate) fn report() {
     }
     let bb = mudskipper_blackbox::running();
     reuse::report(frames, bb);
+    rt_decode_report(frames, bb);
+}
+
+// ---- G-K8: decode-blocked adjacent build calls ----
+
+/// Build calls kept apart by their decode; of them right behind another call's builds with their
+/// decode alone in the way; of those, the ones that would pass the join's other checks and range
+/// check.
+static DECODE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A ray-tracing build call that decodes indices or positions (`crate::rt`'s `record_jobs`):
+/// `adjacent` where it stands right behind another call's builds with the decode alone in the way,
+/// with whether it would pass the join's other checks (`join::own_why`) and its range check
+/// (`join::fits`).
+pub(crate) fn rt_decode(adjacent: Option<bool>) {
+    DECODE[0].fetch_add(1, Relaxed);
+    if let Some(fits) = adjacent {
+        DECODE[1].fetch_add(1, Relaxed);
+        DECODE[2].fetch_add(u64::from(fits), Relaxed);
+    }
+}
+
+/// The window's line.
+fn rt_decode_line(counts: [u64; 3], frames: u64) -> String {
+    let f = frames.max(1) as f64;
+    format!(
+        "cut diag rt join (G-K8, CMAC_CUT_DIAG) over {frames} frames, a frame: {:.2} build calls kept apart by their \
+         decode, {:.2} of them right behind another call's builds with the decode alone in the way, {:.2} of those \
+         would pass the join's other checks and its range check (the plan builds K8 at 0.5 or more)",
+        counts[0] as f64 / f,
+        counts[1] as f64 / f,
+        counts[2] as f64 / f
+    )
+}
+
+fn rt_decode_report(frames: u64, bb: bool) {
+    let counts = DECODE.each_ref().map(|c| c.swap(0, Relaxed));
+    logged(rt_decode_line(counts, frames));
+    if bb {
+        crate::blackbox::note_cut_rt_decode([x10(counts[0], frames), x10(counts[1], frames), x10(counts[2], frames), frames]);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_decode_line_is_a_frame() {
+        let l = rt_decode_line([30, 12, 5], 10);
+        assert!(l.contains("over 10 frames, a frame: 3.00 build calls"), "{l}");
+        assert!(l.contains("1.20 of them right behind"), "{l}");
+        assert!(l.contains("0.50 of those would pass"), "{l}");
+    }
 
     #[test]
     fn the_switch_is_off_unless_asked_and_on_amd() {

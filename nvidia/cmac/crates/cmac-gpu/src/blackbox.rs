@@ -278,6 +278,12 @@ pub(crate) fn note_cut_reuse(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutReuse, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::cutdiag`'s G-K8 window: decode-blocked build calls, adjacent, would fit, frames
+/// (`cut_rt_decode`, 961).
+pub(crate) fn note_cut_rt_decode(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutRtDecode, 0, bb::StrId::NONE, p);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

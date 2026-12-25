@@ -5590,6 +5590,18 @@ fn record_jobs(
         });
         joined = taken.is_some() && why_adjacent.is_none();
     }
+    // (`CMAC_CUT_DIAG`, a measurement for G-K8: an adjacent call kept apart by its decode alone,
+    // and whether it would pass the rest of the join's checks; `crate::cutdiag`.)
+    if crate::cutdiag::on() && why == Some(RtWhy::Decode) {
+        let adjacent = match (behind, &carry) {
+            (Some((holder, RtEntry::Adjacent)), Some(carry)) if join::decode_alone(&jobs, rehydrate) => Some(
+                join::own_why(scratch.is_some(), post.is_some(), join::one_global(&before)).is_none()
+                    && join::fits(&holder.rt_carried(), carry),
+            ),
+            _ => None,
+        };
+        crate::cutdiag::rt_decode(adjacent);
+    }
     // (What the run wrote and read, this call's aside, for the counts and the holder: what was
     // taken back where it joins; with the switch off, where it could have, what the holder kept,
     // so the count looks at the whole run as the switch would. Review of 2026-12-23.)
