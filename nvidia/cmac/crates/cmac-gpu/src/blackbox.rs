@@ -1022,3 +1022,9 @@ fn card() -> Option<(String, u64, String)> {
 
 #[cfg(test)]
 mod tests;
+
+/// 2026-12-25 (the cut plan's stall fix): a speed switch's state in this run, as a meta
+/// (`speed.<name>`: `on` or `off`), so a black box says which of the AMD defaults ran.
+pub(crate) fn note_speed_switch(name: &str, on: bool) {
+    bb::set_meta(&format!("speed.{name}"), if on { "on" } else { "off" });
+}
