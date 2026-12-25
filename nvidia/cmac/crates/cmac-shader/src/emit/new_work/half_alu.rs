@@ -50,8 +50,9 @@
 //! the run ([`Refusal`] would get a reason of its own). It is not built yet: until it is, the
 //! default stays a by-hash list, and the RGA gate (no `s_round_mode` write before the native ops,
 //! no `v_fma_f16` / `v_fmac_f16` / `v_pk_fma_f16` past the console's count, VGPRs and waves no
-//! worse) and one noon off/on picture pair are what stand behind a program in it. The four
-//! programs of [`AMD_DEFAULT`] passed both (2026-12-25: RGA gfx1100 on the run's own saves, the
+//! worse) and one off/on picture check are what stand behind a program in it. The six programs of
+//! [`AMD_DEFAULT`] passed both (the four tree programs first, then 71883e and 5964b7 on chain 9's
+//! fixed-exposure Benchmark pictures) (2026-12-25: RGA gfx1100 on the run's own saves, the
 //! plain and the quad form), and the Benchmark flights measured their card time a frame at
 //! 0.306 ms before and 0.200 ms with them (31-37% less each).
 //!
@@ -120,8 +121,17 @@ pub fn parse(value: Option<&str>) -> Switch {
 }
 
 /// 2026-12-25 (the cut plan). The programs the native half form takes on an AMD card with the
-/// switch unset (sorted): the four tree programs the RGA gate and a noon picture pair passed.
-pub const AMD_DEFAULT: [u64; 4] = [0x59b1_ba49_4f18_c894, 0x659f_e9ca_e59d_bd88, 0x7115_e46a_79c7_8f98, 0xb8ca_32a6_899b_87fb];
+/// switch unset (sorted): the four tree programs the RGA gate and a noon picture pair passed, and
+/// since the cut plan's chain 9 two lighting programs (71883e, 5964b7) that passed the RGA gate and
+/// a fixed-exposure picture trio (Benchmark: 71883e 0.138 -> 0.085 ms a frame).
+pub const AMD_DEFAULT: [u64; 6] = [
+    0x5964_b734_c70b_91eb,
+    0x59b1_ba49_4f18_c894,
+    0x659f_e9ca_e59d_bd88,
+    0x7115_e46a_79c7_8f98,
+    0x7188_3e40_620a_567a,
+    0xb8ca_32a6_899b_87fb,
+];
 
 /// [`parse`], with the switch unset (`None`) the AMD default list ([`AMD_DEFAULT`]) in place of
 /// off: any value set, an off word too, is [`parse`]'s.

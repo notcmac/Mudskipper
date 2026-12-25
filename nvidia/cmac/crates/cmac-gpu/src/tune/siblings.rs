@@ -296,10 +296,11 @@ pub(crate) fn start(card: super::file::Card) {
 
 /// 2026-12-25 (the cut plan's X4b). The `CMAC_TUNE_FORCE` entries a card of `vendor` takes (an AMD
 /// card's only), logged with what was refused, and the meta `shader.tune.forced`. Nothing is
-/// said with the switch unset.
+/// said with nothing forced, nor of the AMD default (the switch unset) on another card.
 fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
     let (all, refused) = super::forced::entries();
-    if all.is_empty() && refused.is_empty() {
+    let default = super::forced::from_default();
+    if (all.is_empty() && refused.is_empty()) || (default && vendor != 0x1002) {
         return &[];
     }
     for r in refused {
@@ -310,7 +311,13 @@ fn forced_at_start(vendor: u32) -> &'static [super::forced::Forced] {
     let line = if taken.is_empty() && !all.is_empty() {
         format!("{} entries not taken: not an AMD card ({vendor:04x})", all.len())
     } else {
-        format!("{} programs forced: {}; {} entries refused", taken.len(), if names.is_empty() { "-".to_owned() } else { names.join(" ") }, refused.len())
+        format!(
+            "{} programs forced{}: {}; {} entries refused",
+            taken.len(),
+            if default { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() },
+            if names.is_empty() { "-".to_owned() } else { names.join(" ") },
+            refused.len()
+        )
     };
     tracing::info!(switch = super::forced::SWITCH, "self-tuning siblings: {line}");
     if bb::running() {
@@ -645,8 +652,8 @@ fn forced_not_made(program: u64, v: VariantId, why: &str) {
 }
 
 /// A forced sibling became its program's slot: event 862 `tuning_choice` with no proof (the
-/// black box's verdict that a choice ran without one follows, as it should), the note naming the
-/// switch.
+/// black box's verdict that a choice ran without one follows, as it should; the AMD default's,
+/// whose note says so, are counted on an info line of their own), the note naming the switch.
 fn forced_chosen(program: u64, v: VariantId) {
     tracing::info!(
         program = %format!("{program:016x}"),
@@ -657,7 +664,8 @@ fn forced_chosen(program: u64, v: VariantId) {
     if bb::running() {
         let e = ev::TuningChoice { knob: ev::knob::SEVERAL, nvidia: !amd(), program, ..Default::default() };
         let (aux, p) = e.event();
-        let note = format!("variant {:016x} forced by {}", v.pack(), super::forced::SWITCH);
+        let default = if super::forced::from_default() { format!(" {}", super::forced::DEFAULT_NOTE) } else { String::new() };
+        let note = format!("variant {:016x} forced by {}{default}", v.pack(), super::forced::SWITCH);
         bb::event_raw(ev::TuningChoice::KIND as u16, aux, bb::intern(&format!("{program:016x}")), p, Some(&note));
     }
     // 2026-12-25 (the cut plan's X5): with place's first-lane form, what its translation did to the

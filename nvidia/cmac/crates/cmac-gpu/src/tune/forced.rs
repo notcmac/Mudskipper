@@ -23,11 +23,30 @@
 //! plan's X5) also a pixel program's draws, direct and indirect, in every vertex + pixel pipeline
 //! the B2g identity rows take (`siblings::made_draw`: no quad, tile, inline or lean form; mesh + pixel pipelines too, `siblings::forced_hook_row`),
 //! with `CMAC_TUNE_DRAWS` off as well.
+//!
+//! **The AMD default (2026-12-25, the cut plan's chains 8 and 9).** With the switch unset an AMD
+//! card takes [`AMD_DEFAULT`]: the place knob's first-lane form (`0xc00000`) for four lighting
+//! and four G-buffer pixel programs and its one-dword form (`0x400000`) for three compute
+//! programs. Each passed the RGA gate offline (fewer instructions, no wave lost; d3bf lost one and
+//! is left out), and the Benchmark flights measured about 0.06 ms a frame less card time (a9a0
+//! 0.102 -> 0.079 ms) with fixed-exposure pictures the same within noise. Any value set wins
+//! (`0`, `off`, `no` or a blank value: nothing forced); a card that is not AMD's takes nothing
+//! and says nothing of the default. Its siblings' notes say "the AMD default"
+//! ([`DEFAULT_NOTE`]), and the black box's no-proof verdict counts them on one line of their own.
 
 use super::VariantId;
 
 /// The switch.
 pub const SWITCH: &str = "CMAC_TUNE_FORCE";
+
+/// 2026-12-25 (the cut plan's chains 8 and 9). The entries an AMD card takes with the switch unset.
+pub const AMD_DEFAULT: &str = "60aa3af524b8e3d4=0xc00000,a9a0b814cd938ec0=0xc00000,1cd9bc634417a981=0xc00000,\
+48e74d16cbfa45e3=0xc00000,7bdefdfde461f6e3=0xc00000,47ec43235084505f=0xc00000,64ea0f3428db6a24=0xc00000,\
+6539386abadf88c7=0xc00000,fd46520032208bed=0x400000,488b12f581b37bfc=0x400000,11bbed94ee7a3243=0x400000";
+
+/// The words a forced sibling's note carries when it is the AMD default's (the black box's
+/// `tuning_exact` reads them).
+pub const DEFAULT_NOTE: &str = "(the AMD default)";
 
 /// The most forced programs (the siblings' plan holds [`super::siblings::MOST_PROGRAMS`]).
 pub const MOST: usize = super::siblings::MOST_PROGRAMS;
@@ -109,10 +128,30 @@ pub fn of_value(value: Option<&str>) -> (Vec<Forced>, Vec<String>) {
     }
 }
 
-/// The switch's entries, read once (none unset), and what was refused.
+/// [`of_value`], with the switch unset (`None`) [`AMD_DEFAULT`]'s entries in its place; any value
+/// set wins, and an off word (`0`, `off`, `no`, `false`) forces nothing.
+pub fn of_value_with_default(value: Option<&str>) -> (Vec<Forced>, Vec<String>) {
+    match value.map(str::trim) {
+        None => parse(AMD_DEFAULT),
+        Some(v) if ["0", "off", "no", "false"].iter().any(|w| v.eq_ignore_ascii_case(w)) => (Vec::new(), Vec::new()),
+        Some(_) => of_value(value),
+    }
+}
+
+/// Whether this process's entries are the AMD default's (the switch unset; false in unit tests,
+/// whose devices may sit on an AMD card and must plan nothing unasked).
+pub fn from_default() -> bool {
+    !cfg!(test) && std::env::var_os(SWITCH).is_none()
+}
+
+/// The switch's entries, read once (the AMD default's unset; none unset in unit tests), and what
+/// was refused.
 pub fn entries() -> &'static (Vec<Forced>, Vec<String>) {
     static READ: std::sync::OnceLock<(Vec<Forced>, Vec<String>)> = std::sync::OnceLock::new();
-    READ.get_or_init(|| of_value(std::env::var(SWITCH).ok().as_deref()))
+    READ.get_or_init(|| {
+        let value = std::env::var(SWITCH).ok();
+        if cfg!(test) { of_value(value.as_deref()) } else { of_value_with_default(value.as_deref()) }
+    })
 }
 
 /// The entries a card of `vendor` takes: an AMD card's (0x1002) only.
@@ -185,6 +224,26 @@ mod tests {
         assert_eq!(for_vendor(0x1002, &f), &f[..]);
         assert!(for_vendor(0x10de, &f).is_empty());
         assert!(for_vendor(0, &f).is_empty());
+    }
+
+    /// 2026-12-25 (the cut plan's chains 8 and 9): unset is the AMD default's 11 entries, all
+    /// taken, with the place knob's first-lane form for the pixel programs and one dword for the
+    /// compute ones; any value set wins, an off word forcing nothing.
+    #[test]
+    fn unset_is_the_amd_default_and_a_value_wins() {
+        use cmac_shader::emit::TunePlace;
+        let (f, refused) = of_value_with_default(None);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(f.len(), 11);
+        let place = |p: u64| of(p, &f).map(|e| AmdKnobs::from_word(e.knobs).unwrap().passes.place);
+        assert_eq!(place(0xa9a0_b814_cd93_8ec0), Some(Some(TunePlace::FirstLane)));
+        assert_eq!(place(0xfd46_5200_3220_8bed), Some(Some(TunePlace::OneDword)));
+        assert!(!AMD_DEFAULT.contains("d3bf"), "d3bf lost a wave in RGA");
+        for off in ["0", "off", "NO", " false ", ""] {
+            assert_eq!(of_value_with_default(Some(off)), (Vec::new(), Vec::new()), "{off:?}");
+        }
+        assert_eq!(of_value_with_default(Some("39f0e9aeb156a61c=1")).0, vec![Forced { program: P, knobs: 1 }]);
+        assert!(for_vendor(0x10de, &f).is_empty(), "never on a card that is not AMD's");
     }
 
     #[test]

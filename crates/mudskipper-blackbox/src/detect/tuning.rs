@@ -4,7 +4,8 @@
 //! (`schema::reserved_detectors`):
 //!
 //! - [`tuning_exact`] (867): a choice made in this run without a proof (a problem: a picture
-//!   risk), the programs that differed or could not be checked, and the pixel programs' checks
+//!   risk; the CMAC engine's AMD default of `CMAC_TUNE_FORCE`, whose note says "(the AMD
+//!   default)" and whose pictures the cut plan checked, on one info line of its own), the programs that differed or could not be checked, and the pixel programs' checks
 //!   on their own line (plan §5b: the draw bit, [`payload::learning::AUX_DRAW`]), with the
 //!   draws' refusals from the last 878.
 //! - [`tuning_duels`] (879): the duels by result, the pixel programs' duels apart, an A/A check
@@ -28,6 +29,15 @@ use std::collections::BTreeMap;
 /// duel's own rule, `cardzones::duel::AA_MAX_GAP`).
 pub const AA_MOST_GAP_X1E4: u64 = 100;
 
+/// The words of a 862 note whose forced variant is the CMAC engine's AMD default
+/// (`cmac_gpu::tune::forced::DEFAULT_NOTE`).
+pub const FORCED_BY_DEFAULT: &str = "(the AMD default)";
+
+/// Whether a 862's note says its variant is `CMAC_TUNE_FORCE`'s AMD default.
+fn forced_by_default(note: Option<&str>) -> bool {
+    note.is_some_and(|n| n.contains("forced by CMAC_TUNE_FORCE") && n.contains(FORCED_BY_DEFAULT))
+}
+
 /// The last 867 of each (program, draw), by program.
 fn last_checks<'a>(view: &View<'a>) -> BTreeMap<(bool, u64), (&'a EventRec, TuningCheck)> {
     let mut last = BTreeMap::new();
@@ -42,6 +52,7 @@ fn last_checks<'a>(view: &View<'a>) -> BTreeMap<(bool, u64), (&'a EventRec, Tuni
 pub fn tuning_exact(view: &View<'_>) -> Vec<Verdict> {
     let checks = last_checks(view);
     let mut out = Vec::new();
+    let mut by_default: Vec<&EventRec> = Vec::new();
     // A choice decided in this run (not loaded from the file, not from a pack) needs this run's
     // proof of its program.
     for e in view.events_of(EventKind::TuningChoice) {
@@ -52,6 +63,10 @@ pub fn tuning_exact(view: &View<'_>) -> Vec<Verdict> {
         let draw = ev::is_draw(e.aux);
         let proved = checks.get(&(draw, c.program)).is_some_and(|(_, k)| k.verdict == 1);
         if proved {
+            continue;
+        }
+        if forced_by_default(view.note(e.id)) {
+            by_default.push(e);
             continue;
         }
         let kind = if draw { "pixel program" } else { "program" };
@@ -69,6 +84,26 @@ pub fn tuning_exact(view: &View<'_>) -> Vec<Verdict> {
         v.events.push(e.id);
         v.next.push("run again with CMAC_TUNE=0 and report the meta tune.* lines".into());
         v.key = format!("learning:tuning_exact:unproved:{:016x}", c.program);
+        out.push(v);
+    }
+    if let (Some(first), Some(last)) = (by_default.first(), by_default.last()) {
+        let mut v = Verdict::new(
+            Severity::Info,
+            format!("{} programs run as the AMD default's forced variants (CMAC_TUNE_FORCE unset)", by_default.len()),
+        );
+        let names: Vec<String> = by_default.iter().take(12).map(|e| format!("{:016x}", TuningChoice::of(e).program)).collect();
+        v.what = format!(
+            "forced in place of the program from the first frame, with no shadow check in this run: {}. The cut plan \
+             checked them (RGA, Benchmark card time, fixed-exposure pictures the same within noise)",
+            names.join(", ")
+        );
+        v.cause = "the CMAC engine's AMD default list of CMAC_TUNE_FORCE (2026-12-25)".into();
+        v.confidence = 0.9;
+        v.frames = (u64::from(first.frame), u64::from(last.frame));
+        v.us = (first.us, last.us);
+        v.events.extend(by_default.iter().map(|e| e.id));
+        v.next.push("set CMAC_TUNE_FORCE=0 to run every program as it is".into());
+        v.key = "learning:tuning_exact:amd_default".into();
         out.push(v);
     }
     for draw in [false, true] {
@@ -263,6 +298,16 @@ mod tests {
         // A choice loaded from the file was proved in an earlier run.
         let loaded = TuningChoice { knob: ev::knob::OPT_SET, program: 9, loaded: true, ..Default::default() };
         assert!(tuning_exact(&view(&[rec(4, EventKind::TuningChoice, loaded.event())])).is_empty());
+    }
+
+    /// 2026-12-25 (the cut plan): only a forced variant's note that names the AMD default leaves
+    /// the problem line; a forced entry a tester set, and a tuned choice, stay problems.
+    #[test]
+    fn the_amd_default_forced_variants_are_told_apart_by_their_note() {
+        assert!(forced_by_default(Some("variant 00c0000000000000 forced by CMAC_TUNE_FORCE (the AMD default)")));
+        assert!(!forced_by_default(Some("variant 00c0000000000000 forced by CMAC_TUNE_FORCE")));
+        assert!(!forced_by_default(Some("chosen (the AMD default)")));
+        assert!(!forced_by_default(None));
     }
 
     #[test]

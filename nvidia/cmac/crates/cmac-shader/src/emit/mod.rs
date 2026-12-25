@@ -250,7 +250,8 @@ pub use half_alu::{
 // only at fixed offsets promoted to root views under the root cap, by program
 // (`emit/lower/promote.rs`, its sibling lines). The switch's words for the host.
 pub use lower::promote::{
-    AMD_PROMOTE_SWITCH, AMD_ROOT_CAP, AmdPromoteNote, amd_promote_armed, amd_promote_parse, amd_promote_switch,
+    AMD_PROMOTE_DEFAULT, AMD_PROMOTE_SWITCH, AMD_ROOT_CAP, AmdPromoteNote, amd_promote_armed,
+    amd_promote_from_default, amd_promote_parse, amd_promote_parse_with_default, amd_promote_switch,
     set_amd_promote_note,
 };
 // cmac-key:new-work-end

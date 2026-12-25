@@ -1278,6 +1278,11 @@ impl<'a> Lower<'a> {
 // Plan (`AGENTS.md`: "becomes default or removed"): a tester switch by hash until one Benchmark
 // off/on pair of the gathers shows a gain with the past-view count at zero and the same pictures;
 // then its hashes go into the AMD defaults, or the switch and this code are removed.
+//
+// Done 2026-12-25 (the cut plan's chains 8 and 9): with the switch unset an AMD host takes
+// [`AMD_PROMOTE_DEFAULT`], the four gathers. Two Benchmark flights measured 8bbc 0.54 -> 0.52 ms
+// and 982f 0.167 -> 0.160 ms a frame, the past-view count at zero in both, and fixed-exposure
+// pictures the same within noise. Any value set wins (`0`/`off`: none).
 
 /// The switch.
 pub const AMD_PROMOTE_SWITCH: &str = "CMAC_AMD_PROMOTE_CBVS";
@@ -1320,10 +1325,29 @@ pub(crate) fn with_amd_promote<R>(on: bool, f: impl FnOnce() -> R) -> R {
     crate::scope::with_cell(&AMD_TEST, Some(on), f)
 }
 
-/// The switch as this process has it (read once): its programs, sorted; empty off.
+/// 2026-12-25 (the cut plan's chains 8 and 9). The programs an AMD host takes with the switch
+/// unset (sorted): the four gathers.
+pub const AMD_PROMOTE_DEFAULT: [u64; 4] = [0x8bbc_bda6_008e_aa37, 0x915e_d81e_a580_a276, 0x982f_3ccc_d5c0_4294, 0xa3d1_a26a_d0c8_c2cd];
+
+/// The switch as this process has it (read once): its programs, sorted; empty off; unset the AMD
+/// default ([`AMD_PROMOTE_DEFAULT`]; only an AMD host arms it, [`amd_promote_armed`]).
 pub fn amd_promote_switch() -> &'static [u64] {
     static LIST: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| amd_promote_parse(std::env::var(AMD_PROMOTE_SWITCH).ok().as_deref()))
+    LIST.get_or_init(|| amd_promote_parse_with_default(std::env::var(AMD_PROMOTE_SWITCH).ok().as_deref()))
+}
+
+/// [`amd_promote_parse`], with the switch unset (`None`) [`AMD_PROMOTE_DEFAULT`] in its place:
+/// any value set, an off word too, is [`amd_promote_parse`]'s.
+pub fn amd_promote_parse_with_default(value: Option<&str>) -> Vec<u64> {
+    match value {
+        None => AMD_PROMOTE_DEFAULT.to_vec(),
+        Some(_) => amd_promote_parse(value),
+    }
+}
+
+/// Whether this process's switch is unset (its list the AMD default's).
+pub fn amd_promote_from_default() -> bool {
+    std::env::var_os(AMD_PROMOTE_SWITCH).is_none()
 }
 
 /// The programs a value of the switch names: hashes only (the wave-vote fold's reading,
@@ -1333,6 +1357,19 @@ pub fn amd_promote_parse(value: Option<&str>) -> Vec<u64> {
         super::super::vote_fold::Switch::Programs(list) => list,
         _ => Vec::new(),
     }
+}
+
+/// 2026-12-25 (the cut plan's chains 8 and 9): unset is the AMD default's four gathers, sorted (the
+/// takes binary-search it); any value set wins, an off word naming none.
+#[cfg(test)]
+#[test]
+fn unset_is_the_amd_default_and_a_value_wins() {
+    assert_eq!(amd_promote_parse_with_default(None), AMD_PROMOTE_DEFAULT.to_vec());
+    assert!(AMD_PROMOTE_DEFAULT.is_sorted());
+    for off in ["", "0", "off", "all", "1"] {
+        assert!(amd_promote_parse_with_default(Some(off)).is_empty(), "{off:?}");
+    }
+    assert_eq!(amd_promote_parse_with_default(Some("a3d1a26ad0c8c2cd")), vec![0xa3d1_a26a_d0c8_c2cd]);
 }
 
 /// Whether this is armed in this process: an AMD host, programs named, and promoted bindings

@@ -611,7 +611,7 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
 }
 
 /// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
-/// its AMD default list is what runs (`half_alu`, `zero_sign`).
+/// its AMD default list is what runs (`half_alu`, `zero_sign`, `amd_promote_cbvs`).
 const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
 
 /// 2026-12-25. Which list a run used, for the metas `shader.half_alu.list` and
@@ -703,7 +703,7 @@ pub(crate) fn amd_promote_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::amd_promote_armed();
-    let what = amd_promote_text(cmac_shader::emit::amd_promote_switch(), armed);
+    let what = by_default(amd_promote_text(cmac_shader::emit::amd_promote_switch(), armed), cmac_shader::emit::amd_promote_from_default());
     tracing::info!(
         armed,
         switch = cmac_shader::emit::AMD_PROMOTE_SWITCH,
@@ -871,8 +871,8 @@ fn the_half_alu_meta_names_its_programs_or_its_refusal() {
     let default = cmac_shader::emit::parse_half_alu_with_default(None);
     assert_eq!(
         by_default(half_alu_text(&default, Ok(true)), true),
-        "on (4 programs: 59b1ba494f18c894, 659fe9cae59dbd88, 7115e46a79c78f98, b8ca32a6899b87fb), the AMD default: on by \
-         default on an AMD card since 2026-12-25 (the cut plan)"
+        "on (6 programs: 5964b734c70b91eb, 59b1ba494f18c894, 659fe9cae59dbd88, 7115e46a79c78f98, 71883e40620a567a, \
+         b8ca32a6899b87fb), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
     );
 }
 
