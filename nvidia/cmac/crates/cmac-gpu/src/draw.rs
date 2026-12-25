@@ -647,6 +647,9 @@ pub(crate) struct State {
     /// 2026-12-22. The fixed-function state a title recording before this one may have left on
     /// the host list both are in, until this one's first draw ([`State::settle_inherited`]).
     inherited: u8,
+    /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): the list's last indirect mesh execution,
+    /// for the next one's adjacency and pipeline run (`crate::cutdiag::indirect`).
+    cut_prev: crate::cutdiag::indirect::Prev,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4103,12 +4106,17 @@ struct Sent {
     writes: [(u64, u64); 2],
     /// The parameters the bind under way has set or found set.
     visited: u64,
+    /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): by bind point, what was sent since it was
+    /// last taken ([`Sent::changed`]): `crate::cutdiag::indirect`'s `CONSTANTS`, `VIEWS`, `TABLES`,
+    /// `SIGNATURE` bits. A bit or'd in where an argument is sent; nothing else reads it.
+    changed: [u8; 2],
 }
 
 impl Sent {
     /// A root signature was set at the bind point: none of its arguments is
     /// known.
     fn begin(&mut self, compute: bool) {
+        self.changed[usize::from(compute)] |= crate::cutdiag::indirect::SIGNATURE;
         self.had[usize::from(compute)].iter_mut().for_each(|h| h.kind = 0);
         self.stale[usize::from(compute)] = 0;
     }
@@ -4155,6 +4163,12 @@ impl Sent {
         }
     }
 
+    /// 2026-12-25, `CMAC_CUT_DIAG`: what was sent at the bind point since the last ask (bits of
+    /// `crate::cutdiag::indirect`), taken.
+    fn changed(&mut self, compute: bool) -> u8 {
+        std::mem::take(&mut self.changed[usize::from(compute)])
+    }
+
     fn forget(&mut self, compute: bool, param: u32) {
         if let Some(h) = self.had[usize::from(compute)].get_mut(param as usize) {
             h.kind = 0;
@@ -4188,6 +4202,7 @@ impl Sent {
         }
         (had.kind, had.value) = (kind as u8, value);
         add(if table { N::RootTables } else { N::RootViews }, 1);
+        self.changed[usize::from(compute)] |= if table { crate::cutdiag::indirect::TABLES } else { crate::cutdiag::indirect::VIEWS };
         let l = &list.list;
         // SAFETY: the caller's.
         unsafe {
@@ -4240,6 +4255,7 @@ impl Sent {
         }
         let changed = &values[range.clone()];
         add(N::RootConstants, 1);
+        self.changed[usize::from(compute)] |= crate::cutdiag::indirect::CONSTANTS;
         let (l, count, offset) = (&list.list, changed.len() as u32, range.start as u32);
         // SAFETY: the caller covers the parameter. Words outside the span are
         // already set on this list for this signature and bind point.
@@ -4804,6 +4820,7 @@ impl State {
             replay: _,
             recycled_clean,
             inherited,
+            cut_prev,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4902,6 +4919,7 @@ impl State {
         host_views.clear();
         *recycled_clean = false;
         *inherited = 0;
+        *cut_prev = Default::default();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -10903,6 +10921,22 @@ impl State {
         drop(dispatching);
         drop(timed);
         crate::cardzones::work(list, || crate::cardzones::Work::Indirect(kind == DISPATCH));
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for G-K6: the indirect mesh execution by
+        // phase, `crate::cutdiag::indirect`.)
+        if kind == MESH && crate::cutdiag::on() {
+            let call = crate::cutdiag::indirect::Call {
+                pipeline: self.pipeline,
+                arguments,
+                stride,
+                max,
+                counted: counter.is_some(),
+                args_place: args.placement(),
+                count_place: counter.as_ref().map(|(s, _)| s.placement()),
+                changed: self.sent.changed(false),
+                root_params: self.graphics.len(),
+            };
+            self.cut_prev = crate::cutdiag::indirect::note(self.cut_prev, call);
+        }
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {

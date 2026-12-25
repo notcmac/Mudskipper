@@ -4603,6 +4603,14 @@ event_kinds! {
     /// behind another call's builds with the decode alone in the way ×10; of those, the ones that
     /// would pass the join's other checks and its range check ×10; the window's frames.
     CutRtDecode = 961, "cut_rt_decode", ["decode_calls_x10", "adjacent_x10", "would_fit_x10", "frames"];
+    /// The cut plan's tooling (`cutdiag::indirect`, AMD cards with `CMAC_CUT_DIAG`), each window, one
+    /// per render phase with indirect mesh executions (`aux` the phase, 255 none named), G-K6 step 1:
+    /// executions ×10 a frame (high 32) and those whose records follow the execution before ×10
+    /// (low 32); of the pipeline before ×10, runs of one pipeline ×10, the longest run, record
+    /// count 0 ×10 (16 bits each); sent nothing at the graphics bind point since the execution
+    /// before ×10, root constants ×10, root views ×10, tables ×10 (16 bits each); arguments in the
+    /// PC's memory (`pcb`/`pcw`) ×10 (high 32) and the window's frames (low 32).
+    CutIndirect = 962, "cut_indirect", ["calls_adjacent_x10", "runs_x10", "sent_x10", "pc_args_frames"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

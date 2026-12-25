@@ -12,8 +12,12 @@
 //!   work of the phases around them (`cut diag reuse`, `cut_reuse` 960);
 //! - the build calls kept apart by their index or position decode, of them those right behind
 //!   another call's builds, and of those the ones that would pass the join's other checks and its
-//!   range check (G-K8; [`rt_decode`], `cut diag rt join`, `cut_rt_decode` 961).
+//!   range check (G-K8; [`rt_decode`], `cut diag rt join`, `cut_rt_decode` 961);
+//! - the title's indirect mesh executions by phase: record counts, count buffers, where their
+//!   arguments are, adjacency, pipeline runs and what was sent between them (G-K6 step 1,
+//!   [`indirect`], `cut diag indirect mesh`, `cut_indirect` 962).
 
+pub(crate) mod indirect;
 pub(crate) mod reuse;
 
 use std::sync::Mutex;
@@ -117,6 +121,7 @@ pub(crate) fn report() {
     let bb = mudskipper_blackbox::running();
     reuse::report(frames, bb);
     rt_decode_report(frames, bb);
+    indirect::report(frames, bb);
 }
 
 // ---- G-K8: decode-blocked adjacent build calls ----
