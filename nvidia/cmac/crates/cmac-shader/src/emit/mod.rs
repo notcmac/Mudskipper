@@ -244,6 +244,17 @@ pub use half_alu::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD host's table constant views read
+// only at fixed offsets promoted to root views under the root cap, by program
+// (`emit/lower/promote.rs`, its sibling lines). The switch's words for the host.
+pub use lower::promote::{
+    AMD_PROMOTE_SWITCH, AMD_ROOT_CAP, AmdPromoteNote, amd_promote_armed, amd_promote_parse, amd_promote_switch,
+    set_amd_promote_note,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin const-learn
 // 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
 // program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,

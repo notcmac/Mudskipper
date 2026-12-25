@@ -580,6 +580,46 @@ pub(super) mod gpu {
         }
     }
 
+    // 2026-12-25 (cut plan X6, `CMAC_AMD_PROMOTE_CBVS`, `lower::promote::amd_guarded`). A
+    // program the AMD switch takes: a view read only at a fixed offset is promoted exactly as
+    // `CMAC_PROMOTE_BINDINGS` promotes it (the same code, byte for byte, so the card test below
+    // covers its reads), under the root cap; a view read at a computed offset is left out and
+    // the translation is the one without the switch, byte for byte; and with the switch off
+    // nothing changes.
+    #[test]
+    fn the_amd_switch_promotes_only_views_read_at_fixed_offsets_and_as_promotion_does() {
+        use super::super::lower::promote::{AMD_ROOT_CAP, with_amd_promote};
+        use super::super::{PROMOTED_CBV_BASE, with_promotion};
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = || build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |_| {});
+            let unasked = build();
+            assert!(unasked.promoted.is_empty());
+            assert_eq!(with_amd_promote(false, build), unasked, "computed {computed}: off changes nothing");
+            let amd = with_amd_promote(true, build);
+            if computed {
+                assert_eq!(amd, unasked, "a view read at a computed offset is left as it was");
+                continue;
+            }
+            assert_eq!(amd.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+            let promoted = with_promotion(true, build);
+            assert_eq!(amd.dxil, promoted.dxil, "the same code as the promotion's own");
+            assert_eq!(amd.promoted, promoted.promoted);
+            let read = amd.constant_reads.iter().find(|r| (r.0, r.1) == (1, 8)).expect("the read is noted");
+            assert_eq!((read.2, read.3), (16, 0));
+            // Within the cap, counted as the host declares it.
+            let user = amd.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0).next_multiple_of(4);
+            let lists = u32::from(amd.root_srvs.contains(&super::super::shader::SLOT_TABLES));
+            let dwords = super::super::root_dwords_of(user, &amd.root_cbvs, &amd.root_srvs, &[]) + lists;
+            assert!(dwords <= AMD_ROOT_CAP, "{dwords} root DWORDs");
+        }
+    }
+
     // 2026-12-17. And on the card: the promoted read gives the dwords of the buffer bound at
     // its root view, at a fixed offset and at one a root constant gives.
     #[test]

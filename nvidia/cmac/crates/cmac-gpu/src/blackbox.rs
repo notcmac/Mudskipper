@@ -665,6 +665,105 @@ fn the_zero_sign_meta_names_its_programs() {
     assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
 }
 
+// ---- the translator's promoted constant views by program (AMD, 2026-12-25, cut plan X6) ----
+
+/// The host is made: on an AMD card the translator's promoted constant views by program
+/// (`CMAC_AMD_PROMOTE_CBVS`, `cmac_shader::emit`, the cut plan's X6) may be armed; each program
+/// it takes is logged and recorded ([`amd_promote`]). The meta `shader.amd_promote_cbvs` says
+/// whether it is armed and for which programs (an AMD card only; nothing on NVIDIA).
+pub(crate) fn amd_promote_start(is_amd: bool) {
+    cmac_shader::emit::set_amd_promote_note(amd_promote);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::amd_promote_armed();
+    let what = amd_promote_text(cmac_shader::emit::amd_promote_switch(), armed);
+    tracing::info!(
+        armed,
+        switch = cmac_shader::emit::AMD_PROMOTE_SWITCH,
+        cap = cmac_shader::emit::AMD_ROOT_CAP,
+        "translator: table constant views read only at fixed offsets promoted to root views under the root cap: {what}"
+    );
+    bb::set_meta("shader.amd_promote_cbvs", &what);
+}
+
+/// The meta's words: `off`, `on (N programs: ...)`, or `off (CMAC_PROMOTE_BINDINGS is on) ...`.
+fn amd_promote_text(list: &[u64], armed: bool) -> String {
+    if list.is_empty() {
+        return "off".to_owned();
+    }
+    let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+    let names = format!("{} programs: {}", list.len(), names.join(", "));
+    if armed { format!("on ({names})") } else { format!("off: CMAC_PROMOTE_BINDINGS is on ({names})") }
+}
+
+/// The meta's count of binds past a view, and the first such bind told.
+static AMD_PROMOTE_PAST: AtomicU64 = AtomicU64::new(0);
+
+/// One program the promotion took (`cmac_shader::emit::AmdPromoteNote`): a log line and an
+/// `amd_promote_cbvs` event (981, `AMD_PROMOTE_TOLD`).
+fn amd_promote(n: &cmac_shader::emit::AmdPromoteNote) {
+    let program = format!("{:016x}", n.program);
+    let message = if n.views.is_empty() {
+        format!("program {program}: left as it was ({}), {} root DWORDs, {} views read at computed offsets", n.left, n.fixed, n.computed)
+    } else {
+        let views: Vec<String> = n.views.iter().map(|v| format!("b{} = s{}+{} (fixed reads to byte {})", v.0, v.1, v.2, v.3)).collect();
+        format!(
+            "program {program}: {} views promoted ({}), root DWORDs {} -> {}, {} views read at computed offsets left out",
+            n.views.len(),
+            views.join(", "),
+            n.fixed,
+            n.dwords,
+            n.computed
+        )
+    };
+    tracing::info!(program, views = n.views.len(), dwords = n.dwords, "translator amd promote cbvs: {message}");
+    if bb::running() {
+        let text = if n.left.is_empty() { bb::StrId::NONE } else { bb::intern(n.left) };
+        let first = n.views.first().copied().unwrap_or_default();
+        let p = [
+            n.program,
+            ((n.views.len() as u64) << 32) | u64::from(n.dwords),
+            (u64::from(first.1) << 32) | u64::from(first.2),
+            (u64::from(first.3) << 32) | u64::from(n.computed),
+        ];
+        bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_TOLD, text, p);
+    }
+}
+
+/// A bind of a view promoted by program (`CMAC_AMD_PROMOTE_CBVS`) shorter than the stage's reads
+/// at fixed offsets (`draw::promoted`, bound with zeros after its bytes): counted, warned once,
+/// and an `amd_promote_cbvs` event (981, `AMD_PROMOTE_PAST`) for the first and each 1,024th.
+/// Nothing unless armed: with `CMAC_PROMOTE_BINDINGS` such binds are that switch's own.
+pub(crate) fn amd_promote_past(slot: u8, entry: u32, end: u32, size: u32) {
+    if !cmac_shader::emit::amd_promote_armed() {
+        return;
+    }
+    let n = AMD_PROMOTE_PAST.fetch_add(1, Relaxed) + 1;
+    if n == 1 {
+        tracing::warn!(
+            slot,
+            entry,
+            end,
+            size,
+            "promoted constant views (CMAC_AMD_PROMOTE_CBVS): a view is shorter than its program's fixed reads;              they read zeros past it where the switch off reads the bytes behind it: pictures may differ"
+        );
+    }
+    if (n == 1 || n.is_multiple_of(1024)) && bb::running() {
+        let p = [0, n, (u64::from(slot) << 32) | u64::from(entry), (u64::from(end) << 32) | u64::from(size)];
+        bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_PAST, bb::StrId::NONE, p);
+        bb::set_meta("shader.amd_promote_cbvs.past_view", &n.to_string());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_amd_promote_meta_names_its_programs() {
+    assert_eq!(amd_promote_text(&[], false), "off");
+    assert_eq!(amd_promote_text(&[0x8bbc_bda6_008e_aa37], true), "on (1 programs: 8bbcbda6008eaa37)");
+    assert!(amd_promote_text(&[7], false).starts_with("off: CMAC_PROMOTE_BINDINGS is on"));
+}
+
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
 
 /// The host is made: on an AMD card with native 16-bit operations the translator's native half

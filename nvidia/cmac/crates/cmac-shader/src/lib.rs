@@ -339,6 +339,15 @@ pub fn later_key_for(on: bool, value: impl Fn(&str) -> Option<Vec<u8>>) -> Optio
 
 /// Every line of code of `source`, the added ones too, whatever is switched on.
 fn full_code_of(source: &str) -> String {
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin keys
+    // 2026-12-25 (cut plan X6, `CMAC_AMD_PROMOTE_CBVS`). Without the sibling lines of a later
+    // source: what only an AMD host runs there is keyed in the rules digest of each program it
+    // takes (`emit::lower::promote::amd_feed`), so the later key of every card stays as it was.
+    // No later source had a sibling line before, so no later key moves for this line.
+    let source = &stock_of(source);
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let mut code = String::with_capacity(source.len());
     for line in source.lines() {
         let line = line.trim_end();
