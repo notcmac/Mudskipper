@@ -171,6 +171,8 @@ pub(crate) fn copy(
     // SAFETY: an open list; both buffers live (the list holds the source; the pending copy its
     // own), the range inside the source (the caller's) and the readback buffer (`class`).
     unsafe { list.list.CopyBufferRegion(&buffer, 0, source, offset, len) };
+    // (The source's next writer waits for the copy's read.)
+    crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
     let pending = Arc::new(Pending { buffer, size, len, done: Mutex::new(Some(Box::new(done))) });
     list.defer_host(move || crate::host::retire(Landed(pending.clone())));
     true

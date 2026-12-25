@@ -4628,6 +4628,16 @@ event_kinds! {
     /// before (high 32) and the distinct inputs (low 32); the last inputs' checksum (root
     /// arguments, the title memory at root views and tables, the group counts).
     CutBake = 965, "cut_bake", ["program", "dispatches_frames", "same_distinct", "inputs_sum"];
+    /// The cut plan's tooling (`cutdiag::groups`, AMD cards with `CMAC_CUT_DIAG`), each window, one per
+    /// program whose indirect dispatch records were read back from the card (phase 11's, and
+    /// HeatHaze 731a anywhere; `aux` its phase), T8 / P11-N1: the program; frames read back (high
+    /// 32) and groups a frame (low 32); the largest frame's groups (high 32) and the largest x of a
+    /// record (low 32); frames over twice the mean (high 32) and records a frame (low 32).
+    CutGroups = 966, "cut_groups", ["program", "frames_groups", "largest_x", "over_records"];
+    /// The cut plan's tooling (`cutdiag::groups`, with `CMAC_CARD_TIMES` and `CMAC_CUT_DIAG`, AMD): a card
+    /// stretch of 2 ms or more whose mark names a program, T8 / P11-N1: the program, the stretch in
+    /// µs, the program's groups in the latest frame read back, the frame the stretch landed in.
+    CutStretch = 967, "cut_stretch", ["program", "us", "groups", "frame"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

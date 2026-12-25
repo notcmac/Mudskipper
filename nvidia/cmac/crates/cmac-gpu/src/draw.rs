@@ -10963,6 +10963,20 @@ impl State {
             };
             self.cut_prev = crate::cutdiag::indirect::note(self.cut_prev, call);
         }
+        // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for T8 / P11-N1: the group counts of phase
+        // 11's indirect dispatches and HeatHaze's, read back from the card after the execution.)
+        if kind == DISPATCH && crate::cutdiag::on() {
+            let program = p.stages.first().and_then(|s| u64::from_str_radix(&s.shader.hash, 16).ok()).unwrap_or(0);
+            if crate::cutdiag::groups::wanted(program, crate::cutdiag::phase()) {
+                crate::cutdiag::groups::executed(
+                    list,
+                    program,
+                    (&args.buffer, offset),
+                    (stride, max),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                );
+            }
+        }
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {

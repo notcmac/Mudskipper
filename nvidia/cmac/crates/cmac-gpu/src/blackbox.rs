@@ -306,6 +306,16 @@ pub(crate) fn note_cut_bake(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::cutdiag::groups`'s window, one program read back (T8; `cut_groups`, 966; `aux` its phase).
+pub(crate) fn note_cut_groups(phase: u16, p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutGroups, phase, bb::StrId::NONE, p);
+}
+
+/// `crate::cutdiag::groups`: a long card stretch with its program's groups (T8; `cut_stretch`, 967).
+pub(crate) fn note_cut_stretch(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::CutStretch, 0, bb::StrId::NONE, p);
+}
+
 /// A texture the post effects or water phases read or draw to, once (`rt_state_texture`,
 /// 895): `text` its line, `aux` `crate::rtstate::AUX_*` bits, the host format, the host
 /// resource flags, the title's read layout << 32 | the host's, the title's read access << 32

@@ -21,9 +21,13 @@
 //!   `cut_twin` 963), and once a run the card's `PSSpecifiedStencilRefSupported` (`cut diag caps`,
 //!   `cut_caps` 964). The checksums read bytes back ([`readback`]);
 //! - the ACES LUT bake's inputs at each dispatch, and whether they are the inputs of the dispatch
-//!   before (PO-K3; [`bake`], `cut diag bake`, `cut_bake` 965).
+//!   before (PO-K3; [`bake`], `cut diag bake`, `cut_bake` 965);
+//! - the group counts the card wrote into phase 11's indirect dispatch records and HeatHaze's, read
+//!   back, and long card stretches with their program's recent groups (T8, P11-N1; [`groups`],
+//!   `cut diag groups` and `cut diag stretch`, `cut_groups` 966 and `cut_stretch` 967).
 
 pub(crate) mod bake;
+pub(crate) mod groups;
 pub(crate) mod indirect;
 pub(crate) mod readback;
 pub(crate) mod reuse;
@@ -133,6 +137,7 @@ pub(crate) fn report() {
     indirect::report(frames, bb);
     twins::report(frames, bb);
     bake::report(frames, bb);
+    groups::report(bb);
     let refused = readback::refused();
     if refused > 0 {
         logged(format!("cut diag read-backs: {refused} not recorded (too many out at once, or no buffer)"));

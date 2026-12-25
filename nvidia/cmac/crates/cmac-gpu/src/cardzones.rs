@@ -1500,8 +1500,16 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut guard = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let entry = guard.get_or_insert_with(Default::default);
     let bb_on = mudskipper_blackbox::running();
+    // (2026-12-25, `CMAC_CUT_DIAG`, T8: long stretches said with their program's groups.)
+    let cut_hz = crate::cutdiag::on()
+        .then(|| crate::host::host_if_initialized().and_then(|h| h.queue_clock(queue)).map(|(_, hz)| hz))
+        .flatten()
+        .filter(|&hz| hz != 0);
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
+        if let Some(hz) = cut_hz {
+            crate::cutdiag::groups::stretch(queue, mark.scope, mark.name.as_ref(), ticks as f64 * 1e3 / hz as f64);
+        }
         let s = match entry.marks.get_mut(mark.name.as_ref()) {
             Some(s) => s,
             None => entry.marks.entry(mark.name.as_ref().to_owned()).or_default(),
