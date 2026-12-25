@@ -988,6 +988,75 @@ fn the_guard_selects_meta_names_its_programs_and_forms() {
     );
 }
 
+// ---- the translator's one-exit loops (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's one-exit loops by program
+/// (`CMAC_AMD_ONE_EXIT`, `cmac_shader::emit`, the cut plan's P11-K9) may be armed; each program it
+/// names is logged and recorded as it is translated ([`one_exit`]). The meta `shader.one_exit`
+/// says whether it is armed and for which programs (on an AMD card only).
+pub(crate) fn one_exit_start(is_amd: bool) {
+    cmac_shader::emit::set_one_exit_note(one_exit);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::one_exit_armed();
+    let what = one_exit_switch_text(cmac_shader::emit::one_exit_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::ONE_EXIT_SWITCH, "translator: one-exit loops by program: {what}");
+    bb::set_meta("shader.one_exit", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>=<form>, ...)`.
+fn one_exit_switch_text(s: &cmac_shader::emit::OneExitSwitch) -> String {
+    use cmac_shader::emit::OneExitSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> =
+                list.iter().map(|(h, f)| format!("{h:016x}={}", cmac_shader::emit::one_exit_form_text(*f))).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::OneExitNote`): a log line,
+/// event 986 `one_exit` with a note, and the meta `shader.one_exit.counts` updated.
+fn one_exit(n: &cmac_shader::emit::OneExitNote) {
+    use cmac_shader::emit::OneExitOutcome as O;
+    let program = format!("{:016x}", n.program);
+    let form = cmac_shader::emit::one_exit_form_text(n.form);
+    let (taken, wide) = match n.outcome {
+        O::Taken { wide } => (true, wide),
+        O::Kept { wide } => (false, wide),
+    };
+    let message = if taken {
+        format!("program {program}: form {form}; one exit, {wide} mask branches taken by the whole wave")
+    } else {
+        format!("program {program}: form {form}; kept as before ({wide} mask branches found; the form refused or had none)")
+    };
+    tracing::info!(program, form, taken, wide, "translator one exit: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(n.form), u64::from(taken), u64::from(wide)];
+        bb::event_note(bb::EventKind::OneExit, bb::StrId::NONE, p, &message);
+        let c = n.counts;
+        bb::set_meta(
+            "shader.one_exit.counts",
+            &format!("taken {}, kept {}, branches wave-wide {}", c.taken, c.kept, c.wide),
+        );
+    }
+}
+
+/// 2026-12-25. The one-exit meta names its programs and forms the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_one_exit_meta_names_its_programs_and_forms() {
+    use cmac_shader::emit::OneExitSwitch as S;
+    assert_eq!(one_exit_switch_text(&S::Off), "off");
+    assert_eq!(
+        one_exit_switch_text(&cmac_shader::emit::parse_one_exit(Some("d9978c76c746d809,982f3cccd5c04294=all"))),
+        "on (2 programs: 982f3cccd5c04294=all, d9978c76c746d809=loop)"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,

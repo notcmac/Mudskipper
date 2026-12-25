@@ -4710,6 +4710,12 @@ event_kinds! {
     /// selects made phis at their joins (low 32); the instructions moved into the regions. The
     /// note says it in words.
     GuardSelects = 982, "guard_selects", ["program", "form", "regions_selects", "sunk"];
+    /// Cut plan P11-K9 (the CMAC engine's `one_exit`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_ONE_EXIT`), once per program the switch names as it is translated (again only
+    /// when a later lowering changes the outcome): the program's hash; its form (1 loop, 2 all);
+    /// 1 when translated in the one-exit form, 0 when kept as before; the mask branches made
+    /// wave-wide (or that would have been). The note says it in words.
+    OneExit = 986, "one_exit", ["program", "form", "taken", "wide"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

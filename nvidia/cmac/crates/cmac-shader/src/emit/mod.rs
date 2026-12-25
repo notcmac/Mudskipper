@@ -228,6 +228,19 @@ pub use bitcode::opt::guard_sel::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`): an AMD host's divergent loops with
+// one exit, their mask branches taken by the whole wave, by program (`emit/new_work/one_exit.rs`).
+#[path = "new_work/one_exit.rs"]
+pub(crate) mod one_exit;
+pub use one_exit::{
+    OneExitCounts, OneExitNote, Outcome as OneExitOutcome, SWITCH as ONE_EXIT_SWITCH, Switch as OneExitSwitch,
+    armed as one_exit_armed, counts as one_exit_counts, form_text as one_exit_form_text, parse as parse_one_exit,
+    programs as one_exit_programs, set_note as set_one_exit_note, switch as one_exit_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin zero-sign
 // 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
 // sign reaches no output, or whose operands cannot be -0, dropped by program
@@ -1854,6 +1867,33 @@ fn emit_forms(
             return local.map(|(shader, _)| shader);
         }
     }
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // (2026-12-25, P11-K9: a program `CMAC_AMD_ONE_EXIT` names on an AMD host, its loops' mask
+    // branches taken by the whole wave, `one_exit`; as before where that form is refused.)
+    if let Some(form) = one_exit::takes(by_hash::hash(c)) {
+        let wide = one_exit::wide_blocks(st, form);
+        let n = u32::try_from(wide.len()).unwrap_or(u32::MAX);
+        let taken = if wide.is_empty() || (native.wave64 && host_uses_wave32()) {
+            None
+        } else {
+            match widen_with(c, native, p, false, wide, Some((st, io, res))) {
+                Ok((shader, wave)) if !(native.wave64 && wave == Some(32)) => Some(shader),
+                _ => None,
+            }
+        };
+        let outcome = if taken.is_some() {
+            one_exit::Outcome::Taken { wide: n }
+        } else {
+            one_exit::Outcome::Kept { wide: n }
+        };
+        one_exit::survey(by_hash::hash(c), form, outcome);
+        if let Some(shader) = taken {
+            return Ok(shader);
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     let original = emit_program(c, native, p, st, io, res);
     // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4694 (5f05d69b, cjt42554-crypto): guest MODE.IEEE writes honoured in v_med3_f32 (2026-12-11, round 5 upstream sync).
     if native.stage == HwStage::Cs

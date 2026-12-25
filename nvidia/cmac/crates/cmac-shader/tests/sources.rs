@@ -101,6 +101,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/search_cost.rs",
     // (2026-12-25: guarded-write selects by program, `CMAC_AMD_GUARD_SELECTS`, the tuning's part.)
     "emit/new_work/guard_sel.rs",
+    // (2026-12-25: divergent loops with one exit by program, `CMAC_AMD_ONE_EXIT`, the tuning's part.)
+    "emit/new_work/one_exit.rs",
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
     "emit/new_work/vote_fold.rs",
     // (2026-12-25: one site per mesh output, `CMAC_AMD_MESH_ONE_SITE`, an AMD host's own switch.)
