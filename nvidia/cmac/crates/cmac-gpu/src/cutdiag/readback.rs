@@ -49,7 +49,7 @@ fn take(size: u64) -> Option<ID3D12Resource> {
             return Some(spare.swap_remove(i).1);
         }
     }
-    let host = crate::host::host()?;
+    let host = crate::host::host_if_initialized()?;
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: size,

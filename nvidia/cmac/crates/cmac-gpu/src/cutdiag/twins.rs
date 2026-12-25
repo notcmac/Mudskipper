@@ -159,7 +159,7 @@ pub(crate) fn copied(
     noted(
         depth.texture.as_raw() as usize,
         (d.Width, d.Height, d.Format.0 as u32),
-        (twin.through.is_some(), twin.plane_if_made().is_some()),
+        (twin.through.is_some(), twin.has_plane()),
         colour,
         idle,
         sum,
@@ -236,7 +236,7 @@ fn caps_once() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
         use windows::Win32::Graphics::Direct3D12::{D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS};
-        let Some(host) = crate::host::host() else { return };
+        let Some(host) = crate::host::host_if_initialized() else { return };
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
         // SAFETY: a plain query into a structure of the size given.
         let asked = unsafe {
@@ -246,7 +246,7 @@ fn caps_once() {
                 size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS>() as u32,
             )
         };
-        let line = match asked {
+        let line = match &asked {
             Ok(()) => format!(
                 "cut diag caps (L-K6, CMAC_CUT_DIAG): PSSpecifiedStencilRefSupported {}",
                 options.PSSpecifiedStencilRefSupported.as_bool()
