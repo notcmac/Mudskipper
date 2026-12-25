@@ -126,6 +126,14 @@ pub(in crate::emit) mod gather_hoist;
 pub(in crate::emit) mod half_value;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// (2026-12-25: the cut plan's X15, `CMAC_AMD_DEAD_LDS`, an AMD host by program, under the
+// tuning's part (no part bit is left); a child here for `Module`'s own fields, as `guard_sel` is.)
+#[path = "../new_work/dead_lds.rs"]
+pub(in crate::emit) mod dead_lds;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;

@@ -89,16 +89,18 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
         // (lower.rs: 4 before, and P11-K6's field, `alike`, construction, `smem` hook and survey)
         ("emit/lower.rs", 9),
         // (mod.rs: 3, then the cut plan P11-K9 `CMAC_AMD_ONE_EXIT`: its module and exports, and its
-        // hook in `emit_forms`; P11-K6's module line; their feeds lie in `rules_for`'s region, 2026-12-25)
-        ("emit/mod.rs", 6),
+        // hook in `emit_forms`; P11-K6's module line; X15's exports, `CMAC_AMD_DEAD_LDS`; their feeds
+        // lie in `rules_for`'s region, 2026-12-25)
+        ("emit/mod.rs", 7),
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
         // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25; PO-K1 step 3
         // adds 3, 2026-12-25: hoist's view-read form in the loop, its helpers, its test)
         // (P11-K1, `CMAC_AMD_GATHER_HOIST`: its branch-handle hook, 2026-12-25; its module line and
         // loop hook lie in the X7 module region and the hoist budget's.)
-        ("emit/bitcode/opt.rs", 11),
-        ("emit/shader.rs", 2),
+        // (X15, `CMAC_AMD_DEAD_LDS`: its module line in opt.rs and its hook in shader.rs, 2026-12-25)
+        ("emit/bitcode/opt.rs", 12),
+        ("emit/shader.rs", 3),
     ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();

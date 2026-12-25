@@ -1189,6 +1189,14 @@ impl Shader {
         // cmac-key:new-work-end
         // cmac-key:sibling-end
         // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, the cut plan's X15: `CMAC_AMD_DEAD_LDS`'s group memory that nothing reads
+        // dropped, after the clean-up; nothing in a program it does not name,
+        // `bitcode::opt::dead_lds`.)
+        let _ = self.dead_lds();
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
         // cmac-key:new-work-begin lds-trim
         // (2026-12-23, the learning plan's C2: `CMAC_LDS_AUTO_TRIM`. The group memory the
         // finished code can reach, laid out again where more groups then fit a unit; nothing

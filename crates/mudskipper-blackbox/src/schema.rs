@@ -4737,6 +4737,13 @@ event_kinds! {
     /// they were (low 32); 1 if the `alike` proof ran for the program (0: one host wave is not one
     /// console wave there, every load left). The note says it in words.
     AmdScalarReads = 987, "amd_scalar_reads", ["program", "sites", "first_lane_left", "proved"];
+    /// Cut plan X15 (the CMAC engine's `dead_lds`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_DEAD_LDS`), once per program the switch names as it is translated (again only when
+    /// a later lowering changes the outcome): the program's hash; why its group memory was kept
+    /// (0 dropped, 1 not compute, 2 no group memory, 3 read, 4 atomic, 5 a pointer use not known,
+    /// 6 nothing stored); the dwords it declared before (high 32) and the stores dropped (low 32);
+    /// the programs dropped so far (high 32) and taken so far (low 32). The note says it in words.
+    DeadLds = 989, "dead_lds", ["program", "kept", "dwords_stores", "stripped_taken"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

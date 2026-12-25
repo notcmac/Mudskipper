@@ -605,6 +605,14 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             println!("scalar reads {h:016x}: {} sites, {} first lane, {} left, proof {}", c.sites, c.first_lane, c.left, if c.proved { "ran" } else { "none" });
         }
     }
+    // 2026-12-25 (the cut plan's X15): the programs `CMAC_AMD_DEAD_LDS` named, while armed.
+    if emit::dead_lds_armed() {
+        let t = emit::dead_lds_totals();
+        println!(
+            "dead lds     {} programs, {} with their group memory dropped ({} dwords, {} stores) (CMAC_AMD_DEAD_LDS)",
+            t.programs, t.stripped, t.dwords, t.stores
+        );
+    }
     match emit::half_alu_state() {
         Ok(true) => {
             let c = emit::half_alu_counts();
