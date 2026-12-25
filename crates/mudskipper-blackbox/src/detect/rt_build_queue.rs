@@ -49,7 +49,7 @@ pub fn rt_build_queue(view: &View<'_>) -> Vec<Verdict> {
          {sent:.1} side lists sent to the second host queue ({inline:.1} run inline at their submission); {kept:.1} \
          kept inline: another phase {phase:.1}, rehydrate {rehydrate:.1}, a compute list {compute:.1}, a path not \
          covered {path:.1}, no scratch of the title's {scratch:.1}, memory the counter cannot see {unseen:.1}, no host \
-         list {no_list:.1}. The graphics queue waited {waits:.1} times a frame for the builds (before a list reading \
+         list or a carrier's {no_list:.1}. The graphics queue waited {waits:.1} times a frame for the builds (before a list reading \
          or writing structures {w_structures:.1}, of another phase {w_phase:.1}, a side list kept {w_kept:.1}), \
          after {beside:.1} lists ran beside them.",
         windows.len()

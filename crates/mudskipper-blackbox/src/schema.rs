@@ -4664,7 +4664,8 @@ event_kinds! {
     /// saturating). `calls_x10` build calls recorded on a side list, kept inline, side lists sent to
     /// the second queue, run inline at their submission; `kept_x10` kept for another phase, a
     /// rehydrate, a compute list, a path not covered; `kept_more_x10` kept for no scratch of the
-    /// title's, memory the reuse counter cannot see, no host list, then the graphics lists run beside
+    /// title's, memory the reuse counter cannot see, no host list or one a carrier shares (one field), then
+    /// the graphics lists run beside
     /// the builds before the wait; `waits_x10` the graphics queue's waits for the builds placed
     /// before a list reading or writing structures, one of another phase, a side list kept, and
     /// their sum. `aux` the window's frames ([`AUX_FRAMES`]).

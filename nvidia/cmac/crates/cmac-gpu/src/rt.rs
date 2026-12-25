@@ -4994,10 +4994,9 @@ fn side_build(
         phase: crate::cutdiag::phase(),
         rehydrate,
         compute_list,
-        other_path: crate::list::thin_on()
-            || !crate::host::late()
-            || crate::queues::one_queue()
-            || compact_prebuilt_on(),
+        // (Title lists written down, `CMAC_DEFER_LISTS`, are covered: `side_record` cuts the
+        // list of ours at the translation's point.)
+        other_path: crate::rtq::other_path(!crate::host::late(), crate::queues::one_queue(), compact_prebuilt_on()),
         scratch,
         memory: &memory,
     };
@@ -5025,10 +5024,10 @@ fn side_build(
             crate::rtq::recorded(None);
             Ok(())
         }
-        Err(f) => {
+        Err((f, why)) => {
             // (Not called: the jobs are still held here.)
             drop(f);
-            crate::rtq::recorded(Some(crate::rtq::Keep::NoList));
+            crate::rtq::recorded(Some(why));
             Err(held.take().unwrap_or_default())
         }
     }

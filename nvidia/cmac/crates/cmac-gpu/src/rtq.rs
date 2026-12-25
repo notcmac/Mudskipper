@@ -15,6 +15,13 @@
 //! so that they are made where they were; the side list holds those copies until it has run. Any
 //! doubt keeps a call inline on its graphics list, counted by its reason ([`Keep`]).
 //!
+//! With title lists written down (`CMAC_DEFER_LISTS`, on by default on AMD cards) the cut is made
+//! in the list of ours the title's list is translated into, once the translation has caught up to
+//! the call: what the title recorded before is in the part so far, what it records after is
+//! translated into the fresh host list. The recording is then alone (no carrier,
+//! `CMAC_CARRIERS`, puts another in its host list), and a list cut into parts ends a carrier; a
+//! host list that already carries an earlier recording keeps the call inline ([`Keep::Carried`]).
+//!
 //! **Submission** (`crate::host::Host`'s `execute_late_group`, [`plan`]). A graphics submission
 //! with side lists among its lists is sent in steps: the lists before a side list as one graphics
 //! submission, then the side list as a compute queue submission, then the rest. The fences:
@@ -105,9 +112,9 @@ pub(crate) enum Keep {
     Rehydrate,
     /// On a title list of a compute queue.
     ComputeList,
-    /// Title lists written down (`CMAC_DEFER_LISTS`) or submissions waited for
-    /// (`CMAC_GPU_TIMING`), or one host queue (`CMAC_ONE_QUEUE`), or
-    /// prebuilt compaction (`CMAC_RT_COMPACT_PREBUILT`): paths this does not cover.
+    /// Submissions waited for (`CMAC_GPU_TIMING`), one host queue (`CMAC_ONE_QUEUE`), or prebuilt
+    /// compaction (`CMAC_RT_COMPACT_PREBUILT`): paths this does not cover ([`other_path`]).
+    /// Title lists written down (`CMAC_DEFER_LISTS`) are covered.
     Path,
     /// A build without the title's scratch in memory the card owns.
     Scratch,
@@ -116,11 +123,22 @@ pub(crate) enum Keep {
     Unseen,
     /// No host list to cut the title's list with.
     NoList,
+    /// The title's list is translated into a host list another title recording is in, a carrier
+    /// (`CMAC_CARRIERS`): a cut there would part that recording's work too ([`cut_fits`]).
+    Carried,
 }
 
 impl Keep {
-    pub(crate) const ALL: [Keep; 7] =
-        [Keep::Phase, Keep::Rehydrate, Keep::ComputeList, Keep::Path, Keep::Scratch, Keep::Unseen, Keep::NoList];
+    pub(crate) const ALL: [Keep; 8] = [
+        Keep::Phase,
+        Keep::Rehydrate,
+        Keep::ComputeList,
+        Keep::Path,
+        Keep::Scratch,
+        Keep::Unseen,
+        Keep::NoList,
+        Keep::Carried,
+    ];
 
     fn index(self) -> usize {
         Keep::ALL.iter().position(|&k| k == self).unwrap_or(0)
@@ -180,6 +198,40 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<(), Keep> {
     }
     if c.memory.iter().any(|m| m.unseen()) {
         return Err(Keep::Unseen);
+    }
+    Ok(())
+}
+
+/// Whether a path the move does not cover is on ([`Keep::Path`]): submissions waited for
+/// (`late_off`, `CMAC_GPU_TIMING`), one host queue, or prebuilt compaction. Title lists written
+/// down (`CMAC_DEFER_LISTS`, on by default on AMD cards) are not among them: the cut is made in
+/// their list of ours (`crate::list::side_record`).
+pub(crate) fn other_path(late_off: bool, one_queue: bool, compact_prebuilt: bool) -> bool {
+    late_off || one_queue || compact_prebuilt
+}
+
+/// The list of ours a call's builds would be cut out of, as [`cut_fits`] looks at it: with
+/// title lists written down, the back list the translation has caught up in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cut {
+    /// It is one of our lists (by its function table).
+    pub(crate) ours: bool,
+    /// It has a host list to cut.
+    pub(crate) host: bool,
+    /// Its host list carries an earlier title recording (`CMAC_CARRIERS`).
+    pub(crate) carried: bool,
+}
+
+/// Whether a list may be cut at a build call. A carrier's host list is refused: the part so far
+/// would hold the earlier recording's work too, and the carrier relies on its host list staying
+/// one. A recording with a call outside the written-down stream is kept alone (`list::thin`'s
+/// `for_external`), so this is the case a carrier met before the call can still give.
+pub(crate) fn cut_fits(c: Cut) -> Result<(), Keep> {
+    if !c.ours || !c.host {
+        return Err(Keep::NoList);
+    }
+    if c.carried {
+        return Err(Keep::Carried);
     }
     Ok(())
 }
@@ -396,7 +448,8 @@ fn said(w: &Window, frames: f64) -> String {
     format!(
         "rt build queue per frame (CMAC_AMD_RT_BUILD_QUEUE) over {frames:.0} frames: {:.2} build calls recorded on \
          a side list, {:.2} kept inline (another phase {:.2}, rehydrate {:.2}, a compute list {:.2}, a path not \
-         covered {:.2}, no scratch of the title's {:.2}, memory the counter cannot see {:.2}, no host list {:.2}); \
+         covered {:.2}, no scratch of the title's {:.2}, memory the counter cannot see {:.2}, no host list {:.2}, \
+         a carrier's host list {:.2}); \
          {:.2} side lists sent to the second queue, {:.2} run inline at their submission; {:.2} graphics waits for \
          the builds (structures read or written {:.2}, another phase {:.2}, a side list kept {:.2}); {:.2} lists \
          ran beside the builds before the wait",
@@ -409,6 +462,7 @@ fn said(w: &Window, frames: f64) -> String {
         i(Keep::Scratch),
         i(Keep::Unseen),
         i(Keep::NoList),
+        i(Keep::Carried),
         w.sent,
         w.inline,
         w.waits.iter().sum::<f64>(),
@@ -422,8 +476,8 @@ fn said(w: &Window, frames: f64) -> String {
 /// The black box's `rt_build_queue` (979), each ×10 a frame, four to a word (saturating):
 /// recorded on a side list, kept inline, sent to the second queue, run inline at submission;
 /// kept for another phase, rehydrate, a compute list, a path not covered; kept for no scratch,
-/// unseen memory, no host list, and the lists run beside; the waits for structures, another
-/// phase, a side list kept, and their sum.
+/// unseen memory, no host list or a carrier's (one field for both), and the lists run beside;
+/// the waits for structures, another phase, a side list kept, and their sum.
 fn payload(w: &Window) -> [u64; 4] {
     use mudskipper_blackbox::payload::pack_u16x4;
     let x = |v: f64| (v * 10.0).round().max(0.0) as u64;
@@ -432,7 +486,7 @@ fn payload(w: &Window) -> [u64; 4] {
     [
         pack_u16x4(x(w.moved), x(w.kept.iter().sum()), x(w.sent), x(w.inline)),
         pack_u16x4(k(Keep::Phase), k(Keep::Rehydrate), k(Keep::ComputeList), k(Keep::Path)),
-        pack_u16x4(k(Keep::Scratch), k(Keep::Unseen), k(Keep::NoList), x(w.beside)),
+        pack_u16x4(k(Keep::Scratch), k(Keep::Unseen), k(Keep::NoList) + k(Keep::Carried), x(w.beside)),
         pack_u16x4(b(Behind::Structures), b(Behind::Phase), b(Behind::Kept), x(w.waits.iter().sum())),
     ]
 }
@@ -498,6 +552,45 @@ mod tests {
             let m = [Memory::default(), unseen];
             assert_eq!(decide(&call(&m)), Err(Keep::Unseen), "{unseen:?}");
         }
+    }
+
+    #[test]
+    fn title_lists_written_down_are_no_path_the_move_leaves() {
+        // `CMAC_DEFER_LISTS` alone (the AMD default) keeps nothing inline.
+        assert!(!other_path(false, false, false));
+        assert!(other_path(true, false, false), "submissions waited for");
+        assert!(other_path(false, true, false), "one host queue");
+        assert!(other_path(false, false, true), "prebuilt compaction");
+        let m = [Memory::default()];
+        let path = other_path(false, false, false);
+        assert_eq!(decide(&Call { other_path: path, ..call(&m) }), Ok(()));
+    }
+
+    #[test]
+    fn a_back_list_of_its_own_is_cut_and_a_carrier_is_not() {
+        let back = Cut { ours: true, host: true, carried: false };
+        assert_eq!(cut_fits(back), Ok(()));
+        // A host list another recording is in: the cut would part that one's work too.
+        assert_eq!(cut_fits(Cut { carried: true, ..back }), Err(Keep::Carried));
+        // Not ours (the translation gave none) or no host list: nothing to cut.
+        assert_eq!(cut_fits(Cut { ours: false, ..back }), Err(Keep::NoList));
+        assert_eq!(cut_fits(Cut { host: false, ..back }), Err(Keep::NoList));
+        assert_eq!(cut_fits(Cut { host: false, carried: true, ..back }), Err(Keep::NoList));
+        assert_eq!(cut_fits(Cut::default()), Err(Keep::NoList));
+    }
+
+    #[test]
+    fn a_carrier_refusal_is_counted_in_the_line_and_with_no_list_in_the_black_box() {
+        let mut w = Window::default();
+        w.kept[Keep::NoList.index()] = 0.3;
+        w.kept[Keep::Carried.index()] = 0.4;
+        let line = said(&w, 10.0);
+        assert!(line.contains("no host list 0.30, a carrier's host list 0.40);"), "{line}");
+        assert!(line.contains("0.70 kept inline"), "{line}");
+        use mudskipper_blackbox::payload::unpack_u16x4;
+        let p = payload(&w);
+        assert_eq!(unpack_u16x4(p[0])[1], 7);
+        assert_eq!(unpack_u16x4(p[2])[2], 7);
     }
 
     #[test]

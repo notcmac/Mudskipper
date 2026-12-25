@@ -320,32 +320,55 @@ pub(crate) fn with_recording<R>(
 /// recorded so far (for what stays there: the refreshes of the builds' inputs) and the side list
 /// to record the builds on; then the host list so far is closed and kept as a part, the side
 /// list is the next part, and the title records on into a fresh host list with what it set so
-/// far replayed there. `Err(f)` back, nothing done, for a list that is not one of ours with a
-/// host list, a written-down one (`CMAC_DEFER_LISTS`), or with no host lists to cut it with.
-pub(crate) fn side_record<R, F>(this: This, f: F) -> Result<R, F>
+/// far replayed there. `Err((f, why))` back, nothing done, for a list that is not one of ours
+/// with a host list, or with no host lists to cut it with ([`crate::rtq::Keep::NoList`]), or
+/// for a host list another title recording is in ([`crate::rtq::Keep::Carried`]).
+///
+/// A title list written down (`CMAC_DEFER_LISTS`) is cut in its list of ours, the back list,
+/// at the translation's point: `thin::for_external` has the chunks handed over so far
+/// translated into it (so the part so far holds all the title recorded before the call) and
+/// marks the recording alone, so no carrier (`CMAC_CARRIERS`) places another recording in its
+/// host list. The cut also ends the list as a carrier: with parts it is not whole
+/// (`list::carrier`'s `whole`), so nothing goes on in it, and what the title records after
+/// the call is translated into the fresh host list, as after a cut at a wait. A host list
+/// that already carries an earlier recording is refused: its parts would hold that
+/// recording's work too.
+pub(crate) fn side_record<R, F>(this: This, f: F) -> Result<R, (F, crate::rtq::Keep)>
 where
     F: FnOnce(&crate::host::HostList, &crate::host::HostList) -> R,
 {
-    if this.is_null() || thin::on() {
-        return Err(f);
+    use crate::rtq::Keep;
+    if this.is_null() {
+        return Err((f, Keep::NoList));
+    }
+    // A title list written down: its list of ours, translated up to here.
+    let this = thin::for_external(this);
+    if this.is_null() {
+        return Err((f, Keep::NoList));
     }
     // SAFETY: the title passes a command list, ours or not: an object whose first field is
     // its function table.
     let table = unsafe { this.cast::<*const ()>().read() };
-    if table != LIST_FUNCTIONS.0.as_ptr().cast() && table != NEWER_LIST_FUNCTIONS.0.as_ptr().cast() {
-        return Err(f);
+    let ours = table == LIST_FUNCTIONS.0.as_ptr().cast() || table == NEWER_LIST_FUNCTIONS.0.as_ptr().cast();
+    if !ours {
+        return Err((f, Keep::NoList));
     }
-    // SAFETY: one of our lists, by its table; recorded by one thread at a time, and not
-    // submitted while it records.
+    // SAFETY: one of our lists, by its table; recorded by one thread at a time (the title's,
+    // with the translation caught up to it), and not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
-    if list.host.is_none() {
-        return Err(f);
+    let cut = crate::rtq::Cut {
+        ours,
+        host: list.host.is_some(),
+        carried: list.host.as_ref().is_some_and(|h| h.follows_another()),
+    };
+    if let Err(why) = crate::rtq::cut_fits(cut) {
+        return Err((f, why));
     }
-    let Some(side) = fresh_list() else { return Err(f) };
+    let Some(side) = fresh_list() else { return Err((f, Keep::NoList)) };
     let Some(next) = fresh_list() else {
         side.close();
         recycle(vec![Detached { host: side, _uploads: Vec::new(), _state: None }], &[]);
-        return Err(f);
+        return Err((f, Keep::NoList));
     };
     side.mark_side();
     let Some(current) = list.host.as_ref() else { unreachable!() };
