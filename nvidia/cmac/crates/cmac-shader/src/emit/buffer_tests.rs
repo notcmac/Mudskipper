@@ -620,6 +620,79 @@ pub(super) mod gpu {
         }
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    // 2026-12-25 (cut plan P11-K6, `CMAC_AMD_SCALAR_READS`, `emit/new_work/scalar_reads.rs`). A
+    // scalar buffer load at a register offset (`s0`, a root constant: the same in every lane)
+    // in a program the switch names reads its address through the first lane, on a wave32 host
+    // whose wave is the console's; at a fixed offset, with the switch off or naming another
+    // program, the translation is the one without the switch, byte for byte.
+    #[test]
+    fn the_amd_scalar_reads_take_only_computed_addresses_alike_in_every_lane() {
+        use super::super::scalar_reads::{self as sr, Switch};
+        const P: u64 = 0x5ca1_ab1e_0000_0c6d;
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        // s_buffer_load_dwordx2 s[16:17], s[12:15], immediate 8 or register s0; `v0` is s17.
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = |switch: Switch| {
+                let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+                let _hash = super::super::by_hash::enter_hash(P);
+                let out = sr::with_switch(switch, || {
+                    build_cs_with_table_entry(&body, false, Some((8, ResourceType::Srv)), |_| {})
+                });
+                lower::TEST_HOST_WAVE32.set(was);
+                out
+            };
+            let off = build(Switch::Off);
+            let other = build(Switch::Programs(vec![P + 1]));
+            assert_eq!(off, other, "computed {computed}: another program's list changes nothing");
+            let on = build(Switch::Programs(vec![P]));
+            let counts = sr::programs().into_iter().find(|p| p.0 == P).map(|p| p.1).expect("the program is told");
+            assert!(counts.proved, "one host wave is one console wave here");
+            if computed {
+                assert_eq!((counts.sites, counts.first_lane, counts.left), (1, 1, 0));
+                assert_ne!(on.dxil, off.dxil, "the address is read through the first lane");
+            } else {
+                assert_eq!((counts.sites, counts.first_lane, counts.left), (0, 0, 0));
+                assert_eq!(on, off, "a fixed offset is uniform already: nothing changes");
+            }
+        }
+    }
+
+    /// Why the first-lane address is exact: for an address `a` the same in every running lane of
+    /// a 32- or 64-lane wave, the first running lane's value is `a`, whatever the lanes that do
+    /// not run hold (each non-empty active set, the empty set aside: code runs only with a lane).
+    #[test]
+    fn a_first_lane_read_of_a_value_alike_in_every_running_lane_is_the_value() {
+        let first = |active: u64, lanes: &[u32; 64]| lanes[active.trailing_zeros() as usize];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        for width in [32u32, 64] {
+            let full = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+            for _ in 0..4096 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let active = x & full;
+                if active == 0 {
+                    continue;
+                }
+                let a = (x >> 32) as u32;
+                let mut lanes = [0u32; 64];
+                for (l, v) in lanes.iter_mut().enumerate() {
+                    *v = if active >> l & 1 == 1 { a } else { (x as u32).wrapping_mul(l as u32 + 1) };
+                }
+                assert_eq!(first(active, &lanes), a, "{active:#x}");
+            }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
+
     // 2026-12-17. And on the card: the promoted read gives the dwords of the buffer bound at
     // its root view, at a fixed offset and at one a root constant gives.
     #[test]

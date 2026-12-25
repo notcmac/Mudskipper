@@ -5626,6 +5626,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25 (the cut plan's P11-K9, `CMAC_AMD_ONE_EXIT`): an AMD card's divergent loops
         // with one exit by program, logged and put in the black box per program.
         crate::blackbox::one_exit_start(is_amd);
+        // 2026-12-25 (the cut plan's P11-K6): an AMD card's first-lane scalar reads by program
+        // (`CMAC_AMD_SCALAR_READS`, off unless the switch names programs), logged per program.
+        crate::blackbox::scalar_reads_start(is_amd);
         // 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD card's table constant views
         // read only at fixed offsets promoted to root views by program, logged per program.
         crate::blackbox::amd_promote_start(is_amd);

@@ -1018,6 +1018,36 @@ fn gather_hoist_switch_text(s: &cmac_shader::emit::GatherHoistSwitch) -> String 
     }
 }
 
+// ---- the translator's first-lane scalar reads (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's first-lane scalar reads by program
+/// (`CMAC_AMD_SCALAR_READS`, `cmac_shader::emit`, the cut plan's P11-K6) may be armed; each
+/// program it names is logged and recorded as it is translated ([`scalar_reads`]). The meta
+/// `shader.amd_scalar_reads` says whether it is armed and for which programs (on an AMD card
+/// only; another card reads the switch and takes nothing).
+pub(crate) fn scalar_reads_start(is_amd: bool) {
+    cmac_shader::emit::set_scalar_reads_note(scalar_reads);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::scalar_reads_armed();
+    let what = scalar_reads_switch_text(cmac_shader::emit::scalar_reads_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::SCALAR_READS_SWITCH, "translator: first-lane scalar reads by program: {what}");
+    bb::set_meta("shader.amd_scalar_reads", &what);
+}
+
+/// The meta's words for the switch: `off` or `on (N programs: <hash>, ...)`.
+fn scalar_reads_switch_text(s: &cmac_shader::emit::ScalarReadsSwitch) -> String {
+    use cmac_shader::emit::ScalarReadsSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
 /// One program the switch names, as translated (`cmac_shader::emit::GatherHoistNote`): a log line,
 /// event 985 `gather_hoist` with a note, and the meta `shader.gather_hoist.counts` updated.
 fn gather_hoist(n: &cmac_shader::emit::GatherHoistNote) {
@@ -1104,6 +1134,30 @@ fn one_exit(n: &cmac_shader::emit::OneExitNote) {
     }
 }
 
+/// One program the switch names, as translated (`cmac_shader::emit::ScalarReadNote`): a log
+/// line, event 987 `amd_scalar_reads` with a note, and the meta `shader.amd_scalar_reads.counts`
+/// updated.
+fn scalar_reads(n: &cmac_shader::emit::ScalarReadNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} scalar loads at a computed address, {} read through the first lane, {} left; proof {}",
+        c.sites,
+        c.first_lane,
+        c.left,
+        if c.proved { "ran" } else { "not run (one host wave is not one console wave)" }
+    );
+    tracing::info!(program, sites = c.sites, first_lane = c.first_lane, left = c.left, proved = c.proved, "translator scalar reads: {message}");
+    if bb::running() {
+        let p = [n.program, u64::from(c.sites), u64::from(c.first_lane) << 32 | u64::from(c.left), u64::from(c.proved)];
+        bb::event_note(bb::EventKind::AmdScalarReads, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.amd_scalar_reads.counts",
+            &format!("programs {}, sites {}, first lane {}, left {}", t.programs, t.sites, t.first_lane, t.left),
+        );
+    }
+}
+
 /// 2026-12-25. The one-exit meta names its programs and forms the way the logs do.
 #[cfg(test)]
 #[test]
@@ -1113,6 +1167,18 @@ fn the_one_exit_meta_names_its_programs_and_forms() {
     assert_eq!(
         one_exit_switch_text(&cmac_shader::emit::parse_one_exit(Some("d9978c76c746d809,982f3cccd5c04294=all"))),
         "on (2 programs: 982f3cccd5c04294=all, d9978c76c746d809=loop)"
+    );
+}
+
+/// 2026-12-25. The first-lane scalar reads' meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_scalar_reads_meta_names_its_programs() {
+    use cmac_shader::emit::ScalarReadsSwitch as S;
+    assert_eq!(scalar_reads_switch_text(&S::Off), "off");
+    assert_eq!(
+        scalar_reads_switch_text(&cmac_shader::emit::parse_scalar_reads(Some("9c15f00bc28065f6,0d6e8ac93ccea91b"))),
+        "on (2 programs: 0d6e8ac93ccea91b, 9c15f00bc28065f6)"
     );
 }
 

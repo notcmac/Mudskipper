@@ -593,6 +593,18 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             }
         }
     }
+    // 2026-12-25 (the cut plan's P11-K6): the programs `CMAC_AMD_SCALAR_READS` named, while
+    // armed, and their scalar buffer loads read through the first lane.
+    if emit::scalar_reads_armed() {
+        let t = emit::scalar_reads_totals();
+        println!(
+            "scalar reads {} programs, {} computed-address scalar loads, {} first lane, {} left (CMAC_AMD_SCALAR_READS)",
+            t.programs, t.sites, t.first_lane, t.left
+        );
+        for (h, c) in emit::scalar_reads_programs() {
+            println!("scalar reads {h:016x}: {} sites, {} first lane, {} left, proof {}", c.sites, c.first_lane, c.left, if c.proved { "ran" } else { "none" });
+        }
+    }
     match emit::half_alu_state() {
         Ok(true) => {
             let c = emit::half_alu_counts();

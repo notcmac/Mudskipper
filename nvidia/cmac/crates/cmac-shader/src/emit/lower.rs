@@ -1189,6 +1189,17 @@ struct Lower<'a> {
     vote_alike: Option<super::alike::Alike>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin tune
+    /// 2026-12-25 (`CMAC_AMD_SCALAR_READS`, an AMD host only, the cut plan's P11-K6): what every
+    /// lane of the console wave holds alike, where one host wave is one console wave, for
+    /// [`Self::smem`]'s first-lane addresses ([`super::scalar_reads`]); `None` unless the switch
+    /// takes the program (or `alike` found nothing). The counts for the black box: `Some` while
+    /// the switch takes the program.
+    scalar_alike: Option<super::alike::Alike>,
+    scalar_reads: Option<super::scalar_reads::ScalarReadCounts>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// The program tests float classes (`v_cmp_class_*`, `v_cmpx_class_*`): `FAST_MUL_LEGACY`
     /// keeps the legacy product's tests then. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
     /// f9586a2, as at v0.5.2 (2026-12-10).
@@ -6513,6 +6524,32 @@ impl<'a> Lower<'a> {
         };
         // cmac-key:new-work-end
         // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // 2026-12-25 (`CMAC_AMD_SCALAR_READS`, an AMD host only, off unless the switch names the
+        // program; the cut plan's P11-K6): a compute program whose one host wave is one console
+        // wave (no exchange, no halves, no local waves, and `UNIFORM_FIRST`'s wave test: the
+        // declared wave is the console's, or a wave32 console wave on a host of 32-lane waves)
+        // asks `alike` what every lane holds alike, for `smem`'s first-lane
+        // addresses. Elsewhere, and for every other program, nothing is asked.
+        let scalar_takes = super::scalar_reads::takes(super::by_hash::current_hash());
+        let scalar_alike = if scalar_takes
+            && exchange.is_none()
+            && halves.is_none()
+            && !LOCAL_WAVES.get()
+            && matches!(x.native.io, StageIo::Cs(_))
+            && (s.wave_size == Some(if p.wave64 { 64 } else { 32 }) || (!p.wave64 && host_uses_wave32()))
+        {
+            super::alike::find(p, x.st, &x.res.waterfall.reads)
+        } else {
+            None
+        };
+        let scalar_reads = scalar_takes.then(|| super::scalar_reads::ScalarReadCounts {
+            proved: scalar_alike.is_some(),
+            ..Default::default()
+        });
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // (vodka f9586a2, as at v0.5.2: see `has_class_check`, 2026-12-10)
         let has_class_check = insts().any(|i| {
             matches!(
@@ -6609,6 +6646,12 @@ impl<'a> Lower<'a> {
             // cmac-key:sibling-begin
             // cmac-key:new-work-begin vote-fold
             vote_alike,
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin tune
+            scalar_alike,
+            scalar_reads,
             // cmac-key:new-work-end
             // cmac-key:sibling-end
             has_class_check,
@@ -7539,6 +7582,15 @@ impl<'a> Lower<'a> {
                 || self.sections.values().any(|s| !s.is_empty());
             self.s.wave_size =
                 super::tune::declared_wave(w, compute, self.s.threads, self.s.wave_size, wave_bound, self.s.coherent_views);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // (2026-12-25, `CMAC_AMD_SCALAR_READS`: the program's first-lane scalar reads, told by its
+        // latest lowering; `emit/new_work/scalar_reads.rs`.)
+        if let Some(counts) = self.scalar_reads {
+            super::scalar_reads::survey(super::by_hash::current_hash(), counts);
         }
         // cmac-key:new-work-end
         // cmac-key:sibling-end
@@ -13389,6 +13441,42 @@ impl<'a> Lower<'a> {
             let so = self.operand(inst, soffset)?;
             addr = self.s.m.bin(c, Bin::Add, addr, so);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin tune
+        // 2026-12-25 (`CMAC_AMD_SCALAR_READS`, an AMD host only, the cut plan's P11-K6): an
+        // address the code computes, every console value of which `alike` holds at this block
+        // (the `soffset` register, the descriptor's computed offset), is one value in every lane
+        // that runs the load: read through the first lane, the same value, so the host compiler
+        // may load it once for the wave (`emit/new_work/scalar_reads.rs`).
+        if let Some(counts) = self.scalar_reads.as_mut()
+            && !matches!(addr, V::Const(_))
+        {
+            counts.sites += 1;
+            let at = self.cur_ir;
+            let dynamic = match &src {
+                Source::Built { address, .. } => address.dynamic,
+                _ => None,
+            };
+            let soffset_value = match *soffset {
+                Operand::Scalar { code: NULL, .. } | Operand::Const(_) | Operand::Literal(_) => Some(None),
+                Operand::Scalar { code, .. } => inst.read(Reg::S(code)).map(Some),
+                _ => None,
+            };
+            let held = match (&self.scalar_alike, soffset_value) {
+                (Some(a), Some(so)) => so.into_iter().chain(dynamic).all(|v| a.holds(v, at)),
+                _ => false,
+            };
+            if held {
+                counts.first_lane += 1;
+                self.s.flags |= flags::WAVE_OPS;
+                let i32t = self.s.t.i32;
+                addr = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[addr]);
+            } else {
+                counts.left += 1;
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if matches!(src, Source::Built { address, .. } if address.param == CODE) {
             // A descriptor built around a table in the code.
             for k in 0..count {

@@ -4730,6 +4730,13 @@ event_kinds! {
     /// 1 when translated in the one-exit form, 0 when kept as before; the mask branches made
     /// wave-wide (or that would have been). The note says it in words.
     OneExit = 986, "one_exit", ["program", "form", "taken", "wide"];
+    /// Cut plan P11-K6 (the CMAC engine's `scalar_reads`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_SCALAR_READS`), once per program the switch names as it is translated (again only
+    /// when a later lowering changes the numbers): the program's hash; its scalar buffer loads at
+    /// an address the code computes; of those, read through the first lane (high 32) and left as
+    /// they were (low 32); 1 if the `alike` proof ran for the program (0: one host wave is not one
+    /// console wave there, every load left). The note says it in words.
+    AmdScalarReads = 987, "amd_scalar_reads", ["program", "sites", "first_lane_left", "proved"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
