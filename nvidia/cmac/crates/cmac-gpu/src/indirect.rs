@@ -45,6 +45,9 @@ use crate::host::{HostList, host};
 mod adaptive;
 pub(crate) mod hoist;
 pub(crate) use adaptive::{TileList, adaptive_split_enabled, decal_groups, gather_groups};
+// Darner's list of the reflections' programs and the sizes that bound them (`CMAC_SPLIT_REFLECTIONS`, 2026-12-25).
+mod sized;
+pub(crate) use sized::{BySize, SCENE_DEPTH};
 // And its `PipelineFlags` (`CMAC_PIPELINE_FLAGS`, 2026-12-22).
 mod flags;
 pub(crate) use flags::PipelineFlags;
@@ -666,9 +669,13 @@ fn split_more() -> bool {
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
 /// made it, and why: every program but those of [`OVER`] (and [`OVER_V081`]
-/// while [`split_more`]).
+/// while [`split_more`], and the reflections', `sized`). The size at the dispatch
+/// may still say that one of those runs whole ([`BySize`]).
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
-    if OVER.binary_search(&hash).is_ok() || (split_more() && OVER_V081.binary_search(&hash).is_ok()) {
+    if OVER.binary_search(&hash).is_ok()
+        || (split_more() && OVER_V081.binary_search(&hash).is_ok())
+        || (sized::OVER_REFLECTIONS.binary_search(&hash).is_ok() && sized::split_reflections())
+    {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))

@@ -241,6 +241,7 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_SAFECOPY_SSE2_CUTOFF", "0"),
     (Newest, "CMAC_INDIRECT_ADAPTIVE_SPLIT", "0"),
     (Newest, "CMAC_CLAMP_HOIST", "0"),
+    (Newest, "CMAC_SPLIT_REFLECTIONS", "0"),
     (Newest, "CMAC_REFLEX_PAIRED_MARKS", "0"),
     (Newest, "CMAC_PRESENT_QUEUE", "0"),
     // What vodka v0.9.0 and LARP More Better have off and this build turned on last (2026-12-22).

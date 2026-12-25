@@ -23,6 +23,7 @@
 use std::sync::OnceLock;
 
 use super::adaptive::{TileList, parts_of, tile_list};
+use super::sized::{BySize, sized};
 use super::{Bound, bounded};
 use crate::pipeline::host::{HostPipeline, Stage};
 
@@ -43,6 +44,8 @@ pub(crate) struct PipelineFlags {
     pub(crate) bound: Option<Bound>,
     /// The tile list its first program runs over, if it is one of the six (`adaptive`).
     layout: Option<TileList>,
+    /// The size that bounds its first program's record, if that is known (`sized`).
+    pub(crate) sized: Option<BySize>,
     /// It waits for the distant windows' culling (`crate::draw::needs_window_mask_wait`).
     pub(crate) window_mask: bool,
     /// It may write buffers on the card: a stage of it stores, or is a replaced one.
@@ -59,6 +62,7 @@ impl PipelineFlags {
         Self {
             bound: first.and_then(|s| bounded(s.shader.hash.as_str())),
             layout: first.and_then(|s| tile_list(s.shader.hash.as_str(), s.translated().threads)),
+            sized: first.and_then(|s| sized(s.shader.hash.as_str())),
             window_mask: crate::draw::needs_window_mask_wait(stages.iter().map(|s| (s.shader.stage, s.shader.hash.as_str()))),
             writes_buffers: stages.iter().any(|s| {
                 let t = s.translated();
@@ -89,7 +93,7 @@ mod tests {
     #[test]
     fn a_pipeline_of_no_stage_asks_nothing() {
         let flags = PipelineFlags::new(&[]);
-        assert!(flags.bound.is_none() && flags.layout.is_none());
+        assert!(flags.bound.is_none() && flags.layout.is_none() && flags.sized.is_none());
         assert!(!flags.window_mask && !flags.writes_buffers);
         assert_eq!(flags.active_parts(true, |_| unreachable!()), super::super::SPLIT);
     }
