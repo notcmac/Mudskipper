@@ -177,6 +177,7 @@ pub use tune::{
     MAX_LDS_FLOOR_DWORDS, OPT_SETS as TUNE_OPT_SETS, OptSet as TuneOptSet, PassKnobs, Place as TunePlace,
     RESERVED_BITS as TUNE_RESERVED_BITS, RawWidth as TuneRawWidth, Refusal as TuneRefusal, SplitJoins, TuneCounts, TuneNote,
     TuneOutcome, TuneRefused, Tuned, counts as tune_counts, rules_for_amd_tuned, set_note as set_tune_note, translate_amd_tuned,
+    FirstLaneNote as TuneFirstLaneNote, first_lane_note as tune_first_lane_note,
 };
 // (2026-12-23, the learning plan's §6c: the rewrite rules of the search, their laboratory and
 // cost estimate; applied only inside a rewrite scope bound to one program, `bitcode::opt::rules`.)
@@ -232,9 +233,10 @@ pub use bitcode::opt::guard_sel::{
 // sign reaches no output, or whose operands cannot be -0, dropped by program
 // (`emit/bitcode/opt/zero_sign.rs`).
 pub use bitcode::opt::zero_sign::{
-    SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    AMD_DEFAULT as ZERO_SIGN_AMD_DEFAULT, SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
     armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
-    switch as zero_sign_switch, totals as zero_sign_totals,
+    switch as zero_sign_switch, totals as zero_sign_totals, from_default as zero_sign_from_default,
+    parse_with_default as parse_zero_sign_with_default,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end
@@ -246,10 +248,22 @@ pub use bitcode::opt::zero_sign::{
 #[path = "new_work/half_alu.rs"]
 pub(crate) mod half_alu;
 pub use half_alu::{
-    HalfAluCounts, HalfAluNote, HalfAluSites, KEPT as HALF_ALU_KEPT, KINDS as HALF_ALU_KINDS, Refusal as HalfAluRefusal,
+    AMD_DEFAULT as HALF_ALU_AMD_DEFAULT, HalfAluCounts, HalfAluNote, HalfAluSites, KEPT as HALF_ALU_KEPT, KINDS as HALF_ALU_KINDS, Refusal as HalfAluRefusal,
     SWITCH as HALF_ALU_SWITCH, Switch as HalfAluSwitch, armed as half_alu_armed, counts as half_alu_counts,
     host_native_16bit, parse as parse_half_alu, set_host_native_16bit, set_note as set_half_alu_note,
-    state as half_alu_state, switch as half_alu_switch,
+    state as half_alu_state, switch as half_alu_switch, from_default as half_alu_from_default,
+    parse_with_default as parse_half_alu_with_default,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin keys
+// 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD host's table constant views read
+// only at fixed offsets promoted to root views under the root cap, by program
+// (`emit/lower/promote.rs`, its sibling lines). The switch's words for the host.
+pub use lower::promote::{
+    AMD_PROMOTE_SWITCH, AMD_ROOT_CAP, AmdPromoteNote, amd_promote_armed, amd_promote_parse, amd_promote_switch,
+    set_amd_promote_note,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

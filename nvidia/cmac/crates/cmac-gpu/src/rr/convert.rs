@@ -1716,8 +1716,9 @@ mod pass_tests {
     const FAR: f32 = 1000.0;
 
     /// One test at a time: the software adapter crashes now and then with several devices at work
-    /// (found by the Beer RR port, 4 of its 20 runs).
-    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// (found by the Beer RR port, 4 of its 20 runs). The crate's one lock ([`crate::WARP_ALONE`]):
+    /// a lock of this module's own still let `rrraw`'s software devices work beside this one's.
+    use crate::WARP_ALONE as ALONE;
 
     /// (The lock is let go last.)
     struct Card {

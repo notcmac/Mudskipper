@@ -1412,7 +1412,12 @@ impl State {
                 // with zeros after them, looked for before any answer kept by the bytes
                 // alone (another stage may have had a shorter copy of the same view kept).
                 Read::Constants(address, size) => match fixed_cbv_padding(end, size) {
-                    Some(need) => self.padded_cbv(list, address, size, need),
+                    Some(need) => {
+                        // 2026-12-25 (cut plan X6): counted for `CMAC_AMD_PROMOTE_CBVS`, whose
+                        // exactness holds only while no such bind happens.
+                        crate::blackbox::amd_promote_past(slot, entry, end, size);
+                        self.padded_cbv(list, address, size, need)
+                    }
                     None => self.promoted_cbv(list, address, size, number != 0xFF),
                 },
             };

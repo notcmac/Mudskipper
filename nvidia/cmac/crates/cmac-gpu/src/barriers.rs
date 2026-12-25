@@ -777,6 +777,37 @@ fn merge_globals(kept: &mut Vec<Global>) {
     }
 }
 
+/// The shader stages a SyncAfter may name for [`uav_after`]: vertex, pixel, compute, all shading
+/// and non-pixel shading (0x2000).
+const UAV_AFTER_SYNCS: u32 =
+    SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING | SYNC_COMPUTE_SHADING | SYNC_ALL_SHADING | 0x2000;
+
+/// Cut plan X9a (PO-K11), `CMAC_AMD_GLOBAL_UAV_AFTER` (`crate::barriercut`): a global barrier from
+/// UNORDERED_ACCESS exactly to SHADER_RESOURCE alone, whose SyncAfter names shader stages alone,
+/// with UNORDERED_ACCESS added after; `None` for any other.
+///
+/// Exact: an access added after only widens what the barrier makes visible (the writes it waits
+/// for are those of its scope before, unchanged), and a barrier writes no byte. The pair stays one
+/// a global barrier takes (both are accesses of the unordered-access layout, [`LAYOUTS`] 0). Split
+/// halves are not touched: their two halves must keep the same accesses.
+pub(crate) fn uav_after(g: Global) -> Option<Global> {
+    let shading_only = g.sync[1] != 0 && g.sync[1] & !UAV_AFTER_SYNCS == 0;
+    (!has_split(g) && g.access[0] == ACCESS_UNORDERED_ACCESS && g.access[1] == ACCESS_SHADER_RESOURCE && shading_only)
+        .then_some(Global { sync: g.sync, access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE] })
+}
+
+/// [`uav_after`] over a call's global barriers, in place: how many it widened.
+fn widen_uav_after(kept: &mut [Global]) -> u32 {
+    let mut n = 0;
+    for g in kept {
+        if let Some(wide) = uav_after(*g) {
+            *g = wide;
+            n += 1;
+        }
+    }
+    n
+}
+
 impl Global {
     /// Whether what follows it reads indirect arguments behind it: SyncAfter
     /// covers execute-indirect and AccessAfter names indirect arguments or
@@ -2150,6 +2181,12 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.widen();
         read.host_access();
         read.coalesce_globals();
+        // Cut plan X9a, `CMAC_AMD_GLOBAL_UAV_AFTER` (AMD): unordered access after too, where the
+        // entry goes from unordered access to shader reads alone ([`uav_after`]).
+        if crate::barriercut::uav_after_on() {
+            let widened = widen_uav_after(&mut read.kept);
+            crate::barriercut::note_uav_after(widened, read.kept.len());
+        }
         // 2026-12-22, `CMAC_CARRIERS` (`crate::host::carrying`). Such a call is recorded at once,
         // as it would be with its entry that waits for nothing (`held`'s `alone`).
         let hold = if list.follows_another() && read.wait_for_carried(list) { held::Hold::No } else { hold };
@@ -3914,6 +3951,53 @@ mod tests {
         assert_eq!(g.sync, [D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 as u32, indirect_and_shaders as u32]);
         let reads = D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
         assert_eq!(g.access, [D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 as u32, reads as u32]);
+    }
+
+    /// X9a: only UNORDERED_ACCESS -> SHADER_RESOURCE alone with a shader-stage SyncAfter is
+    /// widened, only on its access after, and the widened pair is one D3D12 takes and one that
+    /// covers the old (so it orders all the old one did).
+    #[test]
+    fn uav_after_widens_only_unordered_to_shader_reads() {
+        let uav = ACCESS_UNORDERED_ACCESS;
+        let srv = ACCESS_SHADER_RESOURCE;
+        for sync_after in [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING, SYNC_ALL_SHADING, SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING, 0x2000] {
+            let g = Global { sync: [SYNC_COMPUTE_SHADING, sync_after], access: [uav, srv] };
+            let wide = uav_after(g).expect("widened");
+            assert_eq!(wide.sync, g.sync, "syncs unchanged");
+            assert_eq!(wide.access, [uav, uav | srv]);
+            assert!(wide.global_takes());
+            assert!(access_covers(wide.access[1], g.access[1]) && wide.access[0] == g.access[0]);
+        }
+        for g in [
+            // Another access before or after.
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, uav] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav | srv, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, srv | ACCESS_INDIRECT_ARGUMENT] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [ACCESS_COMMON, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, ACCESS_COMMON] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [ACCESS_COPY_DEST, srv] },
+            // A SyncAfter of more than shader stages, of none, or ALL.
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING | SYNC_EXECUTE_INDIRECT], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_COPY], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_RAYTRACING], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_NONE], access: [uav, srv] },
+            // A split half.
+            Global { sync: [SYNC_COMPUTE_SHADING, SYNC_SPLIT], access: [uav, srv] },
+            Global { sync: [SYNC_SPLIT, SYNC_COMPUTE_SHADING], access: [uav, srv] },
+            FULL,
+        ] {
+            assert_eq!(uav_after(g), None, "{g:?}");
+        }
+        let mut kept = vec![
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, srv] },
+            Global { sync: [SYNC_COMPUTE_SHADING; 2], access: [uav, uav] },
+            FULL,
+        ];
+        assert_eq!(widen_uav_after(&mut kept), 1);
+        assert_eq!(kept[0].access, [uav, uav | srv]);
+        assert_eq!(kept[1].access, [uav, uav]);
+        assert_eq!(kept[2], FULL);
     }
 
     #[test]

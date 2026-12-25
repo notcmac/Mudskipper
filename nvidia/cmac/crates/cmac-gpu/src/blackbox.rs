@@ -323,6 +323,12 @@ pub(crate) fn note_twin_cut(p: [u64; 4]) {
     bb::event_with(bb::EventKind::TwinCut, 0, bb::StrId::NONE, p);
 }
 
+/// `crate::barriercut`'s window (cut plan X9: `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE`,
+/// `CMAC_AMD_HEATHAZE_UNSPLIT`; `barrier_cut`, 983).
+pub(crate) fn note_barrier_cut(p: [u64; 4]) {
+    bb::event_with(bb::EventKind::BarrierCut, 0, bb::StrId::NONE, p);
+}
+
 /// `crate::cutdiag::bake`'s window, one watched program (PO-K3; `cut_bake`, 965).
 pub(crate) fn note_cut_bake(p: [u64; 4]) {
     bb::event_with(bb::EventKind::CutBake, 0, bb::StrId::NONE, p);
@@ -598,9 +604,32 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::zero_sign_armed();
-    let what = zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch());
+    let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
     bb::set_meta("shader.zero_sign", &what);
+    bb::set_meta("shader.zero_sign.list", &list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default()));
+}
+
+/// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
+/// its AMD default list is what runs (`half_alu`, `zero_sign`).
+const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
+
+/// 2026-12-25. Which list a run used, for the metas `shader.half_alu.list` and
+/// `shader.zero_sign.list`: `the AMD default` (the switch unset), or `explicit: NAME=value`.
+fn list_text(name: &str, default: bool) -> String {
+    list_words(name, default, std::env::var(name).ok().as_deref())
+}
+
+fn list_words(name: &str, default: bool, value: Option<&str>) -> String {
+    match (default, value) {
+        (true, _) | (false, None) => "the AMD default".to_owned(),
+        (false, Some(v)) => format!("explicit: {name}={v}"),
+    }
+}
+
+/// `what`, and where the switch is unset (`default`) that its list is the AMD default.
+fn by_default(what: String, default: bool) -> String {
+    if default { format!("{what}, the AMD default: {AMD_DEFAULT_WORDS}") } else { what }
 }
 
 /// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
@@ -648,6 +677,117 @@ fn the_zero_sign_meta_names_its_programs() {
         zero_sign_switch_text(&cmac_shader::emit::parse_zero_sign(Some("fd46520032208bed"))),
         "on (1 programs: fd46520032208bed)"
     );
+    let default = cmac_shader::emit::parse_zero_sign_with_default(None);
+    assert_eq!(
+        by_default(zero_sign_switch_text(&default), true),
+        "on (1 programs: fd46520032208bed), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
+    );
+    assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
+    assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", true, None), "the AMD default");
+    assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", false, Some("off")), "explicit: CMAC_AMD_ZERO_SIGN=off");
+    assert_eq!(
+        list_words("CMAC_AMD_HALF_ALU", false, Some("59b1ba494f18c894,71883e40620a567a")),
+        "explicit: CMAC_AMD_HALF_ALU=59b1ba494f18c894,71883e40620a567a"
+    );
+}
+
+// ---- the translator's promoted constant views by program (AMD, 2026-12-25, cut plan X6) ----
+
+/// The host is made: on an AMD card the translator's promoted constant views by program
+/// (`CMAC_AMD_PROMOTE_CBVS`, `cmac_shader::emit`, the cut plan's X6) may be armed; each program
+/// it takes is logged and recorded ([`amd_promote`]). The meta `shader.amd_promote_cbvs` says
+/// whether it is armed and for which programs (an AMD card only; nothing on NVIDIA).
+pub(crate) fn amd_promote_start(is_amd: bool) {
+    cmac_shader::emit::set_amd_promote_note(amd_promote);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::amd_promote_armed();
+    let what = amd_promote_text(cmac_shader::emit::amd_promote_switch(), armed);
+    tracing::info!(
+        armed,
+        switch = cmac_shader::emit::AMD_PROMOTE_SWITCH,
+        cap = cmac_shader::emit::AMD_ROOT_CAP,
+        "translator: table constant views read only at fixed offsets promoted to root views under the root cap: {what}"
+    );
+    bb::set_meta("shader.amd_promote_cbvs", &what);
+}
+
+/// The meta's words: `off`, `on (N programs: ...)`, or `off (CMAC_PROMOTE_BINDINGS is on) ...`.
+fn amd_promote_text(list: &[u64], armed: bool) -> String {
+    if list.is_empty() {
+        return "off".to_owned();
+    }
+    let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+    let names = format!("{} programs: {}", list.len(), names.join(", "));
+    if armed { format!("on ({names})") } else { format!("off: CMAC_PROMOTE_BINDINGS is on ({names})") }
+}
+
+/// The meta's count of binds past a view, and the first such bind told.
+static AMD_PROMOTE_PAST: AtomicU64 = AtomicU64::new(0);
+
+/// One program the promotion took (`cmac_shader::emit::AmdPromoteNote`): a log line and an
+/// `amd_promote_cbvs` event (981, `AMD_PROMOTE_TOLD`).
+fn amd_promote(n: &cmac_shader::emit::AmdPromoteNote) {
+    let program = format!("{:016x}", n.program);
+    let message = if n.views.is_empty() {
+        format!("program {program}: left as it was ({}), {} root DWORDs, {} views read at computed offsets", n.left, n.fixed, n.computed)
+    } else {
+        let views: Vec<String> = n.views.iter().map(|v| format!("b{} = s{}+{} (fixed reads to byte {})", v.0, v.1, v.2, v.3)).collect();
+        format!(
+            "program {program}: {} views promoted ({}), root DWORDs {} -> {}, {} views read at computed offsets left out",
+            n.views.len(),
+            views.join(", "),
+            n.fixed,
+            n.dwords,
+            n.computed
+        )
+    };
+    tracing::info!(program, views = n.views.len(), dwords = n.dwords, "translator amd promote cbvs: {message}");
+    if bb::running() {
+        let text = if n.left.is_empty() { bb::StrId::NONE } else { bb::intern(n.left) };
+        let first = n.views.first().copied().unwrap_or_default();
+        let p = [
+            n.program,
+            ((n.views.len() as u64) << 32) | u64::from(n.dwords),
+            (u64::from(first.1) << 32) | u64::from(first.2),
+            (u64::from(first.3) << 32) | u64::from(n.computed),
+        ];
+        bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_TOLD, text, p);
+    }
+}
+
+/// A bind of a view promoted by program (`CMAC_AMD_PROMOTE_CBVS`) shorter than the stage's reads
+/// at fixed offsets (`draw::promoted`, bound with zeros after its bytes): counted, warned once,
+/// and an `amd_promote_cbvs` event (981, `AMD_PROMOTE_PAST`) for the first and each 1,024th.
+/// Nothing unless armed: with `CMAC_PROMOTE_BINDINGS` such binds are that switch's own.
+pub(crate) fn amd_promote_past(slot: u8, entry: u32, end: u32, size: u32) {
+    if !cmac_shader::emit::amd_promote_armed() {
+        return;
+    }
+    let n = AMD_PROMOTE_PAST.fetch_add(1, Relaxed) + 1;
+    if n == 1 {
+        tracing::warn!(
+            slot,
+            entry,
+            end,
+            size,
+            "promoted constant views (CMAC_AMD_PROMOTE_CBVS): a view is shorter than its program's fixed reads;              they read zeros past it where the switch off reads the bytes behind it: pictures may differ"
+        );
+    }
+    if (n == 1 || n.is_multiple_of(1024)) && bb::running() {
+        let p = [0, n, (u64::from(slot) << 32) | u64::from(entry), (u64::from(end) << 32) | u64::from(size)];
+        bb::event_with(bb::EventKind::AmdPromoteCbvs, bb::AMD_PROMOTE_PAST, bb::StrId::NONE, p);
+        bb::set_meta("shader.amd_promote_cbvs.past_view", &n.to_string());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_amd_promote_meta_names_its_programs() {
+    assert_eq!(amd_promote_text(&[], false), "off");
+    assert_eq!(amd_promote_text(&[0x8bbc_bda6_008e_aa37], true), "on (1 programs: 8bbcbda6008eaa37)");
+    assert!(amd_promote_text(&[7], false).starts_with("off: CMAC_PROMOTE_BINDINGS is on"));
 }
 
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
@@ -655,15 +795,17 @@ fn the_zero_sign_meta_names_its_programs() {
 /// The host is made: on an AMD card with native 16-bit operations the translator's native half
 /// form (`CMAC_AMD_HALF_ALU`, `cmac_shader::emit::half_alu`) may be armed; each program it takes
 /// is logged and recorded ([`half_alu`]). The meta `shader.half_alu` says whether it is armed,
-/// for which programs, or why it is refused (with the switch on). Nothing on another card with
-/// the switch off.
+/// for which programs, or why it is refused (with the switch on), and whether the list is the
+/// AMD default (the switch unset). Nothing on another card with the switch off or unset.
 pub(crate) fn half_alu_start(is_amd: bool) {
     cmac_shader::emit::set_half_alu_note(half_alu);
     let switch = cmac_shader::emit::half_alu_switch();
-    if !is_amd && switch == cmac_shader::emit::HalfAluSwitch::Off {
+    let default = cmac_shader::emit::half_alu_from_default();
+    // (the AMD default is nothing to refuse on another maker's card: said only on AMD's)
+    if !is_amd && (switch == cmac_shader::emit::HalfAluSwitch::Off || default) {
         return;
     }
-    let what = half_alu_text(&switch, cmac_shader::emit::half_alu_state());
+    let what = by_default(half_alu_text(&switch, cmac_shader::emit::half_alu_state()), default);
     let armed = cmac_shader::emit::half_alu_armed();
     if armed || switch == cmac_shader::emit::HalfAluSwitch::Off {
         tracing::info!(armed, switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
@@ -671,6 +813,7 @@ pub(crate) fn half_alu_start(is_amd: bool) {
         tracing::warn!(switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
     }
     bb::set_meta("shader.half_alu", &what);
+    bb::set_meta("shader.half_alu.list", &list_text(cmac_shader::emit::HALF_ALU_SWITCH, default));
 }
 
 /// The meta's words: `off`, `on (every program)`, `on (N programs: ...)`, or `refused: <why>
@@ -724,6 +867,12 @@ fn the_half_alu_meta_names_its_programs_or_its_refusal() {
     assert_eq!(
         half_alu_text(&list, Err(R::No16BitOps)),
         "refused: the device has no native 16-bit shader operations (switch on (1 programs: 59b1ba494f18c894))"
+    );
+    let default = cmac_shader::emit::parse_half_alu_with_default(None);
+    assert_eq!(
+        by_default(half_alu_text(&default, Ok(true)), true),
+        "on (4 programs: 59b1ba494f18c894, 659fe9cae59dbd88, 7115e46a79c78f98, b8ca32a6899b87fb), the AMD default: on by \
+         default on an AMD card since 2026-12-25 (the cut plan)"
     );
 }
 

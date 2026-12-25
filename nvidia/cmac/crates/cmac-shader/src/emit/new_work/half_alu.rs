@@ -37,8 +37,10 @@
 //! `lower::set_host_amd`), its device reports native 16-bit shader operations
 //! (`D3D12_OPTIONS4.Native16BitShaderOpsSupported`), and the switch names the program:
 //! `CMAC_AMD_HALF_ALU=59b1ba494f18c894,659fe9cae59dbd88` (program hashes, as `by_hash` and the
-//! logs name them; `,`, `;` or spaces between), or `all` (also `1`, `on`, `true`, `yes`); unset,
-//! empty, `0`, `off`, `false`, `no` or a value it cannot read: off.
+//! logs name them; `,`, `;` or spaces between), or `all` (also `1`, `on`, `true`, `yes`);
+//! empty, `0`, `off`, `false`, `no` or a value it cannot read: off. Unset: the AMD default
+//! ([`AMD_DEFAULT`], [`parse_with_default`]), on by default on an AMD card since 2026-12-25 (the
+//! cut plan); any value set, an off word too, wins over it.
 //!
 //! Startup probe: the refusal on a device without native 16-bit operations, or one whose
 //! answer is unknown (the query failed, or no device was made), is the probe this lane builds.
@@ -46,9 +48,12 @@
 //! today's lowering and through this one, compared bit for bit, NaN payloads included, run
 //! once at the host's start before any translation is keyed; on a mismatch this is refused for
 //! the run ([`Refusal`] would get a reason of its own). It is not built yet: until it is, the
-//! switch stays a tester's by-hash switch, and the RGA gate (no `s_round_mode` write before the
-//! native ops, no `v_fma_f16` / `v_fmac_f16` / `v_pk_fma_f16` past the console's count) and one
-//! noon off/on picture pair are what stand behind a program in the list.
+//! default stays a by-hash list, and the RGA gate (no `s_round_mode` write before the native ops,
+//! no `v_fma_f16` / `v_fmac_f16` / `v_pk_fma_f16` past the console's count, VGPRs and waves no
+//! worse) and one noon off/on picture pair are what stand behind a program in it. The four
+//! programs of [`AMD_DEFAULT`] passed both (2026-12-25: RGA gfx1100 on the run's own saves, the
+//! plain and the quad form), and the Benchmark flights measured their card time a frame at
+//! 0.306 ms before and 0.200 ms with them (31-37% less each).
 //!
 //! Keys: this file is a new-work source of its own part (`NewWorkPart::HalfAlu`); every line it
 //! adds to a keyed source (`lower.rs`, `bitcode.rs`, `shader.rs`, `by_hash.rs`, `emit/mod.rs`)
@@ -114,6 +119,33 @@ pub fn parse(value: Option<&str>) -> Switch {
     if list.is_empty() { Switch::Off } else { Switch::Programs(list) }
 }
 
+/// 2026-12-25 (the cut plan). The programs the native half form takes on an AMD card with the
+/// switch unset (sorted): the four tree programs the RGA gate and a noon picture pair passed.
+pub const AMD_DEFAULT: [u64; 4] = [0x59b1_ba49_4f18_c894, 0x659f_e9ca_e59d_bd88, 0x7115_e46a_79c7_8f98, 0xb8ca_32a6_899b_87fb];
+
+/// [`parse`], with the switch unset (`None`) the AMD default list ([`AMD_DEFAULT`]) in place of
+/// off: any value set, an off word too, is [`parse`]'s.
+pub fn parse_with_default(value: Option<&str>) -> Switch {
+    match value {
+        None => Switch::Programs(AMD_DEFAULT.to_vec()),
+        Some(_) => parse(value),
+    }
+}
+
+/// Whether this process's switch is the AMD default (the switch unset; false in tests, whose
+/// switch is [`with_switch`]'s).
+pub fn from_default() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        static UNSET: OnceLock<bool> = OnceLock::new();
+        *UNSET.get_or_init(|| std::env::var_os(SWITCH).is_none())
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's switch on its thread (else off: no other test's translation changes).
@@ -139,7 +171,7 @@ pub fn switch() -> Switch {
     #[cfg(not(test))]
     {
         static SWITCH_READ: OnceLock<Switch> = OnceLock::new();
-        SWITCH_READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref())).clone()
+        SWITCH_READ.get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref())).clone()
     }
 }
 
@@ -446,6 +478,27 @@ mod tests {
         assert_eq!(state_for(false, None, &Switch::Programs(vec![1])), Err(Refusal::NotAmd));
         assert!(!armed() && !takes(0), "off by default");
         with_switch(Switch::Programs(vec![7]), || assert!(armed() && takes(7) && !takes(8)));
+    }
+
+    /// 2026-12-25. Unset, the AMD default list; any value set wins, an off word too; the default
+    /// is refused off AMD and without native 16-bit operations like any list, so an NVIDIA card's
+    /// translation and keys take nothing from it.
+    #[test]
+    fn unset_takes_the_amd_default_and_a_value_set_wins() {
+        let default = parse_with_default(None);
+        assert_eq!(default, Switch::Programs(AMD_DEFAULT.to_vec()));
+        assert!(AMD_DEFAULT.is_sorted(), "takes binary-searches the list");
+        assert!(AMD_DEFAULT.iter().all(|&h| default.takes(h)) && !default.takes(0x45f0_8139_6c2c_59ba));
+        for off in ["", "0", "off", "no", "maybe"] {
+            assert_eq!(parse_with_default(Some(off)), Switch::Off, "{off:?}");
+        }
+        assert_eq!(parse_with_default(Some("all")), Switch::All);
+        assert_eq!(parse_with_default(Some("59b1ba494f18c894")), Switch::Programs(vec![0x59b1_ba49_4f18_c894]));
+        assert_eq!(state_for(true, Some(true), &default), Ok(true));
+        assert_eq!(state_for(false, Some(true), &default), Err(Refusal::NotAmd), "never on an NVIDIA card");
+        assert_eq!(state_for(true, Some(false), &default), Err(Refusal::No16BitOps));
+        assert_eq!(state_for(true, None, &default), Err(Refusal::Unknown16BitOps));
+        assert!(!from_default(), "a test's switch is with_switch's");
     }
 
     #[test]

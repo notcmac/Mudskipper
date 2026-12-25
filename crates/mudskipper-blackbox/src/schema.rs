@@ -4678,6 +4678,31 @@ event_kinds! {
     /// before a list reading or writing structures, one of another phase, a side list kept, and
     /// their sum. `aux` the window's frames ([`AUX_FRAMES`]).
     RtBuildQueue = 979, "rt_build_queue", ["calls_x10", "kept_x10", "kept_more_x10", "waits_x10"];
+    /// Cut plan X6 (the CMAC engine's promoted constant views by program, `CMAC_AMD_PROMOTE_CBVS`,
+    /// 2026-12-25; AMD cards). `aux` [`AMD_PROMOTE_TOLD`]: a program the translator took, `text` why
+    /// it was left as it was ("" where it was not); the program; its promoted views (high 32) and
+    /// its root signature's DWORDs (low 32); the first view's table root parameter (high 32) and
+    /// entry (low 32); the end of the first view's fixed reads (high 32) and the views it reads at
+    /// computed offsets (low 32). `aux` [`AMD_PROMOTE_PAST`]: a bind of such a view shorter than the
+    /// program's fixed reads (bound with zeros after its bytes, where the unpromoted read gives the
+    /// bytes behind them: a picture risk); 0; the binds so far; the place as above; the reads' end
+    /// (high 32) and the view's size (low 32).
+    AmdPromoteCbvs = 981, "amd_promote_cbvs", ["program", "views_dwords", "place", "end_size"];
+    /// X9 of the cut plan (the CMAC engine's `barriercut`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_GLOBAL_UAV_AFTER`, `CMAC_AMD_WINDOW_MASK_ONCE` or `CMAC_AMD_HEATHAZE_UNSPLIT`), each
+    /// window (about 5 s): X9a's title global barriers given unordered access after (high 32) of those
+    /// passed (low 32); X9c's distant window waits left out (high 32) and kept (low 32); PO-K4's
+    /// HeatHaze dispatches run in one part, kept in parts for no render size, kept over the bound,
+    /// the last bound (16 bits each, highest first, saturating); the frames (high 32) and the
+    /// switches (bit 0 X9a, bit 1 X9c, bit 2 PO-K4).
+    BarrierCut = 983, "barrier_cut", ["uav_widened_passed", "window_skipped_kept", "haze_one_nosize_over_bound", "frames_switches"];
+    /// Cut plan X5 (the CMAC engine's `tune::siblings::forced_chosen`, 2026-12-25; AMD cards with a
+    /// `CMAC_TUNE_FORCE` entry of place's first-lane form, knob word bits 22-23 = 3): once a forced
+    /// program's sibling runs, what its translation did to the first-lane reads of its heap indices
+    /// (`cmac_shader::emit::tune_first_lane_note`): `placed` moved out of loops to a common
+    /// dominator, `merged` gone into such a read (the same read, once), `left` where they were.
+    /// Every read is kept.
+    TuneFirstLane = 980, "tune_first_lane", ["program", "placed", "merged", "left"];
     /// Cut plan X7 (the CMAC engine's `guard_sel`, 2026-12-25; AMD cards with
     /// `CMAC_AMD_GUARD_SELECTS`), once per program the switch names as it is translated (again
     /// only when a later lowering changes the numbers): the program's hash; its form (bits: 1
@@ -4712,6 +4737,11 @@ pub const AUX_NOTE: u16 = 0x8000;
 /// `ask_rest`, `ask_one`.
 pub const AUX_SWITCH: u16 = 0x4000;
 pub const AUX_FRAMES: u16 = 0x3fff;
+
+/// [`EventKind::AmdPromoteCbvs`]'s `aux`: a program the translator took (cut plan X6).
+pub const AMD_PROMOTE_TOLD: u16 = 1;
+/// [`EventKind::AmdPromoteCbvs`]'s `aux`: a bind of a promoted view shorter than its fixed reads.
+pub const AMD_PROMOTE_PAST: u16 = 2;
 
 /// One event: a fixed 64-byte record.
 #[repr(C)]

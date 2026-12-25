@@ -1432,8 +1432,8 @@ pub(super) mod tests {
         /// with an access violation in 4 of 20 runs. So a test makes one of these, first of
         /// all its things; a second one in the same test would wait for ever.
         pub fn new() -> Self {
-            static ALONE: Mutex<()> = Mutex::new(());
-            let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            // The crate's one lock: `rr::convert`'s tests make software devices too.
+            let alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
             let mut device = None;
             unsafe {
                 let factory: IDXGIFactory4 =

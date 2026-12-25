@@ -318,6 +318,8 @@ impl State {
         if faults_param.is_some() && real_faults.is_none() {
             return refuse(Unchecked::Other);
         }
+        // (Cut plan X9c: what the check records through the quiet pointer is counted as a dispatch.)
+        list.list.note_compute();
         let quiet = list.list.quiet().clone();
         let recorded = tc::with_session(|s, seq| {
             let shadow = record::Shadow { list: &quiet, outs: &outs, plan: &plan, arena: &s.arena, ring: &s.ring, check: seq, seq };
@@ -415,6 +417,8 @@ impl State {
         let variant = a.sibling.unwrap_or(original);
         match self.draw_outputs(list, original, variant, a, facts, call) {
             Ok(outs) => {
+                // (Cut plan X9c: what the check records through the quiet pointer is counted as a dispatch.)
+                list.list.note_compute();
                 let quiet = list.list.quiet().clone();
                 let mut run = |_: &mut State| {
                     // SAFETY: the draw's state is set; the variant's pipeline was just set.
@@ -477,6 +481,8 @@ impl State {
     /// then in flight (`tune::check::poll` reads it). The compare set its own root signature and
     /// pipeline: everything is bound again at the next bind.
     pub(super) fn check_finish(&mut self, list: &HostList, begun: Begun) {
+        // (Cut plan X9c: what the check records through the quiet pointer is counted as a dispatch.)
+        list.list.note_compute();
         let quiet = list.list.quiet().clone();
         let Begun { ask, outs, plan, seq, draw } = begun;
         // (The first half's seq and ring place: one each a check.)

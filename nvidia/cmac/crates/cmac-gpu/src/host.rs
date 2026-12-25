@@ -5620,6 +5620,9 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25. An AMD card: the translator's guarded-write selects by program
         // (`CMAC_AMD_GUARD_SELECTS`, off unless the switch names programs), logged per program.
         crate::blackbox::guard_sel_start(is_amd);
+        // 2026-12-25 (the cut plan's X6, `CMAC_AMD_PROMOTE_CBVS`): an AMD card's table constant views
+        // read only at fixed offsets promoted to root views by program, logged per program.
+        crate::blackbox::amd_promote_start(is_amd);
         // 2026-12-25 (the cut plan's X2, `CMAC_AMD_HALF_ALU`): the device's native 16-bit
         // shader operations said to the translator with the vendor, before any translation is
         // keyed (`None`, the query failing, refuses the native half form); then logged and put
@@ -22233,6 +22236,7 @@ impl Meter {
         crate::rtstate::frame();
         crate::cutdiag::frame();
         crate::twinfast::frame();
+        crate::barriercut::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -22593,6 +22597,7 @@ impl Meter {
             crate::rtstate::report();
             crate::cutdiag::report();
             crate::twinfast::report();
+            crate::barriercut::report();
             // (`CMAC_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();

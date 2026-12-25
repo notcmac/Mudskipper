@@ -3094,6 +3094,8 @@ extern "system" fn execute_indirect(
             if kind != DISPATCH && outcome != crate::draw::Prepare::MaskedOut {
                 s.queried(list, outcome == crate::draw::Prepare::Ready);
             }
+            // (Cut plan X9c, `CMAC_AMD_WINDOW_MASK_ONCE`: a distant window draw's call is done.)
+            s.take_window_drawn(list);
         });
     } else {
         #[cfg(feature = "diagnostics")]

@@ -650,6 +650,10 @@ pub(crate) struct State {
     /// 2026-12-25, `CMAC_CUT_DIAG` (G-K6, a measurement): the list's last indirect mesh execution,
     /// for the next one's adjacency and pipeline run (`crate::cutdiag::indirect`).
     cut_prev: crate::cutdiag::indirect::Prev,
+    /// 2026-12-25, cut plan X9c (`CMAC_AMD_WINDOW_MASK_ONCE`): the indirect execution just recorded
+    /// was a distant window draw, with the list's dispatches at its wait; its call marks the list
+    /// when it is done ([`State::take_window_drawn`]).
+    window_drawn: Option<u64>,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -4821,6 +4825,7 @@ impl State {
             recycled_clean,
             inherited,
             cut_prev,
+            window_drawn,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4920,6 +4925,7 @@ impl State {
         *recycled_clean = false;
         *inherited = 0;
         *cut_prev = Default::default();
+        *window_drawn = None;
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -10309,6 +10315,14 @@ impl State {
         });
     }
 
+    /// Cut plan X9c: at the end of a title indirect execution's call, after everything it recorded
+    /// (its query included), a distant window draw's marks its list (`crate::rec::Rec::window_drawn`).
+    pub(crate) fn take_window_drawn(&mut self, list: &HostList) {
+        if let Some(dispatches) = self.window_drawn.take() {
+            list.list.window_drawn(dispatches);
+        }
+    }
+
     /// Whether the bound pipeline completes rectangles itself, in the
     /// geometry stage rectangle pipelines get (`HostPipeline::rects`).
     fn completes_rects(&self) -> bool {
@@ -10751,6 +10765,14 @@ impl State {
         // 2026-12-22, vodka v0.9.0 ffcd228 (`CMAC_INDIRECT_ADAPTIVE_SPLIT`; every part with
         // `0`): the parts its tile list can hold. One holds it all: executed as made, unclamped.
         let running = self.split_parts(p, &flags, based.is_some() && exempt.is_none());
+        // Cut plan PO-K4, `CMAC_AMD_HEATHAZE_UNSPLIT` (AMD): HeatHaze's in-scattering in one part,
+        // as made, where its record's bound at the render size stays under the margin
+        // (`crate::barriercut`, `State::haze_parts`).
+        let running = if running > 1 && based.is_some() && exempt.is_none() && crate::barriercut::haze_on() {
+            self.haze_parts(p, running)
+        } else {
+            running
+        };
         let exempt = if running == 1 { Some(crate::indirect::Bound::Screen) } else { exempt };
         let parts = based
             .filter(|_| exempt.is_none())
@@ -10763,8 +10785,23 @@ impl State {
         // dispatch wrote the arguments and what the shaders read ([`needs_window_mask_wait`]).
         // The wait counts as a write of buffer memory (`HostList::noted_barrier`), so no
         // argument sent before it is taken as sent still.
+        //
+        // Cut plan X9c, `CMAC_AMD_WINDOW_MASK_ONCE` (AMD): left out where the list holds nothing
+        // recorded since the last window draw's call, whose wait ordered every compute write before
+        // it for every fetch and read after it, this draw's too (`crate::barriercut`). The barrier
+        // is still noted, so the list's argument and constant caches do as with the wait.
         if flags.window_mask {
-            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+            let once = crate::barriercut::window_on();
+            let (redundant, marked) = if once { list.list.window_since() } else { (false, false) };
+            if redundant {
+                list.noted_barrier();
+            } else {
+                crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+            }
+            if once {
+                crate::barriercut::note_window(redundant, !marked);
+                self.window_drawn = Some(list.list.dispatches());
+            }
         }
         let (bounded, at) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));

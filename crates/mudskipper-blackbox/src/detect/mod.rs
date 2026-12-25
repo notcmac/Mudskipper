@@ -290,6 +290,8 @@ pub mod pacing;
 pub mod queue_handoffs;
 // Cut plan G-K4 / X10 (2026-12-25): the phase-78 builds on the second host queue (event 979).
 pub mod rt_build_queue;
+// Cut plan X6 (2026-12-25): promoted constant views by program on AMD, and their reads past a view (event 981).
+pub mod amd_promote_cbvs;
 
 use history::{History, Second};
 
@@ -845,6 +847,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 959, name: "queue_handoffs", run: queue_handoffs::queue_handoffs },
     // Cut plan G-K4 / X10 (2026-12-25): the phase-78 builds moved to the second host queue (event 979).
     Detector { id: 979, name: "rt_build_queue", run: rt_build_queue::rt_build_queue },
+    // Cut plan X6 (2026-12-25): the programs whose constant views were promoted, and binds past a view (event 981).
+    Detector { id: 981, name: "amd_promote_cbvs", run: amd_promote_cbvs::amd_promote_cbvs },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
