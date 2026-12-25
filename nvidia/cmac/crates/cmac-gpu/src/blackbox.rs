@@ -131,6 +131,7 @@ pub fn stop() {
     if let Some(line) = status_line() {
         tracing::info!("{line} (stopping)");
     }
+    shader_census("the run's end");
     bb::stop();
     match mudskipper_blackbox::report::write_latest() {
         Ok(Some(page)) => tracing::info!(path = %page.display(), "black box: report {}", page.display()),
@@ -280,6 +281,36 @@ pub(crate) fn note_rt_state_texture(n: &crate::rtstate::Noted) {
         .read
         .map_or((u64::MAX, u64::MAX), |r| ((u64::from(r[0]) << 32) | u64::from(r[2]), (u64::from(r[1]) << 32) | u64::from(r[3])));
     bb::event_with(bb::EventKind::RtStateTexture, n.aux(), text, [u64::from(n.desc.format), u64::from(n.desc.flags), layouts, access]);
+}
+
+// ---- the translations' census (AMD, 2026-12-25: the cut plan's X12 T4) ----
+
+/// How many of the f16 narrowing's per-program lines the log takes at info (the rest at debug).
+const F16_LINES_SAID: usize = 40;
+
+/// On an AMD card, at the fence before the world and at the run's end (`when`): the f16
+/// narrowing's tally (`cmac_shader::emit::f16_native_summary` and its per-program lines, most
+/// narrowings first, which nothing called before), into the log and the meta `shader.f16_native`.
+/// It counts the programs translated in this run (a translation the cache served is not
+/// lowered, so not in the f16 tally: a run after a cache change, or `cmac translate --host`,
+/// counts them all). Nothing on another card.
+pub(crate) fn shader_census(when: &str) {
+    if !crate::hwinfo::amd_card() {
+        return;
+    }
+    if let Some(summary) = cmac_shader::emit::f16_native_summary() {
+        tracing::info!("translations at {when}: {summary}");
+        for (i, line) in cmac_shader::emit::f16_native_programs().iter().enumerate() {
+            if i < F16_LINES_SAID {
+                tracing::info!("{line}");
+            } else {
+                tracing::debug!("{line}");
+            }
+        }
+        if bb::running() {
+            bb::set_meta("shader.f16_native", &summary);
+        }
+    }
 }
 
 // ---- the translator's second try with 32-lane forms (AMD) ----
