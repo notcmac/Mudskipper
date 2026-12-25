@@ -37,6 +37,9 @@ pub static D3D12SDKVersion: AtomicU32 = AtomicU32::new(620);
 ///   (asking for 620 of a 1.618 or 1.614 file makes Windows refuse
 ///   Direct3D 12 altogether, 0x887E0003).
 pub fn choose() {
+    if preview() {
+        return;
+    }
     let off = std::env::var("CMAC_AGILITY").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "system"));
     let core = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("D3D12").join("D3D12Core.dll")));
     let bytes = core.as_ref().and_then(|c| std::fs::read(c).ok());
@@ -49,6 +52,51 @@ pub fn choose() {
     };
     D3D12SDKVersion.store(version, Ordering::Relaxed);
     eprintln!("D3D12 runtime: asking Windows for SDK version {version} ({why})");
+}
+
+/// The folder beside the program a preview runtime is copied into.
+const PREVIEW_DIR: &str = "D3D12-preview";
+
+/// 2026-12-24, for profiling only: `CMAC_AGILITY_PREVIEW=<folder>` (unset by
+/// default; nothing changes without it) runs a preview Agility SDK runtime
+/// (1.721 or newer) from that folder. AMD's GPU profiler shows the title's
+/// pass names only from such a runtime (its own help, "DirectX12 User
+/// Markers": D3D12SDKVersion 721 or newer, with the annotations sent to the
+/// driver, which `cmac_gpu` does under `CMAC_DRIVER_MARKERS`). Windows loads
+/// a preview runtime only with Developer Mode on.
+///
+/// The loader takes the runtime from a path relative to the program, so the
+/// folder's `D3D12Core.dll` and `d3d12SDKLayers.dll` are copied beside it,
+/// into [`PREVIEW_DIR`]. True when the preview runtime was chosen.
+fn preview() -> bool {
+    let Some(from) = std::env::var_os("CMAC_AGILITY_PREVIEW").filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let from = std::path::PathBuf::from(from);
+    let Some(to) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(PREVIEW_DIR))) else {
+        return false;
+    };
+    let Some(version) = std::fs::read(from.join("D3D12Core.dll")).ok().as_deref().and_then(agility_version) else {
+        eprintln!("D3D12 runtime: CMAC_AGILITY_PREVIEW: no Agility SDK D3D12Core.dll in {}; not used", from.display());
+        return false;
+    };
+    let copied = std::fs::create_dir_all(&to).and_then(|()| {
+        for name in ["D3D12Core.dll", "d3d12SDKLayers.dll"] {
+            let source = from.join(name);
+            if source.exists() {
+                std::fs::copy(&source, to.join(name))?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = copied {
+        eprintln!("D3D12 runtime: CMAC_AGILITY_PREVIEW: copying into {} failed ({e}); not used", to.display());
+        return false;
+    }
+    D3D12SDKVersion.store(version, Ordering::Relaxed);
+    D3D12SDKPath.0.store(c".\\D3D12-preview\\".as_ptr().cast_mut().cast(), Ordering::Relaxed);
+    eprintln!("D3D12 runtime: asking Windows for preview SDK version {version} from {PREVIEW_DIR} (CMAC_AGILITY_PREVIEW)");
+    true
 }
 
 /// The Agility SDK version of a `D3D12Core.dll` (its file version is
@@ -177,15 +225,14 @@ fn exported_sdk_version(dll: &[u8]) -> Option<u32> {
 }
 
 /// A pointer to a constant string, as the export is declared in C
-/// (`const char*`).
+/// (`const char*`). An atomic (the same bytes as a pointer) so
+/// [`preview`] can point it at another constant before Direct3D 12 loads.
 #[repr(transparent)]
-pub struct Path(*const u8);
-// SAFETY: it points to a constant.
-unsafe impl Sync for Path {}
+pub struct Path(std::sync::atomic::AtomicPtr<u8>);
 
 #[unsafe(no_mangle)]
 #[used]
-pub static D3D12SDKPath: Path = Path(c".\\D3D12\\".as_ptr().cast());
+pub static D3D12SDKPath: Path = Path(std::sync::atomic::AtomicPtr::new(c".\\D3D12\\".as_ptr().cast_mut().cast()));
 
 #[cfg(test)]
 mod tests {

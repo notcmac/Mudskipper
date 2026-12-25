@@ -5841,6 +5841,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
                     Ok(()) => {
+                        driver_markers(&dev, vendor);
                         tracing::info!(
                             adapter = %name,
                             vendor = format_args!("{vendor:#06x}"),
@@ -5878,6 +5879,65 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
     Ok(device)
+}
+
+/// 2026-12-24, for profiling only: `CMAC_DRIVER_MARKERS=1` (off by default;
+/// AMD cards only) asks the runtime to send the lists' annotations
+/// (`BeginEvent`, `SetMarker`; the title's, with `CMAC_PIX_MARKERS=1`) to
+/// the driver too, so AMD's GPU profiler shows them as pass names:
+/// `ID3D12DeviceTools2::SetUserDefinedAnnotationMode(DRIVER_RETAIL)`. Only
+/// runtimes 1.721 and newer have that interface (`CMAC_AGILITY_PREVIEW` in
+/// the program); with an older one the query fails and this says so.
+fn driver_markers(device: &ID3D12Device, vendor: u32) {
+    if vendor != 0x1002 || !cmac_core::switch::on("CMAC_DRIVER_MARKERS") {
+        return;
+    }
+    /// `IID_ID3D12DeviceTools2` (d3d12.h of 1.722.1-preview).
+    const IID_DEVICE_TOOLS2: windows::core::GUID = windows::core::GUID::from_u128(0x0edb4324_20a7_45ed_8016_c317a073be33);
+    /// Its slots: IUnknown's 3, `SetNextAllocationAddress`,
+    /// `GetApplicationSpecificDriverState`, `GetApplicationSpecificDriverBlobStatus`,
+    /// then `SetUserDefinedAnnotationMode`.
+    const SET_ANNOTATION_MODE: usize = 6;
+    /// `D3D12_USER_DEFINED_ANNOTATION_MODE_DRIVER_RETAIL`.
+    const DRIVER_RETAIL: i32 = 1;
+    let mut tools: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: a live device; QueryInterface writes an owned pointer or null.
+    let queried = unsafe { device.query(&IID_DEVICE_TOOLS2, &mut tools) };
+    if queried.is_err() || tools.is_null() {
+        tracing::warn!(
+            hr = format_args!("{:#010x}", queried.0),
+            "driver markers (CMAC_DRIVER_MARKERS): the runtime has no ID3D12DeviceTools2 (1.721 or newer needed: CMAC_AGILITY_PREVIEW); not sent"
+        );
+        return;
+    }
+    type SetMode = unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows::core::HRESULT;
+    type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
+    // SAFETY: `tools` is an ID3D12DeviceTools2; its vtable holds the slots above.
+    let hr = unsafe {
+        let vtable = *(tools as *const *const usize);
+        let set: SetMode = std::mem::transmute(*vtable.add(SET_ANNOTATION_MODE));
+        let release: Release = std::mem::transmute(*vtable.add(2));
+        let hr = set(tools, DRIVER_RETAIL);
+        release(tools);
+        hr
+    };
+    DRIVER_MARKERS.store(hr.is_ok(), Ordering::Relaxed);
+    tracing::info!(
+        hr = format_args!("{:#010x}", hr.0),
+        "driver markers (CMAC_DRIVER_MARKERS): annotations go to the driver too (DRIVER_RETAIL), for AMD's GPU profiler; \
+         the card timer's marks (CMAC_CARD_PASS_TIMES) are sent as markers"
+    );
+}
+
+/// Whether [`driver_markers`] turned the annotations to the driver on (an
+/// AMD card, `CMAC_DRIVER_MARKERS`, a runtime that has the call): the card
+/// timer's marks (`crate::cardzones`) then go to the lists as markers too.
+static DRIVER_MARKERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`DRIVER_MARKERS`].
+#[inline]
+pub(crate) fn driver_markers_on() -> bool {
+    DRIVER_MARKERS.load(Ordering::Relaxed)
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced

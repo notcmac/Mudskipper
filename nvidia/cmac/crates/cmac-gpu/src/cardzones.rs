@@ -702,6 +702,15 @@ fn marked(
         return;
     }
     let at = m.marks.len() as u32;
+    if crate::host::driver_markers_on() {
+        // 2026-12-24, profiling only (`CMAC_DRIVER_MARKERS`, AMD): the same
+        // name as a marker the driver sees, so AMD's GPU profiler can tell
+        // the work behind this timestamp by phase and program. ANSI text
+        // (metadata 0), "ours: <phase> / <kind>".
+        let text = format!("ours: {} / {}\0", scope.unwrap_or("no phase"), name);
+        // SAFETY: an open list; the runtime copies the bytes on record.
+        unsafe { list.SetMarker(0, Some(text.as_ptr().cast()), text.len() as u32) };
+    }
     if let Some(stamps) = &m.stamps {
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
