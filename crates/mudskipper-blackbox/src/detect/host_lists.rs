@@ -204,7 +204,7 @@ pub fn carriers(view: &View<'_>) -> Vec<Verdict> {
     } else if !on {
         let mut v = Verdict::new(Severity::Info, format!("carriers off on {card} (not asked for)"));
         v.what = format!(
-            "CMAC_CARRIERS was off on {card} (on an AMD card it is held back until tried there; CMAC_D3D12_DRED {dred}){}.",
+            "CMAC_CARRIERS was off on {card} (on by default on every card since 2026-12-25, so it was turned off: CMAC_CARRIERS=0 or a group off; CMAC_D3D12_DRED {dred}){}.",
             if state.p[0] != 0 { format!(", and would have been refused: {}", refusal(state.p[0])) } else { String::new() }
         );
         v.cause = "not asked for".into();
