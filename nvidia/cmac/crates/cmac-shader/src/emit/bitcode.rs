@@ -377,6 +377,11 @@ pub(crate) struct Module {
     /// (`i16:16`, `f16:16`), as DXIL asks of a module with native 16-bit types; set by
     /// `Shader::finish` only where a half is used ([`Self::uses_16bit`]).
     pub(crate) native_16bit: bool,
+    /// 2026-12-25 (`CMAC_AMD_HALF_VALUE`, `bitcode::opt::half_value`): each f16 narrowing's
+    /// bits (low 16 bits of an `i32`) with the f32 its widen gives, made beside it by the
+    /// lowering at a site rounding to nearest even, and whether that f32 is the narrowed f32
+    /// itself (an exact site: defined before the narrowing); the pass reads it, the writer never.
+    pub(crate) half_values: Vec<(V, V, bool)>,
     // cmac-key:new-work-end
     // cmac-key:sibling-end
 }

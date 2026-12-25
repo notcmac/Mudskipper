@@ -273,15 +273,27 @@ const HALF_ALU_TAG: u64 = 0x4841_4c46_3136_0001;
 
 /// `program`'s part of its rules digest (`by_hash::rules_for`'s sibling feeds): the tag and
 /// this part's code where [`takes`] says so; nothing for any other program, so every other key,
-/// on every host, is the one it was.
+/// on every host, is the one it was. The part's value form (`CMAC_AMD_HALF_VALUE`,
+/// `bitcode::opt::half_value`) is fed the same way, with its own tag, where it takes the
+/// program; a program the half-alu switch alone takes is fed as before.
 pub(in crate::emit) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
-    if !takes(hash) {
+    let alu = takes(hash);
+    let value = super::bitcode::opt::half_value::takes(hash);
+    if !alu && !value {
         return false;
     }
-    f.u64(HALF_ALU_TAG);
+    if alu {
+        f.u64(HALF_ALU_TAG);
+    }
+    if value {
+        f.u64(HALF_VALUE_TAG);
+    }
     f.bytes(crate::new_work_code(crate::NewWorkPart::HalfAlu));
     true
 }
+
+/// The value form's tag in a rules digest (`feed`): "HALFVAL" and 1.
+const HALF_VALUE_TAG: u64 = 0x4841_4c46_5641_0001;
 
 /// The site kinds, in [`HalfAluSites::native`]'s order.
 pub const KINDS: [&str; 6] = ["v_add_f16", "v_sub_f16", "v_subrev_f16", "v_mul_f16", "v_pk_add_f16", "v_pk_mul_f16"];
@@ -754,7 +766,7 @@ mod tests {
             }
             assert_eq!(crate::code_of(source), crate::code_of(&strip(source)));
         }
-        assert_eq!(hooked, 5, "emit/mod.rs, bitcode.rs, shader.rs, by_hash.rs and lower.rs");
+        assert_eq!(hooked, 6, "emit/mod.rs, bitcode.rs, bitcode/opt.rs, shader.rs, by_hash.rs and lower.rs");
         let bit = crate::NewWorkPart::HalfAlu.bit();
         let all = super::super::NEW_WORK_TRANSLATOR | super::super::NEW_WORK_LIBRARY;
         for bits in [0, super::super::NEW_WORK_LDS_TRIM, all] {

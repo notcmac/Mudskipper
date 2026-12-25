@@ -254,6 +254,13 @@ pub use half_alu::{
     state as half_alu_state, switch as half_alu_switch, from_default as half_alu_from_default,
     parse_with_default as parse_half_alu_with_default,
 };
+// 2026-12-25 (the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`): a part of the half-alu work
+// (`emit/new_work/half_value.rs`).
+pub use bitcode::opt::half_value::{
+    HalfValueCounts, HalfValueNote, HalfValueTotals, SWITCH as HALF_VALUE_SWITCH, armed as half_value_armed,
+    programs as half_value_programs, set_note as set_half_value_note, switch as half_value_switch,
+    totals as half_value_totals,
+};
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin

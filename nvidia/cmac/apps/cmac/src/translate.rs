@@ -583,6 +583,15 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
         Err(why) => println!("half alu     refused: {} (CMAC_AMD_HALF_ALU)", why.text()),
         Ok(false) => {}
     }
+    // 2026-12-25 (the cut plan's X2 value form): the narrowings with a value form and the widens
+    // that read one, a line per program too (`CMAC_AMD_HALF_VALUE`).
+    if emit::half_value_armed() {
+        let t = emit::half_value_totals();
+        println!("half value   {} programs, {} value forms made, {} widens read one (CMAC_AMD_HALF_VALUE)", t.programs, t.made, t.widens);
+        for (h, c) in emit::half_value_programs() {
+            println!("half value   {h:016x}: {} made, {} widens", c.made, c.widens);
+        }
+    }
     if let Some(summary) = emit::f16_native_summary() {
         println!("{summary}");
         if list {

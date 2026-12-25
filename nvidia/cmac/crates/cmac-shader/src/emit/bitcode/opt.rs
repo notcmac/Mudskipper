@@ -114,6 +114,14 @@ pub(in crate::emit) mod zero_sign;
 pub(in crate::emit) mod guard_sel;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin half-alu
+// (2026-12-25: the cut plan's X2 value form, `CMAC_AMD_HALF_VALUE`, a part of the half-alu work; a
+// child here for `Module`'s own fields, as `mesh_one_site` is.)
+#[path = "../new_work/half_value.rs"]
+pub(in crate::emit) mod half_value;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
