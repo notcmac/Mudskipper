@@ -988,6 +988,75 @@ fn the_guard_selects_meta_names_its_programs_and_forms() {
     );
 }
 
+// ---- the translator's group memory nothing reads (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's dead group memory by program
+/// (`CMAC_AMD_DEAD_LDS`, `cmac_shader::emit`, the cut plan's X15) may be armed; each program it
+/// names is logged and recorded as it is translated ([`dead_lds`]). The meta `shader.dead_lds`
+/// says whether it is armed and for which programs (on an AMD card only; another card reads the
+/// switch and takes nothing).
+pub(crate) fn dead_lds_start(is_amd: bool) {
+    cmac_shader::emit::set_dead_lds_note(dead_lds);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::dead_lds_armed();
+    let what = dead_lds_switch_text(&cmac_shader::emit::dead_lds_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::DEAD_LDS_SWITCH, "translator: group memory nothing reads, by program: {what}");
+    bb::set_meta("shader.dead_lds", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn dead_lds_switch_text(s: &cmac_shader::emit::DeadLdsSwitch) -> String {
+    use cmac_shader::emit::DeadLdsSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the switch names, as translated (`cmac_shader::emit::DeadLdsNote`): a log line,
+/// event 989 `dead_lds` with a note, and the meta `shader.dead_lds.counts` updated.
+fn dead_lds(n: &cmac_shader::emit::DeadLdsNote) {
+    let program = format!("{:016x}", n.program);
+    let (kept, dwords, stores, message) = match n.outcome {
+        Ok(s) => (
+            0,
+            s.dwords,
+            s.stores,
+            format!("program {program}: {} dwords of group memory nothing reads dropped ({} stores, {} pointers)", s.dwords, s.stores, s.pointers),
+        ),
+        Err(k) => (k.code(), 0, 0, format!("program {program}: group memory kept ({})", k.words())),
+    };
+    tracing::info!(program, kept, dwords, stores, "translator dead group memory: {message}");
+    if bb::running() {
+        let t = n.totals;
+        let p = [n.program, kept, u64::from(dwords) << 32 | u64::from(stores), t.stripped << 32 | (t.programs & 0xffff_ffff)];
+        bb::event_note(bb::EventKind::DeadLds, bb::StrId::NONE, p, &message);
+        bb::set_meta(
+            "shader.dead_lds.counts",
+            &format!("programs {}, dropped {}, dwords {}, stores {}", t.programs, t.stripped, t.dwords, t.stores),
+        );
+    }
+}
+
+/// 2026-12-25. The dead group memory's meta names its programs the way the logs do.
+#[cfg(test)]
+#[test]
+fn the_dead_lds_meta_names_its_programs() {
+    use cmac_shader::emit::DeadLdsSwitch as S;
+    assert_eq!(dead_lds_switch_text(&S::Off), "off");
+    assert_eq!(dead_lds_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        dead_lds_switch_text(&cmac_shader::emit::parse_dead_lds(Some("f607780aa8e502d0,3592426e3e9142d8"))),
+        "on (2 programs: 3592426e3e9142d8, f607780aa8e502d0)"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,

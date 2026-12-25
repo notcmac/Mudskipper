@@ -4710,6 +4710,13 @@ event_kinds! {
     /// selects made phis at their joins (low 32); the instructions moved into the regions. The
     /// note says it in words.
     GuardSelects = 982, "guard_selects", ["program", "form", "regions_selects", "sunk"];
+    /// Cut plan X15 (the CMAC engine's `dead_lds`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_DEAD_LDS`), once per program the switch names as it is translated (again only when
+    /// a later lowering changes the outcome): the program's hash; why its group memory was kept
+    /// (0 dropped, 1 not compute, 2 no group memory, 3 read, 4 atomic, 5 a pointer use not known,
+    /// 6 nothing stored); the dwords it declared before (high 32) and the stores dropped (low 32);
+    /// the programs dropped so far (high 32) and taken so far (low 32). The note says it in words.
+    DeadLds = 989, "dead_lds", ["program", "kept", "dwords_stores", "stripped_taken"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

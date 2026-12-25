@@ -87,12 +87,14 @@ fn the_tunings_lines_are_in_no_stock_code_or_text() {
     for (name, regions) in [
         ("emit/by_hash.rs", 2),
         ("emit/lower.rs", 4),
-        ("emit/mod.rs", 3),
+        // (mod.rs, opt.rs and shader.rs: X15's exports, module line and hook, `CMAC_AMD_DEAD_LDS`,
+        // under the tuning's part, 2026-12-25; its feed lies in the existing region of `rules_for`)
+        ("emit/mod.rs", 4),
         ("resource.rs", 1),
         // (opt.rs: 3 before the cut plan, X5's 3 and X7's module line; shader.rs: the rules hook
         // and X7's; recounted at the merge of perf/cut-plan into perf/cp-x7, 2026-12-25)
-        ("emit/bitcode/opt.rs", 7),
-        ("emit/shader.rs", 2),
+        ("emit/bitcode/opt.rs", 8),
+        ("emit/shader.rs", 3),
     ] {
         let text = src(name);
         let found = text.lines().filter(|l| l.trim() == TUNE_BEGIN).count();

@@ -228,6 +228,17 @@ pub use bitcode::opt::guard_sel::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin tune
+// 2026-12-25 (the cut plan's X15, `CMAC_AMD_DEAD_LDS`): an AMD host's group memory that nothing
+// reads dropped, by program (`emit/new_work/dead_lds.rs`).
+pub use bitcode::opt::dead_lds::{
+    DeadLdsNote, DeadLdsTotals, Kept as DeadLdsKept, SWITCH as DEAD_LDS_SWITCH, Strip as DeadLdsStrip, Switch as DeadLdsSwitch,
+    armed as dead_lds_armed, parse as parse_dead_lds, set_note as set_dead_lds_note, switch as dead_lds_switch,
+    totals as dead_lds_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin zero-sign
 // 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
 // sign reaches no output, or whose operands cannot be -0, dropped by program
