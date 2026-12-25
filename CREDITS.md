@@ -465,6 +465,13 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 - [COROQ](https://github.com/EternalEXE/coroq) v1.4.2 (EternalEXE/coroq, GPL-3.0-or-later), `engine/crates/coroq-gpu/src/presentation/lead/pace.rs` (the rule for how long a game tick waits, with its tests), `host/frame_time.rs`, `host/frame_time/spans.rs` and `host/frame_time/wait.rs` (the card's times of every list sent). In CMAC: `nvidia/cmac/crates/cmac-gpu/src/reflex/own.rs` and `cardpace.rs` (`CMAC_TICK_PACE`), for the graphics queue only and with CMAC's own hand-over with Reflex.
 
+## Light from smoke and fire · 2026-12-25
+
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 by yotikz_0 and its contributors (Kosko4578/yotikz, `743854c`, GPL-3.0-or-later): the program that lights smoke and fire keeps the wave width it was written for on cards that run 32 lanes, instead of being joined to 64 (its `OWN_WAVES`). In CMAC: `nvidia/cmac/crates/larp-shader/src/emit/mod.rs`, `cmac-gpu/src/vodka077.rs` and `shader_cache.rs`.
+
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 as above: the soft light evened out over the whole of its rays' pattern, calmer reflections in glass, and the tiles of burning things and decals (its entries of `by_hash/code.rs`). In CMAC: `by_hash/code.rs` of `cmac-shader`, `larp-shader` and `lmb-shader`, `nvidia/cmac/shaders/replace/34fb51b8a0312e82.compute.hlsl` (and beside it in `promoted/`).
+- [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 as above: "Tinted see-through shadows" wait for the next start, as turning them on in the game stopped it. In CMAC: `nvidia/cmac/crates/cmac-game/src/settings.rs`.
+
 ## A freeze, the card behind menus, memory Windows keeps back · 2026-12-24
 
 - [tequila](https://github.com/recompdev/tequila) v0.6.0 (recompdev/tequila, `520ac57`, GPL-3.0-or-later), `apps/larp/src/hooks/node_lock.rs` (a motion task's lock that nobody gives back) and `crates/larp-gpu/src/cardawake.rs` with `lift` and `give_lift` of its `reflex.rs` (the card's clocks behind menus and black screens), with their tests. In CMAC: `apps/cmac/src/title_guards/node_lock.rs` (`CMAC_NODE_LOCK_PAIR`), `cmac-gpu/src/cardawake.rs` and `reflex.rs` (`CMAC_CARD_AWAKE`).

@@ -125,6 +125,25 @@ fn kept_unpromoted(hash: &str) -> bool {
     u64::from_str_radix(hash, 16).is_ok_and(|h| cmac_shader::emit::UNPROMOTED.contains(&h))
 }
 
+/// 2026-12-25. Programs translated with each half of a console wave as a wave of its own on a
+/// card of 32-lane waves (`larp_shader::emit::translate_own_waves`), after Yotikz 4.3
+/// (Kosko4578/yotikz, 743854c, GPL-3.0-or-later).
+///
+/// `ptfx_CS_lightAtlas_Sprite` (64 x 1 x 1), the light on smoke and fire. Its wave-wide values
+/// only say which lights the wave walks together: the smallest and largest of the lanes' depth
+/// bounds, and the OR of the lanes' masks of lights, out of which each lane works at its own
+/// bits. A half's bounds hold those of each of its lanes; all it leaves out of the console
+/// wave's walk are lights of a lane's mask too near or too far to reach that lane. The form it
+/// had keeps the halves in step with a group barrier in every round of its loops. Yotikz
+/// compared both on the same inputs on an RTX 4060 (4,000 runs in town): the same 27,184
+/// texels with the same bits, 0.03 ms a frame instead of 0.47.
+const OWN_WAVES: [u64; 1] = [0x2561_af95_77c4_7289];
+
+/// Whether the program of `container` is one of [`OWN_WAVES`].
+pub(crate) fn own_waves(container: &[u8]) -> bool {
+    blake3::hash(container).as_bytes().first_chunk().is_some_and(|b| OWN_WAVES.contains(&u64::from_be_bytes(*b)))
+}
+
 /// Gives vodka's translator the host as this tree's translator has it: the vendor once, the
 /// wave size and the view heap's limits whenever they differ (they are set when the host and
 /// its view heap are made, which is before any translation).
@@ -201,7 +220,11 @@ pub(crate) fn differs_by_diagnostics(container: &[u8]) -> bool {
 /// bindings with `unpromoted`, the screen effects `strips` left out.
 pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: Strips) -> Result<HostShader, String> {
     ready();
-    let translate = || if quad { theirs::translate_quad_masked(container) } else { theirs::translate(container) };
+    let translate = || match quad {
+        true => theirs::translate_quad_masked(container),
+        false if own_waves(container) => theirs::translate_own_waves(container),
+        false => theirs::translate(container),
+    };
     let made = theirs::with_postfx_strips(their_strips(strips), || {
         if unpromoted { theirs::with_promote_cbvs_disabled(translate) } else { translate() }
     });

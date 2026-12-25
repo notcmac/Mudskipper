@@ -336,6 +336,15 @@ fn vodka_translation(container: &[u8], quad_masked: bool, unpromoted: bool) -> R
         (false, true) => "vodka077-unpromoted.dxil",
         (true, true) => "vodka077-quad-mask-unpromoted.dxil",
     };
+    // cmac-key:sibling-begin
+    // 2026-12-25. Programs with another form of their own ([`crate::vodka077::own_waves`]): an
+    // entry of another name, so no other program's is made again.
+    let id = match (id, crate::vodka077::own_waves(container)) {
+        ("vodka077.dxil", true) => "vodka077-own-waves.dxil",
+        ("vodka077-unpromoted.dxil", true) => "vodka077-own-waves-unpromoted.dxil",
+        (id, _) => id,
+    };
+    // cmac-key:sibling-end
     let strips = vodka_strips(container);
     let translate = move |c: &[u8]| crate::vodka077::translate(c, quad_masked, unpromoted, strips);
     let out = match CACHE.get() {

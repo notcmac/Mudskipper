@@ -677,6 +677,22 @@ pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, Shad
 pub fn rules_for_rr_raw(container: &[u8], raw: RrRaw) -> [u8; 32] {
     by_hash::with_rr_raw(raw, || rules_for(container))
 }
+
+thread_local! {
+    /// See [`translate_own_waves`].
+    static OWN_WAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`translate`] of a console wave64 compute program on a host of 32-lane waves with, before any
+/// other form, each host wave as a wave of its own (`lower::with_local_waves_any`), whatever its
+/// wave-wide values are for. For a program where they only say which work the wave does together
+/// (a loop over the lights any of its lanes needs), each lane picking its own out of it: half a
+/// console wave does its own lanes' work and gives each of them the same, with no group barrier.
+/// After Yotikz 4.3's `Rule::OwnWaves` (Kosko4578/yotikz, 743854c, GPL-3.0-or-later), 2026-12-25.
+/// Which programs: the caller's to say, and to keep under a name of their own.
+pub fn translate_own_waves(container: &[u8]) -> Result<HostShader, ShaderError> {
+    crate::with_translation_setting(&OWN_WAVES, true, || translate(container))
+}
 // cmac-key:sibling-end
 /// A pixel variant paired only with a reduced mesh output signature.
 /// Preserve the normal and quad variants' original interpolation and ABI.
@@ -1333,6 +1349,15 @@ fn choose_form(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<Form, ShaderError> {
+    // cmac-key:sibling-begin
+    // Each host wave as a wave of its own because the caller says so ([`translate_own_waves`]).
+    if OWN_WAVES.get() && native.stage == HwStage::Cs && native.wave64 && host_uses_wave32() {
+        let own = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
+        if matches!(&own, Ok((_, wave)) if *wave != Some(64)) {
+            return own.map(|(shader, _)| shader);
+        }
+    }
+    // cmac-key:sibling-end
     // A program named in [`by_hash`]: each host wave as a wave of its own, where its wave-wide
     // values are the allocation idiom's ([`lower::wave_local`]), before the form that has the
     // two host waves exchange them.
