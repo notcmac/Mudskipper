@@ -962,6 +962,13 @@ pub(crate) struct Read {
     /// texture what the twin holds ahead of the second (not where the
     /// other layout is UNDEFINED: nothing is held).
     twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
+    /// L-K6 (a), `CMAC_AMD_TWIN_CLEAN` (AMD): host depth textures with a stencil twin that an
+    /// entry (not one into unordered access the twin is given the texture at) leaves where they
+    /// can be written, or discards; and host textures of the alias pool an entry takes out of
+    /// the undefined layout. Applied to the list's marks behind the copies out
+    /// (`crate::twinfast`).
+    twin_layouts: Vec<usize>,
+    pool_taken: Vec<usize>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
@@ -1005,6 +1012,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.copies.clear();
     read.says.clear();
     read.twins.clear();
+    read.twin_layouts.clear();
+    read.pool_taken.clear();
     read.refused = 0;
     read.copy_widened = [0; 2];
     read.zeroed.clear();
@@ -1231,11 +1240,27 @@ impl Read {
             if to == LAYOUT_UNORDERED_ACCESS || from == LAYOUT_UNORDERED_ACCESS {
                 crate::twingate::look(&twin, r.resource);
             }
-            if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
+            // L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: an entry that leaves a stencil twin's texture
+            // where it can be written (the copy out's own included), or discards it, makes the
+            // list's mark of it dirty; not the entry into unordered access whose copy in asks it.
+            let into = to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED);
+            if !into
+                && twin.through.is_some()
+                && crate::twinfast::entry_dirties(from, to, r.flags)
+                && crate::twinfast::clean_on()
+            {
+                self.twin_layouts.push(copy.texture.as_raw() as usize);
+            }
+            if into {
                 self.twins.push((true, at, twin, r.sub));
             } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
                 self.twins.push((false, at, twin, r.sub));
             }
+        }
+        // (L-K6 (a): a member of the alias pool taken into use may take the pages of a pooled
+        // depth texture with a stencil twin.)
+        if r.layout[0] == LAYOUT_UNDEFINED && copy.pooled() && crate::twinfast::clean_on() {
+            self.pool_taken.push(copy.texture.as_raw() as usize);
         }
         let mut zeros = false;
         // (Only an entry out of the undefined layout takes a texture into
@@ -2167,6 +2192,16 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
         }
+        // L-K6 (a), `CMAC_AMD_TWIN_CLEAN`: behind the copies out (which set the list's marks)
+        // and ahead of the copies in (which ask them), what the call's entries do to them.
+        if list.twin_marked() {
+            for &depth in &read.twin_layouts {
+                list.twin_layout(depth);
+            }
+            for &member in &read.pool_taken {
+                list.twin_aliased(Some(member));
+            }
+        }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             // (Lane idle2-rtbar: what parts a ray-tracing call's builds from the next call.)
             if held::track() {
@@ -2205,6 +2240,8 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8, hold:
         read.textures.clear();
         read.copies.clear();
         read.twins.clear();
+        read.twin_layouts.clear();
+        read.pool_taken.clear();
         read.orders_indirect
     })
 }

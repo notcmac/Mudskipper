@@ -289,6 +289,29 @@ pub(crate) fn switch_on_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bo
     }
 }
 
+/// 2026-12-25 (the cut plan's stall fix): a switch that is on by default on an AMD card only, the reverse of
+/// [`switch_on_unless_amd`]. `1`, `on`, `true` or `yes` turn it on, any other value turns it off, unset (or
+/// blank) leaves the card's default: on for AMD, off for every other card (so NVIDIA runs as before).
+pub(crate) fn switch_on_for_amd(value: Option<&str>, amd: impl FnOnce() -> bool) -> bool {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"),
+        None => amd(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_switch_on_for_amd_follows_its_value_then_the_card() {
+    // 2026-12-25: unset is on for AMD, off for NVIDIA; a value wins on either.
+    assert!(switch_on_for_amd(None, || true));
+    assert!(!switch_on_for_amd(None, || false));
+    assert!(!switch_on_for_amd(Some("  "), || false));
+    assert!(switch_on_for_amd(Some("1"), || panic!("not asked")));
+    assert!(switch_on_for_amd(Some(" ON "), || false));
+    assert!(!switch_on_for_amd(Some("0"), || panic!("not asked")));
+    assert!(!switch_on_for_amd(Some("off"), || true));
+}
+
 #[cfg(test)]
 #[test]
 fn a_switch_on_unless_amd_follows_its_value_then_the_card() {

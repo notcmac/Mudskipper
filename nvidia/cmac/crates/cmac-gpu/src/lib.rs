@@ -103,6 +103,7 @@ pub mod heapfeed;
 /// are read (2026-12-22).
 mod lmbsmall;
 mod twingate;
+mod twinfast;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
 mod passes;

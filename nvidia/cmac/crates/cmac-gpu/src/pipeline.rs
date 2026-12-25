@@ -273,9 +273,17 @@ pub(super) fn shed_dxil_enabled() -> bool {
 pub(crate) fn container_index() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("CMAC_CONTAINER_INDEX").is_some_and(|v| v == "1");
+        // 2026-12-25 (the cut plan): on by default on an AMD card (with CMAC_LIGHT_ROLE_AT_MAKE,
+        // `host::light_role_at_make`, measured there in six Benchmark flights). Unset on another
+        // card: off, as before.
+        let value = std::env::var("CMAC_CONTAINER_INDEX").ok();
+        let on = crate::hwinfo::switch_on_for_amd(value.as_deref(), crate::hwinfo::amd_card);
+        crate::blackbox::note_speed_switch("container_index", on);
         if on {
-            tracing::info!("shader containers: read back through the index of their file (CMAC_CONTAINER_INDEX)");
+            tracing::info!(
+                set = value.is_some(),
+                "shader containers: read back through the index of their file (CMAC_CONTAINER_INDEX; on by default on an AMD card)"
+            );
             if let Err(error) = std::thread::Builder::new().name("cmac-container-index".into()).spawn(created::index_shaders) {
                 tracing::warn!(%error, "shader containers: no thread for the index; the first read back makes it");
             }

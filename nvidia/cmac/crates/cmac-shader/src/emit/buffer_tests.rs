@@ -4122,6 +4122,29 @@ pub(super) mod gpu {
         // And without the switch nothing is folded: the same bytes as before.
         let (again, _) = lower_title_mesh(true);
         assert_eq!(again.dxil, inst_mesh.dxil);
+
+        // 4. 2026-12-25, `CMAC_AMD_MESH_ONE_SITE` (`bitcode::opt::mesh_one_site`, the cut plan's
+        //    G-K3): both programs come out of the finished module with one `emitIndices` site
+        //    and pass the validator; the switch taking another program, or off, leaves the
+        //    bytes as they were.
+        use super::super::bitcode::opt::mesh_one_site::{Switch as OneSite, with_switch};
+        let emits = |listing: &str| listing.matches("[Int(169),").count();
+        for (instanced, before, sites) in [(false, &std_mesh, 2), (true, &inst_mesh, 3)] {
+            let (_, _) = lower_title_mesh(instanced);
+            let listing = super::super::shader::LISTING.with(|l| l.take());
+            assert_eq!(emits(&listing), sites, "{listing}");
+            // (the program being lowered here has the hash 0)
+            let (one, _) = with_switch(OneSite::Programs(vec![0]), 0, || lower_title_mesh(instanced));
+            let listing = super::super::shader::LISTING.with(|l| l.take());
+            assert_eq!(emits(&listing), 1, "{listing}");
+            validate_dxil(&one.dxil, "the mesh program with one site per output");
+            assert_ne!(one.dxil, before.dxil);
+            let (other, _) = with_switch(OneSite::Programs(vec![7]), 0, || lower_title_mesh(instanced));
+            assert_eq!(other.dxil, before.dxil);
+            // (`all` gates by the console VGPRs, which a lowering outside `emit` does not say)
+            let (all, _) = with_switch(OneSite::All, 255, || lower_title_mesh(instanced));
+            assert_eq!(all.dxil, before.dxil);
+        }
     }
 
     // From LarpCity (larpcity/larp, GPL-3.0) #6235 2fac2bf25 (ExzoTikStyle): runs of float atomic min/max on one

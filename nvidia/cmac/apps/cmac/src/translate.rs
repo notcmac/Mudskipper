@@ -541,6 +541,13 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
         let c = emit::vote_fold_counts();
         println!("vote fold    {} programs looked at, {} wave votes, {} folded (CMAC_VOTE_FOLD)", c.programs, c.votes, c.folded);
     }
+    if emit::mesh_one_site_armed() {
+        let c = emit::mesh_one_site_counts();
+        println!(
+            "mesh sites   {} mesh programs looked at, {} rewritten, {} sites merged (CMAC_AMD_MESH_ONE_SITE)",
+            c.programs, c.rewritten, c.sites_merged
+        );
+    }
     // 2026-12-25 (the cut plan's X3): the signed-zero fix-ups found and dropped, while armed, a
     // line per program too (`CMAC_AMD_ZERO_SIGN`).
     if emit::zero_sign_armed() {
