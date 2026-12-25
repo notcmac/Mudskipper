@@ -261,6 +261,15 @@ pub mod rr;
 pub mod rrhit;
 // Beer RR (Raw Reflections; larp-more-better v0.8.1, 2026-12-22).
 pub mod rrraw;
+
+/// Tests only: one software-adapter (WARP) device at work in the test
+/// process at a time. `d3d10warp.dll` ends the process with an access
+/// violation now and then with several devices at work; `rr::convert`'s and
+/// `rrraw`'s tests each had a lock of their own, so one of each still ran
+/// side by side (3 of 80 parallel runs of the two, 2026-12-25). Held by
+/// every test fixture that makes a WARP device, for the device's life.
+#[cfg(test)]
+pub(crate) static WARP_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod rt;
 // Cut plan G-K4 / X10: the phase-78 structure builds on the second host queue (AMD, 2026-12-25).
 mod rtq;
