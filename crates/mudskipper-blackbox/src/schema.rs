@@ -4678,6 +4678,16 @@ event_kinds! {
     /// before a list reading or writing structures, one of another phase, a side list kept, and
     /// their sum. `aux` the window's frames ([`AUX_FRAMES`]).
     RtBuildQueue = 979, "rt_build_queue", ["calls_x10", "kept_x10", "kept_more_x10", "waits_x10"];
+    /// Cut plan X6 (the CMAC engine's promoted constant views by program, `CMAC_AMD_PROMOTE_CBVS`,
+    /// 2026-12-25; AMD cards). `aux` [`AMD_PROMOTE_TOLD`]: a program the translator took, `text` why
+    /// it was left as it was ("" where it was not); the program; its promoted views (high 32) and
+    /// its root signature's DWORDs (low 32); the first view's table root parameter (high 32) and
+    /// entry (low 32); the end of the first view's fixed reads (high 32) and the views it reads at
+    /// computed offsets (low 32). `aux` [`AMD_PROMOTE_PAST`]: a bind of such a view shorter than the
+    /// program's fixed reads (bound with zeros after its bytes, where the unpromoted read gives the
+    /// bytes behind them: a picture risk); 0; the binds so far; the place as above; the reads' end
+    /// (high 32) and the view's size (low 32).
+    AmdPromoteCbvs = 981, "amd_promote_cbvs", ["program", "views_dwords", "place", "end_size"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.
@@ -4705,6 +4715,11 @@ pub const AUX_NOTE: u16 = 0x8000;
 /// `ask_rest`, `ask_one`.
 pub const AUX_SWITCH: u16 = 0x4000;
 pub const AUX_FRAMES: u16 = 0x3fff;
+
+/// [`EventKind::AmdPromoteCbvs`]'s `aux`: a program the translator took (cut plan X6).
+pub const AMD_PROMOTE_TOLD: u16 = 1;
+/// [`EventKind::AmdPromoteCbvs`]'s `aux`: a bind of a promoted view shorter than its fixed reads.
+pub const AMD_PROMOTE_PAST: u16 = 2;
 
 /// One event: a fixed 64-byte record.
 #[repr(C)]
