@@ -2173,8 +2173,30 @@ fn classes_said(classes: &[ClassSum; CLASSES.len()]) -> String {
 }
 
 /// 2026-12-23. A render phase gets a line of its own by program ([`phase_line`]) from this
-/// many ms a frame (and any phase named for lighting, however light).
+/// many ms a frame (and any phase named for lighting, or of [`AREA_PHASES`], however light).
 const PHASE_DETAIL_MS: f64 = 1.0;
+
+/// 2026-12-25, cut plan T3: the render phases of the plan's four areas, which get a line by
+/// program however light (lighting 1, scene and water 11, post effects 15, the g-buffer's
+/// 65 to 77), by the number of their name (`phase <n>` or `phase <n>: <name>`).
+const AREA_PHASES: &[std::ops::RangeInclusive<u32>] = &[1..=1, 11..=11, 15..=15, 65..=77];
+
+/// The number of a render phase by its name (`phase <n>`, `phase <n>: <name>`, with or
+/// without the compute queue's tag behind it).
+fn phase_number(phase: &str) -> Option<u32> {
+    let rest = phase.strip_prefix("phase ")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let after = rest.as_bytes().get(digits).copied();
+    if digits == 0 || !matches!(after, None | Some(b':' | b' ')) {
+        return None;
+    }
+    rest[..digits].parse().ok()
+}
+
+/// Whether a render phase is one of [`AREA_PHASES`].
+fn area_phase(phase: &str) -> bool {
+    phase_number(phase).is_some_and(|n| AREA_PHASES.iter().any(|r| r.contains(&n)))
+}
 
 /// The rows of a phase's line the black box keeps ([`crate::blackbox::note_phase_programs`]).
 pub(crate) const PHASE_ROWS_KEPT: usize = 8;
@@ -2210,9 +2232,9 @@ pub(crate) struct PhaseDetail {
 }
 
 impl PhaseDetail {
-    /// Whether it gets a line of its own ([`PHASE_DETAIL_MS`]).
+    /// Whether it gets a line of its own ([`PHASE_DETAIL_MS`], [`AREA_PHASES`]).
     fn detailed(&self) -> bool {
-        self.ms >= PHASE_DETAIL_MS || self.phase.to_ascii_lowercase().contains("lighting")
+        self.ms >= PHASE_DETAIL_MS || self.phase.to_ascii_lowercase().contains("lighting") || area_phase(&self.phase)
     }
 }
 
@@ -3014,6 +3036,26 @@ mod phase_program_tests {
         assert!((g.ms - 0.25).abs() < 1e-9 && !g.detailed());
         let light = PhaseDetail { phase: "phase 41: Deferred Lighting (compute queue)".into(), ms: 0.1, rows: Vec::new() };
         assert!(light.detailed());
+        // Cut plan T3: the four areas' phases (1, 11, 15, 65-77) have a line however light;
+        // their neighbours do not.
+        let light_phase = |phase: &str| PhaseDetail { phase: phase.into(), ms: 0.01, rows: Vec::new() };
+        for phase in [
+            "phase 11: scene, water",
+            "phase 15: scene, post effects",
+            "phase 65: g-buffer, depth prepass",
+            "phase 71",
+            "phase 77: g-buffer, grass (compute queue)",
+        ] {
+            assert!(light_phase(phase).detailed(), "{phase}");
+        }
+        for phase in ["phase 10: scene", "phase 64: end of the frame's draws", "phase 78: g-buffer, ray-tracing structures", "phase 111", "phase 7x", "no phase"] {
+            assert!(!light_phase(phase).detailed(), "{phase}");
+        }
+        assert_eq!(phase_number("phase 1: lighting"), Some(1));
+        assert_eq!(phase_number("phase 66"), Some(66));
+        assert_eq!(phase_number("phase 66 (compute queue)"), Some(66));
+        assert_eq!(phase_number("phase : x"), None);
+        assert_eq!(phase_number("phase 6a"), None);
         // In the file each row under its phase.
         let row = kind_line(1, 2.0, &l.phase, &l.rows[2].name, l.rows[2].ms, l.rows[2].stretches, l.rows[2].longest);
         assert_eq!(row, "1\t2\tbetween lists (not in the queues' sums)\tphase 40: lighting\tbetween lists inside the phase\t0.200000\t1.000\t0.3000\n");
