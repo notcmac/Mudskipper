@@ -142,6 +142,9 @@ const OWN: u64 = LARGE / 2;
 /// (`crate::sparse`, `CMAC_GEOMETRY_WHOLE`).
 pub(crate) const CHUNK_NORMAL: u64 = 4 << 20;
 pub(crate) const CHUNK_TIGHT: u64 = 2 << 20;
+/// On a card whose budget is under 10 GiB (2026-12-25): in chunks of 2 MiB an 8 GB
+/// card held 290 to 376 MB of card memory with nothing in it, of 1,340.
+pub(crate) const CHUNK_SMALL: u64 = 1 << 20;
 /// How long an emptied chunk is taken to be mapped still ([`pick_place`]):
 /// under the reserved buffers' shortest idle time (vodka a9d7e41).
 const RECENT_EMPTY_MS: u64 = 450;
@@ -174,8 +177,12 @@ fn parse_chunk_override(raw: &str) -> Option<u64> {
     }
 }
 
-fn chunk_size_for(tight: bool, asked: Option<u64>) -> u64 {
-    asked.unwrap_or(if tight { CHUNK_TIGHT } else { CHUNK_NORMAL })
+fn chunk_size_for(tight: bool, small: bool, asked: Option<u64>) -> u64 {
+    asked.unwrap_or(match (tight, small) {
+        (true, true) => CHUNK_SMALL,
+        (true, false) => CHUNK_TIGHT,
+        (false, _) => CHUNK_NORMAL,
+    })
 }
 
 /// The geometry's chunk, in bytes, and whether its heaps are the small ones:
@@ -197,11 +204,11 @@ pub(crate) fn geometry_sizing() -> (u64, bool) {
     });
     // Not kept before there is a host: nothing is made with it then.
     let Some(host) = crate::host::host_if_initialized() else {
-        return (chunk_size_for(false, asked), false);
+        return (chunk_size_for(false, false, asked), false);
     };
     *SIZING.get_or_init(|| {
         let tight = geometry_heaps_on() && crate::heaps::geometry_tight(host.adapter_memory());
-        let chunk = chunk_size_for(tight, asked);
+        let chunk = chunk_size_for(tight, crate::cardmem::tight_budget(), asked);
         tracing::info!(chunk_mb = chunk >> 20, tight, asked = asked.is_some(), "streamed geometry: the chunk its memory is mapped by (CMAC_GEOMETRY_CHUNK_MB, CMAC_GEOMETRY_HEAPS)");
         (chunk, tight)
     })
@@ -2466,10 +2473,10 @@ mod space_tests {
 
     #[test]
     fn chunk_size_for_selects_2mib_on_tight_and_honors_valid_overrides() {
-        for (tight, default) in [(true, 2 << 20), (false, 4 << 20)] {
-            assert_eq!(chunk_size_for(tight, None), default);
+        for (tight, small, default) in [(true, true, 1 << 20), (true, false, 2 << 20), (false, false, 4 << 20)] {
+            assert_eq!(chunk_size_for(tight, small, None), default);
             for (raw, mib) in [("1", 1), ("2", 2), ("4", 4), (" 2 ", 2)] {
-                let chunk = chunk_size_for(tight, parse_chunk_override(raw));
+                let chunk = chunk_size_for(tight, small, parse_chunk_override(raw));
                 assert_eq!(chunk, mib << 20);
                 assert!(chunk.is_multiple_of(64 << 10) && LARGE.is_multiple_of(chunk));
                 let space = Space::new(chunk);
@@ -2479,7 +2486,7 @@ mod space_tests {
             }
             for invalid in ["", "0", "3", "8", "16", "-1", "2MB"] {
                 assert_eq!(parse_chunk_override(invalid), None);
-                assert_eq!(chunk_size_for(tight, parse_chunk_override(invalid)), default);
+                assert_eq!(chunk_size_for(tight, small, parse_chunk_override(invalid)), default);
             }
         }
     }

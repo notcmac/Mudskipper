@@ -762,7 +762,8 @@ const RUNTIME_ONLY_INLINE_BIND: [&str; 3] = ["CMAC_INLINE_COMPUTE_V2", "CMAC_INL
 const RUNTIME_ONLY_TUNE: [&str; 2] = ["CMAC_TUNE", "CMAC_TUNE_DRAWS"];
 /// Nor do those of vodka v0.9.0's Super Resolution beside Ray Reconstruction and of the film on wet roads
 /// (2026-12-22): what a frame's upscale records, which DLSS features are held, which textures are let go.
-const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
+/// Nor the clean-up of purple smoke (`crate::light` `smoke.rs`, 2026-12-25): a pass of ours after the title's own.
+const RUNTIME_ONLY_RR_GAPS: [&str; 9] = [
     "CMAC_RR_HOLD_FRAMES",
     "CMAC_RR_MENU_PLAIN",
     "CMAC_DLSS_KEEP_SR",
@@ -771,6 +772,7 @@ const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
     "CMAC_RR_WET_ROADS",
     "CMAC_DLSS_PRESET_AUTO",
     "CMAC_SHARPEN_TRIM",
+    "CMAC_LIGHT_SMOKE_CLEAN",
 ];
 /// Nor do the card memory budget's (vodka v0.9.0's and LARP More Better v0.8.1's card memory as one design,
 /// `crate::cardmem`, `crate::mips`; card-memory, 2026-12-22): what a budget of zero means, how much room the
@@ -779,7 +781,7 @@ const RUNTIME_ONLY_RR_GAPS: [&str; 8] = [
 /// streaming pool grows. How much memory and when, no pipeline's description.
 /// Nor whether nearly empty texture heaps are packed (Darner bfa34126, `crate::mips` `compact.rs`, 2026-12-25):
 /// where a texture lies.
-const RUNTIME_ONLY_CARD_MEMORY: [&str; 9] = [
+const RUNTIME_ONLY_CARD_MEMORY: [&str; 10] = [
     "CMAC_COMPACT_TEXTURES",
     "CMAC_RESIDENCY_AS_WINDOWS",
     "CMAC_BUDGET_ZERO_UNKNOWN",
@@ -789,6 +791,7 @@ const RUNTIME_ONLY_CARD_MEMORY: [&str; 9] = [
     "CMAC_VRAM_TRIM",
     "CMAC_COMMIT_GIVE_BACK",
     "CMAC_STREAM_POOL_RAISE",
+    "CMAC_STREAM_POOL_HOLD",
 ];
 /// Nor do the savings in recording the title's ray tracing structure builds (LARP More Better v0.8.1, commit
 /// 82a3657, GPL-3.0-or-later, `crates/larp-gpu/src/rt/opt.rs`; `crate::rt` `opt`, 2026-12-22): whether the driver
