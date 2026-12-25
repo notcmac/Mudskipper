@@ -4917,6 +4917,17 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     // (`CMAC_CUT_DIAG`: the refreshes below are the builds', not the title's work.)
     let _building = crate::cutdiag::on().then(crate::cutdiag::reuse::building);
     let Some(ready) = made() else { return };
+    // `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`, AMD cards, off unless set): the builds of a
+    // phase-78 call on a side list of their own, run on the second host queue; the refreshes of
+    // their inputs stay on the title's host list before them.
+    let jobs = if crate::rtq::on() {
+        match side_build(ready, list, jobs, rehydrate, &copies) {
+            Ok(()) => return,
+            Err(jobs) => jobs,
+        }
+    } else {
+        jobs
+    };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         // (Lane idle2-rtbar, AMD cards: what stands behind the call on its list, read before its
         // own uploads; should those end the tail of the call before, they parted the two, [`join`].)
@@ -4943,6 +4954,82 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `CMAC_AMD_RT_BUILD_QUEUE` ([`record`]): records `jobs`, a build call's on title list `list`, on
+/// a side list cut out of it (`crate::list::side_record`) when the call may move
+/// (`crate::rtq::decide`), counted either way; the jobs back where it stays inline. The input
+/// copies (`copies`) are brought up to date on the title's host list before the side list, as
+/// inline, and held by the side list until it has run.
+fn side_build(
+    ready: &Ready,
+    list: usize,
+    jobs: Vec<Job>,
+    rehydrate: bool,
+    copies: &[(Arc<crate::shadow::Shadow>, u64, u64)],
+) -> Result<(), Vec<Job>> {
+    let this = list as crate::object::This;
+    let compute_list = crate::list::host_list(this).is_some_and(|l| l.on_compute());
+    let mut memory: Vec<crate::rtq::Memory> = copies
+        .iter()
+        .map(|(copy, at, len)| crate::rtq::Memory {
+            fed: copy.fed() || crate::heapfeed::holds(*at, *len),
+            pieces: crate::pieces::holds(*at, *len),
+            cards_own: crate::heapfeed::touches_cards_own(*at, *len),
+        })
+        .collect();
+    let mut scratch = true;
+    for job in &jobs {
+        match &job.scratch {
+            Some((at, len, Some(_))) => memory.push(crate::rtq::Memory {
+                fed: crate::heapfeed::holds(*at, *len),
+                pieces: crate::pieces::holds(*at, *len),
+                cards_own: crate::heapfeed::touches_cards_own(*at, *len),
+            }),
+            _ => scratch = false,
+        }
+    }
+    let call = crate::rtq::Call {
+        phase: crate::cutdiag::phase(),
+        rehydrate,
+        compute_list,
+        // (Title lists written down, `CMAC_DEFER_LISTS`, are covered: `side_record` cuts the
+        // list of ours at the translation's point.)
+        other_path: crate::rtq::other_path(!crate::host::late(), crate::queues::one_queue(), compact_prebuilt_on()),
+        scratch,
+        memory: &memory,
+    };
+    if let Err(keep) = crate::rtq::decide(&call) {
+        crate::rtq::recorded(Some(keep));
+        return Err(jobs);
+    }
+    let order_of = scoped::Order::of(copies);
+    let mut held = Some(jobs);
+    let cut = crate::list::side_record(this, |l: &HostList, side: &HostList| {
+        let Some(jobs) = held.take() else { return };
+        for (copy, at, len) in copies {
+            copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
+            // (The side list reads the copy's buffer: held until it has run.)
+            side.hold(Box::new(copy.clone()));
+            side.keep(&copy.buffer);
+        }
+        // SAFETY: an open list. What the graphics queue wrote before is ordered by the fence wait
+        // on the second queue; this keeps the builds behind it where the side list runs inline.
+        unsafe { side.list.ResourceBarrier(&[uav_barrier()]) };
+        record_jobs(ready, side, jobs, rehydrate, order_of, None);
+    });
+    match cut {
+        Ok(()) => {
+            crate::rtq::recorded(None);
+            Ok(())
+        }
+        Err((f, why)) => {
+            // (Not called: the jobs are still held here.)
+            drop(f);
+            crate::rtq::recorded(Some(why));
+            Err(held.take().unwrap_or_default())
+        }
     }
 }
 

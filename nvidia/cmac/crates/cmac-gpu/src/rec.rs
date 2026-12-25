@@ -150,6 +150,9 @@ pub(crate) struct Rec {
     commands_no_draw: AtomicBool,
     /// Barriers to record ahead of the next command (the module's notes).
     holder: Holder,
+    /// With `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`): the render phases work was recorded in
+    /// since the list was opened, bit `p` of word `p / 64` (`rtq::UNNAMED` for none named).
+    phases: [AtomicU64; 2],
 }
 
 impl Rec {
@@ -173,7 +176,26 @@ impl Rec {
             draw: AtomicBool::new(false),
             commands_no_draw: AtomicBool::new(false),
             holder: Holder::default(),
+            phases: [const { AtomicU64::new(0) }; 2],
         }
+    }
+
+    /// Notes the phase the title records in now (`crate::rtq`; one byte load with the switch off).
+    #[inline(always)]
+    fn phase(&self) {
+        if crate::rtq::on() {
+            let bit = crate::rtq::phase_bit();
+            let word = &self.phases[(bit / 64) as usize];
+            let mask = 1u64 << (bit % 64);
+            if word.load(Relaxed) & mask == 0 {
+                word.fetch_or(mask, Relaxed);
+            }
+        }
+    }
+
+    /// The render phases work was recorded in since the list was opened ([`Rec::phase`]).
+    pub(crate) fn phases(&self) -> [u64; 2] {
+        [self.phases[0].load(Relaxed), self.phases[1].load(Relaxed)]
     }
 
     /// The list for state no work goes with ([`Rec`]'s module): not counted
@@ -196,6 +218,7 @@ impl Rec {
     /// The list as `ID3D12GraphicsCommandList7`, for barriers: work. What is
     /// held back is recorded first, what the graphics shaders are owed too.
     pub(crate) fn list7(&self) -> &ID3D12GraphicsCommandList7 {
+        self.phase();
         self.work.store(true, Relaxed);
         self.barrier.store(true, Relaxed);
         self.holder.before_all(&self.list7);
@@ -206,6 +229,7 @@ impl Rec {
     /// nothing recorded: for `crate::barriers` alone. Work, as the barriers
     /// will be.
     pub(crate) fn holding(&self) -> (&Holder, &ID3D12GraphicsCommandList7) {
+        self.phase();
         self.work.store(true, Relaxed);
         self.barrier.store(true, Relaxed);
         (&self.holder, &self.list7)
@@ -226,6 +250,7 @@ impl Rec {
     /// Says that work stands in the list, whatever was recorded through it
     /// ([`crate::host::HostList::mark_work`]; Beer RR, 2026-12-22).
     pub(crate) fn mark(&self) {
+        self.phase();
         self.work.store(true, Relaxed);
         self.command.store(true, Relaxed);
     }
@@ -246,6 +271,8 @@ impl Rec {
         self.draw.store(false, Relaxed);
         self.commands_no_draw.store(false, Relaxed);
         self.holder.opened();
+        self.phases[0].store(0, Relaxed);
+        self.phases[1].store(0, Relaxed);
     }
 
     /// The list is about to close, everything recorded but what is held back,
@@ -307,6 +334,7 @@ impl std::ops::Deref for Rec {
     /// Any use of the list but [`Rec::quiet`]'s, [`Rec::stamps`]' and
     /// [`Rec::raw`]'s is a command, and finds what was held back recorded.
     fn deref(&self) -> &ID3D12GraphicsCommandList {
+        self.phase();
         self.work.store(true, Relaxed);
         self.command.store(true, Relaxed);
         self.holder.before_command(&self.list7);

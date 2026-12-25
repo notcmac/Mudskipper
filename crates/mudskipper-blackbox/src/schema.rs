@@ -4666,6 +4666,18 @@ event_kinds! {
     /// use, a range; copies out drawn by SV_StencilRef, left to the buffer copies (16 bits each);
     /// the frames (high 32) and the switches (bit 0 the clean flag, bit 1 SV_StencilRef).
     TwinCut = 975, "twin_cut", ["skipped_kept", "kept_why", "alias_range_drawn_copied", "frames_switches"];
+    /// Cut plan G-K4 / X10 (the CMAC engine's `rtq::line`, 2026-12-25; AMD cards with
+    /// `CMAC_AMD_RT_BUILD_QUEUE`), each host lists' window: the phase-78 structure builds moved to
+    /// the second host queue a frame ×10, four 16-bit fields to a word (`payload::pack_u16x4`,
+    /// saturating). `calls_x10` build calls recorded on a side list, kept inline, side lists sent to
+    /// the second queue, run inline at their submission; `kept_x10` kept for another phase, a
+    /// rehydrate, a compute list, a path not covered; `kept_more_x10` kept for no scratch of the
+    /// title's, memory the reuse counter cannot see, no host list or one a carrier shares (one field), then
+    /// the graphics lists run beside
+    /// the builds before the wait; `waits_x10` the graphics queue's waits for the builds placed
+    /// before a list reading or writing structures, one of another phase, a side list kept, and
+    /// their sum. `aux` the window's frames ([`AUX_FRAMES`]).
+    RtBuildQueue = 979, "rt_build_queue", ["calls_x10", "kept_x10", "kept_more_x10", "waits_x10"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

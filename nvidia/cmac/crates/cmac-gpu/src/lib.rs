@@ -262,6 +262,8 @@ pub mod rrhit;
 // Beer RR (Raw Reflections; larp-more-better v0.8.1, 2026-12-22).
 pub mod rrraw;
 mod rt;
+// Cut plan G-K4 / X10: the phase-78 structure builds on the second host queue (AMD, 2026-12-25).
+mod rtq;
 // The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
 // the traced indirect light, so players without ray tracing keep lit rooms.
 mod light;

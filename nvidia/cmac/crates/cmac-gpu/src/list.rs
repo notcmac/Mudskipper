@@ -313,6 +313,91 @@ pub(crate) fn with_recording<R>(
     Some(f(host, &mut state))
 }
 
+/// `CMAC_AMD_RT_BUILD_QUEUE` (`crate::rtq`): a hooked build call of the title's on its list
+/// `this` records its structure builds on a host list of their own, a side list, which a graphics
+/// submission sends to the second host queue (`crate::host::Host`'s `execute_late_group`). The
+/// title's list is cut where the call stands, as at a wait (`cut`): `f` is given the host list
+/// recorded so far (for what stays there: the refreshes of the builds' inputs) and the side list
+/// to record the builds on; then the host list so far is closed and kept as a part, the side
+/// list is the next part, and the title records on into a fresh host list with what it set so
+/// far replayed there. `Err((f, why))` back, nothing done, for a list that is not one of ours
+/// with a host list, or with no host lists to cut it with ([`crate::rtq::Keep::NoList`]), or
+/// for a host list another title recording is in ([`crate::rtq::Keep::Carried`]).
+///
+/// A title list written down (`CMAC_DEFER_LISTS`) is cut in its list of ours, the back list,
+/// at the translation's point: `thin::for_external` has the chunks handed over so far
+/// translated into it (so the part so far holds all the title recorded before the call) and
+/// marks the recording alone, so no carrier (`CMAC_CARRIERS`) places another recording in its
+/// host list. The cut also ends the list as a carrier: with parts it is not whole
+/// (`list::carrier`'s `whole`), so nothing goes on in it, and what the title records after
+/// the call is translated into the fresh host list, as after a cut at a wait. A host list
+/// that already carries an earlier recording is refused: its parts would hold that
+/// recording's work too.
+pub(crate) fn side_record<R, F>(this: This, f: F) -> Result<R, (F, crate::rtq::Keep)>
+where
+    F: FnOnce(&crate::host::HostList, &crate::host::HostList) -> R,
+{
+    use crate::rtq::Keep;
+    if this.is_null() {
+        return Err((f, Keep::NoList));
+    }
+    // A title list written down: its list of ours, translated up to here.
+    let this = thin::for_external(this);
+    if this.is_null() {
+        return Err((f, Keep::NoList));
+    }
+    // SAFETY: the title passes a command list, ours or not: an object whose first field is
+    // its function table.
+    let table = unsafe { this.cast::<*const ()>().read() };
+    let ours = table == LIST_FUNCTIONS.0.as_ptr().cast() || table == NEWER_LIST_FUNCTIONS.0.as_ptr().cast();
+    if !ours {
+        return Err((f, Keep::NoList));
+    }
+    // SAFETY: one of our lists, by its table; recorded by one thread at a time (the title's,
+    // with the translation caught up to it), and not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let cut = crate::rtq::Cut {
+        ours,
+        host: list.host.is_some(),
+        carried: list.host.as_ref().is_some_and(|h| h.follows_another()),
+    };
+    if let Err(why) = crate::rtq::cut_fits(cut) {
+        return Err((f, why));
+    }
+    let Some(side) = fresh_list() else { return Err((f, Keep::NoList)) };
+    let Some(next) = fresh_list() else {
+        side.close();
+        recycle(vec![Detached { host: side, _uploads: Vec::new(), _state: None }], &[]);
+        return Err((f, Keep::NoList));
+    };
+    side.mark_side();
+    let Some(current) = list.host.as_ref() else { unreachable!() };
+    list.state.lock().unwrap_or_else(|e| e.into_inner()).mark_used();
+    let r = f(current, &side);
+    // The title's queries open here go on in the part after the side list.
+    let open = crate::query::hand_over(current);
+    settle(list);
+    current.close();
+    side.close();
+    static CUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if CUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+        tracing::debug!(parts = list.earlier.len() + 3, "command lists: a list is cut at its structure builds (CMAC_AMD_RT_BUILD_QUEUE)");
+    }
+    if let Some(done) = list.host.replace(next) {
+        let waits = std::mem::take(&mut list.gate);
+        list.earlier.push(Part { waits, host: done });
+    }
+    list.earlier.push(Part { waits: Vec::new(), host: side });
+    // What the title set so far, on the new host list.
+    if let Some(host) = list.host.as_ref() {
+        host.note_queue(list.kind);
+        list.state.lock().unwrap_or_else(|e| e.into_inner()).replay(host);
+        crate::query::take_over(host, open);
+        replay_open_pix_if(list, host, crate::pix::forward_enabled());
+    }
+    Ok(r)
+}
+
 /// The host side of a submitted list, taken from it: a queue that waits
 /// for a fence runs it later, and the title may reset the list meanwhile.
 /// With it go the upload memory and the dynamic descriptor slots its

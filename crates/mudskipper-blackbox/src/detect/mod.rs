@@ -288,6 +288,8 @@ pub mod copy_boundary;
 pub mod pacing;
 // Cut plan T7 (2026-12-25): the hand-offs between the host queues by reason (event 959, CMAC_CARD_TIMES).
 pub mod queue_handoffs;
+// Cut plan G-K4 / X10 (2026-12-25): the phase-78 builds on the second host queue (event 979).
+pub mod rt_build_queue;
 
 use history::{History, Second};
 
@@ -841,6 +843,8 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 957, name: "present_blocks_outside_play", run: pacing::present_blocks_outside_play },
     // Cut plan T7 (2026-12-25): the hand-offs between the host queues a frame by reason (event 959).
     Detector { id: 959, name: "queue_handoffs", run: queue_handoffs::queue_handoffs },
+    // Cut plan G-K4 / X10 (2026-12-25): the phase-78 builds moved to the second host queue (event 979).
+    Detector { id: 979, name: "rt_build_queue", run: rt_build_queue::rt_build_queue },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
