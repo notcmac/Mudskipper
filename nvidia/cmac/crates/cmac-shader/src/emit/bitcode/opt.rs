@@ -91,6 +91,14 @@ pub(in crate::emit) mod lds_trim;
 pub(in crate::emit) mod rules;
 // cmac-key:new-work-end
 // cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin mesh-one-site
+// (2026-12-25, the cut plan's G-K3: `CMAC_AMD_MESH_ONE_SITE`, one site per mesh output on an AMD
+// card; a child here for `Module`'s own fields, as `rules` is.)
+#[path = "../new_work/mesh_one_site.rs"]
+pub(in crate::emit) mod mesh_one_site;
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
