@@ -276,6 +276,8 @@ mod shadow;
 mod safecopy;
 // 2026-12-18. `CMAC_SAME_COUNT`: bytes sent to the copy queue again unchanged (a measurement).
 mod sameness;
+// 2026-12-25. `CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`: only the bytes the card does not hold go over.
+mod same;
 // 2026-12-18. `CMAC_FRAME_TRACE`: a line per present to a file (a measurement).
 mod frametrace;
 /// `CMAC_PACE_EVEN=1` (off unless set): presents called no sooner than a share of their recent median interval (2026-12-18).

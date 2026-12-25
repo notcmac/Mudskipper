@@ -54,6 +54,32 @@ pub(crate) fn budget(budget: u64) -> u64 {
     like().map_or(budget, |like| budget.min(like_budget(like)))
 }
 
+/// `CMAC_CARD_NO_BAR=1` (for tests): the card is taken for one whose memory the
+/// processor does not map, as an RTX 20, a PC with Resizable BAR off or a Windows
+/// before 11 24H2 has it. Ours, 2026-12-25.
+///
+/// With names in place of `1`, separated by commas, only those parts do without
+/// such memory ([`no_bar_for`]): `scratch` (the lists' scratch memory), `directory`
+/// (title memory by address), `tables` (by view heap slot), `detile` (tiled textures
+/// on their way), `rays` (the live tables of ray tracing) and `windows`.
+pub(crate) fn no_bar() -> bool {
+    no_bar_for("1")
+}
+
+/// Whether `part` does without card memory the processor maps ([`no_bar`]).
+pub(crate) fn no_bar_for(part: &str) -> bool {
+    static PARTS: OnceLock<Vec<String>> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
+        let asked = std::env::var("CMAC_CARD_NO_BAR").unwrap_or_default();
+        let parts: Vec<String> = asked.split(',').map(|p| p.trim().to_owned()).filter(|p| !p.is_empty() && p != "0").collect();
+        if !parts.is_empty() {
+            tracing::warn!(?parts, "the card is taken for one whose memory the processor does not map (1: everywhere; else for these parts; CMAC_CARD_NO_BAR, for tests)");
+        }
+        parts
+    });
+    parts.iter().any(|p| p == part)
+}
+
 #[cfg(test)]
 mod like_tests {
     use super::{like_budget, parse_like};

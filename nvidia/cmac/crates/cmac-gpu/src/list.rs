@@ -1623,7 +1623,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     }
     from.refresh(list, src, len, crate::askwhy::Ask::sized(crate::askwhy::Who::CopySource, len));
     to.refresh(list, dst, len, crate::askwhy::Ask::sized(crate::askwhy::Who::CopyDest, len));
-    to.gpu_writes(list, dst, len);
+    to.gpu_copies(list, dst, len);
     let (at, into) = (from.offset(src), to.offset(dst));
     #[cfg(feature = "diagnostics")]
     if owned_side {

@@ -989,6 +989,13 @@ pub(crate) fn sent(object: &Object, why: Sent, bytes: &[u8]) {
     let _ = object;
 }
 
+/// A write lock closed and `bytes` of the object, all that changed, went up
+/// (`CMAC_OBJECT_SAME`; counted).
+pub(crate) fn closed_in_part(bytes: u64) {
+    add(CLOSES, 1);
+    add(CLOSE_BYTES, bytes);
+}
+
 /// A list of a program that stores by address declared every copy in the
 /// by-address directory written, and one is an object's (`crate::memory`):
 /// not acted on, counted.

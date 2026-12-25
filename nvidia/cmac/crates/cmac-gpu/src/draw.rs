@@ -86,6 +86,9 @@ thread_local! {
     /// While a stage's tables are walked (`State::bind`): whether that
     /// stage's shader can store to buffers (`Translated::stores`).
     static STORES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// And whether what runs for it may: it can, or a replacement runs in its
+    /// place (`Translated::replaced`; `crate::same`, 2026-12-25).
+    static WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// The grid of pixels last read after a draw on this thread
     /// (`State::cells_after`): the host list, the target and the grid's
     /// first slot. The next draw there takes it as its "before".
@@ -6254,6 +6257,13 @@ impl State {
                 crate::rt::walks_unbuilt(&stage.shader.hash);
             }
             STORES.set(t.stores);
+            // (`CMAC_HEAP_SAME`, `CMAC_OBJECT_SAME`, 2026-12-25: `crate::same`.)
+            crate::same::binding(&stage.shader.hash);
+            WRITES.set(t.stores || t.replaced);
+            crate::same::bound(&stage.shader.hash, t.stores || t.replaced);
+            if let Some(how) = t.picks_views.as_deref().filter(|_| t.stores || t.replaced) {
+                crate::heapfeed::picks_views(&stage.shader.hash, how);
+            }
             #[cfg(feature = "diagnostics")]
             crate::nullviews::begin();
             // A stage that reads a view descriptor through a table reads
@@ -6286,6 +6296,8 @@ impl State {
             #[cfg(feature = "diagnostics")]
             crate::nullviews::end(stage.shader.stage, &stage.shader.hash);
             STORES.set(true);
+            WRITES.set(true);
+            crate::same::bound("", false);
             if made.iter().any(|m| m.1 == u32::MAX) {
                 // (Counted here alone: the places below that say why the lists could not be made
                 // (`stage_lists`, `place`) all end in this drop.)
@@ -11506,12 +11518,21 @@ fn readable(
         // declare: the fed heap. Through any other copy they are declared at
         // every use.
         let declared = kind == ResourceType::Uav && !shadow.writes_stay();
+        // (`crate::same`, 2026-12-25.) A stage that stores may write through an unordered view,
+        // also at an entry its program names as read first. What it may write is told now; where
+        // the stage writes nothing and it was not told before, this answer is none for a later
+        // stage that does. Nor where it is one that keeps off the processor's parts.
+        let through = kind == ResourceType::Uav || matches!(view, View::Unordered(..) | View::Placed(true, ..));
+        if through && WRITES.get() {
+            shadow.card_may_write(address, len);
+        }
+        let told = through && shadow.writes_told(address, len);
         if shadow.only_held() {
             let _first = shadow.owned_use(list, address, len, Ask::sized(who, len));
-            steady = match (shadow.uploaded(), declared) {
+            steady = match (shadow.uploaded(), declared || through && !told) {
                 (_, true) => None,
                 (true, false) => Some(Steady::Object),
-                (false, false) => Some(Steady::Held { writes: shadow.writes_stay() }),
+                (false, false) => Some(Steady::Held { writes: shadow.writes_stay() && told }),
             };
             #[cfg(feature = "diagnostics")]
             {
@@ -11521,7 +11542,7 @@ fn readable(
             }
         } else {
             shadow.refresh(list, address, len, Ask::sized(who, len));
-            if !declared {
+            if !declared && (!through || told) {
                 steady = Some(Steady::Read);
             }
             #[cfg(feature = "diagnostics")]

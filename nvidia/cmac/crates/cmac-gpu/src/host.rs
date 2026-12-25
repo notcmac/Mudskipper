@@ -803,6 +803,23 @@ mod scopes;
 /// The copy boundary's counts and AMD switches (`CMAC_AMD_COPY_POLL`,
 /// `CMAC_AMD_COPYBACK_ORDER`, `CMAC_AMD_BUDGET_QUIET`; lane idle2-copy, 2026-12-23).
 pub(crate) mod copylane;
+/// `CMAC_SAME_CHECK`: whether the card holds what `crate::same` says (2026-12-25).
+mod samecheck;
+
+/// A write lock on what `shadow` is the copy of closes (`CMAC_SAME_CHECK`).
+pub(crate) fn same_check_watches(shadow: &std::sync::Arc<crate::shadow::Shadow>) {
+    samecheck::watches(shadow);
+}
+
+/// `CMAC_SAME_CHECK` is on.
+pub(crate) fn same_check_on() -> bool {
+    samecheck::on()
+}
+
+/// `CMAC_SAME_CHECK=2` (`samecheck::trusts`).
+pub(crate) fn same_check_trusts() -> bool {
+    samecheck::trusts()
+}
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -4435,7 +4452,7 @@ impl Host {
         self.signal_copies();
         let value = self.copy_sent.load(Ordering::Acquire);
         let mut held = vec![buffer];
-        held.extend(queued.into_iter().filter(|q| q.arena.is_none()).filter_map(|q| crate::heapfeed::keep_upload(q.buffer, number)));
+        held.extend(queued.into_iter().filter(|q| q.owns_buffer()).filter_map(|q| crate::heapfeed::keep_upload(q.buffer, number)));
         EARLY_BUFFERS.lock().unwrap_or_else(|e| e.into_inner()).push((value, held));
         drop(_lock);
         release_early(self);
@@ -6340,6 +6357,9 @@ pub(crate) struct HostList {
     /// What the list's binds read of the fed heap (`crate::heapfeed::reads`,
     /// 2026-12-22).
     fed_names: crate::heapfeed::ListNames,
+    /// The ranges of taken buffers the list copies into on the card
+    /// ([`HostList::lends`]).
+    lent: Touched<Vec<crate::shadow::Lent>>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
     /// its address falls on, 0 for none: [`HostList::hold_copy`] of one of
     /// them returns with no lock. Written with `deferred` locked, and
@@ -7552,7 +7572,9 @@ pub(crate) static SCRATCH_ON_CARD: [std::sync::atomic::AtomicU64; 2] = [const { 
 /// ([`SCRATCH_ON_CARD`]) if the host can, else upload memory.
 #[track_caller]
 fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bool)> {
-    if let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size) {
+    if !crate::hwinfo::no_bar_for("scratch")
+        && let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size)
+    {
         crate::made::at("card-mapped buffer", size);
         SCRATCH_ON_CARD[0].fetch_add(1, Ordering::Relaxed);
         SCRATCH_ON_CARD[1].fetch_add(size, Ordering::Relaxed);
@@ -12284,7 +12306,7 @@ impl Host {
             Ok(HostList {
                 list,
                 deferred: Mutex::default(),
-                fed_names: Default::default(),
+                fed_names: Default::default(), lent: Default::default(),
                 // (64 places: an array that long has no `Default`, 2026-12-22.)
                 held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
@@ -12565,7 +12587,7 @@ impl Host {
             }
             if let Some((queued, _buffer)) = heap {
                 for q in queued {
-                    if q.arena.is_none()
+                    if q.owns_buffer()
                         && let Some(buffer) = crate::heapfeed::keep_upload(q.buffer, number)
                     {
                         retired_bytes = retired_bytes.saturating_add(q.len as usize);
@@ -16960,6 +16982,9 @@ impl Host {
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
+            if queue == crate::queues::GRAPHICS {
+                samecheck::after(self);
+            }
             let sent = Sent {
                 number: this_submission,
                 queue,
@@ -17720,6 +17745,10 @@ impl HostList {
         self._alive.used();
         self.id.store(fresh_id(), Ordering::Relaxed);
         self.fed_names.clear();
+        // (While the list still holds the copies: none goes with what it lent.)
+        if let Some(mut lent) = self.lent.if_touched() {
+            lent.clear();
+        }
         // Before the locks below, so that it ends after them.
         let _scope = crate::releases::ReleaseScope::enter();
         // 2026-12-22. What the list was the last to hold, its own uploads and
@@ -18170,11 +18199,13 @@ impl HostList {
             let mut named = self.record.named();
             named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
         }
-        crate::cardzones::own(self, "layer: depth textures and their twins");
         // 2026-12-22, `CMAC_TWIN_ASKED_GATE`: a colour twin no shader can reach is not copied.
         if crate::twingate::idle(twin) {
             return true;
         }
+        // (By texture, way and the program bound last, 2026-12-25; behind the gate, so what is
+        // not copied has no mark.)
+        crate::cardzones::twin(self, &depth.texture, twin.through.is_some(), sub, colour);
         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
         record_twin_copy(&self.list, depth, twin, sub, colour);
         self.own_use(&twin.colour, UNORDERED_ACCESS);
@@ -18535,6 +18566,12 @@ impl HostList {
 
     fn deferred(&self) -> std::sync::MutexGuard<'_, Deferred> {
         self.deferred.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The list copies on the card into the range `lent` stands for, which it
+    /// holds until its last submission is done or it goes (2026-12-25).
+    pub(crate) fn lends(&self, lent: crate::shadow::Lent) {
+        self.lent.lock().unwrap_or_else(|e| e.into_inner()).push(lent);
     }
 
     /// What the list's binds read of the fed heap (`crate::heapfeed::reads`).
@@ -27045,6 +27082,9 @@ impl Host {
     fn mapped_kind(&self) -> Option<MappedKind> {
         static KIND: OnceLock<Option<MappedKind>> = OnceLock::new();
         *KIND.get_or_init(|| {
+            if crate::hwinfo::no_bar() {
+                return None;
+            }
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -29217,7 +29257,7 @@ pub(crate) mod pix_test_support {
             // (Our recording wrapper, R5-3 merge, 2026-12-07.)
             list: crate::rec::Rec::from_parts(list, list7),
             deferred: Mutex::default(),
-            fed_names: Default::default(),
+            fed_names: Default::default(), lent: Default::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
             used_lately: std::array::from_fn(|_| UsedSet::default()),

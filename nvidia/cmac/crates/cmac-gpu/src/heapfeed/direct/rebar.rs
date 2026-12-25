@@ -46,6 +46,31 @@ pub(super) fn fast() -> bool {
     cfg!(target_arch = "x86_64") && *ON.get_or_init(|| on() && cmac_core::switch::on_unless_off("CMAC_HEAPFEED_FAST"))
 }
 
+/// `CMAC_HEAP_SAME` (on): of what is announced, only what the card does not hold
+/// goes over ([`crate::same`], ours, 2026-12-25). Read once, said once.
+pub(super) fn same() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = on() && cmac_core::switch::on_unless_off("CMAC_HEAP_SAME");
+        tracing::info!(
+            on,
+            join = same_join(),
+            "of the title's graphics heap only what the card does not hold goes over (CMAC_HEAP_SAME)"
+        );
+        on
+    })
+}
+
+/// `CMAC_HEAP_SAME_JOIN`: unchanged bytes between two runs that are sent rather
+/// than have a copy of its own for each, in KiB (0 to 64).
+pub(super) fn same_join() -> usize {
+    static JOIN: OnceLock<usize> = OnceLock::new();
+    *JOIN.get_or_init(|| {
+        let asked = std::env::var("CMAC_HEAP_SAME_JOIN").ok().and_then(|v| v.trim().parse::<usize>().ok());
+        asked.unwrap_or(4).min(64) << 10
+    })
+}
+
 /// The switches in force, for the log.
 pub(super) fn words() -> String {
     let word = |on: bool| if on { "on" } else { "off" };

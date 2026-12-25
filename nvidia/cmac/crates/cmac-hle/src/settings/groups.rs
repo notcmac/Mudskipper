@@ -219,8 +219,10 @@ pub const TABLE: &[(Group, &str, &str)] = &[
     (Newest, "CMAC_HEAPFEED_COALESCE", "0"),
     (Newest, "CMAC_HEAPFEED_SHARD_INFLIGHT", "0"),
     (Newest, "CMAC_HEAPFEED_FAST", "0"),
+    (Newest, "CMAC_HEAP_SAME", "0"),
     (Newest, "CMAC_OBJECT_DIRECT", "0"),
     (Newest, "CMAC_UNLOCK_SKIP_UNCHANGED", "0"),
+    (Newest, "CMAC_OBJECT_SAME", "0"),
     // Ray tracing: recording the builds, and the triangles from NVIDIA's driver.
     (Newest, "CMAC_OPT_RT_PREBUILD_MEMO", "0"),
     (Newest, "CMAC_OPT_RT_KEPT_PLACE", "0"),

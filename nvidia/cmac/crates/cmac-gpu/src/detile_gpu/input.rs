@@ -60,7 +60,7 @@ pub(super) fn supported(device: &ID3D12Device) -> bool {
             size_of_val(&options) as u32,
         )
     };
-    result.is_ok() && options.GPUUploadHeapSupported.as_bool()
+    result.is_ok() && options.GPUUploadHeapSupported.as_bool() && !crate::hwinfo::no_bar() && !crate::hwinfo::no_bar_for("detile")
 }
 
 /// 2026-12-15: protect the existing texture reserve even if the driver

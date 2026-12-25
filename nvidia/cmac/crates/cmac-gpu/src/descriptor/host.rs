@@ -943,7 +943,9 @@ impl HostHeap {
                     let bytes = u64::from(cmac_shader::emit::SLOT_STRIDES_COUNT) * 4;
                     // Read by shaders, only written by the CPU: in the card's
                     // memory, as the lists' scratch memory.
-                    let made = host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes);
+                    let made = (!crate::hwinfo::no_bar_for("tables"))
+                        .then(|| host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes))
+                        .flatten();
                     let (buffer, data) = match made {
                         Some(made) => made,
                         None => host.upload_buffer(crate::hostmem::Pool::Bind, bytes)?,
@@ -4619,6 +4621,11 @@ fn buffer_uav(
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { &mut desc.Anonymous.Buffer };
     let title_raw = format == DXGI_FORMAT_R32_TYPELESS && buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0;
+    let shape = match () {
+        () if title_raw => crate::same::Shape::Raw,
+        () if format == DXGI_FORMAT_UNKNOWN => crate::same::Shape::Records,
+        () => crate::same::Shape::Format,
+    };
     let element = if buffer.StructureByteStride > 0 {
         u64::from(buffer.StructureByteStride)
     } else if buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0 {
@@ -4696,6 +4703,9 @@ fn buffer_uav(
         return None;
     }
     let host = host()?;
+    // (`crate::same`, 2026-12-25: noted for a program that picks views by an index of its own. One
+    // that names the view tells of it when it is bound.)
+    shadow.view_to_write((address + first * unit).saturating_sub(offset), u64::from(count) * unit, shape);
     // SAFETY: a live buffer and a slot of our heap.
     unsafe {
         host.device
