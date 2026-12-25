@@ -222,7 +222,8 @@ pub use bitcode::opt::mesh_one_site::{
 // (`emit/new_work/guard_sel.rs`).
 pub use bitcode::opt::guard_sel::{
     GuardSelNote, GuardSelTotals, IfCounts as GuardSelCounts, SWITCH as GUARD_SELECTS_SWITCH, Switch as GuardSelSwitch,
-    armed as guard_sel_armed, form_text as guard_sel_form_text, parse as parse_guard_sel, programs as guard_sel_programs,
+    armed as guard_sel_armed, form_text as guard_sel_form_text, from_default as guard_sel_from_default,
+    parse as parse_guard_sel, programs as guard_sel_programs,
     set_note as set_guard_sel_note, switch as guard_sel_switch, totals as guard_sel_totals,
 };
 // cmac-key:new-work-end

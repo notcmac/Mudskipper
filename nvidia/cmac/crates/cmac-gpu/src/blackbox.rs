@@ -611,7 +611,7 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
 }
 
 /// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
-/// its AMD default list is what runs (`half_alu`, `zero_sign`, `amd_promote_cbvs`).
+/// its AMD default list is what runs (`half_alu`, `zero_sign`, `amd_promote_cbvs`, `guard_selects`).
 const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
 
 /// 2026-12-25. Which list a run used, for the metas `shader.half_alu.list` and
@@ -937,7 +937,7 @@ pub(crate) fn guard_sel_start(is_amd: bool) {
         return;
     }
     let armed = cmac_shader::emit::guard_sel_armed();
-    let what = guard_sel_switch_text(cmac_shader::emit::guard_sel_switch());
+    let what = by_default(guard_sel_switch_text(cmac_shader::emit::guard_sel_switch()), cmac_shader::emit::guard_sel_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::GUARD_SELECTS_SWITCH, "translator: guarded-write selects by program: {what}");
     bb::set_meta("shader.guard_selects", &what);
 }

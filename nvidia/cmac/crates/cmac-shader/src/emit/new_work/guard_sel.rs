@@ -55,6 +55,13 @@
 //! the form is one or more of `g`, `s`, `i`, `gs` and `if` joined by `+` (`gs` when left out).
 //! Any word it cannot read turns the whole switch off.
 //!
+//! The AMD default (2026-12-25, the cut plan's chain 10): with the switch unset an AMD host takes
+//! [`AMD_DEFAULT`], the 14 programs and forms RGA showed better (also on top of the AMD defaults
+//! of promoted constant views and the native half form). The Benchmark flight measured about
+//! 0.06 ms a frame less card time (a3d1 0.080 -> 0.062 ms, 915e -0.010, a53a -0.008), and the
+//! fixed-exposure pictures were the same within noise against the second default flight. Any
+//! value set wins (`0`/`off`: none).
+//!
 //! Keys: this file is a new-work source of the tuning's part (`NewWorkPart::Tune`, no part bit of
 //! its own: the bits are all taken); its hooks in `emit/mod.rs` (`shader_opt`), `opt.rs`,
 //! `shader.rs` and `by_hash.rs` lie in `tune` new-work regions inside sibling regions. A program
@@ -151,6 +158,28 @@ fn parse_form(text: &str) -> Option<u8> {
     Some(form)
 }
 
+/// 2026-12-25 (the cut plan's chain 10). The programs and forms an AMD host takes with the switch
+/// unset.
+pub const AMD_DEFAULT: &str = "a53a7977fe762268=gs,0926a680fc26dcba=gs+if,17e736204a05a105=gs+if,\
+71883e40620a567a=gs+if,34fb51b8a0312e82=gs+if,8bbcbda6008eaa37=gs+if,915ed81ea580a276=gs+if,15c34c906ac8b908=gs,\
+a3d1a26ad0c8c2cd=gs,9a33a94e28209a2f=s,11276d0c8bbe180a=gs,130d3d04172e5456=gs+if,ccb2ef0f61223a15=gs,\
+b084beb3ae6e27e3=g";
+
+/// [`parse`], with the switch unset (`None`) [`AMD_DEFAULT`] in its place: any value set, an off
+/// word too, is [`parse`]'s.
+pub fn parse_with_default(value: Option<&str>) -> Switch {
+    match value {
+        None => parse(Some(AMD_DEFAULT)),
+        Some(_) => parse(value),
+    }
+}
+
+/// Whether this process's switch is the AMD default (unset; false in tests, whose switch is
+/// [`with_switch`]'s).
+pub fn from_default() -> bool {
+    !cfg!(test) && std::env::var_os(SWITCH).is_none()
+}
+
 /// [`Switch`] for a value of the switch (`None`: unset).
 pub fn parse(value: Option<&str>) -> Switch {
     let Some(v) = value.map(str::trim) else {
@@ -221,7 +250,7 @@ pub fn switch() -> &'static Switch {
     #[cfg(not(test))]
     {
         static READ: OnceLock<Switch> = OnceLock::new();
-        READ.get_or_init(|| parse(std::env::var(SWITCH).ok().as_deref()))
+        READ.get_or_init(|| parse_with_default(std::env::var(SWITCH).ok().as_deref()))
     }
 }
 
@@ -858,6 +887,23 @@ mod tests {
             assert_eq!(armed_for(true, &s), s != Switch::Off);
         }
         assert!(!armed() && takes(7).is_none(), "off by default");
+    }
+
+    /// 2026-12-25 (the cut plan's chain 10): unset is the AMD default's 14 programs with their
+    /// forms; any value set wins, an off word taking none.
+    #[test]
+    fn unset_is_the_amd_default_and_a_value_wins() {
+        let d = parse_with_default(None);
+        let Switch::Programs(list) = &d else { panic!("the default names programs") };
+        assert_eq!(list.len(), 14);
+        assert_eq!(d.form(0xa3d1_a26a_d0c8_c2cd), Some(FORM_GS));
+        assert_eq!(d.form(0x8bbc_bda6_008e_aa37), Some(FORM_GS | FORM_IF));
+        assert_eq!(d.form(0x9a33_a94e_2820_9a2f), Some(FORM_SELECTS));
+        assert!(!armed_for(false, &d), "never on another maker's card");
+        for off in ["", "0", "off"] {
+            assert_eq!(parse_with_default(Some(off)), Switch::Off, "{off:?}");
+        }
+        assert!(!from_default(), "tests run on with_switch's switch");
     }
 
     /// The pass word only adds the form's passes (DEAD with GUARDS), never takes a bit away;
