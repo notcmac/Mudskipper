@@ -4643,6 +4643,11 @@ event_kinds! {
     /// draws with the variant, whole, hidden while it is made ×10 a frame and the frames (16 bits
     /// each, highest first); draws by pixels enabled 1 to 4 ×10 a frame (16 bits each); by none.
     CutQuads = 968, "cut_quads", ["program", "drawn_frames", "by_pixels", "no_pixel_x10"];
+    /// The cut plan's tooling (`cutdiag::present`, AMD cards with `CMAC_CUT_DIAG`), each window, PO-M8:
+    /// the most taken present path's bits (whole 1, panel 2, apart 4, warped 8, planes over from
+    /// bit 4; high 32) and its presents (low 32); the second's the same; the paths seen (high 32)
+    /// and the frames (low 32); all presents.
+    CutPresent = 969, "cut_present", ["first_path", "second_path", "paths_frames", "presents"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

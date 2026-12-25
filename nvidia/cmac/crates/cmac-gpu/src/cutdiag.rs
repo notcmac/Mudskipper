@@ -26,11 +26,13 @@
 //!   back, and long card stretches with their program's recent groups (T8, P11-N1; [`groups`],
 //!   `cut diag groups` and `cut diag stretch`, `cut_groups` 966 and `cut_stretch` 967);
 //! - the draws with a quad sample mask by pixel program: with the variant, whole or hidden, and
-//!   by pixels enabled (G-P7-I2; [`quads`], `cut diag quads`, `cut_quads` 968).
+//!   by pixels enabled (G-P7-I2; [`quads`], `cut diag quads`, `cut_quads` 968);
+//! - the present path each present took (PO-M8; [`present`], `cut diag present`, `cut_present` 969).
 
 pub(crate) mod bake;
 pub(crate) mod groups;
 pub(crate) mod indirect;
+pub(crate) mod present;
 pub(crate) mod quads;
 pub(crate) mod readback;
 pub(crate) mod reuse;
@@ -142,6 +144,7 @@ pub(crate) fn report() {
     bake::report(frames, bb);
     groups::report(bb);
     quads::report(frames, bb);
+    present::report(frames, bb);
     let refused = readback::refused();
     if refused > 0 {
         logged(format!("cut diag read-backs: {refused} not recorded (too many out at once, or no buffer)"));

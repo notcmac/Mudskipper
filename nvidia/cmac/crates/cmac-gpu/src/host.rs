@@ -25729,6 +25729,16 @@ impl Host {
                 crate::capture::read_back(&self.device, list, &back)
             });
             let overlay_shown = crate::overlay::shown();
+            // (2026-12-25, `CMAC_CUT_DIAG`, a measurement for PO-M8: the path this present took.)
+            if crate::cutdiag::on() {
+                crate::cutdiag::present::presented(crate::cutdiag::present::Path {
+                    whole,
+                    planes: over.len().min(255) as u8,
+                    panel: overlay_shown,
+                    apart: apart.is_some(),
+                    warped: warped.is_some(),
+                });
+            }
             let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
             if let Some((before, after)) = to_overlay {
                 debug_assert_eq!(before, state);
