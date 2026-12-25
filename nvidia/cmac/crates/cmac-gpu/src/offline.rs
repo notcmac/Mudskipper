@@ -89,6 +89,9 @@ pub fn translate_as_amd(form: AmdForm, view_limit: Option<u32>) -> AmdFacts {
     cmac_shader::emit::set_host_max_wave(f.max_wave);
     f.passes_read_early = cmac_shader::emit::shader_opt_read();
     cmac_shader::emit::set_host_amd(true);
+    // (2026-12-25: every RDNA 2, 3 and 4 card reports native 16-bit shader operations, so
+    // `CMAC_AMD_HALF_ALU` is translated as on such a card)
+    cmac_shader::emit::set_host_native_16bit(Some(true));
     crate::hwinfo::set_offline_amd();
     crate::new_work::resolve_at_host(true);
     cmac_shader::emit::set_new_work(crate::new_work::bits());
@@ -119,6 +122,14 @@ pub fn translation(container: &[u8], hash: &str) -> Result<Translation, String> 
     let mut own = shader.clone();
     let replaced = (!stripped && crate::shader_replace::apply(hash, stage, &mut own).is_some()).then_some(own);
     Ok(Translation { shader, stage, replaced })
+}
+
+/// 2026-12-25. The quad mask variant of a pixel program's translation, as a run's pipeline
+/// worker makes it for a draw (`lmb081::host_shader_quad_masked`; in play every pixel draw runs
+/// this form, the cut diagnostics found): what a run's `CMAC_SHADER_SAVE` writes as
+/// `<hash>.pixel.quad.dxil`.
+pub fn quad_translation(container: &[u8]) -> Result<cmac_shader::emit::HostShader, String> {
+    crate::lmb081::host_shader_quad_masked(container)
 }
 
 #[cfg(test)]

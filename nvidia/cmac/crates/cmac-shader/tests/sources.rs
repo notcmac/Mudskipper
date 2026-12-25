@@ -103,6 +103,10 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/vote_fold.rs",
     // (2026-12-25: one site per mesh output, `CMAC_AMD_MESH_ONE_SITE`, an AMD host's own switch.)
     "emit/new_work/mesh_one_site.rs",
+    // (2026-12-25: the signed-zero fix-ups, `CMAC_AMD_ZERO_SIGN`, an AMD host's own switch.)
+    "emit/bitcode/opt/zero_sign.rs",
+    // (2026-12-25: native 16-bit float add, subtract and multiply, `CMAC_AMD_HALF_ALU`.)
+    "emit/new_work/half_alu.rs",
 ];
 
 #[test]

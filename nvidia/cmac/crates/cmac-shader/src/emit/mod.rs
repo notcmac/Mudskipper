@@ -215,6 +215,33 @@ pub use bitcode::opt::mesh_one_site::{
 // cmac-key:new-work-end
 // cmac-key:sibling-end
 // cmac-key:sibling-begin
+// cmac-key:new-work-begin zero-sign
+// 2026-12-25 (the cut plan's X3, `CMAC_AMD_ZERO_SIGN`): an AMD host's signed-zero fix-ups whose
+// sign reaches no output, or whose operands cannot be -0, dropped by program
+// (`emit/bitcode/opt/zero_sign.rs`).
+pub use bitcode::opt::zero_sign::{
+    SWITCH as ZERO_SIGN_SWITCH, Switch as ZeroSignSwitch, ZeroSignCounts, ZeroSignNote, ZeroSignTotals,
+    armed as zero_sign_armed, parse as parse_zero_sign, programs as zero_sign_programs, set_note as set_zero_sign_note,
+    switch as zero_sign_switch, totals as zero_sign_totals,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin half-alu
+// 2026-12-25 (the cut plan's X2 step 2, `CMAC_AMD_HALF_ALU`): an AMD host's native 16-bit float
+// add, subtract and multiply where the console rounds to nearest even, in the programs the
+// switch names (`emit/new_work/half_alu.rs`; ported from larp-more-better v0.8.1, GPL-3.0).
+#[path = "new_work/half_alu.rs"]
+pub(crate) mod half_alu;
+pub use half_alu::{
+    HalfAluCounts, HalfAluNote, HalfAluSites, KEPT as HALF_ALU_KEPT, KINDS as HALF_ALU_KINDS, Refusal as HalfAluRefusal,
+    SWITCH as HALF_ALU_SWITCH, Switch as HalfAluSwitch, armed as half_alu_armed, counts as half_alu_counts,
+    host_native_16bit, parse as parse_half_alu, set_host_native_16bit, set_note as set_half_alu_note,
+    state as half_alu_state, switch as half_alu_switch,
+};
+// cmac-key:new-work-end
+// cmac-key:sibling-end
+// cmac-key:sibling-begin
 // cmac-key:new-work-begin const-learn
 // 2026-12-23 (the learning plan's C1, `CMAC_CONST_LEARN`): learned constants written into one
 // program's specialised translation, run behind the host's guard (`emit/new_work/const_spec.rs`,

@@ -548,6 +548,27 @@ fn say_form_end(f: &Form, t: &Tally, list: bool) {
             c.programs, c.rewritten, c.sites_merged
         );
     }
+    // 2026-12-25 (the cut plan's X3): the signed-zero fix-ups found and dropped, while armed, a
+    // line per program too (`CMAC_AMD_ZERO_SIGN`).
+    if emit::zero_sign_armed() {
+        let t = emit::zero_sign_totals();
+        println!(
+            "zero sign    {} programs looked at, {} fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 \
+             operand), {} kept (CMAC_AMD_ZERO_SIGN)",
+            t.programs, t.sites, t.dead, t.signs, t.kept
+        );
+        for (h, c) in emit::zero_sign_programs() {
+            println!("zero sign    {h:016x}: {} fix-ups, {} dead, {} no -0, {} kept", c.sites, c.dead, c.signs, c.kept);
+        }
+    }
+    match emit::half_alu_state() {
+        Ok(true) => {
+            let c = emit::half_alu_counts();
+            println!("half alu     {} programs, {} native half sites, {} kept on the f32 form (CMAC_AMD_HALF_ALU)", c.programs, c.native, c.kept);
+        }
+        Err(why) => println!("half alu     refused: {} (CMAC_AMD_HALF_ALU)", why.text()),
+        Ok(false) => {}
+    }
     if let Some(summary) = emit::f16_native_summary() {
         println!("{summary}");
         if list {
@@ -578,6 +599,15 @@ fn save_as_run(bytes: &[u8], hash: &str, dir: &Path, t: &mut Tally, example: &dy
         && write("replaced.dxil", &own.dxil).is_ok()
     {
         t.saved[1] += 1;
+    }
+    // (2026-12-25: a pixel program's quad mask variant too, `<hash>.pixel.quad.dxil`, the form
+    // every pixel draw runs in play)
+    if made.stage == "pixel" {
+        match cmac_gpu::offline::quad_translation(bytes) {
+            Ok(quad) if write("quad.dxil", &quad.dxil).is_ok() => {}
+            Ok(_) => t.fail("--save: a quad variant not written".into(), example),
+            Err(e) => t.fail(format!("quad variant: {e}"), example),
+        }
     }
     if t.list && made.stage == "mesh"
         && let Some(s) = cmac_gpu::meshsites::of_container(&made.shader.dxil)
@@ -1204,4 +1234,17 @@ mod host_max_wave_tests {
             assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
         }
     }
+}
+
+/// 2026-12-25. One program `CMAC_AMD_HALF_ALU` took, as its latest lowering made it (the
+/// translator's note, `cmac_shader::emit::set_half_alu_note`).
+pub(crate) fn half_alu_line(n: &cmac_shader::emit::HalfAluNote) {
+    println!(
+        "half alu     {:016x}: {} native ({}), {} kept ({})",
+        n.program,
+        n.sites.native_total(),
+        n.sites.native_text(),
+        n.sites.kept_total(),
+        n.sites.kept_text()
+    );
 }

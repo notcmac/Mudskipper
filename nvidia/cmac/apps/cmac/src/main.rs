@@ -485,6 +485,8 @@ fn main() -> Result<()> {
                 Some(form) => {
                     // (The learning parts are resolved with the settings' lists, as in play.)
                     cmac_hle::settings::groups::publish();
+                    // (2026-12-25: each program `CMAC_AMD_HALF_ALU` takes, one line, as lowered)
+                    cmac_shader::emit::set_half_alu_note(translate::half_alu_line);
                     Some(cmac_gpu::offline::translate_as_amd(form.amd(), view_limit))
                 }
                 None => {

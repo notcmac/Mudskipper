@@ -578,6 +578,147 @@ fn the_mesh_one_site_words_name_programs_and_sites() {
     assert_eq!(mesh_one_site_counts_text(&counts), "programs 2, rewritten 1, sites merged 3");
 }
 
+// ---- the translator's signed-zero fix-ups (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card the translator's signed-zero pass (`CMAC_AMD_ZERO_SIGN`,
+/// `cmac_shader::emit`, the cut plan's X3) may be armed; each program it looks at is logged and
+/// recorded ([`zero_sign`]). The meta `shader.zero_sign` says whether it is armed and for which
+/// programs (on an AMD card only; nothing on NVIDIA, where the fix-ups are never made).
+pub(crate) fn zero_sign_start(is_amd: bool) {
+    cmac_shader::emit::set_zero_sign_note(zero_sign);
+    if !is_amd {
+        return;
+    }
+    let armed = cmac_shader::emit::zero_sign_armed();
+    let what = zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch());
+    tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
+    bb::set_meta("shader.zero_sign", &what);
+}
+
+/// The meta's words for the switch: `off`, `on (every program)` or `on (N programs: ...)`.
+fn zero_sign_switch_text(s: &cmac_shader::emit::ZeroSignSwitch) -> String {
+    use cmac_shader::emit::ZeroSignSwitch as S;
+    match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    }
+}
+
+/// One program the pass looked at (`cmac_shader::emit::ZeroSignNote`): a log line, a `log_event`
+/// (level 3, target `cmac_shader::zero_sign`; its shape says whether any fix-up was kept) and the
+/// meta `shader.zero_sign.counts` updated.
+fn zero_sign(n: &cmac_shader::emit::ZeroSignNote) {
+    let (c, t) = (n.counts, n.totals);
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} signed-zero fix-ups, {} dropped (sign reaches no output), {} dropped (no -0 operand), {} kept",
+        c.sites, c.dead, c.signs, c.kept
+    );
+    tracing::info!(program, sites = c.sites, dead = c.dead, signs = c.signs, kept = c.kept, "translator zero sign: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"zero_sign", &[u8::from(c.kept > 0)]]);
+        bb::log_event(3, "cmac_shader::zero_sign", shape, &message);
+        bb::set_meta(
+            "shader.zero_sign.counts",
+            &format!("programs {}, fix-ups {}, dropped dead {}, dropped no -0 {}, kept {}", t.programs, t.sites, t.dead, t.signs, t.kept),
+        );
+    }
+}
+
+/// 2026-12-25. The pass's meta names the switch's programs the way the logs name them.
+#[cfg(test)]
+#[test]
+fn the_zero_sign_meta_names_its_programs() {
+    use cmac_shader::emit::ZeroSignSwitch as S;
+    assert_eq!(zero_sign_switch_text(&S::Off), "off");
+    assert_eq!(zero_sign_switch_text(&S::All), "on (every program)");
+    assert_eq!(
+        zero_sign_switch_text(&cmac_shader::emit::parse_zero_sign(Some("fd46520032208bed"))),
+        "on (1 programs: fd46520032208bed)"
+    );
+}
+
+// ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
+
+/// The host is made: on an AMD card with native 16-bit operations the translator's native half
+/// form (`CMAC_AMD_HALF_ALU`, `cmac_shader::emit::half_alu`) may be armed; each program it takes
+/// is logged and recorded ([`half_alu`]). The meta `shader.half_alu` says whether it is armed,
+/// for which programs, or why it is refused (with the switch on). Nothing on another card with
+/// the switch off.
+pub(crate) fn half_alu_start(is_amd: bool) {
+    cmac_shader::emit::set_half_alu_note(half_alu);
+    let switch = cmac_shader::emit::half_alu_switch();
+    if !is_amd && switch == cmac_shader::emit::HalfAluSwitch::Off {
+        return;
+    }
+    let what = half_alu_text(&switch, cmac_shader::emit::half_alu_state());
+    let armed = cmac_shader::emit::half_alu_armed();
+    if armed || switch == cmac_shader::emit::HalfAluSwitch::Off {
+        tracing::info!(armed, switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
+    } else {
+        tracing::warn!(switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
+    }
+    bb::set_meta("shader.half_alu", &what);
+}
+
+/// The meta's words: `off`, `on (every program)`, `on (N programs: ...)`, or `refused: <why>
+/// (switch: ...)`.
+fn half_alu_text(s: &cmac_shader::emit::HalfAluSwitch, state: Result<bool, cmac_shader::emit::HalfAluRefusal>) -> String {
+    use cmac_shader::emit::HalfAluSwitch as S;
+    let switch = match s {
+        S::Off => "off".to_owned(),
+        S::All => "on (every program)".to_owned(),
+        S::Programs(list) => {
+            let names: Vec<String> = list.iter().map(|h| format!("{h:016x}")).collect();
+            format!("on ({} programs: {})", list.len(), names.join(", "))
+        }
+    };
+    match state {
+        Err(why) => format!("refused: {} (switch {switch})", why.text()),
+        Ok(_) => switch,
+    }
+}
+
+/// One program the native half form took (`cmac_shader::emit::HalfAluNote`): a log line, a
+/// `log_event` (level 3, target `cmac_shader::half_alu`; its shape says whether any site went
+/// native) and the meta `shader.half_alu.counts` (`programs N, native N, kept N`) updated.
+fn half_alu(n: &cmac_shader::emit::HalfAluNote) {
+    let c = n.counts;
+    let program = format!("{:016x}", n.program);
+    let message = format!(
+        "program {program}: {} native half sites ({}), {} kept on the f32 form ({})",
+        n.sites.native_total(),
+        n.sites.native_text(),
+        n.sites.kept_total(),
+        n.sites.kept_text()
+    );
+    tracing::info!(program, native = n.sites.native_total(), kept = n.sites.kept_total(), "translator half alu: {message}");
+    if bb::running() {
+        let shape = bb::payload::fnv64(&[b"half_alu", &[u8::from(n.sites.native_total() > 0)]]);
+        bb::log_event(3, "cmac_shader::half_alu", shape, &message);
+        bb::set_meta("shader.half_alu.counts", &format!("programs {}, native {}, kept {}", c.programs, c.native, c.kept));
+    }
+}
+
+/// 2026-12-25. The native half form's meta names its programs, or why it is refused.
+#[cfg(test)]
+#[test]
+fn the_half_alu_meta_names_its_programs_or_its_refusal() {
+    use cmac_shader::emit::{HalfAluRefusal as R, HalfAluSwitch as S};
+    assert_eq!(half_alu_text(&S::Off, Ok(false)), "off");
+    assert_eq!(half_alu_text(&S::All, Ok(true)), "on (every program)");
+    let list = cmac_shader::emit::parse_half_alu(Some("59b1ba494f18c894"));
+    assert_eq!(half_alu_text(&list, Ok(true)), "on (1 programs: 59b1ba494f18c894)");
+    assert_eq!(
+        half_alu_text(&list, Err(R::No16BitOps)),
+        "refused: the device has no native 16-bit shader operations (switch on (1 programs: 59b1ba494f18c894))"
+    );
+}
+
 // ---- the memory paths (2026-12-22) ----
 
 /// The memory paths this run takes, by name (`view_heap`, `tight_alignment`, `mapped_memory`,

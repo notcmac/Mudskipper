@@ -934,6 +934,16 @@ fn rules_digest_with_scoped(
     // digest alone.)
     any |= super::bitcode::opt::mesh_one_site::feed(h, program, &mut f);
     // cmac-key:new-work-end
+    // cmac-key:new-work-begin zero-sign
+    // (2026-12-25, X3: a program `CMAC_AMD_ZERO_SIGN` takes on an AMD host keys the pass's code in
+    // its own digest alone, `bitcode::opt::zero_sign::feed`.)
+    any |= super::bitcode::opt::zero_sign::feed(h, &mut f);
+    // cmac-key:new-work-end
+    // cmac-key:new-work-begin half-alu
+    // (2026-12-25, `CMAC_AMD_HALF_ALU`: a program it takes has its tag and code in its own
+    // digest alone; nothing for any other program, `emit::half_alu::feed`.)
+    any |= super::half_alu::feed(h, &mut f);
+    // cmac-key:new-work-end
     // cmac-key:sibling-end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
@@ -991,6 +1001,21 @@ impl Feed {
         self.0.update(v);
     }
 }
+// cmac-key:sibling-begin
+// cmac-key:new-work-begin half-alu
+// (2026-12-25: a feed of its own for `emit::half_alu`'s tests.)
+#[cfg(test)]
+impl Feed {
+    pub(super) fn for_tests() -> Self {
+        Feed(blake3::Hasher::new())
+    }
+
+    pub(super) fn finish_for_tests(self) -> [u8; 32] {
+        *self.0.finalize().as_bytes()
+    }
+}
+// cmac-key:new-work-end
+// cmac-key:sibling-end
 
 #[cfg(test)]
 mod tests {

@@ -244,6 +244,14 @@ pub(crate) mod flags {
     pub const ROVS: u64 = 1 << 18;
     pub const RESOURCE_HEAP: u64 = 1 << 30;
     pub const SAMPLER_HEAP: u64 = 1 << 31;
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): native 16-bit types, LowPrecisionPresent (1 << 5) and
+    /// UseNativeLowPrecision (1 << 23); `SFI0` 0x4_0000. As larp-more-better v0.8.1 (GPL-3.0)
+    /// has them.
+    pub const NATIVE_16BIT: u64 = 1 << 5 | 1 << 23;
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 pub(crate) struct Types {
@@ -1111,6 +1119,14 @@ impl Shader {
         // left dead; nothing unless the switch is on and the program is one it takes.)
         self.fold_mesh();
         // cmac-key:added-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin zero-sign
+        // (2026-12-25, the cut plan's X3: an AMD host's signed-zero fix-ups whose sign reaches no
+        // output dropped, before the clean-up takes what they leave; nothing in a program
+        // `CMAC_AMD_ZERO_SIGN` does not take, `bitcode::opt::zero_sign`.)
+        super::bitcode::opt::zero_sign::run_scoped(&mut self.m);
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -1413,6 +1429,22 @@ impl Shader {
         if self.pixel && self.outputs.iter().any(|o| o.kind == 20) {
             self.flags |= flags::STENCIL_REF;
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: a module with a half type, made only where
+        // `emit::half_alu` takes the program, has the 16-bit flags and data layout where a half
+        // or i16 is still used after the clean-up; every other module is as it was.)
+        if self.m.has_half() {
+            let used = self.m.uses_16bit();
+            self.m.native_16bit = used;
+            if used {
+                self.flags |= flags::NATIVE_16BIT;
+            } else {
+                self.flags &= !flags::NATIVE_16BIT;
+            }
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         // Entry properties: shader flags (tag 0), geometry state (1),
         // thread-group size (4), wave size (11).
         let mut props = Vec::new();
@@ -1538,6 +1570,14 @@ impl Shader {
         if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
             features |= 0x10_0000;
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: native 16-bit operations, as lmb-shader marks them)
+        if self.flags & flags::NATIVE_16BIT == flags::NATIVE_16BIT {
+            features |= 0x4_0000;
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);
         let osg1 = container::signature(&self.outputs, false);

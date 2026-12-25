@@ -5614,6 +5614,15 @@ fn create() -> windows::core::Result<Host> {
         // 2026-12-25. An AMD card: one site per mesh output (`CMAC_AMD_MESH_ONE_SITE`, off
         // unless the switch names programs or `all`), logged and put in the black box per program.
         crate::blackbox::mesh_one_site_start(is_amd);
+        // 2026-12-25. An AMD card: the translator's signed-zero fix-ups dropped where exact
+        // (`CMAC_AMD_ZERO_SIGN`, off unless the switch names programs), logged per program.
+        crate::blackbox::zero_sign_start(is_amd);
+        // 2026-12-25 (the cut plan's X2, `CMAC_AMD_HALF_ALU`): the device's native 16-bit
+        // shader operations said to the translator with the vendor, before any translation is
+        // keyed (`None`, the query failing, refuses the native half form); then logged and put
+        // in the black box per program.
+        cmac_shader::emit::set_host_native_16bit(native_16bit_supported(&device));
+        crate::blackbox::half_alu_start(is_amd);
         let passes = cmac_shader::emit::shader_opt();
         if is_amd && passes_read_early && std::env::var_os("CMAC_SHADER_OPT").is_none() {
             tracing::warn!(passes = format!("{passes:#x}"), "translator passes read before the AMD host was known: NOT the AMD default");
