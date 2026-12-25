@@ -101,6 +101,8 @@ const NEW_WORK: &[&str] = &[
     "emit/new_work/search_cost.rs",
     // (2026-12-23: the wave-vote fold, `CMAC_VOTE_FOLD`, an AMD host's own switch.)
     "emit/new_work/vote_fold.rs",
+    // (2026-12-25: native 16-bit float add, subtract and multiply, `CMAC_AMD_HALF_ALU`.)
+    "emit/new_work/half_alu.rs",
 ];
 
 #[test]

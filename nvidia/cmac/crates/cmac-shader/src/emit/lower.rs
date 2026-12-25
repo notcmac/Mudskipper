@@ -1337,6 +1337,13 @@ struct Lower<'a> {
     /// `CMAC_F16_NATIVE` active: the 16-bit float narrowings emitted ([`Self::f16_bits`]).
     /// (From vodka b766927, after GIMZZY; 2026-12-10.)
     f16_sites: super::f16native::Sites,
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only): the sites of native 16-bit add,
+    /// subtract and multiply ([`super::half_alu`]); `None` unless it takes the program.
+    half_alu: Option<super::half_alu::HalfAluSites>,
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
 }
 
 /// Whether MODE.IEEE is known at compilation, defined by the running program,
@@ -6676,6 +6683,11 @@ impl<'a> Lower<'a> {
             user_zero: None,
             user_zero_loading: false,
             f16_sites: Default::default(),
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin half-alu
+            half_alu: super::half_alu::takes(super::by_hash::current_hash()).then(Default::default),
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
         }
     }
 
@@ -7556,6 +7568,15 @@ impl<'a> Lower<'a> {
         let promoted =
             promote::lowered(&self.promoted_cbvs, &root_cbvs, &self.promoted_tables, &table_views, &self.promoted_srvs, &root_srvs);
         // cmac-key:added-end
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // (2026-12-25, `CMAC_AMD_HALF_ALU`: the program's native sites and the ones it kept, by
+        // its latest lowering, for the host's note and the black box)
+        if let Some(sites) = self.half_alu.take() {
+            super::half_alu::survey(super::by_hash::current_hash(), sites);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         Ok(Lowered {
             #[cfg(all(test, windows))]
             blocks_and_phis,
@@ -17125,6 +17146,55 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): whether a site of [`super::half_alu::KINDS`]'s `kind`
+    /// with output modifier `omod` and clamp `clamp` is lowered natively here (the program taken,
+    /// MODE's 16-bit rounding known to be to nearest even, no modifier), counted either way.
+    fn half_alu_takes(&mut self, omod: u8, clamp: bool, kind: usize) -> bool {
+        let round16 = self.float_mode.round16;
+        let Some(sites) = self.half_alu.as_mut() else { return false };
+        sites.count(kind, super::half_alu::kept_reason(omod, clamp, round16))
+    }
+
+    /// The 16-bit bits in the low bits of `h` (an i32 under 0x1_0000) as a native half.
+    fn half_of_bits(&mut self, h: V) -> V {
+        let c = self.cur;
+        let (half, i16t) = (self.s.m.half(), self.s.m.int(16));
+        let bits = self.s.m.cast(c, Cast::Trunc, h, i16t);
+        self.s.m.cast(c, Cast::Bitcast, bits, half)
+    }
+
+    /// A native half's bits, zero-extended into an i32.
+    fn bits_of_half(&mut self, r: V) -> V {
+        let c = self.cur;
+        let i16t = self.s.m.int(16);
+        let bits = self.s.m.cast(c, Cast::Bitcast, r, i16t);
+        let i32t = self.s.t.i32;
+        self.s.m.cast(c, Cast::ZExt, bits, i32t)
+    }
+
+    /// An f16 source as a native half, its abs/neg modifiers applied to the bits (as the card
+    /// does; for every non-NaN half the value [`Self::half_fsrc`]'s f32 forms give). Ported from
+    /// larp-more-better v0.8.1 (GPL-3.0), `half_hsrc`.
+    fn half_native_src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        let Fields::Valu(v) = &inst.fields else {
+            unreachable!()
+        };
+        let mut h = self.half_src(inst, k)?;
+        let c = self.cur;
+        if v.abs >> k & 1 != 0 {
+            let m = self.s.m.i32(0x7FFF);
+            h = self.s.m.bin(c, Bin::And, h, m);
+        }
+        if v.neg >> k & 1 != 0 {
+            let m = self.s.m.i32(0x8000);
+            h = self.s.m.bin(c, Bin::Xor, h, m);
+        }
+        Ok(self.half_of_bits(h))
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
     /// 16-bit operations, computed in f32 or i32: f16 sums, differences and
     /// products are exact there and round once to f16 (f32 has the 2 x 11 +
     /// 2 bits that make double rounding harmless); `None` if `name` is none.
@@ -17231,6 +17301,29 @@ impl<'a> Lower<'a> {
             let f = self.fsrc(inst, 0)?;
             return float_result(self, f);
         }
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only, off unless the switch takes the
+        // program): a sum, difference or product rounded to nearest even, with no output
+        // modifier and no clamp, as one flag-less native half operation (the correctly rounded
+        // half, which today's f32 op and narrowing give too; `emit/new_work/half_alu.rs`).
+        // Ported from larp-more-better v0.8.1 (GPL-3.0), `valu16_op`'s native branch.
+        if self.half_alu.is_some()
+            && let Some(kind) = super::half_alu::kind_of(name)
+            && self.half_alu_takes(v.omod, v.clamp, kind)
+        {
+            let (a, b) = (self.half_native_src(inst, 0)?, self.half_native_src(inst, 1)?);
+            let r = match name {
+                "v_add_f16" => self.s.m.bin(c, Bin::Add, a, b),
+                "v_sub_f16" => self.s.m.bin(c, Bin::Sub, a, b),
+                "v_subrev_f16" => self.s.m.bin(c, Bin::Sub, b, a),
+                _ => self.s.m.bin(c, Bin::Mul, a, b),
+            };
+            let h = self.bits_of_half(r);
+            return self.write_half(inst, h, guard);
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         if float2.contains(&name) {
             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
             let r = match name {
@@ -17523,6 +17616,45 @@ impl<'a> Lower<'a> {
         }
         let c = self.cur;
         let f32t = self.s.t.f32;
+        // cmac-key:sibling-begin
+        // cmac-key:new-work-begin half-alu
+        // 2026-12-25 (`CMAC_AMD_HALF_ALU`, an AMD host only, off unless the switch takes the
+        // program): a packed sum or product rounded to nearest even, without clamp, as a native
+        // half operation for each half, `neg`/`neg_hi` applied to the bits.
+        if self.half_alu.is_some()
+            && let Some(kind) = super::half_alu::kind_of(&format!("v_pk_{op}"))
+            && self.half_alu_takes(v.omod, v.clamp, kind)
+        {
+            let mut halves = Vec::new();
+            for high in [false, true] {
+                let neg = if high { v.neg_hi } else { v.neg };
+                let mut xs = Vec::new();
+                for k in 0..2 {
+                    let mut h = self.packed_src(inst, k, high, true)?;
+                    if neg >> k & 1 != 0 {
+                        let m = self.s.m.i32(0x8000);
+                        h = self.s.m.bin(c, Bin::Xor, h, m);
+                    }
+                    xs.push(self.half_of_bits(h));
+                }
+                let r = if op == "add_f16" {
+                    self.s.m.bin(c, Bin::Add, xs[0], xs[1])
+                } else {
+                    self.s.m.bin(c, Bin::Mul, xs[0], xs[1])
+                };
+                halves.push(self.bits_of_half(r));
+            }
+            let k16 = self.s.m.i32(16);
+            let hi = self.s.m.bin(c, Bin::Shl, halves[1], k16);
+            let r = self.s.m.bin(c, Bin::Or, halves[0], hi);
+            let Some(Operand::Vector { reg, .. }) = v.dst else {
+                return Err("a packed result outside a VGPR");
+            };
+            self.write(inst, Reg::V(reg), r, guard);
+            return Ok(());
+        }
+        // cmac-key:new-work-end
+        // cmac-key:sibling-end
         let mut halves = Vec::new();
         for high in [false, true] {
             let mut xs = Vec::new();
@@ -21925,6 +22057,70 @@ mod int_image_load_tests {
                     }
                 }
             }
+        }
+    }
+    // cmac-key:new-work-end
+    // cmac-key:sibling-end
+    // cmac-key:sibling-begin
+    // cmac-key:new-work-begin half-alu
+    /// 2026-12-25 (`CMAC_AMD_HALF_ALU`): `body` (after the image load into v5, root constants in
+    /// v1..v4, v0 stored) lowered with the switch as `switch` and `prelude` before the load: the
+    /// DXIL, the sites the lowering surveyed, and the container's `SFI0` feature word.
+    fn half_alu_cs(
+        switch: super::super::half_alu::Switch,
+        prelude: &[u32],
+        body: &[u32],
+    ) -> (Vec<u8>, Option<super::super::half_alu::HalfAluSites>, u64) {
+        let _ = super::super::half_alu::take_last();
+        let lowered = super::super::half_alu::with_switch(switch, || {
+            lower_image_cs_with(prelude, image_load_2d(5, 1, 16, 1), body)
+        });
+        let sites = super::super::half_alu::take_last();
+        let at = lowered.dxil.windows(4).position(|w| w == b"SFI0").expect("an SFI0 part");
+        let sfi0 = u64::from_le_bytes(lowered.dxil[at + 8..at + 16].try_into().unwrap());
+        (lowered.dxil, sites, sfi0)
+    }
+
+    /// The native form is taken only with the switch on, only to nearest even, and marks the
+    /// container's native 16-bit operations; with the switch off, or where every site keeps
+    /// today's lowering, the DXIL is byte for byte today's. The validator, where the SDK has it,
+    /// takes the native form.
+    #[test]
+    fn half_alu_takes_rne_sites_and_leaves_every_other_form_as_it_was() {
+        use super::super::half_alu::Switch;
+        const V: u16 = 256;
+        // v0 = v1 + v2; v0 = v0 * v5; v0 = v2 - v0; v0 = v1 - v0 (subrev)
+        let scalar = [vop2(0x32, 0, 2, V + 1), vop2(0x35, 0, 5, V), vop2(0x33, 0, 0, V + 2), vop2(0x34, 0, 0, V + 1)];
+        // v_pk_mul_f16 v0, v0, v1 and v_pk_add_f16 v0, v0, v2 (op_sel_hi on every source)
+        let vop3p = |op: u32, src0: u32, src1: u32| [0xCC00_0000 | op << 16 | 1 << 14, 3 << 27 | src1 << 9 | src0];
+        let mut body = scalar.to_vec();
+        body.extend_from_slice(&vop3p(0x10, 256, 257));
+        body.extend_from_slice(&vop3p(0x0F, 256, 258));
+        let (stock, none, stock_sfi0) = half_alu_cs(Switch::Off, &[], &body);
+        assert_eq!(none, None, "off: nothing surveyed");
+        assert_eq!(stock_sfi0 & 0x4_0000, 0);
+        let (native, sites, sfi0) = half_alu_cs(Switch::All, &[], &body);
+        let sites = sites.expect("surveyed");
+        assert_eq!(sites.native, [1, 1, 1, 1, 1, 1], "{sites:?}");
+        assert_eq!(sites.kept_total(), 0);
+        assert_ne!(native, stock);
+        assert_ne!(sfi0 & 0x4_0000, 0, "native 16-bit operations marked");
+        // (the hash a test translates under is 0: a list without it takes nothing)
+        let (other, none, _) = half_alu_cs(Switch::Programs(vec![0x59b1_ba49_4f18_c894]), &[], &body);
+        assert!(none.is_none() && other == stock, "another program's list");
+        // s_round_mode 0xC (16-bit toward zero): every site kept, today's DXIL
+        let rtz = [0xBFA4_000C, 0xBF80_0007];
+        let (stock_rtz, _, _) = half_alu_cs(Switch::Off, &rtz, &body);
+        let (kept, sites, sfi0) = half_alu_cs(Switch::All, &rtz, &body);
+        let sites = sites.expect("surveyed");
+        assert_eq!((sites.native_total(), sites.kept[0]), (0, 6), "{sites:?}");
+        assert_eq!(kept, stock_rtz, "nothing taken: today's DXIL");
+        assert_eq!(sfi0 & 0x4_0000, 0);
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            let mut copy = native.clone();
+            v.validate(&mut copy).expect("the native half form validates");
+            let mut copy = stock.clone();
+            v.validate(&mut copy).expect("today's form validates");
         }
     }
     // cmac-key:new-work-end
