@@ -601,11 +601,25 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
     let what = by_default(zero_sign_switch_text(&cmac_shader::emit::zero_sign_switch()), cmac_shader::emit::zero_sign_from_default());
     tracing::info!(armed, switch = cmac_shader::emit::ZERO_SIGN_SWITCH, "translator: signed-zero fix-ups whose sign reaches no output dropped: {what}");
     bb::set_meta("shader.zero_sign", &what);
+    bb::set_meta("shader.zero_sign.list", &list_text(cmac_shader::emit::ZERO_SIGN_SWITCH, cmac_shader::emit::zero_sign_from_default()));
 }
 
 /// 2026-12-25. What the "translator: ..." lines and the metas add where a switch is unset and
 /// its AMD default list is what runs (`half_alu`, `zero_sign`).
 const AMD_DEFAULT_WORDS: &str = "on by default on an AMD card since 2026-12-25 (the cut plan)";
+
+/// 2026-12-25. Which list a run used, for the metas `shader.half_alu.list` and
+/// `shader.zero_sign.list`: `the AMD default` (the switch unset), or `explicit: NAME=value`.
+fn list_text(name: &str, default: bool) -> String {
+    list_words(name, default, std::env::var(name).ok().as_deref())
+}
+
+fn list_words(name: &str, default: bool, value: Option<&str>) -> String {
+    match (default, value) {
+        (true, _) | (false, None) => "the AMD default".to_owned(),
+        (false, Some(v)) => format!("explicit: {name}={v}"),
+    }
+}
 
 /// `what`, and where the switch is unset (`default`) that its list is the AMD default.
 fn by_default(what: String, default: bool) -> String {
@@ -663,6 +677,12 @@ fn the_zero_sign_meta_names_its_programs() {
         "on (1 programs: fd46520032208bed), the AMD default: on by default on an AMD card since 2026-12-25 (the cut plan)"
     );
     assert_eq!(by_default("off".to_owned(), false), "off", "a value set is said as it is");
+    assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", true, None), "the AMD default");
+    assert_eq!(list_words("CMAC_AMD_ZERO_SIGN", false, Some("off")), "explicit: CMAC_AMD_ZERO_SIGN=off");
+    assert_eq!(
+        list_words("CMAC_AMD_HALF_ALU", false, Some("59b1ba494f18c894,71883e40620a567a")),
+        "explicit: CMAC_AMD_HALF_ALU=59b1ba494f18c894,71883e40620a567a"
+    );
 }
 
 // ---- the translator's native 16-bit float add, subtract and multiply (AMD, 2026-12-25) ----
@@ -688,6 +708,7 @@ pub(crate) fn half_alu_start(is_amd: bool) {
         tracing::warn!(switch = cmac_shader::emit::HALF_ALU_SWITCH, "translator: native 16-bit add/sub/mul: {what}");
     }
     bb::set_meta("shader.half_alu", &what);
+    bb::set_meta("shader.half_alu.list", &list_text(cmac_shader::emit::HALF_ALU_SWITCH, default));
 }
 
 /// The meta's words: `off`, `on (every program)`, `on (N programs: ...)`, or `refused: <why>
